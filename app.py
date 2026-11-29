@@ -3001,7 +3001,11 @@ def run_hourly_maintenance():
 
 
 def _hourly_maintenance_work():
-    db = get_db()
+    try:
+        db = get_db()
+    except db_adapter.DatabaseUnavailable as e:
+        syslog_logger.error(f'HOURLY_MAINTENANCE_SKIPPED reason=database_unavailable detail={e}')
+        return
     try:
         cur = db.execute('DELETE FROM app_sessions WHERE expires_at < %s',
                          (datetime.utcnow(),))
@@ -5605,7 +5609,11 @@ def run_field_change_alerts():
     alerts whose pending value has been quiet long enough."""
     if not am_i_leader():
         return
-    db = get_db()
+    try:
+        db = get_db()
+    except db_adapter.DatabaseUnavailable as e:
+        syslog_logger.error(f'FIELD_ALERTS_SKIPPED reason=database_unavailable detail={e}')
+        return
     try:
         # Pick up pending rows where the latest edit is older than the quiet
         # window. pending_updated_at is stamped with CURRENT_TIMESTAMP (the PG

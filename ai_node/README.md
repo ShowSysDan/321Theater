@@ -114,7 +114,12 @@ The secret is printed only when install.sh creates it (or with
 `.env` files and clear the terminal scrollback afterwards.
 
 Settings → AI → Servers then shows those servers "via AI node". **Test this
-server** checks the connection end to end. Set the model in Settings → AI (or
+server** checks only the app server that answered your click (behind a load
+balancer or VIP, read the host name at the start of the result:
+`<host> → AI node`). It reads the node's version and model list, so it proves
+the pin, the secret, the clock and the allow-list, but it doesn't load the
+model or send a chat: run one real job (AI Extract, or a weekly summary — see
+Settings → AI → AI History) to prove the model answers. Set the model in Settings → AI (or
 `OLLAMA_MODEL` per server) and press **Pull model** once.
 
 ## node.env settings
