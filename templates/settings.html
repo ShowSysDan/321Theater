@@ -1048,7 +1048,7 @@
   <div class="form-section">
     <div class="form-section-header"><span class="section-icon">◈</span> AI EXTRACTION (OLLAMA)</div>
     <div class="form-section-body" style="max-width:600px">
-      <p class="field-hint" style="margin-bottom:16px">A local Ollama model fills in fields that have an AI Hint from uploaded documents, and writes the weekly post-show summary in Reports. Each server uses only the Ollama on its <strong>own machine</strong>; servers without one leave AI work to those that have it.</p>
+      <p class="field-hint" style="margin-bottom:16px">An Ollama model fills in fields that have an AI Hint from uploaded documents, and writes the weekly post-show summary in Reports. Each server uses the <strong>AI node</strong> (a shared GPU box, set up below) when there is one, and the Ollama on its <strong>own machine</strong> otherwise — including whenever the node can't be reached. Servers with neither leave AI work to those that have one.</p>
       <div class="field-group">
         <label class="checkbox-label">
           <input type="checkbox" id="ollama-enabled" {% if ai_settings.ollama_enabled == '1' %}checked{% endif %}
@@ -1058,13 +1058,13 @@
       </div>
       <div class="form-row cols-2">
         <div class="field-group">
-          <label class="field-label">OLLAMA URL (EACH SERVER'S OWN)</label>
+          <label class="field-label">LOCAL OLLAMA URL (EACH SERVER'S OWN)</label>
           <input type="text" id="ollama-url" class="field-input" value="{{ ai_settings.ollama_url or 'http://127.0.0.1:11434' }}" placeholder="http://127.0.0.1:11434"
             onblur="_aiAutosave()">
           <div class="field-hint" id="ai-url-hint">localhost / 127.0.0.1 / [::1] only. <code>OLLAMA_URL</code> in a server's <code>.env</code> overrides this for that server.</div>
         </div>
         <div class="field-group">
-          <label class="field-label">MODEL (ALL SERVERS, UNLESS OVERRIDDEN)</label>
+          <label class="field-label">LOCAL MODEL (ALL SERVERS, UNLESS OVERRIDDEN)</label>
           <input type="text" id="ollama-model" class="field-input" value="{{ ai_settings.ollama_model or 'llama3.2' }}" placeholder="llama3.2"
             list="ollama-models" onblur="_aiAutosave()">
           <datalist id="ollama-models"></datalist>
@@ -1078,12 +1078,55 @@
       </div>
 
       <hr style="border:none;border-top:1px solid var(--border);margin:20px 0">
+      <h3 class="sub-section-label">AI NODE (SHARED GPU BOX)</h3>
+      <p class="field-hint">One GPU box running <code>ai_node/</code> can answer for every server on this database. Fill in what <code>ai_node/install.sh</code> printed on the node, test it, then save. Every server uses it within a minute; a server whose <code>.env</code> sets <code>AI_NODE_*</code> uses its own values instead, and <code>AI_NODE_URL=off</code> keeps a server off the node. If the node can't be reached, each server uses its own Ollama (when it has one). Each server's IP must be listed in <code>NODE_ALLOW_IPS</code> on the node.</p>
+      <div class="field-group">
+        <label class="checkbox-label"><input type="checkbox" id="ai-node-enabled" {% if ai_settings.ai_node_enabled == '1' %}checked{% endif %}> Use the AI node</label>
+      </div>
+      <div class="form-row cols-2">
+        <div class="field-group">
+          <label class="field-label">NODE URL</label>
+          <input type="text" id="ai-node-url" class="field-input" value="{{ ai_settings.ai_node_url or '' }}" placeholder="https://10.201.2.150:11500" autocomplete="off">
+        </div>
+        <div class="field-group">
+          <label class="field-label">NODE MODEL</label>
+          <input type="text" id="ai-node-model" class="field-input" value="{{ ai_settings.ai_node_model or '' }}" placeholder="same as the local model" list="ollama-models" autocomplete="off">
+          <div class="field-hint">Blank = the local model. Must be in <code>NODE_MODELS</code> on the node. <code>AI_NODE_MODEL</code> in a server's <code>.env</code> overrides it.</div>
+        </div>
+      </div>
+      <div class="form-row cols-2">
+        <div class="field-group">
+          <label class="field-label">CERTIFICATE SHA-256</label>
+          <input type="text" id="ai-node-cert" class="field-input" value="{{ ai_settings.ai_node_cert_sha256 or '' }}" placeholder="64 hex digits (colons allowed)" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field-group">
+          <label class="field-label">SECRET</label>
+          <input type="password" id="ai-node-secret" class="field-input" value="" autocomplete="new-password"
+            placeholder="{% if ai_settings.ai_node_secret_set %}•••••••• saved — type to replace{% else %}NODE_SECRET from the node{% endif %}">
+          <div class="field-hint">Write-only: never shown again. Blank keeps the saved one.</div>
+        </div>
+      </div>
+      <div id="ai-node-msg" class="field-msg" style="display:none;margin-top:8px"></div>
+      <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap" class="rv-hide">
+        <button class="btn btn-ghost" type="button" onclick="aiNodeTest()">Test node</button>
+        <button class="btn btn-primary" type="button" onclick="aiNodeSave()">Save AI node settings</button>
+      </div>
+      <div id="ai-node-status" class="ai-install" style="margin-top:12px">
+        <div class="field-hint" style="margin-bottom:6px"><strong>Node status from this server</strong> <span id="ai-node-source" class="text-dim"></span></div>
+        <div id="ai-node-checks" style="font-size:12.5px;line-height:1.8">Loading…</div>
+        <div style="display:flex;gap:8px;margin-top:8px;flex-wrap:wrap" class="rv-hide">
+          <button class="btn btn-ghost btn-xs" type="button" id="ai-node-pull-btn" style="display:none" onclick="aiNodeAction('pull', this)">Pull on AI node</button>
+          <button class="btn btn-ghost btn-xs" type="button" id="ai-node-load-btn" style="display:none" onclick="aiNodeAction('load', this)">Load now</button>
+        </div>
+      </div>
+
+      <hr style="border:none;border-top:1px solid var(--border);margin:20px 0">
       <h3 class="sub-section-label">SERVERS</h3>
-      <p class="field-hint">What each running server found on its own machine (checked every minute). AI jobs run only on a server marked Ready.</p>
+      <p class="field-hint">What each running server found on its own machine and on the AI node (checked every minute). AI jobs run only on a server whose local model or AI node is Ready.</p>
       <div class="ai-servers-scroll">
         <table class="data-table" id="ai-servers-table">
-          <thead><tr><th>Server</th><th>Installed</th><th>Running</th><th>Version</th><th>Model</th><th>Checked</th><th></th></tr></thead>
-          <tbody><tr><td colspan="7" class="text-dim">Loading…</td></tr></tbody>
+          <thead><tr><th>Server</th><th>Installed</th><th>Running</th><th>Version</th><th>Local model</th><th>AI node</th><th>Checked</th><th></th></tr></thead>
+          <tbody><tr><td colspan="8" class="text-dim">Loading…</td></tr></tbody>
         </table>
       </div>
       <div id="ai-servers-note" class="field-msg field-msg-error" style="display:none;margin-top:8px"></div>
@@ -5708,6 +5751,105 @@ function _aiAgo(s) {
   if (s < 90) return s + ' s ago';
   return Math.round(s / 60) + ' min ago';
 }
+// ── AI node (3.61.1): shared settings + "is it ready?" checklist — textContent only
+function _aiNodeMsg(text, ok) {
+  const m = document.getElementById('ai-node-msg');
+  if (!m) return;
+  m.style.display = text ? '' : 'none';
+  m.textContent = text || '';
+  m.className = 'field-msg' + (ok === true ? ' field-msg-success' : ok === false ? ' field-msg-error' : '');
+}
+function _aiNodeForm() {
+  return {
+    ai_node_enabled: document.getElementById('ai-node-enabled').checked ? '1' : '0',
+    ai_node_url: document.getElementById('ai-node-url').value.trim(),
+    ai_node_cert_sha256: document.getElementById('ai-node-cert').value.trim(),
+    ai_node_secret: document.getElementById('ai-node-secret').value,
+    ai_node_model: document.getElementById('ai-node-model').value.trim(),
+  };
+}
+async function aiNodeTest() {
+  if (window.READONLY_VIEW) return;
+  _aiNodeMsg('Testing from this server…');
+  try {
+    const r = await fetch('/settings/ai/node/test', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(_aiNodeForm())});
+    const d = await r.json();
+    _aiNodeMsg(d.message || d.error || 'Test failed.', !!d.success);
+    _aiFillModels(d.models || []);
+  } catch (e) { _aiNodeMsg('Network error', false); }
+}
+async function aiNodeSave() {
+  if (window.READONLY_VIEW) return;
+  _aiNodeMsg('Saving…');
+  try {
+    const r = await fetch('/settings/ai', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(_aiNodeForm())});
+    const d = await r.json();
+    if (d.success) {
+      document.getElementById('ai-node-secret').value = '';
+      _aiNodeMsg('✓ Saved. Every server picks it up within a minute; this one is re-checking now.', true);
+      setTimeout(() => { fetch('/settings/ai/probe', {method: 'POST'}).finally(loadAiStatus); }, 300);
+    } else _aiNodeMsg(d.error || 'Save failed.', false);
+  } catch (e) { _aiNodeMsg('Network error', false); }
+}
+async function aiNodeAction(action, btn) {
+  if (window.READONLY_VIEW) return;
+  btn.disabled = true;
+  try {
+    const r = await fetch('/settings/ai/pull', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                body: JSON.stringify({target: 'node', action: action})});
+    const d = await r.json();
+    if (!d.success) { _aiNodeMsg(d.error || 'Could not start.', false); btn.disabled = false; return; }
+    _aiNodeMsg(action === 'load' ? 'Loading the model on the AI node… (a cold load can take a minute)' : 'Pull started — progress below.', null);
+  } catch (e) { _aiNodeMsg('Network error', false); btn.disabled = false; return; }
+  loadAiStatus();
+}
+function _aiUntil(iso) {
+  if (!iso) return '';
+  const t = (typeof parseServerTime === 'function') ? parseServerTime(iso) : new Date(iso);
+  if (!t || isNaN(t)) return '';
+  const min = Math.round((t - new Date()) / 60000);
+  if (min > 60 * 24 * 365) return ' (stays loaded)';
+  return min > 0 ? ' (unloads in ' + min + ' min unless used)' : '';
+}
+function aiNodeRender(d) {
+  const box = document.getElementById('ai-node-checks');
+  if (!box) return;
+  const n = d.ai_node || {};
+  const src = document.getElementById('ai-node-source');
+  if (src) src.textContent = n.source === 'env' ? '— this server uses AI_NODE_* from its .env'
+    : n.source === 'env-off' ? '— this server is kept off the node (AI_NODE_URL=off in its .env)'
+    : n.source === 'settings' ? '— from the settings above' : '';
+  const busy = (d.pulls || []).some(p => p.host === (d.local || {}).hostname && (p.status === 'queued' || p.status === 'running'));
+  box.replaceChildren();
+  const add = (ok, text) => {
+    const div = document.createElement('div');
+    const mark = document.createElement('span');
+    mark.className = ok === true ? 'ai-yes' : ok === false ? 'ai-no' : 'text-dim';
+    mark.textContent = ok === true ? '✓ ' : ok === false ? '✗ ' : '… ';
+    div.appendChild(mark);
+    div.appendChild(document.createTextNode(text));
+    box.appendChild(div);
+  };
+  const pullBtn = document.getElementById('ai-node-pull-btn'), loadBtn = document.getElementById('ai-node-load-btn');
+  pullBtn.style.display = 'none'; loadBtn.style.display = 'none';
+  if (n.base && !(d.local || {}).enabled) { add(null, 'AI is turned off — the node is not checked.'); return; }
+  if (!n.base) {
+    add(null, n.source === 'env-off' ? 'Not used on this server.' : 'No AI node configured' + (n.source === 'settings' ? ' (settings incomplete or invalid — see the server log: CONFIG_INVALID key=AI_NODE)' : '') + '.');
+    return;
+  }
+  add(!!n.running, n.running ? 'Reachable from this server' + (n.version ? ' (Ollama ' + n.version + ')' : '') + ' — ' + n.base
+                             : 'Not reachable from this server (' + (n.err || 'unknown') + ') — ' + n.base);
+  if (!n.running) { add(null, 'Jobs use this server\'s own Ollama until the node answers again.'); return; }
+  add(!!n.has_model, n.has_model ? 'Model ' + n.model + ' is installed on the node' : 'Model ' + n.model + ' is NOT on the node yet');
+  if (n.has_model) {
+    if (n.loaded === null || n.loaded === undefined) add(null, 'Loaded in memory: unknown (update the node to see this).');
+    else add(!!n.loaded, n.loaded ? 'Loaded in memory and ready' + (n.loaded_vram_mb ? ' — ' + n.loaded_vram_mb + ' MB on the GPU' : '') + _aiUntil(n.loaded_until)
+                                  : 'Not loaded in memory — the first job will wait while it loads');
+  }
+  if (!n.has_model) { pullBtn.style.display = ''; pullBtn.disabled = busy; pullBtn.textContent = busy ? 'Working…' : 'Pull on AI node'; }
+  else if (n.loaded === false) { loadBtn.style.display = ''; loadBtn.disabled = busy; loadBtn.textContent = busy ? 'Working…' : 'Load now'; }
+}
+
 async function loadAiStatus() {
   const seq = ++_aiStatusSeq;
   let d;
@@ -5722,15 +5864,20 @@ async function loadAiStatus() {
   // This server's live probe, plus every other live server's published one.
   const rows = [];
   const self = d.local;
+  const an = d.ai_node || {};
   rows.push({hostname: self.hostname, self: true, installed: self.installed, running: self.running,
              version: self.version, has: self.has_model, model: d.model, ago: self.checked_ago_s, enabled: self.enabled, fresh: true,
-             node: !!self.via_node, err: self.err || ''});
+             node: !!an.base, nrun: !!an.running, nhas: !!an.has_model, nld: !!an.loaded, nerr: an.err || '', nmodel: an.model || '',
+             err: self.err || ''});
   (d.servers || []).forEach(s => {
     if (s.is_self) return;
     const a = s.ai || {};
-    rows.push({hostname: s.hostname || s.ip, self: false, installed: !!a.inst, running: !!a.run, version: a.ver || '',
-               has: !!a.has, model: a.model || d.model, ago: s.checked_ago_s, enabled: !!a.en, fresh: s.fresh, noinfo: !s.ai,
-               node: !!a.node, err: a.err || ''});
+    // 3.61.1 peers publish their LOCAL state as lrun / lhas (run / has = "can do AI").
+    const lrun = ('lrun' in a) ? !!a.lrun : !!a.run, lhas = ('lhas' in a) ? !!a.lhas : !!a.has;
+    rows.push({hostname: s.hostname || s.ip, self: false, installed: !!a.inst, running: lrun, version: a.ver || '',
+               has: lhas, model: a.model || d.model, ago: s.checked_ago_s, enabled: !!a.en, fresh: s.fresh, noinfo: !s.ai,
+               node: !!a.node, nrun: !!a.nrun, nhas: !!a.nhas, nld: !!a.nld, nerr: a.nerr || '', nmodel: a.nmodel || '',
+               err: a.err || ''});
   });
   const pullBusy = new Set((d.pulls || []).filter(p => p.status === 'queued' || p.status === 'running').map(p => p.host));
   tbody.replaceChildren();
@@ -5739,15 +5886,20 @@ async function loadAiStatus() {
     const tr = document.createElement('tr');
     const name = _aiCell(tr, r.hostname || '—');
     if (r.self) { const t = document.createElement('span'); t.className = 'text-dim'; t.style.fontSize = '10px'; t.textContent = ' (this server)'; name.appendChild(t); }
-    // 3.61.0: this server's model calls go to the AI node (Installed / Running = the node's)
-    if (r.node) { const t = document.createElement('span'); t.className = 'text-dim'; t.style.fontSize = '10px'; t.textContent = ' via AI node'; name.appendChild(t); }
-    if (r.noinfo) { _aiCell(tr, 'No report yet (older version?)', 'text-dim').colSpan = 5; _aiCell(tr, ''); tbody.appendChild(tr); return; }
+    if (r.noinfo) { _aiCell(tr, 'No report yet (older version?)', 'text-dim').colSpan = 6; _aiCell(tr, ''); tbody.appendChild(tr); return; }
+    // Installed / Running / Version / Local model = this server's OWN Ollama.
     _aiCell(tr, r.installed ? 'Yes' : 'No', r.installed ? 'ai-yes' : 'ai-no');
-    _aiCell(tr, r.running ? 'Yes' : (r.node && r.err ? 'No (' + r.err + ')' : 'No'), r.running ? 'ai-yes' : 'ai-no');
+    _aiCell(tr, r.running ? 'Yes' : 'No', r.running ? 'ai-yes' : 'ai-no');
     _aiCell(tr, r.version || '—');
-    const ready = r.running && r.has && r.fresh;
+    const localReady = r.running && r.has;
+    const nodeReady = r.node && r.nrun && r.nhas;
+    const ready = (localReady || nodeReady) && r.fresh;
     // Each server reports its own model (3.60.0: OLLAMA_MODEL in .env can differ).
     _aiCell(tr, r.running ? (r.has ? r.model + ' ✓ Ready' : r.model + ' missing') : '—', r.running ? (r.has ? 'ai-yes' : 'ai-no') : '');
+    // 3.61.1: the AI node as THIS server sees it (fallback = the local column).
+    if (!r.node || !r.enabled) _aiCell(tr, '—', 'text-dim');
+    else if (!r.nrun) _aiCell(tr, 'Down' + (r.nerr ? ' (' + r.nerr + ')' : ''), 'ai-no');
+    else _aiCell(tr, r.nhas ? r.nmodel + ' ✓ ' + (r.nld ? 'Loaded' : 'Ready') : r.nmodel + ' missing', r.nhas ? 'ai-yes' : 'ai-no');
     _aiCell(tr, _aiAgo(r.ago) + (r.fresh ? '' : ' (stale)'), 'text-dim');
     const act = _aiCell(tr, '');
     if (r.running && !r.has && !window.READONLY_VIEW) {
@@ -5772,11 +5924,11 @@ async function loadAiStatus() {
   document.getElementById('ai-pull-cmd').textContent = d.pull_command;
   document.getElementById('ai-install').style.display = (anyMissing || !anyReady) ? '' : 'none';
   if (self.models && self.models.length) _aiFillModels(self.models);
+  aiNodeRender(d);
   const mhint = document.getElementById('ai-model-hint');
   if (mhint && d.model_source === 'env') mhint.textContent = 'This server uses OLLAMA_MODEL from its .env (' + d.model + '). The value here applies to servers without one.';
   const hint = document.getElementById('ai-url-hint');
-  if (hint && d.url_source === 'node') hint.textContent = 'This server sends its AI calls to the AI node at ' + d.node + ' (AI_NODE_URL in its .env). The URL here is not used on this server.';
-  else if (hint && d.url_source === 'env') hint.textContent = 'This server uses OLLAMA_URL from its .env (' + d.url + '). The value here applies to servers without one. Localhost only.';
+  if (hint && d.url_source === 'env') hint.textContent = 'This server uses OLLAMA_URL from its .env (' + d.url + '). The value here applies to servers without one. Localhost only.';
   else if (hint && d.stored_url_ignored) {
     hint.textContent = 'The saved URL isn\'t local, so ' + d.url + ' is used instead. Only localhost / 127.0.0.1 / [::1] is allowed; correct the URL and save.';
     hint.style.color = 'var(--red)';
@@ -5787,7 +5939,7 @@ async function loadAiStatus() {
     (d.pulls || []).forEach(p => {
       const line = document.createElement('div');
       const pct = p.total ? ' — ' + Math.min(100, Math.round(100 * p.done / p.total)) + '% (' + p.done + ' / ' + p.total + ' MB)' : '';
-      line.textContent = 'Pull ' + p.model + ' on ' + p.host + ': ' + (p.status === 'done' ? 'done' : p.status === 'error' ? 'failed — ' + p.message : p.stage) + pct;
+      line.textContent = (p.action || 'Pull') + ' ' + p.model + ' on ' + p.host + ': ' + (p.status === 'done' ? (p.message || 'done') : p.status === 'error' ? 'failed — ' + p.message : p.stage) + pct;
       ps.appendChild(line);
     });
   }

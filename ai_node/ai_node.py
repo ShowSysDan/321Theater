@@ -30,8 +30,10 @@ Security model:
   * Every request carries an HMAC-SHA256 signature over method, path,
     timestamp, nonce and the SHA-256 of the body (X-321-Node-* headers):
     ±60 s clock window, each nonce accepted once. Unsigned / wrong → 401.
-  * Only four routes, mirroring the parts of Ollama's API the app uses:
-    GET /api/version, GET /api/tags, POST /api/chat, POST /api/pull.
+  * Only six routes, mirroring the parts of Ollama's API the app uses:
+    GET /api/version, GET /api/tags, GET /api/ps (what is loaded),
+    POST /api/chat, POST /api/pull, POST /api/load (warm up a model —
+    an empty chat, allowed models only).
     Ollama's delete / create / copy / push / generate / embed are not
     reachable. Chat bodies are rebuilt from an allow-list (roles, content,
     format json, a few clamped options); pulls only for NODE_MODELS.
@@ -386,7 +388,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         self._t0 = time.monotonic()
-        if self.path not in ('/api/version', '/api/tags'):
+        if self.path not in ('/api/version', '/api/tags', '/api/ps'):
             return self._err(404, 'not_found')
         if not self._auth(b''):
             return self._err(401, 'unauthorized')
@@ -409,6 +411,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     names.append({'name': n})
             obj = {'models': names[:100], 'node': {'version': VERSION,
                                                    'allowed': self.server.cfg['models'][:50]}}
+        elif self.path == '/api/ps':
+            # Which models are loaded in memory right now, and until when —
+            # names, sizes and the unload time only (3.61.1).
+            loaded = []
+            for m in (obj.get('models') if isinstance(obj, dict) else None) or []:
+                if not isinstance(m, dict):
+                    continue
+                n = m.get('name')
+                if not (isinstance(n, str) and n and len(n) <= 100):
+                    continue
+                def _int(v):
+                    return v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+                exp = m.get('expires_at')
+                loaded.append({'name': n, 'size': _int(m.get('size')),
+                               'size_vram': _int(m.get('size_vram')),
+                               'expires_at': exp[:40] if isinstance(exp, str) else ''})
+            obj = {'models': loaded[:50]}
         else:
             obj = {'version': str((obj or {}).get('version') or '')[:40]}
         self._json(200, obj)
@@ -418,7 +437,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self._body()                  # read first, so a refusal isn't a reset
         if body is None:
             return self._err(413, 'too_large')
-        if self.path not in ('/api/chat', '/api/pull'):
+        if self.path not in ('/api/chat', '/api/pull', '/api/load'):
             return self._err(404, 'not_found')
         if not self._auth(body):
             return self._err(401, 'unauthorized')
@@ -434,6 +453,42 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not cfg['models'] or not model_allowed(m, cfg['models']):
                 return self._err(403, 'model_not_allowed')
             return self._stream('/api/pull', {'model': m, 'stream': True}, None, 120)
+        if self.path == '/api/load':
+            # Load (warm up) a model so the first real call doesn't wait for
+            # it (3.61.1). Ollama loads a model on an EMPTY chat; same model
+            # rule as chat; takes a model slot like any call.
+            m = req.get('model') if isinstance(req, dict) else None
+            if not _valid_model(m):
+                return self._err(400, 'bad_model')
+            if not model_allowed(m, cfg['models']):
+                return self._err(403, 'model_not_allowed')
+            # Wait no longer than the caller does (its budget is in the
+            # signed body, as for chat), so an abandoned load frees its slot.
+            fb = 300.0
+            want = req.get('node_first_byte_s')
+            if isinstance(want, (int, float)) and not isinstance(want, bool) and want == want:
+                fb = max(FIRST_BYTE_MIN_S, min(600.0, float(want)))
+            t0 = time.monotonic()
+            sem = self.server.slots
+            if not sem.acquire(timeout=min(cfg['queue_s'], fb)):
+                return self._err(503, 'node_busy')
+            try:
+                left = fb - (time.monotonic() - t0)
+                if left < 1:
+                    return self._err(503, 'node_busy')
+                try:
+                    with ollama_open(cfg, '/api/chat', {'model': m, 'messages': [], 'stream': False},
+                                     timeout=left) as r:
+                        r.read(65536)
+                except Upstream as e:
+                    return self._err(e.status, e.code)
+                except (socket.timeout, TimeoutError):
+                    return self._err(504, 'ollama_timeout')
+                except OSError:
+                    return self._err(502, 'ollama_reset')
+            finally:
+                sem.release()
+            return self._json(200, {'loaded': True})
         try:
             payload = clean_chat(req, cfg)
         except ValueError as e:

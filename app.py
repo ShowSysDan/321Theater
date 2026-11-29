@@ -13870,6 +13870,12 @@ def settings():
         'ollama_url':       all_settings.get('ollama_url', 'http://localhost:11434'),
         'ollama_model':     all_settings.get('ollama_model', 'llama3.2'),
         'ai_system_prompt': all_settings.get('ai_system_prompt', ''),
+        # AI node (3.61.1) — the secret itself never reaches the page.
+        'ai_node_enabled':  all_settings.get('ai_node_enabled', '0'),
+        'ai_node_url':      all_settings.get('ai_node_url', ''),
+        'ai_node_cert_sha256': all_settings.get('ai_node_cert_sha256', ''),
+        'ai_node_model':    all_settings.get('ai_node_model', ''),
+        'ai_node_secret_set': bool(all_settings.get('ai_node_secret')),
     }
     _is_admin = session.get('user_role') == 'admin'
     smtp_settings = {
@@ -13905,7 +13911,7 @@ def settings():
     # Strip sensitive keys from syslog_settings for non-admin users
     safe_settings = all_settings if _is_admin else {
         k: v for k, v in all_settings.items()
-        if k not in ('smtp_pass', 'pg_password', 'wifi_password')
+        if k not in ('smtp_pass', 'pg_password', 'wifi_password', 'ai_node_secret', 's3_secret_key')
     }
 
     # Pending registrations for admin approval panel
@@ -17309,6 +17315,55 @@ def _is_blocked_host(hostname):
 _AI_PROMPT_MAX = 8000
 
 
+def _ai_node_settings_from(data, vals):
+    """Validate the AI node fields of a Settings → AI save into `vals`.
+    Returns an error message or ''. The secret is write-only: blank keeps
+    the saved one; {"ai_node_secret_clear": true} removes it."""
+    if 'ai_node_enabled' in data:
+        vals['ai_node_enabled'] = '1' if str(data.get('ai_node_enabled')) in ('1', 'true', 'True') else '0'
+    if 'ai_node_url' in data:
+        u = data.get('ai_node_url') if isinstance(data.get('ai_node_url'), str) else ''
+        if u.strip():
+            ok, msg, norm = ollama_client.validate_node_url(u)
+            if not ok:
+                return msg.replace('AI_NODE_URL', 'The AI node URL')
+            vals['ai_node_url'] = norm
+        else:
+            vals['ai_node_url'] = ''
+    if 'ai_node_cert_sha256' in data:
+        f = data.get('ai_node_cert_sha256') if isinstance(data.get('ai_node_cert_sha256'), str) else ''
+        if f.strip():
+            fp = ollama_client.normalize_fingerprint(f)
+            if not fp:
+                return ('The certificate fingerprint must be the 64-hex-digit SHA-256 fingerprint '
+                        '(colons allowed) that ai_node/install.sh printed.')
+            vals['ai_node_cert_sha256'] = fp
+        else:
+            vals['ai_node_cert_sha256'] = ''
+    sec = data.get('ai_node_secret')
+    if isinstance(sec, str) and sec.strip():
+        if len(sec.strip()) < 32 or len(sec) > 512 or any(c.isspace() for c in sec.strip()):
+            return 'The AI node secret must be at least 32 characters, with no spaces (NODE_SECRET on the node).'
+        vals['ai_node_secret'] = sec.strip()
+    elif data.get('ai_node_secret_clear') is True:
+        vals['ai_node_secret'] = ''
+    if 'ai_node_model' in data:
+        m = data.get('ai_node_model') if isinstance(data.get('ai_node_model'), str) else ''
+        if m.strip() and not ollama_client.valid_model(m):
+            return 'Model names are letters, digits and . _ : / - (up to 200), e.g. llama3.1:8b.'
+        vals['ai_node_model'] = m.strip()
+    # Turning the node ON needs all three pieces (saved or in this save).
+    if vals.get('ai_node_enabled') == '1' or (
+            'ai_node_enabled' not in vals and get_app_setting('ai_node_enabled', '0') == '1'):
+        eff = {k: vals.get(k, get_app_setting(k, '')) for k in
+               ('ai_node_url', 'ai_node_secret', 'ai_node_cert_sha256')}
+        if not all(eff.values()):
+            missing = [n for k, n in (('ai_node_url', 'URL'), ('ai_node_secret', 'secret'),
+                                      ('ai_node_cert_sha256', 'certificate fingerprint')) if not eff[k]]
+            return 'To use the AI node, fill in its ' + ', '.join(missing) + '.'
+    return ''
+
+
 @app.route('/settings/ai', methods=['POST'])
 @admin_required
 def save_ai_settings():
@@ -17341,23 +17396,33 @@ def save_ai_settings():
             return jsonify({'success': False,
                             'error': f'The system prompt is limited to {_AI_PROMPT_MAX} characters.'}), 400
         vals['ai_system_prompt'] = p
+    # AI node, shared by every server on this database (3.61.1). A server's
+    # .env AI_NODE_* still wins for that server (AI_NODE_URL=off opts out).
+    err = _ai_node_settings_from(data, vals)
+    if err:
+        return jsonify({'success': False, 'error': err}), 400
     if not vals:
         return jsonify({'success': False, 'error': 'Nothing to save.'}), 400
     db = get_db()
     try:
-        before = {k: get_app_setting(k, '') for k in vals if k != 'ai_system_prompt'}
+        _hidden = ('ai_system_prompt', 'ai_node_secret')
+        before = {k: get_app_setting(k, '') for k in vals if k not in _hidden}
         for key, val in vals.items():
             db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) '
                        'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', (key, val))
-        # No prompt text in the audit row — only that it changed.
-        after = {k: v for k, v in vals.items() if k != 'ai_system_prompt'}
-        if 'ai_system_prompt' in vals:
-            after['ai_system_prompt'] = '(changed)'
+        # No prompt text and never the node secret in the audit row — only
+        # that it changed.
+        after = {k: v for k, v in vals.items() if k not in _hidden}
+        for k in _hidden:
+            if k in vals:
+                after[k] = '(changed)'
         log_audit(db, 'SETTINGS_CHANGE', 'app_settings', None, detail='ai', before=before, after=after)
         db.commit()
     finally:
         db.close()
-    syslog_logger.info(f"SETTINGS_CHANGE key=ai by={session.get('username')}")
+    ai_module.clear_node_cache()
+    syslog_logger.info(f"SETTINGS_CHANGE key=ai{'_node' if any(k.startswith('ai_node_') for k in vals) else ''} "
+                       f"by={session.get('username')}")
     # Re-probe this worker now (the others pick it up within a minute).
     threading.Thread(target=ai_module.probe_refresh, daemon=True).start()
     return jsonify({'success': True, 'ollama_url': vals.get('ollama_url')})
@@ -17366,7 +17431,9 @@ def save_ai_settings():
 @app.route('/settings/ai/test', methods=['POST'])
 @admin_required
 def test_ai_connection():
-    """Probe THIS server's Ollama with the (unsaved) URL + model."""
+    """Probe THIS server's own Ollama with the (unsaved) URL + local model,
+    and — when this server uses one — its AI node with the node model
+    (3.61.1: both, since the node falls back to the local Ollama)."""
     data = _json_obj()
     url = data.get('ollama_url') if isinstance(data.get('ollama_url'), str) else ''
     model = data.get('ollama_model') if isinstance(data.get('ollama_model'), str) else ''
@@ -17374,38 +17441,99 @@ def test_ai_connection():
     if env_url:
         url = env_url        # this server's .env wins, exactly as the jobs see it
     if ai_module.model_source() == 'env':
-        model = ai_module.model()   # same for OLLAMA_MODEL (3.60.0)
-    via_node = ai_module.url_source() == 'node'
-    if via_node:                    # and for the AI node (3.61.0)
-        norm = ai_module.ollama_url()
-    else:
-        ok, msg, norm = ollama_client.validate_url(url or ollama_client.DEFAULT_URL)
-        if not ok:
-            return jsonify({'success': False, 'message': msg})
+        model = ai_module.local_model()   # same for OLLAMA_MODEL (3.60.0)
+    ok, msg, norm = ollama_client.validate_url(url or ollama_client.DEFAULT_URL)
+    if not ok:
+        return jsonify({'success': False, 'message': msg})
     if not ollama_client.valid_model(model):
         return jsonify({'success': False, 'message': 'Enter a valid model name.'})
-    st = ollama_client.probe(norm, model.strip())
     host = socket.gethostname()
-    if via_node:
-        host += ' → AI node'
-    if not st['running'] and via_node:
-        return jsonify({'success': False, 'models': [], 'installed': False, 'running': False,
-                        'message': f"{host}: not answering ({st.get('err') or 'unknown'}). "
-                                   "Check the node is running, the firewall, AI_NODE_SECRET and "
-                                   "AI_NODE_CERT_SHA256."})
+    st = ollama_client.probe(norm, model.strip())
+    lines, models = [], st['models']
     if not st['running']:
-        hint = ('Ollama is not installed on this server.' if not st['installed']
-                else 'Ollama is installed but not answering — is the service running?')
-        return jsonify({'success': False, 'message': f'{host}: {hint}', 'models': [],
-                        'installed': st['installed'], 'running': False})
-    ver = f" (Ollama {st['version']})" if st['version'] else ''
-    if st['has_model']:
-        return jsonify({'success': True, 'message': f'{host}: connected{ver}. Model "{model}" is installed.',
-                        'models': st['models'], 'installed': True, 'running': True, 'has_model': True})
-    return jsonify({'success': True, 'models': st['models'], 'installed': True, 'running': True,
-                    'has_model': False,
-                    'message': f'{host}: connected{ver}, but model "{model}" is not installed — use '
-                               '"Pull model" below.'})
+        local_ok = False
+        lines.append('Local Ollama: ' + ('not installed.' if not st['installed']
+                                         else 'installed but not answering — is the service running?'))
+    else:
+        ver = f" (Ollama {st['version']})" if st['version'] else ''
+        local_ok = st['has_model']
+        lines.append(f'Local Ollama: connected{ver}. ' + (
+            f'Model "{model}" is installed.' if st['has_model']
+            else f'Model "{model}" is not installed — use "Pull model".'))
+    node_ok = None
+    nb = ai_module._node()
+    if nb:
+        nm = ai_module.node_model()
+        ns = ollama_client.probe(nb, nm)
+        node_ok = bool(ns['running'] and ns['has_model'])
+        if not ns['running']:
+            lines.append(f"AI node: not answering ({ns.get('err') or 'unknown'}). "
+                         f"{_ai_node_hint(ns.get('err') or '')}")
+        else:
+            lines.append(f'AI node: connected. ' + (
+                f'Model "{nm}" is installed.' if ns['has_model']
+                else f'Model "{nm}" is not on the node — "Pull on AI node" (it must be in NODE_MODELS).'))
+            models = models or ns['models']
+        if node_ok and not local_ok:
+            lines.append('If the node becomes unreachable, this server has no local model to fall back on.')
+    elif ai_module.node_source() == 'env-off':
+        lines.append('AI node: not used on this server (AI_NODE_URL=off in its .env).')
+    return jsonify({'success': bool(local_ok or node_ok), 'message': f'{host}: ' + ' '.join(lines),
+                    'models': models, 'installed': st['installed'], 'running': st['running'],
+                    'has_model': st['has_model']})
+
+
+def _ai_node_hint(code):
+    return {
+        'cert_mismatch': 'The node\'s certificate does not match the fingerprint — nothing was sent.',
+        'unreachable': 'Check the node is running, its address and port, the firewall, and that '
+                       'this server\'s IP is in NODE_ALLOW_IPS on the node.',
+        'node_unauthorized': 'Wrong secret, or the clocks differ by more than a minute (NTP).',
+        'ollama_unreachable': 'The node is up but its own Ollama is not answering.',
+    }.get(code, 'Check the URL, secret and fingerprint, and NODE_ALLOW_IPS on the node.')
+
+
+@app.route('/settings/ai/node/test', methods=['POST'])
+@admin_required
+def test_ai_node():
+    """Test AI node values as typed in Settings → AI (not saved yet) FROM
+    THIS SERVER. A blank secret uses the saved one. Reads only the node's
+    version and model list; nothing is installed."""
+    data = _json_obj()
+    url = data.get('ai_node_url') if isinstance(data.get('ai_node_url'), str) else ''
+    fp = data.get('ai_node_cert_sha256') if isinstance(data.get('ai_node_cert_sha256'), str) else ''
+    sec = data.get('ai_node_secret') if isinstance(data.get('ai_node_secret'), str) else ''
+    m = data.get('ai_node_model') if isinstance(data.get('ai_node_model'), str) else ''
+    if not sec.strip():
+        # The SAVED secret goes only to the SAVED node: a blank secret is
+        # allowed only when the URL and fingerprint are the saved ones.
+        ok_u, _mu, norm = ollama_client.validate_node_url(url)
+        saved_url = get_app_setting('ai_node_url', '')
+        saved_fp = get_app_setting('ai_node_cert_sha256', '')
+        if not (ok_u and saved_url and norm == saved_url and saved_fp
+                and ollama_client.normalize_fingerprint(fp) == saved_fp):
+            return jsonify({'success': False, 'message': 'Type the secret to test a node other than '
+                                                         'the saved one (URL or fingerprint changed).'})
+        sec = get_app_setting('ai_node_secret', '')
+    m = m.strip() or ai_module.local_model()
+    if not ollama_client.valid_model(m):
+        return jsonify({'success': False, 'message': 'Enter a valid model name.'})
+    ok, msg, cfg = ollama_client.make_node(url, sec, fp)
+    if not ok:
+        return jsonify({'success': False, 'message': msg.replace('AI_NODE_URL', 'The URL')})
+    ns = ollama_client.probe(cfg['base'], m, node=cfg)
+    host = socket.gethostname()
+    syslog_logger.info(f"AI_NODE_TEST ok={1 if ns['running'] else 0} err={ns.get('err') or '-'} "
+                       f"by={session.get('username')}")
+    if not ns['running']:
+        return jsonify({'success': False, 'message': f"{host} → AI node: not answering "
+                        f"({ns.get('err') or 'unknown'}). {_ai_node_hint(ns.get('err') or '')}"})
+    ver = f" (Ollama {ns['version']})" if ns['version'] else ''
+    return jsonify({'success': True, 'models': ns['models'],
+                    'message': f'{host} → AI node: connected{ver}. ' + (
+                        f'Model "{m}" is installed.' if ns['has_model']
+                        else f'Model "{m}" is not on the node yet — save, then "Pull on AI node" '
+                             '(it must be listed in NODE_MODELS).')})
 
 
 # ─── SMTP / PDF Email Settings ────────────────────────────────────────────────

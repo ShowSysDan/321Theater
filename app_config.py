@@ -486,7 +486,7 @@ def _main(argv):
     for key in ('SECRET_KEY', 'TEST_MODE_EMAIL_ALLOWLIST', 'SESSION_COOKIE_SECURE',
                 'TRUSTED_PROXY_IPS', 'GATEWAY_SHARED_SECRET', 'GATEWAY_PEER_IPS',
                 'SESSION_COOKIE_DOMAIN', 'CLUSTER_SELF_URL', 'OLLAMA_URL', 'OLLAMA_MODEL',
-                'AI_NODE_URL', 'AI_NODE_SECRET', 'AI_NODE_CERT_SHA256'):
+                'AI_NODE_URL', 'AI_NODE_SECRET', 'AI_NODE_CERT_SHA256', 'AI_NODE_MODEL'):
         val, src = lookup(key)
         if key == 'SECRET_KEY' or val is not None:
             shown = _mask(key, val) if val is not None else '(unset — sessions reset on restart)'
@@ -494,9 +494,12 @@ def _main(argv):
     print()
     node_set = [k for k in ('AI_NODE_URL', 'AI_NODE_SECRET', 'AI_NODE_CERT_SHA256')
                 if lookup(k)[0] is not None]
-    if 0 < len(node_set) < 3:
+    if (lookup('AI_NODE_URL')[0] or '').strip().lower() in ('off', 'none', 'disabled', '0'):
+        print('NOTE: AI_NODE_URL=off — this server never uses the AI node.')
+    elif 0 < len(node_set) < 3:
         print(f'WARNING: only {", ".join(node_set)} of the three AI_NODE_* keys are set — '
-              f'the app IGNORES the AI node until all three are.')
+              f'this server uses NO AI node (not even the one in Settings → AI) until all '
+              f'three are set, or all three are removed.')
     if shell_keys:
         print(f'NOTE: {", ".join(shell_keys)} come from THIS SHELL\'s environment, not .env — '
               f'the service does not see them.')
