@@ -410,7 +410,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if isinstance(n, str) and n and len(n) <= 100:
                     names.append({'name': n})
             obj = {'models': names[:100], 'node': {'version': VERSION,
-                                                   'allowed': self.server.cfg['models'][:50]}}
+                                                   'allowed': self.server.cfg['models'][:50],
+                                                   # shown in Settings → AI (3.61.3)
+                                                   'host': _PRINTABLE.sub('', socket.gethostname())[:64]}}
         elif self.path == '/api/ps':
             # Which models are loaded in memory right now, and until when —
             # names, sizes and the unload time only (3.61.1).
