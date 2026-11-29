@@ -774,12 +774,19 @@ def _run_job(job):
             except Exception:
                 pass
             return
+        msg = _ERR_TEXT.get(code, 'The AI job failed. Try again.')
+        # A pull carries no document text, so Ollama's own reason is safe to
+        # show (admins only see pull jobs) and to log — without it a failed
+        # pull said only "ollama_error". Never for extract / weekly jobs.
+        detail = getattr(e, 'detail', '') if job['kind'] == KIND_PULL else ''
+        if detail:
+            msg = f'Ollama refused the download: {detail}'
         try:
-            _finish(job, 'error', error_code=str(code)[:40], stage='Failed',
-                    message=_ERR_TEXT.get(code, 'The AI job failed. Try again.'))
+            _finish(job, 'error', error_code=str(code)[:40], stage='Failed', message=msg)
         except Exception:
             pass
-        _log().error(f"AI_JOB_FAILED job={job['id']} kind={job['kind']} err={code}")
+        _log().error(f"AI_JOB_FAILED job={job['id']} kind={job['kind']} err={code}"
+                     + (f" ollama={detail[:200]!r}" if detail else ''))
     finally:
         _release_session(job.get('ai_session_id'))
         with _RUN_LOCK:
