@@ -2219,7 +2219,8 @@ to guess.
 
 - **AI node** (the GPU box, 3.61.0): anything under `ai_node/`, or its
   `/etc/321ai-node/node.env`.
-  → `cd /opt/321ai-node-src && git pull && sudo bash ai_node/install.sh`
+  → `cd /opt/321ai-node-src && sudo git pull && sudo bash ai_node/install.sh`
+  (the checkout is root-owned: plain `git pull` fails with "dubious ownership")
   A change to the request signing / routes must ship to the node AND every
   app server together; `AI_NODE_SECRET` == the node's `NODE_SECRET`.
 
