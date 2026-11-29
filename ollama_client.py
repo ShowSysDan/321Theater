@@ -148,6 +148,8 @@ def validate_node_url(url):
     host = (p.hostname or '').lower()
     if not host:
         return False, 'AI_NODE_URL has no address.', None
+    if port is not None and not 1 <= port <= 65535:
+        return False, 'AI_NODE_URL has an invalid port.', None
     port = port or 443
     h = f'[{host}]' if ':' in host else host
     return True, '', f'https://{h}:{port}'
@@ -282,11 +284,16 @@ def _open(base, path, payload=None, timeout=5.0, read_timeout=None):
     OllamaUnavailable ('unreachable') = nothing was delivered (refused /
     connect or send failed). A timeout AFTER the request went out is an
     OllamaTimeout ('first_byte'); a reset after it went out is 'reset'."""
+    with _NODE_LOCK:
+        node = dict(_NODE) if is_node(base) else None
+    if node and path == '/api/chat' and isinstance(payload, dict):
+        # The node stops waiting for a slot / the first byte when we do, so a
+        # call we gave up on never holds its model (ai_node.py reads this
+        # from the signed body; Ollama never sees it).
+        payload = dict(payload, node_first_byte_s=max(1, int(float(timeout))))
     data = json.dumps(payload).encode() if payload is not None else None
     method = 'POST' if data else 'GET'
     headers = {'Content-Type': 'application/json', 'User-Agent': '321Theater'}
-    with _NODE_LOCK:
-        node = dict(_NODE) if is_node(base) else None
     if node:
         norm, opener = node['base'], node['opener']
         headers.update(_node_headers(node['secret'], method, path, data))
@@ -449,6 +456,7 @@ def chat(base, model, messages, *, fmt='json', options=None, deadline_s=180.0,
                  read_timeout=min(float(read_timeout), float(deadline_s)))
     out = []
     size = 0
+    saw_done = False
     with resp:
         for obj in _iter_lines(resp, deadline, max_bytes * 4, should_cancel):
             piece = (obj.get('message') or {}).get('content') or ''
@@ -458,7 +466,12 @@ def chat(base, model, messages, *, fmt='json', options=None, deadline_s=180.0,
                     raise OllamaTooLarge('too_large')
                 out.append(piece)
             if obj.get('done'):
+                saw_done = True
                 break
+    if not saw_done:
+        # A stream cut short (node / Ollama died, connection reset without a
+        # TLS close) must not pass as a complete answer.
+        raise OllamaError('truncated')
     return ''.join(out)
 
 

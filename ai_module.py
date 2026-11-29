@@ -474,9 +474,13 @@ def _recover():
             "                ELSE 'The server working on this stopped. Try again.' END, "
             " finished_at = CASE WHEN attempts < 2 AND cancel_requested = 0 THEN NULL ELSE NOW() END, "
             " payload_json = CASE WHEN attempts < 2 AND cancel_requested = 0 THEN payload_json ELSE NULL END, "
+            # The next claimer runs it on ITS model (3.60.0); a pull keeps its target model.
+            " model = CASE WHEN kind = 'pull_model' THEN model ELSE NULL END, "
             " queued_at = NOW(), claimed_by = NULL, claimed_instance = NULL "
             "WHERE status = 'running' AND test_mode = %s "
-            "  AND heartbeat_at < NOW() - INTERVAL '4 minutes' "
+            # > the longest silent stretch of one call (extract: 200 s first
+            # byte + a 60 s read) so a live job is never taken over.
+            "  AND heartbeat_at < NOW() - INTERVAL '6 minutes' "
             "RETURNING id, ai_session_id, status", (_tm(),)).fetchall()
         sids = [r['ai_session_id'] for r in rows if r['ai_session_id']]
         if sids:
@@ -727,6 +731,7 @@ _ERR_TEXT = {
     'deadline': 'The AI model took too long.', 'read_timeout': 'The AI model took too long.',
     'first_byte': 'The AI model took too long to start answering (busy or still loading).',
     'reset': 'The AI service dropped the connection. Try again.',
+    'truncated': 'The AI answer was cut off before it finished. Try again.',
     'not_found': 'The AI model is not installed on that server.',
     'too_large': 'The AI answer was too long.', 'bad_json': 'The AI returned an unparseable response. Try again or use a different model.',
     # AI node (3.61.0)
@@ -802,7 +807,7 @@ def _exec_extract(job):
         extracted = json.loads(_strip_fences(raw))
         if not isinstance(extracted, dict):
             raise ValueError
-    except ValueError:
+    except (ValueError, RecursionError):
         raise oc.OllamaError('bad_json')
     suggestions = {}
     for k, v in extracted.items():
@@ -902,7 +907,9 @@ def _exec_pull(job):
         _progress(job, stage=status or 'Downloading', done=done // 1048576, total=total // 1048576)
 
     _progress(job, stage=f'Pulling {name}', done=0, total=0)
-    last = oc.pull(ollama_url(), name, prog, should_cancel=_canceller(job))
+    # Ollama can be silent for minutes while it verifies a large download
+    # (kept under the 6-minute recovery threshold: no heartbeat while silent).
+    last = oc.pull(ollama_url(), name, prog, read_timeout=300, should_cancel=_canceller(job))
     if last != 'success':
         raise oc.OllamaError('pull_incomplete')
     _finish(job, 'done', stage='Done', message='Model ready.')
@@ -1053,7 +1060,7 @@ def _parse(raw):
         return None
     try:
         d = json.loads(s[i:j + 1])
-    except ValueError:
+    except (ValueError, RecursionError):      # model output: deeply nested JSON too
         return None
     return d if isinstance(d, dict) else None
 
@@ -1105,7 +1112,7 @@ def _ids(v, valid):
     for x in _as_list(v):
         try:
             i = int(x)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):   # 1e400 → inf
             continue
         if i in valid and i not in out:
             out.append(i)
@@ -1426,10 +1433,19 @@ def _ask(job, messages, validator, deadline, step='AI call'):
     propagate."""
     calls = 0
     end = time.monotonic() + deadline
+
+    def _check(raw):
+        # Model output is untrusted (notes can carry prompt injection): a
+        # validator that trips over it is a bad answer, never a failed run.
+        try:
+            return validator(_parse(raw))
+        except Exception as e:
+            _log().warning(f"AI_OUTPUT_REJECTED job={job['id']} err={type(e).__name__}")
+            return None
     try:
         raw = _chat(job, step, messages, deadline_s=deadline, max_bytes=65536)
         calls += 1
-        v = validator(_parse(raw))
+        v = _check(raw)
         if v:
             return v, calls
         left = end - time.monotonic()
@@ -1440,7 +1456,7 @@ def _ask(job, messages, validator, deadline, step='AI call'):
         raw = _chat(job, step + ' (retry: the first answer was not usable)', msgs,
                     deadline_s=left, max_bytes=65536)
         calls += 1
-        return validator(_parse(raw)), calls
+        return _check(raw), calls
     except oc.OllamaUnavailable:
         raise
     except oc.OllamaError as e:
@@ -2084,18 +2100,23 @@ def on_show_delete(db, show_id):
 # ── housekeeping (from app.py's hourly maintenance) ───────────────────────────
 
 def hourly_trim(db):
-    db.execute("UPDATE ai_jobs SET transcript_json=NULL WHERE transcript_json IS NOT NULL "
-               "AND COALESCE(finished_at, created_at) < NOW() - %s * INTERVAL '1 day'", (_TX_KEEP_DAYS,))
-    db.execute("DELETE FROM ai_sessions WHERE started_at < NOW() - INTERVAL '30 days'")
-    db.execute("UPDATE ai_jobs SET payload_json=NULL WHERE payload_json IS NOT NULL "
-               "AND status NOT IN ('queued', 'running')")
+    # Scoped to this server's test_mode: a test server sharing production's
+    # database must never trim (or evict) production's jobs, and vice versa.
+    tm = _tm()
+    db.execute("UPDATE ai_jobs SET transcript_json=NULL WHERE transcript_json IS NOT NULL AND test_mode=%s "
+               "AND COALESCE(finished_at, created_at) < NOW() - %s * INTERVAL '1 day'", (tm, _TX_KEEP_DAYS))
+    db.execute("DELETE FROM ai_sessions WHERE test_mode=%s "
+               "AND started_at < NOW() - INTERVAL '30 days'", (tm,))
+    db.execute("UPDATE ai_jobs SET payload_json=NULL WHERE payload_json IS NOT NULL AND test_mode=%s "
+               "AND status NOT IN ('queued', 'running')", (tm,))
     db.execute("UPDATE ai_jobs SET result_json=NULL WHERE kind='extract' AND result_json IS NOT NULL "
-               "AND finished_at < NOW() - INTERVAL '1 hour'")
-    db.execute("DELETE FROM ai_jobs WHERE kind IN ('extract', 'pull_model') "
-               "AND status NOT IN ('queued', 'running') AND created_at < NOW() - INTERVAL '7 days'")
-    db.execute("DELETE FROM ai_jobs WHERE kind='weekly_postshow' AND status NOT IN ('queued', 'running') "
-               "AND id NOT IN (SELECT id FROM ai_jobs WHERE kind='weekly_postshow' "
-               "ORDER BY id DESC LIMIT 100)")
+               "AND test_mode=%s AND finished_at < NOW() - INTERVAL '1 hour'", (tm,))
+    db.execute("DELETE FROM ai_jobs WHERE kind IN ('extract', 'pull_model') AND test_mode=%s "
+               "AND status NOT IN ('queued', 'running') AND created_at < NOW() - INTERVAL '7 days'", (tm,))
+    db.execute("DELETE FROM ai_jobs WHERE kind='weekly_postshow' AND test_mode=%s "
+               "AND status NOT IN ('queued', 'running') "
+               "AND id NOT IN (SELECT id FROM ai_jobs WHERE kind='weekly_postshow' AND test_mode=%s "
+               "ORDER BY id DESC LIMIT 100)", (tm, tm))
 
 
 # ── Settings → AI (admin) ─────────────────────────────────────────────────────
@@ -2259,7 +2280,8 @@ def _pull_view():
         db.commit()
     finally:
         db.close()
-    _log().info(f"AI_MODEL_PULL_QUEUED job={jid} host={host} by={session.get('username')}")
+    _log().info(f"AI_MODEL_PULL_QUEUED job={jid} host={re.sub(r'[^A-Za-z0-9._:-]', '?', host)} "
+                f"by={session.get('username')}")
     kick()
     return jsonify({'success': True, 'job_id': jid}), 202
 
