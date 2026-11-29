@@ -649,11 +649,16 @@
       return a;
     }
 
-    // /projects?q=… — the sidebar search's "All matches in my projects":
-    // the words are the person's own, typed on their own page; the results
-    // come from the membership-scoped POST /api/projects/search.
+    // /projects#q=… — the sidebar search's "All matches in my projects":
+    // the words are the person's own, typed on their own page, carried in
+    // the FRAGMENT (never sent to the server or logged); the results come
+    // from the membership-scoped POST /api/projects/search. ?q= (an older
+    // link) still works.
     let q = '', loaded = false;
-    try { q = (new URLSearchParams(window.location.search).get('q') || '').trim().slice(0, 200); } catch (e) { q = ''; }
+    try {
+      const hq = new URLSearchParams((window.location.hash || '').replace(/^#/, '')).get('q');
+      q = (hq || new URLSearchParams(window.location.search).get('q') || '').trim().slice(0, 200);
+    } catch (e) { q = ''; }
     let found = null, foundErr = '';
     function drawFound() {
       if (!q) return null;

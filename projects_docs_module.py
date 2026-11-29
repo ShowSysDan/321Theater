@@ -1194,7 +1194,7 @@ def _routes_files(app):
             raw = bytes(db.execute(
                 'SELECT file_data FROM pm_file_versions WHERE id = %s AND file_id = %s '
                 'AND project_id = %s', (r['id'], fid, pid)).fetchone()['file_data'])
-            packed = gzip.compress(raw)
+            packed = gzip.compress(raw, compresslevel=6)   # 9 cost much more time under the project lock for ~1% size
             if len(packed) < len(raw):
                 db.execute('UPDATE pm_file_versions SET file_data = %s, is_compressed = 1 '
                            'WHERE id = %s AND file_id = %s AND project_id = %s',
@@ -1413,6 +1413,10 @@ def _office_preview(db, pid, fid, v):
             core.log_failure('office_preview', e, version_id=vid)
             pdf = None
         del src
+        if not pdf and getattr(core.d['office_to_pdf'], 'was_busy', lambda: False)():
+            # Every converter slot was taken: not a broken file — no
+            # remembered failure, the page retries ("being prepared").
+            raise _refuse(503, _PREVIEW_BUSY_MSG)
         if not pdf or bytes(pdf[:5]) != b'%PDF-':
             with _PREVIEW_MU:
                 if len(_PREVIEW_FAILED) >= _PREVIEW_FAILED_MAX:
@@ -1447,6 +1451,10 @@ def _cache_preview(db, pid, fid, vid, pdf):
     copies the source's deleted_at, so a preview made of an archived file is
     archived with it."""
     fs = core.d['file_store']
+    # The project row first, like every module write: the INSERT's FK checks
+    # would otherwise lock pm_files before pm_projects and could deadlock a
+    # purge / project delete that holds them the other way round.
+    db.execute('SELECT 1 FROM pm_projects WHERE id = %s FOR KEY SHARE', (pid,))
     got = db.execute(
         """INSERT INTO pm_file_versions (file_id, project_id, version, filename, mime_type, kind,
                                          file_size, file_data, content_sha256, extract_status,

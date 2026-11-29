@@ -611,7 +611,9 @@ def html_to_text(html, max_chars=_EMAIL_BODY_MAX * 2):
         except _Stop:
             pass
         text = ''.join(p.parts)
-        text = _SP_NL.sub('\n', text)
+        # Linear: the old regex was quadratic on a long run of tabs (a big
+        # table's empty cells) — ~10 s for 80k cells, inside a note save.
+        text = '\n'.join(ln.rstrip(' \t') for ln in text.split('\n'))
         text = re.sub(r'\n\t', '\n', text)          # a row's first cell
         text = _NL3.sub('\n\n', text)
         return _clean(text.strip(), max_chars)

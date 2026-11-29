@@ -17,7 +17,9 @@
    date object; within a day of New Year the worst case is one extra or
    missing year label. #}
 {% set _yr = 1970 + ((page_rendered_at or 0) // 31556952) %}
-{% macro _d(d) %}{{ d.strftime('%b') }} {{ d.day }}{% if d.year != _yr %}, {{ d.year }}{% endif %}{% endmacro %}
+{% set _mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] %}
+{# English month names always — strftime('%b') follows the server's locale. #}
+{% macro _d(d) %}{{ _mon[d.month - 1] }} {{ d.day }}{% if d.year != _yr %}, {{ d.year }}{% endif %}{% endmacro %}
 <div class="pm-mywork pm-root">
   <section aria-labelledby="pm-mw-projects">
     <h2 id="pm-mw-projects">My projects <span class="pm-count">{{ _projects|length }}</span><a href="/projects">All projects →</a></h2>

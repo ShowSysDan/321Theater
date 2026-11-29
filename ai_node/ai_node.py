@@ -18,7 +18,7 @@ Python standard library only. Configuration comes from the environment
                        installed model, pulls refused. Set: chat AND pull
                        only these.
   NODE_ALLOW_IPS       app servers allowed to connect (IPs / CIDRs, comma-
-                       separated). Empty = any address (a warning is logged).
+                       separated). REQUIRED: empty = the node won't start.
   NODE_MAX_CONCURRENT  model calls at once                 (2)
   NODE_QUEUE_S         how long a call may wait for a free slot (600)
   NODE_MAX_CTX         largest num_ctx a caller may ask for (32768)
@@ -35,6 +35,10 @@ Security model:
     Ollama's delete / create / copy / push / generate / embed are not
     reachable. Chat bodies are rebuilt from an allow-list (roles, content,
     format json, a few clamped options); pulls only for NODE_MODELS.
+  * Connections: ≤ 32 at once, ≤ 8 per address, and PRE_AUTH_S (15 s) from
+    accept to a valid signature (a trickling client is cut off). A chat
+    call waits for a slot / the first byte no longer than the caller does
+    (node_first_byte_s in the signed body).
   * Logs carry method, path, status, time, client IP and an error code —
     never a prompt, an answer or a model's output.
 """
@@ -45,6 +49,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import socket
 import ssl
 import sys
@@ -59,10 +64,49 @@ SIG_WINDOW_S = 60
 NONCE_TTL_S = 2 * SIG_WINDOW_S + 10
 BODY_MAX = 2 * 1024 * 1024
 CONN_MAX = 32
-FIRST_BYTE_MAX_S = 900
+CONN_PER_IP = 8          # one address can't take every connection slot
+PRE_AUTH_S = 15          # accept → a valid signature, at most (TLS + headers + body)
+FIRST_BYTE_MAX_S = 900   # the caller's own first-byte budget (signed body) is used when smaller
+FIRST_BYTE_MIN_S = 10
+REFUSED_LOG_EVERY_S = 60
 _LINE_MAX = 65536
 
 log = logging.getLogger('321ai-node')
+_HEX64 = re.compile(r'[0-9a-f]{64}')
+_PRINTABLE = re.compile(r'[^\x21-\x7e]')
+
+
+class _Deadline:
+    """Cuts a connection that hasn't authenticated in time. It holds its OWN
+    dup of the socket (ssl.wrap_socket detaches the original object), so
+    shutting it ends a TLS handshake or a read in progress, and the fd it
+    acts on can never be one the kernel has reused for another connection:
+    it is closed only by cancel(), under the lock."""
+
+    def __init__(self, raw, seconds):
+        self._lock = threading.Lock()
+        self._sock = socket.socket(fileno=os.dup(raw.fileno()))
+        self._timer = threading.Timer(seconds, self._fire)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _fire(self):
+        with self._lock:
+            if self._sock is not None:
+                try:
+                    self._sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+
+    def cancel(self):
+        self._timer.cancel()
+        with self._lock:
+            if self._sock is not None:
+                try:
+                    self._sock.close()
+                except OSError:
+                    pass
+                self._sock = None
 
 
 class ConfigError(Exception):
@@ -101,6 +145,10 @@ def load_config():
     if not _loopback_url(ollama):
         raise ConfigError('NODE_OLLAMA_URL must be http://127.0.0.1:<port> (Ollama has no password)')
     nets = []
+    if not _env('NODE_ALLOW_IPS'):
+        # Without it any LAN host can hold every connection slot (no secret
+        # needed for that) and lock the app servers out.
+        raise ConfigError('NODE_ALLOW_IPS is required: list the app servers\' IPs / CIDRs')
     for part in _env('NODE_ALLOW_IPS').split(','):
         part = part.strip()
         if part:
@@ -251,11 +299,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.0'          # one request per connection; body ends at close
 
     def setup(self):
-        self.request.settimeout(30)
-        self.request = self.server.tls.wrap_socket(self.request, server_side=True)
-        super().setup()
+        raw = self.request
+        raw.settimeout(30)
+        # The socket timeout restarts on every byte, so a trickling client
+        # could hold a slot for ever: one overall deadline until the request
+        # is authenticated (cancelled in _auth), enforced by shutting the
+        # raw socket, which also ends a handshake or a read in progress.
+        self._authed = False
+        self._deadline = _Deadline(raw, PRE_AUTH_S)
+        try:
+            self.request = self.server.tls.wrap_socket(raw, server_side=True)
+            super().setup()
+        except BaseException:
+            self._deadline.cancel()        # finish() never runs after a failed setup()
+            raise
 
     def finish(self):
+        try:
+            self._deadline.cancel()
+        except AttributeError:
+            pass
         try:
             super().finish()
         finally:
@@ -268,7 +331,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         pass
 
     def _done(self, status, code=''):
-        log.info('%s %s %s %dms ip=%s%s', self.command, self.path.split('?', 1)[0][:40], status,
+        log.info('%s %s %s %dms ip=%s%s', self.command,
+                 _PRINTABLE.sub('?', self.path.split('?', 1)[0][:40]), status,
                  int((time.monotonic() - self._t0) * 1000), self.client_address[0],
                  f' code={code}' if code else '')
 
@@ -300,10 +364,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
         now = time.time()
         if abs(now - t) > SIG_WINDOW_S or not (16 <= len(nonce) <= 64) or not nonce.isalnum():
             return False
-        want = signature(self.server.cfg['secret'], self.command, self.path, t, nonce, body)
-        if not hmac.compare_digest(want, sig):
+        if not _HEX64.fullmatch(sig):
             return False
-        return self.server.nonces.add(nonce, now)   # only a VALID request spends a nonce
+        want = signature(self.server.cfg['secret'], self.command, self.path, t, nonce, body)
+        if not hmac.compare_digest(want.encode(), sig.encode('ascii')):
+            return False
+        if not self.server.nonces.add(nonce, now):  # only a VALID request spends a nonce
+            return False
+        self._deadline.cancel()
+        self._authed = True
+        return True
 
     def _body(self):
         try:
@@ -354,7 +424,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._err(401, 'unauthorized')
         try:
             req = json.loads(body or b'{}')
-        except ValueError:
+        except (ValueError, RecursionError):
             return self._err(400, 'bad_json')
         cfg = self.server.cfg
         if self.path == '/api/pull':
@@ -369,13 +439,22 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except ValueError as e:
             code = str(e)
             return self._err(403 if code == 'model_not_allowed' else 400, code)
+        # The caller's own first-byte budget (in the SIGNED body): once it
+        # has given up, nothing should keep waiting for a slot or hold the
+        # model for it (the app would count that capacity as free).
+        fb = FIRST_BYTE_MAX_S
+        want = req.get('node_first_byte_s')
+        if isinstance(want, (int, float)) and not isinstance(want, bool) and want == want:
+            fb = max(FIRST_BYTE_MIN_S, min(FIRST_BYTE_MAX_S, float(want)))
+        t0 = time.monotonic()
         sem = self.server.slots
-        if not sem.acquire(timeout=cfg['queue_s']):
+        if not sem.acquire(timeout=min(cfg['queue_s'], fb)):
             return self._err(503, 'node_busy')
         try:
-            # The first byte can take a cold model load or Ollama's own queue,
-            # but a caller that gave up must not hold the slot for long.
-            return self._stream('/api/chat', payload, sem, FIRST_BYTE_MAX_S)
+            left = fb - (time.monotonic() - t0)
+            if left < 1:
+                return self._err(503, 'node_busy')
+            return self._stream('/api/chat', payload, sem, left)
         finally:
             sem.release()
 
@@ -422,6 +501,8 @@ class Server(http.server.ThreadingHTTPServer):
 
     def __init__(self, cfg, tls):
         self.cfg, self.tls = cfg, tls
+        self.per_ip, self.per_ip_lock = {}, threading.Lock()
+        self.refused_logged = {}
         self.nonces = NonceCache()
         self.slots = threading.BoundedSemaphore(cfg['max_concurrent'])
         self.conns = threading.BoundedSemaphore(CONN_MAX)
@@ -442,26 +523,63 @@ class Server(http.server.ThreadingHTTPServer):
             return False
         if any(ip in n for n in nets):
             return True
-        log.warning('REFUSED ip=%s reason=not_allowed', client_address[0])
+        self.refused(client_address[0], 'not_allowed')
         return False
 
+    def refused(self, ip, reason, verb='REFUSED'):
+        """Log a refusal at most once a minute per (ip, reason), so a flood
+        of connections can't flood the journal too."""
+        now = time.monotonic()
+        key = (verb, ip, reason)
+        with self.per_ip_lock:
+            if now - self.refused_logged.get(key, -1e9) < REFUSED_LOG_EVERY_S:
+                return
+            if len(self.refused_logged) > 1000:
+                self.refused_logged.clear()
+            self.refused_logged[key] = now
+        if verb == 'REFUSED':
+            log.warning('REFUSED ip=%s reason=%s', ip, reason)
+        else:
+            log.warning('%s ip=%s err=%s', verb, ip, reason)
+
     def process_request(self, request, client_address):
-        if not self.conns.acquire(blocking=False):
-            log.warning('REFUSED ip=%s reason=too_many_connections', client_address[0])
+        ip = client_address[0]
+        with self.per_ip_lock:
+            if self.per_ip.get(ip, 0) >= CONN_PER_IP:
+                busy = 'too_many_from_ip'
+            elif not self.conns.acquire(blocking=False):
+                busy = 'too_many_connections'
+            else:
+                busy = ''
+                self.per_ip[ip] = self.per_ip.get(ip, 0) + 1
+        if busy:
+            self.refused(ip, busy)
             self.shutdown_request(request)
             return
-        super().process_request(request, client_address)
+        try:
+            super().process_request(request, client_address)
+        except Exception:
+            self._release(ip)
+            raise
+
+    def _release(self, ip):
+        with self.per_ip_lock:
+            n = self.per_ip.get(ip, 0) - 1
+            if n > 0:
+                self.per_ip[ip] = n
+            else:
+                self.per_ip.pop(ip, None)
+            self.conns.release()
 
     def process_request_thread(self, request, client_address):
         try:
             super().process_request_thread(request, client_address)
         finally:
-            self.conns.release()
+            self._release(client_address[0])
 
     def handle_error(self, request, client_address):
         e = sys.exc_info()[1]
-        log.warning('CONN_ERROR ip=%s err=%s', client_address[0] if client_address else '?',
-                    type(e).__name__)
+        self.refused(client_address[0] if client_address else '?', type(e).__name__, 'CONN_ERROR')
 
 
 def tls_context(cfg):
@@ -479,8 +597,6 @@ def main():
     except (ConfigError, OSError, ssl.SSLError) as e:
         log.error('CONFIG_INVALID %s', e)
         sys.exit(2)
-    if not cfg['allow']:
-        log.warning('NODE_ALLOW_IPS is empty: any address may connect (requests still need the secret)')
     srv = Server(cfg, tls)
     log.info('START listen=%s:%s ollama=%s models=%s max_concurrent=%s', cfg['host'], cfg['port'],
              cfg['ollama'], ','.join(cfg['models']) or '(any installed)', cfg['max_concurrent'])

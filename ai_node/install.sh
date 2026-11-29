@@ -11,14 +11,18 @@
 # AI_NODE_CERT_SHA256 on every app server — delete node.crt/node.key and
 # re-run to rotate on purpose).
 #
-# Usage:  sudo bash install.sh [--with-ollama]     (from this ai_node/ dir)
+# Usage:  sudo bash install.sh [--with-ollama] [--show-secret]   (from this ai_node/ dir)
+#   --show-secret  print AI_NODE_SECRET again (it is printed only when made)
 
 set -euo pipefail
 
 WITH_OLLAMA=0
+SHOW_SECRET=0
+NEW_SECRET=0
 for arg in "$@"; do
     case "$arg" in
         --with-ollama) WITH_OLLAMA=1 ;;
+        --show-secret) SHOW_SECRET=1 ;;
         *) echo "Unknown option: $arg" >&2; exit 1 ;;
     esac
 done
@@ -54,8 +58,40 @@ if [ ! -f "$ENV_FILE" ]; then
     SECRET="$(openssl rand -hex 32)"
     sed "s/^NODE_SECRET=.*/NODE_SECRET=${SECRET}/" "${SRC_DIR}/node.env.example" > "$ENV_FILE"
     info "Wrote ${ENV_FILE} with a new NODE_SECRET."
+    NEW_SECRET=1
 else
     info "Kept the existing ${ENV_FILE}."
+    # Settings added in newer releases: APPEND the ones node.env doesn't
+    # mention yet (set or commented out), commented out, after a backup.
+    # Existing lines are never rewritten; the built-in defaults apply.
+    ENV_FILE="$ENV_FILE" EXAMPLE="${SRC_DIR}/node.env.example" python3 - <<'PYEOF' || warn "Could not add new settings to node.env — it is unchanged."
+import datetime, os, re, shutil
+env_path, ex_path = os.environ['ENV_FILE'], os.environ['EXAMPLE']
+cur = open(env_path, encoding='utf-8').read()
+present = {m.group(1) for m in (re.match(r'^\s*#?\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=', l)
+                                for l in cur.splitlines()) if m}
+out, added, pending = [], [], []
+for line in open(ex_path, encoding='utf-8').read().splitlines():
+    m = re.match(r'^#?([A-Z][A-Z0-9_]*)=', line)
+    if not line.strip():
+        pending = []
+    elif not m:
+        pending.append(line)
+    else:
+        if m.group(1) not in present and m.group(1) not in added:
+            added.append(m.group(1))
+            out += pending + [line if line.startswith('#') else '#' + line, '']
+        pending = []
+if added:
+    now = datetime.datetime.now()
+    backup = env_path + now.strftime('.bak-%Y%m%d-%H%M%S')
+    shutil.copy2(env_path, backup); os.chmod(backup, 0o600)
+    with open(env_path, 'a', encoding='utf-8') as f:
+        f.write(('\n' if cur and not cur.endswith('\n') else '')
+                + now.strftime('\n# ── Added by install.sh on %Y-%m-%d %H:%M (commented out; nothing above was changed) ──\n')
+                + '\n'.join(out))
+    print('[INFO]  Added to node.env (commented out): ' + ', '.join(added) + '  — backup: ' + backup)
+PYEOF
 fi
 chown root:"$RUN_USER" "$ENV_FILE"; chmod 640 "$ENV_FILE"
 
@@ -112,7 +148,7 @@ LISTEN="$(grep -E '^NODE_LISTEN=' "$ENV_FILE" | tail -1 | cut -d= -f2- | tr -d '
 PORT="${LISTEN##*:}"; PORT="${PORT:-11500}"
 FP="$(openssl x509 -in "$CERT" -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')"
 NODE_SECRET_VAL="$(grep -E '^NODE_SECRET=' "$ENV_FILE" | tail -1 | cut -d= -f2- | tr -d '"')"
-grep -qE '^NODE_ALLOW_IPS=.+' "$ENV_FILE" || warn "NODE_ALLOW_IPS is empty — list the app servers' IPs in ${ENV_FILE}."
+grep -qE '^NODE_ALLOW_IPS=.+' "$ENV_FILE" || warn "NODE_ALLOW_IPS is empty — the node REFUSES TO START until it lists the app servers' IPs. Set it in ${ENV_FILE}, then: systemctl restart 321ai-node"
 grep -qE '^NODE_MODELS=.+' "$ENV_FILE" || warn "NODE_MODELS is empty — 'Pull model' from Settings → AI is refused until it lists the model(s)."
 
 echo ""
@@ -120,7 +156,11 @@ echo -e "${CYAN}Add these three lines to the .env of EVERY app server that shoul
 echo -e "${CYAN}(replace the address with this box's address the app servers reach), then restart 321theater:${NC}"
 echo ""
 echo "AI_NODE_URL=https://<this-box-ip>:${PORT}"
-echo "AI_NODE_SECRET=${NODE_SECRET_VAL}"
+if [ "$NEW_SECRET" -eq 1 ] || [ "$SHOW_SECRET" -eq 1 ]; then
+    echo "AI_NODE_SECRET=${NODE_SECRET_VAL}"
+else
+    echo "AI_NODE_SECRET=<unchanged — re-run with --show-secret to print it, or read NODE_SECRET in ${ENV_FILE}>"
+fi
 echo "AI_NODE_CERT_SHA256=${FP}"
 echo ""
-warn "The secret above is a password: paste it only into the app servers' .env files."
+[ "$NEW_SECRET" -eq 1 ] || [ "$SHOW_SECRET" -eq 1 ] && warn "The secret above is a password: paste it only into the app servers' .env files, then clear the terminal scrollback." || true

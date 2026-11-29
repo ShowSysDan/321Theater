@@ -21,12 +21,16 @@ Lookup order for every key (an empty value counts as missing):
 `python3 app_config.py` prints where each setting currently comes from
 (secrets masked); `python3 app_config.py --export` prints the .env lines for
 the values still coming only from db_config.ini, ready to append.
+`python3 app_config.py --add-missing [--dry-run]` appends (never rewrites)
+the settings .env.example documents that this .env doesn't mention yet,
+all commented out, after backing the file up.
 
 This module must stay dependency-free (db_adapter and s3_storage import it).
 """
 import configparser
 import logging
 import os
+import re as _re
 import sys
 import threading
 
@@ -289,7 +293,127 @@ def _read_env_file_strict():
         return None
 
 
+_EXAMPLE_KEY_RE = _re.compile(r'^#?([A-Z][A-Z0-9_]*)=')
+_FILE_KEY_RE = _re.compile(r'^\s*[#;]?\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=')
+
+
+def missing_from_example(env_text, example_text):
+    """The .env.example entries whose key the .env text never mentions —
+    neither set nor commented out (an admin who commented a key out decided
+    against it; it is not re-added). Returns (keys, block) where block is the
+    text to APPEND: each missing key with the comment lines that explain it
+    and its section header, and the key line itself always COMMENTED OUT, so
+    appending can never change how the running server behaves. Nothing in
+    the .env text is ever rewritten."""
+    present = set()
+    for line in env_text.splitlines():
+        m = _FILE_KEY_RE.match(line)
+        if m:
+            present.add(m.group(1))
+    out, missing = [], []
+    para = []
+
+    def _flush(lines):
+        if not lines:
+            return
+        header = lines[0] if lines[0].startswith('# ──') else None
+        body = lines[1:] if header else lines
+        items, pending = [], []
+        for ln in body:
+            m = _EXAMPLE_KEY_RE.match(ln)
+            if m:
+                items.append((m.group(1), pending + [ln]))
+                pending = []
+            else:
+                pending.append(ln)
+        chosen = []
+        for key, item in items:
+            if key in present or key in missing:
+                continue
+            missing.append(key)
+            key_line = item[-1]
+            item = item[:-1] + [key_line if key_line.startswith('#') else '#' + key_line]
+            # Drop a leading lone "#" spacer left over from a previous item.
+            while item and item[0].strip() == '#':
+                item = item[1:]
+            chosen.append(item)
+        if not chosen:
+            return
+        if header:
+            out.append(header)
+        for i, item in enumerate(chosen):
+            if i and len(item) > 1:
+                out.append('#')
+            out.extend(item)
+        out.append('')
+
+    for line in example_text.splitlines():
+        if line.strip() == '':
+            _flush(para)
+            para = []
+        else:
+            para.append(line.rstrip())
+    _flush(para)
+    return missing, '\n'.join(out).rstrip('\n')
+
+
+def add_missing(env_path, example_path, dry_run=False, out=sys.stdout):
+    """Append the .env.example settings this .env doesn't mention yet, all
+    commented out (see missing_from_example). The existing file is never
+    rewritten: it is backed up (chmod 600) and then opened in APPEND mode,
+    so its owner, mode, inode and every existing byte stay as they were.
+    Returns the exit code."""
+    try:
+        with open(example_path, encoding='utf-8') as f:
+            example = f.read()
+    except OSError as e:
+        print(f'Cannot read {example_path}: {e}', file=sys.stderr)
+        return 1
+    exists = os.path.exists(env_path)
+    try:
+        current = open(env_path, encoding='utf-8').read() if exists else ''
+    except OSError as e:
+        print(f'Cannot read {env_path}: {e}\nRun this as the service user or with sudo.',
+              file=sys.stderr)
+        return 1
+    if not exists:
+        print(f'{env_path} does not exist — copy .env.example to it first '
+              f'(cp .env.example .env; chmod 600 .env) and fill in PG_*.', file=sys.stderr)
+        return 1
+    keys, block = missing_from_example(current, example)
+    if not keys:
+        print(f'{env_path} already mentions every setting in .env.example — nothing added.',
+              file=out)
+        return 0
+    import datetime
+    stamp = datetime.datetime.now().strftime('%Y-%m-%d %H:%M')
+    text = (('\n' if current and not current.endswith('\n') else '')
+            + f'\n# ── Added by app_config.py --add-missing on {stamp} '
+              f'(all commented out; nothing above was changed) ──\n'
+            + block + '\n')
+    if dry_run:
+        print(f'Would append {len(keys)} setting(s) to {env_path}: {", ".join(keys)}', file=out)
+        print(text, file=out)
+        return 0
+    import shutil
+    backup = f'{env_path}.bak-{datetime.datetime.now().strftime("%Y%m%d-%H%M%S")}'
+    try:
+        shutil.copy2(env_path, backup)
+        os.chmod(backup, 0o600)
+        with open(env_path, 'a', encoding='utf-8') as f:
+            f.write(text)
+    except OSError as e:
+        print(f'Could not update {env_path}: {e}', file=sys.stderr)
+        return 1
+    print(f'Appended {len(keys)} setting(s), all commented out, to {env_path}: '
+          f'{", ".join(keys)}\nBackup of the previous file: {backup}', file=out)
+    return 0
+
+
 def _main(argv):
+    if '--add-missing' in argv:
+        return add_missing(ENV_PATH, os.path.join(APP_DIR, '.env.example'),
+                           dry_run='--dry-run' in argv)
     # The report below shows every db_config.ini source itself; keep the
     # one-time CONFIG_LEGACY warning off the terminal.
     _log.addHandler(logging.NullHandler())
@@ -361,12 +485,18 @@ def _main(argv):
     print('\nOther')
     for key in ('SECRET_KEY', 'TEST_MODE_EMAIL_ALLOWLIST', 'SESSION_COOKIE_SECURE',
                 'TRUSTED_PROXY_IPS', 'GATEWAY_SHARED_SECRET', 'GATEWAY_PEER_IPS',
-                'SESSION_COOKIE_DOMAIN', 'CLUSTER_SELF_URL'):
+                'SESSION_COOKIE_DOMAIN', 'CLUSTER_SELF_URL', 'OLLAMA_URL', 'OLLAMA_MODEL',
+                'AI_NODE_URL', 'AI_NODE_SECRET', 'AI_NODE_CERT_SHA256'):
         val, src = lookup(key)
         if key == 'SECRET_KEY' or val is not None:
             shown = _mask(key, val) if val is not None else '(unset — sessions reset on restart)'
             print(f'  {key:<26} {shown:<32} ← {src or "-"}')
     print()
+    node_set = [k for k in ('AI_NODE_URL', 'AI_NODE_SECRET', 'AI_NODE_CERT_SHA256')
+                if lookup(k)[0] is not None]
+    if 0 < len(node_set) < 3:
+        print(f'WARNING: only {", ".join(node_set)} of the three AI_NODE_* keys are set — '
+              f'the app IGNORES the AI node until all three are.')
     if shell_keys:
         print(f'NOTE: {", ".join(shell_keys)} come from THIS SHELL\'s environment, not .env — '
               f'the service does not see them.')

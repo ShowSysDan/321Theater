@@ -1020,7 +1020,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.61.0'
+APP_VERSION = '3.61.1'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -3001,7 +3001,11 @@ def run_hourly_maintenance():
 
 
 def _hourly_maintenance_work():
-    db = get_db()
+    try:
+        db = get_db()
+    except db_adapter.DatabaseUnavailable as e:
+        syslog_logger.error(f'HOURLY_MAINTENANCE_SKIPPED reason=database_unavailable detail={e}')
+        return
     try:
         cur = db.execute('DELETE FROM app_sessions WHERE expires_at < %s',
                          (datetime.utcnow(),))
@@ -5605,7 +5609,11 @@ def run_field_change_alerts():
     alerts whose pending value has been quiet long enough."""
     if not am_i_leader():
         return
-    db = get_db()
+    try:
+        db = get_db()
+    except db_adapter.DatabaseUnavailable as e:
+        syslog_logger.error(f'FIELD_ALERTS_SKIPPED reason=database_unavailable detail={e}')
+        return
     try:
         # Pick up pending rows where the latest edit is older than the quiet
         # window. pending_updated_at is stamped with CURRENT_TIMESTAMP (the PG
@@ -10991,6 +10999,9 @@ def _lo_prepare(data):
     return data
 
 
+_LO_LAST = threading.local()     # per thread: did the last convert fail only because every slot was busy?
+
+
 def _libreoffice_convert_to_pdf(data, filename):
     """Convert an Office / OpenDocument file to PDF via LibreOffice headless.
     Every input is an UPLOAD, so (3.49.0 review):
@@ -11010,8 +11021,10 @@ def _libreoffice_convert_to_pdf(data, filename):
     if data is None:
         app.logger.warning(f"LibreOffice convert skipped for {filename}: not an Office file")
         return None
+    _LO_LAST.busy = False
     if not _LO_SLOTS.acquire(timeout=_LO_SLOT_WAIT):
         app.logger.warning(f"LibreOffice convert skipped for {filename}: converter busy")
+        _LO_LAST.busy = True
         return None
     proc = None
     try:
@@ -11072,6 +11085,11 @@ def _libreoffice_convert_to_pdf(data, filename):
             except Exception:
                 pass
         _LO_SLOTS.release()
+
+
+# "Busy, not broken": a caller can tell a converter-busy None from a failed
+# conversion (Projects previews answer 503 'being prepared' and retry).
+_libreoffice_convert_to_pdf.was_busy = lambda: getattr(_LO_LAST, 'busy', False)
 
 
 def _render_omitted_files_index_pdf(omitted, base_url):
@@ -18199,9 +18217,15 @@ def ai_extract(show_id):
         return jsonify({'success': False,
                         'error': f'Server error: {_client_error_text(e)}'}), 500
 
+_AI_EXTRACT_MAX_BYTES = 25 * 1024 * 1024
+
+
 def _ai_extract_impl(show_id):
     if not can_access_show(session['user_id'], show_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
+    if session.get('is_readonly'):
+        # The suggestions could not be saved anyway; don't spend an AI slot.
+        return jsonify({'success': False, 'error': 'Read-only accounts cannot use AI Extract.'}), 403
 
     # Check Ollama is enabled
     ollama_enabled = get_app_setting('ollama_enabled', '0')
@@ -18237,72 +18261,31 @@ def _ai_extract_impl(show_id):
         mime = row['mime_type']
         fname = row['filename']
     elif uploaded_file and uploaded_file.filename:
-        file_bytes = uploaded_file.read()
+        file_bytes = uploaded_file.read(_AI_EXTRACT_MAX_BYTES + 1)   # never more than the cap
         mime = uploaded_file.content_type or 'application/octet-stream'
         fname = uploaded_file.filename
     else:
         return jsonify({'success': False, 'error': 'No document provided.'}), 400
 
-    # Extract text from document
-    try:
-        if mime == 'application/pdf' or fname.lower().endswith('.pdf'):
-            try:
-                import pdfplumber
-                from io import BytesIO as _BytesIO
-                with pdfplumber.open(_BytesIO(file_bytes)) as pdf:
-                    doc_text = '\n'.join(
-                        page.extract_text() or '' for page in pdf.pages
-                    )
-            except ImportError:
-                return jsonify({'success': False, 'error': 'pdfplumber not installed. Run: pip install pdfplumber'}), 500
-        elif fname.lower().endswith('.docx') or mime in (
-                'application/vnd.openxmlformats-officedocument.wordprocessingml.document',):
-            try:
-                import docx as _docx
-                from io import BytesIO as _BytesIO
-                document = _docx.Document(_BytesIO(file_bytes))
-                doc_text = '\n'.join(p.text for p in document.paragraphs if p.text.strip())
-            except ImportError:
-                return jsonify({'success': False, 'error': 'python-docx not installed. Run: pip install python-docx'}), 500
-        elif fname.lower().endswith('.doc'):
-            return jsonify({'success': False, 'error': 'Legacy .doc format is not supported. Please save as .docx and re-upload.'}), 400
-        elif fname.lower().endswith('.rtf'):
-            try:
-                from striprtf.striprtf import rtf_to_text as _rtf_to_text
-                doc_text = _rtf_to_text(file_bytes.decode('utf-8', errors='replace'))
-            except ImportError:
-                return jsonify({'success': False, 'error': 'striprtf not installed. Run: pip install striprtf'}), 500
-        elif fname.lower().endswith(('.xlsx', '.xls')) or mime in (
-                'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-                'application/vnd.ms-excel'):
-            try:
-                from io import BytesIO as _BytesIO
-                if fname.lower().endswith('.xls'):
-                    import xlrd as _xlrd
-                    wb = _xlrd.open_workbook(file_contents=file_bytes)
-                    rows = []
-                    for sheet in wb.sheets():
-                        for i in range(sheet.nrows):
-                            rows.append('\t'.join(str(sheet.cell_value(i, j)) for j in range(sheet.ncols)))
-                    doc_text = '\n'.join(rows)
-                else:
-                    import openpyxl as _openpyxl
-                    wb = _openpyxl.load_workbook(_BytesIO(file_bytes), data_only=True)
-                    rows = []
-                    for sheet in wb.worksheets:
-                        for row in sheet.iter_rows(values_only=True):
-                            line = '\t'.join(str(c) if c is not None else '' for c in row)
-                            if line.strip():
-                                rows.append(line)
-                    doc_text = '\n'.join(rows)
-            except ImportError as ie:
-                pkg = 'xlrd' if '.xls' in fname.lower() and not fname.lower().endswith('.xlsx') else 'openpyxl'
-                return jsonify({'success': False, 'error': f'{pkg} not installed. Run: pip install {pkg}'}), 500
-        else:
-            # Plain text (.txt, .csv and others)
-            doc_text = file_bytes.decode('utf-8', errors='replace')
-    except Exception as e:
-        return jsonify({'success': False, 'error': f'Could not extract text: {e}'}), 500
+    # Extract text from document. Uploaded files are parsed ONLY in the
+    # limited child process project_docs runs (CPU / memory / wall-clock
+    # limits, no app secrets in its environment) — a hostile PDF or a zip
+    # bomb in a spreadsheet used to be parsed inside this web worker.
+    if len(file_bytes) > _AI_EXTRACT_MAX_BYTES:
+        return jsonify({'success': False, 'error':
+                        f'That document is too large for AI Extract (limit '
+                        f'{_AI_EXTRACT_MAX_BYTES // (1024 * 1024)} MB).'}), 413
+    if (fname or '').lower().endswith('.doc'):
+        return jsonify({'success': False, 'error': 'Legacy .doc format is not supported. Please save as .docx and re-upload.'}), 400
+    import project_docs as _pd
+    doc_text, _info, ok = _pd.extract_isolated(file_bytes, fname or 'document', mime or '',
+                                               env=app_config.child_env())
+    if not ok:
+        syslog_logger.warning(f"AI_EXTRACT_READ_FAILED show={show_id} user={session.get('user_id')}")
+        return jsonify({'success': False, 'error':
+                        'Could not read that document (damaged, password-protected or too '
+                        'complex). Try saving it as PDF or .docx.'}), 422
+    doc_text = doc_text or ''
 
     if not doc_text.strip():
         return jsonify({'success': False, 'error': 'No readable text found in document.'}), 400

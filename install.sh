@@ -307,6 +307,14 @@ if [ "$(id -u)" -eq 0 ]; then
     # .env holds the DB password (3.4.0+): owner-only, always.
     chmod 600 "$ENV_FILE"
 
+    # Settings added in newer releases (AI node, Ollama model, cluster URL…):
+    # APPEND the ones this .env doesn't mention yet, all commented out, after
+    # a backup (.env.bak-<time>). Never rewrites or reorders an existing line.
+    if [ -f "${APP_DIR}/.env.example" ]; then
+        THEATER_ENV_FILE="$ENV_FILE" "$PYTHON" "${APP_DIR}/app_config.py" --add-missing \
+            || warn "Could not add the new .env settings (see above) — your .env is unchanged."
+    fi
+
     # Stub the VPS-gateway settings so admins can find them later. All three
     # stay commented out by default — the gateway endpoints and trusted-proxy
     # handling are fully disabled until these are set (see GATEWAY_DESIGN.md
@@ -400,7 +408,7 @@ EOF
     echo ""
     echo -e "  Open 321Theater at: ${CYAN}http://${LAN_IP}:${PORT}${NC}"
     echo ""
-    echo -e "  ${YELLOW}Default login:${NC}  admin / admin   ← change this immediately!"
+    echo -e "  ${YELLOW}Default login (fresh install only):${NC}  admin / admin123   ← you must change it at first sign-in"
     echo ""
     echo "  Useful commands:"
     echo "    systemctl status ${APP_NAME}"
@@ -422,7 +430,7 @@ else
     echo ""
     echo "  Then open: http://localhost:${PORT}"
     echo ""
-    echo -e "  ${YELLOW}Default login:${NC}  admin / admin   ← change this immediately!"
+    echo -e "  ${YELLOW}Default login (fresh install only):${NC}  admin / admin123   ← you must change it at first sign-in"
     echo ""
     warn "To install the systemd service, re-run as root:  sudo ./install.sh"
     echo ""
