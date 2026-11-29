@@ -1020,7 +1020,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.61.1'
+APP_VERSION = '3.61.2'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -17529,11 +17529,18 @@ def test_ai_node():
         return jsonify({'success': False, 'message': f"{host} → AI node: not answering "
                         f"({ns.get('err') or 'unknown'}). {_ai_node_hint(ns.get('err') or '')}"})
     ver = f" (Ollama {ns['version']})" if ns['version'] else ''
+    note = ''
+    if TEST_MODE and ai_module.node_source() not in ('env', 'settings'):
+        # The test passed, but this test server's JOBS won't use the shared
+        # node until its .env opts in (3.61.2 — it used to say nothing).
+        note = (' Note: this is a TEST server — its AI jobs ignore the node in Settings and run on '
+                'its own Ollama. To use the node here, add AI_NODE_URL=shared to this server\'s .env '
+                'and restart it.')
     return jsonify({'success': True, 'models': ns['models'],
                     'message': f'{host} → AI node: connected{ver}. ' + (
                         f'Model "{m}" is installed.' if ns['has_model']
                         else f'Model "{m}" is not on the node yet — save, then "Pull on AI node" '
-                             '(it must be listed in NODE_MODELS).')})
+                             '(it must be listed in NODE_MODELS).') + note})
 
 
 # ─── SMTP / PDF Email Settings ────────────────────────────────────────────────

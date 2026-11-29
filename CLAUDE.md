@@ -683,7 +683,10 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   any of the three set → 'env' (all three valid, else that server uses NO
   node + `CONFIG_INVALID key=AI_NODE source=…` once — never a silent
   fallback to the shared node); `AI_NODE_URL=off` → 'env-off'. A TEST_MODE
-  server IGNORES the shared node (only its own .env) — keep that gate.
+  server IGNORES the shared node unless its OWN .env opts in — its own trio,
+  or `AI_NODE_URL=shared` (3.61.2: use the Settings node, no secret in .env)
+  — keep that gate; the panel (`test_mode_skips_shared`) and Test node say
+  so on a test server.
   Test node (`/settings/ai/node/test`) tests typed values from this server;
   a blank secret is allowed ONLY for the saved URL + fingerprint (the saved
   secret never goes to another address).

@@ -5833,6 +5833,10 @@ function aiNodeRender(d) {
   const pullBtn = document.getElementById('ai-node-pull-btn'), loadBtn = document.getElementById('ai-node-load-btn');
   pullBtn.style.display = 'none'; loadBtn.style.display = 'none';
   if (n.base && !(d.local || {}).enabled) { add(null, 'AI is turned off — the node is not checked.'); return; }
+  if (!n.base && n.test_mode_skips_shared) {
+    add(false, 'This is a TEST server: its AI jobs ignore the node in Settings and use its own Ollama. To use the node here, add AI_NODE_URL=shared to this server\'s .env, restart it, and make sure its IP is in NODE_ALLOW_IPS on the node.');
+    return;
+  }
   if (!n.base) {
     add(null, n.source === 'env-off' ? 'Not used on this server.' : 'No AI node configured' + (n.source === 'settings' ? ' (settings incomplete or invalid — see the server log: CONFIG_INVALID key=AI_NODE)' : '') + '.');
     return;

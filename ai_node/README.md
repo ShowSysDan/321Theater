@@ -157,8 +157,8 @@ the shared settings (restart it after editing: the app reads `.env` only at
 start). Set all three or none: a partial set means that server uses **no** node
 (see [App server: node not used](#app-server-node-not-used)). `AI_NODE_MODEL`
 overrides the node model, and `AI_NODE_URL=off` keeps a server off the node
-entirely. A `TEST_MODE` server ignores the shared settings and uses a node only
-through its own `.env`, so a test box never sends work to production's node by
+entirely. A `TEST_MODE` server ignores the shared settings unless its `.env` says
+`AI_NODE_URL=shared` (3.61.2; or sets its own three keys), so a test box never sends work to production's node by
 accident.
 
 **Fallback.** Each app server checks the node and its own Ollama (if any) every
@@ -354,8 +354,9 @@ own takes no AI jobs at all; the jobs run on another capable server, or end as
 `no_ai_server`. Its AI node column in Settings → AI → Servers shows —.
 
 Other reasons a server shows — there: `AI_NODE_URL=off` in its `.env` (on
-purpose), or it is a `TEST_MODE` server without its own `AI_NODE_*` lines (it
-ignores the shared node by design).
+purpose), or it is a `TEST_MODE` server without `AI_NODE_URL=shared` (or its own
+`AI_NODE_*` lines) — it ignores the shared node by design, and its node panel
+says so. **Test node** still passes there, because it tests the typed values.
 
 Check on the app server:
 
