@@ -308,7 +308,7 @@ def _open(base, path, payload=None, timeout=5.0, read_timeout=None, node=None):
     if node is None:
         with _NODE_LOCK:
             node = dict(_NODE) if is_node(base) else None
-    if node and path == '/api/chat' and isinstance(payload, dict):
+    if node and path in ('/api/chat', '/api/load') and isinstance(payload, dict):
         # The node stops waiting for a slot / the first byte when we do, so a
         # call we gave up on never holds its model (ai_node.py reads this
         # from the signed body; Ollama never sees it).

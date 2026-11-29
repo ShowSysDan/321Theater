@@ -462,16 +462,30 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self._err(400, 'bad_model')
             if not model_allowed(m, cfg['models']):
                 return self._err(403, 'model_not_allowed')
+            # Wait no longer than the caller does (its budget is in the
+            # signed body, as for chat), so an abandoned load frees its slot.
+            fb = 300.0
+            want = req.get('node_first_byte_s')
+            if isinstance(want, (int, float)) and not isinstance(want, bool) and want == want:
+                fb = max(FIRST_BYTE_MIN_S, min(600.0, float(want)))
+            t0 = time.monotonic()
             sem = self.server.slots
-            if not sem.acquire(timeout=min(cfg['queue_s'], 300)):
+            if not sem.acquire(timeout=min(cfg['queue_s'], fb)):
                 return self._err(503, 'node_busy')
             try:
+                left = fb - (time.monotonic() - t0)
+                if left < 1:
+                    return self._err(503, 'node_busy')
                 try:
                     with ollama_open(cfg, '/api/chat', {'model': m, 'messages': [], 'stream': False},
-                                     timeout=600) as r:
+                                     timeout=left) as r:
                         r.read(65536)
                 except Upstream as e:
                     return self._err(e.status, e.code)
+                except (socket.timeout, TimeoutError):
+                    return self._err(504, 'ollama_timeout')
+                except OSError:
+                    return self._err(502, 'ollama_reset')
             finally:
                 sem.release()
             return self._json(200, {'loaded': True})

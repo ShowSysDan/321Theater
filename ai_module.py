@@ -228,7 +228,13 @@ def node_settings():
     if env[0].lower() in _NODE_OFF:
         return 'env-off', '', '', ''
     if any(env):
+        # Partly set (e.g. a leftover secret with no URL) is 'env' too: _node
+        # then refuses it and logs CONFIG_INVALID — never a silent fallback.
         return ('env',) + tuple(env)
+    if _d.get('test_mode'):
+        # A TEST_MODE server never joins the shared (production) node: it
+        # uses one only when its OWN .env names it (3.61.1 review).
+        return 'none', '', '', ''
     now = time.monotonic()
     with _NODE_CACHE_LOCK:
         if _NODE_CACHE['val'] is not None and now - _NODE_CACHE['at'] < _NODE_CACHE_S:
@@ -252,7 +258,10 @@ def _node():
     if src in ('none', 'env-off'):
         oc.set_node(None, None, None)
         return None
-    ok, msg = oc.set_node(url, secret, fp)
+    if not url:
+        ok, msg = False, 'AI_NODE_URL is empty but other AI_NODE_* keys are set (partial .env)'
+    else:
+        ok, msg = oc.set_node(url, secret, fp)
     if not ok:
         oc.set_node(None, None, None)
         k = ('n', src, url, hashlib.sha256(secret.encode()).hexdigest(), fp)
@@ -361,8 +370,21 @@ def weekly_slot_limit():
 
 # ── local probe (per process) ─────────────────────────────────────────────────
 
+_PROBE_LOCK = threading.Lock()
+
+
 def probe_refresh():
-    """Scheduler job, every 60 s in EVERY worker (not leader-gated)."""
+    """Scheduler job, every 60 s in EVERY worker (not leader-gated).
+    Single-flight per process: a probe already running answers for both."""
+    if not _PROBE_LOCK.acquire(blocking=False):
+        return local_state()
+    try:
+        return _probe_refresh()
+    finally:
+        _PROBE_LOCK.release()
+
+
+def _probe_refresh():
     try:
         on = enabled()
         m = local_model()
@@ -399,10 +421,19 @@ def _log_transitions(prev, st):
     """Syslog when this server's own Ollama or its AI node stops / starts
     answering, or the model goes missing / comes back (codes only). Each
     worker probes, so a change can be logged once per worker."""
-    if not prev.get('checked') or not st.get('enabled'):
+    if not st.get('enabled'):
         return
+    first = not prev.get('checked') or not prev.get('enabled')
     def _side(name, a, b):
+        if b is None:                       # node removed from the configuration
+            if a:
+                _log().info(f'AI_{name}_REMOVED host={HOST}')
+            return
+        unknown = first or a is None        # no earlier observation of this side
         a, b = a or {}, b or {}
+        if unknown and not b.get('running'):
+            _log().error(f'AI_{name}_DOWN host={HOST} err={(b.get("err") or "unknown")[:40]}')
+            return
         if bool(a.get('running')) != bool(b.get('running')):
             if b.get('running'):
                 _log().info(f'AI_{name}_UP host={HOST} model={b.get("model") or ""} '
@@ -413,9 +444,12 @@ def _log_transitions(prev, st):
             _log().warning(f'AI_{name}_MODEL host={HOST} model={b.get("model") or ""} '
                            f'has_model={1 if b.get("has_model") else 0}')
     try:
-        _side('LOCAL', prev, st)
+        # The local side matters only where Ollama is installed (a node-only
+        # server would log LOCAL_DOWN forever otherwise).
+        if st.get('installed') or prev.get('installed'):
+            _side('LOCAL', prev, st)
         if prev.get('node') is not None or st.get('node') is not None:
-            _side('NODE', prev.get('node'), st.get('node'))
+            _side('NODE', None if first else prev.get('node'), st.get('node'))
     except Exception:
         pass
 
@@ -450,8 +484,16 @@ def heartbeat_state():
            'run': 1 if st.get('running') else 0, 'ver': (st.get('version') or '')[:40],
            'model': (st.get('model') or '')[:200], 'has': 1 if st.get('has_model') else 0,
            'n': len(st.get('models') or []), 'err': (st.get('err') or '')[:40], 'ms': st.get('ms'),
-           'node': 1 if st.get('via_node') else 0, 'ld': 1 if st.get('loaded') else 0}
+           'node': 1 if st.get('via_node') else 0, 'ld': 1 if st.get('loaded') else 0,
+           # local-only (3.61.1); run / has stay "can do AI" for 3.61.0 peers
+           'lrun': 1 if st.get('running') else 0, 'lhas': 1 if st.get('has_model') else 0}
     nd = st.get('node')
+    if nd and nd.get('running'):
+        # Old (3.61.0) peers read only run / has: true when EITHER side can
+        # do the work, so a node-only server still counts as capable there.
+        doc['run'] = 1
+        if nd.get('has_model'):
+            doc['has'] = 1
     if nd:                      # 3.61.1: the node's own state, beside the local one
         doc.update(nrun=1 if nd.get('running') else 0, nhas=1 if nd.get('has_model') else 0,
                    nmodel=(nd.get('model') or '')[:200],
@@ -684,13 +726,19 @@ def claim(infer_ok, pull_ok):
     """Atomically claim one job this process can run, or None."""
     db = _d['get_db']()
     try:
-        if pull_ok:
+        st = local_state()
+        # A pull / load job goes to the side it names (3.61.1): claimed only
+        # by a worker that can reach THAT side right now.
+        reach = (['local'] if st.get('running') else []) + \
+            (['node'] if (st.get('node') or {}).get('running') and _node() else [])
+        if pull_ok and reach:
             db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('ai_pull:' + HOST,))
             row = db.execute(_CLAIM_SQL.format(
-                where="kind='pull_model' AND target_host=%s AND NOT EXISTS ("
+                where="kind='pull_model' AND target_host=%s "
+                      "AND COALESCE(payload_json::jsonb->>'target', 'local') = ANY(%s) AND NOT EXISTS ("
                       "SELECT 1 FROM ai_jobs r WHERE r.status='running' AND r.kind='pull_model' "
                       "AND r.target_host=%s)"),
-                (HOST, _d['instance_id'], model(), _tm(), HOST, HOST)).fetchone()
+                (HOST, _d['instance_id'], model(), _tm(), HOST, reach, HOST)).fetchone()
             db.commit()
             if row:
                 return dict(row)
@@ -848,7 +896,7 @@ def _tx_add(job, step, messages, reply=None, ms=0, error=None):
 # can safely go to this machine's Ollama instead (no double run). Everything
 # OllamaUnavailable is also such an answer (refused / unreachable / pin
 # mismatch / the node's Ollama down / the node busy).
-_NODE_NOT_RUN = ('node_model_not_allowed', 'node_bad_model', 'not_found')
+_NODE_NOT_RUN = ('node_model_not_allowed', 'node_bad_model', 'node_ollama_http_404')
 _FALLBACK_LOG = {'at': 0.0}
 
 
@@ -874,12 +922,16 @@ def _chat(job, step, messages, **kw):
             if i + 1 < len(targets) and _failover_ok(e, base):
                 job['_failovers'] = job.get('_failovers', 0) + 1
                 now = time.monotonic()
-                if now - _FALLBACK_LOG['at'] > 60:      # at most once a minute per worker
+                # Each job's first failover is always logged; repeats at most
+                # once a minute per worker (a long weekly run on a dead node).
+                if job['_failovers'] == 1 or now - _FALLBACK_LOG['at'] > 60:
                     _FALLBACK_LOG['at'] = now
                     _log().warning(f"AI_FAILOVER job={job['id']} from={'node' if oc.is_node(base) else 'local'} "
                                    f"code={re.sub(r'[^a-z0-9_]', '_', e.code)[:40]}")
-                # Re-probe now so the next calls skip the failed target.
-                threading.Thread(target=probe_refresh, daemon=True, name='ai-reprobe').start()
+                # Re-probe now so the next calls skip the failed target (one
+                # at a time — probe_refresh is single-flight).
+                if not _PROBE_LOCK.locked():
+                    threading.Thread(target=probe_refresh, daemon=True, name='ai-reprobe').start()
                 continue
             raise
         _tx_add(job, step + via, messages, raw, (time.monotonic() - t) * 1000)
@@ -937,6 +989,7 @@ _ERR_TEXT = {
     'ollama_unreachable': 'The AI node is up but its Ollama is not answering.',
     'node_unauthorized': 'The AI node refused the request (AI_NODE_SECRET differs, or the clocks are more than a minute apart).',
     'node_model_not_allowed': 'The AI node does not allow this model (NODE_MODELS on the node).',
+    'node_ollama_http_404': 'The AI model is not installed on the AI node.',
 }
 
 
@@ -977,6 +1030,7 @@ def _run_job(job):
                 _finish(job, 'cancelled', stage='Cancelled')
             except Exception:
                 pass
+            _log().info(f"AI_JOB_CANCELLED job={job['id']} kind={job['kind']} host={HOST}")
             return
         msg = _ERR_TEXT.get(code, 'The AI job failed. Try again.')
         # A pull carries no document text, so Ollama's own reason is safe to
@@ -990,7 +1044,8 @@ def _run_job(job):
         except Exception:
             pass
         _log().error(f"AI_JOB_FAILED job={job['id']} kind={job['kind']} host={HOST} err={code} "
-                     f"secs={int(time.monotonic() - t0)}"
+                     f"secs={int(time.monotonic() - t0)} model={used_model(job)}"
+                     f"{' failovers=' + str(job['_failovers']) if job.get('_failovers') else ''}"
                      + (f" ollama={detail[:200]!r}" if detail else ''))
     finally:
         _release_session(job.get('ai_session_id'))
@@ -1614,7 +1669,7 @@ def model_hash(start, end, facts, digests, counts):
         'p': [_WS_SHOW_PROMPT, _WS_WEEK_PROMPT]}, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _reusable_result(db, mhash, exclude_id=None):
+def _reusable_result(db, mhash, exclude_id=None, mdl=None):
     """The newest complete (not partial) weekly result made from the same
     model input, or None."""
     if not mhash:
@@ -1624,7 +1679,7 @@ def _reusable_result(db, mhash, exclude_id=None):
     r = db.execute("SELECT id, result_json FROM ai_jobs WHERE kind=%s AND status='done' "
                    "AND model_hash=%s AND test_mode=%s AND partial=0 AND result_json IS NOT NULL "
                    "AND model=%s AND id <> %s ORDER BY id DESC LIMIT 1",
-                   (WEEKLY, mhash, _tm(), model(), exclude_id or 0)).fetchone()
+                   (WEEKLY, mhash, _tm(), mdl or model(), exclude_id or 0)).fetchone()
     if not r:
         return None
     try:
@@ -1696,6 +1751,9 @@ def _ask(job, messages, validator, deadline, step='AI call'):
     except oc.OllamaError as e:
         if e.code == 'cancelled':
             raise _Cancelled()
+        # Codes only: the step text names the show.
+        _log().warning(f"AI_CALL_FAILED job={job['id']} kind={job['kind']} "
+                       f"code={re.sub(r'[^a-z0-9_]', '_', e.code)[:40]}")
         return None, calls + 1
 
 
@@ -1747,7 +1805,7 @@ def _exec_weekly(job, t0):
         # same week with / without labor): reuse its output, no model call.
         db = _d['get_db']()
         try:
-            src = _reusable_result(db, job.get('model_hash'), job['id'])
+            src = _reusable_result(db, job.get('model_hash'), job['id'], job.get('model') or model())
         finally:
             db.close()
         if src:
@@ -2525,21 +2583,38 @@ def _pull_view():
         name = node_model()
     db = _d['get_db']()
     try:
-        if target == 'local' and host != HOST:   # that server's own model (3.60.0)
-            for sv in servers(db):
-                pm = (sv.get('ai') or {}).get('model') or ''
-                if sv['hostname'] == host and oc.valid_model(pm):
-                    name = pm
+        if target == 'local':
+            # That server's OWN Ollama must be answering (its AI node doesn't
+            # count here), and it pulls its own local model (3.60.0).
+            if host == HOST:
+                running = bool(local_state().get('running'))
+            else:
+                running = False
+                for sv in servers(db):
+                    a = sv.get('ai') or {}
+                    if sv['hostname'] != host or not sv['fresh']:
+                        continue
+                    running = bool(a.get('lrun') if 'lrun' in a else a.get('run'))
+                    pm = a.get('model') or ''
+                    if oc.valid_model(pm):
+                        name = pm
                     break
-        if target == 'local' and not any_capable(db, KIND_PULL, target_host=host):
-            return jsonify({'success': False,
-                            'error': 'Ollama is not running on that server.'}), 409
-        r = db.execute("SELECT id FROM ai_jobs WHERE kind='pull_model' AND target_host=%s "
-                       "AND test_mode=%s AND status IN ('queued', 'running') LIMIT 1",
+            if not running:
+                return jsonify({'success': False,
+                                'error': 'Ollama is not running on that server.'}), 409
+        r = db.execute("SELECT id, payload_json FROM ai_jobs WHERE kind='pull_model' AND target_host=%s "
+                       "AND test_mode=%s AND status IN ('queued', 'running') ORDER BY id LIMIT 1",
                        (host, _tm())).fetchone()
         if r:
             db.commit()
-            return jsonify({'success': True, 'job_id': r['id'], 'existing': True})
+            try:
+                pl = json.loads(r['payload_json'] or '{}') or {}
+            except ValueError:
+                pl = {}
+            if (pl.get('target') or 'local') == target and (pl.get('action') or 'pull') == action:
+                return jsonify({'success': True, 'job_id': r['id'], 'existing': True})
+            return jsonify({'success': False, 'error': 'Another model download or load is already '
+                                                       'running for that server — try again when it finishes.'}), 409
         jid = enqueue(db, KIND_PULL, requested_by=session.get('user_id'), target_host=host,
                       model_name=name, payload={'target': target, 'action': action},
                       stage=f"{'Waiting to load' if action == 'load' else 'Waiting'} on "

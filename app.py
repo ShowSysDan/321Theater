@@ -17505,6 +17505,15 @@ def test_ai_node():
     sec = data.get('ai_node_secret') if isinstance(data.get('ai_node_secret'), str) else ''
     m = data.get('ai_node_model') if isinstance(data.get('ai_node_model'), str) else ''
     if not sec.strip():
+        # The SAVED secret goes only to the SAVED node: a blank secret is
+        # allowed only when the URL and fingerprint are the saved ones.
+        ok_u, _mu, norm = ollama_client.validate_node_url(url)
+        saved_url = get_app_setting('ai_node_url', '')
+        saved_fp = get_app_setting('ai_node_cert_sha256', '')
+        if not (ok_u and saved_url and norm == saved_url and saved_fp
+                and ollama_client.normalize_fingerprint(fp) == saved_fp):
+            return jsonify({'success': False, 'message': 'Type the secret to test a node other than '
+                                                         'the saved one (URL or fingerprint changed).'})
         sec = get_app_setting('ai_node_secret', '')
     m = m.strip() or ai_module.local_model()
     if not ollama_client.valid_model(m):

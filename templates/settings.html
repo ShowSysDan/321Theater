@@ -5832,6 +5832,7 @@ function aiNodeRender(d) {
   };
   const pullBtn = document.getElementById('ai-node-pull-btn'), loadBtn = document.getElementById('ai-node-load-btn');
   pullBtn.style.display = 'none'; loadBtn.style.display = 'none';
+  if (n.base && !(d.local || {}).enabled) { add(null, 'AI is turned off — the node is not checked.'); return; }
   if (!n.base) {
     add(null, n.source === 'env-off' ? 'Not used on this server.' : 'No AI node configured' + (n.source === 'settings' ? ' (settings incomplete or invalid — see the server log: CONFIG_INVALID key=AI_NODE)' : '') + '.');
     return;
@@ -5846,7 +5847,7 @@ function aiNodeRender(d) {
                                   : 'Not loaded in memory — the first job will wait while it loads');
   }
   if (!n.has_model) { pullBtn.style.display = ''; pullBtn.disabled = busy; pullBtn.textContent = busy ? 'Working…' : 'Pull on AI node'; }
-  else if (!n.loaded) { loadBtn.style.display = ''; loadBtn.disabled = busy; loadBtn.textContent = busy ? 'Working…' : 'Load now'; }
+  else if (n.loaded === false) { loadBtn.style.display = ''; loadBtn.disabled = busy; loadBtn.textContent = busy ? 'Working…' : 'Load now'; }
 }
 
 async function loadAiStatus() {
@@ -5871,8 +5872,10 @@ async function loadAiStatus() {
   (d.servers || []).forEach(s => {
     if (s.is_self) return;
     const a = s.ai || {};
-    rows.push({hostname: s.hostname || s.ip, self: false, installed: !!a.inst, running: !!a.run, version: a.ver || '',
-               has: !!a.has, model: a.model || d.model, ago: s.checked_ago_s, enabled: !!a.en, fresh: s.fresh, noinfo: !s.ai,
+    // 3.61.1 peers publish their LOCAL state as lrun / lhas (run / has = "can do AI").
+    const lrun = ('lrun' in a) ? !!a.lrun : !!a.run, lhas = ('lhas' in a) ? !!a.lhas : !!a.has;
+    rows.push({hostname: s.hostname || s.ip, self: false, installed: !!a.inst, running: lrun, version: a.ver || '',
+               has: lhas, model: a.model || d.model, ago: s.checked_ago_s, enabled: !!a.en, fresh: s.fresh, noinfo: !s.ai,
                node: !!a.node, nrun: !!a.nrun, nhas: !!a.nhas, nld: !!a.nld, nerr: a.nerr || '', nmodel: a.nmodel || '',
                err: a.err || ''});
   });
@@ -5894,7 +5897,7 @@ async function loadAiStatus() {
     // Each server reports its own model (3.60.0: OLLAMA_MODEL in .env can differ).
     _aiCell(tr, r.running ? (r.has ? r.model + ' ✓ Ready' : r.model + ' missing') : '—', r.running ? (r.has ? 'ai-yes' : 'ai-no') : '');
     // 3.61.1: the AI node as THIS server sees it (fallback = the local column).
-    if (!r.node) _aiCell(tr, '—', 'text-dim');
+    if (!r.node || !r.enabled) _aiCell(tr, '—', 'text-dim');
     else if (!r.nrun) _aiCell(tr, 'Down' + (r.nerr ? ' (' + r.nerr + ')' : ''), 'ai-no');
     else _aiCell(tr, r.nhas ? r.nmodel + ' ✓ ' + (r.nld ? 'Loaded' : 'Ready') : r.nmodel + ' missing', r.nhas ? 'ai-yes' : 'ai-no');
     _aiCell(tr, _aiAgo(r.ago) + (r.fresh ? '' : ' (stale)'), 'text-dim');
