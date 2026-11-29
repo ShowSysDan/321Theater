@@ -54,10 +54,14 @@ _INSTALL_PATHS = ('/usr/local/bin/ollama', '/usr/bin/ollama', '/bin/ollama')
 
 
 class OllamaError(Exception):
-    """A failure with a short, content-free code ('http_500', 'bad_json'…)."""
-    def __init__(self, code):
+    """A failure with a short, content-free code ('http_500', 'bad_json'…).
+    `detail` = Ollama's own error text when it sent one (printable, ≤ 300
+    chars). Callers show it only where it can't carry document text (model
+    pulls — e.g. "pull model manifest: file does not exist")."""
+    def __init__(self, code, detail=''):
         super().__init__(code)
         self.code = code
+        self.detail = re.sub(r'[^\x20-\x7e]', ' ', str(detail or ''))[:300].strip()
 
 
 class OllamaUnavailable(OllamaError):
@@ -433,7 +437,7 @@ def _iter_lines(resp, deadline, max_bytes, should_cancel=None):
         if not isinstance(obj, dict):
             raise OllamaError('bad_stream')
         if obj.get('error'):
-            raise OllamaError('ollama_error')
+            raise OllamaError('ollama_error', obj.get('error'))
         yield obj
 
 
