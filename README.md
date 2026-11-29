@@ -26,7 +26,7 @@ This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
 > - Always commit the version bump in the same commit as the feature/fix
 
 Version history:
-- `3.61.1` — **Pre-deployment review of the AI node, the AI job queue and server config: security fixes, and new `.env` settings are added for you without overwriting anything.** **AI node (GPU box):** (1) `NODE_ALLOW_IPS` is now REQUIRED: the node refuses to start while it is empty (before, any LAN host could open 32 idle connections, without the secret, and lock every app server out of AI). (2) A connection must present a valid signature within 15 s of connecting, or it is cut (a client trickling one byte at a time used to hold a slot indefinitely), and one address may hold at most 8 of the 32 connections. Refusals and connection errors are logged at most once a minute per address, so a flood cannot flood the journal. (3) A chat call waits for a free model slot and for the first byte no longer than the app server itself waits (sent in the signed request body), so a call the app gave up on no longer holds the GPU for up to 15 minutes while the app counts that capacity as free. (4) An answer cut off mid-stream is now an error ("The AI answer was cut off before it finished") instead of being accepted as complete. (5) Malformed signature headers or deeply nested JSON get a clean 401/400 instead of an internal error; the logged request path has control characters replaced; `AI_NODE_URL` with port 0 is refused. (6) The systemd unit gains a system-call filter and more sandboxing (`SystemCallFilter=@system-service`, `RestrictNamespaces`, `ProtectProc=invisible`, `ProtectClock`, `UMask=0077`, `TasksMax`…). (7) `ai_node/install.sh` prints `AI_NODE_SECRET` only when it creates it (or with `--show-secret`), so updates don't leave it in terminal scrollback. **AI job queue (app servers):** (8) AI Extract no longer parses uploaded documents inside the web worker: it uses the same limited child process as Projects file previews (CPU / memory / time limits, no app secrets in its environment), caps uploads at 25 MB, refuses read-only accounts (their suggestions could not be saved anyway) and no longer returns raw parser error text. A hostile PDF or a zip-bomb spreadsheet could previously pin or crash a web worker. (9) Model output that trips the weekly summary's validators (e.g. a huge number or deeply nested JSON, which prompt injection through notes could produce) is treated as an unusable answer (retry, then fallback) instead of failing the whole weekly run. (10) A job re-queued after its server stopped now runs on the NEW server's model (per-server models, 3.60.0) instead of failing with "model not installed"; recovery waits 6 minutes of silence (was 4) so a slow-starting AI Extract is never taken over while still running. (11) A test server's hourly AI housekeeping now only touches its own (test) jobs and slots; before it could trim or evict production's AI results on a shared database. (12) Model pulls tolerate up to 5 minutes of silence from Ollama while it verifies a large download. **Projects:** (13) Saving a note containing a large table (thousands of cells) took seconds per autosave while holding the project lock — the text step was quadratic; it is now linear (80k empty cells: ~10 s → 0.3 s). (14) Caching an Office preview takes the project lock first like every other write, so it can no longer deadlock with a file purge or project delete. (15) An Office preview requested while every converter was busy now says "being prepared" and retries, instead of showing "No preview available" for that file for 10 minutes. (16) Archiving a file with many versions compresses faster (gzip level 6), so it holds the project lock for less time. (17) "Due soon" / "Overdue" notices are withdrawn when a task's due date changes. (18) The sidebar's "All matches in my projects" link carries the search words in the URL fragment, so they never reach the server log. (19) Making a show from a task respects the 500-linked-shows limit. (20) My Work dates always use English month names. **Server config:** New `.env` settings are added for you, never overwriting what is there. `python3 app_config.py --add-missing` (add `--dry-run` to preview) appends every setting documented in `.env.example` that your `.env` doesn't mention yet (set or commented out), with its explanation, all COMMENTED OUT, so nothing about how the server runs changes. The file is backed up first (`.env.bak-<time>`, chmod 600) and then only appended to: owner, permissions and every existing line stay byte-for-byte as they were; a key you commented out on purpose is never re-added; running it twice adds nothing. `install.sh` now runs it. `ai_node/install.sh` does the same for an existing `/etc/321ai-node/node.env` against `node.env.example`. `python3 app_config.py` now also lists `OLLAMA_URL`, `OLLAMA_MODEL` and the `AI_NODE_*` keys (secret masked) and warns when only some of the three `AI_NODE_*` keys are set (the app ignores the node until all three are). Redeploy: **main app** on every server (`git pull && sudo systemctl restart 321theater`, then `sudo -u <service user> venv/bin/python app_config.py --add-missing` or re-run `sudo bash install.sh`); **AI node** (`cd /opt/321ai-node-src && git pull && sudo bash ai_node/install.sh`) — set `NODE_ALLOW_IPS` in `/etc/321ai-node/node.env` FIRST, or the node will not start. Ship the node and the app servers together (the app now sends its first-byte budget to the node; an old node ignores it, an old app just gets the node's 15-minute cap).
+- `3.61.1` — **Pre-deployment review of the AI node, the AI job queue and server config: security fixes, and new `.env` settings are added for you without overwriting anything.** **AI node (GPU box):** (1) `NODE_ALLOW_IPS` is now REQUIRED: the node refuses to start while it is empty (before, any LAN host could open 32 idle connections, without the secret, and lock every app server out of AI). (2) A connection must present a valid signature within 15 s of connecting, or it is cut (a client trickling one byte at a time used to hold a slot indefinitely), and one address may hold at most 8 of the 32 connections. Refusals and connection errors are logged at most once a minute per address, so a flood cannot flood the journal. (3) A chat call waits for a free model slot and for the first byte no longer than the app server itself waits (sent in the signed request body), so a call the app gave up on no longer holds the GPU for up to 15 minutes while the app counts that capacity as free. (4) An answer cut off mid-stream is now an error ("The AI answer was cut off before it finished") instead of being accepted as complete. (5) Malformed signature headers or deeply nested JSON get a clean 401/400 instead of an internal error; the logged request path has control characters replaced; `AI_NODE_URL` with port 0 is refused. (6) The systemd unit gains a system-call filter and more sandboxing (`SystemCallFilter=@system-service`, `RestrictNamespaces`, `ProtectProc=invisible`, `ProtectClock`, `UMask=0077`, `TasksMax`…). (7) `ai_node/install.sh` prints `AI_NODE_SECRET` only when it creates it (or with `--show-secret`), so updates don't leave it in terminal scrollback. **AI job queue (app servers):** (8) AI Extract no longer parses uploaded documents inside the web worker: it uses the same limited child process as Projects file previews (CPU / memory / time limits, no app secrets in its environment), caps uploads at 25 MB, refuses read-only accounts (their suggestions could not be saved anyway) and no longer returns raw parser error text. A hostile PDF or a zip-bomb spreadsheet could previously pin or crash a web worker. (9) Model output that trips the weekly summary's validators (e.g. a huge number or deeply nested JSON, which prompt injection through notes could produce) is treated as an unusable answer (retry, then fallback) instead of failing the whole weekly run. (10) A job re-queued after its server stopped now runs on the NEW server's model (per-server models, 3.60.0) instead of failing with "model not installed"; recovery waits 6 minutes of silence (was 4) so a slow-starting AI Extract is never taken over while still running. (11) A test server's hourly AI housekeeping now only touches its own (test) jobs and slots; before it could trim or evict production's AI results on a shared database. (12) Model pulls tolerate up to 5 minutes of silence from Ollama while it verifies a large download. **Projects:** (13) Saving a note containing a large table (thousands of cells) took seconds per autosave while holding the project lock — the text step was quadratic; it is now linear (80k empty cells: ~10 s → 0.3 s). (14) Caching an Office preview takes the project lock first like every other write, so it can no longer deadlock with a file purge or project delete. (15) An Office preview requested while every converter was busy now says "being prepared" and retries, instead of showing "No preview available" for that file for 10 minutes. (16) Archiving a file with many versions compresses faster (gzip level 6), so it holds the project lock for less time. (17) "Due soon" / "Overdue" notices are withdrawn when a task's due date changes. (18) The sidebar's "All matches in my projects" link carries the search words in the URL fragment, so they never reach the server log. (19) Making a show from a task respects the 500-linked-shows limit. (20) My Work dates always use English month names. **Installer:** (21) `install.sh`'s closing message gave the default login as `admin / admin`; a fresh install actually seeds `admin / admin123` (forced change at first sign-in). **Documentation:** a full README audit (65 confirmed gaps) brought the admin guide up to date: the AI section (per-server model, AI node, concurrency, AI History, test servers, what users see when AI can't run), the weekly summary, a new AI Node section and a revised `ai_node/README.md` (error table, secret / certificate rotation, clock sync), the Projects guide, System Requirements, Installation / Updating, a new Deployment Targets section, a complete `.env` key reference, Test Server and Load-Balancer notes, Cross-Server Sign-In, Settings at a Glance for the 3.57.0 menu, Feature Modules, Reports, Clone a Show, Show Readiness, About, the Inbox, and the Table of Contents. **Server config:** New `.env` settings are added for you, never overwriting what is there. `python3 app_config.py --add-missing` (add `--dry-run` to preview) appends every setting documented in `.env.example` that your `.env` doesn't mention yet (set or commented out), with its explanation, all COMMENTED OUT, so nothing about how the server runs changes. The file is backed up first (`.env.bak-<time>`, chmod 600) and then only appended to: owner, permissions and every existing line stay byte-for-byte as they were; a key you commented out on purpose is never re-added; running it twice adds nothing. `install.sh` now runs it. `ai_node/install.sh` does the same for an existing `/etc/321ai-node/node.env` against `node.env.example`. `python3 app_config.py` now also lists `OLLAMA_URL`, `OLLAMA_MODEL` and the `AI_NODE_*` keys (secret masked) and warns when only some of the three `AI_NODE_*` keys are set (the app ignores the node until all three are). Redeploy: **main app** on every server (`git pull && sudo systemctl restart 321theater`, then `sudo -u <service user> venv/bin/python app_config.py --add-missing` or re-run `sudo bash install.sh`); **AI node** (`cd /opt/321ai-node-src && git pull && sudo bash ai_node/install.sh`) — set `NODE_ALLOW_IPS` in `/etc/321ai-node/node.env` FIRST, or the node will not start. Ship the node and the app servers together (the app now sends its first-byte budget to the node; an old node ignores it, an old app just gets the node's 15-minute cap).
 - `3.61.0` — **AI node: one GPU box runs the AI for every app server, with no database access.** A new, separate program (`ai_node/`, standard-library Python, its own install script and systemd unit) runs on a dedicated AI box in front of that box's Ollama, which stays on 127.0.0.1. App servers whose `.env` sets `AI_NODE_URL`, `AI_NODE_SECRET` and `AI_NODE_CERT_SHA256` send their AI calls there instead of to a local Ollama. They still do all the database work: claim jobs from the queue, build the prompt and store the results. The node gets only the model call and keeps nothing. It has no database login, no S3 keys and no app code. Security on the LAN, without the gateway or WireGuard: HTTPS with a self-signed certificate that the app servers pin by fingerprint (checked before anything is sent); every request signed with a shared secret (±60 s window, each request usable once); an allow-list of app server IPs; only four routes (version, model list, chat, pull: Ollama's delete / create / copy are unreachable); chat requests rebuilt from an allow-list; pulls only for models listed in `NODE_MODELS`; and no prompt or answer text in the node's log. Settings → AI → Servers shows a server "via AI node", **Test this server** tests the node end to end, and clear messages name the cause when it fails (certificate mismatch, wrong secret or clock skew, model not allowed, the node's Ollama down, the node busy). `AI_NODE_SECRET` is kept out of the environment of child processes (LibreOffice, the Prism bridge). The queue, AI slots, recovery, AI History, privacy rules and test/production separation are unchanged. Setup: `ai_node/README.md`. Redeploy: **main app** on every server (`cd <app dir> && git pull && sudo systemctl restart 321theater`), then add the three `AI_NODE_*` lines to the `.env` of each server that should use the node and restart it. **AI node** (new, on the AI box): `sudo bash ai_node/install.sh --with-ollama` (see its README). The gateway does not change.
 - `3.60.0` — **Each server can run its own AI model; weekly summary review fixes.** (1) **Per-server model.** New `.env` key `OLLAMA_MODEL` sets the model for that server only, overriding the model in Settings → AI (which now says "all servers, unless overridden" and suggests sizes: `llama3.2` small and fast, `llama3.1:8b` / `qwen2.5:14b` better summaries). So a small test box can keep `llama3.2` while production runs a larger model, even on a shared database. Each server runs the AI jobs it picks up on its own model, and the job and its PDF record which model wrote it. A finished summary is reused only by a server running the same model. The Servers table shows each server's own model, **Pull model** pulls that server's model, and **Test this server** tests the `.env` model when one is set. An invalid name in `.env` is ignored (logged `CONFIG_INVALID key=OLLAMA_MODEL`). To switch production to a larger model: `ollama pull llama3.1:8b` on each AI server (or **Pull model**), then set the model in Settings → AI, or `OLLAMA_MODEL=` in that server's `.env` plus a restart. (2) **Weekly summary fixes from review of 3.59.0.** A show that had notes but whose own AI summary failed (timeout, unusable answer) is again passed to the weekly step, using the first line of its notes. In 3.59.0 it was dropped and counted as "no notes". Facts the weekly step now sees (dates, performance count, peak sound level) are part of the reuse check, so a summary isn't reused once those change. The AI is also told that "7:30 PM" is a time (not a production manager) and that "2 toms" is a count (not a drum size). Summaries made by 3.59.0 are not reused; Regenerate. Redeploy: **main app** on every server (`cd <app dir> && git pull && sudo systemctl restart 321theater`; add `OLLAMA_MODEL=` to a server's `.env` first if it should differ). The gateway does not change.
 - `3.59.0` — **Weekly AI summary: clearer, more specific, more analysis.** (1) **Descriptive file name.** The PDF now opens at `/reports/weekly-summary/<id>/Weekly-Post-Show-Summary_2026-11-06_to_2026-11-12.pdf` (plus `_with-labor` when it carries labor $), so saving it from the browser keeps that name instead of `3.pdf`; the e-mail attachment uses the same name. Old `/reports/weekly-summary/<id>.pdf` links still work. (2) **The AI now knows it is reading a performing-arts venue's notes.** Its instructions carry the production shorthand it meets (kick / snare = drum sizes, backline, FOH, monitors, IEM, LX, SM / PM / TD, A1, load-in, hold, house, rider, re-advance) and tell it to keep the specifics a note gives and spell out the shorthand: a note like "Used a 22 kick instead of an 18" should come back as "Used a 22-inch kick drum instead of the 18-inch", not "Used a 22". Initials it can't expand (such as "TP") are kept as written rather than guessed, and follow-ups must say what is to be done and what it is about ("TP to find out why the video playback had no audio", not "TP looking into why"). (3) **Clearer severity.** The tile reads "Issues high / med / low" and the Issues list has a High / Medium / Low colour legend; the AI is told what each means (high = safety, damage, a stopped or held show, client complaint; medium = it affected the performance, audience or schedule or needed a workaround; low = minor, no audience impact). (4) **More analysis.** Two new sections, **Patterns & trends** (problems or trends repeated across shows, venues or gear) and **Recommendations** (concrete actions grounded in that week's notes), a longer summary, room for more issues and follow-ups, and repeated items merged into one. The weekly step now sees only the shows that had notes, with each show's venue, performance count and peak sound level, so "no notes recorded" is no longer reported as the week's highlight; a new **Shows with notes** tile shows that coverage instead, and "No post-show notes" rows are greyed. The weekly e-mail adds the Patterns and Recommendations lists. (5) The "AI-assisted draft" line at the top of the PDF is gone. Summaries made before this version still open (without the new sections); **Regenerate** one to get them, since the AI instructions changed a new run doesn't reuse old output. Better results still depend on the model: a small model such as llama3.2 (3B) follows these instructions far less reliably than an 8B+ model. Redeploy: **main app** on every server that runs AI (`cd <app dir> && git pull && sudo systemctl restart 321theater`). The gateway does not change.
@@ -311,22 +311,29 @@ Version history:
 | Component | Minimum |
 |-----------|---------|
 | Python | 3.9+ (3.11 recommended) |
-| OS | Linux (systemd) |
+| OS | Linux with systemd. `install.sh` assumes a **Debian-family** system (Debian / Ubuntu, `apt-get`) for everything it does as root; elsewhere it still builds the venv and the database, and you install the system packages yourself |
 | RAM | 512 MB |
 | Disk | 1 GB (for database and backups) |
 | Network | LAN access for crew devices |
-| Database | PostgreSQL 13+ (required) + `pg_dump` on the app server for backups |
+| Database | PostgreSQL 13+ (required) + `pg_dump` on the app server for backups (Debian package `postgresql-client-<version>`; keep it no older than the database server, or backups fail) |
+| LibreOffice | Recommended (`libreoffice-core`, `-writer`, `-calc`, `-impress`): turns Word / Excel / PowerPoint / RTF uploads into PDF pages for the advance PDF and document previews. `sudo bash install.sh` installs and updates it. Without it, Office files are listed as "not embedded" instead of converted |
+| Pango | Required by WeasyPrint to lay out every PDF (see below) |
+| `prlimit` (util-linux) | Recommended: caps the CPU time of LibreOffice conversions |
+| git | Optional: only for Settings → **Updates** (in-app updates) |
 | Node.js | 18+ (optional — only for the Prism FM integration, see `prism_bridge/README.md`) |
+| Ollama | Optional: local AI for AI Extract and the weekly post-show summary. `sudo bash install.sh --with-ollama` installs it bound to 127.0.0.1; or use a separate AI node (`ai_node/README.md`) |
 
-Python packages installed automatically: Flask, Werkzeug, gunicorn, WeasyPrint (PDF generation), APScheduler (backups), flask-limiter (login rate limiting), qrcode[pil] + Pillow (WiFi QR codes), dnspython (direct MX email delivery), pdfplumber + python-docx + openpyxl + xlrd + striprtf (document import/AI extraction), psycopg2-binary (PostgreSQL driver).
+Python packages installed automatically into the venv (from `requirements.txt`): Flask + Werkzeug (web framework), gunicorn (the web server the service runs), WeasyPrint (PDF generation), APScheduler (background jobs: backups, e-mails), flask-limiter (sign-in rate limiting), qrcode[pil] + Pillow (QR codes, photos, logos), psycopg2-binary (PostgreSQL driver), pdfplumber + PyMuPDF + pdfrw (reading and merging PDFs), python-docx + openpyxl + xlrd + striprtf (Word / Excel / RTF import and AI Extract), extract-msg (Outlook `.msg` e-mail files), dnspython (Direct Send MX lookups), boto3 (S3 / SeaweedFS file storage).
+
+Settings → **About** shows, per server, every package in `requirements.txt` checked against the venv (**Missing** / **Too old**) and each system program above with its Debian package version and any pending update. When a required Python package is missing or too old, or a required program such as `pg_dump` is missing, admins see a red banner on every page saying to run `sudo bash install.sh`.
 
 ### WeasyPrint system dependencies (Ubuntu/Debian)
+
+`install.sh` does not install these:
 
 ```bash
 sudo apt install libpango-1.0-0 libpangoft2-1.0-0 libffi-dev libcairo2
 ```
-
----
 
 ## Installation
 
@@ -342,11 +349,34 @@ cp .env.example .env && chmod 600 .env && nano .env
 # Full install with systemd service (recommended):
 sudo ./install.sh
 
+# Also install Ollama (local AI) on THIS server, bound to 127.0.0.1:
+sudo ./install.sh --with-ollama
+
 # Without root (manual start only):
 ./install.sh
 ```
 
-The installer: creates a Python venv, installs dependencies, initialises/migrates the PostgreSQL database configured in `.env` (`python3 init_db.py`: idempotent, seeds defaults only on a fresh install), creates backup directories, writes a systemd service unit (`321theater`) that loads `.env`, generates a SECRET_KEY, and starts the service. PostgreSQL setup: see [Database Configuration](#database-configuration).
+The installer is safe to re-run (it is also the update script). Every run:
+
+- checks for Python 3.9+, creates the Python venv (`venv/`) if it is missing, upgrades pip and installs `requirements.txt`;
+- creates the backup directories (`backups/hourly`, `backups/daily`, owner-only);
+- initialises / migrates the PostgreSQL database configured in `.env` (`python3 init_db.py`: idempotent, seeds defaults only on a fresh install), and stops with an error if `PG_*` is not configured;
+- warns if a legacy `db_config.ini` is still present (see [Porting from db_config.ini](#porting-from-db_configini)).
+
+**Run as root (`sudo`)** it also:
+
+- writes the systemd unit `321theater` (runs as the user who invoked `sudo`, loads `.env` via `EnvironmentFile=`, starts through `start.sh` so the port is read from the database on every restart), a sudoers entry that lets that user run `systemctl restart 321theater` (meant for the restart after a port change in Settings), enables and (re)starts the service;
+- generates a `SECRET_KEY` in `.env` if it has none, and sets `.env` to `chmod 600`, owned by the service user;
+- runs `app_config.py --add-missing`: appends every setting documented in `.env.example` that your `.env` doesn't mention yet, **all commented out**, after a `.env.bak-<time>` backup. Nothing already in `.env` is changed (see [Server Config (.env)](#server-config-env));
+- appends commented-out stubs for the gateway keys (`GATEWAY_SHARED_SECRET`, `GATEWAY_PEER_IPS`, `TRUSTED_PROXY_IPS`) and `TEST_MODE` if `.env` doesn't mention them.
+
+**System-wide changes (root; LibreOffice and the automatic updates need a Debian-family system with `apt-get`)** — these affect the whole server, not just the app:
+
+- **LibreOffice:** installs `libreoffice-core`, `-writer`, `-calc` and `-impress` (no recommends) when `libreoffice-writer` is not installed, then brings the installed LibreOffice packages up to date (`apt-get update` + `apt-get install --only-upgrade`), because it converts files users upload.
+- **Automatic security updates:** installs `unattended-upgrades` and enables the `apt-daily` / `apt-daily-upgrade` timers. It writes `/etc/apt/apt.conf.d/20auto-upgrades` (daily package lists + unattended upgrade) **only when that file did not exist before the script ran**, so an admin's own configuration is kept. This switches on Debian's default policy: daily security updates for every package on the server, run by the system, not the app. Settings → **About** shows whether it is on and when it last ran.
+- **`--with-ollama` (optional; needs root and systemd):** downloads and runs Ollama's official installer (unless Ollama is already installed), adds ONE systemd drop-in of its own (`/etc/systemd/system/ollama.service.d/50-321theater-localhost.conf`, `OLLAMA_HOST=127.0.0.1:11434`), starts Ollama, and warns if Ollama's effective address or the socket it listens on is anything other than loopback (Ollama has no password). It never edits your own drop-ins. Then pull the model from Settings → **AI** (**Pull model**) or with `ollama pull <model>`.
+
+Without root, the script builds the venv and the database only; it prints how to start the app by hand and skips the service, the `.env` updates and every system-wide step (it warns that automatic security updates were not checked). The WeasyPrint system libraries and the PostgreSQL client (`pg_dump`) are never installed by the script (see [System Requirements](#system-requirements)). PostgreSQL setup: see [Database Configuration](#database-configuration).
 
 After installation the app is available at `http://<server-ip>:<port>` (default port **5400**).
 
@@ -359,9 +389,48 @@ sudo systemctl restart 321theater
 
 ### Updating
 
-Re-run `./install.sh` (or `sudo ./install.sh`), or just `git pull && sudo systemctl restart 321theater`. Schema migrations apply automatically on startup — no data is lost.
+Schema migrations apply automatically on startup — no data is lost, and there is no separate migrate step. Most releases need only a pull and a restart:
 
----
+```bash
+cd /opt/321theater          # the app directory
+git pull && sudo systemctl restart 321theater
+```
+
+Re-run the installer instead (`sudo bash install.sh`, which also restarts the service) when:
+
+- the release notes say so — a new Python package in `requirements.txt` or a new system package (for example `extract-msg` in 3.49.0, LibreOffice updates in 3.50.0);
+- admins see the red **"This server is missing something 321Theater needs … Run `sudo bash install.sh` on this server"** banner after a restart. Each worker checks its Python packages and required programs at start (syslog `STARTUP_DEPS`, plus a `STARTUP_DEPS_MISSING` warning naming what is missing), and Settings → **About** lists what is missing or too old.
+
+**New `.env` settings.** A plain `git pull` + restart never touches `.env`, so settings added by a newer release (for example `CLUSTER_SELF_URL`, `OLLAMA_MODEL`, `AI_NODE_*`) don't appear in it. `sudo bash install.sh` adds them for you; or run the same step on its own, as the service user (or with sudo), from the app directory:
+
+```bash
+sudo -u <service user> venv/bin/python app_config.py --add-missing --dry-run   # preview, writes nothing
+sudo -u <service user> venv/bin/python app_config.py --add-missing             # append them
+```
+
+It appends every key documented in `.env.example` that `.env` doesn't mention yet (set or commented out), each with its explanation and **commented out**, so how the server runs doesn't change until you uncomment and restart. The file is backed up first (`.env.bak-<YYYYmmdd-HHMMSS>`, chmod 600) and then only appended to: owner, permissions and every existing line stay as they were. A key you commented out on purpose is never re-added, and running it twice adds nothing.
+
+Several servers, the VPS gateway or an AI node: see [Deployment Targets](#deployment-targets) for which machines a change needs.
+
+## Deployment Targets
+
+321Theater ships to up to **three kinds of machine**, and a change often only affects one of them. Each release's Version history entry ends with which ones need redeploying.
+
+| Target | What belongs to it | Redeploy |
+|---|---|---|
+| **Main app** — every internal app server (e.g. `10.201.2.101`) | `app.py` and the other Python modules at the top level (`init_db.py`, `db_adapter.py`, `app_config.py`, `ai_module.py`, `prism_*`, …), `templates/`, `static/`, `start.sh`, `install.sh`, and that server's `.env` | `cd <app dir> && git pull && sudo systemctl restart 321theater` (or `sudo bash install.sh`, see [Updating](#updating)). Repeat on every server. Schema migrations apply on startup; no manual `init_db --migrate` |
+| **VPS gateway** — the public box | Everything under `gateway/` (`gateway_app.py`, its templates / static, `Caddyfile.example`, `321gateway.service`, `install.sh`, `gateway.env.example`) and the VPS's `/etc/321gateway/gateway.env` | `cd /opt/321gateway-src && git pull && sudo bash gateway/install.sh` — add `--rewrite-caddy` only when the `GATE_APP_INTERNAL_URLS` server list changed. Setup: `gateway/README.md` |
+| **AI node** — the GPU box (3.61.0, optional) | Everything under `ai_node/` and the node's `/etc/321ai-node/node.env` | `cd /opt/321ai-node-src && sudo git pull && sudo bash ai_node/install.sh` (never overwrites `node.env` or the certificate, only appends settings it doesn't mention yet, commented out; prints the secret only when it creates it, or with `--show-secret`). `NODE_ALLOW_IPS` must be set in `node.env` or the node won't start. Setup: `ai_node/README.md` |
+
+A docs-only change needs no redeploy.
+
+**Values that must match across machines:**
+
+- `GATEWAY_SHARED_SECRET` in every app server's `.env` **==** `GATE_SHARED_SECRET` in the VPS's `gateway.env`. `GATEWAY_COOKIE_NAME` (app, default `__Host-321gate`) must equal the gateway's `GATE_COOKIE_NAME` (same default).
+- `AI_NODE_SECRET` in each app server's `.env` **==** the node's `NODE_SECRET`, and `AI_NODE_CERT_SHA256` = the node certificate's fingerprint (`ai_node/install.sh` prints all three `AI_NODE_*` lines). To rotate the secret, change both and restart both; a new certificate needs the new fingerprint on every app server.
+- Every app server's IP in the node's `NODE_ALLOW_IPS`.
+
+**Ship together:** a change that spans the app's internal gateway OTP API *and* the gateway client must go to every app server and the VPS together. A change to the AI node's request signing or routes must go to the node and every app server together.
 
 ## First Login
 
@@ -406,6 +475,8 @@ Default credentials: **admin / admin123**
 **My Shows** (`/my-shows`, in the sidebar) is the same board narrowed to the *active* shows where you are the **Production Manager** on the Advance Sheet or the covering **Day PM** on any labor day. It matches on the contact linked to your user account (see [Contacts ↔ Users](#contacts--users)), or your display name when no contact is linked; if a show you run is missing, check the PM name on its Advance Sheet. Happening Today lists only your shows, and there is no Archived tab or New Show button.
 
 **Archived shows** (`/shows/archived`, the board's **Archived** tab) lists every archived show, newest first, with its own search (show name, venue, Arts Group), date range and venue pills. **View** opens the show (marked ARCHIVED); **Restore** (staff and admins) puts it back on the board and restarts its archive clock; admins can also **Delete** a show permanently, with everything on it (it asks first).
+
+**My Work:** people who have [Projects](#projects) access see the sidebar item as **My Work** instead of *My Shows*. It is the same board with two lists added under it: **My projects** (the projects you are on, not archived, with **All projects →**) and **My tasks** (open tasks assigned to you, overdue first; click one to open it in its project). For everyone else the page is unchanged.
 
 ### Search & Tags
 
@@ -690,6 +761,38 @@ A discussion thread on each show (the **Comments** tab, with a count badge), old
 - Admins can edit or delete any comment, see deleted comments (struck through, with who deleted them) and **Restore** them, and open a comment's edit **History** to put an earlier version back.
 - When a user account is deleted, their comments stay, under the name they had.
 
+### Inbox: Messages, Reminders & Mentions
+
+The **inbox** is the envelope button at the bottom right of every page (on the mobile site, the **Inbox** tab in the bottom bar); the bell in the sidebar footer opens it too. Its badge counts unread messages, due reminders and unread notifications. It has two tabs:
+
+- **Messages** — your conversations, newest first. **Search people or shows…** filters them, and **By show** groups them under the show they're about.
+- **Notifications** — mentions, asset approvals, piano tunings, shared reports and the other in-app notifications (see [Notification Bell](#notification-bell)), with **Mark all read**.
+
+Document-viewer accounts don't get the inbox. Messages is a module (**on** by default); with it off the inbox shows notifications only, and conversations are kept ([Feature Modules](#feature-modules)).
+
+**Sending.** **+ New** opens a message: pick one or more people in **To** — or leave it empty for a **note to self** — optionally tag an **active** show, and write (up to 2,000 characters). A conversation is a set of people plus an optional show: writing to the same people about the same show always continues the same conversation (the dialog tells you when it does), so the same people can have one conversation per show. Your own conversation with nobody else is **Notes to self**. An open conversation refreshes every few seconds; badges every 30 seconds.
+
+**Private unless you say otherwise.** Only the people in a conversation can read it — **admins can't** either. Messages never appear in Search or #tags, the Audit Log or DB Snapshots, and the e-mails about them are logged without their content (it can't be previewed or resent).
+
+**Posting to a show's comments.** A conversation tagged with a show can also go to that show's **Comments**, where anyone with access to the show can read it:
+
+- Turn it on with **Also post to show comments…** in the conversation (or the **Also post to the show's comments** box when starting a new message). It asks first; from then on **every** message in that conversation — yours and theirs — is also posted as a comment. Earlier messages stay private, and a line in the conversation records the change for everyone in it.
+- While it's on, the conversation shows an orange **Posting to show comments** banner, the composer turns orange and the button reads **Send + post to comments**. **Stop posting to comments** (on the banner) makes new messages private again; comments already posted stay on the show.
+- Nobody is caught out: a message is only ever sent in the mode it was written under. If someone switches the mode while you're typing, **Send** stops with a notice ("Not sent — this conversation now posts to the show's comments…") and you send again after checking. Writing a private new message to people whose conversation already posts to comments opens that conversation with your text as a draft instead of sending it.
+- Read-only accounts can't switch it on and can read, but not send, in a conversation that posts to comments.
+
+**Reminders.** **⏰ Remind me** on your own message (or note) asks for a time — *In 1 hour*, *Today 4 PM* (while that's more than 90 minutes away), *Tomorrow 9 AM*, *Monday 9 AM* or a date and time. On someone else's message it saves a private **note to self** ("Follow up: …", tagged with the same show while it's active) that reminds you; nothing is sent to anyone. A reminder is only yours. When it comes due it counts in the inbox badge and sits above the message box of its conversation with **Done** and **Later…** until you pick one; **Change** / **Remove reminder** edit it before then.
+
+**@mentions.** Typing **@** and a name in a show comment — or in a message that posts to comments — notifies that person (a *mention* notification that opens the show on that comment). Editing a comment to add a name notifies too; deleting the comment or removing the name withdraws a notification they haven't seen. A mention needs a space or punctuation on both sides (`x@steve.com` is not one), and locked, pending and document-viewer accounts aren't notified.
+
+**E-mail.** Everything above always shows in the inbox. **Settings → My Account → Email notifications** picks what is *also* e-mailed to you if you haven't seen it in the app — all on until you change them:
+
+- **New messages** — a message still unread after 10 minutes; one e-mail covers everything unread.
+- **@mentions** — a mention whose notification you haven't opened.
+- **Reminders** — a reminder that has come due.
+
+The e-mails go out from a background job every 5 minutes, at most once per item (they appear in Email Activity as *Inbox (messages / mentions / reminders)*). Your account needs an e-mail address; the page says if it has none.
+
 ### Export & Files
 
 | Action | Description |
@@ -804,50 +907,68 @@ For shareable gear views, see public [Asset Availability Dashboards](#asset-avai
 ### Settings at a Glance
 
 **Settings** is in the sidebar for everyone (an admin can move it in the
-Sidebar Editor but never hide it). Its tab bar depends on who you are: everyone gets **Users** (the account list, read-only
-unless you're an admin) and **My Account** (change your password); staff and
-admins also get **Contacts**, **Shows**, **Form Fields**, **Arts Groups** and
-**PDF Designer**; schedulers (and staff / admins) get **Job Positions** and
-**Technicians**; everything else is admin only. Some tabs are links to a page
-of their own. On the mobile site the tab row wraps and wide tables scroll
-sideways. Each page's **?** button (sidebar footer) has a short help entry;
-the Settings one has a line for every tab.
+Sidebar Editor but never hide it). Since 3.57.0 it has **one grouped menu**
+down the left side, in seven groups: **You**, **People**, **Shows &
+Paperwork**, **Communication**, **Features**, **Activity** and **Server**.
+Nothing is nested. You only see the entries you may use — each entry follows
+the same rule as the page behind it (the server stays the authority), and a
+group with nothing for you is left out.
 
-| Tab | Who | What's there | Details |
-|-----|-----|--------------|---------|
-| Contacts | Staff, admins | Shared contact directory; admins set who receives which PDF emails | [Contacts](#contacts) |
-| Users | Everyone (admins edit) | Accounts, roles, extra permissions, password resets, devices, lock / delete | [Users & Roles](#users--roles), [Devices per User](#devices-per-user) |
-| Shows → | Staff, admins | Manage Shows page: archive / restore, auto-archive days | [Show Archiving](#show-archiving) |
-| Form Fields | Staff, admins | Advance Fields, Schedule Fields, Day Templates, PDF Form Templates → | [Form Field Customisation](#form-field-customisation), [Schedule Day Templates](#schedule-day-templates), [PDF Form Templates](#pdf-form-templates) |
-| Arts Groups | Staff, admins | Touring companies / resident groups and their contacts | [Arts Groups](#arts-groups) |
-| PDF Designer → | Staff, admins | Section order, labels, font sizes and page breaks of exported PDFs | [PDF Designer](#pdf-designer) |
-| Job Positions | Schedulers, staff, admins | Venues (read-only), skill categories, positions, Labor Day Presets | [Job Positions & Categories](#job-positions--categories), [Labor Day Presets](#labor-day-presets) |
-| Technicians | Schedulers, staff, admins | Pay rate levels, technician list + archive, per-crew billable items | [Technicians & the Archive](#technicians--the-archive), [Pay Rate Levels & Labor Estimating](#pay-rate-levels--labor-estimating) |
-| Registrations | Admins | Self-registered accounts waiting for approval (count on the tab) | [Registration Approval](#registration-approval) |
-| System | Admins | Sub-tabs: Messages, Updates, Branding & Paperwork, Server & Logs, Backups, Files, Database, AI, Cluster | see the rows below |
-| Email | Admins | Sending method + SMTP, auto-emails, send hour, no-labor alerts, message content, Next Scheduled Send, Email Send Errors, Email Activity | [Email Settings](#email-settings), [Email Activity, Send Errors & Resend](#email-activity-send-errors--resend) |
-| Audit Log → | Admins | Every tracked change, with diff and Undo | [Audit Log & Undo](#audit-log--undo) |
-| God Mode | Admins | Who is on a show page now; last login / connection per user | [God Mode](#god-mode) |
-| Performance → | Admins | Page and query timing: History, Day / hours, Live | [Performance Stats](#performance-stats) |
-| DB Snapshots → | Admins | Inspect backups, diff with live, restore rows or a show | [DB Snapshots](#db-snapshots) |
-| Dashboards | Admins | Every dashboard with a public link: Copy, View, Make Private | [Public Dashboards (admin list)](#public-dashboards-admin-list) |
-| Modules | Admins | Optional modules on / off, plus Open settings → for Piano Tuning, Spot Sound Levels, Prism Sync | [Feature Modules](#feature-modules) |
-| Sidebar Editor → | Admins | Order, group, rename, indent or hide sidebar items | [Sidebar Editor (Navigation)](#sidebar-editor-navigation) |
-| Merge Duplicates → | Admins | Fold a duplicate show into the real one | [Merge Duplicate Shows](#merge-duplicate-shows) |
-| My Account | Everyone | Change your password (theme = sun button in the sidebar) | — |
+- **Find a setting…** at the top filters the menu as you type. It matches
+  the label, the group and common words too ("smtp", "logo", "restore",
+  "god mode" …).
+- Most entries switch a pane in place on the Settings page (the URL hash is
+  the pane, e.g. `/settings#backups`; old links still work, and `#system`
+  opens Site Messages). The rest are pages of their own (Shows, Merge
+  Duplicates, PDF Designer, Sidebar Editor, Readiness, Audit Log,
+  Performance, DB Snapshots, About, plus Prism, Spot, PDF Form Templates and
+  Archived Technicians); they keep the menu, so there are no "← Settings"
+  buttons.
+- **«** hides the menu for more room (remembered per browser); **»** brings
+  it back. On windows under 1360px wide, on phones, or while hidden, the menu
+  folds into a one-line **Settings** dropdown above the page that jumps to
+  any entry.
+- Each page's **?** button (sidebar footer) has a short help entry; the
+  Settings one has a line for every item.
 
-**System sub-tabs:** **Messages** ([Site-Wide Messages](#site-wide-messages),
-[Maintenance Notices](#maintenance-notices)) · **Updates**
-([In-App Updates](#in-app-updates)) · **Branding & Paperwork**
-([WiFi Defaults](#wifi-defaults), [Paperwork Time Format](#paperwork-time-format),
-[Organisation Logo](#organisation-logo),
-[Venue Branding](#venue-branding-logos--paperwork-colors)) · **Server & Logs**
-([Syslog Settings](#syslog-settings)) · **Backups**
-([Database Backups](#database-backups)) · **Files**
-([Upload Size Limit](#upload-size-limit), [File Manager](#file-manager)) ·
-**Database** ([Database & File Storage](#database--file-storage)) · **AI**
-([AI Extraction](#ai-extraction-ollama)) · **Cluster**
-([Cluster Heartbeat & Leader Election](#cluster-heartbeat--leader-election)).
+"Staff" = the `staff` role (it carries content-admin power); "schedulers" =
+the Scheduler flag (see [Users & Roles](#users--roles)).
+
+| Group | Item | Who | What's there | Details |
+|-------|------|-----|--------------|---------|
+| You | My Account | Everyone | Change your password, and **Email notifications** (which inbox items are also e-mailed) | — |
+| People | Users | Everyone (admins edit) | Accounts, roles, extra permissions, password resets, devices, lock / delete | [Users & Roles](#users--roles), [Devices per User](#devices-per-user) |
+| People | Registrations | Admins | Self-registered accounts waiting for approval (count on the item) | [Registration Approval](#registration-approval) |
+| People | Contacts | Staff, admins | Shared contact directory; admins set who receives which PDF emails | [Contacts](#contacts) |
+| People | Technicians | Schedulers, staff, admins | Pay rate levels, technician list + archive, per-crew billable items | [Technicians & the Archive](#technicians--the-archive), [Pay Rate Levels & Labor Estimating](#pay-rate-levels--labor-estimating) |
+| Shows & Paperwork | Shows → | Staff, admins | Manage Shows page: archive / restore, auto-archive days, **Clone** (admins) | [Show Archiving](#show-archiving) |
+| Shows & Paperwork | Merge Duplicates → | Admins | Fold a duplicate show into the real one | [Merge Duplicate Shows](#merge-duplicate-shows) |
+| Shows & Paperwork | Form Fields | Staff, admins | Advance Fields, Schedule Fields, Day Templates, PDF Form Templates → | [Form Field Customisation](#form-field-customisation), [Schedule Day Templates](#schedule-day-templates), [PDF Form Templates](#pdf-form-templates) |
+| Shows & Paperwork | Arts Groups | Staff, admins | Touring companies / resident groups and their contacts | [Arts Groups](#arts-groups) |
+| Shows & Paperwork | Job Positions | Schedulers, staff, admins | Venues (read-only), skill categories, positions, Labor Day Presets | [Job Positions & Categories](#job-positions--categories), [Labor Day Presets](#labor-day-presets) |
+| Shows & Paperwork | PDF Designer → | Staff, admins | Section order, labels, font sizes and page breaks of exported PDFs | [PDF Designer](#pdf-designer) |
+| Shows & Paperwork | Branding & Paperwork | Admins | Logos, venue colors, WiFi defaults, PDF time format | [WiFi Defaults](#wifi-defaults), [Paperwork Time Format](#paperwork-time-format), [Organisation Logo](#organisation-logo), [Venue Branding](#venue-branding-logos--paperwork-colors) |
+| Communication | Email | Admins | Sending method + SMTP, auto-emails, send hour, no-labor alerts, message content, Next Scheduled Send, Email Send Errors, Email Activity | [Email Settings](#email-settings), [Email Activity, Send Errors & Resend](#email-activity-send-errors--resend) |
+| Communication | Site Messages | Admins | Site-wide banners and maintenance notices | [Site-Wide Messages](#site-wide-messages), [Maintenance Notices](#maintenance-notices) |
+| Features | Modules | Admins | Optional modules on / off, plus **Open settings →** for Piano Tuning, Spot Sound Levels, Projects and Prism Sync | [Feature Modules](#feature-modules) |
+| Features | AI | Admins | Local Ollama for AI Extract and the weekly summary; servers, model, weekly e-mail | [AI Extraction (Ollama)](#ai-extraction-ollama), [Weekly Post-Show Summary (AI)](#weekly-post-show-summary-ai) |
+| Features | Dashboards | Admins | Every dashboard with a public link: Copy, View, Make Private | [Public Dashboards (admin list)](#public-dashboards-admin-list) |
+| Features | Sidebar Editor → | Admins | Order, group, rename, indent or hide sidebar items | [Sidebar Editor (Navigation)](#sidebar-editor-navigation) |
+| Features | Readiness (beta) → | Admins | How ready each upcoming show is, and the scoring settings | — |
+| Activity | Audit Log → | Admins | Every tracked change, with diff and Undo | [Audit Log & Undo](#audit-log--undo) |
+| Activity | Who's Online | Admins | Who is on a show page now; last login / connection per user (formerly *God Mode*) | [God Mode](#god-mode) |
+| Activity | Performance → | Admins | Page and query timing: History, Day / hours, Live | [Performance Stats](#performance-stats) |
+| Server | Server & Logs | Admins | Server settings and syslog forwarding | [Syslog Settings](#syslog-settings) |
+| Server | Updates | Admins | Check for and install app updates | [In-App Updates](#in-app-updates) |
+| Server | Backups | Admins | Hourly and daily database backups | [Database Backups](#database-backups) |
+| Server | DB Snapshots → | Admins | Inspect backups, diff with live, restore rows or a show | [DB Snapshots](#db-snapshots) |
+| Server | Files | Admins | Upload limit, file manager, archived files | [Upload Size Limit](#upload-size-limit), [File Manager](#file-manager) |
+| Server | Database | Admins | Database status and file storage (S3) | [Database & File Storage](#database--file-storage) |
+| Server | Cluster | Admins | The servers sharing this database | [Cluster Heartbeat & Leader Election](#cluster-heartbeat--leader-election) |
+| Server | About → | Admins | This server, the service and its dependencies | — |
+
+→ = opens as a page of its own (the menu stays). The theme toggle is the sun
+button in the sidebar. On the mobile site wide tables scroll sideways.
 
 ### Asset Manager
 
@@ -1016,7 +1137,7 @@ All records are **read-only** and preserved permanently. **← Asset Manager** g
 
 **REPORTS → Reports** (`/reports`). One filter bar applies to every tab: a **FROM / TO** date range on each show's effective date (show date, else load-in, else first performance), **Venue** and **Arts Group**. The presets — *This month*, *This year*, *Last 12 months*, *Next 12 months*, *All time* — fill the dates, and **Run** reloads the tab. **More filters** narrows further, to one **Show** (type to search), shows that **had an item booked** (a group counts its child items; systems and packages count their components), that **had a category booked**, or that used a **Job position** or **Technician**; **Clear** resets them, and the button shows how many are set. Test/demo shows are always left out. A tab can be linked directly with `?tab=<key>` (e.g. an archived technician's **Work history** opens `?tab=lines&tech=<id>`).
 
-The page is open to anyone who can see at least one tab, and you only see the tabs your permissions allow: Overview and Advance Fields for everyone with Reports; Arts Groups, Assets, Item History and Rental Lines for admins, content admins and Asset Managers; the four labor tabs for labor schedulers (admins, staff, content admins, Scheduler flag); Piano Tuning for Piano Tuning managers while the module is on.
+The page is open to anyone who can see at least one tab, and you only see the tabs your permissions allow: Overview and Advance Fields for everyone with Reports; Arts Groups, Assets, Item History and Rental Lines for admins, content admins and Asset Managers; the four labor tabs for labor schedulers (admins, staff, content admins, Scheduler flag); Piano Tuning for Piano Tuning managers while the module is on; **Sound Levels** for everyone with Reports while the Spot Sound Levels module is on; **Weekly Summary** for everyone with Reports while AI is on.
 
 | Tab | What it answers |
 |---|---|
@@ -1024,15 +1145,24 @@ The page is open to anyone who can see at least one tab, and you only see the ta
 | Advance Fields | Pick one advance form field: what every matching show answered. Narrow by **Answer** (the answers given, with how many shows gave each) or **Answer contains**, and list shows *With an answer*, *All* or *Not answered* — e.g. Runner = Yes at one venue for a season. Notes, file-upload, PDF-form and piano fields aren't offered |
 | Arts Groups | Per company: shows, rentals, the items it rents most, and spend. Click for its items and shows |
 | Assets | Per item: times rented, shows, Arts Groups, units out, unit-days, units owned, utilization, revenue, last use. Click for individual units and a link to its Item History |
-| Item History | Pick one item (a group counts its child items) or one unit: every show that rented it, with dates, Arts Group and revenue |
+| Item History | Pick one or more items (a group counts its child items), optionally just some of their units: every show that rented them, with dates, Arts Group and revenue, per unit (idle units included) and per item |
 | Rental Lines | Every rental line, with category/item filters. The old Asset Reports page (`/reports/assets` redirects here) |
 | Labor & Techs | Per technician: scheduled, settled, training and overhead shifts and hours. Per position: fill rate |
 | Labor Lines | Every requested shift, with its scheduled tech and, when settled, the actual times, hours and Worked by |
 | Break Exceptions | Settled shifts whose lunch was not taken, shorter or longer than scheduled, added, or moved |
 | Estimate vs Settlement | Per settled show: labor estimate against Final Invoice labor, in dollars, percent and hours |
 | Piano Tuning | Tunings and cost by vendor, month, Arts Group, requester and piano |
+| Sound Levels | The dB readings Spot captured per performance ([Spot Sound Levels](#spot-sound-levels)). **Compare by** Sensor, Venue, Arts Group, Show, Month, Day of week, Start hour or any advance field's answer; pick **Sensors**; **Flag Leq at** / **Flag peak at** count the readings at or over them. Per group: performances, shows, average / quietest / loudest Leq, average and highest peak; then every capture with Leq, peak, L10 / L50 / L90. Leq averages are energy averages, and readings in different units are never mixed |
+| Weekly Summary | The AI summary of a week's post-show notes — see [Weekly Post-Show Summary (AI)](#weekly-post-show-summary-ai) |
 
-Click a column heading to sort; every table exports to **CSV**. **PDF** renders the current tab with its filters on the server, from the same data the screen shows. The Arts Group and asset-unit drill-downs have their own PDF button. Labor money only ever comes from the settlement engine (settled shows), and estimates from the Labor Estimate engine, so a report can't disagree with the paperwork.
+Click a column heading to sort; every table exports to **CSV**, and a table with more than 8 rows gets a **Find in table** box (the CSV exports the rows shown). **PDF** renders the current tab with its filters on the server, from the same data the screen shows. The Arts Group and asset-unit drill-downs have their own PDF button. Labor money only ever comes from the settlement engine (settled shows), and estimates from the Labor Estimate engine, so a report can't disagree with the paperwork.
+
+**Saved reports** (the button in the filter bar, with your count) keeps a tab and its filters under a name — up to 100 per person. A named date range such as *This year* stays relative (it is worked out again each time you open it); typed dates stay fixed. Only the filters are saved, never the results: opening a saved report runs it again with today's data. While a saved report is on screen, a **Saved report** bar names it, says *filters changed* when you've moved them, and offers **Update** (save the filters on screen into it) and **×** (stop tracking it). If a saved filter no longer exists (an item, venue or field was removed), the page says so rather than quietly widening the report. In the list, each report has **Open**, **Rename**, **Delete** and:
+
+- **Send to…** — gives each person picked (anyone who can open Reports) their own copy and a notification linking to it. Sending the same report again reuses their copy; received copies don't count against their own 100.
+- **Add to dashboard…** — shows the report as a widget on one of your dashboards. The widget always runs with the permissions of whoever is **looking**: a tab they can't open shows nothing, and on a public dashboard signed-out visitors get no report data at all.
+
+Weekly summaries can't be saved as reports — open a past one from the Weekly Summary tab's list.
 
 ### Pay Rate Levels & Labor Estimating
 
@@ -1275,6 +1405,27 @@ There is no delete on Manage Shows — deleting a show for good is admin-only
 (the Archived page's **Delete**, or the bulk API with an explicit
 confirmation).
 
+### Clone a Show
+
+Settings → **Shows** (the Manage Shows page) has a **Clone** button on each show for **admins** — a read-only admin doesn't get it, and the server refuses them (403). Cloning builds a **new** show from an existing one in one go; the original is never changed.
+
+**The dialog** asks for:
+
+- **New show name** (default: the original's name + " (copy)", up to 200 characters).
+- **New start date.** Every date moves by the same number of days: the new start minus the original's first date (its load-in, show date or first performance, whichever is earliest). **First Call (load-in)**, **Final Out (load-out)** and each performance follow the start date; any you edit by hand stay as you set them. Performances can be changed, added (**+ Add performance**) or removed (at most 200). A day that holds a performance you moved by a different amount follows that performance. The new show's date and time are worked out from its performances.
+- **Also copy (dates move with the show)** — three boxes, all ticked by default:
+  - **Production schedule** — the rows, on their new days (piano-tuning rows are left out).
+  - **Labor requests + Day PMs** — the lines and each day's covering PM / notes, on their new days; **no technicians** are assigned and nothing is marked scheduled.
+  - **Gear** — asset lines and external rentals. Asset rental windows move with the show (kept inside the new show's dates); lines are **re-priced at today's rates** (a line whose price was changed by hand keeps that price), pinned **units are unpinned**, retired items are skipped, and the show needs **asset approval again**. External rentals copy their description and cost only (no paperwork file); piano-tuning charges are left out.
+
+**Always copied:** the advance sheet (except file-upload, PDF-form and piano-tuning fields, which point at the original's files and tunings; other date fields move by the offset), venue / show mode / Arts Group / cast and crew counts / labor notes, the Schedule tab's settings (dark days move to their new date, or are dropped if that date isn't a day of the clone), the Sign-In Sheet names, and the show's billable-extras selection. A test/demo show's clone is a test show too.
+
+**Never copied:** comments, files, PDF exports and versions, history, post-show notes and the labor settlement, piano tunings, sound-level captures, e-mail logs (so the clone's advance e-mails go out normally), notifications, inbox conversations, Prism links and project links. The clone starts active, unsettled and not approved.
+
+**Gear that isn't available on the new dates:** nothing is created. The dialog lists what's over-booked (an item, or a kit's component) and lets you change the dates, untick **Gear**, or **Book anyway** — that books it as an availability override, logged per line (audit `availability_override=1`, syslog `ASSET_AVAILABILITY_OVERRIDE`). Any change in the dialog withdraws **Book anyway**. Availability is checked again just after the clone is saved; if someone else booked the gear in that moment (and you had not chosen **Book anyway**), the clone is removed again (audit `SHOW_CLONE_ROLLBACK`) and the dialog shows the same choice.
+
+When it's done the dialog says how many performances, schedule rows, labor lines, asset lines and external rentals were copied, with anything to check on the new show. Every clone is audit-logged and sent to syslog (`SHOW_CLONE`).
+
 ### Form Field Customisation
 
 Settings → Form Fields (admin or content_admin). Four sub-tabs: **Advance
@@ -1493,6 +1644,15 @@ works — use Send Test Email for that.
 
 The Email tab also hosts the automated-send schedules: **Advance Sheet** and **Production Schedule** auto-emails, the shared **send hour**, and **Labor — No-Request Alerts**. The labor alert warns schedulers (users with the Scheduler permission) about active shows that are approaching their date with **no labor requested yet**, so they can follow up. Configure an enable toggle plus up to two day-before windows (default 14 and 7 days out, the second is optional — 0 disables it). Each show alerts once per window — a single digest email to every scheduler with an address lists all the due shows (the breakdown), **and** each show also gets its own in-app notification linking to its Labor Requests — and a show that already has any labor requested is skipped. Alerts fire at the shared send hour; the same leader-gating and skip-when-PostgreSQL-is-unreachable safeguards as the PDF auto-emails apply, and each send writes a `NO_LABOR_ALERT_SENT` syslog line.
 
+**Links in emails (public base URL / `ALLOWED_HOSTS`, 3.29.0).** Every emailed link (password reset, e-mail confirmation, registration review, alerts, inbox e-mails, maintenance notices) is built from the `public_base_url` app setting when it is set, e.g. `https://dpc.321.theater`. **No Settings page sets it**: it is a row in the shared `app_settings` table (one value for every server on the database), set with SQL, for example in `psql` as the app's database user:
+
+```sql
+INSERT INTO shared.app_settings (key, value) VALUES ('public_base_url', 'https://dpc.321.theater')
+ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
+```
+
+(`shared` is `PG_SHARED_SCHEMA`.) It takes effect at once, no restart. When it is blank, a link uses the address the browser used for that request, but **only** if that is an IP address, `localhost`, a request through the VPS gateway, or a host name listed in that server's `.env` `ALLOWED_HOSTS` (comma-separated, case-insensitive, without port), so a forged `Host` header can never put its own name into a reset link. Otherwise the link is left out of the e-mail, and a password reset is **not sent at all** (syslog ERROR `PASSWORD_RESET_NO_URL user=… host=…`). So a server reached by a host name, such as a test server, needs either `public_base_url` or its name in `ALLOWED_HOSTS`, or password resets will look broken. Background jobs (no-labor and field-change alerts, inbox / mention / reminder e-mails) have no browser request to fall back on, and maintenance notice e-mails never use the browser's address, so their links appear only when `public_base_url` is set.
+
 ### Email Activity, Send Errors & Resend
 
 Settings → Email (admin), two panels:
@@ -1508,21 +1668,85 @@ Settings → Email (admin), two panels:
 
 The **Send Test Email** button sends a sample in the branded layout, so you can check how emails look in your mail apps.
 
+The **type** filter lists only the types that appear in the log, so a type shows up after its first send. Besides the types above it can offer **Weekly post-show summary** (the optional weekly AI summary e-mail, sent on its schedule with the summary PDF attached — pick it to check that the week's e-mail went out; see [Weekly Post-Show Summary (AI)](#weekly-post-show-summary-ai)) and **Inbox (messages / mentions / reminders)** (the e-mail about unread messages, mentions and due reminders). Maintenance e-mails are logged as **Maintenance notice** and **Maintenance complete**. Inbox e-mails quote private messages, so like sign-in codes their content is **never stored** and can't be previewed or resent; the log row still shows who it went to and whether it was delivered.
+
 ### AI Extraction (Ollama)
 
-Settings → System → AI. Uses a local [Ollama](https://ollama.com) model for AI Extract (suggest advance values from an uploaded rider or tech spec — PDF, DOCX, XLSX, RTF, TXT) and the weekly post-show summary. Tick **Enable AI**, set the **Model**, and use **Test this server**. The AI suggests values for advance fields that have an **AI Hint** (Settings → Form Fields). **System Prompt** — your own instructions sent before every extraction (blank = the default; **Reset to Default**); the field list and document text are always appended automatically.
+Settings → **Features → AI** (admins only). 321Theater uses a local [Ollama](https://ollama.com) model for two things: **AI Extract** on the show page, which suggests advance values from an uploaded rider or tech spec, and the [weekly post-show summary](#weekly-post-show-summary-ai). Tick **Enable AI**, set the **Model**, then press **Test this server**. The AI only suggests values for advance fields that have an **AI Hint** (Settings → Form Fields). **System Prompt** holds your own instructions, sent before every extraction (blank = the default; **Reset to Default**). The field list and the document text are always added after it.
 
-**Each server uses its own Ollama only.** Ollama has no password, so the **Ollama URL** must be on the same machine (`http://127.0.0.1:11434`, `localhost` or `[::1]`); a server's `.env` may set `OLLAMA_URL` (also localhost-only) to override it. Install it on ONE server (`sudo bash install.sh --with-ollama` there, then **Pull model**); servers without Ollama hand their AI work to the one that has it: every AI request is a queued job taken only by a server whose own Ollama answers with the model. **Servers** lists what every running server found (installed / running / version / model) with a **Pull model** button; when Ollama is missing it shows the command to run on that server:
+**Where the AI runs.** Ollama has no password, so a server never talks to an Ollama on another machine. Each app server sends its model calls to one of two places:
 
-```
+- **Its own Ollama** (the default). The **Ollama URL** must be on the same machine (`http://127.0.0.1:11434`, `localhost` or `[::1]`). A server's `.env` may set `OLLAMA_URL` (also localhost only) to override it for that server. You don't need Ollama on every server: install it on one (`sudo bash install.sh --with-ollama` there, then **Pull model**), and servers without it leave their AI work to it. Every AI request is a queued job, and only a server whose own AI answers with the model takes it.
+- **An AI node** (3.61.0): a separate GPU box running `ai_node/`, with no database access. A server whose `.env` sets all three of `AI_NODE_URL`, `AI_NODE_SECRET` and `AI_NODE_CERT_SHA256` sends its calls there. This takes priority over `OLLAMA_URL` and the Settings URL, and the URL field then says the URL is not used on this server. If only some of the three are set (or a value is invalid), the node is ignored and the server falls back to its local Ollama; when `AI_NODE_URL` is set but the rest is missing or invalid, `CONFIG_INVALID key=AI_NODE` is logged. `python3 app_config.py` warns whenever only some of the three are set. Setup: `ai_node/README.md`.
+
+**Model.** The Model in Settings applies to **all servers, unless overridden**. Default `llama3.2` (small, fast); `llama3.1:8b` or `qwen2.5:14b` write better summaries but need more memory. `OLLAMA_MODEL=` in a server's `.env` sets the model for that server only (restart after editing: `sudo systemctl restart 321theater`). An invalid name there is ignored and logged `CONFIG_INVALID key=OLLAMA_MODEL reason=bad_name`. Each job runs on the model of the server that picks it up, and the job (and a weekly PDF) records which model wrote it. **Pull model** and **Test this server** use that server's own model. Through an AI node, the model must also be listed in the node's `NODE_MODELS`, or calls fail with `node_model_not_allowed`.
+
+**Servers** lists what every running server found on its own machine: installed / running / version / model, and **via AI node** next to a server that uses the node. Each server checks once a minute and publishes the result with the cluster heartbeat; Settings → Server → **Cluster** has the same result in its **AI** column. AI jobs run only on a server marked Ready. **Re-check now** re-checks immediately, but only on the server (worker) that answered your click; the others update on their next one-minute check. A row whose Ollama is running without the model gets a **Pull model** button with progress; it runs on that server even if you are on another one. When Ollama is missing, the panel shows the command to run on that server:
+
+```bash
 cd /path/to/321Theater && sudo bash install.sh --with-ollama
 ```
 
 That installs Ollama with its official installer, adds a systemd drop-in (`/etc/systemd/system/ollama.service.d/50-321theater-localhost.conf`) that pins `OLLAMA_HOST=127.0.0.1:11434`, enables and starts the service, and warns if any other setting opens it to the network. It is safe to re-run and never edits a drop-in you wrote. The app itself never installs software.
 
+**Test this server** tests only the server that answered the request. Behind a load balancer or VIP that may not be the server you just configured, so read the hostname at the start of the result (`<host> → AI node` when it went through the node). It uses that server's `.env` `OLLAMA_URL` / `OLLAMA_MODEL` / AI node settings when set, and only reads the version and model list: it doesn't load the model or send a chat request. To check every server, use the Servers list. Only a real job (AI Extract or a weekly summary, visible in **AI History**) proves the model answers.
+
+**AI Extract (show page).** Upload a document or pick a show attachment, wait for the job, then review the suggestions and apply the ones you want. Readable formats: PDF, DOCX, XLSX, RTF, TXT (legacy `.doc` is refused: save it as `.docx`). Limit 25 MB. Documents are read in a limited child process (CPU, memory and time limits, no app secrets), so a damaged or hostile file fails with "Could not read that document" instead of tying up the server. Only the first 8,000 characters of the text go to the model. Read-only accounts can't use AI Extract, because they couldn't save the suggestions. The uploaded file is not kept.
+
+#### AI Session Concurrency
+
+**MAX CONCURRENT AI SESSIONS** (Settings → AI → *AI Session Concurrency*, stored as `ai_max_sessions`): how many AI jobs may run at the same time. Range 1–10, default 2; 1–2 is recommended. The limit holds across every server and worker together: each running job holds a slot row in the database, taken in the same step as the job and kept alive while it runs.
+
+- **Weekly summaries** may hold at most the limit minus one slot (1 when the limit is 1), and AI Extract is picked up first, so long weekly runs never lock AI Extract out. At a limit of 1, a weekly run can hold the only slot, and AI Extract is refused until it finishes. A non-admin can have only one weekly run going at a time.
+- **AI Extract** is refused at once ("All N AI processing slots are busy") when every slot is in use as you press it.
+- **Queued jobs wait** for a free slot. If a server could run them but slots stay busy, they fail as `ai_busy` after 15 minutes (extract) or 120 minutes (weekly).
+- **With an AI node:** the node has its own limit, `NODE_MAX_CONCURRENT` (default 2), and a call that can't get a node slot in time fails as `node_busy` (nothing reached the model). When several app servers share one node, keep `ai_max_sessions` at or below the node's `NODE_MAX_CONCURRENT`, or calls queue on the node and time out. A test server using the same node competes for those node slots too.
+
+#### When AI can't run
+
+What people see, and where to look:
+
+- **No server can run AI** (none Ready in Servers): AI Extract and **Generate** are refused at once. Generate says "No server can reach the AI service right now"; AI Extract tells admins "No server can reach the AI model right now (this server: <host>)" and everyone else "The AI service is not available right now. Ask an administrator to check Settings → AI." A job already queued with no capable server fails after 3 minutes (extract) or 30 minutes (weekly) with "No server with the AI model took this job. Check Settings → AI."
+- **AI busy:** "The AI was busy with other work for too long. Try again in a few minutes." (15 / 120 minutes, see above).
+- **A server stopped mid-job:** after 6 minutes of silence the job goes back to the queue ("Restarting (a server stopped)") and runs on another server's model; after two attempts it shows **Interrupted** ("The server working on this stopped. Try again.").
+- **Model errors** come back as a plain reason, e.g. "The AI model is not installed on that server" (use **Pull model**), "took too long to start answering (busy or still loading)", "The AI answer was cut off before it finished", or, through a node, certificate mismatch, refused (wrong secret or clocks more than a minute apart), model not allowed, the node's Ollama down, node busy.
+- **Weekly runs** never fail just because some shows went wrong: a show whose AI call failed, or that is past the run's 30-minute budget, gets a plain fallback line and the summary is marked **partial**.
+
+#### AI History
+
+The **AI History** panel on Settings → AI lists the last 100 AI jobs (filter **All** / **AI Extract** / **Weekly summary**, **↻ Refresh**): when, for what show or period, who asked, result, how long it took and the server that ran it. **View** opens the full conversation step by step, with the model used: what 321Theater sent the model (which includes document text and scrubbed notes and comments), what the model answered, the time and any timeout or error for each call, plus the PDF a weekly summary produced or the fields AI Extract filled. This is the place to diagnose a bad extraction or summary. Conversations are kept 30 days, are visible to admins only, never go to the syslog or Audit Log, and are removed when their show is deleted. Production servers list production jobs and a test server lists only its own (it never lists production's). Jobs from before 3.58.0 have no conversation.
+
+#### Privacy
+
+Prompts, document text, notes, comments and model answers never go to the syslog, the Audit Log, a URL or an e-mail subject (only ids, counts and error codes). A job's input is cleared when it ends and AI Extract results within the hour; weekly summaries are kept (the last 100 runs) so their PDF can be reopened, and conversations stay 30 days in AI History. Weekly summaries remove e-mail addresses, phone numbers, @mentions, known names and money amounts before anything reaches the model.
+
+#### AI on a test server
+
+A `TEST_MODE=1` server that shares production's database keeps its AI work apart: it takes only its own jobs and counts only its own slots, and production never runs its jobs (and vice versa). Its Servers list shows only itself, so it needs its **own** Ollama or an AI node; without one, AI Extract and Generate are refused there ("No server can reach…"). It never sends the weekly e-mail (that job runs only on the cluster leader, and a test server is never leader). The settings on Settings → AI (**Enable AI**, URL, Model, max sessions, System Prompt, weekly e-mail) are shared `app_settings`: **saving them on the test server changes production too**. Only `.env` keys stay per server: `OLLAMA_MODEL` (e.g. a small model on the test box), `OLLAMA_URL` and the `AI_NODE_*` lines.
+
 ### Weekly Post-Show Summary (AI)
 
-Reports → **Weekly Summary** (shown while AI is on). Pick the week (default: the 7 days ending yesterday) and **Generate**: a server with Ollama summarises each show's post-show notes and comments, then the week, and you get a one-page PDF — counts, headline, highlights, issues by severity, follow-ups, labor settlement, and a table of every show. Shows count when a performance, the show date or the load-in → load-out range falls in the week; test and cancelled shows are left out. The text sent to the model has e-mail addresses, phone numbers, @mentions and known names removed, and never any dollar amounts; dollar figures and hours on the PDF come from the settlement engine and appear only for people who can see labor reports. Summaries are stored, so **Open PDF** never re-runs the model; **Regenerate** writes a fresh one. Optional **weekly e-mail** (Settings → AI, off by default): day, hour and recipients (people who can open Reports); it never includes labor dollars.
+Reports → **Weekly Summary**: anyone who can open Reports, while AI is on (the tab is hidden, and its addresses 404, while AI is off). Pick the **Week ending** date (default: yesterday; today at the latest). The summary covers the 7 days ending on that date. Then press **Generate**. A server with AI summarises each show's post-show notes and comments, then the week, and shows progress; **Cancel** stops a run in progress. **Open PDF** gives a Letter page with counts, headline, highlights, issues by severity, patterns & trends, recommendations, follow-ups, labor settlement and a table of every show. The page is condensed to fit one sheet, but a long show table continues on page 2: nothing is dropped. The header names the model that wrote it, and a partial run says "Some sections generated without AI" in the footer. The Reports filters don't apply to this tab, it can't be saved as a report, and the Reports **PDF** button points you to **Open PDF**.
+
+**Which shows.** A show counts when a performance, the show date or the load-in → load-out range falls in the range, whatever its status; test and cancelled shows are left out. Only shows you can access are included, at most 40 per run ("Too many shows" otherwise: pick a shorter range).
+
+**What the model sees.** Each show's name, venue, dates and number of performances that week, plus its post-show notes and comments with e-mail addresses, phone numbers, @mentions, people's names and money amounts removed. It never gets dollar figures, headcounts or people's names. Facts on the PDF are added afterwards from the database:
+
+- **Labor dollars and hours** (from the settlement engine) appear only for people who can see labor reports. A run started by such a person includes labor automatically and is invisible to everyone without that permission; other people's runs never include it.
+- The totals for **in-house gear** and **external rentals** print only for a viewer who can see asset reports (admins, content admins, Asset Managers), checked separately from labor. The **Billed** column and **billed total** print when there is money to show: gear for those viewers, and labor on a labor run. The figures match Reports (non-hidden gear lines at their locked price × quantity, external rentals without piano tuning lines) and are each show's whole total, not just that week's. Summaries made before 3.58.0 have no rental figures until you **Regenerate**.
+
+**Reuse.** Summaries are stored, so **Open PDF** never re-runs the model. Generating the same range again returns the finished summary (if the inputs and the server's model are unchanged) or the run already in progress. **Regenerate** always writes a fresh one.
+
+**Limits.** At most 3 weekly runs can be generating at once ("Summaries are already being generated — try again shortly."), and a non-admin can have only one of their own in progress. A run has a 30-minute budget: shows it can't reach in time, or whose AI call failed, get a plain fallback line and the run still finishes, marked partial, instead of failing. See [When AI can't run](#when-ai-cant-run) for the busy / no-server messages.
+
+**Run list.** Below the form: the 20 most recent runs you are allowed to see. A run that includes a show you can't access, or a labor run without labor permission, is hidden from you. Only the newest 100 finished weekly runs are kept. Deleting or merging away a show turns every summary that included it into an error ("run it again").
+
+**Weekly e-mail** (Settings → AI → *Weekly Post-Show Summary Email*, off by default): **Send the weekly summary**, **Day** (default Monday), **Hour (server time)** (default 07:00) and **Recipients** (only people who can open Reports; re-checked at every send, and only those with an e-mail address).
+
+- It covers the 7 days ending the day before the send day, for **every** show that week regardless of each recipient's show access, and never includes labor or rental dollars.
+- The body carries the AI text (headline, summary, issues with severity, patterns, recommendations, follow-ups), the note "AI-assisted draft. Verify against each show's Post-Show tab.", an **Open Reports** button, and the PDF attached.
+- It runs only on the cluster leader (so never on a test server) and only while AI is enabled. It checks every 15 minutes and acts only within 24 hours of the slot: a slot missed for longer is skipped.
+- Each week is claimed once and never retried. No shows → skipped; more than 40 shows, a summary that could not be generated, or a failed send → recorded as failed (send failures also appear in Email Send Errors). The results of the last 5 weeks are listed under the form.
 
 ### Site-Wide Messages
 
@@ -1581,7 +1805,7 @@ Each entry can be undone once, and the undo is itself logged (`ACTION_UNDONE`). 
 
 Settings → System → Server & Logs. Send audit events to a remote syslog server via UDP: tick **Enable Syslog**, set the **host**, **UDP port**, **facility** (LOG_LOCAL0–7, LOG_USER, LOG_DAEMON) and **Message Format**, then **Save Syslog Settings**. The panel also lists the events that are logged.
 
-The same sub-tab's **Server Settings** holds the **App Port** stored in the database (**Save Port**); restart the service after changing it (for the systemd service, re-run `sudo ./install.sh` to apply a new port).
+The same sub-tab's **Server Settings** holds the **App Port** stored in the database (**Save Port**). Restart the service to apply it (`sudo systemctl restart 321theater`): `start.sh` reads `app_port` from the database on every start (5400 if the setting is missing or the database can't be reached), so there is no need to re-run `install.sh` or edit the systemd unit. The value is shared by every server on the same database; each server picks it up at its next restart.
 
 Every line carries a standard syslog header with the app name **321Theater** and the sending server's hostname, so the syslog server files it under that app. **Message Format** picks the header: **BSD (RFC 3164)** by default, or **IETF (RFC 5424)** if your syslog server prefers it (switch if the app name shows up blank). Saved changes reach every worker on every server within a minute; no restart needed.
 
@@ -1615,16 +1839,16 @@ destroys it straight away:
   destroyed by accident. Archived files sort first, as the first candidates
   when freeing space.
 
-### God Mode
+### Who's Online (God Mode)
 
-Settings → God Mode (admin only; also linked from the top of the Audit Log).
+Settings → Activity → **Who's Online** (admin only; also the **Who's Online** button at the top of the Audit Log). It was called *God Mode* until 3.57.0; the pane is still `/settings#godmode`, and typing "god mode" in **Find a setting…** still finds it.
 
 - **Active Sessions** — users on a show page in the last 5 minutes (user, show, tab, last seen); **Refresh** reloads it.
 - **User Last Login** — per user: role, last login, and the last connection (internal network or the gateway, with the IP and time)
 
 ### Feature Modules
 
-Settings → **Modules** (admin only; a top-level Settings tab since 3.30.0).
+Settings → Features → **Modules** (admin only; a top-level Settings tab from 3.30.0, an item in the grouped Settings menu since 3.57.0 — the pane is still `/settings#modules`).
 
 The on/off switchboard for the app's optional, self-contained feature modules.
 Ticking a module's checkbox saves immediately — **no restart needed**, and the
@@ -1646,20 +1870,69 @@ Current modules:
 |--------|---------|---------------|
 | Security Sign-In Sheets | On | The per-show personnel list + sign-in sheet PDF ([user guide](#security-sign-in-sheet)) |
 | Piano Tuning | On | Tuning requests, the manager's list, schedule rows and tuning charges ([user guide](#piano-tuning)) |
-| Spot Sound Levels | Off | Pulling each performance's dB levels and Spot's PDF report into the show ([Spot Sound Levels](#spot-sound-levels)) |
+| Messages | On | Private conversations from the inbox button: tag a show, optionally post the conversation to that show's comments, notes to self and reminders ([user guide](#inbox-messages-reminders--mentions)). Off = the inbox shows notifications only; conversations are kept |
+| Spot Sound Levels | Off | Pulling each performance's dB levels and Spot's PDF report into the show ([Spot Sound Levels](#spot-sound-levels)), and the Reports → Sound Levels tab |
 | Projects | Off | Private project workspaces ([Projects](#projects)). On here; **who** may use it is chosen per person under **Open settings →** — with it on, nobody else sees anything of it |
 
 Modules with a page of their own have an **Open settings →** button on their
-row: Piano Tuning (the Piano Tuning list) and Spot Sound Levels
-(`/settings/spot`). **Prism Sync** is listed under them as an *integration*:
-it has no checkbox here (it's switched on and off on its own page) but the
-same **Open settings →** link to `/prism`. Those pages link back with
-**← Modules**.
+row: Piano Tuning (the Piano Tuning list), Spot Sound Levels
+(`/settings/spot`) and Projects (the access page, `/settings/projects` —
+the Settings menu has no Projects item, so this button is the way in).
+Security Sign-In Sheets and Messages have no settings page. **Prism Sync**
+is listed under them as an *integration*: it has no checkbox here (it's
+switched on and off on its own page) but the same **Open settings →** link
+to `/prism`. The Piano Tuning list and the Projects access page link back
+with **← Modules**; the Spot and Prism pages open inside the Settings menu
+with **Modules** highlighted.
 
 This panel is the first step of gradually pulling app features out into
 sandboxed modules (each lives in its own Python file, wired into `app.py` by a
 single `register()` call, and owns only its own tables) — new modules will
 appear here as that work continues.
+
+### Show Readiness (beta)
+
+Settings → Features → **Readiness (beta)** (`/settings/readiness`, admin only). A first look at a "how ready is this show?" score. For now only admins see it, on this page only — there is nothing on the show page, the Shows board or the sidebar yet. The page **only reads**: it never changes a show, never re-checks gear approval and never archives anything.
+
+**Upcoming Shows** lists active shows with a score from 0 to 100% and a band (*Getting started* under 34, *In progress*, *Almost there* from 67, *Ready for showtime* from 90), the days out, a mini score per part and the number of issues. Filters: **Starting within** (14 / 30 / 60 / 120 days or *Any time*), **Search** (show or venue) and **Include test shows** (cancelled shows are never listed). Click a show for its card: each part's score and why, the issues with the points they cost, and a pace chip (*On track* / *Behind* / *At risk* against where a show usually is that many days out; *In progress* once the show has started). The pace chip is display only; it never changes the %.
+
+The score is built from five weighted parts, minus penalties:
+
+| Part | Default weight | What counts |
+|---|---|---|
+| Advance | 35 | Share of advance fields answered (full credit at the target %), less a cut per blank must-answer field (default: `production_manager`) |
+| Schedule | 25 | Engagement days (load-in → load-out plus performance days, minus days flagged dark — a performance, load-in or load-out day always counts) with schedule rows |
+| Labor requests | 15 | Days with labor requested |
+| Crew / scheduler | 15 | Requested shifts marked scheduled (half credit for a shift with a technician picked but not marked scheduled) |
+| Gear | 10 | Gear lines approved, and not changed since approval |
+
+- **Labor is N/A** only when the advance answers *No* to every labor question (load-in, show call, load-out), or while the show is further out than the labor window (default: the first no-labor alert's days, 14, until you set it). **Gear is N/A** only when the show has no gear lines. There is no per-show opt-out.
+- **Penalties** (points off per problem, at most 20 in total by default): no labor inside the labor window; advance says labor *Yes* but none requested; a day partly scheduled or left unscheduled while others are done; a performance or load-in / load-out day flagged dark; a performance with no date; schedule rows outside the show dates; labor on a dark day or with no date; a shift on an archived technician; gear changed since approval or never approved within 6 weeks. Starting the scheduler's work can never make a show score lower than the same show with none of it done, and a part set to weight 0 takes its penalties with it (the issue still shows, worth 0).
+
+**Scoring settings** (open the section at the bottom): **Weights**, **Advance** (% filled that counts as full, must-answer field keys, cut per blank must-answer field), **Schedule & labor** (rows for a full day, the labor question field keys in order, labor credit with some days covered, how many days out labor is expected, the default list window) and **Penalties**. **Preview** re-scores the list with the unsaved values and saves nothing (a banner says you're previewing; **Back to saved settings** leaves it); **Save** keeps them; **Discard changes**; **Reset to defaults**. Only values that differ from the default are stored (`readiness_*` app settings). A save or reset that changed something is audit-logged (`SETTINGS_CHANGE`) and sent to syslog (`READINESS_CONFIG`).
+
+### About 321Theater & Server Dependencies
+
+Settings → Server → **About** (admin only; admins can also click the version number in the sidebar footer). It shows what **this** server is running and whether it has everything 321Theater needs:
+
+- **Status** — what needs action, at the top.
+- **Release & Service** — version, git commit and branch; the systemd unit, the workers' memory and the venv's Python.
+- **Server** — host, OS, kernel, CPU, memory and disk. **Database** — PostgreSQL version, size and connections.
+- **Automatic Updates** — whether `unattended-upgrades` is installed and on, the apt timers, its last run and how fresh the package lists are.
+- **System Programs** — the programs the app runs (LibreOffice, `pg_dump` — with a warning when it's older than the database server — Python 3, Pango, `prlimit`, git, Node.js, Ollama), each with its Debian package version, what breaks without it, and any pending or security update.
+- **Python Packages (venv)** — every `requirements.txt` package: OK, **Too old** or **Missing**.
+
+The page is read-only and needs no root: it asks dpkg, `apt list --upgradable`, apt-config, systemd and `/proc`. Results are cached for 10 minutes per worker; **Check again** re-runs the checks. Package details work on Debian / Ubuntu servers only; elsewhere those sections are empty.
+
+**The app never installs or updates anything.** OS packages are updated by Debian's `unattended-upgrades`; anything else a release needs comes from re-running the installer on that server:
+
+```bash
+cd <app dir> && sudo bash install.sh
+```
+
+`install.sh` installs `unattended-upgrades` if it's missing and switches it on by writing `/etc/apt/apt.conf.d/20auto-upgrades` only when the server had no such file of its own (an existing one is kept as it is).
+
+**Red banner:** when a worker starts and finds a required Python package missing or too old, or a required program missing, every page shows **admins** a red banner — *This server is missing something 321Theater needs* — naming what's missing, with a link here. That's how a release that needs `install.sh` shows itself after a plain `git pull` and restart. Each worker also logs `STARTUP_DEPS` (and `STARTUP_DEPS_MISSING` when something is missing) to syslog at start. The banner is worked out once per worker start, so restart the service after running `install.sh` to clear it.
 
 ### Prism FM Integration
 
@@ -1779,40 +2052,185 @@ is filed under the show's Files (a re-pull archives the earlier report).
 ### Projects
 
 Optional module (3.49.0), **off by default**. Switch it on in Settings →
-Modules → **Projects**, then **Open settings →** (`/settings/projects`) and
-tick who may use it — yourself first. Only the people ticked there see
+**Modules** (Features group) → **Projects**, or with **Turn module on** at the
+top of its settings page, then open **Open settings →** (`/settings/projects`)
+and tick who may use it — yourself first. Only the people ticked there see
 anything (sidebar *Projects*, *My Work*, the bell items, the Help pages); for
-everyone else it does not exist.
+everyone else it does not exist. Turning the module off hides it from
+everyone and deletes nothing.
+
+**The access page** (`/settings/projects`, admins only — it works with the
+module off and for an admin who has no access themself):
+
+- **Who can use Projects** — tick a person to give access, untick to take it
+  away. Only approved, unlocked accounts that aren't document viewers are
+  listed. A grant shows the person no project: they can create their own,
+  and a project's owner still has to add them to an existing one. Unticking
+  keeps their project memberships (tick again to restore them) and removes
+  all their project notifications. Locking an account (how people are
+  offboarded) also ends its access while keeping its rows, and any project it
+  owned becomes ownerless (see *Become the owner* below).
+- **Server support** — whether this server can do the two things that need
+  extra software: **Reading Outlook .msg emails** (the `extract-msg` Python
+  package) and **Previewing Office documents** (LibreOffice). It is checked
+  per server. `sudo bash install.sh` installs both; a server that was only
+  `git pull`ed after 3.49.0 lacks `extract-msg` (Settings → **About** and the
+  admin dependency banner also flag it). Without them, `.msg` and Office
+  files still upload and download; they just have no preview.
+- **Projects with no members** (shown only when there are some) — projects
+  whose every member's account was deleted, listed by number only. The only
+  thing an admin can do with one is **Delete**, after typing `DELETE`; it
+  removes the project and its files for good (S3 copies included).
+
+The Audit Log records only the module switch (`SETTINGS_CHANGE`, like any
+module). Grants, revokes and orphan deletes go to syslog only
+(`PM_ACCESS_GRANT` / `PM_ACCESS_REVOKE` / `PM_ORPHAN_DELETE`, numeric ids),
+so who uses Projects stays hidden from other admins.
+
+**Using it:**
 
 - **Who sees a project:** only its members. The creator is the **owner**
-  (people, roles, budget visibility, archive / delete, purge files); **editors**
-  change things; **viewers** read, comment (unless the owner switches that off)
-  and change the status of tasks assigned to them. Administrators get no
-  special view. A read-only account never edits. If an owner's account is
-  deleted, locked or loses access, the member first in line (editors first,
-  then whoever joined earliest) gets *Become the owner*.
-- **Tasks and the Timeline:** assignee, dates, group, priority, milestones and
-  dependencies. A conflict (a task starting before what it depends on is
-  finished) is flagged ⚠ and reported in the bell; dates move only when someone
-  approves the list in *Review shift…*. Linked shows sit on the Timeline and
-  never move.
-- **Shows:** *Link a show* attaches an existing show; *New show* (Overview, or
-  *Make a show from this* on a task) creates an ordinary show everyone can see.
-  Nothing on the show mentions the project.
-- **Budget:** lines with estimate / committed / actual, sources (file, e-mail,
-  note, link) and history; visible to everyone on the project, editors only, or
-  only the owner (Settings tab). A file attached to a budget line is
-  *budget only* — invisible to anyone who can't see the budget.
-- **Files:** upload or drop; *Upload new version* keeps the old versions.
+  (people, roles, budget visibility, status / archive, delete, purge files);
+  **editors** change things; **viewers** read, comment (unless the owner
+  unticks *Viewers can comment*) and change the status of tasks assigned to
+  them. Administrators get no special view. A read-only account (read-only
+  admins too) never edits, whatever its project role, and can't create a
+  project: the Projects page shows **VIEW ONLY** and no **New project** button.
+  If an owner's account is deleted, locked or loses access, the member first in
+  line (editors first, then whoever joined earliest) gets *Become the owner*;
+  the old owner, if still a member, becomes an editor.
+- **Project settings** (the **Settings** tab, owner only): name, description,
+  **Status** (Planning / Active / On hold / Done / Archived), dates, colour;
+  **People** (add someone *as Editor* or *as Viewer*, change a role,
+  **Remove**); **Sharing** (who sees the budget, *Viewers can comment*); and
+  **Delete project**.
+  - **Archive:** set Status to **Archived**. The project becomes read-only
+    for everyone, its member list included (no adding, role changes, hand-over
+    or removing; a member may still leave). Only the owner reopens it, with
+    **Reopen** or by setting the status back. The Projects list hides archived
+    projects behind **Show archived**.
+  - **Hand over:** **Make owner** on a member's row makes them the owner; you
+    become an editor. Not possible for someone who has lost access or has a
+    read-only account.
+  - **Leave:** anyone but the owner (and not from a read-only account) can
+    **Leave project…** from the ⋯ menu in the project header (tasks assigned
+    to them stay assigned). The owner must hand the project over first.
+  - **Delete:** **Delete this project…** asks you to type `DELETE`, then
+    removes the project and everything in it, files included (S3 copies too),
+    for everyone. It cannot be undone. Linked shows are not affected.
+- **Tasks:** list or board; assignee, start / due dates, group, priority,
+  milestones (◆, a single date) and *depends on*. Status is **To do / In
+  progress / Blocked / Done**. **Delete…** puts a task in the trash; editors
+  bring it back from Tasks → **Tools** → **Deleted tasks…**.
+- **Dependencies never move a date by themselves.** A task depends
+  finish-to-start: it may start the day after what it depends on finishes (a
+  milestone may fall on that same day). A task that starts too early is
+  flagged ⚠ and reported in the bell. To fix it, open the task and press
+  **Move this task and the ones after it…** (or **Shift dependent tasks…** on
+  the task it waits for); the **Review the shift** list shows every move and
+  its new dates, and nothing changes until you press **Move N tasks**. If the
+  dates changed since you opened the list, it refuses and asks you to review
+  again. Linked shows never move.
+- **Timeline:** the tasks and linked shows on a Day / Week / Month chart;
+  arrows are dependencies (red = conflict). Editors with a mouse drag a bar to
+  move it or an end to resize it; on phones, tap to open.
+  **Markers** are labelled dates or date spans that are not tasks ("Labor
+  Day", "Building closed"): an editor clicks an empty date in the **Markers**
+  row at the top, or double-clicks a date on the axis (**Add marker** on the
+  Overview works too). Each has a label, a date, an optional end date, a
+  colour and notes, and draws as a dashed line (one day) or a tinted band (a
+  span). They also appear in the Overview's *Timeline markers* card, project
+  search and the Summary PDF. Markers never take part in dependencies,
+  conflicts, shifts, alerts, task counts or My Work. Up to 500 per project;
+  deleting one is final.
+- **Shows:** **Link shows** (Overview or Timeline) attaches existing shows —
+  tick several at once, up to 50 per go; shows already linked are skipped.
+  **New show** creates an ordinary show everyone can see (**Create and add
+  another** keeps the dialog open), and **Make a show from this…** on a task
+  does the same from the task. Creating a show follows the usual rule
+  (read-only accounts can't). Nothing on the show mentions the project.
+- **Budget** (shown only to those the owner allows: everyone on the project,
+  owner and editors, or only the owner; everyone else doesn't see the Budget
+  tab, budget files or budget history): lines by category with estimate,
+  committed and actual, each with **sources** (a file or e-mail from Files, a
+  note, a link) and a **History** of every change. A file attached to a budget
+  line is *budget only*: invisible to anyone who can't see the budget.
+  - **Variance** = estimate − forecast, where forecast is the larger of
+    committed and actual (paid). It reads *Over by $X*, *$X under* or *On
+    estimate*, and shows **—** unless the line has an estimate AND a committed
+    or actual figure. Category and total rows add up only the lines that have
+    a variance. The screen and the Summary PDF use the same figure.
+  - **From linked shows** shows (never copies in) the asset, labor and piano
+    costs of the linked shows — only the figures you may see in Reports, and
+    only shows you can open. A missing figure means you lack that Reports
+    permission, not that it is zero.
+  - **Invoice / quote…** — **Document**: Quote or Invoice; **Figures**:
+    Estimate, Forecast (larger of committed / paid) or Actual (paid so far)
+    (a quote starts on Estimate, an invoice on Actual); **Covers**: Whole
+    project, Selected tasks, or Date range (*Finishes in the range* — use it
+    for back-to-back invoices, it never bills anything twice — or *Has any day
+    in the range*); with Selected tasks or Date range you can also include
+    budget lines without a task (on a range invoice they are then billed every
+    time); **Group lines by** category or task; and
+    **Include costs of linked shows** (the app's own billing figures, limited
+    to your Reports permissions; cancelled and test shows are never billed;
+    with Actual, a show bills labor only once settled). Undated tasks and
+    shows are left out of a range, and the document says so. Live preview,
+    then **Download PDF**. *Number*, *Prepared for / bill to* and *Notes* are
+    printed on the PDF only and never saved: retype them each time.
+- **Files:** upload or drop; **Upload new version** keeps the old versions.
   In-page preview for PDF, Office files (converted by LibreOffice with
   outside references blocked), images, text and saved e-mails (`.eml`, and
-  Outlook `.msg` with the `extract-msg` package). Archive keeps the bytes; the
-  owner's *Delete forever* removes them. Stored like every other file (see
-  [Where stored data lives](#where-stored-data-lives)).
-- **Notes, Contacts, Discussion, Search, Summary PDF** — see the in-app Help
-  (the **?** button) on a project page.
-- **E-mail:** *My Account → Email notifications → Tasks and projects*. Subjects
-  only say "N update(s)"; the text is in the message.
+  Outlook `.msg` with the `extract-msg` package — see *Server support*
+  above). While the server converts an Office file the preview says
+  *Preparing preview…* and keeps asking by itself; one that failed is not
+  tried again for 10 minutes. The text of every file is read for search; when
+  that fails, **Try
+  again** re-reads it. A saved e-mail lists its attachments: editors press
+  **Save to project** to add one to Files as a file of its own (budget only
+  if the e-mail is), and **Add sender as contact** adds the sender to
+  Contacts. **Archive** keeps the bytes (editors can **Restore**); only the
+  owner's **Delete forever** on an archived file removes them. Stored like
+  every other file (see
+  [Where stored data lives](#where-stored-data-lives); its row in File
+  Redundancy is *Module files*).
+- **Notes:** shared rich-text pages that save as you type, keep earlier
+  versions (**Restore this version**) and export to PDF or Word.
+- **Contacts, Discussion and comments:** Contacts are the outside people on
+  the project. **Discussion** is the team's comment thread; every task has its
+  own comments too. Type @ to mention someone.
+- **Search:** the box in the project header looks through tasks, comments,
+  notes, contacts, markers, file names and the text inside files, plus budget
+  lines and their sources if you may see the budget. The sidebar search box
+  also finds your projects and tasks by name.
+- **Summary PDF** (project header): status, progress, what needs attention
+  (conflicts included), milestones, markers, overdue tasks and the next 30
+  days, the *Summary* / *Risks* text from the Overview (if someone else saved
+  one while you typed, you choose **Load theirs** or **Keep mine**), linked
+  shows, the budget if you may see it, the team and key contacts.
+- **Notifications** (the bell, labelled *Project*): *Added to a project*,
+  *You are now the owner*, *Assigned to you*, *Mentioned you*, *Schedule
+  conflict* (to the assignee and the owner), *Dates moved* (to the assignees
+  of shifted tasks), *Due soon* (due today or tomorrow), *Overdue*, and
+  *Budget line over its estimate* (to the owner, when a line's actual passes
+  its estimate). Due and overdue are checked hourly, once per due date, for
+  open tasks in projects that aren't archived; they go to the assignee, or to
+  the owner when the task has no current assignee. The person who made the
+  change is never notified, and assignments to one person collapse into one
+  notice per project. Notices are withdrawn when they stop being true: a
+  reassigned, finished or deleted task, a budget line back under its
+  estimate, someone who may no longer see the budget, a removed member,
+  revoked access, a deleted project or account.
+- **E-mail:** *Settings → My Account → Email notifications → Tasks and
+  projects*. About three minutes after a project notification, if you haven't
+  opened it, it is e-mailed once (the inbox e-mail job runs every 5 minutes).
+  Subjects only say "N update(s)"; the text is in the message.
+- **My Work:** with access, the sidebar's *My Shows* reads **My Work** and the
+  page adds **My projects** (your projects that aren't archived, with status,
+  open / overdue counts, next due date and your role) and **My tasks** (open
+  tasks assigned to you, overdue first, then by due date, then undated)
+  under the show board. See [Shows Board](#shows-board).
+- More on each tab is in the in-app Help (the **?** button) on a project page.
 
 ### Database & File Storage
 
@@ -1846,6 +2264,8 @@ Settings → System → **Database** (admin only), three panels:
 
 See [Where stored data lives](#where-stored-data-lives) for what is kept where
 and the steps for moving every file into PostgreSQL.
+
+The File Redundancy table has a sixth row, **Module files**: the files of the optional [Projects](#projects) module (every stored version, plus the cached PDF previews of office files). It is listed and copied like the other five types.
 
 ### Public Dashboards (admin list)
 
@@ -2027,15 +2447,57 @@ Each connection sets `search_path` to `"app_schema", "shared_schema"` at connect
 
 ### Server Config (.env)
 
-Since 3.4.0 each install has **one config file, `.env`** in the app directory (override the path with `THEATER_ENV_FILE`). It holds everything that belongs to the *machine* rather than the shared database: `SECRET_KEY`, the PostgreSQL connection (`PG_*`), S3 storage (`S3_*`), `TEST_MODE`, and the HTTPS/gateway settings. Every key is documented in `.env.example`. systemd loads it (`EnvironmentFile=`), and `init_db.py` / `install.sh` / `python3 app.py` read the file directly, so all of them see the same values. **Restart the service after editing it.**
+Since 3.4.0 each install has **one config file, `.env`** in the app directory (override the path with `THEATER_ENV_FILE`, set in the process environment). It holds everything that belongs to the *machine* rather than the shared database. Most keys are documented in `.env.example`. systemd loads it (`EnvironmentFile=`), and `init_db.py` / `install.sh` / `python3 app.py` read the file directly, so all of them see the same values. A value set in the process environment wins over the file. **Restart the service after editing it** (systemd hands the values to the service when it starts).
 
 Format: `KEY=value`, one per line, `#` comment lines. There are no inline comments and no `$VAR` expansion, so a password containing `#` or `$` works as-is. Wrap a value in single quotes if it contains a backslash or quotes (the export below does this for you).
 
-S3 keys (used when Settings → System → Database → File Storage is on **Server config (.env)**, the default): `S3_ENDPOINT` (comma-separated for several gateways, tried in order), `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET`. Legacy `db_config.ini [seaweedfs]` keys: `endpoint`, `access_key`, `secret_key`, `bucket`.
+Settings that every server shares (anything in Settings, including the AI model, the module switches and the e-mail setup) live in the database instead. A server-specific choice belongs in `.env`.
+
+#### Key reference
+
+**Per server** = may (or must) differ between servers that share one database; **same on all** = keep identical on every app server. See [Load-Balancer / VRRP Setup Notes](#load-balancer--vrrp-setup-notes).
+
+| Key | Default | Scope | What it does |
+|---|---|---|---|
+| `SECRET_KEY` | — (`install.sh` generates one) | Same on all | Flask signing key. Unset = each worker makes a new random key on every start (logged as a warning) |
+| `PG_HOST`, `PG_PORT`, `PG_DBNAME`, `PG_USER`, `PG_PASSWORD`, `PG_APP_SCHEMA`, `PG_SHARED_SCHEMA` | see [Configuration Reference](#configuration-reference) | Same on all | The PostgreSQL connection (required) |
+| `PG_POOL_MAX_IDLE` | `4` | Usually same | Idle pooled connections per worker (`0` = no pool) |
+| `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET` | unset | Same on all (a test server: its own bucket) | S3 / SeaweedFS storage, used when Settings → **Database** → File Storage is on **Server config (.env)** (the default). `S3_ENDPOINT` may list several gateways, comma-separated, tried in order |
+| `TEST_MODE` | off | Test server only | `1` = this is a test instance, see [Test Server (TEST_MODE)](#test-server-test_mode) |
+| `TEST_MODE_EMAIL_ALLOWLIST` | unset | Test server only | Extra addresses (exact, comma-separated) that a test server may e-mail |
+| `SESSION_COOKIE_SECURE` | off | Per server | `1` = mark the session cookie Secure (set when users reach the app over HTTPS) |
+| `GATEWAY_SHARED_SECRET` | unset (endpoints answer 404) | Same on all | Secret for the gateway's `/internal/gateway/otp/*` calls; must equal the VPS's `GATE_SHARED_SECRET` |
+| `GATEWAY_PEER_IPS` | unset | Same on all | Only these socket peer IPs (comma-separated) may call those endpoints |
+| `TRUSTED_PROXY_IPS` | unset | Same on all | `X-Forwarded-For` / `-Proto` are honoured only from these proxy IPs |
+| `GATEWAY_COOKIE_NAME` | `__Host-321gate` | Same on all | Name of the gateway's sign-in cookie, which the app expires on logout. Must equal the gateway's `GATE_COOKIE_NAME`; change it only if you changed that |
+| `SESSION_COOKIE_DOMAIN` | unset (host-only cookie) | Same on all | Share one session cookie across servers under one parent domain (see the "Moving between servers" section of `.env.example` before choosing the domain) |
+| `CLUSTER_SELF_URL` | unset | **Different on each server** | This server's own LAN address (`http(s)://host[:port]`, no path) for **Switch server** in the sidebar footer (see `.env.example`) |
+| `ALLOWED_HOSTS` | unset | Per server | Host names (comma-separated) that e-mailed links may use when no public base URL is set, see [Email Settings](#email-settings) |
+| `OLLAMA_URL` | unset (Settings → **AI**'s URL, default `http://127.0.0.1:11434`) | Per server | This server's own Ollama; localhost / `127.0.0.1` / `[::1]` only |
+| `OLLAMA_MODEL` | unset (Settings → **AI**'s model) | Per server | The model this server runs its AI jobs on (3.60.0). An invalid name is ignored (`CONFIG_INVALID key=OLLAMA_MODEL`) |
+| `AI_NODE_URL`, `AI_NODE_SECRET`, `AI_NODE_CERT_SHA256` | unset | Per server | Send this server's AI calls to an AI node (3.61.0) instead of a local Ollama. **Set all three or none.** If only some are set, or a value is invalid, the server ignores the node and falls back to its own Ollama, if it has one. This is logged as `CONFIG_INVALID key=AI_NODE` when `AI_NODE_URL` is set; with no URL nothing is logged, but `app_config.py` warns. `AI_NODE_URL` must be `https://`; the secret must equal the node's `NODE_SECRET`. See `ai_node/README.md` |
+| `DISABLE_DB_SESSIONS` | off | Same on all | `1` = go back to signed-cookie sessions instead of the PostgreSQL `app_sessions` table. Then `SECRET_KEY` must match on every server, and **Switch server** is hidden. Leave it off |
+| `THEATER_DB_CONFIG` | `db_config.ini` in the app directory | Per server | Path of the legacy `db_config.ini` fallback (deprecated; see below) |
+| `THEATER_ENV_FILE` | `.env` in the app directory | Per server | Path of the `.env` file itself. Process environment only (it can't be set inside the file it points to) |
+
+`FLASK_DEBUG=1` is not a `.env` setting: it is read from the shell's environment only by the development server (`python3 app.py`), never by the service.
+
+S3 legacy keys: `db_config.ini [seaweedfs]` `endpoint`, `access_key`, `secret_key`, `bucket`.
+
+#### `app_config.py` commands
+
+Run from the app directory as the service user or with sudo (they refuse, with exit code 1, a `.env` they can't read). `THEATER_ENV_FILE` points them at another file.
+
+| Command | What it does |
+|---|---|
+| `venv/bin/python app_config.py` | Report: where each `PG_*` / `S3_*` value comes from (environment, `.env`, `db_config.ini` or default), whether `TEST_MODE` is on, and the other keys that are set (`SECRET_KEY` always, `TEST_MODE_EMAIL_ALLOWLIST`, gateway / proxy, `SESSION_COOKIE_*`, `CLUSTER_SELF_URL`, `OLLAMA_*`, `AI_NODE_*`) with secrets masked. Warns when only some of the three `AI_NODE_*` keys are set, when a `PG_*` / `S3_*` value comes from the shell instead of `.env`, or when `.env` and `db_config.ini` disagree, and ends with whether `db_config.ini` is still needed. Writes nothing |
+| `venv/bin/python app_config.py --export` | Prints the `PG_*` / `S3_*` lines that are still only in `db_config.ini`, ready to append to `.env`. Writes nothing |
+| `venv/bin/python app_config.py --add-missing --dry-run` | Shows which settings `--add-missing` would append. Writes nothing |
+| `venv/bin/python app_config.py --add-missing` | Appends every key documented in `.env.example` that `.env` doesn't mention yet (set or commented out), with its explanation, all **commented out**, under a `# ── Added by app_config.py --add-missing on <date> …` line. Backs the file up first to `.env.bak-<YYYYmmdd-HHMMSS>` (chmod 600), then only appends: owner, permissions and existing lines stay as they were. A key you commented out is never re-added; a second run adds nothing. Stops if `.env` doesn't exist yet (copy `.env.example` first). `sudo bash install.sh` runs it for you |
 
 #### Porting from db_config.ini
 
-Nothing has to change on upgrade: any key missing from `.env` is still read from `db_config.ini` (or `THEATER_DB_CONFIG`), key by key. The keys it still supplies are logged once per worker (`CONFIG_LEGACY`) and listed under Settings → System → Database. When convenient:
+Nothing has to change on upgrade: any key missing from `.env` is still read from `db_config.ini` (or `THEATER_DB_CONFIG`), key by key. The keys it still supplies are logged once per worker (`CONFIG_LEGACY`) and listed under Settings → **Database**. When convenient:
 
 ```bash
 cd /opt/321theater                      # the app directory
@@ -2095,6 +2557,30 @@ The one thing that **does** need coordination is **scheduled tasks** — without
 
 **Defence-in-depth:** Even if leader election fails (e.g. a network partition causes split-brain), the existing `email_send_log` per-show/per-day deduplication in `run_scheduled_pdf_emails` provides a second line of defence against duplicate sends.
 
+### Cross-Server Sign-In (Switch server)
+
+Every server on the same database shares the same sessions (`app_sessions`); only the browser's cookie is per host name. So someone who opens a second server by its own address is normally asked to sign in again. Two `.env` settings (3.56.0) carry the session over; use either or both. Restart the server after setting them.
+
+**`SESSION_COOKIE_DOMAIN` — one cookie for every server under one parent domain.** If users reach the servers as, say, `a.theater.example` and `b.theater.example`, set `SESSION_COOKIE_DOMAIN=theater.example` on each server and the browser sends one session cookie to all of them.
+
+- It is used only when the request's host is that domain or a name under it. A request by IP address, by a bare name or by another domain keeps a host-only cookie (a `CONFIG` line is logged once per host), and a request through the VPS gateway always gets a host-only cookie.
+- A value that isn't a domain name (an IP, no dot, a port or a scheme) is ignored and logged (`CONFIG SESSION_COOKIE_DOMAIN ignored`).
+- Choose the domain with care: **every** host under it receives the live session cookie. It must not be a parent of the gateway's public name, or of any host run by another app or vendor.
+- Reach every host under it with **one** scheme: a cookie issued over HTTPS is Secure, and plain-HTTP hosts under the same domain then can't keep a session.
+- Signing out clears the domain cookie and any older host-only cookie for that host.
+
+**`CLUSTER_SELF_URL` — the "Switch server" menu.** Set it on each server to **that server's own** address as users on the LAN reach it: `http(s)://host[:port]`, no path (e.g. `http://10.201.2.102:5400`). An invalid value is ignored and logged (`CONFIG CLUSTER_SELF_URL ignored`). The cluster heartbeat publishes it, and every live server that sets it is listed on the others under **Switch server ▸** in the sidebar footer (desktop and the phone drawer). A server without it isn't listed and can't receive a switch.
+
+Picking a server opens the same page there, still signed in:
+
+1. The current server creates a one-time link (valid **2 minutes**, usable once, only on the chosen server and only from the same client IP address). The token travels in the URL fragment, so it never reaches a server log.
+2. The other server asks **"Continue as <name>?"** (and names any other account it would sign out there). The question is skipped when this browser is already signed in there as the same user. **Cancel** spends the link.
+3. Confirming signs the same session in on that server.
+
+Limits: LAN only. **Switch server** is off (404 and hidden) for anyone who came in through the VPS gateway and on a `TEST_MODE` server, and hidden when `DISABLE_DB_SESSIONS=1` (signed-cookie sessions have nothing to hand over). It isn't offered during a forced password change. Each hand-off is recorded in the Audit Log (`SESSION_HANDOFF`) and syslog (`SESSION_HANDOFF_START`, `SESSION_HANDOFF`, `SESSION_HANDOFF_FAIL reason=…`, `SESSION_HANDOFF_CANCEL`). Links live in `session_handoffs` (a hash only, never the token); the hourly housekeeping removes them a day after they expire.
+
+Don't copy one server's `CLUSTER_SELF_URL` to the others: if every server publishes the same address, each treats it as itself and the menu disappears everywhere.
+
 ### Adding a New Scheduled Task
 
 If you add a new APScheduler job, decide whether it should run **once cluster-wide** (most jobs) or **on every instance** (rare; usually only for instance-local writes like local file backups).
@@ -2138,22 +2624,70 @@ Set `TEST_MODE=1` in a test/staging server's `.env` (and restart) so it can run 
 | | Production | `TEST_MODE=1` |
 |---|---|---|
 | Cluster membership | Heartbeats into `cluster_instances`, takes part in leader election | No heartbeat row, never leader (ignores `cluster_force_leader`), `/internal/cluster/primary` answers 503 |
-| Leader-only jobs (scheduled PDF emails, field-change alerts, no-labor alerts, Prism auto-sync) | Run on the leader | Never run (and never write their `email_send_log` dedup rows) |
-| Email | Everyone | Only 321Theater **admin**-role accounts (reachable ones) plus `TEST_MODE_EMAIL_ALLOWLIST`; subject prefixed `[TEST INSTANCE]`; others logged as "not sent" in Settings → Email Log |
+| Leader-only jobs: scheduled PDF emails, field-change alerts, no-labor alerts, Prism auto-sync, inbox e-mails (unread messages, due reminders, @mentions, project task digests), the weekly AI summary e-mail, Projects hourly due / overdue alerts (and retries of stuck file text extraction), Spot sound-level capture | Run on the leader | Never run (and never write their `email_send_log` / dedup rows). Spot skips even an admin's **Pull Due Now** (Settings → Spot) on a test server; a single performance's **Pull now** still works |
+| Email | Everyone | Only 321Theater **admin**-role accounts (reachable ones) plus `TEST_MODE_EMAIL_ALLOWLIST`; subject prefixed `[TEST INSTANCE]`; others logged as "not sent" in Settings → **Email** → Email Activity |
 | Syslog | As configured | Still forwarded, every line prefixed `[TEST INSTANCE]` |
-| Local backups, hourly DB housekeeping | Run | Run |
+| AI jobs (AI Extract, weekly summaries) | Taken by any production server whose own Ollama (or AI node) answers | Kept apart: jobs and AI session slots are stamped `test_mode`, so a test server takes, counts and trims only its own and production never runs them. A test server sees no peers in Settings → **AI** → Servers, so it needs **its own** Ollama (`sudo bash install.sh --with-ollama`) or its own `AI_NODE_*` settings; otherwise its AI jobs end with "No server with the AI model took this job" |
+| **Switch server** (cross-server hand-off) | Available when `CLUSTER_SELF_URL` is set | Off (404, hidden) |
+| Local backups, hourly DB housekeeping | Run | Run (the hourly AI housekeeping touches only test jobs and slots) |
 | UI | — | Red **TEST INSTANCE** badge (sidebar, mobile header, sign-in page); tab titles start `[TEST]` |
 
 The flag lives in `.env`, never in `app_settings`, because a database flag would travel with a copied database. Give the test server its own S3 bucket (`S3_BUCKET`): S3 object keys are built from row ids, so a copied database writing into production's bucket could overwrite production's files.
 
+**On a shared database, Settings are shared.** What you save in Settings lives in the shared database (`app_settings` and other tables), so a test server that uses production's database changes production when you save there. That includes Settings → **AI** (Enable AI, Ollama URL, model, max sessions, system prompt, the weekly e-mail day / hour / recipients), Settings → **Modules** switches (Projects included) and the Projects access grants (`pm_access` rows). Only `.env` keys are per server: to try a different model on the test box, set `OLLAMA_MODEL` (and, if needed, `OLLAMA_URL`) in **its** `.env` instead of changing Settings → AI.
+
 ### Load-Balancer / VRRP Setup Notes
 
-The app's HTTP layer is stateless beyond the signed-cookie session, so any standard load balancer works (HAProxy, nginx, a router-held VIP via keepalived/VRRP, etc.). A few practical points:
+Sessions are stored in PostgreSQL (`app_sessions`), so any server can serve any request and any standard load balancer works (HAProxy, nginx, a router-held VIP via keepalived/VRRP, etc.); no sticky sessions are needed. The session cookie itself is per host name unless `SESSION_COOKIE_DOMAIN` is set (see `.env.example`). A few practical points:
 
-- **Same `.env` on every instance.** Copy it between machines: it holds `SECRET_KEY` (sessions are DB-backed, so this only matters with `DISABLE_DB_SESSIONS=1`, but keep them identical anyway) and the gateway settings (`GATEWAY_SHARED_SECRET`, which must equal the VPS's `GATE_SHARED_SECRET`, plus `GATEWAY_PEER_IPS` / `TRUSTED_PROXY_IPS`).
-- **Same `PG_*` in `.env`** (or, until ported, the same `db_config.ini`) so every instance points at the shared PostgreSQL. If S3 is still in use with the server-config source, its `S3_*` keys (or `[seaweedfs]` section) must match too, and the endpoint must be reachable from every server. `http://localhost:8333` on server A is *not* server A from server B. Switching the S3 config to the GUI source (Settings → System → Database → File Storage) stores it in PostgreSQL instead.
+- **Don't copy one `.env` to every server unchanged.** Most keys must match, but some must not (every key is documented in `.env.example`; see [Server Config (.env)](#server-config-env)):
+  - **Same on every server:** `SECRET_KEY` (sessions are DB-backed, so this only matters with `DISABLE_DB_SESSIONS=1`, but keep them identical anyway), `PG_*` (and normally `PG_POOL_MAX_IDLE`), `S3_*` when S3 uses the server-config source, the gateway settings (`GATEWAY_SHARED_SECRET`, which must equal the VPS's `GATE_SHARED_SECRET`, plus `GATEWAY_PEER_IPS` / `TRUSTED_PROXY_IPS`) and `SESSION_COOKIE_DOMAIN`.
+  - **Different on each server:** `CLUSTER_SELF_URL` — that server's own address. Copied unchanged, every server publishes the same URL, each one treats it as itself, and **Switch server** disappears everywhere.
+  - **Per-server choices:** `OLLAMA_URL` (localhost only), `OLLAMA_MODEL`, the `AI_NODE_*` trio (all three or none), `SESSION_COOKIE_SECURE`, `ALLOWED_HOSTS`.
+  - **Test server only:** `TEST_MODE`, `TEST_MODE_EMAIL_ALLOWLIST`, and its own `S3_BUCKET`.
+- **Same `PG_*` in `.env`** (or, until ported, the same `db_config.ini`) so every instance points at the shared PostgreSQL. If S3 is still in use with the server-config source, its `S3_*` keys (or `[seaweedfs]` section) must match too, and the endpoint must be reachable from every server. `http://localhost:8333` on server A is *not* server A from server B. Switching the S3 config to the GUI source (Settings → **Database** → File Storage) stores it in PostgreSQL instead.
 - **Backups remain per-instance.** Either accept the redundancy (each server keeps its own copy) or mount `/backups/` on shared NFS / send to S3. The DB Snapshots page on an instance lists only that instance's backups.
 - **Prism SDK on every server.** `prism_bridge/node_modules/` is installed from the vendor tarball and not in git (see `prism_bridge/README.md`). Prism auto-sync runs on whichever instance is leader, so a server without the SDK fails the sync whenever it becomes leader.
+- **Run `sudo bash install.sh` on every server** after a release that needs it (see [Updating](#updating)); each server has its own venv and system packages.
+
+### AI Node (Dedicated GPU Box)
+
+Since 3.61.0 one GPU box can run the AI model for every app server. It runs `ai_node/`: one standard-library Python program in front of that box's own Ollama, which stays on 127.0.0.1. **The box has no database access**: no PostgreSQL login, no S3 keys and no app code. The app servers still do all the database work (claim jobs from the queue, build the already-scrubbed prompt, store results); the node only gets the model call and keeps nothing. It answers only four routes (version, model list, chat, pull), and its log never holds prompt or answer text.
+
+Security on the LAN: HTTPS with a self-signed certificate that the app servers **pin** by SHA-256 fingerprint (checked before anything is sent), every request signed with a shared secret within a ±60 s clock window and usable once, and an IP allow-list. Since 3.61.1 a connection must present a valid signature within 15 s, and one address may hold at most 8 of the node's 32 connections.
+
+**Setup (summary; full detail in [`ai_node/README.md`](ai_node/README.md)):**
+
+1. On the AI box (Debian / Ubuntu): check out the repo to `/opt/321ai-node-src` (the README has the sparse-checkout commands), then:
+   ```bash
+   cd /opt/321ai-node-src && sudo bash ai_node/install.sh --with-ollama
+   ```
+   This installs Ollama (pinned to 127.0.0.1), writes `/etc/321ai-node/node.env` with a fresh `NODE_SECRET`, makes the certificate, and prints the three `AI_NODE_*` lines. The secret is printed only when it is created; re-run with `--show-secret` to print it again.
+2. Edit `/etc/321ai-node/node.env`:
+   - `NODE_ALLOW_IPS` — **required**: the app servers' IPs or CIDRs, comma-separated. The node refuses to start while it is empty. Also firewall the port (default 11500) to these addresses.
+   - `NODE_MODELS` — the model(s) the app uses, e.g. `llama3.1:8b`. Empty = chat with any installed model, but **Pull model** is refused.
+   Then `sudo systemctl restart 321ai-node`.
+3. On **every app server** that should use it, add the three lines to `.env` (with the box's LAN address), then `sudo systemctl restart 321theater`:
+   ```
+   AI_NODE_URL=https://10.201.2.150:11500
+   AI_NODE_SECRET=…      # must equal the node's NODE_SECRET
+   AI_NODE_CERT_SHA256=…
+   ```
+   All three, or none (a partial set is ignored and logged `CONFIG_INVALID key=AI_NODE`; `python3 app_config.py` warns about it). `AI_NODE_SECRET` is kept out of the environment of child processes.
+4. Keep the clocks in sync (NTP) on the node and every app server: requests more than a minute apart from the node's clock are refused (`node_unauthorized`).
+5. In Settings → AI: set the model (or `OLLAMA_MODEL` per server), press **Pull model** once, and **Test this server** (the result reads `<host> → AI node`). The Servers list shows each node-backed server **via AI node**.
+
+**Sizing.** The node runs `NODE_MAX_CONCURRENT` model calls at once (default 2, range 1–16); a call waits for a free slot at most `NODE_QUEUE_S` (default 600 s) or the app server's own first-byte wait, whichever is shorter, and then fails as `node_busy`. Keep Settings → AI's *max concurrent AI sessions* at or below `NODE_MAX_CONCURRENT` (see [AI Extraction (Ollama)](#ai-extraction-ollama)). Larger models need more GPU memory per running call; raise `NODE_MAX_CONCURRENT` only if the box can hold that many at once. `NODE_MAX_CTX` (default 32768) caps the context size.
+
+**Errors** you may see in Settings → AI: `cert_mismatch` (fingerprint doesn't match; nothing sent), `node_unauthorized` (secret differs or clocks apart), `node_model_not_allowed` (not in `NODE_MODELS`), `ollama_unreachable` (node up, its Ollama down: `systemctl status ollama`), `node_busy`, `unreachable` (node down, wrong address / port, firewall, or the app server's IP not in `NODE_ALLOW_IPS`).
+
+**Update** the node:
+
+```bash
+cd /opt/321ai-node-src && sudo git pull && sudo bash ai_node/install.sh
+```
+
+The update never overwrites `node.env` or the certificate; settings added in newer releases are appended to `node.env` commented out, after a dated backup. A change to request signing or the node's routes must ship to the node **and** every app server together. To rotate the certificate or the secret, see `ai_node/README.md`.
 
 ### Where stored data lives
 
@@ -2234,6 +2768,42 @@ python3 init_db.py
 **Login rate limiting:** After 15 failed login attempts per minute from an IP, further attempts return HTTP 429. Wait 60 seconds or restart the app.
 
 ---
+
+### AI / AI node
+
+AI problems show in Settings → AI (**Servers** table and **Test this server**), in Settings → AI → **History**, and in the app's log. Start with:
+
+```bash
+cd <app dir> && venv/bin/python app_config.py     # OLLAMA_URL / OLLAMA_MODEL / AI_NODE_* in effect (secret masked)
+journalctl -u 321theater | grep -E 'CONFIG_INVALID|AI_JOB_FAILED'
+```
+
+**AI jobs stay queued, then fail with "No server with the AI model took this job" (`no_ai_server`):** no running server has a working Ollama (or AI node) with the model. Check the **Servers** table: on a server without the node, install Ollama there (`sudo bash install.sh --with-ollama`) and press **Pull model**; with a node, see the node entries below. `ai_busy` ("The AI was busy with other work for too long") means a capable server exists but every AI slot stayed taken; try again later or raise the concurrent sessions in Settings → AI. A job whose server goes silent for 6 minutes is handed to another server once, then marked interrupted.
+
+**A server doesn't show "via AI node" although `.env` has `AI_NODE_*`:** the app ignores the node unless all three keys are set and valid, and then quietly uses its own Ollama instead (`OLLAMA_URL`, else Settings → AI, else `http://127.0.0.1:11434`). `app_config.py` prints `WARNING: only … of the three AI_NODE_* keys are set — the app IGNORES the AI node until all three are.` for a partial set. A complete but invalid set shows only as a log line, once per value:
+
+```
+CONFIG_INVALID key=AI_NODE reason=AI_NODE_SECRET_must_be_at_least_32_characters_
+```
+
+The rules: `AI_NODE_URL` is `https://address:port` with no path, `AI_NODE_SECRET` is at least 32 characters, `AI_NODE_CERT_SHA256` is 64 hex digits (colons allowed). Fix `.env`, then `sudo systemctl restart 321theater` (`.env` is read only at start). Other `CONFIG_INVALID` lines: `key=OLLAMA_URL reason=not_localhost` (`OLLAMA_URL` must be on this machine; it's ignored) and `key=OLLAMA_MODEL reason=bad_name` (the shared model is used instead).
+
+**Test this server says `cert_mismatch`:** the node's certificate isn't the one in `AI_NODE_CERT_SHA256` (it was rotated, or the address points at another box). Nothing was sent. Get the current fingerprint on the node with `openssl x509 -in /etc/321ai-node/node.crt -noout -fingerprint -sha256`, update `.env`, restart.
+
+**`node_unauthorized`:** `AI_NODE_SECRET` differs from the node's `NODE_SECRET`, or the clocks are more than 60 s apart. Run `timedatectl` on both machines (`System clock synchronized: yes`); `sudo bash ai_node/install.sh --show-secret` on the node prints the secret.
+
+**`unreachable`:** the node is down, the address / port / firewall is wrong, or this server's IP isn't in the node's `NODE_ALLOW_IPS`. On the node:
+
+```bash
+sudo systemctl status 321ai-node
+journalctl -u 321ai-node -n 100     # CONFIG_INVALID = it won't start; REFUSED ip=… reason=not_allowed = add that IP
+```
+
+The node won't start while `NODE_ALLOW_IPS` is empty (since 3.61.1) or while `NODE_SECRET` is shorter than 32 characters.
+
+**`ollama_unreachable` / "model is not installed" / `node_ollama_http_404`:** the node is up but its Ollama isn't, or the model isn't pulled there. On the node: `systemctl status ollama`, `journalctl -u ollama`; then **Pull model** (the model must be listed in the node's `NODE_MODELS`, otherwise it's refused with `node_model_not_allowed`).
+
+The full list of node error codes, and how to rotate the certificate or secret, is in `ai_node/README.md`.
 
 ## Transition Notes (ShowAdvance → 321Theater)
 
