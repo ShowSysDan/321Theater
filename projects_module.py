@@ -2114,6 +2114,9 @@ def _routes_tasks(app):
             _assign_notice(db, pid, cur['assignee_id'])
         if changed.get('status') == 'done':
             _withdraw_task(db, pid, tid, kinds=('due', 'overdue'))
+        elif 'due_date' in changed:
+            # Re-dated: notices about the old date are no longer true.
+            _withdraw_task(db, pid, tid, kinds=('due', 'overdue'))
         resp = write_response(db, c, before, [tid], rev)
         db.commit()
         syslog('PM_TASK_UPDATE', pid, task_id=tid)
@@ -2266,6 +2269,10 @@ def _routes_tasks(app):
         cur = live_task(db, pid, tid, code=404)
         if cur['show_id']:
             raise Refuse(409, 'This task already has a show.')
+        linked = db.execute('SELECT COUNT(*) AS n FROM pm_shows WHERE project_id = %s',
+                            (pid,)).fetchone()['n']
+        if linked >= LIMITS['shows']:
+            raise Refuse(400, f"A project can have at most {LIMITS['shows']} linked shows.")
         fields = _new_show_fields(_body())
         before = _conflicts(*_sched(db, pid))
         sid, name = _create_show(db, c, fields)

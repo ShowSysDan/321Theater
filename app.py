@@ -10991,6 +10991,9 @@ def _lo_prepare(data):
     return data
 
 
+_LO_LAST = threading.local()     # per thread: did the last convert fail only because every slot was busy?
+
+
 def _libreoffice_convert_to_pdf(data, filename):
     """Convert an Office / OpenDocument file to PDF via LibreOffice headless.
     Every input is an UPLOAD, so (3.49.0 review):
@@ -11010,8 +11013,10 @@ def _libreoffice_convert_to_pdf(data, filename):
     if data is None:
         app.logger.warning(f"LibreOffice convert skipped for {filename}: not an Office file")
         return None
+    _LO_LAST.busy = False
     if not _LO_SLOTS.acquire(timeout=_LO_SLOT_WAIT):
         app.logger.warning(f"LibreOffice convert skipped for {filename}: converter busy")
+        _LO_LAST.busy = True
         return None
     proc = None
     try:
@@ -11072,6 +11077,11 @@ def _libreoffice_convert_to_pdf(data, filename):
             except Exception:
                 pass
         _LO_SLOTS.release()
+
+
+# "Busy, not broken": a caller can tell a converter-busy None from a failed
+# conversion (Projects previews answer 503 'being prepared' and retry).
+_libreoffice_convert_to_pdf.was_busy = lambda: getattr(_LO_LAST, 'busy', False)
 
 
 def _render_omitted_files_index_pdf(omitted, base_url):
