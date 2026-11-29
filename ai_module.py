@@ -61,6 +61,7 @@ The rules (keep every one):
 """
 import hashlib
 import json
+from urllib.parse import urlparse
 import re
 import socket
 import threading
@@ -955,7 +956,10 @@ def used_model(job):
 
 def _finish(job, status, **cols):
     allowed = {'result_json', 'partial', 'error_code', 'message', 'stage', 'progress_done'}
-    sets = ["status=%s", "finished_at=NOW()", "payload_json=NULL"]
+    # A pull / load keeps its payload ({target, action} — no text) so the
+    # status list can still say WHERE it ran once it has finished (3.61.3).
+    sets = ["status=%s", "finished_at=NOW()"] + ([] if job.get('kind') == KIND_PULL
+                                                 else ["payload_json=NULL"])
     params = [status]
     for k, v in cols.items():
         if k in allowed:
@@ -2405,6 +2409,7 @@ def hourly_trim(db):
     db.execute("DELETE FROM ai_sessions WHERE test_mode=%s "
                "AND started_at < NOW() - INTERVAL '30 days'", (tm,))
     db.execute("UPDATE ai_jobs SET payload_json=NULL WHERE payload_json IS NOT NULL AND test_mode=%s "
+               "AND kind <> 'pull_model' "
                "AND status NOT IN ('queued', 'running')", (tm,))
     db.execute("UPDATE ai_jobs SET result_json=NULL WHERE kind='extract' AND result_json IS NOT NULL "
                "AND test_mode=%s AND finished_at < NOW() - INTERVAL '1 hour'", (tm,))
@@ -2508,7 +2513,8 @@ def _status_view():
     try:
         srv = servers(db)
         pulls = db.execute(
-            "SELECT id, status, stage, progress_done, progress_total, target_host, model, message "
+            "SELECT id, status, stage, progress_done, progress_total, target_host, model, message, "
+            "payload_json "
             "FROM ai_jobs WHERE kind='pull_model' AND test_mode=%s "
             "AND (status IN ('queued', 'running') OR finished_at > NOW() - INTERVAL '10 minutes') "
             "ORDER BY id DESC LIMIT 10", (_tm(),)).fetchall()
@@ -2535,6 +2541,7 @@ def _status_view():
         'model': node_model(), 'model_source': node_model_source(),
         'running': bool(nd.get('running')), 'has_model': bool(nd.get('has_model')),
         'version': nd.get('version') or '', 'err': nd.get('err') or '',
+        'host': nd.get('node_host') or '', 'allowed': nd.get('allowed'),
         'loaded': nd.get('loaded'), 'loaded_until': nd.get('loaded_until') or '',
         'loaded_vram_mb': int((nd.get('loaded_vram') or 0) // 1048576),
         # The SHARED settings (Settings → AI → AI node). Never the secret:
@@ -2554,16 +2561,51 @@ def _status_view():
         'install_command': install_command(),
         'pull_command': f'ollama pull {local_model()}',
         'slots': {'limit': slot_limit()},
-        'pulls': [{'id': p['id'], 'status': p['status'], 'stage': p['stage'] or '',
-                   'action': 'Load' if (p['stage'] or '').startswith(('Load', 'Waiting to load')) else 'Pull',
-                   'done': p['progress_done'] or 0, 'total': p['progress_total'] or 0,
-                   'host': p['target_host'] or '', 'model': p['model'] or '',
-                   'message': p['message'] or ''} for p in pulls],
+        'pulls': _pull_lines(pulls, nd),
         'email_log': [{'start': r['period_start'].isoformat() if r['period_start'] else '',
                        'end': r['period_end'].isoformat(), 'status': r['status'],
                        'recipients': r['recipients'] or 0, 'message': r['message'] or '',
                        'sent_at': _d['ts_out'](r['sent_at'])} for r in log],
     })
+
+
+def _node_allows(name, a):
+    """The node's NODE_MODELS rule (ai_node.model_allowed): 'x' also allows
+    'x:latest' and the other way round."""
+    return name == a or (':' not in a and name == a + ':latest') or \
+        (':' not in name and a == name + ':latest')
+
+
+def _pull_lines(rows, nd):
+    """The Pull / Load status lines (3.61.3): each says WHERE the model goes
+    — the AI node (by its host name) or a server's own Ollama — and only the
+    newest attempt per (server, target, model, action) is listed, so an old
+    failure never sits under the retry that is now working."""
+    node_name = (nd or {}).get('node_host') or ''
+    if not node_name:
+        nb = oc.node_base() or ''
+        node_name = (urlparse(nb).hostname or '') if nb else ''
+    out, seen = [], set()
+    for p in rows:                                   # newest first
+        try:
+            pl = json.loads(p['payload_json'] or '{}') or {}
+        except (ValueError, TypeError):
+            pl = {}
+        target = 'node' if pl.get('target') == 'node' else 'local'
+        action = pl.get('action') or ('load' if (p['stage'] or '').startswith(('Load', 'Waiting to load'))
+                                      else 'pull')
+        key = (p['target_host'], target, p['model'], action)
+        if key in seen:
+            continue
+        seen.add(key)
+        where = (f"AI node {node_name}".strip() + f" (started from {p['target_host'] or '?'})"
+                 if target == 'node' else (p['target_host'] or ''))
+        out.append({'id': p['id'], 'status': p['status'], 'stage': p['stage'] or '',
+                    'action': 'Load' if action == 'load' else 'Pull', 'target': target,
+                    'where': where, 'done': p['progress_done'] or 0, 'total': p['progress_total'] or 0,
+                    'host': p['target_host'] or '', 'model': p['model'] or '',
+                    'message': p['message'] or ''})
+    return out
 
 
 def _probe_now_view():
@@ -2590,6 +2632,14 @@ def _pull_view():
             return jsonify({'success': False,
                             'error': 'This server cannot reach the AI node right now.'}), 409
         name = node_model()
+        allowed = nd.get('allowed')
+        if action == 'pull' and isinstance(allowed, list) and \
+                not (allowed and any(_node_allows(name, a) for a in allowed)):
+            # Say it BEFORE queueing (the node would refuse it anyway).
+            return jsonify({'success': False, 'error': (
+                f'The AI node only downloads models listed in NODE_MODELS, and {name} is not '
+                f'there{" (it is empty)" if not allowed else ""}. On the node: add it to NODE_MODELS '
+                f'in /etc/321ai-node/node.env, then sudo systemctl restart 321ai-node.')}), 409
     db = _d['get_db']()
     try:
         if target == 'local':

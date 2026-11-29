@@ -5841,10 +5841,14 @@ function aiNodeRender(d) {
     add(null, n.source === 'env-off' ? 'Not used on this server.' : 'No AI node configured' + (n.source === 'settings' ? ' (settings incomplete or invalid — see the server log: CONFIG_INVALID key=AI_NODE)' : '') + '.');
     return;
   }
-  add(!!n.running, n.running ? 'Reachable from this server' + (n.version ? ' (Ollama ' + n.version + ')' : '') + ' — ' + n.base
+  add(!!n.running, n.running ? 'Reachable from this server' + (n.host ? ': AI node ' + n.host : '') + (n.version ? ' (Ollama ' + n.version + ')' : '') + ' — ' + n.base
                              : 'Not reachable from this server (' + (n.err || 'unknown') + ') — ' + n.base);
   if (!n.running) { add(null, 'Jobs use this server\'s own Ollama until the node answers again.'); return; }
   add(!!n.has_model, n.has_model ? 'Model ' + n.model + ' is installed on the node' : 'Model ' + n.model + ' is NOT on the node yet');
+  // The node only downloads models in its NODE_MODELS: say so before a refused pull.
+  const _al = Array.isArray(n.allowed) ? n.allowed : null;
+  const _ok = _al && _al.some(a => a === n.model || (a.indexOf(':') < 0 && n.model === a + ':latest') || (n.model.indexOf(':') < 0 && a === n.model + ':latest'));
+  if (!n.has_model && _al && !_ok) add(false, 'The node will not download it: add ' + n.model + ' to NODE_MODELS in /etc/321ai-node/node.env on the node, then sudo systemctl restart 321ai-node.');
   if (n.has_model) {
     if (n.loaded === null || n.loaded === undefined) add(null, 'Loaded in memory: unknown (update the node to see this).');
     else add(!!n.loaded, n.loaded ? 'Loaded in memory and ready' + (n.loaded_vram_mb ? ' — ' + n.loaded_vram_mb + ' MB on the GPU' : '') + _aiUntil(n.loaded_until)
@@ -5943,7 +5947,8 @@ async function loadAiStatus() {
     (d.pulls || []).forEach(p => {
       const line = document.createElement('div');
       const pct = p.total ? ' — ' + Math.min(100, Math.round(100 * p.done / p.total)) + '% (' + p.done + ' / ' + p.total + ' MB)' : '';
-      line.textContent = (p.action || 'Pull') + ' ' + p.model + ' on ' + p.host + ': ' + (p.status === 'done' ? (p.message || 'done') : p.status === 'error' ? 'failed — ' + p.message : p.stage) + pct;
+      // 3.61.3: names WHERE the model goes (the AI node, or a server's own Ollama).
+      line.textContent = (p.action || 'Pull') + ' ' + p.model + ' on ' + (p.where || p.host) + ': ' + (p.status === 'done' ? (p.message || 'done') : p.status === 'error' ? 'failed — ' + p.message : p.stage) + pct;
       ps.appendChild(line);
     });
   }

@@ -715,7 +715,13 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   capability. Pull / load = `pull_model` jobs with payload target
   node|local + action pull|load, claimed only by a worker that can reach
   that target; ONE live model job per target_host (same one → returns it,
-  different → 409).
+  different → 409). A pull_model job KEEPS its payload after `_finish`
+  ({target, action}, no text; hourly_trim skips it) so `_pull_lines()` can
+  say where it ran ("on AI node <host> (started from <server>)") and list
+  only the newest attempt per (server, target, model, action). The node's
+  /api/tags `node` block carries `allowed` (NODE_MODELS) + `host`
+  (3.61.3, optional); `_pull_view` refuses a node pull of a model outside
+  `allowed` before queueing.
 - **AI syslog lines** (codes / ids / model names only): AI_JOB_START
   (via=node|local, model), AI_JOB_DONE / AI_JOB_FAILED (secs, model,
   failovers; a failed pull adds Ollama's reason — no document text in a

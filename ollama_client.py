@@ -385,13 +385,21 @@ def version(base, timeout=3.0, node=None):
     return str(v)[:40] if v else ''
 
 
-def tags(base, timeout=4.0, node=None):
-    """Installed model names (≤100, each ≤100 chars)."""
+def tags(base, timeout=4.0, node=None, meta=None):
+    """Installed model names (≤100, each ≤100 chars). From an AI node,
+    `meta` (a dict) is filled with its allow-list and host name."""
     with _open(base, '/api/tags', timeout=timeout, node=node) as r:
         try:
             body = json.loads(_read_capped(r, _TAGS_MAX) or b'{}')
         except ValueError:
             raise OllamaError('bad_json')
+    if meta is not None and isinstance(body, dict) and isinstance(body.get('node'), dict):
+        nb = body['node']
+        al = nb.get('allowed')
+        meta['allowed'] = [a for a in al if isinstance(a, str) and valid_model(a)][:50] \
+            if isinstance(al, list) else None
+        h = nb.get('host')
+        meta['host'] = re.sub(r'[^A-Za-z0-9._-]', '', h)[:64] if isinstance(h, str) else ''
     out = []
     for m in (body.get('models') if isinstance(body, dict) else None) or []:
         n = m.get('name') if isinstance(m, dict) else None
@@ -449,7 +457,11 @@ def probe(base, model, node=None):
           'version': '', 'models': [], 'has_model': False, 'err': '', 'ms': None,
           'checked': time.time()}
     try:
-        names = tags(base, node=node)
+        meta = {}
+        names = tags(base, node=node, meta=meta)
+        if node or is_node(base):
+            st['allowed'] = meta.get('allowed')     # None = unknown; [] = any model (no pulls)
+            st['node_host'] = meta.get('host') or ''
         st['running'] = True
         st['models'] = names[:50]
         st['has_model'] = model_matches(model, names)
