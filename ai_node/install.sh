@@ -56,6 +56,37 @@ if [ ! -f "$ENV_FILE" ]; then
     info "Wrote ${ENV_FILE} with a new NODE_SECRET."
 else
     info "Kept the existing ${ENV_FILE}."
+    # Settings added in newer releases: APPEND the ones node.env doesn't
+    # mention yet (set or commented out), commented out, after a backup.
+    # Existing lines are never rewritten; the built-in defaults apply.
+    ENV_FILE="$ENV_FILE" EXAMPLE="${SRC_DIR}/node.env.example" python3 - <<'PYEOF' || warn "Could not add new settings to node.env — it is unchanged."
+import datetime, os, re, shutil
+env_path, ex_path = os.environ['ENV_FILE'], os.environ['EXAMPLE']
+cur = open(env_path, encoding='utf-8').read()
+present = {m.group(1) for m in (re.match(r'^\s*#?\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=', l)
+                                for l in cur.splitlines()) if m}
+out, added, pending = [], [], []
+for line in open(ex_path, encoding='utf-8').read().splitlines():
+    m = re.match(r'^#?([A-Z][A-Z0-9_]*)=', line)
+    if not line.strip():
+        pending = []
+    elif not m:
+        pending.append(line)
+    else:
+        if m.group(1) not in present and m.group(1) not in added:
+            added.append(m.group(1))
+            out += pending + [line if line.startswith('#') else '#' + line, '']
+        pending = []
+if added:
+    now = datetime.datetime.now()
+    backup = env_path + now.strftime('.bak-%Y%m%d-%H%M%S')
+    shutil.copy2(env_path, backup); os.chmod(backup, 0o600)
+    with open(env_path, 'a', encoding='utf-8') as f:
+        f.write(('\n' if cur and not cur.endswith('\n') else '')
+                + now.strftime('\n# ── Added by install.sh on %Y-%m-%d %H:%M (commented out; nothing above was changed) ──\n')
+                + '\n'.join(out))
+    print('[INFO]  Added to node.env (commented out): ' + ', '.join(added) + '  — backup: ' + backup)
+PYEOF
 fi
 chown root:"$RUN_USER" "$ENV_FILE"; chmod 640 "$ENV_FILE"
 
