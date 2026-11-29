@@ -653,28 +653,76 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   to Ollama itself, never forward AI calls between 321T instances.
 - **AI node (3.61.0) — the ONE network path for model calls** (the owner's
   call: the GPU box must have NO PostgreSQL access). `ai_node/ai_node.py`
-  (stdlib only, imports nothing of the app, keeps nothing, logs no text)
-  fronts the node's loopback Ollama; app servers with `AI_NODE_URL` /
-  `AI_NODE_SECRET` / `AI_NODE_CERT_SHA256` in `.env` (all three, else
-  ignored + CONFIG_INVALID once) send calls there via
-  `ollama_client.set_node` (`ai_module._node()`): https only, cert PINNED
-  by SHA-256 in `_PinnedConnection.connect` BEFORE the request is sent,
-  every request HMAC-signed (`_node_headers` ↔ `ai_node.signature`: method,
-  path, ts ±60 s, one-time nonce, body SHA-256). The node exposes only
-  version / tags / chat / pull, rebuilds chat bodies from an allow-list
-  (`clean_chat`), pulls only `NODE_MODELS`, honours `NODE_ALLOW_IPS` before
-  TLS. App servers still claim jobs, build prompts and write results — the
-  node never gets DB access or a callback; keep it that way. Node codes
-  `ollama_unreachable` / `node_busy` / `cert_mismatch` are
-  OllamaUnavailable (nothing reached the model); others are
-  `node_<code>`. `validate_url()` stays loopback-only — only the exact
+  (stdlib only, imports nothing of the app, keeps nothing, logs no text;
+  its log stays in its own journal) fronts the node's loopback Ollama; app
+  servers send calls there via `ollama_client.set_node`
+  (`ai_module._node()`): https only, cert PINNED by SHA-256 in
+  `_PinnedConnection.connect` BEFORE the request is sent, every request
+  HMAC-signed (`_node_headers` ↔ `ai_node.signature`: method, path, ts
+  ±60 s, one-time nonce, body SHA-256). The node exposes only SIX routes:
+  version / tags / ps (loaded models: names, sizes, unload time) / chat /
+  pull / load (3.61.1: warm-up = an empty chat, allowed models only, takes a
+  slot, waits no longer than the caller's signed budget); rebuilds chat
+  bodies from an allow-list (`clean_chat`), pulls only `NODE_MODELS`
+  (always refused when empty; load follows the chat allow-list), honours `NODE_ALLOW_IPS` before TLS. App servers still claim
+  jobs, build prompts and write results — the node never gets DB access or a
+  callback; keep it that way. Node codes `ollama_unreachable` / `node_busy` /
+  `cert_mismatch` are OllamaUnavailable (nothing reached the model); others
+  are `node_<code>`. `validate_url()` stays loopback-only — only the exact
   configured node base bypasses it. `AI_NODE_SECRET` is in
-  `_CHILD_SCRUB_KEYS`. Signature format changes need the node redeployed
-  in step (third deployment target). The client: no env proxy, no
-  redirects, size caps, overall deadline; errors are content-free codes.
-  `ollama_client` / `ai_module` never import app.py (ONE `ai_module.register`).
+  `_CHILD_SCRUB_KEYS`. Signature / route changes need the node AND every app
+  server redeployed in step (third deployment target; 3.61.1 was one — new
+  routes + heartbeat fields). The client: no env proxy, no redirects, size
+  caps, overall deadline; errors are content-free codes. `ollama_client` /
+  `ai_module` never import app.py (ONE `ai_module.register`).
+- **Node settings (3.61.1):** `node_settings()` → (source, url, secret, fp).
+  Shared `app_settings` `ai_node_enabled/url/cert_sha256/model/secret`
+  (Settings → AI → AI node panel; secret WRITE-ONLY: never returned, blank
+  keeps, `ai_node_secret_clear` removes; cached `_NODE_CACHE_S` = 15 s per
+  worker, `clear_node_cache()` on save). Per-server `.env` `AI_NODE_*` wins:
+  any of the three set → 'env' (all three valid, else that server uses NO
+  node + `CONFIG_INVALID key=AI_NODE source=…` once — never a silent
+  fallback to the shared node); `AI_NODE_URL=off` → 'env-off'. A TEST_MODE
+  server IGNORES the shared node (only its own .env) — keep that gate.
+  Test node (`/settings/ai/node/test`) tests typed values from this server;
+  a blank secret is allowed ONLY for the saved URL + fingerprint (the saved
+  secret never goes to another address).
+- **Two models, node first, failover only when nothing reached a model:**
+  `local_model()` (.env `OLLAMA_MODEL` → `ollama_model`) for this server's
+  Ollama, `node_model()` (.env `AI_NODE_MODEL` → `ai_node_model` → local
+  model) for the node (must be in `NODE_MODELS`). `_targets()` orders
+  [(base, model)]: node first when its probe has the node model, then local
+  when it has the local model, then the node again as a last resort when its
+  probe failed (so a failover can also be local → node).
+  `_chat` moves on ONLY on `_failover_ok` (OllamaUnavailable, or a node
+  `_NODE_NOT_RUN` code: `node_unauthorized` / model not allowed / bad model /
+  `node_ollama_http_404`)
+  — a timeout or error after the model started is final (never run a call
+  twice); logs `AI_FAILOVER` (each job's first, then ≤ 1/min/worker).
+  `model()` = the first target's model, stamped at claim; `_finish` writes
+  the model(s) that REALLY answered and nulls `model_hash` when they differ
+  from the stamp, and `_reusable_result` matches the job's stamped model —
+  never reuse output from another model.
+- **Probe both sides:** `probe_refresh` probes this machine's Ollama AND the
+  node (single-flight per process, `_PROBE_LOCK`; the failover re-probe only
+  starts when none runs). Heartbeat `ai_state`: `lrun` / `lhas` = local
+  only, `nrun` / `nhas` / `nmodel` / `nld` = node; `run` / `has` stay "this
+  server can do AI" (either side) so 3.61.0 peers keep counting it. Readers
+  use `lrun` when present (local Pull) and `run+has` OR `nrun+nhas` for
+  capability. Pull / load = `pull_model` jobs with payload target
+  node|local + action pull|load, claimed only by a worker that can reach
+  that target; ONE live model job per target_host (same one → returns it,
+  different → 409).
+- **AI syslog lines** (codes / ids / model names only): AI_JOB_START
+  (via=node|local, model), AI_JOB_DONE / AI_JOB_FAILED (secs, model,
+  failovers; a failed pull adds Ollama's reason — no document text in a
+  pull), AI_JOB_CANCELLED, AI_CALL_FAILED (weekly per call, code only),
+  AI_FAILOVER, AI_NODE_UP/DOWN/MODEL/REMOVED, AI_LOCAL_UP/DOWN/MODEL (only
+  where Ollama is installed; logged per worker on each change), AI_MODEL_PULL_QUEUED /
+  AI_MODEL_LOAD_QUEUED, AI_MODEL_PULLED / AI_MODEL_LOADED, AI_NODE_TEST,
+  CONFIG_INVALID key=AI_NODE source=….
 - **Probe + publish:** `ai_module.probe_refresh` (60 s, every worker, NOT
-  leader-gated) probes this machine; the heartbeat writes it to
+  leader-gated) probes this machine (and the AI node, above); the heartbeat writes it to
   `cluster_instances.ai_state` / `ai_checked_at` (Python utcnow, like
   last_seen) and never probes inline. Settings → AI → Servers and the
   Cluster table's AI column read it.
@@ -732,11 +780,12 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   the stored `result_json` (no bytes stored, never re-runs the model),
   `font_config` passed, condensed to one page, the show table may spill
   to page 2 — nothing dropped.
-- **Per-server model (3.60.0):** `model()` = `.env` `OLLAMA_MODEL`, else
-  the shared `ollama_model`. A job runs on the CLAIMER's model (claim stamps
-  `ai_jobs.model`); `any_capable` counts a peer whose OWN model is ready;
-  weekly reuse (input_hash and `_reusable_result`) also requires
-  `model = model()` — never reuse output from a different model.
+- **Per-server model (3.60.0):** `local_model()` = `.env` `OLLAMA_MODEL`,
+  else the shared `ollama_model` (`model()` = the claimer's first target's
+  model since 3.61.1, see above). A job runs on the CLAIMER's model (claim
+  stamps `ai_jobs.model`); `any_capable` counts a peer whose OWN model (local
+  or node) is ready; weekly reuse (input_hash and `_reusable_result`) also
+  requires the same model — never reuse output from a different model.
   `model_hash` must cover every fact `_reduce_input` sends.
 - **Prompts (3.59.0):** both weekly prompts share `_WS_CONTEXT` (venue
   shorthand glossary, keep-the-specifics rule, never guess initials,

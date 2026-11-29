@@ -896,7 +896,7 @@ def _tx_add(job, step, messages, reply=None, ms=0, error=None):
 # can safely go to this machine's Ollama instead (no double run). Everything
 # OllamaUnavailable is also such an answer (refused / unreachable / pin
 # mismatch / the node's Ollama down / the node busy).
-_NODE_NOT_RUN = ('node_model_not_allowed', 'node_bad_model', 'node_ollama_http_404')
+_NODE_NOT_RUN = ('node_unauthorized', 'node_model_not_allowed', 'node_bad_model', 'node_ollama_http_404')
 _FALLBACK_LOG = {'at': 0.0}
 
 
