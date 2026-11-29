@@ -227,13 +227,18 @@ def node_settings():
         env = ['', '', '']
     if env[0].lower() in _NODE_OFF:
         return 'env-off', '', '', ''
+    shared = env[0].lower() == 'shared'
+    if shared:
+        # AI_NODE_URL=shared (3.61.2): use the node from Settings → AI —
+        # the explicit per-server opt-in a TEST_MODE server needs.
+        env = ['', '', '']
     if any(env):
         # Partly set (e.g. a leftover secret with no URL) is 'env' too: _node
         # then refuses it and logs CONFIG_INVALID — never a silent fallback.
         return ('env',) + tuple(env)
-    if _d.get('test_mode'):
-        # A TEST_MODE server never joins the shared (production) node: it
-        # uses one only when its OWN .env names it (3.61.1 review).
+    if _d.get('test_mode') and not shared:
+        # A TEST_MODE server never joins the shared (production) node on its
+        # own: only when its OWN .env names a node or says AI_NODE_URL=shared.
         return 'none', '', '', ''
     now = time.monotonic()
     with _NODE_CACHE_LOCK:
@@ -2522,6 +2527,10 @@ def _status_view():
     src = node_source()
     node = {
         'source': src,                     # env / env-off / settings / none
+        # A test server that is NOT using the node enabled in Settings (3.61.2):
+        # the page says so, and how to opt in.
+        'test_mode_skips_shared': bool(_d.get('test_mode') and src == 'none'
+                                       and _setting('ai_node_enabled', '0') == '1'),
         'base': oc.node_base() if _node() else '',
         'model': node_model(), 'model_source': node_model_source(),
         'running': bool(nd.get('running')), 'has_model': bool(nd.get('has_model')),

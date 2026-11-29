@@ -496,6 +496,9 @@ def _main(argv):
                 if lookup(k)[0] is not None]
     if (lookup('AI_NODE_URL')[0] or '').strip().lower() in ('off', 'none', 'disabled', '0'):
         print('NOTE: AI_NODE_URL=off — this server never uses the AI node.')
+    elif (lookup('AI_NODE_URL')[0] or '').strip().lower() == 'shared':
+        print('NOTE: AI_NODE_URL=shared — this server uses the AI node from Settings → AI '
+              '(also on a TEST_MODE server).')
     elif 0 < len(node_set) < 3:
         print(f'WARNING: only {", ".join(node_set)} of the three AI_NODE_* keys are set — '
               f'this server uses NO AI node (not even the one in Settings → AI) until all '
