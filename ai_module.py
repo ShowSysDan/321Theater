@@ -137,26 +137,24 @@ def enabled():
         return False
 
 
-def _env_model():
-    """This server's .env OLLAMA_MODEL ('' = unset or invalid, logged once)."""
+def _env_model(key='OLLAMA_MODEL'):
+    """This server's .env model override ('' = unset or invalid, logged once)."""
     try:
-        m = (app_config.get('OLLAMA_MODEL') or '').strip()
+        m = (app_config.get(key) or '').strip()
     except Exception:
         return ''
     if m and not oc.valid_model(m):
-        if ('m', m) not in _ENV_WARNED:
-            _ENV_WARNED.add(('m', m))
-            _log().error('CONFIG_INVALID key=OLLAMA_MODEL reason=bad_name')
+        if (key, m) not in _ENV_WARNED:
+            _ENV_WARNED.add((key, m))
+            _log().error(f'CONFIG_INVALID key={key} reason=bad_name')
         return ''
     return m
 
 
-def model():
-    """The model THIS server runs (3.60.0): .env OLLAMA_MODEL, else the
-    shared Settings → AI model. Servers may differ (a small model on a test
-    box, a larger one in production): a job runs on the claiming server's
-    model, stamped in ai_jobs.model, and output is reused only from a job
-    that ran on this server's model."""
+def local_model():
+    """The model THIS server's own Ollama runs (3.60.0): .env OLLAMA_MODEL,
+    else the shared Settings → AI "Local model". Servers may differ (a
+    small model on a test box, a larger one in production)."""
     env = _env_model()
     if env:
         return env
@@ -164,8 +162,35 @@ def model():
     return m if oc.valid_model(m) else 'llama3.2'
 
 
+def node_model():
+    """The model this server asks the AI node for (3.61.1): .env
+    AI_NODE_MODEL, else Settings → AI → AI node "Node model", else the
+    local model (one model everywhere, as before)."""
+    env = _env_model('AI_NODE_MODEL')
+    if env:
+        return env
+    m = (_setting('ai_node_model', '') or '').strip()
+    return m if oc.valid_model(m) else local_model()
+
+
+def model():
+    """The model a job claimed HERE now would run on: the AI node's model
+    when the node is the first choice, else the local model. Stamped in
+    ai_jobs.model at claim; output is reused only from a job that ran on
+    the same model (a run that failed over to the other model is never
+    reused — see _finish)."""
+    t = _targets()
+    return t[0][1] if t else local_model()
+
+
 def model_source():
     return 'env' if _env_model() else 'settings'
+
+
+def node_model_source():
+    if _env_model('AI_NODE_MODEL'):
+        return 'env'
+    return 'settings' if oc.valid_model((_setting('ai_node_model', '') or '').strip()) else 'local'
 
 
 def _env_url():
@@ -176,39 +201,76 @@ def _env_url():
 
 
 _NODE_KEYS = ('AI_NODE_URL', 'AI_NODE_SECRET', 'AI_NODE_CERT_SHA256')
+_NODE_SETTING_KEYS = ('ai_node_enabled', 'ai_node_url', 'ai_node_secret', 'ai_node_cert_sha256')
+_NODE_OFF = ('off', 'none', 'disabled', '0')
+_NODE_CACHE = {'at': 0.0, 'val': None}
+_NODE_CACHE_S = 15
+_NODE_CACHE_LOCK = threading.Lock()
+
+
+def clear_node_cache():
+    with _NODE_CACHE_LOCK:
+        _NODE_CACHE.update(at=0.0, val=None)
+
+
+def node_settings():
+    """(source, url, secret, fingerprint) of the AI node this server should
+    use (3.61.1):
+      'env'      — this server's .env sets AI_NODE_* (wins, per server)
+      'env-off'  — .env AI_NODE_URL=off: this server never uses a node
+      'settings' — Settings → AI → AI node (shared by every server on the DB)
+      'none'     — no node.
+    The DB values are cached 15 s per process (cleared on save here)."""
+    try:
+        env = [str(app_config.get(k) or '').strip() for k in _NODE_KEYS]
+    except Exception:
+        env = ['', '', '']
+    if env[0].lower() in _NODE_OFF:
+        return 'env-off', '', '', ''
+    if any(env):
+        return ('env',) + tuple(env)
+    now = time.monotonic()
+    with _NODE_CACHE_LOCK:
+        if _NODE_CACHE['val'] is not None and now - _NODE_CACHE['at'] < _NODE_CACHE_S:
+            return _NODE_CACHE['val']
+    vals = {k: str(_setting(k, '') or '').strip() for k in _NODE_SETTING_KEYS}
+    if vals['ai_node_enabled'] == '1' and vals['ai_node_url']:
+        val = ('settings', vals['ai_node_url'], vals['ai_node_secret'], vals['ai_node_cert_sha256'])
+    else:
+        val = ('none', '', '', '')
+    with _NODE_CACHE_LOCK:
+        _NODE_CACHE.update(at=now, val=val)
+    return val
 
 
 def _node():
-    """The AI node this server uses (normalized base URL), or None. Read
-    from .env each call (cheap) and pushed into ollama_client.set_node; a
+    """The AI node this server uses (normalized base URL), or None. Pushed
+    into ollama_client.set_node (rebuilt only when the values change). A
     half-set or invalid configuration is NOT used (logged once per value) —
-    the server then falls back to its own Ollama, if any."""
-    try:
-        url, secret, fp = (str(app_config.get(k) or '').strip() for k in _NODE_KEYS)
-    except Exception:
-        return None
-    if not (url or secret or fp):
+    the server then uses its own Ollama, if any."""
+    src, url, secret, fp = node_settings()
+    if src in ('none', 'env-off'):
         oc.set_node(None, None, None)
         return None
     ok, msg = oc.set_node(url, secret, fp)
     if not ok:
         oc.set_node(None, None, None)
-        k = ('n', url, hashlib.sha256(secret.encode()).hexdigest(), fp)
+        k = ('n', src, url, hashlib.sha256(secret.encode()).hexdigest(), fp)
         if k not in _ENV_WARNED:
             _ENV_WARNED.add(k)
-            _log().error('CONFIG_INVALID key=AI_NODE reason=' + re.sub(r'[^A-Za-z0-9_]+', '_', msg)[:60])
+            _log().error(f'CONFIG_INVALID key=AI_NODE source={src} reason='
+                         + re.sub(r'[^A-Za-z0-9_]+', '_', msg)[:60])
         return None
     return oc.node_base()
 
 
-def ollama_url():
-    """Where this server's model calls go: the AI node when .env names one
-    (3.61.0), else this machine's Ollama: .env OLLAMA_URL (per server) else
-    the shared setting; both localhost-only. An invalid value falls back
-    (logged once)."""
-    node = _node()
-    if node:
-        return node
+def node_source():
+    return node_settings()[0]
+
+
+def local_url():
+    """This machine's Ollama: .env OLLAMA_URL (per server) else the shared
+    setting; both localhost-only. An invalid value falls back (logged once)."""
     env = _env_url()
     if env:
         ok, _m, norm = oc.validate_url(env)
@@ -219,6 +281,43 @@ def ollama_url():
             _log().error('CONFIG_INVALID key=OLLAMA_URL reason=not_localhost')
     ok, norm = _stored_url()
     return norm if ok else oc.DEFAULT_URL
+
+
+def ollama_url():
+    """Kept for callers that want ONE answer: the node when it is the
+    first choice right now, else this machine's Ollama. Model calls go
+    through _targets() (node first, this machine's Ollama as fallback)."""
+    t = _targets()
+    return t[0][0] if t else local_url()
+
+
+def _targets(kind='infer'):
+    """[(base, model)] — where to send a model call, in order (3.61.1). The AI node first when
+    its last probe found it answering with the model; this machine's Ollama
+    next when it has the model; a node whose probe failed (or is unknown)
+    last — so a node that is down costs no time while this server's own
+    Ollama can do the work, and the node is still tried when nothing else
+    can. A failover only happens when NOTHING reached a model (see _chat)."""
+    st = local_state()
+    nd = st.get('node') or {}
+    nb = _node()
+    lb, lm = local_url(), local_model()
+    nm = node_model() if nb else ''
+    if kind == KIND_PULL:
+        ok_local, ok_node = bool(st.get('running')), bool(nd.get('running'))
+    else:   # ready = answering AND has the model THIS server would ask it for
+        ok_local = bool(st.get('running') and st.get('has_model') and st.get('model') == lm)
+        ok_node = bool(nd.get('running') and nd.get('has_model') and nd.get('model') == nm)
+    out = []
+    if nb and ok_node:
+        out.append((nb, nm))
+    if ok_local:
+        out.append((lb, lm))
+    if nb and (nb, nm) not in out:
+        out.append((nb, nm))
+    if not nb and (lb, lm) not in out:
+        out.append((lb, lm))
+    return out
 
 
 def _stored_url():
@@ -240,8 +339,7 @@ def stored_url_ignored():
 
 
 def url_source():
-    if _node():
-        return 'node'
+    """Where THIS machine's Ollama URL comes from (the node is separate)."""
     env = _env_url()
     return 'env' if env and oc.validate_url(env)[0] else 'settings'
 
@@ -267,22 +365,59 @@ def probe_refresh():
     """Scheduler job, every 60 s in EVERY worker (not leader-gated)."""
     try:
         on = enabled()
-        m = model()
+        m = local_model()
+        nb = _node()
         if not on:
             st = {'installed': oc.installed(), 'running': False, 'version': '', 'models': [],
                   'has_model': False, 'err': '', 'ms': None, 'checked': time.time()}
+            st['node'] = None
         else:
-            base = ollama_url()
-            st = oc.probe(base, m)
-            st['via_node'] = oc.is_node(base)
+            # Both, separately (3.61.1): this machine's Ollama AND the node,
+            # so a node outage falls back to the local model.
+            st = oc.probe(local_url(), m)
+            if nb:
+                nm = node_model()
+                st['node'] = oc.probe(nb, nm)
+                st['node']['model'] = nm
+            else:
+                st['node'] = None
+        st['via_node'] = bool(nb)
+        st['node_source'] = node_source()
         st['enabled'] = on
         st['model'] = m
     except Exception as e:
         st = {'enabled': False, 'running': False, 'err': type(e).__name__, 'checked': time.time()}
     with _STATE_LOCK:
+        prev = dict(_STATE)
         _STATE.clear()
         _STATE.update(st)
+    _log_transitions(prev, st)
     return st
+
+
+def _log_transitions(prev, st):
+    """Syslog when this server's own Ollama or its AI node stops / starts
+    answering, or the model goes missing / comes back (codes only). Each
+    worker probes, so a change can be logged once per worker."""
+    if not prev.get('checked') or not st.get('enabled'):
+        return
+    def _side(name, a, b):
+        a, b = a or {}, b or {}
+        if bool(a.get('running')) != bool(b.get('running')):
+            if b.get('running'):
+                _log().info(f'AI_{name}_UP host={HOST} model={b.get("model") or ""} '
+                            f'has_model={1 if b.get("has_model") else 0}')
+            else:
+                _log().error(f'AI_{name}_DOWN host={HOST} err={(b.get("err") or "unknown")[:40]}')
+        elif b.get('running') and bool(a.get('has_model')) != bool(b.get('has_model')):
+            _log().warning(f'AI_{name}_MODEL host={HOST} model={b.get("model") or ""} '
+                           f'has_model={1 if b.get("has_model") else 0}')
+    try:
+        _side('LOCAL', prev, st)
+        if prev.get('node') is not None or st.get('node') is not None:
+            _side('NODE', prev.get('node'), st.get('node'))
+    except Exception:
+        pass
 
 
 def local_state():
@@ -291,14 +426,18 @@ def local_state():
 
 
 def local_ok(kind='infer'):
+    """Can THIS process run the job: its own Ollama or its AI node answers
+    (with the model, for inference)?"""
     st = local_state()
-    if not st.get('enabled') or not st.get('running'):
+    if not st.get('enabled'):
         return False
     if time.time() - (st.get('checked') or 0) > _PROBE_FRESH_S:
         return False
+    nd = st.get('node') or {}
     if kind == KIND_PULL:
-        return True
-    return bool(st.get('has_model')) and st.get('model') == model()
+        return bool(st.get('running') or nd.get('running'))
+    return bool((st.get('running') and st.get('has_model') and st.get('model') == local_model())
+                or (nd.get('running') and nd.get('has_model') and nd.get('model') == node_model()))
 
 
 def heartbeat_state():
@@ -311,7 +450,13 @@ def heartbeat_state():
            'run': 1 if st.get('running') else 0, 'ver': (st.get('version') or '')[:40],
            'model': (st.get('model') or '')[:200], 'has': 1 if st.get('has_model') else 0,
            'n': len(st.get('models') or []), 'err': (st.get('err') or '')[:40], 'ms': st.get('ms'),
-           'node': 1 if st.get('via_node') else 0}
+           'node': 1 if st.get('via_node') else 0, 'ld': 1 if st.get('loaded') else 0}
+    nd = st.get('node')
+    if nd:                      # 3.61.1: the node's own state, beside the local one
+        doc.update(nrun=1 if nd.get('running') else 0, nhas=1 if nd.get('has_model') else 0,
+                   nmodel=(nd.get('model') or '')[:200],
+                   nld=1 if nd.get('loaded') else 0,
+                   nver=(nd.get('version') or '')[:40], nerr=(nd.get('err') or '')[:40])
     return json.dumps(doc, separators=(',', ':')), datetime.utcfromtimestamp(st['checked'])
 
 
@@ -362,13 +507,18 @@ def any_capable(db, kind='infer', target_host=None):
         return True
     for s in servers(db):
         a = s.get('ai') or {}
-        if not s['fresh'] or not a.get('en') or not a.get('run'):
+        if not s['fresh'] or not a.get('en'):
             continue
         if target_host and s['hostname'] != target_host:
             continue
         # Each server runs jobs on its own model (3.60.0), so a peer counts
-        # when ITS model is ready, whatever this server's model is.
-        if kind == KIND_PULL or a.get('has'):
+        # when ITS model is ready, whatever this server's model is — on its
+        # own Ollama or its AI node (3.61.1).
+        if kind == KIND_PULL:
+            ok = a.get('run') or a.get('nrun')
+        else:
+            ok = (a.get('run') and a.get('has')) or (a.get('nrun') and a.get('nhas'))
+        if ok:
             return True
     return False
 
@@ -694,17 +844,56 @@ def _tx_add(job, step, messages, reply=None, ms=0, error=None):
     tx.append(ent)
 
 
+# Node answers that mean the request never reached a model, so the same call
+# can safely go to this machine's Ollama instead (no double run). Everything
+# OllamaUnavailable is also such an answer (refused / unreachable / pin
+# mismatch / the node's Ollama down / the node busy).
+_NODE_NOT_RUN = ('node_model_not_allowed', 'node_bad_model', 'not_found')
+_FALLBACK_LOG = {'at': 0.0}
+
+
+def _failover_ok(e, base):
+    if isinstance(e, oc.OllamaUnavailable):
+        return True
+    return oc.is_node(base) and e.code in _NODE_NOT_RUN
+
+
 def _chat(job, step, messages, **kw):
-    """oc.chat for this job, recorded in its transcript (errors too)."""
-    t = time.monotonic()
-    try:
-        raw = oc.chat(ollama_url(), job['model'] or model(), messages,
-                      should_cancel=_canceller(job), **kw)
-    except oc.OllamaError as e:
-        _tx_add(job, step, messages, None, (time.monotonic() - t) * 1000, error=e.code)
-        raise
-    _tx_add(job, step, messages, raw, (time.monotonic() - t) * 1000)
-    return raw
+    """oc.chat for this job, recorded in its transcript (errors too). Tries
+    _targets() in order: the AI node, then this machine's Ollama (3.61.1).
+    Moves on ONLY when nothing reached a model (see _failover_ok); a timeout
+    or an error after the model started is final, as before."""
+    targets = _targets()
+    for i, (base, m) in enumerate(targets):
+        t = time.monotonic()
+        via = ' (AI node)' if oc.is_node(base) else (' (this server)' if len(targets) > 1 else '')
+        try:
+            raw = oc.chat(base, m, messages, should_cancel=_canceller(job), **kw)
+        except oc.OllamaError as e:
+            _tx_add(job, step + via, messages, None, (time.monotonic() - t) * 1000, error=e.code)
+            if i + 1 < len(targets) and _failover_ok(e, base):
+                job['_failovers'] = job.get('_failovers', 0) + 1
+                now = time.monotonic()
+                if now - _FALLBACK_LOG['at'] > 60:      # at most once a minute per worker
+                    _FALLBACK_LOG['at'] = now
+                    _log().warning(f"AI_FAILOVER job={job['id']} from={'node' if oc.is_node(base) else 'local'} "
+                                   f"code={re.sub(r'[^a-z0-9_]', '_', e.code)[:40]}")
+                # Re-probe now so the next calls skip the failed target.
+                threading.Thread(target=probe_refresh, daemon=True, name='ai-reprobe').start()
+                continue
+            raise
+        _tx_add(job, step + via, messages, raw, (time.monotonic() - t) * 1000)
+        used = job.setdefault('_models', [])
+        if m not in used:
+            used.append(m)
+        return raw
+    raise oc.OllamaUnavailable('unreachable')
+
+
+def used_model(job):
+    """The model(s) that actually answered this job so far (3.61.1)."""
+    used = job.get('_models') or []
+    return ', '.join(used) if used else (job.get('model') or model())
 
 
 def _finish(job, status, **cols):
@@ -718,6 +907,14 @@ def _finish(job, status, **cols):
     if job.get('_tx'):
         sets.append('transcript_json=%s')
         params.append(json.dumps(job['_tx'], default=str))
+    used = job.get('_models') or []
+    if used and used != [job.get('model')]:
+        # Ran (wholly or partly) on another model than the one stamped at
+        # claim — the AI node failed over to this server's Ollama (3.61.1).
+        # Record what really ran, and never offer it for reuse (its
+        # model_hash names the claimed model).
+        sets += ['model=%s', 'model_hash=NULL']
+        params.append(', '.join(used)[:200])
     db = _d['get_db']()
     try:
         _guard_update(db, job, ', '.join(sets), params)
@@ -747,7 +944,10 @@ def _run_job(job):
     t0 = time.monotonic()
     try:
         with _d['app'].app_context():
-            _log().info(f"AI_JOB_START job={job['id']} kind={job['kind']} host={HOST}")
+            first = (_targets() or [(None, '')])[0]
+            _log().info(f"AI_JOB_START job={job['id']} kind={job['kind']} host={HOST} "
+                        f"via={'node' if first[0] and oc.is_node(first[0]) else 'local'} "
+                        f"model={job.get('model') or first[1]}")
             if job['kind'] == 'extract':
                 _exec_extract(job)
             elif job['kind'] == KIND_PULL:
@@ -756,6 +956,10 @@ def _run_job(job):
                 _exec_weekly(job, t0)
             else:
                 _finish(job, 'error', error_code='unknown_kind', message='Unknown job.')
+            # One closing line for every finished job (ids, codes, timings only).
+            _log().info(f"AI_JOB_DONE job={job['id']} kind={job['kind']} host={HOST} "
+                        f"secs={int(time.monotonic() - t0)} model={used_model(job)}"
+                        f"{' failovers=' + str(job['_failovers']) if job.get('_failovers') else ''}")
     except _Lost:
         _log().warning(f"AI_JOB_LOST job={job['id']}")
     except _Cancelled:
@@ -785,7 +989,8 @@ def _run_job(job):
             _finish(job, 'error', error_code=str(code)[:40], stage='Failed', message=msg)
         except Exception:
             pass
-        _log().error(f"AI_JOB_FAILED job={job['id']} kind={job['kind']} err={code}"
+        _log().error(f"AI_JOB_FAILED job={job['id']} kind={job['kind']} host={HOST} err={code} "
+                     f"secs={int(time.monotonic() - t0)}"
                      + (f" ollama={detail[:200]!r}" if detail else ''))
     finally:
         _release_session(job.get('ai_session_id'))
@@ -820,11 +1025,11 @@ def _exec_extract(job):
     for k, v in extracted.items():
         if k in fields and v is not None and str(v).strip():
             suggestions[k] = {'value': str(v).strip()[:4000], 'label': fields[k]}
-    result = {'suggestions': suggestions, 'model': job['model'] or model(),
+    result = {'suggestions': suggestions, 'model': used_model(job),
               'document': payload.get('document') or '', 'field_count': payload.get('field_count') or 0}
     _finish(job, 'done', stage='Done', result_json=json.dumps(result))
     _log().info(f"AI_EXTRACT show_id={job['show_id']} job={job['id']} "
-                f"fields_found={len(suggestions)} model={job['model']} by={job['requested_by']}")
+                f"fields_found={len(suggestions)} model={used_model(job)} by={job['requested_by']}")
 
 
 def enqueue_extract(show_id, user_id, messages, fields, document, field_count):
@@ -903,7 +1108,19 @@ def _job_cancel_view(job_id):
 # ── model pull (Settings → AI) ────────────────────────────────────────────────
 
 def _exec_pull(job):
-    name = job['model'] or model()
+    try:
+        pl = json.loads(job.get('payload_json') or '{}') or {}
+        target, action = pl.get('target'), pl.get('action')
+    except (ValueError, AttributeError):
+        target = action = None
+    if target == 'node':
+        base = _node()
+        if not base:
+            raise oc.OllamaUnavailable('unreachable')
+        name = job['model'] or node_model()
+    else:
+        base = local_url()
+        name = job['model'] or local_model()
     last_t = [0.0]
 
     def prog(status, done, total):
@@ -913,14 +1130,24 @@ def _exec_pull(job):
         last_t[0] = now
         _progress(job, stage=status or 'Downloading', done=done // 1048576, total=total // 1048576)
 
+    where = 'AI node' if target == 'node' else HOST
+    if action == 'load':
+        # Load (warm up) the model so the first real call doesn't wait for it
+        # (3.61.1). Silent until done: kept under the 6-minute recovery limit.
+        _progress(job, stage=f'Loading {name} into memory on {where}', done=0, total=0)
+        oc.load(base, name, timeout=300)
+        _finish(job, 'done', stage='Loaded', message=f'{name} is loaded and ready on {where}.')
+        _log().info(f"AI_MODEL_LOADED job={job['id']} host={HOST} target={target or 'local'} model={name}")
+        probe_refresh()
+        return
     _progress(job, stage=f'Pulling {name}', done=0, total=0)
     # Ollama can be silent for minutes while it verifies a large download
     # (kept under the 6-minute recovery threshold: no heartbeat while silent).
-    last = oc.pull(ollama_url(), name, prog, read_timeout=300, should_cancel=_canceller(job))
+    last = oc.pull(base, name, prog, read_timeout=300, should_cancel=_canceller(job))
     if last != 'success':
         raise oc.OllamaError('pull_incomplete')
-    _finish(job, 'done', stage='Done', message='Model ready.')
-    _log().info(f"AI_MODEL_PULLED job={job['id']} host={HOST}")
+    _finish(job, 'done', stage='Done', message=f'{name} is installed on {where}.')
+    _log().info(f"AI_MODEL_PULLED job={job['id']} host={HOST} target={target or 'local'} model={name}")
     probe_refresh()
 
 
@@ -1577,7 +1804,7 @@ def _exec_weekly(job, t0):
                 'summary': '', 'highlights': [], 'issues': highs[:6], 'patterns': [],
                 'recommendations': [], 'labor_note': '', 'follow_ups': [], 'ai': 0}
     result = {'v': 1, 'start': payload.get('start'), 'end': payload.get('end'),
-              'with_labor': bool(job['with_labor']), 'model': job['model'] or model(),
+              'with_labor': bool(job['with_labor']), 'model': used_model(job),
               'order': order, 'facts': facts, 'counts': counts, 'shows': shows, 'week': week,
               'partial': partial, 'generated_at': datetime.now().isoformat(timespec='minutes')}
     _finish(job, 'done', stage='Done', progress_done=total, partial=partial,
@@ -2231,17 +2458,37 @@ def _status_view():
              'running': bool(st.get('running')), 'version': st.get('version') or '',
              'has_model': bool(st.get('has_model')), 'models': (st.get('models') or [])[:50],
              'err': st.get('err') or '', 'via_node': bool(st.get('via_node')),
+             'loaded': st.get('loaded'), 'loaded_until': st.get('loaded_until') or '',
              'checked_ago_s': int(time.time() - st['checked']) if st.get('checked') else None}
+    nd = st.get('node') or {}
+    src = node_source()
+    node = {
+        'source': src,                     # env / env-off / settings / none
+        'base': oc.node_base() if _node() else '',
+        'model': node_model(), 'model_source': node_model_source(),
+        'running': bool(nd.get('running')), 'has_model': bool(nd.get('has_model')),
+        'version': nd.get('version') or '', 'err': nd.get('err') or '',
+        'loaded': nd.get('loaded'), 'loaded_until': nd.get('loaded_until') or '',
+        'loaded_vram_mb': int((nd.get('loaded_vram') or 0) // 1048576),
+        # The SHARED settings (Settings → AI → AI node). Never the secret:
+        # only whether one is saved.
+        'settings': {'enabled': _setting('ai_node_enabled', '0') == '1',
+                     'url': _setting('ai_node_url', '') or '',
+                     'cert_sha256': _setting('ai_node_cert_sha256', '') or '',
+                     'model': _setting('ai_node_model', '') or '',
+                     'secret_set': bool(_setting('ai_node_secret', ''))},
+    }
     return jsonify({
-        'local': local, 'servers': srv, 'model': model(), 'url': ollama_url(),
+        'local': local, 'servers': srv, 'model': local_model(), 'url': local_url(),
         'url_source': url_source(), 'stored_url_ignored': stored_url_ignored(),
         'model_source': model_source(),
-        'node': oc.node_base() if url_source() == 'node' else '',
+        'node': node['base'], 'ai_node': node,
         'test_mode': bool(_d.get('test_mode')),
         'install_command': install_command(),
-        'pull_command': f'ollama pull {model()}',
+        'pull_command': f'ollama pull {local_model()}',
         'slots': {'limit': slot_limit()},
         'pulls': [{'id': p['id'], 'status': p['status'], 'stage': p['stage'] or '',
+                   'action': 'Load' if (p['stage'] or '').startswith(('Load', 'Waiting to load')) else 'Pull',
                    'done': p['progress_done'] or 0, 'total': p['progress_total'] or 0,
                    'host': p['target_host'] or '', 'model': p['model'] or '',
                    'message': p['message'] or ''} for p in pulls],
@@ -2262,18 +2509,29 @@ def _pull_view():
     if not enabled():
         return jsonify({'success': False, 'error': 'Turn AI on first.'}), 400
     body = _d['json_obj']()
+    target = 'node' if body.get('target') == 'node' else 'local'
+    action = 'load' if body.get('action') == 'load' else 'pull'
     host = body.get('hostname') if isinstance(body.get('hostname'), str) else HOST
     host = host.strip()[:255] or HOST
-    name = model()
+    name = local_model()
+    if target == 'node':
+        # The node is shared: THIS server pulls on it, with this server's
+        # node model (3.61.1). The node pulls only models in NODE_MODELS.
+        host = HOST
+        nd = local_state().get('node') or {}
+        if not _node() or not nd.get('running'):
+            return jsonify({'success': False,
+                            'error': 'This server cannot reach the AI node right now.'}), 409
+        name = node_model()
     db = _d['get_db']()
     try:
-        if host != HOST:                # that server's own model (3.60.0)
+        if target == 'local' and host != HOST:   # that server's own model (3.60.0)
             for sv in servers(db):
                 pm = (sv.get('ai') or {}).get('model') or ''
                 if sv['hostname'] == host and oc.valid_model(pm):
                     name = pm
                     break
-        if not any_capable(db, KIND_PULL, target_host=host):
+        if target == 'local' and not any_capable(db, KIND_PULL, target_host=host):
             return jsonify({'success': False,
                             'error': 'Ollama is not running on that server.'}), 409
         r = db.execute("SELECT id FROM ai_jobs WHERE kind='pull_model' AND target_host=%s "
@@ -2283,12 +2541,14 @@ def _pull_view():
             db.commit()
             return jsonify({'success': True, 'job_id': r['id'], 'existing': True})
         jid = enqueue(db, KIND_PULL, requested_by=session.get('user_id'), target_host=host,
-                      model_name=name, stage=f'Waiting for {host}')
+                      model_name=name, payload={'target': target, 'action': action},
+                      stage=f"{'Waiting to load' if action == 'load' else 'Waiting'} on "
+                            f"{host}{' (AI node)' if target == 'node' else ''}")
         db.commit()
     finally:
         db.close()
-    _log().info(f"AI_MODEL_PULL_QUEUED job={jid} host={re.sub(r'[^A-Za-z0-9._:-]', '?', host)} "
-                f"by={session.get('username')}")
+    _log().info(f"AI_MODEL_{action.upper()}_QUEUED job={jid} host={re.sub(r'[^A-Za-z0-9._:-]', '?', host)} "
+                f"target={target} model={name} by={session.get('username')}")
     kick()
     return jsonify({'success': True, 'job_id': jid}), 202
 

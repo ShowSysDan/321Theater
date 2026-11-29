@@ -159,6 +159,25 @@ def validate_node_url(url):
     return True, '', f'https://{h}:{port}'
 
 
+def make_node(url, secret, fingerprint):
+    """(ok, message, cfg) — a node configuration WITHOUT installing it (used
+    by set_node, and by Settings → AI's "Test node" for unsaved values: pass
+    cfg as `node=` to tags / version / probe)."""
+    ok, msg, base = validate_node_url(url)
+    if not ok:
+        return False, msg, None
+    if not isinstance(secret, str) or len(secret.strip()) < 32:
+        return False, 'The AI node secret must be at least 32 characters.', None
+    fp = normalize_fingerprint(fingerprint)
+    if not fp:
+        return False, 'The certificate fingerprint must be the 64-hex-digit SHA-256 fingerprint.', None
+    key = (base, hashlib.sha256(secret.strip().encode()).hexdigest(), fp)
+    return True, '', {'key': key, 'base': base, 'secret': secret.strip().encode(),
+                      'opener': urllib.request.build_opener(
+                          urllib.request.ProxyHandler({}), _NoRedirect,
+                          _PinnedHandler(bytes.fromhex(fp)))}
+
+
 def set_node(url, secret, fingerprint):
     """Configure (or with url=None clear) the AI node. (ok, message)."""
     if not url:
@@ -168,18 +187,16 @@ def set_node(url, secret, fingerprint):
     ok, msg, base = validate_node_url(url)
     if not ok:
         return False, msg
-    if not isinstance(secret, str) or len(secret.strip()) < 32:
-        return False, 'AI_NODE_SECRET must be at least 32 characters.'
     fp = normalize_fingerprint(fingerprint)
-    if not fp:
-        return False, 'AI_NODE_CERT_SHA256 must be the 64-hex-digit SHA-256 fingerprint.'
-    key = (base, hashlib.sha256(secret.strip().encode()).hexdigest(), fp)
+    key = (base, hashlib.sha256(str(secret or '').strip().encode()).hexdigest(), fp)
     with _NODE_LOCK:
-        if _NODE['key'] != key:
-            _NODE.update(key=key, base=base, secret=secret.strip().encode(),
-                         opener=urllib.request.build_opener(
-                             urllib.request.ProxyHandler({}), _NoRedirect,
-                             _PinnedHandler(bytes.fromhex(fp))))
+        if _NODE['key'] == key and _NODE['opener'] is not None:
+            return True, ''            # unchanged: keep the opener (no rebuild per call)
+    ok, msg, cfg = make_node(url, secret, fingerprint)
+    if not ok:
+        return False, msg
+    with _NODE_LOCK:
+        _NODE.update(cfg)
     return True, ''
 
 
@@ -279,7 +296,7 @@ def _check_host(base):
         raise OllamaError('not_loopback')
 
 
-def _open(base, path, payload=None, timeout=5.0, read_timeout=None):
+def _open(base, path, payload=None, timeout=5.0, read_timeout=None, node=None):
     """Open a request. `timeout` covers the connect AND the wait for the
     response headers (Ollama sends none until the model is loaded, the prompt
     evaluated, or a queued request got a runner); `read_timeout`, when given,
@@ -288,8 +305,9 @@ def _open(base, path, payload=None, timeout=5.0, read_timeout=None):
     OllamaUnavailable ('unreachable') = nothing was delivered (refused /
     connect or send failed). A timeout AFTER the request went out is an
     OllamaTimeout ('first_byte'); a reset after it went out is 'reset'."""
-    with _NODE_LOCK:
-        node = dict(_NODE) if is_node(base) else None
+    if node is None:
+        with _NODE_LOCK:
+            node = dict(_NODE) if is_node(base) else None
     if node and path == '/api/chat' and isinstance(payload, dict):
         # The node stops waiting for a slot / the first byte when we do, so a
         # call we gave up on never holds its model (ai_node.py reads this
@@ -358,8 +376,8 @@ def _read_capped(resp, cap):
     return data
 
 
-def version(base, timeout=3.0):
-    with _open(base, '/api/version', timeout=timeout) as r:
+def version(base, timeout=3.0, node=None):
+    with _open(base, '/api/version', timeout=timeout, node=node) as r:
         try:
             v = json.loads(_read_capped(r, 4096) or b'{}').get('version')
         except (ValueError, AttributeError):
@@ -367,9 +385,9 @@ def version(base, timeout=3.0):
     return str(v)[:40] if v else ''
 
 
-def tags(base, timeout=4.0):
+def tags(base, timeout=4.0, node=None):
     """Installed model names (≤100, each ≤100 chars)."""
-    with _open(base, '/api/tags', timeout=timeout) as r:
+    with _open(base, '/api/tags', timeout=timeout, node=node) as r:
         try:
             body = json.loads(_read_capped(r, _TAGS_MAX) or b'{}')
         except ValueError:
@@ -384,19 +402,67 @@ def tags(base, timeout=4.0):
     return out
 
 
-def probe(base, model):
-    """This machine's Ollama: {installed, running, version, models, has_model,
-    err (code only), ms, checked}. Never raises."""
+def ps(base, timeout=4.0, node=None):
+    """Models loaded in memory now: [{name, size_vram, expires_at}] (≤50).
+    Works on a local Ollama and on the AI node (3.61.1)."""
+    with _open(base, '/api/ps', timeout=timeout, node=node) as r:
+        try:
+            body = json.loads(_read_capped(r, _TAGS_MAX) or b'{}')
+        except ValueError:
+            raise OllamaError('bad_json')
+    out = []
+    for m in (body.get('models') if isinstance(body, dict) else None) or []:
+        if not isinstance(m, dict):
+            continue
+        n = m.get('name')
+        if isinstance(n, str) and n and len(n) <= 100:
+            v = m.get('size_vram')
+            e = m.get('expires_at')
+            out.append({'name': n,
+                        'size_vram': v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0,
+                        'expires_at': e[:40] if isinstance(e, str) else ''})
+        if len(out) >= 50:
+            break
+    return out
+
+
+def load(base, model, timeout=600.0, node=None):
+    """Load (warm up) `model` so the next call doesn't wait for it. On the
+    AI node: POST /api/load; on a local Ollama: an empty chat (Ollama's own
+    way to load a model). Raises OllamaError on failure."""
+    if not valid_model(model):
+        raise OllamaError('bad_model')
+    is_n = bool(node) or is_node(base)
+    path = '/api/load' if is_n else '/api/chat'
+    payload = {'model': model} if is_n else {'model': model, 'messages': [], 'stream': False}
+    with _open(base, path, payload, timeout=timeout, node=node) as r:
+        _read_capped(r, 65536)
+    return True
+
+
+def probe(base, model, node=None):
+    """This machine's Ollama (or the AI node: `base` = the installed node, or
+    an explicit `node` cfg from make_node): {installed, running, version,
+    models, has_model, err (code only), ms, checked}. Never raises."""
     t0 = time.monotonic()
-    st = {'installed': False if is_node(base) else installed(), 'running': False, 'version': '', 'models': [],
-          'has_model': False, 'err': '', 'ms': None, 'checked': time.time()}
+    st = {'installed': False if (node or is_node(base)) else installed(), 'running': False,
+          'version': '', 'models': [], 'has_model': False, 'err': '', 'ms': None,
+          'checked': time.time()}
     try:
-        names = tags(base)
+        names = tags(base, node=node)
         st['running'] = True
         st['models'] = names[:50]
         st['has_model'] = model_matches(model, names)
         try:
-            st['version'] = version(base)
+            loaded = ps(base, node=node)
+            hit = next((m for m in loaded if model_matches(model, [m['name']])), None)
+            st['loaded'] = bool(hit)
+            st['loaded_until'] = hit['expires_at'] if hit else ''
+            st['loaded_vram'] = hit['size_vram'] if hit else 0
+        except OllamaError:
+            st['loaded'] = None          # unknown (an older node without /api/ps)
+        try:
+            st['version'] = version(base, node=node)
         except OllamaError:
             pass
         if st['running']:
