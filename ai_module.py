@@ -335,7 +335,8 @@ def _targets(kind='infer'):
         ok_local, ok_node = bool(st.get('running')), bool(nd.get('running'))
     else:   # ready = answering AND has the model THIS server would ask it for
         ok_local = bool(st.get('running') and st.get('has_model') and st.get('model') == lm)
-        ok_node = bool(nd.get('running') and nd.get('has_model') and nd.get('model') == nm)
+        ok_node = bool(nd.get('running') and nd.get('has_model') and nd.get('model') == nm
+                       and not nd.get('not_allowed'))
     out = []
     if nb and ok_node:
         out.append((nb, nm))
@@ -420,6 +421,12 @@ def _probe_refresh():
                 nm = node_model()
                 st['node'] = oc.probe(nb, nm)
                 st['node']['model'] = nm
+                # Installed is not enough: the node refuses (model_not_allowed)
+                # any model outside its NODE_MODELS, so such a node is NOT
+                # ready for this model (3.66.3). [] / None = any / unknown.
+                al = st['node'].get('allowed')
+                st['node']['not_allowed'] = bool(isinstance(al, list) and al
+                                                 and not any(_node_allows(nm, a) for a in al))
             else:
                 st['node'] = None
         st['via_node'] = bool(nb)
@@ -490,7 +497,8 @@ def local_ok(kind='infer'):
     if kind == KIND_PULL:
         return bool(st.get('running') or nd.get('running'))
     return bool((st.get('running') and st.get('has_model') and st.get('model') == local_model())
-                or (nd.get('running') and nd.get('has_model') and nd.get('model') == node_model()))
+                or (nd.get('running') and nd.get('has_model') and nd.get('model') == node_model()
+                    and not nd.get('not_allowed')))
 
 
 def heartbeat_state():
@@ -511,10 +519,12 @@ def heartbeat_state():
         # Old (3.61.0) peers read only run / has: true when EITHER side can
         # do the work, so a node-only server still counts as capable there.
         doc['run'] = 1
-        if nd.get('has_model'):
+        if nd.get('has_model') and not nd.get('not_allowed'):
             doc['has'] = 1
     if nd:                      # 3.61.1: the node's own state, beside the local one
-        doc.update(nrun=1 if nd.get('running') else 0, nhas=1 if nd.get('has_model') else 0,
+        doc.update(nrun=1 if nd.get('running') else 0,
+                   nhas=1 if (nd.get('has_model') and not nd.get('not_allowed')) else 0,
+                   nna=1 if nd.get('not_allowed') else 0,
                    nmodel=(nd.get('model') or '')[:200],
                    nld=1 if nd.get('loaded') else 0,
                    nver=(nd.get('version') or '')[:40], nerr=(nd.get('err') or '')[:40])
@@ -3052,6 +3062,7 @@ def _status_view():
         'running': bool(nd.get('running')), 'has_model': bool(nd.get('has_model')),
         'version': nd.get('version') or '', 'err': nd.get('err') or '',
         'host': nd.get('node_host') or '', 'allowed': nd.get('allowed'),
+        'not_allowed': bool(nd.get('not_allowed')),
         'loaded': nd.get('loaded'), 'loaded_until': nd.get('loaded_until') or '',
         'loaded_vram_mb': int((nd.get('loaded_vram') or 0) // 1048576),
         # The SHARED settings (Settings → AI → AI node). Never the secret:

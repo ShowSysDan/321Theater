@@ -5849,6 +5849,11 @@ function aiNodeRender(d) {
   const _al = Array.isArray(n.allowed) ? n.allowed : null;
   const _ok = _al && _al.some(a => a === n.model || (a.indexOf(':') < 0 && n.model === a + ':latest') || (n.model.indexOf(':') < 0 && a === n.model + ':latest'));
   if (!n.has_model && _al && !_ok) add(false, 'The node will not download it: add ' + n.model + ' to NODE_MODELS in /etc/321ai-node/node.env on the node, then sudo systemctl restart 321ai-node.');
+  if (n.has_model && n.not_allowed) {
+    add(false, 'But the node REFUSES it: ' + n.model + ' is not in NODE_MODELS on the node (it allows: ' + (_al || []).join(', ') +
+               '). Every call is turned away there and jobs run on this server\'s own Ollama instead. On the node: add ' + n.model +
+               ' to NODE_MODELS in /etc/321ai-node/node.env, then sudo systemctl restart 321ai-node.');
+  }
   if (n.has_model) {
     if (n.loaded === null || n.loaded === undefined) add(null, 'Loaded in memory: unknown (update the node to see this).');
     else add(!!n.loaded, n.loaded ? 'Loaded in memory and ready' + (n.loaded_vram_mb ? ' — ' + n.loaded_vram_mb + ' MB on the GPU' : '') + _aiUntil(n.loaded_until)
@@ -5875,7 +5880,7 @@ async function loadAiStatus() {
   const an = d.ai_node || {};
   rows.push({hostname: self.hostname, self: true, installed: self.installed, running: self.running,
              version: self.version, has: self.has_model, model: d.model, ago: self.checked_ago_s, enabled: self.enabled, fresh: true,
-             node: !!an.base, nrun: !!an.running, nhas: !!an.has_model, nld: !!an.loaded, nerr: an.err || '', nmodel: an.model || '',
+             node: !!an.base, nrun: !!an.running, nhas: !!an.has_model && !an.not_allowed, nna: !!an.not_allowed, nld: !!an.loaded, nerr: an.err || '', nmodel: an.model || '',
              err: self.err || ''});
   (d.servers || []).forEach(s => {
     if (s.is_self) return;
@@ -5884,7 +5889,7 @@ async function loadAiStatus() {
     const lrun = ('lrun' in a) ? !!a.lrun : !!a.run, lhas = ('lhas' in a) ? !!a.lhas : !!a.has;
     rows.push({hostname: s.hostname || s.ip, self: false, installed: !!a.inst, running: lrun, version: a.ver || '',
                has: lhas, model: a.model || d.model, ago: s.checked_ago_s, enabled: !!a.en, fresh: s.fresh, noinfo: !s.ai,
-               node: !!a.node, nrun: !!a.nrun, nhas: !!a.nhas, nld: !!a.nld, nerr: a.nerr || '', nmodel: a.nmodel || '',
+               node: !!a.node, nrun: !!a.nrun, nhas: !!a.nhas, nna: !!a.nna, nld: !!a.nld, nerr: a.nerr || '', nmodel: a.nmodel || '',
                err: a.err || ''});
   });
   const pullBusy = new Set((d.pulls || []).filter(p => p.status === 'queued' || p.status === 'running').map(p => p.host));
@@ -5907,7 +5912,7 @@ async function loadAiStatus() {
     // 3.61.1: the AI node as THIS server sees it (fallback = the local column).
     if (!r.node || !r.enabled) _aiCell(tr, '—', 'text-dim');
     else if (!r.nrun) _aiCell(tr, 'Down' + (r.nerr ? ' (' + r.nerr + ')' : ''), 'ai-no');
-    else _aiCell(tr, r.nhas ? r.nmodel + ' ✓ ' + (r.nld ? 'Loaded' : 'Ready') : r.nmodel + ' missing', r.nhas ? 'ai-yes' : 'ai-no');
+    else _aiCell(tr, r.nhas ? r.nmodel + ' ✓ ' + (r.nld ? 'Loaded' : 'Ready') : r.nmodel + (r.nna ? ' not in NODE_MODELS' : ' missing'), r.nhas ? 'ai-yes' : 'ai-no');
     _aiCell(tr, _aiAgo(r.ago) + (r.fresh ? '' : ' (stale)'), 'text-dim');
     const act = _aiCell(tr, '');
     if (r.running && !r.has && !window.READONLY_VIEW) {
