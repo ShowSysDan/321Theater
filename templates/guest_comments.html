@@ -1,0 +1,657 @@
+{#
+  3·2·1→Theater
+  © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
+  MIT Licensed — see LICENSE for details.
+
+  Settings → Guest Comments (3.62.0). Upload the weekly Qualtrics export, see
+  what it holds before storing it, put the comments nobody could match on a
+  show by hand, and map the survey's venue spellings to the app's.
+
+  Every row here is built with createElement / textContent: a guest comment is
+  text a stranger typed, and it must never reach innerHTML.
+#}
+{% extends "base.html" %}
+{% block title %}Guest Comments — 3·2·1→Theater{% endblock %}
+{% block main_class %} settings-shell{% endblock %}
+
+{% block content %}
+{% from "_settings_nav.html" import settings_nav_open, settings_nav_close with context %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Guest Comments{% if view_only %}<span class="rv-badge" title="This account is read-only: the data can be read and checked, nothing can be imported or changed">VIEW ONLY</span>{% endif %}</h1>
+    <p class="page-sub">
+      The weekly guest-survey export, filed under the shows the guests were at.
+      {% if module_on %}
+        <span style="font-size:10px;background:rgba(34,197,94,.12);color:var(--green);padding:2px 7px;border-radius:3px;letter-spacing:.06em">MODULE ON</span>
+      {% else %}
+        <span style="font-size:10px;background:rgba(239,68,68,.12);color:var(--red);padding:2px 7px;border-radius:3px;letter-spacing:.06em">MODULE OFF</span>
+      {% endif %}
+    </p>
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+    {% if module_on %}<a class="btn btn-ghost" href="{{ url_for('reports_page') }}?tab=guest">Weekly report →</a>{% endif %}
+    <button class="btn btn-ghost" type="button" onclick="gcLoad(this)">⟳ Refresh</button>
+  </div>
+</div>
+{{ settings_nav_open('guest_comments') }}
+
+{% if not module_on %}
+<div class="form-section" style="border-left:3px solid var(--red)">
+  <div class="form-section-body">
+    <p style="font-size:12.5px;margin:0">
+      The <strong>Guest Survey Comments</strong> module is off, so nothing shows on a show page or in Reports.
+      Map the venues and import a file here first, then turn it on in
+      <a href="{{ url_for('settings') }}#modules">Settings → Modules</a>.
+    </p>
+  </div>
+</div>
+{% endif %}
+
+{# ── How it works ─────────────────────────────────────────────────────────── #}
+<div class="form-section">
+  <div class="form-section-header" style="cursor:pointer" onclick="gcToggle('gc-help')">
+    <span class="section-icon">?</span> HOW THIS WORKS
+    <span class="ml-auto text-dim" style="font-size:11px">click to expand</span>
+  </div>
+  <div class="form-section-body" id="gc-help" style="display:none;font-size:12.5px;line-height:1.55">
+    <p style="margin:0 0 8px"><strong>The file.</strong> Export the Guest Experience dashboard to CSV. The export is
+      filtered to the last 9 days, so each week overlaps the one before — that is fine: a response is stored once and
+      a second upload of the same week stores nothing and changes nothing.</p>
+    <p style="margin:0 0 8px"><strong>What is read.</strong> The venue, the show, the performance date and the
+      free-text answers. The respondent's name, e-mail, IP address and location are never read, and a phone number or
+      address a guest typed into their answer is masked before it is stored.</p>
+    <p style="margin:0 0 8px"><strong>Matching.</strong> A comment goes on the show that played that venue on that
+      date under that name. The export cuts the show name at 30 characters, so a name that is the start of a show's
+      name counts. When two shows fit, or none does, the comment is left for you below — it is never guessed.</p>
+    <p style="margin:0"><strong>Where it lands.</strong> A show's Post Show tab lists its <em>technical</em> comments
+      (sound, acoustics, assistive listening, lighting, video, sightlines). Everything else is still stored and
+      counted: Reports → Guest Comments is the weekly report, and the AI weekly summary reads all of it. Guest
+      comments do not print on the Post-Show Notes PDF.</p>
+  </div>
+</div>
+
+{# ── Import ───────────────────────────────────────────────────────────────── #}
+<div class="form-section">
+  <div class="form-section-header">
+    <span class="section-icon">⇪</span> IMPORT AN EXPORT
+    <span class="text-dim ml-auto" id="gc-stats" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal"></span>
+  </div>
+  <div class="form-section-body">
+    {% if view_only %}
+    <p class="rv-note"><span class="rv-badge">VIEW ONLY</span>Your account is read-only: you can read everything that was imported, but not import a file or change what is stored.</p>
+    {% else %}
+    <div id="gc-drop" class="upload-zone" style="margin-bottom:10px">
+      <span class="upload-zone-hint">Drop the .csv export here, or
+        <label class="btn btn-sm btn-ghost" for="gc-file" style="cursor:pointer;margin-left:4px">choose a file</label></span>
+      <input type="file" id="gc-file" accept=".csv,.txt,text/csv,text/plain" style="display:none">
+      <div id="gc-filename" class="text-dim" style="font-size:12px;margin-top:8px"></div>
+    </div>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <button class="btn btn-ghost" type="button" id="gc-check" onclick="gcCheck()" disabled>Check file</button>
+      <button class="btn btn-primary" type="button" id="gc-import" onclick="gcImport()" disabled>Import</button>
+      <span id="gc-import-msg" class="text-dim" style="font-size:12px"></span>
+    </div>
+    {% endif %}
+    <div id="gc-result" style="margin-top:12px"></div>
+  </div>
+</div>
+
+{# ── Unmatched ────────────────────────────────────────────────────────────── #}
+<div class="form-section">
+  <div class="form-section-header">
+    <span class="section-icon">◈</span> COMMENTS WITHOUT A SHOW
+    <span class="text-dim" id="gc-unmatched-count" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal;margin-left:8px"></span>
+    {% if not view_only %}
+    <div class="ml-auto"><button class="btn btn-sm btn-ghost" type="button" onclick="gcRematch(this)">⟳ Match again</button></div>
+    {% endif %}
+  </div>
+  <div class="form-section-body">
+    <p class="text-dim" style="font-size:12px;margin:0 0 10px">
+      These could not be placed on one show — the venue is spelled differently, the show was not in 321Theater that
+      week, or two shows fit. Put one on a show, or hide it if it is not worth keeping.
+    </p>
+    <div id="gc-unmatched"><p class="text-dim" style="font-size:12px;margin:0">Loading…</p></div>
+  </div>
+</div>
+
+{# ── Hidden ───────────────────────────────────────────────────────────────── #}
+<div class="form-section" id="gc-hidden-section" hidden>
+  <div class="form-section-header">
+    <span class="section-icon">◈</span> HIDDEN COMMENTS
+    <span class="text-dim" id="gc-hidden-count" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal;margin-left:8px"></span>
+  </div>
+  <div class="form-section-body">
+    <p class="text-dim" style="font-size:12px;margin:0 0 10px">
+      Kept, but left out of every show, report and weekly summary. This is the only place they are listed — the way
+      back from a Hide pressed by mistake.
+    </p>
+    <div id="gc-hidden"></div>
+  </div>
+</div>
+
+{# ── Venue mapping ────────────────────────────────────────────────────────── #}
+<div class="form-section">
+  <div class="form-section-header">
+    <span class="section-icon">◇</span> VENUE NAMES
+  </div>
+  <div class="form-section-body no-pad">
+    <p class="text-dim" style="font-size:12px;margin:10px 14px">
+      The survey spells venues its own way. Point each one at the venue 321Theater knows, or set it to
+      <em>Ignore</em> so its rows (EVENT PARKING and the like) are never imported. Mapping a venue only affects the
+      next import and the next <em>Match again</em> — it never rewrites what is already stored.
+    </p>
+    <div style="overflow-x:auto">
+      <table class="data-table" style="font-size:12px;min-width:620px">
+        <thead><tr><th>Survey venue</th><th>Comments</th><th>Without a show</th><th>321Theater venue</th><th></th></tr></thead>
+        <tbody id="gc-venues"><tr><td colspan="5" class="text-dim">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+{# ── History ──────────────────────────────────────────────────────────────── #}
+<div class="form-section">
+  <div class="form-section-header">
+    <span class="section-icon">≡</span> IMPORT HISTORY
+  </div>
+  <div class="form-section-body no-pad">
+    <div style="overflow-x:auto">
+      <table class="data-table" style="font-size:12px;min-width:860px">
+        <thead><tr><th>When</th><th>File</th><th>Dates covered</th><th>Responses</th><th>Comments</th>
+          <th>New</th><th>Already had</th><th>Technical</th><th>On a show</th><th>By</th><th></th></tr></thead>
+        <tbody id="gc-imports"><tr><td colspan="11" class="text-dim">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  // Read-only account. NOT window.READONLY_VIEW on its own: that one exempts
+  // admins, and the routes behind this page refuse a read-only ADMIN too
+  // (they write show-linked data). `view_only` is the server's own rule, so
+  // the page hides exactly what the server would refuse. The write controls
+  // are already left out of the markup above; every write function here
+  // returns early as well.
+  const RO = window.READONLY_VIEW === true || {{ 'true' if view_only else 'false' }};
+  const XH = {'X-Requested-With': 'XMLHttpRequest'};
+  const J = Object.assign({'Content-Type': 'application/json'}, XH);
+  const SENT = {positive: 'var(--green)', negative: 'var(--red)'};
+  // The "Ignore this venue" choice needs a value no venue name can be.
+  const IGNORE = '__ignore__';
+
+  let DATA = null;      // the last /data payload
+  let FILE = null;      // the file chosen but not yet imported
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+  function css(node, style) { node.style.cssText = style; return node; }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); return node; }
+  function toast(msg) {
+    if (typeof showSaveToast === 'function') showSaveToast('✓ ' + msg);
+  }
+  function pill(text, colour) {
+    const s = el('span', null, text);
+    s.style.cssText = 'font-size:10px;letter-spacing:.06em;padding:1px 6px;border-radius:3px;' +
+      'border:1px solid ' + (colour || 'var(--border)') + ';color:' + (colour || 'var(--text-muted)');
+    return s;
+  }
+
+  async function getJSON(url) {
+    const r = await fetch(url, {headers: XH});
+    if (!r.ok) throw new Error('Could not load.');
+    return r.json();
+  }
+  async function postJSON(url, body) {
+    const r = await fetch(url, {method: 'POST', headers: J, body: JSON.stringify(body || {})});
+    const d = await r.json().catch(() => ({}));
+    if (!d.success) throw new Error(d.error || 'That did not work.');
+    return d;
+  }
+
+  window.gcToggle = function (id) {
+    const n = document.getElementById(id);
+    n.style.display = n.style.display === 'none' ? '' : 'none';
+  };
+
+  // ── The file ───────────────────────────────────────────────────────────────
+  function setFile(f) {
+    FILE = f || null;
+    const name = document.getElementById('gc-filename');
+    const check = document.getElementById('gc-check');
+    const imp = document.getElementById('gc-import');
+    if (!name) return;                       // read-only: no picker on the page
+    name.textContent = FILE ? FILE.name : '';
+    check.disabled = !FILE;
+    imp.disabled = true;                     // Import only after a successful check
+    clear(document.getElementById('gc-result'));
+    document.getElementById('gc-import-msg').textContent = '';
+  }
+
+  const drop = document.getElementById('gc-drop');
+  if (drop) {
+    document.getElementById('gc-file').addEventListener('change', function () {
+      setFile(this.files && this.files[0]);
+    });
+    drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('drag-over'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('drag-over'));
+    drop.addEventListener('drop', e => {
+      e.preventDefault();
+      drop.classList.remove('drag-over');
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) setFile(f);
+    });
+  }
+
+  function busy(on) {
+    const check = document.getElementById('gc-check');
+    if (!check) return;
+    check.disabled = on || !FILE;
+    // Import stays disabled until a check succeeds, so a file nobody looked
+    // at can't be stored and one import can't be fired twice.
+    if (on) document.getElementById('gc-import').disabled = true;
+  }
+
+  async function send(url) {
+    const fd = new FormData();
+    fd.append('file', FILE);
+    const r = await fetch(url, {method: 'POST', headers: XH, body: fd});
+    const d = await r.json().catch(() => ({}));
+    if (!d.success) throw new Error(d.error || 'That file could not be read.');
+    return d;
+  }
+
+  window.gcCheck = async function () {
+    if (RO || !FILE) return;
+    const msg = document.getElementById('gc-import-msg');
+    busy(true); msg.textContent = 'Reading the file…';
+    try {
+      const d = await send('/settings/guest-comments/preview');
+      renderResult(d, false);
+      msg.textContent = '';
+      document.getElementById('gc-import').disabled = false;
+    } catch (e) {
+      clear(document.getElementById('gc-result'));
+      msg.textContent = e.message;
+    } finally {
+      busy(false);
+    }
+  };
+
+  window.gcImport = async function () {
+    if (RO || !FILE) return;
+    const msg = document.getElementById('gc-import-msg');
+    busy(true); msg.textContent = 'Importing…';
+    try {
+      const d = await send('/settings/guest-comments/import');
+      renderResult(d, true);
+      msg.textContent = '';
+      toast('Imported ' + d.counts.new + ' comment' + (d.counts.new === 1 ? '' : 's'));
+      setFile(null);
+      document.getElementById('gc-file').value = '';
+      gcLoad();
+    } catch (e) {
+      msg.textContent = e.message;
+    } finally {
+      busy(false);
+    }
+  };
+
+  const COUNT_LABELS = [
+    ['found', 'Comments in the file'], ['new', 'New'], ['duplicate', 'Already had'],
+    ['technical', 'Technical'], ['matched', 'On a show'], ['unmatched', 'Without a show'],
+    ['ignored', 'Ignored venue'],
+  ];
+
+  function renderResult(d, imported) {
+    const box = clear(document.getElementById('gc-result'));
+    const head = css(el('div'), 'font-size:13px;font-weight:600;margin-bottom:6px');
+    head.textContent = imported ? 'Imported.' : 'Nothing stored yet — this is what the file holds.';
+    box.appendChild(head);
+
+    const line = css(el('div', 'text-dim'), 'font-size:12px;margin-bottom:8px');
+    const span = (d.date_from && d.date_to)
+      ? (d.date_from === d.date_to ? d.date_from : d.date_from + ' to ' + d.date_to)
+      : 'no performance dates';
+    line.textContent = (d.filename ? d.filename + ' · ' : '') + d.rows_read +
+      ' response' + (d.rows_read === 1 ? '' : 's') + ' · ' + span;
+    box.appendChild(line);
+
+    const grid = css(el('div'), 'display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12px;margin-bottom:8px');
+    COUNT_LABELS.forEach(([k, label]) => {
+      const n = (d.counts || {})[k] || 0;
+      const w = el('span');
+      w.appendChild(css(el('strong', null, n), 'font-size:13px'));
+      w.appendChild(document.createTextNode(' ' + label));
+      grid.appendChild(w);
+    });
+    box.appendChild(grid);
+
+    (d.problems || []).forEach(p => {
+      const w = css(el('div', null, '! ' + p), 'font-size:12px;color:var(--red);margin-bottom:3px');
+      box.appendChild(w);
+    });
+
+    if ((d.sample || []).length) {
+      const h = css(el('div', 'text-dim'), 'font-size:11px;margin:10px 0 4px;letter-spacing:.06em');
+      h.textContent = 'FIRST ' + d.sample.length + ' COMMENTS';
+      box.appendChild(h);
+      d.sample.forEach(s => box.appendChild(sampleRow(s)));
+    }
+  }
+
+  function sampleRow(s) {
+    const row = css(el('div'), 'border-top:1px solid var(--border);padding:7px 0');
+    const meta = css(el('div'), 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11.5px');
+    meta.appendChild(el('span', 'text-dim', [s.date, s.venue, s.question].filter(Boolean).join(' · ')));
+    meta.appendChild(pill(s.sentiment || 'neutral', SENT[s.sentiment]));
+    if (s.is_technical) meta.appendChild(pill((s.areas || []).join(', ') || 'TECHNICAL', 'var(--accent)'));
+    if (!s.is_new) meta.appendChild(pill('already had it'));
+    row.appendChild(meta);
+    row.appendChild(css(el('div', null, s.text || ''), 'font-size:12.5px;margin:3px 0 2px;white-space:pre-wrap'));
+    const why = el('div', 'text-dim');
+    why.style.cssText = 'font-size:11px';
+    why.textContent = s.show_name ? ('→ ' + s.show_name) : ('No show: ' + (s.match || 'nothing fits'));
+    row.appendChild(why);
+    return row;
+  }
+
+  // ── Comments without a show ────────────────────────────────────────────────
+  function showsOn(date) {
+    const all = (DATA && DATA.shows) || [];
+    return {
+      sameDay: all.filter(s => (s.dates || []).indexOf(date) >= 0),
+      others: all.filter(s => (s.dates || []).indexOf(date) < 0),
+    };
+  }
+
+  function showPicker(c) {
+    const sel = el('select', 'field-input');
+    sel.style.cssText = 'font-size:12px;padding:4px 8px;max-width:340px;min-width:0';
+    const blank = el('option', null, '— choose a show —');
+    blank.value = '';
+    sel.appendChild(blank);
+    const groups = showsOn(c.date);
+    const add = (label, list) => {
+      if (!list.length) return;
+      const g = document.createElement('optgroup');
+      g.label = label;
+      list.forEach(s => {
+        const o = el('option', null,
+          s.name + (s.venue ? ' · ' + s.venue : '') +
+          (s.dates && s.dates.length ? ' (' + s.dates[0] + ')' : ''));
+        o.value = String(s.id);
+        g.appendChild(o);
+      });
+      sel.appendChild(g);
+    };
+    add(c.date ? 'On ' + c.date : 'Shows', groups.sameDay);
+    add('Other shows', groups.others);
+    return sel;
+  }
+
+  // A hidden comment, with the one control that brings it back. Hidden rows
+  // are out of every reader, so this list is the only way to reach one again.
+  function hiddenRow(c) {
+    const row = css(el('div'), 'border-bottom:1px solid var(--border);padding:9px 0');
+    const meta = css(el('div'), 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11.5px');
+    meta.appendChild(el('span', 'text-dim',
+      [c.date, c.venue, c.show, c.field_label].filter(Boolean).join(' · ')));
+    meta.appendChild(pill(c.sentiment || 'neutral', SENT[c.sentiment]));
+    if (c.is_technical) meta.appendChild(pill((c.areas || []).join(', ') || 'TECHNICAL', 'var(--accent)'));
+    row.appendChild(meta);
+    row.appendChild(css(el('div', null, c.text || ''),
+      'font-size:12.5px;margin:3px 0;white-space:pre-wrap'));
+    if (RO) return row;
+    const show = el('button', 'btn btn-sm btn-secondary', 'Unhide');
+    show.type = 'button';
+    show.title = 'Put this response back into the reports and the weekly summary';
+    show.addEventListener('click', async () => {
+      show.disabled = true;
+      try {
+        await postJSON('/settings/guest-comments/hide', {ids: [c.id], hidden: false});
+        toast('Comment back in');
+        gcLoad();
+      } catch (e) { alert(e.message); show.disabled = false; }
+    });
+    const act = css(el('div'), 'margin-top:6px');
+    act.appendChild(show);
+    row.appendChild(act);
+    return row;
+  }
+
+  function unmatchedRow(c) {
+    const row = css(el('div'), 'border-bottom:1px solid var(--border);padding:9px 0');
+    const meta = css(el('div'), 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11.5px');
+    meta.appendChild(el('span', 'text-dim',
+      [c.date, c.venue, c.field_label].filter(Boolean).join(' · ')));
+    meta.appendChild(pill(c.sentiment || 'neutral', SENT[c.sentiment]));
+    if (c.is_technical) meta.appendChild(pill((c.areas || []).join(', ') || 'TECHNICAL', 'var(--accent)'));
+    row.appendChild(meta);
+
+    if (c.show) {
+      const s = css(el('div', 'text-dim'), 'font-size:11.5px;margin-top:2px');
+      s.textContent = 'Survey show: ' + c.show;
+      row.appendChild(s);
+    }
+    row.appendChild(css(el('div', null, c.text || ''),
+      'font-size:12.5px;margin:3px 0;white-space:pre-wrap'));
+    if (c.match_note) {
+      row.appendChild(css(el('div', 'text-dim', 'Why: ' + c.match_note), 'font-size:11px'));
+    }
+    if (RO) return row;
+
+    const act = css(el('div'), 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px');
+    const sel = showPicker(c);
+    const assign = el('button', 'btn btn-sm btn-primary', 'Assign');
+    assign.type = 'button';
+    assign.addEventListener('click', async () => {
+      if (!sel.value) { sel.focus(); return; }
+      assign.disabled = true;
+      try {
+        await postJSON('/settings/guest-comments/assign', {id: c.id, show_id: Number(sel.value)});
+        toast('Comment filed');
+        gcLoad();
+      } catch (e) { alert(e.message); assign.disabled = false; }
+    });
+    const hide = el('button', 'btn btn-sm btn-ghost', 'Hide');
+    hide.type = 'button';
+    hide.title = 'Keep the response but leave it out of every report and the weekly summary';
+    hide.addEventListener('click', async () => {
+      hide.disabled = true;
+      try {
+        await postJSON('/settings/guest-comments/hide', {ids: [c.id], hidden: true});
+        toast('Comment hidden');
+        gcLoad();
+      } catch (e) { alert(e.message); hide.disabled = false; }
+    });
+    act.appendChild(sel); act.appendChild(assign); act.appendChild(hide);
+    row.appendChild(act);
+    return row;
+  }
+
+  window.gcRematch = async function (btn) {
+    if (RO) return;
+    btn.disabled = true;
+    try {
+      const d = await postJSON('/settings/guest-comments/rematch', {});
+      toast(d.matched + ' of ' + d.checked + ' matched');
+      gcLoad();
+    } catch (e) {
+      alert(e.message);
+    } finally { btn.disabled = false; }
+  };
+
+  // ── Venue names ────────────────────────────────────────────────────────────
+  function venueRow(m) {
+    const tr = el('tr');
+    tr.appendChild(el('td', null, m.example || m.survey_venue));
+    tr.appendChild(el('td', null, m.comments));
+    tr.appendChild(el('td', null, m.unmatched));
+
+    const tdSel = el('td');
+    const sel = el('select', 'field-input');
+    sel.style.cssText = 'font-size:12px;padding:4px 8px;min-width:190px';
+    sel.disabled = RO;
+    const blank = el('option', null, '— not mapped —');
+    blank.value = '';
+    sel.appendChild(blank);
+    ((DATA && DATA.venues) || []).forEach(v => {
+      const o = el('option', null, v);
+      o.value = v;
+      sel.appendChild(o);
+    });
+    if (m.venue_name && ((DATA && DATA.venues) || []).indexOf(m.venue_name) < 0) {
+      const o = el('option', null, m.venue_name + ' (no shows yet)');
+      o.value = m.venue_name;
+      sel.appendChild(o);
+    }
+    const ign = el('option', null, 'Ignore this venue');
+    ign.value = IGNORE;
+    sel.appendChild(ign);
+    sel.value = m.is_ignored ? IGNORE : (m.venue_name || '');
+    tdSel.appendChild(sel);
+    tr.appendChild(tdSel);
+
+    const tdBtn = el('td');
+    if (!RO) {
+      const save = el('button', 'btn btn-xs btn-ghost', 'Save');
+      save.type = 'button';
+      save.addEventListener('click', async () => {
+        save.disabled = true;
+        const ignored = sel.value === IGNORE;
+        try {
+          await postJSON('/settings/guest-comments/venue-map', {
+            survey_venue: m.survey_venue,
+            venue_name: ignored ? '' : sel.value,
+            is_ignored: ignored,
+          });
+          toast('Venue saved');
+          gcLoad();
+        } catch (e) { alert(e.message); save.disabled = false; }
+      });
+      tdBtn.appendChild(save);
+    }
+    tr.appendChild(tdBtn);
+    return tr;
+  }
+
+  // ── Import history ─────────────────────────────────────────────────────────
+  function importRow(i) {
+    const tr = el('tr');
+    const when = i.imported_at ? parseServerTime(i.imported_at) : null;
+    tr.appendChild(el('td', null, when && !isNaN(when)
+      ? localIsoDate(when) + ' ' + when.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false})
+      : ''));
+    tr.appendChild(el('td', null, i.filename || ''));
+    tr.appendChild(el('td', null, i.date_from && i.date_to
+      ? (i.date_from === i.date_to ? i.date_from : i.date_from + ' – ' + i.date_to) : '—'));
+    [i.rows_read, i.comments_found, i.comments_new, i.comments_duplicate,
+     i.technical_new, i.matched_new].forEach(n => tr.appendChild(el('td', null, n == null ? 0 : n)));
+    tr.appendChild(el('td', null, i.imported_by || ''));
+    const td = el('td');
+    if (!RO) {
+      const del = el('button', 'btn btn-xs btn-ghost', 'Delete');
+      del.type = 'button';
+      del.title = 'Remove the comments this run brought in. Anything you put on a show by hand is kept.';
+      del.addEventListener('click', async () => {
+        if (!confirm('Remove the ' + (i.comments_new || 0) + ' comment(s) this import brought in?\n' +
+                     'Comments you put on a show by hand are kept.')) return;
+        del.disabled = true;
+        try {
+          const d = await postJSON('/settings/guest-comments/imports/' + i.id + '/delete', {});
+          toast('Removed ' + d.deleted + ', kept ' + d.kept);
+          gcLoad();
+        } catch (e) { alert(e.message); del.disabled = false; }
+      });
+      td.appendChild(del);
+    }
+    tr.appendChild(td);
+    return tr;
+  }
+
+  // ── Load ───────────────────────────────────────────────────────────────────
+  function emptyRow(tbody, cols, text) {
+    const tr = el('tr');
+    const td = el('td', 'text-dim', text);
+    td.colSpan = cols;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+
+  // Unmatched comments drawn per click of "Show more".
+  const GC_UNMATCHED_PAGE = 25;
+
+  window.gcLoad = async function (btn) {
+    if (btn) btn.disabled = true;
+    const un = document.getElementById('gc-unmatched');
+    const vt = document.getElementById('gc-venues');
+    const it = document.getElementById('gc-imports');
+    try {
+      DATA = await getJSON('/settings/guest-comments/data');
+    } catch (e) {
+      clear(un).appendChild(el('p', 'text-dim', 'Could not load.'));
+      return;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+
+    const s = DATA.stats || {};
+    const span = (s.first_date && s.last_date)
+      ? ' · ' + s.first_date + ' to ' + s.last_date : '';
+    document.getElementById('gc-stats').textContent =
+      s.total + ' comment' + (s.total === 1 ? '' : 's') + ' · ' + s.technical + ' technical · ' +
+      s.matched + ' on a show · ' + s.unmatched + ' without one' +
+      (s.hidden ? ' · ' + s.hidden + ' hidden' : '') + span;
+
+    const list = DATA.unmatched || [];
+    document.getElementById('gc-unmatched-count').textContent =
+      list.length ? (list.length + (DATA.unmatched_capped ? '+ shown' : ' waiting')) : 'none';
+    clear(un);
+    if (!list.length) {
+      un.appendChild(css(el('p', 'text-dim', 'Every comment is on a show.'), 'font-size:12px;margin:0'));
+    } else {
+      // A week with a venue nobody has mapped yet can leave 150 comments
+      // here, and drawing them all made the page 20 000 pixels tall. Show a
+      // screenful at a time; the queue is worked through from the top.
+      let shown = 0;
+      const more = css(el('button', 'btn btn-sm btn-secondary'), 'margin-top:10px');
+      const draw = () => {
+        const next = list.slice(shown, shown + GC_UNMATCHED_PAGE);
+        next.forEach(c => un.insertBefore(unmatchedRow(c), more));
+        shown += next.length;
+        if (shown >= list.length) more.remove();
+        else more.textContent = 'Show ' + Math.min(GC_UNMATCHED_PAGE, list.length - shown) +
+          ' more (' + (list.length - shown) + ' left)';
+      };
+      more.addEventListener('click', draw);
+      un.appendChild(more);
+      draw();
+    }
+
+    const hid = DATA.hidden || [];
+    const hsec = document.getElementById('gc-hidden-section');
+    const hbox = clear(document.getElementById('gc-hidden'));
+    hsec.hidden = !hid.length;
+    document.getElementById('gc-hidden-count').textContent =
+      hid.length + (DATA.hidden_capped ? '+ shown' : ' hidden');
+    hid.forEach(c => hbox.appendChild(hiddenRow(c)));
+
+    clear(vt);
+    if (!(DATA.mapping || []).length) emptyRow(vt, 5, 'No venues yet — import a file first.');
+    else DATA.mapping.forEach(m => vt.appendChild(venueRow(m)));
+
+    clear(it);
+    if (!(DATA.imports || []).length) emptyRow(it, 11, 'Nothing imported yet.');
+    else DATA.imports.forEach(i => it.appendChild(importRow(i)));
+  };
+
+  gcLoad();
+})();
+</script>
+{{ settings_nav_close() }}
+{% endblock %}

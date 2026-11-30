@@ -537,6 +537,12 @@ html.mobile-view .rpt-tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overfl
 html.mobile-view .rpt-table td { white-space: nowrap; }
 html.mobile-view .rpt-table td.wrap, html.mobile-view .rpt-table .sub { white-space: normal; }
 html.mobile-view .rpt-table td.wrap { min-width: 140px; }
+/* A guest comment is prose, not a field: on a phone it wraps inside a
+   readable column instead of running off as one very long line (3.62.0).
+   The table still scrolls sideways in .rpt-scroll like every wide table. */
+html.mobile-view #t-guest td:last-child,
+html.mobile-view #t-guest th:last-child {
+  min-width: 240px; max-width: 300px; white-space: normal; }
 /* Item / unit / sensor picker: a sheet above the bottom tab bar with
    finger-sized rows (it ran under the tab bar, Apply out of reach). */
 html.mobile-view .rpt-multi-panel {

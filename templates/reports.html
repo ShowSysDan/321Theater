@@ -10,7 +10,7 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Reports</h1>
-    <p class="page-sub">Shows, advance answers, gear, labor, piano tunings and sound levels. One filter for every tab; test shows excluded.</p>
+    <p class="page-sub">Shows, advance answers, gear, labor, piano tunings, sound levels and guest survey comments. One filter for every tab; test shows excluded.</p>
   </div>
 </div>
 
@@ -128,6 +128,7 @@
   <button type="button" class="rpt-tab" data-tab="variance">Estimate vs Settlement</button>{% endif %}
   {% if can_piano %}<button type="button" class="rpt-tab" data-tab="piano">Piano Tuning</button>{% endif %}
   {% if can_sound %}<button type="button" class="rpt-tab" data-tab="sound">Sound Levels</button>{% endif %}
+  {% if can_guest %}<button type="button" class="rpt-tab" data-tab="guest">Guest Comments</button>{% endif %}
   {% if can_weekly %}<button type="button" class="rpt-tab" data-tab="weekly">Weekly Summary</button>{% endif %}
 </div>
 
@@ -207,6 +208,30 @@
     <div class="field-group" style="min-width:120px;max-width:160px">
       <label class="field-label" for="rs-peak-limit">FLAG PEAK AT (dB)</label>
       <input type="number" id="rs-peak-limit" class="field-input" min="1" max="199" step="0.5" placeholder="e.g. 110" onchange="rptSoundApply()">
+    </div>
+  </div>
+</template>
+
+{# Guest Comments (3.62.0): the week's guest-survey comments. The area and
+   sentiment rows are filled by the loader from GUEST_AREAS / GUEST_SENTIMENTS
+   (one vocabulary in one place, so applyView can say when a saved choice is
+   no longer one of them) — only the "Any" rows live here. #}
+<template id="rpt-guest-filters">
+  <div class="rpt-subfilters">
+    <div class="field-group" style="min-width:200px">
+      <label class="field-label" for="rg-scope">COMMENTS</label>
+      <select id="rg-scope" class="field-input" onchange="rptGuestApply()">
+        <option value="technical">Technical only</option>
+        <option value="all">All comments</option>
+      </select>
+    </div>
+    <div class="field-group" style="min-width:220px">
+      <label class="field-label" for="rg-area">TECHNICAL AREA</label>
+      <select id="rg-area" class="field-input" onchange="rptGuestApply()"><option value="">Any area</option></select>
+    </div>
+    <div class="field-group" style="min-width:170px">
+      <label class="field-label" for="rg-sentiment">SENTIMENT</label>
+      <select id="rg-sentiment" class="field-input" onchange="rptGuestApply()"><option value="">Any</option></select>
     </div>
   </div>
 </template>
@@ -341,7 +366,21 @@ html.has-inbox:not(.mobile-view) #rpt-body { padding-bottom: 72px; }
 .rpt-note { font-size: 11px; color: var(--text-dim); margin: 6px 0 0; line-height: 1.45; }
 .rpt-subfilters { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 12px; }
 .rpt-subfilters .field-group { margin: 0; min-width: 160px; }
+/* Guest Comments (3.62.0): the week's e-mail exactly as it will be pasted.
+   It is selectable text, not a read-only field, so it can still be copied by
+   hand where the clipboard API is blocked (plain HTTP on the LAN). */
+.rpt-email { margin: 0; padding: 12px; max-height: 420px; overflow: auto; background: var(--bg-hover);
+  border: 1px solid var(--border); border-radius: var(--radius); font-family: var(--font-mono);
+  font-size: 12px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere;
+  color: var(--text); user-select: text; }
 .rpt-idle td { opacity: .6; }
+/* A guest comment is a paragraph, not a field: give its column real room and
+   let the table scroll sideways in .rpt-scroll like every other wide table.
+   Without this every column shared the width evenly and a 200-character
+   comment stacked 15 lines deep, so one row was taller than the screen. */
+#t-guest td:last-child, #t-guest th:last-child {
+  min-width: 460px; max-width: 560px; white-space: normal; overflow-wrap: anywhere; }
+#t-guest td:not(:last-child) { vertical-align: top; }
 /* Saved reports (3.48.0) */
 .rpt-saved-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border); font-size: 12.5px; }
 .rpt-saved-bar[hidden] { display: none; }
@@ -534,6 +573,72 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     rptLoad();
   };
 
+  // Guest Comments selection (3.62.0) — kept across reloads of the tab and
+  // in the URL. The two vocabularies are guest_survey.CATEGORY_ORDER /
+  // CATEGORY_LABELS and guest_survey.SENTIMENTS: keep them in step, they are
+  // what the server classifies a comment into.
+  const GUEST_AREAS = [['acoustics', 'ACOUSTICS'], ['audio', 'SPEAKERS/AUDIO'],
+                       ['assistive', 'ASSISTIVE LISTENING'], ['lighting', 'LIGHTING'],
+                       ['video', 'VIDEO/SCREENS'], ['sightlines', 'VISUAL/SIGHTLINES'],
+                       ['other_tech', 'OTHER TECHNICAL']];
+  const GUEST_SENTIMENTS = [['positive', 'Positive'], ['negative', 'Negative'],
+                            ['mixed', 'Mixed'], ['neutral', 'Neutral']];
+  const GUEST_PILL = {positive: 'ok', negative: 'bad', mixed: 'warn', neutral: 'dim'};
+  const _guestOk = (pairs, v) => pairs.some(p => p[0] === String(v || '')) ? String(v) : '';
+  const _guest = {scope: _q0.get('scope') === 'all' ? 'all' : 'technical',
+                  area: _guestOk(GUEST_AREAS, _q0.get('area')),
+                  sentiment: _guestOk(GUEST_SENTIMENTS, _q0.get('sentiment'))};
+  // Technical only is the default, so it is not written into the URL or a
+  // saved report — the endpoint assumes it.
+  const _guestParams = () => ({scope: _guest.scope === 'all' ? 'all' : '',
+                               area: _guest.area, sentiment: _guest.sentiment});
+  function _guestUrl() {
+    try {
+      const u = new URL(location.href);
+      Object.entries(_guestParams()).forEach(([k, v]) => { if (v) u.searchParams.set(k, v); else u.searchParams.delete(k); });
+      history.replaceState(null, '', u);
+    } catch (e) {}
+  }
+  window.rptGuestApply = function() {
+    _guest.scope = _val('rg-scope') === 'all' ? 'all' : 'technical';
+    _guest.area = _guestOk(GUEST_AREAS, _val('rg-area'));
+    _guest.sentiment = _guestOk(GUEST_SENTIMENTS, _val('rg-sentiment'));
+    rptLoad();
+  };
+  // The loader fills these after the body is drawn (its own controls are
+  // wiped before it runs, so it never reads them).
+  function guestFill(id, pairs, value) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    while (el.options.length > 1) el.remove(1);
+    pairs.forEach(([k, label]) => {
+      const o = document.createElement('option');
+      o.value = k; o.textContent = label;
+      el.appendChild(o);
+    });
+    el.value = value || '';
+  }
+  // Copy for e-mail: the subject, a blank line, then the report — the same
+  // block the box shows, so a browser that refuses the clipboard (plain HTTP
+  // on the LAN has no secure context) only has to be told to press Ctrl+C.
+  window.rptGuestCopy = async function() {
+    const pre = document.getElementById('rg-email'), note = document.getElementById('rg-copied');
+    if (!pre) return;
+    try {
+      if (!navigator.clipboard || !navigator.clipboard.writeText) throw new Error('no clipboard');
+      await navigator.clipboard.writeText(pre.textContent);
+      if (note) note.textContent = 'Copied. Paste it into a new e-mail — the first line is the subject.';
+      return;
+    } catch (e) {}
+    try {
+      const r = document.createRange();
+      r.selectNodeContents(pre);
+      const sel = window.getSelection();
+      sel.removeAllRanges(); sel.addRange(r);
+    } catch (e) {}
+    if (note) note.textContent = 'This browser would not let the page copy for you — the text below is selected, press Ctrl/⌘+C.';
+  };
+
   // ── multi-select picker: a button + a panel of searchable checkboxes ──
   // groups = [{label, options: [{id, label, sub?}]}]. The choice is applied
   // (onApply(ids)) when the panel closes with Apply or a click outside — so
@@ -693,7 +798,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
   };
   const PDF_KEY = {advance: 'advance', items: 'items', overview: 'overview', groups: 'groups', assets: 'assets', rentals: 'rentals',
                    labor: 'labor', lines: 'lines', breaks: 'breaks', variance: 'variance', piano: 'piano',
-                   sound: 'sound'};
+                   sound: 'sound', guest: 'guest'};
   function openPdf(report, extra) {
     window.open('/reports/pdf?' + params(Object.assign({report}, extra || {})), '_blank', 'noopener');
   }
@@ -709,6 +814,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     if (_tab === 'items') Object.assign(extra, _itemParams());
     if (_tab === 'assets') Object.assign(extra, _assetParams());
     if (_tab === 'sound') Object.assign(extra, _soundParams());
+    if (_tab === 'guest') Object.assign(extra, _guestParams());
     return extra;
   }
   // ── Weekly Summary tab (3.55.0) — textContent only; one 2 s poll while a
@@ -821,6 +927,10 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
   // The date range as a NAMED preset (so a saved "This year" is still this
   // year next January) — cleared the moment a date is edited by hand.
   let _preset = null;
+  // Has the range been chosen here (a preset button, a typed date, or a
+  // saved report)? Until it has, the Guest Comments tab opens on its own
+  // window — see guestRange().
+  let _rangeChosen = false;
   // Rental Lines / Break Exceptions filters. Their controls live inside the
   // report body, which every load wipes BEFORE the loader runs — so the
   // loader must read these, never the controls (reading the controls there
@@ -829,7 +939,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
   const _brk = {min: '5'};
   window.rptRentApply = function() { _rent.cat = _val('rr-category'); _rent.type = _val('rr-type'); rptLoad(); };
   window.rptBrkMin = function(v) { _brk.min = v || '5'; rptLoad(); };
-  ['rf-from', 'rf-to'].forEach(id => document.getElementById(id).addEventListener('input', () => { _preset = null; rptSavedDirty(); }));
+  ['rf-from', 'rf-to'].forEach(id => document.getElementById(id).addEventListener('input', () => { _preset = null; _rangeChosen = true; _preGuest = null; rptSavedDirty(); }));
   // The four main filters re-run the report as they change, like every
   // other filter on the page — so the screen (and what Save stores) always
   // matches the controls. A date runs once it is complete or cleared.
@@ -855,12 +965,43 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     document.getElementById('rf-from').value = from;
     document.getElementById('rf-to').value = to;
   }
-  document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => { preset(b.dataset.preset); rptLoad(); }));
+  // Guest Comments opens on the last nine days — one weekly survey pull —
+  // instead of the page default. Deliberately NOT a named preset: the server
+  // stores only the five named ranges above, so a saved Guest report keeps
+  // the dates it was saved with.
+  const GUEST_RANGE_DAYS = 9;
+  // What the shared range was before the guest tab borrowed it, so leaving
+  // the tab puts it back. Writing the window into the shared controls and
+  // walking away narrowed every other tab to nine days with nothing on
+  // screen saying why.
+  let _preGuest = null;
+  function guestRange() {
+    const f = document.getElementById('rf-from'), t = document.getElementById('rf-to');
+    if (_preGuest === null) _preGuest = {from: f.value, to: t.value, preset: _preset};
+    const now = new Date(), from = new Date(now);
+    from.setDate(from.getDate() - GUEST_RANGE_DAYS);
+    _preset = null;
+    f.value = localIsoDate(from);
+    t.value = localIsoDate(now);
+  }
+  function guestRangeRestore() {
+    if (_preGuest === null) return;
+    document.getElementById('rf-from').value = _preGuest.from;
+    document.getElementById('rf-to').value = _preGuest.to;
+    _preset = _preGuest.preset;
+    _preGuest = null;
+  }
+  document.querySelectorAll('[data-preset]').forEach(b => b.addEventListener('click', () => { _rangeChosen = true; _preGuest = null; preset(b.dataset.preset); rptLoad(); }));
   window.rptRun = () => rptLoad();
 
   // ── tabs ──
   function setTab(tab) {
     _tab = tab;
+    // The guest survey is pulled once a week, so that tab lands on its own
+    // nine-day window unless a range was already chosen here. Every other
+    // tab keeps the page default.
+    if (tab === 'guest' && !_rangeChosen) guestRange();
+    else if (tab !== 'guest' && !_rangeChosen) guestRangeRestore();
     document.querySelectorAll('.rpt-tab').forEach(b => {
       b.classList.toggle('active', b.dataset.tab === tab);
       if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
@@ -1261,6 +1402,84 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
           note: 'One row per performance and sensor. Minutes = the window Spot measured' + (d.rows.some(r => r.detected) ? ' (curtain times detected where Spot could)' : '') + '. L10 / L50 / L90 = the level exceeded 10 / 50 / 90 % of the time (L10 ≈ the loud passages, L90 ≈ the background).' + (lim ? ` Rows tinted red had a Leq at or over ${d.limit}.` : ' Enter a level under Flag Leq at to mark performances at or over it.')
           + (plim ? ` Peaks at or over ${d.peak_limit} are marked “over”.` : ' Flag peak at marks peaks separately (peaks run well above Leq).')});
     },
+    // Guest Comments (3.62.0): the comments the weekly guest-survey export
+    // left behind, read back as the technical report that used to be typed
+    // by hand. The date / venue filters are the COMMENT's own, not the show
+    // set's — a comment the import could not match to a show still has to be
+    // read, which is the whole point of the weekly pull. The e-mail block is
+    // guest_survey.report_text exactly as the server built it: copied here,
+    // never rebuilt.
+    async guest() {
+      const head = document.getElementById('rpt-guest-filters').innerHTML;
+      _guestUrl();
+      const d = await get('/api/reports/guest-comments?' + params(_guestParams()));
+      setTimeout(() => {
+        const sc = document.getElementById('rg-scope'); if (sc) sc.value = _guest.scope;
+        guestFill('rg-area', GUEST_AREAS, _guest.area);
+        guestFill('rg-sentiment', GUEST_SENTIMENTS, _guest.sentiment);
+      });
+      const t = d.totals || {}, rows = d.rows || [], all = _guest.scope === 'all';
+      const pill = v => `<span class="rpt-pill rpt-pill-${GUEST_PILL[v] || 'dim'}">${esc(v || '—')}</span>`;
+      if (!rows.length) {
+        return head + '<div class="rpt-loading text-dim">No guest comments for these filters. Comments arrive with the weekly survey export (Settings → Guest Comments), and the dates above are the comment’s own show date.</div>';
+      }
+      // report_text() already opens with its own "Subject: …" line and a
+      // blank line — prepending d.subject too put the subject in twice.
+      const mail = d.email_text || '';
+      return head + cards([
+        [num(t.comments), all ? 'Comments' : 'Technical comments'],
+        [num(t.positive), 'Positive'], [num(t.negative), 'Negative'], [num(t.other), 'Mixed / neutral'],
+        all ? [num(t.technical), 'Technical'] : null,
+        [num(t.shows), 'Shows'], [num(t.venues), 'Venues'],
+        [num(t.unmatched), 'Not matched to a show'],
+      ]) + table('t-guest-area', 'By technical area', [
+        {key: 'area', label: 'Area', wrap: true},
+        {key: 'positive', label: 'Positive', num: true},
+        {key: 'negative', label: 'Negative', num: true},
+        {key: 'other', label: 'Mixed / neutral', num: true},
+        {key: 'total', label: 'Total', num: true},
+      ], d.by_area || [], {sortKey: 'total',
+        note: 'One comment can land in more than one area, so the areas add up to more than the total above.'})
+        + table('t-guest-venue', 'By venue', [
+          {key: 'venue', label: 'Venue', wrap: true},
+          {key: 'total', label: 'Comments', num: true},
+          {key: 'positive', label: 'Positive', num: true},
+          {key: 'negative', label: 'Negative', num: true},
+          {key: 'issues', label: 'Recurring issues', wrap: true},
+        ], d.by_venue || [], {sortKey: 'total',
+          note: 'The venue as the survey recorded it (mapped to this app’s venues in Settings → Guest Comments).'})
+        + table('t-guest-show', 'By show', [
+          {key: 'show', label: 'Show', fmt: (v, r) => showLink(v, r.show_id)},
+          {key: 'date', label: 'Date'},
+          {key: 'venue', label: 'Venue'},
+          {key: 'total', label: 'Comments', num: true},
+          {key: 'positive', label: 'Positive', num: true},
+          {key: 'negative', label: 'Negative', num: true},
+        ], d.by_show || [], {sortKey: 'total',
+          note: 'Only comments the import matched to a show. The rest are counted under “Not matched to a show”.'})
+        + table('t-guest', 'Every comment', [
+          {key: 'date', label: 'Date'},
+          {key: 'venue', label: 'Venue'},
+          {key: 'show', label: 'Show', wrap: true,
+           fmt: (v, r) => r.show_id ? showLink(v, r.show_id)
+             : `<span class="text-dim">${esc(v || 'Not matched')}</span>`},
+          {key: 'question', label: 'Question'},
+          {key: 'sentiment', label: 'Sentiment', fmt: pill, csv: r => r.sentiment || ''},
+          {key: 'areas', label: 'Area', wrap: true},
+          {key: 'keywords', label: 'Keywords', wrap: true},
+          {key: 'text', label: 'Comment', wrap: true},
+        ], rows, {sortKey: 'date',
+          note: 'The guest’s own words as the survey recorded them — contact details are masked on the way in, and no respondent name, e-mail or address is ever stored. A comment with no show link could not be matched to one (Settings → Guest Comments can assign it by hand).'})
+        + `<div class="form-section rpt-section">
+      <div class="form-section-header"><span class="section-icon">◈</span> Weekly e-mail
+        <span style="margin-left:auto"></span>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="rptGuestCopy()">Copy for e-mail</button></div>
+      <div class="form-section-body">
+        <p class="rpt-note" style="margin:0 0 8px" id="rg-copied">Exactly what the button copies: the subject line, a blank line, then the report. It is built from the comments shown above.</p>
+        <pre class="rpt-email" id="rg-email">${esc(mail)}</pre>
+      </div>
+    </div>`;
+    },
     async rentals() {
       const extra = {asset_category_id: _rent.cat, asset_type_id: _rent.type};
       const keep = {cat: extra.asset_category_id, type: extra.asset_type_id};
@@ -1533,7 +1752,8 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
   document.querySelectorAll('.rpt-tab').forEach(b => { TAB_LABEL[b.dataset.tab] = b.textContent.trim(); });
   const ALL_TAB_LABEL = {overview: 'Overview', advance: 'Advance Fields', groups: 'Arts Groups', assets: 'Assets',
     items: 'Item History', rentals: 'Rental Lines', labor: 'Labor & Techs', lines: 'Labor Lines',
-    breaks: 'Break Exceptions', variance: 'Estimate vs Settlement', piano: 'Piano Tuning', sound: 'Sound Levels'};
+    breaks: 'Break Exceptions', variance: 'Estimate vs Settlement', piano: 'Piano Tuning', sound: 'Sound Levels',
+    guest: 'Guest Comments'};
   const PRESET_LABEL = {month: 'This month', year: 'This year', '12m': 'Last 12 months', next12: 'Next 12 months', all: 'All time'};
   const J = {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'};
   async function send(url, method, body) {
@@ -1592,6 +1812,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
   function applyView(v) {
     const lost = [], p = v.params || {}, labels = (v.labels && typeof v.labels === 'object') ? v.labels : {};
     if (!TABS.includes(v.tab)) return {ok: false, denied: true, lost: []};
+    _rangeChosen = true;             // the saved report decides the range
     if (v.preset) preset(v.preset);
     else { _preset = null; document.getElementById('rf-from').value = p.from || ''; document.getElementById('rf-to').value = p.to || ''; }
     // key = a filter whose value is an id: never print the id, print the
@@ -1633,6 +1854,15 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     if (v.tab === 'sound') { _sound.group = p.group || 'sensor'; _sound.monitors = _idList(p.monitors); _sound.limit = p.limit || ''; _sound.peak = p.peak_limit || ''; }
     if (v.tab === 'rentals') { _rent.cat = p.asset_category_id || ''; _rent.type = p.asset_type_id || ''; }
     if (v.tab === 'breaks') _brk.min = p.min_diff || '5';
+    if (v.tab === 'guest') {
+      _guest.scope = p.scope === 'all' ? 'all' : 'technical';
+      // An area or sentiment this build no longer classifies into is dropped
+      // and SAID — a filter quietly ignored would widen the report.
+      _guest.area = _guestOk(GUEST_AREAS, p.area);
+      _guest.sentiment = _guestOk(GUEST_SENTIMENTS, p.sentiment);
+      if (p.area && !_guest.area) lost.push(`Technical area “${p.area}” no longer exists`);
+      if (p.sentiment && !_guest.sentiment) lost.push(`Sentiment “${p.sentiment}” no longer exists`);
+    }
     // Units and sensors are checked after the first load: the server keeps
     // only those that still belong to the report (rptSavedLoaded).
     RS.listCheck = {tab: v.tab, labels, units: v.tab === 'items' ? _item.units.slice() : [],

@@ -91,6 +91,13 @@ RESTORE_BLOCKED = {
     'file_migration_runs',
     # Private conversations (chat_module, 3.47.0)
     'chat_threads', 'chat_participants', 'chat_messages',
+    # Guest survey comments (3.62.0): a restore writes a before/after image of
+    # every row it touches into audit_log, and the rule for this data is that
+    # a guest's words never reach the audit log. Undoing a wrong import is
+    # Settings → Guest Comments → Import history → Delete, which knows to keep
+    # the comments a person assigned or hid by hand; a snapshot rewind does
+    # not, and would also resurrect rows pointing at shows that have moved on.
+    'guest_comments', 'guest_survey_imports',
 }
 
 # Tables this tool never SHOWS, let alone restores (3.47.0): the private

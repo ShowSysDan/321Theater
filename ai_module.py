@@ -80,7 +80,7 @@ HOST = socket.gethostname()
 KINDS_INFER = ('extract', 'weekly_postshow')
 KIND_PULL = 'pull_model'
 WEEKLY = 'weekly_postshow'
-PROMPT_VERSION = 3          # 3.59.0 context + analysis; 3.60.0 wording
+PROMPT_VERSION = 4          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 guest comments
 MAX_SHOWS = 40
 MAX_RANGE_DAYS = 14
 MAX_LIVE_WEEKLY = 3
@@ -1225,6 +1225,8 @@ _COMMENT_MAX = 400
 _COMMENTS_PER_SHOW = 15
 _SHOW_PROMPT_MAX = 6000
 _REDUCE_MAX = 12000
+_GUEST_MAX = 220              # one guest survey comment in the per-show prompt
+_GUEST_PER_SHOW = 12          # technical ones first, then negative non-technical
 
 # Context both prompts share (3.59.0): the model has to know it is reading a
 # performing-arts venue's notes, or "Used a 22 kick instead of an 18" comes
@@ -1252,9 +1254,22 @@ _WS_CONTEXT = (
     "medium = it noticeably affected the performance, the audience or the schedule, or needed a "
     "workaround; low = minor or internal, no audience impact.\n")
 
+# Guest survey comments (3.62.0) are the AUDIENCE's own words, not the crew's:
+# blunt, often about things production cannot control, and one annoyed guest is
+# not a trend. The model is told that much or it reports every complaint as an
+# incident.
+_WS_GUEST = (
+    "Guest comments: a [Guest comments] block is audience feedback from the post-show survey, "
+    "quoted in the guest's own words and tagged with its technical area and sentiment, e.g. "
+    "(SPEAKERS/AUDIO, negative) \"...\". It is blunt and often about things the crew cannot "
+    "control (the programme, the price, the weather); report what it says, never argue with it. "
+    "The same complaint from several guests is an issue; one guest saying it is not — a single "
+    "comment is worth a highlight at most. Never repeat a name from a guest comment.\n")
+
 _WS_SHOW_PROMPT = (
     "You summarize one show's post-show report for a performing-arts center's production "
-    "leadership. You receive the show's post-show notes and staff comments.\n" + _WS_CONTEXT +
+    "leadership. You receive the show's post-show notes and staff comments, and sometimes guest "
+    "survey comments.\n" + _WS_CONTEXT + _WS_GUEST +
     "Return ONLY a JSON object:\n"
     '{"one_liner": string (<=160 chars, how the show went, with its most important specific),\n'
     ' "highlights": [string] (0-3, <=140 chars each, what went well or was notable),\n'
@@ -1284,6 +1299,9 @@ _WS_WEEK_PROMPT = (
     '(0-6, most severe first, each one problem with its effect),\n'
     ' "patterns": [{"text": string <=180, "show_ids": [int]}] (0-4, trends or repeated problems '
     'across two or more shows, venues or gear; [] when nothing repeats),\n'
+    ' "guest_feedback": [{"text": string <=180, "show_ids": [int]}] (0-4, what the audience '
+    'said in the post-show survey that production can act on, only where the per-show summaries '
+    'carry guest comments; [] when the input has none),\n'
     ' "recommendations": [{"text": string <=180, "show_ids": [int]}] (0-4, concrete, practical '
     'actions leadership could take to prevent or fix what the week showed; grounded in the '
     'input, never generic advice),\n'
@@ -1452,6 +1470,7 @@ def validate_week(d, valid_ids):
     return {'headline': head, 'summary': _clean(d.get('summary'), 600),
             'highlights': items('highlights', 4, 160), 'issues': items('issues', 6, 180, True),
             'patterns': items('patterns', 4, 180),
+            'guest_feedback': items('guest_feedback', 4, 180),
             'recommendations': items('recommendations', 4, 180),
             'labor_note': _clean(d.get('labor_note'), 200),
             'follow_ups': items('follow_ups', 6, 160), 'ai': 1}
@@ -1524,7 +1543,8 @@ def build_inputs(db, start, end, with_labor, access=None):
     facts, digests = {}, []
     if not ids:
         return ids, facts, digests, {'shows': 0, 'performances': 0, 'settled': 0, 'unsettled': 0,
-                                     'with_notes': 0}, ''
+                                     'with_notes': 0, 'guest_comments': 0, 'guest_technical': 0,
+                                     'guest_negative': 0, 'with_guest': 0}, ''
     internal = _d['postnotes_internal_keys']
     notes = {}
     for r in db.execute('SELECT show_id, field_key, field_value FROM post_show_notes '
@@ -1566,6 +1586,18 @@ def build_inputs(db, start, end, with_labor, access=None):
         _log().warning(f'AI_SUMMARY_ASSETS_FAILED err={type(e).__name__}')
     pms = _d['pm_contacts_many'](db, ids)
     spot_on = _d['module_enabled']('spot')
+    # Guest survey comments (3.62.0): ONE read for the window, through the
+    # module's own reader. Wrapped like the spot block — an optional module
+    # that is off, missing or unhappy must never fail the run, and only the
+    # exception TYPE is logged (comment text never reaches syslog).
+    guest = {}
+    if _d['module_enabled']('guest_comments'):
+        try:
+            import guest_comments_module
+            guest = guest_comments_module.comments_for_shows(db, ids, technical_only=False)
+        except Exception as e:
+            guest = {}
+            _log().warning(f'AI_SUMMARY_GUEST_FAILED err={type(e).__name__}')
     total_perfs = 0
     for _first, s in picked:
         sid = s['id']
@@ -1613,6 +1645,14 @@ def build_inputs(db, start, end, with_labor, access=None):
                     f['peak_leq'] = round(float(peak), 1)
             except Exception as e:
                 _log().warning(f'AI_SUMMARY_SOUND_FAILED show_id={sid} err={type(e).__name__}')
+        # Guest survey comments (3.62.0): the counts are facts (printed, and
+        # sent to the reduce); the text itself goes to the model in its own
+        # block below.
+        gcs = guest.get(sid) or []
+        g_tech = [c for c in gcs if c.get('is_technical')]
+        f['guest_comments'] = len(gcs)
+        f['guest_technical'] = len(g_tech)
+        f['guest_negative'] = sum(1 for c in gcs if c.get('sentiment') == 'negative')
         facts[str(sid)] = f
         # ── text for the model (scrubbed; no names, no $, no headcounts) ──
         known = set(names.get(sid, ()))
@@ -1633,29 +1673,56 @@ def build_inputs(db, start, end, with_labor, access=None):
             body = scrub(_cut(' '.join(str(c['body'] or '').split()), _COMMENT_MAX), known)
             if body:
                 clines.append(f"- Staff comment ({cd.isoformat() if cd else ''}): {body}")
+        glines = []
+        for c in g_tech + [c for c in gcs if not c.get('is_technical')
+                           and c.get('sentiment') == 'negative']:
+            body = scrub(_cut(' '.join(str(c.get('text') or '').split()), _GUEST_MAX), known)
+            if not body:
+                continue
+            areas = ', '.join(c.get('areas') or []) or ('Technical' if c.get('is_technical')
+                                                        else 'General')
+            glines.append(f'- ({areas}, {c.get("sentiment") or "neutral"}) "{body}"')
+            if len(glines) >= _GUEST_PER_SHOW:
+                break
         head = (f"Show: {f['name']} | Venue: {f['venue'] or '—'} | Dates: {f['dates'] or '—'} | "
                 f"Performances this week: {len(f['perfs'])}")
         if f['crew_called']:
             head += f"\nCrew called: {f['crew_called']}"
 
-        def _msg(cl):
+        def _msg(cl, gl):
             parts = [head] + sections
             if cl:
                 parts.append('[Comments, newest first]\n' + '\n'.join(cl))
+            if gl:
+                parts.append('[Guest comments]\n' + '\n'.join(gl))
             return '\n'.join(parts)
-        msg = _msg(clines)
-        while len(msg) > _SHOW_PROMPT_MAX and clines:
-            clines.pop()                       # oldest first
-            msg = _msg(clines)
+        msg = _msg(clines, glines)
+        # Both lists shed their LAST line — staff comments are oldest-last,
+        # guest comments least-technical-last — the longer list first, so a
+        # week of guest comments can't push the staff's own notes out of the
+        # prompt and neither block is cut off mid-sentence.
+        while len(msg) > _SHOW_PROMPT_MAX and (clines or glines):
+            drop = glines if (glines and len(glines) > len(clines)) else (clines or glines)
+            drop.pop()
+            msg = _msg(clines, glines)
         if len(msg) > _SHOW_PROMPT_MAX:
             msg = msg[:_SHOW_PROMPT_MAX] + ' …[trimmed]'
-        has_text = bool(sections or clines)
+        has_text = bool(sections or clines or glines)
         fb = _first_sentence(scrub(n.get('show_notes_tour') or n.get('house_notes') or '', known))
-        digests.append({'show_id': sid, 'has_text': has_text, 'user': msg, 'fallback': fb})
+        # A show whose only guest comments are non-technical praise sends the
+        # model nothing (feeding it "loved it" lines makes them the week's
+        # highlight), but the PDF still prints its guest count — so the canned
+        # line has to say what those comments were, or the two contradict.
+        digests.append({'show_id': sid, 'has_text': has_text, 'user': msg, 'fallback': fb,
+                        'guest_quiet': 0 if has_text else len(gcs)})
     n_unsettled = len([i for i in ids if i in unsettled])
     counts = {'shows': len(ids), 'performances': total_perfs,
               'settled': len(ids) - n_unsettled, 'unsettled': n_unsettled,
-              'with_notes': sum(1 for dg in digests if dg['has_text'])}
+              'with_notes': sum(1 for dg in digests if dg['has_text']),
+              'guest_comments': sum((x.get('guest_comments') or 0) for x in facts.values()),
+              'guest_technical': sum((x.get('guest_technical') or 0) for x in facts.values()),
+              'guest_negative': sum((x.get('guest_negative') or 0) for x in facts.values()),
+              'with_guest': sum(1 for x in facts.values() if x.get('guest_comments'))}
     h = hashlib.sha256(json.dumps({'pv': PROMPT_VERSION, 'model': model(), 's': start.isoformat(),
                                    'e': end.isoformat(), 'wl': 1 if with_labor else 0,
                                    'f': facts, 'd': digests}, sort_keys=True,
@@ -1671,10 +1738,13 @@ def model_hash(start, end, facts, digests, counts):
         'pv': PROMPT_VERSION, 'model': model(), 's': start.isoformat(), 'e': end.isoformat(),
         'd': [[d['show_id'], d['has_text'], d['user'], d['fallback']] for d in digests],
         # Every fact _reduce_input sends must be here (3.60.0: peak sound,
-        # dates, performance count reach the model).
+        # dates, performance count reach the model; 3.62.0: the guest counts).
         'n': {k: [f.get('name', ''), f.get('venue', ''), f.get('dates', ''),
-                  len(f.get('perfs') or []), f.get('peak_leq')] for k, f in facts.items()},
-        'c': {k: counts.get(k) for k in ('shows', 'performances', 'settled', 'unsettled')},
+                  len(f.get('perfs') or []), f.get('peak_leq'), f.get('guest_comments'),
+                  f.get('guest_technical'), f.get('guest_negative')] for k, f in facts.items()},
+        'c': {k: counts.get(k) for k in ('shows', 'performances', 'settled', 'unsettled',
+                                         'guest_comments', 'guest_technical', 'guest_negative',
+                                         'with_guest')},
         'p': [_WS_SHOW_PROMPT, _WS_WEEK_PROMPT]}, sort_keys=True, default=str).encode()).hexdigest()
 
 
@@ -1771,7 +1841,9 @@ def _reduce_input(order, shows, facts, counts):
     a show whose own summary failed is kept with its fallback line (the
     model reads the rest as a count — 3.59.0, it used to make "no notes for
     12 shows" the week's highlight), each with the non-$ facts that help
-    the analysis (venue, performances, peak sound level)."""
+    the analysis (venue, performances, peak sound level, how many guest
+    survey comments the show drew). Guest counts are listed only where there
+    are any, so a week without them reads exactly as it did before 3.62.0."""
     def build(drop_hl, drop_fu):
         lst = []
         for sid in order:
@@ -1785,18 +1857,26 @@ def _reduce_input(order, shows, facts, counts):
                 it['summary_unavailable'] = True
             if f.get('peak_leq') is not None:
                 it['peak_sound_leq_db'] = f['peak_leq']
+            if f.get('guest_comments'):
+                it['guest_comments'] = f.get('guest_comments') or 0
+                it['guest_technical_comments'] = f.get('guest_technical') or 0
+                it['guest_negative_comments'] = f.get('guest_negative') or 0
             if not drop_fu:
                 it['follow_ups'] = s.get('follow_ups', [])
             if not drop_hl:
                 it['highlights'] = s.get('highlights', [])
             lst.append(it)
         n = counts.get('shows', 0)
-        return json.dumps({'counts': {'shows': n, 'performances': counts.get('performances', 0),
-                                      'shows_with_notes': len(lst),
-                                      'shows_without_notes': max(0, n - len(lst)),
-                                      'labor_settled': counts.get('settled', 0),
-                                      'labor_not_settled': counts.get('unsettled', 0)},
-                           'shows': lst}, ensure_ascii=False)
+        cn = {'shows': n, 'performances': counts.get('performances', 0),
+              'shows_with_notes': len(lst), 'shows_without_notes': max(0, n - len(lst)),
+              'labor_settled': counts.get('settled', 0),
+              'labor_not_settled': counts.get('unsettled', 0)}
+        if counts.get('guest_comments'):
+            cn['guest_comments'] = counts.get('guest_comments', 0)
+            cn['guest_technical_comments'] = counts.get('guest_technical', 0)
+            cn['guest_negative_comments'] = counts.get('guest_negative', 0)
+            cn['shows_with_guest_comments'] = counts.get('with_guest', 0)
+        return json.dumps({'counts': cn, 'shows': lst}, ensure_ascii=False)
     for dh, df in ((False, False), (True, False), (True, True)):
         txt = build(dh, df)
         if len(txt) <= _REDUCE_MAX:
@@ -1831,8 +1911,12 @@ def _exec_weekly(job, t0):
         _progress(job, stage=f'Summarising show {i + 1} of {n}', done=i, total=total)
         sid = dg['show_id']
         if not dg.get('has_text'):
-            shows[str(sid)] = {'one_liner': 'No post-show notes or comments recorded.',
-                               'highlights': [], 'issues': [], 'follow_ups': [], 'ai': 0}
+            n_g = dg.get('guest_quiet') or 0
+            shows[str(sid)] = {
+                'one_liner': (f'No post-show notes; {n_g} guest survey comment'
+                              f'{"" if n_g == 1 else "s"}, none technical or negative.'
+                              if n_g else 'No post-show notes or comments recorded.'),
+                'highlights': [], 'issues': [], 'follow_ups': [], 'ai': 0}
             continue
         # Out of time → the remaining shows get the fallback text (partial),
         # never a failed run that throws away the summaries already made.
@@ -1869,7 +1953,8 @@ def _exec_weekly(job, t0):
         week = {'headline': f"{counts.get('shows', 0)} shows, {counts.get('performances', 0)} "
                             f"performances: {n_issues} issues flagged",
                 'summary': '', 'highlights': [], 'issues': highs[:6], 'patterns': [],
-                'recommendations': [], 'labor_note': '', 'follow_ups': [], 'ai': 0}
+                'guest_feedback': [], 'recommendations': [], 'labor_note': '',
+                'follow_ups': [], 'ai': 0}
     result = {'v': 1, 'start': payload.get('start'), 'end': payload.get('end'),
               'with_labor': bool(job['with_labor']), 'model': used_model(job),
               'order': order, 'facts': facts, 'counts': counts, 'shows': shows, 'week': week,
@@ -2125,6 +2210,16 @@ def _pdf_context(res, show_assets=False):
 
     def money(v):
         return f'${v:,.2f}'
+
+    def guest_cell(f):
+        """'7 (2 tech, 1 neg)' — '' for a show with no guest comments, and
+        for every run made before 3.62.0 (the facts simply lack the keys)."""
+        n = int(f.get('guest_comments') or 0)
+        if not n:
+            return ''
+        bits = [f'{v} {w}' for v, w in ((int(f.get('guest_technical') or 0), 'tech'),
+                                        (int(f.get('guest_negative') or 0), 'neg')) if v]
+        return f"{n} ({', '.join(bits)})" if bits else str(n)
     for sid in order:
         f, s = facts.get(sid) or {}, shows.get(sid) or {}
         for it in s.get('issues', []):
@@ -2155,7 +2250,8 @@ def _pdf_context(res, show_assets=False):
                                else ('Not settled' if not f.get('settled') else '—')),
                      'one_liner': s.get('one_liner', ''), 'ai_failed': s.get('ai_failed'),
                      'no_notes': not s.get('ai') and not s.get('ai_failed'),
-                     'issues': s.get('issues', []), 'peak_leq': f.get('peak_leq')})
+                     'issues': s.get('issues', []), 'peak_leq': f.get('peak_leq'),
+                     'guest': guest_cell(f)})
     counts = res.get('counts') or {}
     sd, ed = as_date(res.get('start')), as_date(res.get('end'))
     return {
@@ -2170,6 +2266,15 @@ def _pdf_context(res, show_assets=False):
         'patterns': [dict(i, shows=label(i.get('show_ids'))) for i in week.get('patterns') or []],
         'recommendations': [dict(i, shows=label(i.get('show_ids')))
                             for i in week.get('recommendations') or []],
+        # Guest survey feedback (3.62.0). Every read is defensive: a stored
+        # result from an older run has neither the week key nor the facts.
+        'guest_feedback': [dict(i, shows=label(i.get('show_ids')))
+                           for i in week.get('guest_feedback') or []],
+        'guest_total': counts.get('guest_comments') or 0,
+        'guest_technical': counts.get('guest_technical') or 0,
+        'guest_negative': counts.get('guest_negative') or 0,
+        'with_guest': counts.get('with_guest') or 0,
+        'show_guest': any(r['guest'] for r in rows),
         # Notes coverage: runs before 3.59.0 have no count — work it out.
         'with_notes': counts.get('with_notes', sum(
             1 for k in order if (shows.get(k) or {}).get('ai') or (shows.get(k) or {}).get('ai_failed'))),
@@ -2336,6 +2441,9 @@ def _send_weekly(period_end, job_id):
                 if ctx['recommendations']:
                     blocks.append({'heading': 'Recommendations',
                                    'items': [i['text'] for i in ctx['recommendations']]})
+                if ctx['guest_feedback']:
+                    blocks.append({'heading': 'Guest feedback',
+                                   'items': [i['text'] for i in ctx['guest_feedback']]})
                 if ctx['follow_ups']:
                     blocks.append({'heading': 'Follow-ups', 'items': [i['text'] for i in ctx['follow_ups']]})
                 text, html = _d['mail'](

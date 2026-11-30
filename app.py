@@ -70,10 +70,12 @@ import prism_module  # sandboxed Prism FM integration — wired up near the bott
 import security_module  # security sign-in sheets — wired up near the bottom
 import snapshot_module  # DB snapshot inspection & recovery — wired up near the bottom
 import spot_module  # Spot sound-level integration — wired up near the bottom
+import guest_comments_module  # guest survey comments — wired up near the bottom
 import chat_module  # Messages / inbox — wired up near the bottom
 import ai_module  # Local Ollama per server, AI job queue, weekly summary — wired up near the bottom
 import ollama_client  # The ONE (localhost-only) Ollama HTTP client
 import readiness  # show readiness % (pure scorer, Settings → Readiness)
+import guest_survey  # guest-survey parsing / classification (pure, self-testing)
 import projects_module  # optional, sandboxed — wired up near the bottom
 import file_store  # S3 <-> PostgreSQL file redundancy + migration — wired up near the bottom
 import system_info  # Settings → About 321Theater: this server, its service, its dependencies
@@ -1020,7 +1022,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.61.3'
+APP_VERSION = '3.62.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -1286,6 +1288,17 @@ APP_MODULES = [
                        'Set up on its settings page.',
         'default': '0',
         'settings_endpoint': 'spot_settings_page',
+    },
+    {
+        'key': 'guest_comments',
+        'name': 'Guest Survey Comments',
+        'description': 'The weekly guest-survey export: files each technical '
+                       'comment under the show it was about (Post Show tab), '
+                       'reports on them (Reports \u2192 Guest Comments) and '
+                       'feeds them to the AI weekly summary. Upload the CSV on '
+                       'its settings page.',
+        'default': '0',
+        'settings_endpoint': 'guest_comments_settings_page',
     },
     {
         # The master switch is listed for every admin (the owner's call,
@@ -8159,6 +8172,7 @@ def show_page(show_id):
                            pdf_form_status=pdf_form_status,
                            security_signin_enabled=security_signin_enabled,
                            spot_enabled=module_enabled('spot'),
+                           guest_comments_enabled=module_enabled('guest_comments'),
                            piano_tuning_enabled=module_enabled('piano_tuning'),
                            security_max_names=security_module.MAX_NAMES,
                            show=show,
@@ -12380,7 +12394,9 @@ def toggle_show_mode(show_id):
 #     advance_reads, field_alert_state, active_sessions, email_* logs
 #     (email_send_log must stay empty or the clone's advance mails would be
 #     treated as already sent), notifications, audit_log, piano_tunings,
-#     spot_captures, chat_threads, ai_sessions, prism_events, pm_* (projects).
+#     spot_captures, chat_threads, ai_sessions, prism_events, pm_* (projects),
+#     guest_comments (survey answers belong to the performances that
+#     actually happened, never to a copy of them).
 #
 # Dates: the offset = new start − the source's first date (load-in, show date
 # or first performance, whichever is earliest). Each source DAY maps to day +
@@ -12912,7 +12928,7 @@ _SHOW_PURGE_TABLES = ['advance_data', 'schedule_rows', 'schedule_meta',
 _SHOW_MERGE_MOVE_TABLES = ['labor_requests', 'post_show_labor', 'show_assets',
     'show_external_rentals', 'show_performances', 'show_comments',
     'show_attachments', 'security_signin_names', 'piano_tunings',
-    'spot_captures', 'chat_threads']
+    'spot_captures', 'chat_threads', 'guest_comments']
 
 # Friendly labels for the merge preview's "what will move" summary.
 _SHOW_MERGE_MOVE_LABELS = {
@@ -12923,6 +12939,7 @@ _SHOW_MERGE_MOVE_LABELS = {
     'piano_tunings': 'Piano tunings',
     'spot_captures': 'Spot sound levels',
     'chat_threads': 'Message conversations',
+    'guest_comments': 'Guest survey comments',
 }
 
 # Advance fields stored as scalar columns on the shows row (vs the advance_data
@@ -32205,6 +32222,7 @@ def reports_page():
                            positions=positions, techs=techs, shows=shows, adv_sections=adv_sections,
                            can_assets=_can_report_assets(), can_labor=_can_report_labor(),
                            can_piano=_can_report_piano(), can_sound=module_enabled('spot'),
+                           can_guest=module_enabled('guest_comments'),
                            can_weekly=ai_module.enabled(),
                            user=get_current_user())
 
@@ -33216,6 +33234,114 @@ def _span_minutes(a, b):
     return (y - x) % 1440
 
 
+
+@app.route('/api/reports/guest-comments')
+@reports_required
+def report_guest_comments():
+    """Guest survey comments (3.62.0) — the weekly technical read of the guest
+    experience survey, the report this replaced a hand process for.
+
+    Rows come ONLY from guest_comments_module (the import, the classification
+    and the show matching all live there); this view groups and totals them
+    and hands guest_survey.report_text() the result, so the table on screen,
+    the PDF and the "Copy for e-mail" block can never disagree.
+
+    `scope` = technical (default) | all; `area` = one technical area;
+    `sentiment` = positive | negative | mixed | neutral.
+
+    The shared date and venue filters apply to the COMMENT's own performance
+    date and venue — NOT to _report_shows() — because a comment that could not
+    be matched to a show must still be reported; that is most of the point of
+    the weekly report. A Performance Company filter or any drill filter can
+    only be answered through a matched show, so those (and only those) narrow
+    the set to _report_shows(). Any Reports user; 404 while the module is off.
+    """
+    if not module_enabled('guest_comments'):
+        abort(404)
+    d_from, d_to, venue, company = _report_filters()
+    scope = 'all' if (request.args.get('scope') or '').strip() == 'all' else 'technical'
+    area = (request.args.get('area') or '').strip()
+    if area not in guest_survey.CATEGORY_LABELS:
+        area = ''
+    sentiment = (request.args.get('sentiment') or '').strip()
+    if sentiment not in guest_survey.SENTIMENTS:
+        sentiment = ''
+
+    db = get_db()
+    try:
+        narrow = set(_report_shows(db)) if (company or any(_report_drill().values())) else None
+        rows = guest_comments_module.comments_for_report(
+            db, show_ids=narrow, d_from=d_from, d_to=d_to, venue=venue,
+            technical_only=(scope != 'all'))
+        if area:
+            rows = [c for c in rows if area in (c['categories'] or [])]
+        if sentiment:
+            rows = [c for c in rows if c['sentiment'] == sentiment]
+        names = {}
+        sids = sorted({c['show_id'] for c in rows if c['show_id']})
+        if sids:
+            names = {r['id']: (r['name'] or '') for r in db.execute(
+                'SELECT id, name FROM shows WHERE id = ANY(%s)', (sids,)).fetchall()}
+    finally:
+        db.close()
+
+    dates = [c['show_date'] for c in rows if c['show_date']]
+    span_from, span_to = (min(dates), max(dates)) if dates else (d_from, d_to)
+    totals = {'comments': len(rows), 'positive': 0, 'negative': 0, 'other': 0,
+              'technical': 0, 'shows': len({c['show_id'] for c in rows if c['show_id']}),
+              'venues': len({c['venue'] for c in rows if c['venue']}),
+              'unmatched': sum(1 for c in rows if not c['show_id'])}
+    areas, venues, by_show = {}, {}, {}
+    for c in rows:
+        bucket = c['sentiment'] if c['sentiment'] in ('positive', 'negative') else 'other'
+        totals[bucket] += 1
+        totals['technical'] += 1 if c['is_technical'] else 0
+        for key in (c['categories'] or []):
+            a = areas.setdefault(key, {'key': key, 'area': guest_survey.CATEGORY_LABELS.get(key, key),
+                                       'positive': 0, 'negative': 0, 'other': 0, 'total': 0})
+            a[bucket] += 1
+            a['total'] += 1
+        v = venues.setdefault(c['venue'] or 'Unknown venue',
+                              {'venue': c['venue'] or 'Unknown venue', 'total': 0,
+                               'positive': 0, 'negative': 0, 'other': 0, '_kw': {}})
+        v[bucket] += 1
+        v['total'] += 1
+        if c['sentiment'] == 'negative':
+            for kw in (c['keywords'] or []):
+                v['_kw'][kw] = v['_kw'].get(kw, 0) + 1
+        if c['show_id']:
+            sh = by_show.setdefault(c['show_id'], {
+                'show_id': c['show_id'], 'show': names.get(c['show_id']) or c['show'],
+                'date': c['date'], 'venue': c['venue'], 'total': 0,
+                'positive': 0, 'negative': 0, 'other': 0})
+            sh[bucket] += 1
+            sh['total'] += 1
+
+    for v in venues.values():
+        top = sorted(v.pop('_kw').items(), key=lambda kv: (-kv[1], kv[0]))[:6]
+        v['issues'] = ', '.join(f'{k} ({n})' for k, n in top)
+    order = {k: i for i, k in enumerate(guest_survey.CATEGORY_ORDER)}
+    title = 'Technical Survey Comments' if scope != 'all' else 'Guest Survey Comments'
+    return jsonify({
+        'range': {'from': span_from.isoformat() if span_from else '',
+                  'to': span_to.isoformat() if span_to else ''},
+        'scope': scope, 'area': area, 'sentiment': sentiment,
+        'totals': totals,
+        'by_area': sorted(areas.values(), key=lambda a: order.get(a['key'], 99)),
+        'by_venue': sorted(venues.values(), key=lambda v: (-v['total'], v['venue'])),
+        'by_show': sorted(by_show.values(), key=lambda s: (s['date'] or '', s['show'])),
+        'rows': [{'date': c['date'], 'venue': c['venue'],
+                  'show': names.get(c['show_id']) or c['show'],
+                  'show_id': c['show_id'] or 0, 'question': c['field_label'],
+                  'sentiment': c['sentiment'],
+                  'areas': ', '.join(c['areas']), 'keywords': ', '.join(c['keywords']),
+                  'matched': 'Yes' if c['show_id'] else 'No', 'text': c['text']}
+                 for c in rows],
+        'subject': guest_survey.subject_line(span_from, span_to, title),
+        'email_text': guest_survey.report_text(rows, span_from, span_to, title),
+    })
+
+
 _REPORT_LINE_CAP = 5000
 
 
@@ -33592,6 +33718,25 @@ _RPT_PDF = {
                                        ('max_at', 'Peak at', 't'), ('l10', 'L10', 'h'),
                                        ('l50', 'L50', 'h'), ('l90', 'L90', 'h'),
                                        ('over', 'Leq ≥ limit', 'b')])]),
+    'guest': ('Guest comments', 'report_guest_comments', [
+        ('Comments', 'totals.comments', 'i'), ('Positive', 'totals.positive', 'i'),
+        ('Negative', 'totals.negative', 'i'), ('Mixed / neutral', 'totals.other', 'i'),
+        ('Shows', 'totals.shows', 'i'), ('Venues', 'totals.venues', 'i'),
+        ('Not matched to a show', 'totals.unmatched', 'i')], [
+        ('By technical area', 'by_area', [('area', 'Area', 't'), ('positive', 'Positive', 'i'),
+                                          ('negative', 'Negative', 'i'),
+                                          ('other', 'Mixed / neutral', 'i'),
+                                          ('total', 'Total', 'i')]),
+        ('By venue', 'by_venue', [('venue', 'Venue', 't'), ('total', 'Comments', 'i'),
+                                  ('positive', 'Positive', 'i'), ('negative', 'Negative', 'i'),
+                                  ('issues', 'Recurring issues', 't')]),
+        ('By show', 'by_show', [('date', 'Date', 't'), ('show', 'Show', 't'),
+                                ('venue', 'Venue', 't'), ('total', 'Comments', 'i'),
+                                ('positive', 'Positive', 'i'), ('negative', 'Negative', 'i')]),
+        ('Every comment', 'rows', [('date', 'Date', 't'), ('venue', 'Venue', 't'),
+                                   ('show', 'Show', 't'), ('question', 'Question', 't'),
+                                   ('sentiment', 'Sentiment', 't'), ('areas', 'Area', 't'),
+                                   ('keywords', 'Keywords', 't'), ('text', 'Comment', 't')])]),
     'rentals': ('Rental lines', 'asset_reports_data', [
         ('Revenue', 'total_revenue', 'm'), ('Line items', 'count', 'i')], [
         ('Rental lines', 'rows', [('show_name', 'Show', 't'), ('show_date', 'Date', 't'),
@@ -33734,6 +33879,13 @@ def _rpt_filter_summary(db):
             out.append('Compared by: ' + (dict(_RPT_SOUND_GROUPS).get(g) or 'Sensor'))
         if a.get('monitors'):
             out.append(f"Sensors: {len(_report_id_list('monitors'))} picked")
+    if a.get('report') == 'guest':
+        out.append('Every guest comment' if a.get('scope') == 'all'
+                   else 'Technical comments only')
+        if a.get('area') in guest_survey.CATEGORY_LABELS:
+            out.append('Area: ' + guest_survey.CATEGORY_LABELS[a.get('area')])
+        if a.get('sentiment') in guest_survey.SENTIMENTS:
+            out.append('Sentiment: ' + a.get('sentiment').title())
     return out or ['All shows (no filters)']
 
 
@@ -33836,13 +33988,15 @@ def report_render():
 # A view is DATA about which filters to apply — opening it runs the normal
 # report endpoints under the OPENER's own permissions, never the saver's.
 _SAVED_RPT_TABS = ('overview', 'advance', 'groups', 'assets', 'items', 'rentals', 'labor',
-                   'lines', 'breaks', 'variance', 'piano', 'sound')     # each is an _RPT_PDF key
+                   'lines', 'breaks', 'variance', 'piano', 'sound',
+                   'guest')                                            # each is an _RPT_PDF key
 _SAVED_RPT_PRESETS = ('month', 'year', '12m', 'next12', 'all')
 # Every query parameter a report tab reads. Anything else is dropped.
 _SAVED_RPT_PARAMS = ('from', 'to', 'venue', 'company', 'show', 'has_type', 'has_category',
                      'position', 'tech', 'type_ids', 'unit_ids', 'types', 'types_mode',
                      'field', 'answer', 'q', 'include', 'asset_category_id', 'asset_type_id',
-                     'min_diff', 'group', 'monitors', 'limit', 'peak_limit')
+                     'min_diff', 'group', 'monitors', 'limit', 'peak_limit',
+                     'scope', 'area', 'sentiment')
 _SAVED_RPT_MAX_PER_USER = 100
 _SAVED_RPT_NAME_MAX = 80
 _SAVED_RPT_VALUE_MAX = 600
@@ -34867,6 +35021,34 @@ spot_module.register(
     get_distinct_venues=_get_distinct_venues,
     store_show_attachment=_store_show_attachment,
     archive_show_attachment=_archive_show_attachment,
+    test_mode=TEST_MODE,
+)
+
+
+# ─── Guest survey comments (sandboxed) ────────────────────────────────────────
+# The weekly Qualtrics guest-survey export: an admin uploads the CSV on
+# /settings/guest-comments, every comment is stored once (keyed by the
+# response id, because consecutive weekly pulls overlap), classified as
+# technical or not and matched to the show the guest attended. All of it lives
+# in guest_comments_module.py + guest_survey.py (pure) + templates/
+# guest_comments.html behind this one call, plus three readers: the Post Show
+# tab's read-only section, /api/reports/guest-comments and the AI weekly
+# summary. It owns guest_comments / guest_survey_imports / guest_venue_map and
+# writes to no main-app table. Respondent names, e-mail addresses, IPs and geo
+# are never read out of the export — see guest_survey.PII_HEADERS.
+
+guest_comments_module.register(
+    app,
+    get_db=get_db,
+    get_current_user=get_current_user,
+    login_required=login_required,
+    admin_required=admin_required,
+    can_access_show=can_access_show,
+    module_enabled=module_enabled,
+    log_audit=log_audit,
+    syslog_logger=syslog_logger,
+    db_adapter=db_adapter,
+    get_distinct_venues=_get_distinct_venues,
     test_mode=TEST_MODE,
 )
 

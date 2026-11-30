@@ -1437,6 +1437,82 @@ CREATE TABLE IF NOT EXISTS spot_captures (
 
 CREATE INDEX IF NOT EXISTS idx_spot_captures_show ON spot_captures(show_id);
 
+-- ── Guest survey comments (SANDBOXED — see guest_comments_module.py) ──────────
+
+-- One row per upload of the weekly Qualtrics "Guest Experience Dashboard"
+-- export (guest_comments_module.py, 3.62.0). Counts only — never comment
+-- text — so the history panel can say what a file brought in and Delete can
+-- undo a wrong file. parser_version stamps guest_survey.VERSION, so a row
+-- imported by an older classifier is recognisable.
+CREATE TABLE IF NOT EXISTS guest_survey_imports (
+    id SERIAL PRIMARY KEY,
+    filename TEXT DEFAULT '',
+    imported_by INTEGER,
+    imported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    parser_version INTEGER DEFAULT 0,
+    rows_read INTEGER DEFAULT 0,
+    comments_found INTEGER DEFAULT 0,
+    comments_new INTEGER DEFAULT 0,
+    comments_duplicate INTEGER DEFAULT 0,
+    technical_new INTEGER DEFAULT 0,
+    matched_new INTEGER DEFAULT 0,
+    date_from DATE,
+    date_to DATE,
+    note TEXT DEFAULT ''
+);
+
+-- One row per free-text survey answer. The weekly pulls overlap, so
+-- (response_id, field_key) is the dedup key: a re-uploaded week inserts
+-- nothing and NEVER overwrites, which is what lets a hand-made show
+-- assignment survive the next import. is_technical / sentiment / categories
+-- / keywords are guest_survey.py's classification of comment_text, with
+-- categories and keywords comma-joined (both come from a fixed vocabulary,
+-- so no escaping is needed). venue_raw / show_raw / show_date / show_time
+-- are the survey's own strings, kept as given so an unmatched comment can be
+-- matched again later by hand or by a re-run.
+--
+-- show_id is ON DELETE SET NULL, not CASCADE, on purpose: deleting a show
+-- must not destroy what guests told us — the comment simply becomes
+-- unmatched again and can be reassigned. So guest_comments is NOT in
+-- app.py's _SHOW_PURGE_TABLES, and a merge MOVES its rows to the keeper
+-- (_SHOW_MERGE_MOVE_TABLES) rather than letting them go.
+CREATE TABLE IF NOT EXISTS guest_comments (
+    id SERIAL PRIMARY KEY,
+    import_id INTEGER REFERENCES guest_survey_imports(id) ON DELETE SET NULL,
+    response_id TEXT NOT NULL,
+    field_key TEXT NOT NULL,
+    comment_text TEXT DEFAULT '',
+    venue_raw TEXT DEFAULT '',
+    show_raw TEXT DEFAULT '',
+    show_date DATE,
+    show_time TEXT DEFAULT '',
+    recorded_at TIMESTAMP,
+    source_sentiment TEXT DEFAULT '',
+    sentiment TEXT DEFAULT '',
+    is_technical INTEGER DEFAULT 0,
+    categories TEXT DEFAULT '',
+    keywords TEXT DEFAULT '',
+    show_id INTEGER REFERENCES shows(id) ON DELETE SET NULL,
+    match_method TEXT DEFAULT '',
+    match_note TEXT DEFAULT '',
+    is_hidden INTEGER DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_guest_comments_response ON guest_comments(response_id, field_key);
+CREATE INDEX IF NOT EXISTS idx_guest_comments_show ON guest_comments(show_id);
+CREATE INDEX IF NOT EXISTS idx_guest_comments_date ON guest_comments(show_date);
+
+-- Survey venue string (the venue_key() form — lowercased, whitespace
+-- collapsed) to the app's own venue name. is_ignored = 1 drops every comment
+-- from that venue at import time, which is how rows for things that are not
+-- a venue at all (EVENT PARKING) are kept out of the data.
+CREATE TABLE IF NOT EXISTS guest_venue_map (
+    survey_venue TEXT PRIMARY KEY,
+    venue_name TEXT DEFAULT '',
+    is_ignored INTEGER DEFAULT 0
+);
+
 -- ── Asset Manager ─────────────────────────────────────────────────────────────
 
 CREATE TABLE IF NOT EXISTS warehouse_locations (
