@@ -305,6 +305,11 @@ span.pm-g-off { cursor: default; }
 .pm-g-scroll { --pm-g-mk: #8b5cf6; }
 .pm-g-mkline { border-left: 2px dashed color-mix(in srgb, var(--mk, var(--pm-g-mk)) 75%, transparent); margin-left: -1px; }
 .pm-g-mkband { background: color-mix(in srgb, var(--mk, var(--pm-g-mk)) 11%, transparent); }
+/* .pm-g-bg is pointer-events:none so the chart's own rows stay clickable
+   through it. The marker band and line opt back in, and only them, so
+   hovering a marker shows its notes; anything drawn on top of them (a
+   task bar) still wins the hover. */
+.pm-g-mkband, .pm-g-mkline { pointer-events: auto; }
 .pm-g-mkband.has-l { border-left: 1px dashed color-mix(in srgb, var(--mk, var(--pm-g-mk)) 70%, transparent); }
 .pm-g-mkband.has-r { border-right: 1px dashed color-mix(in srgb, var(--mk, var(--pm-g-mk)) 70%, transparent); }
 .pm-g-sw-mk { background: color-mix(in srgb, var(--pm-g-mk, #8b5cf6) 22%, transparent); border-left: 2px dashed #8b5cf6; border-radius: 0; }

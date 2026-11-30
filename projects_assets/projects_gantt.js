@@ -782,6 +782,11 @@
         x = band('pm-g-mkline', (a + 0.5) * dw, 0);
       }
       if (isHex(m.color)) x.style.setProperty('--mk', m.color);
+      // The band IS the marker as far as a reader is concerned, so it carries
+      // the same tooltip as the chip in the Markers row — label, dates and
+      // the notes. The background layer is pointer-events:none so the bars
+      // stay clickable; these two opt back in (see projects_gantt.css).
+      x.title = markerTitle(m);
     });
     const ti = PM.diffDays(R.start, todayIso());
     if (ti >= 0 && ti < R.days) band('pm-g-now', (ti + 0.5) * dw, 0);
