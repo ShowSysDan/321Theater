@@ -942,6 +942,11 @@ def _chat(job, step, messages, **kw):
             _tx_add(job, step + via, messages, None, (time.monotonic() - t) * 1000, error=e.code)
             if i + 1 < len(targets) and _failover_ok(e, base):
                 job['_failovers'] = job.get('_failovers', 0) + 1
+                # Why a call left the node / this server (codes only), for
+                # the "ran on" line a job can show (3.66.1).
+                fc = job.setdefault('_fail_codes', {})
+                code = re.sub(r'[^a-z0-9_]', '_', e.code)[:40]
+                fc[code] = fc.get(code, 0) + 1
                 now = time.monotonic()
                 # Each job's first failover is always logged; repeats at most
                 # once a minute per worker (a long weekly run on a dead node).
@@ -956,6 +961,9 @@ def _chat(job, step, messages, **kw):
                 continue
             raise
         _tx_add(job, step + via, messages, raw, (time.monotonic() - t) * 1000)
+        side = 'node' if oc.is_node(base) else 'local'
+        ran = job.setdefault('_via', {})
+        ran[side] = ran.get(side, 0) + 1
         used = job.setdefault('_models', [])
         if m not in used:
             used.append(m)
@@ -2332,12 +2340,17 @@ def _exec_guest_review(job, t0):
     elif not stop and int(st.get('pending_match') or 0):
         partial = 1          # the budget ran out with comments still to place
     result = {'classified': classified, 'promoted': promoted, 'demoted': demoted,
-              'matched': matched, 'batches': calls, 'partial': partial}
+              'matched': matched, 'batches': calls, 'partial': partial,
+              # Where the calls ran and, when any left the AI node, why
+              # (content-free codes) — the page says so (3.66.1).
+              'via': dict(job.get('_via') or {}), 'fallback': dict(job.get('_fail_codes') or {}),
+              'node_configured': bool(_node())}
     _finish(job, 'done', stage='Done', progress_done=done, partial=partial,
             result_json=json.dumps(result))
     _log().info(f"AI_GUEST_REVIEW job={job['id']} classified={classified} promoted={promoted} "
                 f"demoted={demoted} matched={matched} calls={calls} partial={partial} "
-                f"secs={int(time.monotonic() - t0)} model={used_model(job)}")
+                f"secs={int(time.monotonic() - t0)} model={used_model(job)} "
+                f"node_calls={(job.get('_via') or {}).get('node', 0)} local_calls={(job.get('_via') or {}).get('local', 0)}")
     if job.get('requested_by'):
         db = _d['get_db']()
         try:

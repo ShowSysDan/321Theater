@@ -76,6 +76,7 @@ GUEST_COMMENT_HIDE, GUEST_COMMENT_REMATCH, GUEST_VENUE_MAP,
 GUEST_COMMENT_AI_REVIEW, GUEST_COMMENT_AI_CLEAR.
 """
 
+import json
 from datetime import date, datetime
 from functools import wraps
 
@@ -1409,10 +1410,31 @@ def _ai_state(db):
         ai['enabled'] = _ai_enabled()
         job = _live_review_job(db)
         ai['job'] = _job_json(job) if job else None
+        ai['last_run'] = _last_run_where(db)
         return ai, ai_changes(db, MAX_AI_CHANGES)
     except Exception as e:
         _d['syslog_logger'].warning(f'GUEST_COMMENT_AI_STATE_FAILED err={type(e).__name__}')
         return ai, []
+
+
+def _last_run_where(db):
+    """Where the newest finished review's model calls ran: {'node': n,
+    'local': n, 'fallback': {code: n}, 'node_configured': bool} or None
+    (runs from before 3.66.1 never recorded it). Codes and counts only."""
+    r = db.execute(
+        "SELECT result_json FROM ai_jobs WHERE kind = %s AND test_mode = %s "
+        "AND status = 'done' AND result_json IS NOT NULL ORDER BY id DESC LIMIT 1",
+        (GUEST_REVIEW, 1 if _d.get('test_mode') else 0)).fetchone()
+    try:
+        res = json.loads(r['result_json']) if r else None
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(res, dict) or not isinstance(res.get('via'), dict):
+        return None
+    num = lambda d: {str(k)[:40]: int(v) for k, v in (d or {}).items()
+                     if isinstance(v, (int, float)) and not isinstance(v, bool)}
+    return {'via': num(res.get('via')), 'fallback': num(res.get('fallback')),
+            'node_configured': bool(res.get('node_configured'))}
 
 
 def _data_view():

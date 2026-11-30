@@ -69,7 +69,7 @@
     <p style="margin:0 0 8px"><strong>Matching.</strong> A comment goes on the show that played that venue on that
       date under that name. The export cuts the show name at 30 characters, so a name that is the start of a show's
       name counts. When two shows fit, or none does, the comment is left for you below — it is never guessed.</p>
-    <p style="margin:0 0 8px"><strong>The AI second opinion.</strong> After an import, a local model reads the
+    <p style="margin:0 0 8px"><strong>The AI second opinion.</strong> After an import, the AI (the AI node when one is set up, else this server's own model — never an outside service) reads the
       comments the keyword filter has already judged and says whether it agrees, then tries to place the ones left
       without a show. It writes to its own columns — the keyword answer is never overwritten — so
       <em>Undo all AI</em> puts everything back. It runs on the server: close the tab and come back.</p>
@@ -765,6 +765,10 @@
     if (tail.length) {
       box.appendChild(css(el('div', 'text-dim', tail.join(' · ')), 'font-size:11px;margin-top:2px'));
     }
+    if (!AI_END && ai.last_run) {
+      const where = ranOnText(ai.last_run);
+      if (where) box.appendChild(css(el('div', 'text-dim', 'Last run: ' + where), 'font-size:11px;margin-top:2px'));
+    }
 
     // "Some have never been read" is the one thing worth nagging about: those
     // are the comments the keyword filter is known to miss.
@@ -810,7 +814,33 @@
              ' What it had already read is kept.';
       colour = 'var(--red)';
     }
-    return css(el('div', null, text), 'font-size:12px;margin-bottom:5px;color:' + colour);
+    const wrap = css(el('div'), 'margin-bottom:5px');
+    wrap.appendChild(css(el('div', null, text), 'font-size:12px;color:' + colour));
+    const where = ranOnText(r);
+    if (where) wrap.appendChild(css(el('div', 'text-dim', where), 'font-size:11px;margin-top:2px'));
+    return wrap;
+  }
+
+  // Where the model calls of a run went (3.66.1): the AI node, this server's
+  // own Ollama, or both — and, when a call left the node, the reason code.
+  const FALLBACK_WHY = {node_busy: 'the AI node was busy', ollama_unreachable: 'the AI node could not reach its model',
+                        unreachable: 'the AI node did not answer', cert_mismatch: 'the AI node’s certificate did not match',
+                        node_unauthorized: 'the AI node refused the signature', node_model_not_allowed: 'the AI node does not allow that model',
+                        node_bad_model: 'the AI node does not have that model', node_ollama_http_404: 'the AI node does not have that model'};
+  function ranOnText(r) {
+    const via = (r && r.via) || null;
+    if (!via) return '';
+    const n = +via.node || 0, l = +via.local || 0;
+    if (!n && !l) return '';
+    const calls = k => k + ' call' + (k === 1 ? '' : 's');
+    let t;
+    if (n && !l) t = 'Ran on the AI node (' + calls(n) + ').';
+    else if (l && !n) t = 'Ran on this server’s own model (' + calls(l) + ')' + (r.node_configured ? ', not the AI node' : '') + '.';
+    else t = 'Ran on the AI node (' + calls(n) + ') and this server’s own model (' + calls(l) + ').';
+    const fb = Object.keys((r && r.fallback) || {});
+    if (fb.length) t += ' Moved off the node because ' + fb.map(c => FALLBACK_WHY[c] || c).join(', ') + '.';
+    else if (l && r.node_configured) t += ' The AI node was not ready when the run started (Settings → AI shows its state).';
+    return t;
   }
 
   function aiReviewButton(live) {

@@ -1338,7 +1338,7 @@ def _task_fields(db, c, body, cur=None):
     if 'is_milestone' in body:
         out['is_milestone'] = to_flag(body['is_milestone'], 'Milestone')
     if 'milestone_date' in body:
-        out['milestone_date'] = parse_date(body['milestone_date'], 'Milestone date')
+        out['milestone_date'] = parse_date(body['milestone_date'], 'Key date')
     if 'assignee_id' in body:
         a = body['assignee_id']
         if a is not None:
@@ -1360,7 +1360,7 @@ def _task_fields(db, c, body, cur=None):
     # keeps it inside, and a resize must clamp it, never 400.
     ms = out.get('milestone_date')
     if ms is not None and ((start and ms < start) or (due and ms > due)):
-        raise Refuse(400, "The milestone date must be inside the task's dates.")
+        raise Refuse(400, "The key date must be between the task's start and due dates.")
     return out
 
 
@@ -1495,6 +1495,25 @@ def _show_created_log(sid, name):
 
 # ─── Functions other files call ───────────────────────────────────────────────
 
+def _rel_days(n):
+    """Days from today as words for My Work: 'today', 'tomorrow', 'in 5
+    days', 'in 6 weeks', '3 days overdue'. Weeks from 14 days out, months
+    from 60 — a rough sense of distance next to the exact date."""
+    if n == 0:
+        return 'today'
+    if n == 1:
+        return 'tomorrow'
+    if n == -1:
+        return '1 day overdue'
+    if n < 0:
+        return f'{-n} days overdue'
+    if n < 14:
+        return f'in {n} days'
+    if n < 60:
+        return f'in {round(n / 7)} weeks'
+    return f'in {round(n / 30.4)} months'
+
+
 def my_work(db, uid):
     """For the My Work page: the user's non-archived projects and the live,
     not-done tasks assigned to them. BOTH lists are restricted to projects
@@ -1516,21 +1535,34 @@ def my_work(db, uid):
                     FROM pm_tasks x WHERE x.project_id = p.id AND x.deleted_at IS NULL) t ON TRUE
             WHERE p.status <> 'archived'
             ORDER BY LOWER(p.name), p.id LIMIT 200""", (uid, today, today)).fetchall()]
-    tasks = [{
-        'id': r['id'], 'project_id': r['project_id'], 'project_name': r['project_name'],
-        'title': r['title'], 'status': r['status'], 'priority': r['priority'],
-        'due_date': r['due_date'], 'overdue': bool(r['due_date'] and r['due_date'] < today),
-        'is_milestone': bool(r['is_milestone']),
-    } for r in db.execute(
+    tasks = []
+    for r in db.execute(
         """SELECT t.id, t.project_id, p.name AS project_name, t.title, t.status, t.priority,
-                  t.due_date, t.is_milestone
+                  t.start_date, t.due_date, t.is_milestone, t.milestone_date, t.group_name
              FROM pm_tasks t
              JOIN pm_members m ON m.project_id = t.project_id AND m.user_id = %s
              JOIN pm_projects p ON p.id = t.project_id
             WHERE t.assignee_id = %s AND t.deleted_at IS NULL AND t.status <> 'done'
               AND p.status <> 'archived'
             ORDER BY (t.due_date IS NULL), (t.due_date >= %s), t.due_date, t.priority DESC, t.id
-            LIMIT 200""", (uid, uid, today)).fetchall()]
+            LIMIT 200""", (uid, uid, today)).fetchall():
+        due, start = r['due_date'], r['start_date']
+        # The key date inside the span, while it is still ahead (a passed one says nothing new).
+        ms = r['milestone_date'] if not r['is_milestone'] else None
+        ms = ms if (ms and ms >= today) else None
+        tasks.append({
+            'id': r['id'], 'project_id': r['project_id'], 'project_name': r['project_name'],
+            'title': r['title'], 'status': r['status'], 'priority': r['priority'],
+            'group_name': r['group_name'] or '',
+            'start_date': start, 'due_date': due,
+            'overdue': bool(due and due < today),
+            'due_rel': _rel_days((due - today).days) if due else '',
+            # "Starts …" only while the work is still ahead of you.
+            'starts_later': bool(start and start > today),
+            'is_milestone': bool(r['is_milestone']),
+            'milestone_date': ms,
+            'milestone_rel': _rel_days((ms - today).days) if ms else '',
+        })
     return {'projects': projects, 'tasks': tasks}
 
 
@@ -2278,8 +2310,8 @@ def _routes_tasks(app):
         elif keys == {'title'}:
             detail = f"renamed {_quote(cur['title'])} to {_quote(title)}"
         elif keys == {'milestone_date'}:
-            detail = (f"set the milestone on {_quote(title)} to {iso(changed['milestone_date'])}"
-                      if changed['milestone_date'] else f'cleared the milestone on {_quote(title)}')
+            detail = (f"set the key date on {_quote(title)} to {iso(changed['milestone_date'])}"
+                      if changed['milestone_date'] else f'cleared the key date on {_quote(title)}')
         elif keys <= {'start_date', 'due_date'}:
             detail = f'changed the dates of {_quote(title)}'
         elif keys == {'assignee_id'}:
@@ -2290,8 +2322,8 @@ def _routes_tasks(app):
         else:
             detail = f'updated {_quote(title)}'
         if follow:
-            detail += (f'; its milestone moved to {iso(follow[0])}' if follow[1] == 'moved'
-                       else f'; its milestone no longer fitted and moved to {iso(follow[0])}')
+            detail += (f'; its key date moved to {iso(follow[0])}' if follow[1] == 'moved'
+                       else f'; its key date no longer fitted and moved to {iso(follow[0])}')
         activity(db, c, 'updated', 'task', tid, detail)
         if 'assignee_id' in changed:
             if cur['assignee_id']:

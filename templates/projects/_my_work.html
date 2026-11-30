@@ -50,19 +50,38 @@
   <section aria-labelledby="pm-mw-tasks">
     <h2 id="pm-mw-tasks">My tasks <span class="pm-count">{{ _tasks|length }}</span></h2>
     {% if _tasks %}
+    <p class="pm-mw-intro text-dim">Open tasks assigned to you, across your projects — overdue first, then by due date. Click one to open it in its project.</p>
+    <ul class="pm-mw-legend" aria-label="How to read this list">
+      <li><span class="pm-pill pm-st-todo">To do</span><span class="pm-pill pm-st-doing">In progress</span><span class="pm-pill pm-st-blocked">Blocked</span> status</li>
+      <li><span class="pm-mw-k">Due</span> the date the task should be finished</li>
+      <li><span class="pm-mw-k is-over">Overdue</span> past its due date and not done</li>
+      <li><span class="pm-mw-k">Starts</span> work hasn’t begun yet</li>
+      <li><span class="pm-glyph pm-glyph-ms" aria-hidden="true">◆</span> milestone (a one-day task) · <span class="pm-glyph pm-glyph-ms" aria-hidden="true">◆</span> <span class="pm-mw-k">Key date</span> a point inside the task</li>
+    </ul>
     <div class="form-section">
       <div class="pm-list">
         {% for t in _tasks %}
-        <a class="pm-row" href="/projects/{{ t.project_id|int }}?tab=tasks&amp;task={{ t.id|int }}">
-          <span class="pm-pill pm-st-{{ t.status if t.status in _ts else 'todo' }}">{{ _ts.get(t.status, t.status) }}</span>
+        <a class="pm-row pm-mw-row" href="/projects/{{ t.project_id|int }}?tab=tasks&amp;task={{ t.id|int }}">
+          <span class="pm-pill pm-st-{{ t.status if t.status in _ts else 'todo' }}" title="Status">{{ _ts.get(t.status, t.status) }}</span>
           <span class="pm-row-main">
-            <span class="pm-row-title">{% if t.is_milestone %}<span class="pm-glyph pm-glyph-ms" title="Milestone" aria-label="Milestone">◆</span> {% endif %}{{ t.title }}</span>
-            <span class="pm-row-sub" style="display:block">{{ t.project_name }}{% if t.priority in _pr %} · {{ _pr[t.priority] }} priority{% endif %}</span>
+            <span class="pm-row-title">{% if t.is_milestone %}<span class="pm-glyph pm-glyph-ms" title="Milestone — a one-day task" aria-label="Milestone">◆</span> {% endif %}{{ t.title }}</span>
+            <span class="pm-row-sub" style="display:block">
+              <span title="Project">{{ t.project_name }}</span>{% if t.group_name %} · <span title="Group">{{ t.group_name }}</span>{% endif %}{% if t.priority in _pr %} · <span class="{% if t.priority >= 2 %}pm-mw-hot{% endif %}">{{ _pr[t.priority] }} priority</span>{% endif %}
+            </span>
+            {% if t.starts_later or t.milestone_date %}
+            <span class="pm-row-sub pm-mw-extra" style="display:block">
+              {% if t.starts_later %}<span><span class="pm-mw-k">Starts</span> <span class="mono">{{ _d(t.start_date) }}</span></span>{% endif %}
+              {% if t.milestone_date %}<span><span class="pm-glyph pm-glyph-ms" aria-hidden="true">◆</span> <span class="pm-mw-k">Key date</span> <span class="mono">{{ _d(t.milestone_date) }}</span> · {{ t.milestone_rel }}</span>{% endif %}
+            </span>
+            {% endif %}
           </span>
           {% if t.due_date %}
-          <span class="pm-row-date{% if t.overdue %} is-over{% endif %}">{% if t.overdue %}Overdue · {% endif %}{{ _d(t.due_date) }}</span>
+          <span class="pm-mw-due{% if t.overdue %} is-over{% endif %}">
+            <span class="pm-mw-due-date"><span class="pm-mw-k">{% if t.overdue %}Overdue{% elif t.is_milestone %}On{% else %}Due{% endif %}</span> <span class="mono">{{ _d(t.due_date) }}</span></span>
+            <span class="pm-mw-due-rel">{{ t.due_rel }}</span>
+          </span>
           {% else %}
-          <span class="pm-row-date">No due date</span>
+          <span class="pm-mw-due"><span class="pm-mw-due-rel">No due date</span></span>
           {% endif %}
         </a>
         {% endfor %}

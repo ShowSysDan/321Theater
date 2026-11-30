@@ -368,7 +368,7 @@
     // The same diamond on a bar: a key date inside a task's span.
     const msIn = sw('pm-g-bar pm-st-todo pm-g-sw-msin');
     msIn.appendChild(el('span', 'pm-g-dia is-in'));
-    item(msIn, 'Milestone date');
+    item(msIn, 'Key date (set in the task)');
     item(sw('pm-g-bar pm-st-todo is-late'), 'Overdue');
     item(sw('pm-g-bar pm-st-todo is-conflict', '⚠'), 'Starts too early');
     item(sw('pm-g-sw-dep'), 'Depends on');
@@ -1006,9 +1006,9 @@
     return {
       // The contract's wording: "<title>, <status>, <start>–<due>[, schedule conflict]"
       aria: t.title + ', ' + st.label + ', ' + (d.begin === d.finish ? PM.fmtDate(d.begin) : PM.fmtDate(d.begin) + '–' + PM.fmtDate(d.finish)) +
-            (msd ? ', milestone ' + msd : '') + (t.conflict ? ', schedule conflict' : ''),
+            (msd ? ', key date ' + msd : '') + (t.conflict ? ', schedule conflict' : ''),
       title: t.title + ' — ' + (t.is_milestone ? 'Milestone · ' : '') + st.label + ' · ' + span + (who ? ' · ' + who : '') +
-             (msd ? ' · milestone ' + msd : '') + (late ? ' · overdue' : '') + (t.conflict ? ' · ' + conflictText(t) : ''),
+             (msd ? ' · ◆ key date ' + msd : '') + (late ? ' · overdue' : '') + (t.conflict ? ' · ' + conflictText(t) : ''),
       late,
     };
   }
