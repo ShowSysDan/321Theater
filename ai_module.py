@@ -471,6 +471,16 @@ def _probe_refresh():
         st = {'enabled': False, 'running': False, 'err': type(e).__name__, 'checked': time.time()}
     with _STATE_LOCK:
         prev = dict(_STATE)
+        # The context window must not flicker with one failed probe (3.66.7
+        # review): keep the last known model maximum / node cap for the same
+        # model until a probe reads a new one, so every call keeps one num_ctx.
+        if prev.get('model') == st.get('model') and not st.get('ctx') and prev.get('ctx'):
+            st['ctx'] = prev['ctx']
+        pn, nn = prev.get('node') or {}, st.get('node')
+        if isinstance(nn, dict) and pn.get('model') == nn.get('model'):
+            for k in ('ctx', 'max_ctx'):
+                if not nn.get(k) and pn.get(k):
+                    nn[k] = pn[k]
         _STATE.clear()
         _STATE.update(st)
     _log_transitions(prev, st)

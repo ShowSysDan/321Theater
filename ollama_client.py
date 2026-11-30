@@ -439,7 +439,10 @@ def model_context(base, model, timeout=15.0, node=None):
         n = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
     except Exception:
         n = None
-    _SHOW_CACHE[key] = (n, time.monotonic())
+    # A failure is remembered for a minute only (the next probe retries):
+    # caching it for an hour pinned this worker to the fallback window while
+    # its siblings used the real one, and Ollama reloads on every change.
+    _SHOW_CACHE[key] = (n, time.monotonic() if n else time.monotonic() - 3600 + 60)
     return n
 
 
@@ -624,6 +627,11 @@ def chat(base, model, messages, *, fmt='json', options=None, deadline_s=180.0,
                 out.append(piece)
             if obj.get('done'):
                 saw_done = True
+                if obj.get('done_reason') == 'length':
+                    # Stopped by num_predict: the answer ran on past its
+                    # cap - report it as too long, never as a complete
+                    # (half-JSON) answer that then reads as bad_json.
+                    raise OllamaTooLarge('too_large')
                 break
     if not saw_done:
         # A stream cut short (node / Ollama died, connection reset without a
