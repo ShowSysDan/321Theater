@@ -1165,6 +1165,13 @@ CREATE TABLE IF NOT EXISTS overhead_projects (
     color         TEXT DEFAULT '',
     archived      INTEGER DEFAULT 0,
     sort_order    INTEGER DEFAULT 0,
+    -- The Projects-module project this overhead project is the crew bucket
+    -- for (3.66.0), or NULL for ordinary overhead work. One project, one
+    -- bucket. A plain INTEGER, not an FK: pm_projects is created much later
+    -- in this script and a forward reference fails on PostgreSQL. Deleting the
+    -- project nulls this (projects_module) and keeps the bucket - its shifts
+    -- are technicians' work history, which is never destroyed.
+    pm_project_id INTEGER,
     created_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -1179,6 +1186,10 @@ CREATE TABLE IF NOT EXISTS overhead_labor_groups (
     contact_phone TEXT DEFAULT '',
     project_notes TEXT DEFAULT '',
     sort_order    INTEGER DEFAULT 0,
+    -- Optional: the project task this crew is for (3.66.0). Plain INTEGER for
+    -- the same forward-reference reason; a task deleted later leaves a stale
+    -- id, which every reader tolerates (it LEFT JOINs live tasks only).
+    pm_task_id    INTEGER,
     created_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -2256,7 +2267,6 @@ CREATE TABLE IF NOT EXISTS pm_comments (
 );
 CREATE INDEX IF NOT EXISTS idx_pm_comments_project ON pm_comments(project_id);
 CREATE INDEX IF NOT EXISTS idx_pm_comments_task ON pm_comments(task_id);
-CREATE INDEX IF NOT EXISTS idx_pm_comments_file ON pm_comments(file_id);
 
 -- A task group's colour on the Timeline, and ONLY when someone overrode it:
 -- groups are free text on pm_tasks.group_name, so a group with no row here
@@ -2607,7 +2617,18 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         # Projects (3.64.0). pm_ tables shipped whole until now, so these are
         # the module's first column migrations; a 3.63.x database needs them.
         f'ALTER TABLE "{app_schema}".pm_comments ADD COLUMN IF NOT EXISTS file_id INTEGER',
+        # Indexes on a MIGRATED column live here, after the ADD COLUMN, never in
+        # PG_SCHEMA: PG_SCHEMA runs first, so on an upgraded database its
+        # CREATE INDEX met a column that did not exist yet and printed
+        # 'PostgreSQL init failed' on the first start after deploying 3.63.2.
+        f'CREATE INDEX IF NOT EXISTS idx_pm_comments_file ON "{app_schema}".pm_comments(file_id)',
         f'ALTER TABLE "{app_schema}".pm_tasks ADD COLUMN IF NOT EXISTS milestone_date DATE',
+        # Project crew via Overhead & Project Crew (3.66.0).
+        f'ALTER TABLE "{app_schema}".overhead_projects ADD COLUMN IF NOT EXISTS pm_project_id INTEGER',
+        f'CREATE UNIQUE INDEX IF NOT EXISTS idx_oh_projects_pm ON "{app_schema}".overhead_projects(pm_project_id) '
+        f'WHERE pm_project_id IS NOT NULL',
+        f'ALTER TABLE "{app_schema}".overhead_labor_groups ADD COLUMN IF NOT EXISTS pm_task_id INTEGER',
+        f'CREATE INDEX IF NOT EXISTS idx_oh_groups_pm_task ON "{app_schema}".overhead_labor_groups(pm_task_id)',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_by INTEGER',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_at TIMESTAMP',
         f"ALTER TABLE \"{app_schema}\".shows ADD COLUMN IF NOT EXISTS performance_company TEXT DEFAULT ''",
