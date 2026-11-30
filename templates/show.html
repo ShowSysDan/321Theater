@@ -3447,6 +3447,28 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
   </div>
   {% endif %}
 
+  {# ── Guest Comments (guest_comments module, 3.62.0) ─────────────────────
+     The technical comments from the weekly guest-survey export that were
+     filed under this show (Settings → Guest Comments). Screen only — it is
+     deliberately NOT on the post-show PDF. Read-only, and nothing in here
+     may carry .notes-field or data-key: collectPostNotesData() sweeps the
+     whole form and would start saving it as a post-show note, with the 3 s
+     poll then fighting whoever is typing. Filled by the script at the end
+     of this template from /shows/<id>/guest-comments. #}
+  {% if guest_comments_enabled %}
+  <div class="form-section" id="guest-comments-section" hidden>
+    {# The header wraps instead of squeezing: on a phone the sub-label and the
+       count otherwise crush the title (mobile.css does the same for the
+       Assets and schedule-day headers). #}
+    <div class="form-section-header" style="flex-wrap:wrap;row-gap:6px">
+      <span class="section-icon">◈</span> GUEST COMMENTS
+      <span class="text-dim" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal;margin-left:8px">Technical comments from the guest survey</span>
+      <span class="tab-badge ml-auto" id="guest-comments-count" hidden></span>
+    </div>
+    <div class="form-section-body" id="guest-comments-body"></div>
+  </div>
+  {% endif %}
+
   {# ── Per-Crew Billable Extras ─────────────────────────────────────────────
      Pick which per-crew charges (parking, etc.) apply to this show, and choose
      whether they show as separate invoice lines or get folded into the hourly
@@ -6844,6 +6866,119 @@ async function emailPdf(showId, pdfType, btn) {
       await load();
     }
   });
+
+  if (ITAB === 'postnotes') load();
+  if (typeof window.switchTab === 'function') {
+    const base = window.switchTab;
+    window.switchTab = function (name) {
+      const done = base.apply(this, arguments);
+      if (name === 'postnotes' && !loaded) load();
+      return done;
+    };
+    window.switchTab._lazyInit = base._lazyInit;
+  }
+})();
+</script>
+{% endif %}
+{% if guest_comments_enabled %}
+<script>
+/* Guest Comments on the Post Show tab (3.62.0) — the technical comments the
+   weekly guest-survey export filed under this show. Loads the first time the
+   tab opens (desktop tabs, the mobile strip and ?tab= deep links all go
+   through switchTab). Every node is built with createElement/textContent: a
+   guest comment is untrusted free text and never goes near innerHTML. The
+   card starts hidden and is revealed only once the fetch came back, so a
+   show with the module off (404) or a hiccup leaves no broken panel behind
+   on the tab people use to close a show out. */
+(function () {
+  const SID = {{ show.id | int }};
+  const ITAB = {{ tab | tojson }};
+  const sec = document.getElementById('guest-comments-section');
+  const body = document.getElementById('guest-comments-body');
+  const badge = document.getElementById('guest-comments-count');
+  if (!sec || !body) return;
+  // Only positive and negative get a colour; mixed and neutral share the
+  // muted pill so a half-grumpy sentence doesn't read as a complaint.
+  const SENT = {
+    positive: ['Positive', 'var(--green)', 'rgba(34,197,94,.14)'],
+    negative: ['Negative', 'var(--red)', 'rgba(239,68,68,.14)'],
+    mixed:    ['Mixed',    'var(--text-dim)', 'var(--bg-surface)'],
+    neutral:  ['Neutral',  'var(--text-dim)', 'var(--bg-surface)'],
+  };
+  let loaded = false;
+
+  function el(tag, cls, style, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (style) n.setAttribute('style', style);
+    if (text) n.textContent = text;
+    return n;
+  }
+
+  async function load() {
+    loaded = true;
+    try {
+      const r = await fetch(`/shows/${SID}/guest-comments`, {headers: {'X-Requested-With': 'XMLHttpRequest'}});
+      if (!r.ok) throw new Error('HTTP ' + r.status);
+      render(await r.json());
+    } catch (e) {
+      sec.hidden = true;
+    }
+  }
+
+  function render(d) {
+    const rows = Array.isArray(d.comments) ? d.comments : [];
+    const counts = d.counts || {};
+    body.textContent = '';
+    if (rows.length) {
+      // One wrapper so the body's 16px flex gap falls between the list and
+      // the footer line, not between every comment.
+      const list = el('div');
+      rows.forEach((c, i) => list.appendChild(item(c, i === rows.length - 1)));
+      body.appendChild(list);
+    }
+    // Non-technical comments are imported and counted but never listed here
+    // (the weekly summary is where they are read), so say how many there are.
+    // With nothing technical to list, that count IS the empty state — saying
+    // "no guest survey comments" above it would contradict it.
+    const other = Math.max(0, (counts.total || 0) - (counts.technical || 0));
+    if (!rows.length && !other) {
+      body.appendChild(el('p', 'text-dim', 'font-size:12px;margin:0',
+                          'No guest survey comments for this show.'));
+    } else if (!rows.length) {
+      body.appendChild(el('p', 'text-dim', 'font-size:12px;margin:0', other === 1
+        ? '1 guest comment on this show, and it was not about a technical area.'
+        : other + ' guest comments on this show, none about a technical area.'));
+    } else if (other) {
+      body.appendChild(el('p', 'text-dim', 'font-size:11px;margin:0', other === 1
+        ? '1 more guest comment on this show was not about a technical area.'
+        : other + ' more guest comments on this show were not about a technical area.'));
+    }
+    badge.textContent = String(rows.length);
+    badge.hidden = !rows.length;
+    sec.hidden = false;
+  }
+
+  function item(c, last) {
+    const wrap = el('div', '', 'padding:10px 0' + (last ? '' : ';border-bottom:1px solid var(--border)'));
+    const head = el('div', '', 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px');
+    // The date is the survey's own ISO string: printed as-is, never through
+    // new Date(), which would read it as UTC and show the day before.
+    const when = [c.date, c.show_time].filter(Boolean).join(' ');
+    if (when) head.appendChild(el('strong', '', '', when));
+    const meta = [c.venue, c.field_label].filter(Boolean).join(' · ');
+    if (meta) head.appendChild(el('span', 'text-dim', '', meta));
+    const s = SENT[c.sentiment];
+    if (s) head.appendChild(el('span', 'type-badge', 'background:' + s[2] + ';color:' + s[1], s[0]));
+    const areas = (Array.isArray(c.areas) ? c.areas : []).filter(Boolean);
+    if (areas.length) head.appendChild(el('span', 'text-dim', 'margin-left:auto', areas.join(' · ')));
+    wrap.appendChild(head);
+    // overflow-wrap keeps one unbroken 200-character word inside the card —
+    // on phones a card is overflow:hidden and would simply clip it.
+    wrap.appendChild(el('div', '', 'font-size:13px;margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere',
+                        c.text || ''));
+    return wrap;
+  }
 
   if (ITAB === 'postnotes') load();
   if (typeof window.switchTab === 'function') {

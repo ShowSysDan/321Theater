@@ -221,6 +221,16 @@
             <a href="{{ url_for('overhead_crew_page') }}">{{ r.name }}</a>
             <span class="lo-kind-badge">OH</span>
           {% endif %}
+          {#- Project crew tag (3.66.0): linked only for a member (anyone else
+              gets the project's 404); a document viewer never gets a link. #}
+          {%- set _pmp = r.pm_project if r.kind != 'show' else none %}
+          {%- if _pmp and _pmp.name %}
+            {%- if _pmp.member and not is_viewer and (_pmp.id is integer) %}
+            <a class="pm-proj-tag" href="/projects/{{ _pmp.id }}?tab=crew" title="Open this project’s Crew tab"><span class="pm-proj-tag-k">Project</span><span class="pm-proj-tag-n">{{ _pmp.name }}</span></a>
+            {%- else %}
+            <span class="pm-proj-tag" title="Requested from the project “{{ _pmp.name }}”"><span class="pm-proj-tag-k">Project</span><span class="pm-proj-tag-n">{{ _pmp.name }}</span></span>
+            {%- endif %}
+          {%- endif %}
         </td>
         <td class="lo-venue">{{ r.venue }}</td>
         <td>{{ r.position }}{% if r.is_training_shift %}<span class="lo-training-badge" title="Training shift — shadowing/learning, doesn't replace the staffed tech">Training</span>{% endif %}</td>

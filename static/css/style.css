@@ -3684,3 +3684,30 @@ html.snav-hidden .main-content.settings-shell { max-width: 1315px; }
   .snav-jump .snav-show { display: none; }
   .main-content.settings-shell { max-width: 1315px; }
 }
+
+/* ══ Project crew tag (3.66.0) ══════════════════════════════════════════════
+   An overhead bucket that belongs to a Project carries a small "Project <name>"
+   tag beside its heading on every scheduling surface (Overhead & Project Crew,
+   Labor Scheduler, Labor Overview, the Home timeline's tooltip). A link only
+   for a member of that project; plain text for everyone else. Blue so it
+   reads apart from the orange action colour and the purple OH pill. */
+.pm-proj-tag { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 260px; vertical-align: middle;
+  padding: 1px 7px 1px 2px; border-radius: 4px; border: 1px solid color-mix(in srgb, var(--blue) 38%, transparent);
+  background: color-mix(in srgb, var(--blue) 11%, transparent); color: var(--ink); text-decoration: none;
+  font: 500 11px/1.5 var(--font-main); letter-spacing: normal; text-transform: none; white-space: nowrap; }
+.pm-proj-tag-k { flex: 0 0 auto; padding: 0 4px; border-radius: 3px; background: color-mix(in srgb, var(--blue) 26%, transparent);
+  font: 700 9px/1.6 var(--font-mono); letter-spacing: .07em; text-transform: uppercase; color: var(--ink); }
+.pm-proj-tag-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+a.pm-proj-tag, a.pm-proj-tag:visited { color: var(--ink); }
+a.pm-proj-tag:hover { border-color: var(--blue); color: var(--ink); }
+a.pm-proj-tag:hover .pm-proj-tag-n { text-decoration: underline; }
+a.pm-proj-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+:where(#tl-tip) .tl-tip-proj { margin-top: 3px; }
+:where(#tl-tip) .tl-tip-proj .pm-proj-tag { max-width: 100%; }
+/* Home timeline lane chip: the same tag, small enough for the one-line row. */
+:where(.tl-scroll) .tl-proj-pm { gap: 4px; min-width: 0; max-width: 220px; color: var(--ink); text-decoration: none; }
+:where(.tl-scroll) .tl-proj-pm .tl-proj-k { flex: 0 0 auto; padding: 0 3px; border-radius: 3px;
+  background: color-mix(in srgb, var(--blue) 26%, transparent);
+  font: 700 8.5px/1.5 var(--font-mono); letter-spacing: .07em; text-transform: uppercase; color: var(--ink); }
+:where(.tl-scroll) .tl-proj-pm .tl-proj-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+:where(.tl-scroll) a.tl-proj-pm:hover .tl-proj-n { text-decoration: underline; }

@@ -492,6 +492,23 @@
     return b;
   }
 
+  // Project crew tag (3.66.0): `pm_project` = {id, name, member} | null on
+  // an overhead bucket that belongs to a Project. A project chip's tag comes
+  // from its own entry, else from a crew bar of the same overhead project.
+  function pmLinkable(pm) {
+    const id = Number(pm.id);
+    return pm.member === true && Number.isInteger(id) && id > 0;
+  }
+  function ohPmProject(l, p) {
+    if (p.pm_project) return p.pm_project.name ? p.pm_project : null;
+    if (!('pm_project' in p)) {
+      const hit = (l.oh.crew || []).concat(l.oh.crew_untimed || [])
+        .find(it => it.pm_project && it.project === p.name);
+      if (hit && hit.pm_project.name) return hit.pm_project;
+    }
+    return null;
+  }
+
   function laneHead(l) {
     const h = el('div', 'tl-lanehead' + (l.empty ? ' tl-lane-empty' : ''));
     h.style.width = l.w + 'px';
@@ -503,9 +520,22 @@
       a.title = 'Overhead & Project Crew';
       h.appendChild(a);
       const pj = el('div', 'tl-lh-projects');
-      pj.title = (l.oh.projects || []).map(p => p.name).join(', ');
-      (l.oh.projects || []).slice(0, 12).forEach(p => {
-        const c = el('span', 'tl-proj', p.name);
+      const projs = (l.oh.projects || []).map(p => ({ p: p, pm: ohPmProject(l, p) }));
+      pj.title = projs.map(x => x.pm ? 'Project ' + x.pm.name : x.p.name).join(', ');
+      projs.slice(0, 12).forEach(x => {
+        const p = x.p, pm = x.pm;
+        let c;
+        if (pm) {
+          // Project crew (3.66.0): the project's live name; a link only for a
+          // member (anyone else gets the project's 404).
+          const link = pmLinkable(pm);
+          c = el(link ? 'a' : 'span', 'tl-proj tl-proj-pm');
+          c.appendChild(el('span', 'tl-proj-k', 'Project'));
+          c.appendChild(el('span', 'tl-proj-n', pm.name));
+          if (link) c.href = '/projects/' + Number(pm.id) + '?tab=crew';
+        } else {
+          c = el('span', 'tl-proj', p.name);
+        }
         if (p.color) c.style.setProperty('--tl-proj', p.color);
         pj.appendChild(c);
       });
@@ -1092,6 +1122,14 @@
       tipLine('tl-tip-hint', 'Click to open this row on the Schedule tab');
     } else {
       tipLine('tl-tip-title', info.kind === 'oh' ? 'Overhead · ' + it.project : info.show.name);
+      if (info.kind === 'oh' && it.pm_project && it.pm_project.name) {
+        const row = el('div', 'tl-tip-proj');
+        const tag = el('span', 'pm-proj-tag');
+        tag.appendChild(el('span', 'pm-proj-tag-k', 'Project'));
+        tag.appendChild(el('span', 'pm-proj-tag-n', it.pm_project.name));
+        row.appendChild(tag);
+        tip.appendChild(row);
+      }
       tipLine('tl-tip-main', it.position + ' — ' + it.tech);
       const state = it.tech_state === 'unfilled' ? 'Unfilled'
         : (it.tech_state === 'requested' ? 'Requested (not scheduled yet)' : (it.scheduled ? 'Scheduled' : 'Not confirmed'));

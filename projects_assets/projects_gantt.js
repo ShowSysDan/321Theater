@@ -10,6 +10,10 @@
      that are not tasks; the row is there for editors even when empty, as
      the place to drop one), PM.taskGroups() (dated tasks, collapsible
      groups), then "Shows" (one bar per linked show), then "No dates".
+     Rows inside a group follow the toolbar's Sort (soonest first by
+     default — the chart is read left to right, so the earliest work
+     belongs at the top). A task with a milestone_date keeps its ordinary
+     bar and carries a diamond on it at that date.
      A marker is also drawn across the whole chart: a dashed line on its
      day, or a tinted band over its span, in its colour.
      Dependency arrows live in one SVG overlay (finish → start; red while the
@@ -19,7 +23,10 @@
    - DOM is built with createElement / textContent only (SVG through
      createElementNS). No project text ever goes into a URL or the console,
      and none is kept in localStorage: collapsed groups are remembered as a
-     HASH of the group name.
+     HASH of the group name, the sort as its enum key.
+   - A group's colour is an ACCENT (the group heading, a rail beside the
+     name, a cap on the bar) — never the bar's fill, because the legend
+     maps status to bar colour and status has to stay readable.
    - Dates are ISO strings; all date math is PM.addDays / PM.diffDays or
      calendar steps on a local noon Date (never ms arithmetic — DST safe).
    - On PM 'state' the chart re-renders keeping scroll position, collapsed
@@ -60,13 +67,43 @@
   const ZOOM_KEYS = ['day', 'week', 'month'];
   const NEW_TASK_LEN = {day: 2, week: 4, month: 13};       // + days → a bar you can grab at that zoom
   const AXIS_H = 48;
-  const MS = 16;                 // milestone diamond box
+  const MS = 16;                 // milestone diamond box (the whole bar IS the diamond)
+  const MSD = 11;                // the diamond drawn ON a bar at milestone_date
   const TODAY_NEAR = 120;        // today joins the range when it is this close to the items
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September',
                        'October', 'November', 'December'];
   const DOW = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
   const EMPTY_TEXT = 'Nothing has dates yet — set a start or due date on a task, link a show, or add a marker.';
+
+  // Row order. The comparators are PM.SORTS — shared with the Tasks tab so
+  // the two can never drift apart (never copy them here). Same keys, same
+  // labels; the Timeline's default is 'start', soonest first.
+  const SORTS = PM.SORTS || {};
+  const SORT_OPTS = [['manual', 'Sort: my order'], ['due', 'Sort: due date'], ['start', 'Sort: start date'],
+                     ['priority', 'Sort: priority'], ['status', 'Sort: status'], ['assignee', 'Sort: assignee'],
+                     ['title', 'Sort: title']].filter(o => Object.prototype.hasOwnProperty.call(SORTS, o[0]));
+  const isSortKey = k => SORT_OPTS.some(o => o[0] === k);
+
+  // A group's colour. Deterministic: the same name always gets the same
+  // swatch, in this project and after any reload, because it is hashed from
+  // the NAME — never from the order the groups happen to arrive in (that
+  // would re-colour the chart when a task moved group). An override saved on
+  // the project (pm_task_groups.color, in the bundle as group_colors) wins.
+  // Eleven hues, a prime count (it is the modulus, and a prime spreads a
+  // multiplicative hash far better than 8 did — four group names that
+  // collided at 8 do not at 11). No warm orange in it: orange is the app's
+  // action colour and a group is not an action.
+  const GROUP_PALETTE = ['#2563eb', '#0d9488', '#7c3aed', '#be123c', '#0891b2', '#4d7c0f',
+                         '#a16207', '#db2777', '#15803d', '#4338ca', '#0369a1'];
+  function groupColor(name) {
+    const over = (PM.state && PM.state.group_colors) || null;
+    if (over && Object.prototype.hasOwnProperty.call(over, name) && isHex(over[name])) return over[name];
+    if (!name) return null;                                 // "No group" is not a group: no accent
+    let x = 2166136261;
+    for (let i = 0; i < name.length; i++) { x = Math.imul(x ^ name.charCodeAt(i), 16777619); }
+    return GROUP_PALETTE[(x >>> 0) % GROUP_PALETTE.length];
+  }
 
   // Row metrics: phones get taller rows (touch targets). CSS reads the same
   // numbers through custom properties set on the scroll box.
@@ -117,15 +154,20 @@
   }
   const cssEsc = s => (window.CSS && window.CSS.escape) ? window.CSS.escape(s) : String(s).replace(/[^a-zA-Z0-9_-]/g, '\\$&');
 
-  /* ── Preferences (zoom + collapsed groups, per project) ────────────────── */
+  /* ── Preferences (zoom, sort, collapsed groups, per project) ──────────── */
   const LS_KEY = 'pm.gantt.v1.' + PM.pid;
   let zoom = 'week';
+  // Soonest first unless this browser says otherwise. The Tasks tab does NOT
+  // remember its sort; the Timeline does, deliberately — here the order is a
+  // view preference like the zoom, and the row order is the whole chart.
+  let sort = 'start';
   const collapsed = new Set();
   let legendOn = !isPhone();
   (function loadPrefs() {
     try {
       const j = JSON.parse(window.localStorage.getItem(LS_KEY) || 'null');
       if (j && ZOOMS[j.zoom]) zoom = j.zoom;
+      if (j && isSortKey(j.sort)) sort = j.sort;            // an enum key, never project text
       if (j && Array.isArray(j.collapsed)) {
         j.collapsed.slice(0, 300).forEach(k => { if (typeof k === 'string' && k.length < 24) collapsed.add(k); });
       }
@@ -135,14 +177,14 @@
   })();
   function savePrefs() {
     try {
-      window.localStorage.setItem(LS_KEY, JSON.stringify({zoom, collapsed: Array.from(collapsed).slice(0, 300)}));
+      window.localStorage.setItem(LS_KEY, JSON.stringify({zoom, sort, collapsed: Array.from(collapsed).slice(0, 300)}));
       window.localStorage.setItem('pm.gantt.legend', legendOn ? '1' : '0');
     } catch (e) { /* the chart still works */ }
   }
 
   /* ── Tab state ─────────────────────────────────────────────────────────── */
   let pane = null, mounted = false;
-  let toolbar = null, segBtns = {}, todayBtn = null, confBtn = null, legendBtn = null, legendEl = null, addWrap = null;
+  let toolbar = null, segBtns = {}, sortSel = null, todayBtn = null, confBtn = null, legendBtn = null, legendEl = null, addWrap = null;
   let capNote = null, scroller = null, inner = null, emptyBox = null, tip = null;
   let M = metrics();
   let R = null;                 // the drawn range: {start, end, days, dw, zoom, capped}
@@ -199,6 +241,19 @@
       seg.appendChild(b);
     });
 
+    // Row order. Fixed enum labels only — a group or task name never goes
+    // into a control (projects.js's select() helper is private to that file).
+    if (SORT_OPTS.length) {
+      sortSel = el('select', 'field-input pm-g-sort');
+      attrs(sortSel, {'aria-label': 'Order the rows inside each group'});
+      SORT_OPTS.forEach(o => {
+        const opt = el('option', null, o[1]);
+        opt.value = o[0];
+        sortSel.appendChild(opt);
+      });
+      sortSel.addEventListener('change', () => setSort(sortSel.value));
+    }
+
     todayBtn = el('button', 'btn btn-ghost btn-sm', 'Today');
     todayBtn.type = 'button';
     todayBtn.title = 'Scroll to today';
@@ -242,7 +297,9 @@
     const right = el('div', 'pm-toolbar-right');
     right.append(legendBtn, addWrap);
     toolbar = el('div', 'pm-toolbar pm-g-toolbar');
-    toolbar.append(seg, todayBtn, confBtn, right);
+    toolbar.append(seg);
+    if (sortSel) toolbar.appendChild(sortSel);
+    toolbar.append(todayBtn, confBtn, right);
 
     legendEl = buildLegend();
     capNote = el('p', 'pm-note pm-g-capnote');
@@ -308,6 +365,10 @@
     item(sw('pm-g-bar pm-st-blocked', '⊘'), 'Blocked');
     item(sw('pm-g-bar pm-st-done is-done', '✓'), 'Done');
     item(sw('pm-g-sw-ms'), 'Milestone');
+    // The same diamond on a bar: a key date inside a task's span.
+    const msIn = sw('pm-g-bar pm-st-todo pm-g-sw-msin');
+    msIn.appendChild(el('span', 'pm-g-dia is-in'));
+    item(msIn, 'Milestone date');
     item(sw('pm-g-bar pm-st-todo is-late'), 'Overdue');
     item(sw('pm-g-bar pm-st-todo is-conflict', '⚠'), 'Starts too early');
     item(sw('pm-g-sw-dep'), 'Depends on');
@@ -351,16 +412,29 @@
     const undated = [];
     const taskGroups = PM.taskGroups();
     const named = taskGroups.some(g => g.name && g.tasks.length);
+    // The comparators read the SAVED dates, never eff(), whose optimistic
+    // values would re-order the rows under a dragging pointer.
+    const cmp = SORTS[sort] || null;
     taskGroups.forEach(g => {
       const dated = [];
       g.tasks.forEach(t => { (eff(t).begin ? dated : undated).push(t); });
       if (!dated.length) return;
+      if (cmp) dated.sort(cmp);
       // A project with no groups at all gets no "No group" heading.
-      groups.push({key: named ? 'g' + hash(g.name) : null, name: g.name || 'No group', kind: 'tasks', items: dated});
+      groups.push({key: named ? 'g' + hash(g.name) : null, name: g.name || 'No group', kind: 'tasks',
+                   color: groupColor(g.name), items: dated});
     });
     const shows = (s.shows || []).slice();
     // Markers: a fixed first row (not a group: it never collapses).
     const markers = (s.markers || []).filter(m => m && m.date);
+    // Order the GROUPS too, not just the rows inside them. The Tasks tab sorts
+    // within a group only, but a list reads top-down while a chart reads
+    // diagonally: leaving the groups in project order put a February group
+    // above a November one and "soonest first" was not what you saw. Each
+    // group is represented by its own first row, so the same comparator that
+    // ordered the rows orders the groups — dates by earliest, title
+    // alphabetically — and "my order" still means exactly the project's order.
+    if (cmp) groups.sort((a, b) => cmp(a.items[0], b.items[0]));
     if (shows.length) groups.push({key: '~shows', name: 'Shows', kind: 'shows', items: shows});
     if (undated.length) groups.push({key: '~nodates', name: 'No dates', kind: 'undated', items: undated});
     return {groups, undated, shows, markers};
@@ -442,9 +516,10 @@
   function signature() {
     const s = PM.state, p = s.project;
     return JSON.stringify([
-      zoom, Array.from(collapsed).sort(), !!PM.can.edit, canDrag(), isPhone(), todayIso(),
-      p.start_date, p.end_date, p.color,
-      s.tasks.map(t => { const d = eff(t); return [t.id, t.title, t.status, d.start, d.due, t.is_milestone ? 1 : 0, t.group_name,
+      zoom, sort, Array.from(collapsed).sort(), !!PM.can.edit, canDrag(), isPhone(), todayIso(),
+      p.start_date, p.end_date, p.color, s.group_colors || null,
+      s.tasks.map(t => { const d = eff(t); return [t.id, t.title, t.status, d.start, d.due, t.is_milestone ? 1 : 0,
+                                                    t.milestone_date, t.group_name, t.priority,
                                                     t.sort_order, t.show_id, t.assignee_id, t.depends_on, t.conflict_with]; }),
       (s.shows || []).map(x => [x.id, x.name, x.start, x.end, x.perf_dates, x.show_mode, x.is_past ? 1 : 0, x.is_test ? 1 : 0]),
       (s.markers || []).map(m => [m.id, m.date, m.end_date, m.label, m.color, m.notes]),
@@ -472,6 +547,7 @@
 
   function paintToolbar() {
     ZOOM_KEYS.forEach(k => segBtns[k].setAttribute('aria-pressed', k === zoom ? 'true' : 'false'));
+    if (sortSel && sortSel.value !== sort) sortSel.value = sort;
     addWrap.hidden = !PM.can.edit;
     const n = PM.state.tasks.filter(t => t.conflict).length;
     confBtn.hidden = n === 0;
@@ -506,6 +582,7 @@
     scroller.hidden = false;
     todayBtn.hidden = false;
     segBtns.day.parentNode.hidden = false;
+    if (sortSel) sortSel.hidden = false;
     legendBtn.hidden = false;
     paintLegend();
 
@@ -555,7 +632,7 @@
           if (isCollapsed) { rowsByTask.set(it.id, {y: groupRow.y, h: groupRow.h, hidden: true, group: g.key}); return; }
           rowsByTask.set(it.id, {y, h: M.row, hidden: false, group: g.key});
           live.add(it.id);
-          rows.appendChild(buildTaskRow(it, d, gm, W, today, drag0));
+          rows.appendChild(buildTaskRow(it, d, gm, W, today, drag0, g.color));
           y += M.row;
         } else if (!isCollapsed) {
           if (g.kind === 'shows') {
@@ -616,6 +693,7 @@
     capNote.hidden = true;
     todayBtn.hidden = true;
     segBtns.day.parentNode.hidden = true;
+    if (sortSel) sortSel.hidden = true;                      // nothing is drawn: nothing to order
     legendBtn.hidden = true;
     emptyBox.hidden = false;
     paintLegend();
@@ -782,6 +860,11 @@
         x = band('pm-g-mkline', (a + 0.5) * dw, 0);
       }
       if (isHex(m.color)) x.style.setProperty('--mk', m.color);
+      // The band IS the marker as far as a reader is concerned, so it carries
+      // the same tooltip as the chip in the Markers row — label, dates and
+      // the notes. The background layer is pointer-events:none so the bars
+      // stay clickable; these two opt back in (see projects_gantt.css).
+      x.title = markerTitle(m);
     });
     const ti = PM.diffDays(R.start, todayIso());
     if (ti >= 0 && ti < R.days) band('pm-g-now', (ti + 0.5) * dw, 0);
@@ -875,6 +958,7 @@
 
   function buildGroupRow(g, isCollapsed, W) {
     const row = el('div', 'pm-g-row pm-g-grow');
+    if (g.color) { row.classList.add('has-gc'); row.style.setProperty('--gc', g.color); }
     const name = el('div', 'pm-g-name');
     const btn = el('button', 'pm-g-gtoggle');
     attrs(btn, {type: 'button', 'aria-expanded': isCollapsed ? 'false' : 'true', 'data-group': g.key, 'data-fk': 'g' + g.key,
@@ -916,14 +1000,29 @@
     const span = fmtSpan(d.begin, d.finish);
     const late = !!(d.finish && t.status !== 'done' && d.finish < today);
     const who = t.assignee_id != null ? PM.userName(t.assignee_id) : '';
+    // A milestone INSIDE the span: the diamond on the bar is aria-hidden, so
+    // the date has to be in the bar's own label or it reaches nobody.
+    const msd = (!t.is_milestone && t.milestone_date) ? PM.fmtDate(t.milestone_date) : '';
     return {
       // The contract's wording: "<title>, <status>, <start>–<due>[, schedule conflict]"
       aria: t.title + ', ' + st.label + ', ' + (d.begin === d.finish ? PM.fmtDate(d.begin) : PM.fmtDate(d.begin) + '–' + PM.fmtDate(d.finish)) +
-            (t.conflict ? ', schedule conflict' : ''),
+            (msd ? ', milestone ' + msd : '') + (t.conflict ? ', schedule conflict' : ''),
       title: t.title + ' — ' + (t.is_milestone ? 'Milestone · ' : '') + st.label + ' · ' + span + (who ? ' · ' + who : '') +
-             (late ? ' · overdue' : '') + (t.conflict ? ' · ' + conflictText(t) : ''),
+             (msd ? ' · milestone ' + msd : '') + (late ? ' · overdue' : '') + (t.conflict ? ' · ' + conflictText(t) : ''),
       late,
     };
+  }
+
+  // Where a milestone_date sits ON its task's bar: the centre of its day,
+  // measured from the bar's own left edge, with the same day maths the bar
+  // itself used. A date outside start..due (or outside a capped chart) is
+  // clamped onto the bar instead of being drawn off it — the server keeps it
+  // inside the span, this is what makes an older row harmless.
+  function msOffset(d, gm, iso) {
+    const day = iso < d.begin ? d.begin : (iso > d.finish ? d.finish : iso);
+    const i = Math.max(0, Math.min(R.days - 1, PM.diffDays(R.start, day)));
+    const x = (i + 0.5) * R.dw - gm.left;
+    return Math.max(MSD / 2, Math.min(gm.width - MSD / 2, x));
   }
 
   // (Re)build one task's bar. The element is kept across renders so focus
@@ -958,6 +1057,17 @@
     if (t.show_id && room >= 34) inn.appendChild(linkIcon());
     if (room >= 56) inn.appendChild(el('span', 'pm-g-bar-t', t.title));
     bar.appendChild(inn);
+    // A key date inside the span (is_milestone already returned above — the
+    // whole bar is the diamond then, and there is no span to mark). Same
+    // glyph, positioned on the bar; dropped on a stub bar like every other
+    // icon here. It keeps its offset while a drag moves the bar, which is
+    // right: a move takes the milestone with it (so does the server).
+    if (t.milestone_date && room >= 18) {
+      const ms = el('span', 'pm-g-dia is-in');
+      ms.style.left = msOffset(d, gm, t.milestone_date) + 'px';
+      ms.setAttribute('aria-hidden', 'true');
+      bar.appendChild(ms);
+    }
     if (drag0 && !clipped && room >= 18) {
       const hl = el('span', 'pm-g-h pm-g-h-l'), hr = el('span', 'pm-g-h pm-g-h-r');
       hl.setAttribute('aria-hidden', 'true'); hr.setAttribute('aria-hidden', 'true');
@@ -971,9 +1081,12 @@
     return w;
   }
 
-  function buildTaskRow(t, d, gm, W, today, drag0) {
+  function buildTaskRow(t, d, gm, W, today, drag0, gcolor) {
     const row = el('div', 'pm-g-row');
     row.dataset.id = t.id;
+    // The group's colour rides on the ROW, so the name rail and the bar's cap
+    // both read it; --c (status) still owns the bar itself.
+    if (gcolor) { row.classList.add('has-gc'); row.style.setProperty('--gc', gcolor); }
     const st = PM.STATUS[t.status] || PM.STATUS.todo;
     const name = el('div', 'pm-g-name');
     const dot = el('span', 'pm-g-dot ' + st.cls);
@@ -1259,6 +1372,14 @@
     if (!ZOOMS[k] || k === zoom) return;
     flushKbd();
     zoom = k;
+    savePrefs();
+    draw(true);
+  }
+
+  function setSort(k) {
+    if (!isSortKey(k) || k === sort) return;
+    flushKbd();
+    sort = k;
     savePrefs();
     draw(true);
   }

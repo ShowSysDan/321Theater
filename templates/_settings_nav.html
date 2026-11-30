@@ -42,11 +42,12 @@
     ('messages', 'Site Messages', S ~ '#messages', true, admin, 'Banners and maintenance notices.', 'banner maintenance notice announcement'),
   ]),
   ('Features', [
-    ('modules', 'Modules', S ~ '#modules', true, admin, 'Turn optional features on or off.', 'piano spot sound prism sign-in security inbox'),
+    ('modules', 'Modules', S ~ '#modules', true, admin, 'Turn optional features on or off.', 'piano spot sound prism sign-in security inbox guest survey'),
     ('ai', 'AI', S ~ '#ai', true, admin, 'Local AI for AI Extract and the weekly summary.', 'ollama weekly summary extract model'),
     ('dashboards', 'Dashboards', S ~ '#dashboards', true, admin, 'Public dashboards and their links.', 'public link'),
     ('nav', 'Sidebar Editor', url_for('nav_editor_page'), false, admin, 'Order and grouping of the main sidebar.', 'navigation menu sidebar'),
     ('readiness', 'Readiness (beta)', url_for('readiness_page'), false, admin, 'How ready each upcoming show is.', 'score scoring'),
+    ('guest_comments', 'Guest Comments', url_for('guest_comments_settings_page'), false, admin, 'The weekly guest-survey export, its venue names and the comments without a show.', 'survey qualtrics guest comments venue import technical'),
   ]),
   ('Activity', [
     ('audit', 'Audit Log', url_for('audit_log_view'), false, admin, 'Every change and who made it, with undo.', 'history undo changes'),

@@ -1,0 +1,1060 @@
+{#
+  3·2·1→Theater
+  © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
+  MIT Licensed — see LICENSE for details.
+
+  Settings → Guest Comments (3.63.0). Upload the weekly Qualtrics export, see
+  what it holds before storing it, put the comments nobody could match on a
+  show by hand, and map the survey's venue spellings to the app's.
+
+  The AI review (3.63.0) is an ai_jobs row, not work this page does. So every
+  AI thing here is a WINDOW on a job running on the server: the progress line
+  restarts from `data.ai.job` on load, not only from the import this tab
+  happened to do, and "What the AI changed" is written for someone who closed
+  the tab on Monday and came back on Tuesday.
+
+  Every row here is built with createElement / textContent: a guest comment is
+  text a stranger typed, and it must never reach innerHTML.
+#}
+{% extends "base.html" %}
+{% block title %}Guest Comments — 3·2·1→Theater{% endblock %}
+{% block main_class %} settings-shell{% endblock %}
+
+{% block content %}
+{% from "_settings_nav.html" import settings_nav_open, settings_nav_close with context %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Guest Comments{% if view_only %}<span class="rv-badge" title="This account is read-only: the data can be read and checked, nothing can be imported or changed">VIEW ONLY</span>{% endif %}</h1>
+    <p class="page-sub">
+      The weekly guest-survey export, filed under the shows the guests were at.
+      {% if module_on %}
+        <span style="font-size:10px;background:rgba(34,197,94,.12);color:var(--green);padding:2px 7px;border-radius:3px;letter-spacing:.06em">MODULE ON</span>
+      {% else %}
+        <span style="font-size:10px;background:rgba(239,68,68,.12);color:var(--red);padding:2px 7px;border-radius:3px;letter-spacing:.06em">MODULE OFF</span>
+      {% endif %}
+    </p>
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap">
+    {% if module_on %}<a class="btn btn-ghost" href="{{ url_for('reports_page') }}?tab=guest">Weekly report →</a>{% endif %}
+    <button class="btn btn-ghost" type="button" onclick="gcLoad(this)">⟳ Refresh</button>
+  </div>
+</div>
+{{ settings_nav_open('guest_comments') }}
+
+{% if not module_on %}
+<div class="form-section" style="border-left:3px solid var(--red)">
+  <div class="form-section-body">
+    <p style="font-size:12.5px;margin:0">
+      The <strong>Guest Survey Comments</strong> module is off, so nothing shows on a show page or in Reports.
+      Map the venues and import a file here first, then turn it on in
+      <a href="{{ url_for('settings') }}#modules">Settings → Modules</a>.
+    </p>
+  </div>
+</div>
+{% endif %}
+
+{# ── How it works ─────────────────────────────────────────────────────────── #}
+<div class="form-section">
+  <div class="form-section-header" style="cursor:pointer" onclick="gcToggle('gc-help')">
+    <span class="section-icon">?</span> HOW THIS WORKS
+    <span class="ml-auto text-dim" style="font-size:11px">click to expand</span>
+  </div>
+  <div class="form-section-body" id="gc-help" style="display:none;font-size:12.5px;line-height:1.55">
+    <p style="margin:0 0 8px"><strong>The file.</strong> Export the Guest Experience dashboard to CSV. The export is
+      filtered to the last 9 days, so each week overlaps the one before — that is fine: a response is stored once and
+      a second upload of the same week stores nothing and changes nothing.</p>
+    <p style="margin:0 0 8px"><strong>What is read.</strong> The venue, the show, the performance date and the
+      free-text answers. The respondent's name, e-mail, IP address and location are never read, and a phone number or
+      address a guest typed into their answer is masked before it is stored.</p>
+    <p style="margin:0 0 8px"><strong>Matching.</strong> A comment goes on the show that played that venue on that
+      date under that name. The export cuts the show name at 30 characters, so a name that is the start of a show's
+      name counts. When two shows fit, or none does, the comment is left for you below — it is never guessed.</p>
+    <p style="margin:0 0 8px"><strong>The AI second opinion.</strong> After an import, a local model reads the
+      comments the keyword filter has already judged and says whether it agrees, then tries to place the ones left
+      without a show. It writes to its own columns — the keyword answer is never overwritten — so
+      <em>Undo all AI</em> puts everything back. It runs on the server: close the tab and come back.</p>
+    <p style="margin:0"><strong>Where it lands.</strong> A show's Post Show tab lists its <em>technical</em> comments
+      (sound, acoustics, assistive listening, lighting, video, sightlines). Everything else is still stored and
+      counted: Reports → Guest Comments is the weekly report, and the AI weekly summary reads all of it. Guest
+      comments do not print on the Post-Show Notes PDF.</p>
+  </div>
+</div>
+
+{# ── Import ───────────────────────────────────────────────────────────────── #}
+<div class="form-section">
+  <div class="form-section-header" style="flex-wrap:wrap;row-gap:6px">
+    <span class="section-icon">⇪</span> IMPORT AN EXPORT
+    <span class="text-dim ml-auto" id="gc-stats" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal"></span>
+    <div id="gc-ai-actions" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"></div>
+  </div>
+  <div class="form-section-body">
+    {# The AI strip: the progress of a running review, or what the last one did.
+       First thing in the panel on purpose — it is what an admin who walked
+       away comes back to read. Filled by drawAi(); hidden until /data says
+       there is something to say. #}
+    <div id="gc-ai-strip" hidden style="border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:4px;padding:9px 12px"></div>
+    {% if view_only %}
+    <p class="rv-note"><span class="rv-badge">VIEW ONLY</span>Your account is read-only: you can read everything that was imported, but not import a file or change what is stored.</p>
+    {% else %}
+    <div id="gc-drop" class="upload-zone" style="margin-bottom:10px">
+      <span class="upload-zone-hint">Drop the .csv export here, or
+        <label class="btn btn-sm btn-ghost" for="gc-file" style="cursor:pointer;margin-left:4px">choose a file</label></span>
+      <input type="file" id="gc-file" accept=".csv,.txt,text/csv,text/plain" style="display:none">
+      <div id="gc-filename" class="text-dim" style="font-size:12px;margin-top:8px"></div>
+    </div>
+    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+      <button class="btn btn-ghost" type="button" id="gc-check" onclick="gcCheck()" disabled>Check file</button>
+      <button class="btn btn-primary" type="button" id="gc-import" onclick="gcImport()" disabled>Import</button>
+      <span id="gc-import-msg" class="text-dim" style="font-size:12px"></span>
+    </div>
+    {% endif %}
+    <div id="gc-result" style="margin-top:12px"></div>
+  </div>
+</div>
+
+{# ── What the AI changed ──────────────────────────────────────────────────── #}
+<div class="form-section" id="gc-ai-changes-section" hidden>
+  <div class="form-section-header" style="flex-wrap:wrap;row-gap:6px">
+    <span class="section-icon">✦</span> WHAT THE AI CHANGED
+    <span class="text-dim" id="gc-ai-changes-count" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal;margin-left:8px"></span>
+    <div class="ml-auto" id="gc-ai-undo-all"></div>
+  </div>
+  <div class="form-section-body">
+    <p class="text-dim" style="font-size:12px;margin:0 0 10px">
+      Where the model disagreed with the keyword filter, and the comments it put on a show. Undo is free: the
+      keyword answer was never overwritten, so undoing one simply stops reading the AI's.
+    </p>
+    <div id="gc-ai-changes"></div>
+  </div>
+</div>
+
+{# ── Unmatched ────────────────────────────────────────────────────────────── #}
+<div class="form-section">
+  <div class="form-section-header">
+    <span class="section-icon">◈</span> COMMENTS WITHOUT A SHOW
+    <span class="text-dim" id="gc-unmatched-count" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal;margin-left:8px"></span>
+    {% if not view_only %}
+    <div class="ml-auto"><button class="btn btn-sm btn-ghost" type="button" onclick="gcRematch(this)">⟳ Match again</button></div>
+    {% endif %}
+  </div>
+  <div class="form-section-body">
+    <p class="text-dim" style="font-size:12px;margin:0 0 10px">
+      These could not be placed on one show — the venue is spelled differently, the show was not in 321Theater that
+      week, or two shows fit. Put one on a show, or hide it if it is not worth keeping.
+    </p>
+    <div id="gc-unmatched"><p class="text-dim" style="font-size:12px;margin:0">Loading…</p></div>
+  </div>
+</div>
+
+{# ── Hidden ───────────────────────────────────────────────────────────────── #}
+<div class="form-section" id="gc-hidden-section" hidden>
+  <div class="form-section-header">
+    <span class="section-icon">◈</span> HIDDEN COMMENTS
+    <span class="text-dim" id="gc-hidden-count" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal;margin-left:8px"></span>
+  </div>
+  <div class="form-section-body">
+    <p class="text-dim" style="font-size:12px;margin:0 0 10px">
+      Kept, but left out of every show, report and weekly summary. This is the only place they are listed — the way
+      back from a Hide pressed by mistake.
+    </p>
+    <div id="gc-hidden"></div>
+  </div>
+</div>
+
+{# ── Venue mapping ────────────────────────────────────────────────────────── #}
+<div class="form-section">
+  <div class="form-section-header">
+    <span class="section-icon">◇</span> VENUE NAMES
+  </div>
+  <div class="form-section-body no-pad">
+    <p class="text-dim" style="font-size:12px;margin:10px 14px">
+      The survey spells venues its own way. Point each one at the venue 321Theater knows, or set it to
+      <em>Ignore</em> so its rows (EVENT PARKING and the like) are never imported. Mapping a venue only affects the
+      next import and the next <em>Match again</em> — it never rewrites what is already stored.
+    </p>
+    <div style="overflow-x:auto">
+      <table class="data-table" style="font-size:12px;min-width:620px">
+        <thead><tr><th>Survey venue</th><th>Comments</th><th>Without a show</th><th>321Theater venue</th><th></th></tr></thead>
+        <tbody id="gc-venues"><tr><td colspan="5" class="text-dim">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+{# ── History ──────────────────────────────────────────────────────────────── #}
+<div class="form-section">
+  <div class="form-section-header">
+    <span class="section-icon">≡</span> IMPORT HISTORY
+  </div>
+  <div class="form-section-body no-pad">
+    <div style="overflow-x:auto">
+      <table class="data-table" style="font-size:12px;min-width:860px">
+        <thead><tr><th>When</th><th>File</th><th>Dates covered</th><th>Responses</th><th>Comments</th>
+          <th>New</th><th>Already had</th><th>Technical</th><th>On a show</th><th>By</th><th></th></tr></thead>
+        <tbody id="gc-imports"><tr><td colspan="11" class="text-dim">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  // Read-only account. NOT window.READONLY_VIEW on its own: that one exempts
+  // admins, and the routes behind this page refuse a read-only ADMIN too
+  // (they write show-linked data). `view_only` is the server's own rule, so
+  // the page hides exactly what the server would refuse. The write controls
+  // are already left out of the markup above; every write function here
+  // returns early as well.
+  const RO = window.READONLY_VIEW === true || {{ 'true' if view_only else 'false' }};
+  const XH = {'X-Requested-With': 'XMLHttpRequest'};
+  const J = Object.assign({'Content-Type': 'application/json'}, XH);
+  const SENT = {positive: 'var(--green)', negative: 'var(--red)'};
+  // The "Ignore this venue" choice needs a value no venue name can be.
+  const IGNORE = '__ignore__';
+  const AI_SETTINGS_URL = '{{ url_for('settings') }}#ai';
+  // Every status an ai_jobs row can be in that is not still going.
+  const AI_OVER = ['done', 'error', 'cancelled', 'interrupted'];
+  const AI_POLL_MS = 3000;
+
+  let DATA = null;      // the last /data payload
+  let FILE = null;      // the file chosen but not yet imported
+  let AI_JOB = 0;       // the review job this page is watching, 0 = none
+  let AI_SEQ = 0;       // bumped whenever watching stops: a late poll must not draw
+  let AI_TIMER = null;
+  let AI_END = null;    // the job json of the review that just ended, for one honest line
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
+  }
+  function css(node, style) { node.style.cssText = style; return node; }
+  function clear(node) { while (node.firstChild) node.removeChild(node.firstChild); return node; }
+  function toast(msg) {
+    if (typeof showSaveToast === 'function') showSaveToast('✓ ' + msg);
+  }
+  function pill(text, colour) {
+    const s = el('span', null, text);
+    s.style.cssText = 'font-size:10px;letter-spacing:.06em;padding:1px 6px;border-radius:3px;' +
+      'border:1px solid ' + (colour || 'var(--border)') + ';color:' + (colour || 'var(--text-muted)');
+    return s;
+  }
+
+  async function getJSON(url) {
+    const r = await fetch(url, {headers: XH});
+    if (!r.ok) throw new Error('Could not load.');
+    return r.json();
+  }
+  async function postJSON(url, body) {
+    const r = await fetch(url, {method: 'POST', headers: J, body: JSON.stringify(body || {})});
+    const d = await r.json().catch(() => ({}));
+    if (!d.success) throw new Error(d.error || 'That did not work.');
+    return d;
+  }
+
+  window.gcToggle = function (id) {
+    const n = document.getElementById(id);
+    n.style.display = n.style.display === 'none' ? '' : 'none';
+  };
+
+  // ── The file ───────────────────────────────────────────────────────────────
+  function setFile(f) {
+    FILE = f || null;
+    const name = document.getElementById('gc-filename');
+    const check = document.getElementById('gc-check');
+    const imp = document.getElementById('gc-import');
+    if (!name) return;                       // read-only: no picker on the page
+    name.textContent = FILE ? FILE.name : '';
+    check.disabled = !FILE;
+    imp.disabled = true;                     // Import only after a successful check
+    clear(document.getElementById('gc-result'));
+    document.getElementById('gc-import-msg').textContent = '';
+  }
+
+  const drop = document.getElementById('gc-drop');
+  if (drop) {
+    document.getElementById('gc-file').addEventListener('change', function () {
+      setFile(this.files && this.files[0]);
+    });
+    drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('drag-over'); });
+    drop.addEventListener('dragleave', () => drop.classList.remove('drag-over'));
+    drop.addEventListener('drop', e => {
+      e.preventDefault();
+      drop.classList.remove('drag-over');
+      const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+      if (f) setFile(f);
+    });
+  }
+
+  function busy(on) {
+    const check = document.getElementById('gc-check');
+    if (!check) return;
+    check.disabled = on || !FILE;
+    // Import stays disabled until a check succeeds, so a file nobody looked
+    // at can't be stored and one import can't be fired twice.
+    if (on) document.getElementById('gc-import').disabled = true;
+  }
+
+  async function send(url) {
+    const fd = new FormData();
+    fd.append('file', FILE);
+    const r = await fetch(url, {method: 'POST', headers: XH, body: fd});
+    const d = await r.json().catch(() => ({}));
+    if (!d.success) throw new Error(d.error || 'That file could not be read.');
+    return d;
+  }
+
+  window.gcCheck = async function () {
+    if (RO || !FILE) return;
+    const msg = document.getElementById('gc-import-msg');
+    busy(true); msg.textContent = 'Reading the file…';
+    try {
+      const d = await send('/settings/guest-comments/preview');
+      renderResult(d, false);
+      msg.textContent = '';
+      document.getElementById('gc-import').disabled = false;
+    } catch (e) {
+      clear(document.getElementById('gc-result'));
+      msg.textContent = e.message;
+    } finally {
+      busy(false);
+    }
+  };
+
+  window.gcImport = async function () {
+    if (RO || !FILE) return;
+    const msg = document.getElementById('gc-import-msg');
+    busy(true); msg.textContent = 'Importing…';
+    try {
+      const d = await send('/settings/guest-comments/import');
+      renderResult(d, true);
+      msg.textContent = '';
+      toast('Imported ' + d.counts.new + ' comment' + (d.counts.new === 1 ? '' : 's'));
+      setFile(null);
+      document.getElementById('gc-file').value = '';
+      // The import queued the review; show it moving before /data comes back,
+      // so the panel never looks idle for a second after a 341-row upload.
+      if (d.ai_job_id) {
+        AI_END = null;
+        drawAi({id: d.ai_job_id, status: 'queued', stage: '', done: 0, total: 0});
+      }
+      gcLoad();
+    } catch (e) {
+      msg.textContent = e.message;
+    } finally {
+      busy(false);
+    }
+  };
+
+  const COUNT_LABELS = [
+    ['found', 'Comments in the file'], ['new', 'New'], ['duplicate', 'Already had'],
+    ['technical', 'Technical'], ['matched', 'On a show'], ['unmatched', 'Without a show'],
+    ['ignored', 'Ignored venue'],
+  ];
+
+  function renderResult(d, imported) {
+    const box = clear(document.getElementById('gc-result'));
+    const head = css(el('div'), 'font-size:13px;font-weight:600;margin-bottom:6px');
+    head.textContent = imported ? 'Imported.' : 'Nothing stored yet — this is what the file holds.';
+    box.appendChild(head);
+
+    const line = css(el('div', 'text-dim'), 'font-size:12px;margin-bottom:8px');
+    const span = (d.date_from && d.date_to)
+      ? (d.date_from === d.date_to ? d.date_from : d.date_from + ' to ' + d.date_to)
+      : 'no performance dates';
+    line.textContent = (d.filename ? d.filename + ' · ' : '') + d.rows_read +
+      ' response' + (d.rows_read === 1 ? '' : 's') + ' · ' + span;
+    box.appendChild(line);
+
+    const grid = css(el('div'), 'display:flex;flex-wrap:wrap;gap:6px 18px;font-size:12px;margin-bottom:8px');
+    COUNT_LABELS.forEach(([k, label]) => {
+      const n = (d.counts || {})[k] || 0;
+      const w = el('span');
+      w.appendChild(css(el('strong', null, n), 'font-size:13px'));
+      w.appendChild(document.createTextNode(' ' + label));
+      grid.appendChild(w);
+    });
+    box.appendChild(grid);
+
+    // An import that stored its comments is a success even when the AI queue
+    // refused it — the page says so in a line rather than failing the import.
+    if (imported && d.ai_queued === false && d.ai_reason) {
+      box.appendChild(css(el('div', 'text-dim', d.ai_reason),
+                          'font-size:12px;margin-bottom:6px'));
+    }
+
+    (d.problems || []).forEach(p => {
+      const w = css(el('div', null, '! ' + p), 'font-size:12px;color:var(--red);margin-bottom:3px');
+      box.appendChild(w);
+    });
+
+    if ((d.sample || []).length) {
+      const h = css(el('div', 'text-dim'), 'font-size:11px;margin:10px 0 4px;letter-spacing:.06em');
+      h.textContent = 'FIRST ' + d.sample.length + ' COMMENTS';
+      box.appendChild(h);
+      d.sample.forEach(s => box.appendChild(sampleRow(s)));
+    }
+  }
+
+  function sampleRow(s) {
+    const row = css(el('div'), 'border-top:1px solid var(--border);padding:7px 0');
+    const meta = css(el('div'), 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11.5px');
+    meta.appendChild(el('span', 'text-dim', [s.date, s.venue, s.question].filter(Boolean).join(' · ')));
+    meta.appendChild(pill(s.sentiment || 'neutral', SENT[s.sentiment]));
+    if (s.is_technical) meta.appendChild(pill((s.areas || []).join(', ') || 'TECHNICAL', 'var(--accent)'));
+    if (!s.is_new) meta.appendChild(pill('already had it'));
+    row.appendChild(meta);
+    row.appendChild(css(el('div', null, s.text || ''), 'font-size:12.5px;margin:3px 0 2px;white-space:pre-wrap'));
+    const why = el('div', 'text-dim');
+    why.style.cssText = 'font-size:11px';
+    why.textContent = s.show_name ? ('→ ' + s.show_name) : ('No show: ' + (s.match || 'nothing fits'));
+    row.appendChild(why);
+    return row;
+  }
+
+  // ── Comments without a show ────────────────────────────────────────────────
+  function showsOn(date) {
+    const all = (DATA && DATA.shows) || [];
+    return {
+      sameDay: all.filter(s => (s.dates || []).indexOf(date) >= 0),
+      others: all.filter(s => (s.dates || []).indexOf(date) < 0),
+    };
+  }
+
+  function showPicker(c) {
+    const sel = el('select', 'field-input');
+    sel.style.cssText = 'font-size:12px;padding:4px 8px;max-width:340px;min-width:0';
+    const blank = el('option', null, '— choose a show —');
+    blank.value = '';
+    sel.appendChild(blank);
+    const groups = showsOn(c.date);
+    const add = (label, list) => {
+      if (!list.length) return;
+      const g = document.createElement('optgroup');
+      g.label = label;
+      list.forEach(s => {
+        const o = el('option', null,
+          s.name + (s.venue ? ' · ' + s.venue : '') +
+          (s.dates && s.dates.length ? ' (' + s.dates[0] + ')' : ''));
+        o.value = String(s.id);
+        g.appendChild(o);
+      });
+      sel.appendChild(g);
+    };
+    add(c.date ? 'On ' + c.date : 'Shows', groups.sameDay);
+    add('Other shows', groups.others);
+    return sel;
+  }
+
+  // A hidden comment, with the one control that brings it back. Hidden rows
+  // are out of every reader, so this list is the only way to reach one again.
+  function hiddenRow(c) {
+    const row = css(el('div'), 'border-bottom:1px solid var(--border);padding:9px 0');
+    const meta = css(el('div'), 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11.5px');
+    meta.appendChild(el('span', 'text-dim',
+      [c.date, c.venue, c.show, c.field_label].filter(Boolean).join(' · ')));
+    meta.appendChild(pill(c.sentiment || 'neutral', SENT[c.sentiment]));
+    if (c.is_technical) meta.appendChild(pill((c.areas || []).join(', ') || 'TECHNICAL', 'var(--accent)'));
+    row.appendChild(meta);
+    row.appendChild(css(el('div', null, c.text || ''),
+      'font-size:12.5px;margin:3px 0;white-space:pre-wrap'));
+    if (RO) return row;
+    const show = el('button', 'btn btn-sm btn-secondary', 'Unhide');
+    show.type = 'button';
+    show.title = 'Put this response back into the reports and the weekly summary';
+    show.addEventListener('click', async () => {
+      show.disabled = true;
+      try {
+        await postJSON('/settings/guest-comments/hide', {ids: [c.id], hidden: false});
+        toast('Comment back in');
+        gcLoad();
+      } catch (e) { alert(e.message); show.disabled = false; }
+    });
+    const act = css(el('div'), 'margin-top:6px');
+    act.appendChild(show);
+    row.appendChild(act);
+    return row;
+  }
+
+  function unmatchedRow(c) {
+    const row = css(el('div'), 'border-bottom:1px solid var(--border);padding:9px 0');
+    const meta = css(el('div'), 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11.5px');
+    meta.appendChild(el('span', 'text-dim',
+      [c.date, c.venue, c.field_label].filter(Boolean).join(' · ')));
+    meta.appendChild(pill(c.sentiment || 'neutral', SENT[c.sentiment]));
+    if (c.is_technical) meta.appendChild(pill((c.areas || []).join(', ') || 'TECHNICAL', 'var(--accent)'));
+    row.appendChild(meta);
+
+    if (c.show) {
+      const s = css(el('div', 'text-dim'), 'font-size:11.5px;margin-top:2px');
+      s.textContent = 'Survey show: ' + c.show;
+      row.appendChild(s);
+    }
+    row.appendChild(css(el('div', null, c.text || ''),
+      'font-size:12.5px;margin:3px 0;white-space:pre-wrap'));
+    if (c.match_note) {
+      row.appendChild(css(el('div', 'text-dim', 'Why: ' + c.match_note), 'font-size:11px'));
+    }
+    if (RO) return row;
+
+    const act = css(el('div'), 'display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:6px');
+    const sel = showPicker(c);
+    const assign = el('button', 'btn btn-sm btn-primary', 'Assign');
+    assign.type = 'button';
+    assign.addEventListener('click', async () => {
+      if (!sel.value) { sel.focus(); return; }
+      assign.disabled = true;
+      try {
+        await postJSON('/settings/guest-comments/assign', {id: c.id, show_id: Number(sel.value)});
+        toast('Comment filed');
+        gcLoad();
+      } catch (e) { alert(e.message); assign.disabled = false; }
+    });
+    const hide = el('button', 'btn btn-sm btn-ghost', 'Hide');
+    hide.type = 'button';
+    hide.title = 'Keep the response but leave it out of every report and the weekly summary';
+    hide.addEventListener('click', async () => {
+      hide.disabled = true;
+      try {
+        await postJSON('/settings/guest-comments/hide', {ids: [c.id], hidden: true});
+        toast('Comment hidden');
+        gcLoad();
+      } catch (e) { alert(e.message); hide.disabled = false; }
+    });
+    act.appendChild(sel); act.appendChild(assign); act.appendChild(hide);
+    row.appendChild(act);
+    return row;
+  }
+
+  window.gcRematch = async function (btn) {
+    if (RO) return;
+    btn.disabled = true;
+    try {
+      const d = await postJSON('/settings/guest-comments/rematch', {});
+      toast(d.matched + ' of ' + d.checked + ' matched');
+      gcLoad();
+    } catch (e) {
+      alert(e.message);
+    } finally { btn.disabled = false; }
+  };
+
+  // ── Venue names ────────────────────────────────────────────────────────────
+  function venueRow(m) {
+    const tr = el('tr');
+    tr.appendChild(el('td', null, m.example || m.survey_venue));
+    tr.appendChild(el('td', null, m.comments));
+    tr.appendChild(el('td', null, m.unmatched));
+
+    const tdSel = el('td');
+    const sel = el('select', 'field-input');
+    sel.style.cssText = 'font-size:12px;padding:4px 8px;min-width:190px';
+    sel.disabled = RO;
+    const blank = el('option', null, '— not mapped —');
+    blank.value = '';
+    sel.appendChild(blank);
+    ((DATA && DATA.venues) || []).forEach(v => {
+      const o = el('option', null, v);
+      o.value = v;
+      sel.appendChild(o);
+    });
+    if (m.venue_name && ((DATA && DATA.venues) || []).indexOf(m.venue_name) < 0) {
+      const o = el('option', null, m.venue_name + ' (no shows yet)');
+      o.value = m.venue_name;
+      sel.appendChild(o);
+    }
+    const ign = el('option', null, 'Ignore this venue');
+    ign.value = IGNORE;
+    sel.appendChild(ign);
+    sel.value = m.is_ignored ? IGNORE : (m.venue_name || '');
+    tdSel.appendChild(sel);
+    tr.appendChild(tdSel);
+
+    const tdBtn = el('td');
+    if (!RO) {
+      const save = el('button', 'btn btn-xs btn-ghost', 'Save');
+      save.type = 'button';
+      save.addEventListener('click', async () => {
+        save.disabled = true;
+        const ignored = sel.value === IGNORE;
+        try {
+          await postJSON('/settings/guest-comments/venue-map', {
+            survey_venue: m.survey_venue,
+            venue_name: ignored ? '' : sel.value,
+            is_ignored: ignored,
+          });
+          toast('Venue saved');
+          gcLoad();
+        } catch (e) { alert(e.message); save.disabled = false; }
+      });
+      tdBtn.appendChild(save);
+    }
+    tr.appendChild(tdBtn);
+    return tr;
+  }
+
+  // ── Import history ─────────────────────────────────────────────────────────
+  function importRow(i) {
+    const tr = el('tr');
+    const when = i.imported_at ? parseServerTime(i.imported_at) : null;
+    tr.appendChild(el('td', null, when && !isNaN(when)
+      ? localIsoDate(when) + ' ' + when.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false})
+      : ''));
+    tr.appendChild(el('td', null, i.filename || ''));
+    tr.appendChild(el('td', null, i.date_from && i.date_to
+      ? (i.date_from === i.date_to ? i.date_from : i.date_from + ' – ' + i.date_to) : '—'));
+    [i.rows_read, i.comments_found, i.comments_new, i.comments_duplicate,
+     i.technical_new, i.matched_new].forEach(n => tr.appendChild(el('td', null, n == null ? 0 : n)));
+    tr.appendChild(el('td', null, i.imported_by || ''));
+    const td = el('td');
+    if (!RO) {
+      const del = el('button', 'btn btn-xs btn-ghost', 'Delete');
+      del.type = 'button';
+      del.title = 'Remove the comments this run brought in. Anything you put on a show by hand is kept.';
+      del.addEventListener('click', async () => {
+        if (!confirm('Remove the ' + (i.comments_new || 0) + ' comment(s) this import brought in?\n' +
+                     'Comments you put on a show by hand are kept.')) return;
+        del.disabled = true;
+        try {
+          const d = await postJSON('/settings/guest-comments/imports/' + i.id + '/delete', {});
+          toast('Removed ' + d.deleted + ', kept ' + d.kept);
+          gcLoad();
+        } catch (e) { alert(e.message); del.disabled = false; }
+      });
+      td.appendChild(del);
+    }
+    tr.appendChild(td);
+    return tr;
+  }
+
+  // ── The AI review ──────────────────────────────────────────────────────────
+  // The review is an `ai_jobs` row running on the server, not work this page
+  // does, so everything here is a WINDOW on it. Two consequences worth
+  // keeping: the poller starts from `data.ai.job` on load (not only from the
+  // import this tab happened to do), which is what makes closing the tab and
+  // coming back work; and when the job ends the page reloads /data rather
+  // than believing the job's own counts — the verdicts are in the comments.
+
+  function aiStop() {
+    if (AI_TIMER) clearTimeout(AI_TIMER);
+    AI_TIMER = null;
+    AI_JOB = 0;
+    AI_SEQ++;
+  }
+
+  // Watch `jobId` from now on. It never draws — the caller has just drawn —
+  // because drawAi() calls this and drawing from here would recurse.
+  function aiWatch(jobId) {
+    jobId = Number(jobId) || 0;
+    if (!jobId || AI_JOB === jobId) return;
+    aiStop();
+    AI_JOB = jobId;
+    AI_END = null;
+    const seq = AI_SEQ;
+    AI_TIMER = setTimeout(() => aiPoll(seq, jobId), AI_POLL_MS);
+  }
+
+  async function aiPoll(seq, jobId) {
+    if (seq !== AI_SEQ) return;
+    if (document.hidden) {
+      // Nobody is looking. Keep the timer so the strip is right again a few
+      // seconds after they come back; the job carries on regardless.
+      AI_TIMER = setTimeout(() => aiPoll(seq, jobId), AI_POLL_MS);
+      return;
+    }
+    let job = null, gone = false;
+    try {
+      const r = await fetch('/api/ai/jobs/' + encodeURIComponent(jobId), {headers: XH});
+      if (r.status === 404) gone = true;      // trimmed, or not ours to read
+      else if (r.ok) job = await r.json();
+    } catch (e) { /* a blip — ask again on the next tick */ }
+    if (seq !== AI_SEQ) return;
+    if (gone || (job && AI_OVER.indexOf(job.status || '') >= 0)) {
+      AI_TIMER = null;
+      AI_JOB = 0;
+      AI_END = gone ? null : job;
+      gcLoad();        // the verdicts are stored now; this redraws everything
+      return;
+    }
+    if (job) drawAi(job);
+    AI_TIMER = setTimeout(() => aiPoll(seq, jobId), AI_POLL_MS);
+  }
+
+  // `live` is a job this page knows about before /data has caught up (the one
+  // the import just queued, or the one a 409 pointed at). Otherwise the
+  // server's own `ai.job` is the truth.
+  function drawAi(live) {
+    const strip = document.getElementById('gc-ai-strip');
+    const acts = document.getElementById('gc-ai-actions');
+    if (!strip || !acts) return;
+    clear(strip);
+    clear(acts);
+    const ai = (DATA && DATA.ai) || null;
+    if (!ai || (DATA && DATA.module_on === false)) { strip.hidden = true; return; }
+    strip.hidden = false;
+    if (!ai.enabled) {
+      // No buttons and no spinner: the keyword filter has done the whole job,
+      // which is a complete answer and not a failure.
+      const line = css(el('div', 'text-dim'), 'font-size:12px');
+      line.appendChild(document.createTextNode(
+        'The AI review is off, so the keyword filter is the only reader. Everything else here works as it is — '));
+      const a = el('a', null, 'turn it on in Settings → AI');
+      a.href = AI_SETTINGS_URL;
+      line.appendChild(a);
+      line.appendChild(document.createTextNode('.'));
+      strip.appendChild(line);
+      return;
+    }
+    const job = live || ai.job;
+    if (job && AI_OVER.indexOf(job.status || '') < 0) {
+      aiProgress(strip, job);
+      aiWatch(job.id);
+    } else {
+      aiIdle(strip, ai);
+    }
+    if (!RO) acts.appendChild(aiReviewButton(!!(job && AI_OVER.indexOf(job.status || '') < 0)));
+  }
+
+  function aiProgress(box, job) {
+    const queued = (job.status || '') === 'queued';
+    const done = Number(job.done) || 0, total = Number(job.total) || 0;
+    const head = css(el('div'), 'display:flex;flex-wrap:wrap;gap:4px 12px;align-items:baseline');
+    head.appendChild(css(el('strong', null,
+      queued ? 'The AI review is queued' : ((job.stage || 'Working') + '…')), 'font-size:12.5px'));
+    if (!queued && total) {
+      head.appendChild(css(el('span', 'text-dim', done + ' / ' + total), 'font-size:12px'));
+    }
+    box.appendChild(head);
+
+    const track = css(el('div'),
+      'height:5px;border-radius:3px;background:var(--bg-surface);border:1px solid var(--border);' +
+      'overflow:hidden;margin:7px 0 5px');
+    // A hair of fill at 0 so a run that has only just started still reads as
+    // a bar rather than an empty box.
+    const pct = (queued || !total) ? 0 : Math.max(2, Math.min(100, Math.round(done * 100 / total)));
+    track.appendChild(css(el('div'),
+      'height:100%;width:' + pct + '%;background:var(--accent);transition:width .4s'));
+    box.appendChild(track);
+
+    box.appendChild(css(el('div', 'text-dim', queued
+      ? 'It starts as soon as an AI slot is free. You can close this tab — it runs on the server, not in this page.'
+      : 'You can close this tab — it runs on the server, not in this page. Come back and this panel says what it changed.'),
+      'font-size:11.5px'));
+  }
+
+  function aiIdle(box, ai) {
+    if (AI_END) box.appendChild(aiEndLine(AI_END));
+
+    const bits = [];
+    if (ai.reviewed) bits.push('read ' + ai.reviewed + ' comment' + (ai.reviewed === 1 ? '' : 's'));
+    if (ai.promoted) bits.push(ai.promoted + ' made technical');
+    if (ai.demoted) bits.push(ai.demoted + ' taken back');
+    if (ai.ai_matched) bits.push(ai.ai_matched + ' placed on a show');
+    const line = css(el('div'), 'font-size:12px');
+    line.textContent = bits.length ? ('The AI has ' + bits.join(' · ') + '.')
+                                   : 'The AI has not read any of these comments yet.';
+    box.appendChild(line);
+
+    const when = ai.last_at ? parseServerTime(ai.last_at) : null;
+    const tail = [];
+    if (ai.model) tail.push(ai.model);
+    if (when && !isNaN(when)) {
+      tail.push('last read ' + localIsoDate(when) + ' ' +
+                when.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false}));
+    }
+    if (tail.length) {
+      box.appendChild(css(el('div', 'text-dim', tail.join(' · ')), 'font-size:11px;margin-top:2px'));
+    }
+
+    // "Some have never been read" is the one thing worth nagging about: those
+    // are the comments the keyword filter is known to miss.
+    const waiting = [];
+    if (ai.pending_review) {
+      waiting.push(ai.pending_review + ' comment' + (ai.pending_review === 1 ? '' : 's') + ' it has never read');
+    }
+    if (ai.pending_match) {
+      waiting.push(ai.pending_match + ' still without a show');
+    }
+    if (waiting.length) {
+      box.appendChild(css(el('div', 'text-dim',
+        waiting.join(' · ') + (RO ? '.' : ' — press Review with AI.')), 'font-size:11.5px;margin-top:4px'));
+    }
+  }
+
+  // How the run this page watched ended. A partial run is not a failure: what
+  // it got through is written and keeps its verdict, and pressing the button
+  // again carries on from there.
+  function aiEndLine(job) {
+    const r = (job && job.result) || {};
+    let text, colour;
+    if (job.status === 'done') {
+      const n = [];
+      if (r.classified) n.push(r.classified + ' read');
+      if (r.promoted) n.push(r.promoted + ' made technical');
+      if (r.demoted) n.push(r.demoted + ' taken back');
+      if (r.matched) n.push(r.matched + ' placed on a show');
+      const what = n.length ? ': ' + n.join(', ') + '.' : ', with nothing left to change.';
+      if (job.partial || r.partial) {
+        text = 'The review stopped before the end' + what +
+               (RO ? ' The rest is still to read.' : ' Press Review with AI to carry on.');
+        colour = 'var(--orange-text)';
+      } else {
+        text = 'The review finished' + what;
+        colour = 'var(--green)';
+      }
+    } else if (job.status === 'cancelled') {
+      text = 'The review was cancelled. What it had already read is kept.';
+      colour = 'var(--text-dim)';
+    } else {
+      text = (job.message || 'The review did not finish.') +
+             ' What it had already read is kept.';
+      colour = 'var(--red)';
+    }
+    return css(el('div', null, text), 'font-size:12px;margin-bottom:5px;color:' + colour);
+  }
+
+  function aiReviewButton(live) {
+    const b = el('button', 'btn btn-sm btn-ghost', 'Review with AI');
+    b.type = 'button';
+    b.disabled = !!live;
+    b.title = live
+      ? 'A review is already running.'
+      : 'Read the comments the AI has not seen, then try to place the ones left without a show.';
+    b.addEventListener('click', () => gcReview(b));
+    return b;
+  }
+
+  window.gcReview = async function (btn) {
+    if (RO) return;
+    const ai = (DATA && DATA.ai) || {};
+    let body = {};
+    if (!ai.pending_review && !ai.pending_match) {
+      // Nothing is waiting, so the only useful thing left is to read it all
+      // again — what you press after changing the model or the prompt.
+      if (!confirm('The AI has read every comment already.\n\n' +
+                   'Read them all again with the model as it is set now?')) return;
+      body = {redo: true};
+    }
+    btn.disabled = true;
+    try {
+      const r = await fetch('/settings/guest-comments/review',
+                            {method: 'POST', headers: J, body: JSON.stringify(body)});
+      const d = await r.json().catch(() => ({}));
+      if (!d.success) {
+        // 409 — one is already running. Show it rather than complain about it.
+        if (d.ai_job_id) {
+          AI_END = null;
+          drawAi(d.job || {id: d.ai_job_id, status: 'queued', stage: '', done: 0, total: 0});
+          return;
+        }
+        alert(d.error || 'That did not work.');
+        btn.disabled = false;
+        return;
+      }
+      toast(body.redo ? 'Reading every comment again' : 'The AI review is queued');
+      AI_END = null;
+      drawAi({id: d.ai_job_id, status: 'queued', stage: '', done: 0, total: 0});
+    } catch (e) {
+      alert('That did not work.');
+      btn.disabled = false;
+    }
+  };
+
+  // ── What the AI changed ────────────────────────────────────────────────────
+  const AI_CHANGE_LABEL = {
+    promoted: ['NOW TECHNICAL', 'var(--accent)'],
+    demoted: ['NO LONGER TECHNICAL', 'var(--red)'],
+    matched: ['PLACED ON A SHOW', 'var(--green)'],
+  };
+  const GC_CHANGES_PAGE = 25;
+
+  function aiChangeRow(c) {
+    const row = css(el('div'), 'border-bottom:1px solid var(--border);padding:9px 0');
+    const meta = css(el('div'), 'display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:11.5px');
+    meta.appendChild(el('span', 'text-dim',
+      [c.date, c.venue, c.field_label].filter(Boolean).join(' · ')));
+    const lab = AI_CHANGE_LABEL[c.change] || AI_CHANGE_LABEL.matched;
+    meta.appendChild(pill(lab[0], lab[1]));
+    if (c.is_technical && (c.areas || []).length) {
+      meta.appendChild(pill(c.areas.join(', '), 'var(--accent)'));
+    }
+    row.appendChild(meta);
+    row.appendChild(css(el('div', null, c.text || ''),
+                        'font-size:12.5px;margin:3px 0;white-space:pre-wrap'));
+    // A promoted row often already sits on a show the ordinary matcher found.
+    // '→' is the AI putting it there; 'On' is just where it already was.
+    const placed = c.match_method === 'ai';
+    if (c.show_name) {
+      row.appendChild(css(el('div', 'text-dim', (placed ? '→ ' : 'On ') + c.show_name),
+                          'font-size:11.5px'));
+    }
+    // The model's own sentence, and ONLY the model's: a match_note on a row
+    // the AI did not place is the deterministic matcher's note, and printing
+    // that under "The AI says" would put words in its mouth. Untrusted text
+    // like the comment itself, so it goes in as textContent.
+    const why = c.change === 'matched' ? ((placed && c.match_note) || c.ai_note)
+                                       : (c.ai_note || (placed ? c.match_note : ''));
+    if (why) {
+      row.appendChild(css(el('div', 'text-dim', 'The AI says: ' + why),
+                          'font-size:11px;font-style:italic'));
+    }
+    if (RO) return row;
+
+    const undo = el('button', 'btn btn-xs btn-ghost', 'Undo');
+    undo.type = 'button';
+    undo.title = placed
+      ? 'Take this comment off that show — it goes back to the list below — and forget the AI\'s verdict on it'
+      : 'Forget what the AI decided about this one and keep the keyword answer';
+    undo.addEventListener('click', async () => {
+      undo.disabled = true;
+      try {
+        await postJSON('/settings/guest-comments/ai-clear', {ids: [c.id]});
+        toast('Undone');
+        gcLoad();
+      } catch (e) { alert(e.message); undo.disabled = false; }
+    });
+    const act = css(el('div'), 'margin-top:6px');
+    act.appendChild(undo);
+    row.appendChild(act);
+    return row;
+  }
+
+  function aiUndoAllButton() {
+    const b = el('button', 'btn btn-sm btn-ghost', 'Undo all AI');
+    b.type = 'button';
+    b.title = 'Forget every AI verdict and unpick every show the AI chose. Nothing is lost: ' +
+              'the keyword answers were never overwritten.';
+    b.addEventListener('click', async () => {
+      if (!confirm('Forget everything the AI decided?\n\n' +
+                   'Every comment goes back to the keyword answer and the shows the AI picked are ' +
+                   'unpicked. Shows you picked by hand are kept.')) return;
+      b.disabled = true;
+      try {
+        const d = await postJSON('/settings/guest-comments/ai-clear', {all: true});
+        toast('Undone ' + d.cleared + ' · unpicked ' + d.unmatched);
+        gcLoad();
+      } catch (e) { alert(e.message); b.disabled = false; }
+    });
+    return b;
+  }
+
+  function drawAiChanges() {
+    const sec = document.getElementById('gc-ai-changes-section');
+    const box = clear(document.getElementById('gc-ai-changes'));
+    const undo = clear(document.getElementById('gc-ai-undo-all'));
+    const list = (DATA && DATA.ai_changes) || [];
+    sec.hidden = !list.length;
+    if (!list.length) return;
+    if (!RO) undo.appendChild(aiUndoAllButton());
+
+    const ai = (DATA && DATA.ai) || {};
+    const parts = [];
+    if (ai.promoted) parts.push(ai.promoted + ' now technical');
+    if (ai.demoted) parts.push(ai.demoted + ' no longer');
+    if (ai.ai_matched) parts.push(ai.ai_matched + ' placed');
+    document.getElementById('gc-ai-changes-count').textContent =
+      parts.join(' · ') || (list.length + ' change' + (list.length === 1 ? '' : 's'));
+
+    // A redo across a whole season's comments can leave a long list, and the
+    // unmatched queue above already taught us what drawing all of it does to
+    // the page height. Same screenful at a time, newest first.
+    let shown = 0;
+    const more = css(el('button', 'btn btn-sm btn-secondary'), 'margin-top:10px');
+    const draw = () => {
+      list.slice(shown, shown + GC_CHANGES_PAGE).forEach(c => box.insertBefore(aiChangeRow(c), more));
+      shown = Math.min(list.length, shown + GC_CHANGES_PAGE);
+      if (shown >= list.length) more.remove();
+      else more.textContent = 'Show ' + Math.min(GC_CHANGES_PAGE, list.length - shown) +
+        ' more (' + (list.length - shown) + ' left)';
+    };
+    more.addEventListener('click', draw);
+    box.appendChild(more);
+    draw();
+  }
+
+  // ── Load ───────────────────────────────────────────────────────────────────
+  function emptyRow(tbody, cols, text) {
+    const tr = el('tr');
+    const td = el('td', 'text-dim', text);
+    td.colSpan = cols;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+
+  // Unmatched comments drawn per click of "Show more".
+  const GC_UNMATCHED_PAGE = 25;
+
+  window.gcLoad = async function (btn) {
+    if (btn) btn.disabled = true;
+    const un = document.getElementById('gc-unmatched');
+    const vt = document.getElementById('gc-venues');
+    const it = document.getElementById('gc-imports');
+    try {
+      DATA = await getJSON('/settings/guest-comments/data');
+    } catch (e) {
+      clear(un).appendChild(el('p', 'text-dim', 'Could not load.'));
+      return;
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+
+    const s = DATA.stats || {};
+    const span = (s.first_date && s.last_date)
+      ? ' · ' + s.first_date + ' to ' + s.last_date : '';
+    document.getElementById('gc-stats').textContent =
+      s.total + ' comment' + (s.total === 1 ? '' : 's') + ' · ' + s.technical + ' technical · ' +
+      s.matched + ' on a show · ' + s.unmatched + ' without one' +
+      (s.hidden ? ' · ' + s.hidden + ' hidden' : '') + span;
+
+    const list = DATA.unmatched || [];
+    document.getElementById('gc-unmatched-count').textContent =
+      list.length ? (list.length + (DATA.unmatched_capped ? '+ shown' : ' waiting')) : 'none';
+    clear(un);
+    if (!list.length) {
+      un.appendChild(css(el('p', 'text-dim', 'Every comment is on a show.'), 'font-size:12px;margin:0'));
+    } else {
+      // A week with a venue nobody has mapped yet can leave 150 comments
+      // here, and drawing them all made the page 20 000 pixels tall. Show a
+      // screenful at a time; the queue is worked through from the top.
+      let shown = 0;
+      const more = css(el('button', 'btn btn-sm btn-secondary'), 'margin-top:10px');
+      const draw = () => {
+        const next = list.slice(shown, shown + GC_UNMATCHED_PAGE);
+        next.forEach(c => un.insertBefore(unmatchedRow(c), more));
+        shown += next.length;
+        if (shown >= list.length) more.remove();
+        else more.textContent = 'Show ' + Math.min(GC_UNMATCHED_PAGE, list.length - shown) +
+          ' more (' + (list.length - shown) + ' left)';
+      };
+      more.addEventListener('click', draw);
+      un.appendChild(more);
+      draw();
+    }
+
+    const hid = DATA.hidden || [];
+    const hsec = document.getElementById('gc-hidden-section');
+    const hbox = clear(document.getElementById('gc-hidden'));
+    hsec.hidden = !hid.length;
+    document.getElementById('gc-hidden-count').textContent =
+      hid.length + (DATA.hidden_capped ? '+ shown' : ' hidden');
+    hid.forEach(c => hbox.appendChild(hiddenRow(c)));
+
+    clear(vt);
+    if (!(DATA.mapping || []).length) emptyRow(vt, 5, 'No venues yet — import a file first.');
+    else DATA.mapping.forEach(m => vt.appendChild(venueRow(m)));
+
+    clear(it);
+    if (!(DATA.imports || []).length) emptyRow(it, 11, 'Nothing imported yet.');
+    else DATA.imports.forEach(i => it.appendChild(importRow(i)));
+
+    // Last, and from the server's own view of the job: this is the call that
+    // picks a running review back up on a page an admin has just opened.
+    drawAi();
+    drawAiChanges();
+  };
+
+  gcLoad();
+})();
+</script>
+{{ settings_nav_close() }}
+{% endblock %}

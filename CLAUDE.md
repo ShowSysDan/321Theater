@@ -1425,7 +1425,7 @@ reuse the hover's copy — don't widen that window or its conditions. Rules:
   BILLING query filters with it; the Assets tab and Reports do not (the cost
   stays a visible show expense). Don't add a billing read that skips it.
 
-## Projects module (projects_module.py + projects_docs_module.py, 3.49.0) — SANDBOXED, HIDDEN, PRIVATE
+## Projects module (projects_module.py + projects_docs_module.py, 3.49.0) — SANDBOXED, PRIVATE, ROLLING OUT (3.66.0)
 Private projects (a festival, a PA install…): tasks with dependencies, a
 Gantt timeline, linked / generated shows, contacts, comments with @mentions,
 budgets with sources, versioned files with in-page preview, rich-text notes,
@@ -1440,10 +1440,30 @@ in full. Module key `projects`, default OFF.
   `projects_assets/` (ALL the module's CSS + JS). Neither module imports
   app.py: ONE `projects_module.register(app, **deps)`. Tables are `pm_*`
   ("project" already means Overhead & Project Crew).
-- **HIDDEN — the owner's requirement: nobody without access can tell it
-  exists** — except that every ADMIN sees its master switch in Settings →
-  Modules (the owner's call, 3.49.0). What is in it and who uses it stays
-  hidden from admins without access too. Keep every rule:
+- **ROLLING OUT (the owner's call, 3.66.0): the module's EXISTENCE no longer
+  needs hiding.** It is being rolled out, so new work should not contort
+  itself to conceal that Projects exists — a Project's name may appear where
+  the owner puts it (e.g. on crew it requested, on the Labor Scheduler, the
+  Home timeline and Labor Overview, 3.66.0). What has NOT changed, and still
+  binds every change: ACCESS (module switch + a `pm_access` grant; the owner
+  said leave permissions alone), PER-PROJECT PRIVACY (a project's contents —
+  tasks, files, notes, budget, comments — are for its members only, no admin
+  bypass), `budget_visibility`, and the module's OWN logging (its code writes
+  verbs + integer ids to syslog, never project text, and nothing to
+  `log_audit`). Text the owner chose to publish onto a main-app record — the
+  name of a project's crew bucket in Overhead & Project Crew, a crew group
+  named after a task — is that record's data and follows its normal logging
+  (overhead logs names); that is a consequence of publishing it, not a leak.
+  The concealment machinery below (uniform 404s,
+  the updater / perf filters, snapshot unlisting) is still in place and still
+  works; leave it until the owner asks for it to be removed. A link into a
+  project for someone who is not a member still 404s — show a name, link only
+  for members.
+- **HIDDEN (3.49.0 – 3.65.x) — the rules as originally built.** Nobody
+  without access could tell it existed — except that every ADMIN sees its
+  master switch in Settings → Modules (the owner's call, 3.49.0). Read the
+  list below as the concealment that EXISTS, not as a bar on new work naming
+  the module:
   - Access = module ON **and** a `pm_access` row (`has_access()`; granted by
     an admin at `/settings/projects`, which also holds the on/off switch).
     The role does not matter: an admin without a row has no access.
@@ -1640,6 +1660,18 @@ in full. Module key `projects`, default OFF.
   Audit Log, Performance, DB Snapshots or the updater, (b) a non-member gets
   404 on every route of someone else's project, (c) fresh install == upgrade.
 
+- **Project crew (3.66.0)** — labor requested from a project, scheduled in
+  Overhead & Project Crew. ONE bucket per project
+  (`overhead_projects.pm_project_id`, partial unique; never adopted by
+  name), optional task link on a sub-group (`overhead_labor_groups.pm_task_id`).
+  Members edit only unscheduled lines (409 otherwise); crew $ only for
+  budget_visibility AND labor-report rights. Lock order = project row first:
+  every overhead write (lines, groups, days, project PUT/DELETE, template
+  PUT/generate, audit_undo) calls `_oh_crew_lock` before writing; a route
+  that moves lines between groups must lock both buckets. The `.pm-proj-tag`
+  badge shows on Overhead, Labor Scheduler, Labor Overview and the Home
+  timeline — a link only for members. Project delete unlinks the bucket and
+  keeps its shifts. Full rules: the projects_module.py docstring.
 - **Markers (3.53.0)** `pm_markers` (date + optional inclusive end, label, colour, notes; hard delete, activity line kept): bundle key `markers`, routes `pm_marker_*`, Timeline Markers row + line/band, Overview card, search, summary PDF. Markers are NOT tasks: never read by dependencies, conflicts, shift plans, My Work, alerts or counts — keep it so.
 - **Linking shows (3.53.0)**: `POST …/shows` takes `{show_ids: [...]}` (≤ `LIMITS['link_shows']`, all-or-nothing validation, already-linked skipped; `{show_id}` / `{new}` still work).
 - **Invoice / Quote (3.53.0)** on the Budget tab (`_invoice` in projects_docs_module.py, budget-visibility gated like every budget route): basis estimate / forecast / actual, scope all / tasks / range (task span overlaps the range), show costs only via the injected `_pm_show_figures` (never fork billing; cancelled + test shows never billed). The query string carries only ids / dates / enums; bill-to, number and notes come ONLY from a POST form body and are never stored or logged.

@@ -70,10 +70,12 @@ import prism_module  # sandboxed Prism FM integration — wired up near the bott
 import security_module  # security sign-in sheets — wired up near the bottom
 import snapshot_module  # DB snapshot inspection & recovery — wired up near the bottom
 import spot_module  # Spot sound-level integration — wired up near the bottom
+import guest_comments_module  # guest survey comments — wired up near the bottom
 import chat_module  # Messages / inbox — wired up near the bottom
 import ai_module  # Local Ollama per server, AI job queue, weekly summary — wired up near the bottom
 import ollama_client  # The ONE (localhost-only) Ollama HTTP client
 import readiness  # show readiness % (pure scorer, Settings → Readiness)
+import guest_survey  # guest-survey parsing / classification (pure, self-testing)
 import projects_module  # optional, sandboxed — wired up near the bottom
 import file_store  # S3 <-> PostgreSQL file redundancy + migration — wired up near the bottom
 import system_info  # Settings → About 321Theater: this server, its service, its dependencies
@@ -1020,7 +1022,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.61.3'
+APP_VERSION = '3.66.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -1286,6 +1288,17 @@ APP_MODULES = [
                        'Set up on its settings page.',
         'default': '0',
         'settings_endpoint': 'spot_settings_page',
+    },
+    {
+        'key': 'guest_comments',
+        'name': 'Guest Survey Comments',
+        'description': 'The weekly guest-survey export: files each technical '
+                       'comment under the show it was about (Post Show tab), '
+                       'reports on them (Reports \u2192 Guest Comments) and '
+                       'feeds them to the AI weekly summary. Upload the CSV on '
+                       'its settings page.',
+        'default': '0',
+        'settings_endpoint': 'guest_comments_settings_page',
     },
     {
         # The master switch is listed for every admin (the owner's call,
@@ -7803,8 +7816,8 @@ def _timeline_day(db, day, include_test=False, accessible=None):
 
     # Overhead & Project Crew — one lane of its own.
     oh_crew, oh_untimed, projects = [], [], {}
-    for r in db.execute("""
-            SELECT r.id, r.work_date, g.id AS group_id,
+    oh_rows = db.execute("""
+            SELECT r.id, r.work_date, g.id AS group_id, g.project_id AS oh_project_id,
                    COALESCE(p.name, g.name, 'General') AS project_name,
                    p.color AS project_color, jp.name AS position_name,
                    r.in_time, r.out_time, r.break_start, r.break_end,
@@ -7818,14 +7831,17 @@ def _timeline_day(db, day, include_test=False, accessible=None):
             LEFT JOIN crew_members cm ON cm.id = r.scheduled_crew_member_id
             WHERE r.work_date IN (%s, %s)
             ORDER BY r.work_date, project_name, r.sort_order, r.id
-            """, (p_iso, d_iso)).fetchall():
+            """, (p_iso, d_iso)).fetchall()
+    oh_tags = _oh_pm_tags(db, [r['oh_project_id'] for r in oh_rows])
+    for r in oh_rows:
         r = dict(r)
         wd = _as_date(r['work_date'])
         is_prev = bool(wd and wd < day)
         color = (r['project_color'] or '').strip()
         color = color if _TL_HEX_RE.match(color) else ''
         it = _tl_shift_item(r, day, -1440 if is_prev else 0)
-        extra = {'project': (r['project_name'] or 'General')[:120], 'color': color}
+        extra = {'project': (r['project_name'] or 'General')[:120], 'color': color,
+                 'pm_project': oh_tags.get(r['oh_project_id'])}
         if it:
             it.update(extra)
             oh_crew.append(it)
@@ -7833,12 +7849,13 @@ def _timeline_day(db, day, include_test=False, accessible=None):
             oh_untimed.append(dict(_tl_untimed_shift(r), **extra))
         else:
             continue
-        projects.setdefault(extra['project'], color)
+        projects.setdefault(extra['project'], (color, extra['pm_project']))
     overhead = None
     if oh_crew or oh_untimed:
         oh_crew.sort(key=lambda i: (i['start'], i['end'], i['id']))
         overhead = {'crew': oh_crew, 'crew_untimed': oh_untimed,
-                    'projects': [{'name': k, 'color': v} for k, v in projects.items()]}
+                    'projects': [{'name': k, 'color': c, 'pm_project': t}
+                                 for k, (c, t) in projects.items()]}
 
     return {'success': True, 'date': d_iso, 'label': _long_day_label(day),
             'prev': p_iso, 'next': (day + timedelta(days=1)).isoformat(),
@@ -8159,6 +8176,7 @@ def show_page(show_id):
                            pdf_form_status=pdf_form_status,
                            security_signin_enabled=security_signin_enabled,
                            spot_enabled=module_enabled('spot'),
+                           guest_comments_enabled=module_enabled('guest_comments'),
                            piano_tuning_enabled=module_enabled('piano_tuning'),
                            security_max_names=security_module.MAX_NAMES,
                            show=show,
@@ -12380,7 +12398,9 @@ def toggle_show_mode(show_id):
 #     advance_reads, field_alert_state, active_sessions, email_* logs
 #     (email_send_log must stay empty or the clone's advance mails would be
 #     treated as already sent), notifications, audit_log, piano_tunings,
-#     spot_captures, chat_threads, ai_sessions, prism_events, pm_* (projects).
+#     spot_captures, chat_threads, ai_sessions, prism_events, pm_* (projects),
+#     guest_comments (survey answers belong to the performances that
+#     actually happened, never to a copy of them).
 #
 # Dates: the offset = new start − the source's first date (load-in, show date
 # or first performance, whichever is earliest). Each source DAY maps to day +
@@ -12912,7 +12932,7 @@ _SHOW_PURGE_TABLES = ['advance_data', 'schedule_rows', 'schedule_meta',
 _SHOW_MERGE_MOVE_TABLES = ['labor_requests', 'post_show_labor', 'show_assets',
     'show_external_rentals', 'show_performances', 'show_comments',
     'show_attachments', 'security_signin_names', 'piano_tunings',
-    'spot_captures', 'chat_threads']
+    'spot_captures', 'chat_threads', 'guest_comments']
 
 # Friendly labels for the merge preview's "what will move" summary.
 _SHOW_MERGE_MOVE_LABELS = {
@@ -12923,6 +12943,7 @@ _SHOW_MERGE_MOVE_LABELS = {
     'piano_tunings': 'Piano tunings',
     'spot_captures': 'Spot sound levels',
     'chat_threads': 'Message conversations',
+    'guest_comments': 'Guest survey comments',
 }
 
 # Advance fields stored as scalar columns on the shows row (vs the advance_data
@@ -13666,6 +13687,19 @@ def audit_undo(log_id):
     label = f"{row['entity_type'].replace('_', ' ')} #{entity_id}"
 
     try:
+        # Overhead rows can sit in a project's crew bucket: lock the project
+        # row(s) first, like every overhead write route (crew_lock).
+        crew_pids = []
+        b = before if isinstance(before, dict) else {}
+        if row['entity_type'] == 'overhead_project':
+            crew_pids = _oh_crew_lock(db, oh_project_ids=[entity_id])
+        elif row['entity_type'] == 'overhead_labor_group':
+            crew_pids = _oh_crew_lock(db, group_ids=[entity_id],
+                                      oh_project_ids=[b.get('project_id')])
+        elif row['entity_type'] == 'overhead_labor_request':
+            crew_pids = _oh_crew_lock(db, request_ids=[entity_id],
+                                      group_ids=[b.get('group_id')])
+
         if kind == 'create':
             # Snapshot the current row before deletion (so the undo is itself undoable)
             before_undo = _snapshot_row(db, table, entity_id)
@@ -13749,6 +13783,7 @@ def audit_undo(log_id):
              WHERE id = %s
         """, (session.get('user_id'), new_log_id, log_id))
 
+        _oh_crew_changed(db, crew_pids)
         db.commit()
         db.close()
         syslog_logger.info(
@@ -20422,6 +20457,7 @@ def labor_overview():
         SELECT
             COALESCE(r.work_date, g.work_date) AS work_date,
             g.id AS group_id,
+            g.project_id AS oh_project_id,
             COALESCE(p.name, g.name, 'General') AS project_name,
             p.client_name AS client_name,
             p.color AS project_color,
@@ -20443,6 +20479,7 @@ def labor_overview():
         WHERE r.work_date BETWEEN %s AND %s   -- NOT NULL column: bare, so idx_oh_requests_date applies
         ORDER BY work_date, project_name, r.sort_order, r.id
     """, (week_start.isoformat(), week_end.isoformat())).fetchall()
+    oh_tags = _oh_pm_tags(db, [r['oh_project_id'] for r in oh_rows])
 
     # ── Per-day labor info (covering PM + day notes) for the week.
     day_info_rows = db.execute("""
@@ -20494,6 +20531,7 @@ def labor_overview():
             'day_notes': day_notes,
             'color': '',
             'show_id': r['show_id'],
+            'pm_project': None,
         })
 
     for r in oh_rows:
@@ -20519,6 +20557,7 @@ def labor_overview():
             'group_notes': (r['group_notes'] or '').strip() if r['group_notes'] else '',
             'color': r['project_color'] or '',
             'group_id': r['group_id'],
+            'pm_project': oh_tags.get(r['oh_project_id']),
         })
 
     # Build the per-day list in calendar order with day labels
@@ -20710,6 +20749,7 @@ def api_labor_scheduler_list():
                pc.sort_order AS category_sort,
                cm.name AS scheduled_crew_name,
                g.name AS group_name,
+               g.project_id AS oh_project_id,
                COALESCE(p.name, g.name) AS project_name,
                p.client_name AS project_client,
                COALESCE(NULLIF(g.project_notes, ''), p.project_notes, '') AS group_notes
@@ -20723,6 +20763,7 @@ def api_labor_scheduler_list():
         ORDER BY r.work_date, g.sort_order, g.id, pc.sort_order, jp.sort_order,
                  r.sort_order, r.id
     """, (date_from, date_to)).fetchall()
+    oh_tags = _oh_pm_tags(db, [r['oh_project_id'] for r in oh_rows])
     db.close()
 
     overhead_groups = {}
@@ -20738,6 +20779,7 @@ def api_labor_scheduler_list():
                 'project_client': rd['project_client'],
                 'group_name':     rd['group_name'],
                 'group_notes':    rd.get('group_notes') or '',
+                'pm_project':     oh_tags.get(rd.get('oh_project_id')),
                 'requests':       [],
             }
             oh_order.append(gid)
@@ -21173,6 +21215,89 @@ def _overhead_log(action, **kw):
     syslog_logger.info(f"{action} {' '.join(parts)}")
 
 
+# ── Project crew buckets (3.66.0) ────────────────────────────────────────────
+# A Projects-module project may own ONE overhead project (its crew bucket,
+# overhead_projects.pm_project_id). Its groups / lines are ordinary overhead
+# rows, so the scheduler and the project work on the SAME rows. Two rules:
+#  * Lock order: a write that can touch a bucket locks the PROJECT row first
+#    (projects_module.crew_lock), then writes, then calls on_crew_changed —
+#    the project side already holds that lock before it writes overhead rows.
+#    The other order is the deadlock CLAUDE.md records (show merge vs task
+#    save).
+#  * Every overhead read surface carries 'pm_project' (_oh_pm_tags): the
+#    project's live name + whether the VIEWER is a member, one statement per
+#    request; None for ordinary overhead work and while the module is off.
+
+def _oh_crew_lock(db, oh_project_ids=(), group_ids=(), request_ids=()):
+    """Lock every project whose crew bucket these overhead rows sit in, in
+    PROJECT id order (the order every module write and hook uses), before
+    the caller writes. Returns the locked project ids (sorted, possibly
+    empty). Ordinary overhead work resolves nothing and locks nothing."""
+    def _ids(v):
+        return sorted({int(x) for x in v if x})
+    ohp, gids, rids = _ids(oh_project_ids), _ids(group_ids), _ids(request_ids)
+    if not (ohp or gids or rids):
+        return []
+    rows = db.execute("""
+        SELECT DISTINCT p.pm_project_id AS pid, p.id AS oh_id
+          FROM overhead_projects p
+         WHERE p.pm_project_id IS NOT NULL
+           AND (p.id = ANY(%s)
+                OR p.id IN (SELECT g.project_id FROM overhead_labor_groups g
+                             WHERE g.id = ANY(%s))
+                OR p.id IN (SELECT g.project_id FROM overhead_labor_requests r
+                              JOIN overhead_labor_groups g ON g.id = r.group_id
+                             WHERE r.id = ANY(%s)))
+         ORDER BY p.pm_project_id
+    """, (ohp, gids, rids)).fetchall()
+    locked = []
+    for r in rows:
+        # crew_lock re-resolves under the lock: a bucket unlinked in between
+        # answers None and is simply not ours to notify any more.
+        pid = projects_module.crew_lock(db, overhead_project_id=r['oh_id'])
+        if pid and pid not in locked:
+            locked.append(pid)
+    return sorted(locked)
+
+
+def _oh_crew_changed(db, pids, line_id=None, scheduled_changed=False):
+    """After an overhead write, still inside its transaction: bump each
+    locked project's rev (open project pages refetch) and, for a scheduling
+    change, tell the line's creator. on_crew_changed never raises."""
+    for pid in pids or ():
+        projects_module.on_crew_changed(db, pid, line_id=line_id,
+                                        scheduled_changed=bool(scheduled_changed),
+                                        actor_id=session.get('user_id'))
+
+
+def _oh_pm_tags(db, oh_project_ids):
+    """{overhead_project_id: {'id', 'name', 'member'}} for the crew buckets
+    among these overhead projects — ONE statement, whatever the row count.
+    `member` = the viewer is a member of that project AND can use the module
+    (the module's own _access_sql), so a page links only where the link
+    works. {} while the Projects module is off: no tag anywhere then."""
+    ids = sorted({int(i) for i in oh_project_ids if i})
+    if not ids or not module_enabled('projects'):
+        return {}
+    uid = 0
+    if has_request_context():
+        try:
+            uid = int(session.get('user_id') or 0)
+        except (TypeError, ValueError):
+            uid = 0
+    rows = db.execute(f"""
+        SELECT op.id AS oh_id, pp.id, pp.name,
+               (EXISTS (SELECT 1 FROM pm_members m
+                         WHERE m.project_id = pp.id AND m.user_id = {uid})
+                AND {projects_module._access_sql(str(uid))}) AS member
+          FROM overhead_projects op
+          JOIN pm_projects pp ON pp.id = op.pm_project_id
+         WHERE op.id = ANY(%s)
+    """, (ids,)).fetchall()
+    return {r['oh_id']: {'id': r['id'], 'name': r['name'] or '', 'member': bool(r['member'])}
+            for r in rows}
+
+
 @app.route('/overhead-crew')
 @login_required
 def overhead_crew_page():
@@ -21212,6 +21337,7 @@ def api_overhead_list():
         ' WHERE r.work_date BETWEEN %s AND %s ORDER BY r.work_date, r.group_id, r.sort_order, r.id',
         (date_from, date_to),
     ).fetchall()
+    tags = _oh_pm_tags(db, [g['project_id'] for g in groups])
     db.close()
 
     # Index requests by group id, attaching pre-computed hours/cost so the
@@ -21231,6 +21357,7 @@ def api_overhead_list():
             days[wd] = {'work_date': wd, 'groups': []}
             day_order.append(wd)
         gd['requests'] = by_group.get(gd['id'], [])
+        gd['pm_project'] = tags.get(gd.get('project_id'))
         # Display name = group's own override if non-empty, else the project's name
         gd['display_name'] = (
             gd.get('name')
@@ -21264,8 +21391,9 @@ def api_overhead_projects_list():
         sql += ' WHERE COALESCE(p.archived, 0) = 0'
     sql += ' ORDER BY p.archived ASC, p.sort_order, p.name'
     rows = db.execute(sql).fetchall()
+    tags = _oh_pm_tags(db, [r['id'] for r in rows])
     db.close()
-    return jsonify([_normalize_row_dates(dict(r)) for r in rows])
+    return jsonify([dict(_normalize_row_dates(dict(r)), pm_project=tags.get(r['id'])) for r in rows])
 
 
 def _project_payload(data):
@@ -21382,12 +21510,16 @@ def api_overhead_projects_update(pid):
     if dup:
         db.close()
         return jsonify({'success': False, 'error': 'Another project already uses that name.'}), 409
+    # A project's crew bucket: lock the project first (crew_lock), then write.
+    crew_pid = projects_module.crew_lock(db, overhead_project_id=pid)
     set_clause = ', '.join(f'{k}=%s' for k in payload.keys())
     db.execute(
         f'UPDATE overhead_projects SET {set_clause} WHERE id=%s',
         list(payload.values()) + [pid],
     )
     log_audit(db, 'OVERHEAD_PROJECT_EDIT', 'overhead_project', pid, detail=payload['name'])
+    if crew_pid:
+        projects_module.on_crew_changed(db, crew_pid, actor_id=session.get('user_id'))
     db.commit()
     refreshed = db.execute('SELECT * FROM overhead_projects WHERE id=%s', (pid,)).fetchone()
     db.close()
@@ -21408,6 +21540,9 @@ def api_overhead_projects_delete(pid):
     if not row:
         db.close()
         return jsonify({'success': False, 'error': 'Not found.'}), 404
+    # Archiving (or deleting an empty) crew bucket changes what the project's
+    # Crew tab offers: project row first, then the write.
+    crew_pid = projects_module.crew_lock(db, overhead_project_id=pid)
     in_use = db.execute(
         'SELECT COUNT(*) FROM overhead_labor_groups WHERE project_id=%s', (pid,)
     ).fetchone()[0] or 0
@@ -21420,6 +21555,8 @@ def api_overhead_projects_delete(pid):
         log_audit(db, 'OVERHEAD_PROJECT_ARCHIVE', 'overhead_project', pid,
                   detail=f"{row['name']} (in_use={in_use})")
         action = 'OVERHEAD_PROJECT_ARCHIVE'
+    if crew_pid:
+        projects_module.on_crew_changed(db, crew_pid, actor_id=session.get('user_id'))
     db.commit()
     db.close()
     _overhead_log(action, id=pid, name=row['name'], in_use=in_use)
@@ -21460,6 +21597,7 @@ def api_overhead_project_stats():
         LEFT JOIN crew_members cm ON cm.id = r.scheduled_crew_member_id
         LEFT JOIN pay_rate_levels prl ON prl.id = cm.rate_level_id
     """).fetchall()
+    tags = _oh_pm_tags(db, [p['id'] for p in projects])
     db.close()
 
     def _empty_bucket():
@@ -21522,13 +21660,13 @@ def api_overhead_project_stats():
     for p in projects:
         pd = _normalize_row_dates(dict(p))
         bucket = by_pid.get(pd['id']) or _empty_bucket()
-        out.append({**pd, **_round_bucket(bucket)})
+        out.append({**pd, **_round_bucket(bucket), 'pm_project': tags.get(pd['id'])})
 
     # Also include un-projected lines (project_id=NULL) as a synthetic row
     if None in by_pid:
         out.append({
             'id': None, 'name': '(No project)', 'archived': 0,
-            **_round_bucket(by_pid[None]),
+            **_round_bucket(by_pid[None]), 'pm_project': None,
         })
 
     return jsonify({'from': date_from, 'to': date_to, 'projects': out})
@@ -21586,6 +21724,8 @@ def api_overhead_group_add():
     if not name:
         name = (proj['name'] if proj else (data.get('project_name') or '').strip()) or 'General'
 
+    # A group added to a project's crew bucket: project row first.
+    crew_pid = projects_module.crew_lock(db, overhead_project_id=project_id) if proj else None
     cur = db.execute("""
         INSERT INTO overhead_labor_groups
             (work_date, project_id, name, contact_name, contact_email, contact_phone,
@@ -21605,6 +21745,8 @@ def api_overhead_group_add():
     gid = cur.fetchone()['id']
     log_audit(db, 'OVERHEAD_GROUP_ADD', 'overhead_labor_group', gid,
               detail=f"{wd.isoformat()} · project={project_id} · {name}")
+    if crew_pid:
+        projects_module.on_crew_changed(db, crew_pid, actor_id=session.get('user_id'))
     db.commit()
     row = _fetch_overhead_group(db, gid)
     db.close()
@@ -21633,6 +21775,25 @@ def api_overhead_group_update(gid):
         if not row:
             return jsonify({'success': False, 'error': 'Not found.'}), 404
 
+        # Resolve the target project BEFORE anything is written, so the crew
+        # bucket(s) involved — the group's current one and the one it moves
+        # into — can be locked first, in project id order.
+        target = False                       # False = project link unchanged
+        if 'project_id' in data:
+            pid = data.get('project_id')
+            if pid in (None, '', 0):
+                target = None
+            else:
+                try:
+                    target = int(pid)
+                except (TypeError, ValueError):
+                    pass
+        elif 'project_name' in data:
+            nm = (data.get('project_name') or '').strip()
+            target = _find_or_create_project(db, nm) if nm else None
+        crew_pids = _oh_crew_lock(db, group_ids=[gid],
+                                  oh_project_ids=[target] if target else [])
+
         updates, params = [], []
         if 'work_date' in data:
             wd = _parse_iso_date(data.get('work_date'))
@@ -21646,23 +21807,10 @@ def api_overhead_group_update(gid):
                 (wd.isoformat(), gid)
             )
 
-        # Project linking — accept either an explicit id or a name (to upsert)
-        if 'project_id' in data:
-            pid = data.get('project_id')
-            if pid in (None, '', 0):
-                updates.append('project_id=%s'); params.append(None)
-            else:
-                try:
-                    updates.append('project_id=%s'); params.append(int(pid))
-                except (TypeError, ValueError):
-                    pass
-        elif 'project_name' in data:
-            nm = (data.get('project_name') or '').strip()
-            if nm:
-                new_pid = _find_or_create_project(db, nm)
-                updates.append('project_id=%s'); params.append(new_pid)
-            else:
-                updates.append('project_id=%s'); params.append(None)
+        # Project linking — accept either an explicit id or a name (to upsert),
+        # resolved above.
+        if target is not False:
+            updates.append('project_id=%s'); params.append(target)
 
         for key in ('name', 'contact_name', 'contact_email', 'contact_phone', 'project_notes'):
             if key in data:
@@ -21673,6 +21821,7 @@ def api_overhead_group_update(gid):
         params.append(gid)
         db.execute(f"UPDATE overhead_labor_groups SET {', '.join(updates)} WHERE id=%s", params)
         log_audit(db, 'OVERHEAD_GROUP_EDIT', 'overhead_labor_group', gid)
+        _oh_crew_changed(db, crew_pids)
         db.commit()
         refreshed = _fetch_overhead_group(db, gid)
     finally:
@@ -21692,10 +21841,13 @@ def api_overhead_group_delete(gid):
     if not row:
         db.close()
         return jsonify({'success': False, 'error': 'Not found.'}), 404
+    crew_pid = projects_module.crew_lock(db, overhead_group_id=gid)
     db.execute('DELETE FROM overhead_labor_requests WHERE group_id=%s', (gid,))
     db.execute('DELETE FROM overhead_labor_groups WHERE id=%s', (gid,))
     log_audit(db, 'OVERHEAD_GROUP_DELETE', 'overhead_labor_group', gid,
               detail=f"{row['work_date']} · {row['name']}")
+    if crew_pid:
+        projects_module.on_crew_changed(db, crew_pid, actor_id=session.get('user_id'))
     db.commit()
     db.close()
     _overhead_log('OVERHEAD_GROUP_DELETE', id=gid, date=row['work_date'], name=row['name'])
@@ -21717,6 +21869,7 @@ def api_overhead_request_add():
     if not grp:
         db.close()
         return jsonify({'success': False, 'error': 'Group not found.'}), 404
+    crew_pid = projects_module.crew_lock(db, overhead_group_id=grp['id'])
     cur = db.execute("""
         INSERT INTO overhead_labor_requests
             (group_id, work_date, position_id, in_time, out_time, break_start, break_end,
@@ -21739,6 +21892,8 @@ def api_overhead_request_add():
     rid = cur.fetchone()['id']
     log_audit(db, 'OVERHEAD_REQUEST_ADD', 'overhead_labor_request', rid,
               detail=f"group={gid}")
+    if crew_pid:
+        projects_module.on_crew_changed(db, crew_pid, line_id=rid, actor_id=session.get('user_id'))
     db.commit()
     row = _fetch_overhead_request(db, rid)
     db.close()
@@ -21771,6 +21926,17 @@ def api_overhead_request_update(rid):
             'error': 'Only labor schedulers can change the SCHED checkbox or assign technicians.',
         }), 403
 
+    # A line in a project's crew bucket: project row first, then the write.
+    crew_pid = projects_module.crew_lock(db, overhead_request_id=rid)
+    if crew_pid:
+        # Re-read under the lock: the project side may have edited or deleted
+        # this line while we waited for it.
+        row = db.execute('SELECT * FROM overhead_labor_requests WHERE id=%s', (rid,)).fetchone()
+        if not row:
+            db.close()
+            return jsonify({'success': False, 'error': 'Not found.'}), 404
+    sched_changed = False
+
     updates, params, detail_parts = [], [], []
     if 'position_id' in data:
         pid = data.get('position_id')
@@ -21793,6 +21959,7 @@ def api_overhead_request_update(rid):
     if 'is_scheduled' in data:
         updates.append('is_scheduled=%s'); params.append(1 if data.get('is_scheduled') else 0)
         detail_parts.append(f"sched={1 if data.get('is_scheduled') else 0}")
+        sched_changed |= (1 if data.get('is_scheduled') else 0) != (row['is_scheduled'] or 0)
     if 'is_training_shift' in data:
         updates.append('is_training_shift=%s'); params.append(1 if data.get('is_training_shift') else 0)
         detail_parts.append(f"training_shift={1 if data.get('is_training_shift') else 0}")
@@ -21807,6 +21974,7 @@ def api_overhead_request_update(rid):
         updates.append('scheduled_by=%s'); params.append(session['user_id'])
         updates.append('scheduled_at=CURRENT_TIMESTAMP')
         detail_parts.append(f'crew={cmid}')
+        sched_changed |= cmid != row['scheduled_crew_member_id']
 
         # Snapshot the crew member's current rate level so future rate edits
         # don't rewrite the cost history. Cleared when the scheduling is removed.
@@ -21832,6 +22000,10 @@ def api_overhead_request_update(rid):
     db.execute(f"UPDATE overhead_labor_requests SET {', '.join(updates)} WHERE id=%s", params)
     log_audit(db, 'OVERHEAD_REQUEST_EDIT', 'overhead_labor_request', rid,
               detail='; '.join(detail_parts))
+    if crew_pid:
+        projects_module.on_crew_changed(db, crew_pid, line_id=rid,
+                                        scheduled_changed=sched_changed,
+                                        actor_id=session.get('user_id'))
     db.commit()
     refreshed = _fetch_overhead_request(db, rid)
     db.close()
@@ -21851,8 +22023,12 @@ def api_overhead_request_delete(rid):
     if not row:
         db.close()
         return jsonify({'success': False, 'error': 'Not found.'}), 404
+    crew_pid = projects_module.crew_lock(db, overhead_request_id=rid)
     db.execute('DELETE FROM overhead_labor_requests WHERE id=%s', (rid,))
     log_audit(db, 'OVERHEAD_REQUEST_DELETE', 'overhead_labor_request', rid)
+    if crew_pid:
+        # The line is gone, so there is no creator to look up: a rev bump.
+        projects_module.on_crew_changed(db, crew_pid, actor_id=session.get('user_id'))
     db.commit()
     db.close()
     _overhead_log('OVERHEAD_REQUEST_DELETE', id=rid)
@@ -21938,11 +22114,14 @@ def _prune_template_requests(db, tid, *, today=None):
     if not to_delete:
         return 0
 
+    # Stamped lines can sit in a project's crew bucket: project rows first.
+    crew_pids = _oh_crew_lock(db, request_ids=to_delete)
     placeholders = ','.join(['%s'] * len(to_delete))
     db.execute(
         f'DELETE FROM overhead_labor_requests WHERE id IN ({placeholders})',
         to_delete,
     )
+    _oh_crew_changed(db, crew_pids)
     return len(to_delete)
 
 
@@ -22096,16 +22275,15 @@ def api_overhead_templates_generate():
     # the same project_id without a DB round-trip per day.
     project_id_cache = {}
 
+    # Auto-link each template's default group name to a project (creates one
+    # on first generate so lifetime stats roll up correctly). Resolved up
+    # front: a name can match a project's crew bucket, and a group is found
+    # by (date, name), so the run can land in a bucket. Every bucket it might
+    # write into is locked (project rows first, in id order) before the first
+    # write below.
     for t in templates:
-        wanted = _parse_dow_csv(t['days_of_week'])
-        if not wanted:
-            continue
-
-        t_start = _parse_iso_date(t['start_date']) if t['start_date'] else None
-        t_end   = _parse_iso_date(t['end_date'])   if t['end_date']   else None
-
-        # Auto-link the template's default group name to a project (creates one
-        # on first generate so lifetime stats roll up correctly).
+        if not _parse_dow_csv(t['days_of_week']):
+            continue                                # the loop below skips it too
         gname = t['default_group_name'] or 'Overhead'
         if gname not in project_id_cache:
             project_id_cache[gname] = _find_or_create_project(
@@ -22117,6 +22295,23 @@ def api_overhead_templates_generate():
                     'project_notes': t['default_project_notes'],
                 },
             )
+    crew_pids = []
+    if project_id_cache:
+        hit_groups = [r['id'] for r in db.execute(
+            'SELECT id FROM overhead_labor_groups WHERE work_date BETWEEN %s AND %s AND name = ANY(%s)',
+            (df.isoformat(), dt.isoformat(), list(project_id_cache))).fetchall()]
+        crew_pids = _oh_crew_lock(db, oh_project_ids=list(project_id_cache.values()),
+                                  group_ids=hit_groups)
+
+    for t in templates:
+        wanted = _parse_dow_csv(t['days_of_week'])
+        if not wanted:
+            continue
+
+        t_start = _parse_iso_date(t['start_date']) if t['start_date'] else None
+        t_end   = _parse_iso_date(t['end_date'])   if t['end_date']   else None
+
+        gname = t['default_group_name'] or 'Overhead'
         project_id = project_id_cache[gname]
 
         # Build an equality predicate for position_id that works on both engines
@@ -22208,6 +22403,7 @@ def api_overhead_templates_generate():
 
     log_audit(db, 'OVERHEAD_TEMPLATE_GENERATE', 'overhead_labor_template',
               detail=f"{df.isoformat()}→{dt.isoformat()} created={requests_created} groups={groups_created}")
+    _oh_crew_changed(db, crew_pids)
     db.commit()
     db.close()
     _overhead_log('OVERHEAD_GENERATE',
@@ -32205,6 +32401,7 @@ def reports_page():
                            positions=positions, techs=techs, shows=shows, adv_sections=adv_sections,
                            can_assets=_can_report_assets(), can_labor=_can_report_labor(),
                            can_piano=_can_report_piano(), can_sound=module_enabled('spot'),
+                           can_guest=module_enabled('guest_comments'),
                            can_weekly=ai_module.enabled(),
                            user=get_current_user())
 
@@ -33216,6 +33413,114 @@ def _span_minutes(a, b):
     return (y - x) % 1440
 
 
+
+@app.route('/api/reports/guest-comments')
+@reports_required
+def report_guest_comments():
+    """Guest survey comments (3.62.0) — the weekly technical read of the guest
+    experience survey, the report this replaced a hand process for.
+
+    Rows come ONLY from guest_comments_module (the import, the classification
+    and the show matching all live there); this view groups and totals them
+    and hands guest_survey.report_text() the result, so the table on screen,
+    the PDF and the "Copy for e-mail" block can never disagree.
+
+    `scope` = technical (default) | all; `area` = one technical area;
+    `sentiment` = positive | negative | mixed | neutral.
+
+    The shared date and venue filters apply to the COMMENT's own performance
+    date and venue — NOT to _report_shows() — because a comment that could not
+    be matched to a show must still be reported; that is most of the point of
+    the weekly report. A Performance Company filter or any drill filter can
+    only be answered through a matched show, so those (and only those) narrow
+    the set to _report_shows(). Any Reports user; 404 while the module is off.
+    """
+    if not module_enabled('guest_comments'):
+        abort(404)
+    d_from, d_to, venue, company = _report_filters()
+    scope = 'all' if (request.args.get('scope') or '').strip() == 'all' else 'technical'
+    area = (request.args.get('area') or '').strip()
+    if area not in guest_survey.CATEGORY_LABELS:
+        area = ''
+    sentiment = (request.args.get('sentiment') or '').strip()
+    if sentiment not in guest_survey.SENTIMENTS:
+        sentiment = ''
+
+    db = get_db()
+    try:
+        narrow = set(_report_shows(db)) if (company or any(_report_drill().values())) else None
+        rows = guest_comments_module.comments_for_report(
+            db, show_ids=narrow, d_from=d_from, d_to=d_to, venue=venue,
+            technical_only=(scope != 'all'))
+        if area:
+            rows = [c for c in rows if area in (c['categories'] or [])]
+        if sentiment:
+            rows = [c for c in rows if c['sentiment'] == sentiment]
+        names = {}
+        sids = sorted({c['show_id'] for c in rows if c['show_id']})
+        if sids:
+            names = {r['id']: (r['name'] or '') for r in db.execute(
+                'SELECT id, name FROM shows WHERE id = ANY(%s)', (sids,)).fetchall()}
+    finally:
+        db.close()
+
+    dates = [c['show_date'] for c in rows if c['show_date']]
+    span_from, span_to = (min(dates), max(dates)) if dates else (d_from, d_to)
+    totals = {'comments': len(rows), 'positive': 0, 'negative': 0, 'other': 0,
+              'technical': 0, 'shows': len({c['show_id'] for c in rows if c['show_id']}),
+              'venues': len({c['venue'] for c in rows if c['venue']}),
+              'unmatched': sum(1 for c in rows if not c['show_id'])}
+    areas, venues, by_show = {}, {}, {}
+    for c in rows:
+        bucket = c['sentiment'] if c['sentiment'] in ('positive', 'negative') else 'other'
+        totals[bucket] += 1
+        totals['technical'] += 1 if c['is_technical'] else 0
+        for key in (c['categories'] or []):
+            a = areas.setdefault(key, {'key': key, 'area': guest_survey.CATEGORY_LABELS.get(key, key),
+                                       'positive': 0, 'negative': 0, 'other': 0, 'total': 0})
+            a[bucket] += 1
+            a['total'] += 1
+        v = venues.setdefault(c['venue'] or 'Unknown venue',
+                              {'venue': c['venue'] or 'Unknown venue', 'total': 0,
+                               'positive': 0, 'negative': 0, 'other': 0, '_kw': {}})
+        v[bucket] += 1
+        v['total'] += 1
+        if c['sentiment'] == 'negative':
+            for kw in (c['keywords'] or []):
+                v['_kw'][kw] = v['_kw'].get(kw, 0) + 1
+        if c['show_id']:
+            sh = by_show.setdefault(c['show_id'], {
+                'show_id': c['show_id'], 'show': names.get(c['show_id']) or c['show'],
+                'date': c['date'], 'venue': c['venue'], 'total': 0,
+                'positive': 0, 'negative': 0, 'other': 0})
+            sh[bucket] += 1
+            sh['total'] += 1
+
+    for v in venues.values():
+        top = sorted(v.pop('_kw').items(), key=lambda kv: (-kv[1], kv[0]))[:6]
+        v['issues'] = ', '.join(f'{k} ({n})' for k, n in top)
+    order = {k: i for i, k in enumerate(guest_survey.CATEGORY_ORDER)}
+    title = 'Technical Survey Comments' if scope != 'all' else 'Guest Survey Comments'
+    return jsonify({
+        'range': {'from': span_from.isoformat() if span_from else '',
+                  'to': span_to.isoformat() if span_to else ''},
+        'scope': scope, 'area': area, 'sentiment': sentiment,
+        'totals': totals,
+        'by_area': sorted(areas.values(), key=lambda a: order.get(a['key'], 99)),
+        'by_venue': sorted(venues.values(), key=lambda v: (-v['total'], v['venue'])),
+        'by_show': sorted(by_show.values(), key=lambda s: (s['date'] or '', s['show'])),
+        'rows': [{'date': c['date'], 'venue': c['venue'],
+                  'show': names.get(c['show_id']) or c['show'],
+                  'show_id': c['show_id'] or 0, 'question': c['field_label'],
+                  'sentiment': c['sentiment'],
+                  'areas': ', '.join(c['areas']), 'keywords': ', '.join(c['keywords']),
+                  'matched': 'Yes' if c['show_id'] else 'No', 'text': c['text']}
+                 for c in rows],
+        'subject': guest_survey.subject_line(span_from, span_to, title),
+        'email_text': guest_survey.report_text(rows, span_from, span_to, title),
+    })
+
+
 _REPORT_LINE_CAP = 5000
 
 
@@ -33592,6 +33897,25 @@ _RPT_PDF = {
                                        ('max_at', 'Peak at', 't'), ('l10', 'L10', 'h'),
                                        ('l50', 'L50', 'h'), ('l90', 'L90', 'h'),
                                        ('over', 'Leq ≥ limit', 'b')])]),
+    'guest': ('Guest comments', 'report_guest_comments', [
+        ('Comments', 'totals.comments', 'i'), ('Positive', 'totals.positive', 'i'),
+        ('Negative', 'totals.negative', 'i'), ('Mixed / neutral', 'totals.other', 'i'),
+        ('Shows', 'totals.shows', 'i'), ('Venues', 'totals.venues', 'i'),
+        ('Not matched to a show', 'totals.unmatched', 'i')], [
+        ('By technical area', 'by_area', [('area', 'Area', 't'), ('positive', 'Positive', 'i'),
+                                          ('negative', 'Negative', 'i'),
+                                          ('other', 'Mixed / neutral', 'i'),
+                                          ('total', 'Total', 'i')]),
+        ('By venue', 'by_venue', [('venue', 'Venue', 't'), ('total', 'Comments', 'i'),
+                                  ('positive', 'Positive', 'i'), ('negative', 'Negative', 'i'),
+                                  ('issues', 'Recurring issues', 't')]),
+        ('By show', 'by_show', [('date', 'Date', 't'), ('show', 'Show', 't'),
+                                ('venue', 'Venue', 't'), ('total', 'Comments', 'i'),
+                                ('positive', 'Positive', 'i'), ('negative', 'Negative', 'i')]),
+        ('Every comment', 'rows', [('date', 'Date', 't'), ('venue', 'Venue', 't'),
+                                   ('show', 'Show', 't'), ('question', 'Question', 't'),
+                                   ('sentiment', 'Sentiment', 't'), ('areas', 'Area', 't'),
+                                   ('keywords', 'Keywords', 't'), ('text', 'Comment', 't')])]),
     'rentals': ('Rental lines', 'asset_reports_data', [
         ('Revenue', 'total_revenue', 'm'), ('Line items', 'count', 'i')], [
         ('Rental lines', 'rows', [('show_name', 'Show', 't'), ('show_date', 'Date', 't'),
@@ -33734,6 +34058,13 @@ def _rpt_filter_summary(db):
             out.append('Compared by: ' + (dict(_RPT_SOUND_GROUPS).get(g) or 'Sensor'))
         if a.get('monitors'):
             out.append(f"Sensors: {len(_report_id_list('monitors'))} picked")
+    if a.get('report') == 'guest':
+        out.append('Every guest comment' if a.get('scope') == 'all'
+                   else 'Technical comments only')
+        if a.get('area') in guest_survey.CATEGORY_LABELS:
+            out.append('Area: ' + guest_survey.CATEGORY_LABELS[a.get('area')])
+        if a.get('sentiment') in guest_survey.SENTIMENTS:
+            out.append('Sentiment: ' + a.get('sentiment').title())
     return out or ['All shows (no filters)']
 
 
@@ -33836,13 +34167,15 @@ def report_render():
 # A view is DATA about which filters to apply — opening it runs the normal
 # report endpoints under the OPENER's own permissions, never the saver's.
 _SAVED_RPT_TABS = ('overview', 'advance', 'groups', 'assets', 'items', 'rentals', 'labor',
-                   'lines', 'breaks', 'variance', 'piano', 'sound')     # each is an _RPT_PDF key
+                   'lines', 'breaks', 'variance', 'piano', 'sound',
+                   'guest')                                            # each is an _RPT_PDF key
 _SAVED_RPT_PRESETS = ('month', 'year', '12m', 'next12', 'all')
 # Every query parameter a report tab reads. Anything else is dropped.
 _SAVED_RPT_PARAMS = ('from', 'to', 'venue', 'company', 'show', 'has_type', 'has_category',
                      'position', 'tech', 'type_ids', 'unit_ids', 'types', 'types_mode',
                      'field', 'answer', 'q', 'include', 'asset_category_id', 'asset_type_id',
-                     'min_diff', 'group', 'monitors', 'limit', 'peak_limit')
+                     'min_diff', 'group', 'monitors', 'limit', 'peak_limit',
+                     'scope', 'area', 'sentiment')
 _SAVED_RPT_MAX_PER_USER = 100
 _SAVED_RPT_NAME_MAX = 80
 _SAVED_RPT_VALUE_MAX = 600
@@ -34796,6 +35129,344 @@ def _pm_show_figures(db, show_ids):
     return {'can': can, 'shows': [shows[i] for i in ids], 'totals': totals}
 
 
+# ─── Project crew (3.66.0) — the Projects module's window on overhead labor ──
+# Injected into projects_module.register below. The module locks the project
+# row (ctx lock=True) BEFORE calling any writer here, validates the task and
+# passes its title; these helpers never read pm_ tables to resolve a write.
+# A project's crew = the overhead_labor_requests under its bucket (the
+# overhead_projects row with pm_project_id = the project): the SAME rows the
+# scheduler works in Overhead & Project Crew and the Labor Scheduler. Hours
+# and $ come only from _annotate_request_metrics (overhead's engine: pay rate,
+# no OT); times only through _labor_times. Nothing here audits, syslogs or
+# commits — the module writes pm_activity, syslogs ids and commits.
+
+_PM_CREW_NAME_MAX = 120
+_PM_CREW_TEXT_MAX = {'requested_name': 120, 'notes': 2000}
+_PM_CREW_TIME_KEYS = ('in_time', 'break_start', 'break_end', 'out_time')
+
+# Every line under a project's bucket. A group's pm_task_id counts only while
+# it is a live task of THAT project (a deleted task leaves a stale id).
+_PM_CREW_SELECT = """
+    SELECT r.*, g.pm_task_id, t.id AS live_task_id,
+           jp.name AS position_name,
+           cm.name AS scheduled_crew_name,
+           prl.hourly_rate AS scheduled_level_rate,
+           COALESCE(NULLIF(TRIM(u.display_name), ''), u.username, '') AS created_by_name
+    FROM overhead_labor_requests r
+    JOIN overhead_labor_groups g ON g.id = r.group_id
+    JOIN overhead_projects op ON op.id = g.project_id
+    LEFT JOIN pm_tasks t ON t.id = g.pm_task_id AND t.project_id = op.pm_project_id
+                        AND t.deleted_at IS NULL
+    LEFT JOIN job_positions jp ON jp.id = r.position_id
+    LEFT JOIN crew_members cm ON cm.id = r.scheduled_crew_member_id
+    LEFT JOIN pay_rate_levels prl ON prl.id = cm.rate_level_id
+    LEFT JOIN users u ON u.id = r.created_by
+    WHERE op.pm_project_id = %s
+"""
+
+
+def _pm_crew_is_scheduled(r):
+    # The scheduler's checkbox OR a technician on the line: either way the
+    # line is the scheduler's now, and the project may no longer change it.
+    return bool(r['is_scheduled']) or r['scheduled_crew_member_id'] is not None
+
+
+def _pm_crew_line(r, with_dollars):
+    """One LINE (contract shape). Money only when with_dollars AND there is a
+    technician to take a rate from — an unscheduled line has hours only."""
+    d = _annotate_request_metrics(dict(r))
+    cmid = r['scheduled_crew_member_id']
+    planned = bool(r['in_time'] and r['out_time'])
+    worked = bool(r['actual_in_time'] and r['actual_out_time'])
+    rated = with_dollars and cmid is not None and (
+        r['pay_rate_snapshot'] is not None or r['scheduled_level_rate'] is not None)
+    wd = _as_date(r['work_date'])
+    return {
+        'id': r['id'], 'group_id': r['group_id'],
+        'work_date': wd.isoformat() if wd else '',
+        'task_id': r['live_task_id'],
+        'position_id': r['position_id'], 'position': r['position_name'] or '',
+        'in_time': r['in_time'] or '', 'out_time': r['out_time'] or '',
+        'break_start': r['break_start'] or '', 'break_end': r['break_end'] or '',
+        # The project side never writes a second lunch, but a scheduler can
+        # type one in Overhead & Project Crew and the hours above already net
+        # it out — leaving it off made the shown times disagree with the total.
+        'break2_start': r.get('break2_start') or '', 'break2_end': r.get('break2_end') or '',
+        'requested_name': r['requested_name'] or '', 'notes': r['notes'] or '',
+        'is_scheduled': _pm_crew_is_scheduled(r),
+        'crew_member_id': cmid, 'crew_member': r['scheduled_crew_name'] or '',
+        'hours': round(d['hours_planned'], 2) if planned else None,
+        'cost': d['cost_planned'] if (rated and planned) else None,
+        'actual_in': r['actual_in_time'] or '', 'actual_out': r['actual_out_time'] or '',
+        'actual_hours': round(d['hours_actual'], 2) if worked else None,
+        'actual_cost': d['cost_actual'] if (rated and worked) else None,
+        'created_by': r['created_by'], 'created_by_name': r['created_by_name'] or '',
+    }
+
+
+def _pm_crew_bucket(db, pid):
+    r = db.execute('SELECT id, name, archived FROM overhead_projects WHERE pm_project_id = %s',
+                   (int(pid),)).fetchone()
+    return {'id': r['id'], 'name': r['name'], 'archived': bool(r['archived'])} if r else None
+
+
+def _pm_crew_bucket_candidates(db):
+    """Overhead projects a project may adopt as its bucket: live and not
+    already some project's bucket."""
+    return [{'id': r['id'], 'name': r['name']} for r in db.execute(
+        'SELECT id, name FROM overhead_projects '
+        'WHERE COALESCE(archived, 0) = 0 AND pm_project_id IS NULL '
+        'ORDER BY sort_order, LOWER(name), id').fetchall()]
+
+
+def _pm_crew_bucket_name(name):
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError('Give the crew bucket a name.')
+    name = ' '.join(name.split())
+    if len(name) > _PM_CREW_NAME_MAX:
+        raise ValueError(f'The crew bucket name can be at most {_PM_CREW_NAME_MAX} characters.')
+    return name
+
+
+def _pm_crew_bucket_create(db, pid, name, uid):
+    """A NEW overhead project as this project's bucket. Never adopts an
+    existing one by name (_find_or_create_project would): overhead names are
+    global, and a project must never silently take over someone's ordinary
+    overhead work. Linking an existing one is crew_bucket_link, on purpose."""
+    name = _pm_crew_bucket_name(name)
+    if _pm_crew_bucket(db, pid):
+        raise ValueError('This project already has a crew bucket.')
+    if db.execute('SELECT 1 FROM overhead_projects WHERE LOWER(name) = LOWER(%s)',
+                  (name,)).fetchone():
+        raise ValueError('An overhead project with that name already exists. '
+                         'Choose another name, or use the existing one.')
+    try:
+        return db.execute("""
+            INSERT INTO overhead_projects (name, archived, sort_order, created_by, pm_project_id)
+            VALUES (%s, 0, %s, %s, %s) RETURNING id
+        """, (name, _max_sort_order(db, 'overhead_projects'), uid, int(pid))).fetchone()['id']
+    except DBIntegrityError:
+        # The same name (or a bucket for this project) committed in between.
+        raise ValueError('An overhead project with that name already exists. '
+                         'Choose another name, or use the existing one.')
+
+
+def _pm_crew_bucket_link(db, pid, oh_id, uid):
+    try:
+        oh_id = int(oh_id)
+    except (TypeError, ValueError):
+        raise ValueError('Pick an overhead project.')
+    if _pm_crew_bucket(db, pid):
+        raise ValueError('This project already has a crew bucket.')
+    r = db.execute('SELECT id, archived, pm_project_id FROM overhead_projects WHERE id = %s '
+                   'FOR UPDATE', (oh_id,)).fetchone()
+    if not r:
+        raise ValueError('That overhead project no longer exists.')
+    if r['pm_project_id'] is not None:
+        raise ValueError('That overhead project is already the crew bucket of another project.')
+    if r['archived']:
+        raise ValueError('That overhead project is archived.')
+    try:
+        db.execute('UPDATE overhead_projects SET pm_project_id = %s WHERE id = %s',
+                   (int(pid), oh_id))
+    except DBIntegrityError:
+        raise ValueError('This project already has a crew bucket.')
+
+
+def _pm_crew_unlink(db, pid):
+    # The bucket and every shift stay: they are technicians' work history.
+    db.execute('UPDATE overhead_projects SET pm_project_id = NULL WHERE pm_project_id = %s',
+               (int(pid),))
+
+
+def _pm_crew_lines(db, pid, with_dollars):
+    return [_pm_crew_line(r, bool(with_dollars)) for r in db.execute(
+        _PM_CREW_SELECT + ' ORDER BY r.work_date, g.sort_order, g.id, r.sort_order, r.id',
+        (int(pid),)).fetchall()]
+
+
+def _pm_crew_figures(db, pid, with_dollars):
+    """Totals over crew_lines — the same per-line numbers, never re-derived."""
+    lines = _pm_crew_lines(db, pid, with_dollars)
+    def _sum(key, only_scheduled=False):
+        return round(sum(l[key] or 0 for l in lines
+                         if not only_scheduled or l['is_scheduled']), 2)
+    return {
+        'requested_hours': _sum('hours'),
+        'scheduled_hours': _sum('hours', True),
+        'worked_hours': _sum('actual_hours'),
+        'committed': _sum('cost', True) if with_dollars else None,
+        'actual': _sum('actual_cost') if with_dollars else None,
+    }
+
+
+def _pm_crew_positions(db):
+    return [{'id': r['id'], 'name': r['name']} for r in db.execute(
+        'SELECT id, name FROM job_positions ORDER BY sort_order, id').fetchall()]
+
+
+def _pm_crew_fields(db, fields, partial):
+    """Column values from a crew `fields` dict; only the keys present when
+    `partial`. Raises ValueError with a plain message, never truncates."""
+    if not isinstance(fields, dict):
+        raise ValueError('Nothing to save.')
+    has = (lambda k: k in fields) if partial else (lambda k: True)
+    out = {}
+    if has('work_date'):
+        v = fields.get('work_date')
+        wd = v if isinstance(v, date) else (_parse_iso_date(v) if isinstance(v, str) else None)
+        if not wd:
+            raise ValueError('Pick a work date.')
+        out['work_date'] = wd.isoformat()
+    if has('position_id'):
+        v = fields.get('position_id')
+        if v in (None, ''):
+            out['position_id'] = None
+        else:
+            try:
+                v = int(v)
+            except (TypeError, ValueError):
+                raise ValueError('Pick a position.')
+            if not db.execute('SELECT 1 FROM job_positions WHERE id = %s', (v,)).fetchone():
+                raise ValueError('That position no longer exists.')
+            out['position_id'] = v
+    times, err = _labor_times({k: fields.get(k) for k in _PM_CREW_TIME_KEYS if has(k)})
+    if err:
+        raise ValueError(err)
+    out.update(times)
+    for k, cap in _PM_CREW_TEXT_MAX.items():
+        if has(k):
+            v = fields.get(k)
+            if v is None:
+                v = ''
+            if not isinstance(v, str):
+                raise ValueError('Text fields must be text.')
+            v = v.strip()
+            if len(v) > cap:
+                label = 'Requested name' if k == 'requested_name' else 'Notes'
+                raise ValueError(f'{label} can be at most {cap} characters.')
+            out[k] = v
+    return out
+
+
+def _pm_crew_task(fields):
+    """(task_id | None, group name) — the module validated the task already."""
+    tid = fields.get('task_id')
+    try:
+        tid = int(tid) if tid not in (None, '', 0) else None
+    except (TypeError, ValueError):
+        raise ValueError('That task is not on this project.')
+    title = ' '.join(str(fields.get('task_title') or '').split())
+    return tid, ((title if tid else '') or 'General')
+
+
+def _pm_crew_group(db, bucket_id, work_date, task_id, name, uid):
+    """The bucket's group for (date, task) — found, else created. Ties go to
+    the oldest (a scheduler may have made a twin; both are read the same)."""
+    g = db.execute(
+        'SELECT id FROM overhead_labor_groups WHERE project_id = %s AND work_date = %s '
+        'AND pm_task_id IS NOT DISTINCT FROM %s ORDER BY id LIMIT 1',
+        (bucket_id, work_date, task_id)).fetchone()
+    if g:
+        return g['id']
+    return db.execute("""
+        INSERT INTO overhead_labor_groups
+            (work_date, project_id, name, contact_name, contact_email, contact_phone,
+             project_notes, sort_order, created_by, pm_task_id)
+        VALUES (%s, %s, %s, '', '', '', '', %s, %s, %s) RETURNING id
+    """, (work_date, bucket_id, name,
+          _max_sort_order(db, 'overhead_labor_groups', 'work_date=%s', (work_date,)),
+          uid, task_id)).fetchone()['id']
+
+
+def _pm_crew_drop_empty_group(db, gid):
+    # A group the project side emptied goes too — unless someone typed notes
+    # or a contact into it (the scheduler's, not ours to throw away).
+    db.execute("""
+        DELETE FROM overhead_labor_groups g
+         WHERE g.id = %s
+           AND NOT EXISTS (SELECT 1 FROM overhead_labor_requests r WHERE r.group_id = g.id)
+           AND COALESCE(g.project_notes, '') = '' AND COALESCE(g.contact_name, '') = ''
+           AND COALESCE(g.contact_email, '') = '' AND COALESCE(g.contact_phone, '') = ''
+    """, (gid,))
+
+
+def _pm_crew_add(db, pid, fields, uid):
+    bucket = _pm_crew_bucket(db, pid)
+    if not bucket:
+        raise ValueError('Set up a crew bucket first.')
+    if bucket['archived']:
+        raise ValueError('The crew bucket is archived in Overhead & Project Crew — '
+                         'ask a scheduler to restore it.')
+    f = _pm_crew_fields(db, fields, partial=False)
+    task_id, gname = _pm_crew_task(fields)
+    gid = _pm_crew_group(db, bucket['id'], f['work_date'], task_id, gname, uid)
+    return db.execute("""
+        INSERT INTO overhead_labor_requests
+            (group_id, work_date, position_id, in_time, out_time, break_start, break_end,
+             break2_start, break2_end, requested_name, notes, sort_order, created_by)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, '', '', %s, %s, %s, %s) RETURNING id
+    """, (gid, f['work_date'], f['position_id'], f['in_time'], f['out_time'],
+          f['break_start'], f['break_end'], f['requested_name'], f['notes'],
+          _max_sort_order(db, 'overhead_labor_requests', 'group_id=%s', (gid,)),
+          uid)).fetchone()['id']
+
+
+def _pm_crew_row(db, pid, line_id):
+    try:
+        line_id = int(line_id)
+    except (TypeError, ValueError):
+        return None
+    return db.execute("""
+        SELECT r.*, g.pm_task_id, g.project_id AS bucket_id, g.name AS group_name,
+               g.work_date AS group_date
+          FROM overhead_labor_requests r
+          JOIN overhead_labor_groups g ON g.id = r.group_id
+          JOIN overhead_projects op ON op.id = g.project_id
+         WHERE r.id = %s AND op.pm_project_id = %s
+           FOR UPDATE OF r
+    """, (line_id, int(pid))).fetchone()
+
+
+def _pm_crew_update(db, pid, line_id, fields, uid):
+    """Partial: only the keys in `fields`. A date / task change moves the line
+    to that (date, task) group of the bucket."""
+    r = _pm_crew_row(db, pid, line_id)
+    if not r:
+        return 'missing'
+    if _pm_crew_is_scheduled(r):
+        return 'scheduled'
+    f = _pm_crew_fields(db, fields, partial=True)
+    cur_wd = _as_date(r['work_date']).isoformat()
+    new_wd = f.get('work_date', cur_wd)
+    if 'task_id' in fields:
+        task_id, gname = _pm_crew_task(fields)
+    else:
+        task_id, gname = r['pm_task_id'], (r['group_name'] if r['pm_task_id'] else 'General')
+    old_gid = r['group_id']
+    if new_wd != cur_wd or task_id != r['pm_task_id']:
+        f['group_id'] = _pm_crew_group(db, r['bucket_id'], new_wd, task_id, gname, uid)
+        f['work_date'] = new_wd
+    if f:
+        cols = sorted(f)
+        db.execute('UPDATE overhead_labor_requests SET ' + ', '.join(f'{c} = %s' for c in cols) +
+                   ' WHERE id = %s', tuple(f[c] for c in cols) + (r['id'],))
+    if f.get('group_id', old_gid) != old_gid:
+        _pm_crew_drop_empty_group(db, old_gid)
+    return 'ok'
+
+
+def _pm_crew_delete(db, pid, line_id, uid):
+    r = _pm_crew_row(db, pid, line_id)
+    if not r:
+        return 'missing'
+    if _pm_crew_is_scheduled(r):
+        return 'scheduled'
+    db.execute('DELETE FROM overhead_labor_requests WHERE id = %s', (r['id'],))
+    _pm_crew_drop_empty_group(db, r['group_id'])
+    return 'ok'
+
+
 projects_module.register(
     app,
     get_db=get_db,
@@ -34824,6 +35495,18 @@ projects_module.register(
     can_create_show=_pm_can_create_show,
     show_bars=_pm_show_bars,
     show_figures=_pm_show_figures,
+    crew_bucket=_pm_crew_bucket,
+    crew_bucket_candidates=_pm_crew_bucket_candidates,
+    crew_bucket_create=_pm_crew_bucket_create,
+    crew_bucket_link=_pm_crew_bucket_link,
+    crew_unlink=_pm_crew_unlink,
+    crew_lines=_pm_crew_lines,
+    crew_add=_pm_crew_add,
+    crew_update=_pm_crew_update,
+    crew_delete=_pm_crew_delete,
+    crew_figures=_pm_crew_figures,
+    crew_positions=_pm_crew_positions,
+    can_report_labor=_can_report_labor,
 )
 
 find_module.register(
@@ -34867,6 +35550,35 @@ spot_module.register(
     get_distinct_venues=_get_distinct_venues,
     store_show_attachment=_store_show_attachment,
     archive_show_attachment=_archive_show_attachment,
+    test_mode=TEST_MODE,
+)
+
+
+# ─── Guest survey comments (sandboxed) ────────────────────────────────────────
+# The weekly Qualtrics guest-survey export: an admin uploads the CSV on
+# /settings/guest-comments, every comment is stored once (keyed by the
+# response id, because consecutive weekly pulls overlap), classified as
+# technical or not and matched to the show the guest attended. All of it lives
+# in guest_comments_module.py + guest_survey.py (pure) + templates/
+# guest_comments.html behind this one call, plus three readers: the Post Show
+# tab's read-only section, /api/reports/guest-comments and the AI weekly
+# summary. It owns guest_comments / guest_survey_imports / guest_venue_map and
+# writes to no main-app table. Respondent names, e-mail addresses, IPs and geo
+# are never read out of the export — see guest_survey.PII_HEADERS.
+
+guest_comments_module.register(
+    app,
+    get_db=get_db,
+    get_current_user=get_current_user,
+    login_required=login_required,
+    admin_required=admin_required,
+    can_access_show=can_access_show,
+    module_enabled=module_enabled,
+    log_audit=log_audit,
+    syslog_logger=syslog_logger,
+    db_adapter=db_adapter,
+    get_distinct_venues=_get_distinct_venues,
+    notify_users=notify_users,
     test_mode=TEST_MODE,
 )
 

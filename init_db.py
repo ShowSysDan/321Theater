@@ -1165,6 +1165,13 @@ CREATE TABLE IF NOT EXISTS overhead_projects (
     color         TEXT DEFAULT '',
     archived      INTEGER DEFAULT 0,
     sort_order    INTEGER DEFAULT 0,
+    -- The Projects-module project this overhead project is the crew bucket
+    -- for (3.66.0), or NULL for ordinary overhead work. One project, one
+    -- bucket. A plain INTEGER, not an FK: pm_projects is created much later
+    -- in this script and a forward reference fails on PostgreSQL. Deleting the
+    -- project nulls this (projects_module) and keeps the bucket - its shifts
+    -- are technicians' work history, which is never destroyed.
+    pm_project_id INTEGER,
     created_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -1179,6 +1186,10 @@ CREATE TABLE IF NOT EXISTS overhead_labor_groups (
     contact_phone TEXT DEFAULT '',
     project_notes TEXT DEFAULT '',
     sort_order    INTEGER DEFAULT 0,
+    -- Optional: the project task this crew is for (3.66.0). Plain INTEGER for
+    -- the same forward-reference reason; a task deleted later leaves a stale
+    -- id, which every reader tolerates (it LEFT JOINs live tasks only).
+    pm_task_id    INTEGER,
     created_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -1436,6 +1447,101 @@ CREATE TABLE IF NOT EXISTS spot_captures (
 );
 
 CREATE INDEX IF NOT EXISTS idx_spot_captures_show ON spot_captures(show_id);
+
+-- ── Guest survey comments (SANDBOXED — see guest_comments_module.py) ──────────
+
+-- One row per upload of the weekly Qualtrics "Guest Experience Dashboard"
+-- export (guest_comments_module.py, 3.62.0). Counts only — never comment
+-- text — so the history panel can say what a file brought in and Delete can
+-- undo a wrong file. parser_version stamps guest_survey.VERSION, so a row
+-- imported by an older classifier is recognisable.
+CREATE TABLE IF NOT EXISTS guest_survey_imports (
+    id SERIAL PRIMARY KEY,
+    filename TEXT DEFAULT '',
+    imported_by INTEGER,
+    imported_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    parser_version INTEGER DEFAULT 0,
+    rows_read INTEGER DEFAULT 0,
+    comments_found INTEGER DEFAULT 0,
+    comments_new INTEGER DEFAULT 0,
+    comments_duplicate INTEGER DEFAULT 0,
+    technical_new INTEGER DEFAULT 0,
+    matched_new INTEGER DEFAULT 0,
+    date_from DATE,
+    date_to DATE,
+    note TEXT DEFAULT ''
+);
+
+-- One row per free-text survey answer. The weekly pulls overlap, so
+-- (response_id, field_key) is the dedup key: a re-uploaded week inserts
+-- nothing and NEVER overwrites, which is what lets a hand-made show
+-- assignment survive the next import. is_technical / sentiment / categories
+-- / keywords are guest_survey.py's classification of comment_text, with
+-- categories and keywords comma-joined (both come from a fixed vocabulary,
+-- so no escaping is needed). venue_raw / show_raw / show_date / show_time
+-- are the survey's own strings, kept as given so an unmatched comment can be
+-- matched again later by hand or by a re-run.
+--
+-- show_id is ON DELETE SET NULL, not CASCADE, on purpose: deleting a show
+-- must not destroy what guests told us — the comment simply becomes
+-- unmatched again and can be reassigned. So guest_comments is NOT in
+-- app.py's _SHOW_PURGE_TABLES, and a merge MOVES its rows to the keeper
+-- (_SHOW_MERGE_MOVE_TABLES) rather than letting them go.
+CREATE TABLE IF NOT EXISTS guest_comments (
+    id SERIAL PRIMARY KEY,
+    import_id INTEGER REFERENCES guest_survey_imports(id) ON DELETE SET NULL,
+    response_id TEXT NOT NULL,
+    field_key TEXT NOT NULL,
+    comment_text TEXT DEFAULT '',
+    venue_raw TEXT DEFAULT '',
+    show_raw TEXT DEFAULT '',
+    show_date DATE,
+    show_time TEXT DEFAULT '',
+    recorded_at TIMESTAMP,
+    source_sentiment TEXT DEFAULT '',
+    sentiment TEXT DEFAULT '',
+    is_technical INTEGER DEFAULT 0,
+    categories TEXT DEFAULT '',
+    keywords TEXT DEFAULT '',
+    show_id INTEGER REFERENCES shows(id) ON DELETE SET NULL,
+    match_method TEXT DEFAULT '',
+    match_note TEXT DEFAULT '',
+    is_hidden INTEGER DEFAULT 0,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    -- 3.63.0, the AI review pass. ai_technical IS NULL means no model has
+    -- read this comment, and that one fact is the whole safety story: every
+    -- reader tests COALESCE(ai_technical, is_technical), so AI switched off,
+    -- unreachable or never run is byte-for-byte the keyword behaviour, and
+    -- "undo all AI" is one UPDATE that NULLs these six columns. The keyword
+    -- verdict in is_technical / categories is NEVER overwritten -- the two
+    -- opinions sit side by side, which is also what lets the settings page
+    -- show what the model changed its mind about. ai_areas holds category
+    -- KEYS, comma-joined like `categories`; ai_note is the model's one line
+    -- of reasoning (shown to an admin, never e-mailed or logged);
+    -- ai_prompt_version stamps ai_module.PROMPT_VERSION so a prompt change
+    -- can re-read what an older prompt judged. Listed last so a fresh
+    -- install and an upgraded database keep the same column order.
+    ai_technical INTEGER,
+    ai_areas TEXT DEFAULT '',
+    ai_note TEXT DEFAULT '',
+    ai_model TEXT DEFAULT '',
+    ai_prompt_version INTEGER,
+    ai_at TIMESTAMP
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_guest_comments_response ON guest_comments(response_id, field_key);
+CREATE INDEX IF NOT EXISTS idx_guest_comments_show ON guest_comments(show_id);
+CREATE INDEX IF NOT EXISTS idx_guest_comments_date ON guest_comments(show_date);
+
+-- Survey venue string (the venue_key() form — lowercased, whitespace
+-- collapsed) to the app's own venue name. is_ignored = 1 drops every comment
+-- from that venue at import time, which is how rows for things that are not
+-- a venue at all (EVENT PARKING) are kept out of the data.
+CREATE TABLE IF NOT EXISTS guest_venue_map (
+    survey_venue TEXT PRIMARY KEY,
+    venue_name TEXT DEFAULT '',
+    is_ignored INTEGER DEFAULT 0
+);
 
 -- ── Asset Manager ─────────────────────────────────────────────────────────────
 
@@ -2094,6 +2200,10 @@ CREATE TABLE IF NOT EXISTS pm_tasks (
     start_date   DATE,
     due_date     DATE,
     is_milestone INTEGER DEFAULT 0,
+    -- A key moment INSIDE start_date..due_date, drawn as a diamond on the bar
+    -- (3.64.0). Independent of is_milestone, which means the whole task IS
+    -- the key date and has no span to mark.
+    milestone_date DATE,
     sort_order   INTEGER DEFAULT 0,
     show_id      INTEGER REFERENCES shows(id) ON DELETE SET NULL,
     contact_id   INTEGER REFERENCES pm_contacts(id) ON DELETE SET NULL,
@@ -2132,12 +2242,21 @@ CREATE TABLE IF NOT EXISTS pm_task_alerts (
     PRIMARY KEY (task_id, kind, ref)
 );
 
--- task_id NULL = the project's discussion. Comments outlive their author
--- (SET NULL + author_name), as show comments do.
+-- task_id AND file_id both NULL = the project's discussion. Comments outlive
+-- their author (SET NULL + author_name), as show comments do.
+-- file_id is a plain INTEGER, not an FK: pm_files is created LATER in this
+-- script and a forward reference fails on PostgreSQL (the same reason
+-- overhead_labor_requests.template_id is bare). It also keeps a fresh
+-- install and an upgraded database column-for-column identical, since the
+-- migration below can only add a plain column. pm_file_purge therefore
+-- deletes a file's comments itself - which is what we want anyway: purging
+-- destroys the bytes, and SET NULL would be actively wrong, because 'no
+-- task, no file' is how a project-level discussion post is recognised.
 CREATE TABLE IF NOT EXISTS pm_comments (
     id          SERIAL PRIMARY KEY,
     project_id  INTEGER NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
     task_id     INTEGER REFERENCES pm_tasks(id) ON DELETE CASCADE,
+    file_id     INTEGER,
     user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
     author_name TEXT DEFAULT '',
     body        TEXT NOT NULL,
@@ -2148,6 +2267,19 @@ CREATE TABLE IF NOT EXISTS pm_comments (
 );
 CREATE INDEX IF NOT EXISTS idx_pm_comments_project ON pm_comments(project_id);
 CREATE INDEX IF NOT EXISTS idx_pm_comments_task ON pm_comments(task_id);
+
+-- A task group's colour on the Timeline, and ONLY when someone overrode it:
+-- groups are free text on pm_tasks.group_name, so a group with no row here
+-- still gets its stable auto-colour from the palette. No row = no opinion.
+CREATE TABLE IF NOT EXISTS pm_task_groups (
+    id         SERIAL PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    color      TEXT DEFAULT '',
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pm_task_groups_name ON pm_task_groups(project_id, name);
 
 -- The project's own history (the app's audit_log is admin-readable, so
 -- project writes never go there). detail is a server-built sentence
@@ -2482,6 +2614,21 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
     """ALTER TABLE … ADD COLUMN IF NOT EXISTS (and friends) for columns added
     after a table first shipped. Fully idempotent. Returns the count applied."""
     app_alters = [
+        # Projects (3.64.0). pm_ tables shipped whole until now, so these are
+        # the module's first column migrations; a 3.63.x database needs them.
+        f'ALTER TABLE "{app_schema}".pm_comments ADD COLUMN IF NOT EXISTS file_id INTEGER',
+        # Indexes on a MIGRATED column live here, after the ADD COLUMN, never in
+        # PG_SCHEMA: PG_SCHEMA runs first, so on an upgraded database its
+        # CREATE INDEX met a column that did not exist yet and printed
+        # 'PostgreSQL init failed' on the first start after deploying 3.63.2.
+        f'CREATE INDEX IF NOT EXISTS idx_pm_comments_file ON "{app_schema}".pm_comments(file_id)',
+        f'ALTER TABLE "{app_schema}".pm_tasks ADD COLUMN IF NOT EXISTS milestone_date DATE',
+        # Project crew via Overhead & Project Crew (3.66.0).
+        f'ALTER TABLE "{app_schema}".overhead_projects ADD COLUMN IF NOT EXISTS pm_project_id INTEGER',
+        f'CREATE UNIQUE INDEX IF NOT EXISTS idx_oh_projects_pm ON "{app_schema}".overhead_projects(pm_project_id) '
+        f'WHERE pm_project_id IS NOT NULL',
+        f'ALTER TABLE "{app_schema}".overhead_labor_groups ADD COLUMN IF NOT EXISTS pm_task_id INTEGER',
+        f'CREATE INDEX IF NOT EXISTS idx_oh_groups_pm_task ON "{app_schema}".overhead_labor_groups(pm_task_id)',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_by INTEGER',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_at TIMESTAMP',
         f"ALTER TABLE \"{app_schema}\".shows ADD COLUMN IF NOT EXISTS performance_company TEXT DEFAULT ''",
@@ -2784,6 +2931,15 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         # 3.58.0: what was sent to the model and what it answered, per call
         # (Settings → AI → History, admin only; trimmed after 30 days).
         f'ALTER TABLE "{app_schema}".ai_jobs ADD COLUMN IF NOT EXISTS transcript_json TEXT',
+        # 3.63.0: the AI review pass's verdict on a guest comment, beside the
+        # keyword one it never overwrites (guest_comments_module._TECH_SQL).
+        # 3.62.0 shipped the table without them, so an upgrade needs these.
+        f'ALTER TABLE "{app_schema}".guest_comments ADD COLUMN IF NOT EXISTS ai_technical INTEGER',
+        f"ALTER TABLE \"{app_schema}\".guest_comments ADD COLUMN IF NOT EXISTS ai_areas TEXT DEFAULT ''",
+        f"ALTER TABLE \"{app_schema}\".guest_comments ADD COLUMN IF NOT EXISTS ai_note TEXT DEFAULT ''",
+        f"ALTER TABLE \"{app_schema}\".guest_comments ADD COLUMN IF NOT EXISTS ai_model TEXT DEFAULT ''",
+        f'ALTER TABLE "{app_schema}".guest_comments ADD COLUMN IF NOT EXISTS ai_prompt_version INTEGER',
+        f'ALTER TABLE "{app_schema}".guest_comments ADD COLUMN IF NOT EXISTS ai_at TIMESTAMP',
     ]
 
     shared_alters = [

@@ -586,6 +586,38 @@
       '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
     }[c]));
   }
+  /* Project crew tag (3.66.0): `pm_project` = {id, name, member} on a bucket
+     that belongs to a Project, else null. Only a member gets the link — the
+     project answers 404 to anyone else. Built with textContent only. */
+  function pmProjectTag(pm) {
+    if (!pm || !pm.name) return null;
+    const pid = Number(pm.id);
+    const link = pm.member === true && Number.isInteger(pid) && pid > 0;
+    const tag = document.createElement(link ? 'a' : 'span');
+    tag.className = 'pm-proj-tag';
+    if (link) {
+      tag.href = '/projects/' + pid + '?tab=crew';
+      tag.title = 'Open this project’s Crew tab';
+    } else {
+      tag.title = 'Requested from the project “' + pm.name + '”';
+    }
+    const k = document.createElement('span');
+    k.className = 'pm-proj-tag-k';
+    k.textContent = 'Project';
+    const n = document.createElement('span');
+    n.className = 'pm-proj-tag-n';
+    n.textContent = pm.name;
+    tag.append(k, n);
+    return tag;
+  }
+  /* Fill the `.pm-proj-slot` placeholders a string template left behind. */
+  function fillPmProjectSlots(root, list) {
+    root.querySelectorAll('.pm-proj-slot').forEach(slot => {
+      const row = list[Number(slot.dataset.i)];
+      const tag = row && pmProjectTag(row.pm_project);
+      if (tag) slot.replaceWith(tag); else slot.remove();
+    });
+  }
   function fmtDate(d) {
     const y = d.getFullYear();
     const m = String(d.getMonth() + 1).padStart(2, '0');
@@ -918,6 +950,8 @@
           <span class="oh-group-name-text">${escapeHtml(projectName)}</span>
           ${group.client_name ? `<span class="client-tag">· ${escapeHtml(group.client_name)}</span>` : ''}
           ${hasProject ? '' : '<span class="oh-pill" title="This sub-group is not linked to a project">no project</span>'}
+          ${group.pm_project && group.name && group.name !== projectName ? `<span class="client-tag">· ${escapeHtml(group.name)}</span>` : ''}
+          <span class="pm-proj-slot" data-i="0"></span>
         </div>
         ${CAN_EDIT ? `
         <button class="btn btn-xs btn-ghost"
@@ -999,6 +1033,7 @@
         </table>
       </div>
     `;
+    fillPmProjectSlots(wrap, [group]);
 
     const tbody = wrap.querySelector('.oh-req-tbody');
     (group.requests || []).forEach(req => tbody.appendChild(renderRequestRow(req)));
@@ -1169,7 +1204,7 @@
       return;
     }
     let totals = { rh:0, rc:0, lh:0, lc:0, rl:0, ll:0 };
-    const tbody = rows.map(p => {
+    const tbody = rows.map((p, pi) => {
       totals.rh += parseFloat(p.range_hours_planned || 0);
       totals.rc += parseFloat(p.range_cost_planned  || 0);
       totals.lh += parseFloat(p.lifetime_hours_planned || 0);
@@ -1182,6 +1217,7 @@
             ${escapeHtml(p.name)}
             ${p.client_name ? `<span class="client-tag" style="font-size:10px;color:var(--text-dim)">· ${escapeHtml(p.client_name)}</span>` : ''}
             ${p.archived ? ' <span class="oh-pill">archived</span>' : ''}
+            ${p.pm_project ? `<span class="pm-proj-slot" data-i="${pi}"></span>` : ''}
           </td>
           <td class="num">${escapeHtml(p.lifetime_first_date || '—')}</td>
           <td class="num">${escapeHtml(p.lifetime_last_date  || '—')}</td>
@@ -1219,6 +1255,7 @@
         </tfoot>
       </table>
     `;
+    fillPmProjectSlots(wrap, rows);
   }
 
   /* ── API helpers ─────────────────────────────────────────────── */
@@ -1542,7 +1579,7 @@
         ? `${p.first_date || ''} → ${p.last_date || ''}` : '—';
       row.innerHTML = `
         <div>
-          <div class="tpl-name">${escapeHtml(p.name)}${p.client_name ? ` · ${escapeHtml(p.client_name)}` : ''}${p.archived ? ' <span class="oh-pill">archived</span>' : ''}</div>
+          <div class="tpl-name">${escapeHtml(p.name)}${p.client_name ? ` · ${escapeHtml(p.client_name)}` : ''}${p.archived ? ' <span class="oh-pill">archived</span>' : ''}${p.pm_project ? ' <span class="pm-proj-slot" data-i="0"></span>' : ''}</div>
           <div class="tpl-sub">${p.group_count || 0} sub-group${p.group_count===1?'':'s'} · ${dateRange}</div>
         </div>
         ${CAN_EDIT ? '' : `<button class="btn btn-xs btn-ghost" onclick="window.__overhead.editProject(${p.id})" title="Contact, billing code and notes">View</button>`}
@@ -1551,6 +1588,7 @@
           <button class="btn btn-xs btn-danger-ghost" onclick="window.__overhead.archiveProject(${p.id})">${p.archived ? 'Restore' : 'Archive'}</button>
         </div>
       `;
+      fillPmProjectSlots(row, [p]);
       row._project = p;
       list.appendChild(row);
     });

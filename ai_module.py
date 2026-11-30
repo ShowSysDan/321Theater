@@ -53,6 +53,12 @@ The rules (keep every one):
   (`transcript_json`: what was sent, the answer, time, error) for Settings →
   AI → History, admin only. Trimmed after _TX_KEEP_DAYS, dropped by
   on_show_delete, never logged or put in a URL.
+* Guest survey review (3.63.0): one background job per import reads the
+  comments the keyword filter in guest_survey.py already judged and places
+  the ones whose show name it could not. It never overwrites that judgement
+  (guest_comments_module owns the ai_* columns), it may only use the seven
+  known area keys and the show ids the code itself computed, and a run that
+  runs out of budget finishes 'done' partial with everything it wrote.
 * The weekly e-mail is leader-gated, off by default, claimed once per week
   (ai_weekly_email_log, INSERT … ON CONFLICT DO NOTHING) before anything is
   enqueued, and delivered once (status queued → sending is the claim).
@@ -77,15 +83,22 @@ import ollama_client as oc
 _d = {}
 HOST = socket.gethostname()
 
-KINDS_INFER = ('extract', 'weekly_postshow')
 KIND_PULL = 'pull_model'
 WEEKLY = 'weekly_postshow'
-PROMPT_VERSION = 3          # 3.59.0 context + analysis; 3.60.0 wording
+GUEST = 'guest_review'        # the guest-survey review pass (3.63.0)
+KINDS_INFER = ('extract', WEEKLY, GUEST)
+PROMPT_VERSION = 5          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 guest
+                            # comments; 3.63.0 the guest review prompts
 MAX_SHOWS = 40
 MAX_RANGE_DAYS = 14
 MAX_LIVE_WEEKLY = 3
 _WEEKLY_BUDGET_S = 1800       # one weekly run, all model calls together
 _REDUCE_RESERVE_S = 90        # kept back from the per-show calls for the reduce
+_GUEST_BUDGET_S = 900         # one guest review, all model calls together
+_GUEST_BATCH = 25             # comments per classify call
+_GUEST_TEXT_MAX = 600         # one comment, in the prompt
+_GUEST_MATCH_MAX = 12         # comments per match call
+_GUEST_CALL_MIN = 20          # below this much budget left, stop instead of starting a call
 _PROBE_FRESH_S = 150          # a local probe older than this doesn't count
 _PEER_FRESH_S = 180           # same for a peer's published probe
 _MAX_LOCAL_RUNS = 2           # jobs one worker process runs at once
@@ -621,7 +634,8 @@ def enqueue(db, kind, *, requested_by=None, show_id=None, target_host=None, peri
         "VALUES (%s, 'queued', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW()) "
         "RETURNING id",
         (kind, _tm(), requested_by, show_id, target_host, ps, pe, 1 if with_labor else 0,
-         1 if auto else 0, stage, input_hash, PROMPT_VERSION if kind == WEEKLY else None,
+         1 if auto else 0, stage, input_hash,
+         PROMPT_VERSION if kind in (WEEKLY, GUEST) else None,
          json.dumps(show_ids) if show_ids is not None else None,
          json.dumps(payload, default=str) if payload is not None else None, model_name,
          model_hash)
@@ -760,10 +774,11 @@ def claim(infer_ok, pull_ok):
                 db.commit()
                 return None
             # Weekly runs hold a slot for up to 30 min: they may use at most
-            # limit-1 slots, so interactive AI Extract always has one.
+            # limit-1 slots, so interactive AI Extract — and a guest review,
+            # which is short like one — is never locked out by them.
             wk = db.execute("SELECT COUNT(*) AS n FROM ai_sessions WHERE status='running' "
                             "AND kind=%s AND test_mode = %s", (WEEKLY, _tm())).fetchone()['n']
-            kinds = list(KINDS_INFER) if int(wk or 0) < weekly_slot_limit() else ['extract']
+            kinds = list(KINDS_INFER) if int(wk or 0) < weekly_slot_limit() else ['extract', GUEST]
             row = db.execute(_CLAIM_SQL.format(where='kind = ANY(%s)'),
                              (HOST, _d['instance_id'], model(), _tm(), kinds)).fetchone()
             if not row:
@@ -1016,6 +1031,8 @@ def _run_job(job):
                 _exec_pull(job)
             elif job['kind'] == WEEKLY:
                 _exec_weekly(job, t0)
+            elif job['kind'] == GUEST:
+                _exec_guest_review(job, t0)
             else:
                 _finish(job, 'error', error_code='unknown_kind', message='Unknown job.')
             # One closing line for every finished job (ids, codes, timings only).
@@ -1146,9 +1163,13 @@ def _job_view(job_id):
     if not r or r['kind'] == WEEKLY or r['test_mode'] != _tm():
         abort(404)
     is_admin = session.get('user_role') == 'admin'
-    if not (r['requested_by'] == uid or (r['kind'] == KIND_PULL and is_admin)):
+    mine = r['requested_by'] == uid
+    if not (mine or (r['kind'] in (KIND_PULL, GUEST) and is_admin)):
         abort(404)
-    return jsonify(_job_out(r, with_result=(r['kind'] == 'extract' and r['requested_by'] == uid)))
+    # A guest review's result is counts only (never a comment), so whoever
+    # opens Settings → Guest Comments sees the progress, not only the person
+    # who pressed Import. An extract's result is the document: owner only.
+    return jsonify(_job_out(r, with_result=(r['kind'] == 'extract' and mine) or r['kind'] == GUEST))
 
 
 def _job_cancel_view(job_id):
@@ -1225,6 +1246,8 @@ _COMMENT_MAX = 400
 _COMMENTS_PER_SHOW = 15
 _SHOW_PROMPT_MAX = 6000
 _REDUCE_MAX = 12000
+_GUEST_MAX = 220              # one guest survey comment in the per-show prompt
+_GUEST_PER_SHOW = 12          # technical ones first, then negative non-technical
 
 # Context both prompts share (3.59.0): the model has to know it is reading a
 # performing-arts venue's notes, or "Used a 22 kick instead of an 18" comes
@@ -1252,9 +1275,22 @@ _WS_CONTEXT = (
     "medium = it noticeably affected the performance, the audience or the schedule, or needed a "
     "workaround; low = minor or internal, no audience impact.\n")
 
+# Guest survey comments (3.62.0) are the AUDIENCE's own words, not the crew's:
+# blunt, often about things production cannot control, and one annoyed guest is
+# not a trend. The model is told that much or it reports every complaint as an
+# incident.
+_WS_GUEST = (
+    "Guest comments: a [Guest comments] block is audience feedback from the post-show survey, "
+    "quoted in the guest's own words and tagged with its technical area and sentiment, e.g. "
+    "(SPEAKERS/AUDIO, negative) \"...\". It is blunt and often about things the crew cannot "
+    "control (the programme, the price, the weather); report what it says, never argue with it. "
+    "The same complaint from several guests is an issue; one guest saying it is not — a single "
+    "comment is worth a highlight at most. Never repeat a name from a guest comment.\n")
+
 _WS_SHOW_PROMPT = (
     "You summarize one show's post-show report for a performing-arts center's production "
-    "leadership. You receive the show's post-show notes and staff comments.\n" + _WS_CONTEXT +
+    "leadership. You receive the show's post-show notes and staff comments, and sometimes guest "
+    "survey comments.\n" + _WS_CONTEXT + _WS_GUEST +
     "Return ONLY a JSON object:\n"
     '{"one_liner": string (<=160 chars, how the show went, with its most important specific),\n'
     ' "highlights": [string] (0-3, <=140 chars each, what went well or was notable),\n'
@@ -1284,6 +1320,9 @@ _WS_WEEK_PROMPT = (
     '(0-6, most severe first, each one problem with its effect),\n'
     ' "patterns": [{"text": string <=180, "show_ids": [int]}] (0-4, trends or repeated problems '
     'across two or more shows, venues or gear; [] when nothing repeats),\n'
+    ' "guest_feedback": [{"text": string <=180, "show_ids": [int]}] (0-4, what the audience '
+    'said in the post-show survey that production can act on, only where the per-show summaries '
+    'carry guest comments; [] when the input has none),\n'
     ' "recommendations": [{"text": string <=180, "show_ids": [int]}] (0-4, concrete, practical '
     'actions leadership could take to prevent or fix what the week showed; grounded in the '
     'input, never generic advice),\n'
@@ -1452,6 +1491,7 @@ def validate_week(d, valid_ids):
     return {'headline': head, 'summary': _clean(d.get('summary'), 600),
             'highlights': items('highlights', 4, 160), 'issues': items('issues', 6, 180, True),
             'patterns': items('patterns', 4, 180),
+            'guest_feedback': items('guest_feedback', 4, 180),
             'recommendations': items('recommendations', 4, 180),
             'labor_note': _clean(d.get('labor_note'), 200),
             'follow_ups': items('follow_ups', 6, 160), 'ai': 1}
@@ -1524,7 +1564,8 @@ def build_inputs(db, start, end, with_labor, access=None):
     facts, digests = {}, []
     if not ids:
         return ids, facts, digests, {'shows': 0, 'performances': 0, 'settled': 0, 'unsettled': 0,
-                                     'with_notes': 0}, ''
+                                     'with_notes': 0, 'guest_comments': 0, 'guest_technical': 0,
+                                     'guest_negative': 0, 'with_guest': 0}, ''
     internal = _d['postnotes_internal_keys']
     notes = {}
     for r in db.execute('SELECT show_id, field_key, field_value FROM post_show_notes '
@@ -1566,6 +1607,18 @@ def build_inputs(db, start, end, with_labor, access=None):
         _log().warning(f'AI_SUMMARY_ASSETS_FAILED err={type(e).__name__}')
     pms = _d['pm_contacts_many'](db, ids)
     spot_on = _d['module_enabled']('spot')
+    # Guest survey comments (3.62.0): ONE read for the window, through the
+    # module's own reader. Wrapped like the spot block — an optional module
+    # that is off, missing or unhappy must never fail the run, and only the
+    # exception TYPE is logged (comment text never reaches syslog).
+    guest = {}
+    if _d['module_enabled']('guest_comments'):
+        try:
+            import guest_comments_module
+            guest = guest_comments_module.comments_for_shows(db, ids, technical_only=False)
+        except Exception as e:
+            guest = {}
+            _log().warning(f'AI_SUMMARY_GUEST_FAILED err={type(e).__name__}')
     total_perfs = 0
     for _first, s in picked:
         sid = s['id']
@@ -1613,6 +1666,14 @@ def build_inputs(db, start, end, with_labor, access=None):
                     f['peak_leq'] = round(float(peak), 1)
             except Exception as e:
                 _log().warning(f'AI_SUMMARY_SOUND_FAILED show_id={sid} err={type(e).__name__}')
+        # Guest survey comments (3.62.0): the counts are facts (printed, and
+        # sent to the reduce); the text itself goes to the model in its own
+        # block below.
+        gcs = guest.get(sid) or []
+        g_tech = [c for c in gcs if c.get('is_technical')]
+        f['guest_comments'] = len(gcs)
+        f['guest_technical'] = len(g_tech)
+        f['guest_negative'] = sum(1 for c in gcs if c.get('sentiment') == 'negative')
         facts[str(sid)] = f
         # ── text for the model (scrubbed; no names, no $, no headcounts) ──
         known = set(names.get(sid, ()))
@@ -1633,29 +1694,56 @@ def build_inputs(db, start, end, with_labor, access=None):
             body = scrub(_cut(' '.join(str(c['body'] or '').split()), _COMMENT_MAX), known)
             if body:
                 clines.append(f"- Staff comment ({cd.isoformat() if cd else ''}): {body}")
+        glines = []
+        for c in g_tech + [c for c in gcs if not c.get('is_technical')
+                           and c.get('sentiment') == 'negative']:
+            body = scrub(_cut(' '.join(str(c.get('text') or '').split()), _GUEST_MAX), known)
+            if not body:
+                continue
+            areas = ', '.join(c.get('areas') or []) or ('Technical' if c.get('is_technical')
+                                                        else 'General')
+            glines.append(f'- ({areas}, {c.get("sentiment") or "neutral"}) "{body}"')
+            if len(glines) >= _GUEST_PER_SHOW:
+                break
         head = (f"Show: {f['name']} | Venue: {f['venue'] or '—'} | Dates: {f['dates'] or '—'} | "
                 f"Performances this week: {len(f['perfs'])}")
         if f['crew_called']:
             head += f"\nCrew called: {f['crew_called']}"
 
-        def _msg(cl):
+        def _msg(cl, gl):
             parts = [head] + sections
             if cl:
                 parts.append('[Comments, newest first]\n' + '\n'.join(cl))
+            if gl:
+                parts.append('[Guest comments]\n' + '\n'.join(gl))
             return '\n'.join(parts)
-        msg = _msg(clines)
-        while len(msg) > _SHOW_PROMPT_MAX and clines:
-            clines.pop()                       # oldest first
-            msg = _msg(clines)
+        msg = _msg(clines, glines)
+        # Both lists shed their LAST line — staff comments are oldest-last,
+        # guest comments least-technical-last — the longer list first, so a
+        # week of guest comments can't push the staff's own notes out of the
+        # prompt and neither block is cut off mid-sentence.
+        while len(msg) > _SHOW_PROMPT_MAX and (clines or glines):
+            drop = glines if (glines and len(glines) > len(clines)) else (clines or glines)
+            drop.pop()
+            msg = _msg(clines, glines)
         if len(msg) > _SHOW_PROMPT_MAX:
             msg = msg[:_SHOW_PROMPT_MAX] + ' …[trimmed]'
-        has_text = bool(sections or clines)
+        has_text = bool(sections or clines or glines)
         fb = _first_sentence(scrub(n.get('show_notes_tour') or n.get('house_notes') or '', known))
-        digests.append({'show_id': sid, 'has_text': has_text, 'user': msg, 'fallback': fb})
+        # A show whose only guest comments are non-technical praise sends the
+        # model nothing (feeding it "loved it" lines makes them the week's
+        # highlight), but the PDF still prints its guest count — so the canned
+        # line has to say what those comments were, or the two contradict.
+        digests.append({'show_id': sid, 'has_text': has_text, 'user': msg, 'fallback': fb,
+                        'guest_quiet': 0 if has_text else len(gcs)})
     n_unsettled = len([i for i in ids if i in unsettled])
     counts = {'shows': len(ids), 'performances': total_perfs,
               'settled': len(ids) - n_unsettled, 'unsettled': n_unsettled,
-              'with_notes': sum(1 for dg in digests if dg['has_text'])}
+              'with_notes': sum(1 for dg in digests if dg['has_text']),
+              'guest_comments': sum((x.get('guest_comments') or 0) for x in facts.values()),
+              'guest_technical': sum((x.get('guest_technical') or 0) for x in facts.values()),
+              'guest_negative': sum((x.get('guest_negative') or 0) for x in facts.values()),
+              'with_guest': sum(1 for x in facts.values() if x.get('guest_comments'))}
     h = hashlib.sha256(json.dumps({'pv': PROMPT_VERSION, 'model': model(), 's': start.isoformat(),
                                    'e': end.isoformat(), 'wl': 1 if with_labor else 0,
                                    'f': facts, 'd': digests}, sort_keys=True,
@@ -1671,10 +1759,13 @@ def model_hash(start, end, facts, digests, counts):
         'pv': PROMPT_VERSION, 'model': model(), 's': start.isoformat(), 'e': end.isoformat(),
         'd': [[d['show_id'], d['has_text'], d['user'], d['fallback']] for d in digests],
         # Every fact _reduce_input sends must be here (3.60.0: peak sound,
-        # dates, performance count reach the model).
+        # dates, performance count reach the model; 3.62.0: the guest counts).
         'n': {k: [f.get('name', ''), f.get('venue', ''), f.get('dates', ''),
-                  len(f.get('perfs') or []), f.get('peak_leq')] for k, f in facts.items()},
-        'c': {k: counts.get(k) for k in ('shows', 'performances', 'settled', 'unsettled')},
+                  len(f.get('perfs') or []), f.get('peak_leq'), f.get('guest_comments'),
+                  f.get('guest_technical'), f.get('guest_negative')] for k, f in facts.items()},
+        'c': {k: counts.get(k) for k in ('shows', 'performances', 'settled', 'unsettled',
+                                         'guest_comments', 'guest_technical', 'guest_negative',
+                                         'with_guest')},
         'p': [_WS_SHOW_PROMPT, _WS_WEEK_PROMPT]}, sort_keys=True, default=str).encode()).hexdigest()
 
 
@@ -1771,7 +1862,9 @@ def _reduce_input(order, shows, facts, counts):
     a show whose own summary failed is kept with its fallback line (the
     model reads the rest as a count — 3.59.0, it used to make "no notes for
     12 shows" the week's highlight), each with the non-$ facts that help
-    the analysis (venue, performances, peak sound level)."""
+    the analysis (venue, performances, peak sound level, how many guest
+    survey comments the show drew). Guest counts are listed only where there
+    are any, so a week without them reads exactly as it did before 3.62.0."""
     def build(drop_hl, drop_fu):
         lst = []
         for sid in order:
@@ -1785,18 +1878,26 @@ def _reduce_input(order, shows, facts, counts):
                 it['summary_unavailable'] = True
             if f.get('peak_leq') is not None:
                 it['peak_sound_leq_db'] = f['peak_leq']
+            if f.get('guest_comments'):
+                it['guest_comments'] = f.get('guest_comments') or 0
+                it['guest_technical_comments'] = f.get('guest_technical') or 0
+                it['guest_negative_comments'] = f.get('guest_negative') or 0
             if not drop_fu:
                 it['follow_ups'] = s.get('follow_ups', [])
             if not drop_hl:
                 it['highlights'] = s.get('highlights', [])
             lst.append(it)
         n = counts.get('shows', 0)
-        return json.dumps({'counts': {'shows': n, 'performances': counts.get('performances', 0),
-                                      'shows_with_notes': len(lst),
-                                      'shows_without_notes': max(0, n - len(lst)),
-                                      'labor_settled': counts.get('settled', 0),
-                                      'labor_not_settled': counts.get('unsettled', 0)},
-                           'shows': lst}, ensure_ascii=False)
+        cn = {'shows': n, 'performances': counts.get('performances', 0),
+              'shows_with_notes': len(lst), 'shows_without_notes': max(0, n - len(lst)),
+              'labor_settled': counts.get('settled', 0),
+              'labor_not_settled': counts.get('unsettled', 0)}
+        if counts.get('guest_comments'):
+            cn['guest_comments'] = counts.get('guest_comments', 0)
+            cn['guest_technical_comments'] = counts.get('guest_technical', 0)
+            cn['guest_negative_comments'] = counts.get('guest_negative', 0)
+            cn['shows_with_guest_comments'] = counts.get('with_guest', 0)
+        return json.dumps({'counts': cn, 'shows': lst}, ensure_ascii=False)
     for dh, df in ((False, False), (True, False), (True, True)):
         txt = build(dh, df)
         if len(txt) <= _REDUCE_MAX:
@@ -1831,8 +1932,12 @@ def _exec_weekly(job, t0):
         _progress(job, stage=f'Summarising show {i + 1} of {n}', done=i, total=total)
         sid = dg['show_id']
         if not dg.get('has_text'):
-            shows[str(sid)] = {'one_liner': 'No post-show notes or comments recorded.',
-                               'highlights': [], 'issues': [], 'follow_ups': [], 'ai': 0}
+            n_g = dg.get('guest_quiet') or 0
+            shows[str(sid)] = {
+                'one_liner': (f'No post-show notes; {n_g} guest survey comment'
+                              f'{"" if n_g == 1 else "s"}, none technical or negative.'
+                              if n_g else 'No post-show notes or comments recorded.'),
+                'highlights': [], 'issues': [], 'follow_ups': [], 'ai': 0}
             continue
         # Out of time → the remaining shows get the fallback text (partial),
         # never a failed run that throws away the summaries already made.
@@ -1869,7 +1974,8 @@ def _exec_weekly(job, t0):
         week = {'headline': f"{counts.get('shows', 0)} shows, {counts.get('performances', 0)} "
                             f"performances: {n_issues} issues flagged",
                 'summary': '', 'highlights': [], 'issues': highs[:6], 'patterns': [],
-                'recommendations': [], 'labor_note': '', 'follow_ups': [], 'ai': 0}
+                'guest_feedback': [], 'recommendations': [], 'labor_note': '',
+                'follow_ups': [], 'ai': 0}
     result = {'v': 1, 'start': payload.get('start'), 'end': payload.get('end'),
               'with_labor': bool(job['with_labor']), 'model': used_model(job),
               'order': order, 'facts': facts, 'counts': counts, 'shows': shows, 'week': week,
@@ -1878,6 +1984,370 @@ def _exec_weekly(job, t0):
             result_json=json.dumps(result, default=str))
     _log().info(f"AI_SUMMARY_DONE job={job['id']} secs={int(time.monotonic() - t0)} "
                 f"calls={calls} partial={partial}")
+
+
+# ── guest survey review (3.63.0) ─────────────────────────────────────────────
+# A background pass over a freshly imported Qualtrics export: classify, then
+# place the comments whose show name the deterministic matcher could not
+# resolve. The keyword filter in guest_survey.py scores 91% recall / 94%
+# precision against two careful human readers who agreed with each other 340
+# times out of 341, so this pass exists for the ~1.5 comments a week written
+# with no technical vocabulary at all ("We had difficulty understanding the
+# words") and for names that drift past the matcher.
+#
+# It NEVER overwrites the deterministic answer: guest_comments_module writes
+# the model's verdict to its own ai_* columns and readers prefer it, so AI
+# off / unreachable / never run is byte-for-byte the old behaviour, and
+# "undo all AI" is one UPDATE.
+#
+# Safety is constraint, not permission. Classification may only use the seven
+# area keys guest_survey already defines; a match may only name a show id the
+# code itself computed for that venue on that date. Anything else the model
+# says is dropped by the validator here, and the module re-checks the id
+# against the database before writing — the validator is the first gate, not
+# the only one.
+
+_GUEST_CONTEXT = (
+    "Context: you are reading one guest's own answer to a post-show survey at a performing-arts "
+    "center (concerts, Broadway tours, orchestra, dance, comedy, family and school shows). "
+    "Guests are not technical people and rarely use technical words; they write what they "
+    "noticed, in their own words, and they are often blunt.\n")
+
+_GUEST_CLASSIFY_PROMPT = (
+    "You sort guest survey comments for the production (technical) crew of a performing-arts "
+    "center.\n" + _GUEST_CONTEXT +
+    "A comment is TECHNICAL when the technical crew - sound, lighting, video, stage - could act "
+    "on it. Judge what the guest MEANT, not which words they used: \"we had difficulty "
+    "understanding the words\" is about audio although it names no equipment.\n"
+    "These are the only areas, and a comment may have more than one:\n"
+    "  acoustics  - how the room itself sounds: echo, reverberation, ringing, boomy or dead sound.\n"
+    "  audio      - anything amplified: speakers, microphones, the mix, volume, muffled or "
+    "distorted sound, not being able to hear speech, lyrics or dialogue.\n"
+    "  assistive  - hearing loops, assistive-listening devices, captions, surtitles.\n"
+    "  lighting   - stage or house lighting: too dark, too bright, glare, strobes, a performer "
+    "left unlit, house lights up during the show.\n"
+    "  video      - screens, projection, cameras, LED walls, video playback.\n"
+    "  sightlines - what the guest could or could not see of the stage: an obstructed or partial "
+    "view, something blocking the stage or a screen.\n"
+    "  other_tech - anything else the crew owns: haze, fog, pyro, special effects, a visible "
+    "equipment failure or technical glitch.\n"
+    "NOT technical on their own: ticketing, prices, parking, food and drink, staff and service, "
+    "cleanliness, restrooms, seat comfort, legroom, temperature, the artistic quality of the "
+    "performance or the programme, how long it ran, and other guests' behaviour. Such a comment "
+    "IS technical when it ALSO says something about hearing or seeing the show.\n"
+    "A word on its own proves nothing: \"a bright, clean lobby\", \"the parking lot was blocked "
+    "off\", \"the screen at the box office\" are not technical.\n"
+    "Answer for EVERY id you are given, each exactly once, and never for an id you were not "
+    "given. Return ONLY a JSON object:\n"
+    '{"comments": [{"id": int, "technical": true|false, '
+    '"areas": [one or more of the seven keys above; [] when technical is false], '
+    '"note": string (<=120 chars, why, in plain words; "" when technical is false)}]}')
+
+_GUEST_MATCH_PROMPT = (
+    "You place guest survey comments against the shows that actually played.\n" + _GUEST_CONTEXT +
+    "You are given one venue, one date, every show that played there that date with its id and "
+    "start times, and the guest comments whose show the system could not place. The survey cuts "
+    "a show name off at 30 characters and spells names differently from us - straight or curly "
+    "apostrophes, \"&\" for \"and\", a subtitle dropped or added - so weigh the name, the "
+    "start time the guest answered for, and what the comment itself says, together.\n"
+    "Rules:\n"
+    "- Give the id of the show a comment is about, or null.\n"
+    "- Use ONLY the show ids listed. Never invent one, and never answer for a comment id you "
+    "were not given.\n"
+    "- If two of the listed shows both fit, answer null. Do not guess and do not pick the "
+    "likelier one: a wrong show is worse than no show.\n"
+    "- A comment that names no show, or names something that is plainly none of these shows, "
+    "is null.\n"
+    "Return ONLY a JSON object:\n"
+    '{"picks": [{"id": <comment id>, "show_id": <one of the listed show ids, or null>, '
+    '"note": string (<=120 chars, what made it that show; "" when show_id is null)}]}')
+
+
+def _guest_module():
+    """The data side of the review, imported lazily and only while the module
+    is on - the same shape as the spot / guest blocks in build_inputs.
+    ai_module must not import it at module level: it imports ai_module back."""
+    if not _d['module_enabled']('guest_comments'):
+        return None
+    import guest_comments_module
+    return guest_comments_module
+
+
+def _guest_bool(v):
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    return str(v or '').strip().lower() in ('1', 'true', 'yes', 'y')
+
+
+def validate_guest_classify(d, ids, areas=None):
+    """[{'id', 'technical', 'areas', 'note'}] for the comments SENT.
+
+    ids are clamped to the batch (each at most once), areas to
+    guest_survey.CATEGORY_ORDER, the note cleaned like every other model
+    string. Anything else the model made up is dropped. None - a bad answer,
+    which _ask retries once - when nothing usable is left."""
+    if not isinstance(d, dict):
+        return None
+    if areas is None:
+        import guest_survey
+        areas = set(guest_survey.CATEGORY_ORDER)
+    out, seen = [], set()
+    for x in _as_list(d.get('comments')):
+        if not isinstance(x, dict):
+            continue
+        try:
+            i = int(x.get('id'))
+        except (TypeError, ValueError, OverflowError):     # 1e400 -> inf
+            continue
+        if i not in ids or i in seen:
+            continue
+        seen.add(i)
+        tech = _guest_bool(x.get('technical'))
+        got = []
+        for a in _as_list(x.get('areas')):
+            a = str(a or '').strip().lower()
+            if a in areas and a not in got:
+                got.append(a)
+        # Technical, but every area it named was invented: that is what
+        # 'other_tech' is for. Without this the comment would be promoted and
+        # then show no area anywhere.
+        if tech and not got and 'other_tech' in areas:
+            got = ['other_tech']
+        out.append({'id': i, 'technical': tech, 'areas': got[:4] if tech else [],
+                    'note': _clean(x.get('note'), 120) if tech else ''})
+    return out or None
+
+
+def validate_guest_match(d, comment_ids, show_ids):
+    """[{'comment_id', 'show_id' (int or None), 'note'}] for the comments SENT.
+
+    A show id outside the candidate set this group was given is dropped whole
+    - the model cannot reach a show that did not play that venue that day. A
+    null pick is KEPT (apply_matches writes nothing for it) so an honest "I
+    cannot tell" counts as a usable answer and is not retried."""
+    if not isinstance(d, dict):
+        return None
+    out, seen = [], set()
+    for x in _as_list(d.get('picks')):
+        if not isinstance(x, dict):
+            continue
+        try:
+            cid = int(x.get('id'))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if cid not in comment_ids or cid in seen:
+            continue
+        sid = x.get('show_id')
+        if sid is None or (isinstance(sid, str) and sid.strip().lower() in ('', 'null', 'none')):
+            sid = None
+        else:
+            try:
+                sid = int(sid)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if sid not in show_ids:
+                continue                       # not a candidate: drop the pick
+        seen.add(cid)
+        out.append({'comment_id': cid, 'show_id': sid,
+                    'note': _clean(x.get('note'), 120) if sid else ''})
+    return out or None
+
+
+def _guest_text(v):
+    return scrub(_cut(' '.join(str(v or '').split()), _GUEST_TEXT_MAX))
+
+
+def _guest_classify_user(batch):
+    lines = []
+    for c in batch:
+        q = ' '.join(str(c.get('field_label') or '').split())[:80]
+        lines.append(f'{int(c["id"])}. ' + (f'({q}) ' if q else '') + f'"{_guest_text(c.get("text"))}"')
+    return '\n'.join(lines)
+
+
+def _guest_match_user(group):
+    cands = []
+    for c in group.get('candidates') or []:
+        times = ', '.join(str(t) for t in (c.get('times') or []) if t)
+        name = ' '.join(str(c.get('name') or '').split())[:120]
+        cands.append(f'  {int(c["id"])}. "{name}"' + (f' ({c["venue"]})' if c.get('venue') else '')
+                     + (f' at {times}' if times else ''))
+    rows = []
+    for c in group.get('comments') or []:
+        named = ' '.join(str(c.get('show_raw') or '').split())[:120]
+        t = ' '.join(str(c.get('show_time') or '').split())[:20]
+        rows.append(f'  {int(c["id"])}. the guest answered for "{named}"'
+                    + (f' at {t}' if t else '') + f' - "{_guest_text(c.get("text"))}"')
+    return (f"Venue: {group.get('venue') or '-'} | Date: {group.get('date') or '-'}\n"
+            'Shows that played:\n' + '\n'.join(cands) +
+            '\nComments to place:\n' + '\n'.join(rows))
+
+
+def enqueue_guest_review(db, requested_by=None, *, redo=False):
+    """The id of the review job to watch: the queued / running one if there is
+    one, else a new row. Serialized by an advisory lock, so two imports
+    finishing together cannot queue two passes over the same comments. The
+    CALLER commits, then calls kick()."""
+    db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('ai_jobs:guest_review',))
+    r = db.execute("SELECT id FROM ai_jobs WHERE kind=%s AND test_mode=%s "
+                   "AND status IN ('queued', 'running') ORDER BY id DESC LIMIT 1",
+                   (GUEST, _tm())).fetchone()
+    if r:
+        return r['id']
+    return enqueue(db, GUEST, requested_by=requested_by, payload={'redo': 1 if redo else 0},
+                   stage='Queued')
+
+
+def _exec_guest_review(job, t0):
+    """Classify every comment the AI has not read, then place what is still
+    unmatched. Each batch is WRITTEN before the next call, so running out of
+    budget - or an AI that goes away half way - leaves every verdict already
+    made (the weekly rule: never fail a run and throw away its work)."""
+    gcm = _guest_module()
+    if gcm is None:
+        _finish(job, 'error', error_code='module_off', stage='Failed',
+                message='Guest comments are switched off.')
+        return
+    import guest_survey
+    areas = set(guest_survey.CATEGORY_ORDER)
+    redo = bool((json.loads(job['payload_json'] or '{}')).get('redo'))
+
+    def left():
+        return _GUEST_BUDGET_S - (time.monotonic() - t0)
+
+    db = _d['get_db']()
+    try:
+        st = gcm.review_stats(db) or {}
+    finally:
+        db.close()
+    to_read = int(st.get('pending_review') or 0) + (int(st.get('reviewed') or 0) if redo else 0)
+    total = max(1, to_read + int(st.get('pending_match') or 0))
+    classified = promoted = demoted = matched = calls = 0
+    done, partial, wrote, stop, fails = 0, 0, False, False, 0
+    seen, skipped = set(), set()
+    while not stop:
+        if left() < _GUEST_CALL_MIN:
+            partial = 1
+            break
+        _progress(job, stage='Reading guest comments', done=done, total=max(total, done))
+        db = _d['get_db']()
+        try:
+            # Rows this run has already answered for are still in the
+            # queue's answer: a batch whose answer was unusable was never
+            # written, and a redo hands back everything however much has been
+            # written. Ask for that many extra and step over them below, or
+            # one bad answer (or any redo) would end the phase after one call.
+            rows = gcm.review_batch(db, _GUEST_BATCH + len(seen if redo else skipped),
+                                    redo=redo, prompt_version=PROMPT_VERSION)
+        finally:
+            db.close()
+        # A comment this run has already answered for never comes round
+        # again, whatever the queue hands back - a redo that keeps returning
+        # the same oldest rows would otherwise loop for the whole budget.
+        batch = [c for c in (rows or []) if int(c['id']) not in seen][:_GUEST_BATCH]
+        if not batch:
+            break
+        ids = {int(c['id']) for c in batch}
+        seen |= ids
+        try:
+            verdicts, c = _ask(
+                job, [{'role': 'system', 'content': _GUEST_CLASSIFY_PROMPT},
+                      {'role': 'user', 'content': _guest_classify_user(batch)}],
+                lambda d: validate_guest_classify(d, ids, areas), min(150.0, left()),
+                step=f'Guest comments: reading {len(batch)}')
+        except oc.OllamaUnavailable:
+            # Nothing reached a model. Before anything was written that is a
+            # failed run (as everywhere else); after, it is a partial one.
+            if not wrote:
+                raise
+            partial, stop = 1, True
+            break
+        calls += c
+        if not verdicts:
+            # Unusable even after _ask's own retry: leave those rows unread
+            # for the next run and step over them. Two batches in a row means
+            # the model is not going to do this job today - stop, keeping
+            # everything already written.
+            partial = 1
+            fails += 1
+            skipped |= ids
+            if fails >= 2:
+                break
+            continue
+        fails = 0
+        db = _d['get_db']()
+        try:
+            r = gcm.apply_classification(db, verdicts, used_model(job), PROMPT_VERSION) or {}
+            db.commit()
+        finally:
+            db.close()
+        wrote = True
+        classified += int(r.get('written') or 0)
+        promoted += int(r.get('promoted') or 0)
+        demoted += int(r.get('demoted') or 0)
+        done += len(batch)
+    if not stop and left() >= _GUEST_CALL_MIN:
+        _progress(job, stage='Placing comments against shows', done=done, total=max(total, done))
+        db = _d['get_db']()
+        try:
+            groups = gcm.match_queue(db, _GUEST_MATCH_MAX) or []
+        finally:
+            db.close()
+        # ONE read: match_queue hands back every group it has (each capped at
+        # _GUEST_MATCH_MAX comments). Re-reading it in a loop would return the
+        # same comments, because one the model answered null for is still
+        # unmatched - they wait for the next run instead.
+        for g in groups:
+            if left() < _GUEST_CALL_MIN:
+                partial = 1
+                break
+            cands = {int(x['id']) for x in (g.get('candidates') or [])}
+            cids = {int(x['id']) for x in (g.get('comments') or [])}
+            if not cands or not cids:
+                continue
+            try:
+                picks, c = _ask(
+                    job, [{'role': 'system', 'content': _GUEST_MATCH_PROMPT},
+                          {'role': 'user', 'content': _guest_match_user(g)}],
+                    lambda d: validate_guest_match(d, cids, cands), min(120.0, left()),
+                    step=f'Guest comments: placing {len(cids)}')
+            except oc.OllamaUnavailable:
+                if not wrote:
+                    raise
+                partial = 1
+                break
+            calls += c
+            if picks:
+                db = _d['get_db']()
+                try:
+                    matched += int(gcm.apply_matches(db, picks, used_model(job)) or 0)
+                    db.commit()
+                finally:
+                    db.close()
+                wrote = True
+            done += len(cids)
+            _progress(job, stage='Placing comments against shows', done=done, total=max(total, done))
+    elif not stop and int(st.get('pending_match') or 0):
+        partial = 1          # the budget ran out with comments still to place
+    result = {'classified': classified, 'promoted': promoted, 'demoted': demoted,
+              'matched': matched, 'batches': calls, 'partial': partial}
+    _finish(job, 'done', stage='Done', progress_done=done, partial=partial,
+            result_json=json.dumps(result))
+    _log().info(f"AI_GUEST_REVIEW job={job['id']} classified={classified} promoted={promoted} "
+                f"demoted={demoted} matched={matched} calls={calls} partial={partial} "
+                f"secs={int(time.monotonic() - t0)} model={used_model(job)}")
+    if job.get('requested_by'):
+        db = _d['get_db']()
+        try:
+            gcm.notify_review_done(db, job['requested_by'], result)
+            db.commit()
+        except Exception as e:
+            db.rollback()
+            _log().warning(f"AI_GUEST_NOTIFY_FAILED job={job['id']} err={type(e).__name__}")
+        finally:
+            db.close()
 
 
 # ── weekly: request side ──────────────────────────────────────────────────────
@@ -2125,6 +2595,16 @@ def _pdf_context(res, show_assets=False):
 
     def money(v):
         return f'${v:,.2f}'
+
+    def guest_cell(f):
+        """'7 (2 tech, 1 neg)' — '' for a show with no guest comments, and
+        for every run made before 3.62.0 (the facts simply lack the keys)."""
+        n = int(f.get('guest_comments') or 0)
+        if not n:
+            return ''
+        bits = [f'{v} {w}' for v, w in ((int(f.get('guest_technical') or 0), 'tech'),
+                                        (int(f.get('guest_negative') or 0), 'neg')) if v]
+        return f"{n} ({', '.join(bits)})" if bits else str(n)
     for sid in order:
         f, s = facts.get(sid) or {}, shows.get(sid) or {}
         for it in s.get('issues', []):
@@ -2155,7 +2635,8 @@ def _pdf_context(res, show_assets=False):
                                else ('Not settled' if not f.get('settled') else '—')),
                      'one_liner': s.get('one_liner', ''), 'ai_failed': s.get('ai_failed'),
                      'no_notes': not s.get('ai') and not s.get('ai_failed'),
-                     'issues': s.get('issues', []), 'peak_leq': f.get('peak_leq')})
+                     'issues': s.get('issues', []), 'peak_leq': f.get('peak_leq'),
+                     'guest': guest_cell(f)})
     counts = res.get('counts') or {}
     sd, ed = as_date(res.get('start')), as_date(res.get('end'))
     return {
@@ -2170,6 +2651,15 @@ def _pdf_context(res, show_assets=False):
         'patterns': [dict(i, shows=label(i.get('show_ids'))) for i in week.get('patterns') or []],
         'recommendations': [dict(i, shows=label(i.get('show_ids')))
                             for i in week.get('recommendations') or []],
+        # Guest survey feedback (3.62.0). Every read is defensive: a stored
+        # result from an older run has neither the week key nor the facts.
+        'guest_feedback': [dict(i, shows=label(i.get('show_ids')))
+                           for i in week.get('guest_feedback') or []],
+        'guest_total': counts.get('guest_comments') or 0,
+        'guest_technical': counts.get('guest_technical') or 0,
+        'guest_negative': counts.get('guest_negative') or 0,
+        'with_guest': counts.get('with_guest') or 0,
+        'show_guest': any(r['guest'] for r in rows),
         # Notes coverage: runs before 3.59.0 have no count — work it out.
         'with_notes': counts.get('with_notes', sum(
             1 for k in order if (shows.get(k) or {}).get('ai') or (shows.get(k) or {}).get('ai_failed'))),
@@ -2336,6 +2826,9 @@ def _send_weekly(period_end, job_id):
                 if ctx['recommendations']:
                     blocks.append({'heading': 'Recommendations',
                                    'items': [i['text'] for i in ctx['recommendations']]})
+                if ctx['guest_feedback']:
+                    blocks.append({'heading': 'Guest feedback',
+                                   'items': [i['text'] for i in ctx['guest_feedback']]})
                 if ctx['follow_ups']:
                     blocks.append({'heading': 'Follow-ups', 'items': [i['text'] for i in ctx['follow_ups']]})
                 text, html = _d['mail'](
@@ -2429,7 +2922,7 @@ def install_command():
 
 # ── Settings → AI → History (3.58.0, admin) ──────────────────────────────────
 
-_HIST_KINDS = {'extract': 'AI Extract', WEEKLY: 'Weekly summary'}
+_HIST_KINDS = {'extract': 'AI Extract', WEEKLY: 'Weekly summary', GUEST: 'Guest comments'}
 
 
 def _hist_row(r):
@@ -2438,8 +2931,12 @@ def _hist_row(r):
             return int((b - a).total_seconds()) if a and b else None
         except TypeError:
             return None
-    what = (r['show_name'] or (f"Show #{r['show_id']}" if r['show_id'] else '')) if r['kind'] == 'extract' \
-        else fmt_range(r['period_start'], r['period_end'])
+    if r['kind'] == 'extract':
+        what = r['show_name'] or (f"Show #{r['show_id']}" if r['show_id'] else '')
+    elif r['kind'] == GUEST:
+        what = 'Guest survey comments'          # a review has no show and no period
+    else:
+        what = fmt_range(r['period_start'], r['period_end'])
     return {'id': r['id'], 'kind': r['kind'], 'kind_label': _HIST_KINDS.get(r['kind'], r['kind']),
             'what': what, 'show_id': r['show_id'], 'status': r['status'], 'partial': bool(r['partial']),
             'auto': bool(r['auto']), 'with_labor': bool(r['with_labor']),

@@ -466,6 +466,9 @@ html.pm-drag-on, html.pm-drag-on * { cursor: grabbing !important; }
 .pm-composer-foot .btn { flex-shrink: 0; }
 .pm-no-comment { padding: 2px 0; }
 .pm-discussion .pm-composer-wrap { border-top: 1px solid var(--pm-line); padding: 14px 16px; background: var(--bg-surface); }
+/* Above the feed (3.65.0): the border belongs on the other edge, or the
+   composer looks detached from the list it posts into. */
+.pm-discussion .pm-composer-wrap.is-top { border-top: 0; border-bottom: 1px solid var(--pm-line); }
 html.has-inbox:not(.mobile-view) .pm-discussion .pm-composer-wrap { padding-right: 78px; }   /* the floating inbox button */
 
 /* ── Contacts ─────────────────────────────────────────────────────────────── */
@@ -529,6 +532,81 @@ label.pm-pick-row input[type="checkbox"] { flex: none; width: 17px; height: 17px
   background: var(--mk, var(--pm-mk-default, #8b5cf6)); vertical-align: middle;
 }
 .pm-marker-view { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 15px; color: var(--ink); overflow-wrap: anywhere; }
+
+/* ── Crew tab (the project's bucket in Overhead & Project Crew) ──────────── */
+.pm-crew-bar { margin-bottom: 10px; }
+.pm-crew-bucket { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.pm-crew-bucket .n { font-size: 15px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.pm-crew-bar + .pm-banner { margin-bottom: 14px; }
+.pm-crew-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.pm-crew-stats.has-money { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.pm-crew-stats:empty { display: none; }
+.pm-crew-stat {
+  display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 12px 14px; border-radius: 10px;
+  background: var(--bg-card); border: 1px solid var(--border); box-shadow: var(--hl), var(--lift);
+}
+.pm-crew-stat .l { font: 700 10.5px var(--font-cond); letter-spacing: .09em; text-transform: uppercase; color: var(--text-muted); }
+.pm-crew-stat .v { font: 600 19px/1.2 var(--font-mono); color: var(--ink); overflow-wrap: anywhere; }
+.pm-crew-stat .s { font-size: 11.5px; color: var(--text-muted); }
+.pm-crew-setup { display: flex; flex-direction: column; gap: 16px; }
+.pm-crew-opt { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.pm-crew-optrow { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.pm-crew-optrow .field-input { flex: 1 1 260px; min-width: 0; max-width: 460px; }
+.pm-crew-day .form-section-header .pm-count { margin-left: 8px; font: 600 11px var(--font-mono); color: var(--text-muted); }
+.pm-crew-dayh { font: 600 12px var(--font-mono); color: var(--text-dim); }
+.pm-crew-lines { list-style: none; margin: 0; padding: 0; }
+/* One line = one shift, read left to right: what · In → Lunch → Out · status · hours · $ · action. */
+.pm-crew-line {
+  display: grid; align-items: center; gap: 4px 16px; padding: 10px 16px;
+  border-bottom: 1px solid var(--pm-line); font-size: 13.5px;
+  grid-template-columns: minmax(150px, 1.2fr) auto minmax(130px, 1fr) 84px auto;
+  grid-template-areas: "what times st hrs act" "sub sub sub sub sub";
+}
+.pm-crew-lines.has-money .pm-crew-line {
+  grid-template-columns: minmax(150px, 1.2fr) auto minmax(130px, 1fr) 84px 104px auto;
+  grid-template-areas: "what times st hrs money act" "sub sub sub sub sub sub";
+}
+.pm-crew-line:last-child { border-bottom: 0; }
+.pm-crew-line.is-target { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
+.pm-crew-what { grid-area: what; display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.pm-crew-pos { font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.pm-crew-task-link, .pm-crew-gen { font-size: 12px; overflow-wrap: anywhere; }
+.pm-crew-gen { color: var(--text-muted); }
+/* The shift sits in fixed sub-columns so In / Lunch / Out line up from row to row. */
+.pm-crew-line > .pm-crew-times { grid-area: times; display: grid; grid-template-columns: 74px 12px 140px 12px 78px; align-items: baseline; gap: 0 4px; }
+.pm-crew-times { display: inline-flex; align-items: baseline; gap: 6px; flex-wrap: wrap; white-space: nowrap; }
+.pm-crew-times .k { font: 700 9.5px var(--font-cond); letter-spacing: .08em; text-transform: uppercase; color: var(--text-muted); }
+.pm-crew-times .v { font: 500 12.5px var(--font-mono); color: var(--text); }
+.pm-crew-arrow { color: var(--text-muted); font-size: 11px; }
+.pm-crew-st {
+  grid-area: st; justify-self: start; max-width: 100%; padding: 2px 9px; border-radius: 999px;
+  font-size: 12px; font-weight: 600; line-height: 1.5; overflow-wrap: anywhere;
+  background: color-mix(in srgb, var(--pm-st-todo) 16%, transparent); color: var(--pm-st-todo-ink);
+}
+.pm-crew-st.is-sched { background: color-mix(in srgb, var(--pm-st-done) 16%, transparent); color: var(--pm-st-done-ink); }
+.pm-crew-hours, .pm-crew-money { display: flex; flex-direction: column; align-items: flex-end; gap: 1px; min-width: 0; }
+.pm-crew-hours { grid-area: hrs; }
+.pm-crew-money { grid-area: money; }
+.pm-crew-hours .v, .pm-crew-money .v { font: 600 13px var(--font-mono); color: var(--ink); white-space: nowrap; }
+.pm-crew-hours .s, .pm-crew-money .s { font-size: 11px; color: var(--text-muted); white-space: nowrap; }
+.pm-crew-act { grid-area: act; display: flex; justify-content: flex-end; min-width: 0; }
+.pm-crew-lock { font-size: 11.5px; text-align: right; max-width: 120px; }
+.pm-crew-sub { grid-area: sub; margin: 0; font-size: 12px; color: var(--text-dim); white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Budget tab's "Crew labor" card reuses .pm-b-stats (projects_docs.css); hours only = three across. */
+.pm-b-stats.pm-b-crew.is-hours { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+/* Task dialog: the task's crew, read-only */
+.pm-crew-task { display: flex; flex-direction: column; gap: 6px; }
+.pm-crew-task-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.pm-crew-task-head .pm-link-btn { font-size: 12.5px; }
+.pm-crew-tlist { list-style: none; margin: 0; padding: 0; border: 1px solid var(--pm-line); border-radius: var(--radius); }
+.pm-crew-tlist li {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; padding: 8px 12px;
+  border-bottom: 1px solid var(--pm-line); font-size: 13px;
+}
+.pm-crew-tlist li:last-child { border-bottom: 0; }
+.pm-crew-tl-day { font-weight: 600; color: var(--ink); white-space: nowrap; }
+.pm-crew-tl-pos { color: var(--text-dim); overflow-wrap: anywhere; }
+.pm-crew-tl-h { margin-left: auto; font: 600 12.5px var(--font-mono); color: var(--ink); }
 
 /* ═══ Phones (html.mobile-view) ═══════════════════════════════════════════ */
 html.mobile-view .pm-grid, html.mobile-view .pm-contact-grid, html.mobile-view .pm-cols { grid-template-columns: minmax(0, 1fr); }
@@ -619,3 +697,21 @@ html.mobile-view .pm-mywork h2 { font-size: 15px; }
 html.mobile-view label.pm-pick-row input[type="checkbox"] { width: 22px; height: 22px; }
 html.mobile-view .pm-pick-list { max-height: 50vh; }
 html.mobile-view .pm-pick-chips .pm-chip { max-width: 100%; }
+/* Crew: stats two across; a line stacks — what + action, the shift, then status + hours ($ under). */
+html.mobile-view .pm-crew-stats, html.mobile-view .pm-crew-stats.has-money { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+html.mobile-view .pm-crew-stat:last-child:nth-child(odd) { grid-column: 1 / -1; }
+html.mobile-view .pm-crew-stat .v { font-size: 16px; }
+html.mobile-view .pm-b-stats.pm-b-crew.is-hours { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+html.mobile-view .pm-crew-line,
+html.mobile-view .pm-crew-lines.has-money .pm-crew-line {
+  grid-template-columns: minmax(0, 1fr) auto; gap: 6px 10px; padding: 10px 12px;
+  grid-template-areas: "what act" "times times" "st hrs" "money money" "sub sub";
+}
+html.mobile-view .pm-crew-line > .pm-crew-times { grid-template-columns: auto 10px auto 10px auto; justify-content: start; }
+html.mobile-view .pm-crew-money { flex-direction: row; justify-content: flex-end; gap: 10px; }
+html.mobile-view .pm-crew-money.is-none { display: none; }   /* no technician yet: no rate, nothing to say */
+html.mobile-view .pm-crew-act .btn { min-height: 40px; }
+html.mobile-view .pm-crew-optrow .field-input { flex: 1 1 100%; max-width: none; }
+html.mobile-view .pm-crew-optrow .btn { min-height: 40px; }
+html.mobile-view .pm-dialog .form-row.pm-crew-timerow { grid-template-columns: 1fr 1fr; }
+html.mobile-view .pm-crew-task-head .pm-link-btn { min-height: 36px; }

@@ -7,6 +7,9 @@
   Rendered from a STORED result (facts from the DB + validated AI JSON), so
   a re-download never re-runs the model. Every value is autoescaped; nothing
   here is |safe. No @font-face (WeasyPrint font_config is shared per thread).
+  Every guest-survey section (KPI tiles, Guest feedback, the Guest column)
+  is optional: a result stored before 3.62.0 carries neither the week key nor
+  the per-show counts, and then none of it renders.
   `cz` 0–2 = condense steps (ai_module fits the sheet to one page; the show
   table may continue on page 2 — nothing is ever dropped).
   Colours: the report palette (navy / gold) unless every show shares one
@@ -78,6 +81,10 @@
     <div class="kpi"><div class="v">{{ counts.performances or 0 }}</div><div class="l">Performances</div></div>
     <div class="kpi"><div class="v">{{ sev.high }} / {{ sev.medium }} / {{ sev.low }}</div><div class="l">Issues high / med / low</div></div>
     <div class="kpi"><div class="v">{{ with_notes }} of {{ counts.shows or 0 }}</div><div class="l">Shows with notes</div></div>
+    {% if guest_total %}
+    <div class="kpi"><div class="v">{{ guest_total }}</div><div class="l">Guest comments</div></div>
+    <div class="kpi"><div class="v">{{ guest_technical }} / {{ guest_negative }}</div><div class="l">Guest technical / negative</div></div>
+    {% endif %}
     <div class="kpi"><div class="v">{{ counts.settled or 0 }} of {{ counts.shows or 0 }}</div><div class="l">Labor settled</div></div>
     {% if with_labor %}
     <div class="kpi"><div class="v">{{ labor_total }}</div><div class="l">Settled labor</div></div>
@@ -136,11 +143,27 @@
   </div>
   {% endif %}
 
+  {% if guest_feedback or guest_total %}
+  <div class="cols">
+    <div>
+      <div class="sec">Guest feedback</div>
+      {% if guest_feedback %}<ul>{% for g in guest_feedback %}<li>{{ g.text }}{% if g.shows %} <span class="shows-ref">({{ g.shows }})</span>{% endif %}</li>{% endfor %}</ul>
+      {% else %}<div class="muted">Nothing the guests repeated.</div>{% endif %}
+    </div>
+    <div>
+      <div class="sec">Post-show survey</div>
+      <div>{{ guest_total }} guest comment{{ '' if guest_total == 1 else 's' }} on {{ with_guest }} of {{ counts.shows or 0 }} shows.</div>
+      <div class="muted" style="margin-top:2px">{{ guest_technical }} about something technical · {{ guest_negative }} negative.</div>
+    </div>
+  </div>
+  {% endif %}
+
   <div class="sec">Shows</div>
   <table>
     <thead><tr>
       <th>Show</th><th>Venue</th><th>Dates</th><th class="num">Perfs</th>
       {% if show_money %}<th class="num">Billed</th>{% endif %}
+      {% if show_guest %}<th class="nowrap">Guest</th>{% endif %}
       <th>How it went</th><th>Issues</th>
     </tr></thead>
     <tbody>
@@ -151,6 +174,7 @@
         <td class="nowrap">{{ r.dates }}</td>
         <td class="num">{{ r.perfs }}</td>
         {% if show_money %}<td class="num nowrap"><strong>{{ r.billed }}</strong>{% for p in r.billed_parts %}<div class="muted">{{ p }}</div>{% endfor %}</td>{% endif %}
+        {% if show_guest %}<td class="nowrap">{% if r.guest %}{{ r.guest }}{% else %}<span class="muted">—</span>{% endif %}</td>{% endif %}
         <td>{% if r.ai_failed or r.no_notes %}<span class="muted">{{ r.one_liner or '—' }}</span>{% else %}{{ r.one_liner }}{% endif %}{% if r.peak_leq is not none %}<div class="muted">Peak Leq {{ r.peak_leq }} dB</div>{% endif %}</td>
         <td>{% for i in r.issues %}<span class="issue-line"><span class="dot {{ i.severity }}"></span>{{ i.text }}</span>{% else %}<span class="muted">—</span>{% endfor %}</td>
       </tr>
