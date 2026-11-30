@@ -2189,6 +2189,10 @@ CREATE TABLE IF NOT EXISTS pm_tasks (
     start_date   DATE,
     due_date     DATE,
     is_milestone INTEGER DEFAULT 0,
+    -- A key moment INSIDE start_date..due_date, drawn as a diamond on the bar
+    -- (3.64.0). Independent of is_milestone, which means the whole task IS
+    -- the key date and has no span to mark.
+    milestone_date DATE,
     sort_order   INTEGER DEFAULT 0,
     show_id      INTEGER REFERENCES shows(id) ON DELETE SET NULL,
     contact_id   INTEGER REFERENCES pm_contacts(id) ON DELETE SET NULL,
@@ -2227,12 +2231,21 @@ CREATE TABLE IF NOT EXISTS pm_task_alerts (
     PRIMARY KEY (task_id, kind, ref)
 );
 
--- task_id NULL = the project's discussion. Comments outlive their author
--- (SET NULL + author_name), as show comments do.
+-- task_id AND file_id both NULL = the project's discussion. Comments outlive
+-- their author (SET NULL + author_name), as show comments do.
+-- file_id is a plain INTEGER, not an FK: pm_files is created LATER in this
+-- script and a forward reference fails on PostgreSQL (the same reason
+-- overhead_labor_requests.template_id is bare). It also keeps a fresh
+-- install and an upgraded database column-for-column identical, since the
+-- migration below can only add a plain column. pm_file_purge therefore
+-- deletes a file's comments itself - which is what we want anyway: purging
+-- destroys the bytes, and SET NULL would be actively wrong, because 'no
+-- task, no file' is how a project-level discussion post is recognised.
 CREATE TABLE IF NOT EXISTS pm_comments (
     id          SERIAL PRIMARY KEY,
     project_id  INTEGER NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
     task_id     INTEGER REFERENCES pm_tasks(id) ON DELETE CASCADE,
+    file_id     INTEGER,
     user_id     INTEGER REFERENCES users(id) ON DELETE SET NULL,
     author_name TEXT DEFAULT '',
     body        TEXT NOT NULL,
@@ -2243,6 +2256,20 @@ CREATE TABLE IF NOT EXISTS pm_comments (
 );
 CREATE INDEX IF NOT EXISTS idx_pm_comments_project ON pm_comments(project_id);
 CREATE INDEX IF NOT EXISTS idx_pm_comments_task ON pm_comments(task_id);
+CREATE INDEX IF NOT EXISTS idx_pm_comments_file ON pm_comments(file_id);
+
+-- A task group's colour on the Timeline, and ONLY when someone overrode it:
+-- groups are free text on pm_tasks.group_name, so a group with no row here
+-- still gets its stable auto-colour from the palette. No row = no opinion.
+CREATE TABLE IF NOT EXISTS pm_task_groups (
+    id         SERIAL PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    color      TEXT DEFAULT '',
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pm_task_groups_name ON pm_task_groups(project_id, name);
 
 -- The project's own history (the app's audit_log is admin-readable, so
 -- project writes never go there). detail is a server-built sentence
@@ -2577,6 +2604,10 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
     """ALTER TABLE … ADD COLUMN IF NOT EXISTS (and friends) for columns added
     after a table first shipped. Fully idempotent. Returns the count applied."""
     app_alters = [
+        # Projects (3.64.0). pm_ tables shipped whole until now, so these are
+        # the module's first column migrations; a 3.63.x database needs them.
+        f'ALTER TABLE "{app_schema}".pm_comments ADD COLUMN IF NOT EXISTS file_id INTEGER',
+        f'ALTER TABLE "{app_schema}".pm_tasks ADD COLUMN IF NOT EXISTS milestone_date DATE',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_by INTEGER',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_at TIMESTAMP',
         f"ALTER TABLE \"{app_schema}\".shows ADD COLUMN IF NOT EXISTS performance_company TEXT DEFAULT ''",
