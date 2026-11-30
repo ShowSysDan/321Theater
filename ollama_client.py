@@ -519,6 +519,36 @@ def _iter_lines(resp, deadline, max_bytes, should_cancel=None):
         yield obj
 
 
+# Context window steps (3.66.6). Ollama's num_ctx is a hard window: a
+# prompt longer than it is CUT FROM THE FRONT - the system instructions go
+# first - and the model then rambles until max_bytes trips ("too_large").
+# The window is sized to the prompt, in three fixed steps only, because
+# Ollama reloads a model whenever the requested num_ctx changes.
+CTX_STEPS = (8192, 16384, 32768)
+
+
+def answer_tokens(max_bytes):
+    """num_predict for an answer allowed max_bytes characters: a quarter of
+    the byte cap in tokens (65 536 -> 4096 tokens, ~16 KB of JSON - several
+    times any real answer), at most 8192. Kept modest because it is also
+    reserved inside the context window."""
+    return int(max(512, min(8192, int(max_bytes) // 16)))
+
+
+def context_for(messages, max_bytes=65536):
+    """The smallest CTX_STEPS window that holds the prompt (~3 characters per
+    token, generous for English and JSON) plus the answer budget."""
+    chars = 0
+    for m in messages or []:
+        if isinstance(m, dict):
+            chars += len(str(m.get('content') or ''))
+    need = chars // 3 + answer_tokens(max_bytes) + 256
+    for step in CTX_STEPS:
+        if need <= step:
+            return step
+    return CTX_STEPS[-1]
+
+
 def chat(base, model, messages, *, fmt='json', options=None, deadline_s=180.0,
          max_bytes=262144, read_timeout=60.0, first_byte_s=None, should_cancel=None):
     """Stream /api/chat and return the concatenated answer text. The first
@@ -527,7 +557,10 @@ def chat(base, model, messages, *, fmt='json', options=None, deadline_s=180.0,
     ≤ read_timeout and the overall deadline is enforced between chunks."""
     if not valid_model(model):
         raise OllamaError('bad_model')
-    opts = {'temperature': 0.2, 'num_ctx': 8192}
+    opts = {'temperature': 0.2, 'num_ctx': context_for(messages, max_bytes),
+            # Stop a runaway answer at the token level (3.66.6): a model that
+            # loses the thread can stream for minutes before max_bytes trips.
+            'num_predict': answer_tokens(max_bytes)}
     opts.update(options or {})
     payload = {'model': model, 'messages': messages, 'stream': True, 'options': opts}
     if fmt:

@@ -1049,7 +1049,7 @@ _ERR_TEXT = {
     'reset': 'The AI service dropped the connection. Try again.',
     'truncated': 'The AI answer was cut off before it finished. Try again.',
     'not_found': 'The AI model is not installed on that server.',
-    'too_large': 'The AI answer was too long.', 'bad_json': 'The AI returned an unparseable response. Try again or use a different model.',
+    'too_large': 'The AI answer ran past its size limit (the model lost its place — usually a prompt longer than its context window).', 'bad_json': 'The AI returned an unparseable response. Try again or use a different model.',
     # AI node (3.61.0)
     'cert_mismatch': 'The AI node’s certificate does not match AI_NODE_CERT_SHA256 — nothing was sent.',
     'node_busy': 'The AI node was busy for too long. Try again.',
