@@ -325,6 +325,58 @@ def sentiment_of(text, source_sentiment=''):
     return 'neutral'
 
 
+
+# ─── What a comment's OWN words can support (3.66.4) ─────────────────────────
+#
+# The AI second opinion may call a comment technical that no keyword above
+# caught - that is its job ("we had difficulty understanding the words"). But
+# a small model also called "the staff is always friendly" and "traffic
+# leaving the theater is horrible" technical. So an AI verdict counts only
+# for an area whose broad hint stems appear in the comment itself: far wider
+# than the keyword list (paraphrase passes), but a comment that never touches
+# hearing, seeing, light, screens, effects or equipment cannot be technical,
+# whatever the model says. Measured on the 341 hand-labelled comments: 31 of
+# the 33 technical ones keep an area (the two lost are "great production
+# value" praise) and 257 of 307 non-technical ones are refused outright.
+# The same rule picks the area, so the model cannot file lights under video.
+
+def _hint(*stems):
+    return re.compile(r'(?<![a-z])(?:' + '|'.join(stems) + ')', re.I)
+
+
+AREA_HINTS = {
+    'acoustics': _hint(r'acoustic', r'echo', r'reverb', r'boom', r'muddy', r'muffl', r'ring(?:ing|s)?\b',
+                       r'sound', r'hear', r'heard'),
+    'audio': _hint(r'sound', r'audio', r'hear', r'heard', r'listen', r'loud', r'quiet', r'soft(?:ly)?\b',
+                   r'volume', r'mic', r'speaker', r'mix', r'bass', r'treble', r'vocal', r'voice', r'lyric',
+                   r'word', r'dialog', r'understand', r'muffl', r'distort', r'feedback', r'deaf', r'ears?\b',
+                   r'decibel', r'db\b', r'amplif', r'music', r'band\b', r'orchestra', r'sing', r'drown',
+                   r'balance', r'static', r'buzz', r'hum\b', r'crackl', r'garbl', r'inaudib', r'audib'),
+    'assistive': _hint(r'hearing aid', r'hearing impair', r'hard of hearing', r'loop', r'assist', r'listening',
+                       r'caption', r'surtitle', r'subtitle', r'interpret', r'asl\b', r'sign language',
+                       r'headset', r'device', r'cochlear', r'accessib', r'deaf'),
+    'lighting': _hint(r'light', r'lit\b', r'dark', r'dim\b', r'dimm', r'bright', r'glare', r'strobe', r'flash',
+                      r'blind', r'spot', r'beam', r'laser', r'lamp', r'illumin', r'eyes?\b', r'migraine',
+                      r'seizure', r'epilep', r'trip', r'fell\b', r'fall'),
+    'video': _hint(r'video', r'screen', r'projection', r'projector', r'monitor', r'led\b', r'camera',
+                   r'display', r'image', r'picture', r'feed\b', r'jumbotron', r'tv\b', r'televis', r'pixel',
+                   r'resolution', r'lag', r'sync', r'frozen', r'freez', r'glitch'),
+    'sightlines': _hint(r'see\b', r'seeing', r'saw\b', r'seen\b', r'view', r'sight', r'visib', r'block',
+                        r'obstruct', r'pillar', r'column', r'railing', r'partial', r'stage', r'lean',
+                        r'heads?\b', r'tall\b', r'angle'),
+    'other_tech': _hint(r'haze', r'fog\b', r'smoke', r'pyro', r'effects?\b', r'confetti', r'glitch',
+                        r'malfunction', r'technical', r'technician', r'equipment', r'cut out', r'went out',
+                        r'outage', r'power', r'fail', r'broke', r'crash', r'interrupt', r'curtain',
+                        r'tech\b', r'cue'),
+}
+
+
+def supported_areas(text):
+    """The technical areas this comment's own words could be about, in
+    CATEGORY_ORDER. [] = nothing technical can be read into it."""
+    t = text or ''
+    return [k for k in CATEGORY_ORDER if k in AREA_HINTS and AREA_HINTS[k].search(t)]
+
 def classify(text, source_sentiment=''):
     """Technical reading of one comment, or None when it is not technical.
 
@@ -1028,6 +1080,16 @@ def self_test():
     check('subject no dates', 'no dates' in subject_line(None, None))
 
     print('guest_survey self-test: ' + ('OK' if ok else 'FAILED'))
+    # 3.66.4: the AI's verdict is bounded by what the words can support.
+    check('hint: staff', supported_areas('We always have a wonderful time. The staff is always very friendly and helpful.') == [])
+    check('hint: traffic', supported_areas('Traffic leaving the theater is horrible!') == [])
+    check('hint: wine', supported_areas('The show was fantastic, Enjoyed the wine And food. The parking that we purchased through you made it easy.') == [])
+    check('hint: performer', supported_areas('Excellent performance by Lindsey Stirling') == [])
+    check('hint: lights', 'lighting' in supported_areas('all the white lights constantly in our faces'))
+    check('hint: words', 'audio' in supported_areas('we had difficulty understanding the words'))
+    check('hint: dark trip', 'lighting' in supported_areas('so dark I tripped on the stairs'))
+    check('hint: screen', 'video' in supported_areas('the side screen kept freezing'))
+    check('hint: loop', 'assistive' in supported_areas('the hearing loop did not work'))
     return 0 if ok else 1
 
 

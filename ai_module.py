@@ -87,7 +87,7 @@ KIND_PULL = 'pull_model'
 WEEKLY = 'weekly_postshow'
 GUEST = 'guest_review'        # the guest-survey review pass (3.63.0)
 KINDS_INFER = ('extract', WEEKLY, GUEST)
-PROMPT_VERSION = 5          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 guest
+PROMPT_VERSION = 6          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 guest; 3.66.4 strict guest technical
                             # comments; 3.63.0 the guest review prompts
 MAX_SHOWS = 40
 MAX_RANGE_DAYS = 14
@@ -2032,29 +2032,49 @@ _GUEST_CONTEXT = (
     "noticed, in their own words, and they are often blunt.\n")
 
 _GUEST_CLASSIFY_PROMPT = (
-    "You sort guest survey comments for the production (technical) crew of a performing-arts "
-    "center.\n" + _GUEST_CONTEXT +
-    "A comment is TECHNICAL when the technical crew - sound, lighting, video, stage - could act "
-    "on it. Judge what the guest MEANT, not which words they used: \"we had difficulty "
-    "understanding the words\" is about audio although it names no equipment.\n"
-    "These are the only areas, and a comment may have more than one:\n"
-    "  acoustics  - how the room itself sounds: echo, reverberation, ringing, boomy or dead sound.\n"
-    "  audio      - anything amplified: speakers, microphones, the mix, volume, muffled or "
-    "distorted sound, not being able to hear speech, lyrics or dialogue.\n"
-    "  assistive  - hearing loops, assistive-listening devices, captions, surtitles.\n"
-    "  lighting   - stage or house lighting: too dark, too bright, glare, strobes, a performer "
-    "left unlit, house lights up during the show.\n"
+    "You build a THEATRICAL TECHNICAL REPORT from guest survey comments for the production crew "
+    "(sound, lighting, video, stage effects) of a performing-arts center.\n" + _GUEST_CONTEXT +
+    "A comment is TECHNICAL only when the guest describes how the show SOUNDED or LOOKED to them, "
+    "or a technical problem the crew could fix: not being able to hear or understand, too loud, "
+    "too quiet, bad mix, echo, a hearing loop or captions that failed, lights in their eyes, "
+    "strobes, too dark (to see the stage, or to find their seat - tripping or falling in the dark "
+    "is lighting), too bright, a blocked or partial view, video screens glitching, lagging or "
+    "missing, haze or smoke, an equipment failure. Praise for the SAME things counts too "
+    "(\"the sound was crystal clear\", \"the lighting was stunning\").\n"
+    "Judge what the guest MEANT, not single words: \"we had difficulty understanding the words\" "
+    "is audio although it names no equipment.\n"
+    "NOT technical - answer false, even when the comment is long or angry: staff, ushers, "
+    "security, service, friendliness; parking, traffic, garages, exits, signage, getting in or "
+    "out; tickets, prices, fees, the app, QR codes; food, drink, bars, wine; seats, comfort, "
+    "legroom, temperature, restrooms, cleanliness; other guests' behaviour; and how good the "
+    "show, cast, performers, music or production were (\"fantastic show\", \"excellent "
+    "performance\", \"great production value\" are NOT technical). Mentioning that the guest "
+    "\"heard\" or \"saw\" something is not technical unless it is about how it sounded or "
+    "looked.\n"
+    "Areas (one or more, only for a technical comment):\n"
+    "  acoustics  - how the room itself sounds: echo, reverberation, boomy or dead sound.\n"
+    "  audio      - amplified sound: speakers, microphones, the mix, volume, muffled or "
+    "distorted, can't hear or understand speech, lyrics or dialogue.\n"
+    "  assistive  - hearing loops, assistive-listening devices, captions, interpreters.\n"
+    "  lighting   - stage, house and aisle lighting: lights in the audience's eyes, strobes, "
+    "flashing, glare, too dark, too bright.\n"
     "  video      - screens, projection, cameras, LED walls, video playback.\n"
-    "  sightlines - what the guest could or could not see of the stage: an obstructed or partial "
-    "view, something blocking the stage or a screen.\n"
-    "  other_tech - anything else the crew owns: haze, fog, pyro, special effects, a visible "
-    "equipment failure or technical glitch.\n"
-    "NOT technical on their own: ticketing, prices, parking, food and drink, staff and service, "
-    "cleanliness, restrooms, seat comfort, legroom, temperature, the artistic quality of the "
-    "performance or the programme, how long it ran, and other guests' behaviour. Such a comment "
-    "IS technical when it ALSO says something about hearing or seeing the show.\n"
-    "A word on its own proves nothing: \"a bright, clean lobby\", \"the parking lot was blocked "
-    "off\", \"the screen at the box office\" are not technical.\n"
+    "  sightlines - what the guest could or could not see of the stage: obstructed or partial view.\n"
+    "  other_tech - haze, fog, smoke, pyro, effects, a visible equipment failure or glitch.\n"
+    "Examples:\n"
+    "  \"The staff is always very friendly and helpful.\" -> false\n"
+    "  \"Traffic leaving the theater is horrible!\" -> false\n"
+    "  \"The show was fantastic, enjoyed the wine and food.\" -> false\n"
+    "  \"Excellent performance by the soloist.\" -> false\n"
+    "  \"Exit signs led to a closed garage exit; an usher would not let us stand to watch the "
+    "encore.\" -> false\n"
+    "  \"The white lights flashing in our faces all night gave us migraines.\" -> true, "
+    "[\"lighting\"]\n"
+    "  \"Couldn't understand a word the actors said.\" -> true, [\"audio\"]\n"
+    "  \"Too dark - my mother tripped on the stairs finding our seats.\" -> true, [\"lighting\"]\n"
+    "  \"The side screens kept freezing.\" -> true, [\"video\"]\n"
+    "  \"Sound was perfect from the balcony.\" -> true, [\"audio\"]\n"
+    "When in doubt, answer false: a missed comment costs less than a report full of noise.\n"
     "Answer for EVERY id you are given, each exactly once, and never for an id you were not "
     "given. Return ONLY a JSON object:\n"
     '{"comments": [{"id": int, "technical": true|false, '
@@ -2099,17 +2119,24 @@ def _guest_bool(v):
     return str(v or '').strip().lower() in ('1', 'true', 'yes', 'y')
 
 
-def validate_guest_classify(d, ids, areas=None):
+def validate_guest_classify(d, ids, areas=None, texts=None):
     """[{'id', 'technical', 'areas', 'note'}] for the comments SENT.
 
     ids are clamped to the batch (each at most once), areas to
     guest_survey.CATEGORY_ORDER, the note cleaned like every other model
     string. Anything else the model made up is dropped. None - a bad answer,
-    which _ask retries once - when nothing usable is left."""
+    which _ask retries once - when nothing usable is left.
+
+    With `texts` ({id: comment text}, 3.66.4) the verdict is bounded by the
+    comment's own words (guest_survey.supported_areas): an area the words
+    cannot support is dropped, a technical verdict with no area left falls
+    back to the areas the words DO support, and a comment whose words
+    support none is not technical, whatever the model said. A small model
+    called "the staff is friendly" technical; this is what stops it."""
     if not isinstance(d, dict):
         return None
+    import guest_survey
     if areas is None:
-        import guest_survey
         areas = set(guest_survey.CATEGORY_ORDER)
     out, seen = [], set()
     for x in _as_list(d.get('comments')):
@@ -2128,10 +2155,14 @@ def validate_guest_classify(d, ids, areas=None):
             a = str(a or '').strip().lower()
             if a in areas and a not in got:
                 got.append(a)
-        # Technical, but every area it named was invented: that is what
-        # 'other_tech' is for. Without this the comment would be promoted and
-        # then show no area anywhere.
-        if tech and not got and 'other_tech' in areas:
+        if tech and texts is not None:
+            sup = [a for a in guest_survey.supported_areas(texts.get(i, '')) if a in areas]
+            got = [a for a in got if a in sup] or sup[:2]
+            if not got:
+                tech = False
+        elif tech and not got and 'other_tech' in areas:
+            # No texts to check against (direct callers / tests): an area
+            # the model invented still files under OTHER TECHNICAL.
             got = ['other_tech']
         out.append({'id': i, 'technical': tech, 'areas': got[:4] if tech else [],
                     'note': _clean(x.get('note'), 120) if tech else ''})
@@ -2268,12 +2299,13 @@ def _exec_guest_review(job, t0):
         if not batch:
             break
         ids = {int(c['id']) for c in batch}
+        texts = {int(c['id']): str(c.get('text') or '') for c in batch}
         seen |= ids
         try:
             verdicts, c = _ask(
                 job, [{'role': 'system', 'content': _GUEST_CLASSIFY_PROMPT},
                       {'role': 'user', 'content': _guest_classify_user(batch)}],
-                lambda d: validate_guest_classify(d, ids, areas), min(150.0, left()),
+                lambda d: validate_guest_classify(d, ids, areas, texts), min(150.0, left()),
                 step=f'Guest comments: reading {len(batch)}')
         except oc.OllamaUnavailable:
             # Nothing reached a model. Before anything was written that is a
