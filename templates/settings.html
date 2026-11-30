@@ -1207,7 +1207,7 @@
       <p class="field-hint" style="margin:0 0 10px">The last 100 AI jobs. <strong>View</strong> shows exactly what 321Theater sent the model and what it answered, step by step. Conversations are kept <span id="ai-hist-days">30</span> days; only admins can see them.</p>
       <div class="ai-servers-scroll">
         <table class="data-table" id="ai-hist-table">
-          <thead><tr><th>When</th><th>Job</th><th>For</th><th>Requested by</th><th>Result</th><th>Took</th><th>Server</th><th></th></tr></thead>
+          <thead><tr><th>When</th><th>Job</th><th>For</th><th>Requested by</th><th>Result</th><th>Took</th><th>Processed on</th><th></th></tr></thead>
           <tbody><tr><td colspan="8" class="text-dim">Loading…</td></tr></tbody>
         </table>
       </div>
@@ -6339,7 +6339,8 @@ async function loadAiHistory() {
       const res = tr.insertCell(); res.textContent = _aihResult(j);
       if (j.status === 'error' || j.status === 'interrupted') res.style.color = 'var(--danger, #e5484d)';
       tr.insertCell().textContent = _aihTook(j.took_s);
-      tr.insertCell().textContent = j.server || '—';
+      const sv = tr.insertCell(); sv.textContent = j.server || '—';
+      if (j.claimed_by && j.claimed_by !== j.server) sv.title = 'Job run by app server ' + j.claimed_by;
       const c = tr.insertCell();
       const b = _aihEl('button', 'btn btn-ghost btn-xs', 'View');
       b.type = 'button';
@@ -6368,7 +6369,7 @@ async function openAiHistory(id) {
   body.textContent = '';
   document.getElementById('ai-hist-title').textContent = j.kind_label + (j.what ? ' — ' + j.what : '');
   const meta = _aihEl('div', 'aih-meta');
-  [['Started', _aihWhen(j.created_at)], ['Requested by', j.by || '—'], ['Server', j.server || '—'],
+  [['Started', _aihWhen(j.created_at)], ['Requested by', j.by || '—'], ['Processed on', j.server || '—'], ['App server', j.claimed_by || '—'],
    ['Model', j.model || '—'], ['Took', _aihTook(j.took_s)], ['Result', _aihResult(j)]].forEach(([k, v]) => {
     const s = _aihEl('span'); s.appendChild(_aihEl('strong', null, k + ': ')); s.appendChild(document.createTextNode(v)); meta.appendChild(s);
   });

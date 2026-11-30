@@ -987,6 +987,27 @@ def used_model(job):
     return ', '.join(used) if used else (job.get('model') or model())
 
 
+def node_host_name():
+    """The AI node's own host name (from its /api/tags, 3.61.3), else the
+    host part of its URL."""
+    nd = (local_state().get('node') or {})
+    nb = _node()
+    return (nd.get('node_host') or (urlparse(nb).hostname if nb else '') or '')[:120]
+
+
+def ran_on(job):
+    """Where this job's model calls were processed (3.66.5): 'AI node
+    <host>', '<this server>' (its own Ollama) or both, from the calls that
+    really answered. '' before any call answered."""
+    via = job.get('_via') or {}
+    out = []
+    if via.get('node'):
+        out.append('AI node ' + (node_host_name() or 'host'))
+    if via.get('local'):
+        out.append(HOST)
+    return ' + '.join(out)[:200]
+
+
 def _finish(job, status, **cols):
     allowed = {'result_json', 'partial', 'error_code', 'message', 'stage', 'progress_done'}
     # A pull / load keeps its payload ({target, action} — no text) so the
@@ -1001,6 +1022,10 @@ def _finish(job, status, **cols):
     if job.get('_tx'):
         sets.append('transcript_json=%s')
         params.append(json.dumps(job['_tx'], default=str))
+    where = ran_on(job)
+    if where:
+        sets.append('ran_on=%s')
+        params.append(where)
     used = job.get('_models') or []
     if used and used != [job.get('model')]:
         # Ran (wholly or partly) on another model than the one stamped at
@@ -1056,6 +1081,7 @@ def _run_job(job):
             # One closing line for every finished job (ids, codes, timings only).
             _log().info(f"AI_JOB_DONE job={job['id']} kind={job['kind']} host={HOST} "
                         f"secs={int(time.monotonic() - t0)} model={used_model(job)}"
+                        f" processed_on={re.sub(r'[^A-Za-z0-9_.+-]', '_', ran_on(job)) or '-'}"
                         f"{' failovers=' + str(job['_failovers']) if job.get('_failovers') else ''}")
     except _Lost:
         _log().warning(f"AI_JOB_LOST job={job['id']}")
@@ -1819,7 +1845,8 @@ def _derived_result(src, payload, with_labor):
             'order': [dg['show_id'] for dg in digests], 'facts': payload.get('facts') or {},
             'counts': payload.get('counts') or {}, 'shows': src['shows'], 'week': src['week'],
             'partial': 0, 'generated_at': src.get('generated_at') or
-            datetime.now().isoformat(timespec='minutes'), 'reused_from': src['_id']}
+            datetime.now().isoformat(timespec='minutes'), 'reused_from': src['_id'],
+            'ran_on': src.get('ran_on') or ''}
 
 
 def _complete_from(db, jid, src, payload, with_labor):
@@ -1828,9 +1855,9 @@ def _complete_from(db, jid, src, payload, with_labor):
     res = _derived_result(src, payload, with_labor)
     n = len(payload.get('digests') or []) + 1
     db.execute("UPDATE ai_jobs SET status='done', stage='Done', result_json=%s, partial=0, "
-               "progress_done=%s, progress_total=%s, payload_json=NULL, model=%s, "
+               "progress_done=%s, progress_total=%s, payload_json=NULL, model=%s, ran_on=%s, "
                "started_at=NOW(), finished_at=NOW() WHERE id=%s AND status='queued'",
-               (json.dumps(res, default=str), n, n, res['model'], jid))
+               (json.dumps(res, default=str), n, n, res['model'], (res.get('ran_on') or None), jid))
 
 
 def _ask(job, messages, validator, deadline, step='AI call'):
@@ -1997,7 +2024,8 @@ def _exec_weekly(job, t0):
     result = {'v': 1, 'start': payload.get('start'), 'end': payload.get('end'),
               'with_labor': bool(job['with_labor']), 'model': used_model(job),
               'order': order, 'facts': facts, 'counts': counts, 'shows': shows, 'week': week,
-              'partial': partial, 'generated_at': datetime.now().isoformat(timespec='minutes')}
+              'partial': partial, 'generated_at': datetime.now().isoformat(timespec='minutes'),
+              'ran_on': ran_on(job)}
     _finish(job, 'done', stage='Done', progress_done=total, partial=partial,
             result_json=json.dumps(result, default=str))
     _log().info(f"AI_SUMMARY_DONE job={job['id']} secs={int(time.monotonic() - t0)} "
@@ -2130,8 +2158,8 @@ def validate_guest_classify(d, ids, areas=None, texts=None):
     With `texts` ({id: comment text}, 3.66.4) the verdict is bounded by the
     comment's own words (guest_survey.supported_areas): an area the words
     cannot support is dropped, a technical verdict with no area left falls
-    back to the areas the words DO support, and a comment whose words
-    support none is not technical, whatever the model said. A small model
+    back to the keyword engine's areas when it calls the comment technical,
+    and is refused otherwise - whatever the model said. A small model
     called "the staff is friendly" technical; this is what stops it."""
     if not isinstance(d, dict):
         return None
@@ -2156,8 +2184,16 @@ def validate_guest_classify(d, ids, areas=None, texts=None):
             if a in areas and a not in got:
                 got.append(a)
         if tech and texts is not None:
-            sup = [a for a in guest_survey.supported_areas(texts.get(i, '')) if a in areas]
-            got = [a for a in got if a in sup] or sup[:2]
+            txt = texts.get(i, '')
+            sup = [a for a in guest_survey.supported_areas(txt) if a in areas]
+            got = [a for a in got if a in sup]
+            if not got:
+                # None of the model's areas fits the words: that is the
+                # strongest sign the verdict is wrong, so it is refused -
+                # unless the keyword engine itself calls the comment
+                # technical, whose areas then stand (never a guessed one).
+                kw = guest_survey.classify(txt)
+                got = [a for a in ((kw or {}).get('categories') or []) if a in areas]
             if not got:
                 tech = False
         elif tech and not got and 'other_tech' in areas:
@@ -2697,6 +2733,7 @@ def _pdf_context(res, show_assets=False):
     return {
         'title': 'Post-Show Executive Summary', 'period': fmt_range(sd, ed),
         'generated': res.get('generated_at', '').replace('T', ' '), 'model': res.get('model', ''),
+        'ran_on': res.get('ran_on', ''),
         'week': week, 'rows': rows, 'with_labor': wl, 'sev': sev, 'counts': counts,
         'labor_total': f'${labor_total:,.2f}', 'labor_hours': f'{labor_hours:,.1f}',
         'show_assets': show_assets, 'show_money': show_assets or wl,
@@ -2996,7 +3033,10 @@ def _hist_row(r):
             'what': what, 'show_id': r['show_id'], 'status': r['status'], 'partial': bool(r['partial']),
             'auto': bool(r['auto']), 'with_labor': bool(r['with_labor']),
             'by': r['by_name'] or ('Weekly e-mail' if r['auto'] else ''),
-            'server': r['claimed_by'] or '', 'model': r['model'] or '',
+            # Processed on = where the model answered (the AI node's host
+            # when it did); the app server that ran the job is kept beside it.
+            'server': r['ran_on'] or r['claimed_by'] or '', 'claimed_by': r['claimed_by'] or '',
+            'model': r['model'] or '',
             'error': r['error_code'] or '', 'message': r['message'] or '',
             'has_transcript': bool(r['has_tx']),
             'created_at': _d['ts_out'](r['created_at']),
@@ -3004,7 +3044,7 @@ def _hist_row(r):
 
 
 _HIST_SQL = ("SELECT j.id, j.kind, j.status, j.partial, j.auto, j.with_labor, j.show_id, "
-             "j.period_start, j.period_end, j.claimed_by, j.model, j.error_code, j.message, "
+             "j.period_start, j.period_end, j.claimed_by, j.ran_on, j.model, j.error_code, j.message, "
              "j.created_at::timestamptz AS created_at, j.started_at, j.finished_at, "
              "(j.transcript_json IS NOT NULL) AS has_tx, s.name AS show_name, "
              "COALESCE(NULLIF(u.display_name, ''), u.username) AS by_name "

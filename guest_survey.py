@@ -345,20 +345,26 @@ def _hint(*stems):
 
 
 AREA_HINTS = {
-    'acoustics': _hint(r'acoustic', r'echo', r'reverb', r'boom', r'muddy', r'muffl', r'ring(?:ing|s)?\b',
-                       r'sound', r'hear', r'heard'),
+    # Stems name the THING (sound, light, screen), never the performers: "the
+    # band / singer / orchestra was amazing" must not pass as audio.
+    'acoustics': _hint(r'acoustic', r'echo', r'reverb', r'resonan', r'boom', r'muddy', r'muffl',
+                       r'ring(?:ing|s)?\b', r'room sound'),
     'audio': _hint(r'sound', r'audio', r'hear', r'heard', r'listen', r'loud', r'quiet', r'soft(?:ly)?\b',
-                   r'volume', r'mic', r'speaker', r'mix', r'bass', r'treble', r'vocal', r'voice', r'lyric',
-                   r'word', r'dialog', r'understand', r'muffl', r'distort', r'feedback', r'deaf', r'ears?\b',
-                   r'decibel', r'db\b', r'amplif', r'music', r'band\b', r'orchestra', r'sing', r'drown',
-                   r'balance', r'static', r'buzz', r'hum\b', r'crackl', r'garbl', r'inaudib', r'audib'),
-    'assistive': _hint(r'hearing aid', r'hearing impair', r'hard of hearing', r'loop', r'assist', r'listening',
-                       r'caption', r'surtitle', r'subtitle', r'interpret', r'asl\b', r'sign language',
-                       r'headset', r'device', r'cochlear', r'accessib', r'deaf'),
-    'lighting': _hint(r'light', r'lit\b', r'dark', r'dim\b', r'dimm', r'bright', r'glare', r'strobe', r'flash',
-                      r'blind', r'spot', r'beam', r'laser', r'lamp', r'illumin', r'eyes?\b', r'migraine',
-                      r'seizure', r'epilep', r'trip', r'fell\b', r'fall'),
-    'video': _hint(r'video', r'screen', r'projection', r'projector', r'monitor', r'led\b', r'camera',
+                   r'volume', r'mics?\b', r'microphone', r'mik(?:e|ed|ing)\b', r'speaker', r'mix', r'bass',
+                   r'treble', r'vocals', r'lyric', r'words?\b', r'dialog', r'understand', r'make out',
+                   r'mumbl', r'enunciat', r'muffl', r'distort', r'feedback', r'deaf', r'ears?\b',
+                   r'ear(?:plug|split|drum)', r'decibel', r'db\b', r'amplif', r'drown', r'balance',
+                   r'static', r'buzz', r'hum\b', r'crackl', r'garbl', r'inaudib', r'audib', r'noise', r'mut(?:e|ed|ing)\b',
+                   r'noisy'),
+    'assistive': _hint(r'hearing aid', r'hearing impair', r'hard of hearing', r'hearing loop', r'loop\b',
+                       r'assistive', r'assisted listening', r'listening (?:device|system)', r'caption',
+                       r'surtitle', r'supertitle', r'subtitle', r'interpreter', r'asl\b', r'sign language',
+                       r'headset', r'cochlear', r'deaf'),
+    'lighting': _hint(r'light', r'lit\b', r'dark', r'pitch[- ]?black', r'blackout', r'dim\b', r'dimm',
+                      r'bright', r'glare', r'strobe', r'flash', r'blind', r'spot ?light', r'follow ?spot',
+                      r'beam', r'laser', r'lamp', r'illumin', r'eyes?\b', r'migraine', r'seizure', r'epilep',
+                      r'trip(?:s|ped|ping)?\b', r'fell\b', r'fall(?:s|ing|en)?\b'),
+    'video': _hint(r'video', r'screens?\b', r'projection', r'projector', r'monitor', r'led\b', r'camera',
                    r'display', r'image', r'picture', r'feed\b', r'jumbotron', r'tv\b', r'televis', r'pixel',
                    r'resolution', r'lag', r'sync', r'frozen', r'freez', r'glitch'),
     'sightlines': _hint(r'see\b', r'seeing', r'saw\b', r'seen\b', r'view', r'sight', r'visib', r'block',
@@ -372,10 +378,17 @@ AREA_HINTS = {
 
 
 def supported_areas(text):
-    """The technical areas this comment's own words could be about, in
-    CATEGORY_ORDER. [] = nothing technical can be read into it."""
+    # The areas this comment's own words could be about, in CATEGORY_ORDER:
+    # the hint stems above PLUS whatever the keyword engine itself finds, so
+    # the AI guard can never refuse a comment the keywords call technical.
+    # [] = nothing technical can be read into it.
     t = text or ''
-    return [k for k in CATEGORY_ORDER if k in AREA_HINTS and AREA_HINTS[k].search(t)]
+    got = {k for k in CATEGORY_ORDER if k in AREA_HINTS and AREA_HINTS[k].search(t)}
+    kw = classify(t)
+    if kw:
+        got |= set(kw.get('categories') or [])
+    return [k for k in CATEGORY_ORDER if k in got]
+
 
 def classify(text, source_sentiment=''):
     """Technical reading of one comment, or None when it is not technical.
@@ -1079,7 +1092,6 @@ def self_test():
     check('report empty', 'Total: 0 comments' in report_text([]))
     check('subject no dates', 'no dates' in subject_line(None, None))
 
-    print('guest_survey self-test: ' + ('OK' if ok else 'FAILED'))
     # 3.66.4: the AI's verdict is bounded by what the words can support.
     check('hint: staff', supported_areas('We always have a wonderful time. The staff is always very friendly and helpful.') == [])
     check('hint: traffic', supported_areas('Traffic leaving the theater is horrible!') == [])
@@ -1090,6 +1102,17 @@ def self_test():
     check('hint: dark trip', 'lighting' in supported_areas('so dark I tripped on the stairs'))
     check('hint: screen', 'video' in supported_areas('the side screen kept freezing'))
     check('hint: loop', 'assistive' in supported_areas('the hearing loop did not work'))
+    for bad in ('the band was amazing', 'the singer was wonderful', 'great performance, beautiful voices',
+                'we enjoyed the music', 'the staff assisted us to our seats', 'accessible parking was full',
+                'Michelle at the box office was lovely', 'booked it on tripadvisor', 'Spotless restrooms',
+                'Black Violin was incredible', 'it took years to get here'):
+        check('hint refuses: ' + bad, supported_areas(bad) == [])
+    for good, area in (("couldn't make out what they were saying", 'audio'), ('the actors were mumbling', 'audio'),
+                       ('I needed earplugs', 'audio'), ('pitch black in the aisles', 'lighting'),
+                       ('the hall resonance was off', 'acoustics'), ('the supertitles were too small', 'assistive'),
+                       ('the soloist was under-miked', 'audio'), ('she tripped in the dark', 'lighting')):
+        check('hint keeps: ' + good, area in supported_areas(good))
+    print('guest_survey self-test: ' + ('OK' if ok else 'FAILED'))
     return 0 if ok else 1
 
 
