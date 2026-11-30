@@ -837,9 +837,13 @@
     if (n && !l) t = 'Ran on the AI node (' + calls(n) + ').';
     else if (l && !n) t = 'Ran on this server’s own model (' + calls(l) + ')' + (r.node_configured ? ', not the AI node' : '') + '.';
     else t = 'Ran on the AI node (' + calls(n) + ') and this server’s own model (' + calls(l) + ').';
+    // Codes are 'node:<code>' / 'local:<code>' (which side failed); older runs have a bare code.
     const fb = Object.keys((r && r.fallback) || {});
-    if (fb.length) t += ' Moved off the node because ' + fb.map(c => FALLBACK_WHY[c] || c).join(', ') + '.';
-    else if (l && r.node_configured) t += ' The AI node was not ready when the run started (Settings → AI shows its state).';
+    const offNode = fb.filter(c => c.indexOf('local:') !== 0).map(c => c.replace(/^node:/, ''));
+    const offLocal = fb.filter(c => c.indexOf('local:') === 0);
+    if (offNode.length) t += ' Moved off the node because ' + offNode.map(c => FALLBACK_WHY[c] || c).join(', ') + '.';
+    if (offLocal.length) t += ' This server’s own model did not answer, so the AI node took over.';
+    if (!fb.length && l && r.node_configured) t += ' The AI node was not ready when the run started (Settings → AI shows its state).';
     return t;
   }
 

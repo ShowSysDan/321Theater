@@ -945,7 +945,7 @@ def _chat(job, step, messages, **kw):
                 # Why a call left the node / this server (codes only), for
                 # the "ran on" line a job can show (3.66.1).
                 fc = job.setdefault('_fail_codes', {})
-                code = re.sub(r'[^a-z0-9_]', '_', e.code)[:40]
+                code = ('node:' if oc.is_node(base) else 'local:') + re.sub(r'[^a-z0-9_]', '_', e.code)[:40]
                 fc[code] = fc.get(code, 0) + 1
                 now = time.monotonic()
                 # Each job's first failover is always logged; repeats at most
