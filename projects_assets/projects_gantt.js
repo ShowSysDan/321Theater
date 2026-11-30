@@ -25,8 +25,13 @@
      and none is kept in localStorage: collapsed groups are remembered as a
      HASH of the group name, the sort as its enum key.
    - A group's colour is an ACCENT (the group heading, a rail beside the
-     name, a cap on the bar) — never the bar's fill, because the legend
-     maps status to bar colour and status has to stay readable.
+     name, a cap on the bar) — unless the person picks "Bars: group colour"
+     (3.67.0, remembered per browser): then the bar is filled with its
+     group's colour, the legend says so, and status stays readable from the
+     dot beside the name, the ✓ / ⊘ glyphs and the faded done bar. Editors
+     set a group's colour from the ● on its heading (PM.editGroupColor).
+   - An overlap someone ACCEPTED on a dependency (overlap_ok) is drawn as a
+     dashed green arrow with the justification in its tooltip — not red.
    - Dates are ISO strings; all date math is PM.addDays / PM.diffDays or
      calendar steps on a local noon Date (never ms arithmetic — DST safe).
    - On PM 'state' the chart re-renders keeping scroll position, collapsed
@@ -97,6 +102,7 @@
   const GROUP_PALETTE = ['#2563eb', '#0d9488', '#7c3aed', '#be123c', '#0891b2', '#4d7c0f',
                          '#a16207', '#db2777', '#15803d', '#4338ca', '#0369a1'];
   function groupColor(name) {
+    if (typeof PM.groupColor === 'function') return PM.groupColor(name);     // projects.js: the same rule, shared with the Tasks list
     const over = (PM.state && PM.state.group_colors) || null;
     if (over && Object.prototype.hasOwnProperty.call(over, name) && isHex(over[name])) return over[name];
     if (!name) return null;                                 // "No group" is not a group: no accent
@@ -163,11 +169,13 @@
   let sort = 'start';
   const collapsed = new Set();
   let legendOn = !isPhone();
+  let barsBy = 'status';          // 'status' | 'group' — what fills a bar
   (function loadPrefs() {
     try {
       const j = JSON.parse(window.localStorage.getItem(LS_KEY) || 'null');
       if (j && ZOOMS[j.zoom]) zoom = j.zoom;
       if (j && isSortKey(j.sort)) sort = j.sort;            // an enum key, never project text
+      if (j && (j.barsBy === 'group' || j.barsBy === 'status')) barsBy = j.barsBy;
       if (j && Array.isArray(j.collapsed)) {
         j.collapsed.slice(0, 300).forEach(k => { if (typeof k === 'string' && k.length < 24) collapsed.add(k); });
       }
@@ -177,13 +185,14 @@
   })();
   function savePrefs() {
     try {
-      window.localStorage.setItem(LS_KEY, JSON.stringify({zoom, sort, collapsed: Array.from(collapsed).slice(0, 300)}));
+      window.localStorage.setItem(LS_KEY, JSON.stringify({zoom, sort, barsBy, collapsed: Array.from(collapsed).slice(0, 300)}));
       window.localStorage.setItem('pm.gantt.legend', legendOn ? '1' : '0');
     } catch (e) { /* the chart still works */ }
   }
 
   /* ── Tab state ─────────────────────────────────────────────────────────── */
   let pane = null, mounted = false;
+  let barsSel = null;
   let toolbar = null, segBtns = {}, sortSel = null, todayBtn = null, confBtn = null, legendBtn = null, legendEl = null, addWrap = null;
   let capNote = null, scroller = null, inner = null, emptyBox = null, tip = null;
   let M = metrics();
@@ -254,6 +263,22 @@
       sortSel.addEventListener('change', () => setSort(sortSel.value));
     }
 
+    // What colours a bar: its status (the default, the legend's mapping) or
+    // its group's colour.
+    barsSel = el('select', 'field-input pm-g-sort pm-g-bars');
+    attrs(barsSel, {'aria-label': 'Colour the bars by'});
+    [['status', 'Bars: status colour'], ['group', 'Bars: group colour']].forEach(o => {
+      const opt = el('option', null, o[1]);
+      opt.value = o[0];
+      barsSel.appendChild(opt);
+    });
+    barsSel.addEventListener('change', () => {
+      barsBy = barsSel.value === 'group' ? 'group' : 'status';
+      savePrefs();
+      legendEl.replaceWith(legendEl = buildLegend());
+      draw(true);
+    });
+
     todayBtn = el('button', 'btn btn-ghost btn-sm', 'Today');
     todayBtn.type = 'button';
     todayBtn.title = 'Scroll to today';
@@ -299,7 +324,7 @@
     toolbar = el('div', 'pm-toolbar pm-g-toolbar');
     toolbar.append(seg);
     if (sortSel) toolbar.appendChild(sortSel);
-    toolbar.append(todayBtn, confBtn, right);
+    toolbar.append(barsSel, todayBtn, confBtn, right);
 
     legendEl = buildLegend();
     capNote = el('p', 'pm-note pm-g-capnote');
@@ -360,10 +385,19 @@
       box.appendChild(i);
     };
     const sw = (cls, text) => { const s = el('span', 'pm-g-sw ' + cls, text || ''); s.setAttribute('aria-hidden', 'true'); return s; };
-    item(sw('pm-g-bar pm-st-todo'), 'To do');
-    item(sw('pm-g-bar pm-st-doing'), 'In progress');
-    item(sw('pm-g-bar pm-st-blocked', '⊘'), 'Blocked');
-    item(sw('pm-g-bar pm-st-done is-done', '✓'), 'Done');
+    if (barsBy === 'group') {
+      // Bars wear their group's colour: status is the dot and the glyphs.
+      const g = sw('pm-g-bar pm-st-todo pm-g-sw-grp');
+      item(g, 'Bar = its group’s colour');
+      item(sw('pm-g-dot pm-st-doing'), 'Dot = status');
+      item(sw('pm-g-bar pm-st-blocked pm-g-sw-grp', '⊘'), 'Blocked');
+      item(sw('pm-g-bar pm-st-done is-done pm-g-sw-grp', '✓'), 'Done (faded)');
+    } else {
+      item(sw('pm-g-bar pm-st-todo'), 'To do');
+      item(sw('pm-g-bar pm-st-doing'), 'In progress');
+      item(sw('pm-g-bar pm-st-blocked', '⊘'), 'Blocked');
+      item(sw('pm-g-bar pm-st-done is-done', '✓'), 'Done');
+    }
     item(sw('pm-g-sw-ms'), 'Milestone');
     // The same diamond on a bar: a key date inside a task's span.
     const msIn = sw('pm-g-bar pm-st-todo pm-g-sw-msin');
@@ -373,6 +407,7 @@
     item(sw('pm-g-bar pm-st-todo is-conflict', '⚠'), 'Starts too early');
     item(sw('pm-g-sw-dep'), 'Depends on');
     item(sw('pm-g-sw-dep is-conflict'), 'Dependency in conflict');
+    item(sw('pm-g-sw-dep is-ok'), 'Overlap accepted');
     item(sw('pm-g-showbar'), 'Show');
     item(sw('pm-g-showbar is-event'), 'Event');
     item(sw('pm-g-sw-band'), 'Project dates');
@@ -516,11 +551,12 @@
   function signature() {
     const s = PM.state, p = s.project;
     return JSON.stringify([
-      zoom, sort, Array.from(collapsed).sort(), !!PM.can.edit, canDrag(), isPhone(), todayIso(),
+      zoom, sort, barsBy, Array.from(collapsed).sort(), !!PM.can.edit, canDrag(), isPhone(), todayIso(),
       p.start_date, p.end_date, p.color, s.group_colors || null,
       s.tasks.map(t => { const d = eff(t); return [t.id, t.title, t.status, d.start, d.due, t.is_milestone ? 1 : 0,
                                                     t.milestone_date, t.group_name, t.priority,
-                                                    t.sort_order, t.show_id, t.assignee_id, t.depends_on, t.conflict_with]; }),
+                                                    t.sort_order, t.show_id, PM.assignees(t), t.depends_on, t.conflict_with,
+                                                    t.overlap_ok || null, t.dep_overlaps || null]; }),
       (s.shows || []).map(x => [x.id, x.name, x.start, x.end, x.perf_dates, x.show_mode, x.is_past ? 1 : 0, x.is_test ? 1 : 0]),
       (s.markers || []).map(m => [m.id, m.date, m.end_date, m.label, m.color, m.notes]),
       s.members.map(m => [m.id, m.name]),
@@ -548,6 +584,7 @@
   function paintToolbar() {
     ZOOM_KEYS.forEach(k => segBtns[k].setAttribute('aria-pressed', k === zoom ? 'true' : 'false'));
     if (sortSel && sortSel.value !== sort) sortSel.value = sort;
+    if (barsSel && barsSel.value !== barsBy) barsSel.value = barsBy;
     addWrap.hidden = !PM.can.edit;
     const n = PM.state.tasks.filter(t => t.conflict).length;
     confBtn.hidden = n === 0;
@@ -561,8 +598,10 @@
     paintLegend();
   }
 
+  let lastModel = null;
   function render(viewW, wasHidden) {
     const model = buildModel();
+    lastModel = model;
     const prev = R;
     const range = computeRange(model, viewW);
 
@@ -583,11 +622,13 @@
     todayBtn.hidden = false;
     segBtns.day.parentNode.hidden = false;
     if (sortSel) sortSel.hidden = false;
+    barsSel.hidden = false;
     legendBtn.hidden = false;
     paintLegend();
 
     const W = R.days * R.dw;
     scroller.dataset.zoom = zoom;
+    scroller.classList.toggle('is-bygroup', barsBy === 'group');
     scroller.style.setProperty('--pm-g-namew', M.name + 'px');
     scroller.style.setProperty('--pm-g-row', M.row + 'px');
     scroller.style.setProperty('--pm-g-grp', M.grp + 'px');
@@ -694,6 +735,7 @@
     todayBtn.hidden = true;
     segBtns.day.parentNode.hidden = true;
     if (sortSel) sortSel.hidden = true;                      // nothing is drawn: nothing to order
+    barsSel.hidden = true;
     legendBtn.hidden = true;
     emptyBox.hidden = false;
     paintLegend();
@@ -967,6 +1009,16 @@
     caret.setAttribute('aria-hidden', 'true');
     btn.append(caret, el('span', 'pm-g-gname', g.name), el('span', 'pm-count', String(g.items.length)));
     name.appendChild(btn);
+    // The group's colour: a ● that opens the colour dialog (editors), or
+    // just shows it. Not for "No group" / Shows / No dates.
+    if (g.kind === 'tasks' && g.color && g.name !== 'No group' && typeof PM.editGroupColor === 'function') {
+      if (PM.can.edit) {
+        const c = el('button', 'pm-gc-dot');
+        attrs(c, {type: 'button', 'data-gcolor': g.key, 'data-fk': 'c' + g.key, title: 'Group colour',
+                  'aria-label': 'Colour of the group ' + g.name});
+        name.appendChild(c);
+      }
+    }
     const l = lane(W);
     if (g.kind === 'tasks') {
       const conf = g.items.filter(t => t.conflict).length;
@@ -999,7 +1051,7 @@
     const st = PM.STATUS[t.status] || PM.STATUS.todo;
     const span = fmtSpan(d.begin, d.finish);
     const late = !!(d.finish && t.status !== 'done' && d.finish < today);
-    const who = t.assignee_id != null ? PM.userName(t.assignee_id) : '';
+    const who = PM.assignees(t).map(PM.userName).join(', ');
     // A milestone INSIDE the span: the diamond on the bar is aria-hidden, so
     // the date has to be in the bar's own label or it reaches nobody.
     const msd = (!t.is_milestone && t.milestone_date) ? PM.fmtDate(t.milestone_date) : '';
@@ -1243,7 +1295,7 @@
     const s = svg('svg', {class: 'pm-g-arrows', width: W, height: H, viewBox: '0 0 ' + W + ' ' + H, 'aria-hidden': 'true', focusable: 'false'});
     arrowsByTask = new Map();
     let lines = '', heads = '';
-    const red = [];
+    const red = [], green = [];
     const note = (id, d) => { const a = arrowsByTask.get(id); if (a) a.push(d); else arrowsByTask.set(id, [d]); };
     PM.state.tasks.forEach(t => {
       const to = rowsByTask.get(t.id), tg = geomByTask.get(t.id);
@@ -1258,7 +1310,9 @@
         const d = route(Math.round(fg.x2), y1, Math.round(tg.x1), y2, to.h / 2);
         const hd = headPath(Math.round(tg.x1), y2);
         const bad = (t.conflict_with || []).indexOf(did) >= 0;
+        const ok = !bad && t.overlap_ok && Object.prototype.hasOwnProperty.call(t.overlap_ok, String(did));
         if (bad) red.push({id: t.id, d, hd, dep: did});
+        else if (ok) green.push({id: t.id, d, hd, dep: did});
         else { lines += d; heads += hd; }
         note(t.id, d + hd); note(did, d + hd);
       });
@@ -1275,6 +1329,20 @@
       const title = svg('title');
       title.textContent = (t ? '“' + t.title + '”' : 'This task') + ' starts before ' + (dep ? '“' + dep.title + '”' : 'what it depends on') +
         ' finishes' + (PM.can.edit ? ' — click to review a shift' : '');
+      g.appendChild(title);
+      if (PM.can.edit) g.appendChild(svg('path', {class: 'pm-g-dep-hit', d: a.d}));
+      g.appendChild(svg('path', {class: 'pm-g-dep-line', d: a.d}));
+      g.appendChild(svg('path', {class: 'pm-g-dep-head', d: a.hd}));
+      s.appendChild(g);
+    });
+    // Accepted overlaps: the reason is the tooltip; an editor's click opens it.
+    green.forEach(a => {
+      const t = PM.taskById(a.id), dep = PM.taskById(a.dep);
+      const ov = (t && t.dep_overlaps && t.dep_overlaps[String(a.dep)]) || null;
+      const g = svg('g', {class: 'pm-g-dep is-ok' + (PM.can.edit ? ' can-review' : ''), 'data-overlap': a.id + ':' + a.dep});
+      const title = svg('title');
+      title.textContent = (t ? '“' + t.title + '”' : 'This task') + ' overlaps ' + (dep ? '“' + dep.title + '”' : 'what it depends on') +
+        ' — accepted' + (ov && ov.by ? ' by ' + ov.by : '') + (ov && ov.note ? ': ' + ov.note : '');
       g.appendChild(title);
       if (PM.can.edit) g.appendChild(svg('path', {class: 'pm-g-dep-hit', d: a.d}));
       g.appendChild(svg('path', {class: 'pm-g-dep-line', d: a.d}));
@@ -1403,6 +1471,12 @@
     if (performance.now() < eatClickUntil) { eatClickUntil = 0; e.preventDefault(); return; }
     const t = e.target;
     if (!t.closest) return;
+    const gc = t.closest('[data-gcolor]');
+    if (gc) {
+      const grp = lastModel && lastModel.groups.find(x => x.key === gc.dataset.gcolor);
+      if (grp && PM.can.edit) flushKbd().then(() => PM.editGroupColor(grp.name));
+      return;
+    }
     const g = t.closest('.pm-g-gtoggle');
     if (g) {
       const key = g.dataset.group;
@@ -1424,6 +1498,12 @@
       if (!PM.can.edit || e.detail > 1) return;          // a double-click opens ONE dialog
       const day = dateAt(mkl, e.clientX);
       if (day) flushKbd().then(() => PM.newMarker({date: day}));
+      return;
+    }
+    const ovl = t.closest('[data-overlap]');
+    if (ovl) {
+      const bits = ovl.getAttribute('data-overlap').split(':');
+      if (PM.can.edit && typeof PM.acceptOverlap === 'function') flushKbd().then(() => PM.acceptOverlap(+bits[0], +bits[1]));
       return;
     }
     const rev = t.closest('[data-review]');

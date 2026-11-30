@@ -450,3 +450,19 @@ html.mobile-view .pm-g-mkadd { width: 32px; height: 32px; }
   .pm-g-h { display: none; }
   .pm-g-row { content-visibility: visible; }
 }
+
+/* ── 3.67.0 ─────────────────────────────────────────────────────────────────
+   The group colour ● on a group heading (editors open the colour dialog
+   from it); "Bars: group colour" fills each bar with --gc instead of the
+   status colour (status stays on the dot beside the name, the ✓ / ⊘ glyphs
+   and the faded done bar); an ACCEPTED overlap's arrow is dashed green. */
+.pm-g-grow .pm-gc-dot { margin: 0 4px 0 2px; }
+.pm-g-scroll.is-bygroup .pm-g-row.has-gc .pm-g-bar { --c: var(--gc); }
+.pm-g-scroll.is-bygroup .pm-g-row.has-gc .pm-g-bar:not(.is-ms)::before { content: none; }
+.pm-g-sw.pm-g-sw-grp { --c: #0d9488; }
+.pm-g-dep.is-ok .pm-g-dep-line { stroke: var(--pm-st-done); stroke-width: 1.75; stroke-dasharray: 5 3; }
+.pm-g-dep.is-ok .pm-g-dep-head { fill: var(--pm-st-done); }
+.pm-g-sw-dep.is-ok { border-top: 1.75px dashed var(--pm-st-done); }
+.pm-g-sw-dep.is-ok::after { border-left-color: var(--pm-st-done); }
+/* Group colour is the bar's whole message in this mode: a firmer fill than a status tint (done stays faded). */
+.pm-g-scroll.is-bygroup .pm-g-row.has-gc .pm-g-bar:not(.is-done):not(.is-ms) { background: color-mix(in srgb, var(--c) 52%, var(--bg-card)); color: var(--ink); }

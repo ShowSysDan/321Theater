@@ -1856,10 +1856,8 @@ def _summary(db, c, uid):
     names = {m['id']: m['name'] for m in members}
 
     def who(t):
-        a = t['assignee_id']
-        if not a:
-            return ''
-        return names.get(a) or (core.user_name(db, a) + ' (not on project)')
+        ids = t.get('assignee_ids') or ([t['assignee_id']] if t.get('assignee_id') else [])
+        return ', '.join(names.get(a) or (core.user_name(db, a) + ' (not on project)') for a in ids)
 
     def d(v):
         return date.fromisoformat(v) if v else None

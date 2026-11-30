@@ -741,3 +741,54 @@ html.mobile-view .pm-mywork a.pm-mw-row > .pm-mw-due { order: 1; margin-left: au
 html.mobile-view .pm-mywork a.pm-mw-row > .pm-row-main { order: 2; }
 html.mobile-view .pm-mw-legend { flex-direction: column; gap: 6px; }
 html.mobile-view .pm-mw-legend li { display: block; }
+
+/* ═══ 3.67.0 — several people per task, teams, accepted overlaps, group colours ═══ */
+/* A group's colour (--gc, set inline from PM.groupColor): a dot on a group
+   heading — a button for editors (opens the colour dialog). */
+.pm-gc-dot {
+  width: 12px; height: 12px; border-radius: 50%; flex: none; padding: 0; display: inline-block; vertical-align: -1px;
+  background: var(--gc); border: 1.5px solid var(--bg-card);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--gc) 60%, transparent);
+}
+button.pm-gc-dot { cursor: pointer; }
+button.pm-gc-dot:hover { box-shadow: 0 0 0 2px var(--gc); }
+.pm-tgroup-head .pm-gc-dot { margin-right: 2px; }
+.pm-swatch.is-auto { width: auto; padding: 0 9px; font-size: 11px; color: var(--text-dim); }
+.pm-swatch.is-auto::after { content: none; }
+.pm-color-input { width: 34px; height: 26px; padding: 0; border: 1px solid var(--border-light); border-radius: 6px; background: none; cursor: pointer; }
+
+/* "Assigned to": a chip per person (with a face) and one add menu. */
+.pm-people .pm-chip { padding-left: 3px; }
+.pm-people .pm-chip .pm-avatar { width: 18px; height: 18px; font-size: 8px; }
+.pm-people .pm-chip > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.pm-tcard-foot .pm-avatars .pm-avatar { box-shadow: 0 0 0 2px var(--bg-card); }
+
+/* Teams dialog */
+.pm-teams .pm-row { gap: 8px; }
+.pm-team-edit { padding: 12px 14px; border: 1px solid var(--border-light); border-radius: var(--radius); margin: 8px 0; background: var(--bg-surface); }
+.pm-team-people { display: flex; flex-wrap: wrap; gap: 4px 18px; margin-top: 4px; }
+
+/* Accepted overlaps: green = "intended", never the conflict's amber/red. */
+.pm-banner-ok {
+  background: color-mix(in srgb, var(--pm-st-done) 9%, transparent);
+  border-color: color-mix(in srgb, var(--pm-st-done) 32%, transparent);
+}
+.pm-banner-ok em { font-style: normal; color: var(--ink); }
+.pm-glyph-ok { color: var(--pm-st-done-ink); font-weight: 700; }
+.pm-banner-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.pm-chip-ov {
+  border: 0; border-radius: 999px; padding: 0 6px; font: 600 10.5px var(--font-mono); line-height: 1.6; cursor: default;
+  background: color-mix(in srgb, var(--pm-st-done) 16%, transparent); color: var(--pm-st-done-ink);
+}
+button.pm-chip-ov { cursor: pointer; }
+button.pm-chip-ov:hover { background: color-mix(in srgb, var(--pm-st-done) 26%, transparent); }
+.pm-overlap-alt { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--pm-line); }
+.pm-overlap-alt .pm-row { padding-left: 0; padding-right: 0; gap: 10px; }
+
+/* Discussion: the chat / activity switch */
+.pm-discussion-bar { margin: 0; padding: 8px 16px; border-bottom: 1px solid var(--pm-line); }
+.pm-discussion-bar .pm-note { margin: 0; }
+
+html.mobile-view button.pm-gc-dot { width: 22px; height: 22px; }
+html.mobile-view .pm-discussion-bar { padding: 8px 12px; }
+html.mobile-view .pm-banner-actions { width: 100%; }
