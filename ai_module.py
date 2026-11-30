@@ -53,6 +53,12 @@ The rules (keep every one):
   (`transcript_json`: what was sent, the answer, time, error) for Settings →
   AI → History, admin only. Trimmed after _TX_KEEP_DAYS, dropped by
   on_show_delete, never logged or put in a URL.
+* Guest survey review (3.63.0): one background job per import reads the
+  comments the keyword filter in guest_survey.py already judged and places
+  the ones whose show name it could not. It never overwrites that judgement
+  (guest_comments_module owns the ai_* columns), it may only use the seven
+  known area keys and the show ids the code itself computed, and a run that
+  runs out of budget finishes 'done' partial with everything it wrote.
 * The weekly e-mail is leader-gated, off by default, claimed once per week
   (ai_weekly_email_log, INSERT … ON CONFLICT DO NOTHING) before anything is
   enqueued, and delivered once (status queued → sending is the claim).
@@ -77,15 +83,22 @@ import ollama_client as oc
 _d = {}
 HOST = socket.gethostname()
 
-KINDS_INFER = ('extract', 'weekly_postshow')
 KIND_PULL = 'pull_model'
 WEEKLY = 'weekly_postshow'
-PROMPT_VERSION = 4          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 guest comments
+GUEST = 'guest_review'        # the guest-survey review pass (3.63.0)
+KINDS_INFER = ('extract', WEEKLY, GUEST)
+PROMPT_VERSION = 5          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 guest
+                            # comments; 3.63.0 the guest review prompts
 MAX_SHOWS = 40
 MAX_RANGE_DAYS = 14
 MAX_LIVE_WEEKLY = 3
 _WEEKLY_BUDGET_S = 1800       # one weekly run, all model calls together
 _REDUCE_RESERVE_S = 90        # kept back from the per-show calls for the reduce
+_GUEST_BUDGET_S = 900         # one guest review, all model calls together
+_GUEST_BATCH = 25             # comments per classify call
+_GUEST_TEXT_MAX = 600         # one comment, in the prompt
+_GUEST_MATCH_MAX = 12         # comments per match call
+_GUEST_CALL_MIN = 20          # below this much budget left, stop instead of starting a call
 _PROBE_FRESH_S = 150          # a local probe older than this doesn't count
 _PEER_FRESH_S = 180           # same for a peer's published probe
 _MAX_LOCAL_RUNS = 2           # jobs one worker process runs at once
@@ -621,7 +634,8 @@ def enqueue(db, kind, *, requested_by=None, show_id=None, target_host=None, peri
         "VALUES (%s, 'queued', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, NOW()) "
         "RETURNING id",
         (kind, _tm(), requested_by, show_id, target_host, ps, pe, 1 if with_labor else 0,
-         1 if auto else 0, stage, input_hash, PROMPT_VERSION if kind == WEEKLY else None,
+         1 if auto else 0, stage, input_hash,
+         PROMPT_VERSION if kind in (WEEKLY, GUEST) else None,
          json.dumps(show_ids) if show_ids is not None else None,
          json.dumps(payload, default=str) if payload is not None else None, model_name,
          model_hash)
@@ -760,10 +774,11 @@ def claim(infer_ok, pull_ok):
                 db.commit()
                 return None
             # Weekly runs hold a slot for up to 30 min: they may use at most
-            # limit-1 slots, so interactive AI Extract always has one.
+            # limit-1 slots, so interactive AI Extract — and a guest review,
+            # which is short like one — is never locked out by them.
             wk = db.execute("SELECT COUNT(*) AS n FROM ai_sessions WHERE status='running' "
                             "AND kind=%s AND test_mode = %s", (WEEKLY, _tm())).fetchone()['n']
-            kinds = list(KINDS_INFER) if int(wk or 0) < weekly_slot_limit() else ['extract']
+            kinds = list(KINDS_INFER) if int(wk or 0) < weekly_slot_limit() else ['extract', GUEST]
             row = db.execute(_CLAIM_SQL.format(where='kind = ANY(%s)'),
                              (HOST, _d['instance_id'], model(), _tm(), kinds)).fetchone()
             if not row:
@@ -1016,6 +1031,8 @@ def _run_job(job):
                 _exec_pull(job)
             elif job['kind'] == WEEKLY:
                 _exec_weekly(job, t0)
+            elif job['kind'] == GUEST:
+                _exec_guest_review(job, t0)
             else:
                 _finish(job, 'error', error_code='unknown_kind', message='Unknown job.')
             # One closing line for every finished job (ids, codes, timings only).
@@ -1146,9 +1163,13 @@ def _job_view(job_id):
     if not r or r['kind'] == WEEKLY or r['test_mode'] != _tm():
         abort(404)
     is_admin = session.get('user_role') == 'admin'
-    if not (r['requested_by'] == uid or (r['kind'] == KIND_PULL and is_admin)):
+    mine = r['requested_by'] == uid
+    if not (mine or (r['kind'] in (KIND_PULL, GUEST) and is_admin)):
         abort(404)
-    return jsonify(_job_out(r, with_result=(r['kind'] == 'extract' and r['requested_by'] == uid)))
+    # A guest review's result is counts only (never a comment), so whoever
+    # opens Settings → Guest Comments sees the progress, not only the person
+    # who pressed Import. An extract's result is the document: owner only.
+    return jsonify(_job_out(r, with_result=(r['kind'] == 'extract' and mine) or r['kind'] == GUEST))
 
 
 def _job_cancel_view(job_id):
@@ -1965,6 +1986,370 @@ def _exec_weekly(job, t0):
                 f"calls={calls} partial={partial}")
 
 
+# ── guest survey review (3.63.0) ─────────────────────────────────────────────
+# A background pass over a freshly imported Qualtrics export: classify, then
+# place the comments whose show name the deterministic matcher could not
+# resolve. The keyword filter in guest_survey.py scores 91% recall / 94%
+# precision against two careful human readers who agreed with each other 340
+# times out of 341, so this pass exists for the ~1.5 comments a week written
+# with no technical vocabulary at all ("We had difficulty understanding the
+# words") and for names that drift past the matcher.
+#
+# It NEVER overwrites the deterministic answer: guest_comments_module writes
+# the model's verdict to its own ai_* columns and readers prefer it, so AI
+# off / unreachable / never run is byte-for-byte the old behaviour, and
+# "undo all AI" is one UPDATE.
+#
+# Safety is constraint, not permission. Classification may only use the seven
+# area keys guest_survey already defines; a match may only name a show id the
+# code itself computed for that venue on that date. Anything else the model
+# says is dropped by the validator here, and the module re-checks the id
+# against the database before writing — the validator is the first gate, not
+# the only one.
+
+_GUEST_CONTEXT = (
+    "Context: you are reading one guest's own answer to a post-show survey at a performing-arts "
+    "center (concerts, Broadway tours, orchestra, dance, comedy, family and school shows). "
+    "Guests are not technical people and rarely use technical words; they write what they "
+    "noticed, in their own words, and they are often blunt.\n")
+
+_GUEST_CLASSIFY_PROMPT = (
+    "You sort guest survey comments for the production (technical) crew of a performing-arts "
+    "center.\n" + _GUEST_CONTEXT +
+    "A comment is TECHNICAL when the technical crew - sound, lighting, video, stage - could act "
+    "on it. Judge what the guest MEANT, not which words they used: \"we had difficulty "
+    "understanding the words\" is about audio although it names no equipment.\n"
+    "These are the only areas, and a comment may have more than one:\n"
+    "  acoustics  - how the room itself sounds: echo, reverberation, ringing, boomy or dead sound.\n"
+    "  audio      - anything amplified: speakers, microphones, the mix, volume, muffled or "
+    "distorted sound, not being able to hear speech, lyrics or dialogue.\n"
+    "  assistive  - hearing loops, assistive-listening devices, captions, surtitles.\n"
+    "  lighting   - stage or house lighting: too dark, too bright, glare, strobes, a performer "
+    "left unlit, house lights up during the show.\n"
+    "  video      - screens, projection, cameras, LED walls, video playback.\n"
+    "  sightlines - what the guest could or could not see of the stage: an obstructed or partial "
+    "view, something blocking the stage or a screen.\n"
+    "  other_tech - anything else the crew owns: haze, fog, pyro, special effects, a visible "
+    "equipment failure or technical glitch.\n"
+    "NOT technical on their own: ticketing, prices, parking, food and drink, staff and service, "
+    "cleanliness, restrooms, seat comfort, legroom, temperature, the artistic quality of the "
+    "performance or the programme, how long it ran, and other guests' behaviour. Such a comment "
+    "IS technical when it ALSO says something about hearing or seeing the show.\n"
+    "A word on its own proves nothing: \"a bright, clean lobby\", \"the parking lot was blocked "
+    "off\", \"the screen at the box office\" are not technical.\n"
+    "Answer for EVERY id you are given, each exactly once, and never for an id you were not "
+    "given. Return ONLY a JSON object:\n"
+    '{"comments": [{"id": int, "technical": true|false, '
+    '"areas": [one or more of the seven keys above; [] when technical is false], '
+    '"note": string (<=120 chars, why, in plain words; "" when technical is false)}]}')
+
+_GUEST_MATCH_PROMPT = (
+    "You place guest survey comments against the shows that actually played.\n" + _GUEST_CONTEXT +
+    "You are given one venue, one date, every show that played there that date with its id and "
+    "start times, and the guest comments whose show the system could not place. The survey cuts "
+    "a show name off at 30 characters and spells names differently from us - straight or curly "
+    "apostrophes, \"&\" for \"and\", a subtitle dropped or added - so weigh the name, the "
+    "start time the guest answered for, and what the comment itself says, together.\n"
+    "Rules:\n"
+    "- Give the id of the show a comment is about, or null.\n"
+    "- Use ONLY the show ids listed. Never invent one, and never answer for a comment id you "
+    "were not given.\n"
+    "- If two of the listed shows both fit, answer null. Do not guess and do not pick the "
+    "likelier one: a wrong show is worse than no show.\n"
+    "- A comment that names no show, or names something that is plainly none of these shows, "
+    "is null.\n"
+    "Return ONLY a JSON object:\n"
+    '{"picks": [{"id": <comment id>, "show_id": <one of the listed show ids, or null>, '
+    '"note": string (<=120 chars, what made it that show; "" when show_id is null)}]}')
+
+
+def _guest_module():
+    """The data side of the review, imported lazily and only while the module
+    is on - the same shape as the spot / guest blocks in build_inputs.
+    ai_module must not import it at module level: it imports ai_module back."""
+    if not _d['module_enabled']('guest_comments'):
+        return None
+    import guest_comments_module
+    return guest_comments_module
+
+
+def _guest_bool(v):
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, (int, float)):
+        return bool(v)
+    return str(v or '').strip().lower() in ('1', 'true', 'yes', 'y')
+
+
+def validate_guest_classify(d, ids, areas=None):
+    """[{'id', 'technical', 'areas', 'note'}] for the comments SENT.
+
+    ids are clamped to the batch (each at most once), areas to
+    guest_survey.CATEGORY_ORDER, the note cleaned like every other model
+    string. Anything else the model made up is dropped. None - a bad answer,
+    which _ask retries once - when nothing usable is left."""
+    if not isinstance(d, dict):
+        return None
+    if areas is None:
+        import guest_survey
+        areas = set(guest_survey.CATEGORY_ORDER)
+    out, seen = [], set()
+    for x in _as_list(d.get('comments')):
+        if not isinstance(x, dict):
+            continue
+        try:
+            i = int(x.get('id'))
+        except (TypeError, ValueError, OverflowError):     # 1e400 -> inf
+            continue
+        if i not in ids or i in seen:
+            continue
+        seen.add(i)
+        tech = _guest_bool(x.get('technical'))
+        got = []
+        for a in _as_list(x.get('areas')):
+            a = str(a or '').strip().lower()
+            if a in areas and a not in got:
+                got.append(a)
+        # Technical, but every area it named was invented: that is what
+        # 'other_tech' is for. Without this the comment would be promoted and
+        # then show no area anywhere.
+        if tech and not got and 'other_tech' in areas:
+            got = ['other_tech']
+        out.append({'id': i, 'technical': tech, 'areas': got[:4] if tech else [],
+                    'note': _clean(x.get('note'), 120) if tech else ''})
+    return out or None
+
+
+def validate_guest_match(d, comment_ids, show_ids):
+    """[{'comment_id', 'show_id' (int or None), 'note'}] for the comments SENT.
+
+    A show id outside the candidate set this group was given is dropped whole
+    - the model cannot reach a show that did not play that venue that day. A
+    null pick is KEPT (apply_matches writes nothing for it) so an honest "I
+    cannot tell" counts as a usable answer and is not retried."""
+    if not isinstance(d, dict):
+        return None
+    out, seen = [], set()
+    for x in _as_list(d.get('picks')):
+        if not isinstance(x, dict):
+            continue
+        try:
+            cid = int(x.get('id'))
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if cid not in comment_ids or cid in seen:
+            continue
+        sid = x.get('show_id')
+        if sid is None or (isinstance(sid, str) and sid.strip().lower() in ('', 'null', 'none')):
+            sid = None
+        else:
+            try:
+                sid = int(sid)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if sid not in show_ids:
+                continue                       # not a candidate: drop the pick
+        seen.add(cid)
+        out.append({'comment_id': cid, 'show_id': sid,
+                    'note': _clean(x.get('note'), 120) if sid else ''})
+    return out or None
+
+
+def _guest_text(v):
+    return scrub(_cut(' '.join(str(v or '').split()), _GUEST_TEXT_MAX))
+
+
+def _guest_classify_user(batch):
+    lines = []
+    for c in batch:
+        q = ' '.join(str(c.get('field_label') or '').split())[:80]
+        lines.append(f'{int(c["id"])}. ' + (f'({q}) ' if q else '') + f'"{_guest_text(c.get("text"))}"')
+    return '\n'.join(lines)
+
+
+def _guest_match_user(group):
+    cands = []
+    for c in group.get('candidates') or []:
+        times = ', '.join(str(t) for t in (c.get('times') or []) if t)
+        name = ' '.join(str(c.get('name') or '').split())[:120]
+        cands.append(f'  {int(c["id"])}. "{name}"' + (f' ({c["venue"]})' if c.get('venue') else '')
+                     + (f' at {times}' if times else ''))
+    rows = []
+    for c in group.get('comments') or []:
+        named = ' '.join(str(c.get('show_raw') or '').split())[:120]
+        t = ' '.join(str(c.get('show_time') or '').split())[:20]
+        rows.append(f'  {int(c["id"])}. the guest answered for "{named}"'
+                    + (f' at {t}' if t else '') + f' - "{_guest_text(c.get("text"))}"')
+    return (f"Venue: {group.get('venue') or '-'} | Date: {group.get('date') or '-'}\n"
+            'Shows that played:\n' + '\n'.join(cands) +
+            '\nComments to place:\n' + '\n'.join(rows))
+
+
+def enqueue_guest_review(db, requested_by=None, *, redo=False):
+    """The id of the review job to watch: the queued / running one if there is
+    one, else a new row. Serialized by an advisory lock, so two imports
+    finishing together cannot queue two passes over the same comments. The
+    CALLER commits, then calls kick()."""
+    db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('ai_jobs:guest_review',))
+    r = db.execute("SELECT id FROM ai_jobs WHERE kind=%s AND test_mode=%s "
+                   "AND status IN ('queued', 'running') ORDER BY id DESC LIMIT 1",
+                   (GUEST, _tm())).fetchone()
+    if r:
+        return r['id']
+    return enqueue(db, GUEST, requested_by=requested_by, payload={'redo': 1 if redo else 0},
+                   stage='Queued')
+
+
+def _exec_guest_review(job, t0):
+    """Classify every comment the AI has not read, then place what is still
+    unmatched. Each batch is WRITTEN before the next call, so running out of
+    budget - or an AI that goes away half way - leaves every verdict already
+    made (the weekly rule: never fail a run and throw away its work)."""
+    gcm = _guest_module()
+    if gcm is None:
+        _finish(job, 'error', error_code='module_off', stage='Failed',
+                message='Guest comments are switched off.')
+        return
+    import guest_survey
+    areas = set(guest_survey.CATEGORY_ORDER)
+    redo = bool((json.loads(job['payload_json'] or '{}')).get('redo'))
+
+    def left():
+        return _GUEST_BUDGET_S - (time.monotonic() - t0)
+
+    db = _d['get_db']()
+    try:
+        st = gcm.review_stats(db) or {}
+    finally:
+        db.close()
+    to_read = int(st.get('pending_review') or 0) + (int(st.get('reviewed') or 0) if redo else 0)
+    total = max(1, to_read + int(st.get('pending_match') or 0))
+    classified = promoted = demoted = matched = calls = 0
+    done, partial, wrote, stop, fails = 0, 0, False, False, 0
+    seen, skipped = set(), set()
+    while not stop:
+        if left() < _GUEST_CALL_MIN:
+            partial = 1
+            break
+        _progress(job, stage='Reading guest comments', done=done, total=max(total, done))
+        db = _d['get_db']()
+        try:
+            # Rows this run has already answered for are still in the
+            # queue's answer: a batch whose answer was unusable was never
+            # written, and a redo hands back everything however much has been
+            # written. Ask for that many extra and step over them below, or
+            # one bad answer (or any redo) would end the phase after one call.
+            rows = gcm.review_batch(db, _GUEST_BATCH + len(seen if redo else skipped),
+                                    redo=redo, prompt_version=PROMPT_VERSION)
+        finally:
+            db.close()
+        # A comment this run has already answered for never comes round
+        # again, whatever the queue hands back - a redo that keeps returning
+        # the same oldest rows would otherwise loop for the whole budget.
+        batch = [c for c in (rows or []) if int(c['id']) not in seen][:_GUEST_BATCH]
+        if not batch:
+            break
+        ids = {int(c['id']) for c in batch}
+        seen |= ids
+        try:
+            verdicts, c = _ask(
+                job, [{'role': 'system', 'content': _GUEST_CLASSIFY_PROMPT},
+                      {'role': 'user', 'content': _guest_classify_user(batch)}],
+                lambda d: validate_guest_classify(d, ids, areas), min(150.0, left()),
+                step=f'Guest comments: reading {len(batch)}')
+        except oc.OllamaUnavailable:
+            # Nothing reached a model. Before anything was written that is a
+            # failed run (as everywhere else); after, it is a partial one.
+            if not wrote:
+                raise
+            partial, stop = 1, True
+            break
+        calls += c
+        if not verdicts:
+            # Unusable even after _ask's own retry: leave those rows unread
+            # for the next run and step over them. Two batches in a row means
+            # the model is not going to do this job today - stop, keeping
+            # everything already written.
+            partial = 1
+            fails += 1
+            skipped |= ids
+            if fails >= 2:
+                break
+            continue
+        fails = 0
+        db = _d['get_db']()
+        try:
+            r = gcm.apply_classification(db, verdicts, used_model(job), PROMPT_VERSION) or {}
+            db.commit()
+        finally:
+            db.close()
+        wrote = True
+        classified += int(r.get('written') or 0)
+        promoted += int(r.get('promoted') or 0)
+        demoted += int(r.get('demoted') or 0)
+        done += len(batch)
+    if not stop and left() >= _GUEST_CALL_MIN:
+        _progress(job, stage='Placing comments against shows', done=done, total=max(total, done))
+        db = _d['get_db']()
+        try:
+            groups = gcm.match_queue(db, _GUEST_MATCH_MAX) or []
+        finally:
+            db.close()
+        # ONE read: match_queue hands back every group it has (each capped at
+        # _GUEST_MATCH_MAX comments). Re-reading it in a loop would return the
+        # same comments, because one the model answered null for is still
+        # unmatched - they wait for the next run instead.
+        for g in groups:
+            if left() < _GUEST_CALL_MIN:
+                partial = 1
+                break
+            cands = {int(x['id']) for x in (g.get('candidates') or [])}
+            cids = {int(x['id']) for x in (g.get('comments') or [])}
+            if not cands or not cids:
+                continue
+            try:
+                picks, c = _ask(
+                    job, [{'role': 'system', 'content': _GUEST_MATCH_PROMPT},
+                          {'role': 'user', 'content': _guest_match_user(g)}],
+                    lambda d: validate_guest_match(d, cids, cands), min(120.0, left()),
+                    step=f'Guest comments: placing {len(cids)}')
+            except oc.OllamaUnavailable:
+                if not wrote:
+                    raise
+                partial = 1
+                break
+            calls += c
+            if picks:
+                db = _d['get_db']()
+                try:
+                    matched += int(gcm.apply_matches(db, picks, used_model(job)) or 0)
+                    db.commit()
+                finally:
+                    db.close()
+                wrote = True
+            done += len(cids)
+            _progress(job, stage='Placing comments against shows', done=done, total=max(total, done))
+    elif not stop and int(st.get('pending_match') or 0):
+        partial = 1          # the budget ran out with comments still to place
+    result = {'classified': classified, 'promoted': promoted, 'demoted': demoted,
+              'matched': matched, 'batches': calls, 'partial': partial}
+    _finish(job, 'done', stage='Done', progress_done=done, partial=partial,
+            result_json=json.dumps(result))
+    _log().info(f"AI_GUEST_REVIEW job={job['id']} classified={classified} promoted={promoted} "
+                f"demoted={demoted} matched={matched} calls={calls} partial={partial} "
+                f"secs={int(time.monotonic() - t0)} model={used_model(job)}")
+    if job.get('requested_by'):
+        db = _d['get_db']()
+        try:
+            gcm.notify_review_done(db, job['requested_by'], result)
+            db.commit()
+        except Exception as e:
+            db.rollback()
+            _log().warning(f"AI_GUEST_NOTIFY_FAILED job={job['id']} err={type(e).__name__}")
+        finally:
+            db.close()
+
+
 # ── weekly: request side ──────────────────────────────────────────────────────
 
 def _need_reports():
@@ -2537,7 +2922,7 @@ def install_command():
 
 # ── Settings → AI → History (3.58.0, admin) ──────────────────────────────────
 
-_HIST_KINDS = {'extract': 'AI Extract', WEEKLY: 'Weekly summary'}
+_HIST_KINDS = {'extract': 'AI Extract', WEEKLY: 'Weekly summary', GUEST: 'Guest comments'}
 
 
 def _hist_row(r):
@@ -2546,8 +2931,12 @@ def _hist_row(r):
             return int((b - a).total_seconds()) if a and b else None
         except TypeError:
             return None
-    what = (r['show_name'] or (f"Show #{r['show_id']}" if r['show_id'] else '')) if r['kind'] == 'extract' \
-        else fmt_range(r['period_start'], r['period_end'])
+    if r['kind'] == 'extract':
+        what = r['show_name'] or (f"Show #{r['show_id']}" if r['show_id'] else '')
+    elif r['kind'] == GUEST:
+        what = 'Guest survey comments'          # a review has no show and no period
+    else:
+        what = fmt_range(r['period_start'], r['period_end'])
     return {'id': r['id'], 'kind': r['kind'], 'kind_label': _HIST_KINDS.get(r['kind'], r['kind']),
             'what': what, 'show_id': r['show_id'], 'status': r['status'], 'partial': bool(r['partial']),
             'auto': bool(r['auto']), 'with_labor': bool(r['with_labor']),

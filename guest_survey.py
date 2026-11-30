@@ -50,10 +50,12 @@ import html
 import io
 import re
 import sys
+import unicodedata
 
 # Bumped when parsing, classification or matching changes in a way that would
 # give a different answer for the same export. Stored on each import run.
-VERSION = 1
+# 2: loose_key matching (punctuation-blind names, 4-character floor).
+VERSION = 2
 
 # The export truncates "Embedded Data - Show" at this many characters.
 SHOW_NAME_TRUNC = 30
@@ -142,6 +144,44 @@ def venue_key(s):
 def name_key(s):
     """The app's name comparison form — same rule as app.py _name_key."""
     return ' '.join(html.unescape(str(s or '')).split()).lower()
+
+
+def _is_loose(ch):
+    """A character the loose key keeps. `_loose_prep` has already lowercased."""
+    return ('a' <= ch <= 'z') or ('0' <= ch <= '9')
+
+
+def _loose_prep(s):
+    """The text `loose_key` filters — kept separate because score_candidate's
+    word-boundary test has to know what FOLLOWS a matched run, which the key
+    itself has thrown away.
+
+    Combining marks are dropped here rather than by the key's filter so the
+    boundary test never trips over the accent NFKD left behind ('Café' is
+    'cafe' followed by nothing, not by a mark).
+    """
+    t = unicodedata.normalize('NFKD', html.unescape(str(s or '')))
+    t = ''.join(ch for ch in t if not unicodedata.combining(ch))
+    for a, b in (('\u2018', "'"), ('\u2019', "'"), ('\u201c', '"'), ('\u201d', '"')):
+        t = t.replace(a, b)
+    t = ' '.join(t.split()).lower()
+    t = re.sub(r'\s*&\s*', ' and ', t)
+    if t.startswith('the '):
+        t = t[4:]
+    return t
+
+
+def loose_key(s):
+    """A show name reduced to the letters and digits that carry meaning.
+
+    The survey's names come from the ticketing system, 321Theater's are typed
+    by a PM, so they drift in punctuation far more often than in words:
+    'Handel's Messiah' vs 'Handel’s Messiah', 'Aaron Diehl & Timo Andres' vs
+    '... and ...', 'Undertale: Determination Symph' vs 'Undertale -
+    Determination Symphony'. Comparing on alphanumerics only settles all of
+    those. (prism_module._venue_for_event's norm() is the same idea.)
+    """
+    return ''.join(ch for ch in _loose_prep(s) if _is_loose(ch))
 
 
 _EMAIL_RE = re.compile(r'[\w.+-]+@[\w-]+\.[\w.-]+')
@@ -555,6 +595,34 @@ def parse_csv(data, max_rows=MAX_ROWS):
 #   {'id', 'name', 'venue', 'dates': {date, ...}, 'times': {(date, 'HH:MM'), ...}}
 MATCH_MIN = 5          # a best score under this is "no confident match"
 MATCH_MARGIN = 2       # the best must beat the runner-up by this much
+# How much of a name a prefix has to carry. It is counted in LOOSE characters,
+# so punctuation no longer pads it out, and it is lower than the 6 raw
+# characters this started at because a candidate is already down to one venue
+# on one date — 'BBMAK' has nothing else it could be that night.
+LOOSE_MIN = 4
+
+
+def _loose_prefix(prepped, long_loose, short_loose):
+    """True when `short_loose` starts `long_loose` AND the longer name carries
+    on at a word boundary.
+
+    The boundary test is what makes a 4-character floor safe: 'common' IS the
+    start of 'commonwealthjazznight', so without it the survey's "Common"
+    would be read as "Commonwealth Jazz Night". The next character of the
+    longer name — in the prepared text, before the key threw the punctuation
+    away — has to be a space or a mark, not a letter or a digit. 'BBMAK - Back
+    Here Live' passes, 'Commonwealth' does not.
+    """
+    if not short_loose or not long_loose.startswith(short_loose):
+        return False
+    seen = 0
+    for i, ch in enumerate(prepped):
+        if _is_loose(ch):
+            seen += 1
+            if seen == len(short_loose):
+                nxt = prepped[i + 1:i + 2]
+                return not nxt or not _is_loose(nxt)
+    return False
 
 
 def score_candidate(comment, cand):
@@ -572,17 +640,26 @@ def score_candidate(comment, cand):
         score += 2
         reasons.append('start time %s' % c_time)
 
-    survey_name = name_key(comment.get('show_raw'))
-    show_name = name_key(cand.get('name'))
+    survey_raw = comment.get('show_raw') or ''
+    survey_name, show_name = name_key(survey_raw), name_key(cand.get('name'))
+    s_prep, d_prep = _loose_prep(survey_raw), _loose_prep(cand.get('name'))
+    s_loose = ''.join(ch for ch in s_prep if _is_loose(ch))
+    d_loose = ''.join(ch for ch in d_prep if _is_loose(ch))
     if not survey_name or not show_name:
         name_score = 0
     elif survey_name == show_name:
         name_score, why = 5, 'name matches'
-    elif show_name.startswith(survey_name) and len(survey_name) >= 6:
-        # The export truncates at SHOW_NAME_TRUNC, so a prefix is the normal case.
-        name_score = 4 if len(comment.get('show_raw') or '') >= SHOW_NAME_TRUNC else 3
-        why = 'name is the start of "%s"' % cand.get('name')
-    elif survey_name.startswith(show_name) and len(show_name) >= 6:
+    elif s_loose and s_loose == d_loose:
+        name_score, why = 5, 'name matches apart from punctuation'
+    elif (len(s_loose) >= LOOSE_MIN and d_loose.startswith(s_loose)
+            and len(survey_raw) >= SHOW_NAME_TRUNC):
+        # The export cuts the name off at SHOW_NAME_TRUNC, mid-word when it has
+        # to ("Undertale: Determination Symph"), so this is the one prefix tier
+        # that cannot ask for a word boundary — the cut IS inside a word.
+        name_score, why = 4, 'name is the start of "%s"' % cand.get('name')
+    elif len(s_loose) >= LOOSE_MIN and _loose_prefix(d_prep, d_loose, s_loose):
+        name_score, why = 3, 'name is the start of "%s"' % cand.get('name')
+    elif len(d_loose) >= LOOSE_MIN and _loose_prefix(s_prep, s_loose, d_loose):
         name_score, why = 3, 'show name is the start of the survey name'
     else:
         name_score = 0
@@ -773,6 +850,13 @@ def self_test():
     # Normalisers
     check('venue key', venue_key(' JUDSON&#39;S  LIVE ') == "judson's live")
     check('name key', name_key('Handel&#39;s   Messiah') == "handel's messiah")
+    check('loose key', loose_key('Handel’s Messiah!') == 'handelsmessiah')
+    check('loose key ampersand',
+          loose_key('Aaron Diehl & Timo Andres') == loose_key('Aaron Diehl and Timo Andres'))
+    check('loose key leading the', loose_key('The Golden Girls') == 'goldengirls')
+    check('loose key accents', loose_key('Café Tacvbá') == 'cafetacvba')
+    check('loose key punctuation only', loose_key('--- *** ...') == '')
+    check('loose key entities', loose_key('Handel&#39;s Messiah') == 'handelsmessiah')
     check('scrub mail', scrub_contact('write me at a.b@c.com') == 'write me at [contact]')
     check('scrub phone', scrub_contact('call 407-555-0100 now') == 'call [contact] now')
     check('clean entities', clean_text('Handel&#39;s  Messiah') == "Handel's Messiah")
@@ -883,6 +967,49 @@ def self_test():
     check('blank venue still matches',
           choose_show({'show_raw': 'Spamalot', 'venue_raw': 'WALT DISNEY THEATER',
                        'show_date': nov8, 'show_time': '19:30'}, blank_venue)[0] == 5)
+
+    # Matching — the name drift the deterministic matcher used to fail on. One
+    # candidate on one venue on one date, so the name test is all that decides.
+    def name_case(survey, stored, want):
+        cand = [{'id': 9, 'name': stored, 'venue': 'Walt Disney Theater',
+                 'dates': {nov8}, 'times': {(nov8, '19:30')}}]
+        got = choose_show({'show_raw': survey, 'venue_raw': 'WALT DISNEY THEATER',
+                           'show_date': nov8, 'show_time': '19:30'}, cand)[0]
+        check('name %s / %s -> %s' % (survey, stored, 'match' if want else 'no match'),
+              (got == 9) == want)
+
+    for survey, stored in (
+            ('BBMAK', 'BBMAK - Back Here Live'),
+            ("Handel's Messiah", 'Handel’s Messiah'),
+            ('Undertale: Determination Symph', 'Undertale - Determination Symphony'),
+            ('THE PHANTOM - Echoes of the', 'The Phantom: Echoes of the Opera'),
+            ('Aaron Diehl & Timo Andres', 'Aaron Diehl and Timo Andres'),
+            ('AARON DIEHL & TIMO ANDRES', 'Aaron Diehl and Timo Andres'),
+            ('Django Festival All-Stars', 'Django Festival Allstars'),
+            ('Golden Girls', 'The Golden Girls: The Laughs Continue'),
+            ('Spamalot', 'Spamalot'),
+            ('Cafe Tacvba', 'Café Tacvbá')):
+        name_case(survey, stored, True)
+    for survey, stored in (
+            # Different name, same person — only the AI pass can place this one.
+            ('Tony Danza', 'An Evening with Tony Danza'),
+            # The risk the 4-character floor introduces: 'common' really is the
+            # start of 'commonwealthjazznight'. The word boundary is the guard.
+            ('Common', 'Commonwealth Jazz Night'),
+            # Nothing left to compare after normalising must match nothing.
+            ('--- ***', 'Spamalot'),
+            ('Spamalot', '--- ***')):
+        name_case(survey, stored, False)
+
+    # Two candidates that both match loosely are still a refusal, not a guess.
+    loose_twins = [{'id': 11, 'name': "Handel's Messiah", 'venue': 'Walt Disney Theater',
+                    'dates': {nov8}, 'times': {(nov8, '19:30')}},
+                   {'id': 12, 'name': 'Handel’s Messiah', 'venue': 'Walt Disney Theater',
+                    'dates': {nov8}, 'times': {(nov8, '19:30')}}]
+    sid, method, note = choose_show(
+        {'show_raw': "Handel's Messiah", 'venue_raw': 'WALT DISNEY THEATER',
+         'show_date': nov8, 'show_time': '19:30'}, loose_twins)
+    check('loose ambiguity refused', sid is None and 'more than one' in note)
 
     # Report text
     txt = report_text([

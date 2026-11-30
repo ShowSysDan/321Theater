@@ -30,6 +30,18 @@ every insert is `ON CONFLICT … DO NOTHING RETURNING id`: a re-uploaded week
 inserts nothing and — this is the point — NEVER overwrites a row. A show
 somebody assigned by hand survives any number of re-imports.
 
+TWO OPINIONS, ONE ANSWER (3.63.0)
+`guest_survey.classify()` reads keywords; an optional AI pass (ai_module, kind
+`guest_review`) reads meaning. The model NEVER writes over the keyword answer:
+it fills the `ai_*` columns, and every reader tests `_TECH_SQL` —
+COALESCE(ai_technical, is_technical) = 1. So AI switched off, unreachable or
+simply never run gives byte-for-byte 3.62.0's behaviour, and `clear_ai()` puts
+a database that has been read back there in one statement. The model is also
+boxed in: it classifies into the seven known area keys and nothing else, and
+it may only place a comment on a show `match_queue()` already offered it for
+that venue and date — `apply_matches()` re-derives that set from the database
+rather than trusting the answer.
+
 MATCHING — date, then name, then venue
 `guest_survey.choose_show()` scores each candidate show; a tie is never
 guessed, it comes back unmatched with a reason for a person to resolve. The
@@ -60,7 +72,8 @@ SANDBOX RULES (mirrors spot_module / security_module):
   * Every reader takes a `db` the caller owns and never closes it.
 
 Syslog: GUEST_SURVEY_IMPORT, GUEST_SURVEY_IMPORT_DELETE, GUEST_COMMENT_ASSIGN,
-GUEST_COMMENT_HIDE, GUEST_COMMENT_REMATCH, GUEST_VENUE_MAP.
+GUEST_COMMENT_HIDE, GUEST_COMMENT_REMATCH, GUEST_VENUE_MAP,
+GUEST_COMMENT_AI_REVIEW, GUEST_COMMENT_AI_CLEAR.
 """
 
 from datetime import date, datetime
@@ -73,6 +86,12 @@ import guest_survey
 _d = {}
 
 MODULE_KEY = 'guest_comments'
+
+GUEST_REVIEW = 'guest_review'    # the ai_jobs kind; ai_module imports this name
+
+# THE definition of "technical", now that there are two opinions. Every reader
+# uses it; never write `is_technical = 1` again.
+_TECH_SQL = 'COALESCE(ai_technical, is_technical) = 1'
 
 # The gate before a byte of the upload is parsed. guest_survey caps the parse
 # itself as well (MAX_BYTES / MAX_ROWS); this one is what a person is told.
@@ -87,6 +106,9 @@ MAX_VENUES = 200         # survey venue strings listed in the mapping panel
 MAX_HISTORY = 50         # import runs listed
 MAX_REMATCH = 5000       # comments one Re-match pass reconsiders
 MAX_IDS = 500            # ids one hide/unhide call may carry
+MAX_AI_CHANGES = 100     # rows in the page's "What the AI changed" panel
+MAX_AI_MATCH = 300       # unmatched comments one AI match pass considers
+AI_NOTE_MAX = 200        # the model's one line of reasoning, as stored
 _EXISTS_CHUNK = 1000     # response ids per duplicate probe statement
 
 
@@ -213,15 +235,47 @@ def _hhmm(value):
 # one returns the same CommentDict through _row_out() so the show page,
 # Reports, the weekly summary and this module's own screens cannot drift.
 # `recorded_at` is a value the export carried, stamped from Python — not a DB
-# clock default — so it is selected plainly, never `::timestamptz`.
+# clock default — so it is selected plainly, never `::timestamptz`. The ai_*
+# columns ride along because _row_out answers with the EFFECTIVE verdict, not
+# because any reader cares which of the two opinions it got.
 _COLS = ('id, show_id, show_date, show_time, venue_raw, show_raw, comment_text, '
          'field_key, sentiment, is_technical, categories, keywords, recorded_at, '
-         'match_method, match_note, is_hidden')
+         'match_method, match_note, is_hidden, ai_technical, ai_areas, ai_note')
+
+
+def _area_keys(value):
+    """A model's `areas` → the category keys it is allowed to have named, in
+    CATEGORY_ORDER. Takes a list or a comma string; anything that is not one
+    of the seven known keys is dropped, so the model cannot invent an area."""
+    if isinstance(value, (list, tuple, set)):
+        got = {str(a).strip().lower() for a in value if a}
+    else:
+        got = {a.lower() for a in _csv_list(value)}
+    return [k for k in guest_survey.CATEGORY_ORDER if k in got]
 
 
 def _row_out(r):
-    """One `guest_comments` row → THE CommentDict every reader hands back."""
-    cats = _csv_list(r['categories'])
+    """One `guest_comments` row → THE CommentDict every reader hands back.
+
+    `is_technical`, `categories` and `areas` are the EFFECTIVE values: the
+    AI's when a model has read this comment, the keyword engine's otherwise.
+    One key, one meaning, everywhere — a reader never has to know which
+    opinion is in force. `technical_by` and `keyword_technical` are for the
+    one screen that shows what the model changed its mind about."""
+    kw_tech = bool(r['is_technical'])
+    ai_tech = r['ai_technical']
+    by_ai = ai_tech is not None
+    tech = bool(ai_tech) if by_ai else kw_tech
+    if not tech:
+        cats = []                      # nothing technical, nothing to file under
+    elif by_ai:
+        # The model promotes a comment precisely because none of the keywords
+        # are in it, so `categories` is usually empty here: falling back to it
+        # would print a technical comment under no area at all. OTHER
+        # TECHNICAL is what the hand process this replaces called those.
+        cats = _area_keys(r['ai_areas']) or _csv_list(r['categories']) or ['other_tech']
+    else:
+        cats = _csv_list(r['categories'])
     d = _as_date(r['show_date'])
     return {
         'id': r['id'], 'show_id': r['show_id'],
@@ -233,7 +287,10 @@ def _row_out(r):
         'field_key': r['field_key'] or '',
         'field_label': guest_survey.FIELD_LABELS.get(r['field_key'], r['field_key'] or ''),
         'sentiment': r['sentiment'] or '',
-        'is_technical': bool(r['is_technical']),
+        'is_technical': tech,
+        'keyword_technical': kw_tech,
+        'technical_by': 'ai' if by_ai else 'keyword',
+        'ai_note': ' '.join((r['ai_note'] or '').split()),
         'categories': cats,
         'areas': [guest_survey.CATEGORY_LABELS.get(c, c) for c in cats],
         'keywords': _csv_list(r['keywords']),
@@ -250,7 +307,7 @@ def comments_for_show(db, show_id, technical_only=True):
     The Post Show tab passes the default — the owner's decision is that only
     TECHNICAL comments render there; the rest are imported and counted but
     never shown on a show. Hidden comments are excluded, always."""
-    tech = ' AND is_technical = 1' if technical_only else ''
+    tech = f' AND {_TECH_SQL}' if technical_only else ''
     rows = db.execute(
         f'SELECT {_COLS} FROM guest_comments '
         f'WHERE show_id = %s AND is_hidden = 0{tech} '
@@ -264,7 +321,7 @@ def comments_for_shows(db, show_ids, technical_only=False):
     from the dict."""
     if not show_ids:
         return {}
-    tech = ' AND is_technical = 1' if technical_only else ''
+    tech = f' AND {_TECH_SQL}' if technical_only else ''
     rows = db.execute(
         f'SELECT {_COLS} FROM guest_comments '
         f'WHERE show_id = ANY(%s) AND is_hidden = 0{tech} '
@@ -283,12 +340,12 @@ def counts_for_shows(db, show_ids):
                     'technical_negative': 0} for s in (show_ids or [])}
     if not out:
         return out
-    rows = db.execute("""
+    rows = db.execute(f"""
         SELECT show_id, COUNT(*) AS total,
-               COALESCE(SUM(CASE WHEN is_technical = 1 THEN 1 ELSE 0 END), 0) AS technical,
+               COALESCE(SUM(CASE WHEN {_TECH_SQL} THEN 1 ELSE 0 END), 0) AS technical,
                COALESCE(SUM(CASE WHEN sentiment = 'negative' THEN 1 ELSE 0 END), 0) AS negative,
                COALESCE(SUM(CASE WHEN sentiment = 'positive' THEN 1 ELSE 0 END), 0) AS positive,
-               COALESCE(SUM(CASE WHEN is_technical = 1 AND sentiment = 'negative'
+               COALESCE(SUM(CASE WHEN {_TECH_SQL} AND sentiment = 'negative'
                                  THEN 1 ELSE 0 END), 0) AS technical_negative
           FROM guest_comments
          WHERE show_id = ANY(%s) AND is_hidden = 0
@@ -319,7 +376,7 @@ def comments_for_report(db, show_ids=None, d_from=None, d_to=None,
     conds = ['is_hidden = 0']
     params = []
     if technical_only:
-        conds.append('is_technical = 1')
+        conds.append(_TECH_SQL)
     if show_ids is not None:
         if not show_ids:
             return []
@@ -431,6 +488,391 @@ def _cand_json(cands):
     return out[:MAX_SHOWS]
 
 
+# ─── The AI review pass (3.63.0) ──────────────────────────────────────────────
+# ai_module owns the model calls and knows nothing else about guest comments;
+# these functions own every write. They COMMIT their own work on purpose: a
+# review is a long run of small batches, and a batch that finished has to
+# survive a later one failing or the budget running out — the weekly-summary
+# rule, never throw away work already done. `notify_review_done` is the one
+# exception (the caller commits it with whatever else it is writing).
+
+def review_batch(db, limit, *, redo=False, prompt_version=0):
+    """The next comments for the classifier: [{'id', 'field_label', 'text'}],
+    oldest first.
+
+    Normally the ones no model has read (`ai_at IS NULL`) plus any whose
+    stored verdict came from an older prompt — a prompt change has to be
+    allowed to change its mind. `redo=True` hands back everything. Hidden
+    comments are skipped: they are out of every reader, so reading them would
+    spend the run's budget on rows nobody will ever see.
+
+    A batch that is written comes back no more; a batch whose answer was
+    dropped whole (unparseable, every id unknown) comes back unchanged, so
+    the caller's loop must be bounded by its own budget, not by this."""
+    conds = ['is_hidden = 0']
+    params = []
+    if not redo:
+        conds.append('(ai_at IS NULL OR COALESCE(ai_prompt_version, 0) < %s)')
+        params.append(_int(prompt_version) or 0)
+    params.append(max(1, _int(limit) or 1))
+    rows = db.execute('SELECT id, field_key, comment_text FROM guest_comments '
+                      f'WHERE {" AND ".join(conds)} ORDER BY id LIMIT %s',
+                      tuple(params)).fetchall()
+    return [{'id': r['id'],
+             'field_label': guest_survey.FIELD_LABELS.get(r['field_key'],
+                                                          r['field_key'] or ''),
+             'text': r['comment_text'] or ''} for r in rows]
+
+
+def apply_classification(db, verdicts, model, prompt_version):
+    """Store the model's reading of one batch:
+    [{'id', 'technical': bool, 'areas': [key], 'note': str}].
+
+    Writes the `ai_*` columns ONLY — `is_technical` and `categories` keep the
+    keyword answer for ever, which is what makes this undoable and what makes
+    "the AI has not run" the same thing as "the AI said nothing".
+
+    Returns {'written', 'promoted', 'demoted'}, where promoted / demoted count
+    the rows the model DISAGREED with the keywords about: that difference is
+    the whole of what a person has to look at. An id this module did not hand
+    out and an area outside `guest_survey.CATEGORY_ORDER` are dropped without
+    comment — a model's answer is input, never instruction."""
+    out = {'written': 0, 'promoted': 0, 'demoted': 0}
+    byid = {}
+    for v in verdicts or []:
+        if not isinstance(v, dict):
+            continue
+        cid = _int(v.get('id'))
+        if cid is not None:
+            byid[cid] = v
+    if not byid:
+        return out
+    keyword = {r['id']: bool(r['is_technical']) for r in db.execute(
+        'SELECT id, is_technical FROM guest_comments WHERE id = ANY(%s)',
+        (sorted(byid),)).fetchall()}
+    model = str(model or '')[:200]
+    pv = _int(prompt_version) or 0
+    for cid, v in sorted(byid.items()):
+        if cid not in keyword:
+            continue
+        tech = 1 if v.get('technical') in (True, 1, '1', 'true', 'on') else 0
+        # Areas are filed only against a technical verdict: the column then
+        # means exactly what `_row_out` reads it as.
+        areas = _csv_join(_area_keys(v.get('areas'))) if tech else ''
+        note = ' '.join(str(v.get('note') or '').split())[:AI_NOTE_MAX]
+        # ai_at is the DB clock, like created_at and imported_at, because the
+        # page reads it back as ::timestamptz for the browser (3.3.3).
+        db.execute('UPDATE guest_comments SET ai_technical = %s, ai_areas = %s, '
+                   'ai_note = %s, ai_model = %s, ai_prompt_version = %s, '
+                   'ai_at = CURRENT_TIMESTAMP WHERE id = %s',
+                   (tech, areas, note, model, pv, cid))
+        out['written'] += 1
+        if tech and not keyword[cid]:
+            out['promoted'] += 1
+        elif not tech and keyword[cid]:
+            out['demoted'] += 1
+    db.commit()
+    return out
+
+
+def _group_candidates(vkey, day, cands):
+    """The shows the model may be offered for one venue on one date.
+
+    The same constraint `guest_survey.score_candidate()` applies, minus the
+    name test — the name is the part the model is there to do. A comment whose
+    venue is blank or unmapped takes every show that day, exactly as scoring
+    skips a venue comparison it cannot make."""
+    out = []
+    for c in cands:
+        if day not in (c.get('dates') or set()):
+            continue
+        ck = guest_survey.venue_key(c.get('venue'))
+        if vkey and ck and vkey != ck:
+            continue
+        out.append({'id': c['id'], 'name': c['name'] or '', 'venue': c['venue'] or '',
+                    'times': sorted(t for (d, t) in (c.get('times') or set()) if d == day)})
+    out.sort(key=lambda x: (x['name'].lower(), x['id']))
+    return out
+
+
+def match_queue(db, limit):
+    """What the matching phase has to ask about — the comments the
+    deterministic matcher could not place, grouped by the venue and date they
+    name, each with the shows that actually played there that day:
+
+      [{'venue', 'date', 'comments':   [{'id', 'show_raw', 'show_time', 'text'}],
+                         'candidates': [{'id', 'name', 'venue', 'times'}]}]
+
+    The grouping is the safety as much as the economy: every comment in a
+    group is offered the SAME ids, so one call answers all of them and
+    `apply_matches` can re-derive the set it checks against. `limit` caps one
+    GROUP (one call); a group with more comments than that is finished on the
+    next pass. A group whose date and venue had no show is not returned —
+    there is nothing to ask."""
+    cap = max(1, _int(limit) or 1)
+    rows = db.execute(
+        'SELECT id, venue_raw, show_raw, show_date, show_time, comment_text '
+        'FROM guest_comments WHERE show_id IS NULL AND is_hidden = 0 '
+        "AND COALESCE(match_method, '') <> 'manual' AND show_date IS NOT NULL "
+        'ORDER BY show_date DESC, id DESC LIMIT %s', (MAX_AI_MATCH,)).fetchall()
+    if not rows:
+        return []
+    vmap = load_venue_map(db)
+    groups = {}
+    for r in rows:
+        keep, venue = _mapped_venue(r['venue_raw'], vmap)
+        day = _as_date(r['show_date'])
+        if not keep or not day:
+            continue
+        g = groups.setdefault((guest_survey.venue_key(venue), day),
+                              {'venue': venue, 'date': day.isoformat(), 'comments': []})
+        if len(g['comments']) < cap:
+            g['comments'].append({'id': r['id'], 'show_raw': r['show_raw'] or '',
+                                  'show_time': (r['show_time'] or '').strip(),
+                                  'text': r['comment_text'] or ''})
+    if not groups:
+        return []
+    days = [d for _, d in groups]
+    cands = _candidates(db, min(days), max(days))
+    out = []
+    for (vkey, day), g in groups.items():
+        g['candidates'] = _group_candidates(vkey, day, cands)
+        if g['candidates']:
+            out.append(g)
+    out.sort(key=lambda g: (g['date'], g['venue']), reverse=True)
+    return out
+
+
+def apply_matches(db, picks, model):
+    """File the comments the model placed: [{'comment_id', 'show_id' (int or
+    None), 'note'}]. Returns how many were assigned.
+
+    A pick is written ONLY when that show is one `match_queue` would offer for
+    that comment — the candidate set is re-derived here from the database,
+    never read back out of the answer, so nothing can reach a show that did
+    not play that venue that day. `show_id: None` writes nothing at all: the
+    comment simply stays in the queue, for a person or a later pass.
+
+    The UPDATE repeats the SELECT's predicate, the way `_rematch_view` does:
+    an admin assigning a comment by hand while the run is in flight has to
+    beat a decision the model took before they clicked."""
+    want = {}
+    for p in picks or []:
+        if not isinstance(p, dict):
+            continue
+        cid, sid = _int(p.get('comment_id')), _int(p.get('show_id'))
+        if cid is not None and sid is not None:
+            want[cid] = (sid, ' '.join(str(p.get('note') or '').split())[:500])
+    if not want:
+        return 0
+    rows = db.execute(
+        'SELECT id, venue_raw, show_date FROM guest_comments '
+        'WHERE id = ANY(%s) AND show_id IS NULL AND is_hidden = 0 '
+        "AND COALESCE(match_method, '') <> 'manual' AND show_date IS NOT NULL",
+        (sorted(want),)).fetchall()
+    days = [d for d in (_as_date(r['show_date']) for r in rows) if d]
+    if not days:
+        return 0
+    vmap = load_venue_map(db)
+    cands = _candidates(db, min(days), max(days))
+    model = str(model or '')[:200]
+    assigned = 0
+    for r in rows:
+        keep, venue = _mapped_venue(r['venue_raw'], vmap)
+        day = _as_date(r['show_date'])
+        if not keep or not day:
+            continue
+        sid, note = want[r['id']]
+        if sid not in {c['id'] for c in _group_candidates(
+                guest_survey.venue_key(venue), day, cands)}:
+            continue
+        wrote = db.execute(
+            "UPDATE guest_comments SET show_id = %s, match_method = 'ai', "
+            "match_note = %s, ai_model = COALESCE(NULLIF(%s, ''), ai_model) "
+            "WHERE id = %s AND show_id IS NULL "
+            "AND COALESCE(match_method, '') <> 'manual' RETURNING id",
+            (sid, note or 'matched by AI', model, r['id'])).fetchall()
+        if wrote:
+            assigned += 1
+    db.commit()
+    return assigned
+
+
+def review_stats(db):
+    """What the AI has done so far, in counts: {'reviewed', 'promoted',
+    'demoted', 'ai_matched', 'pending_review', 'pending_match', 'model',
+    'last_at'}.
+
+    Counts only — this is what the settings page and the bell notification
+    are allowed to say about a body of text nobody but an admin may read.
+    Hidden comments are left out of all of it, so 'reviewed' + 'pending_review'
+    is the live total and the page's arithmetic works."""
+    r = db.execute("""
+        SELECT COALESCE(SUM(CASE WHEN ai_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS reviewed,
+               COALESCE(SUM(CASE WHEN ai_technical = 1 AND COALESCE(is_technical, 0) = 0
+                                 THEN 1 ELSE 0 END), 0) AS promoted,
+               COALESCE(SUM(CASE WHEN ai_technical = 0 AND COALESCE(is_technical, 0) = 1
+                                 THEN 1 ELSE 0 END), 0) AS demoted,
+               COALESCE(SUM(CASE WHEN match_method = 'ai' AND show_id IS NOT NULL
+                                 THEN 1 ELSE 0 END), 0) AS ai_matched,
+               COALESCE(SUM(CASE WHEN ai_at IS NULL THEN 1 ELSE 0 END), 0) AS pending_review,
+               COALESCE(SUM(CASE WHEN show_id IS NULL AND show_date IS NOT NULL
+                                 AND COALESCE(match_method, '') <> 'manual'
+                                 THEN 1 ELSE 0 END), 0) AS pending_match,
+               MAX(ai_at)::timestamptz AS last_at
+          FROM guest_comments WHERE is_hidden = 0""").fetchone()
+    m = db.execute("SELECT ai_model FROM guest_comments WHERE COALESCE(ai_model, '') <> '' "
+                   'ORDER BY ai_at DESC NULLS LAST, id DESC LIMIT 1').fetchone()
+    return {'reviewed': int(r['reviewed']), 'promoted': int(r['promoted']),
+            'demoted': int(r['demoted']), 'ai_matched': int(r['ai_matched']),
+            'pending_review': int(r['pending_review']),
+            'pending_match': int(r['pending_match']),
+            'model': (m['ai_model'] if m else '') or '',
+            'last_at': _iso(r['last_at']) or ''}
+
+
+def ai_changes(db, limit):
+    """What the model actually changed, newest first: the comments it
+    disagreed with the keyword filter about and the ones it placed on a show,
+    as CommentDicts with two extra keys — `change` ('promoted' | 'demoted' |
+    'matched') and `show_name`.
+
+    This is the list behind "What the AI changed", and the only screen in the
+    app that shows both opinions at once; everywhere else `is_technical` is
+    simply the answer."""
+    rows = db.execute(
+        f'SELECT {_COLS} FROM guest_comments WHERE is_hidden = 0 '
+        'AND ((ai_technical IS NOT NULL AND ai_technical <> COALESCE(is_technical, 0)) '
+        "     OR (match_method = 'ai' AND show_id IS NOT NULL)) "
+        'ORDER BY ai_at DESC NULLS LAST, id DESC LIMIT %s',
+        (max(1, _int(limit) or 1),)).fetchall()
+    sids = sorted({r['show_id'] for r in rows if r['show_id']})
+    names = {r['id']: r['name'] or '' for r in db.execute(
+        'SELECT id, name FROM shows WHERE id = ANY(%s)', (sids,)).fetchall()} if sids else {}
+    out = []
+    for r in rows:
+        c = _row_out(r)
+        kw, ai = bool(r['is_technical']), r['ai_technical']
+        # A row can be both promoted and placed. The change of opinion is the
+        # one a person has to judge, so it wins the label.
+        c['change'] = ('promoted' if (ai == 1 and not kw)
+                       else 'demoted' if (ai == 0 and kw) else 'matched')
+        c['show_name'] = names.get(r['show_id'], '')
+        out.append(c)
+    return out
+
+
+def _clear_ai_verdicts(db, ids=None):
+    """Forget the model's CLASSIFICATION — the six ai_* columns — and leave
+    the shows it matched alone. Caller commits.
+
+    This is what "Review again" does before it queues: a re-read is about the
+    verdicts, and a comment the model already placed on a show is right or
+    wrong about that independently of them (and is re-offered anyway if it is
+    still unmatched). `clear_ai` is the full undo."""
+    where, params = '', []
+    if ids is not None:
+        where, params = ' AND id = ANY(%s)', [ids]
+    return len(db.execute(
+        'UPDATE guest_comments SET ai_technical = NULL, ai_areas = NULL, ai_note = NULL, '
+        'ai_model = NULL, ai_prompt_version = NULL, ai_at = NULL '
+        "WHERE (ai_at IS NOT NULL OR ai_technical IS NOT NULL "
+        f"OR COALESCE(ai_model, '') <> ''){where} RETURNING id",
+        tuple(params)).fetchall())
+
+
+def clear_ai(db, comment_ids=None):
+    """Undo the AI — for some comments, or for all of them (ids=None).
+
+    The verdict goes back to NULL, so every reader falls straight back to the
+    keyword answer, and the comments the model placed go back to unmatched
+    with `match_method` cleared, so the ordinary Re-match may reconsider them.
+    A comment a PERSON assigned is never touched: its match_method is
+    'manual', not 'ai'. Nothing is lost, because nothing was overwritten.
+    Returns {'cleared', 'unmatched'}."""
+    ids = None
+    if comment_ids is not None:
+        ids = sorted({i for i in (_int(x) for x in comment_ids) if i is not None})
+        if not ids:
+            return {'cleared': 0, 'unmatched': 0}
+    where, params = '', []
+    if ids is not None:
+        where, params = ' AND id = ANY(%s)', [ids]
+    # match_method back to '' (not 'none'), so the ordinary Re-match pass and
+    # the next AI pass both pick the comment up again; the note says why it is
+    # back in the unmatched list, where the page prints it.
+    unmatched = len(db.execute(
+        "UPDATE guest_comments SET show_id = NULL, match_method = '', "
+        "match_note = 'AI match undone' "
+        f"WHERE match_method = 'ai'{where} RETURNING id", tuple(params)).fetchall())
+    cleared = _clear_ai_verdicts(db, ids)
+    db.commit()
+    return {'cleared': cleared, 'unmatched': unmatched}
+
+
+def notify_review_done(db, user_id, stats):
+    """Tell whoever started the review that it has finished. Counts only —
+    never a word a guest wrote. Coalesced on one key, so next week's run
+    refreshes the notice instead of stacking a second one. Caller commits."""
+    if not user_id:
+        return
+    s = stats or {}
+
+    def n(k):
+        return _int(s.get(k)) or 0
+
+    bits = ['%d comment%s read' % (n('classified'), '' if n('classified') == 1 else 's')]
+    if n('promoted'):
+        bits.append('%d now technical' % n('promoted'))
+    if n('demoted'):
+        bits.append('%d no longer technical' % n('demoted'))
+    if n('matched'):
+        bits.append('%d matched to a show' % n('matched'))
+    _d['notify_users'](
+        db, [user_id],
+        title=('Guest comments: the AI review stopped early' if s.get('partial')
+               else 'Guest comments: the AI review finished'),
+        body='; '.join(bits) + '.', link_url='/settings/guest-comments',
+        kind='system', coalesce_key='guest_review')
+
+
+def _ai_module():
+    """ai_module, imported late. The two modules know each other only through
+    this and `GUEST_REVIEW`: ai_module imports THIS module inside its job the
+    same way, so neither sits on the other's import path and app.py stays off
+    both."""
+    import ai_module
+    return ai_module
+
+
+def _ai_enabled():
+    """True when Settings → AI is on. Never raises: the Guest Comments page
+    must draw whatever the AI side is doing."""
+    try:
+        return bool(_ai_module().enabled())
+    except Exception:
+        return False
+
+
+def _live_review_job(db):
+    """The review job a person is waiting on: the newest queued or running one
+    for THIS instance's test_mode (a test server never shows production's).
+
+    Read straight from `ai_jobs`, because the job outlives the page — that is
+    the whole point of doing the work in the queue, and an admin who closed
+    the tab and came back has to find the progress bar still there."""
+    return db.execute(
+        'SELECT id, status, stage, progress_done, progress_total FROM ai_jobs '
+        "WHERE kind = %s AND test_mode = %s AND status IN ('queued', 'running') "
+        'ORDER BY id DESC LIMIT 1',
+        (GUEST_REVIEW, 1 if _d.get('test_mode') else 0)).fetchone()
+
+
+def _job_json(r):
+    return {'id': r['id'], 'status': r['status'] or '', 'stage': r['stage'] or '',
+            'done': int(r['progress_done'] or 0), 'total': int(r['progress_total'] or 0)}
+
+
 # ─── Reading an export ────────────────────────────────────────────────────────
 
 def _read_upload():
@@ -538,9 +980,42 @@ def _preview_view():
                     'counts': prep['counts'], 'sample': prep['sample']})
 
 
+def _queue_review():
+    """Hand the comments just imported to the AI queue: (job id, the reason
+    there is none).
+
+    Runs on its OWN connection, AFTER the import has committed. Two reasons,
+    both learned the hard way: an exception inside the import's transaction
+    would roll the whole import back (PostgreSQL aborts the transaction on
+    error), and an import that is stored must stay stored whatever the AI
+    side is doing. So everything here is caught and reported as one line on
+    the page. Privacy: the log gets the exception TYPE, never its text."""
+    if not enabled():
+        return None, 'Guest Survey Comments is switched off.'
+    try:
+        ai = _ai_module()
+        if not ai.enabled():
+            return None, 'AI is switched off, so nothing will be re-read.'
+        db = _d['get_db']()
+        try:
+            jid = ai.enqueue_guest_review(db, session.get('user_id'))
+            db.commit()
+        finally:
+            db.close()
+        ai.kick()
+        return jid, ''
+    except Exception as e:
+        _d['syslog_logger'].warning(f'GUEST_COMMENT_AI_QUEUE_FAILED err={type(e).__name__}')
+        return None, 'The AI review could not be queued.'
+
+
 def _import_view():
     """Store the upload. The file itself is never kept — only the comments and
-    one `guest_survey_imports` row of counts."""
+    one `guest_survey_imports` row of counts.
+
+    The AI review is queued after the commit and the answer carries its job
+    id, so the page can show progress — and the admin can close the tab,
+    which is the point of doing it in the queue at all."""
     refused = _readonly_refusal()
     if refused:
         return refused
@@ -606,7 +1081,10 @@ def _import_view():
         f"GUEST_SURVEY_IMPORT id={iid} rows={parsed['rows_read']} new={new} "
         f'dup={dup} technical={technical} matched={matched} '
         f'ignored={prep["counts"]["ignored"]} by={session.get("username")}')
+    ai_job_id, ai_reason = _queue_review()
     return jsonify({'success': True, 'import_id': iid, 'filename': filename,
+                    'ai_queued': ai_job_id is not None,
+                    'ai_job_id': ai_job_id, 'ai_reason': ai_reason,
                     'rows_read': parsed['rows_read'],
                     'date_from': _iso(parsed['date_from']),
                     'date_to': _iso(parsed['date_to']),
@@ -779,6 +1257,84 @@ def _rematch_view():
     return jsonify({'success': True, 'checked': len(rows), 'matched': matched})
 
 
+def _review_view():
+    """Queue an AI pass now. `{"redo": true}` forgets the stored verdicts
+    first, so every comment is read again — what you press after the prompt
+    or the model has changed."""
+    refused = _readonly_refusal()
+    if refused:
+        return refused
+    if not enabled():
+        return jsonify({'success': False, 'error': 'Switch Guest Survey Comments on '
+                                                   'first (Settings → Modules).'}), 404
+    if not _ai_enabled():
+        return jsonify({'success': False,
+                        'error': 'AI is switched off (Settings → AI).'}), 404
+    redo = _body().get('redo') in (True, 1, '1', 'true', 'on')
+    ai = _ai_module()
+    db = _d['get_db']()
+    try:
+        live = _live_review_job(db)
+        if live:
+            # One review at a time: a second would read the same comments and
+            # hold a second AI slot for nothing.
+            return jsonify({'success': False, 'error': 'A review is already running.',
+                            'ai_job_id': live['id'], 'job': _job_json(live)}), 409
+        # Redo is done HERE, by forgetting the verdicts, rather than by a flag
+        # on the job: a comment with no verdict is a comment to read, so the
+        # job needs no special case and an undo is all a re-read ever was.
+        # The shows the model matched are deliberately left alone
+        # (`_clear_ai_verdicts`) — "read it again" is not "forget where it
+        # belongs"; Undo all AI is the button for that.
+        recheck = _clear_ai_verdicts(db) if redo else 0
+        jid = ai.enqueue_guest_review(db, session.get('user_id'))
+        db.commit()
+    finally:
+        db.close()
+    ai.kick()
+    _d['syslog_logger'].info(f'GUEST_COMMENT_AI_REVIEW job={jid} redo={1 if redo else 0} '
+                             f"recheck={recheck} by={session.get('username')}")
+    return jsonify({'success': True, 'ai_job_id': jid, 'redo': bool(redo),
+                    'recheck': recheck})
+
+
+def _ai_clear_view():
+    """Undo the AI: {"ids": [...]} for some comments, {"all": true} for every
+    one. The keyword classification was never overwritten, so this restores
+    rather than reverts — there is nothing to lose by pressing it."""
+    refused = _readonly_refusal()
+    if refused:
+        return refused
+    data = _body()
+    want_all = data.get('all') in (True, 1, '1', 'true', 'on')
+    ids = None
+    if not want_all:
+        raw = data.get('ids')
+        if not isinstance(raw, list) or not raw:
+            return jsonify({'success': False, 'error': 'Which comments?'}), 400
+        if len(raw) > MAX_IDS:
+            return jsonify({'success': False,
+                            'error': f'At most {MAX_IDS} comments at a time.'}), 400
+        ids = [i for i in (_int(x) for x in raw) if i is not None]
+        if not ids:
+            return jsonify({'success': False, 'error': 'Which comments?'}), 400
+    db = _d['get_db']()
+    try:
+        res = clear_ai(db, ids)
+        if res['cleared'] or res['unmatched']:
+            _d['log_audit'](db, 'GUEST_COMMENT_AI_CLEAR', 'guest_comment', None,
+                            detail=('all' if want_all else f'ids={len(ids)}') +
+                                   f" cleared={res['cleared']} unmatched={res['unmatched']}")
+            db.commit()
+    finally:
+        db.close()
+    _d['syslog_logger'].info(f"GUEST_COMMENT_AI_CLEAR all={1 if want_all else 0} "
+                             f"cleared={res['cleared']} unmatched={res['unmatched']} "
+                             f"by={session.get('username')}")
+    return jsonify({'success': True, 'cleared': res['cleared'],
+                    'unmatched': res['unmatched']})
+
+
 def _venue_map_view():
     """One venue mapping: {survey_venue, venue_name, is_ignored} — or
     {survey_venue, delete: true}. A blank venue with 'ignore' off deletes the
@@ -839,15 +1395,36 @@ def _settings_page_view():
                            view_only=bool(session.get('is_readonly')))
 
 
+def _ai_state(db):
+    """(the AI panel's data, the rows the model changed).
+
+    Wrapped whole: the Guest Comments page has to draw when the AI side is
+    unreachable or an ai_* column has not been migrated yet. The comments are
+    the page; the review is an extra on top of them."""
+    ai = {'reviewed': 0, 'promoted': 0, 'demoted': 0, 'ai_matched': 0,
+          'pending_review': 0, 'pending_match': 0, 'model': '', 'last_at': '',
+          'enabled': False, 'job': None}
+    try:
+        ai.update(review_stats(db))
+        ai['enabled'] = _ai_enabled()
+        job = _live_review_job(db)
+        ai['job'] = _job_json(job) if job else None
+        return ai, ai_changes(db, MAX_AI_CHANGES)
+    except Exception as e:
+        _d['syslog_logger'].warning(f'GUEST_COMMENT_AI_STATE_FAILED err={type(e).__name__}')
+        return ai, []
+
+
 def _data_view():
     """Everything the settings page draws: the totals, the comments nobody
     could match, the shows to offer for them, the venue mapping with the
-    survey venues seen in the data, and the import history."""
+    survey venues seen in the data, the import history, and what the AI
+    review has made of it all."""
     db = _d['get_db']()
     try:
-        stats = db.execute("""
+        stats = db.execute(f"""
             SELECT COUNT(*) AS total,
-                   COALESCE(SUM(CASE WHEN is_technical = 1 AND is_hidden = 0
+                   COALESCE(SUM(CASE WHEN {_TECH_SQL} AND is_hidden = 0
                                      THEN 1 ELSE 0 END), 0) AS technical,
                    COALESCE(SUM(CASE WHEN show_id IS NOT NULL AND is_hidden = 0
                                      THEN 1 ELSE 0 END), 0) AS matched,
@@ -886,6 +1463,7 @@ def _data_view():
               FROM guest_survey_imports i
               LEFT JOIN users u ON u.id = i.imported_by
              ORDER BY i.id DESC LIMIT %s""", (MAX_HISTORY,)).fetchall()
+        ai, changes = _ai_state(db)
     finally:
         db.close()
     counted = {}
@@ -921,6 +1499,8 @@ def _data_view():
         'shows': shows,
         'venues': venues,
         'mapping': mapping,
+        'ai': ai,
+        'ai_changes': [_comment_json(c) for c in changes],
         'imports': [{'id': r['id'], 'filename': r['filename'] or '',
                      'imported_at': _iso(r['imported_at']),
                      'imported_by': r['imported_by'] or '',
@@ -958,7 +1538,7 @@ def _show_view(show_id):
 def register(app, **deps):
     """Wire the module in. deps: get_db, get_current_user, login_required,
     admin_required, can_access_show, module_enabled, log_audit, syslog_logger,
-    db_adapter, get_distinct_venues, test_mode."""
+    db_adapter, get_distinct_venues, notify_users, test_mode."""
     _d.update(deps, app=app)
     login, admin = deps['login_required'], deps['admin_required']
 
@@ -980,6 +1560,10 @@ def register(app, **deps):
                      admin(_hide_view), methods=['POST'])
     app.add_url_rule('/settings/guest-comments/rematch', 'guest_comments_rematch',
                      admin(_rematch_view), methods=['POST'])
+    app.add_url_rule('/settings/guest-comments/review', 'guest_comments_review',
+                     admin(_review_view), methods=['POST'])
+    app.add_url_rule('/settings/guest-comments/ai-clear', 'guest_comments_ai_clear',
+                     admin(_ai_clear_view), methods=['POST'])
     app.add_url_rule('/settings/guest-comments/venue-map', 'guest_comments_venue_map',
                      admin(_venue_map_view), methods=['POST'])
     app.add_url_rule('/settings/guest-comments/imports/<int:iid>/delete',

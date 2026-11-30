@@ -1496,7 +1496,26 @@ CREATE TABLE IF NOT EXISTS guest_comments (
     match_method TEXT DEFAULT '',
     match_note TEXT DEFAULT '',
     is_hidden INTEGER DEFAULT 0,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    -- 3.63.0, the AI review pass. ai_technical IS NULL means no model has
+    -- read this comment, and that one fact is the whole safety story: every
+    -- reader tests COALESCE(ai_technical, is_technical), so AI switched off,
+    -- unreachable or never run is byte-for-byte the keyword behaviour, and
+    -- "undo all AI" is one UPDATE that NULLs these six columns. The keyword
+    -- verdict in is_technical / categories is NEVER overwritten -- the two
+    -- opinions sit side by side, which is also what lets the settings page
+    -- show what the model changed its mind about. ai_areas holds category
+    -- KEYS, comma-joined like `categories`; ai_note is the model's one line
+    -- of reasoning (shown to an admin, never e-mailed or logged);
+    -- ai_prompt_version stamps ai_module.PROMPT_VERSION so a prompt change
+    -- can re-read what an older prompt judged. Listed last so a fresh
+    -- install and an upgraded database keep the same column order.
+    ai_technical INTEGER,
+    ai_areas TEXT DEFAULT '',
+    ai_note TEXT DEFAULT '',
+    ai_model TEXT DEFAULT '',
+    ai_prompt_version INTEGER,
+    ai_at TIMESTAMP
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS idx_guest_comments_response ON guest_comments(response_id, field_key);
@@ -2860,6 +2879,15 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         # 3.58.0: what was sent to the model and what it answered, per call
         # (Settings → AI → History, admin only; trimmed after 30 days).
         f'ALTER TABLE "{app_schema}".ai_jobs ADD COLUMN IF NOT EXISTS transcript_json TEXT',
+        # 3.63.0: the AI review pass's verdict on a guest comment, beside the
+        # keyword one it never overwrites (guest_comments_module._TECH_SQL).
+        # 3.62.0 shipped the table without them, so an upgrade needs these.
+        f'ALTER TABLE "{app_schema}".guest_comments ADD COLUMN IF NOT EXISTS ai_technical INTEGER',
+        f"ALTER TABLE \"{app_schema}\".guest_comments ADD COLUMN IF NOT EXISTS ai_areas TEXT DEFAULT ''",
+        f"ALTER TABLE \"{app_schema}\".guest_comments ADD COLUMN IF NOT EXISTS ai_note TEXT DEFAULT ''",
+        f"ALTER TABLE \"{app_schema}\".guest_comments ADD COLUMN IF NOT EXISTS ai_model TEXT DEFAULT ''",
+        f'ALTER TABLE "{app_schema}".guest_comments ADD COLUMN IF NOT EXISTS ai_prompt_version INTEGER',
+        f'ALTER TABLE "{app_schema}".guest_comments ADD COLUMN IF NOT EXISTS ai_at TIMESTAMP',
     ]
 
     shared_alters = [
