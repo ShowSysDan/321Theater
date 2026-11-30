@@ -54,8 +54,8 @@
   </div>
   <div id="pm-head-banner"></div>
   <div class="pm-tabs" role="tablist" aria-label="Project sections" id="pm-tabs">
-    {% for key, label in [('overview', 'Overview'), ('tasks', 'Tasks'), ('timeline', 'Timeline'), ('budget', 'Budget'),
-                          ('files', 'Files'), ('notes', 'Notes'), ('contacts', 'Contacts'),
+    {% for key, label in [('overview', 'Overview'), ('tasks', 'Tasks'), ('timeline', 'Timeline'), ('crew', 'Crew'),
+                          ('budget', 'Budget'), ('files', 'Files'), ('notes', 'Notes'), ('contacts', 'Contacts'),
                           ('discussion', 'Discussion'), ('settings', 'Settings')] %}
     <button type="button" class="pm-tab" role="tab" id="pm-tab-{{ key }}" data-tab="{{ key }}"
             aria-controls="pm-pane-{{ key }}" aria-selected="false" tabindex="-1"{% if key in ('budget', 'settings') %} hidden{% endif %}>{{ label }}</button>
@@ -65,7 +65,7 @@
 
 <div id="pm-root" class="pm-root" data-page="project" data-pid="{{ pid }}">
   <div id="pm-boot"><p class="pm-loading" role="status">Loading…</p></div>
-  {% for key in ['overview', 'tasks', 'timeline', 'budget', 'files', 'notes', 'contacts', 'discussion', 'settings'] %}
+  {% for key in ['overview', 'tasks', 'timeline', 'crew', 'budget', 'files', 'notes', 'contacts', 'discussion', 'settings'] %}
   <section class="pm-pane" id="pm-pane-{{ key }}" role="tabpanel" aria-labelledby="pm-tab-{{ key }}" tabindex="-1" hidden></section>
   {% endfor %}
 </div>

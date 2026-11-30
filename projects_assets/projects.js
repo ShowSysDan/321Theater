@@ -62,6 +62,11 @@
      PM.newMarker(defaults?)        e.g. {date, end_date} — a Timeline marker
      PM.openMarker(id)              its dialog (read-only for non-editors)
      PM.newContact(defaults?)       e.g. {name, email}
+     PM.newCrewLine(defaults?)      e.g. {work_date, task_id} — a crew
+                                request to the scheduling team (Crew tab;
+                                needs the project's crew bucket). Lines are
+                                the scheduler's overhead rows: once one is
+                                scheduled only the scheduler changes it.
      PM.saveTask(id, changes) -> Promise<resp>
                                 partial PUT → applyWrite. On failure it
                                 toasts, emits 'state' (so a dragged bar snaps
@@ -803,7 +808,7 @@
     PM.state = null; PM.me = null; PM.activeTab = null;
     PM.can = {edit: false, manage: false, comment: false, budget: false, createShow: false};
 
-    const TABS = ['overview', 'tasks', 'timeline', 'budget', 'files', 'notes', 'contacts', 'discussion', 'settings'];
+    const TABS = ['overview', 'tasks', 'timeline', 'crew', 'budget', 'files', 'notes', 'contacts', 'discussion', 'settings'];
     const LINK_PARAMS = ['task', 'comment', 'contact', 'line', 'file', 'note', 'mine', 'marker'];
     const tabs = {};                 // name → {impl, mounted}
     const taskMap = new Map();
@@ -1912,8 +1917,9 @@
       const d = PM.dialog({title: isNew ? 'New task' : 'Task', xl: true,
                            noDirtyGuard: !editable && !ownStatus && !PM.can.comment,
                            askClose: () => askClose(),
-                           onClose: () => { if (taskDlg && taskDlg.d === d) taskDlg = null; }});
+                           onClose: () => { if (crew) crew.stop(); if (taskDlg && taskDlg.d === d) taskDlg = null; }});
       const ro = !editable;
+      let crew = null;           // the task's crew lines (read-only; set below)
 
       // Controls
       const title = h('input', {type: 'text', class: 'field-input', maxLength: 200, readOnly: ro, autocomplete: 'off'});
@@ -2071,6 +2077,10 @@
         h('div', {class: 'form-row cols-2'}, h('div', null, field('Group', group), groupList), field('Contact', contact)),
         h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Depends on (must finish first)'}), depBox),
         showRow);
+      if (!isNew) {
+        crew = taskCrewList(id, d);
+        d.body.appendChild(crew.el);
+      }
       if (ownStatus) {
         d.body.insertBefore(h('p', {class: 'pm-note', text: 'This task is assigned to you: you can set its status. Everything else is view-only.'}), d.body.children[1]);
       }
@@ -2213,6 +2223,7 @@
         }
         drawBanners();
         drawShow();
+        if (crew) crew.refresh();
         if (thread) thread.sync();
       }
       taskDlg = {id, d, sync};
@@ -3473,6 +3484,496 @@
           if (params && params.task) PM.openTask(params.task, {comment: params.comment});
         },
         hide() { if (drag) endDrag(false); },
+      };
+    })());
+
+    /* ═══ Crew — the project's bucket in Overhead & Project Crew ═══════════ */
+    // ONE copy of GET …/crew, shared by the Crew tab and the task dialog's
+    // read-only Crew list. Lines are the SAME overhead rows the scheduler
+    // works in, so the server is the only authority on who is scheduled:
+    // nothing here derives a status, an hour or a dollar. crewRev = the
+    // project rev the copy was fetched at; a moved rev (the scheduler's
+    // write bumps it) makes it stale.
+    let crewData = null, crewRev = null, crewSeq = 0, crewLatest = null;
+    const crewSubs = new Set();      // fn() — redraw from crewData
+    function crewLoad() {
+      const my = ++crewSeq, rev = knownRev;
+      crewLatest = PM.api('GET', '/crew').then(j => {
+        if (my !== crewSeq) return crewLatest;            // a newer fetch answers for both
+        crewData = j;
+        crewRev = rev;
+        crewSubs.forEach(fn => { try { fn(); } catch (e) { console.error('PM crew view failed:', e && e.name); } });
+        return j;
+      }, e => {
+        if (my !== crewSeq) return crewLatest;
+        throw e;
+      });
+      return crewLatest;
+    }
+    const crewStale = () => !crewData || crewRev !== knownRev;
+    const crewFresh = () => crewStale() ? crewLoad() : Promise.resolve(crewData);
+    const crewCanEdit = () => !!(crewData && crewData.can_edit && PM.can.edit);
+    const crewCanLines = () => crewCanEdit() && !!crewData.bucket && !crewData.bucket.archived;
+
+    const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+    function crewDay(iso) {
+      const d = parseIso(iso);
+      return d ? WEEKDAYS[d.getDay()] + ', ' + PM.fmtDate(iso) : (iso || 'No date');
+    }
+    function fmtHours(v) {
+      if (v == null || !isFinite(+v)) return '—';
+      return (Math.round(+v * 100) / 100).toLocaleString('en-US', {maximumFractionDigits: 2}) + ' h';
+    }
+    // In → Lunch 1 → Lunch 2 → Out, left to right like a shift (CLAUDE.md:
+    // every labor grid reads that way). A blank time is a dash, never dropped,
+    // so the positions don't shift between lines. The project side never
+    // writes a second lunch, but a scheduler can add one in Overhead & Project
+    // Crew and `hours` already nets it out — so it is shown whenever it is
+    // there, or the times on screen would disagree with the total beside them.
+    function crewTimes(l) {
+      const t = v => v || '—';
+      const span = (a, b) => (a || b) ? t(a) + '–' + t(b) : '—';
+      const cell = (k, v) => h('span', null, h('span', {class: 'k', text: k}), h('span', {class: 'v', text: v}));
+      const arrow = () => h('span', {class: 'pm-crew-arrow', 'aria-hidden': 'true', text: '→'});
+      const two = !!(l.break2_start || l.break2_end);
+      const parts = [cell('In ', t(l.in_time)), arrow(),
+                     cell(two ? 'Lunch 1 ' : 'Lunch ', span(l.break_start, l.break_end))];
+      if (two) parts.push(arrow(), cell('Lunch 2 ', span(l.break2_start, l.break2_end)));
+      parts.push(arrow(), cell('Out ', t(l.out_time)));
+      return h('span', {class: 'pm-crew-times'}, ...parts);
+    }
+    // Requested, or Scheduled — <tech>. Never colour alone: the words say it.
+    function crewStatus(l) {
+      if (!l.is_scheduled) return h('span', {class: 'pm-crew-st', text: 'Requested'});
+      return h('span', {class: 'pm-crew-st is-sched', text: l.crew_member ? 'Scheduled — ' + l.crew_member : 'Scheduled'});
+    }
+    const crewTaskTitle = l => {
+      const t = l.task_id ? PM.taskById(l.task_id) : null;
+      return t ? t.title : '';
+    };
+    // Days in date order, lines in the server's order inside a day.
+    function crewDays(lines) {
+      const out = [], at = {};
+      lines.forEach(l => {
+        const k = l.work_date || '';
+        if (!(k in at)) { at[k] = out.length; out.push({date: k, lines: []}); }
+        out[at[k]].lines.push(l);
+      });
+      return out.sort((a, b) => a.date.localeCompare(b.date));
+    }
+
+    // A refused write (409 scheduled / 404 gone / 400) toasts the server's
+    // plain message. A 409 or 404 means the line moved under us: refetch.
+    function crewRefused(e) {
+      say(e);
+      if (e && (e.status === 409 || e.status === 404)) crewLoad().catch(() => {});
+    }
+    // After MY write: adopt the rev (the poll won't refetch my own change)
+    // and take the crew list again — the server picked the group / hours.
+    // A line write answers with this member's lines + totals (no second
+    // round trip); the bucket set-up does not, so it refetches.
+    let crewOwnWrite = false;
+    function crewWrote(resp) {
+      if (resp && typeof resp.rev === 'number') {
+        crewOwnWrite = true;
+        try { PM.applyWrite({rev: resp.rev, unchanged: resp.unchanged}); } finally { crewOwnWrite = false; }
+      }
+      if (crewData && crewData.bucket && resp && Array.isArray(resp.lines) && resp.figures) {
+        crewSeq++;                                // an older fetch in flight must not land over this
+        crewData = Object.assign({}, crewData, {lines: resp.lines, figures: resp.figures});
+        crewRev = knownRev;
+        crewLatest = Promise.resolve(crewData);
+        crewSubs.forEach(fn => { try { fn(); } catch (e) { console.error('PM crew view failed:', e && e.name); } });
+        return Promise.resolve();
+      }
+      return crewLoad().catch(() => {});
+    }
+
+    /* ── Crew line dialog (add / edit an UNSCHEDULED line) ───────────────── */
+    PM.newCrewLine = function (defaults) {
+      if (!crewCanLines()) return;
+      crewLineDialog(null, defaults || {});
+    };
+    function crewLineDialog(line, defaults) {
+      if (!crewCanLines() || (line && line.is_scheduled)) return;
+      const isNew = !line;
+      const data = crewData;
+      const tlist = (data.tasks || []).slice();
+      const v0 = line || {
+        work_date: defaults.work_date || todayIso(), task_id: defaults.task_id == null ? null : +defaults.task_id,
+        position_id: null, in_time: '', break_start: '', break_end: '', out_time: '', requested_name: '', notes: ''};
+      // A task that was deleted reads as no task (the server does the same).
+      const taskVal = v0.task_id != null && tlist.some(t => t.id === v0.task_id) ? v0.task_id : null;
+      const B = {work_date: v0.work_date || '', task_id: taskVal,
+                 position_id: v0.position_id == null ? null : +v0.position_id,
+                 in_time: v0.in_time || '', break_start: v0.break_start || '', break_end: v0.break_end || '',
+                 out_time: v0.out_time || '', requested_name: v0.requested_name || '', notes: v0.notes || ''};
+      const d = PM.dialog({title: isNew ? 'Request crew' : 'Crew request', wide: true});
+      const date = h('input', {type: 'date', class: 'field-input', required: true, value: B.work_date});
+      const task = select([{value: '', label: 'General (no task)'}].concat(tlist.map(t => ({value: t.id, label: t.title}))), B.task_id);
+      const posOpts = [{value: '', label: 'Any position'}].concat((data.positions || []).map(p => ({value: p.id, label: p.name})));
+      if (B.position_id != null && !(data.positions || []).some(p => p.id === B.position_id)) {
+        posOpts.push({value: B.position_id, label: line.position || '(removed position)'});
+      }
+      const pos = select(posOpts, B.position_id);
+      const tm = k => {
+        const i = h('input', {type: 'text', class: 'field-input pm-crew-time', maxLength: 8, autocomplete: 'off',
+                              placeholder: 'HH:MM', inputmode: 'numeric', value: B[k]});
+        // The app's ONE labor-time parser ("7pm" → 19:00); unreadable text
+        // stays as typed so Save can say which field it is.
+        i.addEventListener('blur', () => {
+          const v = typeof laborTimeHHMM === 'function' ? laborTimeHHMM(i.value) : i.value.trim();
+          if (v != null) i.value = v;
+        });
+        return i;
+      };
+      const T = {in_time: tm('in_time'), break_start: tm('break_start'), break_end: tm('break_end'), out_time: tm('out_time')};
+      const TL = {in_time: 'In', break_start: 'Lunch start', break_end: 'Lunch end', out_time: 'Out'};
+      const who = h('input', {type: 'text', class: 'field-input', maxLength: 120, autocomplete: 'off', value: B.requested_name,
+                              placeholder: 'Optional — a technician you’d like'});
+      const notes = h('textarea', {class: 'field-input field-textarea', rows: 3, maxLength: 2000});
+      notes.value = B.notes;
+      d.body.append(
+        h('div', {class: 'form-row cols-2'}, field('Date', date, {required: true}), field('Task', task)),
+        field('Position', pos),
+        h('div', {class: 'form-row cols-4 pm-crew-timerow'}, Object.keys(T).map(k => field(TL[k], T[k]))),
+        field('Requested technician', who),
+        field('Notes for the scheduler', notes),
+        h('p', {class: 'pm-note', text: 'The request goes to the scheduling team in Overhead & Project Crew. Once a technician is scheduled, only the scheduler can change it.'}));
+
+      // What the form holds now; null + a toast when a time can't be read.
+      function values() {
+        const v = {work_date: date.value || '', task_id: task.value === '' ? null : +task.value,
+                   position_id: pos.value === '' ? null : +pos.value,
+                   requested_name: who.value.trim(), notes: notes.value.trim()};
+        for (const k of Object.keys(T)) {
+          const t = typeof laborTimeHHMM === 'function' ? laborTimeHHMM(T[k].value) : T[k].value.trim();
+          if (t == null) { PM.toast(TL[k] + ' isn’t a time — use HH:MM (e.g. 08:00 or 7pm).', true); T[k].focus(); return null; }
+          T[k].value = t;
+          v[k] = t;
+        }
+        return v;
+      }
+      const save = h('button', {type: 'button', class: 'btn btn-primary', text: isNew ? 'Request' : 'Save'});
+      save.addEventListener('click', () => {
+        if (!crewCanLines()) return;
+        const v = values();
+        if (!v) return;
+        if (!v.work_date) { PM.toast('Pick a work date.', true); date.focus(); return; }
+        let call;
+        if (isNew) call = PM.api('POST', '/crew', v);
+        else {
+          // PARTIAL: only what I changed — a field the scheduler (or another
+          // member) changed meanwhile is never written back over.
+          const ch = {};
+          Object.keys(v).forEach(k => { if (v[k] !== B[k]) ch[k] = v[k]; });
+          if (!Object.keys(ch).length) { d.close(); return; }
+          call = PM.api('PUT', '/crew/' + (+line.id), ch);
+        }
+        busy(save, call).then(resp => {
+          d.close();
+          crewWrote(resp);
+          if (!resp.unchanged) PM.toast(isNew ? '✓ Crew requested' : '✓ Saved');
+        }, e => {
+          if (e && (e.status === 409 || e.status === 404)) d.close();
+          crewRefused(e);
+        });
+      });
+      Object.keys(T).forEach(k => T[k].addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); save.click(); } }));
+      const foot = [];
+      if (!isNew) {
+        foot.push(h('div', {class: 'pm-foot-left'}, h('button', {type: 'button', class: 'btn btn-danger-ghost', text: 'Delete', onclick: e => {
+          const btn = e.currentTarget;
+          if (!crewCanLines()) return;
+          PM.confirm('Delete this crew request?', 'Delete').then(ok => {
+            if (!ok) return;
+            busy(btn, PM.api('DELETE', '/crew/' + (+line.id))).then(resp => {
+              d.close();
+              crewWrote(resp);
+              PM.toast('✓ Crew request deleted');
+            }, e2 => {
+              if (e2 && (e2.status === 409 || e2.status === 404)) d.close();
+              crewRefused(e2);
+            });
+          });
+        }})));
+      }
+      foot.push(h('button', {type: 'button', class: 'btn btn-ghost', text: 'Cancel', onclick: () => d.ask()}), save);
+      d.footer.append(...foot);
+      return d;
+    }
+
+    /* ── Task dialog: the task's crew, read-only ─────────────────────────── */
+    // Returns {el, refresh(), stop()}. Drawn only once there is a bucket;
+    // editing happens on the Crew tab (one place for the form).
+    function taskCrewList(taskId, d) {
+      const box = h('div', {class: 'pm-crew-task', hidden: true});
+      let failed = false;
+      function draw() {
+        clear(box);
+        if (failed || !crewData || !crewData.bucket) { box.hidden = true; return; }
+        const lines = (crewData.lines || []).filter(l => l.task_id === taskId);
+        box.hidden = false;
+        const head = h('div', {class: 'pm-crew-task-head'}, h('span', {class: 'pm-section-label', text: 'Crew'}),
+          h('button', {type: 'button', class: 'pm-link-btn', text: 'Open the Crew tab', data: {fk: 'crewtab'}, onclick: () => {
+            d.ask().then(closed => { if (closed) PM.setTab('crew'); });
+          }}));
+        box.appendChild(head);
+        if (!lines.length) { box.appendChild(h('p', {class: 'pm-note', text: 'No crew requested for this task.'})); return; }
+        const list = h('ul', {class: 'pm-crew-tlist'});
+        lines.forEach(l => list.appendChild(h('li', null,
+          h('span', {class: 'pm-crew-tl-day', text: crewDay(l.work_date)}),
+          h('span', {class: 'pm-crew-tl-pos', text: l.position || 'Any position'}),
+          crewTimes(l), crewStatus(l),
+          h('span', {class: 'pm-crew-tl-h', text: fmtHours(l.hours)}))));
+        box.appendChild(list);
+      }
+      crewSubs.add(draw);
+      crewFresh().then(draw, () => { failed = true; draw(); });   // no route / no access: no list
+      return {
+        el: box,
+        refresh() { if (!failed && crewStale()) crewLoad().catch(() => {}); },
+        stop() { crewSubs.delete(draw); },
+      };
+    }
+
+    /* ═══ Tab: Crew ═════════════════════════════════════════════════════════ */
+    PM.registerTab('crew', (function () {
+      let pane = null, head = null, stats = null, body = null, addBtn = null;
+      let target = null, targetTimer = null, waiting = false, parked = false, err = '';
+      let setupFor = null;          // the bucket-less form on screen (kept while typed into)
+
+      function mount(el) {
+        pane = el;
+        addBtn = h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: '+ Request crew', data: {fk: 'add'},
+                              onclick: () => PM.newCrewLine()});
+        head = h('div');
+        stats = h('div', {class: 'pm-crew-stats'});
+        body = h('div');
+        pane.append(head, stats, body);
+        clear(body).appendChild(h('p', {class: 'pm-loading', role: 'status', text: 'Loading…'}));
+        // A redraw parked while someone typed into the set-up form runs
+        // when they leave it.
+        pane.addEventListener('focusout', () => {
+          setTimeout(() => { if (parked && !editingIn(pane)) { parked = false; draw(); } }, 0);
+        });
+        crewSubs.add(() => { err = ''; draw(); });
+      }
+      function load() {
+        return crewLoad().catch(e => {
+          if (crewData) return;                   // keep what is on screen; the next refresh retries
+          err = e.message;
+          draw();
+        });
+      }
+
+      function stat(label, value, sub) {
+        return h('div', {class: 'pm-crew-stat'}, h('span', {class: 'l', text: label}), h('span', {class: 'v', text: value}),
+                 sub ? h('span', {class: 's', text: sub}) : null);
+      }
+
+      function setup() {
+        const data = crewData;
+        if (!crewCanEdit()) {
+          return h('div', {class: 'form-section'}, h('div', {class: 'pm-empty'}, 'No crew has been requested for this project.',
+            h('span', {class: 'pm-empty-sub', text: 'An editor of the project can set up crew requests to the scheduling team.'})));
+        }
+        const name = h('input', {type: 'text', class: 'field-input', maxLength: 120, autocomplete: 'off',
+                                 value: PM.state.project.name, data: {fk: 'bname'}});
+        const create = h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: 'Create crew bucket', data: {fk: 'bcreate'}});
+        create.addEventListener('click', () => {
+          if (!crewCanEdit()) return;
+          const n = name.value.trim();
+          if (!n) { PM.toast('Give the crew bucket a name.', true); name.focus(); return; }
+          busy(create, PM.api('POST', '/crew/bucket', {name: n})).then(resp => {
+            setupFor = null;
+            crewWrote(resp);
+            PM.toast('✓ Crew bucket created');
+          }, crewRefused);
+        });
+        name.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); create.click(); } });
+        const cands = data.candidates || [];
+        let useBox = null;
+        if (cands.length) {
+          const pick = select([{value: '', label: 'Choose an overhead project…'}].concat(cands.map(c => ({value: c.id, label: c.name}))), '',
+                              {data: {fk: 'bpick'}});
+          const use = h('button', {type: 'button', class: 'btn btn-ghost btn-sm', text: 'Use this one', data: {fk: 'buse'}});
+          use.addEventListener('click', () => {
+            if (!crewCanEdit()) return;
+            const c = cands.find(x => x.id === +pick.value);
+            if (!c) { PM.toast('Pick an overhead project.', true); pick.focus(); return; }
+            PM.confirm('Use “' + c.name + '” as this project’s crew bucket? Its shifts — past and future — will show on this tab to every member of the project.',
+                       'Use it').then(ok => {
+              if (!ok) return;
+              busy(use, PM.api('POST', '/crew/bucket', {overhead_project_id: c.id})).then(resp => {
+                setupFor = null;
+                crewWrote(resp);
+                PM.toast('✓ Crew bucket linked');
+              }, crewRefused);
+            });
+          });
+          useBox = h('div', {class: 'pm-crew-opt'},
+            h('div', {class: 'pm-section-label', text: 'Or use an existing overhead project'}),
+            h('div', {class: 'pm-crew-optrow'}, pick, use),
+            h('p', {class: 'pm-note', text: 'For work the scheduler already keeps under its own name in Overhead & Project Crew.'}));
+        }
+        if (!name.id) name.id = 'pm-crew-bname';
+        return h('div', {class: 'form-section'},
+          h('div', {class: 'form-section-header'}, h('span', {text: 'Set up crew requests'})),
+          h('div', {class: 'form-section-body pm-crew-setup'},
+            h('p', {class: 'pm-desc', text: 'Crew for this project is requested from the scheduling team. Requests go to Overhead & Project Crew and the Labor Scheduler under one overhead project — the crew bucket — tagged with this project. Who gets scheduled, and their hours, show up here.'}),
+            h('div', {class: 'pm-crew-opt'},
+              h('label', {class: 'pm-section-label', htmlFor: name.id, text: 'Create a crew bucket'}),
+              h('div', {class: 'pm-crew-optrow'}, name, create),
+              h('p', {class: 'pm-note', text: 'This name is visible to all staff on the scheduling screens.'})),
+            useBox));
+      }
+
+      function lineRow(l) {
+        const editable = crewCanLines() && !l.is_scheduled;
+        const dollars = !!crewData.can_dollars;
+        const title = crewTaskTitle(l);
+        const what = h('div', {class: 'pm-crew-what'},
+          h('span', {class: 'pm-crew-pos', text: l.position || 'Any position'}),
+          title ? h('button', {type: 'button', class: 'pm-link-btn pm-crew-task-link', text: title, data: {fk: 'ct' + l.id},
+                               title: 'Open the task', onclick: () => PM.openTask(l.task_id)})
+                : h('span', {class: 'pm-crew-gen', text: 'General'}));
+        const sub = [];
+        if (l.requested_name && !l.is_scheduled) sub.push('Asked for ' + l.requested_name);
+        if (l.notes) sub.push(l.notes);
+        const hours = h('div', {class: 'pm-crew-hours'}, h('span', {class: 'v', text: fmtHours(l.hours)}),
+          l.actual_hours != null ? h('span', {class: 's', text: 'Worked ' + fmtHours(l.actual_hours)}) : null);
+        const money = dollars ? h('div', {class: 'pm-crew-money' + (l.cost == null && l.actual_cost == null ? ' is-none' : '')},
+          h('span', {class: 'v', text: l.cost != null ? PM.money(l.cost) : '—',
+                     title: l.cost != null ? null : 'No technician scheduled yet — no rate to price it'}),
+          l.actual_cost != null ? h('span', {class: 's', text: 'Actual ' + PM.money(l.actual_cost)}) : null) : null;
+        let act = null;
+        if (editable) {
+          act = h('button', {type: 'button', class: 'btn btn-ghost btn-sm', text: 'Edit', data: {fk: 'ce' + l.id},
+                             'aria-label': 'Edit this crew request', onclick: () => crewLineDialog(l)});
+        } else if (l.is_scheduled && crewCanEdit()) {
+          act = h('span', {class: 'pm-note pm-crew-lock', text: 'Ask the scheduler to change it'});
+        }
+        return h('li', {class: 'pm-crew-line' + (l.is_scheduled ? ' is-sched' : '') + (target === l.id ? ' is-target' : ''),
+                        id: 'pm-crew-line-' + l.id},
+          what, crewTimes(l), crewStatus(l), hours, money,
+          h('div', {class: 'pm-crew-act'}, act),
+          sub.length ? h('p', {class: 'pm-crew-sub', text: sub.join(' · ')}) : null);
+      }
+
+      function draw() {
+        if (!pane || PM.activeTab !== 'crew') return;
+        // Rule (a): never rebuild the set-up form under someone's typing.
+        if (editingIn(pane)) { parked = true; return; }
+        const data = crewData;
+        keepFocus(pane, () => {
+          clear(head); clear(stats);
+          if (!data) {
+            clear(body).appendChild(err
+              ? h('div', {class: 'pm-empty', role: 'alert'}, err,
+                  h('div', null, h('button', {type: 'button', class: 'btn btn-ghost', text: 'Retry', data: {fk: 'retry'}, onclick: load})))
+              : h('p', {class: 'pm-loading', role: 'status', text: 'Loading…'}));
+            return;
+          }
+          const b = data.bucket;
+          if (!b) {
+            // Keep the form the person may have started on (a refetch that
+            // still finds no bucket changes nothing in it).
+            if (setupFor && setupFor.isConnected && String(crewCanEdit()) === setupFor.dataset.edit) return;
+            setupFor = setup();
+            setupFor.dataset.edit = String(crewCanEdit());
+            clear(body).appendChild(setupFor);
+            return;
+          }
+          setupFor = null;
+          // Header: the bucket's own name (what staff see), and what to do.
+          head.appendChild(h('div', {class: 'pm-toolbar pm-crew-bar'},
+            h('div', {class: 'pm-crew-bucket'},
+              h('span', {class: 'pm-section-label', text: 'Crew bucket'}),
+              h('span', {class: 'n', text: b.name, title: 'The name scheduling staff see in Overhead & Project Crew'})),
+            crewCanLines() ? h('div', {class: 'pm-toolbar-right'}, addBtn) : null));
+          if (b.archived) {
+            head.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'status'},
+              h('span', {text: 'The crew bucket is archived in Overhead & Project Crew, so no new crew can be requested. Ask a scheduler to restore it.'})));
+          }
+          const f = data.figures || {};
+          stats.append(stat('Requested', fmtHours(f.requested_hours), 'All lines'),
+                       stat('Scheduled', fmtHours(f.scheduled_hours), 'With a technician'),
+                       stat('Worked', fmtHours(f.worked_hours), 'Actual hours'));
+          if (data.can_dollars) {
+            stats.append(stat('Committed', PM.money(f.committed), 'Scheduled, at pay rate'),
+                         stat('Actual', PM.money(f.actual), 'Worked, at pay rate'));
+          }
+          stats.classList.toggle('has-money', !!data.can_dollars);
+          clear(body);
+          const lines = data.lines || [];
+          if (!lines.length) {
+            body.appendChild(h('div', {class: 'form-section'}, h('div', {class: 'pm-empty'}, 'No crew requested yet.',
+              h('span', {class: 'pm-empty-sub', text: 'Each request is one technician for one shift. The scheduler assigns who works it.'}),
+              crewCanLines() ? h('div', null, h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: 'Request crew', data: {fk: 'add1'},
+                                                            onclick: () => PM.newCrewLine()})) : null)));
+            return;
+          }
+          crewDays(lines).forEach(day => {
+            const hrs = day.lines.reduce((s, l) => s + (l.hours || 0), 0);
+            const list = h('ul', {class: 'pm-crew-lines' + (data.can_dollars ? ' has-money' : ''), 'aria-label': crewDay(day.date)});
+            day.lines.forEach(l => list.appendChild(lineRow(l)));
+            body.appendChild(h('div', {class: 'form-section pm-crew-day'},
+              h('div', {class: 'form-section-header'},
+                h('span', null, crewDay(day.date), h('span', {class: 'pm-count', text: String(day.lines.length)})),
+                h('span', {class: 'pm-h-actions'},
+                  h('span', {class: 'pm-crew-dayh', text: fmtHours(hrs)}),
+                  crewCanLines() ? h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: '+ Add', data: {fk: 'ad' + day.date},
+                                                'aria-label': 'Request crew on ' + crewDay(day.date),
+                                                onclick: () => PM.newCrewLine({work_date: day.date})}) : null)),
+              list));
+          });
+        }, () => pane.querySelector('[data-fk="add"]'));
+      }
+
+      function focusTarget() {
+        if (!target || !crewData) return;
+        const row = document.getElementById('pm-crew-line-' + target);
+        if (!row) { PM.toast('That item no longer exists.', true); target = null; return; }
+        row.scrollIntoView({block: 'center', behavior: 'auto'});
+        clearTimeout(targetTimer);
+        const id = target;
+        targetTimer = setTimeout(() => {          // the highlight is a pointer, not a state
+          if (target !== id) return;
+          target = null;
+          const r = document.getElementById('pm-crew-line-' + id);
+          if (r) r.classList.remove('is-target');
+        }, 6000);
+      }
+
+      // A scheduler's write bumps the project rev; the 10 s poll reloads the
+      // bundle and this refetches. Never under an open dialog or menu (its
+      // opener must still be there to take the focus back): once, after.
+      const blocked = () => !!((window.ToolsMenu && window.ToolsMenu.isOpen()) || PM.dialogOpen());
+      function refresh() {
+        if (!pane || PM.activeTab !== 'crew' || crewOwnWrite) return;
+        if (blocked()) {
+          if (!waiting) { waiting = true; setTimeout(function tick() {
+            if (blocked()) { setTimeout(tick, 700); return; }
+            waiting = false; refresh();
+          }, 700); }
+          return;
+        }
+        if (crewStale()) load(); else draw();      // names (tasks) and my rights may have changed
+      }
+      PM.on('state', refresh);
+      return {
+        mount,
+        show(params) {
+          target = (params && params.line) || null;
+          draw();
+          crewFresh().then(() => { err = ''; draw(); focusTarget(); }, e => {
+            if (crewData) return;
+            err = e.message;
+            draw();
+          });
+        },
+        hide() { target = null; },
       };
     })());
 

@@ -444,6 +444,33 @@
     }[c]));
   }
 
+  /* Project crew tag (3.66.0): `pm_project` = {id, name, member} on a bucket
+     that belongs to a Project, else null. Only a member gets the link — the
+     project answers 404 to anyone else. Built with textContent only. */
+  function pmProjectTag(pm) {
+    if (!pm || !pm.name) return null;
+    const pid = Number(pm.id);
+    const link = pm.member === true && Number.isInteger(pid) && pid > 0;
+    const tag = document.createElement(link ? 'a' : 'span');
+    tag.className = 'pm-proj-tag';
+    if (link) {
+      tag.href = '/projects/' + pid + '?tab=crew';
+      tag.target = '_blank';
+      tag.rel = 'noopener';
+      tag.title = 'Open this project’s Crew tab';
+    } else {
+      tag.title = 'Requested from the project “' + pm.name + '”';
+    }
+    const k = document.createElement('span');
+    k.className = 'pm-proj-tag-k';
+    k.textContent = 'Project';
+    const n = document.createElement('span');
+    n.className = 'pm-proj-tag-n';
+    n.textContent = pm.name;
+    tag.append(k, n);
+    return tag;
+  }
+
   /* Build a row for a labor request. `endpointBase` is the URL prefix used
      for PUT/DELETE — '/api/labor-scheduler' for show requests, or
      '/api/overhead-crew/requests' for overhead crew lines. */
@@ -675,6 +702,17 @@
         </div>
         ${RO ? '' : `<button class="btn btn-ghost btn-sm ml-auto" onclick="window.__scheduler.addOverheadRow(this, ${g.group_id})">+ Add Line</button>`}
       `;
+      // A project's crew group: the tag beside the name, and the group's own
+      // name (the task it was requested for, or General) after the date.
+      const pmTag = pmProjectTag(g.pm_project);
+      if (pmTag) {
+        const nameEl = header.querySelector('.scheduler-show-header > strong');
+        nameEl.after(pmTag);
+        if (g.group_name && g.group_name !== g.project_name) {
+          const dim = header.querySelector('.scheduler-show-header > .text-dim');
+          dim.textContent = [g.project_client, g.work_date, g.group_name].filter(Boolean).join(' · ');
+        }
+      }
       section.appendChild(header);
 
       const ohNotesBox = document.createElement('div');

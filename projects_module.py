@@ -11,8 +11,11 @@ task / the Overview (through the injected `create_show`, the same inserts
 `new_show` makes) and `notifications` (through the injected `notify_users`).
 
 The two rules everything below protects
-- HIDDEN. Module key `projects`, default OFF, and even when ON only users
-  with a `pm_access` row see anything. For everyone else EVERY url equal to
+- GATED (was "HIDDEN" until 3.66.0 — the module is being rolled out, so its
+  EXISTENCE no longer needs concealing: a project's name may appear on crew
+  it requested, the Labor Scheduler, Home timeline and Labor Overview; a
+  link into it is drawn only for members). Module key `projects`, default
+  OFF, and even when ON only users with a `pm_access` row see anything. For everyone else EVERY url equal to
   or under /projects, /api/projects or /settings/projects — any method,
   routed or not — answers exactly like a url that does not exist: the ONE
   before_request gate aborts 404 before Flask could answer 405 / OPTIONS.
@@ -32,6 +35,28 @@ The two rules everything below protects
   admin sees the switch (the owner's call). Who was granted access and which
   project was deleted never go to the Audit Log (every admin reads it):
   grant / revoke / orphan delete leave their trail in syslog (ids only).
+
+Project crew (3.66.0) — labor requested FROM a project, scheduled in
+Overhead & Project Crew
+- A project owns at most ONE overhead_projects bucket
+  (`overhead_projects.pm_project_id`, partial unique index); it is created
+  by the project, never adopted by name. Sub-groups may name a task
+  (`overhead_labor_groups.pm_task_id`, optional). The scheduler sees the
+  project tag on every surface overhead work shows; the project's Crew tab
+  shows whether each line is scheduled and who.
+- Project members edit only UNSCHEDULED lines (a scheduled one is 409);
+  hours show to anyone who may see the Crew tab, $ only to members who pass
+  budget_visibility AND hold the labor-report right (no rate in the
+  payload otherwise). The figures feed the Budget tab's Crew labor block.
+- Lock order: the project row FIRST (`crew_lock`), then overhead rows.
+  Every overhead write route in app.py (lines, groups, days, project
+  PUT/DELETE, template PUT/generate, audit_undo) takes `_oh_crew_lock`
+  before writing when the bucket belongs to a project; a route that ever
+  moves a line between groups must lock BOTH buckets. `on_crew_changed`
+  notifies (`crew_set` / `crew_unset`, key pm:<pid>:crew:<line>) and writes
+  activity (entities crew / crew_bucket); it re-raises only when the
+  transaction is already lost. Deleting the project unlinks the bucket —
+  its shifts stay (they are payroll history). Syslog PM_CREW_* (ids only).
 
 Calling convention (BE-docs uses the same, via `core`)
     @app.route('/api/projects/<int:pid>/tasks', methods=['POST'], endpoint='pm_task_create')
@@ -149,6 +174,7 @@ _NOTIFY_TITLES = {
     'assign': 'Assigned to you', 'mention': 'Mentioned you',
     'conflict': 'Schedule conflict', 'shift': 'Dates moved', 'due': 'Due soon',
     'overdue': 'Overdue', 'budget': 'Budget line over its estimate',
+    'crew_set': 'Crew scheduled', 'crew_unset': 'Crew no longer scheduled',
 }
 
 _VIEW_ONLY = 'You have view-only access to this project.'
@@ -2015,6 +2041,9 @@ def _delete_project(db, pid):
         "SELECT s3_key FROM pm_file_versions WHERE project_id = %s AND s3_key IS NOT NULL "
         "AND s3_key <> ''", (pid,)).fetchall()]
     _scrub(db, pid=pid)
+    # The crew bucket and every shift in it stay (technicians' work history
+    # is never destroyed); it just stops being this project's.
+    _d['crew_unlink'](db, pid)
     db.execute('DELETE FROM pm_projects WHERE id = %s', (pid,))
     return keys
 
@@ -2612,7 +2641,8 @@ def _routes_comments(app):
     _FEED_TABS = {'task': ('tasks', 'task'), 'file': ('files', 'file'),
                   'marker': ('timeline', 'marker'), 'note': ('notes', 'note'),
                   'contact': ('contacts', 'contact'), 'budget_line': ('budget', 'line'),
-                  'discussion': ('discussion', 'comment')}
+                  'discussion': ('discussion', 'comment'),
+                  'crew': ('crew', 'line'), 'crew_bucket': ('crew', 'bucket')}
 
     def feed_items(db, c, cur):
         """One page of the project-wide stream: pm_comments and pm_activity
@@ -3405,6 +3435,322 @@ def _routes_admin(app):
         return jsonify({'success': True})
 
 
+# ─── Crew (3.66.0) ────────────────────────────────────────────────────────────
+# A project may own ONE overhead project — its crew bucket
+# (overhead_projects.pm_project_id). Its groups (one per work date + optional
+# task) and lines are ORDINARY overhead rows: the Labor Scheduler and
+# Overhead & Project Crew work on the very rows this tab lists, so a request
+# made here is scheduled there and the technician shows up here. app.py owns
+# every overhead read / write (crew_* deps); this section only gates them.
+# - Lock order: the project row FIRST, then overhead rows. A write here gets
+#   it from ctx(lock=True); an overhead-side write gets it from crew_lock()
+#   before it writes and calls on_crew_changed() after. The other order is
+#   the deadlock CLAUDE.md records (show merge vs task save).
+# - The project may change or delete only UNSCHEDULED lines; a scheduled one
+#   is the scheduler's (409).
+# - Money: hours for every member, $ only for one who can see the budget AND
+#   passes the app's labor-report rule (`_crew_dollars`). Overhead cost is the
+#   technician's own pay rate, so a one-tech line reveals their hourly pay.
+
+_CREW_SCHEDULED = 'Already scheduled — ask the scheduler to change it.'
+# Keys a crew write reads from the body; the task arrives as task_id and is
+# resolved here (app.py never reads pm_ tables for it).
+_CREW_KEYS = ('work_date', 'position_id', 'in_time', 'out_time', 'break_start',
+              'break_end', 'requested_name', 'notes')
+
+
+def _crew_resolve(db, overhead_project_id=None, overhead_group_id=None,
+                  overhead_request_id=None):
+    """The project whose bucket holds this overhead row, or None. One
+    indexed read; the most specific id given wins."""
+    if overhead_request_id:
+        r = db.execute(
+            'SELECT op.pm_project_id AS pid FROM overhead_labor_requests r '
+            'JOIN overhead_labor_groups g ON g.id = r.group_id '
+            'JOIN overhead_projects op ON op.id = g.project_id WHERE r.id = %s',
+            (int(overhead_request_id),)).fetchone()
+    elif overhead_group_id:
+        r = db.execute(
+            'SELECT op.pm_project_id AS pid FROM overhead_labor_groups g '
+            'JOIN overhead_projects op ON op.id = g.project_id WHERE g.id = %s',
+            (int(overhead_group_id),)).fetchone()
+    elif overhead_project_id:
+        r = db.execute('SELECT pm_project_id AS pid FROM overhead_projects WHERE id = %s',
+                       (int(overhead_project_id),)).fetchone()
+    else:
+        return None
+    return r['pid'] if r and r['pid'] else None
+
+
+def crew_lock(db, overhead_project_id=None, overhead_group_id=None, overhead_request_id=None):
+    """For app.py's overhead write routes, BEFORE they write: the project
+    whose crew bucket this overhead row is in, with its pm_projects row
+    locked FOR UPDATE (the lock every project-side write takes first), or
+    None for ordinary overhead work — one read, no lock. The bucket is
+    resolved again once the lock is held: a project deleted (bucket
+    unlinked) while we waited answers None. Never reads the session."""
+    pid = _crew_resolve(db, overhead_project_id, overhead_group_id, overhead_request_id)
+    for _ in range(3):
+        if pid is None:
+            return None
+        db.execute('SELECT id FROM pm_projects WHERE id = %s FOR UPDATE', (pid,))
+        now = _crew_resolve(db, overhead_project_id, overhead_group_id, overhead_request_id)
+        if now == pid:
+            return pid
+        pid = now           # relinked while we waited (never in practice): follow it
+    raise RuntimeError('crew bucket kept moving')
+
+
+def on_crew_changed(db, pid, line_id=None, scheduled_changed=False, actor_id=None):
+    """For app.py, AFTER an overhead write to pid's bucket, inside the same
+    transaction: bump the project rev (open project pages refetch within the
+    10 s poll) and, when the scheduling of `line_id` changed, tell the
+    person who requested it (a current member with access; never the actor).
+    Caller commits.
+
+    Never raises while the caller's write is still there to commit — a raise
+    would throw the scheduler's work away for a notification. The one
+    exception: a statement of ours failed, and the adapter has ALREADY
+    rolled the whole transaction back (the scheduler's write with it).
+    Swallowing that would let the caller commit nothing and answer "saved",
+    so it is re-raised (the generic 500 — the person retries)."""
+    xid = None
+    try:
+        xid = db.execute('SELECT txid_current() AS x').fetchone()['x']
+        if not db.execute('UPDATE pm_projects SET rev = rev + 1, updated_at = CURRENT_TIMESTAMP '
+                          'WHERE id = %s RETURNING id', (int(pid),)).fetchone():
+            return
+        if not (scheduled_changed and line_id) or not _module_on(db):
+            return
+        r = db.execute(
+            """SELECT r.id, r.created_by, r.is_scheduled, r.scheduled_crew_member_id,
+                      COALESCE(r.work_date, g.work_date) AS work_date, jp.name AS position
+                 FROM overhead_labor_requests r
+                 JOIN overhead_labor_groups g ON g.id = r.group_id
+                 JOIN overhead_projects op ON op.id = g.project_id
+                 LEFT JOIN job_positions jp ON jp.id = r.position_id
+                WHERE r.id = %s AND op.pm_project_id = %s""", (int(line_id), int(pid))).fetchone()
+        if not r or not r['created_by']:
+            return
+        on = bool(r['is_scheduled']) or r['scheduled_crew_member_id'] is not None
+        d = _d['as_date'](r['work_date'])
+        subject = ' · '.join(x for x in (r['position'] or 'Crew', _fmt_day(d)) if x)
+        notify(db, pid, [r['created_by']], 'crew_set' if on else 'crew_unset',
+               _link(pid, 'crew', line=r['id']), f"crew:{r['id']}", actor_id=actor_id,
+               subject=subject)
+    except Exception as e:
+        lost = True
+        try:
+            lost = xid is None or db.execute('SELECT txid_current() AS x').fetchone()['x'] != xid
+        except Exception:
+            pass
+        _log_failure('on_crew_changed', e, project_id=pid,
+                     line_id=line_id if isinstance(line_id, int) else None)
+        if lost:
+            raise
+
+
+def _crew_dollars(c):
+    """Crew $ for this member: the project's budget visibility AND the app's
+    labor-report permission — the rule show labor money already follows."""
+    return bool(c.can_budget) and bool(_d['can_report_labor']())
+
+
+def _crew_figures(db, c):
+    """The totals block (Crew tab and Budget tab): hours for everyone, the $
+    keys None unless _crew_dollars."""
+    dollars = _crew_dollars(c)
+    return dict(_d['crew_figures'](db, c.pid, dollars), can_dollars=dollars)
+
+
+def _crew_line(db, c, lid):
+    """One LINE of this project's bucket (no $), or None."""
+    for line in _d['crew_lines'](db, c.pid, False):
+        if line['id'] == lid:
+            return line
+    return None
+
+
+def _crew_fields(db, pid, body, partial):
+    """The `fields` dict for app.py's crew_add / crew_update from a request
+    body: the task validated as a live task of THIS project and passed with
+    its title; the date checked with the module's own rule; everything else
+    is validated by app.py (ValueError → 400)."""
+    has = (lambda k: k in body) if partial else (lambda k: True)
+    f = {k: body.get(k) for k in _CREW_KEYS if has(k)}
+    if 'work_date' in f:
+        d = parse_date(f['work_date'], 'Work date')
+        if d is None:
+            raise Refuse(400, 'Pick a work date.')
+        f['work_date'] = d.isoformat()
+    if has('task_id'):
+        raw = body.get('task_id')
+        t = live_task(db, pid, raw) if raw not in (None, '', 0) else None
+        f['task_id'] = t['id'] if t else None
+        f['task_title'] = t['title'] if t else ''
+    return f
+
+
+def _crew_what(db, line, task_title=None):
+    """'Rigger · Dec 3, 2026 · “Hang speakers”' — names a line in an
+    activity fragment (titles allowed in pm_activity, never an amount)."""
+    pos = line.get('position') or ''
+    if not pos and line.get('position_id'):
+        r = db.execute('SELECT name FROM job_positions WHERE id = %s',
+                       (line['position_id'],)).fetchone()
+        pos = r['name'] if r else ''
+    d = line.get('work_date')
+    parts = [pos or 'Any position', _fmt_day(date.fromisoformat(d)) if d else '']
+    if task_title:
+        parts.append(_quote(task_title))
+    return ' · '.join(p for p in parts if p)
+
+
+def _crew_task_title(db, pid, tid):
+    if not tid:
+        return ''
+    r = db.execute('SELECT title FROM pm_tasks WHERE id = %s AND project_id = %s '
+                   'AND deleted_at IS NULL', (tid, pid)).fetchone()
+    return r['title'] if r else ''
+
+
+def _crew_write_out(db, c, rev, **extra):
+    """A crew write's answer: the new rev plus the tab's lines and totals,
+    for THIS member (no second round trip)."""
+    dollars = _crew_dollars(c)
+    return jsonify(dict({'success': True, 'rev': rev,
+                         'lines': _d['crew_lines'](db, c.pid, dollars),
+                         'figures': _crew_figures(db, c)}, **extra))
+
+
+def _routes_crew(app):
+
+    @app.route('/api/projects/<int:pid>/crew', methods=['GET'], endpoint='pm_crew')
+    @wrap
+    def pm_crew(db, uid, pid):
+        """The Crew tab: the bucket, its lines (who is scheduled, hours; $
+        only per _crew_dollars), the totals, and what the add form needs.
+        Overhead projects that could be adopted are listed to editors only."""
+        c = ctx(db, pid)
+        dollars = _crew_dollars(c)
+        bucket = _d['crew_bucket'](db, pid)
+        return jsonify({
+            'bucket': bucket,
+            'candidates': (_d['crew_bucket_candidates'](db) if c.can_edit and not bucket else []),
+            'lines': _d['crew_lines'](db, pid, dollars) if bucket else [],
+            'positions': _d['crew_positions'](db),
+            'tasks': [{'id': r['id'], 'title': r['title']} for r in db.execute(
+                'SELECT id, title FROM pm_tasks WHERE project_id = %s AND deleted_at IS NULL '
+                'ORDER BY sort_order, id', (pid,)).fetchall()],
+            'figures': _crew_figures(db, c),
+            'can_dollars': dollars,
+            'can_edit': bool(c.can_edit)})
+
+    @app.route('/api/projects/<int:pid>/crew/bucket', methods=['POST'], endpoint='pm_crew_bucket')
+    @wrap
+    def pm_crew_bucket(db, uid, pid):
+        """{name} creates a NEW overhead project as the bucket (a name that
+        exists is refused, never adopted); {overhead_project_id} adopts an
+        existing, unlinked, live one. The bucket's name is visible to all
+        staff on the scheduling screens — the UI says so."""
+        c = ctx(db, pid, 'edit', lock=True)
+        body = _body()
+        try:
+            if body.get('overhead_project_id') is not None:
+                oh_id = to_int(body.get('overhead_project_id'), 'Overhead project')
+                _d['crew_bucket_link'](db, pid, oh_id, uid)
+                verb, event = 'linked', 'PM_CREW_BUCKET_LINK'
+            else:
+                oh_id = _d['crew_bucket_create'](db, pid, body.get('name'), uid)
+                verb, event = 'created', 'PM_CREW_BUCKET_CREATE'
+        except ValueError as e:
+            raise Refuse(400, str(e))
+        bucket = _d['crew_bucket'](db, pid)
+        rev = touch(db, pid)
+        activity(db, c, verb, 'crew_bucket', oh_id,
+                 f"{verb} the crew bucket {_quote(bucket['name']) if bucket else ''}")
+        db.commit()
+        syslog(event, pid, overhead_project_id=oh_id)
+        return jsonify({'success': True, 'rev': rev, 'bucket': bucket,
+                        'candidates': []})
+
+    @app.route('/api/projects/<int:pid>/crew', methods=['POST'], endpoint='pm_crew_add')
+    @wrap
+    def pm_crew_add(db, uid, pid):
+        """Request one crew line. It lands in the bucket's group for that
+        date (+ task) — found or created by app.py — where the scheduler
+        sees it, tagged with this project."""
+        c = ctx(db, pid, 'edit', lock=True)
+        f = _crew_fields(db, pid, _body(), partial=False)
+        try:
+            lid = _d['crew_add'](db, pid, f, uid)
+        except ValueError as e:
+            raise Refuse(400, str(e))
+        rev = touch(db, pid)
+        activity(db, c, 'requested', 'crew', lid,
+                 'requested crew: ' + _crew_what(db, {'position_id': f.get('position_id'),
+                                                'work_date': f['work_date']}, f.get('task_title')))
+        resp = _crew_write_out(db, c, rev, line_id=lid)
+        db.commit()
+        syslog('PM_CREW_ADD', pid, line_id=lid)
+        return resp
+
+    @app.route('/api/projects/<int:pid>/crew/<int:lid>', methods=['PUT'], endpoint='pm_crew_update')
+    @wrap
+    def pm_crew_update(db, uid, pid, lid):
+        """Partial: only the keys in the body. Unscheduled lines only — a
+        scheduled one is the scheduler's (409)."""
+        c = ctx(db, pid, 'edit', lock=True)
+        _url_id(lid)
+        f = _crew_fields(db, pid, _body(), partial=True)
+        before = _crew_line(db, c, lid)
+        try:
+            res = _d['crew_update'](db, pid, lid, f, uid)
+        except ValueError as e:
+            raise Refuse(400, str(e))
+        if res == 'missing':
+            raise Refuse(404, _NOT_FOUND)
+        if res == 'scheduled':
+            raise Refuse(409, _CREW_SCHEDULED)
+        after = _crew_line(db, c, lid)
+        if after == before:
+            db.rollback()       # nothing moved (an empty group may have been made and dropped)
+            return _crew_write_out(db, c, c.project['rev'], line_id=lid, unchanged=True)
+        rev = touch(db, pid)
+        activity(db, c, 'updated', 'crew', lid,
+                 'changed a crew request: '
+                 + _crew_what(db, after, _crew_task_title(db, pid, after['task_id'])))
+        resp = _crew_write_out(db, c, rev, line_id=lid)
+        db.commit()
+        syslog('PM_CREW_UPDATE', pid, line_id=lid)
+        return resp
+
+    @app.route('/api/projects/<int:pid>/crew/<int:lid>', methods=['DELETE'], endpoint='pm_crew_delete')
+    @wrap
+    def pm_crew_delete(db, uid, pid, lid):
+        """Withdraw an unscheduled request (409 once it is scheduled)."""
+        c = ctx(db, pid, 'edit', lock=True)
+        _url_id(lid)
+        before = _crew_line(db, c, lid)
+        try:
+            res = _d['crew_delete'](db, pid, lid, uid)
+        except ValueError as e:
+            raise Refuse(400, str(e))
+        if res == 'missing' or before is None:
+            raise Refuse(404, _NOT_FOUND)
+        if res == 'scheduled':
+            raise Refuse(409, _CREW_SCHEDULED)
+        _withdraw(db, pid, f'crew:{lid}')       # its unread "scheduled" notice
+        rev = touch(db, pid)
+        activity(db, c, 'deleted', 'crew', lid,
+                 'withdrew a crew request: '
+                 + _crew_what(db, before, _crew_task_title(db, pid, before['task_id'])))
+        resp = _crew_write_out(db, c, rev, deleted=lid)
+        db.commit()
+        syslog('PM_CREW_DELETE', pid, line_id=lid)
+        return resp
+
+
 # ─── Registration ─────────────────────────────────────────────────────────────
 
 def register(app, **deps):
@@ -3414,7 +3760,10 @@ def register(app, **deps):
     get_distinct_venues, get_upload_max, served_type,
     safe_content_disposition, cols_except, office_to_pdf, pdf_font_config,
     get_logo, file_store, s3_storage, db_unavailable, app_version,
-    create_show, can_create_show, show_bars, show_figures.
+    create_show, can_create_show, show_bars, show_figures, and (3.66.0)
+    crew_bucket, crew_bucket_candidates, crew_bucket_create,
+    crew_bucket_link, crew_unlink, crew_lines, crew_add, crew_update,
+    crew_delete, crew_figures, crew_positions, can_report_labor.
     Builds `core` (the namespace projects_docs_module registers through),
     installs the ONE gate and the routes."""
     global _core
@@ -3436,7 +3785,9 @@ def register(app, **deps):
         like=_like, snippet=_snippet, link=_link, withdraw=_withdraw, scrub=_scrub,
         owner_id=_owner_id, log_failure=_log_failure, s3_cleanup=_s3_cleanup,
         quote=_quote, limits=LIMITS, caps=CAPS, BUDGET_ENTITIES=BUDGET_ENTITIES,
-        access_sql=_access_sql, NAME_SQL=_NAME_SQL)
+        access_sql=_access_sql, NAME_SQL=_NAME_SQL,
+        # 3.66.0: the Budget tab's crew block, same $ rule as the Crew tab.
+        crew_figures=_crew_figures)
     _core = core
 
     @app.before_request
@@ -3496,6 +3847,7 @@ def register(app, **deps):
     _routes_markers(app)
     _routes_contacts(app)
     _routes_search(app)
+    _routes_crew(app)
 
     # Budgets, files and notes (registers its routes through `core`).
     import projects_docs_module

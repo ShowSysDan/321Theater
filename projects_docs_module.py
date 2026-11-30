@@ -434,7 +434,11 @@ def _routes_budget(app):
     @core.wrap
     def pm_budget(db, uid, pid):
         c = core.ctx(db, pid, 'budget')
-        return jsonify(dict(_budget(db, pid), can_edit=bool(c.can_edit)))
+        # Crew labor from the project's crew bucket (3.66.0): hours for
+        # everyone here, committed / actual $ only with the app's
+        # labor-report permission too (can_dollars) — the Crew tab's rule.
+        crew = dict(core.crew_figures(db, c), has_bucket=core.d['crew_bucket'](db, pid) is not None)
+        return jsonify(dict(_budget(db, pid), can_edit=bool(c.can_edit), crew=crew))
 
     @app.route('/api/projects/<int:pid>/budget/lines', methods=['POST'], endpoint='pm_budget_line_create')
     @core.wrap

@@ -7,6 +7,9 @@
    What lives here
      PM.registerTab('budget')   lines by category, sources, history, the
                                 on-demand "From linked shows" card, the
+                                "Crew labor" card (the budget payload's
+                                `crew` block — server totals, $ only when
+                                sent), the
                                 Invoice / quote dialog (preview + PDF)
      PM.registerTab('files')    list by folder, upload (button + drop),
                                 versions, archive / restore / purge
@@ -739,7 +742,7 @@
 
   /* ═══ Tab: Budget ═════════════════════════════════════════════════════ */
   PM.registerTab('budget', (function () {
-    let pane = null, statsBox = null, tableBox = null, addBtn = null, invBtn = null, showsBox = null;
+    let pane = null, statsBox = null, tableBox = null, addBtn = null, invBtn = null, showsBox = null, crewSec = null, crewBox = null;
     let data = null, seq = 0, latest = null, target = null, targetTimer = null;
     let shows = null, showsBusy = false, showsErr = '';
 
@@ -777,12 +780,19 @@
                             onclick: () => invoiceDialog()});
       tableBox = h('div');
       showsBox = h('div', {class: 'form-section-body'});
+      crewBox = h('div', {class: 'form-section-body'});
+      crewSec = h('div', {class: 'form-section', hidden: true},
+        h('div', {class: 'form-section-header'}, h('span', {text: 'Crew labor'}),
+          h('span', {class: 'pm-h-actions'}, h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: 'Open Crew tab', data: {fk: 'crewtab'},
+                                                           onclick: () => PM.setTab('crew')}))),
+        crewBox);
       pane.append(statsBox,
         h('div', {class: 'form-section'},
           h('div', {class: 'form-section-header'}, h('span', {text: 'Budget lines'}), h('span', {class: 'pm-h-actions'}, invBtn, addBtn)),
           tableBox),
         h('div', {class: 'form-section'},
-          h('div', {class: 'form-section-header'}, h('span', {text: 'From linked shows'})), showsBox));
+          h('div', {class: 'form-section-header'}, h('span', {text: 'From linked shows'})), showsBox),
+        crewSec);
       clear(tableBox).appendChild(h('p', {class: 'pm-loading', role: 'status', text: 'Loading…'}));
       drawShows();
     }
@@ -872,8 +882,38 @@
         h('td', {class: 'pm-b-act', role: 'cell'}, menu('pm-budget-line', {line: l.id}, 'Line actions')));
     }
 
+    // Crew labor: the project's crew bucket in Overhead & Project Crew, as
+    // the SERVER totals it (projects_module → app.py crew_figures over
+    // _annotate_request_metrics — never re-derived here). Dollars arrive
+    // only when this member may see them (budget + Reports labor access);
+    // a null amount is not drawn, it is explained.
+    function drawCrew() {
+      const c = data && data.crew;
+      crewSec.hidden = !(c && typeof c === 'object');
+      if (crewSec.hidden) return;
+      const hrs = v => (v == null || !isFinite(+v)) ? '—'
+        : (Math.round(+v * 100) / 100).toLocaleString('en-US', {maximumFractionDigits: 2}) + ' h';
+      if (c.has_bucket === false) {
+        clear(crewBox).appendChild(h('p', {class: 'pm-note', text: 'No crew requested for this project. Crew is requested on the Crew tab; the scheduled technicians’ hours (and, for people with Reports access to labor, their cost) show here.'}));
+        return;
+      }
+      // can_dollars is the server's rule; an amount it did not send is never shown.
+      const money = !!c.can_dollars && (c.committed != null || c.actual != null);
+      const stats = h('div', {class: 'pm-b-stats pm-b-crew' + (money ? '' : ' is-hours')},
+        stat('Requested', hrs(c.requested_hours), 'All crew lines'),
+        stat('Scheduled', hrs(c.scheduled_hours), 'With a technician'),
+        stat('Worked', hrs(c.worked_hours), 'Actual hours'),
+        money ? stat('Committed', PM.money(c.committed), 'Scheduled, at pay rate') : null,
+        money ? stat('Actual', PM.money(c.actual), 'Worked, at pay rate') : null);
+      clear(crewBox).append(stats,
+        h('p', {class: 'pm-note', text: money
+          ? 'Technicians the scheduler assigned to this project’s crew requests. Not part of the totals above.'
+          : 'Technicians the scheduler assigned to this project’s crew requests. Crew dollars appear for people with Reports access to labor.'}));
+    }
+
     function draw() {
       if (!pane || !data) return;
+      drawCrew();
       addBtn.hidden = !canBudgetEdit();
       const lines = data.lines, t = data.totals;
       const tv = variance(t.variance);

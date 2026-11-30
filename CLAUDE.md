@@ -1660,6 +1660,18 @@ in full. Module key `projects`, default OFF.
   Audit Log, Performance, DB Snapshots or the updater, (b) a non-member gets
   404 on every route of someone else's project, (c) fresh install == upgrade.
 
+- **Project crew (3.66.0)** — labor requested from a project, scheduled in
+  Overhead & Project Crew. ONE bucket per project
+  (`overhead_projects.pm_project_id`, partial unique; never adopted by
+  name), optional task link on a sub-group (`overhead_labor_groups.pm_task_id`).
+  Members edit only unscheduled lines (409 otherwise); crew $ only for
+  budget_visibility AND labor-report rights. Lock order = project row first:
+  every overhead write (lines, groups, days, project PUT/DELETE, template
+  PUT/generate, audit_undo) calls `_oh_crew_lock` before writing; a route
+  that moves lines between groups must lock both buckets. The `.pm-proj-tag`
+  badge shows on Overhead, Labor Scheduler, Labor Overview and the Home
+  timeline — a link only for members. Project delete unlinks the bucket and
+  keeps its shifts. Full rules: the projects_module.py docstring.
 - **Markers (3.53.0)** `pm_markers` (date + optional inclusive end, label, colour, notes; hard delete, activity line kept): bundle key `markers`, routes `pm_marker_*`, Timeline Markers row + line/band, Overview card, search, summary PDF. Markers are NOT tasks: never read by dependencies, conflicts, shift plans, My Work, alerts or counts — keep it so.
 - **Linking shows (3.53.0)**: `POST …/shows` takes `{show_ids: [...]}` (≤ `LIMITS['link_shows']`, all-or-nothing validation, already-linked skipped; `{show_id}` / `{new}` still work).
 - **Invoice / Quote (3.53.0)** on the Budget tab (`_invoice` in projects_docs_module.py, budget-visibility gated like every budget route): basis estimate / forecast / actual, scope all / tasks / range (task span overlaps the range), show costs only via the injected `_pm_show_figures` (never fork billing; cancelled + test shows never billed). The query string carries only ids / dates / enums; bill-to, number and notes come ONLY from a POST form body and are never stored or logged.

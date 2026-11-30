@@ -582,3 +582,8 @@ html.mobile-view .snav { display: none; }
 html.mobile-view .snav-jump { display: flex; }
 html.mobile-view .snav-jump .snav-show { display: none; }
 html.mobile-view .snav-jump select { flex: 1; min-width: 0; font-size: 16px; }
+
+/* Project crew tag (3.66.0): on a phone the overhead group heading wraps, so
+   the tag takes its own line instead of being clipped by the card. */
+html.mobile-view .oh-group-name-display { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+html.mobile-view .pm-proj-tag { max-width: 100%; }
