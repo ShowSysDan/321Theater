@@ -66,7 +66,7 @@ import os
 import re
 import shutil
 import types
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from functools import wraps
 
 from flask import (abort, g, has_request_context, jsonify, render_template,
@@ -671,6 +671,26 @@ def _withdraw_task(db, pid, tid, user_id=None, kinds=None, comments=False):
                        "AND field_key = ANY(%s)", (keys,))
 
 
+def _purge_file_comments(db, pid, fid):
+    """A purged file takes its comments with it. pm_comments.file_id is a
+    plain INTEGER (pm_files is created later in PG_SCHEMA, so an FK there
+    fails), and no cascade would be right anyway: ON DELETE SET NULL would
+    turn every one of them into a project discussion post, because "no
+    task, no file" is exactly how one is recognised. The unread, un-emailed
+    mention notices go with them (`_withdraw`'s rule) — their link would
+    land on a file that no longer exists. Called by pm_file_purge, which
+    destroys the bytes; ARCHIVING a file leaves its comments reachable."""
+    ids = [r['id'] for r in db.execute(
+        'SELECT id FROM pm_comments WHERE project_id = %s AND file_id = %s', (pid, fid)).fetchall()]
+    if not ids:
+        return 0
+    db.execute("DELETE FROM notifications WHERE kind = 'project' AND read_at IS NULL "
+               'AND emailed_at IS NULL AND field_key = ANY(%s)',
+               ([f'pm:{int(pid)}:c:{i}' for i in ids],))
+    db.execute('DELETE FROM pm_comments WHERE project_id = %s AND file_id = %s', (pid, fid))
+    return len(ids)
+
+
 def _withdraw_budget(db, pid):
     """Budget notices ('pm:<pid>:b:<line>') held by anyone who may no longer
     see the budget — after a change of owner, of a member's role or of the
@@ -771,25 +791,96 @@ def can_see_file_sql(c):
     return f"(f.budget_only = 0 OR {'TRUE' if c['can_budget'] else 'FALSE'})"
 
 
+def live_file(db, c, fid, code=400, archived_ok=False):
+    """The file `fid` OF THIS PROJECT that `c` may see — the rule
+    projects_docs_module's _file() applies, kept here too because comments
+    hang off a file. A budget-only file does not exist for a member below
+    the project's budget visibility, so it is refused exactly as a wrong id
+    is. `archived_ok` reads an archived file's history (archiving leaves its
+    comments reachable); a write needs a live one. None stays None."""
+    if fid is None:
+        return None
+    if code == 400:
+        fid = to_int(fid, 'File')
+    else:
+        _url_id(fid)
+    r = db.execute(
+        f'SELECT f.id, f.title, f.budget_only, f.deleted_at FROM pm_files f '
+        f'WHERE f.id = %s AND f.project_id = %s AND {can_see_file_sql(c)}',
+        (fid, c['pid'])).fetchone()
+    if not r or (r['deleted_at'] is not None and not archived_ok):
+        raise Refuse(code, _NOT_FOUND if code == 404 else 'That file is not on this project.')
+    return r
+
+
+def _comment_visible_sql(c, alias='c'):
+    """For a pm_comments alias: the subject must still be reachable BY THIS
+    READER. A task comment dies with its task; a file comment belongs to a
+    file the reader may see — a budget-only file does not exist below the
+    project's budget visibility, so without this clause the thread, the
+    feed, a count or a search hit would each answer "there is something
+    here" about budget content. A literal, not a parameter, so every read
+    can carry it."""
+    return (f'({alias}.task_id IS NULL OR EXISTS (SELECT 1 FROM pm_tasks t_'
+            f' WHERE t_.id = {alias}.task_id AND t_.project_id = {alias}.project_id'
+            f' AND t_.deleted_at IS NULL))'
+            f' AND ({alias}.file_id IS NULL OR EXISTS (SELECT 1 FROM pm_files f'
+            f' WHERE f.id = {alias}.file_id AND f.project_id = {alias}.project_id'
+            f' AND {can_see_file_sql(c)}))')
+
+
+def _file_comment_count_sql(file_expr, project_expr):
+    """A scalar subquery counting one file's live comments — the per-file
+    badge. A literal, so projects_docs_module can drop it into the Files
+    list and the file detail without a second round trip."""
+    return (f'(SELECT COUNT(*) FROM pm_comments cc_ WHERE cc_.project_id = {project_expr}'
+            f' AND cc_.file_id = {file_expr} AND cc_.deleted_at IS NULL)')
+
+
+def _activity_visible_sql(c, alias='a'):
+    """What of pm_activity a reader may see: budget entities only for
+    someone who can see the budget, and never a row about a file that is
+    budget-only NOW — `budget_only` can be switched on after the history was
+    written, and the detail text names the file's title."""
+    sql = ''
+    if not c['can_budget']:
+        sql = (f' AND NOT ({alias}.entity = ANY(%s))'
+               f" AND NOT EXISTS (SELECT 1 FROM pm_files f WHERE {alias}.entity = 'file'"
+               f' AND f.id = {alias}.entity_id AND f.project_id = {alias}.project_id'
+               f' AND f.budget_only = 1)')
+    return sql, ([list(BUDGET_ENTITIES)] if not c['can_budget'] else [])
+
+
+def _file_comment_activity(db, c, f, verb, detail):
+    """The activity line for a write on a file's comment thread. A
+    budget-only file's history is budget history, so the row takes the
+    entity _activity_rows hides from members below budget visibility — and
+    no entity_id, because under `budget_source` an id means a budget source
+    (projects_docs_module._file_activity's rule; the two must not drift)."""
+    budget_only = bool(f['budget_only'])
+    activity(db, c, verb, 'budget_source' if budget_only else 'file',
+             None if budget_only else f['id'], detail)
+
+
 def _activity_rows(db, c, limit, entity=None, entity_id=None, before=None):
     """pm_activity for a reader, newest first — budget entities only for
     someone who can see the budget. The ONE reader in this file."""
-    sql = ("SELECT id, actor_name, verb, entity, entity_id, detail, "
-           "created_at::timestamptz AS at FROM pm_activity WHERE project_id = %s")
+    sql = ("SELECT a.id, a.actor_name, a.verb, a.entity, a.entity_id, a.detail, "
+           "a.created_at::timestamptz AS at FROM pm_activity a WHERE a.project_id = %s")
     args = [c['pid']]
-    if not c['can_budget']:
-        sql += ' AND NOT (entity = ANY(%s))'
-        args.append(list(BUDGET_ENTITIES))
+    vis_sql, vis_args = _activity_visible_sql(c)
+    sql += vis_sql
+    args += vis_args
     if entity:
-        sql += ' AND entity = %s'
+        sql += ' AND a.entity = %s'
         args.append(entity)
     if entity_id is not None:
-        sql += ' AND entity_id = %s'
+        sql += ' AND a.entity_id = %s'
         args.append(entity_id)
     if before is not None:
-        sql += ' AND id < %s'
+        sql += ' AND a.id < %s'
         args.append(before)
-    sql += ' ORDER BY id DESC LIMIT %s'
+    sql += ' ORDER BY a.id DESC LIMIT %s'
     args.append(limit)
     return [{'id': r['id'], 'actor': r['actor_name'] or 'Former user', 'verb': r['verb'],
              'entity': r['entity'], 'entity_id': r['entity_id'], 'detail': r['detail'] or '',
@@ -1048,7 +1139,7 @@ def _shift_token(moves):
 
 
 _TASK_COLS = """t.id, t.title, t.description, t.status, t.priority, t.assignee_id, t.group_name,
-       t.start_date, t.due_date, t.is_milestone, t.sort_order, t.show_id, t.contact_id,
+       t.start_date, t.due_date, t.is_milestone, t.milestone_date, t.sort_order, t.show_id, t.contact_id,
        t.completed_at::timestamptz AS completed_at, t.created_at::timestamptz AS created_at,
        t.updated_at::timestamptz AS updated_at, t.updated_name,
        (SELECT COUNT(*) FROM pm_comments c
@@ -1075,7 +1166,8 @@ def _tasks_out(db, pid, ids=None, sched=None):
             'status': r['status'], 'priority': r['priority'], 'assignee_id': r['assignee_id'],
             'group_name': r['group_name'] or '',
             'start_date': iso(r['start_date']), 'due_date': iso(r['due_date']),
-            'is_milestone': bool(r['is_milestone']), 'sort_order': r['sort_order'] or 0,
+            'is_milestone': bool(r['is_milestone']), 'milestone_date': iso(r['milestone_date']),
+            'sort_order': r['sort_order'] or 0,
             'show_id': r['show_id'], 'contact_id': r['contact_id'],
             'depends_on': sorted(d for d in deps.get(tid, ())
                                  if d in tasks and not tasks[d]['gone']),
@@ -1084,6 +1176,16 @@ def _tasks_out(db, pid, ids=None, sched=None):
             'completed_at': ts(r['completed_at']), 'created_at': ts(r['created_at']),
             'updated_at': ts(r['updated_at']), 'updated_name': r['updated_name'] or ''})
     return out
+
+
+def _group_colors(db, pid):
+    """{group name: '#rrggbb'} — ONLY the groups somebody gave a colour.
+    Groups are free text on pm_tasks.group_name, so a group with no row
+    here is not colourless: the client derives its stable colour from the
+    name. A project nobody has overridden carries an empty object."""
+    return {r['name']: r['color'] for r in db.execute(
+        "SELECT name, color FROM pm_task_groups WHERE project_id = %s AND color <> '' "
+        'ORDER BY name', (pid,)).fetchall()}
 
 
 def _after_task_write(db, c, before, saved=()):
@@ -1209,6 +1311,8 @@ def _task_fields(db, c, body, cur=None):
         out['due_date'] = parse_date(body['due_date'], 'Due date')
     if 'is_milestone' in body:
         out['is_milestone'] = to_flag(body['is_milestone'], 'Milestone')
+    if 'milestone_date' in body:
+        out['milestone_date'] = parse_date(body['milestone_date'], 'Milestone date')
     if 'assignee_id' in body:
         a = body['assignee_id']
         if a is not None:
@@ -1224,7 +1328,44 @@ def _task_fields(db, c, body, cur=None):
     due = out.get('due_date', cur['due_date'] if cur is not None else None)
     if start and due and due < start:
         raise Refuse(400, 'The due date is before the start date.')
+    # A milestone_date the person TYPED must sit inside the span it marks —
+    # a diamond drawn off its own bar is meaningless. One that is merely
+    # carried along by a date change is not checked here: _milestone_follow
+    # keeps it inside, and a resize must clamp it, never 400.
+    ms = out.get('milestone_date')
+    if ms is not None and ((start and ms < start) or (due and ms > due)):
+        raise Refuse(400, "The milestone date must be inside the task's dates.")
     return out
+
+
+def _milestone_follow(f, cur):
+    """A milestone_date rides on a date change that did not name it:
+    (value, 'moved') when the whole span slid by the same number of days,
+    (value, 'clamped') when a resize left it outside and it moves to the
+    nearest end, None when it still fits (or there is none). The caller
+    says which in the activity line — a date nobody typed must not change
+    silently."""
+    was = cur['milestone_date']
+    if was is None:
+        return None
+    old_start, old_due = cur['start_date'], cur['due_date']
+    new_start = f.get('start_date', old_start)
+    new_due = f.get('due_date', old_due)
+    if (new_start, new_due) == (old_start, old_due):
+        return None
+    if (old_start and old_due and new_start and new_due
+            and new_start - old_start == new_due - old_due and new_start != old_start):
+        d = was + (new_start - old_start)
+        # The span kept its length, so this lands inside it — unless the
+        # stored date was already outside (dates set after the milestone).
+        d = max(d, new_start) if new_start else d
+        d = min(d, new_due) if new_due else d
+        return (d, 'moved') if d != was else None
+    if new_start and was < new_start:
+        return new_start, 'clamped'
+    if new_due and was > new_due:
+        return new_due, 'clamped'
+    return None
 
 
 def _dep_ids(db, pid, raw, tid=None):
@@ -1684,16 +1825,24 @@ def _routes_projects(app):
             'SELECT show_id FROM pm_shows WHERE project_id = %s ORDER BY id', (pid,)).fetchall()]
         show_ids = [s for s in show_ids if _d['can_access_show'](uid, s)]
         shows = _show_bars(db, show_ids)
+        # 'discussion' counts the whole FEED (3.64.0) — every comment of
+        # this project, whatever it hangs off, plus the activity rows it is
+        # interleaved with. The key name is unchanged so older open pages
+        # keep working; what it counts is not.
+        act_sql, act_args = _activity_visible_sql(c)
         counts = db.execute(
             f"""SELECT
-                 (SELECT COUNT(*) FROM pm_comments x WHERE x.project_id = %s
-                     AND x.task_id IS NULL AND x.deleted_at IS NULL) AS discussion,
+                 (SELECT COUNT(*) FROM pm_comments c WHERE c.project_id = %s
+                     AND c.deleted_at IS NULL AND {_comment_visible_sql(c)})
+               + (SELECT COUNT(*) FROM pm_activity a WHERE a.project_id = %s{act_sql})
+                   AS discussion,
                  (SELECT COUNT(*) FROM pm_files f WHERE f.project_id = %s
                      AND f.deleted_at IS NULL AND {can_see_file_sql(c)}) AS files,
                  (SELECT COUNT(*) FROM pm_notes x WHERE x.project_id = %s
                      AND x.deleted_at IS NULL) AS notes,
                  (SELECT COUNT(*) FROM pm_budget_lines x WHERE x.project_id = %s
-                     AND x.deleted_at IS NULL) AS budget_lines""", (pid, pid, pid, pid)).fetchone()
+                     AND x.deleted_at IS NULL) AS budget_lines""",
+            [pid, pid] + act_args + [pid, pid, pid]).fetchone()
         proj = _project_out(db, p)
         return jsonify({
             'project': proj,
@@ -1707,6 +1856,7 @@ def _routes_projects(app):
             'shows': shows,
             'contacts': _contacts_out(db, pid),
             'markers': _markers_out(db, pid),
+            'group_colors': _group_colors(db, pid),
             'venues': list(_d['get_distinct_venues'](db)),
             'discussion_count': counts['discussion'],
             # A member who may not see the budget must not learn it has lines.
@@ -2023,13 +2173,13 @@ def _routes_tasks(app):
                            (pid,)).fetchone()['n']
         tid = db.execute(
             """INSERT INTO pm_tasks (project_id, title, description, status, priority, assignee_id,
-                      group_name, start_date, due_date, is_milestone, sort_order, contact_id,
-                      completed_at, completed_by, created_by, updated_by, updated_name)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                      group_name, start_date, due_date, is_milestone, milestone_date, sort_order,
+                      contact_id, completed_at, completed_by, created_by, updated_by, updated_name)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                        CASE WHEN %s THEN CURRENT_TIMESTAMP END, %s, %s, %s, %s) RETURNING id""",
             (pid, f['title'], f.get('description', ''), status, f.get('priority', 1),
              f.get('assignee_id'), f.get('group_name', ''), f.get('start_date'), f.get('due_date'),
-             f.get('is_milestone', 0), order, f.get('contact_id'),
+             f.get('is_milestone', 0), f.get('milestone_date'), order, f.get('contact_id'),
              status == 'done', uid if status == 'done' else None, uid, uid, c.name)).fetchone()['id']
         _set_deps(db, pid, tid, dep_ids)
         rev = touch(db, pid)
@@ -2055,6 +2205,10 @@ def _routes_tasks(app):
             if not own_status:
                 raise Refuse(403, _ARCHIVED if c.archived else _VIEW_ONLY)
         f = _task_fields(db, c, body, cur)
+        # A date change that did not name the milestone still moves it.
+        follow = _milestone_follow(f, cur) if 'milestone_date' not in body else None
+        if follow:
+            f['milestone_date'] = follow[0]
         tasks, deps = _sched(db, pid)
         dep_ids = None
         if 'depends_on' in body:
@@ -2088,10 +2242,15 @@ def _routes_tasks(app):
         rev = touch(db, pid)
         title = changed.get('title', cur['title'])
         keys = set(changed) | ({'depends_on'} if dep_ids is not None else set())
+        if follow:
+            keys.discard('milestone_date')      # it followed the dates; it is not what was edited
         if keys == {'status'}:
             detail = f"set {_quote(title)} to {_TASK_STATUS_LABEL[changed['status']]}"
         elif keys == {'title'}:
             detail = f"renamed {_quote(cur['title'])} to {_quote(title)}"
+        elif keys == {'milestone_date'}:
+            detail = (f"set the milestone on {_quote(title)} to {iso(changed['milestone_date'])}"
+                      if changed['milestone_date'] else f'cleared the milestone on {_quote(title)}')
         elif keys <= {'start_date', 'due_date'}:
             detail = f'changed the dates of {_quote(title)}'
         elif keys == {'assignee_id'}:
@@ -2101,6 +2260,9 @@ def _routes_tasks(app):
             detail = f'changed what {_quote(title)} depends on'
         else:
             detail = f'updated {_quote(title)}'
+        if follow:
+            detail += (f'; its milestone moved to {iso(follow[0])}' if follow[1] == 'moved'
+                       else f'; its milestone no longer fitted and moved to {iso(follow[0])}')
         activity(db, c, 'updated', 'task', tid, detail)
         if 'assignee_id' in changed:
             if cur['assignee_id']:
@@ -2121,6 +2283,42 @@ def _routes_tasks(app):
         db.commit()
         syslog('PM_TASK_UPDATE', pid, task_id=tid)
         return jsonify(resp)
+
+    @app.route('/api/projects/<int:pid>/task-groups', methods=['PUT'], endpoint='pm_task_group_color')
+    @wrap
+    def pm_task_group_color(db, uid, pid):
+        """Override one task group's Timeline colour (or '' to take the
+        override away and let the palette decide again). A pm_task_groups
+        row exists ONLY while there is an opinion, so a clear deletes it.
+        A colour may only be set on a group a live task is actually in —
+        otherwise the table would collect whatever names were posted."""
+        c = ctx(db, pid, 'edit', lock=True)
+        body = _body()
+        name = clean_text(body.get('name'), CAPS['short'], 'Group', line=True)
+        if not name:
+            raise Refuse(400, 'Name the group.')
+        color = valid_color(body.get('color'), 'Colour')
+        cur = db.execute('SELECT color FROM pm_task_groups WHERE project_id = %s AND name = %s',
+                         (pid, name)).fetchone()
+        if (cur['color'] if cur else '') == color:
+            return jsonify({'success': True, 'unchanged': True, 'rev': c.project['rev'],
+                            'group_colors': _group_colors(db, pid)})
+        if color:
+            if not db.execute('SELECT 1 FROM pm_tasks WHERE project_id = %s AND deleted_at IS NULL '
+                              'AND group_name = %s LIMIT 1', (pid, name)).fetchone():
+                raise Refuse(400, 'That group is not on this project.')
+            db.execute('INSERT INTO pm_task_groups (project_id, name, color, created_by) '
+                       'VALUES (%s, %s, %s, %s) ON CONFLICT (project_id, name) '
+                       'DO UPDATE SET color = EXCLUDED.color', (pid, name, color, uid))
+        else:
+            db.execute('DELETE FROM pm_task_groups WHERE project_id = %s AND name = %s', (pid, name))
+        rev = touch(db, pid)
+        activity(db, c, 'updated', 'task_group', None,
+                 f'changed the colour of the group {_quote(name)}' if color
+                 else f'put the group {_quote(name)} back on its automatic colour')
+        db.commit()
+        syslog('PM_TASK_GROUP_COLOR', pid)
+        return jsonify({'success': True, 'rev': rev, 'group_colors': _group_colors(db, pid)})
 
     @app.route('/api/projects/<int:pid>/tasks/<int:tid>', methods=['DELETE'], endpoint='pm_task_delete')
     @wrap
@@ -2245,10 +2443,15 @@ def _routes_tasks(app):
                             'new_conflicts': [], 'moved': 0})
         before = _conflicts(tasks, deps)
         for m in moves:
+            # The span slides whole, so a milestone inside it slides with it
+            # (NULL + n is NULL — a task without one is untouched).
+            days = (date.fromisoformat(m['new_start'] or m['new_due'])
+                    - date.fromisoformat(m['old_start'] or m['old_due'])).days
             db.execute(
-                'UPDATE pm_tasks SET start_date = %s, due_date = %s, updated_at = CURRENT_TIMESTAMP, '
+                'UPDATE pm_tasks SET start_date = %s, due_date = %s, '
+                'milestone_date = milestone_date + %s, updated_at = CURRENT_TIMESTAMP, '
                 'updated_by = %s, updated_name = %s WHERE id = %s AND project_id = %s',
-                (m['new_start'], m['new_due'], uid, c.name, m['id'], pid))
+                (m['new_start'], m['new_due'], days, uid, c.name, m['id'], pid))
         rev = touch(db, pid)
         n = len(moves)
         activity(db, c, 'shifted', 'task', tid, f"moved {n} task{'' if n == 1 else 's'} later")
@@ -2289,14 +2492,19 @@ def _routes_tasks(app):
 
 def _routes_comments(app):
 
-    _COLS = (f"c.id, c.task_id, c.user_id, c.body, c.created_at::timestamptz AS at, "
+    _COLS = (f"c.id, c.task_id, c.file_id, c.user_id, c.body, c.created_at::timestamptz AS at, "
              f"c.edited_at::timestamptz AS edited_at, COALESCE({_NAME_SQL}, NULLIF(c.author_name, ''), "
              f"'Former user') AS author")
+
+    # The feed's page size. Each half is over-fetched by one row, so a
+    # merged list longer than a page is the whole "is there more" test.
+    _FEED_PAGE = 200
 
     def out(r, c, owner):
         mine = r['user_id'] is not None and r['user_id'] == c['uid']
         alive = not c['readonly'] and not c['archived']
-        return {'id': r['id'], 'task_id': r['task_id'], 'user_id': r['user_id'],
+        return {'id': r['id'], 'task_id': r['task_id'], 'file_id': r['file_id'],
+                'user_id': r['user_id'],
                 'author': r['author'], 'body': r['body'], 'at': ts(r['at']),
                 'edited_at': ts(r['edited_at']), 'mine': mine,
                 'can_edit': mine and c['can_comment'],
@@ -2308,27 +2516,181 @@ def _routes_comments(app):
             'WHERE c.id = %s AND c.project_id = %s AND c.deleted_at IS NULL', (cid, c['pid'])).fetchone()
         return out(r, c, c['role'] == 'owner')
 
-    def comment_row(db, pid, cid):
-        """A live comment of this project (a task comment only while its
-        task is live) — or 404."""
+    def comment_row(db, c, cid):
+        """A live comment of this project whose SUBJECT this reader can
+        still reach — a task comment only while its task is live, a file
+        comment only while the file is one they may see — or 404. The file
+        half is not politeness: without it, editing or deleting a comment
+        would answer differently for a budget-only file than for an id that
+        was never used, and that tells a member below budget visibility the
+        file exists. Archiving a file does NOT hide its comments; only a
+        purge removes them (it removes the rows outright)."""
         r = db.execute(
-            """SELECT c.*, t.title AS task_title FROM pm_comments c
-                 LEFT JOIN pm_tasks t ON t.id = c.task_id AND t.project_id = c.project_id
-                WHERE c.id = %s AND c.project_id = %s AND c.deleted_at IS NULL
-                  AND (c.task_id IS NULL OR t.deleted_at IS NULL)""", (_url_id(cid), pid)).fetchone()
+            f"""SELECT c.*, t.title AS task_title, cf.title AS file_title,
+                       cf.budget_only AS file_budget_only
+                  FROM pm_comments c
+                  LEFT JOIN pm_tasks t ON t.id = c.task_id AND t.project_id = c.project_id
+                  LEFT JOIN pm_files cf ON cf.id = c.file_id AND cf.project_id = c.project_id
+                 WHERE c.id = %s AND c.project_id = %s AND c.deleted_at IS NULL
+                   AND {_comment_visible_sql(c)}""", (_url_id(cid), c['pid'])).fetchone()
         if not r:
             raise Refuse(404, _NOT_FOUND)
         return r
 
-    def link_for(pid, tid, cid):
-        return (_link(pid, 'tasks', task=tid, comment=cid) if tid
-                else _link(pid, 'discussion', comment=cid))
+    def link_for(pid, tid, fid, cid):
+        if tid:
+            return _link(pid, 'tasks', task=tid, comment=cid)
+        if fid:
+            return _link(pid, 'files', file=fid, comment=cid)
+        return _link(pid, 'discussion', comment=cid)
+
+    def feed_cut(src, cur):
+        """One side's half of "strictly before the cursor" (`src` is also
+        that side's table alias: 'c' / 'a'). The merged order is
+        (created_at, source, id) DESCENDING and `source` is a constant
+        inside each query, so the three-way comparison collapses to one of
+        three forms: same source → compare (created_at, id); otherwise the
+        source alone decides every tie, and 'a' < 'c', so at an identical
+        timestamp the activity side still has rows to give after a comment
+        cursor and the comment side has none after an activity one."""
+        if cur is None:
+            return '', []
+        cts, csrc, cid = cur
+        if src == csrc:
+            return f' AND ({src}.created_at, {src}.id) < (%s, %s)', [cts, cid]
+        if src < csrc:
+            return f' AND {src}.created_at <= %s', [cts]
+        return f' AND {src}.created_at < %s', [cts]
+
+    def feed_cursor(src, row):
+        """What `?before=` takes: the row's own DB-clock timestamp, its
+        source and its id. The displayed `at` can NOT be used — ts() prints
+        whole seconds and PostgreSQL keeps microseconds, so a cursor built
+        from it would re-deliver (or skip) everything inside its second."""
+        return f"{row['raw_at'].isoformat()},{src},{row['id']}"
+
+    def feed_before(raw):
+        """Parse `?before=<iso ts>,<source>,<id>` → (datetime, 'a'|'c', id)."""
+        if raw in (None, ''):
+            return None
+        bits = raw.split(',') if len(raw) <= 64 else []
+        if len(bits) != 3 or bits[1] not in ('a', 'c'):
+            raise Refuse(400, 'Before is not valid.')
+        try:
+            when = datetime.fromisoformat(bits[0])
+        except ValueError:
+            raise Refuse(400, 'Before is not valid.')
+        if when.tzinfo is not None:
+            raise Refuse(400, 'Before is not valid.')
+        return when, bits[1], to_int(bits[2], 'Before')
+
+    def feed_subjects(db, c, rows):
+        """{(type, id): title} for the tasks and files a page of the feed
+        points at — two lookups for the whole page, both filtered: a title
+        is project TEXT, and a file's is budget content unless this reader
+        may see it. An id that does not come back has no subject and gets
+        no link, so the page says nothing about it."""
+        tids = {r['tid'] for r in rows if r['tid']}
+        fids = {r['fid'] for r in rows if r['fid']}
+        found = {}
+        if tids:
+            for r in db.execute('SELECT id, title FROM pm_tasks WHERE project_id = %s '
+                                'AND deleted_at IS NULL AND id = ANY(%s::int[])',
+                                (c['pid'], sorted(tids))).fetchall():
+                found[('task', r['id'])] = r['title'] or ''
+        if fids:
+            for r in db.execute(
+                    f'SELECT f.id, f.title FROM pm_files f WHERE f.project_id = %s '
+                    f'AND f.id = ANY(%s::int[]) AND {can_see_file_sql(c)}',
+                    (c['pid'], sorted(fids))).fetchall():
+                found[('file', r['id'])] = r['title'] or ''
+        return found
+
+    # Which tab an activity row's entity opens, and the deep-link id it
+    # carries there. An entity not listed (or one with no entity_id) links
+    # to the project and nothing else.
+    _FEED_TABS = {'task': ('tasks', 'task'), 'file': ('files', 'file'),
+                  'marker': ('timeline', 'marker'), 'note': ('notes', 'note'),
+                  'contact': ('contacts', 'contact'), 'budget_line': ('budget', 'line'),
+                  'discussion': ('discussion', 'comment')}
+
+    def feed_items(db, c, cur):
+        """One page of the project-wide stream: pm_comments and pm_activity
+        interleaved, newest first. They are separate tables with their own
+        id sequences, so neither id is a cursor for the pair — the order is
+        (created_at, source, id) and both sides are over-fetched and merged
+        here. Comments on a file this reader may not see are left out in
+        SQL, and so are the activity rows of such a file."""
+        pid, owner = c['pid'], c['role'] == 'owner'
+        c_cut, c_args = feed_cut('c', cur)
+        items = [dict(out(r, c, owner), kind='comment', src='c', raw_at=r['raw_at'],
+                      tid=r['task_id'], fid=r['file_id'])
+                 for r in db.execute(
+                     f"""SELECT {_COLS}, c.created_at AS raw_at
+                           FROM pm_comments c LEFT JOIN users u ON u.id = c.user_id
+                          WHERE c.project_id = %s AND c.deleted_at IS NULL
+                            AND {_comment_visible_sql(c)}{c_cut}
+                          ORDER BY c.created_at DESC, c.id DESC LIMIT %s""",
+                     [pid] + c_args + [_FEED_PAGE + 1]).fetchall()]
+        a_cut, a_args = feed_cut('a', cur)
+        vis_sql, vis_args = _activity_visible_sql(c)
+        for r in db.execute(
+                f"""SELECT a.id, a.actor_name, a.verb, a.entity, a.entity_id, a.detail,
+                           a.created_at AS raw_at, a.created_at::timestamptz AS at
+                      FROM pm_activity a
+                     WHERE a.project_id = %s{vis_sql}{a_cut}
+                     ORDER BY a.created_at DESC, a.id DESC LIMIT %s""",
+                [pid] + vis_args + a_args + [_FEED_PAGE + 1]).fetchall():
+            ent, eid = r['entity'], r['entity_id']
+            items.append({'kind': 'activity', 'src': 'a', 'id': r['id'], 'raw_at': r['raw_at'],
+                          'actor': r['actor_name'] or 'Former user', 'verb': r['verb'],
+                          'entity': ent, 'entity_id': eid, 'detail': r['detail'] or '',
+                          'at': ts(r['at']),
+                          'tid': eid if ent == 'task' else None,
+                          'fid': eid if ent == 'file' else None})
+        items.sort(key=lambda i: (i['raw_at'], i['src'], i['id']), reverse=True)
+        # Either side truncating means its 201st row exists, which can only
+        # make the merged list longer than a page: one test covers both.
+        more = len(items) > _FEED_PAGE
+        items = items[:_FEED_PAGE]
+        found = feed_subjects(db, c, items)
+        for i in items:
+            src, tid, fid = i.pop('src'), i.pop('tid'), i.pop('fid')
+            mine = {'comment': i['id']} if src == 'c' else {}
+            if ('task', tid) in found:
+                i['subject'] = {'type': 'task', 'id': tid, 'title': found[('task', tid)]}
+                i['link'] = _link(pid, 'tasks', task=tid, **mine)
+            elif ('file', fid) in found:
+                i['subject'] = {'type': 'file', 'id': fid, 'title': found[('file', fid)]}
+                i['link'] = _link(pid, 'files', file=fid, **mine)
+            else:
+                i['subject'] = {'type': 'project', 'id': pid, 'title': ''}
+                tab = _FEED_TABS.get(i.get('entity') or '')
+                if src == 'c':
+                    i['link'] = _link(pid, 'discussion', comment=i['id'])
+                elif tab and i['entity_id'] is not None:
+                    i['link'] = _link(pid, tab[0], **{tab[1]: i['entity_id']})
+                else:
+                    i['link'] = _link(pid)
+            i['cursor'] = feed_cursor(src, i)
+            del i['raw_at']
+        return items, more
 
     @app.route('/api/projects/<int:pid>/comments', methods=['GET'], endpoint='pm_comments')
     @wrap
     def pm_comments(db, uid, pid):
+        """One thread (`?task_id=` / `?file_id=`, neither = the project's own
+        posts) or, with `?feed=1`, the project-wide stream of comments and
+        activity together. A thread pages on `?before=<comment id>`; the
+        feed pages on the composite `?before=` each of its items carries as
+        `cursor`."""
         c = ctx(db, pid)
-        tid = request.args.get('task_id')
+        if request.args.get('feed') == '1':
+            items, more = feed_items(db, c, feed_before(request.args.get('before')))
+            return jsonify({'items': items, 'has_more': more, 'feed': True})
+        tid, fid = request.args.get('task_id'), request.args.get('file_id')
+        if tid not in (None, '') and fid not in (None, ''):
+            raise Refuse(400, 'Ask for one subject at a time.')
         before = request.args.get('before')
         sql = (f'SELECT {_COLS} FROM pm_comments c LEFT JOIN users u ON u.id = c.user_id '
                'WHERE c.project_id = %s AND c.deleted_at IS NULL')
@@ -2337,8 +2699,14 @@ def _routes_comments(app):
             t = live_task(db, pid, to_int(tid, 'Task'), code=404)
             sql += ' AND c.task_id = %s'
             args.append(t['id'])
+        elif fid not in (None, ''):
+            # An archived file keeps its thread; a budget-only one is a 404
+            # for a member below budget visibility, as the file itself is.
+            f = live_file(db, c, to_int(fid, 'File'), code=404, archived_ok=True)
+            sql += ' AND c.file_id = %s'
+            args.append(f['id'])
         else:
-            sql += ' AND c.task_id IS NULL'
+            sql += ' AND c.task_id IS NULL AND c.file_id IS NULL'
         if before not in (None, ''):
             sql += ' AND c.id < %s'
             args.append(to_int(before, 'Before'))
@@ -2355,30 +2723,45 @@ def _routes_comments(app):
         text = clean_text(body.get('body'), CAPS['comment'], 'Comment')
         if not text:
             raise Refuse(400, 'Write a comment first.')
+        if body.get('task_id') is not None and body.get('file_id') is not None:
+            raise Refuse(400, 'A comment belongs to one thing.')
         task = live_task(db, pid, body.get('task_id'))
-        tid = task['id'] if task else None
+        # Only a LIVE file takes new comments; an archived one keeps the
+        # ones it has (its drawer is read-only history).
+        f = live_file(db, c, body.get('file_id'))
+        tid, fid = (task['id'] if task else None), (f['id'] if f else None)
         cid = db.execute(
-            'INSERT INTO pm_comments (project_id, task_id, user_id, author_name, body) '
-            'VALUES (%s, %s, %s, %s, %s) RETURNING id', (pid, tid, uid, c.name, text)).fetchone()['id']
+            'INSERT INTO pm_comments (project_id, task_id, file_id, user_id, author_name, body) '
+            'VALUES (%s, %s, %s, %s, %s, %s) RETURNING id',
+            (pid, tid, fid, uid, c.name, text)).fetchone()['id']
         rev = touch(db, pid)
         if task:
             activity(db, c, 'commented', 'task', tid, f"commented on {_quote(task['title'])}")
+        elif f:
+            # A budget-only file's history is budget history, and its rows
+            # carry no id (projects_docs_module's _file_activity rule): the
+            # entity hides the row from members below budget visibility and
+            # a file id under `budget_source` would point at a source.
+            _file_comment_activity(db, c, f, 'commented',
+                                   f"commented on the file {_quote(f['title'])}" if f['title']
+                                   else 'commented on a file')
         else:
             activity(db, c, 'commented', 'discussion', cid, 'posted in the discussion')
         # @mentions: only members with access can be told (notify filters).
         who = set(_d['mention_user_ids'](db, text)) - {uid}
-        notify(db, pid, who, 'mention', link_for(pid, tid, cid), f'c:{cid}', actor_id=uid,
-               subject=task['title'] if task else '')
+        notify(db, pid, who, 'mention', link_for(pid, tid, fid, cid), f'c:{cid}', actor_id=uid,
+               subject=(task['title'] if task else f['title'] if f else ''))
         resp = {'success': True, 'rev': rev, 'comment': one(db, c, cid)}
         db.commit()
-        syslog('PM_COMMENT_CREATE', pid, comment_id=cid, **({'task_id': tid} if tid else {}))
+        syslog('PM_COMMENT_CREATE', pid, comment_id=cid,
+               **({'task_id': tid} if tid else {}), **({'file_id': fid} if fid else {}))
         return jsonify(resp)
 
     @app.route('/api/projects/<int:pid>/comments/<int:cid>', methods=['PUT'], endpoint='pm_comment_update')
     @wrap
     def pm_comment_update(db, uid, pid, cid):
         c = ctx(db, pid, 'comment', lock=True)
-        cur = comment_row(db, pid, cid)
+        cur = comment_row(db, c, cid)
         if cur['user_id'] != uid:
             raise Refuse(403, 'Only its author can edit a comment.')
         text = clean_text(_body().get('body'), CAPS['comment'], 'Comment')
@@ -2396,8 +2779,8 @@ def _routes_comments(app):
                    'AND read_at IS NULL AND emailed_at IS NULL AND NOT (user_id = ANY(%s::int[]))',
                    (f'pm:{pid}:c:{cid}', sorted(now)))
         fresh = now - set(_d['mention_user_ids'](db, cur['body'])) - {uid}
-        notify(db, pid, fresh, 'mention', link_for(pid, cur['task_id'], cid), f'c:{cid}',
-               actor_id=uid, subject=cur['task_title'] or '')
+        notify(db, pid, fresh, 'mention', link_for(pid, cur['task_id'], cur['file_id'], cid),
+               f'c:{cid}', actor_id=uid, subject=cur['task_title'] or cur['file_title'] or '')
         resp = {'success': True, 'rev': rev, 'comment': one(db, c, cid)}
         db.commit()
         syslog('PM_COMMENT_EDIT', pid, comment_id=cid)
@@ -2408,7 +2791,7 @@ def _routes_comments(app):
     def pm_comment_delete(db, uid, pid, cid):
         """Soft delete — by its author or the project owner."""
         c = ctx(db, pid, 'view', lock=True)
-        cur = comment_row(db, pid, cid)
+        cur = comment_row(db, c, cid)
         if c.archived:
             raise Refuse(403, _ARCHIVED)
         if c.readonly:
@@ -2423,6 +2806,11 @@ def _routes_comments(app):
         if cur['task_id']:
             activity(db, c, 'uncommented', 'task', cur['task_id'],
                      f"deleted a comment on {_quote(cur['task_title'])}")
+        elif cur['file_id']:
+            _file_comment_activity(
+                db, c, {'id': cur['file_id'], 'budget_only': cur['file_budget_only']}, 'uncommented',
+                f"deleted a comment on the file {_quote(cur['file_title'])}" if cur['file_title']
+                else 'deleted a comment on a file')
         else:
             activity(db, c, 'uncommented', 'discussion', cid, 'deleted a discussion post')
         db.commit()
@@ -2838,13 +3226,22 @@ def _routes_search(app):
                 (pid, like, like, like)).fetchall():
             add('task', r['id'], r['title'], r['description'], 'tasks', task=r['id'])
         for r in db.execute(
-                """SELECT c.id, c.task_id, c.body, t.title FROM pm_comments c
-                     LEFT JOIN pm_tasks t ON t.id = c.task_id AND t.project_id = c.project_id
-                    WHERE c.project_id = %s AND c.deleted_at IS NULL AND c.body ILIKE %s
-                      AND (c.task_id IS NULL OR t.deleted_at IS NULL)
-                    ORDER BY c.id DESC LIMIT 12""", (pid, like)).fetchall():
+                f"""SELECT c.id, c.task_id, c.file_id, c.body, t.title,
+                           COALESCE(NULLIF(cf.title, ''), fv.filename, 'File') AS file_title
+                      FROM pm_comments c
+                      LEFT JOIN pm_tasks t ON t.id = c.task_id AND t.project_id = c.project_id
+                      LEFT JOIN pm_files cf ON cf.id = c.file_id AND cf.project_id = c.project_id
+                      LEFT JOIN pm_file_versions fv ON fv.id = cf.current_version_id
+                           AND fv.file_id = cf.id AND fv.project_id = cf.project_id
+                           AND fv.preview_of IS NULL
+                     WHERE c.project_id = %s AND c.deleted_at IS NULL AND c.body ILIKE %s
+                       AND {_comment_visible_sql(c)}
+                     ORDER BY c.id DESC LIMIT 12""", (pid, like)).fetchall():
             if r['task_id']:
                 add('comment', r['id'], r['title'], r['body'], 'tasks', task=r['task_id'], comment=r['id'])
+            elif r['file_id']:
+                add('comment', r['id'], r['file_title'], r['body'], 'files',
+                    file=r['file_id'], comment=r['id'])
             else:
                 add('comment', r['id'], 'Discussion', r['body'], 'discussion', comment=r['id'])
         for r in db.execute(
@@ -3029,6 +3426,11 @@ def register(app, **deps):
         user_name=user_name, d=_d, clean_text=clean_text, parse_date=parse_date,
         money=money, iso=iso, ts=ts, valid_color=valid_color, live_task=live_task,
         live_contact=live_contact, can_see_file_sql=can_see_file_sql,
+        # 3.64.0, for the Files tab: a file's comment count as a droppable
+        # scalar subquery, and the sweep a PURGE owes its comments
+        # (pm_comments.file_id is a plain INTEGER — nothing cascades).
+        live_file=live_file, file_comment_count_sql=_file_comment_count_sql,
+        purge_file_comments=_purge_file_comments,
         # Beyond the spec's list — the same helpers this file uses:
         body=_body, to_int=to_int, to_flag=to_flag, one_of=one_of, url_id=_url_id,
         like=_like, snippet=_snippet, link=_link, withdraw=_withdraw, scrub=_scrub,

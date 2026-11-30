@@ -86,6 +86,19 @@
                                 kept, @Name highlighted for current members,
                                 NOTHING linked. Never use Tags.richHtml on
                                 project text (its #tags link to public pages).
+     PM.makeThread({taskId | fileId | null, focusComment?, onPosted?,
+                    onCount?})  -> {el, composer, load, sync, hasDraft,
+                                postDraft}
+                                the comment thread widget. ONE subject: a
+                                task, a file, or neither (a project-level
+                                comment). Append el and composer (a SEPARATE
+                                node, never rebuilt, so a refetch can't touch
+                                what is being typed — it is the note saying
+                                why when you may not comment), then load().
+                                sync() on 'state' refetches only when the
+                                project rev moved. onCount(delta) is how a
+                                file's own row keeps its comment count; a
+                                task's and the project's are kept here.
      PM.fmtDate(iso), PM.money(v), PM.userName(id), PM.contactName(id),
      PM.taskById(id)
      PM.addDays(iso, n), PM.diffDays(a, b)     local-date math, DST-safe
@@ -93,6 +106,13 @@
      PM.taskGroups() -> [{name, tasks}]        ungrouped ('') first, then
                                 groups by first appearance in sort order;
                                 tasks by sort_order then id
+     PM.bySort(a, b)            the project's own task order (sort_order,
+                                then id)
+     PM.SORTS                   name -> comparator for a list of tasks:
+                                manual (null: leave PM.bySort's order), due,
+                                start, priority, title, status, assignee.
+                                Shared so the Tasks tab and the Timeline can
+                                never drift apart.
      PM.STATUS   {todo, doing, blocked, done}  each {label, cls}
      PM.PRIORITY {0, 1, 2, 3}                  each {label, cls}
                                 (cls → the .pm-st-* / .pm-pr-* rules and the
@@ -785,6 +805,20 @@
     PM.ready = new Promise(r => { readyResolve = r; });
 
     const bySort = (a, b) => (a.sort_order - b.sort_order) || (a.id - b.id);
+    // The task comparators. Shared (PM.SORTS) because the Tasks tab and the
+    // Timeline must order the same list the same way — two copies drift.
+    // `manual` is null: leave the project's own order alone.
+    const SORTS = {
+      manual: null,
+      due: (a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999') || bySort(a, b),
+      start: (a, b) => (a.start_date || a.due_date || '9999').localeCompare(b.start_date || b.due_date || '9999') || bySort(a, b),
+      priority: (a, b) => (b.priority - a.priority) || bySort(a, b),
+      title: (a, b) => a.title.toLowerCase().localeCompare(b.title.toLowerCase()) || bySort(a, b),
+      status: (a, b) => (STATUS_KEYS.indexOf(a.status) - STATUS_KEYS.indexOf(b.status)) || bySort(a, b),
+      assignee: (a, b) => PM.userName(a.assignee_id).toLowerCase().localeCompare(PM.userName(b.assignee_id).toLowerCase()) || bySort(a, b),
+    };
+    PM.bySort = bySort;
+    PM.SORTS = SORTS;
     function reindex() {
       const s = PM.state;
       s.tasks.sort(bySort);
@@ -1361,13 +1395,136 @@
       return e => popKey(e, ta, true);
     }
 
-    /* ── A comment thread (task dialog + Discussion tab) ─────────────────── */
-    // opts: {taskId | null, focusComment?}. Returns {el, composer, load, sync}.
-    // The composer is a SEPARATE node that is never rebuilt, so a refetch
-    // can't touch what is being typed; while a comment is being edited
-    // inline the list is not redrawn either (rule (a)).
+    /* ── Comments: one row, one composer, one thread ─────────────────────── */
+    // ONE comment row with its inline editor, so Edit and Delete behave the
+    // same in a thread and in the Discussion feed.
+    // hooks: {tail(), beginEdit(), endEdit(), removed(c), wrote(resp)} —
+    // beginEdit() returns false when the owner already has an editor open
+    // (the owner also holds its redraw while one is, rule (a)); tail() adds a
+    // node to the head line (the feed says what the comment is attached to).
+    function commentRow(c, hooks) {
+      hooks = hooks || {};
+      const begin = hooks.beginEdit || (() => true);
+      const end = hooks.endEdit || (() => {});
+      const item = h('div', {class: 'pm-cmt', role: 'listitem', data: {cid: c.id}});
+
+      function paint() {
+        const body = h('div', {class: 'pm-cmt-body'}, PM.richText(c.body));
+        const acts = h('span', {class: 'pm-cmt-acts'});
+        clear(item).append(avatar(c.author),
+          h('div', {class: 'pm-cmt-bubble'},
+            h('div', {class: 'pm-cmt-head'}, h('strong', {text: c.author}), h('time', {text: fmtWhen(c.at)}),
+              c.edited_at ? h('span', {class: 'ed', text: '(edited)'}) : null,
+              hooks.tail ? hooks.tail() : null, acts), body));
+        if (c.can_edit && PM.can.comment) {
+          acts.appendChild(h('button', {type: 'button', text: 'Edit', data: {fk: 'ce' + c.id},
+                                        onclick: () => edit(body, acts)}));
+        }
+        if (c.can_delete) {
+          acts.appendChild(h('button', {type: 'button', class: 'del', text: 'Delete', data: {fk: 'cd' + c.id},
+                                        onclick: del}));
+        }
+      }
+      function edit(body, acts) {
+        if (!PM.can.comment || !begin()) return;
+        acts.hidden = true;
+        const ta = h('textarea', {class: 'field-input field-textarea', rows: 3, maxLength: 4000, 'aria-label': 'Edit comment'});
+        ta.value = c.body;
+        const key = attachMentions(ta);
+        const done = () => { paint(); end(); };
+        const save = h('button', {type: 'button', class: 'btn btn-xs btn-primary', text: 'Save'});
+        save.addEventListener('click', () => {
+          if (!ta.value.trim()) { PM.toast('Write a comment first.', true); return; }
+          busy(save, PM.api('PUT', '/comments/' + c.id, {body: ta.value})).then(resp => {
+            // Merged in place: a feed row is the same object plus its subject
+            // and link, which the comment response does not repeat.
+            if (resp.comment) Object.assign(c, resp.comment);
+            if (hooks.wrote) hooks.wrote(resp);
+            done();
+          }, say);
+        });
+        ta.addEventListener('keydown', e => {
+          if (key(e)) return;
+          if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(); }
+        });
+        clear(body).append(ta, h('div', {class: 'pm-field-row', style: 'margin-top:6px'}, save,
+          h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Cancel', onclick: done})));
+        ta.focus();
+      }
+      function del() {
+        PM.confirm('Delete this comment?', 'Delete').then(ok => {
+          if (!ok) return;
+          PM.api('DELETE', '/comments/' + c.id).then(resp => {
+            if (hooks.removed) hooks.removed(c);
+            if (hooks.wrote) hooks.wrote(resp);
+          }, say);
+        });
+      }
+      paint();
+      return item;
+    }
+
+    // The comment box — a SEPARATE node from any list, so a refetch can't
+    // touch what is being typed. post(text) -> Promise: it resolves once the
+    // comment is in (the box clears), and rejects to a toast. Without the
+    // right to comment this is the note that says why.
+    function makeComposer(post1) {
+      if (!PM.can.comment) {
+        // Say WHY there is no comment box (a phone can't show a hover title).
+        return h('p', {class: 'pm-note pm-no-comment', text: PM.me.readonly ? 'Your account is read-only, so you can’t comment.'
+          : PM.me.archived ? 'This project is archived, so comments are closed.'
+          : 'The owner has turned off comments for viewers.'});
+      }
+      const ta = h('textarea', {class: 'field-input field-textarea', rows: 2, maxLength: 4000,
+                                placeholder: 'Write a comment… type @ to mention someone on the project',
+                                'aria-label': 'Write a comment', 'aria-autocomplete': 'list', 'aria-expanded': 'false'});
+      const post = h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: 'Post'});
+      const key = attachMentions(ta);
+      let sending = null;            // Enter twice must not post twice
+      // → Promise<bool posted> (the task dialog's Save posts a draft too).
+      const send = () => {
+        if (sending) return sending;
+        if (!PM.can.comment) {
+          // The right went away (role, archive, "Viewers can comment") while a draft was here.
+          PM.toast('You can no longer comment on this project — copy your text if you need it.', true);
+          return Promise.resolve(false);
+        }
+        const text = ta.value.trim();
+        if (!text) { ta.focus(); return Promise.resolve(false); }
+        sending = busy(post, Promise.resolve().then(() => post1(text))).then(() => {
+          sending = null;
+          ta.value = '';
+          return true;
+        }, e => { sending = null; say(e); return false; });
+        return sending;
+      };
+      post.addEventListener('click', send);
+      const phone = document.documentElement.classList.contains('mobile-view');
+      ta.addEventListener('keydown', e => {
+        if (key(e)) return;
+        // Desktop: Enter posts, Shift+Enter is a new line (the Comments tab's
+        // rule). Phones: Enter is a new line, the button posts.
+        if (e.key === 'Enter' && !e.shiftKey && !phone && !e.isComposing) { e.preventDefault(); send(); }
+      });
+      // Post sits on its own line under the box, right-aligned, with the hint.
+      const composer = h('div', null, h('div', {class: 'pm-composer'}, ta),
+                         h('div', {class: 'pm-composer-foot'},
+                           h('p', {class: 'pm-composer-hint', text: phone ? 'Type @ to mention someone.' : 'Enter to post · Shift+Enter for a new line'}),
+                           post));
+      composer.textarea = ta;
+      composer.send = send;
+      return composer;
+    }
+
+    /* ── A comment thread (task dialog, file drawer) ─────────────────────── */
+    // opts: {taskId | fileId | null, focusComment?, onPosted?, onCount?}.
+    // ONE subject: a task, a file, or neither (a project-level comment).
+    // Returns {el, composer, load, sync, hasDraft, postDraft}; while a comment
+    // is being edited inline the list is not redrawn (rule (a)).
     function makeThread(opts) {
+      opts = opts || {};
       const taskId = opts.taskId || null;
+      const fileId = taskId ? null : (opts.fileId || null);        // one subject, never both
       const list = h('div', {class: 'pm-thread-list', role: 'list', 'aria-label': 'Comments'});
       const note = h('p', {class: 'pm-note', role: 'status'});
       const more = h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Show earlier comments', hidden: true});
@@ -1385,25 +1542,24 @@
         if (taskId) {
           const t = PM.taskById(taskId);
           if (t) t.comment_count = Math.max(0, (t.comment_count || 0) + n);
+        } else if (fileId) {
+          // The file list belongs to projects_docs.js — only it can keep that
+          // row's count; the bundle carries no files.
+          if (opts.onCount) opts.onCount(n);
         } else {
+          // discussion_count is the whole feed, so this is one short until the
+          // write's own activity row arrives — the rev poll corrects it.
           PM.state.discussion_count = Math.max(0, (PM.state.discussion_count || 0) + n);
         }
       }
 
       function row(c) {
-        const body = h('div', {class: 'pm-cmt-body'}, PM.richText(c.body));
-        const acts = h('span', {class: 'pm-cmt-acts'});
-        const item = h('div', {class: 'pm-cmt', role: 'listitem', data: {cid: c.id}}, avatar(c.author),
-          h('div', {class: 'pm-cmt-bubble'},
-            h('div', {class: 'pm-cmt-head'}, h('strong', {text: c.author}), h('time', {text: fmtWhen(c.at)}),
-              c.edited_at ? h('span', {class: 'ed', text: '(edited)'}) : null, acts), body));
-        if (c.can_edit && PM.can.comment) {
-          acts.appendChild(h('button', {type: 'button', text: 'Edit', data: {fk: 'ce' + c.id}, onclick: () => edit(c, body, acts)}));
-        }
-        if (c.can_delete) {
-          acts.appendChild(h('button', {type: 'button', class: 'del', text: 'Delete', data: {fk: 'cd' + c.id}, onclick: () => del(c)}));
-        }
-        return item;
+        return commentRow(c, {
+          beginEdit: () => { if (editing) return false; editing = true; return true; },
+          endEdit: () => { editing = false; if (stale) draw(); },
+          removed: gone => { comments = comments.filter(x => x.id !== gone.id); bump(-1); draw(); },
+          wrote: own,
+        });
       }
       function draw() {
         if (editing) { stale = true; return; }
@@ -1425,48 +1581,11 @@
           target = null;
         }
       }
-      function edit(c, body, acts) {
-        if (editing || !PM.can.comment) return;
-        editing = true;
-        acts.hidden = true;
-        const ta = h('textarea', {class: 'field-input field-textarea', rows: 3, maxLength: 4000, 'aria-label': 'Edit comment'});
-        ta.value = c.body;
-        const key = attachMentions(ta);
-        const done = () => { editing = false; draw(); };
-        const save = h('button', {type: 'button', class: 'btn btn-xs btn-primary', text: 'Save'});
-        save.addEventListener('click', () => {
-          if (!ta.value.trim()) { PM.toast('Write a comment first.', true); return; }
-          busy(save, PM.api('PUT', '/comments/' + c.id, {body: ta.value})).then(resp => {
-            const i = comments.findIndex(x => x.id === c.id);
-            if (i >= 0 && resp.comment) comments[i] = resp.comment;
-            own(resp);
-            done();
-          }, say);
-        });
-        ta.addEventListener('keydown', e => {
-          if (key(e)) return;
-          if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(); }
-        });
-        clear(body).append(ta, h('div', {class: 'pm-field-row', style: 'margin-top:6px'}, save,
-          h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Cancel', onclick: done})));
-        ta.focus();
-      }
-      function del(c) {
-        PM.confirm('Delete this comment?', 'Delete').then(ok => {
-          if (!ok) return;
-          PM.api('DELETE', '/comments/' + c.id).then(resp => {
-            comments = comments.filter(x => x.id !== c.id);
-            bump(-1);
-            own(resp);
-            draw();
-          }, say);
-        });
-      }
 
       async function load(older) {
         const my = ++seq;
         const rev = knownRev;
-        let path = '/comments?' + (taskId ? 'task_id=' + taskId : '');
+        let path = '/comments?' + (taskId ? 'task_id=' + taskId : fileId ? 'file_id=' + fileId : '');
         if (older && comments.length) path += '&before=' + comments[0].id;
         try {
           const j = await PM.api('GET', path);
@@ -1477,73 +1596,189 @@
           draw();
         } catch (e) {
           if (my !== seq) return;
-          if (e.status === 404 && taskId) { note.hidden = false; note.textContent = 'This task was deleted.'; return; }
           note.hidden = false;
+          if (e.status === 404 && taskId) { note.textContent = 'This task was deleted.'; return; }
+          if (e.status === 404 && fileId) { note.textContent = 'This file is no longer available.'; return; }
           note.textContent = e.message;
         }
       }
       more.addEventListener('click', () => load(true));
 
-      // Composer
-      let composer = null;
-      if (PM.can.comment) {
-        const ta = h('textarea', {class: 'field-input field-textarea', rows: 2, maxLength: 4000,
-                                  placeholder: 'Write a comment… type @ to mention someone on the project',
-                                  'aria-label': 'Write a comment', 'aria-autocomplete': 'list', 'aria-expanded': 'false'});
-        const post = h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: 'Post'});
-        const key = attachMentions(ta);
-        let sending = null;            // Enter twice must not post twice
-        // → Promise<bool posted> (the task dialog's Save posts a draft too).
-        const send = () => {
-          if (sending) return sending;
-          if (!PM.can.comment) {
-            // The right went away (role, archive, "Viewers can comment") while a draft was here.
-            PM.toast('You can no longer comment on this project — copy your text if you need it.', true);
-            return Promise.resolve(false);
-          }
-          const text = ta.value.trim();
-          if (!text) { ta.focus(); return Promise.resolve(false); }
-          sending = busy(post, PM.api('POST', '/comments', taskId ? {task_id: taskId, body: text} : {body: text})).then(resp => {
-            sending = null;
-            ta.value = '';
-            if (resp.comment) comments.push(resp.comment);
-            bump(1);
-            own(resp);
-            if (opts.onPosted) opts.onPosted();
-            draw();
-            const last = list.lastElementChild;
-            if (last) last.scrollIntoView({block: 'nearest'});
-            return true;
-          }, e => { sending = null; say(e); return false; });
-          return sending;
-        };
-        post.addEventListener('click', send);
-        const phone = document.documentElement.classList.contains('mobile-view');
-        ta.addEventListener('keydown', e => {
-          if (key(e)) return;
-          // Desktop: Enter posts, Shift+Enter is a new line (the Comments tab's
-          // rule). Phones: Enter is a new line, the button posts.
-          if (e.key === 'Enter' && !e.shiftKey && !phone && !e.isComposing) { e.preventDefault(); send(); }
-        });
-        // Post sits on its own line under the box, right-aligned, with the hint.
-        composer = h('div', null, h('div', {class: 'pm-composer'}, ta),
-                     h('div', {class: 'pm-composer-foot'},
-                       h('p', {class: 'pm-composer-hint', text: phone ? 'Type @ to mention someone.' : 'Enter to post · Shift+Enter for a new line'}),
-                       post));
-        composer.textarea = ta;
-        composer.send = send;
-      } else {
-        // Say WHY there is no comment box (a phone can't show a hover title).
-        composer = h('p', {class: 'pm-note pm-no-comment', text: PM.me.readonly ? 'Your account is read-only, so you can’t comment.'
-          : PM.me.archived ? 'This project is archived, so comments are closed.'
-          : 'The owner has turned off comments for viewers.'});
-      }
+      const composer = makeComposer(text => PM.api('POST', '/comments',
+          Object.assign({body: text}, taskId ? {task_id: taskId} : fileId ? {file_id: fileId} : {})).then(resp => {
+        if (resp.comment) comments.push(resp.comment);
+        bump(1);
+        own(resp);
+        if (opts.onPosted) opts.onPosted();
+        draw();
+        const last = list.lastElementChild;
+        if (last) last.scrollIntoView({block: 'nearest'});
+      }));
       return {
         el, composer, load,
         hasDraft: () => !!(composer && composer.textarea && composer.textarea.value.trim()),
         postDraft: () => (composer && composer.send) ? composer.send() : Promise.resolve(false),
         // On 'state': refetch when the project moved since this thread loaded.
         sync() { if (!mine && loadedRev != null && knownRev !== loadedRev) load(); },
+      };
+    }
+    PM.makeThread = makeThread;
+
+    /* ── The project feed (the Discussion tab) ───────────────────────────── */
+    // ONE stream, newest first: every comment in the project — on a task, on
+    // a file, or here — and the project's own activity, interleaved. Each row
+    // says what it is attached to and goes there. The composer posts a
+    // project-level comment; a task's or a file's own thread is where those
+    // are written.
+    // Paging cursor: pm_comments and pm_activity have their own id sequences,
+    // so it is composite — '<at>,<c|a>,<id>' of the oldest row held, sent back
+    // exactly as the server spelled the timestamp.
+    function makeFeed(opts) {
+      opts = opts || {};
+      const list = h('div', {class: 'pm-thread-list', role: 'list', 'aria-label': 'Comments and activity'});
+      const note = h('p', {class: 'pm-note', role: 'status'});
+      const more = h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Show earlier', hidden: true});
+      const el = h('div', {class: 'pm-thread'}, note, list, more);
+      let items = [], seq = 0, loadedRev = null, editing = false, stale = false, mine = false, hasMore = false;
+      let target = opts.focusComment || null, digs = 0;
+
+      function own(resp) {
+        mine = true;
+        try { PM.applyWrite(resp); } finally { mine = false; }
+        loadedRev = knownRev;
+      }
+      const isAct = it => it.kind === 'activity';
+      // The server spells the cursor for each row ('<at>,<c|a>,<id>'); only
+      // compose one if an older build did not.
+      const cursor = it => it.cursor || (it.at + ',' + (isAct(it) ? 'a' : 'c') + ',' + it.id);
+      // A row with no kind is a comment (the one-subject reply shape).
+      const rows = j => ((j && Array.isArray(j.items) && j.items) || []).map(it => {
+        if (!it.kind) it.kind = 'comment';
+        return it;
+      });
+
+      // What the row hangs on: {type, id, label} for a task or a file, else
+      // null — a project-level row is already here, and an activity row about
+      // anything else has nowhere of its own to go.
+      function subjectOf(it) {
+        const s = it.subject || null, type = s && s.type;
+        if (type !== 'task' && type !== 'file') return null;
+        return {type: type, id: s.id, label: s.title || (type === 'task' ? 'a task' : 'a file')};
+      }
+      // The way back. A comment lands on itself there; an activity row only
+      // opens its subject.
+      function go(w, cid) {
+        if (w.type === 'task') PM.openTask(w.id, cid ? {comment: cid} : null);
+        else PM.setTab('files', cid ? {file: w.id, comment: cid} : {file: w.id});
+      }
+
+      function cmtRow(c) {
+        return commentRow(c, {
+          tail: () => {
+            const w = subjectOf(c);
+            if (!w) return h('span', {class: 'ed', text: 'in the discussion'});
+            return h('span', {class: 'ed'}, w.type === 'task' ? 'on task ' : 'on file ',
+              h('button', {type: 'button', class: 'pm-link-btn', text: w.label, data: {fk: 'fc' + c.id},
+                           onclick: () => go(w, c.id)}));
+          },
+          beginEdit: () => { if (editing) return false; editing = true; return true; },
+          endEdit: () => { editing = false; if (stale) draw(); },
+          removed: gone => {
+            // ids are per table: only a comment row can be this comment.
+            items = items.filter(x => isAct(x) || x.id !== gone.id);
+            PM.state.discussion_count = Math.max(0, (PM.state.discussion_count || 0) - 1);
+            draw();
+          },
+          wrote: own,
+        });
+      }
+      function actRow(a) {
+        const main = h('span', {class: 'pm-row-main'}, h('span', {class: 'who', text: a.actor || ''}), ' ',
+                       PM.richText(a.detail || ''));
+        const when = h('time', {text: fmtWhen(a.at)});
+        const w = subjectOf(a);
+        // Most details name their subject ('created task “X”'); the ones that
+        // don't ('changed the dates') get it added, so no row leaves you
+        // wondering what it was about — and neither says it twice. The row
+        // itself is the link, so nothing nests inside the button.
+        if (w && (a.detail || '').indexOf(w.label) < 0) {
+          main.append(' ', h('span', {class: 'ed'}, w.type === 'task' ? 'on task ' : 'on file ',
+                                      h('span', {class: 'pm-link-btn', text: w.label})));
+        }
+        return h('div', {class: 'pm-activity', role: 'listitem'}, w
+          ? h('button', {type: 'button', class: 'pm-row', data: {fk: 'fa' + a.id},
+                         title: 'Open ' + w.label, onclick: () => go(w, null)}, main, when)
+          : h('div', {class: 'pm-row'}, main, when));
+      }
+      function draw() {
+        if (editing) { stale = true; return; }
+        stale = false;
+        keepFocus(list, () => {
+          clear(list);
+          items.forEach(it => list.appendChild(isAct(it) ? actRow(it) : cmtRow(it)));
+        });
+        note.textContent = items.length ? '' : (PM.can.comment ? 'Nothing here yet — start the conversation.' : 'Nothing here yet.');
+        note.hidden = !!items.length;
+        more.hidden = !hasMore;
+        if (target) {
+          const hit = Array.from(list.children).find(n => n.dataset.cid === String(target));
+          if (hit) {
+            hit.classList.add('is-target');
+            hit.scrollIntoView({block: 'center'});
+            target = null;
+          }
+        }
+      }
+
+      async function load(older) {
+        const my = ++seq;
+        const rev = knownRev;
+        let path = '/comments?feed=1';
+        if (older && items.length) path += '&before=' + encodeURIComponent(cursor(items[items.length - 1]));
+        try {
+          const j = await PM.api('GET', path);
+          if (my !== seq) return;
+          const page = rows(j);
+          items = older ? items.concat(page) : page;
+          hasMore = !!j.has_more;
+          if (!older) loadedRev = rev;
+          draw();
+          if (target) {
+            // A deep-linked comment can sit past the first page — activity
+            // shares the stream — so page back a few times before giving up.
+            if (hasMore && digs < 5) { digs++; load(true); }
+            else {
+              PM.toast(hasMore ? 'That comment is further back — use Show earlier.' : 'That item no longer exists.', true);
+              target = null;
+            }
+          }
+        } catch (e) {
+          if (my !== seq) return;
+          note.hidden = false;
+          note.textContent = e.message;
+        }
+      }
+      more.addEventListener('click', () => load(true));
+
+      const composer = makeComposer(text => PM.api('POST', '/comments', {body: text}).then(resp => {
+        if (resp.comment) {
+          // Its activity row ("posted in the discussion") comes with the next
+          // load; the comment itself goes straight to the top.
+          items.unshift(Object.assign({kind: 'comment', subject: {type: 'project', id: null, title: ''}}, resp.comment));
+        }
+        PM.state.discussion_count = Math.max(0, (PM.state.discussion_count || 0) + 1);
+        own(resp);
+        draw();
+        const first = list.firstElementChild;
+        if (first) first.scrollIntoView({block: 'nearest'});
+      }));
+      return {
+        el, composer, load,
+        hasDraft: () => !!(composer && composer.textarea && composer.textarea.value.trim()),
+        // On 'state': refetch when the project moved since this feed loaded.
+        // That is back to the newest page — anything paged in is re-fetched
+        // on demand, as a thread does.
+        sync() { if (!mine && loadedRev != null && knownRev !== loadedRev) { digs = 0; load(); } },
       };
     }
 
@@ -2735,15 +2970,6 @@
         if (f.assignee === 'none' ? t.assignee_id != null : (f.assignee && String(t.assignee_id) !== f.assignee)) return false;
         return true;
       }
-      const SORTS = {
-        manual: null,
-        due: (a, b) => (a.due_date || '9999').localeCompare(b.due_date || '9999') || bySort(a, b),
-        start: (a, b) => (a.start_date || a.due_date || '9999').localeCompare(b.start_date || b.due_date || '9999') || bySort(a, b),
-        priority: (a, b) => (b.priority - a.priority) || bySort(a, b),
-        title: (a, b) => a.title.toLowerCase().localeCompare(b.title.toLowerCase()) || bySort(a, b),
-        status: (a, b) => (STATUS_KEYS.indexOf(a.status) - STATUS_KEYS.indexOf(b.status)) || bySort(a, b),
-        assignee: (a, b) => PM.userName(a.assignee_id).toLowerCase().localeCompare(PM.userName(b.assignee_id).toLowerCase()) || bySort(a, b),
-      };
 
       /* toolbar (built once; only its counts and option lists are refreshed) */
       let tg = {}, selStatus, selWho, selSort, segList, segBoard, newBtn, toolsWrap, filtersBtn = null;
@@ -3296,28 +3522,28 @@
       }};
     })());
 
-    /* ═══ Tab: Discussion ══════════════════════════════════════════════════ */
+    /* ═══ Tab: Discussion — the project-wide feed ══════════════════════════ */
     PM.registerTab('discussion', (function () {
-      let pane = null, thread = null, couldComment = null;
+      let pane = null, feed = null, couldComment = null;
       function build(focusComment) {
-        thread = makeThread({taskId: null, focusComment});
+        feed = makeFeed({focusComment});
         couldComment = PM.can.comment;
         clear(pane).appendChild(h('div', {class: 'form-section pm-discussion'},
-          h('div', {class: 'form-section-body'}, thread.el),
-          thread.composer ? h('div', {class: 'pm-composer-wrap'}, thread.composer) : null));
-        thread.load();
+          h('div', {class: 'form-section-body'}, feed.el),
+          feed.composer ? h('div', {class: 'pm-composer-wrap'}, feed.composer) : null));
+        feed.load();
       }
       PM.on('state', () => {
-        if (!pane || PM.activeTab !== 'discussion' || !thread) return;
+        if (!pane || PM.activeTab !== 'discussion' || !feed) return;
         // My rights changed (role, archive): rebuild for the composer —
         // unless that would throw away a comment being written.
-        if (couldComment !== PM.can.comment && !thread.hasDraft()) build(null);
-        else thread.sync();
+        if (couldComment !== PM.can.comment && !feed.hasDraft()) build(null);
+        else feed.sync();
       });
       return {mount(el) { pane = el; }, show(params) {
         const cid = (params && params.comment) || null;
-        if (!thread || cid || (couldComment !== PM.can.comment && !thread.hasDraft())) build(cid);
-        else thread.sync();
+        if (!feed || cid || (couldComment !== PM.can.comment && !feed.hasDraft())) build(cid);
+        else feed.sync();
       }};
     })());
 
