@@ -1909,7 +1909,8 @@
         title: t.title || '', description: t.description || '', status: t.status || 'todo',
         priority: t.priority == null ? 1 : +t.priority, assignee_id: t.assignee_id == null ? null : +t.assignee_id,
         group_name: t.group_name || '', start_date: t.start_date || null, due_date: t.due_date || null,
-        is_milestone: !!t.is_milestone, contact_id: t.contact_id == null ? null : +t.contact_id,
+        is_milestone: !!t.is_milestone, milestone_date: t.milestone_date || null,
+        contact_id: t.contact_id == null ? null : +t.contact_id,
         depends_on: (t.depends_on || []).slice().sort((a, b) => a - b)});
       let B = snap(task || opts.defaults || {});       // what the SERVER holds (the baseline)
       let baseStamp = isNew ? null : task.updated_at;
@@ -1939,6 +1940,28 @@
       const start = h('input', {type: 'date', class: 'field-input', readOnly: ro});
       const due = h('input', {type: 'date', class: 'field-input', readOnly: ro});
       const milestone = h('input', {type: 'checkbox', disabled: ro});
+      // Key date: a point INSIDE the task's span, drawn as a ◆ on its bar
+      // (milestone_date). Not the same as "Milestone", where the whole task
+      // IS one day — then there is no span to mark and the input is off.
+      const keySeq = ++fieldSeq;
+      const keyDate = h('input', {type: 'date', class: 'field-input', readOnly: ro, id: 'pm-keydate-' + keySeq,
+                                  'aria-describedby': 'pm-keydate-hint-' + keySeq});
+      const keyHint = h('span', {class: 'pm-note pm-keydate-hint', id: 'pm-keydate-hint-' + keySeq, 'aria-live': 'polite'});
+      function syncKeyDate() {
+        const whole = milestone.checked;
+        keyDate.disabled = whole;
+        keyDate.min = start.value || '';
+        keyDate.max = due.value || '';
+        let msg = 'Optional. A ◆ on the bar at this date — e.g. a delivery or sign-off during the work.';
+        if (whole) msg = 'Off: a Milestone task is a single day, so it is the ◆ itself.';
+        else if (keyDate.value && ((start.value && keyDate.value < start.value) || (due.value && keyDate.value > due.value))) {
+          msg = '⚠ Must be between the start and due dates.';
+        }
+        keyHint.textContent = msg;
+        keyHint.classList.toggle('is-over', msg.charAt(0) === '⚠');
+      }
+      [start, due, keyDate].forEach(el => { el.addEventListener('input', syncKeyDate); el.addEventListener('change', syncKeyDate); });
+      milestone.addEventListener('change', syncKeyDate);
       const contact = select([{value: '', label: 'None'}].concat(PM.state.contacts.map(c =>
         ({value: c.id, label: c.name + (c.company ? ' — ' + c.company : '')}))), B.contact_id, {disabled: ro});
       let deps = B.depends_on.slice();
@@ -1952,9 +1975,12 @@
         priority:     {get: () => +priority.value,           set: v => { priority.value = String(v); }, el: priority},
         assignee_id:  {get: () => intOrNull(assignee.value), set: v => { assignee.value = v == null ? '' : String(v); }, el: assignee},
         group_name:   {get: () => group.value.trim(),        set: v => { group.value = v; }, el: group},
-        start_date:   {get: () => start.value || null,       set: v => { start.value = v || ''; }, el: start},
-        due_date:     {get: () => due.value || null,         set: v => { due.value = v || ''; }, el: due},
-        is_milestone: {get: () => milestone.checked,         set: v => { milestone.checked = !!v; }, el: milestone},
+        start_date:   {get: () => start.value || null,       set: v => { start.value = v || ''; syncKeyDate(); }, el: start},
+        due_date:     {get: () => due.value || null,         set: v => { due.value = v || ''; syncKeyDate(); }, el: due},
+        is_milestone: {get: () => milestone.checked,         set: v => { milestone.checked = !!v; syncKeyDate(); }, el: milestone},
+        // A whole-day Milestone has no span to mark: its key date is cleared.
+        milestone_date: {get: () => milestone.checked ? null : (keyDate.value || null),
+                         set: v => { keyDate.value = v || ''; syncKeyDate(); }, el: keyDate},
         contact_id:   {get: () => intOrNull(contact.value),  set: v => { contact.value = v == null ? '' : String(v); }, el: contact},
         depends_on:   {get: () => deps.slice().sort((a, b) => a - b), set: v => { deps = v.slice(); drawDeps(); }, el: depBox},
       };
@@ -2071,9 +2097,11 @@
         field('Title', title, {required: editable}),
         field('Description', desc),
         h('div', {class: 'form-row cols-3'}, field('Status', status), field('Priority', priority), field('Assigned to', assignee)),
-        h('div', {class: 'form-row cols-3'}, field('Start', start), field('Due', due), h('div', {class: 'field-group'},
-          h('span', {class: 'field-label', text: 'Milestone'}),
-          h('label', {class: 'pm-check', style: 'min-height:38px'}, milestone, 'A single key date (◆)'))),
+        h('div', {class: 'form-row cols-3'}, field('Start', start), field('Due', due),
+          (() => { const g = field('Key date (◆ on the bar)', keyDate); g.appendChild(keyHint); return g; })()),
+        h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Milestone'}),
+          h('label', {class: 'pm-check', style: 'min-height:38px'}, milestone,
+            'The whole task is one day (◆ instead of a bar)')),
         h('div', {class: 'form-row cols-2'}, h('div', null, field('Group', group), groupList), field('Contact', contact)),
         h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Depends on (must finish first)'}), depBox),
         showRow);
@@ -3098,6 +3126,7 @@
       function marks(t) {
         const out = [];
         if (t.is_milestone) out.push(glyph('◆', 'Milestone', 'pm-glyph-ms'));
+        else if (t.milestone_date) out.push(glyph('◆ ' + PM.fmtDate(t.milestone_date), 'Key date ' + PM.fmtDate(t.milestone_date), 'pm-glyph-ms'));
         if (isOverdue(t)) out.push(h('span', {class: 'pm-badge pm-badge-late', text: 'Overdue'}));
         if (t.conflict) {
           const label = 'Schedule conflict: starts before a task it depends on finishes';

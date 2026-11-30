@@ -715,3 +715,29 @@ html.mobile-view .pm-crew-optrow .field-input { flex: 1 1 100%; max-width: none;
 html.mobile-view .pm-crew-optrow .btn { min-height: 40px; }
 html.mobile-view .pm-dialog .form-row.pm-crew-timerow { grid-template-columns: 1fr 1fr; }
 html.mobile-view .pm-crew-task-head .pm-link-btn { min-height: 36px; }
+
+/* Task dialog: the key-date hint under its input (3.66.1) */
+.pm-keydate-hint { display: block; margin-top: 4px; }
+.pm-keydate-hint.is-over { color: var(--pm-st-blocked-ink); font-weight: 600; }
+
+/* My Work: legend + labelled dates (3.66.1) */
+.pm-mw-intro { font-size: 12.5px; margin: -4px 0 8px; }
+.pm-mw-legend { list-style: none; margin: 0 0 12px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 18px;
+  font-size: 12px; color: var(--text-dim); }
+.pm-mw-legend li { display: inline-flex; align-items: center; gap: 6px; }
+.pm-mw-legend .pm-pill { font-size: 10.5px; }
+.pm-mw-k { font: 600 10.5px var(--font-main); text-transform: uppercase; letter-spacing: .06em; color: var(--text-dim); }
+.pm-mw-k.is-over, .pm-mw-due.is-over .pm-mw-k { color: var(--pm-st-blocked-ink); }
+.pm-mw-extra { display: flex !important; flex-wrap: wrap; gap: 4px 14px; margin-top: 2px; }
+.pm-mw-hot { color: var(--orange-text, var(--orange)); font-weight: 600; }
+.pm-mw-due { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex-shrink: 0; text-align: right; }
+.pm-mw-due-date { font: 12px var(--font-mono); color: var(--ink); white-space: nowrap; }
+.pm-mw-due-rel { font-size: 11.5px; color: var(--text-dim); white-space: nowrap; }
+.pm-mw-due.is-over .pm-mw-due-date, .pm-mw-due.is-over .pm-mw-due-rel { color: var(--pm-st-blocked-ink); font-weight: 600; }
+.pm-mw-row > .pm-pill { min-width: 92px; justify-content: center; }
+html.mobile-view .pm-mw-row { flex-wrap: wrap; }
+html.mobile-view .pm-mw-row > .pm-pill { min-width: 0; }
+html.mobile-view .pm-mywork a.pm-mw-row > .pm-mw-due { order: 1; margin-left: auto; flex-direction: column; align-items: flex-end; }
+html.mobile-view .pm-mywork a.pm-mw-row > .pm-row-main { order: 2; }
+html.mobile-view .pm-mw-legend { flex-direction: column; gap: 6px; }
+html.mobile-view .pm-mw-legend li { display: block; }
