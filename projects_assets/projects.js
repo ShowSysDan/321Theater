@@ -1979,7 +1979,9 @@
         due_date:     {get: () => due.value || null,         set: v => { due.value = v || ''; syncKeyDate(); }, el: due},
         is_milestone: {get: () => milestone.checked,         set: v => { milestone.checked = !!v; syncKeyDate(); }, el: milestone},
         // A whole-day Milestone has no span to mark: its key date is cleared.
-        milestone_date: {get: () => milestone.checked ? null : (keyDate.value || null),
+        // Ticking Milestone HERE clears it; a task that already was one keeps
+        // whatever the server holds (never a hidden write on an unrelated save).
+        milestone_date: {get: () => milestone.checked ? (B.is_milestone ? B.milestone_date : null) : (keyDate.value || null),
                          set: v => { keyDate.value = v || ''; syncKeyDate(); }, el: keyDate},
         contact_id:   {get: () => intOrNull(contact.value),  set: v => { contact.value = v == null ? '' : String(v); }, el: contact},
         depends_on:   {get: () => deps.slice().sort((a, b) => a - b), set: v => { deps = v.slice(); drawDeps(); }, el: depBox},

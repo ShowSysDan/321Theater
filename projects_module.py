@@ -1339,6 +1339,9 @@ def _task_fields(db, c, body, cur=None):
         out['is_milestone'] = to_flag(body['is_milestone'], 'Milestone')
     if 'milestone_date' in body:
         out['milestone_date'] = parse_date(body['milestone_date'], 'Key date')
+    # A whole-day Milestone has no span to mark: turning it on clears the key date.
+    if out.get('is_milestone'):
+        out['milestone_date'] = None
     if 'assignee_id' in body:
         a = body['assignee_id']
         if a is not None:
@@ -1558,7 +1561,7 @@ def my_work(db, uid):
             'overdue': bool(due and due < today),
             'due_rel': _rel_days((due - today).days) if due else '',
             # "Starts …" only while the work is still ahead of you.
-            'starts_later': bool(start and start > today),
+            'starts_later': bool(start and start > today and not r['is_milestone'] and start != due),
             'is_milestone': bool(r['is_milestone']),
             'milestone_date': ms,
             'milestone_rel': _rel_days((ms - today).days) if ms else '',
@@ -2267,7 +2270,7 @@ def _routes_tasks(app):
                 raise Refuse(403, _ARCHIVED if c.archived else _VIEW_ONLY)
         f = _task_fields(db, c, body, cur)
         # A date change that did not name the milestone still moves it.
-        follow = _milestone_follow(f, cur) if 'milestone_date' not in body else None
+        follow = _milestone_follow(f, cur) if ('milestone_date' not in body and not f.get('is_milestone')) else None
         if follow:
             f['milestone_date'] = follow[0]
         tasks, deps = _sched(db, pid)

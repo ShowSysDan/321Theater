@@ -400,6 +400,8 @@ def tags(base, timeout=4.0, node=None, meta=None):
             if isinstance(al, list) else None
         h = nb.get('host')
         meta['host'] = re.sub(r'[^A-Za-z0-9._-]', '', h)[:64] if isinstance(h, str) else ''
+        mc = nb.get('max_ctx')
+        meta['max_ctx'] = mc if isinstance(mc, int) and not isinstance(mc, bool) and mc > 0 else None
     out = []
     for m in (body.get('models') if isinstance(body, dict) else None) or []:
         n = m.get('name') if isinstance(m, dict) else None
@@ -408,6 +410,37 @@ def tags(base, timeout=4.0, node=None, meta=None):
         if len(out) >= 100:
             break
     return out
+
+
+_SHOW_CACHE = {}          # (base, model) -> (context_length, at); /api/show is big
+
+
+def model_context(base, model, timeout=15.0, node=None):
+    """The model's own maximum context length in tokens (Ollama /api/show
+    model_info '<arch>.context_length'), or None when unknown (an older
+    node without /api/show, or no such key). Cached for an hour per (base,
+    model). Raises nothing."""
+    key = (base, model)
+    hit = _SHOW_CACHE.get(key)
+    if hit and time.monotonic() - hit[1] < 3600:
+        return hit[0]
+    n = None
+    try:
+        with _open(base, '/api/show', {'model': model}, timeout=timeout, node=node) as r:
+            body = json.loads(_read_capped(r, 16 * 1024 * 1024) or b'{}')
+        if isinstance(body, dict):
+            if isinstance(body.get('context_length'), int):          # the AI node's answer
+                n = body['context_length']
+            info = body.get('model_info')
+            if isinstance(info, dict):                                # a local Ollama's
+                for k, v in info.items():
+                    if str(k).endswith('.context_length') and isinstance(v, int) and not isinstance(v, bool):
+                        n = max(n or 0, v)
+        n = n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else None
+    except Exception:
+        n = None
+    _SHOW_CACHE[key] = (n, time.monotonic())
+    return n
 
 
 def ps(base, timeout=4.0, node=None):
@@ -434,7 +467,7 @@ def ps(base, timeout=4.0, node=None):
     return out
 
 
-def load(base, model, timeout=600.0, node=None):
+def load(base, model, timeout=600.0, node=None, num_ctx=None):
     """Load (warm up) `model` so the next call doesn't wait for it. On the
     AI node: POST /api/load; on a local Ollama: an empty chat (Ollama's own
     way to load a model). Raises OllamaError on failure."""
@@ -443,6 +476,11 @@ def load(base, model, timeout=600.0, node=None):
     is_n = bool(node) or is_node(base)
     path = '/api/load' if is_n else '/api/chat'
     payload = {'model': model} if is_n else {'model': model, 'messages': [], 'stream': False}
+    if num_ctx:
+        if is_n:
+            payload['num_ctx'] = int(num_ctx)
+        else:
+            payload['options'] = {'num_ctx': int(num_ctx)}
     with _open(base, path, payload, timeout=timeout, node=node) as r:
         _read_capped(r, 65536)
     return True
@@ -477,6 +515,10 @@ def probe(base, model, node=None):
             st['version'] = version(base, node=node)
         except OllamaError:
             pass
+        if node or is_node(base):
+            st['max_ctx'] = meta.get('max_ctx')
+        if st['has_model']:
+            st['ctx'] = model_context(base, model, node=node)
         if st['running']:
             st['installed'] = True    # it answers, so it is installed (maybe a container)
     except OllamaError as e:
@@ -519,15 +561,48 @@ def _iter_lines(resp, deadline, max_bytes, should_cancel=None):
         yield obj
 
 
+# Context window steps (3.66.6). Ollama's num_ctx is a hard window: a
+# prompt longer than it is CUT FROM THE FRONT - the system instructions go
+# first - and the model then rambles until max_bytes trips ("too_large").
+# The window is sized to the prompt, in three fixed steps only, because
+# Ollama reloads a model whenever the requested num_ctx changes.
+CTX_STEPS = (8192, 16384, 32768, 65536, 131072, 262144)
+
+
+def answer_tokens(max_bytes):
+    """num_predict for an answer allowed max_bytes characters: a quarter of
+    the byte cap in tokens (65 536 -> 4096 tokens, ~16 KB of JSON - several
+    times any real answer), at most 8192. Kept modest because it is also
+    reserved inside the context window."""
+    return int(max(512, min(8192, int(max_bytes) // 16)))
+
+
+def context_for(messages, max_bytes=65536):
+    """The smallest CTX_STEPS window that holds the prompt (~3 characters per
+    token, generous for English and JSON) plus the answer budget."""
+    chars = 0
+    for m in messages or []:
+        if isinstance(m, dict):
+            chars += len(str(m.get('content') or ''))
+    need = chars // 3 + answer_tokens(max_bytes) + 256
+    for step in CTX_STEPS:
+        if need <= step:
+            return step
+    return CTX_STEPS[-1]
+
+
 def chat(base, model, messages, *, fmt='json', options=None, deadline_s=180.0,
-         max_bytes=262144, read_timeout=60.0, first_byte_s=None, should_cancel=None):
+         max_bytes=262144, read_timeout=60.0, first_byte_s=None, should_cancel=None, num_ctx=None):
     """Stream /api/chat and return the concatenated answer text. The first
     byte may take up to `first_byte_s` (default: the whole deadline — a cold
     model load or a queued request answers late); after that each read waits
     ≤ read_timeout and the overall deadline is enforced between chunks."""
     if not valid_model(model):
         raise OllamaError('bad_model')
-    opts = {'temperature': 0.2, 'num_ctx': 8192}
+    opts = {'temperature': 0.2, 'num_ctx': int(num_ctx) if num_ctx else context_for(messages, max_bytes),
+            # Stop a runaway answer at the token level (3.66.6): a model that
+            # loses the thread can stream for minutes before max_bytes trips.
+            'num_predict': answer_tokens(max_bytes)}
     opts.update(options or {})
     payload = {'model': model, 'messages': messages, 'stream': True, 'options': opts}
     if fmt:

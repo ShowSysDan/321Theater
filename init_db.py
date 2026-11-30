@@ -1859,6 +1859,7 @@ CREATE TABLE IF NOT EXISTS ai_jobs (
     claimed_by       TEXT,
     claimed_instance TEXT,
     model            TEXT,
+    ran_on           TEXT,
     attempts         INTEGER NOT NULL DEFAULT 0,
     ai_session_id    INTEGER,
     input_hash       TEXT,
@@ -2931,6 +2932,10 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         # 3.58.0: what was sent to the model and what it answered, per call
         # (Settings → AI → History, admin only; trimmed after 30 days).
         f'ALTER TABLE "{app_schema}".ai_jobs ADD COLUMN IF NOT EXISTS transcript_json TEXT',
+        # 3.66.5: where the model calls were PROCESSED — the AI node's host
+        # name when it answered, the app server's only for its own Ollama
+        # (claimed_by stays the app server that ran the job).
+        f'ALTER TABLE "{app_schema}".ai_jobs ADD COLUMN IF NOT EXISTS ran_on TEXT',
         # 3.63.0: the AI review pass's verdict on a guest comment, beside the
         # keyword one it never overwrites (guest_comments_module._TECH_SQL).
         # 3.62.0 shipped the table without them, so an upgrade needs these.

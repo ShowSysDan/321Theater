@@ -87,7 +87,7 @@ KIND_PULL = 'pull_model'
 WEEKLY = 'weekly_postshow'
 GUEST = 'guest_review'        # the guest-survey review pass (3.63.0)
 KINDS_INFER = ('extract', WEEKLY, GUEST)
-PROMPT_VERSION = 5          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 guest
+PROMPT_VERSION = 6          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 guest; 3.66.4 strict guest technical
                             # comments; 3.63.0 the guest review prompts
 MAX_SHOWS = 40
 MAX_RANGE_DAYS = 14
@@ -335,7 +335,8 @@ def _targets(kind='infer'):
         ok_local, ok_node = bool(st.get('running')), bool(nd.get('running'))
     else:   # ready = answering AND has the model THIS server would ask it for
         ok_local = bool(st.get('running') and st.get('has_model') and st.get('model') == lm)
-        ok_node = bool(nd.get('running') and nd.get('has_model') and nd.get('model') == nm)
+        ok_node = bool(nd.get('running') and nd.get('has_model') and nd.get('model') == nm
+                       and not nd.get('not_allowed'))
     out = []
     if nb and ok_node:
         out.append((nb, nm))
@@ -370,6 +371,40 @@ def url_source():
     """Where THIS machine's Ollama URL comes from (the node is separate)."""
     env = _env_url()
     return 'env' if env and oc.validate_url(env)[0] else 'settings'
+
+
+# ── context window (3.66.7) ───────────────────────────────────────────────────
+# Setting ai_num_ctx: 'auto' (default) = the model's OWN maximum context
+# length (Ollama /api/show, read by the probe), or a fixed number of tokens.
+# On the AI node it is capped by the node's NODE_MAX_CTX; on this server's
+# own Ollama (CPU, shared with the app) by LOCAL_CTX_CAP. One fixed window
+# per (target, model) on purpose: Ollama reloads a model whenever num_ctx
+# changes, so the window never varies call to call - and a warm-up (Load
+# now) uses the same one.
+CTX_CHOICES = ('auto', '8192', '16384', '32768', '65536', '131072', '262144')
+LOCAL_CTX_CAP = 32768
+_CTX_FALLBACK = 32768          # model maximum unknown (an older node / Ollama)
+
+
+def ctx_setting():
+    v = str(_setting('ai_num_ctx', 'auto') or 'auto').strip().lower()
+    return v if v in CTX_CHOICES else 'auto'
+
+
+def window_for(base, mdl=None):
+    """The num_ctx every call to `base` uses: (tokens, model_max, cap)."""
+    st = local_state()
+    is_node = oc.is_node(base)
+    side = (st.get('node') or {}) if is_node else st
+    model_max = side.get('ctx') if isinstance(side.get('ctx'), int) else None
+    cap = side.get('max_ctx') if is_node else LOCAL_CTX_CAP
+    cap = cap if isinstance(cap, int) and cap > 0 else (32768 if is_node else LOCAL_CTX_CAP)
+    want = ctx_setting()
+    n = (model_max or _CTX_FALLBACK) if want == 'auto' else int(want)
+    if model_max:
+        n = min(n, model_max)
+    n = max(2048, min(n, cap))
+    return n, model_max, cap
 
 
 def slot_limit():
@@ -420,6 +455,12 @@ def _probe_refresh():
                 nm = node_model()
                 st['node'] = oc.probe(nb, nm)
                 st['node']['model'] = nm
+                # Installed is not enough: the node refuses (model_not_allowed)
+                # any model outside its NODE_MODELS, so such a node is NOT
+                # ready for this model (3.66.3). [] / None = any / unknown.
+                al = st['node'].get('allowed')
+                st['node']['not_allowed'] = bool(isinstance(al, list) and al
+                                                 and not any(_node_allows(nm, a) for a in al))
             else:
                 st['node'] = None
         st['via_node'] = bool(nb)
@@ -490,7 +531,8 @@ def local_ok(kind='infer'):
     if kind == KIND_PULL:
         return bool(st.get('running') or nd.get('running'))
     return bool((st.get('running') and st.get('has_model') and st.get('model') == local_model())
-                or (nd.get('running') and nd.get('has_model') and nd.get('model') == node_model()))
+                or (nd.get('running') and nd.get('has_model') and nd.get('model') == node_model()
+                    and not nd.get('not_allowed')))
 
 
 def heartbeat_state():
@@ -511,10 +553,12 @@ def heartbeat_state():
         # Old (3.61.0) peers read only run / has: true when EITHER side can
         # do the work, so a node-only server still counts as capable there.
         doc['run'] = 1
-        if nd.get('has_model'):
+        if nd.get('has_model') and not nd.get('not_allowed'):
             doc['has'] = 1
     if nd:                      # 3.61.1: the node's own state, beside the local one
-        doc.update(nrun=1 if nd.get('running') else 0, nhas=1 if nd.get('has_model') else 0,
+        doc.update(nrun=1 if nd.get('running') else 0,
+                   nhas=1 if (nd.get('has_model') and not nd.get('not_allowed')) else 0,
+                   nna=1 if nd.get('not_allowed') else 0,
                    nmodel=(nd.get('model') or '')[:200],
                    nld=1 if nd.get('loaded') else 0,
                    nver=(nd.get('version') or '')[:40], nerr=(nd.get('err') or '')[:40])
@@ -937,7 +981,9 @@ def _chat(job, step, messages, **kw):
         t = time.monotonic()
         via = ' (AI node)' if oc.is_node(base) else (' (this server)' if len(targets) > 1 else '')
         try:
-            raw = oc.chat(base, m, messages, should_cancel=_canceller(job), **kw)
+            ckw = dict(kw)              # each target its own window (a failover changes it)
+            ckw.setdefault('num_ctx', window_for(base, m)[0])
+            raw = oc.chat(base, m, messages, should_cancel=_canceller(job), **ckw)
         except oc.OllamaError as e:
             _tx_add(job, step + via, messages, None, (time.monotonic() - t) * 1000, error=e.code)
             if i + 1 < len(targets) and _failover_ok(e, base):
@@ -945,7 +991,7 @@ def _chat(job, step, messages, **kw):
                 # Why a call left the node / this server (codes only), for
                 # the "ran on" line a job can show (3.66.1).
                 fc = job.setdefault('_fail_codes', {})
-                code = re.sub(r'[^a-z0-9_]', '_', e.code)[:40]
+                code = ('node:' if oc.is_node(base) else 'local:') + re.sub(r'[^a-z0-9_]', '_', e.code)[:40]
                 fc[code] = fc.get(code, 0) + 1
                 now = time.monotonic()
                 # Each job's first failover is always logged; repeats at most
@@ -977,6 +1023,27 @@ def used_model(job):
     return ', '.join(used) if used else (job.get('model') or model())
 
 
+def node_host_name():
+    """The AI node's own host name (from its /api/tags, 3.61.3), else the
+    host part of its URL."""
+    nd = (local_state().get('node') or {})
+    nb = _node()
+    return (nd.get('node_host') or (urlparse(nb).hostname if nb else '') or '')[:120]
+
+
+def ran_on(job):
+    """Where this job's model calls were processed (3.66.5): 'AI node
+    <host>', '<this server>' (its own Ollama) or both, from the calls that
+    really answered. '' before any call answered."""
+    via = job.get('_via') or {}
+    out = []
+    if via.get('node'):
+        out.append('AI node ' + (node_host_name() or 'host'))
+    if via.get('local'):
+        out.append(HOST)
+    return ' + '.join(out)[:200]
+
+
 def _finish(job, status, **cols):
     allowed = {'result_json', 'partial', 'error_code', 'message', 'stage', 'progress_done'}
     # A pull / load keeps its payload ({target, action} — no text) so the
@@ -991,6 +1058,10 @@ def _finish(job, status, **cols):
     if job.get('_tx'):
         sets.append('transcript_json=%s')
         params.append(json.dumps(job['_tx'], default=str))
+    where = ran_on(job)
+    if where:
+        sets.append('ran_on=%s')
+        params.append(where)
     used = job.get('_models') or []
     if used and used != [job.get('model')]:
         # Ran (wholly or partly) on another model than the one stamped at
@@ -1014,7 +1085,7 @@ _ERR_TEXT = {
     'reset': 'The AI service dropped the connection. Try again.',
     'truncated': 'The AI answer was cut off before it finished. Try again.',
     'not_found': 'The AI model is not installed on that server.',
-    'too_large': 'The AI answer was too long.', 'bad_json': 'The AI returned an unparseable response. Try again or use a different model.',
+    'too_large': 'The AI answer ran past its size limit (the model lost its place — usually a prompt longer than its context window).', 'bad_json': 'The AI returned an unparseable response. Try again or use a different model.',
     # AI node (3.61.0)
     'cert_mismatch': 'The AI node’s certificate does not match AI_NODE_CERT_SHA256 — nothing was sent.',
     'node_busy': 'The AI node was busy for too long. Try again.',
@@ -1046,6 +1117,7 @@ def _run_job(job):
             # One closing line for every finished job (ids, codes, timings only).
             _log().info(f"AI_JOB_DONE job={job['id']} kind={job['kind']} host={HOST} "
                         f"secs={int(time.monotonic() - t0)} model={used_model(job)}"
+                        f" processed_on={re.sub(r'[^A-Za-z0-9_.+-]', '_', ran_on(job)) or '-'}"
                         f"{' failovers=' + str(job['_failovers']) if job.get('_failovers') else ''}")
     except _Lost:
         _log().warning(f"AI_JOB_LOST job={job['id']}")
@@ -1228,7 +1300,7 @@ def _exec_pull(job):
         # Load (warm up) the model so the first real call doesn't wait for it
         # (3.61.1). Silent until done: kept under the 6-minute recovery limit.
         _progress(job, stage=f'Loading {name} into memory on {where}', done=0, total=0)
-        oc.load(base, name, timeout=300)
+        oc.load(base, name, timeout=300, num_ctx=window_for(base, name)[0])
         _finish(job, 'done', stage='Loaded', message=f'{name} is loaded and ready on {where}.')
         _log().info(f"AI_MODEL_LOADED job={job['id']} host={HOST} target={target or 'local'} model={name}")
         probe_refresh()
@@ -1809,7 +1881,8 @@ def _derived_result(src, payload, with_labor):
             'order': [dg['show_id'] for dg in digests], 'facts': payload.get('facts') or {},
             'counts': payload.get('counts') or {}, 'shows': src['shows'], 'week': src['week'],
             'partial': 0, 'generated_at': src.get('generated_at') or
-            datetime.now().isoformat(timespec='minutes'), 'reused_from': src['_id']}
+            datetime.now().isoformat(timespec='minutes'), 'reused_from': src['_id'],
+            'ran_on': src.get('ran_on') or ''}
 
 
 def _complete_from(db, jid, src, payload, with_labor):
@@ -1818,9 +1891,9 @@ def _complete_from(db, jid, src, payload, with_labor):
     res = _derived_result(src, payload, with_labor)
     n = len(payload.get('digests') or []) + 1
     db.execute("UPDATE ai_jobs SET status='done', stage='Done', result_json=%s, partial=0, "
-               "progress_done=%s, progress_total=%s, payload_json=NULL, model=%s, "
+               "progress_done=%s, progress_total=%s, payload_json=NULL, model=%s, ran_on=%s, "
                "started_at=NOW(), finished_at=NOW() WHERE id=%s AND status='queued'",
-               (json.dumps(res, default=str), n, n, res['model'], jid))
+               (json.dumps(res, default=str), n, n, res['model'], (res.get('ran_on') or None), jid))
 
 
 def _ask(job, messages, validator, deadline, step='AI call'):
@@ -1987,7 +2060,8 @@ def _exec_weekly(job, t0):
     result = {'v': 1, 'start': payload.get('start'), 'end': payload.get('end'),
               'with_labor': bool(job['with_labor']), 'model': used_model(job),
               'order': order, 'facts': facts, 'counts': counts, 'shows': shows, 'week': week,
-              'partial': partial, 'generated_at': datetime.now().isoformat(timespec='minutes')}
+              'partial': partial, 'generated_at': datetime.now().isoformat(timespec='minutes'),
+              'ran_on': ran_on(job)}
     _finish(job, 'done', stage='Done', progress_done=total, partial=partial,
             result_json=json.dumps(result, default=str))
     _log().info(f"AI_SUMMARY_DONE job={job['id']} secs={int(time.monotonic() - t0)} "
@@ -2022,29 +2096,49 @@ _GUEST_CONTEXT = (
     "noticed, in their own words, and they are often blunt.\n")
 
 _GUEST_CLASSIFY_PROMPT = (
-    "You sort guest survey comments for the production (technical) crew of a performing-arts "
-    "center.\n" + _GUEST_CONTEXT +
-    "A comment is TECHNICAL when the technical crew - sound, lighting, video, stage - could act "
-    "on it. Judge what the guest MEANT, not which words they used: \"we had difficulty "
-    "understanding the words\" is about audio although it names no equipment.\n"
-    "These are the only areas, and a comment may have more than one:\n"
-    "  acoustics  - how the room itself sounds: echo, reverberation, ringing, boomy or dead sound.\n"
-    "  audio      - anything amplified: speakers, microphones, the mix, volume, muffled or "
-    "distorted sound, not being able to hear speech, lyrics or dialogue.\n"
-    "  assistive  - hearing loops, assistive-listening devices, captions, surtitles.\n"
-    "  lighting   - stage or house lighting: too dark, too bright, glare, strobes, a performer "
-    "left unlit, house lights up during the show.\n"
+    "You build a THEATRICAL TECHNICAL REPORT from guest survey comments for the production crew "
+    "(sound, lighting, video, stage effects) of a performing-arts center.\n" + _GUEST_CONTEXT +
+    "A comment is TECHNICAL only when the guest describes how the show SOUNDED or LOOKED to them, "
+    "or a technical problem the crew could fix: not being able to hear or understand, too loud, "
+    "too quiet, bad mix, echo, a hearing loop or captions that failed, lights in their eyes, "
+    "strobes, too dark (to see the stage, or to find their seat - tripping or falling in the dark "
+    "is lighting), too bright, a blocked or partial view, video screens glitching, lagging or "
+    "missing, haze or smoke, an equipment failure. Praise for the SAME things counts too "
+    "(\"the sound was crystal clear\", \"the lighting was stunning\").\n"
+    "Judge what the guest MEANT, not single words: \"we had difficulty understanding the words\" "
+    "is audio although it names no equipment.\n"
+    "NOT technical - answer false, even when the comment is long or angry: staff, ushers, "
+    "security, service, friendliness; parking, traffic, garages, exits, signage, getting in or "
+    "out; tickets, prices, fees, the app, QR codes; food, drink, bars, wine; seats, comfort, "
+    "legroom, temperature, restrooms, cleanliness; other guests' behaviour; and how good the "
+    "show, cast, performers, music or production were (\"fantastic show\", \"excellent "
+    "performance\", \"great production value\" are NOT technical). Mentioning that the guest "
+    "\"heard\" or \"saw\" something is not technical unless it is about how it sounded or "
+    "looked.\n"
+    "Areas (one or more, only for a technical comment):\n"
+    "  acoustics  - how the room itself sounds: echo, reverberation, boomy or dead sound.\n"
+    "  audio      - amplified sound: speakers, microphones, the mix, volume, muffled or "
+    "distorted, can't hear or understand speech, lyrics or dialogue.\n"
+    "  assistive  - hearing loops, assistive-listening devices, captions, interpreters.\n"
+    "  lighting   - stage, house and aisle lighting: lights in the audience's eyes, strobes, "
+    "flashing, glare, too dark, too bright.\n"
     "  video      - screens, projection, cameras, LED walls, video playback.\n"
-    "  sightlines - what the guest could or could not see of the stage: an obstructed or partial "
-    "view, something blocking the stage or a screen.\n"
-    "  other_tech - anything else the crew owns: haze, fog, pyro, special effects, a visible "
-    "equipment failure or technical glitch.\n"
-    "NOT technical on their own: ticketing, prices, parking, food and drink, staff and service, "
-    "cleanliness, restrooms, seat comfort, legroom, temperature, the artistic quality of the "
-    "performance or the programme, how long it ran, and other guests' behaviour. Such a comment "
-    "IS technical when it ALSO says something about hearing or seeing the show.\n"
-    "A word on its own proves nothing: \"a bright, clean lobby\", \"the parking lot was blocked "
-    "off\", \"the screen at the box office\" are not technical.\n"
+    "  sightlines - what the guest could or could not see of the stage: obstructed or partial view.\n"
+    "  other_tech - haze, fog, smoke, pyro, effects, a visible equipment failure or glitch.\n"
+    "Examples:\n"
+    "  \"The staff is always very friendly and helpful.\" -> false\n"
+    "  \"Traffic leaving the theater is horrible!\" -> false\n"
+    "  \"The show was fantastic, enjoyed the wine and food.\" -> false\n"
+    "  \"Excellent performance by the soloist.\" -> false\n"
+    "  \"Exit signs led to a closed garage exit; an usher would not let us stand to watch the "
+    "encore.\" -> false\n"
+    "  \"The white lights flashing in our faces all night gave us migraines.\" -> true, "
+    "[\"lighting\"]\n"
+    "  \"Couldn't understand a word the actors said.\" -> true, [\"audio\"]\n"
+    "  \"Too dark - my mother tripped on the stairs finding our seats.\" -> true, [\"lighting\"]\n"
+    "  \"The side screens kept freezing.\" -> true, [\"video\"]\n"
+    "  \"Sound was perfect from the balcony.\" -> true, [\"audio\"]\n"
+    "When in doubt, answer false: a missed comment costs less than a report full of noise.\n"
     "Answer for EVERY id you are given, each exactly once, and never for an id you were not "
     "given. Return ONLY a JSON object:\n"
     '{"comments": [{"id": int, "technical": true|false, '
@@ -2089,17 +2183,24 @@ def _guest_bool(v):
     return str(v or '').strip().lower() in ('1', 'true', 'yes', 'y')
 
 
-def validate_guest_classify(d, ids, areas=None):
+def validate_guest_classify(d, ids, areas=None, texts=None):
     """[{'id', 'technical', 'areas', 'note'}] for the comments SENT.
 
     ids are clamped to the batch (each at most once), areas to
     guest_survey.CATEGORY_ORDER, the note cleaned like every other model
     string. Anything else the model made up is dropped. None - a bad answer,
-    which _ask retries once - when nothing usable is left."""
+    which _ask retries once - when nothing usable is left.
+
+    With `texts` ({id: comment text}, 3.66.4) the verdict is bounded by the
+    comment's own words (guest_survey.supported_areas): an area the words
+    cannot support is dropped, a technical verdict with no area left falls
+    back to the keyword engine's areas when it calls the comment technical,
+    and is refused otherwise - whatever the model said. A small model
+    called "the staff is friendly" technical; this is what stops it."""
     if not isinstance(d, dict):
         return None
+    import guest_survey
     if areas is None:
-        import guest_survey
         areas = set(guest_survey.CATEGORY_ORDER)
     out, seen = [], set()
     for x in _as_list(d.get('comments')):
@@ -2118,10 +2219,22 @@ def validate_guest_classify(d, ids, areas=None):
             a = str(a or '').strip().lower()
             if a in areas and a not in got:
                 got.append(a)
-        # Technical, but every area it named was invented: that is what
-        # 'other_tech' is for. Without this the comment would be promoted and
-        # then show no area anywhere.
-        if tech and not got and 'other_tech' in areas:
+        if tech and texts is not None:
+            txt = texts.get(i, '')
+            sup = [a for a in guest_survey.supported_areas(txt) if a in areas]
+            got = [a for a in got if a in sup]
+            if not got:
+                # None of the model's areas fits the words: that is the
+                # strongest sign the verdict is wrong, so it is refused -
+                # unless the keyword engine itself calls the comment
+                # technical, whose areas then stand (never a guessed one).
+                kw = guest_survey.classify(txt)
+                got = [a for a in ((kw or {}).get('categories') or []) if a in areas]
+            if not got:
+                tech = False
+        elif tech and not got and 'other_tech' in areas:
+            # No texts to check against (direct callers / tests): an area
+            # the model invented still files under OTHER TECHNICAL.
             got = ['other_tech']
         out.append({'id': i, 'technical': tech, 'areas': got[:4] if tech else [],
                     'note': _clean(x.get('note'), 120) if tech else ''})
@@ -2258,12 +2371,13 @@ def _exec_guest_review(job, t0):
         if not batch:
             break
         ids = {int(c['id']) for c in batch}
+        texts = {int(c['id']): str(c.get('text') or '') for c in batch}
         seen |= ids
         try:
             verdicts, c = _ask(
                 job, [{'role': 'system', 'content': _GUEST_CLASSIFY_PROMPT},
                       {'role': 'user', 'content': _guest_classify_user(batch)}],
-                lambda d: validate_guest_classify(d, ids, areas), min(150.0, left()),
+                lambda d: validate_guest_classify(d, ids, areas, texts), min(150.0, left()),
                 step=f'Guest comments: reading {len(batch)}')
         except oc.OllamaUnavailable:
             # Nothing reached a model. Before anything was written that is a
@@ -2655,6 +2769,7 @@ def _pdf_context(res, show_assets=False):
     return {
         'title': 'Post-Show Executive Summary', 'period': fmt_range(sd, ed),
         'generated': res.get('generated_at', '').replace('T', ' '), 'model': res.get('model', ''),
+        'ran_on': res.get('ran_on', ''),
         'week': week, 'rows': rows, 'with_labor': wl, 'sev': sev, 'counts': counts,
         'labor_total': f'${labor_total:,.2f}', 'labor_hours': f'{labor_hours:,.1f}',
         'show_assets': show_assets, 'show_money': show_assets or wl,
@@ -2954,7 +3069,10 @@ def _hist_row(r):
             'what': what, 'show_id': r['show_id'], 'status': r['status'], 'partial': bool(r['partial']),
             'auto': bool(r['auto']), 'with_labor': bool(r['with_labor']),
             'by': r['by_name'] or ('Weekly e-mail' if r['auto'] else ''),
-            'server': r['claimed_by'] or '', 'model': r['model'] or '',
+            # Processed on = where the model answered (the AI node's host
+            # when it did); the app server that ran the job is kept beside it.
+            'server': r['ran_on'] or r['claimed_by'] or '', 'claimed_by': r['claimed_by'] or '',
+            'model': r['model'] or '',
             'error': r['error_code'] or '', 'message': r['message'] or '',
             'has_transcript': bool(r['has_tx']),
             'created_at': _d['ts_out'](r['created_at']),
@@ -2962,7 +3080,7 @@ def _hist_row(r):
 
 
 _HIST_SQL = ("SELECT j.id, j.kind, j.status, j.partial, j.auto, j.with_labor, j.show_id, "
-             "j.period_start, j.period_end, j.claimed_by, j.model, j.error_code, j.message, "
+             "j.period_start, j.period_end, j.claimed_by, j.ran_on, j.model, j.error_code, j.message, "
              "j.created_at::timestamptz AS created_at, j.started_at, j.finished_at, "
              "(j.transcript_json IS NOT NULL) AS has_tx, s.name AS show_name, "
              "COALESCE(NULLIF(u.display_name, ''), u.username) AS by_name "
@@ -3038,6 +3156,8 @@ def _status_view():
              'has_model': bool(st.get('has_model')), 'models': (st.get('models') or [])[:50],
              'err': st.get('err') or '', 'via_node': bool(st.get('via_node')),
              'loaded': st.get('loaded'), 'loaded_until': st.get('loaded_until') or '',
+             'ctx': dict(zip(('used', 'model_max', 'cap'), window_for(local_url()))),
+             'ctx_setting': ctx_setting(),
              'checked_ago_s': int(time.time() - st['checked']) if st.get('checked') else None}
     nd = st.get('node') or {}
     src = node_source()
@@ -3052,8 +3172,10 @@ def _status_view():
         'running': bool(nd.get('running')), 'has_model': bool(nd.get('has_model')),
         'version': nd.get('version') or '', 'err': nd.get('err') or '',
         'host': nd.get('node_host') or '', 'allowed': nd.get('allowed'),
+        'not_allowed': bool(nd.get('not_allowed')),
         'loaded': nd.get('loaded'), 'loaded_until': nd.get('loaded_until') or '',
         'loaded_vram_mb': int((nd.get('loaded_vram') or 0) // 1048576),
+        'ctx': (dict(zip(('used', 'model_max', 'cap'), window_for(_node()))) if _node() else None),
         # The SHARED settings (Settings → AI → AI node). Never the secret:
         # only whether one is saved.
         'settings': {'enabled': _setting('ai_node_enabled', '0') == '1',
