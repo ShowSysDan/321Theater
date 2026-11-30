@@ -12,7 +12,10 @@
                                 versions, archive / restore / purge
      PM.registerTab('notes')    list + rich-text editor with autosave,
                                 the 409 flow, versions, PDF / Word export
-     the file preview DRAWER    shared by Files and the Budget's sources
+     the file preview DRAWER    shared by Files and the Budget's sources;
+                                it also holds the file's comment thread
+                                (PM.makeThread({fileId}) — the Files tab's
+                                rows show its count)
 
    Rules kept throughout
    - DOM is built with createElement / textContent. The ONE exception is a
@@ -195,6 +198,7 @@
   let knownFolders = [];
   let filesChanged = null;        // set by the Files tab: refresh its list
   let budgetChanged = null;       // set by the Budget tab: refresh its lines
+  let fileCounted = null;         // set by the Files tab: one row's comment count moved
 
   /* ═══ The file preview drawer (Files tab + Budget sources) ══════════════ */
 
@@ -328,7 +332,8 @@
   }
   function purgeFile(file) {
     if (!PM.can.manage) return Promise.resolve(false);
-    return PM.confirm('Delete “' + file.title + '” and all its versions for good? It cannot be restored.', 'Delete forever').then(ok => {
+    return PM.confirm('Delete “' + file.title + '”, all its versions and its comments for good? It cannot be restored.',
+                      'Delete forever').then(ok => {
       if (!ok) return false;
       return PM.api('POST', '/files/' + file.id + '/purge').then(resp => { PM.toast('✓ Deleted for good'); return wrote(resp, true).then(() => true); },
                                                                  e => { say(e); return false; });
@@ -351,18 +356,19 @@
     drawers.forEach(fn => { try { fn(); } catch (e) { /* the drawer still works */ } });
   });
 
-  // opts: {version?: id (a budget source's pinned version)}
+  // opts: {version?: id (a budget source's pinned version),
+  //        comment?: id (a deep link into this file's thread)}
   function openFile(fid, opts) {
     opts = opts || {};
     fid = +fid;
     let alive = true, det = null, seq = 0, autoTried = false, timer = null, stopPdf = null, changed = false;
-    let contactSlot = null;
-    const d = PM.dialog({title: 'File', drawer: true, noDirtyGuard: true, onClose: () => {
+    let contactSlot = null, thread = null, commented = false, hasComposer = null;
+    const d = PM.dialog({title: 'File', drawer: true, noDirtyGuard: true, askClose: () => askClose(), onClose: () => {
       alive = false;
       clearTimeout(timer);
       if (stopPdf) stopPdf();
       drawers.delete(syncContact);
-      if (changed && filesChanged) filesChanged();
+      if ((changed || commented) && filesChanged) filesChanged();
       if (changed && budgetChanged) budgetChanged();
     }});
     d.el.classList.add('pm-fd');
@@ -370,7 +376,13 @@
     const notices = h('div', {class: 'pm-fd-notices'});
     const view = h('div', {class: 'pm-fd-view'});
     const extra = h('div', {class: 'pm-fd-extra'});
-    d.body.append(head, notices, view, extra);
+    // The thread is NOT part of draw()'s rebuild: a version switch or an
+    // extraction poll would throw away what is being typed. It is built
+    // once, on the first draw, in its own .pm-fd-extra section (the same
+    // separated block the Versions list uses).
+    const comments = h('div', {class: 'pm-fd-extra'});
+    const composerSlot = h('div');
+    d.body.append(head, notices, view, extra, comments);
     view.appendChild(h('p', {class: 'pm-fd-wait', role: 'status', text: 'Loading…'}));
     const picker = h('input', {type: 'file', hidden: true, 'aria-hidden': 'true', tabIndex: -1});
     d.body.appendChild(picker);
@@ -384,6 +396,40 @@
     function syncContact() {
       if (!alive || !contactSlot || !det || !det.email) return;
       drawContact();
+    }
+
+    // ×, Esc, a backdrop press, Close: a comment typed but not posted is
+    // never dropped silently. Nothing else in the drawer is unsaved input.
+    function askClose() {
+      if (!thread || !thread.hasDraft()) return Promise.resolve(true);
+      return PM.choose('Your comment hasn’t been posted yet.',
+        [{label: 'Keep editing', value: null}, {label: 'Discard', value: 'discard', kind: 'danger'},
+         {label: 'Post comment', value: 'post', kind: 'primary'}]).then(v => {
+        if (v === 'discard') return true;
+        if (v !== 'post') return false;
+        return thread.postDraft();
+      });
+    }
+
+    function drawComments(f) {
+      if (!thread) {
+        thread = PM.makeThread({fileId: fid, focusComment: opts.comment || null,
+          // The bundle carries no files, so this row's count is ours to keep.
+          onCount: n => { commented = true; if (fileCounted) fileCounted(fid, n); }});
+        comments.append(h('span', {class: 'pm-section-label', text: 'Comments'}), thread.el, composerSlot);
+        thread.load();
+      }
+      // An archived file keeps the comments it has, but the server refuses a
+      // new one: the box must not be there to fail on Post. (hasComposer is
+      // null the first time through, so the slot is always filled once.)
+      const live = !f.archived;
+      if (live === hasComposer) return;
+      hasComposer = live;
+      // Someone who may not comment at all keeps the composer's own reason
+      // (read-only account, archived project): the file's archive is not
+      // what is stopping them, and restoring it would not help.
+      clear(composerSlot).appendChild((live || !PM.can.comment) ? thread.composer
+        : h('p', {class: 'pm-note', text: 'This file is archived — restore it to add a comment.'}));
     }
 
     async function load(vid) {
@@ -467,6 +513,8 @@
         extra.append(h('span', {class: 'pm-section-label', text: 'Versions (' + det.versions.length + ')'}), list);
       }
 
+      drawComments(f);
+
       clear(d.footer);
       const left = h('div', {class: 'pm-foot-left'});
       if (f.archived) {
@@ -487,7 +535,8 @@
       }
       d.footer.append(
         h('a', {class: 'btn btn-ghost no-prefetch', href: fileUrl(fid, v.id, 'download'), text: 'Download'}),
-        h('button', {type: 'button', class: 'btn btn-primary', text: 'Close', onclick: () => d.close()}));
+        // ask(), not close(): an unposted comment is asked about here too.
+        h('button', {type: 'button', class: 'btn btn-primary', text: 'Close', onclick: () => d.ask()}));
     }
 
     function newVersion(file) {
@@ -1598,6 +1647,10 @@
       if ((f.used_by_lines || []).length) tags.appendChild(h('span', {class: 'pm-badge pm-badge-accent', text: 'Budget source',
         title: 'A budget line cites this file'}));
       if (c.extract_status === 'error') tags.appendChild(h('span', {class: 'pm-badge pm-badge-muted', text: 'Text not read', title: 'Search will not find this file’s text — open it to try again'}));
+      // The row grid is fixed at five columns: the count goes in `tags`,
+      // never as a new child of .pm-f-row. Same glyph as a task's.
+      if (f.comment_count) tags.appendChild(h('span', {class: 'pm-glyph', role: 'img', text: '💬 ' + f.comment_count,
+        title: plural(f.comment_count, 'comment'), 'aria-label': plural(f.comment_count, 'comment')}));
       const acts = h('span', {class: 'pm-f-acts'});
       if (archived) {
         acts.appendChild(h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Restore', data: {fk: 'fr' + f.id},
@@ -1682,6 +1735,14 @@
     });
 
     filesChanged = () => { if (pane && PM.activeTab === 'files') load(); };
+    // A comment posted or deleted in the drawer. The model only: the list is
+    // behind an open drawer, and it is reloaded from the server when that
+    // closes (filesChanged) — this just keeps the count right if something
+    // else redraws first.
+    fileCounted = (id, n) => {
+      const f = fileById(id);
+      if (f) f.comment_count = Math.max(0, (f.comment_count || 0) + n);
+    };
     onState(own => {
       if (!pane || PM.activeTab !== 'files') return;
       if (archived && !PM.can.edit) archived = false;
@@ -1692,6 +1753,8 @@
       mount,
       show(params) {
         const want = (params && params.file) || null;
+        // ?file=<id>&comment=<id> — a mention in a file's thread.
+        const comment = (params && params.comment) || null;
         load().then(async () => {
           if (!want) return;
           // Look in the lists first: a link to a file that is gone (or that
@@ -1703,7 +1766,7 @@
               there = (j.files || []).some(f => f.id === want);
             } catch (e) { there = false; }
           }
-          if (there) openFile(want); else PM.toast('That item no longer exists.', true);
+          if (there) openFile(want, {comment}); else PM.toast('That item no longer exists.', true);
         });
       },
     };

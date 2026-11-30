@@ -71,13 +71,22 @@
      PM.reviewShift(taskId)     preview dialog (old → new dates) → Apply.
                                 Nothing ever moves without it.
    UI helpers
-     PM.dialog({title, wide?, drawer?, noDirtyGuard?, onClose})
+     PM.dialog({title, wide?, drawer?, noDirtyGuard?, onClose, askClose?})
                                 -> {el, body, footer, close()}
                                 the house .modal-overlay: role=dialog,
                                 aria-modal, focus moves in, Tab is trapped,
                                 Esc closes, focus returns. Fill body/footer
-                                right after the call.
+                                right after the call. askClose() is asked
+                                before a close the user triggered and may
+                                return a Promise<bool>: that is how a dialog
+                                holding an unposted draft keeps itself open.
      PM.confirm(message, okLabel?) -> Promise<bool>
+     PM.choose(message, buttons) -> Promise<value|null>
+                                confirm() with more than two answers. Each
+                                button is {label, value, kind?: 'primary' |
+                                'danger'}; null when dismissed. Used by the
+                                unposted-draft guard in the task dialog and
+                                the file drawer.
      PM.toast(msg, isError?)
      PM.el(tag, cls?, text?)    createElement + className + textContent
      PM.clear(node)
@@ -3528,9 +3537,13 @@
       function build(focusComment) {
         feed = makeFeed({focusComment});
         couldComment = PM.can.comment;
+        // The composer goes ABOVE the list. A task thread reads oldest-first,
+        // so its composer belongs at the end — but the feed is newest-first,
+        // and leaving it there put it below every row in the project: on a
+        // real project you scrolled past a hundred entries to say anything.
         clear(pane).appendChild(h('div', {class: 'form-section pm-discussion'},
-          h('div', {class: 'form-section-body'}, feed.el),
-          feed.composer ? h('div', {class: 'pm-composer-wrap'}, feed.composer) : null));
+          feed.composer ? h('div', {class: 'pm-composer-wrap is-top'}, feed.composer) : null,
+          h('div', {class: 'form-section-body'}, feed.el)));
         feed.load();
       }
       PM.on('state', () => {

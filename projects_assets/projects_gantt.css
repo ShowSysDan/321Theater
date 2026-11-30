@@ -8,6 +8,8 @@
      marks a schedule conflict; orange = action (Add, the focus ring).
    - status is never colour alone: done carries ✓, blocked ⊘, a conflict ⚠,
      a milestone is a ◆ — and every bar says it all in its label.
+   - a group's colour (--gc) is an ACCENT and never the bar's fill: the
+     legend maps status to bar colour, so --c has to keep owning it.
    - ONE scroll box (.pm-g-scroll): the date axis sticks to its top, the
      name column to its left. Lanes use overflow: clip (not hidden), which
      keeps the sticky pieces inside them working.
@@ -32,6 +34,7 @@
 html:not(.mobile-view) .main-content:has(#pm-pane-timeline:not([hidden])) { padding-bottom: 18px; }
 
 .pm-g-toolbar { margin-bottom: 10px; }
+.pm-g-sort { max-width: 100%; }
 .pm-g-conf {
   color: var(--pm-warn-ink); font-weight: 700;
   border-color: color-mix(in srgb, var(--pm-warn) 45%, transparent);
@@ -51,6 +54,8 @@ html:not(.mobile-view) .main-content:has(#pm-pane-timeline:not([hidden])) { padd
 .pm-g-sw.pm-g-bar, .pm-g-sw.pm-g-showbar { position: static; height: 12px; padding: 0; cursor: default; border-radius: 3px; }
 .pm-g-sw.pm-g-bar.is-conflict { box-shadow: 0 0 0 2px var(--pm-warn); margin: 0 2px; }
 .pm-g-sw-ms { width: 10px; height: 10px; margin: 0 4px; transform: rotate(45deg); border-radius: 1px; background: var(--pm-st-doing); }
+.pm-g-sw.pm-g-sw-msin { position: relative; }   /* .pm-g-sw.pm-g-bar flattens it: the diamond needs an anchor */
+.pm-g-sw-msin .pm-g-dia.is-in { left: 13px; }
 .pm-g-sw-dep { position: relative; height: 0; border-radius: 0; border-top: 1.5px solid color-mix(in srgb, var(--text-dim) 80%, transparent); }
 .pm-g-sw-dep::after {
   content: ""; position: absolute; right: -1px; top: -4.5px;
@@ -223,6 +228,19 @@ html.has-inbox:not(.mobile-view) .pm-g-inner { padding: 0 78px 64px 0; }
 .pm-g-bar.is-ms.is-late .pm-g-dia { border-color: var(--pm-st-blocked); border-width: 2px; }
 .pm-g-warn-ms { position: absolute; left: 100%; top: 50%; transform: translateY(-50%); margin-left: 6px; }
 
+/* A milestone DATE inside a task's span: the same diamond, drawn on the bar
+   at that day instead of being the bar (is_milestone keeps the bar-as-diamond
+   above and wins when both are set). 11px matches MSD in projects_gantt.js,
+   which clamps the offset by half of it so a stub bar can never be overrun.
+   Solid --c with a card-coloured edge: it has to read on its own bar's tint,
+   on a pale done bar, and over the group colour's cap. */
+.pm-g-dia.is-in {
+  inset: auto; top: 50%; left: 0; width: 11px; height: 11px; margin: -5.5px 0 0 -5.5px;
+  z-index: 2; pointer-events: none;
+  background: var(--c); border: 1.5px solid var(--bg-card);
+}
+.pm-g-bar.is-done .pm-g-dia.is-in { background: color-mix(in srgb, var(--c) 70%, var(--bg-card)); }
+
 /* Drag (editors, a mouse or pen, desktop only — the JS adds .can-drag) */
 .pm-g-bar.can-drag { cursor: grab; }
 .pm-g-h { position: absolute; top: -1px; bottom: -1px; width: 8px; cursor: ew-resize; touch-action: none; }
@@ -347,6 +365,32 @@ span.pm-g-off { cursor: default; }
 .pm-g-mkrow.is-2tier .pm-g-mk.tier-1 { top: calc(var(--pm-g-row) / 2 + 1px); }
 .pm-g-mk.is-flash { animation: pm-g-flash 1.7s ease-out; }
 @media (prefers-reduced-motion: reduce) { .pm-g-mk.is-flash { animation: none; box-shadow: 0 0 0 4px var(--accent); } }
+
+/* ── Group colours ────────────────────────────────────────────────────────
+   --gc = the group's colour (its saved override, else the one the JS derives
+   from the name). It is set on the group's heading row and on every task row
+   in it. Status keeps --c and the bar's fill — so a group reads as the
+   heading's tint, a rail down the name cell and a cap on the bar's leading
+   edge, and the legend's status → colour mapping stays true. */
+.pm-g-grow.has-gc { background: color-mix(in srgb, var(--gc) 14%, transparent); }
+.pm-g-grow.has-gc .pm-g-name, .pm-g-grow.has-gc:hover .pm-g-name {
+  background: color-mix(in srgb, var(--gc) 9%, var(--bg-surface));
+  box-shadow: inset 3px 0 0 var(--gc), inset 0 -1px 0 var(--pm-line);
+}
+.pm-g-grow.has-gc .pm-g-gtoggle { color: color-mix(in srgb, var(--gc) 55%, var(--ink)); }
+.pm-g-grow.has-gc .pm-g-gtoggle:hover { color: var(--ink); }
+.pm-g-grow.has-gc .pm-g-sum { background: color-mix(in srgb, var(--gc) 55%, var(--bg-card)); }
+.pm-g-row.has-gc .pm-g-name {
+  box-shadow: inset 3px 0 0 color-mix(in srgb, var(--gc) 55%, transparent), inset 0 -1px 0 var(--pm-line);
+}
+.pm-g-row.has-gc .pm-g-bar:not(.is-ms)::before {
+  content: ""; position: absolute; left: -1px; top: -1px; bottom: -1px; width: 4px; box-sizing: border-box;
+  border-radius: 5px 0 0 5px; background: var(--gc); pointer-events: none;
+}
+/* A bar cut at the left edge of a capped chart has a dashed border there:
+   nothing to cap, and a solid block would read as the bar's real start. */
+.pm-g-row.has-gc .pm-g-bar.is-clip-l::before { display: none; }
+.pm-g-row.has-gc .pm-g-bar.is-ms .pm-g-dia { border-color: var(--gc); }
 
 /* ── Empty state ──────────────────────────────────────────────────────────── */
 .pm-g-emptybox .form-section { max-width: 720px; margin: 0 auto; }

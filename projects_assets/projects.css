@@ -466,6 +466,9 @@ html.pm-drag-on, html.pm-drag-on * { cursor: grabbing !important; }
 .pm-composer-foot .btn { flex-shrink: 0; }
 .pm-no-comment { padding: 2px 0; }
 .pm-discussion .pm-composer-wrap { border-top: 1px solid var(--pm-line); padding: 14px 16px; background: var(--bg-surface); }
+/* Above the feed (3.65.0): the border belongs on the other edge, or the
+   composer looks detached from the list it posts into. */
+.pm-discussion .pm-composer-wrap.is-top { border-top: 0; border-bottom: 1px solid var(--pm-line); }
 html.has-inbox:not(.mobile-view) .pm-discussion .pm-composer-wrap { padding-right: 78px; }   /* the floating inbox button */
 
 /* ── Contacts ─────────────────────────────────────────────────────────────── */

@@ -689,7 +689,10 @@ def _read(db, v):
 
 
 def _files_out(db, c, archived=False, fid=None):
-    """The Files list (or the one file `fid`, whatever its state)."""
+    """The Files list (or the one file `fid`, whatever its state). The
+    comment count rides inside this SELECT on purpose: the row it sits on
+    already carries `can_see_file_sql`, so the number can never be the one
+    thing that says a budget-only file is there."""
     where = ['f.project_id = %s', core.can_see_file_sql(c)]
     args = [c.pid]
     if fid is not None:
@@ -702,6 +705,7 @@ def _files_out(db, c, archived=False, fid=None):
                    (SELECT COUNT(*) FROM pm_file_versions x
                      WHERE x.file_id = f.id AND x.project_id = f.project_id
                        AND x.preview_of IS NULL) AS versions,
+                   {core.file_comment_count_sql('f.id', 'f.project_id')} AS comment_count,
                    v.id AS v_id, v.version, v.filename, v.mime_type, v.kind, v.file_size,
                    v.uploader_name, v.created_at::timestamptz AS v_at, v.extract_status,
                    (COALESCE(octet_length(v.extracted_text), 0) > 0) AS has_text,
@@ -724,7 +728,7 @@ def _files_out(db, c, archived=False, fid=None):
         item = {
             'id': r['id'], 'title': r['title'] or r['filename'] or '', 'folder': r['folder'] or '',
             'budget_only': bool(r['budget_only']), 'archived': bool(r['archived']),
-            'versions': r['versions'],
+            'versions': r['versions'], 'comment_count': r['comment_count'],
             'current': None if r['v_id'] is None else {
                 'id': r['v_id'], 'version': r['version'], 'filename': r['filename'],
                 'mime': r['mime_type'] or 'application/octet-stream', 'kind': r['kind'],
@@ -1119,10 +1123,18 @@ def _routes_files(app):
                 # in `email`; extracted_text repeats them for search).
                 body_text = str(e.get('body_text') or '')
                 text, more = body_text[:_TEXT_PREVIEW], len(body_text) > _TEXT_PREVIEW
+        # The drawer's own count (its thread fetches the comments itself).
+        # `_file()` above already refused a file this reader may not see;
+        # the join keeps `can_see_file_sql` at the site of the count anyway,
+        # so no later edit here can become the read that leaks one.
+        ncomments = db.execute(
+            f"""SELECT {core.file_comment_count_sql('f.id', 'f.project_id')} AS n FROM pm_files f
+                 WHERE f.id = %s AND f.project_id = %s AND {core.can_see_file_sql(c)}""",
+            (fid, pid)).fetchone()['n']
         out = {
             'file': {'id': f['id'], 'title': f['title'] or v['filename'], 'folder': f['folder'] or '',
                      'budget_only': bool(f['budget_only']), 'archived': f['deleted_at'] is not None,
-                     'current_version_id': f['current_version_id']},
+                     'current_version_id': f['current_version_id'], 'comment_count': ncomments},
             'version_id': v['id'],
             'versions': [{'id': r['id'], 'version': r['version'], 'filename': r['filename'],
                           'mime': r['mime_type'] or 'application/octet-stream', 'kind': r['kind'],
@@ -1262,14 +1274,20 @@ def _routes_files(app):
             "SELECT s3_key FROM pm_file_versions WHERE file_id = %s AND project_id = %s "
             "AND s3_key IS NOT NULL AND s3_key <> ''", (fid, pid)).fetchall()]
         # Version rows cascade; a budget source that cited the file keeps its
-        # row with file_id NULL (shown as "file missing").
+        # row with file_id NULL (shown as "file missing"). Its COMMENTS do
+        # not cascade — pm_comments.file_id is a plain INTEGER — so the sweep
+        # is ours to call: the thread goes with the bytes, and the unread
+        # mentions inside it go too (their link would land on nothing).
+        # Archiving leaves both alone; only this route destroys anything.
+        ncomments = core.purge_file_comments(db, pid, fid)
         db.execute('DELETE FROM pm_files WHERE id = %s AND project_id = %s', (fid, pid))
         rev = core.touch(db, pid)
         _file_activity(db, c, 'purged', fid, f['budget_only'],
                        f"permanently deleted the file {core.quote(f['title'])}")
         db.commit()
         core.s3_cleanup(keys, pid)
-        core.syslog('PM_FILE_PURGE', pid, file_id=fid)
+        core.syslog('PM_FILE_PURGE', pid, file_id=fid,
+                    **({'comments': ncomments} if ncomments else {}))
         return jsonify({'success': True, 'rev': rev, 'purged': fid})
 
     @app.route('/api/projects/<int:pid>/files/<int:fid>/v/<int:vid>/reextract', methods=['POST'],
