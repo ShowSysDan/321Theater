@@ -1159,6 +1159,17 @@
           onchange="saveAiSessions()">
       </div>
       <div id="ai-slots-msg" class="field-msg" style="display:none;margin-top:4px"></div>
+      <div class="field-group" style="margin-top:14px">
+        <label class="field-label" for="ai-num-ctx">CONTEXT WINDOW (TOKENS)</label>
+        <select id="ai-num-ctx" class="field-input" style="width:auto" onchange="saveAiNumCtx()">
+          {% for v, l in [('auto', "Auto — the model's own maximum (recommended)"), ('8192', '8,192'), ('16384', '16,384'), ('32768', '32,768'), ('65536', '65,536'), ('131072', '131,072'), ('262144', '262,144')] %}
+          <option value="{{ v }}"{% if (ai_num_ctx or 'auto') == v %} selected{% endif %}>{{ l }}</option>
+          {% endfor %}
+        </select>
+        <p class="field-hint">How much text the model reads at once. Bigger never cuts a prompt short but uses more GPU memory.
+          On the AI node it is capped by <code>NODE_MAX_CTX</code> in the node's <code>/etc/321ai-node/node.env</code> (raise it to use more);
+          on a server's own Ollama it is capped at 32,768. The node status above shows the window in use.</p>
+      </div>
       <div style="margin-top:4px">
         <span id="ai-live-status" style="font-size:11px;color:var(--text-dim)"></span>
       </div>
@@ -5698,6 +5709,15 @@ if (document.getElementById('email-log-tbody')) {
   loadEmailLog();
 }
 
+async function saveAiNumCtx() {
+  const v = document.getElementById('ai-num-ctx').value;
+  try {
+    const r = await fetch('/settings/ai', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                           body: JSON.stringify({ai_num_ctx: v})});
+    const d = await r.json();
+    if (d.success) showSaveToast('✓ Context window saved'); else alert(d.error || 'Could not save.');
+  } catch (e) { alert('Could not save.'); }
+}
 // ── AI Session Limit ──────────────────────────────────────────────────────────
 async function saveAiSessions() {
   const val = parseInt(document.getElementById('ai-max-sessions').value) || 2;
@@ -5853,6 +5873,12 @@ function aiNodeRender(d) {
     add(false, 'But the node REFUSES it: ' + n.model + ' is not in NODE_MODELS on the node (it allows: ' + (_al || []).join(', ') +
                '). Every call is turned away there and jobs run on this server\'s own Ollama instead. On the node: add ' + n.model +
                ' to NODE_MODELS in /etc/321ai-node/node.env, then sudo systemctl restart 321ai-node.');
+  }
+  if (n.has_model && n.ctx) {
+    const c = n.ctx, fmt = x => Number(x).toLocaleString();
+    add(true, 'Context window ' + fmt(c.used) + ' tokens' +
+        (c.model_max ? ' (model maximum ' + fmt(c.model_max) + ')' : ' (model maximum unknown — update the node)') +
+        (c.model_max && c.used < c.model_max && c.used >= c.cap ? ' — capped by NODE_MAX_CTX=' + fmt(c.cap) + ' on the node' : ''));
   }
   if (n.has_model) {
     if (n.loaded === null || n.loaded === undefined) add(null, 'Loaded in memory: unknown (update the node to see this).');

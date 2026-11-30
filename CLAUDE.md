@@ -659,10 +659,12 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   (`ai_module._node()`): https only, cert PINNED by SHA-256 in
   `_PinnedConnection.connect` BEFORE the request is sent, every request
   HMAC-signed (`_node_headers` ↔ `ai_node.signature`: method, path, ts
-  ±60 s, one-time nonce, body SHA-256). The node exposes only SIX routes:
-  version / tags / ps (loaded models: names, sizes, unload time) / chat /
-  pull / load (3.61.1: warm-up = an empty chat, allowed models only, takes a
-  slot, waits no longer than the caller's signed budget); rebuilds chat
+  ±60 s, one-time nonce, body SHA-256). The node exposes only SEVEN routes:
+  version / tags (+ `max_ctx`) / ps (loaded models: names, sizes, unload
+  time) / chat / pull / load (3.61.1: warm-up = an empty chat at the
+  caller's `num_ctx`, allowed models only, takes a slot, waits no longer
+  than the caller's signed budget) / show (3.66.7: ONLY the model's
+  context_length, allowed models only); rebuilds chat
   bodies from an allow-list (`clean_chat`), pulls only `NODE_MODELS`
   (always refused when empty; load follows the chat allow-list), honours `NODE_ALLOW_IPS` before TLS. App servers still claim
   jobs, build prompts and write results — the node never gets DB access or a
@@ -706,6 +708,14 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   the model(s) that REALLY answered and nulls `model_hash` when they differ
   from the stamp, and `_reusable_result` matches the job's stamped model —
   never reuse output from another model.
+- **Context window (3.66.7):** every call's `num_ctx` = `ai_module.window_for(base)`
+  — setting `ai_num_ctx` (`auto` = the model's own maximum from Ollama
+  `/api/show`, read by the probe and cached an hour; or a fixed size),
+  capped by the node's `NODE_MAX_CTX` (reported in tags) or `LOCAL_CTX_CAP`
+  (32768) on a server's own Ollama. ONE fixed window per target/model on
+  purpose — Ollama reloads a model whenever num_ctx changes — and Load now
+  warms up at the same window. Never send a per-call varying num_ctx.
+  `num_predict` caps every answer (`oc.answer_tokens`).
 - **Probe both sides:** `probe_refresh` probes this machine's Ollama AND the
   node (single-flight per process, `_PROBE_LOCK`; the failover re-probe only
   starts when none runs). Heartbeat `ai_state`: `lrun` / `lhas` = local

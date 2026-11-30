@@ -373,6 +373,40 @@ def url_source():
     return 'env' if env and oc.validate_url(env)[0] else 'settings'
 
 
+# ── context window (3.66.7) ───────────────────────────────────────────────────
+# Setting ai_num_ctx: 'auto' (default) = the model's OWN maximum context
+# length (Ollama /api/show, read by the probe), or a fixed number of tokens.
+# On the AI node it is capped by the node's NODE_MAX_CTX; on this server's
+# own Ollama (CPU, shared with the app) by LOCAL_CTX_CAP. One fixed window
+# per (target, model) on purpose: Ollama reloads a model whenever num_ctx
+# changes, so the window never varies call to call - and a warm-up (Load
+# now) uses the same one.
+CTX_CHOICES = ('auto', '8192', '16384', '32768', '65536', '131072', '262144')
+LOCAL_CTX_CAP = 32768
+_CTX_FALLBACK = 32768          # model maximum unknown (an older node / Ollama)
+
+
+def ctx_setting():
+    v = str(_setting('ai_num_ctx', 'auto') or 'auto').strip().lower()
+    return v if v in CTX_CHOICES else 'auto'
+
+
+def window_for(base, mdl=None):
+    """The num_ctx every call to `base` uses: (tokens, model_max, cap)."""
+    st = local_state()
+    is_node = oc.is_node(base)
+    side = (st.get('node') or {}) if is_node else st
+    model_max = side.get('ctx') if isinstance(side.get('ctx'), int) else None
+    cap = side.get('max_ctx') if is_node else LOCAL_CTX_CAP
+    cap = cap if isinstance(cap, int) and cap > 0 else (32768 if is_node else LOCAL_CTX_CAP)
+    want = ctx_setting()
+    n = (model_max or _CTX_FALLBACK) if want == 'auto' else int(want)
+    if model_max:
+        n = min(n, model_max)
+    n = max(2048, min(n, cap))
+    return n, model_max, cap
+
+
 def slot_limit():
     try:
         n = int(str(_setting('ai_max_sessions', '2')).strip())
@@ -947,7 +981,9 @@ def _chat(job, step, messages, **kw):
         t = time.monotonic()
         via = ' (AI node)' if oc.is_node(base) else (' (this server)' if len(targets) > 1 else '')
         try:
-            raw = oc.chat(base, m, messages, should_cancel=_canceller(job), **kw)
+            ckw = dict(kw)              # each target its own window (a failover changes it)
+            ckw.setdefault('num_ctx', window_for(base, m)[0])
+            raw = oc.chat(base, m, messages, should_cancel=_canceller(job), **ckw)
         except oc.OllamaError as e:
             _tx_add(job, step + via, messages, None, (time.monotonic() - t) * 1000, error=e.code)
             if i + 1 < len(targets) and _failover_ok(e, base):
@@ -1264,7 +1300,7 @@ def _exec_pull(job):
         # Load (warm up) the model so the first real call doesn't wait for it
         # (3.61.1). Silent until done: kept under the 6-minute recovery limit.
         _progress(job, stage=f'Loading {name} into memory on {where}', done=0, total=0)
-        oc.load(base, name, timeout=300)
+        oc.load(base, name, timeout=300, num_ctx=window_for(base, name)[0])
         _finish(job, 'done', stage='Loaded', message=f'{name} is loaded and ready on {where}.')
         _log().info(f"AI_MODEL_LOADED job={job['id']} host={HOST} target={target or 'local'} model={name}")
         probe_refresh()
@@ -3120,6 +3156,8 @@ def _status_view():
              'has_model': bool(st.get('has_model')), 'models': (st.get('models') or [])[:50],
              'err': st.get('err') or '', 'via_node': bool(st.get('via_node')),
              'loaded': st.get('loaded'), 'loaded_until': st.get('loaded_until') or '',
+             'ctx': dict(zip(('used', 'model_max', 'cap'), window_for(local_url()))),
+             'ctx_setting': ctx_setting(),
              'checked_ago_s': int(time.time() - st['checked']) if st.get('checked') else None}
     nd = st.get('node') or {}
     src = node_source()
@@ -3137,6 +3175,7 @@ def _status_view():
         'not_allowed': bool(nd.get('not_allowed')),
         'loaded': nd.get('loaded'), 'loaded_until': nd.get('loaded_until') or '',
         'loaded_vram_mb': int((nd.get('loaded_vram') or 0) // 1048576),
+        'ctx': (dict(zip(('used', 'model_max', 'cap'), window_for(_node()))) if _node() else None),
         # The SHARED settings (Settings → AI → AI node). Never the secret:
         # only whether one is saved.
         'settings': {'enabled': _setting('ai_node_enabled', '0') == '1',

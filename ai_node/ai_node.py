@@ -30,10 +30,12 @@ Security model:
   * Every request carries an HMAC-SHA256 signature over method, path,
     timestamp, nonce and the SHA-256 of the body (X-321-Node-* headers):
     ±60 s clock window, each nonce accepted once. Unsigned / wrong → 401.
-  * Only six routes, mirroring the parts of Ollama's API the app uses:
+  * Only seven routes, mirroring the parts of Ollama's API the app uses:
     GET /api/version, GET /api/tags, GET /api/ps (what is loaded),
     POST /api/chat, POST /api/pull, POST /api/load (warm up a model —
-    an empty chat, allowed models only).
+    an empty chat at the caller's num_ctx, allowed models only),
+    POST /api/show (3.66.7: ONLY the model's context length, allowed
+    models only).
     Ollama's delete / create / copy / push / generate / embed are not
     reachable. Chat bodies are rebuilt from an allow-list (roles, content,
     format json, a few clamped options); pulls only for NODE_MODELS.
@@ -61,7 +63,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
-VERSION = '1'
+VERSION = '2'      # 2 (3.66.7): /api/show, max_ctx in tags, load takes num_ctx
 SIG_WINDOW_S = 60
 NONCE_TTL_S = 2 * SIG_WINDOW_S + 10
 BODY_MAX = 2 * 1024 * 1024
@@ -411,6 +413,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     names.append({'name': n})
             obj = {'models': names[:100], 'node': {'version': VERSION,
                                                    'allowed': self.server.cfg['models'][:50],
+                                                   # the largest num_ctx this node grants (3.66.7)
+                                                   'max_ctx': self.server.cfg['max_ctx'],
                                                    # shown in Settings → AI (3.61.3)
                                                    'host': _PRINTABLE.sub('', socket.gethostname())[:64]}}
         elif self.path == '/api/ps':
@@ -439,7 +443,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self._body()                  # read first, so a refusal isn't a reset
         if body is None:
             return self._err(413, 'too_large')
-        if self.path not in ('/api/chat', '/api/pull', '/api/load'):
+        if self.path not in ('/api/chat', '/api/pull', '/api/load', '/api/show'):
             return self._err(404, 'not_found')
         if not self._auth(body):
             return self._err(401, 'unauthorized')
@@ -455,6 +459,31 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not cfg['models'] or not model_allowed(m, cfg['models']):
                 return self._err(403, 'model_not_allowed')
             return self._stream('/api/pull', {'model': m, 'stream': True}, None, 120)
+        if self.path == '/api/show':
+            # A model's own maximum context length (3.66.7) - the ONE number
+            # the app needs from Ollama's /api/show; nothing else of it
+            # (template, licence, parameters) leaves the node.
+            m = req.get('model') if isinstance(req, dict) else None
+            if not _valid_model(m):
+                return self._err(400, 'bad_model')
+            if not model_allowed(m, cfg['models']):
+                return self._err(403, 'model_not_allowed')
+            try:
+                with ollama_open(cfg, '/api/show', {'model': m}, timeout=15) as r:
+                    data = r.read(16 * 1024 * 1024 + 1)
+            except Upstream as e:
+                return self._err(e.status, e.code)
+            if len(data) > 16 * 1024 * 1024:
+                return self._err(502, 'too_large')
+            try:
+                info = (json.loads(data or b'{}') or {}).get('model_info') or {}
+            except (ValueError, AttributeError):
+                return self._err(502, 'bad_json')
+            n = 0
+            for k, v in (info.items() if isinstance(info, dict) else []):
+                if str(k).endswith('.context_length') and isinstance(v, int) and not isinstance(v, bool):
+                    n = max(n, v)
+            return self._json(200, {'context_length': n, 'max_ctx': cfg['max_ctx']})
         if self.path == '/api/load':
             # Load (warm up) a model so the first real call doesn't wait for
             # it (3.61.1). Ollama loads a model on an EMPTY chat; same model
@@ -479,8 +508,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 if left < 1:
                     return self._err(503, 'node_busy')
                 try:
-                    with ollama_open(cfg, '/api/chat', {'model': m, 'messages': [], 'stream': False},
-                                     timeout=left) as r:
+                    # Load at the window the calls will use (3.66.7): Ollama
+                    # reloads a model whenever num_ctx changes, so a warm-up
+                    # at its default size was undone by the first real call.
+                    body = {'model': m, 'messages': [], 'stream': False}
+                    nc = req.get('num_ctx')
+                    if isinstance(nc, int) and not isinstance(nc, bool):
+                        body['options'] = {'num_ctx': max(512, min(cfg['max_ctx'], nc))}
+                    with ollama_open(cfg, '/api/chat', body, timeout=left) as r:
                         r.read(65536)
                 except Upstream as e:
                     return self._err(e.status, e.code)

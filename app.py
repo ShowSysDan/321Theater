@@ -1022,7 +1022,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.66.6'
+APP_VERSION = '3.66.7'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -13991,6 +13991,7 @@ def settings():
                            pdf_email_settings=pdf_email_settings,
                            pending_regs=pending_regs,
                            ai_max_sessions=all_settings.get('ai_max_sessions', '2'),
+                           ai_num_ctx=all_settings.get('ai_num_ctx', 'auto'),
                            user=get_current_user())
 
 
@@ -17425,6 +17426,11 @@ def save_ai_settings():
         if not 1 <= n <= 10:
             return jsonify({'success': False, 'error': 'Concurrent AI sessions must be 1–10.'}), 400
         vals['ai_max_sessions'] = str(n)
+    if 'ai_num_ctx' in data:
+        v = str(data.get('ai_num_ctx') or '').strip().lower()
+        if v not in ai_module.CTX_CHOICES:
+            return jsonify({'success': False, 'error': 'Pick Auto or one of the listed window sizes.'}), 400
+        vals['ai_num_ctx'] = v
     if 'ai_system_prompt' in data:
         p = data.get('ai_system_prompt')
         if not isinstance(p, str) or len(p) > _AI_PROMPT_MAX:
