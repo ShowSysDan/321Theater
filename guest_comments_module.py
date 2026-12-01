@@ -119,6 +119,15 @@ _NOT_TECH_SQL = 'COALESCE(ai_technical, is_technical, 0) <> 1'
 # a PERSON assigned ('manual') is theirs and never touched.
 _NOT_TECH_NOTE = 'Not technical: only technical comments are filed under a show'
 
+# NON-TECHNICAL COMMENTS ARE DISCARDED (3.71.0, the owner's call: "after the
+# AI sweep, anything non technical should be discarded"). A comment the AI has
+# judged not technical (ai_technical = 0) is DELETED by
+# `discard_non_technical()`; with AI switched off the keyword verdict decides,
+# at import. `guest_comment_discards` keeps only (response_id, field_key) so
+# next week's overlapping export does not bring the answer back. Until the AI
+# has read it, a comment the keywords call non-technical is stored but out of
+# sight: every reader and admin list filters on _TECH_SQL.
+
 # The gate before a byte of the upload is parsed. guest_survey caps the parse
 # itself as well (MAX_BYTES / MAX_ROWS); this one is what a person is told.
 MAX_UPLOAD_BYTES = guest_survey.MAX_BYTES
@@ -337,7 +346,9 @@ def comments_for_show(db, show_id, technical_only=True):
     The Post Show tab passes the default — the owner's decision is that only
     TECHNICAL comments render there; the rest are imported and counted but
     never shown on a show. Hidden comments are excluded, always."""
-    tech = f' AND {_TECH_SQL}' if technical_only else ''
+    # technical_only is kept for callers; since 3.71.0 nothing non-technical
+    # is ever shown, whatever they pass.
+    tech = f' AND {_TECH_SQL}'
     rows = db.execute(
         f'SELECT {_COLS} FROM guest_comments '
         f'WHERE show_id = %s AND is_hidden = 0{tech} '
@@ -351,7 +362,7 @@ def comments_for_shows(db, show_ids, technical_only=False):
     from the dict."""
     if not show_ids:
         return {}
-    tech = f' AND {_TECH_SQL}' if technical_only else ''
+    tech = f' AND {_TECH_SQL}'          # always, since 3.71.0
     rows = db.execute(
         f'SELECT {_COLS} FROM guest_comments '
         f'WHERE show_id = ANY(%s) AND is_hidden = 0{tech} '
@@ -378,7 +389,7 @@ def counts_for_shows(db, show_ids):
                COALESCE(SUM(CASE WHEN {_TECH_SQL} AND sentiment = 'negative'
                                  THEN 1 ELSE 0 END), 0) AS technical_negative
           FROM guest_comments
-         WHERE show_id = ANY(%s) AND is_hidden = 0
+         WHERE show_id = ANY(%s) AND is_hidden = 0 AND {_TECH_SQL}
          GROUP BY show_id""", (list(out),)).fetchall()
     for r in rows:
         out[r['show_id']] = {'total': int(r['total']), 'technical': int(r['technical']),
@@ -403,10 +414,8 @@ def comments_for_report(db, show_ids=None, d_from=None, d_to=None,
     that venue, so a mapped spelling is found either way. `venue_raw` is
     stored whitespace-collapsed by `guest_survey.clean_text()`, which is what
     lets the comparison be a plain `lower()`."""
-    conds = ['is_hidden = 0']
+    conds = ['is_hidden = 0', _TECH_SQL]      # technical only, always (3.71.0)
     params = []
-    if technical_only:
-        conds.append(_TECH_SQL)
     if show_ids is not None:
         if not show_ids:
             return []
@@ -533,13 +542,16 @@ def review_batch(db, limit, *, redo=False, prompt_version=0):
     Normally the ones no model has read (`ai_at IS NULL`) plus any whose
     stored verdict came from an older prompt — a prompt change has to be
     allowed to change its mind. `redo=True` hands back everything. Hidden
-    comments are skipped: they are out of every reader, so reading them would
-    spend the run's budget on rows nobody will ever see.
+    comments are read like the rest (3.72.0), so the discard that follows
+    judges them instead of leaving them unread.
 
     A batch that is written comes back no more; a batch whose answer was
     dropped whole (unparseable, every id unknown) comes back unchanged, so
     the caller's loop must be bounded by its own budget, not by this."""
-    conds = ['is_hidden = 0']
+    # Hidden comments are read too (3.72.0): non-technical comments are
+    # deleted after this read, so a hidden one left unread would wait for
+    # ever — or, after Review again, be deleted unjudged.
+    conds = ['TRUE']
     params = []
     if not redo:
         conds.append('(ai_at IS NULL OR COALESCE(ai_prompt_version, 0) < %s)')
@@ -753,12 +765,14 @@ def review_stats(db):
                                  THEN 1 ELSE 0 END), 0) AS pending_match,
                MAX(ai_at)::timestamptz AS last_at
           FROM guest_comments WHERE is_hidden = 0""").fetchone()
+    disc = db.execute('SELECT COUNT(*) AS n FROM guest_comment_discards').fetchone()
     m = db.execute("SELECT ai_model FROM guest_comments WHERE COALESCE(ai_model, '') <> '' "
                    'ORDER BY ai_at DESC NULLS LAST, id DESC LIMIT 1').fetchone()
     return {'reviewed': int(r['reviewed']), 'promoted': int(r['promoted']),
             'demoted': int(r['demoted']), 'ai_matched': int(r['ai_matched']),
             'pending_review': int(r['pending_review']),
             'pending_match': int(r['pending_match']),
+            'discarded': int(disc['n']),
             'model': (m['ai_model'] if m else '') or '',
             'last_at': _iso(r['last_at']) or ''}
 
@@ -773,7 +787,7 @@ def ai_changes(db, limit):
     app that shows both opinions at once; everywhere else `is_technical` is
     simply the answer."""
     rows = db.execute(
-        f'SELECT {_COLS} FROM guest_comments WHERE is_hidden = 0 '
+        f'SELECT {_COLS} FROM guest_comments WHERE is_hidden = 0 AND {_TECH_SQL} '
         'AND ((ai_technical IS NOT NULL AND ai_technical <> COALESCE(is_technical, 0)) '
         "     OR (match_method = 'ai' AND show_id IS NOT NULL)) "
         'ORDER BY ai_at DESC NULLS LAST, id DESC LIMIT %s',
@@ -863,8 +877,8 @@ def notify_review_done(db, user_id, stats):
         bits.append('%d no longer technical' % n('demoted'))
     if n('matched'):
         bits.append('%d matched to a show' % n('matched'))
-    if n('unfiled'):
-        bits.append('%d non-technical taken off a show' % n('unfiled'))
+    if n('discarded'):
+        bits.append('%d non-technical discarded' % n('discarded'))
     _d['notify_users'](
         db, [user_id],
         title=('Guest comments: the AI review stopped early' if s.get('partial')
@@ -957,7 +971,12 @@ def _prepare(db, parsed):
     duplicate changes nothing, by design."""
     vmap = load_venue_map(db)
     counts = {'found': len(parsed['comments']), 'ignored': 0, 'new': 0,
-              'duplicate': 0, 'technical': 0, 'matched': 0, 'unmatched': 0}
+              'duplicate': 0, 'technical': 0, 'matched': 0, 'unmatched': 0,
+              'discarded': 0}
+    # 3.71.0: with no AI to read them, a comment the keywords call
+    # non-technical is discarded here and never stored; an answer discarded
+    # before (by the AI or so) is skipped either way.
+    hold_for_ai = _ai_will_review()
     kept = []
     for c in parsed['comments']:
         keep, venue = _mapped_venue(c['venue_raw'], vmap)
@@ -966,9 +985,16 @@ def _prepare(db, parsed):
             continue
         kept.append((c, venue))
     existing = _existing_keys(db, [c['response_id'] for c, _ in kept])
+    discarded = _discarded_keys(db, [c['response_id'] for c, _ in kept])
     cands = _candidates(db, parsed['date_from'], parsed['date_to'])
     rows, sample = [], []
     for c, venue in kept:
+        key = (c['response_id'], c['field_key'])
+        if key in discarded or (not c['is_technical'] and not hold_for_ai
+                                and key not in existing):
+            counts['discarded'] += 1
+            rows.append({'c': c, 'discard': True})
+            continue
         if c['is_technical']:
             show_id, method, note = guest_survey.choose_show(dict(c, venue_raw=venue), cands)
         else:
@@ -982,7 +1008,7 @@ def _prepare(db, parsed):
         else:
             counts['duplicate'] += 1
         rows.append({'c': c, 'show_id': show_id, 'method': method, 'note': note[:500]})
-        if len(sample) < PREVIEW_SAMPLE:
+        if len(sample) < PREVIEW_SAMPLE and c['is_technical']:
             sample.append({
                 'date': _iso(c['show_date']) or '',
                 'venue': c['venue_raw'], 'show': c['show_raw'],
@@ -1085,6 +1111,13 @@ def _import_view():
         new = dup = technical = matched = 0
         for row in prep['rows']:
             c = row['c']
+            if row.get('discard'):
+                # Never stored; remembered so the next overlapping week
+                # skips it too (only the ids — never the text).
+                db.execute('INSERT INTO guest_comment_discards (response_id, field_key) '
+                           'VALUES (%s, %s) ON CONFLICT DO NOTHING',
+                           (c['response_id'], c['field_key']))
+                continue
             got = db.execute("""
                 INSERT INTO guest_comments
                   (import_id, response_id, field_key, comment_text, venue_raw,
@@ -1115,7 +1148,8 @@ def _import_view():
                         detail=(f"{filename}: rows={parsed['rows_read']} "
                                 f'found={prep["counts"]["found"]} new={new} '
                                 f'duplicate={dup} technical={technical} '
-                                f'matched={matched} ignored={prep["counts"]["ignored"]}'))
+                                f'matched={matched} ignored={prep["counts"]["ignored"]} '
+                                f'discarded={prep["counts"]["discarded"]}'))
         db.commit()
     finally:
         db.close()
@@ -1135,7 +1169,8 @@ def _import_view():
                                'ignored': prep['counts']['ignored'],
                                'new': new, 'duplicate': dup,
                                'technical': technical, 'matched': matched,
-                               'unmatched': technical - matched}})
+                               'unmatched': technical - matched,
+                               'discarded': prep['counts']['discarded']}})
 
 
 def _import_delete_view(iid):
@@ -1224,11 +1259,13 @@ def _browse_where(src):
         if how not in _HOW:
             return None, None, 'Bad filter.'
         conds.append(_HOW[how].replace('show_id', 'gc.show_id').replace('match_method', 'gc.match_method'))
-    tech = g('technical')
-    if tech in ('1', '0'):
-        t = _TECH_SQL.replace('ai_technical', 'gc.ai_technical').replace('is_technical', 'gc.is_technical')
-        conds.append(t if tech == '1' else f'NOT ({t})')
-    elif tech:
+    # Technical only, always (3.71.0): a non-technical comment is either
+    # discarded already or waiting, out of sight, for the AI. The old
+    # `technical` filter is accepted and ignored ('0' simply finds nothing).
+    conds.append(_GC_TECH_SQL)
+    if g('technical') == '0':
+        conds.append('FALSE')
+    elif g('technical') not in ('', '1'):
         return None, None, 'Bad filter.'
     hid = g('hidden')
     if hid in ('1', '0'):
@@ -1249,6 +1286,7 @@ def _browse_where(src):
 
 
 _BROWSE_FROM = 'FROM guest_comments gc LEFT JOIN shows s ON s.id = gc.show_id'
+_GC_TECH_SQL = _TECH_SQL.replace('ai_technical', 'gc.ai_technical').replace('is_technical', 'gc.is_technical')
 
 
 def _browse_view():
@@ -1292,20 +1330,21 @@ def _browse_shows_view():
         rows = db.execute(f"""
             SELECT gc.show_id, s.name, s.status, MIN(gc.show_date) AS first_date,
                    MAX(gc.show_date) AS last_date, COUNT(*) AS total,
-                   COALESCE(SUM(CASE WHEN {_TECH_SQL.replace('ai_technical', 'gc.ai_technical').replace('is_technical', 'gc.is_technical')}
+                   COALESCE(SUM(CASE WHEN {_GC_TECH_SQL}
                                      THEN 1 ELSE 0 END), 0) AS technical,
                    COALESCE(SUM(CASE WHEN gc.is_hidden = 1 THEN 1 ELSE 0 END), 0) AS hidden,
                    COALESCE(SUM(CASE WHEN gc.match_method = 'manual' THEN 1 ELSE 0 END), 0) AS manual,
                    COALESCE(SUM(CASE WHEN gc.match_method = 'ai' THEN 1 ELSE 0 END), 0) AS ai
               FROM guest_comments gc JOIN shows s ON s.id = gc.show_id
+             WHERE {_GC_TECH_SQL}
              GROUP BY gc.show_id, s.name, s.status
              ORDER BY MAX(gc.show_date) DESC NULLS LAST, gc.show_id DESC
              LIMIT %s""", (MAX_SHOW_SUMMARY,)).fetchall()
-        other = db.execute("""
+        other = db.execute(f"""
             SELECT COALESCE(SUM(CASE WHEN show_id IS NULL THEN 1 ELSE 0 END), 0) AS unmatched,
                    COALESCE(SUM(CASE WHEN import_id IS NULL THEN 1 ELSE 0 END), 0) AS leftover,
                    COUNT(*) AS total
-              FROM guest_comments""").fetchone()
+              FROM guest_comments WHERE {_TECH_SQL}""").fetchone()
         imports = db.execute('SELECT id, filename, imported_at::timestamptz AS at '
                              'FROM guest_survey_imports ORDER BY id DESC LIMIT %s',
                              (MAX_HISTORY,)).fetchall()
@@ -1412,6 +1451,9 @@ def _reset_view():
     try:
         n = len(db.execute('DELETE FROM guest_comments RETURNING id').fetchall())
         runs = len(db.execute('DELETE FROM guest_survey_imports RETURNING id').fetchall())
+        # A clean slate means the next import is read afresh: forget which
+        # answers were discarded as non-technical too (3.71.0).
+        db.execute('DELETE FROM guest_comment_discards')
         _d['log_audit'](db, 'GUEST_COMMENT_RESET', 'guest_comment', None,
                         detail=f'comments={n} imports={runs}')
         db.commit()
@@ -1544,6 +1586,52 @@ def unfile_non_technical(db):
         f"AND {_NOT_TECH_SQL} RETURNING id", (_NOT_TECH_NOTE,)).fetchall())
 
 
+def discard_non_technical(db, ai_on=True):
+    """DELETE the comments that are not technical (3.71.0) and remember their
+    (response_id, field_key) in `guest_comment_discards`, so a later import
+    of the same week skips them. Caller commits. Returns how many went.
+
+    Always: every comment the AI has judged not technical (ai_technical = 0),
+    hidden or not, wherever it was filed — the owner wants none kept. With
+    `ai_on` False (Settings → AI or this module switched off, so no AI will
+    ever read them) the keyword verdict is final too: unread rows the
+    keywords call non-technical go as well. With AI on those wait, out of
+    sight, for the model — it reads meaning, and promotes the ones the
+    keywords miss."""
+    # Hidden rows are judged like any other: the review reads them too
+    # (review_batch), so a hidden comment the AI calls technical stays
+    # hidden — never deleted just for being hidden (3.72.0 review fix).
+    cond = 'ai_technical = 0'
+    if not ai_on:
+        cond = '(ai_technical = 0 OR (ai_technical IS NULL AND COALESCE(is_technical, 0) <> 1))'
+    gone = db.execute(f'DELETE FROM guest_comments WHERE {cond} '
+                      'RETURNING response_id, field_key').fetchall()
+    if gone:
+        db.executemany('INSERT INTO guest_comment_discards (response_id, field_key) '
+                       'VALUES (%s, %s) ON CONFLICT DO NOTHING',
+                       [(r['response_id'], r['field_key']) for r in gone])
+    return len(gone)
+
+
+def _ai_will_review():
+    """True when an AI review will read new comments: this module and
+    Settings → AI both on. Decides whether a keyword-non-technical comment is
+    held for the AI or discarded straight away."""
+    return enabled() and _ai_enabled()
+
+
+def _discarded_keys(db, response_ids):
+    """The (response_id, field_key) pairs discarded before, so an import
+    does not store them again."""
+    out = set()
+    ids = sorted({r for r in response_ids if r})
+    for i in range(0, len(ids), _EXISTS_CHUNK):
+        for r in db.execute('SELECT response_id, field_key FROM guest_comment_discards '
+                            'WHERE response_id = ANY(%s)', (ids[i:i + _EXISTS_CHUNK],)).fetchall():
+            out.add((r['response_id'], r['field_key']))
+    return out
+
+
 def refile(db):
     """Make "only technical comments sit on a show" true again after the
     verdicts changed: unfile the non-technical ones, then run the ordinary
@@ -1563,21 +1651,25 @@ def _rematch_view():
     refused = _readonly_refusal()
     if refused:
         return refused
+    ai_on = _ai_will_review()
     db = _d['get_db']()
     try:
+        discarded = discard_non_technical(db, ai_on=ai_on)
         res = refile(db)
-        if res['checked'] or res['unfiled']:
+        res['discarded'] = discarded
+        if res['checked'] or res['unfiled'] or discarded:
             _d['log_audit'](db, 'GUEST_COMMENT_REMATCH', 'guest_comment', None,
                             detail=(f"checked={res['checked']} matched={res['matched']} "
-                                    f"unfiled={res['unfiled']}"))
+                                    f"unfiled={res['unfiled']} discarded={discarded}"))
         db.commit()
     finally:
         db.close()
     _d['syslog_logger'].info(f"GUEST_COMMENT_REMATCH checked={res['checked']} "
                              f"matched={res['matched']} unfiled={res['unfiled']} "
+                             f"discarded={res['discarded']} "
                              f"by={session.get('username')}")
     return jsonify({'success': True, 'checked': res['checked'], 'matched': res['matched'],
-                    'unfiled': res['unfiled']})
+                    'unfiled': res['unfiled'], 'discarded': res['discarded']})
 
 
 def _review_view():
@@ -1724,7 +1816,7 @@ def _ai_state(db):
     Wrapped whole: the Guest Comments page has to draw when the AI side is
     unreachable or an ai_* column has not been migrated yet. The comments are
     the page; the review is an extra on top of them."""
-    ai = {'reviewed': 0, 'promoted': 0, 'demoted': 0, 'ai_matched': 0,
+    ai = {'reviewed': 0, 'promoted': 0, 'demoted': 0, 'ai_matched': 0, 'discarded': 0,
           'pending_review': 0, 'pending_match': 0, 'model': '', 'last_at': '',
           'enabled': False, 'job': None}
     try:
@@ -1767,15 +1859,18 @@ def _data_view():
     db = _d['get_db']()
     try:
         stats = db.execute(f"""
-            SELECT COUNT(*) AS total,
+            SELECT COALESCE(SUM(CASE WHEN {_TECH_SQL} THEN 1 ELSE 0 END), 0) AS total,
                    COALESCE(SUM(CASE WHEN {_TECH_SQL} AND is_hidden = 0
                                      THEN 1 ELSE 0 END), 0) AS technical,
+                   COALESCE(SUM(CASE WHEN {_NOT_TECH_SQL} THEN 1 ELSE 0 END), 0) AS pending_ai,
                    COALESCE(SUM(CASE WHEN show_id IS NOT NULL AND is_hidden = 0
+                                     AND {_TECH_SQL}
                                      THEN 1 ELSE 0 END), 0) AS matched,
                    COALESCE(SUM(CASE WHEN show_id IS NULL AND is_hidden = 0
                                      AND {_TECH_SQL}
                                      THEN 1 ELSE 0 END), 0) AS unmatched,
-                   COALESCE(SUM(CASE WHEN is_hidden = 1 THEN 1 ELSE 0 END), 0) AS hidden,
+                   COALESCE(SUM(CASE WHEN is_hidden = 1 AND {_TECH_SQL}
+                                     THEN 1 ELSE 0 END), 0) AS hidden,
                    MIN(show_date) AS first_date, MAX(show_date) AS last_date
               FROM guest_comments""").fetchone()
         unmatched = [_row_out(r) for r in db.execute(
@@ -1787,7 +1882,7 @@ def _data_view():
         # way back from a mis-click on Hide — without it the row is gone from
         # the whole app with nothing offering to bring it back.
         hidden = [_row_out(r) for r in db.execute(
-            f'SELECT {_COLS} FROM guest_comments WHERE is_hidden = 1 '
+            f'SELECT {_COLS} FROM guest_comments WHERE is_hidden = 1 AND {_TECH_SQL} '
             f'ORDER BY show_date DESC NULLS LAST, id DESC LIMIT %s',
             (MAX_HIDDEN,)).fetchall()]
         dates = [c['show_date'] for c in unmatched if c['show_date']]
@@ -1796,7 +1891,7 @@ def _data_view():
             SELECT venue_raw, COUNT(*) AS n,
                    COALESCE(SUM(CASE WHEN show_id IS NULL AND {_TECH_SQL}
                                      THEN 1 ELSE 0 END), 0) AS unmatched
-              FROM guest_comments GROUP BY venue_raw
+              FROM guest_comments WHERE {_TECH_SQL} GROUP BY venue_raw
              ORDER BY COUNT(*) DESC, venue_raw LIMIT %s""", (MAX_VENUES,)).fetchall()
         vmap = load_venue_map(db)
         venues = _d['get_distinct_venues'](db)
@@ -1836,6 +1931,7 @@ def _data_view():
         'stats': {'total': int(stats['total']), 'technical': int(stats['technical']),
                   'matched': int(stats['matched']), 'unmatched': int(stats['unmatched']),
                   'hidden': int(stats['hidden']),
+                  'pending_ai': int(stats['pending_ai']),
                   'first_date': _iso(_as_date(stats['first_date'])) or '',
                   'last_date': _iso(_as_date(stats['last_date'])) or ''},
         'unmatched': [_comment_json(c) for c in unmatched],

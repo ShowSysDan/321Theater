@@ -1022,7 +1022,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.70.0'
+APP_VERSION = '3.72.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -33444,7 +33444,10 @@ def report_guest_comments():
     if not module_enabled('guest_comments'):
         abort(404)
     d_from, d_to, venue, company = _report_filters()
-    scope = 'all' if (request.args.get('scope') or '').strip() == 'all' else 'technical'
+    # 3.71.0: technical comments only, always — non-technical ones are
+    # discarded once the AI has read them and never reported before that. An
+    # old link or saved report asking for scope=all gets the technical list.
+    scope = 'technical'
     area = (request.args.get('area') or '').strip()
     if area not in guest_survey.CATEGORY_LABELS:
         area = ''
@@ -34065,8 +34068,7 @@ def _rpt_filter_summary(db):
         if a.get('monitors'):
             out.append(f"Sensors: {len(_report_id_list('monitors'))} picked")
     if a.get('report') == 'guest':
-        out.append('Every guest comment' if a.get('scope') == 'all'
-                   else 'Technical comments only')
+        out.append('Technical comments only')
         if a.get('area') in guest_survey.CATEGORY_LABELS:
             out.append('Area: ' + guest_survey.CATEGORY_LABELS[a.get('area')])
         if a.get('sentiment') in guest_survey.SENTIMENTS:

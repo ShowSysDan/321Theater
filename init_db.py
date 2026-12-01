@@ -1533,6 +1533,18 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_guest_comments_response ON guest_comments(
 CREATE INDEX IF NOT EXISTS idx_guest_comments_show ON guest_comments(show_id);
 CREATE INDEX IF NOT EXISTS idx_guest_comments_date ON guest_comments(show_date);
 
+-- 3.71.0: the comments the AI (or, with AI off, the keyword filter) ruled
+-- NOT technical are deleted -- the owner wants no non-technical comment kept.
+-- This remembers only WHICH answer was discarded (the survey's response id
+-- and the question key -- never the text), so next week's overlapping export
+-- does not bring it back to be read again.
+CREATE TABLE IF NOT EXISTS guest_comment_discards (
+    response_id TEXT NOT NULL,
+    field_key TEXT NOT NULL,
+    discarded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (response_id, field_key)
+);
+
 -- Survey venue string (the venue_key() form — lowercased, whitespace
 -- collapsed) to the app's own venue name. is_ignored = 1 drops every comment
 -- from that venue at import time, which is how rows for things that are not

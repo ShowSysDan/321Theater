@@ -3,9 +3,10 @@
   © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
   MIT Licensed — see LICENSE for details.
 
-  Settings → Guest Comments (3.63.0). Upload the weekly Qualtrics export, see
-  what it holds before storing it, put the comments nobody could match on a
-  show by hand, and map the survey's venue spellings to the app's.
+  Settings → Guest Comments (3.63.0; tabbed layout 3.72.0). Upload the weekly
+  Qualtrics export, see what it holds before storing it, put the comments
+  nobody could match on a show by hand, and map the survey's venue spellings
+  to the app's.
 
   The AI review (3.63.0) is an ai_jobs row, not work this page does. So every
   AI thing here is a WINDOW on a job running on the server: the progress line
@@ -22,16 +23,21 @@
 
 {% block content %}
 {% from "_settings_nav.html" import settings_nav_open, settings_nav_close with context %}
+{#
+  Layout (3.72.0): a row of summary tiles, then five tabs —
+    Import        drop the file, check it, store it; the AI review card
+    Needs a show  technical comments nobody could place (+ hidden ones)
+    AI changes    what the model changed, with Undo
+    All comments  browse / delete, and the per-show summary
+    Setup         venue names, import history, start over
+  The tab is remembered per browser (localStorage `gc.tab`); ?show=<id>
+  (the show page's Manage link) opens All comments.
+#}
 <div class="page-header">
   <div>
-    <h1 class="page-title">Guest Comments{% if view_only %}<span class="rv-badge" title="This account is read-only: the data can be read and checked, nothing can be imported or changed">VIEW ONLY</span>{% endif %}</h1>
-    <p class="page-sub">
-      The weekly guest-survey export, filed under the shows the guests were at.
-      {% if module_on %}
-        <span style="font-size:10px;background:rgba(34,197,94,.12);color:var(--green);padding:2px 7px;border-radius:3px;letter-spacing:.06em">MODULE ON</span>
-      {% else %}
-        <span style="font-size:10px;background:rgba(239,68,68,.12);color:var(--red);padding:2px 7px;border-radius:3px;letter-spacing:.06em">MODULE OFF</span>
-      {% endif %}
+    <h1 class="page-title">Guest Comments{% if view_only %}<span class="rv-badge" title="This account is read-only: you can look at everything, but not import or change anything">VIEW ONLY</span>{% endif %}</h1>
+    <p class="page-sub">Technical comments from the weekly guest survey, filed under the shows they are about.
+      <span class="gc-mod {{ 'on' if module_on else 'off' }}">{{ 'MODULE ON' if module_on else 'MODULE OFF' }}</span>
     </p>
   </div>
   <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -42,249 +48,244 @@
 {{ settings_nav_open('guest_comments') }}
 
 {% if not module_on %}
-<div class="form-section" style="border-left:3px solid var(--red)">
-  <div class="form-section-body">
-    <p style="font-size:12.5px;margin:0">
-      The <strong>Guest Survey Comments</strong> module is off, so nothing shows on a show page or in Reports.
-      Map the venues and import a file here first, then turn it on in
-      <a href="{{ url_for('settings') }}#modules">Settings → Modules</a>.
-    </p>
-  </div>
+<div class="gc-note gc-note-warn">
+  <strong>The module is off</strong>, so guest comments don't show on shows or in Reports yet. You can still set up
+  venue names and import a file here, then switch it on in <a href="{{ url_for('settings') }}#modules">Settings → Modules</a>.
 </div>
 {% endif %}
 
-{# ── How it works ─────────────────────────────────────────────────────────── #}
-<div class="form-section">
-  <div class="form-section-header" style="cursor:pointer" onclick="gcToggle('gc-help')">
-    <span class="section-icon">?</span> HOW THIS WORKS
-    <span class="ml-auto text-dim" style="font-size:11px">click to expand</span>
-  </div>
-  <div class="form-section-body" id="gc-help" style="display:none;font-size:12.5px;line-height:1.55">
-    <p style="margin:0 0 8px"><strong>The file.</strong> Export the Guest Experience dashboard to CSV. The export is
-      filtered to the last 9 days, so each week overlaps the one before — that is fine: a response is stored once and
-      a second upload of the same week stores nothing and changes nothing.</p>
-    <p style="margin:0 0 8px"><strong>What is read.</strong> The venue, the show, the performance date and the
-      free-text answers. The respondent's name, e-mail, IP address and location are never read, and a phone number or
-      address a guest typed into their answer is masked before it is stored.</p>
-    <p style="margin:0 0 8px"><strong>Matching.</strong> A comment goes on the show that played that venue on that
-      date under that name. The export cuts the show name at 30 characters, so a name that is the start of a show's
-      name counts. When two shows fit, or none does, the comment is left for you below — it is never guessed.</p>
-    <p style="margin:0 0 8px"><strong>The AI second opinion.</strong> After an import, the AI (the AI node when one is set up, else this server's own model — never an outside service) reads the
-      comments the keyword filter has already judged and says whether it agrees, then tries to place the ones left
-      without a show. It writes to its own columns — the keyword answer is never overwritten — so
-      <em>Undo all AI</em> puts everything back. It runs on the server: close the tab and come back.</p>
-    <p style="margin:0"><strong>Where it lands.</strong> A show's Post Show tab lists its <em>technical</em> comments
-      (sound, acoustics, assistive listening, lighting, video, sightlines). Everything else is still stored and
-      counted: Reports → Guest Comments is the weekly report, and the AI weekly summary reads all of it. Guest
-      comments do not print on the Post-Show Notes PDF.</p>
-  </div>
+{# ── Summary tiles ── #}
+<div class="gc-tiles" id="gc-tiles">
+  <button type="button" class="gc-tile" data-go="all"><span class="gc-tile-n" id="gc-t-total">–</span><span class="gc-tile-l">Technical comments</span></button>
+  <button type="button" class="gc-tile" data-go="all"><span class="gc-tile-n" id="gc-t-matched">–</span><span class="gc-tile-l">Filed under a show</span></button>
+  <button type="button" class="gc-tile" data-go="needs" id="gc-t-needs-tile"><span class="gc-tile-n" id="gc-t-needs">–</span><span class="gc-tile-l">Need a show</span></button>
+  <button type="button" class="gc-tile" data-go="import" id="gc-t-ai-tile" hidden><span class="gc-tile-n" id="gc-t-ai">–</span><span class="gc-tile-l" id="gc-t-ai-label">Waiting for the AI</span></button>
+  <div class="gc-tile gc-tile-plain"><span class="gc-tile-n gc-tile-sm" id="gc-t-span">–</span><span class="gc-tile-l">Dates covered</span></div>
 </div>
 
-{# ── Import ───────────────────────────────────────────────────────────────── #}
-<div class="form-section">
-  <div class="form-section-header" style="flex-wrap:wrap;row-gap:6px">
-    <span class="section-icon">⇪</span> IMPORT AN EXPORT
-    <span class="text-dim ml-auto" id="gc-stats" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal"></span>
-    <div id="gc-ai-actions" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"></div>
-  </div>
-  <div class="form-section-body">
-    {# The AI strip: the progress of a running review, or what the last one did.
-       First thing in the panel on purpose — it is what an admin who walked
-       away comes back to read. Filled by drawAi(); hidden until /data says
-       there is something to say. #}
-    <div id="gc-ai-strip" hidden style="border:1px solid var(--border);border-left:3px solid var(--accent);border-radius:4px;padding:9px 12px"></div>
-    {% if view_only %}
-    <p class="rv-note"><span class="rv-badge">VIEW ONLY</span>Your account is read-only: you can read everything that was imported, but not import a file or change what is stored.</p>
-    {% else %}
-    <div id="gc-drop" class="upload-zone" style="margin-bottom:10px">
-      <span class="upload-zone-hint">Drop the .csv export here, or
-        <label class="btn btn-sm btn-ghost" for="gc-file" style="cursor:pointer;margin-left:4px">choose a file</label></span>
-      <input type="file" id="gc-file" accept=".csv,.txt,text/csv,text/plain" style="display:none">
-      <div id="gc-filename" class="text-dim" style="font-size:12px;margin-top:8px"></div>
+<details class="gc-help">
+  <summary>How this works</summary>
+  <ol>
+    <li><strong>Import</strong> the weekly Guest Experience CSV. Weeks overlap — a comment already stored is skipped,
+      so uploading the same week twice changes nothing. Names, e-mails, IP addresses and locations are never read,
+      and phone numbers or addresses typed into an answer are masked.</li>
+    <li><strong>The AI reads every comment</strong> (on the AI node, or this server's own model — never an outside
+      service). Comments that aren't about sound, lighting, video, sightlines or effects are
+      <strong>deleted</strong>; only technical ones are kept. It also places comments the name match couldn't.</li>
+    <li><strong>Each comment is filed under its show</strong> — same venue, same date, same name. When two shows fit
+      or none does, it waits under <em>Needs a show</em> for you. Nothing is guessed.</li>
+    <li><strong>Where they show up:</strong> the show's Post Show tab, Reports → Guest Comments, and the AI weekly
+      summary. They don't print on the Post-Show Notes PDF.</li>
+  </ol>
+</details>
+
+<nav class="tab-nav gc-tabs" role="tablist" aria-label="Guest comments">
+  <button type="button" class="tab-btn gc-tab" data-tab="import" role="tab">Import</button>
+  <button type="button" class="tab-btn gc-tab" data-tab="needs" role="tab">Needs a show <span class="tab-badge" id="gc-badge-needs" hidden></span></button>
+  <button type="button" class="tab-btn gc-tab" data-tab="ai" role="tab">AI changes <span class="tab-badge" id="gc-badge-ai" hidden></span></button>
+  <button type="button" class="tab-btn gc-tab" data-tab="all" role="tab">All comments</button>
+  <button type="button" class="tab-btn gc-tab" data-tab="setup" role="tab">Setup</button>
+</nav>
+
+{# ══ Import ══ #}
+<section class="gc-pane" data-pane="import">
+  <div class="form-section">
+    <div class="form-section-header"><span class="section-icon">⇪</span> IMPORT THE WEEKLY EXPORT</div>
+    <div class="form-section-body">
+      {% if view_only %}
+      <p class="rv-note"><span class="rv-badge">VIEW ONLY</span>Your account is read-only: you can look at everything, but not import a file.</p>
+      {% else %}
+      <p class="gc-lead">Drop the CSV, press <strong>Check file</strong> to see what's in it (nothing is stored yet), then <strong>Import</strong>.</p>
+      <div id="gc-drop" class="upload-zone" style="margin-bottom:10px">
+        <span class="upload-zone-hint">Drop the .csv export here, or
+          <label class="btn btn-sm btn-ghost" for="gc-file" style="cursor:pointer;margin-left:4px">choose a file</label></span>
+        <input type="file" id="gc-file" accept=".csv,.txt,text/csv,text/plain" style="display:none">
+        <div id="gc-filename" class="text-dim" style="font-size:12px;margin-top:8px"></div>
+      </div>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <button class="btn btn-ghost" type="button" id="gc-check" onclick="gcCheck()" disabled>1 · Check file</button>
+        <button class="btn btn-primary" type="button" id="gc-import" onclick="gcImport()" disabled>2 · Import</button>
+        <span id="gc-import-msg" class="text-dim" style="font-size:12px"></span>
+      </div>
+      {% endif %}
+      <div id="gc-result" style="margin-top:12px"></div>
     </div>
-    <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
-      <button class="btn btn-ghost" type="button" id="gc-check" onclick="gcCheck()" disabled>Check file</button>
-      <button class="btn btn-primary" type="button" id="gc-import" onclick="gcImport()" disabled>Import</button>
-      <span id="gc-import-msg" class="text-dim" style="font-size:12px"></span>
+  </div>
+
+  {# The AI review card: progress of a running review, or what the last one
+     did. Filled by drawAi(). #}
+  <div class="form-section" id="gc-ai-card" hidden>
+    <div class="form-section-header" style="flex-wrap:wrap;row-gap:6px">
+      <span class="section-icon">✦</span> AI REVIEW
+      <div class="ml-auto" id="gc-ai-actions" style="display:flex;gap:8px;align-items:center"></div>
     </div>
-    {% endif %}
-    <div id="gc-result" style="margin-top:12px"></div>
+    <div class="form-section-body"><div id="gc-ai-strip"></div></div>
   </div>
-</div>
+</section>
 
-{# ── What the AI changed ──────────────────────────────────────────────────── #}
-<div class="form-section" id="gc-ai-changes-section" hidden>
-  <div class="form-section-header" style="flex-wrap:wrap;row-gap:6px">
-    <span class="section-icon">✦</span> WHAT THE AI CHANGED
-    <span class="text-dim" id="gc-ai-changes-count" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal;margin-left:8px"></span>
-    <div class="ml-auto" id="gc-ai-undo-all"></div>
-  </div>
-  <div class="form-section-body">
-    <p class="text-dim" style="font-size:12px;margin:0 0 10px">
-      Where the model disagreed with the keyword filter, and the comments it put on a show. Undo is free: the
-      keyword answer was never overwritten, so undoing one simply stops reading the AI's.
-    </p>
-    <div id="gc-ai-changes"></div>
-  </div>
-</div>
-
-{# ── Unmatched ────────────────────────────────────────────────────────────── #}
-<div class="form-section">
-  <div class="form-section-header">
-    <span class="section-icon">◈</span> TECHNICAL COMMENTS WITHOUT A SHOW
-    <span class="text-dim" id="gc-unmatched-count" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal;margin-left:8px"></span>
-    {% if not view_only %}
-    <div class="ml-auto"><button class="btn btn-sm btn-ghost" type="button" onclick="gcRematch(this)">⟳ Match again</button></div>
-    {% endif %}
-  </div>
-  <div class="form-section-body">
-    <p class="text-dim" style="font-size:12px;margin:0 0 10px">
-      Only technical comments are filed under a show; the rest are kept but never placed. These technical ones
-      could not be placed on one show — the venue is spelled differently, the show was not in 321Theater that
-      week, or two shows fit. Put one on a show, or hide it if it is not worth keeping.
-      <b>Match again</b> also takes any non-technical comment the importer or the AI had placed back off its show
-      (one you assigned by hand stays).
-    </p>
-    <div id="gc-unmatched"><p class="text-dim" style="font-size:12px;margin:0">Loading…</p></div>
-  </div>
-</div>
-
-{# ── Hidden ───────────────────────────────────────────────────────────────── #}
-<div class="form-section" id="gc-hidden-section" hidden>
-  <div class="form-section-header">
-    <span class="section-icon">◈</span> HIDDEN COMMENTS
-    <span class="text-dim" id="gc-hidden-count" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal;margin-left:8px"></span>
-  </div>
-  <div class="form-section-body">
-    <p class="text-dim" style="font-size:12px;margin:0 0 10px">
-      Kept, but left out of every show, report and weekly summary. This is the only place they are listed — the way
-      back from a Hide pressed by mistake.
-    </p>
-    <div id="gc-hidden"></div>
-  </div>
-</div>
-
-{# ── Browse & delete (3.69.0) ─────────────────────────────────────────────
-   Every stored comment: what the importer filed under a show by itself, what
-   the AI placed, what a person assigned, what has no show, hidden ones and
-   leftovers from a deleted import. The filters are the server's own
-   (_browse_where) for the list, the summary AND "Delete all matching", so
-   what goes is exactly what is listed. Text only via textContent. #}
-<div class="form-section" id="gc-browse">
-  <div class="form-section-header" style="flex-wrap:wrap;row-gap:6px">
-    <span class="section-icon">☰</span> BROWSE &amp; DELETE
-    <span class="text-dim" id="gc-b-summary" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal;margin-left:8px"></span>
-  </div>
-  <div class="form-section-body">
-    <p class="text-dim" style="font-size:12px;margin:0 0 10px">
-      Everything that has been filed under a show — automatically, by the AI or by hand — and everything that has not.
-      Deleting is permanent (Hide keeps a comment out of reports instead). A deleted comment that was matched
-      automatically comes back if the same week is imported again.
-    </p>
-    <div class="gc-b-filters">
-      <label>Show<select id="gc-b-show" class="field-input"><option value="">Any show</option></select></label>
-      <label>How it got there<select id="gc-b-how" class="field-input">
-        <option value="">Any</option>
-        <option value="on_show">On a show (any way)</option>
-        <option value="auto">Matched automatically</option>
-        <option value="ai">Placed by the AI</option>
-        <option value="manual">Set by hand</option>
-        <option value="unmatched">Not on a show</option>
-      </select></label>
-      <label>Technical<select id="gc-b-tech" class="field-input">
-        <option value="">Any</option><option value="1">Technical</option><option value="0">Not technical</option>
-      </select></label>
-      <label>Hidden<select id="gc-b-hidden" class="field-input">
-        <option value="">Any</option><option value="0">Not hidden</option><option value="1">Hidden</option>
-      </select></label>
-      <label>Import<select id="gc-b-import" class="field-input">
-        <option value="">Any</option><option value="none">Left over (its import was deleted)</option>
-      </select></label>
-      <label>From<input type="date" id="gc-b-from" class="field-input"></label>
-      <label>To<input type="date" id="gc-b-to" class="field-input"></label>
-      <label class="gc-b-q">Search<input type="search" id="gc-b-q" class="field-input" maxlength="200" placeholder="Words in the comment, show or venue"></label>
-    </div>
-    <div class="gc-b-bar">
-      <span id="gc-b-count" class="text-dim" style="font-size:12px"></span>
-      <span class="ml-auto"></span>
+{# ══ Needs a show ══ #}
+<section class="gc-pane" data-pane="needs" hidden>
+  <div class="form-section">
+    <div class="form-section-header" style="flex-wrap:wrap;row-gap:6px">
+      <span class="section-icon">◈</span> NEEDS A SHOW
+      <span class="gc-count" id="gc-unmatched-count"></span>
       {% if not view_only %}
-      <button type="button" class="btn btn-sm btn-ghost" id="gc-b-del-sel" disabled>Delete selected</button>
-      <button type="button" class="btn btn-sm btn-ghost" id="gc-b-del-all" disabled style="color:var(--red)">Delete all matching</button>
+      <div class="ml-auto"><button class="btn btn-sm btn-ghost" type="button" onclick="gcRematch(this)"
+        title="Try the automatic match again — after you've mapped a venue or added the show">⟳ Match again</button></div>
       {% endif %}
     </div>
-    <div style="overflow-x:auto">
-      <table class="data-table" style="font-size:12px;min-width:860px">
-        <thead><tr>
-          {% if not view_only %}<th style="width:28px"><input type="checkbox" id="gc-b-all" aria-label="Select every comment on this page"></th>{% endif %}
-          <th>Date</th><th>Show it is on</th><th>How</th><th>Survey venue / show</th><th>Comment</th><th></th>
-        </tr></thead>
-        <tbody id="gc-b-rows"><tr><td colspan="7" class="text-dim">Loading…</td></tr></tbody>
-      </table>
+    <div class="form-section-body">
+      <p class="gc-lead">These technical comments couldn't be matched to exactly one show — usually the venue name
+        isn't mapped yet (see <a href="#" data-go="setup">Setup</a>), the show isn't in 321Theater, or two shows
+        played that day. Pick the show and press <strong>Assign</strong>, or <strong>Hide</strong> it.</p>
+      <div id="gc-unmatched"><p class="text-dim" style="font-size:12px;margin:0">Loading…</p></div>
     </div>
-    <div class="gc-b-bar" style="margin-top:8px">
-      <button type="button" class="btn btn-sm btn-secondary" id="gc-b-prev" disabled>← Newer</button>
-      <span id="gc-b-page" class="text-dim" style="font-size:12px"></span>
-      <button type="button" class="btn btn-sm btn-secondary" id="gc-b-next" disabled>Older →</button>
-    </div>
+  </div>
 
-    <h4 class="gc-b-h">By show</h4>
-    <div style="overflow-x:auto">
-      <table class="data-table" style="font-size:12px;min-width:700px">
-        <thead><tr><th>Show</th><th>Dates</th><th>Comments</th><th>Automatic</th><th>AI</th><th>By hand</th><th>Technical</th><th>Hidden</th><th></th></tr></thead>
-        <tbody id="gc-b-shows"><tr><td colspan="9" class="text-dim">Loading…</td></tr></tbody>
-      </table>
+  <details class="form-section gc-fold" id="gc-hidden-section" hidden>
+    <summary class="form-section-header"><span class="section-icon">◌</span> HIDDEN COMMENTS
+      <span class="gc-count" id="gc-hidden-count"></span></summary>
+    <div class="form-section-body">
+      <p class="gc-lead">Kept, but left out of shows, reports and the weekly summary. Unhide one you hid by mistake.</p>
+      <div id="gc-hidden"></div>
+    </div>
+  </details>
+</section>
+
+{# ══ AI changes ══ #}
+<section class="gc-pane" data-pane="ai" hidden>
+  <div class="form-section">
+    <div class="form-section-header" style="flex-wrap:wrap;row-gap:6px">
+      <span class="section-icon">✦</span> WHAT THE AI CHANGED
+      <span class="gc-count" id="gc-ai-changes-count"></span>
+      <div class="ml-auto" id="gc-ai-undo-all"></div>
+    </div>
+    <div class="form-section-body">
+      <p class="gc-lead">Comments the AI found technical when the keyword filter didn't, and comments it placed on a
+        show. <strong>Undo</strong> puts back the keyword answer. (Comments it found <em>not</em> technical are already
+        deleted, so they aren't listed.)</p>
+      <div id="gc-ai-changes-section"><div id="gc-ai-changes"></div></div>
+      <p class="text-dim" id="gc-ai-changes-empty" style="font-size:12px;margin:0">Nothing yet — the AI hasn't changed anything.</p>
     </div>
   </div>
-</div>
+</section>
 
-{% if not view_only %}
-<div class="form-section" style="border-left:3px solid var(--red)">
-  <div class="form-section-header"><span class="section-icon">⚠</span> START OVER</div>
-  <div class="form-section-body">
-    <p style="font-size:12.5px;margin:0 0 10px">
-      Deletes <strong>every</strong> guest comment — on a show or not, hidden, set by hand, AI-reviewed — and the
-      import history, so the next import starts from nothing. The venue names you mapped are kept.
-    </p>
-    <button type="button" class="btn btn-sm btn-danger" id="gc-reset">Delete all guest comments…</button>
-  </div>
-</div>
-{% endif %}
-
-{# ── Venue mapping ────────────────────────────────────────────────────────── #}
-<div class="form-section">
-  <div class="form-section-header">
-    <span class="section-icon">◇</span> VENUE NAMES
-  </div>
-  <div class="form-section-body no-pad">
-    <p class="text-dim" style="font-size:12px;margin:10px 14px">
-      The survey spells venues its own way. Point each one at the venue 321Theater knows, or set it to
-      <em>Ignore</em> so its rows (EVENT PARKING and the like) are never imported. Mapping a venue only affects the
-      next import and the next <em>Match again</em> — it never rewrites what is already stored.
-    </p>
-    <div style="overflow-x:auto">
-      <table class="data-table" style="font-size:12px;min-width:620px">
-        <thead><tr><th>Survey venue</th><th>Comments</th><th>Without a show</th><th>321Theater venue</th><th></th></tr></thead>
-        <tbody id="gc-venues"><tr><td colspan="5" class="text-dim">Loading…</td></tr></tbody>
-      </table>
+{# ══ All comments (Browse & delete) — the filters are the server's own
+   (_browse_where) for the list AND "Delete all matching", so what goes is
+   exactly what is listed. ══ #}
+<section class="gc-pane" data-pane="all" id="gc-browse" hidden>
+  <div class="form-section">
+    <div class="form-section-header" style="flex-wrap:wrap;row-gap:6px">
+      <span class="section-icon">☰</span> ALL COMMENTS
+      <span class="gc-count" id="gc-b-summary"></span>
+    </div>
+    <div class="form-section-body">
+      <div class="gc-b-filters">
+        <label class="gc-b-q">Search<input type="search" id="gc-b-q" class="field-input" maxlength="200" placeholder="Words in the comment, show or venue"></label>
+        <label>Show<select id="gc-b-show" class="field-input"><option value="">Any show</option></select></label>
+        <label>Filed<select id="gc-b-how" class="field-input">
+          <option value="">Any way</option>
+          <option value="on_show">On a show</option>
+          <option value="auto">Matched automatically</option>
+          <option value="ai">Placed by the AI</option>
+          <option value="manual">Set by hand</option>
+          <option value="unmatched">Not on a show</option>
+        </select></label>
+        <label>From<input type="date" id="gc-b-from" class="field-input"></label>
+        <label>To<input type="date" id="gc-b-to" class="field-input"></label>
+      </div>
+      <details class="gc-more-filters">
+        <summary>More filters</summary>
+        <div class="gc-b-filters">
+          <label>Hidden<select id="gc-b-hidden" class="field-input">
+            <option value="">Any</option><option value="0">Not hidden</option><option value="1">Hidden</option>
+          </select></label>
+          <label>Import<select id="gc-b-import" class="field-input">
+            <option value="">Any</option><option value="none">Left over (its import was deleted)</option>
+          </select></label>
+        </div>
+      </details>
+      <div class="gc-b-bar">
+        <span id="gc-b-count" class="text-dim" style="font-size:12px"></span>
+        <span class="ml-auto"></span>
+        {% if not view_only %}
+        <button type="button" class="btn btn-sm btn-ghost" id="gc-b-del-sel" disabled>Delete selected</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="gc-b-del-all" disabled style="color:var(--red)">Delete all matching</button>
+        {% endif %}
+      </div>
+      <div style="overflow-x:auto">
+        <table class="data-table" style="font-size:12px;min-width:820px">
+          <thead><tr>
+            {% if not view_only %}<th style="width:28px"><input type="checkbox" id="gc-b-all" aria-label="Select every comment on this page"></th>{% endif %}
+            <th>Date</th><th>Show</th><th>Filed</th><th>Survey venue / show</th><th>Comment</th><th></th>
+          </tr></thead>
+          <tbody id="gc-b-rows"><tr><td colspan="7" class="text-dim">Loading…</td></tr></tbody>
+        </table>
+      </div>
+      <div class="gc-b-bar" style="margin-top:8px">
+        <button type="button" class="btn btn-sm btn-secondary" id="gc-b-prev" disabled>← Newer</button>
+        <span id="gc-b-page" class="text-dim" style="font-size:12px"></span>
+        <button type="button" class="btn btn-sm btn-secondary" id="gc-b-next" disabled>Older →</button>
+      </div>
+      <p class="text-dim" style="font-size:11.5px;margin:6px 0 0">Deleting is permanent. To keep a comment but leave it
+        out of reports, use Hide under <em>Needs a show</em> instead.</p>
     </div>
   </div>
-</div>
 
-{# ── History ──────────────────────────────────────────────────────────────── #}
-<div class="form-section">
-  <div class="form-section-header">
-    <span class="section-icon">≡</span> IMPORT HISTORY
-  </div>
-  <div class="form-section-body no-pad">
-    <div style="overflow-x:auto">
-      <table class="data-table" style="font-size:12px;min-width:860px">
-        <thead><tr><th>When</th><th>File</th><th>Dates covered</th><th>Responses</th><th>Comments</th>
-          <th>New</th><th>Already had</th><th>Technical</th><th>On a show</th><th>By</th><th></th></tr></thead>
-        <tbody id="gc-imports"><tr><td colspan="11" class="text-dim">Loading…</td></tr></tbody>
-      </table>
+  <details class="form-section gc-fold">
+    <summary class="form-section-header"><span class="section-icon">▦</span> COMMENTS PER SHOW</summary>
+    <div class="form-section-body no-pad">
+      <div style="overflow-x:auto">
+        <table class="data-table" style="font-size:12px;min-width:640px">
+          <thead><tr><th>Show</th><th>Dates</th><th>Comments</th><th>Automatic</th><th>AI</th><th>By hand</th><th>Hidden</th><th></th></tr></thead>
+          <tbody id="gc-b-shows"><tr><td colspan="8" class="text-dim">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </details>
+</section>
+
+{# ══ Setup ══ #}
+<section class="gc-pane" data-pane="setup" hidden>
+  <div class="form-section">
+    <div class="form-section-header"><span class="section-icon">◇</span> VENUE NAMES</div>
+    <div class="form-section-body no-pad">
+      <p class="gc-lead" style="margin:10px 14px">The survey spells venues its own way. Point each one at the
+        321Theater venue, or choose <em>Ignore this venue</em> for things that aren't venues (EVENT PARKING). Applies to
+        the next import and the next <em>Match again</em>.</p>
+      <div style="overflow-x:auto">
+        <table class="data-table" style="font-size:12px;min-width:560px">
+          <thead><tr><th>Survey venue</th><th>Comments</th><th>Need a show</th><th>321Theater venue</th><th></th></tr></thead>
+          <tbody id="gc-venues"><tr><td colspan="5" class="text-dim">Loading…</td></tr></tbody>
+        </table>
+      </div>
     </div>
   </div>
-</div>
+
+  <div class="form-section">
+    <div class="form-section-header"><span class="section-icon">≡</span> IMPORT HISTORY</div>
+    <div class="form-section-body no-pad">
+      <div style="overflow-x:auto">
+        <table class="data-table" style="font-size:12px;min-width:760px">
+          <thead><tr><th>When</th><th>File</th><th>Dates covered</th><th>Responses</th><th>Comments</th>
+            <th>New</th><th>Already had</th><th>Technical</th><th>On a show</th><th>By</th><th></th></tr></thead>
+          <tbody id="gc-imports"><tr><td colspan="11" class="text-dim">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  {% if not view_only %}
+  <div class="form-section gc-danger">
+    <div class="form-section-header"><span class="section-icon">⚠</span> START OVER</div>
+    <div class="form-section-body">
+      <p class="gc-lead">Deletes <strong>every</strong> guest comment and the import history, so the next import starts
+        from nothing. Venue names are kept.</p>
+      <button type="button" class="btn btn-sm btn-danger" id="gc-reset">Delete all guest comments…</button>
+    </div>
+  </div>
+  {% endif %}
+</section>
 
 <script>
 (function () {
@@ -342,10 +343,47 @@
     return d;
   }
 
-  window.gcToggle = function (id) {
-    const n = document.getElementById(id);
-    n.style.display = n.style.display === 'none' ? '' : 'none';
-  };
+  // ── Tabs ───────────────────────────────────────────────────────────────────
+  const TABS = ['import', 'needs', 'ai', 'all', 'setup'];
+  function gcTab(name, focus) {
+    if (TABS.indexOf(name) < 0) name = 'import';
+    document.querySelectorAll('.gc-tab').forEach(b => {
+      const on = b.dataset.tab === name;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+      if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    });
+    document.querySelectorAll('.gc-pane').forEach(p => { p.hidden = p.dataset.pane !== name; });
+    try { localStorage.setItem('gc.tab', name); } catch (e) { /* private window */ }
+    if (focus) {
+      const t = document.querySelector('.gc-tabs');
+      if (t && t.getBoundingClientRect().top < 0) t.scrollIntoView({block: 'start'});
+    }
+  }
+  window.gcTab = gcTab;
+  document.querySelectorAll('.gc-tab').forEach(b => b.addEventListener('click', () => gcTab(b.dataset.tab)));
+  // Tiles and in-text links that jump to a tab.
+  document.addEventListener('click', e => {
+    const go = e.target.closest && e.target.closest('[data-go]');
+    if (!go) return;
+    e.preventDefault();
+    gcTab(go.dataset.go, true);
+  });
+  (function () {
+    // ?show=<id> (the show page's Manage link) opens All comments; otherwise
+    // the tab this browser was on last.
+    let first = 'import';
+    try { first = localStorage.getItem('gc.tab') || 'import'; } catch (e) { /* ignore */ }
+    if (/^\d{1,9}$/.test(new URLSearchParams(location.search).get('show') || '')) first = 'all';
+    gcTab(first);
+  })();
+
+  function setBadge(id, n) {
+    const b = document.getElementById(id);
+    if (!b) return;
+    b.hidden = !n;
+    b.textContent = n ? String(n) : '';
+  }
 
   // ── The file ───────────────────────────────────────────────────────────────
   function setFile(f) {
@@ -439,13 +477,13 @@
   const COUNT_LABELS = [
     ['found', 'Comments in the file'], ['new', 'New'], ['duplicate', 'Already had'],
     ['technical', 'Technical'], ['matched', 'Technical on a show'], ['unmatched', 'Technical without a show'],
-    ['ignored', 'Ignored venue'],
+    ['discarded', 'Not technical (discarded)'], ['ignored', 'Ignored venue'],
   ];
 
   function renderResult(d, imported) {
     const box = clear(document.getElementById('gc-result'));
     const head = css(el('div'), 'font-size:13px;font-weight:600;margin-bottom:6px');
-    head.textContent = imported ? 'Imported.' : 'Nothing stored yet — this is what the file holds.';
+    head.textContent = imported ? '✓ Imported.' : 'Here is what the file holds — nothing is stored until you press Import.';
     box.appendChild(head);
 
     const line = css(el('div', 'text-dim'), 'font-size:12px;margin-bottom:8px');
@@ -480,7 +518,7 @@
 
     if ((d.sample || []).length) {
       const h = css(el('div', 'text-dim'), 'font-size:11px;margin:10px 0 4px;letter-spacing:.06em');
-      h.textContent = 'FIRST ' + d.sample.length + ' COMMENTS';
+      h.textContent = 'FIRST ' + d.sample.length + ' TECHNICAL COMMENTS';
       box.appendChild(h);
       d.sample.forEach(s => box.appendChild(sampleRow(s)));
     }
@@ -622,7 +660,7 @@
     try {
       const d = await postJSON('/settings/guest-comments/rematch', {});
       toast(d.matched + ' of ' + d.checked + ' matched' +
-            (d.unfiled ? ' · ' + d.unfiled + ' non-technical taken off a show' : ''));
+            (d.discarded ? ' · ' + d.discarded + ' non-technical discarded' : ''));
       gcLoad();
     } catch (e) {
       alert(e.message);
@@ -779,18 +817,19 @@
   function drawAi(live) {
     const strip = document.getElementById('gc-ai-strip');
     const acts = document.getElementById('gc-ai-actions');
-    if (!strip || !acts) return;
+    const card = document.getElementById('gc-ai-card');
+    if (!strip || !acts || !card) return;
     clear(strip);
     clear(acts);
     const ai = (DATA && DATA.ai) || null;
-    if (!ai || (DATA && DATA.module_on === false)) { strip.hidden = true; return; }
-    strip.hidden = false;
+    if (!ai || (DATA && DATA.module_on === false)) { card.hidden = true; return; }
+    card.hidden = false;
     if (!ai.enabled) {
       // No buttons and no spinner: the keyword filter has done the whole job,
       // which is a complete answer and not a failure.
       const line = css(el('div', 'text-dim'), 'font-size:12px');
       line.appendChild(document.createTextNode(
-        'The AI review is off, so the keyword filter is the only reader. Everything else here works as it is — '));
+        'The AI review is off, so the keyword filter alone decides which comments are technical (the rest are discarded at import) — '));
       const a = el('a', null, 'turn it on in Settings → AI');
       a.href = AI_SETTINGS_URL;
       line.appendChild(a);
@@ -841,8 +880,8 @@
     const bits = [];
     if (ai.reviewed) bits.push('read ' + ai.reviewed + ' comment' + (ai.reviewed === 1 ? '' : 's'));
     if (ai.promoted) bits.push(ai.promoted + ' made technical');
-    if (ai.demoted) bits.push(ai.demoted + ' taken back');
     if (ai.ai_matched) bits.push(ai.ai_matched + ' placed on a show');
+    if (ai.discarded) bits.push(ai.discarded + ' non-technical discarded');
     const line = css(el('div'), 'font-size:12px');
     line.textContent = bits.length ? ('The AI has ' + bits.join(' · ') + '.')
                                    : 'The AI has not read any of these comments yet.';
@@ -888,9 +927,8 @@
       const n = [];
       if (r.classified) n.push(r.classified + ' read');
       if (r.promoted) n.push(r.promoted + ' made technical');
-      if (r.demoted) n.push(r.demoted + ' taken back');
+      if (r.discarded) n.push(r.discarded + ' non-technical discarded');
       if (r.matched) n.push(r.matched + ' placed on a show');
-      if (r.unfiled) n.push(r.unfiled + ' non-technical taken off a show');
       const what = n.length ? ': ' + n.join(', ') + '.'
         : ((job.partial || r.partial) ? ' before it could read anything (the AI gave no usable answer).'
                                       : ', with nothing left to change.');
@@ -944,7 +982,7 @@
   }
 
   function aiReviewButton(live) {
-    const b = el('button', 'btn btn-sm btn-ghost', 'Review with AI');
+    const b = el('button', 'btn btn-sm btn-primary', 'Review with AI');
     b.type = 'button';
     b.disabled = !!live;
     b.title = live
@@ -1074,13 +1112,15 @@
     const undo = clear(document.getElementById('gc-ai-undo-all'));
     const list = (DATA && DATA.ai_changes) || [];
     sec.hidden = !list.length;
+    document.getElementById('gc-ai-changes-empty').hidden = !!list.length;
+    setBadge('gc-badge-ai', list.length);
+    document.getElementById('gc-ai-changes-count').textContent = '';
     if (!list.length) return;
     if (!RO) undo.appendChild(aiUndoAllButton());
 
     const ai = (DATA && DATA.ai) || {};
     const parts = [];
     if (ai.promoted) parts.push(ai.promoted + ' now technical');
-    if (ai.demoted) parts.push(ai.demoted + ' no longer');
     if (ai.ai_matched) parts.push(ai.ai_matched + ' placed');
     document.getElementById('gc-ai-changes-count').textContent =
       parts.join(' · ') || (list.length + ' change' + (list.length === 1 ? '' : 's'));
@@ -1129,19 +1169,29 @@
     }
 
     const s = DATA.stats || {};
-    const span = (s.first_date && s.last_date)
-      ? ' · ' + s.first_date + ' to ' + s.last_date : '';
-    document.getElementById('gc-stats').textContent =
-      s.total + ' comment' + (s.total === 1 ? '' : 's') + ' · ' + s.technical + ' technical · ' +
-      s.matched + ' on a show · ' + s.unmatched + ' technical without one' +
-      (s.hidden ? ' · ' + s.hidden + ' hidden' : '') + span;
+    const tile = (id, v) => { const n = document.getElementById(id); if (n) n.textContent = v; };
+    tile('gc-t-total', s.technical || 0);
+    tile('gc-t-matched', s.matched || 0);
+    tile('gc-t-needs', s.unmatched || 0);
+    tile('gc-t-ai', s.pending_ai || 0);
+    // Only worth a tile while there is something waiting: with the AI on it
+    // will read them; with it off, Match again discards them.
+    const aiOn = !!(DATA.ai && DATA.ai.enabled);
+    document.getElementById('gc-t-ai-tile').hidden = !s.pending_ai;
+    document.getElementById('gc-t-ai-label').textContent = aiOn ? 'Waiting for the AI' : 'Unreviewed (Match again discards)';
+    document.getElementById('gc-t-ai-tile').dataset.go = aiOn ? 'import' : 'needs';
+    tile('gc-t-span', (s.first_date && s.last_date)
+      ? (s.first_date === s.last_date ? s.first_date : s.first_date + ' → ' + s.last_date) : 'Nothing yet');
+    document.getElementById('gc-t-needs-tile').classList.toggle('gc-tile-hot', !!s.unmatched);
+    document.getElementById('gc-t-ai-tile').classList.toggle('gc-tile-warm', !!s.pending_ai);
+    setBadge('gc-badge-needs', s.unmatched || 0);
 
     const list = DATA.unmatched || [];
     document.getElementById('gc-unmatched-count').textContent =
-      list.length ? (list.length + (DATA.unmatched_capped ? '+ shown' : ' waiting')) : 'none';
+      list.length ? (list.length + (DATA.unmatched_capped ? '+ shown' : ' waiting')) : '';
     clear(un);
     if (!list.length) {
-      un.appendChild(css(el('p', 'text-dim', 'Every comment is on a show.'), 'font-size:12px;margin:0'));
+      un.appendChild(css(el('p', 'text-dim', '✓ Every technical comment is filed under a show.'), 'font-size:12.5px;margin:0'));
     } else {
       // A week with a venue nobody has mapped yet can leave 150 comments
       // here, and drawing them all made the page 20 000 pixels tall. Show a
@@ -1166,7 +1216,7 @@
     const hbox = clear(document.getElementById('gc-hidden'));
     hsec.hidden = !hid.length;
     document.getElementById('gc-hidden-count').textContent =
-      hid.length + (DATA.hidden_capped ? '+ shown' : ' hidden');
+      hid.length + (DATA.hidden_capped ? '+' : '');
     hid.forEach(c => hbox.appendChild(hiddenRow(c)));
 
     clear(vt);
@@ -1192,7 +1242,7 @@
   const HOW = {auto: 'Automatic', ai: 'AI', manual: 'By hand', none: '', '': ''};
   const $ = id => document.getElementById(id);
   function bFilters() {
-    return {show_id: $('gc-b-show').value, how: $('gc-b-how').value, technical: $('gc-b-tech').value,
+    return {show_id: $('gc-b-show').value, how: $('gc-b-how').value,
             hidden: $('gc-b-hidden').value, import_id: $('gc-b-import').value,
             d_from: $('gc-b-from').value, d_to: $('gc-b-to').value, q: $('gc-b-q').value.trim()};
   }
@@ -1228,7 +1278,6 @@
     tr.appendChild(st);
     const how = el('td');
     how.appendChild(el('span', null, howText(c)));
-    if (c.is_technical) { how.appendChild(document.createTextNode(' ')); how.appendChild(pill('TECH', 'var(--accent)')); }
     if (c.is_hidden) { how.appendChild(document.createTextNode(' ')); how.appendChild(pill('HIDDEN')); }
     if (c.import_id == null) { how.appendChild(document.createTextNode(' ')); how.appendChild(pill('LEFT OVER')); }
     tr.appendChild(how);
@@ -1271,7 +1320,7 @@
       if (my !== B.seq) return;
       B.offset = d.offset; B.total = d.total; B.page = d.page; B.rows = d.comments || [];
       clear(body);
-      if (!B.rows.length) emptyRow(body, RO ? 6 : 7, B.total ? 'Nothing on this page.' : 'No comments match.');
+      if (!B.rows.length) emptyRow(body, RO ? 6 : 7, B.total ? 'Nothing on this page.' : 'No comments match these filters.');
       B.rows.forEach(c => body.appendChild(bRow(c)));
       const last = Math.min(B.offset + B.rows.length, B.total);
       $('gc-b-count').textContent = B.total + ' comment' + (B.total === 1 ? '' : 's') + ' match';
@@ -1289,9 +1338,9 @@
     const tb = $('gc-b-shows');
     let d;
     try { d = await getJSON('/settings/guest-comments/browse/shows'); }
-    catch (e) { clear(tb); emptyRow(tb, 9, 'Could not load.'); return; }
-    $('gc-b-summary').textContent = d.total + ' stored · ' + d.shows.length + (d.shows_capped ? '+' : '') +
-      ' show' + (d.shows.length === 1 ? '' : 's') + ' · ' + d.unmatched + ' without a show' +
+    catch (e) { clear(tb); emptyRow(tb, 8, 'Could not load.'); return; }
+    $('gc-b-summary').textContent = d.total + ' comment' + (d.total === 1 ? '' : 's') + ' · ' +
+      d.shows.length + (d.shows_capped ? '+' : '') + ' show' + (d.shows.length === 1 ? '' : 's') +
       (d.leftover ? ' · ' + d.leftover + ' left over from deleted imports' : '');
     // Show + import pickers keep their choice across a refresh.
     // ?show=<id> (the show page's Manage link) picks the show ONCE, on the
@@ -1315,7 +1364,7 @@
     d.imports.forEach(i => { const o = el('option', null, '#' + i.id + ' ' + (i.filename || '')); o.value = String(i.id); imp.appendChild(o); });
     imp.value = Array.from(imp.options).some(o => o.value === ikeep) ? ikeep : '';
     clear(tb);
-    if (!d.shows.length) { emptyRow(tb, 9, 'No comments are on a show.'); return; }
+    if (!d.shows.length) { emptyRow(tb, 8, 'No comments are on a show yet.'); return; }
     d.shows.forEach(s => {
       const tr = el('tr');
       const nm = el('td'), a = el('a', 'no-prefetch', s.name || ('Show #' + s.show_id));
@@ -1324,15 +1373,15 @@
       if (s.archived) nm.appendChild(document.createTextNode(' (archived)'));
       tr.appendChild(nm);
       tr.appendChild(el('td', null, s.first_date === s.last_date ? s.first_date : s.first_date + ' – ' + s.last_date));
-      [s.total, s.auto, s.ai, s.manual, s.technical, s.hidden].forEach(n => tr.appendChild(el('td', null, n)));
+      [s.total, s.auto, s.ai, s.manual, s.hidden].forEach(n => tr.appendChild(el('td', null, n)));
       const td = el('td'), view = el('button', 'btn btn-xs btn-ghost', 'View');
       view.type = 'button';
       view.addEventListener('click', () => {
-        ['gc-b-how', 'gc-b-tech', 'gc-b-hidden', 'gc-b-import', 'gc-b-from', 'gc-b-to', 'gc-b-q'].forEach(id => { $(id).value = ''; });
+        ['gc-b-how', 'gc-b-hidden', 'gc-b-import', 'gc-b-from', 'gc-b-to', 'gc-b-q'].forEach(id => { $(id).value = ''; });
         $('gc-b-show').value = String(s.show_id);
         B.sel.clear();
         bLoad(0);
-        $('gc-browse').scrollIntoView({block: 'start'});
+        gcTab('all', true);
       });
       td.appendChild(view);
       tr.appendChild(td);
@@ -1341,7 +1390,7 @@
   }
   function bRefreshAll() { bLoad(B.offset); bShows(); gcLoad(); }
   let bTimer = null;
-  ['gc-b-show', 'gc-b-how', 'gc-b-tech', 'gc-b-hidden', 'gc-b-import', 'gc-b-from', 'gc-b-to'].forEach(id =>
+  ['gc-b-show', 'gc-b-how', 'gc-b-hidden', 'gc-b-import', 'gc-b-from', 'gc-b-to'].forEach(id =>
     $(id).addEventListener('change', () => { B.sel.clear(); bLoad(0); }));
   $('gc-b-q').addEventListener('input', () => { clearTimeout(bTimer); bTimer = setTimeout(() => { B.sel.clear(); bLoad(0); }, 300); });
   $('gc-b-prev').addEventListener('click', () => bLoad(Math.max(0, B.offset - B.page)));
@@ -1393,14 +1442,63 @@
 })();
 </script>
 <style>
+.gc-mod { font-size: 10px; padding: 2px 7px; border-radius: 3px; letter-spacing: .06em; margin-left: 6px; white-space: nowrap; }
+.gc-mod.on { background: rgba(34,197,94,.12); color: var(--green); }
+.gc-mod.off { background: rgba(239,68,68,.12); color: var(--red); }
+.gc-note { border: 1px solid var(--border); border-left: 3px solid var(--accent); border-radius: 6px; padding: 10px 14px; font-size: 12.5px; margin-bottom: 14px; background: var(--bg-card); }
+.gc-note-warn { border-left-color: var(--red); }
+.gc-lead { font-size: 12.5px; color: var(--text-dim); margin: 0 0 12px; line-height: 1.5; }
+.gc-count { font-size: 11px; font-weight: 400; text-transform: none; letter-spacing: normal; color: var(--text-dim); margin-left: 8px; }
+
+/* Summary tiles */
+.gc-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin-bottom: 14px; }
+.gc-tile[hidden] { display: none; }
+.gc-tile { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; cursor: pointer;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; color: var(--text);
+  font-family: inherit; transition: border-color .15s; min-width: 0; }
+.gc-tile:hover { border-color: var(--accent); }
+.gc-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.gc-tile-plain { cursor: default; }
+.gc-tile-plain:hover { border-color: var(--border); }
+.gc-tile-n { font-size: 22px; font-weight: 600; line-height: 1.1; font-family: var(--font-mono); }
+.gc-tile-sm { font-size: 12.5px; padding-top: 4px; line-height: 1.35; overflow-wrap: anywhere; }
+.gc-tile-l { font-size: 11px; letter-spacing: .04em; color: var(--text-dim); }
+.gc-tile-hot { border-left: 3px solid var(--orange-text, var(--accent)); }
+.gc-tile-hot .gc-tile-n { color: var(--orange-text, var(--accent)); }
+.gc-tile-warm { border-left: 3px solid var(--accent); }
+
+/* Help */
+.gc-help { border: 1px solid var(--border); border-radius: 6px; padding: 8px 14px; margin-bottom: 14px; font-size: 12.5px; background: var(--bg-card); }
+.gc-help summary { cursor: pointer; color: var(--text-dim); font-size: 12px; }
+.gc-help ol { margin: 8px 0 2px; padding-left: 20px; line-height: 1.55; }
+.gc-help li { margin-bottom: 5px; }
+
+/* Tabs + folds */
+.gc-tabs { margin-bottom: 14px; }
+.gc-pane[hidden] { display: none; }
+details.gc-fold > summary { cursor: pointer; list-style: none; }
+details.gc-fold > summary::-webkit-details-marker { display: none; }
+details.gc-fold > summary::after { content: '▸'; margin-left: auto; color: var(--text-dim); }
+details.gc-fold[open] > summary::after { content: '▾'; }
+.gc-danger { border-left: 3px solid var(--red); }
+.gc-danger .btn { width: auto; display: inline-flex; }
+.gc-more-filters { margin: -2px 0 10px; font-size: 12px; }
+.gc-more-filters summary { cursor: pointer; color: var(--text-dim); margin-bottom: 8px; }
+
+/* All comments */
 .gc-b-filters { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 10px; }
 .gc-b-filters label { display: flex; flex-direction: column; gap: 3px; font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim); }
 .gc-b-filters .field-input { width: auto; min-width: 120px; padding-top: 5px; padding-bottom: 5px; font-size: 12.5px; text-transform: none; letter-spacing: normal; }
 .gc-b-filters #gc-b-show { max-width: 280px; }
-.gc-b-filters .gc-b-q { flex: 1 1 240px; }
+.gc-b-filters .gc-b-q { flex: 1 1 180px; }
+.gc-b-filters #gc-b-show { max-width: 240px; }
 .gc-b-filters .gc-b-q .field-input { width: 100%; }
 .gc-b-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
-.gc-b-h { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); margin: 18px 0 6px; }
+
+html.mobile-view .gc-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+html.mobile-view .gc-tile-plain { grid-column: 1 / -1; }
+html.mobile-view .gc-tabs { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+html.mobile-view .gc-tabs .tab-btn { white-space: nowrap; padding: 8px 12px; flex: 0 0 auto; }
 html.mobile-view .gc-b-filters label { flex: 1 1 45%; }
 html.mobile-view .gc-b-filters .field-input { min-width: 0; width: 100%; max-width: none; }
 </style>
