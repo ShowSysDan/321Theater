@@ -73,7 +73,21 @@ SANDBOX RULES (mirrors spot_module / security_module):
 
 Syslog: GUEST_SURVEY_IMPORT, GUEST_SURVEY_IMPORT_DELETE, GUEST_COMMENT_ASSIGN,
 GUEST_COMMENT_HIDE, GUEST_COMMENT_REMATCH, GUEST_VENUE_MAP,
-GUEST_COMMENT_AI_REVIEW, GUEST_COMMENT_AI_CLEAR.
+GUEST_COMMENT_AI_REVIEW, GUEST_COMMENT_AI_CLEAR, GUEST_COMMENT_DELETE,
+GUEST_COMMENT_RESET.
+
+BROWSE & DELETE (3.69.0)
+Settings → Guest Comments → Browse & delete is the one place that lists
+EVERY stored comment — what the importer filed under a show by itself
+('auto'), what the AI placed ('ai'), what a person assigned ('manual'), what
+has no show, hidden ones, and leftovers whose import row is gone (import_id
+NULL: a deleted import keeps hand-assigned and hidden comments, and nothing
+else could reach them afterwards). `_browse_where()` is THE filter, shared
+by the list, the per-show summary and delete-matching, so what is deleted is
+exactly what was listed. Deleting is PERMANENT (unlike Hide), admin-only,
+refused for read-only accounts, and logs counts only — never comment text,
+never the search words. Start over (`/reset`, typed DELETE) removes every
+comment and the import history; the venue map is configuration and stays.
 """
 
 import json
@@ -106,7 +120,11 @@ MAX_SHOWS = 500          # shows offered in the assign picker
 MAX_VENUES = 200         # survey venue strings listed in the mapping panel
 MAX_HISTORY = 50         # import runs listed
 MAX_REMATCH = 5000       # comments one Re-match pass reconsiders
-MAX_IDS = 500            # ids one hide/unhide call may carry
+MAX_IDS = 500            # ids one hide/unhide/delete call may carry
+BROWSE_PAGE = 100        # comments per page of Browse & delete (3.69.0)
+MAX_BROWSE_OFFSET = 100000
+MAX_SHOW_SUMMARY = 500   # shows listed in Browse & delete's "By show"
+MAX_Q = 200              # characters of a Browse search
 MAX_AI_CHANGES = 100     # rows in the page's "What the AI changed" panel
 MAX_AI_MATCH = 300       # unmatched comments one AI match pass considers
 AI_NOTE_MAX = 200        # the model's one line of reasoning, as stored
@@ -1101,7 +1119,8 @@ def _import_delete_view(iid):
     """Undo a wrong file: drop the comments it brought in that nobody has
     assigned by hand, then the import row itself. A hand-assigned comment is
     KEPT — the response is real, only the run was wrong — and the answer says
-    how many stayed."""
+    how many stayed. With {everything: true} (3.69.0) the hand-assigned and
+    hidden ones go too: a clean slate."""
     refused = _readonly_refusal()
     if refused:
         return refused
@@ -1113,9 +1132,10 @@ def _import_delete_view(iid):
         # Hidden rows stay for the same reason hand-assigned ones do: both are
         # a person's decision about that comment. Dropping a hidden one would
         # bring it back, visible, on the next import of the same week.
+        everything = _body().get('everything') is True
+        keep = '' if everything else "AND COALESCE(match_method, '') <> 'manual' AND is_hidden = 0 "
         deleted = len(db.execute(
-            "DELETE FROM guest_comments WHERE import_id = %s "
-            "AND COALESCE(match_method, '') <> 'manual' AND is_hidden = 0 "
+            f"DELETE FROM guest_comments WHERE import_id = %s {keep}"
             "RETURNING id", (iid,)).fetchall())
         kept = db.execute('SELECT COUNT(*) AS n FROM guest_comments WHERE import_id = %s',
                           (iid,)).fetchone()['n']
@@ -1123,13 +1143,260 @@ def _import_delete_view(iid):
         # they keep their text and their show, they just lose the run.
         db.execute('DELETE FROM guest_survey_imports WHERE id = %s', (iid,))
         _d['log_audit'](db, 'GUEST_SURVEY_IMPORT_DELETE', 'guest_survey_import', iid,
-                        detail=f'deleted={deleted} kept={kept}')
+                        detail=f'deleted={deleted} kept={kept} everything={int(everything)}')
         db.commit()
     finally:
         db.close()
     _d['syslog_logger'].info(f'GUEST_SURVEY_IMPORT_DELETE id={iid} deleted={deleted} '
                              f"kept={kept} by={session.get('username')}")
     return jsonify({'success': True, 'deleted': deleted, 'kept': kept})
+
+
+# ─── Routes: browse & delete (3.69.0) ─────────────────────────────────────────
+
+_HOW = {
+    # how a comment got where it is — match_method as written by the importer
+    # ('auto' / 'none' / ''), the AI pass ('ai') and a person ('manual').
+    'auto': "show_id IS NOT NULL AND COALESCE(match_method, '') NOT IN ('manual', 'ai')",
+    'ai': "show_id IS NOT NULL AND match_method = 'ai'",
+    'manual': "match_method = 'manual'",
+    'on_show': 'show_id IS NOT NULL',
+    'unmatched': 'show_id IS NULL',
+}
+
+
+def _like(q):
+    """`q` as a LIKE pattern matching it anywhere, its own % _ \\ escaped."""
+    return '%' + q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+
+
+def _browse_where(src):
+    """(sql, params, error) for the Browse filters in `src` (request.args or a
+    JSON body — any mapping). Every key is optional; an empty value is no
+    filter. Column names are qualified `gc.` (the list joins shows)."""
+    conds, params = [], []
+    g = lambda k: str(src.get(k) if src.get(k) is not None else '').strip()
+    q = g('q')
+    if len(q) > MAX_Q:
+        return None, None, f'Search for at most {MAX_Q} characters.'
+    if q:
+        conds.append("(gc.comment_text ILIKE %s ESCAPE '\\' OR gc.show_raw ILIKE %s ESCAPE '\\' "
+                     "OR gc.venue_raw ILIKE %s ESCAPE '\\' OR s.name ILIKE %s ESCAPE '\\')")
+        params += [_like(q)] * 4
+    if g('show_id'):
+        sid = _int(g('show_id'))
+        if sid is None:
+            return None, None, 'Bad show.'
+        conds.append('gc.show_id = %s')
+        params.append(sid)
+    for key, op in (('d_from', '>='), ('d_to', '<=')):
+        if g(key):
+            d = _as_date(g(key))
+            if d is None:
+                return None, None, 'Dates are YYYY-MM-DD.'
+            conds.append(f'gc.show_date {op} %s')
+            params.append(d)
+    how = g('how')
+    if how:
+        if how not in _HOW:
+            return None, None, 'Bad filter.'
+        conds.append(_HOW[how].replace('show_id', 'gc.show_id').replace('match_method', 'gc.match_method'))
+    tech = g('technical')
+    if tech in ('1', '0'):
+        t = _TECH_SQL.replace('ai_technical', 'gc.ai_technical').replace('is_technical', 'gc.is_technical')
+        conds.append(t if tech == '1' else f'NOT ({t})')
+    elif tech:
+        return None, None, 'Bad filter.'
+    hid = g('hidden')
+    if hid in ('1', '0'):
+        conds.append('gc.is_hidden = %s')
+        params.append(int(hid))
+    elif hid:
+        return None, None, 'Bad filter.'
+    imp = g('import_id')
+    if imp == 'none':
+        conds.append('gc.import_id IS NULL')
+    elif imp:
+        iid = _int(imp)
+        if iid is None:
+            return None, None, 'Bad import.'
+        conds.append('gc.import_id = %s')
+        params.append(iid)
+    return (' AND '.join(conds) or 'TRUE'), params, None
+
+
+_BROWSE_FROM = 'FROM guest_comments gc LEFT JOIN shows s ON s.id = gc.show_id'
+
+
+def _browse_view():
+    """One page of Browse & delete: the comments matching the filters, newest
+    show date first, with their show's name, and the total that matches."""
+    where, params, err = _browse_where(request.args)
+    if err:
+        return jsonify({'success': False, 'error': err}), 400
+    offset = _int(request.args.get('offset')) or 0
+    if not 0 <= offset <= MAX_BROWSE_OFFSET:
+        return jsonify({'success': False, 'error': 'Bad page.'}), 400
+    cols = ', '.join('gc.' + c.strip() for c in _COLS.split(','))
+    db = _d['get_db']()
+    try:
+        total = db.execute(f'SELECT COUNT(*) AS n {_BROWSE_FROM} WHERE {where}',
+                           tuple(params)).fetchone()['n']
+        rows = db.execute(
+            f'SELECT {cols}, gc.import_id, s.name AS show_name, s.status AS show_status '
+            f'{_BROWSE_FROM} WHERE {where} '
+            f'ORDER BY gc.show_date DESC NULLS LAST, gc.id DESC LIMIT %s OFFSET %s',
+            tuple(params) + (BROWSE_PAGE, offset)).fetchall()
+    finally:
+        db.close()
+    out = []
+    for r in rows:
+        c = _comment_json(_row_out(r))
+        c['import_id'] = r['import_id']
+        c['show_name'] = r['show_name'] or ''
+        c['show_archived'] = (r['show_status'] or '') == 'archived'
+        out.append(c)
+    return jsonify({'success': True, 'total': int(total), 'offset': offset,
+                    'page': BROWSE_PAGE, 'comments': out})
+
+
+def _browse_shows_view():
+    """"By show": every show that has guest comments filed under it, with how
+    they got there, newest first — plus the counts for comments with no show
+    and for leftovers whose import is gone."""
+    db = _d['get_db']()
+    try:
+        rows = db.execute(f"""
+            SELECT gc.show_id, s.name, s.status, MIN(gc.show_date) AS first_date,
+                   MAX(gc.show_date) AS last_date, COUNT(*) AS total,
+                   COALESCE(SUM(CASE WHEN {_TECH_SQL.replace('ai_technical', 'gc.ai_technical').replace('is_technical', 'gc.is_technical')}
+                                     THEN 1 ELSE 0 END), 0) AS technical,
+                   COALESCE(SUM(CASE WHEN gc.is_hidden = 1 THEN 1 ELSE 0 END), 0) AS hidden,
+                   COALESCE(SUM(CASE WHEN gc.match_method = 'manual' THEN 1 ELSE 0 END), 0) AS manual,
+                   COALESCE(SUM(CASE WHEN gc.match_method = 'ai' THEN 1 ELSE 0 END), 0) AS ai
+              FROM guest_comments gc JOIN shows s ON s.id = gc.show_id
+             GROUP BY gc.show_id, s.name, s.status
+             ORDER BY MAX(gc.show_date) DESC NULLS LAST, gc.show_id DESC
+             LIMIT %s""", (MAX_SHOW_SUMMARY,)).fetchall()
+        other = db.execute("""
+            SELECT COALESCE(SUM(CASE WHEN show_id IS NULL THEN 1 ELSE 0 END), 0) AS unmatched,
+                   COALESCE(SUM(CASE WHEN import_id IS NULL THEN 1 ELSE 0 END), 0) AS leftover,
+                   COUNT(*) AS total
+              FROM guest_comments""").fetchone()
+        imports = db.execute('SELECT id, filename, imported_at::timestamptz AS at '
+                             'FROM guest_survey_imports ORDER BY id DESC LIMIT %s',
+                             (MAX_HISTORY,)).fetchall()
+    finally:
+        db.close()
+    return jsonify({'success': True, 'shows': [{
+        'show_id': r['show_id'], 'name': r['name'] or '', 'archived': (r['status'] or '') == 'archived',
+        'first_date': _iso(_as_date(r['first_date'])) or '', 'last_date': _iso(_as_date(r['last_date'])) or '',
+        'total': int(r['total']), 'technical': int(r['technical']), 'hidden': int(r['hidden']),
+        'manual': int(r['manual']), 'ai': int(r['ai']),
+        'auto': int(r['total']) - int(r['manual']) - int(r['ai'])} for r in rows],
+        'shows_capped': len(rows) >= MAX_SHOW_SUMMARY,
+        'unmatched': int(other['unmatched']), 'leftover': int(other['leftover']),
+        'total': int(other['total']),
+        'imports': [{'id': r['id'], 'filename': r['filename'] or '', 'imported_at': _iso(r['at'])}
+                    for r in imports]})
+
+
+def _filter_keys(src):
+    """Which filters were set — the NAMES only, for the audit line (a search
+    word could be a guest's words; it never goes to the log)."""
+    return ','.join(k for k in ('q', 'show_id', 'd_from', 'd_to', 'how', 'technical',
+                                'hidden', 'import_id') if str(src.get(k) or '').strip()) or 'none'
+
+
+def _delete_view():
+    """Delete comments for good: {ids: [...]} (≤ MAX_IDS). Unlike Hide there
+    is no way back — the next import of the same week would bring an
+    automatically matched one back as new, which is the point for a clean
+    slate."""
+    refused = _readonly_refusal()
+    if refused:
+        return refused
+    raw = _body().get('ids')
+    if not isinstance(raw, list) or not raw:
+        return jsonify({'success': False, 'error': 'Which comments?'}), 400
+    if len(raw) > MAX_IDS:
+        return jsonify({'success': False, 'error': f'At most {MAX_IDS} comments at a time.'}), 400
+    ids = sorted({i for i in (_int(x) for x in raw) if i is not None})
+    if not ids:
+        return jsonify({'success': False, 'error': 'Which comments?'}), 400
+    db = _d['get_db']()
+    try:
+        n = len(db.execute('DELETE FROM guest_comments WHERE id = ANY(%s) RETURNING id',
+                           (ids,)).fetchall())
+        if n:
+            _d['log_audit'](db, 'GUEST_COMMENT_DELETE', 'guest_comment', None,
+                            detail=f'count={n} by=selection')
+        db.commit()
+    finally:
+        db.close()
+    _d['syslog_logger'].info(f"GUEST_COMMENT_DELETE count={n} by_selection=1 by={session.get('username')}")
+    return jsonify({'success': True, 'deleted': n})
+
+
+def _delete_matching_view():
+    """Delete EVERY comment matching the Browse filters in the body. The body
+    carries `expected` — the count the person was shown — and the delete
+    happens only if the same filters still match exactly that many rows
+    (409 with the new count otherwise), so an import landing in between can
+    never widen what goes."""
+    refused = _readonly_refusal()
+    if refused:
+        return refused
+    body = _body()
+    where, params, err = _browse_where(body)
+    if err:
+        return jsonify({'success': False, 'error': err}), 400
+    expected = _int(body.get('expected'))
+    if expected is None or expected < 1:
+        return jsonify({'success': False, 'error': 'Nothing to delete.'}), 400
+    db = _d['get_db']()
+    try:
+        ids = [r['id'] for r in db.execute(
+            f'SELECT gc.id {_BROWSE_FROM} WHERE {where} FOR UPDATE OF gc',
+            tuple(params)).fetchall()]
+        if len(ids) != expected:
+            db.rollback()
+            return jsonify({'success': False, 'count': len(ids),
+                            'error': f'That now matches {len(ids)} comment'
+                                     f"{'' if len(ids) == 1 else 's'}, not {expected} — "
+                                     'look again before deleting.'}), 409
+        n = len(db.execute('DELETE FROM guest_comments WHERE id = ANY(%s) RETURNING id',
+                           (ids,)).fetchall())
+        _d['log_audit'](db, 'GUEST_COMMENT_DELETE', 'guest_comment', None,
+                        detail=f'count={n} by=filter filters={_filter_keys(body)}')
+        db.commit()
+    finally:
+        db.close()
+    _d['syslog_logger'].info(f"GUEST_COMMENT_DELETE count={n} filters={_filter_keys(body)} "
+                             f"by={session.get('username')}")
+    return jsonify({'success': True, 'deleted': n})
+
+
+def _reset_view():
+    """Start over: every guest comment and the whole import history go; the
+    venue map (configuration) stays. Needs {confirm: 'DELETE'}."""
+    refused = _readonly_refusal()
+    if refused:
+        return refused
+    if _body().get('confirm') != 'DELETE':
+        return jsonify({'success': False, 'error': 'Type DELETE to confirm.'}), 400
+    db = _d['get_db']()
+    try:
+        n = len(db.execute('DELETE FROM guest_comments RETURNING id').fetchall())
+        runs = len(db.execute('DELETE FROM guest_survey_imports RETURNING id').fetchall())
+        _d['log_audit'](db, 'GUEST_COMMENT_RESET', 'guest_comment', None,
+                        detail=f'comments={n} imports={runs}')
+        db.commit()
+    finally:
+        db.close()
+    _d['syslog_logger'].info(f"GUEST_COMMENT_RESET comments={n} imports={runs} "
+                             f"by={session.get('username')}")
+    return jsonify({'success': True, 'deleted': n, 'imports': runs})
 
 
 # ─── Routes: fixing up by hand ────────────────────────────────────────────────
@@ -1588,6 +1855,16 @@ def register(app, **deps):
                      admin(_ai_clear_view), methods=['POST'])
     app.add_url_rule('/settings/guest-comments/venue-map', 'guest_comments_venue_map',
                      admin(_venue_map_view), methods=['POST'])
+    app.add_url_rule('/settings/guest-comments/browse', 'guest_comments_browse',
+                     admin(_browse_view))
+    app.add_url_rule('/settings/guest-comments/browse/shows', 'guest_comments_browse_shows',
+                     admin(_browse_shows_view))
+    app.add_url_rule('/settings/guest-comments/delete', 'guest_comments_delete',
+                     admin(_delete_view), methods=['POST'])
+    app.add_url_rule('/settings/guest-comments/delete-matching', 'guest_comments_delete_matching',
+                     admin(_delete_matching_view), methods=['POST'])
+    app.add_url_rule('/settings/guest-comments/reset', 'guest_comments_reset',
+                     admin(_reset_view), methods=['POST'])
     app.add_url_rule('/settings/guest-comments/imports/<int:iid>/delete',
                      'guest_comments_import_delete', admin(_import_delete_view),
                      methods=['POST'])
