@@ -113,9 +113,9 @@
     {% if show_money %}
     <div class="kpi"><div class="v">{{ billed_total }}</div><div class="l">Billed total</div></div>
     {% endif %}
-    {% if loudest %}
-    <div class="kpi sound"><div class="v">{{ loudest.leq }} {{ loudest.unit }}</div><div class="l">Loudest show (Leq) · {{ loudest.name }}</div></div>
-    {% endif %}
+    {% for l in loudest %}
+    <div class="kpi sound"><div class="v">{{ l.leq }} {{ l.unit }}</div><div class="l">Loudest show (Leq{% if loudest|length > 1 %}, {{ l.unit }}{% endif %}) · {{ l.name }}</div></div>
+    {% endfor %}
   </div>
   {% if show_src_legend %}<div class="src-legend"><span class="src src-pm">PM</span>production team’s post-show notes &amp; staff comments &nbsp; <span class="src src-guest">Guest</span>audience post-show survey</div>{% endif %}
 

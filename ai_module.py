@@ -1663,11 +1663,12 @@ def _ids(v, valid):
     return out[:10]
 
 
-def validate_week(d, valid_ids, guest_ids=None):
+def validate_week(d, valid_ids, guest_ids=None, pm_ids=None):
     """guest_ids (3.74.0): the shows whose summaries were given guest text.
     An item's source is bounded by it — none of its shows had guest text →
     'pm'; a week with no guest text at all → every item 'pm'. None = no
-    bound (direct callers)."""
+    bound (direct callers). pm_ids bounds the other side the same way: none
+    of the item's shows had team text → 'guest'."""
     if not isinstance(d, dict):
         return None
     head = _clean(d.get('headline'), 120)
@@ -1698,7 +1699,9 @@ def validate_week(d, valid_ids, guest_ids=None):
             if src:
                 g = True if guest_ids is None else bool(
                     guest_ids and (not ids or set(ids) & set(guest_ids)))
-                it['source'] = _source(so, True, g, both=True)
+                p = True if pm_ids is None else bool(
+                    pm_ids and (not ids or set(ids) & set(pm_ids)))
+                it['source'] = _source(so, p, g, both=True)
             seen[k] = it
             out.append(it)
         if sev:
@@ -2200,11 +2203,12 @@ def _exec_weekly(job, t0):
     order = [dg['show_id'] for dg in digests]
     valid = set(order)
     gids = {dg['show_id'] for dg in digests if _dg_has(dg, 'guest')}
+    pids = {dg['show_id'] for dg in digests if _dg_has(dg, 'pm')}
     week = None
     if any(s.get('ai') for s in shows.values()) and left() >= 30:
         week, c = _ask(job, [{'role': 'system', 'content': _WS_WEEK_PROMPT},
                              {'role': 'user', 'content': _reduce_input(order, shows, facts, counts)}],
-                       lambda d: validate_week(d, valid, gids), min(180.0, left()),
+                       lambda d: validate_week(d, valid, gids, pids), min(180.0, left()),
                        step='Weekly summary (all shows)')
         calls += c
     if not week:
@@ -2579,10 +2583,12 @@ def _exec_guest_review(job, t0):
             # Unusable even after _ask's own retry. Its comments are asked
             # again (above); four unusable answers in a row means the model is
             # not going to do this job today - stop, keeping everything already
-            # written, and let the next run pick the rest up.
-            partial = 1
+            # written, and let the next run pick the rest up. A miss that is
+            # asked again and answered later leaves nothing behind, so only
+            # that stop (and given_up, below) makes the run partial.
             fails += 1
             if fails >= 4:
+                partial = 1
                 break
             continue
         fails = 0
@@ -2985,7 +2991,13 @@ def _pdf_context(res, show_assets=False):
                      'guest': guest_cell(f)})
     counts = res.get('counts') or {}
     sd, ed = as_date(res.get('start')), as_date(res.get('end'))
-    loud = max((r for r in rows if r['sound']), key=lambda r: r['sound']['v'], default=None)
+    # The loudest show PER UNIT: a dBC and a dBA reading are not comparable
+    # (the Reports' sound tab never mixes units either). Normally one tile.
+    loud = {}
+    for r in rows:
+        snd = r['sound']
+        if snd and (snd['unit'] not in loud or snd['v'] > loud[snd['unit']]['v']):
+            loud[snd['unit']] = {'name': r['name'], **snd}
     return {
         'title': 'Post-Show Executive Summary', 'period': fmt_range(sd, ed),
         'generated': res.get('generated_at', '').replace('T', ' '), 'model': res.get('model', ''),
@@ -3014,7 +3026,7 @@ def _pdf_context(res, show_assets=False):
             (i.get('source') in ('guest', 'both'))
             for i in [x for k in ('highlights', 'issues', 'patterns', 'recommendations')
                       for x in (week.get(k) or [])] + [x for r in rows for x in r['issues']]),
-        'loudest': ({'name': loud['name'], **loud['sound']} if loud else None),
+        'loudest': sorted(loud.values(), key=lambda x: x['unit']),
         'sound_lines': [f"{r['name']}: {r['sound']['leq']} {r['sound']['unit']} Leq"
                         + (f" (max {r['sound']['max']})" if r['sound']['max'] else '')
                         for r in rows if r['sound']],
