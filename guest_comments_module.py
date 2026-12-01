@@ -542,13 +542,16 @@ def review_batch(db, limit, *, redo=False, prompt_version=0):
     Normally the ones no model has read (`ai_at IS NULL`) plus any whose
     stored verdict came from an older prompt — a prompt change has to be
     allowed to change its mind. `redo=True` hands back everything. Hidden
-    comments are skipped: they are out of every reader, so reading them would
-    spend the run's budget on rows nobody will ever see.
+    comments are read like the rest (3.72.0), so the discard that follows
+    judges them instead of leaving them unread.
 
     A batch that is written comes back no more; a batch whose answer was
     dropped whole (unparseable, every id unknown) comes back unchanged, so
     the caller's loop must be bounded by its own budget, not by this."""
-    conds = ['is_hidden = 0']
+    # Hidden comments are read too (3.72.0): non-technical comments are
+    # deleted after this read, so a hidden one left unread would wait for
+    # ever — or, after Review again, be deleted unjudged.
+    conds = ['TRUE']
     params = []
     if not redo:
         conds.append('(ai_at IS NULL OR COALESCE(ai_prompt_version, 0) < %s)')
@@ -1595,10 +1598,10 @@ def discard_non_technical(db, ai_on=True):
     keywords call non-technical go as well. With AI on those wait, out of
     sight, for the model — it reads meaning, and promotes the ones the
     keywords miss."""
-    # A HIDDEN unread one goes too: the AI review skips hidden rows, so it
-    # would wait for ever — and a person has already said not to show it.
-    cond = ('(ai_technical = 0 OR (is_hidden = 1 AND ai_technical IS NULL '
-            'AND COALESCE(is_technical, 0) <> 1))')
+    # Hidden rows are judged like any other: the review reads them too
+    # (review_batch), so a hidden comment the AI calls technical stays
+    # hidden — never deleted just for being hidden (3.72.0 review fix).
+    cond = 'ai_technical = 0'
     if not ai_on:
         cond = '(ai_technical = 0 OR (ai_technical IS NULL AND COALESCE(is_technical, 0) <> 1))'
     gone = db.execute(f'DELETE FROM guest_comments WHERE {cond} '
