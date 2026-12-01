@@ -2991,13 +2991,6 @@ def _pdf_context(res, show_assets=False):
                      'guest': guest_cell(f)})
     counts = res.get('counts') or {}
     sd, ed = as_date(res.get('start')), as_date(res.get('end'))
-    # The loudest show PER UNIT: a dBC and a dBA reading are not comparable
-    # (the Reports' sound tab never mixes units either). Normally one tile.
-    loud = {}
-    for r in rows:
-        snd = r['sound']
-        if snd and (snd['unit'] not in loud or snd['v'] > loud[snd['unit']]['v']):
-            loud[snd['unit']] = {'name': r['name'], **snd}
     return {
         'title': 'Post-Show Executive Summary', 'period': fmt_range(sd, ed),
         'generated': res.get('generated_at', '').replace('T', ' '), 'model': res.get('model', ''),
@@ -3020,13 +3013,13 @@ def _pdf_context(res, show_assets=False):
         'guest_negative': counts.get('guest_negative') or 0,
         'with_guest': counts.get('with_guest') or 0,
         'show_guest': any(r['guest'] for r in rows),
-        # Sound levels (3.74.0): their own column + the loudest-show tile.
+        # Sound levels (3.74.0): their own column (the loudest-show tile
+        # was dropped in 3.74.2 — per show only).
         'show_sound': any(r['sound'] for r in rows),
         'show_src_legend': bool(counts.get('guest_comments')) and any(
             (i.get('source') in ('guest', 'both'))
             for i in [x for k in ('highlights', 'issues', 'patterns', 'recommendations')
                       for x in (week.get(k) or [])] + [x for r in rows for x in r['issues']]),
-        'loudest': sorted(loud.values(), key=lambda x: x['unit']),
         'sound_lines': [f"{r['name']}: {r['sound']['leq']} {r['sound']['unit']} Leq"
                         + (f" (max {r['sound']['max']})" if r['sound']['max'] else '')
                         for r in rows if r['sound']],
