@@ -92,11 +92,14 @@ never the search words. Start over (`/reset`, typed DELETE) removes every
 comment and the import history; the venue map is configuration and stays.
 """
 
+import csv
+import hashlib
+import io
 import json
 from datetime import date, datetime
 from functools import wraps
 
-from flask import abort, jsonify, render_template, request, session
+from flask import Response, abort, jsonify, render_template, request, session
 
 import guest_survey
 
@@ -145,6 +148,7 @@ BROWSE_PAGE = 100        # comments per page of Browse & delete (3.69.0)
 MAX_BROWSE_OFFSET = 100000
 MAX_SHOW_SUMMARY = 500   # shows listed in Browse & delete's "By show"
 MAX_Q = 200              # characters of a Browse search
+MAX_EXPORT = 50000       # rows one kept / discarded CSV may carry (3.73.0)
 MAX_AI_CHANGES = 100     # rows in the page's "What the AI changed" panel
 MAX_AI_MATCH = 300       # unmatched comments one AI match pass considers
 AI_NOTE_MAX = 200        # the model's one line of reasoning, as stored
@@ -1112,11 +1116,17 @@ def _import_view():
         for row in prep['rows']:
             c = row['c']
             if row.get('discard'):
-                # Never stored; remembered so the next overlapping week
-                # skips it too (only the ids — never the text).
-                db.execute('INSERT INTO guest_comment_discards (response_id, field_key) '
-                           'VALUES (%s, %s) ON CONFLICT DO NOTHING',
-                           (c['response_id'], c['field_key']))
+                # Never stored as a comment; remembered so the next
+                # overlapping week skips it too.
+                # 3.73.0: with a copy for the kept / discarded CSV. An answer
+                # discarded before keeps its first record (DO NOTHING).
+                db.execute('INSERT INTO guest_comment_discards (response_id, field_key, comment_text, '
+                           'venue_raw, show_raw, show_date, show_time, sentiment, keyword_technical, '
+                           'discarded_by, import_id) '
+                           "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'keywords', %s) ON CONFLICT DO NOTHING",
+                           (c['response_id'], c['field_key'], c['text'], c['venue_raw'], c['show_raw'],
+                            c['show_date'], c['show_time'], c['sentiment'],
+                            1 if c['is_technical'] else 0, iid))
                 continue
             got = db.execute("""
                 INSERT INTO guest_comments
@@ -1237,6 +1247,8 @@ def _browse_where(src):
     q = g('q')
     if len(q) > MAX_Q:
         return None, None, f'Search for at most {MAX_Q} characters.'
+    if '\x00' in q:
+        return None, None, 'Bad search.'
     if q:
         conds.append("(gc.comment_text ILIKE %s ESCAPE '\\' OR gc.show_raw ILIKE %s ESCAPE '\\' "
                      "OR gc.venue_raw ILIKE %s ESCAPE '\\' OR s.name ILIKE %s ESCAPE '\\')")
@@ -1287,6 +1299,10 @@ def _browse_where(src):
 
 _BROWSE_FROM = 'FROM guest_comments gc LEFT JOIN shows s ON s.id = gc.show_id'
 _GC_TECH_SQL = _TECH_SQL.replace('ai_technical', 'gc.ai_technical').replace('is_technical', 'gc.is_technical')
+# The EXACT set a filter matches, as one value: Browse hands it out, and
+# delete-matching deletes only when the same filters still give the same set
+# — a count alone could not tell two equal-sized sets apart.
+_SET_SIG = "md5(COALESCE(string_agg(gc.id::text, ',' ORDER BY gc.id), ''))"
 
 
 def _browse_view():
@@ -1301,8 +1317,9 @@ def _browse_view():
     cols = ', '.join('gc.' + c.strip() for c in _COLS.split(','))
     db = _d['get_db']()
     try:
-        total = db.execute(f'SELECT COUNT(*) AS n {_BROWSE_FROM} WHERE {where}',
-                           tuple(params)).fetchone()['n']
+        head = db.execute(f'SELECT COUNT(*) AS n, {_SET_SIG} AS sig {_BROWSE_FROM} WHERE {where}',
+                          tuple(params)).fetchone()
+        total = head['n']
         rows = db.execute(
             f'SELECT {cols}, gc.import_id, s.name AS show_name, s.status AS show_status '
             f'{_BROWSE_FROM} WHERE {where} '
@@ -1318,7 +1335,7 @@ def _browse_view():
         c['show_archived'] = (r['show_status'] or '') == 'archived'
         out.append(c)
     return jsonify({'success': True, 'total': int(total), 'offset': offset,
-                    'page': BROWSE_PAGE, 'comments': out})
+                    'page': BROWSE_PAGE, 'comments': out, 'sig': head['sig']})
 
 
 def _browse_shows_view():
@@ -1370,6 +1387,145 @@ def _filter_keys(src):
                                 'hidden', 'import_id') if str(src.get(k) or '').strip()) or 'none'
 
 
+# ─── Route: the kept / discarded CSV (3.73.0) ───────────────────────────────────
+# What an AI review decided, as a spreadsheet. KEPT = a stored comment (every
+# stored comment is technical since 3.71.0, or waiting for the AI); DISCARDED
+# = a `guest_comment_discards` row, which since 3.73.0 carries a copy of the
+# comment and its verdicts (older discards have only the key and are left
+# out). Scope `ai`: 'last_run' = everything the newest guest review that
+# actually wrote a verdict read — its window starts at the job's created_at
+# (a re-queued attempt rewrites started_at; created_at survives) and only one
+# guest review is ever live, so nothing else writes ai_at inside it;
+# 'reviewed' = everything any model has read; '' = everything stored and
+# discarded. `result` = kept | discarded. The Browse filters narrow the KEPT
+# side only (discards are on no show). Audit / syslog: counts + filter NAMES.
+
+_EXPORT_COLS = (
+    'Result', 'Decided by', 'Keyword filter said', 'AI said', 'AI changed it', 'Areas',
+    'AI reason', 'AI model', 'AI read it', 'Show date', 'Show time', 'Survey venue',
+    'Survey show', 'Show it is on', 'How it got there', 'Question', 'Sentiment', 'Hidden',
+    'Import', 'Comment')
+
+
+def _csv_cell(v):
+    """One CSV cell as text — never a formula: a value starting with
+    = + - @ (or a tab / CR) gets a leading ' so a spreadsheet shows it."""
+    v = '' if v is None else str(v)
+    return "'" + v if v[:1] in ('=', '+', '-', '@', '\t', '\r') else v
+
+
+def _last_run_window(db):
+    """(from, to) of the newest guest review on THIS instance's side that
+    wrote at least one verdict (kept or discarded), or None."""
+    tm = 1 if _d.get('test_mode') else 0
+    r = db.execute(
+        """SELECT j.created_at AS a, COALESCE(j.finished_at, NOW()) AS b FROM ai_jobs j
+            WHERE j.kind = %s AND j.test_mode = %s AND j.started_at IS NOT NULL
+              AND (EXISTS (SELECT 1 FROM guest_comments g
+                            WHERE g.ai_at BETWEEN j.created_at AND COALESCE(j.finished_at, NOW()))
+                   OR EXISTS (SELECT 1 FROM guest_comment_discards x
+                               WHERE x.ai_at BETWEEN j.created_at AND COALESCE(j.finished_at, NOW())))
+            ORDER BY j.created_at DESC, j.id DESC LIMIT 1""", (GUEST_REVIEW, tm)).fetchone()
+    return (r['a'], r['b']) if r else None
+
+
+def _export_view():
+    where, params, err = _browse_where(request.args)
+    if err:
+        return jsonify({'success': False, 'error': err}), 400
+    scope = (request.args.get('ai') or '').strip()
+    result = (request.args.get('result') or '').strip()
+    if scope not in ('', 'reviewed', 'last_run') or result not in ('', 'kept', 'discarded'):
+        return jsonify({'success': False, 'error': 'Bad filter.'}), 400
+    # Discards are on no show: a show / how / hidden / import filter leaves
+    # them out; dates and the search apply to them like to the kept ones.
+    a = request.args
+    narrowed = any(str(a.get(k) or '').strip() for k in ('show_id', 'how', 'hidden', 'import_id'))
+    kconds, kargs = [where], list(params)
+    dconds, dargs = ["COALESCE(x.comment_text, '') <> ''"], []
+    for key, op in (('d_from', '>='), ('d_to', '<=')):
+        if str(a.get(key) or '').strip():
+            dconds.append(f'x.show_date {op} %s')
+            dargs.append(_as_date(a.get(key)))       # _browse_where already refused a bad date
+    q = str(a.get('q') or '').strip()
+    if q:
+        dconds.append("(x.comment_text ILIKE %s ESCAPE '\\' OR x.show_raw ILIKE %s ESCAPE '\\' "
+                      "OR x.venue_raw ILIKE %s ESCAPE '\\')")
+        dargs += [_like(q)] * 3
+    db = _d['get_db']()
+    try:
+        if scope == 'reviewed':
+            kconds.append('gc.ai_technical IS NOT NULL')
+            dconds.append('x.ai_technical IS NOT NULL')
+        elif scope == 'last_run':
+            win = _last_run_window(db)
+            if not win:
+                return jsonify({'success': False,
+                                'error': 'No AI review has recorded a verdict yet.'}), 404
+            kconds.append('gc.ai_technical IS NOT NULL AND gc.ai_at BETWEEN %s AND %s')
+            kargs += [win[0], win[1]]
+            dconds.append('x.ai_technical IS NOT NULL AND x.ai_at BETWEEN %s AND %s')
+            dargs += [win[0], win[1]]
+        cols = ', '.join('gc.' + c.strip() for c in _COLS.split(','))
+        kept = [] if result == 'discarded' else db.execute(
+            f'SELECT {cols}, gc.import_id, gc.ai_model, gc.ai_at, gi.filename AS import_file, '
+            f's.name AS show_name {_BROWSE_FROM} '
+            f'LEFT JOIN guest_survey_imports gi ON gi.id = gc.import_id '
+            f"WHERE {' AND '.join(kconds)} ORDER BY gc.show_date NULLS LAST, gc.id LIMIT %s",
+            tuple(kargs) + (MAX_EXPORT + 1,)).fetchall()
+        gone = [] if (result == 'kept' or narrowed) else db.execute(
+            f"""SELECT x.*, gi.filename AS import_file FROM guest_comment_discards x
+                  LEFT JOIN guest_survey_imports gi ON gi.id = x.import_id
+                 WHERE {' AND '.join(dconds)}
+                 ORDER BY x.show_date NULLS LAST, x.response_id, x.field_key LIMIT %s""",
+            tuple(dargs) + (MAX_EXPORT + 1,)).fetchall()
+        if len(kept) + len(gone) > MAX_EXPORT:
+            return jsonify({'success': False, 'error': f'More than {MAX_EXPORT} comments match — '
+                                                       'narrow the dates or filters.'}), 400
+        _d['log_audit'](db, 'GUEST_COMMENT_EXPORT', 'guest_comment', None,
+                        detail=f'kept={len(kept)} discarded={len(gone)} ai={scope or "any"} '
+                               f'result={result or "any"} filters={_filter_keys(request.args)}')
+        db.commit()
+    finally:
+        db.close()
+    verdict = lambda v: 'Not read' if v is None else ('Technical' if v else 'Not technical')
+    stamp = lambda v: _as_dt(v).strftime('%Y-%m-%d %H:%M') if _as_dt(v) else ''
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(_EXPORT_COLS)
+    for r in kept:
+        c = _row_out(r)
+        ai = r['ai_technical']
+        how = ('Not on a show' if not c['show_id'] else
+               {'manual': 'Set by hand', 'ai': 'Placed by the AI'}.get(c['match_method'], 'Matched automatically'))
+        w.writerow([_csv_cell(x) for x in (
+            'Kept', 'AI' if ai is not None else 'Keyword filter', verdict(c['keyword_technical']),
+            verdict(ai), ('Yes' if bool(ai) != c['keyword_technical'] else 'No') if ai is not None else '',
+            ', '.join(c['areas']), c['ai_note'], r['ai_model'] or '', stamp(r['ai_at']),
+            c['date'], c['show_time'], c['venue'], c['show'], r['show_name'] or '', how,
+            c['field_label'], c['sentiment'], 'Yes' if c['is_hidden'] else 'No',
+            r['import_file'] or '', c['text'])])
+    for r in gone:
+        ai, kw = r['ai_technical'], r['keyword_technical']
+        d = _as_date(r['show_date'])
+        w.writerow([_csv_cell(x) for x in (
+            'Discarded', 'AI' if (r['discarded_by'] == 'ai' or ai is not None) else 'Keyword filter',
+            verdict(kw), verdict(ai),
+            ('Yes' if (kw is not None and bool(ai) != bool(kw)) else 'No') if ai is not None else '',
+            '', ' '.join((r['ai_note'] or '').split()), r['ai_model'] or '', stamp(r['ai_at']),
+            d.isoformat() if d else '', (r['show_time'] or '').strip(), r['venue_raw'] or '',
+            r['show_raw'] or '', '', 'Discarded — on no show',
+            guest_survey.FIELD_LABELS.get(r['field_key'], r['field_key'] or ''),
+            r['sentiment'] or '', '', r['import_file'] or '', r['comment_text'] or '')])
+    _d['syslog_logger'].info(f"GUEST_COMMENT_EXPORT kept={len(kept)} discarded={len(gone)} "
+                             f"ai={scope or 'any'} result={result or 'any'} by={session.get('username')}")
+    name = ('guest-comments-' + {'last_run': 'last-ai-run', 'reviewed': 'ai-reviewed'}.get(scope, 'all')
+            + (('-' + result) if result else '') + '-' + date.today().isoformat() + '.csv')
+    return Response('﻿' + buf.getvalue(), mimetype='text/csv',
+                    headers={'Content-Disposition': f'attachment; filename="{name}"',
+                             'Cache-Control': 'no-store'})
+
+
 def _delete_view():
     """Delete comments for good: {ids: [...]} (≤ MAX_IDS). Unlike Hide there
     is no way back — the next import of the same week would bring an
@@ -1416,17 +1572,23 @@ def _delete_matching_view():
     expected = _int(body.get('expected'))
     if expected is None or expected < 1:
         return jsonify({'success': False, 'error': 'Nothing to delete.'}), 400
+    sig = body.get('sig')
+    if not isinstance(sig, str) or len(sig) != 32:
+        return jsonify({'success': False, 'error': 'Load the list again before deleting.'}), 400
     db = _d['get_db']()
     try:
-        ids = [r['id'] for r in db.execute(
+        ids = sorted(r['id'] for r in db.execute(
             f'SELECT gc.id {_BROWSE_FROM} WHERE {where} FOR UPDATE OF gc',
-            tuple(params)).fetchall()]
-        if len(ids) != expected:
+            tuple(params)).fetchall())
+        now = hashlib.md5(','.join(str(i) for i in ids).encode('ascii')).hexdigest()
+        if len(ids) != expected or now != sig:
             db.rollback()
             return jsonify({'success': False, 'count': len(ids),
-                            'error': f'That now matches {len(ids)} comment'
-                                     f"{'' if len(ids) == 1 else 's'}, not {expected} — "
-                                     'look again before deleting.'}), 409
+                            'error': f'Those filters now match {len(ids)} comment'
+                                     f"{'' if len(ids) == 1 else 's'}"
+                                     + (f', not {expected}' if len(ids) != expected else
+                                        ', but not the same ones you were shown')
+                                     + ' — look again before deleting.'}), 409
         n = len(db.execute('DELETE FROM guest_comments WHERE id = ANY(%s) RETURNING id',
                            (ids,)).fetchall())
         _d['log_audit'](db, 'GUEST_COMMENT_DELETE', 'guest_comment', None,
@@ -1605,11 +1767,22 @@ def discard_non_technical(db, ai_on=True):
     if not ai_on:
         cond = '(ai_technical = 0 OR (ai_technical IS NULL AND COALESCE(is_technical, 0) <> 1))'
     gone = db.execute(f'DELETE FROM guest_comments WHERE {cond} '
-                      'RETURNING response_id, field_key').fetchall()
+                      'RETURNING response_id, field_key, comment_text, venue_raw, show_raw, '
+                      'show_date, show_time, sentiment, is_technical, ai_technical, ai_note, '
+                      'ai_model, ai_at, import_id').fetchall()
     if gone:
-        db.executemany('INSERT INTO guest_comment_discards (response_id, field_key) '
-                       'VALUES (%s, %s) ON CONFLICT DO NOTHING',
-                       [(r['response_id'], r['field_key']) for r in gone])
+        # 3.73.0: the key keeps the answer out of later imports; the copy is
+        # for the "Kept / discarded" CSV only (never a show, a report or the AI).
+        db.executemany(
+            'INSERT INTO guest_comment_discards (response_id, field_key, comment_text, venue_raw, '
+            'show_raw, show_date, show_time, sentiment, keyword_technical, ai_technical, ai_note, '
+            'ai_model, ai_at, discarded_by, import_id) '
+            'VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING',
+            [(r['response_id'], r['field_key'], r['comment_text'] or '', r['venue_raw'] or '',
+              r['show_raw'] or '', r['show_date'], r['show_time'] or '', r['sentiment'] or '',
+              r['is_technical'], r['ai_technical'], r['ai_note'] or '', r['ai_model'] or '',
+              r['ai_at'], 'ai' if r['ai_technical'] is not None else 'keywords', r['import_id'])
+             for r in gone])
     return len(gone)
 
 
@@ -2012,6 +2185,8 @@ def register(app, **deps):
                      admin(_browse_view))
     app.add_url_rule('/settings/guest-comments/browse/shows', 'guest_comments_browse_shows',
                      admin(_browse_shows_view))
+    app.add_url_rule('/settings/guest-comments/export', 'guest_comments_export',
+                     admin(_export_view))
     app.add_url_rule('/settings/guest-comments/delete', 'guest_comments_delete',
                      admin(_delete_view), methods=['POST'])
     app.add_url_rule('/settings/guest-comments/delete-matching', 'guest_comments_delete_matching',

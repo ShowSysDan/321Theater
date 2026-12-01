@@ -162,8 +162,17 @@
     </div>
     <div class="form-section-body">
       <p class="gc-lead">Comments the AI found technical when the keyword filter didn't, and comments it placed on a
-        show. <strong>Undo</strong> puts back the keyword answer. (Comments it found <em>not</em> technical are already
-        deleted, so they aren't listed.)</p>
+        show. <strong>Undo</strong> puts back the keyword answer. Comments it found <em>not</em> technical are deleted
+        from the app — the spreadsheet below still lists them.</p>
+      <div class="gc-csv" id="gc-csv">
+        <span class="gc-csv-l">Kept / discarded CSV</span>
+        <button type="button" class="btn btn-xs btn-ghost" data-csv="ai=last_run"
+                title="Every comment the newest AI review read: Kept or Discarded, what the keywords and the AI said, and why">Last AI run</button>
+        <button type="button" class="btn btn-xs btn-ghost" data-csv="ai=reviewed">Everything the AI read</button>
+        <button type="button" class="btn btn-xs btn-ghost" data-csv="result=discarded"
+                title="Every discarded comment (by the AI, or by the keyword filter while the AI was off)">Discarded only</button>
+        <span class="text-dim gc-csv-msg" id="gc-csv-msg" role="status"></span>
+      </div>
       <div id="gc-ai-changes-section"><div id="gc-ai-changes"></div></div>
       <p class="text-dim" id="gc-ai-changes-empty" style="font-size:12px;margin:0">Nothing yet — the AI hasn't changed anything.</p>
     </div>
@@ -208,6 +217,8 @@
       <div class="gc-b-bar">
         <span id="gc-b-count" class="text-dim" style="font-size:12px"></span>
         <span class="ml-auto"></span>
+        <button type="button" class="btn btn-sm btn-ghost" id="gc-b-csv" style="display:none"
+                title="These comments as a CSV (Kept), with what the keyword filter and the AI said">Export CSV</button>
         {% if not view_only %}
         <button type="button" class="btn btn-sm btn-ghost" id="gc-b-del-sel" disabled>Delete selected</button>
         <button type="button" class="btn btn-sm btn-ghost" id="gc-b-del-all" disabled style="color:var(--red)">Delete all matching</button>
@@ -1236,7 +1247,10 @@
   gcLoad();
 
   // ── Browse & delete (3.69.0) ───────────────────────────────────────────────
-  const B = {offset: 0, total: 0, page: 100, rows: [], sel: new Set(), seq: 0,
+  // B.f / B.sig = the filters and the exact set (server signature) behind the
+  // list ON SCREEN — what "Delete all matching" sends, never the live controls.
+  // B.loading: a load (or a typed search's debounce) is pending.
+  const B = {offset: 0, total: 0, page: 100, rows: [], sel: new Set(), seq: 0, f: null, sig: '', loading: true,
              urlShow: (/^\d{1,9}$/.test(new URLSearchParams(location.search).get('show') || '')
                        ? new URLSearchParams(location.search).get('show') : null)};
   const HOW = {auto: 'Automatic', ai: 'AI', manual: 'By hand', none: '', '': ''};
@@ -1307,7 +1321,14 @@
   function bPaintBar() {
     const ds = $('gc-b-del-sel'), da = $('gc-b-del-all');
     if (ds) { ds.disabled = !B.sel.size; ds.textContent = B.sel.size ? 'Delete ' + B.sel.size + ' selected' : 'Delete selected'; }
-    if (da) { da.disabled = !B.total; da.textContent = B.total ? 'Delete all ' + B.total + ' matching' : 'Delete all matching'; }
+    if (da) {
+      const ok = !!(B.total && B.f && B.sig && !B.loading);
+      da.disabled = !ok;
+      da.textContent = ok ? 'Delete all ' + B.total + ' matching' : 'Delete all matching';
+    }
+    const csvBtn = $('gc-b-csv');
+    // Only for the list ON SCREEN (B.f) — hidden while it reloads or failed.
+    if (csvBtn) csvBtn.style.display = (B.total && B.f && !B.loading) ? '' : 'none';
     const all = $('gc-b-all');
     if (all) all.checked = B.rows.length > 0 && B.rows.every(c => B.sel.has(c.id));
   }
@@ -1315,10 +1336,17 @@
     const my = ++B.seq;
     const f = bFilters();
     const body = $('gc-b-rows');
+    B.loading = true;
+    bPaintBar();
     try {
       const d = await getJSON('/settings/guest-comments/browse?' + bQuery(f, offset));
       if (my !== B.seq) return;
+      // A delete emptied the last page: step back to the page that still has rows.
+      if (!(d.comments || []).length && d.total > 0 && d.offset > 0) {
+        return bLoad(Math.max(0, Math.floor((d.total - 1) / d.page) * d.page));
+      }
       B.offset = d.offset; B.total = d.total; B.page = d.page; B.rows = d.comments || [];
+      B.f = f; B.sig = d.sig || ''; B.loading = false;
       clear(body);
       if (!B.rows.length) emptyRow(body, RO ? 6 : 7, B.total ? 'Nothing on this page.' : 'No comments match these filters.');
       B.rows.forEach(c => body.appendChild(bRow(c)));
@@ -1330,9 +1358,26 @@
       bPaintBar();
     } catch (e) {
       if (my !== B.seq) return;
+      // Nothing on screen any more: nothing may be deleted "as listed".
+      B.rows = []; B.total = 0; B.f = null; B.sig = ''; B.loading = false;
       clear(body);
       emptyRow(body, RO ? 6 : 7, e.message || 'Could not load.');
+      $('gc-b-count').textContent = '';
+      bPaintBar();
     }
+  }
+  function bApplyUrlShow() {
+    // The Manage link's show must reach the first list even when the summary
+    // below fails to load — otherwise the list (and Delete all) would widen
+    // to every show.
+    if (B.urlShow === null) return;
+    const sel = $('gc-b-show');
+    if (!Array.from(sel.options).some(o => o.value === B.urlShow)) {
+      const o = el('option', null, 'Show #' + B.urlShow);
+      o.value = B.urlShow;
+      sel.appendChild(o);
+    }
+    sel.value = B.urlShow;
   }
   async function bShows() {
     const tb = $('gc-b-shows');
@@ -1392,7 +1437,10 @@
   let bTimer = null;
   ['gc-b-show', 'gc-b-how', 'gc-b-hidden', 'gc-b-import', 'gc-b-from', 'gc-b-to'].forEach(id =>
     $(id).addEventListener('change', () => { B.sel.clear(); bLoad(0); }));
-  $('gc-b-q').addEventListener('input', () => { clearTimeout(bTimer); bTimer = setTimeout(() => { B.sel.clear(); bLoad(0); }, 300); });
+  $('gc-b-q').addEventListener('input', () => {
+    B.loading = true; bPaintBar();               // the list no longer shows what the box says
+    clearTimeout(bTimer); bTimer = setTimeout(() => { B.sel.clear(); bLoad(0); }, 300);
+  });
   $('gc-b-prev').addEventListener('click', () => bLoad(Math.max(0, B.offset - B.page)));
   $('gc-b-next').addEventListener('click', () => bLoad(B.offset + B.page));
   if (!RO) {
@@ -1406,20 +1454,27 @@
       const ids = Array.from(B.sel);
       if (!ids.length || !confirm('Delete ' + ids.length + ' comment' + (ids.length === 1 ? '' : 's') + ' for good?')) return;
       e.target.disabled = true;
+      let n = 0;
       try {
-        let n = 0;
-        for (let i = 0; i < ids.length; i += 500) n += (await postJSON('/settings/guest-comments/delete', {ids: ids.slice(i, i + 500)})).deleted;
-        B.sel.clear();
+        for (let i = 0; i < ids.length; i += 500) {
+          const part = ids.slice(i, i + 500);
+          n += (await postJSON('/settings/guest-comments/delete', {ids: part})).deleted;
+          part.forEach(id => B.sel.delete(id));       // gone: no longer selectable
+        }
         toast('Deleted ' + n);
-        bRefreshAll();
-      } catch (err) { alert(err.message); bPaintBar(); }
+      } catch (err) {
+        alert((n ? 'Deleted ' + n + ', then: ' : '') + err.message);
+      }
+      bRefreshAll();
     });
     $('gc-b-del-all').addEventListener('click', async e => {
       const n = B.total;
       if (!n || !confirm('Delete all ' + n + ' comment' + (n === 1 ? '' : 's') + ' that match these filters, for good?')) return;
       e.target.disabled = true;
       try {
-        const d = await postJSON('/settings/guest-comments/delete-matching', Object.assign(bFilters(), {expected: n}));
+        if (!B.f || !B.sig || B.loading) { e.target.disabled = false; return; }
+        const d = await postJSON('/settings/guest-comments/delete-matching',
+                                 Object.assign({}, B.f, {expected: n, sig: B.sig}));
         B.sel.clear();
         toast('Deleted ' + d.deleted);
         bLoad(0); bShows(); gcLoad();
@@ -1438,6 +1493,40 @@
       e.target.disabled = false;
     });
   }
+
+  // ── Kept / discarded CSV (3.73.0) ──────────────────────────────────────────
+  // Fetched, not a plain link: a refusal (nothing reviewed yet, too many rows)
+  // is shown as a message instead of arriving as a broken download.
+  async function csvDownload(query, msg, btn) {
+    if (msg) msg.textContent = 'Preparing…';
+    if (btn) btn.disabled = true;
+    try {
+      const r = await fetch('/settings/guest-comments/export?' + query, {headers: XH});
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        throw new Error(d.error || 'Could not make the file.');
+      }
+      const cd = r.headers.get('Content-Disposition') || '';
+      const m = /filename="([^"]+)"/.exec(cd);
+      const url = URL.createObjectURL(await r.blob());
+      const a = document.createElement('a');
+      a.href = url; a.download = m ? m[1] : 'guest-comments.csv';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      if (msg) msg.textContent = '';
+    } catch (e) {
+      if (msg) msg.textContent = e.message; else alert(e.message);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  }
+  document.querySelectorAll('#gc-csv [data-csv]').forEach(b =>
+    b.addEventListener('click', () => csvDownload(b.dataset.csv, $('gc-csv-msg'), b)));
+  $('gc-b-csv').addEventListener('click', e => {
+    if (!B.f || B.loading) return;
+    csvDownload(bQuery(B.f, 0).replace(/(^|&)offset=\d+/, ''), null, e.currentTarget);
+  });
+  bApplyUrlShow();
   bShows().then(() => bLoad(0));
 })();
 </script>
@@ -1493,6 +1582,9 @@ details.gc-fold[open] > summary::after { content: '▾'; }
 .gc-b-filters .gc-b-q { flex: 1 1 180px; }
 .gc-b-filters #gc-b-show { max-width: 240px; }
 .gc-b-filters .gc-b-q .field-input { width: 100%; }
+.gc-csv { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 0 0 12px; font-size: 12px; }
+.gc-csv-l { font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim); margin-right: 4px; }
+.gc-csv-msg { font-size: 11.5px; }
 .gc-b-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 
 html.mobile-view .gc-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

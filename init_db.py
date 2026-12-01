@@ -1535,13 +1535,31 @@ CREATE INDEX IF NOT EXISTS idx_guest_comments_date ON guest_comments(show_date);
 
 -- 3.71.0: the comments the AI (or, with AI off, the keyword filter) ruled
 -- NOT technical are deleted -- the owner wants no non-technical comment kept.
--- This remembers only WHICH answer was discarded (the survey's response id
--- and the question key -- never the text), so next week's overlapping export
--- does not bring it back to be read again.
+-- The key (the survey's response id + question key) is what stops next
+-- week's overlapping export bringing the answer back to be read again.
+-- 3.73.0, the owner's call: a discard also keeps a COPY of the comment and
+-- the verdicts (text, survey venue / show / date, the keyword and AI
+-- verdicts, the AI's reason, model and read time, who decided) for the
+-- "Kept / discarded" CSV -- it is never shown on a show, in a report or to
+-- the AI again. Start over clears it with everything else. Rows discarded
+-- before 3.73.0 have only the key.
 CREATE TABLE IF NOT EXISTS guest_comment_discards (
     response_id TEXT NOT NULL,
     field_key TEXT NOT NULL,
     discarded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    comment_text TEXT DEFAULT '',
+    venue_raw TEXT DEFAULT '',
+    show_raw TEXT DEFAULT '',
+    show_date DATE,
+    show_time TEXT DEFAULT '',
+    sentiment TEXT DEFAULT '',
+    keyword_technical INTEGER,
+    ai_technical INTEGER,
+    ai_note TEXT DEFAULT '',
+    ai_model TEXT DEFAULT '',
+    ai_at TIMESTAMP,
+    discarded_by TEXT DEFAULT '',
+    import_id INTEGER,
     PRIMARY KEY (response_id, field_key)
 );
 
@@ -3013,6 +3031,20 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f"ALTER TABLE \"{app_schema}\".guest_comments ADD COLUMN IF NOT EXISTS ai_model TEXT DEFAULT ''",
         f'ALTER TABLE "{app_schema}".guest_comments ADD COLUMN IF NOT EXISTS ai_prompt_version INTEGER',
         f'ALTER TABLE "{app_schema}".guest_comments ADD COLUMN IF NOT EXISTS ai_at TIMESTAMP',
+        # 3.73.0: a discarded guest comment keeps a copy for the kept / discarded CSV.
+        f"ALTER TABLE \"{app_schema}\".guest_comment_discards ADD COLUMN IF NOT EXISTS comment_text TEXT DEFAULT ''",
+        f"ALTER TABLE \"{app_schema}\".guest_comment_discards ADD COLUMN IF NOT EXISTS venue_raw TEXT DEFAULT ''",
+        f"ALTER TABLE \"{app_schema}\".guest_comment_discards ADD COLUMN IF NOT EXISTS show_raw TEXT DEFAULT ''",
+        f'ALTER TABLE "{app_schema}".guest_comment_discards ADD COLUMN IF NOT EXISTS show_date DATE',
+        f"ALTER TABLE \"{app_schema}\".guest_comment_discards ADD COLUMN IF NOT EXISTS show_time TEXT DEFAULT ''",
+        f"ALTER TABLE \"{app_schema}\".guest_comment_discards ADD COLUMN IF NOT EXISTS sentiment TEXT DEFAULT ''",
+        f'ALTER TABLE "{app_schema}".guest_comment_discards ADD COLUMN IF NOT EXISTS keyword_technical INTEGER',
+        f'ALTER TABLE "{app_schema}".guest_comment_discards ADD COLUMN IF NOT EXISTS ai_technical INTEGER',
+        f"ALTER TABLE \"{app_schema}\".guest_comment_discards ADD COLUMN IF NOT EXISTS ai_note TEXT DEFAULT ''",
+        f"ALTER TABLE \"{app_schema}\".guest_comment_discards ADD COLUMN IF NOT EXISTS ai_model TEXT DEFAULT ''",
+        f'ALTER TABLE "{app_schema}".guest_comment_discards ADD COLUMN IF NOT EXISTS ai_at TIMESTAMP',
+        f"ALTER TABLE \"{app_schema}\".guest_comment_discards ADD COLUMN IF NOT EXISTS discarded_by TEXT DEFAULT ''",
+        f'ALTER TABLE "{app_schema}".guest_comment_discards ADD COLUMN IF NOT EXISTS import_id INTEGER',
     ]
 
     shared_alters = [
