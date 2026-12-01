@@ -1339,12 +1339,13 @@
     green.forEach(a => {
       const t = PM.taskById(a.id), dep = PM.taskById(a.dep);
       const ov = (t && t.dep_overlaps && t.dep_overlaps[String(a.dep)]) || null;
+      // Everyone can hover it for the reason; only editors click to change it.
       const g = svg('g', {class: 'pm-g-dep is-ok' + (PM.can.edit ? ' can-review' : ''), 'data-overlap': a.id + ':' + a.dep});
       const title = svg('title');
       title.textContent = (t ? '“' + t.title + '”' : 'This task') + ' overlaps ' + (dep ? '“' + dep.title + '”' : 'what it depends on') +
         ' — accepted' + (ov && ov.by ? ' by ' + ov.by : '') + (ov && ov.note ? ': ' + ov.note : '');
       g.appendChild(title);
-      if (PM.can.edit) g.appendChild(svg('path', {class: 'pm-g-dep-hit', d: a.d}));
+      g.appendChild(svg('path', {class: 'pm-g-dep-hit', d: a.d}));
       g.appendChild(svg('path', {class: 'pm-g-dep-line', d: a.d}));
       g.appendChild(svg('path', {class: 'pm-g-dep-head', d: a.hd}));
       s.appendChild(g);

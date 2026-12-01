@@ -2096,7 +2096,10 @@
       function editor(team) {
         const name = h('input', {type: 'text', class: 'field-input', maxLength: 120, autocomplete: 'off', placeholder: 'Team name', 'aria-label': 'Team name'});
         name.value = team ? team.name : '';
-        const picked = new Set(team ? team.member_ids : []);
+        // Only people still on the project: someone removed meanwhile is not
+        // offered and must not ride along in the save (the server 400s).
+        const isMember = u => PM.state.members.some(m => m.id === u);
+        const picked = new Set(team ? team.member_ids.filter(isMember) : []);
         const boxes = h('div', {class: 'pm-team-people'});
         PM.state.members.forEach(m => {
           const cb = h('input', {type: 'checkbox', checked: picked.has(m.id)});
@@ -2123,7 +2126,7 @@
         if (!teams.length && editing !== 'new') list.appendChild(h('p', {class: 'pm-empty', text: 'No teams yet.'}));
         teams.forEach(t => {
           if (editing === t.id) { list.appendChild(editor(t)); return; }
-          const names = t.member_ids.map(PM.userName);
+          const names = t.member_ids.filter(u => PM.state.members.some(m => m.id === u)).map(PM.userName);
           list.appendChild(h('div', {class: 'pm-row'},
             h('span', {class: 'pm-row-main'}, h('span', {class: 'pm-row-title', text: t.name}),
               h('span', {class: 'pm-row-sub', style: 'display:block', text: names.length ? names.join(', ') : 'Nobody yet'})),

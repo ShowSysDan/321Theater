@@ -2280,7 +2280,8 @@ CREATE TABLE IF NOT EXISTS pm_team_members (
 );
 CREATE INDEX IF NOT EXISTS idx_pm_team_members_user ON pm_team_members(user_id);
 
--- One row per due / overdue alert already sent (kind + ref = the due date
+-- One row per due / overdue alert already sent (kind + ref = the due date,
+-- '<date>:<user id>' per recipient since 3.68.1
 -- it was sent for). The hourly job claims with INSERT .. ON CONFLICT DO
 -- NOTHING RETURNING, so several workers can never send the same alert twice.
 CREATE TABLE IF NOT EXISTS pm_task_alerts (
