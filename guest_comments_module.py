@@ -90,6 +90,7 @@ never the search words. Start over (`/reset`, typed DELETE) removes every
 comment and the import history; the venue map is configuration and stays.
 """
 
+import hashlib
 import json
 from datetime import date, datetime
 from functools import wraps
@@ -1179,6 +1180,8 @@ def _browse_where(src):
     q = g('q')
     if len(q) > MAX_Q:
         return None, None, f'Search for at most {MAX_Q} characters.'
+    if '\x00' in q:
+        return None, None, 'Bad search.'
     if q:
         conds.append("(gc.comment_text ILIKE %s ESCAPE '\\' OR gc.show_raw ILIKE %s ESCAPE '\\' "
                      "OR gc.venue_raw ILIKE %s ESCAPE '\\' OR s.name ILIKE %s ESCAPE '\\')")
@@ -1226,6 +1229,10 @@ def _browse_where(src):
 
 
 _BROWSE_FROM = 'FROM guest_comments gc LEFT JOIN shows s ON s.id = gc.show_id'
+# The EXACT set a filter matches, as one value: Browse hands it out, and
+# delete-matching deletes only when the same filters still give the same set
+# — a count alone could not tell two equal-sized sets apart.
+_SET_SIG = "md5(COALESCE(string_agg(gc.id::text, ',' ORDER BY gc.id), ''))"
 
 
 def _browse_view():
@@ -1240,8 +1247,9 @@ def _browse_view():
     cols = ', '.join('gc.' + c.strip() for c in _COLS.split(','))
     db = _d['get_db']()
     try:
-        total = db.execute(f'SELECT COUNT(*) AS n {_BROWSE_FROM} WHERE {where}',
-                           tuple(params)).fetchone()['n']
+        head = db.execute(f'SELECT COUNT(*) AS n, {_SET_SIG} AS sig {_BROWSE_FROM} WHERE {where}',
+                          tuple(params)).fetchone()
+        total = head['n']
         rows = db.execute(
             f'SELECT {cols}, gc.import_id, s.name AS show_name, s.status AS show_status '
             f'{_BROWSE_FROM} WHERE {where} '
@@ -1257,7 +1265,7 @@ def _browse_view():
         c['show_archived'] = (r['show_status'] or '') == 'archived'
         out.append(c)
     return jsonify({'success': True, 'total': int(total), 'offset': offset,
-                    'page': BROWSE_PAGE, 'comments': out})
+                    'page': BROWSE_PAGE, 'comments': out, 'sig': head['sig']})
 
 
 def _browse_shows_view():
@@ -1354,17 +1362,23 @@ def _delete_matching_view():
     expected = _int(body.get('expected'))
     if expected is None or expected < 1:
         return jsonify({'success': False, 'error': 'Nothing to delete.'}), 400
+    sig = body.get('sig')
+    if not isinstance(sig, str) or len(sig) != 32:
+        return jsonify({'success': False, 'error': 'Load the list again before deleting.'}), 400
     db = _d['get_db']()
     try:
-        ids = [r['id'] for r in db.execute(
+        ids = sorted(r['id'] for r in db.execute(
             f'SELECT gc.id {_BROWSE_FROM} WHERE {where} FOR UPDATE OF gc',
-            tuple(params)).fetchall()]
-        if len(ids) != expected:
+            tuple(params)).fetchall())
+        now = hashlib.md5(','.join(str(i) for i in ids).encode('ascii')).hexdigest()
+        if len(ids) != expected or now != sig:
             db.rollback()
             return jsonify({'success': False, 'count': len(ids),
-                            'error': f'That now matches {len(ids)} comment'
-                                     f"{'' if len(ids) == 1 else 's'}, not {expected} — "
-                                     'look again before deleting.'}), 409
+                            'error': f'Those filters now match {len(ids)} comment'
+                                     f"{'' if len(ids) == 1 else 's'}"
+                                     + (f', not {expected}' if len(ids) != expected else
+                                        ', but not the same ones you were shown')
+                                     + ' — look again before deleting.'}), 409
         n = len(db.execute('DELETE FROM guest_comments WHERE id = ANY(%s) RETURNING id',
                            (ids,)).fetchall())
         _d['log_audit'](db, 'GUEST_COMMENT_DELETE', 'guest_comment', None,

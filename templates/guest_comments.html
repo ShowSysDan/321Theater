@@ -1179,7 +1179,10 @@
   gcLoad();
 
   // ── Browse & delete (3.69.0) ───────────────────────────────────────────────
-  const B = {offset: 0, total: 0, page: 100, rows: [], sel: new Set(), seq: 0,
+  // B.f / B.sig = the filters and the exact set (server signature) behind the
+  // list ON SCREEN — what "Delete all matching" sends, never the live controls.
+  // B.loading: a load (or a typed search's debounce) is pending.
+  const B = {offset: 0, total: 0, page: 100, rows: [], sel: new Set(), seq: 0, f: null, sig: '', loading: true,
              urlShow: (/^\d{1,9}$/.test(new URLSearchParams(location.search).get('show') || '')
                        ? new URLSearchParams(location.search).get('show') : null)};
   const HOW = {auto: 'Automatic', ai: 'AI', manual: 'By hand', none: '', '': ''};
@@ -1251,7 +1254,11 @@
   function bPaintBar() {
     const ds = $('gc-b-del-sel'), da = $('gc-b-del-all');
     if (ds) { ds.disabled = !B.sel.size; ds.textContent = B.sel.size ? 'Delete ' + B.sel.size + ' selected' : 'Delete selected'; }
-    if (da) { da.disabled = !B.total; da.textContent = B.total ? 'Delete all ' + B.total + ' matching' : 'Delete all matching'; }
+    if (da) {
+      const ok = !!(B.total && B.f && B.sig && !B.loading);
+      da.disabled = !ok;
+      da.textContent = ok ? 'Delete all ' + B.total + ' matching' : 'Delete all matching';
+    }
     const all = $('gc-b-all');
     if (all) all.checked = B.rows.length > 0 && B.rows.every(c => B.sel.has(c.id));
   }
@@ -1259,10 +1266,17 @@
     const my = ++B.seq;
     const f = bFilters();
     const body = $('gc-b-rows');
+    B.loading = true;
+    bPaintBar();
     try {
       const d = await getJSON('/settings/guest-comments/browse?' + bQuery(f, offset));
       if (my !== B.seq) return;
+      // A delete emptied the last page: step back to the page that still has rows.
+      if (!(d.comments || []).length && d.total > 0 && d.offset > 0) {
+        return bLoad(Math.max(0, Math.floor((d.total - 1) / d.page) * d.page));
+      }
       B.offset = d.offset; B.total = d.total; B.page = d.page; B.rows = d.comments || [];
+      B.f = f; B.sig = d.sig || ''; B.loading = false;
       clear(body);
       if (!B.rows.length) emptyRow(body, RO ? 6 : 7, B.total ? 'Nothing on this page.' : 'No comments match.');
       B.rows.forEach(c => body.appendChild(bRow(c)));
@@ -1274,9 +1288,26 @@
       bPaintBar();
     } catch (e) {
       if (my !== B.seq) return;
+      // Nothing on screen any more: nothing may be deleted "as listed".
+      B.rows = []; B.total = 0; B.f = null; B.sig = ''; B.loading = false;
       clear(body);
       emptyRow(body, RO ? 6 : 7, e.message || 'Could not load.');
+      $('gc-b-count').textContent = '';
+      bPaintBar();
     }
+  }
+  function bApplyUrlShow() {
+    // The Manage link's show must reach the first list even when the summary
+    // below fails to load — otherwise the list (and Delete all) would widen
+    // to every show.
+    if (B.urlShow === null) return;
+    const sel = $('gc-b-show');
+    if (!Array.from(sel.options).some(o => o.value === B.urlShow)) {
+      const o = el('option', null, 'Show #' + B.urlShow);
+      o.value = B.urlShow;
+      sel.appendChild(o);
+    }
+    sel.value = B.urlShow;
   }
   async function bShows() {
     const tb = $('gc-b-shows');
@@ -1336,7 +1367,10 @@
   let bTimer = null;
   ['gc-b-show', 'gc-b-how', 'gc-b-tech', 'gc-b-hidden', 'gc-b-import', 'gc-b-from', 'gc-b-to'].forEach(id =>
     $(id).addEventListener('change', () => { B.sel.clear(); bLoad(0); }));
-  $('gc-b-q').addEventListener('input', () => { clearTimeout(bTimer); bTimer = setTimeout(() => { B.sel.clear(); bLoad(0); }, 300); });
+  $('gc-b-q').addEventListener('input', () => {
+    B.loading = true; bPaintBar();               // the list no longer shows what the box says
+    clearTimeout(bTimer); bTimer = setTimeout(() => { B.sel.clear(); bLoad(0); }, 300);
+  });
   $('gc-b-prev').addEventListener('click', () => bLoad(Math.max(0, B.offset - B.page)));
   $('gc-b-next').addEventListener('click', () => bLoad(B.offset + B.page));
   if (!RO) {
@@ -1350,20 +1384,27 @@
       const ids = Array.from(B.sel);
       if (!ids.length || !confirm('Delete ' + ids.length + ' comment' + (ids.length === 1 ? '' : 's') + ' for good?')) return;
       e.target.disabled = true;
+      let n = 0;
       try {
-        let n = 0;
-        for (let i = 0; i < ids.length; i += 500) n += (await postJSON('/settings/guest-comments/delete', {ids: ids.slice(i, i + 500)})).deleted;
-        B.sel.clear();
+        for (let i = 0; i < ids.length; i += 500) {
+          const part = ids.slice(i, i + 500);
+          n += (await postJSON('/settings/guest-comments/delete', {ids: part})).deleted;
+          part.forEach(id => B.sel.delete(id));       // gone: no longer selectable
+        }
         toast('Deleted ' + n);
-        bRefreshAll();
-      } catch (err) { alert(err.message); bPaintBar(); }
+      } catch (err) {
+        alert((n ? 'Deleted ' + n + ', then: ' : '') + err.message);
+      }
+      bRefreshAll();
     });
     $('gc-b-del-all').addEventListener('click', async e => {
       const n = B.total;
       if (!n || !confirm('Delete all ' + n + ' comment' + (n === 1 ? '' : 's') + ' that match these filters, for good?')) return;
       e.target.disabled = true;
       try {
-        const d = await postJSON('/settings/guest-comments/delete-matching', Object.assign(bFilters(), {expected: n}));
+        if (!B.f || !B.sig || B.loading) { e.target.disabled = false; return; }
+        const d = await postJSON('/settings/guest-comments/delete-matching',
+                                 Object.assign({}, B.f, {expected: n, sig: B.sig}));
         B.sel.clear();
         toast('Deleted ' + d.deleted);
         bLoad(0); bShows(); gcLoad();
@@ -1382,6 +1423,7 @@
       e.target.disabled = false;
     });
   }
+  bApplyUrlShow();
   bShows().then(() => bLoad(0));
 })();
 </script>
