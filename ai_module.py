@@ -87,7 +87,13 @@ KIND_PULL = 'pull_model'
 WEEKLY = 'weekly_postshow'
 GUEST = 'guest_review'        # the guest-survey review pass (3.63.0)
 KINDS_INFER = ('extract', WEEKLY, GUEST)
-PROMPT_VERSION = 6          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 guest; 3.66.4 strict guest technical
+PROMPT_VERSION = 7          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 guest; 3.66.4 strict guest technical; 3.74.0 PM / guest sources
+# The guest-comment classifier has its OWN version from 3.74.0: it is stamped
+# on every comment (ai_prompt_version) and an older stamp means "read it
+# again", so a weekly-prompt change must not send every stored comment back
+# through the model (and the discard after it). Bump this one only when the
+# guest prompts change.
+GUEST_PROMPT_VERSION = 6
                             # comments; 3.63.0 the guest review prompts
 MAX_SHOWS = 40
 MAX_RANGE_DAYS = 14
@@ -97,6 +103,10 @@ _REDUCE_RESERVE_S = 90        # kept back from the per-show calls for the reduce
 _GUEST_BUDGET_S = 900         # one guest review, all model calls together
 _GUEST_BATCH = 25             # comments per classify call
 _GUEST_BATCH_MIN = 5          # a failed batch is retried halved down to this (3.70.0)
+_GUEST_ASK_MAX = 4            # times one comment is sent before a run gives up on it (3.74.0)
+_GUEST_SWEEP_EVERY_S = 600    # how often a worker looks for unread guest comments (3.74.0)
+_GUEST_SWEEP_GAP = '30 minutes'  # at most one automatic review per this long (3.74.0)
+_GUEST_SWEEP_IDLE_GAP = '6 hours'  # ... after an automatic one that read nothing
 _GUEST_TEXT_MAX = 600         # one comment, in the prompt
 _GUEST_MATCH_MAX = 12         # comments per match call
 _GUEST_CALL_MIN = 20          # below this much budget left, stop instead of starting a call
@@ -690,7 +700,7 @@ def enqueue(db, kind, *, requested_by=None, show_id=None, target_host=None, peri
         "RETURNING id",
         (kind, _tm(), requested_by, show_id, target_host, ps, pe, 1 if with_labor else 0,
          1 if auto else 0, stage, input_hash,
-         PROMPT_VERSION if kind in (WEEKLY, GUEST) else None,
+         (PROMPT_VERSION if kind == WEEKLY else GUEST_PROMPT_VERSION if kind == GUEST else None),
          json.dumps(show_ids) if show_ids is not None else None,
          json.dumps(payload, default=str) if payload is not None else None, model_name,
          model_hash)
@@ -716,7 +726,75 @@ def worker_tick():
         return
     except Exception as e:
         _log().warning(f'AI_RECOVER_FAILED err={type(e).__name__}')
+    guest_review_sweep()
     _claim_and_run()
+
+
+_sweep_lock = threading.Lock()
+_sweep_next = [0.0]
+
+
+def guest_review_sweep():
+    """Queue a guest review when comments are still waiting for the AI
+    (3.74.0, the owner's rule: "AI should always review things").
+
+    A run can leave comments unread - its budget ran out, the model kept
+    leaving one out, the AI was off or down when they were imported, or they
+    landed while a run was already past its reading phase - and before this
+    nothing ever came back for them: they stayed on the keyword filter's
+    word. Each worker looks at most every _GUEST_SWEEP_EVERY_S; a review is
+    queued only when AI and the module are on, some server can run it, none
+    is queued / running, and the last one was CREATED more than
+    _GUEST_SWEEP_GAP ago (so a model that cannot read a comment costs one
+    run per gap, not a loop). enqueue_guest_review's advisory lock makes two
+    workers finding the same gap queue one job. No requester, so no bell.
+    Never on a TEST_MODE server (it may share production's comments). Never
+    raises."""
+    if _tm() or not enabled():
+        return
+    now = time.monotonic()
+    with _sweep_lock:
+        if now < _sweep_next[0]:
+            return
+        _sweep_next[0] = now + _GUEST_SWEEP_EVERY_S
+    try:
+        gcm = _guest_module()
+        if gcm is None:
+            return
+        db = _d['get_db']()
+        try:
+            if not gcm.unread_exists(db, GUEST_PROMPT_VERSION):
+                return
+            last = db.execute(
+                'SELECT status, requested_by, result_json, '
+                f"       created_at > NOW() - INTERVAL '{_GUEST_SWEEP_GAP}' AS recent, "
+                f"       created_at > NOW() - INTERVAL '{_GUEST_SWEEP_IDLE_GAP}' AS idle_recent "
+                'FROM ai_jobs WHERE kind=%s AND test_mode=%s ORDER BY id DESC LIMIT 1',
+                (GUEST, _tm())).fetchone()
+            if last is not None:
+                if last['status'] in ('queued', 'running') or last['recent']:
+                    return
+                # An automatic run that read nothing: the comments left are
+                # ones the model cannot answer today - try again far later,
+                # not every gap (an import or Review queues one at once).
+                try:
+                    read = int((json.loads(last['result_json'] or '{}') or {}).get('classified') or 0)
+                except (ValueError, TypeError, AttributeError):
+                    read = 0
+                if last['requested_by'] is None and not read and last['idle_recent']:
+                    return
+            if not any_capable(db, 'infer'):
+                return
+            jid = enqueue_guest_review(db, None)
+            db.commit()
+        finally:
+            db.close()
+        _log().info(f'AI_GUEST_REVIEW_AUTO job={jid}')
+        kick()
+    except db_adapter.DatabaseUnavailable:
+        return
+    except Exception as e:
+        _log().warning(f'AI_GUEST_SWEEP_FAILED err={type(e).__name__}')
 
 
 def _jobs_pending():
@@ -1382,13 +1460,20 @@ _WS_SHOW_PROMPT = (
     "You summarize one show's post-show report for a performing-arts center's production "
     "leadership. You receive the show's post-show notes and staff comments, and sometimes guest "
     "survey comments.\n" + _WS_CONTEXT + _WS_GUEST +
+    "Sources: the post-show notes and staff comments are the production team's own report "
+    "(source \"pm\"); the [Guest comments] block is the audience (source \"guest\"). Mark every "
+    "highlight and issue with the source it rests on, never mix the two in one item, and never "
+    "present what a guest said as something the crew reported.\n"
     "Return ONLY a JSON object:\n"
-    '{"one_liner": string (<=160 chars, how the show went, with its most important specific),\n'
-    ' "highlights": [string] (0-3, <=140 chars each, what went well or was notable),\n'
+    '{"one_liner": string (<=160 chars, how the show went, with its most important specific, '
+    'from the production team\'s notes when there are any),\n'
+    ' "highlights": [{"text": string (<=140 chars, what went well or was notable), '
+    '"source": "pm"|"guest"}] (0-3),\n'
     ' "issues": [{"text": string (<=160 chars, what happened and its effect), '
     '"severity": "high"|"medium"|"low", '
-    '"category": "equipment"|"safety"|"house"|"crew"|"client"|"schedule"|"other"}] (0-4),\n'
-    ' "follow_ups": [string] (0-3, <=140 chars, open actions the text explicitly mentions; say '
+    '"category": "equipment"|"safety"|"house"|"crew"|"client"|"schedule"|"other", '
+    '"source": "pm"|"guest"}] (0-4),\n'
+    ' "follow_ups": [string] (0-3, <=140 chars, open actions the team’s notes explicitly mention; say '
     'what is to be done AND what it is about, e.g. "TP to find out why the video playback had no '
     'audio", never just "TP looking into why")}\n'
     "Use empty lists when nothing applies.")
@@ -1402,19 +1487,27 @@ _WS_WEEK_PROMPT = (
     "Analyse the week, don't just repeat it: say what mattered most, connect problems that share "
     "a cause, a venue, a kind of gear or a kind of show, and say what leadership should act on. "
     "Every claim must be supported by the input. Refer to shows only by numeric id in show_ids. "
+    "Each show's highlights and issues carry a source: \"pm\" = the production team's post-show "
+    "notes and staff comments, \"guest\" = the audience's post-show survey. Keep them apart: give "
+    "every highlight, issue, pattern and recommendation the source it rests on (\"both\" only when "
+    "the team AND guests said it), and never present a guest's complaint as something the crew "
+    "reported.\n"
     "Return ONLY JSON:\n"
     '{"headline": string (<=120, the single most important takeaway),\n'
     ' "summary": string (<=600, 3-4 sentences: how the week went overall, the most significant '
     'problems and their effect, and what stood out),\n'
-    ' "highlights": [{"text": string <=160, "show_ids": [int]}] (0-4, things that went well),\n'
-    ' "issues": [{"text": string <=180, "severity": "high"|"medium"|"low", "show_ids": [int]}] '
-    '(0-6, most severe first, each one problem with its effect),\n'
-    ' "patterns": [{"text": string <=180, "show_ids": [int]}] (0-4, trends or repeated problems '
+    ' "highlights": [{"text": string <=160, "show_ids": [int], "source": "pm"|"guest"|"both"}] '
+    '(0-4, things that went well),\n'
+    ' "issues": [{"text": string <=180, "severity": "high"|"medium"|"low", "show_ids": [int], '
+    '"source": "pm"|"guest"|"both"}] (0-6, most severe first, each one problem with its effect),\n'
+    ' "patterns": [{"text": string <=180, "show_ids": [int], "source": "pm"|"guest"|"both"}] '
+    '(0-4, trends or repeated problems '
     'across two or more shows, venues or gear; [] when nothing repeats),\n'
     ' "guest_feedback": [{"text": string <=180, "show_ids": [int]}] (0-4, what the audience '
     'said in the post-show survey that production can act on, only where the per-show summaries '
     'carry guest comments; [] when the input has none),\n'
-    ' "recommendations": [{"text": string <=180, "show_ids": [int]}] (0-4, concrete, practical '
+    ' "recommendations": [{"text": string <=180, "show_ids": [int], "source": "pm"|"guest"|"both"}] '
+    '(0-4, concrete, practical '
     'actions leadership could take to prevent or fix what the week showed; grounded in the '
     'input, never generic advice),\n'
     ' "labor_note": string (<=200, qualitative only; "" if none),\n'
@@ -1497,7 +1590,21 @@ def _as_list(v):
     return v if isinstance(v, list) else []
 
 
-def validate_show(d):
+def _source(v, has_pm=True, has_guest=True, both=False):
+    """'pm' | 'guest' (| 'both') for one model item (3.74.0), bounded by what
+    the model was actually given: no guest block → always 'pm', guest text
+    only → always 'guest'. Anything unrecognised reads as the team's ('pm')."""
+    v = str(v or '').strip().lower()
+    if v not in (('pm', 'guest', 'both') if both else ('pm', 'guest')):
+        v = 'pm'
+    if not has_guest:
+        return 'pm'
+    if not has_pm:
+        return 'guest'
+    return v
+
+
+def validate_show(d, has_pm=True, has_guest=True):
     if not isinstance(d, dict):
         return None
     one = _clean(d.get('one_liner'), 160)
@@ -1509,12 +1616,21 @@ def validate_show(d):
             text = _clean(x.get('text'), 160)
             sev = x.get('severity') if x.get('severity') in _SEVERITIES else 'low'
             cat = x.get('category') if x.get('category') in _CATEGORIES else 'other'
+            src = x.get('source')
         else:
-            text, sev, cat = _clean(x, 160), 'low', 'other'
+            text, sev, cat, src = _clean(x, 160), 'low', 'other', None
         if text:
-            issues.append({'text': text, 'severity': sev, 'category': cat})
+            issues.append({'text': text, 'severity': sev, 'category': cat,
+                           'source': _source(src, has_pm, has_guest)})
+    highs, seen = [], set()
+    for x in _as_list(d.get('highlights')):
+        text = _clean(x.get('text') if isinstance(x, dict) else x, 140)
+        if text and _key(text) not in seen:
+            seen.add(_key(text))
+            highs.append({'text': text, 'source': _source(
+                x.get('source') if isinstance(x, dict) else None, has_pm, has_guest)})
     return {'one_liner': one,
-            'highlights': _uniq(_clean(x, 140) for x in _as_list(d.get('highlights')))[:3],
+            'highlights': highs[:3],
             'issues': issues[:4],
             'follow_ups': _uniq(_clean(x, 140) for x in _as_list(d.get('follow_ups')))[:3],
             'ai': 1}
@@ -1547,21 +1663,26 @@ def _ids(v, valid):
     return out[:10]
 
 
-def validate_week(d, valid_ids):
+def validate_week(d, valid_ids, guest_ids=None):
+    """guest_ids (3.74.0): the shows whose summaries were given guest text.
+    An item's source is bounded by it — none of its shows had guest text →
+    'pm'; a week with no guest text at all → every item 'pm'. None = no
+    bound (direct callers)."""
     if not isinstance(d, dict):
         return None
     head = _clean(d.get('headline'), 120)
     if not head:
         return None
 
-    def items(key, n, cap, sev=False):
+    def items(key, n, cap, sev=False, src=False):
         out, seen = [], {}
         for x in _as_list(d.get(key)):
             if isinstance(x, dict):
                 text, ids = _clean(x.get('text'), cap), _ids(x.get('show_ids'), valid_ids)
                 s = x.get('severity') if x.get('severity') in _SEVERITIES else 'low'
+                so = x.get('source')
             else:
-                text, ids, s = _clean(x, cap), [], 'low'
+                text, ids, s, so = _clean(x, cap), [], 'low', None
             if not text:
                 continue
             k = _key(text)
@@ -1574,16 +1695,21 @@ def validate_week(d, valid_ids):
             it = {'text': text, 'show_ids': ids}
             if sev:
                 it['severity'] = s
+            if src:
+                g = True if guest_ids is None else bool(
+                    guest_ids and (not ids or set(ids) & set(guest_ids)))
+                it['source'] = _source(so, True, g, both=True)
             seen[k] = it
             out.append(it)
         if sev:
             out.sort(key=lambda i: _SEVERITIES.index(i['severity']))
         return out[:n]
     return {'headline': head, 'summary': _clean(d.get('summary'), 600),
-            'highlights': items('highlights', 4, 160), 'issues': items('issues', 6, 180, True),
-            'patterns': items('patterns', 4, 180),
+            'highlights': items('highlights', 4, 160, src=True),
+            'issues': items('issues', 6, 180, True, src=True),
+            'patterns': items('patterns', 4, 180, src=True),
             'guest_feedback': items('guest_feedback', 4, 180),
-            'recommendations': items('recommendations', 4, 180),
+            'recommendations': items('recommendations', 4, 180, src=True),
             'labor_note': _clean(d.get('labor_note'), 200),
             'follow_ups': items('follow_ups', 6, 160), 'ai': 1}
 
@@ -1744,17 +1870,27 @@ def build_inputs(db, start, end, with_labor, access=None):
         if spot_on:
             try:
                 import spot_module
-                peak = None
+                peak = unit = mx = mx_unit = None
                 for c in spot_module.captures_for_show(db, sid):
                     if not (start.isoformat() <= (c.get('date') or '') <= end.isoformat()):
                         continue
                     for m in c.get('monitors') or []:
                         st = m.get('stats') if isinstance(m.get('stats'), dict) else m
                         v = st.get('leq') if isinstance(st, dict) else None
+                        u = ' '.join(str(m.get('unit') or '').split())[:12]
                         if isinstance(v, (int, float)) and (peak is None or v > peak):
-                            peak = v
+                            peak, unit = v, u
+                        # 3.74.0: the loudest moment too, printed beside the
+                        # Leq (never sent to the model).
+                        w = st.get('max') if isinstance(st, dict) else None
+                        if isinstance(w, (int, float)) and (mx is None or w > mx):
+                            mx, mx_unit = w, u
                 if peak is not None:
                     f['peak_leq'] = round(float(peak), 1)
+                    f['peak_leq_unit'] = unit or ''
+                if mx is not None:
+                    f['peak_max'] = round(float(mx), 1)
+                    f['peak_max_unit'] = mx_unit or ''
             except Exception as e:
                 _log().warning(f'AI_SUMMARY_SOUND_FAILED show_id={sid} err={type(e).__name__}')
         # Guest survey comments (3.62.0): the counts are facts (printed, and
@@ -1826,7 +1962,10 @@ def build_inputs(db, start, end, with_labor, access=None):
         # highlight), but the PDF still prints its guest count — so the canned
         # line has to say what those comments were, or the two contradict.
         digests.append({'show_id': sid, 'has_text': has_text, 'user': msg, 'fallback': fb,
-                        'guest_quiet': 0 if has_text else len(gcs)})
+                        'guest_quiet': 0 if has_text else len(gcs),
+                        # What the model was given (3.74.0), so its PM / guest
+                        # labels can be bounded by it.
+                        'has_pm': bool(sections or clines), 'has_guest': bool(glines)})
     n_unsettled = len([i for i in ids if i in unsettled])
     counts = {'shows': len(ids), 'performances': total_perfs,
               'settled': len(ids) - n_unsettled, 'unsettled': n_unsettled,
@@ -1997,6 +2136,18 @@ def _reduce_input(order, shows, facts, counts):
     return txt[:_REDUCE_MAX]
 
 
+def _dg_has(dg, what):
+    """Did this show's prompt carry team text ('pm') / guest text ('guest')?
+    Digests queued before 3.74.0 lack the flags: read them off the prompt."""
+    k = 'has_' + what
+    if k in dg:
+        return bool(dg[k])
+    u = str(dg.get('user') or '')
+    if what == 'guest':
+        return '\n[Guest comments]\n' in u
+    return bool(re.search(r'\n\[(?!Guest comments\])[^\]\n]+\]\n', u))
+
+
 def _exec_weekly(job, t0):
     payload = json.loads(job['payload_json'] or '{}')
     facts, digests, counts = payload.get('facts') or {}, payload.get('digests') or [], payload.get('counts') or {}
@@ -2036,7 +2187,8 @@ def _exec_weekly(job, t0):
         budget = min(150.0, left() - _REDUCE_RESERVE_S)
         res, c = (None, 0) if budget < 20 else _ask(
             job, [{'role': 'system', 'content': _WS_SHOW_PROMPT},
-                  {'role': 'user', 'content': dg['user']}], validate_show, budget,
+                  {'role': 'user', 'content': dg['user']}],
+            lambda d, _p=_dg_has(dg, 'pm'), _g=_dg_has(dg, 'guest'): validate_show(d, _p, _g), budget,
             step='Show summary: ' + str((facts.get(str(sid)) or {}).get('name') or f'Show #{sid}'))
         calls += c
         if not res:
@@ -2047,11 +2199,12 @@ def _exec_weekly(job, t0):
     _progress(job, stage='Writing the weekly summary', done=n, total=total)
     order = [dg['show_id'] for dg in digests]
     valid = set(order)
+    gids = {dg['show_id'] for dg in digests if _dg_has(dg, 'guest')}
     week = None
     if any(s.get('ai') for s in shows.values()) and left() >= 30:
         week, c = _ask(job, [{'role': 'system', 'content': _WS_WEEK_PROMPT},
                              {'role': 'user', 'content': _reduce_input(order, shows, facts, counts)}],
-                       lambda d: validate_week(d, valid), min(180.0, left()),
+                       lambda d: validate_week(d, valid, gids), min(180.0, left()),
                        step='Weekly summary (all shows)')
         calls += c
     if not week:
@@ -2061,7 +2214,8 @@ def _exec_weekly(job, t0):
         for sid in order:
             for it in shows[str(sid)].get('issues', []):
                 if it.get('severity') == 'high':
-                    highs.append({'text': it['text'], 'severity': 'high', 'show_ids': [sid]})
+                    highs.append({'text': it['text'], 'severity': 'high', 'show_ids': [sid],
+                                  **({'source': it['source']} if it.get('source') else {})})
         n_issues = sum(len(shows[str(s)].get('issues', [])) for s in order)
         week = {'headline': f"{counts.get('shows', 0)} shows, {counts.get('performances', 0)} "
                             f"performances: {n_issues} issues flagged",
@@ -2359,7 +2513,13 @@ def _exec_guest_review(job, t0):
     classified = promoted = demoted = matched = calls = unfiled = discarded = 0
     done, partial, wrote, stop, fails = 0, 0, False, False, 0
     size = _GUEST_BATCH          # shrinks when a batch's answer is unusable (3.70.0)
-    seen, skipped = set(), set()
+    # 3.74.0 — every comment gets read. `answered` = written this run;
+    # `asks` counts how often a comment was SENT without coming back with a
+    # verdict (left out of the model's answer, or in a batch whose answer was
+    # unusable). Such a comment is asked again in a later batch — singly once
+    # it has been missed twice — until _GUEST_ASK_MAX; only then is it given
+    # up (`given_up`) and left for the next run (guest_review_sweep).
+    answered, given_up, asks = set(), set(), {}
     while not stop:
         if left() < _GUEST_CALL_MIN:
             partial = 1
@@ -2367,24 +2527,29 @@ def _exec_guest_review(job, t0):
         _progress(job, stage='Reading guest comments', done=done, total=max(total, done))
         db = _d['get_db']()
         try:
-            # Rows this run has already answered for are still in the
-            # queue's answer: a batch whose answer was unusable was never
-            # written, and a redo hands back everything however much has been
-            # written. Ask for that many extra and step over them below, or
-            # one bad answer (or any redo) would end the phase after one call.
-            rows = gcm.review_batch(db, _GUEST_BATCH + len(seen if redo else skipped),
-                                    redo=redo, prompt_version=PROMPT_VERSION)
+            # Written rows leave the queue (ai_at set) except on a redo, which
+            # hands back everything: ask for that many extra, plus the given-up
+            # ones, and step over them below — or the phase would end early.
+            rows = gcm.review_batch(db, _GUEST_BATCH + len(given_up) + (len(answered) if redo else 0),
+                                    redo=redo, prompt_version=GUEST_PROMPT_VERSION)
         finally:
             db.close()
-        # A comment this run has already answered for never comes round
-        # again, whatever the queue hands back - a redo that keeps returning
-        # the same oldest rows would otherwise loop for the whole budget.
-        batch = [c for c in (rows or []) if int(c['id']) not in seen][:size]
-        if not batch:
+        # A comment this run has already answered for (or given up on) never
+        # comes round again, whatever the queue hands back - a redo that keeps
+        # returning the same oldest rows would otherwise loop for the whole
+        # budget.
+        cand = [c for c in (rows or []) if int(c['id']) not in answered
+                and int(c['id']) not in given_up]
+        if not cand:
             break
+        # A comment missed twice is asked about on its own: whatever about
+        # its neighbours confused the model, it is not there any more.
+        if asks.get(int(cand[0]['id']), 0) >= 2:
+            batch = cand[:1]
+        else:
+            batch = [c for c in cand if asks.get(int(c['id']), 0) < 2][:size] or cand[:1]
         ids = {int(c['id']) for c in batch}
         texts = {int(c['id']): str(c.get('text') or '') for c in batch}
-        seen |= ids
         try:
             verdicts, c = _ask(
                 job, [{'role': 'system', 'content': _GUEST_CLASSIFY_PROMPT},
@@ -2399,28 +2564,31 @@ def _exec_guest_review(job, t0):
             partial, stop = 1, True
             break
         calls += c
-        if not verdicts and size > _GUEST_BATCH_MIN:
+        if not verdicts and size > _GUEST_BATCH_MIN and len(batch) > _GUEST_BATCH_MIN:
             # A long batch is the usual reason an answer is unusable (it ran
             # past its cap, or the model lost its place): ask again for the
-            # same comments in smaller pieces before giving up on them.
+            # same comments in smaller pieces before counting it as a miss.
             size = max(_GUEST_BATCH_MIN, size // 2)
-            seen -= ids
             continue
+        got = {int(v['id']) for v in (verdicts or [])}
+        for i in ids - got:
+            asks[i] = asks.get(i, 0) + 1
+            if asks[i] >= _GUEST_ASK_MAX:
+                given_up.add(i)
         if not verdicts:
-            # Unusable even after _ask's own retry: leave those rows unread
-            # for the next run and step over them. Two batches in a row means
-            # the model is not going to do this job today - stop, keeping
-            # everything already written.
+            # Unusable even after _ask's own retry. Its comments are asked
+            # again (above); four unusable answers in a row means the model is
+            # not going to do this job today - stop, keeping everything already
+            # written, and let the next run pick the rest up.
             partial = 1
             fails += 1
-            skipped |= ids
-            if fails >= 2:
+            if fails >= 4:
                 break
             continue
         fails = 0
         db = _d['get_db']()
         try:
-            r = gcm.apply_classification(db, verdicts, used_model(job), PROMPT_VERSION) or {}
+            r = gcm.apply_classification(db, verdicts, used_model(job), GUEST_PROMPT_VERSION) or {}
             # 3.71.0: a comment the model judged NOT technical is deleted
             # (only its survey ids are kept, so next week's export skips it).
             # Same batch, so nothing non-technical outlives the run.
@@ -2429,10 +2597,13 @@ def _exec_guest_review(job, t0):
         finally:
             db.close()
         wrote = True
+        answered |= got
         classified += int(r.get('written') or 0)
         promoted += int(r.get('promoted') or 0)
         demoted += int(r.get('demoted') or 0)
-        done += len(batch)
+        done += len(got)
+    if given_up:
+        partial = 1
     if wrote:
         # Only TECHNICAL comments sit on a show (3.70.0): with the verdicts
         # just written, take the non-technical ones off and run the ordinary
@@ -2768,6 +2939,17 @@ def _pdf_context(res, show_assets=False):
         bits = [f'{v} {w}' for v, w in ((int(f.get('guest_technical') or 0), 'tech'),
                                         (int(f.get('guest_negative') or 0), 'neg')) if v]
         return f"{n} ({', '.join(bits)})" if bits else str(n)
+    def sound_cell(f):
+        """{'leq', 'unit', 'max'} for the Sound column (3.74.0) — None for a
+        show with no capture. Runs before 3.74.0 stored no unit or max."""
+        v = f.get('peak_leq')
+        if not isinstance(v, (int, float)):
+            return None
+        unit = f.get('peak_leq_unit') or 'dB'
+        mx = f.get('peak_max')
+        return {'leq': f'{float(v):.1f}', 'unit': unit,
+                'max': (f"{float(mx):.1f} {f.get('peak_max_unit') or unit}"
+                        if isinstance(mx, (int, float)) else ''), 'v': float(v)}
     for sid in order:
         f, s = facts.get(sid) or {}, shows.get(sid) or {}
         for it in s.get('issues', []):
@@ -2799,9 +2981,11 @@ def _pdf_context(res, show_assets=False):
                      'one_liner': s.get('one_liner', ''), 'ai_failed': s.get('ai_failed'),
                      'no_notes': not s.get('ai') and not s.get('ai_failed'),
                      'issues': s.get('issues', []), 'peak_leq': f.get('peak_leq'),
+                     'sound': sound_cell(f),
                      'guest': guest_cell(f)})
     counts = res.get('counts') or {}
     sd, ed = as_date(res.get('start')), as_date(res.get('end'))
+    loud = max((r for r in rows if r['sound']), key=lambda r: r['sound']['v'], default=None)
     return {
         'title': 'Post-Show Executive Summary', 'period': fmt_range(sd, ed),
         'generated': res.get('generated_at', '').replace('T', ' '), 'model': res.get('model', ''),
@@ -2824,6 +3008,16 @@ def _pdf_context(res, show_assets=False):
         'guest_negative': counts.get('guest_negative') or 0,
         'with_guest': counts.get('with_guest') or 0,
         'show_guest': any(r['guest'] for r in rows),
+        # Sound levels (3.74.0): their own column + the loudest-show tile.
+        'show_sound': any(r['sound'] for r in rows),
+        'show_src_legend': bool(counts.get('guest_comments')) and any(
+            (i.get('source') in ('guest', 'both'))
+            for i in [x for k in ('highlights', 'issues', 'patterns', 'recommendations')
+                      for x in (week.get(k) or [])] + [x for r in rows for x in r['issues']]),
+        'loudest': ({'name': loud['name'], **loud['sound']} if loud else None),
+        'sound_lines': [f"{r['name']}: {r['sound']['leq']} {r['sound']['unit']} Leq"
+                        + (f" (max {r['sound']['max']})" if r['sound']['max'] else '')
+                        for r in rows if r['sound']],
         # Notes coverage: runs before 3.59.0 have no count — work it out.
         'with_notes': counts.get('with_notes', sum(
             1 for k in order if (shows.get(k) or {}).get('ai') or (shows.get(k) or {}).get('ai_failed'))),
@@ -2832,6 +3026,18 @@ def _pdf_context(res, show_assets=False):
         'partial': bool(res.get('partial')),
         'venues': sorted({r['venue'] for r in rows if r['venue']}),
     }
+
+
+_SRC_LABEL = {'pm': 'PM', 'guest': 'Guest', 'both': 'PM + Guest'}
+
+
+def _src_tag(item, lead=False):
+    """' · PM' / 'PM · ' for the e-mail's plain lists (3.74.0); '' for an
+    item from a run made before sources existed."""
+    lbl = _SRC_LABEL.get(item.get('source') or '')
+    if not lbl:
+        return ''
+    return f'{lbl} · ' if lead else f' · {lbl}'
 
 
 def build_pdf(res, show_assets=False):
@@ -2983,13 +3189,18 @@ def _send_weekly(period_end, job_id):
                     blocks.append({'text': wk['summary']})
                 if ctx['issues']:
                     blocks.append({'heading': 'Issues', 'items': [
-                        f"{i['severity'].upper()}: {i['text']}" + (f" ({i['shows']})" if i['shows'] else '')
+                        f"{i['severity'].upper()}{_src_tag(i)}: {i['text']}"
+                        + (f" ({i['shows']})" if i['shows'] else '')
                         for i in ctx['issues']]})
                 if ctx['patterns']:
-                    blocks.append({'heading': 'Patterns', 'items': [i['text'] for i in ctx['patterns']]})
+                    blocks.append({'heading': 'Patterns',
+                                   'items': [_src_tag(i, lead=True) + i['text'] for i in ctx['patterns']]})
                 if ctx['recommendations']:
                     blocks.append({'heading': 'Recommendations',
-                                   'items': [i['text'] for i in ctx['recommendations']]})
+                                   'items': [_src_tag(i, lead=True) + i['text']
+                                             for i in ctx['recommendations']]})
+                if ctx['sound_lines']:
+                    blocks.append({'heading': 'Sound levels', 'items': ctx['sound_lines']})
                 if ctx['guest_feedback']:
                     blocks.append({'heading': 'Guest feedback',
                                    'items': [i['text'] for i in ctx['guest_feedback']]})
