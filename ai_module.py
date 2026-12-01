@@ -1706,7 +1706,7 @@ def build_inputs(db, start, end, with_labor, access=None):
     if _d['module_enabled']('guest_comments'):
         try:
             import guest_comments_module
-            guest = guest_comments_module.comments_for_shows(db, ids, technical_only=False)
+            guest = guest_comments_module.comments_for_shows(db, ids, technical_only=True)
         except Exception as e:
             guest = {}
             _log().warning(f'AI_SUMMARY_GUEST_FAILED err={type(e).__name__}')
@@ -2356,7 +2356,7 @@ def _exec_guest_review(job, t0):
         db.close()
     to_read = int(st.get('pending_review') or 0) + (int(st.get('reviewed') or 0) if redo else 0)
     total = max(1, to_read + int(st.get('pending_match') or 0))
-    classified = promoted = demoted = matched = calls = unfiled = 0
+    classified = promoted = demoted = matched = calls = unfiled = discarded = 0
     done, partial, wrote, stop, fails = 0, 0, False, False, 0
     size = _GUEST_BATCH          # shrinks when a batch's answer is unusable (3.70.0)
     seen, skipped = set(), set()
@@ -2421,6 +2421,10 @@ def _exec_guest_review(job, t0):
         db = _d['get_db']()
         try:
             r = gcm.apply_classification(db, verdicts, used_model(job), PROMPT_VERSION) or {}
+            # 3.71.0: a comment the model judged NOT technical is deleted
+            # (only its survey ids are kept, so next week's export skips it).
+            # Same batch, so nothing non-technical outlives the run.
+            discarded += int(gcm.discard_non_technical(db, ai_on=True) or 0)
             db.commit()
         finally:
             db.close()
@@ -2486,7 +2490,7 @@ def _exec_guest_review(job, t0):
     elif not stop and int(st.get('pending_match') or 0):
         partial = 1          # the budget ran out with comments still to place
     result = {'classified': classified, 'promoted': promoted, 'demoted': demoted,
-              'matched': matched, 'unfiled': unfiled, 'batches': calls, 'partial': partial,
+              'matched': matched, 'unfiled': unfiled, 'discarded': discarded, 'batches': calls, 'partial': partial,
               # Where the calls ran and, when any left the AI node, why
               # (content-free codes) — the page says so (3.66.1).
               'via': dict(job.get('_via') or {}), 'fallback': dict(job.get('_fail_codes') or {}),
@@ -2494,7 +2498,7 @@ def _exec_guest_review(job, t0):
     _finish(job, 'done', stage='Done', progress_done=done, partial=partial,
             result_json=json.dumps(result))
     _log().info(f"AI_GUEST_REVIEW job={job['id']} classified={classified} promoted={promoted} "
-                f"demoted={demoted} matched={matched} unfiled={unfiled} calls={calls} partial={partial} "
+                f"demoted={demoted} matched={matched} unfiled={unfiled} discarded={discarded} calls={calls} partial={partial} "
                 f"secs={int(time.monotonic() - t0)} model={used_model(job)} "
                 f"node_calls={(job.get('_via') or {}).get('node', 0)} local_calls={(job.get('_via') or {}).get('local', 0)}")
     if job.get('requested_by'):

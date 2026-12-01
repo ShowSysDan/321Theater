@@ -71,12 +71,14 @@
       name counts. When two shows fit, or none does, the comment is left for you below — it is never guessed.</p>
     <p style="margin:0 0 8px"><strong>The AI second opinion.</strong> After an import, the AI (the AI node when one is set up, else this server's own model — never an outside service) reads the
       comments the keyword filter has already judged and says whether it agrees, then tries to place the ones left
-      without a show. It writes to its own columns — the keyword answer is never overwritten — so
-      <em>Undo all AI</em> puts everything back. It runs on the server: close the tab and come back.</p>
+      without a show. A comment it judges <em>not technical</em> is deleted — only technical comments are kept
+      (only the survey's answer id is remembered, so next week's overlapping export does not bring it back).
+      For the comments that remain, <em>Undo all AI</em> puts the keyword answer back. It runs on the server: close
+      the tab and come back.</p>
     <p style="margin:0"><strong>Where it lands.</strong> A show's Post Show tab lists its <em>technical</em> comments
-      (sound, acoustics, assistive listening, lighting, video, sightlines). Everything else is still stored and
-      counted: Reports → Guest Comments is the weekly report, and the AI weekly summary reads all of it. Guest
-      comments do not print on the Post-Show Notes PDF.</p>
+      (sound, acoustics, assistive listening, lighting, video, sightlines). Reports → Guest Comments is the weekly
+      report and the AI weekly summary reads them too — technical comments only, everywhere. Guest comments do not
+      print on the Post-Show Notes PDF.</p>
   </div>
 </div>
 
@@ -139,11 +141,12 @@
   </div>
   <div class="form-section-body">
     <p class="text-dim" style="font-size:12px;margin:0 0 10px">
-      Only technical comments are filed under a show; the rest are kept but never placed. These technical ones
-      could not be placed on one show — the venue is spelled differently, the show was not in 321Theater that
-      week, or two shows fit. Put one on a show, or hide it if it is not worth keeping.
-      <b>Match again</b> also takes any non-technical comment the importer or the AI had placed back off its show
-      (one you assigned by hand stays).
+      Only technical comments are kept: once the AI has read a comment and finds it is not technical, it is deleted
+      (with AI switched off, the keyword filter decides at import). Until the AI has read it, a comment the keywords
+      call non-technical is held out of sight. These technical comments could not be placed on one show — the venue
+      is spelled differently, the show was not in 321Theater that week, or two shows fit. Put one on a show, or
+      hide it if it is not worth keeping. <b>Match again</b> also deletes any non-technical comment the AI has
+      already judged.
     </p>
     <div id="gc-unmatched"><p class="text-dim" style="font-size:12px;margin:0">Loading…</p></div>
   </div>
@@ -190,9 +193,6 @@
         <option value="ai">Placed by the AI</option>
         <option value="manual">Set by hand</option>
         <option value="unmatched">Not on a show</option>
-      </select></label>
-      <label>Technical<select id="gc-b-tech" class="field-input">
-        <option value="">Any</option><option value="1">Technical</option><option value="0">Not technical</option>
       </select></label>
       <label>Hidden<select id="gc-b-hidden" class="field-input">
         <option value="">Any</option><option value="0">Not hidden</option><option value="1">Hidden</option>
@@ -439,7 +439,7 @@
   const COUNT_LABELS = [
     ['found', 'Comments in the file'], ['new', 'New'], ['duplicate', 'Already had'],
     ['technical', 'Technical'], ['matched', 'Technical on a show'], ['unmatched', 'Technical without a show'],
-    ['ignored', 'Ignored venue'],
+    ['discarded', 'Not technical (discarded)'], ['ignored', 'Ignored venue'],
   ];
 
   function renderResult(d, imported) {
@@ -622,7 +622,7 @@
     try {
       const d = await postJSON('/settings/guest-comments/rematch', {});
       toast(d.matched + ' of ' + d.checked + ' matched' +
-            (d.unfiled ? ' · ' + d.unfiled + ' non-technical taken off a show' : ''));
+            (d.discarded ? ' · ' + d.discarded + ' non-technical discarded' : ''));
       gcLoad();
     } catch (e) {
       alert(e.message);
@@ -841,8 +841,8 @@
     const bits = [];
     if (ai.reviewed) bits.push('read ' + ai.reviewed + ' comment' + (ai.reviewed === 1 ? '' : 's'));
     if (ai.promoted) bits.push(ai.promoted + ' made technical');
-    if (ai.demoted) bits.push(ai.demoted + ' taken back');
     if (ai.ai_matched) bits.push(ai.ai_matched + ' placed on a show');
+    if (ai.discarded) bits.push(ai.discarded + ' non-technical discarded');
     const line = css(el('div'), 'font-size:12px');
     line.textContent = bits.length ? ('The AI has ' + bits.join(' · ') + '.')
                                    : 'The AI has not read any of these comments yet.';
@@ -888,9 +888,8 @@
       const n = [];
       if (r.classified) n.push(r.classified + ' read');
       if (r.promoted) n.push(r.promoted + ' made technical');
-      if (r.demoted) n.push(r.demoted + ' taken back');
+      if (r.discarded) n.push(r.discarded + ' non-technical discarded');
       if (r.matched) n.push(r.matched + ' placed on a show');
-      if (r.unfiled) n.push(r.unfiled + ' non-technical taken off a show');
       const what = n.length ? ': ' + n.join(', ') + '.'
         : ((job.partial || r.partial) ? ' before it could read anything (the AI gave no usable answer).'
                                       : ', with nothing left to change.');
@@ -1080,7 +1079,6 @@
     const ai = (DATA && DATA.ai) || {};
     const parts = [];
     if (ai.promoted) parts.push(ai.promoted + ' now technical');
-    if (ai.demoted) parts.push(ai.demoted + ' no longer');
     if (ai.ai_matched) parts.push(ai.ai_matched + ' placed');
     document.getElementById('gc-ai-changes-count').textContent =
       parts.join(' · ') || (list.length + ' change' + (list.length === 1 ? '' : 's'));
@@ -1132,8 +1130,9 @@
     const span = (s.first_date && s.last_date)
       ? ' · ' + s.first_date + ' to ' + s.last_date : '';
     document.getElementById('gc-stats').textContent =
-      s.total + ' comment' + (s.total === 1 ? '' : 's') + ' · ' + s.technical + ' technical · ' +
-      s.matched + ' on a show · ' + s.unmatched + ' technical without one' +
+      s.technical + ' technical comment' + (s.technical === 1 ? '' : 's') + ' · ' +
+      s.matched + ' on a show · ' + s.unmatched + ' without one' +
+      (s.pending_ai ? ' · ' + s.pending_ai + ' waiting for the AI' : '') +
       (s.hidden ? ' · ' + s.hidden + ' hidden' : '') + span;
 
     const list = DATA.unmatched || [];
@@ -1192,7 +1191,7 @@
   const HOW = {auto: 'Automatic', ai: 'AI', manual: 'By hand', none: '', '': ''};
   const $ = id => document.getElementById(id);
   function bFilters() {
-    return {show_id: $('gc-b-show').value, how: $('gc-b-how').value, technical: $('gc-b-tech').value,
+    return {show_id: $('gc-b-show').value, how: $('gc-b-how').value,
             hidden: $('gc-b-hidden').value, import_id: $('gc-b-import').value,
             d_from: $('gc-b-from').value, d_to: $('gc-b-to').value, q: $('gc-b-q').value.trim()};
   }
@@ -1328,7 +1327,7 @@
       const td = el('td'), view = el('button', 'btn btn-xs btn-ghost', 'View');
       view.type = 'button';
       view.addEventListener('click', () => {
-        ['gc-b-how', 'gc-b-tech', 'gc-b-hidden', 'gc-b-import', 'gc-b-from', 'gc-b-to', 'gc-b-q'].forEach(id => { $(id).value = ''; });
+        ['gc-b-how', 'gc-b-hidden', 'gc-b-import', 'gc-b-from', 'gc-b-to', 'gc-b-q'].forEach(id => { $(id).value = ''; });
         $('gc-b-show').value = String(s.show_id);
         B.sel.clear();
         bLoad(0);
