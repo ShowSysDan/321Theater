@@ -466,3 +466,37 @@ html.mobile-view .pm-g-mkadd { width: 32px; height: 32px; }
 .pm-g-sw-dep.is-ok::after { border-left-color: var(--pm-st-done); }
 /* Group colour is the bar's whole message in this mode: a firmer fill than a status tint (done stays faded). */
 .pm-g-scroll.is-bygroup .pm-g-row.has-gc .pm-g-bar:not(.is-done):not(.is-ms) { background: color-mix(in srgb, var(--c) 52%, var(--bg-card)); color: var(--ink); }
+
+/* ═══ 3.75.0 — Meetings row (their own entity, never tasks) ═══════════════
+   One chip per meeting on its day, in the Markers row's look but teal:
+   a hollow dot = scheduled, a filled dot = held, faded = cancelled (the
+   status is in the tooltip / aria-label too, never colour alone). Read-only
+   here; a click opens the meeting on the Meetings tab. */
+.pm-g-scroll { --pm-g-mt: #0d9488; }
+.pm-g-mtrow { background: color-mix(in srgb, var(--pm-g-mt) 4%, transparent); }
+.pm-g-mt {
+  position: absolute; z-index: 3; top: calc((var(--pm-g-row) - 20px) / 2); height: 20px; box-sizing: border-box; min-width: 18px;
+  display: flex; align-items: center; gap: 5px; padding: 0 6px 0 4px; overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--pm-g-mt) 55%, var(--bg-card)); border-radius: 10px;
+  background: color-mix(in srgb, var(--pm-g-mt) 12%, var(--bg-card));
+  color: var(--ink); font: 600 11px/1 var(--font-main); text-align: left;
+}
+button.pm-g-mt { cursor: pointer; }
+button.pm-g-mt:hover { background: color-mix(in srgb, var(--pm-g-mt) 24%, var(--bg-card)); }
+.pm-g-mt:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pm-g-mt-dot {
+  flex: none; width: 10px; height: 10px; box-sizing: border-box; border-radius: 50%;
+  border: 2px solid var(--pm-g-mt); background: var(--bg-card);
+}
+.pm-g-mt.is-held .pm-g-mt-dot { background: var(--pm-g-mt); }
+.pm-g-mt.is-cancelled { opacity: .5; }
+.pm-g-mt.is-cancelled .pm-g-mk-t { text-decoration: line-through; }
+.pm-g-mtrow.is-2tier .pm-g-mt { height: 14px; font-size: 9.5px; padding: 0 4px 0 3px; }
+.pm-g-mtrow.is-2tier .pm-g-mt-dot { width: 8px; height: 8px; border-width: 1.5px; }
+.pm-g-mtrow.is-2tier .pm-g-mt.tier-0 { top: calc(var(--pm-g-row) / 2 - 15px); }
+.pm-g-mtrow.is-2tier .pm-g-mt.tier-1 { top: calc(var(--pm-g-row) / 2 + 1px); }
+.pm-g-sw-mt { width: 10px; height: 10px; margin: 0 7px; border-radius: 50%; background: var(--pm-g-mt, #0d9488); }
+html.mobile-view .pm-g-mt { height: 26px; top: calc((var(--pm-g-row) - 26px) / 2); }
+html.mobile-view .pm-g-mtrow.is-2tier .pm-g-mt { height: 17px; font-size: 10px; }
+html.mobile-view .pm-g-mtrow.is-2tier .pm-g-mt.tier-0 { top: calc(var(--pm-g-row) / 2 - 18px); }
+@media print { .pm-g-mt { background: #fff; } }

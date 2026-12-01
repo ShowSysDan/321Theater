@@ -13,8 +13,12 @@
                                 Invoice / quote dialog (preview + PDF)
      PM.registerTab('files')    list by folder, upload (button + drop),
                                 versions, archive / restore / purge
-     PM.registerTab('notes')    list + rich-text editor with autosave,
-                                the 409 flow, versions, PDF / Word export
+     PM.registerTab('notes')    list (meeting notes chipped "Meeting · date")
+                                + one PM.noteEditor
+     PM.noteEditor({...})       THE rich-text note editor (3.75.0): autosave,
+                                the 409 flow, versions, PDF / Word export,
+                                "Make task" line markers — also embedded in
+                                a meeting's view (contract above the Notes tab)
      the file preview DRAWER    shared by Files and the Budget's sources;
                                 it also holds the file's comment thread
                                 (PM.makeThread({fileId}) — the Files tab's
@@ -1831,6 +1835,19 @@
   const N_BLOCK_SEL = 'p,h1,h2,h3,h4,h5,h6,ul,ol,li,blockquote,pre,hr,table,div,section,article,header,footer,main,nav,aside,dl,figure,address,center,fieldset,form,details';
   const N_INLINE = new Set(['strong', 'b', 'em', 'i', 'u', 's', 'code', 'a', 'br']);
   const XHTML = 'http://www.w3.org/1999/xhtml';
+  // The ONE other attribute (3.75.0): data-task="<id>" on these block tags
+  // marks a meeting-notes line a task was made from — the mirror of
+  // project_docs._TASK_ATTR_TAGS / _TASK_ID_RE (a matched pair: if they
+  // differ, the editor's baseline never equals the stored text). Pasted or
+  // dropped content never carries one (clipHtml: st.task false) — only
+  // "Make task" (markLine) sets it. The real link is pm_tasks.meeting_id.
+  const N_TASK_TAGS = new Set(['p', 'li', 'h2', 'h3', 'h4', 'blockquote', 'pre', 'td', 'th']);
+  const N_TASK_ID = /^[1-9][0-9]{0,8}$/;
+  const taskAttr = (el, tag) => {
+    if (!N_TASK_TAGS.has(tag)) return '';
+    const v = el.getAttribute('data-task');
+    return v != null && N_TASK_ID.test(v) ? String(parseInt(v, 10)) : '';
+  };
   const HREF_STRIP = /[\u0000-\u0020\u007f-\u00a0\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\ufeff]/g;
 
   // http / https / mailto with something after it — or ''. (The server's rule.)
@@ -1884,7 +1901,9 @@
           if (a.firstChild) out.appendChild(a);
           continue;
         }
-        const el = document.createElement(tag);                         // no attribute is ever copied
+        const el = document.createElement(tag);                         // no attribute is ever copied …
+        const tid = st.task ? taskAttr(n, tag) : '';                    // … but a valid task marker (whole notes only)
+        if (tid) el.setAttribute('data-task', tid);
         st.depth++;
         cleanInto(n, el, st);
         st.depth--;
@@ -1942,7 +1961,7 @@
   // The editor's content as allow-listed HTML ('' for an empty note).
   function noteHtml(body) {
     const tmp = document.createElement('div');
-    cleanInto(body, tmp, {count: 0, depth: 0, inA: 0});
+    cleanInto(body, tmp, {count: 0, depth: 0, inA: 0, task: true});
     wrapTop(tmp);
     liftBlocks(tmp);
     if (!tmp.textContent.trim() && !tmp.querySelector('hr,table')) return '';
@@ -1987,7 +2006,9 @@
       }
       const href = tag === 'a' ? safeHref(el.getAttribute('href')) : '';
       if (tag === 'a' && !href) { el.replaceWith(...Array.from(el.childNodes)); return; }
+      const tid = taskAttr(el, tag);
       Array.from(el.attributes).forEach(a => el.removeAttribute(a.name));
+      if (tid) el.setAttribute('data-task', tid);
       if (tag === 'a') {
         el.setAttribute('href', href);
         el.setAttribute('rel', 'noopener noreferrer');
@@ -1995,113 +2016,130 @@
       }
     });
     liftBlocks(body);
+    dedupeTasks(body);
+  }
+  // Enter at the end of a marked line makes the browser CLONE its attributes
+  // onto the new line (and a paste can split a marked paragraph in two): one
+  // task, one line. The first line with text keeps the marker.
+  function dedupeTasks(body) {
+    const seen = new Map();
+    Array.from(body.querySelectorAll('[data-task]')).forEach(el => {
+      const id = el.getAttribute('data-task');
+      const first = seen.get(id);
+      if (!first) { seen.set(id, el); return; }
+      if (!first.textContent.trim() && el.textContent.trim()) { first.removeAttribute('data-task'); seen.set(id, el); }
+      else el.removeAttribute('data-task');
+    });
   }
 
-  /* ═══ Tab: Notes ═══════════════════════════════════════════════════════ */
-  PM.registerTab('notes', (function () {
-    let pane = null, wrap = null, listBox = null, edBox = null, newBtn = null;
-    let notes = null, listSeq = 0, listLatest = null, openSeq = 0;
-    // The open note: {id, rev, baseTitle, baseHtml, editable, dirty, saving,
-    //   again, timer, conflict, gone, error, tooLong, behind, updated_name, updated_at}
-    let cur = null;
+  /* ═══ Component: PM.noteEditor (3.75.0) ════════════════════════════════
+     ONE rich-text note editor, used by the Notes tab and by a meeting's
+     detail view (projects_meetings.js). Everything that was the Notes tab's
+     singleton state lives in a per-instance closure; the page-wide listeners
+     (selectionchange, pagehide, beforeunload, resize, visibilitychange, tab
+     switch, PM 'state') are bound ONCE here and dispatched to the registry of
+     live instances (`liveEditors`) — an instance leaves it on destroy().
+
+     const ed = PM.noteEditor({
+       host,            element the editor is built into (a wrapper div.pm-n-ed
+                        is appended; destroy() removes it)
+       note | noteId,   the GET /notes/<id> shape ({id, title, rev, body_html,
+                        updated_name, updated_at, meeting_id?}) — or just the
+                        id: the editor fetches it (ed.ready resolves after)
+       editable,        optional: a boolean, or a function re-read on every
+                        PM 'state' (rights may change). Default: a meeting's
+                        notes (note.meeting_id) → PM.can.note (viewers too),
+                        any other note → PM.can.edit
+       compact,         a meeting view: no title field (the note is named
+                        after the meeting), a slimmer top bar,
+                        no Delete (the toolbar sticks under #pm-head, or at
+                        the top of a dialog's scroller when it sits in one)
+       poll,            true → re-read the note every 10 s while the page is
+                        visible and nothing is unsaved here (note-body saves
+                        do NOT move the project rev, so the rev poll can't
+                        tell a meeting view someone else typed)
+       extraTools,      [{key, label, title, run(ed), show?()}] — one more
+                        toolbar group (editable instances only); show() is
+                        re-read on 'state' (e.g. () => PM.can.edit)
+       onSelectionTask, (ed) => … — a small floating "Make task" button by a
+                        non-empty selection (only while PM.can.edit)
+       onBack, backLabel, onDelete(resp), onHead(head), onClosed(why),
+       onCopied(), topExtra: [nodes]   — the Notes tab's hooks (list upkeep,
+                        "← Notes", Delete, "Open meeting")
+     })
+     → {el, ready, noteId, rev(), meetingId(), flush() → Promise, isDirty(),
+        leave() → Promise<bool> (flush, then ask before losing unsaved text),
+        destroy() → Promise (one last save attempt, then out of the registry),
+        selection() → {text, line, node, collapsed} | null   (the selected
+                        text, or the caret's line text; hand the whole object
+                        back to markLine),
+        markLine(taskId, at?) → bool   (at = what selection() returned, or a
+                        block element; default the caret's line. Marks that
+                        line — a <br> run is split into its own block first —
+                        with data-task and saves through the normal autosave;
+                        false when the line is gone),
+        makeTask(extra?) → Promise   (flush → selection → PM.newTask({title,
+                        description, meeting_id, …extra}, {onCreated}) →
+                        markLine; a convenience for meeting views),
+        remoteHead(row | null)   (the Notes list's news: null = deleted,
+                        a newer rev = someone saved),
+        refresh() → Promise   (take the server's text when nothing here
+                        would be lost)}
+     Kept exactly as before: paste / drop = preventDefault + rebuild from the
+     allow-list; the save is a compare-and-swap on the note's own rev and a
+     409 offers Load theirs / Keep mine; the editor is never replaced by its
+     own save nor under focus / unsaved text; versions; PDF / Word links
+     carry class="no-prefetch". A "✓ Task" marker is CSS (::after) on a
+     [data-task] line — nothing is ever injected into the editable body; a
+     click on the badge opens the task.
+     ═════════════════════════════════════════════════════════════════════ */
+  const liveEditors = new Set();
+  const N_LINE_TAGS = ['LI', 'P', 'H2', 'H3', 'H4', 'BLOCKQUOTE', 'PRE', 'TD', 'TH'];
+  document.addEventListener('selectionchange', () => liveEditors.forEach(ed => ed._onSel()));
+  // Leaving the page: one last attempt per editor that survives the unload.
+  window.addEventListener('pagehide', () => liveEditors.forEach(ed => ed._pagehide()));
+  window.addEventListener('beforeunload', e => {
+    // Only when a text could NOT be saved (a conflict, too long, an error).
+    let warn = false;
+    liveEditors.forEach(ed => { if (ed._mustWarn()) warn = true; });
+    if (warn) { e.preventDefault(); e.returnValue = ''; }
+  });
+  window.addEventListener('resize', () => liveEditors.forEach(ed => ed._stick()));
+  document.addEventListener('visibilitychange', () => liveEditors.forEach(ed => ed._visible()));
+  // Switching tabs saves now (the meeting view lives in a tab of its own).
+  PM.on('tab', () => liveEditors.forEach(ed => { ed.flush(); }));
+  onState(() => liveEditors.forEach(ed => ed._state()));
+
+  PM.noteEditor = function (opts) {
+    opts = opts || {};
+    const host = opts.host;
+    const compact = !!opts.compact;
+    const root = h('div', {class: 'pm-n-ed' + (compact ? ' is-compact' : '')});
+    host.appendChild(root);
+    // The open note: {id, rev, meetingId, title, baseTitle, baseHtml, editable,
+    //   dirty, saving, again, timer, conflict, gone, error, tooLong, behind,
+    //   updated_name, updated_at, retries}
+    let cur = null, dead = false, pollTimer = null, pollBusy = false;
     let titleIn = null, body = null, statusEl = null, metaEl = null, bannerBox = null, toolBox = null, tableTools = null;
+    let extraBox = null, floatBtn = null;
     let savedRange = null;
     const toolBtns = {};
 
-    function mount(el) {
-      pane = el;
-      newBtn = h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: '+ New note', data: {fk: 'new'}, onclick: newNote});
-      listBox = h('div', {class: 'pm-n-items'});
-      edBox = h('div', {class: 'form-section pm-n-editor'});
-      wrap = h('div', {class: 'pm-notes'},
-        h('div', {class: 'form-section pm-n-list'},
-          h('div', {class: 'form-section-header'}, h('span', {text: 'Notes'}), h('span', {class: 'pm-h-actions'}, newBtn)),
-          listBox),
-        edBox);
-      pane.appendChild(wrap);
-      listBox.appendChild(h('p', {class: 'pm-loading', role: 'status', text: 'Loading…'}));
-      drawEmptyEditor();
+    function rightsNow(meetingId) {
+      if (typeof opts.editable === 'function') return !!opts.editable();
+      if (typeof opts.editable === 'boolean') return opts.editable;
+      return !!(meetingId ? PM.can.note : PM.can.edit);
     }
+    const mayWrite = () => !!(cur && cur.editable && rightsNow(cur.meetingId));
 
-    /* ── The list ────────────────────────────────────────────────────────── */
-    // A call that a newer one overtook resolves when the NEWEST has drawn.
-    function loadList() {
-      if (!pane) return Promise.resolve();
-      const my = ++listSeq;
-      listLatest = loadListNow(my);
-      return listLatest;
-    }
-    async function loadListNow(my) {
-      let j;
-      try {
-        j = await PM.api('GET', '/notes');
-      } catch (e) {
-        if (my !== listSeq) return listLatest;
-        if (notes) return;
-        clear(listBox).appendChild(h('div', {class: 'pm-empty', role: 'alert'}, e.message,
-          h('div', null, h('button', {type: 'button', class: 'btn btn-ghost', text: 'Retry', onclick: loadList}))));
-        return;
-      }
-      if (my !== listSeq) return listLatest;
-      notes = j.notes || [];
-      drawList();
-      const n = cur;
-      if (!n) { if (!body) drawEmptyEditor(); return; }
-      const row = notes.find(x => x.id === n.id);
-      if (!row) {
-        // Someone deleted the open note.
-        if (stillDirty()) { n.gone = true; setStatus(); drawBanner(); }
-        else { cur = null; drawEmptyEditor(); drawList(); PM.toast('That note was deleted.', true); }
-        return;
-      }
-      if (row.rev > n.rev && !n.saving && !n.conflict) {
-        // Someone else saved it. Never under the person's hands: only when
-        // the note has no unsaved change AND no focus; otherwise it waits
-        // (a save from here would get the 409 choice).
-        if (!stillDirty() && !hasFocus()) refreshOpen();
-        else if (!n.behind) { n.behind = row.updated_name || 'Someone'; setMeta(); }
-      }
-    }
-    function drawList() {
-      if (!notes) return;
-      newBtn.hidden = !PM.can.edit;
-      keepFocus(listBox, () => {
-        clear(listBox);
-        if (!notes.length) {
-          listBox.appendChild(h('div', {class: 'pm-empty'}, 'No notes yet.',
-            h('span', {class: 'pm-empty-sub', text: 'Meeting notes, site visits, decisions — kept with the project.'}),
-            PM.can.edit ? h('div', null, h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: 'Write the first note', data: {fk: 'new1'}, onclick: newNote})) : null));
-          return;
-        }
-        notes.forEach(n => {
-          const on = !!(cur && cur.id === n.id);
-          listBox.appendChild(h('button', {type: 'button', class: 'pm-n-item' + (on ? ' is-on' : ''), 'aria-current': on ? 'true' : null,
-                                           data: {fk: 'n' + n.id, note: n.id}, onclick: () => openNote(n.id)},
-            h('span', {class: 't', text: n.title || 'Untitled'}),
-            h('span', {class: 's', text: byWhen(n.updated_name, n.updated_at)})));
-        });
-      });
-    }
-    function patchList(head) {
-      if (!notes) return;
-      const row = notes.find(x => x.id === head.id);
-      if (row) Object.assign(row, head); else notes.unshift(head);
-      drawList();
-    }
-
-    /* ── Editor shell ────────────────────────────────────────────────────── */
-    function drawEmptyEditor() {
-      wrap.classList.remove('is-open');
-      titleIn = body = statusEl = metaEl = bannerBox = toolBox = tableTools = null;
-      clear(edBox).appendChild(h('div', {class: 'pm-empty pm-n-none'},
-        !notes ? '' : notes.length ? 'Pick a note from the list.' : 'A note you write opens here.'));
-    }
-    const hasFocus = () => !!(cur && edBox.contains(document.activeElement) &&
+    /* ── Status, meta, banners ───────────────────────────────────────────── */
+    const hasFocus = () => !!(cur && root.contains(document.activeElement) &&
                               (document.activeElement === body || document.activeElement === titleIn));
+    const titleNow = () => (titleIn && titleIn.tagName === 'INPUT') ? (titleIn.value.trim() || 'Untitled') : cur.baseTitle;
     function stillDirty() {
       const n = cur;
-      if (!n || !n.editable || !body || !titleIn) return false;
-      return (titleIn.value.trim() || 'Untitled') !== n.baseTitle || noteHtml(body) !== n.baseHtml;
+      if (!n || !n.editable || !body) return false;
+      return titleNow() !== n.baseTitle || noteHtml(body) !== n.baseHtml;
     }
     function setStatus() {
       const n = cur;
@@ -2124,11 +2162,22 @@
       if (n.behind) metaEl.appendChild(h('span', {class: 'pm-n-behind', role: 'status',
         text: n.behind + ' has saved a newer text — it loads when you click away from the note.'}));
     }
+    function closeSelf(why) {
+      cur = null;
+      stopPoll();
+      clear(root);
+      if (opts.onClosed) opts.onClosed(why);
+    }
     function drawBanner() {
       const n = cur;
       if (!n || !bannerBox) return;
       clear(bannerBox);
-      const keep = () => h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Keep mine as a copy', onclick: e => busy(e.currentTarget, keepCopy())});
+      // "Keep mine as a copy" makes an ordinary note — an editor's right. A
+      // viewer typing in a meeting's notes may instead put their text back
+      // over the other one (which stays in Versions).
+      const keep = () => PM.can.edit
+        ? h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Keep mine as a copy', onclick: e => busy(e.currentTarget, keepCopy())})
+        : (n.conflict && n.meetingId ? h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Keep mine', onclick: e => busy(e.currentTarget, keepMine())}) : null);
       if (n.conflict) {
         bannerBox.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'alert'},
           h('span', null, h('strong', {text: (n.conflict.updated_name || 'Someone else') + ' changed this note'}),
@@ -2139,7 +2188,7 @@
         bannerBox.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'alert'},
           h('span', null, h('strong', {text: 'This note was deleted.'}), ' Your text is still here.'),
           keep(),
-          h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Close it', onclick: () => { cur = null; drawEmptyEditor(); drawList(); }})));
+          h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Close it', onclick: () => closeSelf('closed')})));
       } else if (n.error) {
         bannerBox.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'alert'},
           h('span', null, h('strong', {text: n.tooLong ? 'This note is too long.' : 'Not saved.'}),
@@ -2147,26 +2196,31 @@
           n.tooLong ? null : h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Try again', onclick: () => save()})));
       }
     }
+    const head = () => cur ? {id: cur.id, title: cur.title, rev: cur.rev, updated_name: cur.updated_name, updated_at: cur.updated_at} : null;
+    const tellHead = hd => { if (opts.onHead && hd) opts.onHead(hd); };
 
     /* ── Autosave ────────────────────────────────────────────────────────── */
     function changed() {
       const n = cur;
       if (!n || !n.editable) return;
-      if (body) body.classList.toggle('is-empty', !body.textContent.trim() && !body.querySelector('hr,table,li'));
+      if (body) {
+        if (body.querySelector('[data-task]')) dedupeTasks(body);
+        body.classList.toggle('is-empty', !body.textContent.trim() && !body.querySelector('hr,table,li'));
+      }
       n.dirty = true;
       setStatus();
       clearTimeout(n.timer);
       if (!n.conflict && !n.gone) n.timer = setTimeout(save, 1500);
     }
     function pending(n) {
-      const title = titleIn.value.trim() || 'Untitled', html = noteHtml(body), ch = {};
+      const title = titleNow(), html = noteHtml(body), ch = {};
       if (title !== n.baseTitle) ch.title = title;
       if (html !== n.baseHtml) ch.body_html = html;
       return {ch, title, html};
     }
     function save() {
       const n = cur;
-      if (!n || !n.editable || n.conflict || n.gone || !PM.can.edit) return Promise.resolve();
+      if (!n || !n.editable || n.conflict || n.gone || !rightsNow(n.meetingId)) return Promise.resolve();
       clearTimeout(n.timer);
       n.timer = null;
       if (n.saving) { n.again = true; return n.saving; }
@@ -2182,11 +2236,12 @@
         // replaced by its own save.
         n.rev = resp.note.rev;
         n.baseTitle = p.title;
+        n.title = resp.note.title;
         n.baseHtml = p.html;
         n.updated_name = resp.note.updated_name;
         n.updated_at = resp.note.updated_at;
         n.error = ''; n.tooLong = false; n.retries = 0;
-        patchList(resp.note);
+        tellHead(resp.note);
         if (typeof resp.rev === 'number') wrote(resp);          // a rename moved the project rev
       }, e => {
         if (e.status === 409 && e.data && e.data.current) n.conflict = e.data.current;
@@ -2209,7 +2264,7 @@
       setStatus();
       return n.saving;
     }
-    // Save now (blur, leaving the tab, before an export or the versions list).
+    // Save now (blur, leaving the tab / view, before an export or the versions list).
     function flush() {
       const n = cur;
       if (!n || !n.editable) return Promise.resolve();
@@ -2217,10 +2272,9 @@
       if (!stillDirty()) return Promise.resolve();
       return save();
     }
-    // Leaving the page: one last attempt that survives the unload.
-    window.addEventListener('pagehide', () => {
+    function pagehide() {
       const n = cur;
-      if (!n || !n.editable || n.conflict || n.gone || n.saving || !body || !PM.can.edit) return;
+      if (!n || !n.editable || n.conflict || n.gone || n.saving || !body || !rightsNow(n.meetingId)) return;
       const p = pending(n);
       if (!Object.keys(p.ch).length) return;
       p.ch.base_rev = n.rev;
@@ -2229,12 +2283,8 @@
           headers: {'Content-Type': 'application/json', 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
           body: JSON.stringify(p.ch)}).catch(() => {});
       } catch (e) { /* too large for a keepalive request: nothing more can be done here */ }
-    });
-    window.addEventListener('beforeunload', e => {
-      const n = cur;
-      // Only when the text could NOT be saved (a conflict, too long, an error).
-      if (n && n.editable && (n.conflict || n.gone || n.error) && stillDirty()) { e.preventDefault(); e.returnValue = ''; }
-    });
+    }
+    const mustWarn = () => !!(cur && cur.editable && (cur.conflict || cur.gone || cur.error) && stillDirty());
 
     function applyNote(note) {
       // `note` is the server's GET shape. body_html was sanitized there on the
@@ -2246,23 +2296,47 @@
       n.conflict = null; n.gone = false; n.error = ''; n.tooLong = false; n.behind = null; n.dirty = false;
       clearTimeout(n.timer);
       body.innerHTML = note.body_html || '';
-      if (titleIn.tagName === 'INPUT') titleIn.value = note.title === 'Untitled' ? '' : note.title;
-      else titleIn.textContent = note.title;
+      if (titleIn) {
+        if (titleIn.tagName === 'INPUT') titleIn.value = note.title === 'Untitled' ? '' : note.title;
+        else titleIn.textContent = note.title;
+      }
       n.title = note.title;
       n.baseTitle = note.title || 'Untitled';
       n.baseHtml = n.editable ? noteHtml(body) : '';
       body.classList.toggle('is-empty', !body.textContent.trim() && !body.querySelector('hr,table,li'));
-      setStatus(); setMeta(); drawBanner();
-      patchList({id: n.id, title: note.title, rev: note.rev, updated_name: note.updated_name, updated_at: note.updated_at});
+      setStatus(); setMeta(); drawBanner(); hideFloat();
+      tellHead({id: n.id, title: note.title, rev: note.rev, updated_name: note.updated_name, updated_at: note.updated_at});
     }
     async function refreshOpen() {
       const n = cur;
       if (!n) return;
       let j;
-      try { j = await PM.api('GET', '/notes/' + n.id); } catch (e) { return; }
+      try { j = await PM.api('GET', '/notes/' + n.id); }
+      catch (e) { if (e.status === 404 && cur === n) remoteHead(null); return; }
       if (cur !== n || n.saving || n.conflict || j.note.rev <= n.rev) return;
-      if (stillDirty() || hasFocus()) return;              // the person got there first: leave their text alone
+      if (stillDirty() || hasFocus()) {                    // the person got there first: leave their text alone
+        if (!n.behind) { n.behind = j.note.updated_name || 'Someone'; setMeta(); }
+        return;
+      }
       applyNote(j.note);
+    }
+    // What the Notes list (or this editor's own poll) learnt about the note.
+    function remoteHead(row) {
+      const n = cur;
+      if (!n) return;
+      if (!row) {
+        // Someone deleted the open note.
+        if (stillDirty()) { n.gone = true; setStatus(); drawBanner(); }
+        else { closeSelf('deleted'); PM.toast('That note was deleted.', true); }
+        return;
+      }
+      if (row.rev > n.rev && !n.saving && !n.conflict) {
+        // Someone else saved it. Never under the person's hands: only when
+        // the note has no unsaved change AND no focus; otherwise it waits
+        // (a save from here would get the 409 choice).
+        if (!stillDirty() && !hasFocus()) refreshOpen();
+        else if (!n.behind) { n.behind = row.updated_name || 'Someone'; setMeta(); }
+      }
     }
     async function loadTheirs() {
       const n = cur;
@@ -2270,7 +2344,7 @@
       let note = null;
       try { note = (await PM.api('GET', '/notes/' + n.id)).note; }
       catch (e) {
-        if (e.status === 404) { cur = null; drawEmptyEditor(); loadList(); PM.toast('That note was deleted.', true); return; }
+        if (e.status === 404) { closeSelf('deleted'); PM.toast('That note was deleted.', true); return; }
         if (n.conflict) note = Object.assign({id: n.id}, n.conflict);
       }
       if (cur !== n || !note) return;
@@ -2292,14 +2366,29 @@
         }
         PM.toast('✓ Your text was saved as “' + title + '”');
         if (cur !== n) return;
-        if (n.gone) { cur = null; drawEmptyEditor(); }
+        if (n.gone) closeSelf('closed');
         else await loadTheirs();
         await wrote(made, true);
-        loadList();
+        if (opts.onCopied) opts.onCopied();
       } catch (e) { say(e); }
     }
+    // A meeting's notes, for someone who can't make a copy (a viewer): my
+    // text goes back over theirs — theirs is kept as a version by the server
+    // (it was someone else's save).
+    async function keepMine() {
+      const n = cur;
+      if (!n || !n.conflict || !mayWrite()) return;
+      const ok = await PM.confirm('Put your text back? ' + (n.conflict.updated_name || 'The other') +
+                                  '’s text is kept under Versions.', 'Keep mine');
+      if (!ok || cur !== n || !n.conflict) return;
+      n.rev = n.conflict.rev;
+      n.conflict = null;
+      drawBanner();
+      changed();
+      return save();
+    }
 
-    /* ── Opening, creating, deleting ─────────────────────────────────────── */
+    /* ── Leaving ─────────────────────────────────────────────────────────── */
     async function leave() {
       const n = cur;
       if (!n) return true;
@@ -2312,47 +2401,17 @@
       clearTimeout(n.timer);
       return true;
     }
-    async function openNote(id, force) {
-      id = +id;
-      if (cur && cur.id === id && !force) { wrap.classList.add('is-open'); return; }
-      if (!(await leave())) return;
-      const my = ++openSeq;
-      let j;
-      try { j = await PM.api('GET', '/notes/' + id); }
-      catch (e) {
-        if (my !== openSeq) return;
-        PM.toast(e.status === 404 ? 'That item no longer exists.' : e.message, true);
-        if (cur && cur.id === id) { cur = null; drawEmptyEditor(); }
-        return;
-      }
-      if (my !== openSeq) return;
-      buildEditor(j.note);
-    }
-    function newNote() {
-      if (!PM.can.edit) return;
-      leave().then(ok => {
-        if (!ok) return;
-        const my = ++openSeq;
-        busy(newBtn, PM.api('POST', '/notes', {})).then(resp => {
-          wrote(resp, true);
-          if (my !== openSeq) return;
-          buildEditor(resp.note);
-          loadList();
-          if (titleIn && titleIn.focus) titleIn.focus();
-        }, say);
-      });
-    }
     function deleteNote() {
       const n = cur;
-      if (!n || !PM.can.edit) return;
+      if (!n || !PM.can.edit || n.meetingId || !opts.onDelete) return;
       PM.confirm('Delete the note “' + (n.title || 'Untitled') + '”? It cannot be restored.', 'Delete').then(ok => {
         if (!ok || cur !== n) return;
         clearTimeout(n.timer);
         PM.api('DELETE', '/notes/' + n.id).then(resp => {
-          if (cur === n) { cur = null; drawEmptyEditor(); }
+          if (cur === n) { cur = null; stopPoll(); clear(root); }
           PM.toast('✓ Note deleted');
           wrote(resp, true);
-          loadList();
+          opts.onDelete(resp);
         }, say);
       });
     }
@@ -2423,17 +2482,17 @@
       let at = sel.rangeCount ? sel.getRangeAt(0).startContainer : null;
       while (at && at !== body && at.parentNode !== body) at = at.parentNode;
       const table = document.createElement('table');
-      const head = document.createElement('thead'), tb = document.createElement('tbody');
+      const thead = document.createElement('thead'), tb = document.createElement('tbody');
       const row = tag => { const tr = document.createElement('tr'); for (let i = 0; i < 3; i++) tr.appendChild(emptyCell(tag)); return tr; };
-      head.appendChild(row('th'));
+      thead.appendChild(row('th'));
       tb.append(row('td'), row('td'));
-      table.append(head, tb);
+      table.append(thead, tb);
       const after = document.createElement('p');
       after.appendChild(document.createElement('br'));     // somewhere to go on typing below the table
       if (!at || at === body) body.append(table, after);
       else if (at.tagName === 'P' && !at.textContent.trim() && !at.querySelector('a,hr')) at.replaceWith(table, after);
       else at.after(table, after);
-      caretIn(head.rows[0].cells[0]);
+      caretIn(thead.rows[0].cells[0]);
     }
 
     function linkDialog() {
@@ -2548,12 +2607,17 @@
       Object.keys(on).forEach(k => { if (toolBtns[k]) toolBtns[k].setAttribute('aria-pressed', on[k] ? 'true' : 'false'); });
       if (tableTools) tableTools.hidden = !(inside && blockOf(['TD', 'TH']));
     }
-    document.addEventListener('selectionchange', () => {
-      if (!body || !cur || !cur.editable || PM.activeTab !== 'notes') return;
+    // The registry's selectionchange: only the instance whose body holds the
+    // selection keeps it (one page may hold a meeting editor AND the Notes tab).
+    function onSel() {
+      if (!body || !cur || !cur.editable) return;
       const sel = window.getSelection();
-      if (sel && sel.rangeCount && inBody(sel.anchorNode)) savedRange = sel.getRangeAt(0).cloneRange();
-      syncTools();
-    });
+      if (sel && sel.rangeCount && inBody(sel.anchorNode)) {
+        savedRange = sel.getRangeAt(0).cloneRange();
+        syncTools();
+        placeFloat();
+      } else hideFloat();
+    }
 
     function onPaste(e) {
       const n = cur;
@@ -2590,6 +2654,192 @@
       putClip(html, text);
     }
 
+    /* ── Lines and tasks ─────────────────────────────────────────────────── */
+    // The line the caret / selection starts in: the innermost block of
+    // N_LINE_TAGS inside the body (a nested list item wins over its list).
+    function lineOf(node) {
+      let n = node;
+      while (n && n !== body) {
+        if (n.nodeType === 1 && N_LINE_TAGS.indexOf(n.tagName) >= 0) return n;
+        n = n.parentNode;
+      }
+      return null;
+    }
+    function currentRange() {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount && inBody(sel.anchorNode)) return sel.getRangeAt(0);
+      return savedRange && inBody(savedRange.startContainer) ? savedRange : null;
+    }
+    // The <br>-separated run of `block`'s direct children that holds `node`
+    // ([] when the block has no direct <br>, i.e. it is one line).
+    function brRun(block, node) {
+      const kids = Array.from(block.childNodes);
+      if (!kids.some(k => k.nodeName === 'BR')) return [];
+      let at = node;
+      while (at && at.parentNode !== block) at = at.parentNode;
+      let i = at ? kids.indexOf(at) : -1;
+      if (i < 0) i = 0;
+      if (kids[i] && kids[i].nodeName === 'BR' && i > 0) i--;        // the caret sat on the line's own break
+      let a = i, b = i;
+      while (a > 0 && kids[a - 1].nodeName !== 'BR') a--;
+      while (b < kids.length - 1 && kids[b + 1].nodeName !== 'BR') b++;
+      return kids.slice(a, b + 1).filter(k => k.nodeName !== 'BR');
+    }
+    // Loose text straight in the body (no block around it, e.g. after
+    // select-all + typing): the inline nodes around `node`, up to a <br> or
+    // a block — the same line markLine wraps.
+    function looseRun(node) {
+      let top = node;
+      while (top && top.parentNode !== body) top = top.parentNode;
+      if (!top || !isInlineNode(top) || top.nodeName === 'BR') return [];
+      let a = top, b = top;
+      const inl = x => x && isInlineNode(x) && x.nodeName !== 'BR';
+      while (inl(a.previousSibling)) a = a.previousSibling;
+      while (inl(b.nextSibling)) b = b.nextSibling;
+      const out = [];
+      for (let x = a; x; x = x === b ? null : x.nextSibling) out.push(x);
+      return out;
+    }
+    const lineText = (block, node) => {
+      const run = block ? brRun(block, node) : (node ? looseRun(node) : []);
+      const t = run.length ? run.map(k => k.textContent).join('') : (block ? block.textContent : '');
+      return t.replace(/\s+/g, ' ').trim();
+    };
+    function selection() {
+      if (!body || !cur) return null;
+      const r = currentRange();
+      if (!r) return null;
+      const line = lineOf(r.startContainer);
+      const picked = r.collapsed ? '' : r.toString().replace(/\r\n?/g, '\n').trim();
+      return {text: picked || lineText(line, r.startContainer), line: line, node: r.startContainer, collapsed: r.collapsed};
+    }
+    // Give the run its own element: a paragraph's (or heading's) run becomes
+    // an element of the same kind, a list item's a new item of the same list,
+    // a cell's or a quote's a <p> inside it. Nodes are MOVED, as liftBlocks
+    // does, so the caret survives. The original element keeps the FIRST part
+    // (and any marker it had); later parts become new siblings.
+    function isolateRun(block, run) {
+      if (!run.length) return block;
+      const kids = Array.from(block.childNodes);
+      const first = kids.indexOf(run[0]), last = kids.indexOf(run[run.length - 1]);
+      const before = kids.slice(0, first), after = kids.slice(last + 1);
+      // The <br>s that bounded the run go: the parts are separate blocks now.
+      if (before.length && before[before.length - 1].nodeName === 'BR') before.pop().remove();
+      if (after.length && after[0].nodeName === 'BR') after.shift().remove();
+      const tag = block.tagName;
+      if (tag === 'TD' || tag === 'TH' || tag === 'BLOCKQUOTE') {
+        const wrapIn = nodes => {
+          if (!nodes.length) return null;
+          const p = document.createElement('p');
+          nodes[0].before(p);
+          nodes.forEach(x => p.appendChild(x));
+          return p;
+        };
+        wrapIn(before);
+        const mine = wrapIn(run);
+        wrapIn(after);
+        return mine;
+      }
+      if (!before.length && !after.length) return block;
+      const make = () => document.createElement(tag.toLowerCase());
+      let mine = block;
+      if (before.length) {
+        mine = make();
+        run.forEach(x => mine.appendChild(x));
+        block.after(mine);
+      }
+      if (after.length) {
+        const rest = make();
+        after.forEach(x => rest.appendChild(x));
+        mine.after(rest);
+      }
+      return mine;
+    }
+    // Mark the line a task was made from with data-task. `at` = what
+    // selection() returned before the task dialog took the focus (or a block
+    // element); without it, the line the caret is in now. A line that is gone
+    // by then (someone's text was loaded) is not guessed at: false.
+    function markLine(taskId, at) {
+      const id = String(parseInt(taskId, 10));
+      if (!cur || !cur.editable || !body || !N_TASK_ID.test(id)) return false;
+      let block = null, anchor = null;
+      if (at && at.nodeType === 1) block = at;
+      else if (at && typeof at === 'object') { block = at.line || null; anchor = at.node || null; }
+      else {
+        const r = currentRange();
+        if (!r) return false;
+        anchor = r.startContainer;
+        block = lineOf(anchor);
+      }
+      if (block && !(block.isConnected && inBody(block))) return false;
+      if (anchor && !(anchor.isConnected && inBody(anchor))) anchor = null;
+      if (!block) {
+        if (!anchor) return false;
+        // Loose text straight in the body: its inline run becomes a paragraph.
+        let top = anchor;
+        while (top && top.parentNode !== body) top = top.parentNode;
+        if (!top || !isInlineNode(top)) return false;
+        let a = top, b = top;
+        while (a.previousSibling && isInlineNode(a.previousSibling)) a = a.previousSibling;
+        while (b.nextSibling && isInlineNode(b.nextSibling)) b = b.nextSibling;
+        const p = document.createElement('p');
+        a.before(p);
+        for (let x = a; x;) { const nx = x === b ? null : x.nextSibling; p.appendChild(x); x = nx; }
+        block = p;
+      }
+      if (anchor && block.tagName !== 'PRE' && block.contains(anchor)) {
+        const run = brRun(block, anchor);
+        if (run.length) block = isolateRun(block, run);
+      }
+      body.querySelectorAll('[data-task="' + id + '"]').forEach(el => el.removeAttribute('data-task'));
+      block.setAttribute('data-task', id);
+      scrubLive(body);
+      changed();
+      return true;
+    }
+    async function makeTask(extra) {
+      if (!cur || !PM.can.edit) return;
+      const sel = selection();
+      if (!sel || !sel.text) { PM.toast('Select a line of the notes first.', true); return; }
+      await flush();
+      const one = sel.text.replace(/\s+/g, ' ').trim();
+      const title = one.length > 200 ? one.slice(0, 199).trimEnd() + '…' : one;
+      const description = sel.text.length > 200 || /\n/.test(sel.text) ? sel.text.slice(0, 10000) : '';
+      const defaults = Object.assign({title, description}, cur.meetingId ? {meeting_id: cur.meetingId} : {}, extra || {});
+      PM.newTask(defaults, {onCreated: resp => {
+        if (resp && resp.id && cur) markLine(resp.id, sel);
+      }});
+    }
+
+    // The floating "Make task" by a selection (onSelectionTask, editors).
+    function hideFloat() { if (floatBtn) floatBtn.hidden = true; }
+    function placeFloat() {
+      if (!floatBtn) return;
+      const sel = window.getSelection();
+      if (!PM.can.edit || !sel || sel.isCollapsed || !sel.rangeCount || !sel.toString().trim() || !inBody(sel.anchorNode)) { hideFloat(); return; }
+      const rr = sel.getRangeAt(0).getBoundingClientRect(), box = root.getBoundingClientRect();
+      if (!rr || (!rr.width && !rr.height)) { hideFloat(); return; }
+      floatBtn.hidden = false;
+      const left = Math.max(0, Math.min(rr.right - box.left - floatBtn.offsetWidth / 2, root.clientWidth - floatBtn.offsetWidth));
+      floatBtn.style.left = Math.round(left) + 'px';
+      floatBtn.style.top = Math.round(rr.bottom - box.top + 6) + 'px';
+    }
+
+    // A click on a line's "✓ Task" badge (its ::after, right of the text)
+    // opens the task. The badge is CSS only — never a node in the body.
+    function onBadgeClick(e) {
+      const el = e.target && e.target.closest ? e.target.closest('[data-task]') : null;
+      if (!el || !inBody(el)) return;
+      const r = document.createRange();
+      r.selectNodeContents(el);
+      const rects = r.getClientRects();
+      const last = rects.length ? rects[rects.length - 1] : el.getBoundingClientRect();
+      if (e.clientX < last.right + 2 || e.clientY < last.top - 4 || e.clientY > last.bottom + 4) return;
+      e.preventDefault();
+      const id = +el.getAttribute('data-task');
+      if (PM.taskById(id)) PM.openTask(id); else PM.toast('That task no longer exists.', true);
+    }
+
     /* ── Building the editor for a note ──────────────────────────────────── */
     const TOOLS = [
       ['h2', 'H2', 'Heading'], ['h3', 'H3', 'Subheading'], null,
@@ -2597,12 +2847,23 @@
       ['ul', '• List', 'Bulleted list'], ['ol', '1. List', 'Numbered list'], ['quote', '❝ Quote', 'Quote'], null,
       ['link', 'Link', 'Link'], ['table', 'Table', 'Insert a table'], null,
       ['undo', '↶', 'Undo'], ['redo', '↷', 'Redo']];
-    function toolButton(t) {
+    function toolButton(t, fn) {
       const b = h('button', {type: 'button', class: 'pm-n-tool pm-n-tool-' + t[0], title: t[2], 'aria-label': t[2], text: t[1]});
       // mousedown: keep the selection in the note; click: also the keyboard.
       b.addEventListener('mousedown', e => e.preventDefault());
-      b.addEventListener('click', () => run(t[0]));
+      b.addEventListener('click', fn || (() => run(t[0])));
       return b;
+    }
+    function syncExtra() {
+      if (!extraBox) return;
+      let any = false;
+      Array.from(extraBox.children).forEach(b => {
+        const t = b._pmTool;
+        const on = !t.show || !!t.show();
+        b.hidden = !on;
+        if (on) any = true;
+      });
+      extraBox.hidden = !any;
     }
 
     function exportTo(e, kind) {
@@ -2619,35 +2880,41 @@
     }
 
     function buildEditor(note) {
-      const editable = !!PM.can.edit;
-      cur = {id: note.id, rev: note.rev, title: note.title, editable, dirty: false, saving: null, again: false, timer: null,
+      const meetingId = note.meeting_id ? +note.meeting_id : null;
+      const editable = rightsNow(meetingId);
+      cur = {id: note.id, rev: note.rev, title: note.title, meetingId, editable, dirty: false, saving: null, again: false, timer: null,
              conflict: null, gone: false, error: '', tooLong: false, behind: null, retries: 0};
       savedRange = null;
-      wrap.classList.add('is-open');
-      clear(edBox);
+      clear(root);
       Object.keys(toolBtns).forEach(k => delete toolBtns[k]);
+      extraBox = floatBtn = null;
 
-      const backBtn = h('button', {type: 'button', class: 'btn btn-ghost btn-sm pm-n-back', text: '← Notes',
-        onclick: () => leave().then(ok => { if (ok) { cur = null; drawEmptyEditor(); drawList(); } })});
       statusEl = h('span', {class: 'pm-n-status', role: 'status', 'aria-live': 'polite'});
-      if (editable) {
-        titleIn = h('input', {type: 'text', class: 'field-input pm-n-title', maxLength: 200, autocomplete: 'off', placeholder: 'Untitled', 'aria-label': 'Note title'});
-        titleIn.addEventListener('input', changed);
-        titleIn.addEventListener('blur', () => { flush(); });
-        titleIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); body.focus(); } });
-      } else {
-        titleIn = h('h2', {class: 'pm-n-title-ro'});
+      titleIn = null;
+      if (!compact) {
+        if (editable) {
+          titleIn = h('input', {type: 'text', class: 'field-input pm-n-title', maxLength: 200, autocomplete: 'off', placeholder: 'Untitled', 'aria-label': 'Note title'});
+          titleIn.addEventListener('input', changed);
+          titleIn.addEventListener('blur', () => { flush(); });
+          titleIn.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); body.focus(); } });
+        } else {
+          titleIn = h('h2', {class: 'pm-n-title-ro'});
+        }
       }
+      const backBtn = opts.onBack ? h('button', {type: 'button', class: 'btn btn-ghost btn-sm pm-n-back', text: opts.backLabel || '← Notes',
+        onclick: () => leave().then(ok => { if (ok) { cur = null; stopPoll(); clear(root); opts.onBack(); } })}) : null;
       const base = '/projects/' + PM.pid + '/notes/' + (+note.id);
       const acts = h('div', {class: 'pm-n-acts'},
+        opts.topExtra || null,
         h('button', {type: 'button', class: 'btn btn-ghost btn-sm', text: 'Versions', onclick: versionsDialog}),
         // Generated documents: never hover-prefetched.
         h('a', {class: 'btn btn-ghost btn-sm no-prefetch', href: base + '/note.pdf', target: '_blank', rel: 'noopener', text: 'PDF',
                 title: 'Export this note as a PDF', onclick: e => exportTo(e, 'pdf')}),
         h('a', {class: 'btn btn-ghost btn-sm no-prefetch', href: base + '/download/docx', text: 'Word',
                 title: 'Export this note as a Word document', onclick: e => exportTo(e, 'docx')}),
-        editable ? h('button', {type: 'button', class: 'btn btn-danger-ghost btn-sm', text: 'Delete', onclick: deleteNote}) : null);
-      edBox.appendChild(h('div', {class: 'pm-n-top'}, backBtn, titleIn, statusEl, acts));
+        // A meeting's notes are deleted with the meeting (the server refuses here).
+        (opts.onDelete && !compact && !meetingId && PM.can.edit) ? h('button', {type: 'button', class: 'btn btn-danger-ghost btn-sm', text: 'Delete', onclick: deleteNote}) : null);
+      root.appendChild(h('div', {class: 'pm-n-top'}, backBtn, titleIn, compact ? h('span', {class: 'pm-n-grow'}) : null, statusEl, acts));
 
       bannerBox = h('div', {class: 'pm-n-banner'});
       toolBox = tableTools = null;
@@ -2664,14 +2931,25 @@
           toolButton(['row', '+ Row', 'Add a row below']), toolButton(['col', '+ Column', 'Add a column to the right']),
           toolButton(['deltable', 'Delete table', 'Delete this table']));
         toolBox.appendChild(tableTools);
-        edBox.appendChild(toolBox);
+        if (Array.isArray(opts.extraTools) && opts.extraTools.length) {
+          extraBox = h('span', {class: 'pm-n-tgroup pm-n-textra'});
+          opts.extraTools.forEach(t => {
+            if (!t || typeof t.run !== 'function') return;
+            const b = toolButton([t.key || 'extra', t.label || '', t.title || t.label || ''], () => { if (!t.show || t.show()) t.run(api); });
+            b._pmTool = t;
+            extraBox.appendChild(b);
+          });
+          toolBox.appendChild(extraBox);
+          syncExtra();
+        }
+        root.appendChild(toolBox);
         stick();
       }
-      edBox.appendChild(bannerBox);
+      root.appendChild(bannerBox);
 
       if (editable) {
         body = h('div', {class: 'pm-n-body', contenteditable: 'true', role: 'textbox', 'aria-multiline': 'true', 'aria-label': 'Note text',
-                         spellcheck: 'true', data: {placeholder: 'Write here…'}});
+                         spellcheck: 'true', data: {placeholder: compact ? 'Notes from the meeting…' : 'Write here…'}});
         body.addEventListener('input', changed);
         body.addEventListener('paste', onPaste);
         body.addEventListener('drop', onDrop);
@@ -2688,7 +2966,9 @@
           setTimeout(() => {
             if (cur !== n || !body || document.activeElement === body) return;
             if (toolBox && toolBox.contains(document.activeElement)) return;      // using the toolbar by keyboard
-            if (PM.dialogOpen()) return;                                           // the link box
+            if (floatBtn && document.activeElement === floatBtn) return;
+            if (foreignDialog()) return;                                           // the link box
+            hideFloat();
             scrubLive(body);
             flush().then(() => { if (cur === n && n.behind && !stillDirty()) refreshOpen(); });
           }, 0);
@@ -2696,22 +2976,69 @@
       } else {
         body = h('div', {class: 'pm-n-body is-readonly'});
       }
-      edBox.appendChild(body);
+      body.addEventListener('click', onBadgeClick);
+      root.appendChild(body);
+      if (editable && typeof opts.onSelectionTask === 'function') {
+        floatBtn = h('button', {type: 'button', class: 'btn btn-sm btn-primary pm-n-float', text: '+ Make task', hidden: true,
+                                title: 'Make a task from the selected text'});
+        floatBtn.addEventListener('mousedown', e => e.preventDefault());       // the selection stays
+        floatBtn.addEventListener('click', () => { hideFloat(); if (PM.can.edit) opts.onSelectionTask(api); });
+        root.appendChild(floatBtn);
+      }
       metaEl = h('div', {class: 'pm-n-meta'});
-      edBox.appendChild(metaEl);
+      root.appendChild(metaEl);
       applyNote(note);
-      drawList();
+      startPoll();
+    }
+    // "A dialog is open" used to mean "the link box". An editor that itself
+    // sits in a dialog must still flush on blur: only a dialog ABOVE it counts.
+    function foreignDialog() {
+      if (!PM.dialogOpen()) return false;
+      const all = document.querySelectorAll('.modal-overlay.pm-dialog');
+      const top = all.length ? all[all.length - 1] : null;
+      return !(top && top.contains(root));
     }
 
     // The toolbar stays in reach in a long note: it sticks just under the
-    // project header (whose height this file can only measure).
+    // project header (whose height this file can only measure) — or, inside
+    // a dialog, at the top of the dialog's own scroller.
     function stick() {
-      const head = document.getElementById('pm-head');
-      if (!head || !edBox) return;
-      const top = parseFloat(window.getComputedStyle(head).top) || 0;
-      edBox.style.setProperty('--pm-n-stick', Math.max(0, Math.round(top + head.offsetHeight)) + 'px');
+      if (!root.isConnected) return;
+      if (root.closest('.modal-overlay')) { root.style.setProperty('--pm-n-stick', '0px'); return; }
+      const ph = document.getElementById('pm-head');
+      if (!ph) return;
+      const top = parseFloat(window.getComputedStyle(ph).top) || 0;
+      root.style.setProperty('--pm-n-stick', Math.max(0, Math.round(top + ph.offsetHeight)) + 'px');
     }
-    window.addEventListener('resize', stick);
+
+    /* ── Poll (meeting views) ────────────────────────────────────────────── */
+    function stopPoll() { clearInterval(pollTimer); pollTimer = null; }
+    function startPoll() {
+      stopPoll();
+      if (!opts.poll) return;
+      pollTimer = setInterval(pollOnce, 10000);
+    }
+    async function pollOnce() {
+      const n = cur;
+      if (!n || dead || pollBusy || document.hidden || !root.isConnected || n.saving || n.conflict || n.gone) return;
+      if (n.editable && (n.dirty || stillDirty())) return;
+      pollBusy = true;
+      let j = null;
+      try { j = await PM.api('GET', '/notes/' + n.id); }
+      catch (e) { if (e.status === 404 && cur === n) remoteHead(null); }
+      finally { pollBusy = false; }
+      if (!j || cur !== n || dead || n.saving || n.conflict) return;
+      const mid = j.note.meeting_id ? +j.note.meeting_id : null;
+      if (mid !== n.meetingId) {             // the meeting was deleted: an ordinary note now
+        n.meetingId = mid;
+        syncRights();
+        if (cur !== n) return;
+      }
+      if (j.note.rev > n.rev) {
+        if (!stillDirty() && !hasFocus()) applyNote(j.note);
+        else if (!n.behind) { n.behind = j.note.updated_name || 'Someone'; setMeta(); }
+      }
+    }
 
     /* ── Versions ────────────────────────────────────────────────────────── */
     function versionsDialog() {
@@ -2727,7 +3054,7 @@
         let picked = null, seq = 0;
         const restore = h('button', {type: 'button', class: 'btn btn-primary', text: 'Restore this version', disabled: true});
         restore.addEventListener('click', () => {
-          if (!picked || !PM.can.edit) return;
+          if (!picked || !rightsNow(n.meetingId)) return;
           PM.confirm('Restore this version? The text the note has now is kept as a version too, so you can go back.', 'Restore').then(ok => {
             if (!ok) return;
             busy(restore, PM.api('POST', '/notes/' + n.id + '/versions/' + picked + '/restore')).then(resp => {
@@ -2735,7 +3062,7 @@
               PM.toast('✓ Version restored');
               if (cur === n) applyNote(resp.note);
               wrote(resp);
-              loadList();
+              if (opts.onCopied) opts.onCopied();          // the list re-reads (title / order)
             }, e => {
               if (e.status === 409) PM.toast('The note changed while you were looking — close this and try again.', true); else say(e);
             });
@@ -2748,7 +3075,7 @@
           PM.api('GET', '/notes/' + n.id + '/versions/' + v.id).then(j => {
             if (my !== seq) return;
             picked = v.id;
-            restore.disabled = !PM.can.edit;
+            restore.disabled = !rightsNow(n.meetingId);
             const text = h('div', {class: 'pm-n-body is-readonly'});
             text.innerHTML = j.version.body_html || '';          // server-sanitized, like the note itself
             clear(view).append(h('h3', {class: 'pm-n-vtitle', text: j.version.title || 'Untitled'}),
@@ -2773,22 +3100,251 @@
           });
         }, e => { clear(list).appendChild(h('p', {class: 'pm-empty', role: 'alert', text: e.message})); });
         d.footer.append(h('button', {type: 'button', class: 'btn btn-ghost', text: 'Close', onclick: () => d.close()}));
-        if (PM.can.edit) d.footer.appendChild(restore);
+        if (rightsNow(n.meetingId)) d.footer.appendChild(restore);
+      });
+    }
+
+    /* ── Rights, state, visibility ───────────────────────────────────────── */
+    async function rebuildFromServer() {
+      const n = cur;
+      if (!n) return;
+      let j;
+      try { j = await PM.api('GET', '/notes/' + n.id); }
+      catch (e) { if (e.status === 404 && cur === n) remoteHead(null); return; }
+      if (cur !== n || dead) return;
+      buildEditor(j.note);
+    }
+    function syncRights() {
+      const n = cur;
+      if (!n || n.editable === rightsNow(n.meetingId)) return;
+      // My rights changed (role, archive). Rebuild only when nothing would be lost.
+      if (!stillDirty()) rebuildFromServer();
+      else { n.error = 'You can no longer edit this — your last changes were not saved.'; n.tooLong = false; setStatus(); drawBanner(); }
+    }
+
+    let readyResolve;
+    const ready = new Promise(r => { readyResolve = r; });
+    const api = {
+      el: root,
+      ready,
+      get noteId() { return cur ? cur.id : (opts.note ? opts.note.id : +opts.noteId || null); },
+      rev: () => cur ? cur.rev : null,
+      meetingId: () => cur ? cur.meetingId : null,
+      head,
+      flush,
+      isDirty: () => !!(cur && cur.editable && (stillDirty() || cur.saving)),
+      leave,
+      selection,
+      markLine,
+      makeTask,
+      remoteHead,
+      refresh: refreshOpen,
+      destroy() {
+        if (dead) return Promise.resolve();
+        const n = cur;
+        const last = (n && n.editable && !n.conflict && !n.gone && stillDirty()) ? save() : Promise.resolve();
+        dead = true;
+        stopPoll();
+        liveEditors.delete(api);
+        return last.then(() => {
+          if (n) clearTimeout(n.timer);
+          cur = null;
+          root.remove();
+        }, () => { cur = null; root.remove(); });
+      },
+      // Registry hooks (this file only).
+      _onSel: onSel,
+      _pagehide: pagehide,
+      _mustWarn: mustWarn,
+      _stick: stick,
+      _visible() {
+        if (!opts.poll) return;              // (the Notes tab keeps its old behaviour: its list re-reads)
+        if (document.hidden) flush(); else pollOnce();
+      },
+      _state() {
+        if (!root.isConnected) return;
+        stick();
+        syncRights();
+        syncExtra();
+        if (floatBtn && !PM.can.edit) hideFloat();
+      },
+    };
+    liveEditors.add(api);
+    if (opts.note) { buildEditor(opts.note); readyResolve(api); }
+    else {
+      root.appendChild(h('p', {class: 'pm-loading', role: 'status', text: 'Loading…'}));
+      PM.api('GET', '/notes/' + (+opts.noteId)).then(j => {
+        if (dead) return;
+        buildEditor(j.note);
+        readyResolve(api);
+      }, e => {
+        if (dead) return;
+        clear(root).appendChild(h('p', {class: 'pm-empty', role: 'alert', text: e.status === 404 ? 'That item no longer exists.' : e.message}));
+        readyResolve(api);
+      });
+    }
+    return api;
+  };
+
+  /* ═══ Tab: Notes ═══════════════════════════════════════════════════════ */
+  // The list + one PM.noteEditor. Meeting notes are listed too (3.75.0), with
+  // a "Meeting · <date>" chip; opened here they are edited in place (rights:
+  // PM.can.note) and offer "Open meeting" (PM.openMeeting, when the meetings
+  // file is loaded).
+  PM.registerTab('notes', (function () {
+    let pane = null, wrap = null, listBox = null, edBox = null, newBtn = null;
+    let notes = null, listSeq = 0, listLatest = null, openSeq = 0;
+    let ed = null;            // the open note's editor
+
+    function mount(el) {
+      pane = el;
+      newBtn = h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: '+ New note', data: {fk: 'new'}, onclick: newNote});
+      listBox = h('div', {class: 'pm-n-items'});
+      edBox = h('div', {class: 'form-section pm-n-editor'});
+      wrap = h('div', {class: 'pm-notes'},
+        h('div', {class: 'form-section pm-n-list'},
+          h('div', {class: 'form-section-header'}, h('span', {text: 'Notes'}), h('span', {class: 'pm-h-actions'}, newBtn)),
+          listBox),
+        edBox);
+      pane.appendChild(wrap);
+      listBox.appendChild(h('p', {class: 'pm-loading', role: 'status', text: 'Loading…'}));
+      drawEmptyEditor();
+    }
+
+    /* ── The list ────────────────────────────────────────────────────────── */
+    // A call that a newer one overtook resolves when the NEWEST has drawn.
+    function loadList() {
+      if (!pane) return Promise.resolve();
+      const my = ++listSeq;
+      listLatest = loadListNow(my);
+      return listLatest;
+    }
+    async function loadListNow(my) {
+      let j;
+      try {
+        j = await PM.api('GET', '/notes');
+      } catch (e) {
+        if (my !== listSeq) return listLatest;
+        if (notes) return;
+        clear(listBox).appendChild(h('div', {class: 'pm-empty', role: 'alert'}, e.message,
+          h('div', null, h('button', {type: 'button', class: 'btn btn-ghost', text: 'Retry', onclick: loadList}))));
+        return;
+      }
+      if (my !== listSeq) return listLatest;
+      notes = j.notes || [];
+      drawList();
+      if (!ed) { if (!edBox.firstChild || edBox.querySelector('.pm-n-none')) drawEmptyEditor(); return; }
+      const id = ed.noteId;
+      ed.remoteHead(notes.find(x => x.id === id) || null);
+    }
+    function meetingChip(n) {
+      return n.meeting_id ? h('span', {class: 'pm-n-chip', text: 'Meeting' + (n.meeting_date ? ' · ' + PM.fmtDate(n.meeting_date) : '')}) : null;
+    }
+    function drawList() {
+      if (!notes) return;
+      newBtn.hidden = !PM.can.edit;
+      keepFocus(listBox, () => {
+        clear(listBox);
+        if (!notes.length) {
+          listBox.appendChild(h('div', {class: 'pm-empty'}, 'No notes yet.',
+            h('span', {class: 'pm-empty-sub', text: 'Meeting notes, site visits, decisions — kept with the project.'}),
+            PM.can.edit ? h('div', null, h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: 'Write the first note', data: {fk: 'new1'}, onclick: newNote})) : null));
+          return;
+        }
+        const openId = ed ? ed.noteId : null;
+        notes.forEach(n => {
+          const on = openId === n.id;
+          listBox.appendChild(h('button', {type: 'button', class: 'pm-n-item' + (on ? ' is-on' : ''), 'aria-current': on ? 'true' : null,
+                                           data: {fk: 'n' + n.id, note: n.id}, onclick: () => openNote(n.id)},
+            h('span', {class: 't', text: n.title || 'Untitled'}),
+            h('span', {class: 's'}, meetingChip(n), byWhen(n.updated_name, n.updated_at))));
+        });
+      });
+    }
+    function patchList(hd) {
+      if (!notes) return;
+      const row = notes.find(x => x.id === hd.id);
+      if (row) Object.assign(row, {id: hd.id, title: hd.title, rev: hd.rev, updated_name: hd.updated_name, updated_at: hd.updated_at});
+      else notes.unshift(Object.assign({meeting_id: null, meeting_title: '', meeting_date: null}, hd));
+      drawList();
+    }
+
+    /* ── Editor shell ────────────────────────────────────────────────────── */
+    function drawEmptyEditor() {
+      wrap.classList.remove('is-open');
+      clear(edBox).appendChild(h('div', {class: 'pm-empty pm-n-none'},
+        !notes ? '' : notes.length ? 'Pick a note from the list.' : 'A note you write opens here.'));
+    }
+    function dropEditor() {
+      if (ed) { const old = ed; ed = null; old.destroy(); }
+    }
+    // The editor closed itself (back, deleted, "Close it"): out of the
+    // registry, back to the placeholder.
+    function closed(which, reload) {
+      if (ed === which) dropEditor(); else if (which) which.destroy();
+      drawEmptyEditor();
+      if (reload) loadList(); else drawList();
+    }
+    function buildEditor(note) {
+      dropEditor();
+      clear(edBox);
+      wrap.classList.add('is-open');
+      const mid = note.meeting_id ? +note.meeting_id : null;
+      let me = null;
+      const openMeeting = (mid && typeof PM.openMeeting === 'function')
+        ? h('button', {type: 'button', class: 'btn btn-ghost btn-sm', text: 'Open meeting',
+                       onclick: () => (me ? me.flush() : Promise.resolve()).then(() => PM.openMeeting(mid))})
+        : null;
+      me = ed = PM.noteEditor({
+        host: edBox, note,
+        onBack: () => closed(me, false),
+        onDelete: () => closed(me, true),
+        onClosed: why => closed(me, why === 'deleted'),
+        onHead: patchList,
+        onCopied: () => loadList(),
+        topExtra: openMeeting ? [openMeeting] : null,
+      });
+      drawList();
+    }
+    async function leave() {
+      return ed ? ed.leave() : true;
+    }
+    async function openNote(id, force) {
+      id = +id;
+      if (ed && ed.noteId === id && !force) { wrap.classList.add('is-open'); return; }
+      if (!(await leave())) return;
+      const my = ++openSeq;
+      let j;
+      try { j = await PM.api('GET', '/notes/' + id); }
+      catch (e) {
+        if (my !== openSeq) return;
+        PM.toast(e.status === 404 ? 'That item no longer exists.' : e.message, true);
+        if (ed && ed.noteId === id) { dropEditor(); drawEmptyEditor(); }
+        return;
+      }
+      if (my !== openSeq) return;
+      buildEditor(j.note);
+    }
+    function newNote() {
+      if (!PM.can.edit) return;
+      leave().then(ok => {
+        if (!ok) return;
+        const my = ++openSeq;
+        busy(newBtn, PM.api('POST', '/notes', {})).then(resp => {
+          wrote(resp, true);
+          if (my !== openSeq) return;
+          buildEditor(resp.note);
+          loadList();
+          const t = edBox.querySelector('.pm-n-title');
+          if (t) t.focus();
+        }, say);
       });
     }
 
     /* ── State, visibility, tab ──────────────────────────────────────────── */
-    function syncRights() {
-      const n = cur;
-      if (!n || n.editable === !!PM.can.edit) return;
-      // My rights changed (role, archive). Rebuild only when nothing would be lost.
-      if (!stillDirty()) openNote(n.id, true);
-      else { n.error = 'You can no longer edit this project — your last changes were not saved.'; n.tooLong = false; setStatus(); drawBanner(); }
-    }
+    // (The editor's own rights / toolbar upkeep runs from the registry.)
     onState(own => {
       if (!pane || PM.activeTab !== 'notes') return;
-      stick();
-      syncRights();
       drawList();
       if (!own) loadList();
     });
@@ -2804,10 +3360,10 @@
             // The list knows whether it still exists: no need to ask for a note that is gone.
             if (!notes || notes.some(n => n.id === want)) openNote(want);
             else PM.toast('That item no longer exists.', true);
-          } else if (!cur && notes && notes.length && !isPhone()) openNote(notes[0].id);   // desktop: show the newest
+          } else if (!ed && notes && notes.length && !isPhone()) openNote(notes[0].id);   // desktop: show the newest
         });
       },
-      hide() { flush(); },
+      hide() { if (ed) ed.flush(); },
     };
   })());
 })();

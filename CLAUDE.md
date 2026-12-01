@@ -1526,9 +1526,20 @@ in full. Module key `projects`, default OFF.
   - `projects_enabled()` (base.html, every page, error pages too) returns
     False on ANY exception (logged once per process): a missing pm_ table
     must never take the site down for a module that is off.
-- **PRIVATE — no admin bypass.** `core.ctx(db, pid, need, lock)` is the one
-  door (`need` = view / comment / edit / budget / owner): a non-member gets
-  the same 404 as a missing project. EVERY child row is read with
+- **PRIVATE — members, plus admin support access (3.75.0, the owner's
+  call).** `core.ctx(db, pid, need, lock)` is the one door (`need` = view /
+  comment / contribute / edit / budget / owner): a non-member gets the same
+  404 as a missing project — EXCEPT an app admin (role admin, not a document
+  viewer) while the module is on: `support_active()` → role **'support'**,
+  editor-like rights (`can_edit` / `can_comment` / `can_note` /
+  `can_budget`), never `can_manage` (no member add / transfer / delete /
+  settings); a member admin keeps their member role; a read-only admin stays
+  view-only. No session, no expiry, no activity row (the owner's call):
+  Settings → Projects lists every project with an Open link. `has_access()`
+  is NOT widened — nav, My Work, the project list / create / sidebar search
+  and notifications stay pm_access + membership only (a support admin is
+  never notified, assignable or an attendee). The gate / `wrap` /
+  `pm_asset` / `pm_api_rev` admit support via `_may_enter()`. EVERY child row is read with
   `AND project_id = %s`. Project text never reaches `log_audit`, syslog
   (`core.syslog` = verb + ids; failures log the exception TYPE only), a URL,
   an e-mail subject, or DB-snapshot inspection. The project's own history is
@@ -1665,8 +1676,8 @@ in full. Module key `projects`, default OFF.
 - New dependency `extract-msg` (reading Outlook `.msg`); without it a .msg
   uploads and downloads but has no preview.
 - Verifying: the module's test suites are not in the repo; at minimum
-  re-check after any change that (a) a user without access — and an admin
-  without access — gets byte-identical 404s and no mention on any page, the
+  re-check after any change that (a) a user without access gets
+  byte-identical 404s (an admin now gets support access, above) and no mention on any page, the
   Audit Log, Performance, DB Snapshots or the updater, (b) a non-member gets
   404 on every route of someone else's project, (c) fresh install == upgrade.
 
@@ -1684,6 +1695,8 @@ in full. Module key `projects`, default OFF.
   keeps its shifts. Full rules: the projects_module.py docstring.
 - **Assignees, teams, accepted overlaps (3.67.0)** — `pm_task_assignees` is THE list of a task's people (bundle `assignee_ids`; `pm_tasks.assignee_id` = the first, kept in step by `_set_assignees` for older readers — never read it for who to notify). Every reader that meant "the assignee" (assign notice, due/overdue job, conflict/shift notices, My Work, own-status rule, summary PDF) uses the list. `pm_teams` / `pm_team_members` are a SHORTCUT: assigning a team copies its members onto the task; editing a team never touches tasks; removing a member deletes their team rows. `pm_task_deps.overlap_days` + `overlap_note` = an ACCEPTED overlap on one edge: conflict iff begin < finish + gap − overlap_days (`_edges` / `_conflicts` / `_overlaps_ok`, and `_shift_plan` uses the same allowance) — a note is required; it never moves dates; overlap beyond it is a conflict again. Discussion feed `?activity=0` = comments only (the tab's default view); bundle `comment_count` is its badge. Group colour UI = `PM.editGroupColor` / `PM.groupColor` (projects.js, shared with the Timeline); the Timeline's "Bars: group colour" is a per-browser view option.
 - **Crew requests (3.68.0)** — `POST …/crew` takes `quantity` (1–50), `requested_names` (one line each; count rises to cover them, case-insensitive dedupe) and `through_date` (≤ `_CREW_DAYS_MAX` 31 days); `…/crew/preset` applies a `labor_presets` row set (adds only); `…/crew/copy-day` copies a day's lines as NEW unscheduled requests (never the scheduled tech). Every batch goes through `crew_batch` (≤ `_CREW_BATCH_MAX` 100, all-or-nothing, `LIMITS['crew_lines']`). Technician picker = dep `crew_techs(db, pid)` (app.py `_pm_crew_techs`: active techs + archived only when a line of THIS bucket names them; names + qualifications, never rates) — editors only, like `crew_presets`. Crew times include `break2_*` (`_PM_CREW_TIME_KEYS`); a day with any second lunch renders `.has-l2` (7 slots).
+- **Meetings (3.75.0)** — `projects_meetings_module.py` (registers through `core` after the docs module; read its docstring) + `projects_assets/projects_meetings.{js,css}` (Meetings tab). Tables `pm_meeting_series`, `pm_meetings`, `pm_meeting_attendees`, `pm_meeting_agenda` (all in `snapshot_module.UNLISTED_TABLES`); `pm_notes.meeting_id` (partial unique: one note per meeting) and `pm_tasks.meeting_id` (= an ACTION ITEM). Meetings are NOT tasks: never read by dependencies, conflicts, shift plans, alerts or task counts. Need levels: structure / agenda order / held / delete = 'edit'; meeting NOTES + agenda item notes = **'contribute'** (any member incl. viewers and support; not read-only, not archived; `me.can_note` / `PM.can.note`) — the note routes pick the level from `meeting_id`; a meeting note can't be deleted from Notes (409). Deleting a meeting turns its note into an ordinary note and keeps its action-item tasks (meeting_id NULL). Series are materialized (≤ 104; weekly / biweekly / monthly Nth weekday, a missing 5th weekday skips the month); a scope 'one' edit or a date change detaches an occurrence, a status change never does; 'following' touches only later, non-detached, non-held, non-cancelled occurrences with no note content, copies both times together, and copies only current members / live contacts. Agenda PUT carries `base` (ids in order) → 409 on drift; agenda notes `{notes, base}` → 409 `current`. 'Held' snapshots each task item. Call-from-groups: `…/meetings/from-groups[/preview]` (preview == create; attendees = assignees ∩ members). `data-task` (digits) on note blocks marks a line made into a task — allowed by BOTH `_NoteSanitizer` and projects_docs.js `cleanInto`/`scrubLive` (keep the pair matched). The editor is the component `PM.noteEditor` (projects_docs.js; Notes tab and meetings both use it; a live-instance registry replaces global listeners). My Work lists scheduled meetings the user attends in the next 14 days. No calendar invites / e-mail (the owner's call). Notify codes `meeting` / `meeting_ai`.
+- **Meeting AI action items (3.75.0, optional)** — ai_module kind `pm_action_items` (only while Settings → AI is on; every route 404s otherwise): payload ids only, the executor reads the note via `meeting_ai_input` (session-free) with the connection closed before the model call, members sent as tokens P1..Pn, validator whitelists owners to those tokens, result stored on `pm_meetings.ai_items_json` by `meeting_ai_store` (project row lock first, conditional on `ai_job_id`); `_tx_add` skips this kind (NO transcript), `_job_view` 404s it, `ROW_FILTERS` hides its ai_jobs rows from snapshots. Suggestions never create tasks: a person accepts each through the normal Make-task dialog.
 - **Markers (3.53.0)** `pm_markers` (date + optional inclusive end, label, colour, notes; hard delete, activity line kept): bundle key `markers`, routes `pm_marker_*`, Timeline Markers row + line/band, Overview card, search, summary PDF. Markers are NOT tasks: never read by dependencies, conflicts, shift plans, My Work, alerts or counts — keep it so.
 - **Linking shows (3.53.0)**: `POST …/shows` takes `{show_ids: [...]}` (≤ `LIMITS['link_shows']`, all-or-nothing validation, already-linked skipped; `{show_id}` / `{new}` still work).
 - **Invoice / Quote (3.53.0)** on the Budget tab (`_invoice` in projects_docs_module.py, budget-visibility gated like every budget route): basis estimate / forecast / actual, scope all / tasks / range (task span overlaps the range), show costs only via the injected `_pm_show_figures` (never fork billing; cancelled + test shows never billed). The query string carries only ids / dates / enums; bill-to, number and notes come ONLY from a POST form body and are never stored or logged.

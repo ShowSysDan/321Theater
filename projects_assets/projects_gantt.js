@@ -8,7 +8,11 @@
      ONE scroll box (.pm-g-scroll): a sticky date axis on top, a sticky name
      column on the left. Rows: "Markers" (PM.state.markers — dated notes
      that are not tasks; the row is there for editors even when empty, as
-     the place to drop one), PM.taskGroups() (dated tasks, collapsible
+     the place to drop one), "Meetings" (PM.state.meetings, only when the
+     project has any — a dot per meeting on its day: hollow = scheduled,
+     filled = held, faded = cancelled; a click opens it on the Meetings tab
+     via PM.openMeeting when that file is deployed. Meetings are NOT tasks:
+     never in arrows, conflicts, drags or shift plans), PM.taskGroups() (dated tasks, collapsible
      groups), then "Shows" (one bar per linked show), then "No dates".
      Rows inside a group follow the toolbar's Sort (soonest first by
      default — the chart is read left to right, so the earliest work
@@ -412,6 +416,7 @@
     item(sw('pm-g-showbar is-event'), 'Event');
     item(sw('pm-g-sw-band'), 'Project dates');
     item(sw('pm-g-sw-mk'), 'Marker');
+    if (PM.state && (PM.state.meetings || []).length) item(sw('pm-g-sw-mt'), 'Meeting (filled = held)');
     item(sw('pm-g-sw-today'), 'Today');
     return box;
   }
@@ -472,7 +477,9 @@
     if (cmp) groups.sort((a, b) => cmp(a.items[0], b.items[0]));
     if (shows.length) groups.push({key: '~shows', name: 'Shows', kind: 'shows', items: shows});
     if (undated.length) groups.push({key: '~nodates', name: 'No dates', kind: 'undated', items: undated});
-    return {groups, undated, shows, markers};
+    // Meetings: a fixed row under Markers (their own entity, not tasks).
+    const meetings = (s.meetings || []).filter(m => m && /^\d{4}-\d{2}-\d{2}$/.test(m.meeting_date || ''));
+    return {groups, undated, shows, markers, meetings};
   }
 
   function computeRange(model, viewW) {
@@ -489,6 +496,7 @@
       else if (g.kind === 'shows') g.items.forEach(x => take(x.start, x.end));
     });
     model.markers.forEach(m => take(m.date, m.end_date || m.date));
+    model.meetings.forEach(m => take(m.meeting_date, m.meeting_date));
     if (!n) return null;
     const p = s.project;
     if (p.start_date) take(p.start_date, p.end_date || p.start_date);
@@ -559,6 +567,8 @@
                                                     t.overlap_ok || null, t.dep_overlaps || null]; }),
       (s.shows || []).map(x => [x.id, x.name, x.start, x.end, x.perf_dates, x.show_mode, x.is_past ? 1 : 0, x.is_test ? 1 : 0]),
       (s.markers || []).map(m => [m.id, m.date, m.end_date, m.label, m.color, m.notes]),
+      (s.meetings || []).map(m => [m.id, m.meeting_date, m.start_time, m.end_time, m.title, m.status, m.location, m.series_id]),
+      typeof PM.openMeeting === 'function',
       s.members.map(m => [m.id, m.name]),
     ]);
   }
@@ -653,6 +663,10 @@
 
     if (model.markers.length || PM.can.edit) {
       rows.appendChild(buildMarkerRow(model.markers, W));
+      y += M.row;
+    }
+    if (model.meetings.length) {
+      rows.appendChild(buildMeetingRow(model.meetings, W));
       y += M.row;
     }
     model.groups.forEach(g => {
@@ -986,6 +1000,59 @@
       hint.setAttribute('aria-hidden', 'true');
       l.appendChild(hint);
     }
+    row.append(name, l);
+    return row;
+  }
+  /* ── The Meetings row ────────────────────────────────────────────────── */
+  const MEETING_STATUS = {scheduled: 'Scheduled', held: 'Held', cancelled: 'Cancelled'};
+  function meetingTitle(m) {
+    const time = typeof PM.meetingTime === 'function' ? PM.meetingTime(m) : (m.start_time || '');
+    return m.title + ' — ' + [PM.fmtDate(m.meeting_date), time, m.location].filter(Boolean).join(' · ') +
+           ' (' + (MEETING_STATUS[m.status] || m.status) + ')';
+  }
+  // Like the Markers row (one-day chips, at most two tiers), but read-only
+  // here: meetings are made and changed on the Meetings tab. Without that
+  // file the dots are plain marks with a tooltip.
+  function buildMeetingRow(meetings, W) {
+    const row = el('div', 'pm-g-row pm-g-mkrow pm-g-mtrow');
+    const name = el('div', 'pm-g-name');
+    name.append(el('span', 'pm-g-mkname', 'Meetings'), el('span', 'pm-count', String(meetings.length)));
+    const l = lane(W);
+    l.classList.add('pm-g-mklane');
+    const open = typeof PM.openMeeting === 'function';
+    const charW = isPhone() ? 6.4 : 6.8;
+    const ends = [-Infinity, -Infinity];
+    const placed = [], lastIn = [null, null];
+    meetings.forEach(m => {
+      const gm = geom(m.meeting_date, m.meeting_date, false);
+      if (gm.off) return;
+      const want = Math.min(180, Math.round((m.title || '').length * charW) + 26);
+      const width = Math.max(gm.width, want);
+      let tier = ends[0] <= gm.left ? 0 : (ends[1] <= gm.left ? 1 : (ends[0] <= ends[1] ? 0 : 1));
+      const prev = lastIn[tier];
+      if (prev && prev.gm.left + prev.width > gm.left - 2) prev.width = Math.max(18, gm.left - prev.gm.left - 2);
+      ends[tier] = gm.left + width + 3;
+      lastIn[tier] = {m, gm, width, tier};
+      placed.push(lastIn[tier]);
+    });
+    const two = placed.some(p => p.tier === 1);
+    if (two) row.classList.add('is-2tier');
+    placed.forEach(p => {
+      const m = p.m;
+      const st = MEETING_STATUS[m.status] ? m.status : 'scheduled';
+      const chip = el(open ? 'button' : 'span', 'pm-g-mt is-' + st + (two ? ' tier-' + p.tier : ''));
+      const label = 'Meeting: ' + meetingTitle(m);
+      if (open) attrs(chip, {type: 'button', 'data-meeting': m.id, 'data-fk': 'mt' + m.id, title: meetingTitle(m), 'aria-label': label});
+      else attrs(chip, {title: meetingTitle(m), role: 'img', 'aria-label': label});
+      chip.style.left = p.gm.left + 'px';
+      chip.style.width = p.width + 'px';
+      const dot = el('span', 'pm-g-mt-dot');
+      dot.setAttribute('aria-hidden', 'true');
+      const t = el('span', 'pm-g-mk-t', m.title);
+      t.setAttribute('aria-hidden', 'true');
+      chip.append(dot, t);
+      l.appendChild(chip);
+    });
     row.append(name, l);
     return row;
   }
@@ -1490,6 +1557,11 @@
     if (t.closest('a')) return;                              // a show: the browser opens it
     const mk = t.closest('[data-marker]');
     if (mk) { flushKbd().then(() => PM.openMarker(+mk.dataset.marker)); return; }
+    const mt = t.closest('[data-meeting]');
+    if (mt) {
+      if (typeof PM.openMeeting === 'function') flushKbd().then(() => PM.openMeeting(+mt.dataset.meeting));
+      return;
+    }
     if (t.closest('[data-mkadd]')) {
       if (PM.can.edit) flushKbd().then(() => PM.newMarker({date: defaultDates().start_date}));
       return;

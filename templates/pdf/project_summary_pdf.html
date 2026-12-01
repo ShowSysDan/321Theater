@@ -73,6 +73,7 @@
   .keep { break-inside: avoid; }
   .about { margin-top: 8px; color: #333; }
   .sub-title { font-size: 7.5px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: #a33a1c; margin: 6px 0 2px 0; break-after: avoid; }
+  .sub-title.plain { color: #1a4a7a; }
 </style>
 </head>
 <body>
@@ -194,6 +195,44 @@
     </tbody>
   </table>
   {% if s.markers_more %}<div class="more">and {{ s.markers_more }} more</div>{% endif %}
+  {% endif %}
+
+  {% if s.meetings %}
+  {# Meetings (3.75.0): plain facts — never a note body or an agenda note. #}
+  <div class="section-title">Meetings</div>
+  {% if s.meetings.upcoming %}
+  <div class="sub-title plain">Upcoming · {{ s.meetings.upcoming|length }}</div>
+  <table>
+    <colgroup><col style="width: 17%"><col style="width: 15%"><col style="width: 43%"><col style="width: 25%"></colgroup>
+    <thead><tr><th>Date</th><th>Time</th><th>Meeting</th><th>Show</th></tr></thead>
+    <tbody>
+      {% for m in s.meetings.upcoming %}
+      <tr><td>{{ m.date }}</td><td>{{ m.time }}</td><td>{{ m.title }}{% if m.series %} <span class="muted">(series)</span>{% endif %}</td><td>{{ m.show }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if s.meetings.held %}
+  <div class="sub-title plain">Recently held · {{ s.meetings.held|length }}</div>
+  <table>
+    <colgroup><col style="width: 17%"><col style="width: 15%"><col style="width: 43%"><col style="width: 25%"></colgroup>
+    <thead><tr><th>Date</th><th>Time</th><th>Meeting · action items</th><th>Show</th></tr></thead>
+    <tbody>
+      {% for m in s.meetings.held %}
+      <tr>
+        <td>{{ m.date }}</td><td>{{ m.time }}</td>
+        <td>{{ m.title }}{% if m.series %} <span class="muted">(series)</span>{% endif %}
+          {% if m.actions %}
+          {% for t in m.actions %}<div class="muted">&bull; {{ t.title }} &mdash; {% if t.done %}<span class="ok">{{ t.status }}</span>{% else %}{{ t.status }}{% endif %}</div>{% endfor %}
+          {% if m.actions_more %}<div class="more">and {{ m.actions_more }} more</div>{% endif %}
+          {% else %}<div class="muted">No action items</div>{% endif %}
+        </td>
+        <td>{{ m.show }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
   {% endif %}
 
   {% if s.overdue %}

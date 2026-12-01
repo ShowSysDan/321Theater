@@ -2146,7 +2146,9 @@ CREATE INDEX IF NOT EXISTS idx_file_migration_runs_started ON file_migration_run
 -- Projects (3.49.0, projects_module.py + projects_docs_module.py): an
 -- optional, default-OFF module. Every table is pm_* ("project" already means
 -- Overhead & Project Crew: overhead_projects). PRIVATE: a project is readable
--- only by its pm_members rows, with no admin bypass, so none of these tables
+-- only by its pm_members rows (plus, since 3.75.0, every admin who is not a
+-- document viewer, as role 'support' while the module is on: no expiry, no
+-- activity row of its own), so none of these tables
 -- may ever be listed in find_module, the audit log, the File Manager or
 -- snapshot inspection (snapshot_module.PRIVATE_TABLES + RESTORE_BLOCKED).
 -- Conventions: member / access rows die with the user (CASCADE), authorship
@@ -2216,6 +2218,87 @@ CREATE TABLE IF NOT EXISTS pm_contacts (
 );
 CREATE INDEX IF NOT EXISTS idx_pm_contacts_project ON pm_contacts(project_id);
 
+-- Meetings (3.75.0, projects_meetings_module.py): their OWN entity, like
+-- markers - never read by dependencies, conflicts, shift plans, alerts or
+-- task counts. Defined HERE, before pm_tasks and pm_notes, on purpose: both
+-- of those carry meeting_id REFERENCES pm_meetings, and keeping the FK
+-- target earlier in the file means a fresh install creates every FK inline
+-- in one pass (no reliance on the retry passes of _apply_pg_schema) while an
+-- upgraded database gets the same constraint, same default name, from the
+-- ADD COLUMN .. REFERENCES line in _apply_column_migrations - so the two
+-- stay column-for-column and constraint-for-constraint identical.
+-- A series is the TEMPLATE of a recurring meeting. Its occurrences are
+-- materialized pm_meetings rows (series_id). freq: weekly | biweekly |
+-- monthly (the same Nth weekday as start_date). until_date is inclusive,
+-- NULL = use occurrences (1..104). Times are 'HH:MM' or ''.
+-- agenda_groups = JSON list of task group names (standing agenda groups),
+-- attendee_json = JSON object with users and contacts id lists.
+CREATE TABLE IF NOT EXISTS pm_meeting_series (
+    id            SERIAL PRIMARY KEY,
+    project_id    INTEGER NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
+    title         TEXT NOT NULL DEFAULT '',
+    freq          TEXT NOT NULL DEFAULT 'weekly',
+    start_date    DATE NOT NULL,
+    until_date    DATE,
+    occurrences   INTEGER,
+    start_time    TEXT DEFAULT '',
+    end_time      TEXT DEFAULT '',
+    location      TEXT DEFAULT '',
+    show_id       INTEGER REFERENCES shows(id) ON DELETE SET NULL,
+    agenda_groups TEXT DEFAULT '[]',
+    attendee_json TEXT DEFAULT '{}',
+    created_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_pm_meeting_series_project ON pm_meeting_series(project_id);
+
+-- One meeting. detached = 1: edited on its own, so "this and following"
+-- series edits leave it alone. status: scheduled | held | cancelled.
+-- ai_* hold the optional AI action-item suggestions (ai_job_id is a bare
+-- INTEGER: ai_jobs rows are transient and trimmed, the suggestions live
+-- here, and ai_notes_rev is the note rev they were made from).
+CREATE TABLE IF NOT EXISTS pm_meetings (
+    id            SERIAL PRIMARY KEY,
+    project_id    INTEGER NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
+    series_id     INTEGER REFERENCES pm_meeting_series(id) ON DELETE SET NULL,
+    detached      INTEGER DEFAULT 0,
+    title         TEXT NOT NULL DEFAULT '',
+    meeting_date  DATE NOT NULL,
+    start_time    TEXT DEFAULT '',
+    end_time      TEXT DEFAULT '',
+    location      TEXT DEFAULT '',
+    show_id       INTEGER REFERENCES shows(id) ON DELETE SET NULL,
+    status        TEXT NOT NULL DEFAULT 'scheduled',
+    agenda_groups TEXT DEFAULT '[]',
+    held_at       TIMESTAMP,
+    held_by       INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    ai_job_id     INTEGER,
+    ai_items_json TEXT DEFAULT '',
+    ai_at         TIMESTAMP,
+    ai_notes_rev  INTEGER,
+    created_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_name  TEXT DEFAULT '',
+    updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_pm_meetings_project ON pm_meetings(project_id, meeting_date);
+CREATE INDEX IF NOT EXISTS idx_pm_meetings_series ON pm_meetings(series_id);
+
+-- Who is invited: a project member (user_id) OR a project contact
+-- (contact_id), one per row. Rows die with the user / contact.
+CREATE TABLE IF NOT EXISTS pm_meeting_attendees (
+    id         SERIAL PRIMARY KEY,
+    meeting_id INTEGER NOT NULL REFERENCES pm_meetings(id) ON DELETE CASCADE,
+    project_id INTEGER NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
+    user_id    INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    contact_id INTEGER REFERENCES pm_contacts(id) ON DELETE CASCADE
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pm_meeting_att_user ON pm_meeting_attendees(meeting_id, user_id) WHERE user_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pm_meeting_att_contact ON pm_meeting_attendees(meeting_id, contact_id) WHERE contact_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_pm_meeting_att_user2 ON pm_meeting_attendees(user_id);
+
 -- status: todo | doing | blocked | done. priority: 0 low .. 3 urgent.
 -- Deleting is soft (deleted_at). updated_* move only for writes to the
 -- task's own columns or its dependencies, never for comments or reorder.
@@ -2247,7 +2330,10 @@ CREATE TABLE IF NOT EXISTS pm_tasks (
     updated_name TEXT DEFAULT '',
     deleted_at   TIMESTAMP,
     deleted_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
-    deleted_name TEXT DEFAULT ''
+    deleted_name TEXT DEFAULT '',
+    -- The meeting this task came from = an ACTION ITEM (3.75.0). Its index
+    -- is in _apply_column_migrations (an index on a migrated column).
+    meeting_id   INTEGER REFERENCES pm_meetings(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_pm_tasks_project ON pm_tasks(project_id);
 CREATE INDEX IF NOT EXISTS idx_pm_tasks_assignee ON pm_tasks(assignee_id);
@@ -2514,7 +2600,11 @@ CREATE TABLE IF NOT EXISTS pm_notes (
     created_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    deleted_at   TIMESTAMP
+    deleted_at   TIMESTAMP,
+    -- Set = this is a meeting's notes (3.75.0, at most one note per meeting:
+    -- partial unique idx_pm_notes_meeting, created in
+    -- _apply_column_migrations after the column exists on an upgrade).
+    meeting_id   INTEGER REFERENCES pm_meetings(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_pm_notes_project ON pm_notes(project_id);
 
@@ -2549,6 +2639,24 @@ CREATE TABLE IF NOT EXISTS pm_markers (
     updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_pm_markers_project ON pm_markers(project_id);
+
+-- A meeting's agenda (3.75.0; pm_meetings itself is defined before
+-- pm_tasks, see there). task_id NULL = a free-text item, else text is the
+-- task title snapshot. notes = a short discussion note for the item.
+-- snapshot_json is written when the meeting is marked held (the task's
+-- status / due / assignees at that moment, shown beside the live state).
+CREATE TABLE IF NOT EXISTS pm_meeting_agenda (
+    id            SERIAL PRIMARY KEY,
+    meeting_id    INTEGER NOT NULL REFERENCES pm_meetings(id) ON DELETE CASCADE,
+    project_id    INTEGER NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
+    sort_order    INTEGER DEFAULT 0,
+    task_id       INTEGER REFERENCES pm_tasks(id) ON DELETE SET NULL,
+    text          TEXT DEFAULT '',
+    notes         TEXT DEFAULT '',
+    snapshot_json TEXT DEFAULT '',
+    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_pm_meeting_agenda_meeting ON pm_meeting_agenda(meeting_id);
 """
 
 
@@ -2716,6 +2824,20 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         f"ALTER TABLE \"{app_schema}\".pm_task_deps ADD COLUMN IF NOT EXISTS overlap_name TEXT DEFAULT ''",
         f'ALTER TABLE "{app_schema}".pm_task_deps ADD COLUMN IF NOT EXISTS overlap_at TIMESTAMP',
+        # Projects (3.75.0): meetings. pm_meetings is created by PG_SCHEMA
+        # (which runs first), so the FK target exists here. The REFERENCES
+        # clause matches the inline one in PG_SCHEMA's CREATE TABLE, so the
+        # constraint gets the same default name (pm_<t>_meeting_id_fkey) on
+        # a fresh install and an upgrade. Once the column exists,
+        # _already_applied skips the ALTER and the indexes, so later starts
+        # take no lock on pm_tasks / pm_notes.
+        f'ALTER TABLE "{app_schema}".pm_tasks ADD COLUMN IF NOT EXISTS meeting_id INTEGER '
+        f'REFERENCES "{app_schema}".pm_meetings(id) ON DELETE SET NULL',
+        f'CREATE INDEX IF NOT EXISTS idx_pm_tasks_meeting ON "{app_schema}".pm_tasks(meeting_id)',
+        f'ALTER TABLE "{app_schema}".pm_notes ADD COLUMN IF NOT EXISTS meeting_id INTEGER '
+        f'REFERENCES "{app_schema}".pm_meetings(id) ON DELETE SET NULL',
+        f'CREATE UNIQUE INDEX IF NOT EXISTS idx_pm_notes_meeting ON "{app_schema}".pm_notes(meeting_id) '
+        f'WHERE meeting_id IS NOT NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_by INTEGER',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_at TIMESTAMP',
         f"ALTER TABLE \"{app_schema}\".shows ADD COLUMN IF NOT EXISTS performance_company TEXT DEFAULT ''",

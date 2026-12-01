@@ -15,14 +15,20 @@ The two rules everything below protects
   EXISTENCE no longer needs concealing: a project's name may appear on crew
   it requested, the Labor Scheduler, Home timeline and Labor Overview; a
   link into it is drawn only for members). Module key `projects`, default
-  OFF, and even when ON only users with a `pm_access` row see anything. For everyone else EVERY url equal to
+  OFF, and even when ON only users with a `pm_access` row (or, for the
+  project pages only, an admin — support access) see anything. For everyone else EVERY url equal to
   or under /projects, /api/projects or /settings/projects — any method,
   routed or not — answers exactly like a url that does not exist: the ONE
   before_request gate aborts 404 before Flask could answer 405 / OPTIONS.
   That is also why the module's CSS/JS are not under static/: they are in
   projects_assets/ and served only by the gated /projects/assets/<name>.
-- PRIVATE. A project is readable only by its pm_members rows. NO admin
-  bypass anywhere: `ctx()` is the single door, a non-member gets the same
+- PRIVATE. A project is readable by its pm_members rows — plus explicit
+  admin SUPPORT access (3.75.0, the owner's call): while the module is ON
+  every admin (not a document viewer) may open any project from Settings →
+  Projects; ctx() treats a non-member admin as role 'support' (editor-like,
+  never the owner's rights; the page shows a banner saying so). No session,
+  expiry or activity row. Nothing else bypasses membership: `ctx()` is the
+  single door, any other non-member gets the same
   404 as "no such project", and every child row is fetched with
   `WHERE id = %s AND project_id = %s` (never by id alone), so an id from
   someone else's project is just "Not found". Project content (names,
@@ -34,7 +40,15 @@ The two rules everything below protects
   SETTINGS_CHANGE row — the same row Settings → Modules writes, where every
   admin sees the switch (the owner's call). Who was granted access and which
   project was deleted never go to the Audit Log (every admin reads it):
-  grant / revoke / orphan delete leave their trail in syslog (ids only).
+  grant / revoke / orphan delete leave their trail in
+  syslog (ids only).
+
+Meetings (3.75.0) live in projects_meetings_module.py, registered through
+`core` like the docs module. They are their OWN entity (like markers): never
+read by dependencies, conflicts, shift plans, alerts or task counts. A
+task's `meeting_id` marks it as an action item of that meeting. Meeting
+notes are pm_notes rows (meeting_id set) any member may edit — viewers
+included — through ctx need 'contribute' (`can_note`).
 
 Project crew (3.66.0) — labor requested FROM a project, scheduled in
 Overhead & Project Crew
@@ -96,11 +110,12 @@ import math
 import os
 import re
 import shutil
+import time
 import types
 from datetime import date, datetime, timedelta
 from functools import wraps
 
-from flask import (abort, g, has_request_context, jsonify, render_template,
+from flask import (abort, g, has_request_context, jsonify, redirect, render_template,
                    request, send_file, session)
 from werkzeug.exceptions import HTTPException
 
@@ -122,6 +137,7 @@ _ASSETS = {
     'projects_docs.css': 'text/css', 'projects.js': 'text/javascript',
     'projects_gantt.js': 'text/javascript', 'projects_docs.js': 'text/javascript',
     'projects_nav.js': 'text/javascript',
+    'projects_meetings.css': 'text/css', 'projects_meetings.js': 'text/javascript',
 }
 
 PROJECT_STATUSES = ('planning', 'active', 'on_hold', 'done', 'archived')
@@ -137,6 +153,9 @@ LIMITS = types.MappingProxyType({
     'files': 2000, 'notes': 500, 'members': 100, 'depends_on': 50, 'owned_projects': 200,
     'markers': 500, 'shows': 500, 'link_shows': 50, 'assignees': 50, 'teams': 100,
     'crew_lines': 3000,
+    # Meetings (3.75.0): per project / per meeting; a series materializes
+    # at most 'series_occurrences' meetings.
+    'meetings': 2000, 'meeting_attendees': 100, 'agenda_items': 200, 'series_occurrences': 104,
 })
 # Text caps (characters). Over the cap is a 400 '<Field> is too long.'.
 CAPS = types.MappingProxyType({
@@ -182,6 +201,7 @@ _NOTIFY_TITLES = {
     'conflict': 'Schedule conflict', 'shift': 'Dates moved', 'due': 'Due soon',
     'overdue': 'Overdue', 'budget': 'Budget line over its estimate',
     'crew_set': 'Crew scheduled', 'crew_unset': 'Crew no longer scheduled',
+    'meeting': 'Meeting', 'meeting_ai': 'Action items ready',
 }
 
 _VIEW_ONLY = 'You have view-only access to this project.'
@@ -265,6 +285,70 @@ def has_access():
     return ok
 
 
+# ─── Admin support access (3.75.0) ────────────────────────────────────────────
+# The owner's call (revised): while the module is ON, an administrator (role
+# admin, not a document viewer) has SUPPORT access to EVERY project — no
+# session, no expiry, no start / end step and no activity row. Settings →
+# Projects lists every project with an "Open" link. ctx() admits such an
+# admin to a project they are not a member of as role 'support' (editor-like,
+# never the owner's rights; a read-only admin stays view-only; a member's own
+# role wins). has_access() is NOT widened: the nav, My Work, creating
+# projects, notification preferences, notices, lists and search stay
+# pm_access + membership only — a support admin is never notified, never
+# assignable, never an attendee.
+
+
+def _support_admin():
+    """The session is an admin: signed in, role admin, not a document viewer
+    (viewers are confined to /viewer)."""
+    return (has_request_context() and bool(session.get('user_id'))
+            and session.get('user_role') == 'admin'
+            and not session.get('is_document_viewer'))
+
+
+def _module_on_memo(db=None):
+    """The module switch for this request, memoized on flask.g (the gate,
+    wrap and ctx may all ask). Uses `db` when given, else a pooled
+    connection of its own. RAISES on an outage, like has_access()."""
+    memo = g.get('_pm_module_on')
+    if memo is not None:
+        return memo
+    if db is not None:
+        on = _module_on(db)
+    else:
+        own = _d['get_db']()
+        try:
+            on = _module_on(own)
+        finally:
+            own.close()
+    g._pm_module_on = on
+    return on
+
+
+def support_active(pid=None, db=None):
+    """True when this request is an admin and the module is ON — support
+    access to any project (ctx() still lets a member's own role win)."""
+    if _core is None or not _support_admin():
+        return False
+    return _module_on_memo(db)
+
+
+def support_expires(pid=None):
+    """Kept for callers of the first 3.75.0 draft: support never expires (0)."""
+    return 0
+
+
+def support_any():
+    """The gate's support rule: an admin, module ON."""
+    return support_active()
+
+
+def _may_enter():
+    """The gate's rule for the module's non-admin trees: module access, or
+    an admin in support (see support_any)."""
+    return has_access() or support_any()
+
+
 def _username():
     if has_request_context():
         return session.get('username') or 'unknown'
@@ -321,10 +405,11 @@ def wrap(fn):
     that is always closed. Refuse → its JSON; wrap never commits (a view
     that returns without committing changed nothing). The gate already
     checked access; it is checked again here (memoized, free) so a route
-    registered outside the gated prefixes by mistake still 404s."""
+    registered outside the gated prefixes by mistake still 404s. An admin
+    in support passes too (_may_enter); ctx() then decides per project."""
     @wraps(fn)
     def view(**kw):
-        if not has_access():
+        if not _may_enter():
             abort(404)
         return _run(fn, kw)
     return view
@@ -369,67 +454,92 @@ def _run(fn, kw):
 def ctx(db, pid, need='view', lock=False):
     """THE door to a project. Returns
     {pid, uid, name, project (row dict), role, can_edit, can_manage,
-     can_comment, can_budget, readonly, archived} or raises Refuse.
+     can_comment, can_note, can_budget, readonly, archived, support} or
+    raises Refuse.
 
-    - not a member / no such project → 404 'Not found.' (identical).
+    - not a member / no such project → 404 'Not found.' (identical) — unless
+      the session is an ADMIN and the module is ON (3.75.0, support_active()):
+      then role = 'support', rights like an editor (edit, comment, notes,
+      budget) but never the owner's (can_manage False: no member add /
+      transfer / delete / settings). A member's own role always wins.
     - readonly = the raw session rule (is_readonly or is_restricted — read-only
-      ADMINS too): such an account can view only.
-    - archived: 'edit' / 'comment' / 'budget_edit' → 403 for everyone. The
-      owner's reopen (PUT status) and DELETE do their own checks on 'view' /
-      'owner'.
-    - 'edit' → owner or editor; 'owner' → the owner; 'comment' → can_edit, or
-      a viewer while viewers_can_comment.
+      ADMINS too): such an account can view only (in support as well).
+    - archived: 'edit' / 'comment' / 'contribute' / 'budget_edit' → 403 for
+      everyone. The owner's reopen (PUT status) and DELETE do their own
+      checks on 'view' / 'owner'.
+    - 'edit' → owner, editor or support; 'owner' → the owner; 'comment' →
+      can_edit, or a viewer while viewers_can_comment; 'contribute' (3.75.0:
+      a meeting's notes) → ANY role, viewers included (can_note).
     - 'budget' → can_budget, else **404** (a member who may not see the
       budget must not learn it has content). 'budget_edit' = that AND edit.
     - lock=True → FOR UPDATE on the pm_projects row: every mutating route.
       Reads flask.session — never call it from a thread or a job."""
-    if need not in ('view', 'edit', 'owner', 'comment', 'budget', 'budget_edit'):
+    if need not in ('view', 'edit', 'owner', 'comment', 'contribute', 'budget', 'budget_edit'):
         raise ValueError(need)
     uid = session['user_id']
     if not isinstance(pid, int) or not 0 < pid <= _INT_MAX:
         raise Refuse(404, _NOT_FOUND)
+    lock_sql = 'FOR UPDATE OF p' if lock else ''
     row = db.execute(
         f"""SELECT {_PROJECT_COLS}, m.role AS my_role, {_NAME_SQL} AS my_name
               FROM pm_projects p
               JOIN pm_members m ON m.project_id = p.id AND m.user_id = %s
               JOIN users u ON u.id = m.user_id
-             WHERE p.id = %s {'FOR UPDATE OF p' if lock else ''}""",
+             WHERE p.id = %s {lock_sql}""",
         (uid, pid)).fetchone()
+    support = False
+    if not row and support_active(pid, db):
+        # Admin support: the project row alone (locked the same way), and
+        # the admin's own name — every write under support carries it in
+        # the project's activity.
+        row = db.execute(
+            f"""SELECT {_PROJECT_COLS}, NULL AS my_role,
+                       (SELECT {_NAME_SQL} FROM users u WHERE u.id = %s) AS my_name
+                  FROM pm_projects p WHERE p.id = %s {lock_sql}""",
+            (uid, pid)).fetchone()
+        support = bool(row)
     if not row:
         raise Refuse(404, _NOT_FOUND)
-    role = row['my_role']
+    role = 'support' if support else row['my_role']
     if lock:
         # The join above read my member row BEFORE waiting for the lock: a
         # removal / role change / ownership transfer that committed while
         # this request waited would be invisible. Read it again now that
         # the project is ours — this is what makes two racing owner actions
-        # see each other.
+        # see each other. (Support: the grant is checked again too; someone
+        # who became a member meanwhile acts as that member.)
         m = db.execute('SELECT role FROM pm_members WHERE project_id = %s AND user_id = %s',
                        (pid, uid)).fetchone()
-        if not m:
+        if m:
+            role, support = m['role'], False
+        elif support_active(pid, db):
+            role, support = 'support', True
+        else:
             raise Refuse(404, _NOT_FOUND)
-        role = m['role']
     p = {k: row[k] for k in row.keys() if k not in ('my_role', 'my_name')}
     readonly = bool(session.get('is_readonly') or session.get('is_restricted'))
     archived = p['status'] == 'archived'
-    writer = role in ('owner', 'editor') and not readonly
+    writer = role in ('owner', 'editor', 'support') and not readonly
     vis = p['budget_visibility']
-    can_budget = (role == 'owner' or (vis == 'editors' and role == 'editor') or vis == 'members')
+    can_budget = (role in ('owner', 'support') or (vis == 'editors' and role == 'editor')
+                  or vis == 'members')
     c = _Ctx(
         pid=pid, uid=uid, name=row['my_name'] or '', project=p, role=role,
-        readonly=readonly, archived=archived,
+        readonly=readonly, archived=archived, support=support,
         can_edit=writer and not archived,
         can_manage=role == 'owner' and not readonly,
         can_comment=(not readonly and not archived
-                     and (role in ('owner', 'editor')
+                     and (role in ('owner', 'editor', 'support')
                           or (role == 'viewer' and bool(p['viewers_can_comment'])))),
+        can_note=not readonly and not archived,
         can_budget=can_budget)
     if need in ('budget', 'budget_edit') and not can_budget:
         raise Refuse(404, _NOT_FOUND)
-    if need in ('edit', 'comment', 'budget_edit'):
+    if need in ('edit', 'comment', 'contribute', 'budget_edit'):
         if archived:
             raise Refuse(403, _ARCHIVED)
-        if not (c.can_comment if need == 'comment' else writer):
+        ok = {'comment': c.can_comment, 'contribute': c.can_note}.get(need, writer)
+        if not ok:
             raise Refuse(403, _VIEW_ONLY)
     if need == 'owner' and not c.can_manage:
         raise Refuse(403, _OWNER_ONLY)
@@ -1229,7 +1339,7 @@ def _shift_token(moves):
 
 _TASK_COLS = """t.id, t.title, t.description, t.status, t.priority, t.assignee_id, t.group_name,
        t.start_date, t.due_date, t.is_milestone, t.milestone_date, t.sort_order, t.show_id, t.contact_id,
-       t.completed_at::timestamptz AS completed_at, t.created_at::timestamptz AS created_at,
+       t.meeting_id, t.completed_at::timestamptz AS completed_at, t.created_at::timestamptz AS created_at,
        t.updated_at::timestamptz AS updated_at, t.updated_name,
        (SELECT COUNT(*) FROM pm_comments c
          WHERE c.project_id = t.project_id AND c.task_id = t.id AND c.deleted_at IS NULL) AS comment_count"""
@@ -1274,6 +1384,8 @@ def _tasks_out(db, pid, ids=None, sched=None):
             'is_milestone': bool(r['is_milestone']), 'milestone_date': iso(r['milestone_date']),
             'sort_order': r['sort_order'] or 0,
             'show_id': r['show_id'], 'contact_id': r['contact_id'],
+            # The meeting this task came from (an action item, 3.75.0) or None.
+            'meeting_id': r['meeting_id'],
             'depends_on': sorted(d for d in deps.get(tid, ())
                                  if d in tasks and not tasks[d]['gone']),
             'comment_count': r['comment_count'],
@@ -1296,6 +1408,46 @@ def _group_colors(db, pid):
     return {r['name']: r['color'] for r in db.execute(
         "SELECT name, color FROM pm_task_groups WHERE project_id = %s AND color <> '' "
         'ORDER BY name', (pid,)).fetchall()}
+
+
+def _task_groups(db, pid):
+    """Every task group name of the project, sorted case-insensitively: the
+    groups somebody gave a colour (pm_task_groups) plus every group_name a
+    LIVE task uses. The meetings module validates agenda_groups against it."""
+    names = {r['name'] for r in db.execute(
+        "SELECT name FROM pm_task_groups WHERE project_id = %s AND name <> ''", (pid,)).fetchall()}
+    names |= {r['group_name'] for r in db.execute(
+        "SELECT DISTINCT group_name FROM pm_tasks WHERE project_id = %s AND deleted_at IS NULL "
+        "AND group_name <> ''", (pid,)).fetchall()}
+    return sorted(names, key=lambda n: (n.lower(), n))
+
+
+def _conflict_map(db, pid):
+    """{task_id: [dependency ids it starts too early for]} — THE conflict
+    rule (_conflicts over _sched), for readers outside this file (the
+    meetings module's "has a dependency conflict" agenda filter)."""
+    return _conflicts(*_sched(db, pid))
+
+
+def _ai_enabled():
+    """Settings → AI is on (bundle `me.ai`). Late import (ai_module is the
+    app's, loaded by app.py) and never raises: no AI is simply False."""
+    try:
+        import ai_module
+        return bool(ai_module.enabled())
+    except Exception:
+        return False
+
+
+def _meetings_out(db, pid):
+    """The bundle's `meetings` list, built by projects_meetings_module
+    (3.75.0). [] when that module did not load — a project page must open
+    whatever happens to an optional part. A database failure still raises
+    (the bundle's 503 / generic error), it is not swallowed into a lie."""
+    mod = _d.get('meetings')
+    if mod is None or not hasattr(mod, 'meetings_out'):
+        return []
+    return mod.meetings_out(db, pid)
 
 
 def _after_task_write(db, c, before, saved=()):
@@ -1496,6 +1648,18 @@ def _task_fields(db, c, body, cur=None):
     if 'contact_id' in body:
         r = live_contact(db, pid, body['contact_id'])
         out['contact_id'] = r['id'] if r else None
+    if 'meeting_id' in body:
+        # An action item (3.75.0): the meeting must be one of THIS project's.
+        # null unlinks. A link that is already stored is accepted unchecked
+        # (a Save never refuses what it did not change).
+        mid = body['meeting_id']
+        if mid is not None:
+            mid = to_int(mid, 'Meeting')
+            if not (cur is not None and cur['meeting_id'] == mid) and not db.execute(
+                    'SELECT 1 FROM pm_meetings WHERE id = %s AND project_id = %s',
+                    (mid, pid)).fetchone():
+                raise Refuse(400, 'That meeting is not on this project.')
+        out['meeting_id'] = mid
     start = out.get('start_date', cur['start_date'] if cur is not None else None)
     due = out.get('due_date', cur['due_date'] if cur is not None else None)
     if start and due and due < start:
@@ -1661,8 +1825,9 @@ def _rel_days(n):
 
 
 def my_work(db, uid):
-    """For the My Work page: the user's non-archived projects and the live,
-    not-done tasks assigned to them. BOTH lists are restricted to projects
+    """For the My Work page: the user's non-archived projects, the live,
+    not-done tasks assigned to them and (3.75.0) their upcoming meetings.
+    EVERY list is restricted to projects
     where (project_id, uid) is in pm_members — an assignee who was removed
     from a project no longer sees its tasks. The caller checks has_access()
     first. Dates are date objects (the template formats them)."""
@@ -1710,7 +1875,28 @@ def my_work(db, uid):
             'milestone_date': ms,
             'milestone_rel': _rel_days((ms - today).days) if ms else '',
         })
-    return {'projects': projects, 'tasks': tasks}
+    # Upcoming meetings (3.75.0): scheduled, today … today + 14, where I am
+    # an ATTENDEE and still a member (a support admin is neither), project
+    # not archived. ≤ 20. Times are 'HH:MM' text ('' = no time — first).
+    meetings = [{
+        'id': r['id'], 'project_id': r['project_id'], 'project_name': r['project_name'],
+        'project_color': r['project_color'] or '', 'title': r['title'],
+        'meeting_date': r['meeting_date'], 'start_time': r['start_time'] or '',
+        'end_time': r['end_time'] or '', 'location': r['location'] or '', 'status': r['status'],
+        'date_rel': _rel_days((r['meeting_date'] - today).days),
+    } for r in db.execute(
+        """SELECT mt.id, mt.project_id, p.name AS project_name, p.color AS project_color,
+                  mt.title, mt.meeting_date, mt.start_time, mt.end_time, mt.location, mt.status
+             FROM pm_meetings mt
+             JOIN pm_projects p ON p.id = mt.project_id
+             JOIN pm_members m ON m.project_id = mt.project_id AND m.user_id = %s
+             JOIN pm_meeting_attendees a ON a.meeting_id = mt.id AND a.project_id = mt.project_id
+                                        AND a.user_id = %s
+            WHERE mt.status = 'scheduled' AND p.status <> 'archived'
+              AND mt.meeting_date >= %s AND mt.meeting_date <= %s
+            ORDER BY mt.meeting_date, COALESCE(mt.start_time, ''), mt.id LIMIT 20""",
+        (uid, uid, today, today + timedelta(days=14))).fetchall()]
+    return {'projects': projects, 'tasks': tasks, 'meetings': meetings}
 
 
 def on_show_merge(db, source_id, keeper_id):
@@ -1719,11 +1905,14 @@ def on_show_merge(db, source_id, keeper_id):
     to admins). A project linked to both would break UNIQUE(project_id,
     show_id), so the would-be duplicate goes first; then the remaining
     links and the tasks pointing at the source move to the keeper. The
-    affected projects' rev moves so open pages refetch. Caller commits."""
+    affected projects' rev moves so open pages refetch. Meetings and meeting
+    series naming the source (3.75.0) follow it too. Caller commits."""
     pids = {r['project_id'] for r in db.execute(
         'SELECT project_id FROM pm_shows WHERE show_id = %s '
-        'UNION SELECT project_id FROM pm_tasks WHERE show_id = %s',
-        (source_id, source_id)).fetchall()}
+        'UNION SELECT project_id FROM pm_tasks WHERE show_id = %s '
+        'UNION SELECT project_id FROM pm_meetings WHERE show_id = %s '
+        'UNION SELECT project_id FROM pm_meeting_series WHERE show_id = %s',
+        (source_id, source_id, source_id, source_id)).fetchall()}
     if not pids:
         return
     _lock_projects(db, pids)
@@ -1732,6 +1921,8 @@ def on_show_merge(db, source_id, keeper_id):
         '(SELECT k.project_id FROM pm_shows k WHERE k.show_id = %s)', (source_id, keeper_id))
     db.execute('UPDATE pm_shows SET show_id = %s WHERE show_id = %s', (keeper_id, source_id))
     db.execute('UPDATE pm_tasks SET show_id = %s WHERE show_id = %s', (keeper_id, source_id))
+    db.execute('UPDATE pm_meetings SET show_id = %s WHERE show_id = %s', (keeper_id, source_id))
+    db.execute('UPDATE pm_meeting_series SET show_id = %s WHERE show_id = %s', (keeper_id, source_id))
     db.execute('UPDATE pm_projects SET rev = rev + 1 WHERE id = ANY(%s::int[])', (sorted(pids),))
 
 
@@ -1748,13 +1939,15 @@ def _lock_projects(db, pids):
 def on_show_delete(db, show_id):
     """A show is about to be deleted (app.py's _purge_show calls this first).
     The foreign keys clean up by themselves (pm_shows rows go, pm_tasks.show_id
-    becomes NULL); this only moves the affected projects' rev so open pages
-    refetch instead of showing a bar for a show that no longer exists.
-    Caller commits."""
+    becomes NULL, and so does a meeting's / meeting series' show_id); this
+    only moves the affected projects' rev so open pages refetch instead of
+    showing a bar for a show that no longer exists. Caller commits."""
     pids = {r['project_id'] for r in db.execute(
         'SELECT project_id FROM pm_shows WHERE show_id = %s '
-        'UNION SELECT project_id FROM pm_tasks WHERE show_id = %s',
-        (show_id, show_id)).fetchall()}
+        'UNION SELECT project_id FROM pm_tasks WHERE show_id = %s '
+        'UNION SELECT project_id FROM pm_meetings WHERE show_id = %s '
+        'UNION SELECT project_id FROM pm_meeting_series WHERE show_id = %s',
+        (show_id, show_id, show_id, show_id)).fetchall()}
     if not pids:
         return
     _lock_projects(db, pids)
@@ -1912,6 +2105,10 @@ def _routes_pages(app):
     @app.route('/projects', endpoint='pm_index')
     @wrap
     def pm_index(db, uid):
+        # An admin here only through support has no project list of their
+        # own (and no right to create one): send them back to the admin page.
+        if not has_access():
+            return redirect('/settings/projects')
         return _page('projects/index.html')
 
     @app.route('/projects/<int:pid>', endpoint='pm_project')
@@ -1932,7 +2129,7 @@ def _routes_pages(app):
     def pm_asset(name):
         # No connection needed, so not under wrap — but the same check (the
         # gate made it already; memoized).
-        if not has_access():
+        if not _may_enter():
             abort(404)
         mime = _ASSETS.get(name)
         path = os.path.join(_ASSET_DIR, name) if mime else None
@@ -1950,6 +2147,8 @@ def _routes_projects(app):
     @app.route('/api/projects', methods=['GET'], endpoint='pm_api_list')
     @wrap
     def pm_api_list(db, uid):
+        if not has_access():        # not for an admin who is here only through support
+            abort(404)
         today = date.today()
         rows = db.execute(
             f"""SELECT p.id, p.name, p.status, p.color, p.start_date, p.end_date, m.role,
@@ -1985,6 +2184,8 @@ def _routes_projects(app):
     @app.route('/api/projects', methods=['POST'], endpoint='pm_api_create')
     @wrap
     def pm_api_create(db, uid):
+        if not has_access():        # not for an admin who is here only through support
+            abort(404)
         if session.get('is_readonly') or session.get('is_restricted'):
             raise Refuse(403, 'Your account is read-only.')
         body = _body()
@@ -2024,6 +2225,8 @@ def _routes_projects(app):
         """The sidebar box: my projects by name and my projects' live tasks by
         title, ≤ 8 — or ≤ `limit` (up to 50) for the /projects?q= results
         list. POST so the text never sits in a url (perf log, history)."""
+        if not has_access():        # not for an admin who is here only through support
+            abort(404)
         body = _body()
         q = clean_text(body.get('q'), CAPS['q'], 'Search', line=True)
         n = to_int(body['limit'], 'Limit', 1, 50) if body.get('limit') is not None else 8
@@ -2088,12 +2291,18 @@ def _routes_projects(app):
                    'can_manage': c.can_manage, 'can_comment': c.can_comment,
                    'can_budget': c.can_budget, 'can_create_show': (not c.readonly) and _can_create_show(),
                    'can_claim': owner is None and _first_in_line(db, pid) == uid and not c.readonly,
+                   # 3.75.0: meeting notes are open to every role (viewers
+                   # too); support = a non-member admin (support access).
+                   'can_note': c.can_note, 'support': c.support,
+                   'support_expires': support_expires(pid) if c.support else 0,
+                   'ai': _ai_enabled(),
                    'readonly': c.readonly, 'archived': c.archived},
             'members': _members_out(db, pid),
             'tasks': _tasks_out(db, pid, sched=sched),
             'shows': shows,
             'contacts': _contacts_out(db, pid),
             'markers': _markers_out(db, pid),
+            'meetings': _meetings_out(db, pid),
             'teams': _teams_out(db, pid),
             'group_colors': _group_colors(db, pid),
             'venues': list(_d['get_distinct_venues'](db)),
@@ -2110,11 +2319,13 @@ def _routes_projects(app):
     @wrap
     def pm_api_rev(db, uid, pid):
         # The 10-second poll: ONE statement, no ctx. A removed member gets
-        # the 404 that tells the page to close.
+        # the 404 that tells the page to close (3.75.0: a non-member passes
+        # only as a support admin, support_active).
         r = db.execute(
-            'SELECT p.rev FROM pm_projects p JOIN pm_members m ON m.project_id = p.id '
-            'AND m.user_id = %s WHERE p.id = %s', (uid, _url_id(pid))).fetchone()
-        if not r:
+            'SELECT p.rev, EXISTS (SELECT 1 FROM pm_members m WHERE m.project_id = p.id '
+            'AND m.user_id = %s) AS member FROM pm_projects p WHERE p.id = %s',
+            (uid, _url_id(pid))).fetchone()
+        if not r or not (r['member'] or support_active(pid, db)):
             raise Refuse(404, _NOT_FOUND)
         # `today` lets a page left open overnight notice the date changed
         # (overdue flags, the Timeline's today line) without any write.
@@ -2167,7 +2378,7 @@ def _routes_projects(app):
                 raise Refuse(403, _ARCHIVED)
             if not c.can_manage:
                 raise Refuse(403, _OWNER_ONLY)
-        elif c.readonly or c.role not in ('owner', 'editor'):
+        elif c.readonly or c.role not in ('owner', 'editor', 'support'):
             raise Refuse(403, _VIEW_ONLY)
         if owner_keys and not c.can_manage:
             raise Refuse(403, _OWNER_ONLY)
@@ -2524,13 +2735,14 @@ def _routes_tasks(app):
         tid = db.execute(
             """INSERT INTO pm_tasks (project_id, title, description, status, priority, assignee_id,
                       group_name, start_date, due_date, is_milestone, milestone_date, sort_order,
-                      contact_id, completed_at, completed_by, created_by, updated_by, updated_name)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                      contact_id, meeting_id, completed_at, completed_by, created_by, updated_by,
+                      updated_name)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                        CASE WHEN %s THEN CURRENT_TIMESTAMP END, %s, %s, %s, %s) RETURNING id""",
             (pid, f['title'], f.get('description', ''), status, f.get('priority', 1),
              who[0] if who else None, f.get('group_name', ''), f.get('start_date'), f.get('due_date'),
              f.get('is_milestone', 0), f.get('milestone_date'), order, f.get('contact_id'),
-             status == 'done', uid if status == 'done' else None, uid, uid, c.name)).fetchone()['id']
+             f.get('meeting_id'), status == 'done', uid if status == 'done' else None, uid, uid, c.name)).fetchone()['id']
         _set_deps(db, pid, tid, dep_ids)
         if who:
             _set_assignees(db, pid, tid, who)
@@ -2624,6 +2836,9 @@ def _routes_tasks(app):
             detail = '; '.join(bits)
         elif keys == {'depends_on'}:
             detail = f'changed what {_quote(title)} depends on'
+        elif keys == {'meeting_id'}:
+            detail = (f'linked {_quote(title)} to a meeting' if changed['meeting_id']
+                      else f'unlinked {_quote(title)} from its meeting')
         else:
             detail = f'updated {_quote(title)}'
         if follow:
@@ -3027,7 +3242,8 @@ def _routes_comments(app):
                   'marker': ('timeline', 'marker'), 'note': ('notes', 'note'),
                   'contact': ('contacts', 'contact'), 'budget_line': ('budget', 'line'),
                   'discussion': ('discussion', 'comment'),
-                  'crew': ('crew', 'line'), 'crew_bucket': ('crew', 'bucket')}
+                  'crew': ('crew', 'line'), 'crew_bucket': ('crew', 'bucket'),
+                  'meeting': ('meetings', 'meeting')}
 
     def feed_items(db, c, cur, with_activity=True):
         """One page of the project-wide stream: pm_comments and pm_activity
@@ -3343,8 +3559,9 @@ def _routes_shows(app):
     @app.route('/api/projects/<int:pid>/shows/<int:show_id>', methods=['DELETE'], endpoint='pm_show_unlink')
     @wrap
     def pm_show_unlink(db, uid, pid, show_id):
-        """Unlink only: the link row goes and this project's tasks stop
-        pointing at the show. The show itself is never touched."""
+        """Unlink only: the link row goes and this project's tasks — and
+        meetings / meeting series (3.75.0: a meeting may name only a linked
+        show) — stop pointing at the show. The show itself is never touched."""
         c = ctx(db, pid, 'edit', lock=True)
         gone = db.execute('DELETE FROM pm_shows WHERE project_id = %s AND show_id = %s RETURNING id',
                           (pid, _url_id(show_id))).fetchone()
@@ -3354,6 +3571,11 @@ def _routes_shows(app):
             'UPDATE pm_tasks SET show_id = NULL, updated_at = CURRENT_TIMESTAMP, updated_by = %s, '
             'updated_name = %s WHERE project_id = %s AND show_id = %s RETURNING id',
             (uid, c.name, pid, show_id)).fetchall()]
+        db.execute('UPDATE pm_meetings SET show_id = NULL, updated_at = CURRENT_TIMESTAMP, '
+                   'updated_by = %s, updated_name = %s WHERE project_id = %s AND show_id = %s',
+                   (uid, c.name, pid, show_id))
+        db.execute('UPDATE pm_meeting_series SET show_id = NULL, updated_at = CURRENT_TIMESTAMP '
+                   'WHERE project_id = %s AND show_id = %s', (pid, show_id))
         rev = touch(db, pid)
         s = db.execute('SELECT name FROM shows WHERE id = %s', (show_id,)).fetchone()
         activity(db, c, 'unlinked', 'show', show_id,
@@ -3707,6 +3929,32 @@ def _routes_search(app):
                     ORDER BY marker_date, id LIMIT 8""", (pid, like, like)).fetchall():
             text = r['notes'] if r['notes'] and q.lower() in r['notes'].lower() else ''
             add('marker', r['id'], r['label'], text, 'timeline', marker=r['id'])
+        # Meetings (3.75.0): title, location and agenda items (their text and
+        # discussion notes). The meeting's NOTE is a pm_notes row and is
+        # found by the notes branch above.
+        for r in db.execute(
+                """SELECT mt.id, mt.title, mt.location, mt.meeting_date,
+                          (SELECT COALESCE(a.text, '') || CASE WHEN a.notes ILIKE %s
+                                  THEN ' — ' || a.notes ELSE '' END
+                             FROM pm_meeting_agenda a
+                            WHERE a.meeting_id = mt.id AND a.project_id = mt.project_id
+                              AND (a.text ILIKE %s OR a.notes ILIKE %s)
+                            ORDER BY a.sort_order, a.id LIMIT 1) AS agenda_hit
+                     FROM pm_meetings mt
+                    WHERE mt.project_id = %s
+                      AND (mt.title ILIKE %s OR mt.location ILIKE %s
+                           OR EXISTS (SELECT 1 FROM pm_meeting_agenda a
+                                       WHERE a.meeting_id = mt.id AND a.project_id = mt.project_id
+                                         AND (a.text ILIKE %s OR a.notes ILIKE %s)))
+                    ORDER BY mt.meeting_date DESC, mt.id DESC LIMIT 8""",
+                (like, like, like, pid, like, like, like, like)).fetchall():
+            if r['agenda_hit'] and q.lower() in r['agenda_hit'].lower():
+                text = r['agenda_hit']
+            elif r['location'] and q.lower() in r['location'].lower():
+                text = r['location']
+            else:
+                text = _fmt_day(r['meeting_date'])
+            add('meeting', r['id'], r['title'], text, 'meetings', meeting=r['id'])
         if c.can_budget:
             for r in db.execute(
                     """SELECT id, category, description, notes FROM pm_budget_lines
@@ -3727,10 +3975,33 @@ def _routes_search(app):
 
 def _routes_admin(app):
     """The admin page's API. Works with the module off. An admin here manages
-    WHO may use the module — never what is in a project: nothing below reads
-    a project's name or content (orphans are listed by id). Only the master
-    switch writes an audit row (see the module docstring); grants and orphan
-    deletes are in syslog."""
+    WHO may use the module, and (3.75.0, the owner's call) sees every
+    project's name / status / owner / member count and may open one for
+    SUPPORT — what is in a project is read only through ctx() (see "Admin
+    support access" above). Orphans are listed by id. Only the master switch
+    writes an audit row (see the module docstring); grants and orphan
+    deletes are in syslog (ids only)."""
+
+    @app.route('/api/projects/admin/projects', methods=['GET'], endpoint='pm_admin_projects')
+    @wrap_admin
+    def pm_admin_projects(db, uid):
+        """Every project, active and archived, most recently changed first
+        (≤ 1000) — for the "Open for support" list. Names only, never
+        content. `member` says whether this admin opens it as a member."""
+        rows = db.execute(
+            f"""SELECT p.id, p.name, p.status, p.color, p.updated_at::timestamptz AS updated_tz,
+                       (SELECT {_NAME_SQL} FROM pm_members o JOIN users u ON u.id = o.user_id
+                         WHERE o.project_id = p.id AND o.role = 'owner') AS owner_name,
+                       (SELECT COUNT(*) FROM pm_members x WHERE x.project_id = p.id) AS members,
+                       EXISTS (SELECT 1 FROM pm_members me WHERE me.project_id = p.id
+                                AND me.user_id = %s) AS is_member
+                  FROM pm_projects p
+                 ORDER BY p.updated_at DESC, p.id DESC LIMIT 1000""", (uid,)).fetchall()
+        return jsonify({'enabled': _module_on(db), 'projects': [{
+            'id': r['id'], 'name': r['name'], 'status': r['status'], 'color': r['color'] or '',
+            'owner_name': r['owner_name'] or '', 'members': r['members'],
+            'updated_at': ts(r['updated_tz']), 'member': bool(r['is_member'])}
+            for r in rows]})
 
     @app.route('/api/projects/admin/access', methods=['GET'], endpoint='pm_admin_access')
     @wrap_admin
@@ -4326,7 +4597,17 @@ def register(app, **deps):
         quote=_quote, limits=LIMITS, caps=CAPS, BUDGET_ENTITIES=BUDGET_ENTITIES,
         access_sql=_access_sql, NAME_SQL=_NAME_SQL,
         # 3.66.0: the Budget tab's crew block, same $ rule as the Crew tab.
-        crew_figures=_crew_figures)
+        crew_figures=_crew_figures,
+        # 3.75.0, for projects_meetings_module: admin support, the task
+        # readers it builds agendas from, and the AI switch.
+        support_active=support_active, support_any=support_any,
+        support_expires=support_expires,
+        sched=_sched, conflicts=_conflict_map, task_groups=_task_groups,
+        task_assignees=task_assignees, names=_names, members_out=_members_out,
+        tasks_out=_tasks_out, lock_projects=_lock_projects, same=_same,
+        fmt_day=_fmt_day, rel_days=_rel_days, ai_enabled=_ai_enabled,
+        TASK_STATUSES=TASK_STATUSES, TASK_STATUS_LABEL=_TASK_STATUS_LABEL,
+        WriteLost=WriteLost, INT_MAX=_INT_MAX)
     _core = core
 
     @app.before_request
@@ -4349,7 +4630,7 @@ def register(app, **deps):
             if session.get('user_role') != 'admin':
                 abort(404)
             return None
-        if not has_access():
+        if not _may_enter():        # module access, or an admin in support
             abort(404)
         return None
 
@@ -4393,4 +4674,16 @@ def register(app, **deps):
     import projects_docs_module
     projects_docs_module.register(app, core)
     _d['docs'] = projects_docs_module
+    # Meetings (3.75.0), the same way — after the docs module. A missing file
+    # must never take the module down (the bundle then has no meetings); an
+    # error INSIDE it is a bug and surfaces as one.
+    try:
+        import projects_meetings_module
+    except ModuleNotFoundError as e:
+        if e.name != 'projects_meetings_module':
+            raise
+        _log_failure('meetings_import', e)
+    else:
+        projects_meetings_module.register(app, core)
+        _d['meetings'] = projects_meetings_module
     return core

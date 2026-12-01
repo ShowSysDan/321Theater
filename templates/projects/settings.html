@@ -11,8 +11,11 @@
    module's own assets (/projects/assets/…) are served only to people with
    access and would 404 here.
 
-   An admin manages WHO may use Projects, never what is in one: nothing on
-   this page (or in the API behind it) shows a project's name or content.
+   An admin manages WHO may use Projects. Since 3.75.0 (the owner's call)
+   the page also lists every project — name, status, owner, member count,
+   never its content — with "Open": while the module is on, every admin has
+   support access to every project (editor-like, never the owner's rights;
+   the project page says so in a banner).
    Projects that no longer have any member are listed by number only, and
    the single thing that can be done with them is delete. #}
 {% block title %}Projects — Settings — 3·2·1→Theater{% endblock %}
@@ -52,12 +55,26 @@
   </div>
   <div class="form-section-body">
     <p class="pma-note">
-      Checked people can create projects and be added to others'. Each project is visible only to its members —
-      administrators included. Unchecking keeps their project memberships (check again to restore) and clears their
-      project notifications.
+      Checked people can create projects and be added to others'. Each project is visible to its members, and to
+      administrators for support (the Projects list below). Unchecking keeps
+      their project memberships (check again to restore) and clears their project notifications.
     </p>
     <input type="search" id="pma-filter" class="field-input" placeholder="Filter by name, username or role…" aria-label="Filter people" autocomplete="off" style="max-width:360px">
     <div id="pma-users" class="pma-users" role="group" aria-label="People with access"><p class="pma-note">Loading…</p></div>
+  </div>
+</div>
+
+<div class="form-section">
+  <div class="form-section-header">
+    <span>Projects <span class="pma-count" id="pma-pcount"></span></span>
+  </div>
+  <div class="form-section-body">
+    <p class="pma-note">
+      Every project, most recently changed first. <strong>Open</strong> lets you into a project to help its members —
+      as an administrator you can change what an editor can, but not its members or settings.
+    </p>
+    <input type="search" id="pma-pfilter" class="field-input" placeholder="Filter by project, owner or status…" aria-label="Filter projects" autocomplete="off" style="max-width:360px">
+    <div id="pma-projects" class="pma-projects"><p class="pma-note">Loading…</p></div>
   </div>
 </div>
 
@@ -95,7 +112,19 @@
 .pma-orphan { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13.5px; }
 .pma-orphan:last-child { border-bottom: 0; }
 .pma-orphan span { flex: 1 1 auto; font-family: var(--font-mono); }
+.pma-projects { margin-top: 8px; }
+.pma-proj { display: flex; align-items: center; gap: 12px; padding: 8px 4px; border-bottom: 1px solid var(--border); min-width: 0; }
+.pma-proj:last-child { border-bottom: 0; }
+.pma-proj .dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; background: var(--text-muted); }
+.pma-proj .main { flex: 1 1 auto; min-width: 0; }
+.pma-proj .n { font-size: 13.5px; color: var(--ink); overflow-wrap: anywhere; }
+.pma-proj .s { font-size: 11.5px; color: var(--text-muted); overflow-wrap: anywhere; }
+.pma-proj .st { font-size: 10px; padding: 1px 6px; border-radius: 3px; background: var(--bg-hover); color: var(--text-dim); margin-left: 6px; white-space: nowrap; }
+.pma-proj .is-disabled { opacity: .5; pointer-events: none; }
+.pma-proj .btn { flex-shrink: 0; }
 html.mobile-view .pma-users { grid-template-columns: minmax(0, 1fr); }
+html.mobile-view .pma-proj { flex-wrap: wrap; }
+html.mobile-view #pma-pfilter { max-width: none !important; }
 html.mobile-view .pma-user { padding: 10px 8px; }
 html.mobile-view #pma-filter { max-width: none !important; }
 </style>
@@ -105,7 +134,8 @@ html.mobile-view #pma-filter { max-width: none !important; }
 <script>
 /* Admin page for the Projects module. Self-contained on purpose (see the
    template comment). Everything is built with textContent; the API answers
-   ids, names of USER ACCOUNTS and booleans — never anything of a project. */
+   ids, names of user accounts, booleans and (3.75.0) each project's name /
+   status / owner / member count for the support list — never its content. */
 (function () {
   'use strict';
   var API = '/api/projects/admin';
@@ -247,8 +277,71 @@ html.mobile-view #pma-filter { max-width: none !important; }
     });
   }
 
+  // ── Projects (3.75.0): the support list ──────────────────────────────
+  var projects = null;      // last GET …/projects
+  var PSTATUS = {planning: 'Planning', active: 'Active', on_hold: 'On hold', done: 'Done', archived: 'Archived'};
+  var MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function fmtWhen(iso) {
+    var d = iso ? new Date(typeof parseServerTime === 'function' ? parseServerTime(iso) : iso) : null;
+    if (!d || isNaN(d.getTime())) return '';
+    return MON[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear();
+  }
+  function renderProjects() {
+    var box = $('pma-projects');
+    var list = (projects && projects.projects) || [];
+    var q = $('pma-pfilter').value.trim().toLowerCase();
+    var shown = list.filter(function (p) {
+      return !q || (p.name + ' ' + p.owner_name + ' ' + (PSTATUS[p.status] || p.status)).toLowerCase().indexOf(q) >= 0;
+    });
+    $('pma-pcount').textContent = String(list.length);
+    box.textContent = '';
+    if (!shown.length) {
+      box.appendChild(el('p', 'pma-note', list.length ? 'No project matches that filter.' : 'No projects yet.'));
+      return;
+    }
+    shown.forEach(function (p) {
+      var row = el('div', 'pma-proj');
+      var dot = el('span', 'dot');
+      if (/^#[0-9a-fA-F]{6}$/.test(p.color || '')) dot.style.background = p.color;
+      row.appendChild(dot);
+      var main = el('div', 'main');
+      var n = el('div', 'n', p.name);
+      n.appendChild(el('span', 'st', PSTATUS[p.status] || p.status));
+      main.appendChild(n);
+      var bits = [p.owner_name ? 'Owner: ' + p.owner_name : 'No owner',
+                  p.members + (p.members === 1 ? ' member' : ' members')];
+      var when = fmtWhen(p.updated_at);
+      if (when) bits.push('changed ' + when);
+      var sub = el('div', 's', bits.join(' · '));
+      main.appendChild(sub);
+      row.appendChild(main);
+      var b = el('a', 'btn btn-sm ' + (p.member ? 'btn-ghost' : 'btn-primary'), 'Open');
+      if (projects.enabled) {
+        b.href = '/projects/' + parseInt(p.id, 10);
+        if (!p.member) b.title = 'Open as an administrator (support)';
+      } else {
+        b.setAttribute('aria-disabled', 'true');
+        b.classList.add('is-disabled');
+        b.title = 'Switch the module on first.';
+      }
+      row.appendChild(b);
+      box.appendChild(row);
+    });
+  }
+  function loadProjects() {
+    return call('GET', '/projects').then(function (j) {
+      projects = j;
+      renderProjects();
+    }, function (e) {
+      var box = $('pma-projects');
+      box.textContent = '';
+      box.appendChild(el('p', 'pma-note', e.message));
+    });
+  }
+
   function load() {
     $('pma-error').hidden = true;
+    loadProjects();
     return call('GET', '/access').then(function (j) {
       data = j;
       renderSwitch(); renderUsers(); renderStatus(); renderOrphans();
@@ -266,6 +359,7 @@ html.mobile-view #pma-filter { max-width: none !important; }
     $('pma-toggle').disabled = true;
     call('POST', '/module', {enabled: want}).then(function (j) {
       data.enabled = !!j.enabled;
+      if (projects) { projects.enabled = data.enabled; renderProjects(); }
       toast(data.enabled ? '✓ Projects is on' : '✓ Projects is off');
     }, function (e) { toast(e.message, true); }).then(function () {
       busy = false;
@@ -273,6 +367,7 @@ html.mobile-view #pma-filter { max-width: none !important; }
     });
   });
   $('pma-filter').addEventListener('input', function () { if (data) renderUsers(); });
+  $('pma-pfilter').addEventListener('input', function () { if (projects) renderProjects(); });
   $('pma-retry').addEventListener('click', load);
   load();
 })();

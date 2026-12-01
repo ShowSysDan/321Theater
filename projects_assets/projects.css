@@ -807,3 +807,13 @@ html.mobile-view .pm-dialog .form-row.pm-crew-daterow { grid-template-columns: 1
 /* A day with a second lunch: seven slots (In → Lunch 1 → Lunch 2 → Out), same widths. */
 .pm-crew-line > .pm-crew-times.has-l2 { grid-template-columns: 70px 10px 104px 10px 104px 10px 74px; }
 html.mobile-view .pm-crew-line > .pm-crew-times.has-l2 { display: flex; flex-wrap: wrap; gap: 2px 6px; }
+
+/* ═══ 3.75.0 — meetings hooks in the core page + administrator view ═══ */
+/* An admin looking in (not a member): the plain blue info banner. */
+.pm-head-banner + .pm-support-banner { margin-top: 8px; }
+/* "Call a meeting…" on a task group heading: right-aligned, normal case. */
+.pm-tgroup-call { margin-left: auto; font: 600 12px var(--font-main); letter-spacing: 0; text-transform: none; }
+/* "From meeting" in the task dialog. */
+.pm-task-meeting[hidden] { display: none; }
+.pm-chip-link > span:last-child { color: var(--orange-text); }
+html.mobile-view .pm-tgroup-call { min-height: 36px; }

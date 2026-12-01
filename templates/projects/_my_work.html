@@ -1,14 +1,16 @@
 {# My Work — the Projects part of the My Shows page. Included by
    dashboard.html ONLY when the person has module access (`my_work`), after
    the show board; `pm_work` = projects_module.my_work(db, uid): my
-   non-archived projects and the open tasks assigned to me, both limited to
-   projects I am still a member of. Server-rendered links, no script, no
+   non-archived projects, the open tasks assigned to me and (3.75.0) the
+   scheduled meetings of the next 14 days I am an attendee of — all limited
+   to projects I am still a member of. Server-rendered links, no script, no
    <link> (dashboard.html already links projects.css for this case).
    Jinja autoescapes every value; the colour is re-checked here because it
    lands in a style attribute. #}
 {% set _pw = pm_work or {} %}
 {% set _projects = _pw.get('projects') or [] %}
 {% set _tasks = _pw.get('tasks') or [] %}
+{% set _meetings = _pw.get('meetings') or [] %}
 {% set _ps = {'planning': 'Planning', 'active': 'Active', 'on_hold': 'On hold', 'done': 'Done'} %}
 {% set _ts = {'todo': 'To do', 'doing': 'In progress', 'blocked': 'Blocked', 'done': 'Done'} %}
 {% set _pr = {0: 'Low', 2: 'High', 3: 'Urgent'} %}
@@ -49,6 +51,30 @@
   {% if _projects %}
   <section aria-labelledby="pm-mw-tasks">
     <h2 id="pm-mw-tasks">My tasks <span class="pm-count">{{ _tasks|length }}</span></h2>
+    {% if _meetings %}
+    {# Upcoming meetings first, in the same card style as the tasks: the
+       next two weeks, soonest first. #}
+    <p class="pm-mw-intro text-dim">Meetings you are invited to in the next two weeks.</p>
+    <div class="form-section">
+      <div class="pm-list" aria-label="Upcoming meetings">
+        {% for m in _meetings %}
+        <a class="pm-row pm-mw-row" href="/projects/{{ m.project_id|int }}?tab=meetings&amp;meeting={{ m.id|int }}">
+          <span class="pm-badge" title="A meeting">Meeting</span>
+          <span class="pm-row-main">
+            <span class="pm-row-title">{{ m.title }}</span>
+            <span class="pm-row-sub" style="display:block">
+              <span title="Project">{{ m.project_name }}</span>{% if m.location %} · <span title="Where">{{ m.location }}</span>{% endif %}
+            </span>
+          </span>
+          <span class="pm-mw-due">
+            <span class="pm-mw-due-date"><span class="pm-mw-k">On</span> <span class="mono">{{ _d(m.meeting_date) }}</span>{% if m.start_time %} <span class="mono">{{ m.start_time }}{% if m.end_time %}–{{ m.end_time }}{% endif %}</span>{% endif %}</span>
+            <span class="pm-mw-due-rel">{{ m.date_rel }}</span>
+          </span>
+        </a>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
     {% if _tasks %}
     <p class="pm-mw-intro text-dim">Open tasks assigned to you, across your projects — overdue first, then by due date. Click one to open it in its project.</p>
     <ul class="pm-mw-legend" aria-label="How to read this list">

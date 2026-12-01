@@ -5,23 +5,28 @@
 #}
 {% extends "base.html" %}
 {# One project. The route already answered 404 unless the caller is a member
-   (no admin bypass). This template is only the SHELL — header, tab strip and
+   (or an administrator with support access while the module is on, 3.75.0).
+   This template is only the SHELL — header, tab strip and
    one empty pane per tab; everything about the project is fetched by
    /projects/assets/projects.js (window.PM, the contract documented at the top
    of that file) and drawn with textContent. Nothing of the project is in the
    HTML, the page title or the URL beyond its numeric id.
 
    Asset order is part of the contract (spec §8):
-     css  projects.css, projects_gantt.css, projects_docs.css
+     css  projects.css, projects_gantt.css, projects_docs.css,
+          projects_meetings.css
      js   projects.js (defines window.PM), projects_gantt.js (registers the
-          Timeline tab), projects_docs.js (registers Budget / Files / Notes)
+          Timeline tab), projects_docs.js (registers Budget / Files / Notes
+          and PM.noteEditor), projects_meetings.js (registers Meetings; it
+          embeds PM.noteEditor, so it loads after projects_docs.js)
    A file that is not deployed yet simply 404s: core never depends on the
-   other two, and a tab nobody registered shows "Not available yet". #}
+   others, and a tab nobody registered shows "Not available yet". #}
 {% block title %}Project — 3·2·1→Theater{% endblock %}
 {% block head %}
 <link rel="stylesheet" href="/projects/assets/projects.css?v={{ asset_v }}">
 <link rel="stylesheet" href="/projects/assets/projects_gantt.css?v={{ asset_v }}">
 <link rel="stylesheet" href="/projects/assets/projects_docs.css?v={{ asset_v }}">
+<link rel="stylesheet" href="/projects/assets/projects_meetings.css?v={{ asset_v }}">
 {% endblock %}
 
 {% block content %}
@@ -54,7 +59,7 @@
   </div>
   <div id="pm-head-banner"></div>
   <div class="pm-tabs" role="tablist" aria-label="Project sections" id="pm-tabs">
-    {% for key, label in [('overview', 'Overview'), ('tasks', 'Tasks'), ('timeline', 'Timeline'), ('crew', 'Crew'),
+    {% for key, label in [('overview', 'Overview'), ('tasks', 'Tasks'), ('timeline', 'Timeline'), ('meetings', 'Meetings'), ('crew', 'Crew'),
                           ('budget', 'Budget'), ('files', 'Files'), ('notes', 'Notes'), ('contacts', 'Contacts'),
                           ('discussion', 'Discussion'), ('settings', 'Settings')] %}
     <button type="button" class="pm-tab" role="tab" id="pm-tab-{{ key }}" data-tab="{{ key }}"
@@ -65,7 +70,7 @@
 
 <div id="pm-root" class="pm-root" data-page="project" data-pid="{{ pid }}">
   <div id="pm-boot"><p class="pm-loading" role="status">Loading…</p></div>
-  {% for key in ['overview', 'tasks', 'timeline', 'crew', 'budget', 'files', 'notes', 'contacts', 'discussion', 'settings'] %}
+  {% for key in ['overview', 'tasks', 'timeline', 'meetings', 'crew', 'budget', 'files', 'notes', 'contacts', 'discussion', 'settings'] %}
   <section class="pm-pane" id="pm-pane-{{ key }}" role="tabpanel" aria-labelledby="pm-tab-{{ key }}" tabindex="-1" hidden></section>
   {% endfor %}
 </div>
@@ -75,4 +80,5 @@
 <script src="/projects/assets/projects.js?v={{ asset_v }}"></script>
 <script src="/projects/assets/projects_gantt.js?v={{ asset_v }}"></script>
 <script src="/projects/assets/projects_docs.js?v={{ asset_v }}"></script>
+<script src="/projects/assets/projects_meetings.js?v={{ asset_v }}"></script>
 {% endblock %}

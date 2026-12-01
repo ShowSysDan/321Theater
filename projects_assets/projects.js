@@ -3,16 +3,22 @@
    Served ONLY by the gated route /projects/assets/projects.js (never static/).
    Runs on /projects (the list) and /projects/<id> (one project).
 
-   THE CONTRACT — projects_gantt.js (Timeline) and projects_docs.js (Budget,
-   Files, Notes) are built against exactly this; keep every member stable.
+   THE CONTRACT — projects_gantt.js (Timeline), projects_docs.js (Budget,
+   Files, Notes) and projects_meetings.js (Meetings) are built against
+   exactly this; keep every member stable.
 
    State
      PM.pid                     the project id (int)
      PM.state                   the bundle from GET /api/projects/<pid>:
                                 {project, me, members, tasks, shows, contacts,
-                                 markers, teams, group_colors, venues,
+                                 markers, meetings, teams, group_colors, venues,
                                  discussion_count, comment_count, counts,
                                  activity, today}
+                                me.role = owner | editor | viewer | support
+                                 (support = an administrator who is not a
+                                 member: me.support true, editor-like rights,
+                                 never owner, never notified / assignable);
+                                 me.ai = Settings → AI is on (AI suggestions)
                                 tasks[].assignee_ids = [user id] in assign
                                  order (assignee_id = the first, or null);
                                  tasks[].dep_overlaps = {dep id: {days, note,
@@ -23,12 +29,27 @@
                                 markers = [{id, date, end_date|null, label,
                                  color ('' | #rrggbb), notes}] by date — Timeline
                                 markers, NOT tasks (no deps / conflicts / alerts)
+                                meetings = [{id, title, meeting_date, start_time,
+                                 end_time ('HH:MM' | ''), location, show_id,
+                                 status (scheduled | held | cancelled),
+                                 series_id, attendee_user_ids,
+                                 attendee_contact_ids, action_count,
+                                 open_action_count, has_notes}] by date, start
+                                 — their OWN entity, NOT tasks (never in deps /
+                                 conflicts / shift plans / counts / alerts).
+                                 [] from an older bundle.
+                                tasks[].meeting_id = the meeting a task is an
+                                 ACTION ITEM of, or null
      PM.me                      PM.state.me
-     PM.can                     {edit, manage, comment, budget, createShow}
+     PM.can                     {edit, manage, comment, budget, createShow, note}
                                 — recomputed on every reload. Read-only
                                 accounts, view-only members and archived
                                 projects have edit = false: show no write
                                 control and make handlers no-ops.
+                                note (me.can_note) = may type in a MEETING's
+                                notes and agenda-item notes: viewers and
+                                support too, never a read-only account or an
+                                archived project.
    Network
      PM.api(method, path, body?) -> Promise<json>
                                 path is relative to /api/projects/<pid>
@@ -44,7 +65,8 @@
      PM.reload() -> Promise     refetch the bundle, emit 'state'
      PM.applyWrite(resp)        after YOUR OWN successful write: merges
                                 resp.tasks (by id), resp.project, resp.members,
-                                resp.contact, resp.markers, resp.teams and
+                                resp.contact, resp.markers, resp.meetings,
+                                resp.teams and
                                 resp.group_colors (whole values) into
                                 PM.state, adopts
                                 resp.rev when it is the known rev + 1 (else
@@ -65,12 +87,27 @@
      PM.setTab(name, params?)   also rewrites ?tab=… (history.replaceState)
    Shared actions
      PM.openTask(id, {comment?})    the task dialog
-     PM.newTask(defaults?)          e.g. {start_date, due_date, group_name, status}
+     PM.newTask(prefill?, opts?)    prefill = task fields, e.g. {title,
+                                description, start_date, due_date, group_name,
+                                status, assignee_ids} plus meeting_id (the
+                                meeting this task is an action item of —
+                                sent with the create). opts.onCreated(resp)
+                                runs after a successful create. Editors only.
      PM.newShow(defaults?)          creates a REAL show + links it
      PM.linkShow()                  search + link existing shows (multi-select)
      PM.newMarker(defaults?)        e.g. {date, end_date} — a Timeline marker
      PM.openMarker(id)              its dialog (read-only for non-editors)
      PM.newContact(defaults?)       e.g. {name, email}
+     PM.openMeeting(id)             PROVIDED BY projects_meetings.js (may be
+                                absent: always test typeof === 'function')
+                                — the meeting on the Meetings tab
+     PM.callMeeting({groups})       ditto — "Call a meeting from groups" with
+                                those task group names preselected (editors)
+     PM.noteEditor({host, noteId, editable, compact, extraTools,
+                    onSelectionTask})
+                                PROVIDED BY projects_docs.js — the rich-text
+                                note editor component -> {flush(), isDirty(),
+                                destroy(), selection(), markLine(taskId)}
      PM.newCrewLine(defaults?)      e.g. {work_date, through_date, task_id} — a crew
                                 request to the scheduling team (Crew tab;
                                 needs the project's crew bucket). Lines are
@@ -124,6 +161,7 @@
                                 task's and the project's are kept here.
      PM.fmtDate(iso), PM.money(v), PM.userName(id), PM.contactName(id),
      PM.taskById(id)
+     PM.meetingTime(m) -> '14:00–15:00' | '14:00' | ''   a meeting's times
      PM.assignees(task) -> [user id]           (assignee_ids, or the single
                                 assignee_id of an older bundle)
      PM.assigneeText(task) -> 'A' | 'A, B' | 'A +3' | ''
@@ -306,7 +344,17 @@
   };
   const STATUS_KEYS = ['todo', 'doing', 'blocked', 'done'];
   const PROJECT_STATUS = {planning: 'Planning', active: 'Active', on_hold: 'On hold', done: 'Done', archived: 'Archived'};
-  const ROLE_LABEL = {owner: 'Owner', editor: 'Editor', viewer: 'Viewer'};
+  // 'support' = an administrator who is not a member, looking in for
+  // support (editor-like rights, never owner, never notified or assignable).
+  const ROLE_LABEL = {owner: 'Owner', editor: 'Editor', viewer: 'Viewer', support: 'Support (admin)'};
+  // A meeting's 'HH:MM' start / end as one short piece of text ('' when
+  // untimed).
+  function meetingTime(m) {
+    const ok = v => typeof v === 'string' && /^\d{2}:\d{2}$/.test(v);
+    if (!m || !ok(m.start_time)) return '';
+    return m.start_time + (ok(m.end_time) ? '–' + m.end_time : '');
+  }
+  PM.meetingTime = meetingTime;
   function statusPill(key) {
     const s = PM.STATUS[key] || PM.STATUS.todo;
     return h('span', {class: 'pm-pill ' + s.cls, text: s.label});
@@ -847,10 +895,10 @@
   function initProject() {
     PM.pid = parseInt(root.dataset.pid, 10);
     PM.state = null; PM.me = null; PM.activeTab = null;
-    PM.can = {edit: false, manage: false, comment: false, budget: false, createShow: false};
+    PM.can = {edit: false, manage: false, comment: false, budget: false, createShow: false, note: false};
 
-    const TABS = ['overview', 'tasks', 'timeline', 'crew', 'budget', 'files', 'notes', 'contacts', 'discussion', 'settings'];
-    const LINK_PARAMS = ['task', 'comment', 'contact', 'line', 'file', 'note', 'mine', 'marker'];
+    const TABS = ['overview', 'tasks', 'timeline', 'meetings', 'crew', 'budget', 'files', 'notes', 'contacts', 'discussion', 'settings'];
+    const LINK_PARAMS = ['task', 'comment', 'contact', 'line', 'file', 'note', 'mine', 'marker', 'meeting'];
     const tabs = {};                 // name → {impl, mounted}
     const taskMap = new Map();
     let knownRev = null;             // the project rev PM.state reflects
@@ -888,8 +936,15 @@
     function setState(s) {
       PM.state = s;
       PM.me = s.me;
+      // note: may type in a MEETING's notes — every member, viewers and
+      // support included, but never a read-only account or an archived
+      // project (the server's 'contribute' level). An older bundle without
+      // the flag falls back to edit.
       PM.can = {edit: !!s.me.can_edit, manage: !!s.me.can_manage, comment: !!s.me.can_comment,
-                budget: !!s.me.can_budget, createShow: !!s.me.can_create_show};
+                budget: !!s.me.can_budget, createShow: !!s.me.can_create_show,
+                note: s.me.can_note != null ? !!s.me.can_note : !!s.me.can_edit};
+      // me.ai (Settings → AI on) and me.support ride along on PM.me as sent.
+      if (!Array.isArray(s.meetings)) s.meetings = [];
       knownRev = s.project.rev;
       reindex();
     }
@@ -969,6 +1024,7 @@
       if (resp.project && typeof resp.project === 'object') s.project = resp.project;
       if (Array.isArray(resp.members)) s.members = resp.members;
       if (Array.isArray(resp.markers)) s.markers = resp.markers;
+      if (Array.isArray(resp.meetings)) s.meetings = resp.meetings;
       if (Array.isArray(resp.teams)) s.teams = resp.teams;
       if (resp.group_colors && typeof resp.group_colors === 'object' && !Array.isArray(resp.group_colors)) s.group_colors = resp.group_colors;
       if (resp.contact && typeof resp.contact.id === 'number') {
@@ -1216,6 +1272,14 @@
         }
         ban.appendChild(b);
       }
+      if (me.support) {
+        // An administrator who is not a member. Rights are editor-like, so
+        // say plainly whose project this is (no End button: support access
+        // is simply what an admin has while the module is on).
+        ban.appendChild(h('div', {class: 'pm-banner pm-banner-info pm-head-banner pm-support-banner', role: 'status'},
+          h('span', null, glyph('ⓘ', 'Administrator view'),
+            ' You’re viewing this project as an administrator (not a member).')));
+      }
       $('pm-head-actions').hidden = false;
       $('pm-tab-budget').hidden = !PM.can.budget;
       $('pm-tab-settings').hidden = !PM.can.manage;
@@ -1223,6 +1287,7 @@
       tabCount('discussion', showActivity() ? s.discussion_count : (s.comment_count != null ? s.comment_count : s.discussion_count));
       tabCount('files', s.counts && s.counts.files);
       tabCount('notes', s.counts && s.counts.notes);
+      tabCount('meetings', (s.meetings || []).filter(m => m.status === 'scheduled' && m.meeting_date >= todayIso()).length);
       tabCount('contacts', s.contacts.length);
       pinHeader();
       if (PM.activeTab) showTabButton(PM.activeTab);
@@ -1263,7 +1328,7 @@
       d.footer.appendChild(h('button', {type: 'button', class: 'btn btn-primary', text: 'Close', onclick: () => d.close()}));
     }
     function leaveProject() {
-      if (PM.me.role === 'owner' || PM.me.readonly) return;
+      if (PM.me.role === 'owner' || PM.me.support || PM.me.role === 'support' || PM.me.readonly) return;
       PM.confirm('Leave this project? You’ll lose access to it. Tasks assigned to you stay assigned.',
                  'Leave project').then(ok => {
         if (!ok) return;
@@ -1287,7 +1352,7 @@
         if (!PM.state) return;
         const rows = [{label: 'People…', run: peopleDialog}];
         if (PM.can.manage) rows.push({label: 'Project settings', run: () => PM.setTab('settings')});
-        if (PM.me.role !== 'owner' && !PM.me.readonly) rows.push({label: 'Leave project…', cls: 'is-danger', run: leaveProject});
+        if (PM.me.role !== 'owner' && !PM.me.support && PM.me.role !== 'support' && !PM.me.readonly) rows.push({label: 'Leave project…', cls: 'is-danger', run: leaveProject});
         rows.forEach(r => { r.kids = [h('span', {text: r.label})]; });
         openPop(btn, 'pm-head-menu-list', rows, null, row => { closePop(); btn.focus(); row.run(); }, 'menu');
         if (viaKeyboard) popMove(1);
@@ -1378,7 +1443,7 @@
 
     /* ── Search inside the project ───────────────────────────────────────── */
     const TYPE_LABEL = {task: 'Task', comment: 'Comment', contact: 'Contact', note: 'Note', file: 'File',
-                        budget_line: 'Budget', budget_source: 'Budget source', marker: 'Marker'};
+                        budget_line: 'Budget', budget_source: 'Budget source', marker: 'Marker', meeting: 'Meeting'};
     (function initSearch() {
       const input = $('pm-search-q');
       let seq = 0, timer = null;
@@ -2207,11 +2272,22 @@
       taskDialog(t, opts || {});
       PM.emit('task', t.id);
     };
-    PM.newTask = function (defaults) {
+    // prefill: any task field ({title, description, assignee_ids, due_date,
+    // group_name, …}) plus meeting_id — the meeting this task is an ACTION
+    // ITEM of (sent with the create; the server checks it belongs here).
+    // opts.onCreated(resp) runs after a successful create (e.g. the meeting
+    // notes mark the line the task came from).
+    PM.newTask = function (prefill, opts) {
       if (!PM.can.edit) return;
       if (taskDlg) taskDlg.d.close();
-      taskDialog(null, {defaults: defaults || {}});
+      taskDialog(null, {defaults: prefill || {}, onCreated: opts && typeof opts.onCreated === 'function' ? opts.onCreated : null});
     };
+    // "From meeting: <title · date>" — the meeting a task came from, from the
+    // bundle's compact list. '' when it is gone (or never was).
+    function meetingLabel(mid) {
+      const m = mid != null && (PM.state.meetings || []).find(x => x.id === +mid);
+      return m ? m.title + ' · ' + PM.fmtDate(m.meeting_date) : '';
+    }
 
     function taskDialog(task, opts) {
       const isNew = !task;
@@ -2226,6 +2302,9 @@
         contact_id: t.contact_id == null ? null : +t.contact_id,
         depends_on: (t.depends_on || []).slice().sort((a, b) => a - b)});
       let B = snap(task || opts.defaults || {});       // what the SERVER holds (the baseline)
+      // A new task made from a meeting keeps its meeting id (not a field the
+      // dialog edits: it only says where the task came from).
+      const newMeetingId = isNew && opts.defaults && /^\d+$/.test(String(opts.defaults.meeting_id || '')) ? +opts.defaults.meeting_id : null;
       let baseStamp = isNew ? null : task.updated_at;
       let saving = false, deleted = false;
       const d = PM.dialog({title: isNew ? 'New task' : 'Task', xl: true,
@@ -2429,6 +2508,29 @@
         }
       }
 
+      // The meeting this task is an action item of (a link, when the
+      // Meetings tab is deployed to open it).
+      const meetingRow = h('div', {class: 'pm-field-row pm-task-meeting'});
+      let meetingDrawn = null;
+      function drawMeeting() {
+        const t = isNew ? null : PM.taskById(id);
+        const mid = isNew ? newMeetingId : (t && t.meeting_id != null ? +t.meeting_id : null);
+        const label = mid != null ? meetingLabel(mid) : '';
+        const sig = mid + '|' + label;
+        if (sig === meetingDrawn) return;        // don't rebuild a focused link on every poll
+        meetingDrawn = sig;
+        clear(meetingRow);
+        meetingRow.hidden = mid == null;
+        if (mid == null) return;
+        meetingRow.appendChild(h('span', {class: 'pm-section-label', text: 'From meeting'}));
+        if (!label) { meetingRow.appendChild(h('span', {class: 'pm-chip'}, h('span', {text: 'A meeting that no longer exists'}))); return; }
+        meetingRow.appendChild(typeof PM.openMeeting === 'function' && !isNew
+          ? h('button', {type: 'button', class: 'pm-chip pm-chip-link', title: 'Open the meeting',
+                         onclick: () => d.ask().then(closed => { if (closed && typeof PM.openMeeting === 'function') PM.openMeeting(mid); })},
+              h('span', {text: label}), h('span', {'aria-hidden': 'true', text: '→'}))
+          : h('span', {class: 'pm-chip'}, h('span', {text: label})));
+      }
+
       d.body.append(banners,
         field('Title', title, {required: editable}),
         field('Description', desc),
@@ -2441,7 +2543,7 @@
             'The whole task is one day (◆ instead of a bar)')),
         h('div', {class: 'form-row cols-2'}, h('div', null, field('Group', group), groupList), field('Contact', contact)),
         h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Depends on (must finish first)'}), depBox),
-        showRow);
+        showRow, meetingRow);
       if (!isNew) {
         crew = taskCrewList(id, d);
         d.body.appendChild(crew.el);
@@ -2523,9 +2625,11 @@
             posted = true;
           }
           if (isNew) {
+            if (newMeetingId != null) v.meeting_id = newMeetingId;
             const resp = await busy(saveBtn, PM.api('POST', '/tasks', v));
             d.close();
             PM.applyWrite(resp);
+            if (opts.onCreated) { try { opts.onCreated(resp); } catch (e2) { /* the caller's own trouble; the task exists */ } }
             if (resp.new_conflicts && resp.new_conflicts.length) conflictNotice(resp.id, resp.new_conflicts.length);
             else PM.toast('✓ Task added');
           } else {
@@ -2568,6 +2672,7 @@
 
       drawBanners();
       drawShow();
+      drawMeeting();
       if (opts.comment) requestAnimationFrame(() => { /* focus stays on the list for a deep link */ d.el.focus({preventScroll: true}); });
 
       // What a poll (or my own other write) changes while this dialog is
@@ -2592,6 +2697,7 @@
         }
         drawBanners();
         drawShow();
+        drawMeeting();
         // Accepted-overlap marks on the dependency chips, and the people /
         // teams on offer — unless someone is using those controls right now.
         if (!depBox.contains(document.activeElement)) drawDeps();
@@ -3195,6 +3301,7 @@
         c = {desc: h('div', {class: 'form-section-body'}), progress: h('div', {class: 'form-section-body'}),
              overdue: h('div'), week: h('div'), miles: h('div'), shows: h('div'), showActs: h('span', {class: 'pm-h-actions'}),
              markers: h('div'), markerActs: h('span', {class: 'pm-h-actions'}),
+             meetings: h('div'), meetingActs: h('span', {class: 'pm-h-actions'}),
              activity: h('div'), overdueN: h('span'), descCard: null};
         c.descCard = card('About', c.desc);
         pane.append(c.descCard, h('div', {class: 'pm-cols'},
@@ -3205,6 +3312,7 @@
             card('Upcoming milestones', c.miles)),
           h('div', null,
             card('Linked shows', c.shows, c.showActs),
+            card('Next meetings', c.meetings, c.meetingActs),
             card('Timeline markers', c.markers, c.markerActs),
             noteBox('summary_text', 'Summary', 'Where the project stands — this text opens the Summary PDF.'),
             noteBox('risks_text', 'Risks / issues', 'What could go wrong, what is blocked, what needs a decision.'),
@@ -3296,6 +3404,30 @@
             sl.appendChild(h('p', {class: 'pm-empty', text: 'No shows linked.' + (PM.can.edit ? ' Link one that exists, or create a new one.' : '')}));
           }
           clear(c.shows).appendChild(sl);
+
+          // Next meetings: the next 3 scheduled from today (bundle
+          // `meetings` is ordered by date, start time). A click opens it on
+          // the Meetings tab — when that file is deployed.
+          clear(c.meetingActs);
+          const hasMtg = typeof PM.openMeeting === 'function';
+          if (hasMtg) {
+            c.meetingActs.appendChild(h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'All meetings', data: {fk: 'allmtg'},
+                                                   onclick: () => PM.setTab('meetings')}));
+          }
+          const next = (s.meetings || []).filter(m => m.status === 'scheduled' && m.meeting_date >= today).slice(0, 3);
+          const mtl = h('div', {class: 'pm-list'});
+          next.forEach(m => {
+            const sub = [meetingTime(m), m.location].filter(Boolean).join(' · ');
+            const main = h('span', {class: 'pm-row-main'}, h('span', {class: 'pm-row-title', text: m.title}),
+              sub ? h('span', {class: 'pm-row-sub', style: 'display:block', text: sub}) : null);
+            const date = h('span', {class: 'pm-row-date', text: m.meeting_date === today ? 'Today' : PM.fmtDate(m.meeting_date)});
+            mtl.appendChild(hasMtg
+              ? h('button', {type: 'button', class: 'pm-row', data: {fk: 'mtg' + m.id}, onclick: () => PM.openMeeting(m.id)},
+                  main, m.series_id ? glyph('↻', 'Part of a series') : null, date)
+              : h('div', {class: 'pm-row'}, main, m.series_id ? glyph('↻', 'Part of a series') : null, date));
+          });
+          if (!next.length) mtl.appendChild(h('p', {class: 'pm-empty', text: 'No upcoming meetings.'}));
+          clear(c.meetings).appendChild(mtl);
 
           // Timeline markers (dated notes, not tasks): upcoming first, then
           // the most recent past ones.
@@ -3519,7 +3651,14 @@
                              data: {fk: 'gc:' + g.name.length + ':' + g.tasks[0].id}, onclick: () => PM.editGroupColor(g.name)})
               : h('span', {class: 'pm-gc-dot', 'aria-hidden': 'true'});
             if (dot) dot.style.setProperty('--gc', gc);
-            sec.appendChild(h('div', {class: 'pm-tgroup-head'}, dot, h('span', {text: g.name || 'No group'}), h('span', {class: 'pm-count', text: String(g.tasks.length)})));
+            // "Call a meeting…" about this group (the Meetings file provides
+            // PM.callMeeting; without it — or for "No group" — nothing shows).
+            const call = g.name && canCallMeeting()
+              ? h('button', {type: 'button', class: 'btn btn-xs btn-ghost pm-tgroup-call', text: 'Call a meeting…',
+                             title: 'Call a meeting about this group’s tasks', 'aria-label': 'Call a meeting about the group ' + g.name,
+                             data: {fk: 'gm:' + g.name.length + ':' + g.tasks[0].id}, onclick: () => callMeeting([g.name])})
+              : null;
+            sec.appendChild(h('div', {class: 'pm-tgroup-head'}, dot, h('span', {text: g.name || 'No group'}), h('span', {class: 'pm-count', text: String(g.tasks.length)}), call));
           }
           (cmp ? g.tasks.slice().sort(cmp) : g.tasks).forEach(t => {
             const who = PM.assigneeText(t);
@@ -3698,8 +3837,20 @@
         }
         return items;
       });
-      regMenu('pm-tasks', () => PM.can.edit ? [{label: 'Teams…', onSelect: () => PM.manageTeams()},
-                                               {label: 'Deleted tasks…', onSelect: deletedDialog}] : []);
+      regMenu('pm-tasks', () => {
+        if (!PM.can.edit) return [];
+        const items = [];
+        if (canCallMeeting()) {
+          items.push({label: 'Call a meeting…', title: 'A meeting whose agenda is built from task groups', onSelect: () => callMeeting([])},
+                     {separator: true});
+        }
+        return items.concat([{label: 'Teams…', onSelect: () => PM.manageTeams()},
+                             {label: 'Deleted tasks…', onSelect: deletedDialog}]);
+      });
+      // PM.callMeeting comes from projects_meetings.js: guarded so the Tasks
+      // tab works the same without it.
+      function canCallMeeting() { return PM.can.edit && typeof PM.callMeeting === 'function'; }
+      function callMeeting(groups) { if (canCallMeeting()) PM.callMeeting({groups: groups}); }
 
       function deletedDialog() {
         const d = PM.dialog({title: 'Deleted tasks', wide: true, noDirtyGuard: true});
