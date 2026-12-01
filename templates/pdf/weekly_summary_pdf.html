@@ -14,7 +14,12 @@
   table may continue on page 2 — nothing is ever dropped).
   Colours: the report palette (navy / gold) unless every show shares one
   themed venue.
-#}{% set C1 = vc.primary_text if vc else '#1a4a7a' %}{% set C2 = vc.secondary_text if vc else '#B8840A' %}{% set C1_BG = vc.primary_bg2 if vc else '#f4f7fa' %}
+  3.74.0: every highlight / issue / pattern / recommendation carries a
+  source pill (PM = the production team's notes and staff comments, Guest =
+  the audience survey, PM + Guest = both) — items from older runs have no
+  `source` and print without one. Sound levels have their own column and a
+  "Loudest show" tile (unit + max only on runs from 3.74.0).
+#}{% macro src(i) %}{% if i.source == 'pm' %}<span class="src src-pm">PM</span>{% elif i.source == 'guest' %}<span class="src src-guest">Guest</span>{% elif i.source == 'both' %}<span class="src src-both">PM + Guest</span>{% endif %}{% endmacro %}{% set C1 = vc.primary_text if vc else '#1a4a7a' %}{% set C2 = vc.secondary_text if vc else '#B8840A' %}{% set C1_BG = vc.primary_bg2 if vc else '#f4f7fa' %}
 <!DOCTYPE html>
 <html>
 <head>
@@ -59,6 +64,17 @@
   .num { text-align: right; white-space: nowrap; }
   .nowrap { white-space: nowrap; }
   .issue-line { display: block; }
+  .src { display: inline-block; font-size: 6pt; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; border-radius: 3px; padding: 0 3px; margin-right: 3px; vertical-align: 1px; line-height: 1.35; white-space: nowrap; }
+  .src-pm { color: {{ C1 }}; border: 1px solid {{ C1 }}; }
+  .src-guest { color: #fff; background: #00796b; border: 1px solid #00796b; }
+  .src-both { color: {{ C1 }}; border: 1px solid #00796b; background: #e0f2f1; }
+  .src-legend { font-size: 6.5pt; color: #666; margin: -3px 0 6px; }
+  .kpi.sound { background: #1f2a36; border-color: #1f2a36; }
+  .kpi.sound .v { color: #fff; }
+  .kpi.sound .l { color: #c8d2dc; }
+  .db { display: inline-block; background: #1f2a36; color: #fff; border-radius: 3px; padding: 1px 4px; font-weight: 700; white-space: nowrap; }
+  .db small { font-weight: 400; font-size: 75%; color: #c8d2dc; }
+  .db-max { font-size: 90%; color: #555; white-space: nowrap; margin-top: 1px; }
 </style>
 </head>
 <body>
@@ -97,7 +113,11 @@
     {% if show_money %}
     <div class="kpi"><div class="v">{{ billed_total }}</div><div class="l">Billed total</div></div>
     {% endif %}
+    {% if loudest %}
+    <div class="kpi sound"><div class="v">{{ loudest.leq }} {{ loudest.unit }}</div><div class="l">Loudest show (Leq) · {{ loudest.name }}</div></div>
+    {% endif %}
   </div>
+  {% if show_src_legend %}<div class="src-legend"><span class="src src-pm">PM</span>production team’s post-show notes &amp; staff comments &nbsp; <span class="src src-guest">Guest</span>audience post-show survey</div>{% endif %}
 
   {% if week.headline %}<div class="headline">{{ week.headline }}</div>{% endif %}
   {% if week.summary %}<p class="summary">{{ week.summary }}</p>{% endif %}
@@ -105,12 +125,12 @@
   <div class="cols">
     <div>
       <div class="sec">Highlights</div>
-      {% if highlights %}<ul>{% for h in highlights %}<li>{{ h.text }}{% if h.shows %} <span class="shows-ref">({{ h.shows }})</span>{% endif %}</li>{% endfor %}</ul>
+      {% if highlights %}<ul>{% for h in highlights %}<li>{{ src(h) }}{{ h.text }}{% if h.shows %} <span class="shows-ref">({{ h.shows }})</span>{% endif %}</li>{% endfor %}</ul>
       {% else %}<div class="muted">None noted.</div>{% endif %}
     </div>
     <div>
       <div class="sec">Issues &amp; incidents<span class="legend"><span class="dot high"></span>High<span class="dot medium"></span>Medium<span class="dot low"></span>Low</span></div>
-      {% if issues %}<ul style="list-style:none;padding-left:0">{% for i in issues %}<li><span class="dot {{ i.severity }}"></span>{{ i.text }}{% if i.shows %} <span class="shows-ref">({{ i.shows }})</span>{% endif %}</li>{% endfor %}</ul>
+      {% if issues %}<ul style="list-style:none;padding-left:0">{% for i in issues %}<li><span class="dot {{ i.severity }}"></span>{{ src(i) }}{{ i.text }}{% if i.shows %} <span class="shows-ref">({{ i.shows }})</span>{% endif %}</li>{% endfor %}</ul>
       {% else %}<div class="muted">None reported.</div>{% endif %}
     </div>
   </div>
@@ -132,12 +152,12 @@
   <div class="cols">
     <div>
       <div class="sec">Patterns &amp; trends</div>
-      {% if patterns %}<ul>{% for p in patterns %}<li>{{ p.text }}{% if p.shows %} <span class="shows-ref">({{ p.shows }})</span>{% endif %}</li>{% endfor %}</ul>
+      {% if patterns %}<ul>{% for p in patterns %}<li>{{ src(p) }}{{ p.text }}{% if p.shows %} <span class="shows-ref">({{ p.shows }})</span>{% endif %}</li>{% endfor %}</ul>
       {% else %}<div class="muted">Nothing repeated across shows.</div>{% endif %}
     </div>
     <div>
       <div class="sec">Recommendations</div>
-      {% if recommendations %}<ul>{% for p in recommendations %}<li>{{ p.text }}{% if p.shows %} <span class="shows-ref">({{ p.shows }})</span>{% endif %}</li>{% endfor %}</ul>
+      {% if recommendations %}<ul>{% for p in recommendations %}<li>{{ src(p) }}{{ p.text }}{% if p.shows %} <span class="shows-ref">({{ p.shows }})</span>{% endif %}</li>{% endfor %}</ul>
       {% else %}<div class="muted">None.</div>{% endif %}
     </div>
   </div>
@@ -164,6 +184,7 @@
       <th>Show</th><th>Venue</th><th>Dates</th><th class="num">Perfs</th>
       {% if show_money %}<th class="num">Billed</th>{% endif %}
       {% if show_guest %}<th class="nowrap">Guest</th>{% endif %}
+      {% if show_sound %}<th class="nowrap">Sound</th>{% endif %}
       <th>How it went</th><th>Issues</th>
     </tr></thead>
     <tbody>
@@ -175,8 +196,9 @@
         <td class="num">{{ r.perfs }}</td>
         {% if show_money %}<td class="num nowrap"><strong>{{ r.billed }}</strong>{% for p in r.billed_parts %}<div class="muted">{{ p }}</div>{% endfor %}</td>{% endif %}
         {% if show_guest %}<td class="nowrap">{% if r.guest %}{{ r.guest }}{% else %}<span class="muted">—</span>{% endif %}</td>{% endif %}
-        <td>{% if r.ai_failed or r.no_notes %}<span class="muted">{{ r.one_liner or '—' }}</span>{% else %}{{ r.one_liner }}{% endif %}{% if r.peak_leq is not none %}<div class="muted">Peak Leq {{ r.peak_leq }} dB</div>{% endif %}</td>
-        <td>{% for i in r.issues %}<span class="issue-line"><span class="dot {{ i.severity }}"></span>{{ i.text }}</span>{% else %}<span class="muted">—</span>{% endfor %}</td>
+        {% if show_sound %}<td>{% if r.sound %}<span class="db">{{ r.sound.leq }} <small>{{ r.sound.unit }} Leq</small></span>{% if r.sound.max %}<div class="db-max">max {{ r.sound.max }}</div>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>{% endif %}
+        <td>{% if r.ai_failed or r.no_notes %}<span class="muted">{{ r.one_liner or '—' }}</span>{% else %}{{ r.one_liner }}{% endif %}</td>
+        <td>{% for i in r.issues %}<span class="issue-line"><span class="dot {{ i.severity }}"></span>{{ src(i) }}{{ i.text }}</span>{% else %}<span class="muted">—</span>{% endfor %}</td>
       </tr>
       {% endfor %}
     </tbody>

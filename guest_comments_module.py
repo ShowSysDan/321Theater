@@ -570,6 +570,16 @@ def review_batch(db, limit, *, redo=False, prompt_version=0):
              'text': r['comment_text'] or ''} for r in rows]
 
 
+def unread_exists(db, prompt_version=0):
+    """Is any comment still waiting for the classifier - the same rule as
+    review_batch (never read, or read under an older prompt; hidden ones
+    too)? One indexed-or-tiny EXISTS; ai_module's sweep asks it (3.74.0)."""
+    return bool(db.execute(
+        'SELECT EXISTS (SELECT 1 FROM guest_comments '
+        'WHERE ai_at IS NULL OR COALESCE(ai_prompt_version, 0) < %s) AS x',
+        (_int(prompt_version) or 0,)).fetchone()['x'])
+
+
 def apply_classification(db, verdicts, model, prompt_version):
     """Store the model's reading of one batch:
     [{'id', 'technical': bool, 'areas': [key], 'note': str}].
