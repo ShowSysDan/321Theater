@@ -1411,6 +1411,7 @@ _NOTE_KEYS = (('show_notes_tour', 'Show Notes (Tour/Client)'), ('house_notes', '
               ('equipment_issues', 'Equipment / Maintenance Issues'),
               ('miscellaneous', 'Miscellaneous'))
 _NOTE_MAX = 1500
+_PM_NOTE_PDF_MAX = 600       # one post-show note field, printed in the weekly PDF (3.74.3)
 _COMMENT_MAX = 400
 _COMMENTS_PER_SHOW = 15
 _SHOW_PROMPT_MAX = 6000
@@ -1590,6 +1591,15 @@ def _as_list(v):
     return v if isinstance(v, list) else []
 
 
+_SRC_TAIL_RE = re.compile(r'\s*[(\[](?:guests?|pm|pm\s*\+\s*guests?|both|source:?\s*\w+)[)\]]\s*$', re.I)
+
+
+def _untag(text):
+    """The model sometimes ends an item with "(guest)" / "(PM)" though the
+    source has its own field: the pill says it, so drop the tail (3.74.3)."""
+    return _SRC_TAIL_RE.sub('', str(text or '')).rstrip() or str(text or '')
+
+
 def _source(v, has_pm=True, has_guest=True, both=False):
     """'pm' | 'guest' (| 'both') for one model item (3.74.0), bounded by what
     the model was actually given: no guest block → always 'pm', guest text
@@ -1620,14 +1630,14 @@ def validate_show(d, has_pm=True, has_guest=True):
         else:
             text, sev, cat, src = _clean(x, 160), 'low', 'other', None
         if text:
-            issues.append({'text': text, 'severity': sev, 'category': cat,
+            issues.append({'text': _untag(text), 'severity': sev, 'category': cat,
                            'source': _source(src, has_pm, has_guest)})
     highs, seen = [], set()
     for x in _as_list(d.get('highlights')):
         text = _clean(x.get('text') if isinstance(x, dict) else x, 140)
         if text and _key(text) not in seen:
             seen.add(_key(text))
-            highs.append({'text': text, 'source': _source(
+            highs.append({'text': _untag(text), 'source': _source(
                 x.get('source') if isinstance(x, dict) else None, has_pm, has_guest)})
     return {'one_liner': one,
             'highlights': highs[:3],
@@ -1693,7 +1703,7 @@ def validate_week(d, valid_ids, guest_ids=None, pm_ids=None):
                 if sev and _SEVERITIES.index(s) < _SEVERITIES.index(it['severity']):
                     it['severity'] = s
                 continue
-            it = {'text': text, 'show_ids': ids}
+            it = {'text': _untag(text) if src else text, 'show_ids': ids}
             if sev:
                 it['severity'] = s
             if src:
@@ -1855,6 +1865,14 @@ def build_inputs(db, start, end, with_labor, access=None):
              'cast_count': (n.get('cast_count') or '')[:10],
              'crew_count': (n.get('crew_count') or '')[:10],
              'comments': ncomments.get(sid, 0), 'settled': settled}
+        # The PM's own words (3.74.3), printed under the show in the PDF
+        # beside the AI's "How it went". Facts only — the model gets the same
+        # text through the digest, never this copy. Contacts and money are
+        # masked as everywhere else in this report; names are kept (the
+        # reader is production leadership, not the model).
+        f['pm_notes'] = [[label, _cut(scrub(' '.join(str(n.get(key) or '').split())),
+                                      _PM_NOTE_PDF_MAX)]
+                         for key, label in _NOTE_KEYS if str(n.get(key) or '').strip()]
         total_perfs += len(f['perfs'])
         if with_labor and settled:
             try:
@@ -2986,7 +3004,10 @@ def _pdf_context(res, show_assets=False):
                                else ('Not settled' if not f.get('settled') else '—')),
                      'one_liner': s.get('one_liner', ''), 'ai_failed': s.get('ai_failed'),
                      'no_notes': not s.get('ai') and not s.get('ai_failed'),
-                     'issues': s.get('issues', []), 'peak_leq': f.get('peak_leq'),
+                     'issues': [dict(i, text=_untag(i.get('text'))) for i in s.get('issues', [])],
+                     'pm_notes': [x for x in (f.get('pm_notes') or [])
+                                  if isinstance(x, (list, tuple)) and len(x) == 2 and x[1]],
+                     'peak_leq': f.get('peak_leq'),
                      'sound': sound_cell(f),
                      'guest': guest_cell(f)})
     counts = res.get('counts') or {}
@@ -3000,9 +3021,9 @@ def _pdf_context(res, show_assets=False):
         'show_assets': show_assets, 'show_money': show_assets or wl,
         'gear_total': money(gear_total), 'ext_total': money(ext_total), 'billed_total': money(billed_total),
         'unsettled': [r['name'] for r in rows if not r['settled']],
-        'issues': [dict(i, shows=label(i.get('show_ids'))) for i in week.get('issues', [])],
-        'patterns': [dict(i, shows=label(i.get('show_ids'))) for i in week.get('patterns') or []],
-        'recommendations': [dict(i, shows=label(i.get('show_ids')))
+        'issues': [dict(i, text=_untag(i.get('text')), shows=label(i.get('show_ids'))) for i in week.get('issues', [])],
+        'patterns': [dict(i, text=_untag(i.get('text')), shows=label(i.get('show_ids'))) for i in week.get('patterns') or []],
+        'recommendations': [dict(i, text=_untag(i.get('text')), shows=label(i.get('show_ids')))
                             for i in week.get('recommendations') or []],
         # Guest survey feedback (3.62.0). Every read is defensive: a stored
         # result from an older run has neither the week key nor the facts.
@@ -3026,7 +3047,7 @@ def _pdf_context(res, show_assets=False):
         # Notes coverage: runs before 3.59.0 have no count — work it out.
         'with_notes': counts.get('with_notes', sum(
             1 for k in order if (shows.get(k) or {}).get('ai') or (shows.get(k) or {}).get('ai_failed'))),
-        'highlights': [dict(i, shows=label(i.get('show_ids'))) for i in week.get('highlights', [])],
+        'highlights': [dict(i, text=_untag(i.get('text')), shows=label(i.get('show_ids'))) for i in week.get('highlights', [])],
         'follow_ups': [dict(i, shows=label(i.get('show_ids'))) for i in week.get('follow_ups', [])],
         'partial': bool(res.get('partial')),
         'venues': sorted({r['venue'] for r in rows if r['venue']}),

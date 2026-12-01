@@ -17,7 +17,9 @@
   3.74.0: every highlight / issue / pattern / recommendation carries a
   source pill (PM = the production team's notes and staff comments, Guest =
   the audience survey, PM + Guest = both) — items from older runs have no
-  `source` and print without one. Sound levels have their own column and a
+  `source` and print without one. 3.74.3: under each show's row, the PM's
+  own post-show notes (facts.pm_notes — runs from 3.74.3 on) in a
+  full-width line; "How it went" stays the AI's. Sound levels have their own column and a
   per-show badge (unit + max only on runs from 3.74.0). 3.74.2: the header
   figures sit in labelled groups; the Loudest show tile is gone (per show only).
 #}{% macro src(i) %}{% if i.source == 'pm' %}<span class="src src-pm">PM</span>{% elif i.source == 'guest' %}<span class="src src-guest">Guest</span>{% elif i.source == 'both' %}<span class="src src-both">PM + Guest</span>{% endif %}{% endmacro %}{% set C1 = vc.primary_text if vc else '#1a4a7a' %}{% set C2 = vc.secondary_text if vc else '#B8840A' %}{% set C1_BG = vc.primary_bg2 if vc else '#f4f7fa' %}
@@ -71,6 +73,11 @@
   .num { text-align: right; white-space: nowrap; }
   .nowrap { white-space: nowrap; }
   .issue-line { display: block; }
+  tbody.show-b { break-inside: avoid; }
+  tr.has-pmn td { border-bottom: 0; }
+  tr.pmn td { padding-top: 0; padding-left: 12px; color: #333; font-size: 95%; }
+  .pmn-f { margin-right: 8px; }
+  .pmn-l { font-weight: 700; color: #555; }
   .src { display: inline-block; font-size: 6pt; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; border-radius: 3px; padding: 0 3px; margin-right: 3px; vertical-align: 1px; line-height: 1.35; white-space: nowrap; }
   .src-pm { color: {{ C1 }}; border: 1px solid {{ C1 }}; }
   .src-guest { color: #fff; background: #00796b; border: 1px solid #00796b; }
@@ -220,9 +227,10 @@
       {% if show_sound %}<th class="nowrap">Sound</th>{% endif %}
       <th>How it went</th><th>Issues</th>
     </tr></thead>
-    <tbody>
+    {% set ncols = 6 + (1 if show_money else 0) + (1 if show_guest else 0) + (1 if show_sound else 0) %}
       {% for r in rows %}
-      <tr>
+      <tbody class="show-b">
+      <tr{% if r.pm_notes %} class="has-pmn"{% endif %}>
         <td><strong>{{ r.name }}</strong>{% if r.pm %}<div class="muted">PM {{ r.pm }}</div>{% endif %}</td>
         <td>{{ r.venue or '—' }}</td>
         <td class="nowrap">{{ r.dates }}</td>
@@ -233,8 +241,11 @@
         <td>{% if r.ai_failed or r.no_notes %}<span class="muted">{{ r.one_liner or '—' }}</span>{% else %}{{ r.one_liner }}{% endif %}</td>
         <td>{% for i in r.issues %}<span class="issue-line"><span class="dot {{ i.severity }}"></span>{{ src(i) }}{{ i.text }}</span>{% else %}<span class="muted">—</span>{% endfor %}</td>
       </tr>
+      {% if r.pm_notes %}
+      <tr class="pmn"><td colspan="{{ ncols }}"><span class="src src-pm">PM notes</span>{% for lbl, txt in r.pm_notes %}<span class="pmn-f"><span class="pmn-l">{{ lbl }}:</span> {{ txt }}</span>{% endfor %}</td></tr>
+      {% endif %}
+      </tbody>
       {% endfor %}
-    </tbody>
   </table>
 </body>
 </html>
