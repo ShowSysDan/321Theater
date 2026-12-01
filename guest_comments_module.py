@@ -74,7 +74,21 @@ SANDBOX RULES (mirrors spot_module / security_module):
 Syslog: GUEST_SURVEY_IMPORT, GUEST_SURVEY_IMPORT_DELETE, GUEST_COMMENT_ASSIGN,
 GUEST_COMMENT_HIDE, GUEST_COMMENT_REMATCH, GUEST_VENUE_MAP,
 GUEST_COMMENT_AI_REVIEW, GUEST_COMMENT_AI_CLEAR, GUEST_COMMENT_DELETE,
-GUEST_COMMENT_RESET.
+GUEST_COMMENT_RESET, GUEST_COMMENT_EXPORT.
+
+KEPT / DISCARDED CSV (3.70.0)
+`/settings/guest-comments/export` (admin, GET, a `*/export` path so the hover
+prefetch never fetches it) is the AI review written out: one row per comment
+with Result = Kept (technical — the effective `_TECH_SQL` verdict: what the
+show page and the weekly report show) or Discarded, the keyword verdict, the
+AI's verdict, whether the AI changed it, its areas and one-line reason. Scope
+`ai=last_run` (the comments the newest finished review wrote: ai_at inside
+that job's started_at..finished_at, both DB clock), `ai=reviewed` (every
+comment a model has read) or none; `result=kept|discarded`; and every Browse
+filter (`_browse_where`). Cells that start like a formula are prefixed with
+' (a guest's words opened in Excel). The file carries comment TEXT on
+purpose — it is the admin's own download; audit / syslog get the row count
+and the filter NAMES only.
 
 BROWSE & DELETE (3.69.0)
 Settings → Guest Comments → Browse & delete is the one place that lists
@@ -90,12 +104,14 @@ never the search words. Start over (`/reset`, typed DELETE) removes every
 comment and the import history; the venue map is configuration and stays.
 """
 
+import csv
 import hashlib
+import io
 import json
 from datetime import date, datetime
 from functools import wraps
 
-from flask import abort, jsonify, render_template, request, session
+from flask import Response, abort, jsonify, render_template, request, session
 
 import guest_survey
 
@@ -126,6 +142,7 @@ BROWSE_PAGE = 100        # comments per page of Browse & delete (3.69.0)
 MAX_BROWSE_OFFSET = 100000
 MAX_SHOW_SUMMARY = 500   # shows listed in Browse & delete's "By show"
 MAX_Q = 200              # characters of a Browse search
+MAX_EXPORT = 50000       # rows one CSV export may carry (3.70.0)
 MAX_AI_CHANGES = 100     # rows in the page's "What the AI changed" panel
 MAX_AI_MATCH = 300       # unmatched comments one AI match pass considers
 AI_NOTE_MAX = 200        # the model's one line of reasoning, as stored
@@ -1316,6 +1333,105 @@ def _filter_keys(src):
                                 'hidden', 'import_id') if str(src.get(k) or '').strip()) or 'none'
 
 
+_EXPORT_COLS = (
+    'Comment ID', 'Result', 'Decided by', 'Keyword filter said', 'AI said', 'AI changed it',
+    'Areas', 'AI reason', 'AI model', 'AI read it', 'Show date', 'Show time', 'Survey venue',
+    'Survey show', 'Show it is on', 'How it got there', 'Question', 'Sentiment', 'Hidden',
+    'Import', 'Comment')
+
+
+def _csv_cell(v):
+    """One CSV cell: text, and never a formula — a guest's answer that starts
+    with = + - @ (or a tab / CR) is prefixed with ' so a spreadsheet shows it
+    instead of running it."""
+    v = '' if v is None else str(v)
+    return "'" + v if v[:1] in ('=', '+', '-', '@', '\t', '\r') else v
+
+
+def _last_run_window(db):
+    """(started_at, finished_at) of the newest guest review that has run on
+    THIS instance's side (test_mode), or None."""
+    r = db.execute(
+        "SELECT started_at, COALESCE(finished_at, NOW()) AS finished_at FROM ai_jobs "
+        "WHERE kind = %s AND test_mode = %s AND started_at IS NOT NULL "
+        "AND status IN ('done', 'error', 'cancelled', 'interrupted') "
+        "ORDER BY started_at DESC, id DESC LIMIT 1",
+        (GUEST_REVIEW, 1 if _d.get('test_mode') else 0)).fetchone()
+    return (r['started_at'], r['finished_at']) if r else None
+
+
+def _export_view():
+    """The kept / discarded CSV (see the module docstring)."""
+    where, params, err = _browse_where(request.args)
+    if err:
+        return jsonify({'success': False, 'error': err}), 400
+    scope = (request.args.get('ai') or '').strip()
+    result = (request.args.get('result') or '').strip()
+    if scope not in ('', 'reviewed', 'last_run') or result not in ('', 'kept', 'discarded'):
+        return jsonify({'success': False, 'error': 'Bad filter.'}), 400
+    tech = _TECH_SQL.replace('ai_technical', 'gc.ai_technical').replace('is_technical', 'gc.is_technical')
+    conds, args = [where], list(params)
+    db = _d['get_db']()
+    try:
+        if scope == 'reviewed':
+            conds.append('gc.ai_technical IS NOT NULL')
+        elif scope == 'last_run':
+            win = _last_run_window(db)
+            if not win:
+                return jsonify({'success': False, 'error': 'The AI has not reviewed anything yet.'}), 404
+            conds.append('gc.ai_technical IS NOT NULL AND gc.ai_at >= %s AND gc.ai_at <= %s')
+            args += [win[0], win[1]]
+        if result == 'kept':
+            conds.append(tech)
+        elif result == 'discarded':
+            conds.append(f'NOT ({tech})')
+        cols = ', '.join('gc.' + c.strip() for c in _COLS.split(','))
+        rows = db.execute(
+            f'SELECT {cols}, gc.import_id, gc.ai_model, gc.ai_at, gi.filename AS import_file, '
+            f's.name AS show_name {_BROWSE_FROM} '
+            f'LEFT JOIN guest_survey_imports gi ON gi.id = gc.import_id '
+            f"WHERE {' AND '.join(conds)} "
+            f'ORDER BY ({tech}) DESC, gc.show_date NULLS LAST, gc.id LIMIT %s',
+            tuple(args) + (MAX_EXPORT + 1,)).fetchall()
+        if len(rows) > MAX_EXPORT:
+            return jsonify({'success': False, 'error': f'More than {MAX_EXPORT} comments match — '
+                                                       'narrow the dates or filters.'}), 400
+        _d['log_audit'](db, 'GUEST_COMMENT_EXPORT', 'guest_comment', None,
+                        detail=f'rows={len(rows)} ai={scope or "any"} result={result or "any"} '
+                               f'filters={_filter_keys(request.args)}')
+        db.commit()
+    finally:
+        db.close()
+    yesno = lambda v: 'Technical' if v else 'Not technical'
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(_EXPORT_COLS)
+    for r in rows:
+        c = _row_out(r)
+        ai = r['ai_technical']
+        how = ('Not on a show' if not c['show_id'] else
+               {'manual': 'Set by hand', 'ai': 'Placed by the AI'}.get(c['match_method'], 'Matched automatically'))
+        at = _as_dt(r['ai_at'])
+        w.writerow([_csv_cell(x) for x in (
+            c['id'], 'Kept' if c['is_technical'] else 'Discarded',
+            'AI' if ai is not None else 'Keyword filter',
+            yesno(c['keyword_technical']),
+            yesno(ai) if ai is not None else 'Not read',
+            ('Yes' if bool(ai) != c['keyword_technical'] else 'No') if ai is not None else '',
+            ', '.join(c['areas']), c['ai_note'], r['ai_model'] or '',
+            at.strftime('%Y-%m-%d %H:%M') if at else '',
+            c['date'], c['show_time'], c['venue'], c['show'],
+            r['show_name'] or '', how, c['field_label'], c['sentiment'],
+            'Yes' if c['is_hidden'] else 'No', r['import_file'] or '', c['text'])])
+    _d['syslog_logger'].info(f"GUEST_COMMENT_EXPORT rows={len(rows)} ai={scope or 'any'} "
+                             f"result={result or 'any'} by={session.get('username')}")
+    name = 'guest-comments-' + {'last_run': 'last-ai-run', 'reviewed': 'ai-reviewed'}.get(scope, 'all') + \
+           (('-' + result) if result else '') + '-' + date.today().isoformat() + '.csv'
+    return Response('﻿' + buf.getvalue(), mimetype='text/csv',
+                    headers={'Content-Disposition': f'attachment; filename="{name}"',
+                             'Cache-Control': 'no-store'})
+
+
 def _delete_view():
     """Delete comments for good: {ids: [...]} (≤ MAX_IDS). Unlike Hide there
     is no way back — the next import of the same week would bring an
@@ -1873,6 +1989,8 @@ def register(app, **deps):
                      admin(_browse_view))
     app.add_url_rule('/settings/guest-comments/browse/shows', 'guest_comments_browse_shows',
                      admin(_browse_shows_view))
+    app.add_url_rule('/settings/guest-comments/export', 'guest_comments_export',
+                     admin(_export_view))
     app.add_url_rule('/settings/guest-comments/delete', 'guest_comments_delete',
                      admin(_delete_view), methods=['POST'])
     app.add_url_rule('/settings/guest-comments/delete-matching', 'guest_comments_delete_matching',

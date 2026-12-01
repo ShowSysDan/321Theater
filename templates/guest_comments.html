@@ -204,6 +204,8 @@
     <div class="gc-b-bar">
       <span id="gc-b-count" class="text-dim" style="font-size:12px"></span>
       <span class="ml-auto"></span>
+      <a class="btn btn-sm btn-ghost no-prefetch" id="gc-b-csv" download hidden
+         title="These comments as a CSV: Kept or Discarded, what the keyword filter and the AI said, and why">Export CSV</a>
       {% if not view_only %}
       <button type="button" class="btn btn-sm btn-ghost" id="gc-b-del-sel" disabled>Delete selected</button>
       <button type="button" class="btn btn-sm btn-ghost" id="gc-b-del-all" disabled style="color:var(--red)">Delete all matching</button>
@@ -792,6 +794,8 @@
       line.appendChild(a);
       line.appendChild(document.createTextNode('.'));
       strip.appendChild(line);
+      // Verdicts from when it was on stay downloadable.
+      if (ai.reviewed) strip.appendChild(aiCsvLinks());
       return;
     }
     const job = live || ai.job;
@@ -858,6 +862,8 @@
       const where = ranOnText(ai.last_run);
       if (where) box.appendChild(css(el('div', 'text-dim', 'Last run: ' + where), 'font-size:11px;margin-top:2px'));
     }
+    // 3.70.0: what the AI kept and discarded, as a spreadsheet.
+    if (ai.reviewed) box.appendChild(aiCsvLinks());
 
     // "Some have never been read" is the one thing worth nagging about: those
     // are the comments the keyword filter is known to miss.
@@ -872,6 +878,23 @@
       box.appendChild(css(el('div', 'text-dim',
         waiting.join(' · ') + (RO ? '.' : ' — press Review with AI.')), 'font-size:11.5px;margin-top:4px'));
     }
+  }
+
+  function csvLink(text, params, title) {
+    const a = el('a', 'btn btn-xs btn-ghost no-prefetch', text);
+    a.href = '/settings/guest-comments/export?' + new URLSearchParams(params).toString();
+    a.setAttribute('download', '');
+    if (title) a.title = title;
+    return a;
+  }
+  function aiCsvLinks() {
+    const row = css(el('div'), 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px;font-size:11.5px');
+    row.appendChild(el('span', 'text-dim', 'Kept / discarded CSV:'));
+    row.appendChild(csvLink('Last AI run', {ai: 'last_run'},
+      'Every comment the newest review read: Kept (technical) or Discarded, with what the keywords said, what the AI said and why'));
+    row.appendChild(csvLink('Everything the AI read', {ai: 'reviewed'}));
+    row.appendChild(csvLink('Discarded only', {ai: 'reviewed', result: 'discarded'}));
+    return row;
   }
 
   // How the run this page watched ended. A partial run is not a failure: what
@@ -1258,6 +1281,13 @@
       const ok = !!(B.total && B.f && B.sig && !B.loading);
       da.disabled = !ok;
       da.textContent = ok ? 'Delete all ' + B.total + ' matching' : 'Delete all matching';
+    }
+    const csv = $('gc-b-csv');
+    if (csv) {
+      // The list ON SCREEN (B.f), never the live controls — like Delete all.
+      const ok = !!(B.total && B.f && !B.loading);
+      csv.hidden = !ok;
+      if (ok) csv.href = '/settings/guest-comments/export?' + bQuery(B.f, 0).replace(/(^|&)offset=\d+/, '');
     }
     const all = $('gc-b-all');
     if (all) all.checked = B.rows.length > 0 && B.rows.every(c => B.sel.has(c.id));
