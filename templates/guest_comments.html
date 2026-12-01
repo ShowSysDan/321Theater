@@ -161,6 +161,92 @@
   </div>
 </div>
 
+{# ── Browse & delete (3.69.0) ─────────────────────────────────────────────
+   Every stored comment: what the importer filed under a show by itself, what
+   the AI placed, what a person assigned, what has no show, hidden ones and
+   leftovers from a deleted import. The filters are the server's own
+   (_browse_where) for the list, the summary AND "Delete all matching", so
+   what goes is exactly what is listed. Text only via textContent. #}
+<div class="form-section" id="gc-browse">
+  <div class="form-section-header" style="flex-wrap:wrap;row-gap:6px">
+    <span class="section-icon">☰</span> BROWSE &amp; DELETE
+    <span class="text-dim" id="gc-b-summary" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal;margin-left:8px"></span>
+  </div>
+  <div class="form-section-body">
+    <p class="text-dim" style="font-size:12px;margin:0 0 10px">
+      Everything that has been filed under a show — automatically, by the AI or by hand — and everything that has not.
+      Deleting is permanent (Hide keeps a comment out of reports instead). A deleted comment that was matched
+      automatically comes back if the same week is imported again.
+    </p>
+    <div class="gc-b-filters">
+      <label>Show<select id="gc-b-show" class="field-input"><option value="">Any show</option></select></label>
+      <label>How it got there<select id="gc-b-how" class="field-input">
+        <option value="">Any</option>
+        <option value="on_show">On a show (any way)</option>
+        <option value="auto">Matched automatically</option>
+        <option value="ai">Placed by the AI</option>
+        <option value="manual">Set by hand</option>
+        <option value="unmatched">Not on a show</option>
+      </select></label>
+      <label>Technical<select id="gc-b-tech" class="field-input">
+        <option value="">Any</option><option value="1">Technical</option><option value="0">Not technical</option>
+      </select></label>
+      <label>Hidden<select id="gc-b-hidden" class="field-input">
+        <option value="">Any</option><option value="0">Not hidden</option><option value="1">Hidden</option>
+      </select></label>
+      <label>Import<select id="gc-b-import" class="field-input">
+        <option value="">Any</option><option value="none">Left over (its import was deleted)</option>
+      </select></label>
+      <label>From<input type="date" id="gc-b-from" class="field-input"></label>
+      <label>To<input type="date" id="gc-b-to" class="field-input"></label>
+      <label class="gc-b-q">Search<input type="search" id="gc-b-q" class="field-input" maxlength="200" placeholder="Words in the comment, show or venue"></label>
+    </div>
+    <div class="gc-b-bar">
+      <span id="gc-b-count" class="text-dim" style="font-size:12px"></span>
+      <span class="ml-auto"></span>
+      {% if not view_only %}
+      <button type="button" class="btn btn-sm btn-ghost" id="gc-b-del-sel" disabled>Delete selected</button>
+      <button type="button" class="btn btn-sm btn-ghost" id="gc-b-del-all" disabled style="color:var(--red)">Delete all matching</button>
+      {% endif %}
+    </div>
+    <div style="overflow-x:auto">
+      <table class="data-table" style="font-size:12px;min-width:860px">
+        <thead><tr>
+          {% if not view_only %}<th style="width:28px"><input type="checkbox" id="gc-b-all" aria-label="Select every comment on this page"></th>{% endif %}
+          <th>Date</th><th>Show it is on</th><th>How</th><th>Survey venue / show</th><th>Comment</th><th></th>
+        </tr></thead>
+        <tbody id="gc-b-rows"><tr><td colspan="7" class="text-dim">Loading…</td></tr></tbody>
+      </table>
+    </div>
+    <div class="gc-b-bar" style="margin-top:8px">
+      <button type="button" class="btn btn-sm btn-secondary" id="gc-b-prev" disabled>← Newer</button>
+      <span id="gc-b-page" class="text-dim" style="font-size:12px"></span>
+      <button type="button" class="btn btn-sm btn-secondary" id="gc-b-next" disabled>Older →</button>
+    </div>
+
+    <h4 class="gc-b-h">By show</h4>
+    <div style="overflow-x:auto">
+      <table class="data-table" style="font-size:12px;min-width:700px">
+        <thead><tr><th>Show</th><th>Dates</th><th>Comments</th><th>Automatic</th><th>AI</th><th>By hand</th><th>Technical</th><th>Hidden</th><th></th></tr></thead>
+        <tbody id="gc-b-shows"><tr><td colspan="9" class="text-dim">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+{% if not view_only %}
+<div class="form-section" style="border-left:3px solid var(--red)">
+  <div class="form-section-header"><span class="section-icon">⚠</span> START OVER</div>
+  <div class="form-section-body">
+    <p style="font-size:12.5px;margin:0 0 10px">
+      Deletes <strong>every</strong> guest comment — on a show or not, hidden, set by hand, AI-reviewed — and the
+      import history, so the next import starts from nothing. The venue names you mapped are kept.
+    </p>
+    <button type="button" class="btn btn-sm btn-danger" id="gc-reset">Delete all guest comments…</button>
+  </div>
+</div>
+{% endif %}
+
 {# ── Venue mapping ────────────────────────────────────────────────────────── #}
 <div class="form-section">
   <div class="form-section-header">
@@ -613,11 +699,14 @@
       del.title = 'Remove the comments this run brought in. Anything you put on a show by hand is kept.';
       del.addEventListener('click', async () => {
         if (!confirm('Remove the ' + (i.comments_new || 0) + ' comment(s) this import brought in?\n' +
-                     'Comments you put on a show by hand are kept.')) return;
+                     'Comments you put on a show by hand or hid are kept.')) return;
+        // A clean slate: the ones a person decided about can go too.
+        const everything = confirm('Also delete the ones you put on a show by hand or hid?\n\n' +
+                                   'OK = delete everything this import brought in.\nCancel = keep those.');
         del.disabled = true;
         try {
-          const d = await postJSON('/settings/guest-comments/imports/' + i.id + '/delete', {});
-          toast('Removed ' + d.deleted + ', kept ' + d.kept);
+          const d = await postJSON('/settings/guest-comments/imports/' + i.id + '/delete', {everything});
+          toast('Removed ' + d.deleted + (d.kept ? ', kept ' + d.kept + ' (set by hand or hidden — see Browse & delete)' : ''));
           gcLoad();
         } catch (e) { alert(e.message); del.disabled = false; }
       });
@@ -1088,7 +1177,225 @@
   };
 
   gcLoad();
+
+  // ── Browse & delete (3.69.0) ───────────────────────────────────────────────
+  const B = {offset: 0, total: 0, page: 100, rows: [], sel: new Set(), seq: 0,
+             urlShow: (/^\d{1,9}$/.test(new URLSearchParams(location.search).get('show') || '')
+                       ? new URLSearchParams(location.search).get('show') : null)};
+  const HOW = {auto: 'Automatic', ai: 'AI', manual: 'By hand', none: '', '': ''};
+  const $ = id => document.getElementById(id);
+  function bFilters() {
+    return {show_id: $('gc-b-show').value, how: $('gc-b-how').value, technical: $('gc-b-tech').value,
+            hidden: $('gc-b-hidden').value, import_id: $('gc-b-import').value,
+            d_from: $('gc-b-from').value, d_to: $('gc-b-to').value, q: $('gc-b-q').value.trim()};
+  }
+  function bQuery(f, offset) {
+    const p = new URLSearchParams();
+    Object.keys(f).forEach(k => { if (f[k]) p.set(k, f[k]); });
+    p.set('offset', String(offset || 0));
+    return p.toString();
+  }
+  function howText(c) {
+    if (!c.show_id) return c.match_method === 'manual' ? 'No show (by hand)' : 'No show';
+    return HOW[c.match_method] || 'Automatic';
+  }
+  function bRow(c) {
+    const tr = el('tr');
+    if (!RO) {
+      const td = el('td'), cb = el('input');
+      cb.type = 'checkbox';
+      cb.checked = B.sel.has(c.id);
+      cb.setAttribute('aria-label', 'Select this comment');
+      cb.addEventListener('change', () => { if (cb.checked) B.sel.add(c.id); else B.sel.delete(c.id); bPaintBar(); });
+      td.appendChild(cb);
+      tr.appendChild(td);
+    }
+    tr.appendChild(css(el('td', null, c.date || '—'), 'white-space:nowrap'));
+    const st = el('td');
+    if (c.show_id) {
+      const a = el('a', 'no-prefetch', c.show_name || ('Show #' + c.show_id));
+      a.href = '/shows/' + (+c.show_id) + '?tab=postnotes';
+      st.appendChild(a);
+      if (c.show_archived) st.appendChild(document.createTextNode(' (archived)'));
+    } else st.appendChild(el('span', 'text-dim', '—'));
+    tr.appendChild(st);
+    const how = el('td');
+    how.appendChild(el('span', null, howText(c)));
+    if (c.is_technical) { how.appendChild(document.createTextNode(' ')); how.appendChild(pill('TECH', 'var(--accent)')); }
+    if (c.is_hidden) { how.appendChild(document.createTextNode(' ')); how.appendChild(pill('HIDDEN')); }
+    if (c.import_id == null) { how.appendChild(document.createTextNode(' ')); how.appendChild(pill('LEFT OVER')); }
+    tr.appendChild(how);
+    tr.appendChild(el('td', null, [c.venue, c.show].filter(Boolean).join(' · ')));
+    const txt = el('td', null, c.text);
+    txt.style.minWidth = '280px';
+    tr.appendChild(txt);
+    const act = el('td');
+    if (!RO) {
+      const del = el('button', 'btn btn-xs btn-ghost', 'Delete');
+      del.type = 'button';
+      del.addEventListener('click', async () => {
+        if (!confirm('Delete this comment for good?')) return;
+        del.disabled = true;
+        try {
+          await postJSON('/settings/guest-comments/delete', {ids: [c.id]});
+          B.sel.delete(c.id);
+          toast('Deleted');
+          bRefreshAll();
+        } catch (e) { alert(e.message); del.disabled = false; }
+      });
+      act.appendChild(del);
+    }
+    tr.appendChild(act);
+    return tr;
+  }
+  function bPaintBar() {
+    const ds = $('gc-b-del-sel'), da = $('gc-b-del-all');
+    if (ds) { ds.disabled = !B.sel.size; ds.textContent = B.sel.size ? 'Delete ' + B.sel.size + ' selected' : 'Delete selected'; }
+    if (da) { da.disabled = !B.total; da.textContent = B.total ? 'Delete all ' + B.total + ' matching' : 'Delete all matching'; }
+    const all = $('gc-b-all');
+    if (all) all.checked = B.rows.length > 0 && B.rows.every(c => B.sel.has(c.id));
+  }
+  async function bLoad(offset) {
+    const my = ++B.seq;
+    const f = bFilters();
+    const body = $('gc-b-rows');
+    try {
+      const d = await getJSON('/settings/guest-comments/browse?' + bQuery(f, offset));
+      if (my !== B.seq) return;
+      B.offset = d.offset; B.total = d.total; B.page = d.page; B.rows = d.comments || [];
+      clear(body);
+      if (!B.rows.length) emptyRow(body, RO ? 6 : 7, B.total ? 'Nothing on this page.' : 'No comments match.');
+      B.rows.forEach(c => body.appendChild(bRow(c)));
+      const last = Math.min(B.offset + B.rows.length, B.total);
+      $('gc-b-count').textContent = B.total + ' comment' + (B.total === 1 ? '' : 's') + ' match';
+      $('gc-b-page').textContent = B.total ? (B.offset + 1) + '–' + last + ' of ' + B.total : '';
+      $('gc-b-prev').disabled = B.offset <= 0;
+      $('gc-b-next').disabled = last >= B.total;
+      bPaintBar();
+    } catch (e) {
+      if (my !== B.seq) return;
+      clear(body);
+      emptyRow(body, RO ? 6 : 7, e.message || 'Could not load.');
+    }
+  }
+  async function bShows() {
+    const tb = $('gc-b-shows');
+    let d;
+    try { d = await getJSON('/settings/guest-comments/browse/shows'); }
+    catch (e) { clear(tb); emptyRow(tb, 9, 'Could not load.'); return; }
+    $('gc-b-summary').textContent = d.total + ' stored · ' + d.shows.length + (d.shows_capped ? '+' : '') +
+      ' show' + (d.shows.length === 1 ? '' : 's') + ' · ' + d.unmatched + ' without a show' +
+      (d.leftover ? ' · ' + d.leftover + ' left over from deleted imports' : '');
+    // Show + import pickers keep their choice across a refresh.
+    // ?show=<id> (the show page's Manage link) picks the show ONCE, on the
+    // first load; after that the picker's own value is the only truth.
+    const sel = $('gc-b-show'), keep = B.urlShow !== null ? B.urlShow : sel.value;
+    B.urlShow = null;
+    while (sel.options.length > 1) sel.remove(1);
+    d.shows.forEach(s => {
+      const o = el('option', null, (s.name || 'Show #' + s.show_id) + (s.last_date ? ' — ' + s.last_date : '') + ' (' + s.total + ')');
+      o.value = String(s.show_id);
+      sel.appendChild(o);
+    });
+    if (keep && !Array.from(sel.options).some(o => o.value === keep)) {
+      const o = el('option', null, 'Show #' + keep + ' (no comments)');
+      o.value = keep;
+      sel.appendChild(o);
+    }
+    sel.value = keep;
+    const imp = $('gc-b-import'), ikeep = imp.value;
+    while (imp.options.length > 2) imp.remove(2);
+    d.imports.forEach(i => { const o = el('option', null, '#' + i.id + ' ' + (i.filename || '')); o.value = String(i.id); imp.appendChild(o); });
+    imp.value = Array.from(imp.options).some(o => o.value === ikeep) ? ikeep : '';
+    clear(tb);
+    if (!d.shows.length) { emptyRow(tb, 9, 'No comments are on a show.'); return; }
+    d.shows.forEach(s => {
+      const tr = el('tr');
+      const nm = el('td'), a = el('a', 'no-prefetch', s.name || ('Show #' + s.show_id));
+      a.href = '/shows/' + (+s.show_id) + '?tab=postnotes';
+      nm.appendChild(a);
+      if (s.archived) nm.appendChild(document.createTextNode(' (archived)'));
+      tr.appendChild(nm);
+      tr.appendChild(el('td', null, s.first_date === s.last_date ? s.first_date : s.first_date + ' – ' + s.last_date));
+      [s.total, s.auto, s.ai, s.manual, s.technical, s.hidden].forEach(n => tr.appendChild(el('td', null, n)));
+      const td = el('td'), view = el('button', 'btn btn-xs btn-ghost', 'View');
+      view.type = 'button';
+      view.addEventListener('click', () => {
+        ['gc-b-how', 'gc-b-tech', 'gc-b-hidden', 'gc-b-import', 'gc-b-from', 'gc-b-to', 'gc-b-q'].forEach(id => { $(id).value = ''; });
+        $('gc-b-show').value = String(s.show_id);
+        B.sel.clear();
+        bLoad(0);
+        $('gc-browse').scrollIntoView({block: 'start'});
+      });
+      td.appendChild(view);
+      tr.appendChild(td);
+      tb.appendChild(tr);
+    });
+  }
+  function bRefreshAll() { bLoad(B.offset); bShows(); gcLoad(); }
+  let bTimer = null;
+  ['gc-b-show', 'gc-b-how', 'gc-b-tech', 'gc-b-hidden', 'gc-b-import', 'gc-b-from', 'gc-b-to'].forEach(id =>
+    $(id).addEventListener('change', () => { B.sel.clear(); bLoad(0); }));
+  $('gc-b-q').addEventListener('input', () => { clearTimeout(bTimer); bTimer = setTimeout(() => { B.sel.clear(); bLoad(0); }, 300); });
+  $('gc-b-prev').addEventListener('click', () => bLoad(Math.max(0, B.offset - B.page)));
+  $('gc-b-next').addEventListener('click', () => bLoad(B.offset + B.page));
+  if (!RO) {
+    $('gc-b-all').addEventListener('change', e => {
+      B.rows.forEach(c => { if (e.target.checked) B.sel.add(c.id); else B.sel.delete(c.id); });
+      clear($('gc-b-rows'));
+      B.rows.forEach(c => $('gc-b-rows').appendChild(bRow(c)));
+      bPaintBar();
+    });
+    $('gc-b-del-sel').addEventListener('click', async e => {
+      const ids = Array.from(B.sel);
+      if (!ids.length || !confirm('Delete ' + ids.length + ' comment' + (ids.length === 1 ? '' : 's') + ' for good?')) return;
+      e.target.disabled = true;
+      try {
+        let n = 0;
+        for (let i = 0; i < ids.length; i += 500) n += (await postJSON('/settings/guest-comments/delete', {ids: ids.slice(i, i + 500)})).deleted;
+        B.sel.clear();
+        toast('Deleted ' + n);
+        bRefreshAll();
+      } catch (err) { alert(err.message); bPaintBar(); }
+    });
+    $('gc-b-del-all').addEventListener('click', async e => {
+      const n = B.total;
+      if (!n || !confirm('Delete all ' + n + ' comment' + (n === 1 ? '' : 's') + ' that match these filters, for good?')) return;
+      e.target.disabled = true;
+      try {
+        const d = await postJSON('/settings/guest-comments/delete-matching', Object.assign(bFilters(), {expected: n}));
+        B.sel.clear();
+        toast('Deleted ' + d.deleted);
+        bLoad(0); bShows(); gcLoad();
+      } catch (err) { alert(err.message); bLoad(B.offset); }
+    });
+    $('gc-reset').addEventListener('click', async e => {
+      const typed = prompt('This deletes EVERY guest comment and the import history (the venue map is kept).\n\nType DELETE to confirm.');
+      if (typed !== 'DELETE') { if (typed !== null) alert('Nothing was deleted.'); return; }
+      e.target.disabled = true;
+      try {
+        const d = await postJSON('/settings/guest-comments/reset', {confirm: 'DELETE'});
+        toast('Deleted ' + d.deleted + ' comments and ' + d.imports + ' imports');
+        B.sel.clear();
+        bLoad(0); bShows(); gcLoad();
+      } catch (err) { alert(err.message); }
+      e.target.disabled = false;
+    });
+  }
+  bShows().then(() => bLoad(0));
 })();
 </script>
+<style>
+.gc-b-filters { display: flex; flex-wrap: wrap; gap: 8px 12px; margin-bottom: 10px; }
+.gc-b-filters label { display: flex; flex-direction: column; gap: 3px; font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim); }
+.gc-b-filters .field-input { width: auto; min-width: 120px; padding-top: 5px; padding-bottom: 5px; font-size: 12.5px; text-transform: none; letter-spacing: normal; }
+.gc-b-filters #gc-b-show { max-width: 280px; }
+.gc-b-filters .gc-b-q { flex: 1 1 240px; }
+.gc-b-filters .gc-b-q .field-input { width: 100%; }
+.gc-b-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.gc-b-h { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); margin: 18px 0 6px; }
+html.mobile-view .gc-b-filters label { flex: 1 1 45%; }
+html.mobile-view .gc-b-filters .field-input { min-width: 0; width: 100%; max-width: none; }
+</style>
 {{ settings_nav_close() }}
 {% endblock %}

@@ -1767,12 +1767,20 @@ def on_user_delete(db, user_id):
     (notifications.user_id has no foreign key) and they hold task titles and
     project names. Their pm_task_assignees rows cascade too; the tasks'
     first-assignee column moves on to whoever is next. Caller commits."""
-    _scrub(db, user_id=user_id)
+    # Project rows FIRST (every project the account touches), then anything
+    # else: the order every module write takes. Scrubbing the notifications
+    # before the locks let a task save that was notifying this user deadlock
+    # against the delete.
     pids = {r['project_id'] for r in db.execute(
-        'SELECT DISTINCT project_id FROM pm_tasks WHERE assignee_id = %s', (user_id,)).fetchall()}
+        'SELECT project_id FROM pm_members WHERE user_id = %s '
+        'UNION SELECT project_id FROM pm_task_assignees WHERE user_id = %s '
+        'UNION SELECT project_id FROM pm_tasks WHERE assignee_id = %s',
+        (user_id, user_id, user_id)).fetchall()}
+    if pids:
+        _lock_projects(db, pids)
+    _scrub(db, user_id=user_id)
     if not pids:
         return
-    _lock_projects(db, pids)            # project rows first, as every module write
     db.execute(
         """UPDATE pm_tasks t SET assignee_id = (
                  SELECT ta.user_id FROM pm_task_assignees ta
@@ -1812,8 +1820,8 @@ def run_hourly():
         projects: `due` when due today or tomorrow, `overdue` once past.
         To every assignee who is a current member with access; when none
         is, to the owner. Each alert is CLAIMED with INSERT … ON CONFLICT DO
-        NOTHING RETURNING (ref = the due date, so a re-dated task alerts
-        again) in the same transaction as its notification: two workers
+        NOTHING RETURNING per recipient (ref = '<due date>:<user id>', so a
+        re-dated task alerts again and someone added later still gets one) in the same transaction as its notification: two workers
         running at once send each alert once, and a crash loses neither.
     (b) projects_docs_module.retry_extractions(), when that module loaded.
     Returns the number of alerts sent."""
@@ -1826,8 +1834,14 @@ def run_hourly():
             return 0
         today = date.today()
         soon = today + timedelta(days=1)
+        # One claim per (task, kind, due date, RECIPIENT) since 3.68.1 — ref
+        # '<date>:<uid>' — so someone put on the task after its alert went out
+        # still gets one. A pre-3.68.1 claim (ref = the bare date) still
+        # covers the whole task: nobody is alerted twice for it.
         rows = db.execute(
-            f"""SELECT * FROM (
+            f"""SELECT q.id, q.project_id, q.title, q.due_date, q.kind,
+                       array_agg(r.u ORDER BY r.ord) AS rcpts
+                  FROM (
                   SELECT t.id, t.project_id, t.title, t.due_date,
                          CASE WHEN t.due_date < %s THEN 'overdue' ELSE 'due' END AS kind,
                          COALESCE(
@@ -1842,26 +1856,31 @@ def run_hourly():
                     FROM pm_tasks t JOIN pm_projects p ON p.id = t.project_id
                    WHERE t.deleted_at IS NULL AND t.status <> 'done' AND p.status <> 'archived'
                      AND t.due_date IS NOT NULL AND t.due_date <= %s) q
-                 WHERE cardinality(q.rcpts) > 0
-                   AND NOT EXISTS (SELECT 1 FROM pm_task_alerts a
+                 CROSS JOIN LATERAL unnest(q.rcpts) WITH ORDINALITY AS r(u, ord)
+                 WHERE NOT EXISTS (SELECT 1 FROM pm_task_alerts a
                                     WHERE a.task_id = q.id AND a.kind = q.kind
                                       AND a.ref = CAST(q.due_date AS TEXT))
+                   AND NOT EXISTS (SELECT 1 FROM pm_task_alerts a
+                                    WHERE a.task_id = q.id AND a.kind = q.kind
+                                      AND a.ref = CAST(q.due_date AS TEXT) || ':' || CAST(r.u AS TEXT))
+                 GROUP BY q.id, q.project_id, q.title, q.due_date, q.kind
                  ORDER BY q.id LIMIT 1000""", (today, soon)).fetchall()
         db.rollback()               # nothing held while we work through them
         for r in rows:
             ref = r['due_date'].isoformat()
             # Claim and notify in ONE transaction. A second worker's INSERT
             # waits on ours, then conflicts and returns nothing.
-            got = db.execute(
+            claimed = [u for u in r['rcpts'] if db.execute(
                 'INSERT INTO pm_task_alerts (task_id, kind, ref) VALUES (%s, %s, %s) '
-                'ON CONFLICT DO NOTHING RETURNING task_id', (r['id'], r['kind'], ref)).fetchone()
-            if got:
+                'ON CONFLICT DO NOTHING RETURNING task_id',
+                (r['id'], r['kind'], f'{ref}:{int(u)}')).fetchone()]
+            if claimed:
                 try:
-                    told = notify(db, r['project_id'], list(r['rcpts']), r['kind'],
+                    told = notify(db, r['project_id'], claimed, r['kind'],
                                   _link(r['project_id'], 'tasks', task=r['id']),
                                   f"t:{r['id']}:{r['kind']}:{ref}", subject=r['title'])
                 except WriteLost:
-                    db.rollback()   # the claim went with it: next hour retries
+                    db.rollback()   # the claims went with it: next hour retries
                     continue
                 sent += len(told)
             db.commit()
@@ -2351,7 +2370,8 @@ def _routes_members(app):
         syslog('PM_MEMBER_LEAVE' if leaving else 'PM_MEMBER_REMOVE', pid, user_id=target)
         if leaving:                 # no longer entitled to the member list
             return jsonify({'success': True})
-        return jsonify({'success': True, 'rev': rev, 'members': _members_out(db, pid)})
+        return jsonify({'success': True, 'rev': rev, 'members': _members_out(db, pid),
+                        'teams': _teams_out(db, pid)})
 
     @app.route('/api/projects/<int:pid>/members/<int:target>/owner', methods=['POST'],
                endpoint='pm_member_owner')
@@ -4106,7 +4126,8 @@ def _routes_crew(app):
         qty = to_int(body.get('quantity', 1), 'How many', 1, 50)
         names = body.get('requested_names')
         if names is None:
-            names = [f.get('requested_name')] if (f.get('requested_name') or '').strip() else []
+            legacy = clean_text(f.get('requested_name'), 120, 'Requested technician', line=True)
+            names = [legacy] if legacy else []
         if not isinstance(names, list) or len(names) > 50:
             raise Refuse(400, 'Requested technicians are not valid.')
         clean = []

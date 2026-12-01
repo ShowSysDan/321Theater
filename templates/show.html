@@ -3464,6 +3464,13 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
       <span class="section-icon">◈</span> GUEST COMMENTS
       <span class="text-dim" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal;margin-left:8px">Technical comments from the guest survey</span>
       <span class="tab-badge ml-auto" id="guest-comments-count" hidden></span>
+      {% if user and user.role == 'admin' %}
+      {# 3.69.0: every comment filed under this show — technical or not, hidden,
+         however it got here — with Delete, on Settings → Guest Comments. #}
+      <a class="btn btn-xs btn-ghost no-prefetch" style="margin-left:8px"
+         href="{{ url_for('guest_comments_settings_page') }}?show={{ show.id }}#gc-browse"
+         title="See every guest comment filed under this show and delete them">Manage</a>
+      {% endif %}
     </div>
     <div class="form-section-body" id="guest-comments-body"></div>
   </div>
