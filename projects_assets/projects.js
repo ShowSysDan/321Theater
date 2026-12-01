@@ -10,8 +10,16 @@
      PM.pid                     the project id (int)
      PM.state                   the bundle from GET /api/projects/<pid>:
                                 {project, me, members, tasks, shows, contacts,
-                                 markers, venues, discussion_count, counts,
+                                 markers, teams, group_colors, venues,
+                                 discussion_count, comment_count, counts,
                                  activity, today}
+                                tasks[].assignee_ids = [user id] in assign
+                                 order (assignee_id = the first, or null);
+                                 tasks[].dep_overlaps = {dep id: {days, note,
+                                 by, at}} accepted overlaps, overlap_ok =
+                                 {dep id: days} those in use right now
+                                teams = [{id, name, member_ids}] — a shortcut
+                                 for assigning several people at once
                                 markers = [{id, date, end_date|null, label,
                                  color ('' | #rrggbb), notes}] by date — Timeline
                                 markers, NOT tasks (no deps / conflicts / alerts)
@@ -36,8 +44,9 @@
      PM.reload() -> Promise     refetch the bundle, emit 'state'
      PM.applyWrite(resp)        after YOUR OWN successful write: merges
                                 resp.tasks (by id), resp.project, resp.members,
-                                resp.contact and resp.markers (the whole list)
-                                into PM.state, adopts
+                                resp.contact, resp.markers, resp.teams and
+                                resp.group_colors (whole values) into
+                                PM.state, adopts
                                 resp.rev when it is the known rev + 1 (else
                                 PM.reload()), emits 'state'.
    Events
@@ -62,7 +71,7 @@
      PM.newMarker(defaults?)        e.g. {date, end_date} — a Timeline marker
      PM.openMarker(id)              its dialog (read-only for non-editors)
      PM.newContact(defaults?)       e.g. {name, email}
-     PM.newCrewLine(defaults?)      e.g. {work_date, task_id} — a crew
+     PM.newCrewLine(defaults?)      e.g. {work_date, through_date, task_id} — a crew
                                 request to the scheduling team (Crew tab;
                                 needs the project's crew bucket). Lines are
                                 the scheduler's overhead rows: once one is
@@ -115,6 +124,11 @@
                                 task's and the project's are kept here.
      PM.fmtDate(iso), PM.money(v), PM.userName(id), PM.contactName(id),
      PM.taskById(id)
+     PM.assignees(task) -> [user id]           (assignee_ids, or the single
+                                assignee_id of an older bundle)
+     PM.assigneeText(task) -> 'A' | 'A, B' | 'A +3' | ''
+     PM.editGroupColor(name)    the group colour dialog (editors)
+     PM.manageTeams()           the Teams dialog (editors)
      PM.addDays(iso, n), PM.diffDays(a, b)     local-date math, DST-safe
                                 (diffDays = b − a in whole days)
      PM.taskGroups() -> [{name, tasks}]        ungrouped ('') first, then
@@ -267,6 +281,15 @@
                          title: name, 'aria-hidden': 'true', text: initials(name)});
     a.style.background = typeof _userColor === 'function' ? _userColor(String(name || '?')) : '#64748b';
     return a;
+  }
+  // Several people (a task's assignees): up to three faces, then "+N". The
+  // names are in the title (the faces themselves are aria-hidden).
+  function avatarStack(ids) {
+    const names = ids.map(id => PM.userName(id));
+    const box = h('span', {class: 'pm-avatars', title: names.join(', '), role: 'img', 'aria-label': 'Assigned to ' + names.join(', ')});
+    names.slice(0, 3).forEach(n => box.appendChild(avatar(n, true)));
+    if (names.length > 3) box.appendChild(h('span', {class: 'pm-avatars-more', 'aria-hidden': 'true', text: '+' + (names.length - 3)}));
+    return box;
   }
 
   PM.STATUS = {
@@ -558,7 +581,7 @@
     options.forEach(o => {
       if (o.group) {
         const g = h('optgroup', {label: o.group});
-        o.items.forEach(i => g.appendChild(h('option', {value: String(i.value), text: i.label})));
+        o.items.forEach(i => g.appendChild(h('option', {value: String(i.value), text: i.label, disabled: !!i.disabled})));
         s.appendChild(g);
       } else s.appendChild(h('option', {value: String(o.value), text: o.label}));
     });
@@ -618,10 +641,13 @@
   /* ── Colour swatches (new project, Settings) ───────────────────────────── */
   const COLORS = [['', 'No colour'], ['#F57F20', 'Orange'], ['#4A9EFF', 'Blue'], ['#14B8A6', 'Teal'], ['#22C55E', 'Green'],
                   ['#EAB308', 'Yellow'], ['#EF4444', 'Red'], ['#8B5CF6', 'Purple'], ['#EC4899', 'Pink']];
-  function swatches(value, onChange) {
+  // opts.colors replaces the list (the '' / "none" choice is always first,
+  // labelled opts.none — e.g. 'Automatic' for a task group).
+  function swatches(value, onChange, opts) {
+    opts = opts || {};
     let cur = isHex(value) ? value : '';
     const box = h('div', {class: 'pm-swatches', role: 'radiogroup', 'aria-label': 'Colour'});
-    const list = COLORS.slice();
+    const list = opts.colors ? [['', opts.none || 'No colour']].concat(opts.colors) : COLORS.slice();
     if (cur && !list.some(c => c[0].toLowerCase() === cur.toLowerCase())) list.push([cur, 'Current colour']);
     const paint = () => Array.from(box.children).forEach(b => {
       const on = b.dataset.c.toLowerCase() === cur.toLowerCase();
@@ -631,6 +657,7 @@
     list.forEach(c => {
       const b = h('button', {type: 'button', class: 'pm-swatch' + (c[0] ? '' : ' is-none'), role: 'radio',
                              title: c[1], 'aria-label': c[1], data: {c: c[0]}});
+      if (!c[0] && opts.none) { b.textContent = 'Auto'; b.classList.add('is-auto'); }
       if (c[0]) b.style.setProperty('--sw', c[0]);
       b.addEventListener('click', () => { cur = c[0]; paint(); if (onChange) onChange(cur); });
       box.appendChild(b);
@@ -645,7 +672,21 @@
       n.click(); n.focus();
     });
     paint();
-    return {el: box, get: () => cur, set(v) { cur = isHex(v) ? v : ''; paint(); }};
+    return {el: box, get: () => cur, set(v) {
+      cur = isHex(v) ? v : '';
+      // A custom colour not in the list gets a swatch of its own.
+      if (cur && !Array.from(box.children).some(b => b.dataset.c.toLowerCase() === cur.toLowerCase())) {
+        let extra = box.querySelector('[data-custom]');
+        if (!extra) {
+          extra = h('button', {type: 'button', class: 'pm-swatch', role: 'radio', title: 'Custom colour', 'aria-label': 'Custom colour', data: {custom: '1', c: ''}});
+          extra.addEventListener('click', () => { cur = extra.dataset.c; paint(); if (onChange) onChange(cur); });
+          box.appendChild(extra);
+        }
+        extra.dataset.c = cur;
+        extra.style.setProperty('--sw', cur);
+      }
+      paint();
+    }};
   }
 
   /* ═══ The list page (/projects) ════════════════════════════════════════ */
@@ -829,7 +870,12 @@
       priority: (a, b) => (b.priority - a.priority) || bySort(a, b),
       title: (a, b) => a.title.toLowerCase().localeCompare(b.title.toLowerCase()) || bySort(a, b),
       status: (a, b) => (STATUS_KEYS.indexOf(a.status) - STATUS_KEYS.indexOf(b.status)) || bySort(a, b),
-      assignee: (a, b) => PM.userName(a.assignee_id).toLowerCase().localeCompare(PM.userName(b.assignee_id).toLowerCase()) || bySort(a, b),
+      // By the first person on it; unassigned last.
+      assignee: (a, b) => {
+        const x = PM.assignees(a), y = PM.assignees(b);
+        if (!x.length || !y.length) return (y.length - x.length) ? (x.length ? -1 : 1) : bySort(a, b);
+        return PM.userName(x[0]).toLowerCase().localeCompare(PM.userName(y[0]).toLowerCase()) || bySort(a, b);
+      },
     };
     PM.bySort = bySort;
     PM.SORTS = SORTS;
@@ -854,6 +900,18 @@
       const m = PM.state.members.find(x => x.id === +id);
       return m ? m.name : '(not on project)';     // an assignee who left keeps the task
     };
+    PM.assignees = function (t) {
+      if (!t) return [];
+      if (Array.isArray(t.assignee_ids)) return t.assignee_ids;
+      return t.assignee_id != null ? [t.assignee_id] : [];
+    };
+    PM.assigneeText = function (t) {
+      const ids = PM.assignees(t);
+      if (!ids.length) return '';
+      if (ids.length <= 2) return ids.map(PM.userName).join(', ');
+      return PM.userName(ids[0]) + ' +' + (ids.length - 1);
+    };
+    const isMine = t => PM.assignees(t).indexOf(PM.me.id) >= 0;
     PM.contactName = function (id) {
       if (id == null) return '';
       const c = PM.state.contacts.find(x => x.id === +id);
@@ -870,7 +928,7 @@
     };
     const isOverdue = t => !!(t.due_date && t.status !== 'done' && t.due_date < todayIso());
     const canSetStatus = t => PM.can.edit ||
-      (t.assignee_id === PM.me.id && !PM.me.readonly && !PM.me.archived);   // the assignee may tick their own task off
+      (isMine(t) && !PM.me.readonly && !PM.me.archived);   // an assignee may tick their own task off
 
     /* ── State: reload, own writes, the poll ─────────────────────────────── */
     const isGone = e => !!e && (e.status === 404 || (e.status === 0 && (e.http === 404 || e.http === 200)));
@@ -911,6 +969,8 @@
       if (resp.project && typeof resp.project === 'object') s.project = resp.project;
       if (Array.isArray(resp.members)) s.members = resp.members;
       if (Array.isArray(resp.markers)) s.markers = resp.markers;
+      if (Array.isArray(resp.teams)) s.teams = resp.teams;
+      if (resp.group_colors && typeof resp.group_colors === 'object' && !Array.isArray(resp.group_colors)) s.group_colors = resp.group_colors;
       if (resp.contact && typeof resp.contact.id === 'number') {
         const i = s.contacts.findIndex(x => x.id === resp.contact.id);
         if (i >= 0) s.contacts[i] = resp.contact; else s.contacts.push(resp.contact);
@@ -1081,6 +1141,20 @@
       b.focus();
       b.scrollIntoView({block: 'nearest', inline: 'nearest'});
     });
+    // Discussion: chat only (the default) or chat + project activity. A view
+    // preference per browser, an enum — never project text.
+    function showActivity() {
+      try { return window.localStorage.getItem('pm.discussion.activity') === '1'; } catch (e) { return false; }
+    }
+    function setShowActivity(on) {
+      try { window.localStorage.setItem('pm.discussion.activity', on ? '1' : '0'); } catch (e) { /* private mode */ }
+    }
+    // A comment came or went: both counts move (the feed's total and comments alone).
+    function bumpComments(n) {
+      const s = PM.state;
+      s.discussion_count = Math.max(0, (s.discussion_count || 0) + n);
+      if (s.comment_count != null) s.comment_count = Math.max(0, s.comment_count + n);
+    }
     function tabCount(name, n) {
       const b = $('pm-tab-' + name);
       let c = b.querySelector('.pm-count');
@@ -1146,7 +1220,7 @@
       $('pm-tab-budget').hidden = !PM.can.budget;
       $('pm-tab-settings').hidden = !PM.can.manage;
       tabCount('tasks', s.tasks.filter(t => t.status !== 'done').length);
-      tabCount('discussion', s.discussion_count);
+      tabCount('discussion', showActivity() ? s.discussion_count : (s.comment_count != null ? s.comment_count : s.discussion_count));
       tabCount('files', s.counts && s.counts.files);
       tabCount('notes', s.counts && s.counts.notes);
       tabCount('contacts', s.contacts.length);
@@ -1563,7 +1637,7 @@
         } else {
           // discussion_count is the whole feed, so this is one short until the
           // write's own activity row arrives — the rev poll corrects it.
-          PM.state.discussion_count = Math.max(0, (PM.state.discussion_count || 0) + n);
+          bumpComments(n);
         }
       }
 
@@ -1649,7 +1723,7 @@
     // exactly as the server spelled the timestamp.
     function makeFeed(opts) {
       opts = opts || {};
-      const list = h('div', {class: 'pm-thread-list', role: 'list', 'aria-label': 'Comments and activity'});
+      const list = h('div', {class: 'pm-thread-list', role: 'list', 'aria-label': opts.activity ? 'Comments and activity' : 'Comments'});
       const note = h('p', {class: 'pm-note', role: 'status'});
       const more = h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Show earlier', hidden: true});
       const el = h('div', {class: 'pm-thread'}, note, list, more);
@@ -1700,7 +1774,7 @@
           removed: gone => {
             // ids are per table: only a comment row can be this comment.
             items = items.filter(x => isAct(x) || x.id !== gone.id);
-            PM.state.discussion_count = Math.max(0, (PM.state.discussion_count || 0) - 1);
+            bumpComments(-1);
             draw();
           },
           wrote: own,
@@ -1747,7 +1821,7 @@
       async function load(older) {
         const my = ++seq;
         const rev = knownRev;
-        let path = '/comments?feed=1';
+        let path = '/comments?feed=1' + (opts.activity ? '' : '&activity=0');
         if (older && items.length) path += '&before=' + encodeURIComponent(cursor(items[items.length - 1]));
         try {
           const j = await PM.api('GET', path);
@@ -1780,7 +1854,7 @@
           // load; the comment itself goes straight to the top.
           items.unshift(Object.assign({kind: 'comment', subject: {type: 'project', id: null, title: ''}}, resp.comment));
         }
-        PM.state.discussion_count = Math.max(0, (PM.state.discussion_count || 0) + 1);
+        bumpComments(1);
         own(resp);
         draw();
         const first = list.firstElementChild;
@@ -1842,8 +1916,10 @@
       } catch (e) { say(e); return; }
       const moves = plan.moves || [];
       const d = PM.dialog({title: 'Review the shift', wide: true, noDirtyGuard: true});
+      const alt = overlapChoices(taskId, d);
       if (!moves.length) {
         d.body.appendChild(h('p', {class: 'pm-desc', text: 'Nothing needs to move — every task here already starts after the tasks it depends on.'}));
+        if (alt) d.body.appendChild(alt);
         d.footer.appendChild(h('button', {type: 'button', class: 'btn btn-primary', text: 'Close', onclick: () => d.close()}));
         return;
       }
@@ -1867,6 +1943,7 @@
         d.body.appendChild(h('div', {class: 'pm-banner'}, h('span', {
           text: 'Linked shows are never moved: only the task dates change. Check the ' + (withShow === 1 ? 'show' : 'shows') + ' yourself.'})));
       }
+      if (alt) d.body.appendChild(alt);
       const apply = h('button', {type: 'button', class: 'btn btn-primary', text: 'Move ' + plural(moves.length, 'task')});
       apply.addEventListener('click', () => {
         busy(apply, PM.api('POST', '/tasks/' + taskId + '/shift', {token: plan.token})).then(resp => {
@@ -1882,6 +1959,239 @@
       d.footer.append(h('button', {type: 'button', class: 'btn btn-ghost', text: 'Cancel', onclick: () => d.close()}), apply);
       requestAnimationFrame(() => apply.focus({preventScroll: true}));
     };
+
+    /* ── Accepted overlaps: a conflict that is not a real one ───────────── */
+    // How many days `t` begins before the plain rule lets it, after `dep`.
+    // Same arithmetic as the server (_edges): finish + gap − begin, where the
+    // gap is 0 for a milestone and 1 otherwise.
+    function earlyDays(t, dep) {
+      const begin = t.start_date || t.due_date, fin = dep.due_date || dep.start_date;
+      if (!begin || !fin) return 0;
+      return Math.max(0, PM.diffDays(begin, PM.addDays(fin, t.is_milestone ? 0 : 1)));
+    }
+    // The "or accept it" block of the shift review: every conflicting edge
+    // that touches `taskId` (its own, and its dependents'), each with
+    // "Accept the overlap…". null when there is none.
+    function overlapChoices(taskId, parent) {
+      const me = PM.taskById(taskId);
+      if (!me || !PM.can.edit) return null;
+      const edges = [];
+      (me.conflict_with || []).forEach(did => { const x = PM.taskById(did); if (x) edges.push([me, x]); });
+      PM.state.tasks.forEach(o => { if ((o.conflict_with || []).indexOf(taskId) >= 0) edges.push([o, me]); });
+      if (!edges.length) return null;
+      const box = h('div', {class: 'pm-overlap-alt'},
+        h('p', {class: 'pm-section-label', text: 'Or keep the dates'}),
+        h('p', {class: 'pm-note', text: 'If the overlap is intended — a training on the last day of the install it needs — accept it with a reason. It stops counting as a conflict unless it grows.'}));
+      edges.forEach(([t, dep]) => {
+        const n = earlyDays(t, dep);
+        box.appendChild(h('div', {class: 'pm-row'},
+          h('span', {class: 'pm-row-main', text: '“' + t.title + '” overlaps “' + dep.title + '” by ' + plural(n, 'day')}),
+          h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Accept the overlap…',
+                       onclick: () => { parent.close(); PM.acceptOverlap(t.id, dep.id); }})));
+      });
+      return box;
+    }
+    // Accept (or change / take back) the overlap on ONE dependency.
+    PM.acceptOverlap = function (taskId, depId) {
+      const t = PM.taskById(taskId), dep = PM.taskById(depId);
+      if (!t || !dep || !PM.can.edit) return;
+      const have = (t.dep_overlaps || {})[String(depId)] || null;
+      const need = earlyDays(t, dep);
+      const d = PM.dialog({title: have ? 'Accepted overlap' : 'Accept the overlap'});
+      const days = h('input', {type: 'number', class: 'field-input', min: 1, max: 365, step: 1, style: 'max-width:120px'});
+      days.value = String(Math.max(need, have ? have.days : 0, 1));
+      const why = h('input', {type: 'text', class: 'field-input', maxLength: 300, autocomplete: 'off',
+                              placeholder: 'e.g. Training runs on the install’s last day — the rig is up by then'});
+      why.value = have ? have.note : '';
+      const msg = h('p', {class: 'pm-note', 'aria-live': 'polite'});
+      const paint = () => {
+        const n = Math.max(1, parseInt(days.value, 10) || 1);
+        msg.textContent = '“' + t.title + '” may start up to ' + plural(n, 'day') + ' before “' + dep.title +
+          '” is finished without it counting as a conflict.' + (need > n ? ' ⚠ It overlaps by ' + plural(need, 'day') + ' now, so it will still show as a conflict.' : '');
+      };
+      days.addEventListener('input', paint);
+      paint();
+      d.body.append(
+        h('p', {class: 'pm-desc', text: '“' + t.title + '” depends on “' + dep.title + '”' +
+          (need ? ' and starts ' + plural(need, 'day') + ' early.' : '.')}),
+        field('Days of overlap that are fine', days),
+        field('Why it’s fine', why, {required: true}),
+        msg);
+      if (have) {
+        d.body.appendChild(h('p', {class: 'pm-note', text: 'Accepted by ' + (have.by || 'someone') + (have.at ? ' · ' + fmtWhen(have.at) : '') + '.'}));
+      }
+      const send = (body, btn, ok) => busy(btn, PM.api('PUT', '/tasks/' + taskId + '/deps/' + depId, body)).then(resp => {
+        d.close();
+        PM.applyWrite(resp);
+        if (resp.new_conflicts && resp.new_conflicts.length) conflictNotice(taskId, resp.new_conflicts.length);
+        else PM.toast(ok);
+      }, say);
+      const go = h('button', {type: 'button', class: 'btn btn-primary', text: have ? 'Save' : 'Accept'});
+      go.addEventListener('click', () => {
+        const n = parseInt(days.value, 10);
+        if (!(n >= 1 && n <= 365)) { PM.toast('Days must be between 1 and 365.', true); days.focus(); return; }
+        if (!why.value.trim()) { PM.toast('Say why this overlap is fine.', true); why.focus(); return; }
+        send({overlap_days: n, note: why.value.trim()}, go, '✓ Overlap accepted');
+      });
+      why.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go.click(); } });
+      if (have) {
+        d.footer.appendChild(h('div', {class: 'pm-foot-left'}, h('button', {type: 'button', class: 'btn btn-danger-ghost', text: 'Take it back',
+          title: 'Count this overlap as a conflict again', onclick: e => send({overlap_days: 0}, e.currentTarget, '✓ Overlap no longer accepted')})));
+      }
+      d.footer.append(h('button', {type: 'button', class: 'btn btn-ghost', text: 'Cancel', onclick: () => d.ask()}), go);
+      requestAnimationFrame(() => (have ? days : why).focus({preventScroll: true}));
+    };
+
+    /* ── Group colours ───────────────────────────────────────────────────── */
+    // The Timeline's palette (projects_gantt.js derives a group's automatic
+    // colour from it by name), then the project colours.
+    const GROUP_COLORS = [['#2563eb', 'Blue'], ['#0d9488', 'Teal'], ['#7c3aed', 'Violet'], ['#be123c', 'Crimson'],
+                          ['#0891b2', 'Cyan'], ['#4d7c0f', 'Olive'], ['#a16207', 'Amber'], ['#db2777', 'Pink'],
+                          ['#15803d', 'Green'], ['#4338ca', 'Indigo'], ['#0369a1', 'Sky'], ['#F57F20', 'Orange'],
+                          ['#EAB308', 'Yellow'], ['#EF4444', 'Red'], ['#64748b', 'Slate']];
+    PM.groupColorOverride = name => {
+      const o = PM.state.group_colors || {};
+      return (Object.prototype.hasOwnProperty.call(o, name) && isHex(o[name])) ? o[name] : '';
+    };
+    // A group's colour: its saved override, else a stable one hashed from the
+    // NAME (never from the order groups arrive in — that would re-colour the
+    // chart when a task moved group) over the first eleven GROUP_COLORS (a
+    // prime count spreads the hash). "No group" ('') has none. The Timeline
+    // and the Tasks list both read this.
+    PM.groupColor = function (name) {
+      const over = PM.groupColorOverride(name);
+      if (over) return over;
+      if (!name) return null;
+      let x = 2166136261;
+      for (let i = 0; i < name.length; i++) { x = Math.imul(x ^ name.charCodeAt(i), 16777619); }
+      return GROUP_COLORS[(x >>> 0) % 11][0];
+    };
+    PM.editGroupColor = function (name) {
+      if (!PM.can.edit || !name) return;
+      const cur = PM.groupColorOverride(name);
+      const d = PM.dialog({title: 'Group colour', noDirtyGuard: true});
+      const sw = swatches(cur, null, {colors: GROUP_COLORS, none: 'Automatic'});
+      const custom = h('input', {type: 'color', class: 'pm-color-input', 'aria-label': 'Any colour'});
+      custom.value = cur || '#2563eb';
+      custom.addEventListener('input', () => sw.set(custom.value));
+      d.body.append(h('p', {class: 'pm-desc', text: 'Colour for the group “' + name + '” on the Timeline and in the task list.'}),
+        sw.el, h('label', {class: 'pm-check', style: 'margin-top:10px'}, custom, 'Any other colour'));
+      const go = h('button', {type: 'button', class: 'btn btn-primary', text: 'Save'});
+      go.addEventListener('click', () => busy(go, PM.api('PUT', '/task-groups', {name, color: sw.get()})).then(resp => {
+        d.close(); PM.applyWrite(resp); PM.toast('✓ Colour saved');
+      }, say));
+      d.footer.append(h('button', {type: 'button', class: 'btn btn-ghost', text: 'Cancel', onclick: () => d.close()}), go);
+    };
+
+    /* ── Teams ───────────────────────────────────────────────────────────── */
+    // A team is a named set of members: picking it in "Assigned to" adds all
+    // of them. Editing a team never changes tasks already assigned.
+    PM.manageTeams = function (opts) {
+      opts = opts || {};
+      if (!PM.can.edit) return;
+      const d = PM.dialog({title: 'Teams', wide: true, noDirtyGuard: true});
+      const list = h('div', {class: 'pm-list pm-teams'});
+      d.body.append(h('p', {class: 'pm-desc', text: 'A team puts several people on a task at once. Changing a team later doesn’t change tasks it was already used on.'}), list);
+      const write = (promise, ok) => promise.then(resp => { PM.applyWrite(resp); if (ok) PM.toast(ok); draw(); return resp; }, e => { say(e); throw e; });
+      function editor(team) {
+        const name = h('input', {type: 'text', class: 'field-input', maxLength: 120, autocomplete: 'off', placeholder: 'Team name', 'aria-label': 'Team name'});
+        name.value = team ? team.name : '';
+        const picked = new Set(team ? team.member_ids : []);
+        const boxes = h('div', {class: 'pm-team-people'});
+        PM.state.members.forEach(m => {
+          const cb = h('input', {type: 'checkbox', checked: picked.has(m.id)});
+          cb.addEventListener('change', () => { if (cb.checked) picked.add(m.id); else picked.delete(m.id); });
+          boxes.appendChild(h('label', {class: 'pm-check'}, cb, m.name));
+        });
+        const save = h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: team ? 'Save team' : 'Add team'});
+        const cancel = h('button', {type: 'button', class: 'btn btn-ghost btn-sm', text: 'Cancel', onclick: draw});
+        save.addEventListener('click', () => {
+          if (!name.value.trim()) { PM.toast('Name the team.', true); name.focus(); return; }
+          const body = {name: name.value.trim(), member_ids: Array.from(picked)};
+          busy(save, write(team ? PM.api('PUT', '/teams/' + team.id, body) : PM.api('POST', '/teams', body),
+                           team ? '✓ Team saved' : '✓ Team added')).catch(() => {});
+        });
+        name.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); save.click(); } });
+        const box = h('div', {class: 'pm-team-edit'}, field('Name', name), h('span', {class: 'field-label', text: 'People'}), boxes,
+                      h('div', {class: 'form-actions', style: 'justify-content:flex-start;margin-top:8px'}, save, cancel));
+        requestAnimationFrame(() => name.focus());
+        return box;
+      }
+      function draw(editing) {
+        clear(list);
+        const teams = PM.state.teams || [];
+        if (!teams.length && editing !== 'new') list.appendChild(h('p', {class: 'pm-empty', text: 'No teams yet.'}));
+        teams.forEach(t => {
+          if (editing === t.id) { list.appendChild(editor(t)); return; }
+          const names = t.member_ids.map(PM.userName);
+          list.appendChild(h('div', {class: 'pm-row'},
+            h('span', {class: 'pm-row-main'}, h('span', {class: 'pm-row-title', text: t.name}),
+              h('span', {class: 'pm-row-sub', style: 'display:block', text: names.length ? names.join(', ') : 'Nobody yet'})),
+            h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Edit', onclick: () => draw(t.id)}),
+            h('button', {type: 'button', class: 'btn btn-sm btn-danger-ghost', text: 'Delete', onclick: e => {
+              const btn = e.currentTarget;
+              PM.confirm('Delete the team “' + t.name + '”? Tasks keep the people already on them.', 'Delete')
+                .then(ok => { if (ok) busy(btn, write(PM.api('DELETE', '/teams/' + t.id), '✓ Team deleted')).catch(() => {}); });
+            }})));
+        });
+        if (editing === 'new') list.appendChild(editor(null));
+      }
+      draw(opts.create ? 'new' : null);
+      d.footer.append(h('div', {class: 'pm-foot-left'}, h('button', {type: 'button', class: 'btn btn-ghost', text: '+ New team', onclick: () => draw('new')})),
+                      h('button', {type: 'button', class: 'btn btn-primary', text: 'Done', onclick: () => d.close()}));
+    };
+
+    // "Assigned to": chips for the people on the task, and one menu that adds
+    // a person or a whole team. {el, get() → [ids], set(ids)}.
+    function peoplePicker(initial, opts) {
+      opts = opts || {};
+      let ids = (initial || []).slice();
+      const box = h('div', {class: 'pm-chips pm-people'});
+      function draw() {
+        const hadFocus = box.contains(document.activeElement) && document.activeElement.tagName === 'SELECT';
+        clear(box);
+        ids.forEach(uid => {
+          const m = PM.state.members.find(x => x.id === uid);
+          const label = m ? m.name + (m.active ? '' : ' (no access)') : '(not on project)';
+          const chip = h('span', {class: 'pm-chip'}, avatar(m ? m.name : '?', true), h('span', {text: label}));
+          if (!opts.disabled) {
+            chip.appendChild(h('button', {type: 'button', class: 'pm-chip-x', 'aria-label': 'Take ' + label + ' off this task', text: '×',
+              onclick: () => { ids = ids.filter(x => x !== uid); if (opts.onChange) opts.onChange(); draw(); }}));
+          }
+          box.appendChild(chip);
+        });
+        if (!ids.length && opts.disabled) box.appendChild(h('span', {class: 'pm-note', text: 'Unassigned'}));
+        if (opts.disabled) return;
+        const left = PM.state.members.filter(m => ids.indexOf(m.id) < 0);
+        const teams = (PM.state.teams || []).map(t => {
+          const add = t.member_ids.filter(u => ids.indexOf(u) < 0 && PM.state.members.some(m => m.id === u));
+          return {value: 't' + t.id, label: t.name + ' (' + (add.length ? '+' + add.length : 'all on it') + ')', disabled: !add.length};
+        });
+        const items = [{value: '', label: ids.length ? 'Add someone…' : 'Assign someone…'}];
+        if (teams.length) items.push({group: 'Teams', items: teams});
+        if (left.length) items.push({group: 'People', items: left.map(m => ({value: 'u' + m.id, label: m.name + (m.active ? '' : ' (no access)')}))});
+        if (PM.can.edit) items.push({group: 'More', items: [{value: 'manage', label: teams.length ? 'Manage teams…' : 'Make a team…'}]});
+        if (items.length === 1) return;
+        const pick = select(items, '', {'aria-label': 'Add a person or a team to this task'});
+        pick.style.width = 'auto';
+        pick.style.maxWidth = '100%';
+        pick.addEventListener('change', () => {
+          const v = pick.value;
+          if (v === 'manage') { pick.value = ''; PM.manageTeams({create: !teams.length}); return; }
+          if (v.charAt(0) === 'u') ids.push(+v.slice(1));
+          else if (v.charAt(0) === 't') {
+            const t = (PM.state.teams || []).find(x => 't' + x.id === v);
+            if (t) t.member_ids.forEach(u => { if (ids.indexOf(u) < 0 && PM.state.members.some(m => m.id === u)) ids.push(u); });
+          } else return;
+          if (opts.onChange) opts.onChange();
+          draw();
+        });
+        box.appendChild(pick);
+        if (hadFocus) pick.focus();
+      }
+      draw();
+      return {el: box, get: () => ids.slice(), set(v) { ids = (v || []).slice(); draw(); }, redraw: draw};
+    }
 
     /* ── The task dialog ─────────────────────────────────────────────────── */
     let taskDlg = null;        // the open one: {id, d, sync}
@@ -1907,7 +2217,7 @@
       const ownStatus = !isNew && !editable && canSetStatus(task);
       const snap = t => ({
         title: t.title || '', description: t.description || '', status: t.status || 'todo',
-        priority: t.priority == null ? 1 : +t.priority, assignee_id: t.assignee_id == null ? null : +t.assignee_id,
+        priority: t.priority == null ? 1 : +t.priority, assignee_ids: PM.assignees(t).map(Number),
         group_name: t.group_name || '', start_date: t.start_date || null, due_date: t.due_date || null,
         is_milestone: !!t.is_milestone, milestone_date: t.milestone_date || null,
         contact_id: t.contact_id == null ? null : +t.contact_id,
@@ -1928,12 +2238,7 @@
       const status = select(STATUS_KEYS.map(k => ({value: k, label: PM.STATUS[k].label})), B.status,
                             {disabled: !(editable || ownStatus)});
       const priority = select([3, 2, 1, 0].map(k => ({value: k, label: PM.PRIORITY[k].label})), B.priority, {disabled: ro});
-      const who = [{value: '', label: 'Unassigned'}].concat(PM.state.members.map(m =>
-        ({value: m.id, label: m.name + (m.active ? '' : ' (no access)')})));
-      if (B.assignee_id != null && !PM.state.members.some(m => m.id === B.assignee_id)) {
-        who.push({value: B.assignee_id, label: '(not on project)'});
-      }
-      const assignee = select(who, B.assignee_id, {disabled: ro});
+      const assignee = peoplePicker(B.assignee_ids, {disabled: ro, onChange: () => { d.overlay.dataset.dirty = '1'; }});
       const groupList = h('datalist', {id: 'pm-groups-' + (++fieldSeq)},
         PM.taskGroups().filter(g => g.name).map(g => h('option', {value: g.name})));
       const group = h('input', {type: 'text', class: 'field-input', maxLength: 120, readOnly: ro, list: groupList.id, autocomplete: 'off'});
@@ -1973,7 +2278,7 @@
         description:  {get: () => desc.value.trim(),         set: v => { desc.value = v; }, el: desc},
         status:       {get: () => status.value,              set: v => { status.value = v; }, el: status},
         priority:     {get: () => +priority.value,           set: v => { priority.value = String(v); }, el: priority},
-        assignee_id:  {get: () => intOrNull(assignee.value), set: v => { assignee.value = v == null ? '' : String(v); }, el: assignee},
+        assignee_ids: {get: () => assignee.get(),             set: v => { assignee.set(v); }, el: assignee.el},
         group_name:   {get: () => group.value.trim(),        set: v => { group.value = v; }, el: group},
         start_date:   {get: () => start.value || null,       set: v => { start.value = v || ''; syncKeyDate(); }, el: start},
         due_date:     {get: () => due.value || null,         set: v => { due.value = v || ''; syncKeyDate(); }, el: due},
@@ -2005,7 +2310,16 @@
         clear(depBox);
         deps.forEach(did => {
           const t = PM.taskById(did);
+          const cur = isNew ? null : PM.taskById(id);
+          const ov = cur && (cur.dep_overlaps || {})[String(did)];
           const chip = h('span', {class: 'pm-chip'}, h('span', {text: t ? t.title : '(deleted task)'}));
+          if (ov) {
+            const lbl = 'Overlap of up to ' + plural(ov.days, 'day') + ' accepted: ' + ov.note;
+            chip.appendChild(editable
+              ? h('button', {type: 'button', class: 'pm-chip-ov', title: lbl, 'aria-label': lbl + ' — change', text: '≈ ' + ov.days + 'd',
+                             onclick: () => PM.acceptOverlap(id, did)})
+              : h('span', {class: 'pm-chip-ov', title: lbl, 'aria-label': lbl, text: '≈ ' + ov.days + 'd'}));
+          }
           if (editable) {
             chip.appendChild(h('button', {type: 'button', class: 'pm-chip-x', 'aria-label': 'Remove dependency on ' + (t ? t.title : 'deleted task'),
               text: '×', onclick: () => { deps = deps.filter(x => x !== did); d.overlay.dataset.dirty = '1'; drawDeps(); }}));
@@ -2055,12 +2369,29 @@
         if (!t) return;
         if (t.conflict) {
           const names = (t.conflict_with || []).map(x => { const o = PM.taskById(x); return o ? '“' + o.title + '”' : null; }).filter(Boolean);
+          const one = (t.conflict_with || []).length === 1 ? t.conflict_with[0] : null;
           banners.appendChild(h('div', {class: 'pm-banner pm-banner-warn', id: 'pm-task-conflict'},
             h('span', null, glyph('⚠', 'Schedule conflict', 'pm-glyph-warn'), ' Starts before ' + (names.join(', ') || 'a task it depends on') +
               (names.length > 1 ? ' finish.' : ' finishes.')),
-            editable ? h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Move this task and the ones after it…',
-                                    onclick: () => PM.reviewShift(id)}) : null));
+            editable ? h('span', {class: 'pm-banner-actions'},
+              h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Move this task and the ones after it…',
+                           onclick: () => PM.reviewShift(id)}),
+              // One dependency: straight to accepting it. Several: the shift
+              // review lists each one with its own "Accept the overlap…".
+              h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: one ? 'It’s fine — accept the overlap…' : 'Accept an overlap…',
+                           title: 'Keep the dates and say why the overlap is intended',
+                           onclick: () => one ? PM.acceptOverlap(id, one) : PM.reviewShift(id)})) : null));
         }
+        // Overlaps someone accepted and that are in use right now: say so,
+        // with who and why — the justification is the point.
+        Object.keys(t.overlap_ok || {}).forEach(k => {
+          const dep = PM.taskById(+k), ov = (t.dep_overlaps || {})[k];
+          if (!dep || !ov) return;
+          banners.appendChild(h('div', {class: 'pm-banner pm-banner-ok'},
+            h('span', null, glyph('≈', 'Accepted overlap', 'pm-glyph-ok'), ' Overlaps “' + dep.title + '” by ' + plural(t.overlap_ok[k], 'day') +
+              ' — accepted' + (ov.by ? ' by ' + ov.by : '') + ': ', h('em', {text: ov.note})),
+            editable ? h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Change…', onclick: () => PM.acceptOverlap(id, +k)}) : null));
+        });
         const late = PM.state.tasks.filter(o => (o.conflict_with || []).indexOf(id) >= 0);
         if (late.length) {
           banners.appendChild(h('div', {class: 'pm-banner pm-banner-warn', id: 'pm-task-dependents'},
@@ -2098,7 +2429,8 @@
       d.body.append(banners,
         field('Title', title, {required: editable}),
         field('Description', desc),
-        h('div', {class: 'form-row cols-3'}, field('Status', status), field('Priority', priority), field('Assigned to', assignee)),
+        h('div', {class: 'form-row cols-2'}, field('Status', status), field('Priority', priority)),
+        h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Assigned to'}), assignee.el),
         h('div', {class: 'form-row cols-3'}, field('Start', start), field('Due', due),
           (() => { const g = field('Key date (◆ on the bar)', keyDate); g.appendChild(keyHint); return g; })()),
         h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Milestone'}),
@@ -2238,7 +2570,11 @@
       // What a poll (or my own other write) changes while this dialog is
       // open. Never rebuild the fields; never overwrite silently.
       function sync() {
-        if (isNew || saving) return;
+        if (isNew) {            // a team made from this dialog's picker appears in it
+          if (!assignee.el.contains(document.activeElement)) assignee.redraw();
+          return;
+        }
+        if (saving) return;
         const t = PM.taskById(id);
         if (!t) { deleted = true; saveBtn.disabled = true; drawBanners(); return; }
         if (t.updated_at !== baseStamp) {
@@ -2253,6 +2589,10 @@
         }
         drawBanners();
         drawShow();
+        // Accepted-overlap marks on the dependency chips, and the people /
+        // teams on offer — unless someone is using those controls right now.
+        if (!depBox.contains(document.activeElement)) drawDeps();
+        if (!assignee.el.contains(document.activeElement)) assignee.redraw();
         if (crew) crew.refresh();
         if (thread) thread.sync();
       }
@@ -2687,7 +3027,7 @@
           box.appendChild(h('button', {type: 'button', class: 'pm-row', data: {fk: 'ov' + t.id}, onclick: () => PM.openTask(t.id)},
             t.is_milestone ? glyph('◆', 'Milestone', 'pm-glyph-ms') : null,
             h('span', {class: 'pm-row-main'}, h('span', {class: 'pm-row-title', text: t.title}),
-              t.assignee_id != null ? h('span', {class: 'pm-row-sub', style: 'display:block', text: PM.userName(t.assignee_id)}) : null),
+              PM.assignees(t).length ? h('span', {class: 'pm-row-sub', style: 'display:block', text: PM.assigneeText(t)}) : null),
             t.conflict ? glyph('⚠', 'Starts before a task it depends on finishes', 'pm-glyph-warn') : null,
             date ? h('span', {class: 'pm-row-date' + (isOverdue(t) ? ' is-over' : ''), text: PM.fmtDate(date)}) : null));
         });
@@ -3013,11 +3353,12 @@
 
       const filtered = () => !!(f.mine || f.overdue || f.conflicts || f.status || f.assignee);
       function matches(t) {
-        if (f.mine && t.assignee_id !== PM.me.id) return false;
+        if (f.mine && !isMine(t)) return false;
         if (f.overdue && !isOverdue(t)) return false;
         if (f.conflicts && !t.conflict) return false;
         if (f.status && t.status !== f.status) return false;
-        if (f.assignee === 'none' ? t.assignee_id != null : (f.assignee && String(t.assignee_id) !== f.assignee)) return false;
+        if (f.assignee === 'none' ? PM.assignees(t).length > 0
+            : (f.assignee && PM.assignees(t).map(String).indexOf(f.assignee) < 0)) return false;
         return true;
       }
 
@@ -3168,14 +3509,23 @@
         const multi = groups.length > 1 || groups[0].name;
         groups.forEach(g => {
           const sec = h('div', {class: 'pm-tgroup', role: 'group', 'aria-label': g.name || 'No group'});
-          if (multi) sec.appendChild(h('div', {class: 'pm-tgroup-head'}, h('span', {text: g.name || 'No group'}), h('span', {class: 'pm-count', text: String(g.tasks.length)})));
+          if (multi) {
+            const gc = PM.groupColor(g.name);
+            const dot = !gc ? null : PM.can.edit
+              ? h('button', {type: 'button', class: 'pm-gc-dot', title: 'Group colour', 'aria-label': 'Colour of the group ' + g.name,
+                             data: {fk: 'gc:' + g.name.length + ':' + g.tasks[0].id}, onclick: () => PM.editGroupColor(g.name)})
+              : h('span', {class: 'pm-gc-dot', 'aria-hidden': 'true'});
+            if (dot) dot.style.setProperty('--gc', gc);
+            sec.appendChild(h('div', {class: 'pm-tgroup-head'}, dot, h('span', {text: g.name || 'No group'}), h('span', {class: 'pm-count', text: String(g.tasks.length)})));
+          }
           (cmp ? g.tasks.slice().sort(cmp) : g.tasks).forEach(t => {
-            const who = t.assignee_id != null ? PM.userName(t.assignee_id) : '';
+            const who = PM.assigneeText(t);
+            const whoAll = PM.assignees(t).map(PM.userName).join(', ');
             const pr = PM.PRIORITY[t.priority] || PM.PRIORITY[1];
             sec.appendChild(h('div', {class: 'pm-trow' + (t.status === 'done' ? ' is-done' : ''), data: {id: t.id}},
               h('div', {class: 'pm-t-status'}, statusSelect(t)),
               h('div', {class: 'pm-t-main'}, h('button', {type: 'button', class: 'pm-t-title', data: {open: t.id, fk: 'tt' + t.id}, text: t.title}), marks(t)),
-              h('div', {class: 'pm-t-who', title: who, text: who}),
+              h('div', {class: 'pm-t-who', title: whoAll, text: who}),
               h('div', {class: 'pm-t-dates' + (isOverdue(t) ? ' is-over' : ''), title: datesOf(t), text: datesOf(t)}),
               h('div', {class: 'pm-pri ' + pr.cls, text: t.priority === 1 ? '' : pr.label}),
               h('div', {class: 'pm-t-menu'}, PM.can.edit ? menu('pm-task-row', {label: '⋯', title: 'Task actions', caret: false, data: {id: t.id, group: g.name}}) : null)));
@@ -3194,7 +3544,7 @@
           const colBody = h('div', {class: 'pm-col-body'});
           mine.forEach(t => {
             const pr = PM.PRIORITY[t.priority] || PM.PRIORITY[1];
-            const who = t.assignee_id != null ? PM.userName(t.assignee_id) : '';
+            const whoIds = PM.assignees(t);
             const movable = canSetStatus(t);
             colBody.appendChild(h('div', {class: 'pm-tcard', data: {id: t.id, open: t.id}},
               h('div', {class: 'pm-tcard-top'},
@@ -3204,7 +3554,7 @@
               h('div', {class: 'pm-tcard-foot'},
                 t.priority !== 1 ? h('span', {class: 'pm-pri ' + pr.cls, text: pr.label}) : null,
                 datesOf(t) ? h('span', {class: 'mono', title: datesOf(t), text: PM.fmtDate(t.due_date || t.start_date)}) : null,
-                marks(t), who ? avatar(who, true) : null)));
+                marks(t), whoIds.length ? avatarStack(whoIds) : null)));
           });
           if (!mine.length) colBody.appendChild(h('p', {class: 'pm-col-empty', text: filtered() ? 'Nothing matches' : 'Nothing here'}));
           const col = h('section', {class: 'pm-col ' + PM.STATUS[k].cls, 'aria-label': PM.STATUS[k].label, data: {status: k}},
@@ -3259,7 +3609,7 @@
         if (openMenu) { pending = true; afterMenu(openMenu); return; }
         pending = false;
         const all = PM.state.tasks;
-        tg.mine.lastChild.textContent = String(all.filter(t => t.assignee_id === PM.me.id && t.status !== 'done').length);
+        tg.mine.lastChild.textContent = String(all.filter(t => isMine(t) && t.status !== 'done').length);
         tg.overdue.lastChild.textContent = String(all.filter(isOverdue).length);
         tg.conflicts.lastChild.textContent = String(all.filter(t => t.conflict).length);
         // The assignee filter lists current members (+ "nobody"); keep the choice.
@@ -3345,7 +3695,8 @@
         }
         return items;
       });
-      regMenu('pm-tasks', () => PM.can.edit ? [{label: 'Deleted tasks…', onSelect: deletedDialog}] : []);
+      regMenu('pm-tasks', () => PM.can.edit ? [{label: 'Teams…', onSelect: () => PM.manageTeams()},
+                                               {label: 'Deleted tasks…', onSelect: deletedDialog}] : []);
 
       function deletedDialog() {
         const d = PM.dialog({title: 'Deleted tasks', wide: true, noDirtyGuard: true});
@@ -3561,17 +3912,26 @@
     // writes a second lunch, but a scheduler can add one in Overhead & Project
     // Crew and `hours` already nets it out — so it is shown whenever it is
     // there, or the times on screen would disagree with the total beside them.
-    function crewTimes(l) {
+    // forceTwo: draw the Lunch 2 slot even when this line has none, so the
+    // lines of a day where any line has one keep their columns aligned.
+    function crewTimes(l, forceTwo) {
       const t = v => v || '—';
       const span = (a, b) => (a || b) ? t(a) + '–' + t(b) : '—';
       const cell = (k, v) => h('span', null, h('span', {class: 'k', text: k}), h('span', {class: 'v', text: v}));
       const arrow = () => h('span', {class: 'pm-crew-arrow', 'aria-hidden': 'true', text: '→'});
-      const two = !!(l.break2_start || l.break2_end);
+      const two = !!(l.break2_start || l.break2_end || forceTwo);
+      // Two lunches: short labels (the words are in the title) so a shift
+      // still fits one row.
+      const lunch = (k, full, a, b) => {
+        const c = cell(k, span(a, b));
+        c.title = full + ' ' + span(a, b);
+        return c;
+      };
       const parts = [cell('In ', t(l.in_time)), arrow(),
-                     cell(two ? 'Lunch 1 ' : 'Lunch ', span(l.break_start, l.break_end))];
-      if (two) parts.push(arrow(), cell('Lunch 2 ', span(l.break2_start, l.break2_end)));
+                     two ? lunch('L1 ', 'Lunch 1', l.break_start, l.break_end) : cell('Lunch ', span(l.break_start, l.break_end))];
+      if (two) parts.push(arrow(), lunch('L2 ', 'Lunch 2', l.break2_start, l.break2_end));
       parts.push(arrow(), cell('Out ', t(l.out_time)));
-      return h('span', {class: 'pm-crew-times'}, ...parts);
+      return h('span', {class: 'pm-crew-times' + (two ? ' has-l2' : '')}, ...parts);
     }
     // Requested, or Scheduled — <tech>. Never colour alone: the words say it.
     function crewStatus(l) {
@@ -3625,6 +3985,24 @@
       if (!crewCanLines()) return;
       crewLineDialog(null, defaults || {});
     };
+    // Technicians for the picker, grouped "Qualified" (fully qualified for
+    // the chosen position) then "Others" — the show page's and Overhead's
+    // rule. Values are NAMES (requested_name stores the name). Archived
+    // technicians come from the server only while a line already names them.
+    function techOptions(positionId, exclude, keepName) {
+      const techs = (crewData && crewData.techs) || [];
+      const label = m => m.name + (m.archived ? ' (archived)' : '');
+      const skip = n => (exclude || []).some(x => x.toLowerCase() === n.toLowerCase());
+      const pick = techs.filter(m => !skip(m.name) && (!m.archived || (keepName && m.name === keepName)));
+      if (!positionId) return pick.map(m => ({value: m.name, label: label(m)}));
+      const q = pick.filter(m => (m.qualifications || []).indexOf(positionId) >= 0);
+      const o = pick.filter(m => (m.qualifications || []).indexOf(positionId) < 0);
+      const out = [];
+      if (q.length) out.push({group: 'Qualified', items: q.map(m => ({value: m.name, label: label(m)}))});
+      if (o.length) out.push({group: q.length ? 'Others' : 'Technicians', items: o.map(m => ({value: m.name, label: label(m)}))});
+      return out;
+    }
+
     function crewLineDialog(line, defaults) {
       if (!crewCanLines() || (line && line.is_scheduled)) return;
       const isNew = !line;
@@ -3632,21 +4010,26 @@
       const tlist = (data.tasks || []).slice();
       const v0 = line || {
         work_date: defaults.work_date || todayIso(), task_id: defaults.task_id == null ? null : +defaults.task_id,
-        position_id: null, in_time: '', break_start: '', break_end: '', out_time: '', requested_name: '', notes: ''};
+        position_id: null, in_time: '', break_start: '', break_end: '', break2_start: '', break2_end: '', out_time: '',
+        requested_name: '', notes: ''};
       // A task that was deleted reads as no task (the server does the same).
       const taskVal = v0.task_id != null && tlist.some(t => t.id === v0.task_id) ? v0.task_id : null;
       const B = {work_date: v0.work_date || '', task_id: taskVal,
                  position_id: v0.position_id == null ? null : +v0.position_id,
                  in_time: v0.in_time || '', break_start: v0.break_start || '', break_end: v0.break_end || '',
+                 break2_start: v0.break2_start || '', break2_end: v0.break2_end || '',
                  out_time: v0.out_time || '', requested_name: v0.requested_name || '', notes: v0.notes || ''};
       const d = PM.dialog({title: isNew ? 'Request crew' : 'Crew request', wide: true});
       const date = h('input', {type: 'date', class: 'field-input', required: true, value: B.work_date});
+      // New requests may run over several days (one set of lines per day).
+      const through = h('input', {type: 'date', class: 'field-input', value: isNew && defaults.through_date && defaults.through_date > B.work_date ? defaults.through_date : ''});
       const task = select([{value: '', label: 'General (no task)'}].concat(tlist.map(t => ({value: t.id, label: t.title}))), B.task_id);
       const posOpts = [{value: '', label: 'Any position'}].concat((data.positions || []).map(p => ({value: p.id, label: p.name})));
       if (B.position_id != null && !(data.positions || []).some(p => p.id === B.position_id)) {
         posOpts.push({value: B.position_id, label: line.position || '(removed position)'});
       }
       const pos = select(posOpts, B.position_id);
+      const posId = () => pos.value === '' ? null : +pos.value;
       const tm = k => {
         const i = h('input', {type: 'text', class: 'field-input pm-crew-time', maxLength: 8, autocomplete: 'off',
                               placeholder: 'HH:MM', inputmode: 'numeric', value: B[k]});
@@ -3658,25 +4041,115 @@
         });
         return i;
       };
-      const T = {in_time: tm('in_time'), break_start: tm('break_start'), break_end: tm('break_end'), out_time: tm('out_time')};
-      const TL = {in_time: 'In', break_start: 'Lunch start', break_end: 'Lunch end', out_time: 'Out'};
-      const who = h('input', {type: 'text', class: 'field-input', maxLength: 120, autocomplete: 'off', value: B.requested_name,
-                              placeholder: 'Optional — a technician you’d like'});
+      // In → Lunch 1 → Lunch 2 → Out, like every labor grid.
+      const T = {in_time: tm('in_time'), break_start: tm('break_start'), break_end: tm('break_end'),
+                 break2_start: tm('break2_start'), break2_end: tm('break2_end'), out_time: tm('out_time')};
+      const TL = {in_time: 'In', break_start: 'Lunch 1 start', break_end: 'Lunch 1 end',
+                  break2_start: 'Lunch 2 start', break2_end: 'Lunch 2 end', out_time: 'Out'};
       const notes = h('textarea', {class: 'field-input field-textarea', rows: 3, maxLength: 2000});
       notes.value = B.notes;
+
+      // Who: a NEW request picks any number of named technicians (one line
+      // each) plus a count; an existing line asks for one technician.
+      let named = [];
+      const qty = h('input', {type: 'number', class: 'field-input pm-crew-qty', min: 1, max: 50, step: 1, value: '1'});
+      const whoBox = h('div', {class: 'pm-chips pm-crew-who'});
+      const summary = h('p', {class: 'pm-note', 'aria-live': 'polite'});
+      let oneWho = null;                       // the edit dialog's select
+      function drawWho() {
+        if (!isNew) return;
+        clear(whoBox);
+        named.forEach(n => {
+          whoBox.appendChild(h('span', {class: 'pm-chip'}, h('span', {text: n}),
+            h('button', {type: 'button', class: 'pm-chip-x', text: '×', 'aria-label': 'Don’t ask for ' + n,
+                         onclick: () => { named = named.filter(x => x !== n); drawWho(); }})));
+        });
+        const opts = techOptions(posId(), named);
+        const add = select([{value: '', label: named.length ? 'Ask for someone else…' : 'Ask for a technician…'}].concat(opts), '',
+                           {'aria-label': 'Ask for a specific technician'});
+        add.style.width = 'auto';
+        add.style.maxWidth = '100%';
+        add.disabled = !opts.length;
+        add.addEventListener('change', () => {
+          if (!add.value) return;
+          named.push(add.value);
+          if ((parseInt(qty.value, 10) || 1) < named.length) qty.value = String(named.length);
+          drawWho();
+          const again = whoBox.querySelector('select');
+          if (again) again.focus();
+        });
+        whoBox.appendChild(add);
+        paintSummary();
+      }
+      function days() {
+        if (!date.value) return 0;
+        if (!through.value || through.value <= date.value) return 1;
+        return PM.diffDays(date.value, through.value) + 1;
+      }
+      function paintSummary() {
+        if (!isNew) return;
+        const n = Math.max(parseInt(qty.value, 10) || 1, named.length);
+        const dd = days();
+        const open = n - named.length;
+        let t = plural(n, 'technician') + (dd > 1 ? ' on each of ' + dd + ' days = ' + plural(n * dd, 'crew line') : '');
+        if (named.length) t += ' — ' + named.length + ' by name' + (open ? ', ' + open + ' open for the scheduler to fill' : '');
+        summary.textContent = t + '.';
+        summary.classList.toggle('is-over', n * dd > 100 || dd > 31);
+        if (n * dd > 100) summary.textContent += ' ⚠ At most 100 lines at a time.';
+        if (dd > 31) summary.textContent += ' ⚠ At most 31 days at a time.';
+      }
+      [qty, date, through].forEach(n => n.addEventListener('input', paintSummary));
+      pos.addEventListener('change', () => {
+        if (isNew) drawWho();
+        else if (oneWho) refillOne();
+      });
+      function refillOne() {
+        const cur = oneWho.value;
+        clear(oneWho);
+        const items = [{value: '', label: 'Anyone — the scheduler decides'}].concat(techOptions(posId(), [], cur));
+        // A name typed before 3.68.0 (or someone not in the list) stays as it is.
+        const known = (crewData.techs || []).some(m => m.name === cur);
+        if (cur && !known) items.push({value: cur, label: cur + ' (not in the technician list)'});
+        items.forEach(o => {
+          if (o.group) {
+            const g = h('optgroup', {label: o.group});
+            o.items.forEach(i => g.appendChild(h('option', {value: i.value, text: i.label})));
+            oneWho.appendChild(g);
+          } else oneWho.appendChild(h('option', {value: o.value, text: o.label}));
+        });
+        oneWho.value = cur;
+      }
+
+      const whoField = isNew
+        ? h('div', null,
+            h('div', {class: 'form-row cols-2 pm-crew-qtyrow'},
+              field('How many technicians', qty),
+              h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Ask for by name (optional)'}), whoBox)),
+            summary)
+        : (() => {
+            oneWho = h('select', {class: 'field-input', 'aria-label': 'Requested technician'});
+            oneWho.appendChild(h('option', {value: B.requested_name, text: B.requested_name || 'Anyone'}));
+            oneWho.value = B.requested_name;
+            refillOne();
+            return field('Requested technician', oneWho);
+          })();
       d.body.append(
-        h('div', {class: 'form-row cols-2'}, field('Date', date, {required: true}), field('Task', task)),
+        isNew
+          ? h('div', {class: 'form-row cols-3 pm-crew-daterow'}, field('Date', date, {required: true}),
+              field('Through (optional)', through, {hint: 'The same request on every day up to this one.'}), field('Task', task))
+          : h('div', {class: 'form-row cols-2'}, field('Date', date, {required: true}), field('Task', task)),
         field('Position', pos),
-        h('div', {class: 'form-row cols-4 pm-crew-timerow'}, Object.keys(T).map(k => field(TL[k], T[k]))),
-        field('Requested technician', who),
+        h('div', {class: 'pm-crew-timerow pm-crew-timerow6'}, Object.keys(T).map(k => field(TL[k], T[k]))),
+        whoField,
         field('Notes for the scheduler', notes),
-        h('p', {class: 'pm-note', text: 'The request goes to the scheduling team in Overhead & Project Crew. Once a technician is scheduled, only the scheduler can change it.'}));
+        h('p', {class: 'pm-note', text: 'Requests go to the scheduling team in Overhead & Project Crew. Each line is one technician for one shift; once a technician is scheduled, only the scheduler can change it.'}));
+      drawWho();
 
       // What the form holds now; null + a toast when a time can't be read.
       function values() {
         const v = {work_date: date.value || '', task_id: task.value === '' ? null : +task.value,
-                   position_id: pos.value === '' ? null : +pos.value,
-                   requested_name: who.value.trim(), notes: notes.value.trim()};
+                   position_id: posId(), notes: notes.value.trim()};
+        if (!isNew) v.requested_name = oneWho.value;
         for (const k of Object.keys(T)) {
           const t = typeof laborTimeHHMM === 'function' ? laborTimeHHMM(T[k].value) : T[k].value.trim();
           if (t == null) { PM.toast(TL[k] + ' isn’t a time — use HH:MM (e.g. 08:00 or 7pm).', true); T[k].focus(); return null; }
@@ -3692,8 +4165,15 @@
         if (!v) return;
         if (!v.work_date) { PM.toast('Pick a work date.', true); date.focus(); return; }
         let call;
-        if (isNew) call = PM.api('POST', '/crew', v);
-        else {
+        if (isNew) {
+          const n = parseInt(qty.value, 10);
+          if (!(n >= 1 && n <= 50)) { PM.toast('How many must be between 1 and 50.', true); qty.focus(); return; }
+          if (through.value && through.value < date.value) { PM.toast('The last day is before the first day.', true); through.focus(); return; }
+          v.quantity = Math.max(n, named.length);
+          v.requested_names = named.slice();
+          if (through.value && through.value > date.value) v.through_date = through.value;
+          call = PM.api('POST', '/crew', v);
+        } else {
           // PARTIAL: only what I changed — a field the scheduler (or another
           // member) changed meanwhile is never written back over.
           const ch = {};
@@ -3704,7 +4184,8 @@
         busy(save, call).then(resp => {
           d.close();
           crewWrote(resp);
-          if (!resp.unchanged) PM.toast(isNew ? '✓ Crew requested' : '✓ Saved');
+          const n = (resp.line_ids || []).length;
+          if (!resp.unchanged) PM.toast(isNew ? (n > 1 ? '✓ ' + n + ' crew lines requested' : '✓ Crew requested') : '✓ Saved');
         }, e => {
           if (e && (e.status === 409 || e.status === 404)) d.close();
           crewRefused(e);
@@ -3734,9 +4215,76 @@
       return d;
     }
 
-    /* ── Task dialog: the task's crew, read-only ─────────────────────────── */
-    // Returns {el, refresh(), stop()}. Drawn only once there is a bucket;
-    // editing happens on the Crew tab (one place for the form).
+    /* ── From a preset / copy a day ───────────────────────────────────────── */
+    // A labor day preset (Settings → Job Positions) applied on one date — the
+    // same presets the show page's Labor tab uses. Adds lines; never changes
+    // lines already there.
+    function crewPresetDialog(defaults) {
+      if (!crewCanLines()) return;
+      defaults = defaults || {};
+      const presets = crewData.presets || [];
+      if (!presets.length) { PM.toast('No labor presets yet — a scheduler makes them in Settings → Job Positions.', true); return; }
+      const d = PM.dialog({title: 'Request crew from a preset', wide: true, noDirtyGuard: true});
+      const pick = select(presets.map(p => ({value: p.id, label: p.name})), presets[0].id, {'aria-label': 'Preset'});
+      const date = h('input', {type: 'date', class: 'field-input', value: defaults.work_date || todayIso()});
+      const tlist = crewData.tasks || [];
+      const task = select([{value: '', label: 'General (no task)'}].concat(tlist.map(t => ({value: t.id, label: t.title}))),
+                          defaults.task_id && tlist.some(t => t.id === +defaults.task_id) ? +defaults.task_id : '');
+      const preview = h('ul', {class: 'pm-crew-tlist pm-crew-preview'});
+      const t = v => v || '—';
+      function paint() {
+        clear(preview);
+        const p = presets.find(x => x.id === +pick.value);
+        if (!p) return;
+        if (!p.rows.length) { preview.appendChild(h('li', null, h('span', {class: 'pm-note', text: 'This preset has no rows.'}))); return; }
+        p.rows.forEach(r => preview.appendChild(h('li', null,
+          h('span', {class: 'pm-crew-tl-pos', text: r.quantity + ' × ' + (r.position || 'Any position')}),
+          h('span', {class: 'pm-crew-times', text: 'In ' + t(r.in_time) + ' → Out ' + t(r.out_time)}))));
+      }
+      pick.addEventListener('change', paint);
+      paint();
+      d.body.append(field('Preset', pick), h('div', {class: 'form-row cols-2'}, field('Date', date), field('Task', task)), preview,
+                    h('p', {class: 'pm-note', text: 'Each row becomes that many open crew lines; the scheduler assigns who works them.'}));
+      const go = h('button', {type: 'button', class: 'btn btn-primary', text: 'Request'});
+      go.addEventListener('click', () => {
+        if (!crewCanLines()) return;
+        if (!date.value) { PM.toast('Pick a work date.', true); date.focus(); return; }
+        busy(go, PM.api('POST', '/crew/preset', {preset_id: +pick.value, work_date: date.value,
+                                                 task_id: task.value === '' ? null : +task.value})).then(resp => {
+          d.close();
+          crewWrote(resp);
+          PM.toast('✓ ' + plural((resp.line_ids || []).length, 'crew line') + ' requested');
+        }, crewRefused);
+      });
+      d.footer.append(h('button', {type: 'button', class: 'btn btn-ghost', text: 'Cancel', onclick: () => d.close()}), go);
+    }
+    // Every line of one day → new requests on another day (no technician:
+    // the scheduler assigns the copies).
+    function crewCopyDayDialog(fromDate) {
+      if (!crewCanLines()) return;
+      const n = (crewData.lines || []).filter(l => l.work_date === fromDate).length;
+      const d = PM.dialog({title: 'Copy a day’s crew', noDirtyGuard: true});
+      const to = h('input', {type: 'date', class: 'field-input', value: PM.addDays(fromDate, 1)});
+      d.body.append(h('p', {class: 'pm-desc', text: 'Copies ' + plural(n, 'crew line') + ' from ' + crewDay(fromDate) +
+                              ' — same positions, times, tasks, requested technicians and notes — as new requests.'}),
+                    field('Copy to', to));
+      const go = h('button', {type: 'button', class: 'btn btn-primary', text: 'Copy'});
+      go.addEventListener('click', () => {
+        if (!to.value) { PM.toast('Pick a day.', true); to.focus(); return; }
+        busy(go, PM.api('POST', '/crew/copy-day', {from_date: fromDate, to_date: to.value})).then(resp => {
+          d.close();
+          crewWrote(resp);
+          PM.toast('✓ ' + plural((resp.line_ids || []).length, 'crew line') + ' copied to ' + crewDay(to.value));
+        }, crewRefused);
+      });
+      d.footer.append(h('button', {type: 'button', class: 'btn btn-ghost', text: 'Cancel', onclick: () => d.close()}), go);
+    }
+
+    /* ── Task dialog: the task's crew ──────────────────────────────────── */
+    // Returns {el, refresh(), stop()}. Drawn only once there is a bucket.
+    // Editors request crew for THIS task right here (the task's dates fill
+    // the request: first day = start, through = due) and edit its open lines;
+    // the Crew tab stays the place to see every day.
     function taskCrewList(taskId, d) {
       const box = h('div', {class: 'pm-crew-task', hidden: true});
       let failed = false;
@@ -3745,7 +4293,20 @@
         if (failed || !crewData || !crewData.bucket) { box.hidden = true; return; }
         const lines = (crewData.lines || []).filter(l => l.task_id === taskId);
         box.hidden = false;
+        const t = PM.taskById(taskId);
+        const reqDefaults = () => {
+          const cur = PM.taskById(taskId) || t || {};
+          const first = cur.start_date || cur.due_date || todayIso();
+          return {task_id: taskId, work_date: first,
+                  through_date: (cur.due_date && cur.due_date > first) ? cur.due_date : ''};
+        };
         const head = h('div', {class: 'pm-crew-task-head'}, h('span', {class: 'pm-section-label', text: 'Crew'}),
+          crewCanLines() ? h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: '+ Request crew', data: {fk: 'crewreq'},
+                                        title: 'Ask the scheduling team for crew on this task',
+                                        onclick: () => PM.newCrewLine(reqDefaults())}) : null,
+          crewCanLines() && (crewData.presets || []).length
+            ? h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: 'From a preset…', data: {fk: 'crewpre'},
+                           onclick: () => crewPresetDialog(reqDefaults())}) : null,
           h('button', {type: 'button', class: 'pm-link-btn', text: 'Open the Crew tab', data: {fk: 'crewtab'}, onclick: () => {
             d.ask().then(closed => { if (closed) PM.setTab('crew'); });
           }}));
@@ -3756,7 +4317,11 @@
           h('span', {class: 'pm-crew-tl-day', text: crewDay(l.work_date)}),
           h('span', {class: 'pm-crew-tl-pos', text: l.position || 'Any position'}),
           crewTimes(l), crewStatus(l),
-          h('span', {class: 'pm-crew-tl-h', text: fmtHours(l.hours)}))));
+          !l.is_scheduled && l.requested_name ? h('span', {class: 'pm-note', text: 'Asked for ' + l.requested_name}) : null,
+          h('span', {class: 'pm-crew-tl-h', text: fmtHours(l.hours)}),
+          crewCanLines() && !l.is_scheduled
+            ? h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: 'Edit', data: {fk: 'tce' + l.id},
+                           'aria-label': 'Edit this crew request', onclick: () => crewLineDialog(l)}) : null)));
         box.appendChild(list);
       }
       crewSubs.add(draw);
@@ -3860,7 +4425,7 @@
             useBox));
       }
 
-      function lineRow(l) {
+      function lineRow(l, forceTwo) {
         const editable = crewCanLines() && !l.is_scheduled;
         const dollars = !!crewData.can_dollars;
         const title = crewTaskTitle(l);
@@ -3887,7 +4452,7 @@
         }
         return h('li', {class: 'pm-crew-line' + (l.is_scheduled ? ' is-sched' : '') + (target === l.id ? ' is-target' : ''),
                         id: 'pm-crew-line-' + l.id},
-          what, crewTimes(l), crewStatus(l), hours, money,
+          what, crewTimes(l, forceTwo), crewStatus(l), hours, money,
           h('div', {class: 'pm-crew-act'}, act),
           sub.length ? h('p', {class: 'pm-crew-sub', text: sub.join(' · ')}) : null);
       }
@@ -3922,7 +4487,11 @@
             h('div', {class: 'pm-crew-bucket'},
               h('span', {class: 'pm-section-label', text: 'Crew bucket'}),
               h('span', {class: 'n', text: b.name, title: 'The name scheduling staff see in Overhead & Project Crew'})),
-            crewCanLines() ? h('div', {class: 'pm-toolbar-right'}, addBtn) : null));
+            crewCanLines() ? h('div', {class: 'pm-toolbar-right'},
+              (data.presets || []).length ? h('button', {type: 'button', class: 'btn btn-ghost btn-sm', text: 'From a preset…', data: {fk: 'preset'},
+                                                         title: 'Request a labor day preset’s crew on one date',
+                                                         onclick: () => crewPresetDialog()}) : null,
+              addBtn) : null));
           if (b.archived) {
             head.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'status'},
               h('span', {text: 'The crew bucket is archived in Overhead & Project Crew, so no new crew can be requested. Ask a scheduler to restore it.'})));
@@ -3948,12 +4517,16 @@
           crewDays(lines).forEach(day => {
             const hrs = day.lines.reduce((s, l) => s + (l.hours || 0), 0);
             const list = h('ul', {class: 'pm-crew-lines' + (data.can_dollars ? ' has-money' : ''), 'aria-label': crewDay(day.date)});
-            day.lines.forEach(l => list.appendChild(lineRow(l)));
+            const two = day.lines.some(l => l.break2_start || l.break2_end);
+            day.lines.forEach(l => list.appendChild(lineRow(l, two)));
             body.appendChild(h('div', {class: 'form-section pm-crew-day'},
               h('div', {class: 'form-section-header'},
                 h('span', null, crewDay(day.date), h('span', {class: 'pm-count', text: String(day.lines.length)})),
                 h('span', {class: 'pm-h-actions'},
                   h('span', {class: 'pm-crew-dayh', text: fmtHours(hrs)}),
+                  crewCanLines() && day.date ? h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: 'Copy to…', data: {fk: 'cp' + day.date},
+                                                'aria-label': 'Copy the crew of ' + crewDay(day.date) + ' to another day',
+                                                onclick: () => crewCopyDayDialog(day.date)}) : null,
                   crewCanLines() ? h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: '+ Add', data: {fk: 'ad' + day.date},
                                                 'aria-label': 'Request crew on ' + crewDay(day.date),
                                                 onclick: () => PM.newCrewLine({work_date: day.date})}) : null)),
@@ -4066,14 +4639,29 @@
     /* ═══ Tab: Discussion — the project-wide feed ══════════════════════════ */
     PM.registerTab('discussion', (function () {
       let pane = null, feed = null, couldComment = null;
+      // Chat only by default (3.67.0): the project's activity (task edits,
+      // files, dates…) is one toggle away and remembered per browser.
       function build(focusComment) {
-        feed = makeFeed({focusComment});
+        const withAct = showActivity();
+        feed = makeFeed({focusComment, activity: withAct});
         couldComment = PM.can.comment;
+        const tog = h('button', {type: 'button', class: 'pm-toggle', 'aria-pressed': withAct ? 'true' : 'false',
+                                 title: 'Also list what happened in the project — tasks, dates, files', text: 'Show activity'});
+        tog.addEventListener('click', () => {
+          if (feed.hasDraft()) { PM.toast('Post or clear your comment first.', true); return; }
+          setShowActivity(!showActivity());
+          build(null);
+          renderHeader();               // the tab's badge counts what is shown
+          const again = pane.querySelector('.pm-discussion-bar .pm-toggle');
+          if (again) again.focus();
+        });
         // The composer goes ABOVE the list. A task thread reads oldest-first,
         // so its composer belongs at the end — but the feed is newest-first,
         // and leaving it there put it below every row in the project: on a
         // real project you scrolled past a hundred entries to say anything.
-        clear(pane).appendChild(h('div', {class: 'form-section pm-discussion'},
+        clear(pane).appendChild(h('div', {class: 'form-section pm-discussion' + (withAct ? '' : ' is-chat')},
+          h('div', {class: 'pm-toolbar pm-discussion-bar'}, h('span', {class: 'pm-note', text: withAct ? 'Comments and project activity, newest first' : 'Comments, newest first'}),
+            h('div', {class: 'pm-toolbar-right'}, tog)),
           feed.composer ? h('div', {class: 'pm-composer-wrap is-top'}, feed.composer) : null,
           h('div', {class: 'form-section-body'}, feed.el)));
         feed.load();
@@ -4127,7 +4715,9 @@
               h('div', {class: 'form-row cols-3'}, field('Status', f.status), field('Starts', f.start_date), field('Ends', f.end_date)),
               h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Colour'}), col.el),
               h('div', {class: 'form-actions', style: 'justify-content:flex-start;margin-top:0'}, saveBtn))),
-          h('div', {class: 'form-section'}, h('div', {class: 'form-section-header'}, h('span', {text: 'People'})),
+          h('div', {class: 'form-section'}, h('div', {class: 'form-section-header'}, h('span', {text: 'People'}),
+              h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Teams…', title: 'Groups of people you can put on a task at once',
+                           onclick: () => { if (!PM.me.archived) PM.manageTeams(); }})),
             membersBox, addBox),
           h('div', {class: 'form-section'}, h('div', {class: 'form-section-header'}, h('span', {text: 'Sharing'})),
             h('div', {class: 'form-section-body'},

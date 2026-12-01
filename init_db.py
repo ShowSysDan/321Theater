@@ -2225,12 +2225,60 @@ CREATE INDEX IF NOT EXISTS idx_pm_tasks_show ON pm_tasks(show_id);
 
 -- task_id depends on depends_on_id (finish-to-start). Both tasks are always
 -- in the same project (checked on write).
+-- overlap_days (3.67.0): an ACCEPTED overlap. The dependent may begin up to
+-- this many days earlier than the rule allows (an install's last day shared
+-- with the training that needs it) without being a conflict; overlap_note
+-- is the person's justification, overlap_by / overlap_name / overlap_at who
+-- accepted it and when. 0 = the plain rule. An overlap that grows past the
+-- accepted days is a conflict again.
 CREATE TABLE IF NOT EXISTS pm_task_deps (
     task_id       INTEGER NOT NULL REFERENCES pm_tasks(id) ON DELETE CASCADE,
     depends_on_id INTEGER NOT NULL REFERENCES pm_tasks(id) ON DELETE CASCADE,
+    overlap_days  INTEGER NOT NULL DEFAULT 0,
+    overlap_note  TEXT DEFAULT '',
+    overlap_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    overlap_name  TEXT DEFAULT '',
+    overlap_at    TIMESTAMP,
     PRIMARY KEY (task_id, depends_on_id)
 );
 CREATE INDEX IF NOT EXISTS idx_pm_task_deps_depends ON pm_task_deps(depends_on_id);
+
+-- The people a task is assigned to (3.67.0 - was the single
+-- pm_tasks.assignee_id, which is still kept = the first of these for older
+-- readers). position = the order they were added. Rows die with the task,
+-- the project or the account; a member who LEAVES keeps their rows (the page
+-- says "(not on project)"), as the single assignee did.
+CREATE TABLE IF NOT EXISTS pm_task_assignees (
+    task_id    INTEGER NOT NULL REFERENCES pm_tasks(id) ON DELETE CASCADE,
+    project_id INTEGER NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    position   INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (task_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pm_task_assignees_user ON pm_task_assignees(user_id);
+CREATE INDEX IF NOT EXISTS idx_pm_task_assignees_project ON pm_task_assignees(project_id);
+
+-- Teams (3.67.0): a named set of a project's members, so several people can
+-- be put on a task at once. A shortcut only: assigning a team adds its
+-- members as individual assignees (pm_task_assignees); changing the team
+-- later does not touch tasks already assigned. Members only — someone
+-- removed from the project leaves its teams.
+CREATE TABLE IF NOT EXISTS pm_teams (
+    id         SERIAL PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
+    name       TEXT NOT NULL,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_pm_teams_project ON pm_teams(project_id);
+
+CREATE TABLE IF NOT EXISTS pm_team_members (
+    team_id    INTEGER NOT NULL REFERENCES pm_teams(id) ON DELETE CASCADE,
+    project_id INTEGER NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    PRIMARY KEY (team_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pm_team_members_user ON pm_team_members(user_id);
 
 -- One row per due / overdue alert already sent (kind + ref = the due date
 -- it was sent for). The hourly job claims with INSERT .. ON CONFLICT DO
@@ -2630,6 +2678,13 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'WHERE pm_project_id IS NOT NULL',
         f'ALTER TABLE "{app_schema}".overhead_labor_groups ADD COLUMN IF NOT EXISTS pm_task_id INTEGER',
         f'CREATE INDEX IF NOT EXISTS idx_oh_groups_pm_task ON "{app_schema}".overhead_labor_groups(pm_task_id)',
+        # Projects (3.67.0): an accepted overlap on a dependency.
+        f'ALTER TABLE "{app_schema}".pm_task_deps ADD COLUMN IF NOT EXISTS overlap_days INTEGER NOT NULL DEFAULT 0',
+        f"ALTER TABLE \"{app_schema}\".pm_task_deps ADD COLUMN IF NOT EXISTS overlap_note TEXT DEFAULT ''",
+        f'ALTER TABLE "{app_schema}".pm_task_deps ADD COLUMN IF NOT EXISTS overlap_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
+        f"ALTER TABLE \"{app_schema}\".pm_task_deps ADD COLUMN IF NOT EXISTS overlap_name TEXT DEFAULT ''",
+        f'ALTER TABLE "{app_schema}".pm_task_deps ADD COLUMN IF NOT EXISTS overlap_at TIMESTAMP',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_by INTEGER',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_at TIMESTAMP',
         f"ALTER TABLE \"{app_schema}\".shows ADD COLUMN IF NOT EXISTS performance_company TEXT DEFAULT ''",
@@ -3022,6 +3077,12 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
     # show_comments.author_name / crew_members.is_archived.
     comment_author_is_new = ((app_schema, 'show_comments') in cat['tables']
                              and (app_schema, 'show_comments', 'author_name') not in cat['cols'])
+    # 3.67.0: tasks become multi-assignee (pm_task_assignees, created by
+    # PG_SCHEMA). Copy each task's single assignee_id into it ONCE, in the
+    # transaction that first adds pm_task_deps.overlap_days (same release),
+    # so a fresh install (column already there) and later starts never re-run it.
+    pm_assignees_is_new = ((app_schema, 'pm_task_deps') in cat['tables']
+                           and (app_schema, 'pm_task_deps', 'overlap_days') not in cat['cols'])
     crew_archive_is_new = ((app_schema, 'crew_members') in cat['tables']
                            and (app_schema, 'crew_members', 'is_archived') not in cat['cols'])
     n = 0
@@ -3201,6 +3262,13 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
     _backfill('piano tuning sent→scheduled', f"""
         UPDATE "{app_schema}".piano_tunings SET status = 'scheduled'
         WHERE status = 'sent'""")
+
+    if pm_assignees_is_new:
+        _backfill('project task assignees', f"""
+            INSERT INTO "{app_schema}".pm_task_assignees (task_id, project_id, user_id, position)
+            SELECT t.id, t.project_id, t.assignee_id, 0 FROM "{app_schema}".pm_tasks t
+             WHERE t.assignee_id IS NOT NULL
+            ON CONFLICT DO NOTHING""")
 
     # 3.25.0: a show comment outlives its author's account. Name every
     # existing comment once, then swap the user FK from CASCADE (deleting a

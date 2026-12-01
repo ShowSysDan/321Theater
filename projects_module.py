@@ -77,6 +77,12 @@ lock and never write (hover prefetch, polls).
 Multi-user: no websockets (the app has none). Open pages poll
 `GET /api/projects/<pid>/rev` and refetch the state bundle when it moved.
 
+Several people per task (3.67.0): pm_task_assignees is the list (bundle
+`assignee_ids`); pm_tasks.assignee_id is only kept = the first of them for
+older readers. Teams (pm_teams) are a shortcut that copies members onto a
+task. A dependency may carry an ACCEPTED overlap (pm_task_deps.overlap_days
++ a required reason): within it the dependent is not in conflict.
+
 Dependencies are finish-to-start in calendar days (§ "Scheduling" below).
 A save may leave a dependent starting too early — that is REPORTED
 (`conflict` on the task, a notification) and never auto-fixed: dates move
@@ -129,7 +135,8 @@ _TASK_STATUS_LABEL = {'todo': 'To do', 'doing': 'In progress', 'blocked': 'Block
 LIMITS = types.MappingProxyType({
     'tasks': 2000, 'contacts': 500, 'budget_lines': 1000, 'sources_per_line': 20,
     'files': 2000, 'notes': 500, 'members': 100, 'depends_on': 50, 'owned_projects': 200,
-    'markers': 500, 'shows': 500, 'link_shows': 50,
+    'markers': 500, 'shows': 500, 'link_shows': 50, 'assignees': 50, 'teams': 100,
+    'crew_lines': 3000,
 })
 # Text caps (characters). Over the cap is a 400 '<Field> is too long.'.
 CAPS = types.MappingProxyType({
@@ -926,6 +933,19 @@ def _members_out(db, pid):
                 (pid,)).fetchall()]
 
 
+def _teams_out(db, pid):
+    """[{id, name, member_ids}] by name — the project's teams."""
+    teams = [{'id': r['id'], 'name': r['name'], 'member_ids': []} for r in db.execute(
+        'SELECT id, name FROM pm_teams WHERE project_id = %s ORDER BY LOWER(name), id', (pid,)).fetchall()]
+    at = {t['id']: t for t in teams}
+    for r in db.execute(
+            f"""SELECT tm.team_id, tm.user_id FROM pm_team_members tm JOIN users u ON u.id = tm.user_id
+                 WHERE tm.project_id = %s ORDER BY LOWER({_NAME_SQL}), u.id""", (pid,)).fetchall():
+        if r['team_id'] in at:
+            at[r['team_id']]['member_ids'].append(r['user_id'])
+    return teams
+
+
 def _first_in_line(db, pid):
     """Who may claim an ownerless project: the ONE member first in line —
     editors before viewers, then longest on the project — skipping anyone
@@ -1004,23 +1024,42 @@ def _s3_cleanup(keys, pid):
 # else 1 (work starts the day AFTER its dependency finishes; a milestone
 # may fall on the finish day). A live, not-done task T is IN CONFLICT with
 # a live, not-done dependency D when both have dates and
-# T.begin < D.finish + gap. Computed here, never stored.
+# T.begin < D.finish + gap − allowed, where `allowed` is the overlap someone
+# ACCEPTED on that one edge (pm_task_deps.overlap_days, 3.67.0 — an install
+# whose last day the training may share). Computed here, never stored. An
+# edge whose overlap is in use but within what was accepted is reported as
+# `overlap_ok` (drawn and explained, never a conflict); one that overlaps
+# further than accepted is a conflict again.
+
+
+class _Deps(dict):
+    """{task_id: {depends_on_id, …}} plus `.allow` = {(task_id,
+    depends_on_id): accepted overlap days} for the edges that have one."""
+    allow = None
+
 
 def _sched(db, pid):
     """(tasks, deps) for one project: every task row's scheduling columns
-    (soft-deleted ones too — the loop check needs their edges) and
-    {task_id: {depends_on_id, …}}."""
-    tasks = {r['id']: r for r in db.execute(
+    (soft-deleted ones too — the loop check needs their edges) with its
+    `assignees` (user ids, in assign order), and a _Deps."""
+    tasks = {r['id']: dict(r, assignees=[]) for r in db.execute(
         """SELECT id, title, status, start_date, due_date, is_milestone, sort_order,
                   show_id, assignee_id, (deleted_at IS NOT NULL) AS gone
              FROM pm_tasks WHERE project_id = %s""", (pid,)).fetchall()}
-    deps = {}
+    for r in db.execute('SELECT task_id, user_id FROM pm_task_assignees WHERE project_id = %s '
+                        'ORDER BY task_id, position, user_id', (pid,)).fetchall():
+        if r['task_id'] in tasks:
+            tasks[r['task_id']]['assignees'].append(r['user_id'])
+    deps = _Deps()
+    deps.allow = {}
     for r in db.execute(
-            """SELECT d.task_id, d.depends_on_id FROM pm_task_deps d
+            """SELECT d.task_id, d.depends_on_id, d.overlap_days FROM pm_task_deps d
                  JOIN pm_tasks t ON t.id = d.task_id AND t.project_id = %s
                  JOIN pm_tasks x ON x.id = d.depends_on_id AND x.project_id = %s""",
             (pid, pid)).fetchall():
         deps.setdefault(r['task_id'], set()).add(r['depends_on_id'])
+        if r['overlap_days']:
+            deps.allow[(r['task_id'], r['depends_on_id'])] = r['overlap_days']
     return tasks, deps
 
 
@@ -1041,20 +1080,43 @@ def _gap(t):
     return timedelta(days=0 if t['is_milestone'] else 1)
 
 
-def _conflicts(tasks, deps):
-    """{task_id: [ids of the dependencies it starts too early for]}."""
-    out = {}
+def _allowed(deps, tid, did):
+    """The accepted overlap on tid → did, in days (0 = none)."""
+    return (getattr(deps, 'allow', None) or {}).get((tid, did), 0)
+
+
+def _edges(tasks, deps):
+    """Yield (tid, did, overlap_days_in_use, allowed) for every counting,
+    dated edge whose dependent begins before the plain rule allows."""
     for tid, ds in deps.items():
         t = tasks.get(tid)
         if not t or not _counts(t) or _begin(t) is None:
             continue
-        bad = []
         for d in ds:
             x = tasks.get(d)
-            if x and _counts(x) and _finish(x) is not None and _begin(t) < _finish(x) + _gap(t):
-                bad.append(d)
-        if bad:
-            out[tid] = sorted(bad)
+            if x and _counts(x) and _finish(x) is not None:
+                early = (_finish(x) + _gap(t) - _begin(t)).days
+                if early > 0:
+                    yield tid, d, early, _allowed(deps, tid, d)
+
+
+def _conflicts(tasks, deps):
+    """{task_id: [ids of the dependencies it starts too early for]} — an
+    accepted overlap that still covers the early start is not one."""
+    out = {}
+    for tid, d, early, ok in _edges(tasks, deps):
+        if early > ok:
+            out.setdefault(tid, []).append(d)
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def _overlaps_ok(tasks, deps):
+    """{task_id: {depends_on_id: days}} — edges that overlap, but by no
+    more than someone accepted."""
+    out = {}
+    for tid, d, early, ok in _edges(tasks, deps):
+        if early <= ok:
+            out.setdefault(tid, {})[d] = early
     return out
 
 
@@ -1079,8 +1141,9 @@ def _shift_plan(tasks, deps, x):
     S = {x} ∪ its transitive dependents, keeping only tasks that can move
     (live, not done, dated). In topological order each moves LATER by the
     fewest whole days (never earlier) that puts its begin at or after
-    max(dependency finish + gap) over all its counting, dated dependencies —
-    using the already-shifted dates of those in S — keeping its length. So
+    max(dependency finish + gap − accepted overlap) over all its counting,
+    dated dependencies — using the already-shifted dates of those in S —
+    keeping its length. So
     when x itself starts too early, x moves first and the rest follow.
     Returns [{id, title, old_start, old_due, new_start, new_due,
     is_milestone, show_id}] for tasks whose dates change."""
@@ -1138,7 +1201,7 @@ def _shift_plan(tasks, deps, x):
                 fin = new_finish.get(d, _finish(dep))
                 if fin is None:
                     continue
-                cand = fin + _gap(t)
+                cand = fin + _gap(t) - timedelta(days=_allowed(deps, tid, d))
                 need = cand if need is None or cand > need else need
             delta = max(0, (need - _begin(t)).days) if need is not None else 0
             step = timedelta(days=delta)
@@ -1179,6 +1242,17 @@ def _tasks_out(db, pid, ids=None, sched=None):
         return []
     tasks, deps = sched or _sched(db, pid)
     conf = _conflicts(tasks, deps)
+    ok_now = _overlaps_ok(tasks, deps)
+    accepted = {}
+    if getattr(deps, 'allow', None):
+        for r in db.execute(
+                """SELECT d.task_id, d.depends_on_id, d.overlap_days, d.overlap_note, d.overlap_name,
+                          d.overlap_at::timestamptz AS at
+                     FROM pm_task_deps d JOIN pm_tasks t ON t.id = d.task_id AND t.project_id = %s
+                    WHERE d.overlap_days > 0""", (pid,)).fetchall():
+            accepted.setdefault(r['task_id'], {})[str(r['depends_on_id'])] = {
+                'days': r['overlap_days'], 'note': r['overlap_note'] or '',
+                'by': r['overlap_name'] or '', 'at': ts(r['at'])}
     sql = f'SELECT {_TASK_COLS} FROM pm_tasks t WHERE t.project_id = %s AND t.deleted_at IS NULL'
     args = [pid]
     if ids is not None:
@@ -1187,9 +1261,14 @@ def _tasks_out(db, pid, ids=None, sched=None):
     out = []
     for r in db.execute(sql + ' ORDER BY t.sort_order, t.id', args).fetchall():
         tid = r['id']
+        who = tasks[tid]['assignees'] if tid in tasks else []
+        live_deps = {d for d in deps.get(tid, ()) if d in tasks and not tasks[d]['gone']}
         out.append({
             'id': tid, 'title': r['title'], 'description': r['description'] or '',
-            'status': r['status'], 'priority': r['priority'], 'assignee_id': r['assignee_id'],
+            'status': r['status'], 'priority': r['priority'],
+            # assignee_ids is the truth (3.67.0); assignee_id = the first of
+            # them, for pages loaded before it.
+            'assignee_ids': list(who), 'assignee_id': who[0] if who else None,
             'group_name': r['group_name'] or '',
             'start_date': iso(r['start_date']), 'due_date': iso(r['due_date']),
             'is_milestone': bool(r['is_milestone']), 'milestone_date': iso(r['milestone_date']),
@@ -1199,6 +1278,11 @@ def _tasks_out(db, pid, ids=None, sched=None):
                                  if d in tasks and not tasks[d]['gone']),
             'comment_count': r['comment_count'],
             'conflict': tid in conf, 'conflict_with': conf.get(tid, []),
+            # {dep id (str): {days, note, by, at}} — overlaps someone accepted
+            # on this task's dependencies, and {dep id: days} of those that
+            # are in use right now (overlapping, but within what was accepted).
+            'dep_overlaps': {k: v for k, v in accepted.get(tid, {}).items() if int(k) in live_deps},
+            'overlap_ok': {str(k): v for k, v in ok_now.get(tid, {}).items()},
             'completed_at': ts(r['completed_at']), 'created_at': ts(r['created_at']),
             'updated_at': ts(r['updated_at']), 'updated_name': r['updated_name'] or ''})
     return out
@@ -1234,7 +1318,7 @@ def _after_task_write(db, c, before, saved=()):
         new.append({'task_id': tid, 'with': fresh})
         if owner is None:
             owner = _owner_id(db, pid) or 0
-        notify(db, pid, [tasks[tid]['assignee_id'], owner], 'conflict',
+        notify(db, pid, list(tasks[tid]['assignees']) + [owner], 'conflict',
                _link(pid, 'tasks', task=tid), f'dep:{tid}', actor_id=c['uid'],
                subject=tasks[tid]['title'])
     for tid in before:
@@ -1258,7 +1342,8 @@ def _assign_unseen(db, pid, user_id):
         """SELECT t.id, t.title FROM pm_task_alerts a
              JOIN pm_tasks t ON t.id = a.task_id
             WHERE a.kind = 'assign' AND a.ref = %s AND t.project_id = %s
-              AND t.assignee_id = %s AND t.deleted_at IS NULL AND t.status <> 'done'
+              AND EXISTS (SELECT 1 FROM pm_task_assignees ta WHERE ta.task_id = t.id AND ta.user_id = %s)
+              AND t.deleted_at IS NULL AND t.status <> 'done'
               AND a.created_at > COALESCE(
                     (SELECT MAX(n.read_at) FROM notifications n
                       WHERE n.kind = 'project' AND n.user_id = %s AND n.field_key = %s
@@ -1303,6 +1388,44 @@ def _notify_assignee(db, c, tid, title, assignee_id):
         _assign_notice(db, c['pid'], assignee_id, actor_id=c['uid'], task={'id': tid, 'title': title})
 
 
+def task_assignees(db, pid, tid):
+    """The user ids a task is assigned to, in assign order."""
+    return [r['user_id'] for r in db.execute(
+        'SELECT user_id FROM pm_task_assignees WHERE task_id = %s AND project_id = %s '
+        'ORDER BY position, user_id', (tid, pid)).fetchall()]
+
+
+def _set_assignees(db, pid, tid, ids):
+    """Make `ids` (ordered, validated) the task's assignees. People already
+    on it keep their place; new ones go after them in the order given.
+    pm_tasks.assignee_id follows as the first one (older readers).
+    Returns (added, removed) — lists of user ids. Caller notifies."""
+    cur = task_assignees(db, pid, tid)
+    removed = [u for u in cur if u not in ids]
+    added = [u for u in ids if u not in cur]
+    if removed:
+        db.execute('DELETE FROM pm_task_assignees WHERE task_id = %s AND project_id = %s '
+                   'AND user_id = ANY(%s::int[])', (tid, pid, removed))
+    if added:
+        top = db.execute('SELECT COALESCE(MAX(position), -1) AS n FROM pm_task_assignees '
+                         'WHERE task_id = %s', (tid,)).fetchone()['n']
+        for n, u in enumerate(added, start=top + 1):
+            db.execute('INSERT INTO pm_task_assignees (task_id, project_id, user_id, position) '
+                       'VALUES (%s, %s, %s, %s) ON CONFLICT DO NOTHING', (tid, pid, u, n))
+    first = ([u for u in cur if u in ids] + added)[:1]
+    db.execute('UPDATE pm_tasks SET assignee_id = %s WHERE id = %s AND project_id = %s',
+               (first[0] if first else None, tid, pid))
+    return added, removed
+
+
+def _names(db, uids):
+    """'A', 'A and B', 'A, B and C', 'A, B and 3 others' — for activity."""
+    names = [user_name(db, u) or 'a former user' for u in uids]
+    if len(names) > 3:
+        names = names[:2] + [f'{len(names) - 2} others']
+    return names[0] if len(names) == 1 else ', '.join(names[:-1]) + ' and ' + names[-1]
+
+
 def _unassign(db, pid, tid, user_id):
     """user_id is no longer the assignee of tid: forget the marker and
     recount their notice (the legacy per-task key goes too)."""
@@ -1342,14 +1465,34 @@ def _task_fields(db, c, body, cur=None):
     # A whole-day Milestone has no span to mark: turning it on clears the key date.
     if out.get('is_milestone'):
         out['milestone_date'] = None
-    if 'assignee_id' in body:
-        a = body['assignee_id']
-        if a is not None:
-            a = to_int(a, 'Assignee')
-            if not db.execute('SELECT 1 FROM pm_members WHERE project_id = %s AND user_id = %s',
-                              (pid, a)).fetchone():
+    # People: `assignee_ids` (a list, 3.67.0) — or the single `assignee_id`
+    # a page loaded before it sends. Returned as out['assignee_ids'] (NOT a
+    # pm_tasks column: the caller writes it with _set_assignees). Someone
+    # added must be on the project; someone already assigned may stay after
+    # leaving it (a Save never refuses what it did not change).
+    if 'assignee_ids' in body or 'assignee_id' in body:
+        raw = body['assignee_ids'] if 'assignee_ids' in body else (
+            [] if body['assignee_id'] is None else [body['assignee_id']])
+        if raw is None:
+            raw = []
+        if not isinstance(raw, list):
+            raise Refuse(400, 'Assigned to is not valid.')
+        if len(raw) > LIMITS['assignees']:
+            raise Refuse(400, f"A task can have at most {LIMITS['assignees']} people.")
+        ids = []
+        for v in raw:
+            v = to_int(v, 'Assignee')
+            if v not in ids:
+                ids.append(v)
+        have = set(task_assignees(db, pid, cur['id'])) if cur is not None else set()
+        new = [u for u in ids if u not in have]
+        if new:
+            ok = {r['user_id'] for r in db.execute(
+                'SELECT user_id FROM pm_members WHERE project_id = %s AND user_id = ANY(%s::int[])',
+                (pid, new)).fetchall()}
+            if len(ok) != len(new):
                 raise Refuse(400, 'Pick someone on the project.')
-        out['assignee_id'] = a
+        out['assignee_ids'] = ids
     if 'contact_id' in body:
         r = live_contact(db, pid, body['contact_id'])
         out['contact_id'] = r['id'] if r else None
@@ -1545,7 +1688,8 @@ def my_work(db, uid):
              FROM pm_tasks t
              JOIN pm_members m ON m.project_id = t.project_id AND m.user_id = %s
              JOIN pm_projects p ON p.id = t.project_id
-            WHERE t.assignee_id = %s AND t.deleted_at IS NULL AND t.status <> 'done'
+            WHERE EXISTS (SELECT 1 FROM pm_task_assignees ta WHERE ta.task_id = t.id AND ta.user_id = %s)
+              AND t.deleted_at IS NULL AND t.status <> 'done'
               AND p.status <> 'archived'
             ORDER BY (t.due_date IS NULL), (t.due_date >= %s), t.due_date, t.priority DESC, t.id
             LIMIT 200""", (uid, uid, today)).fetchall():
@@ -1621,8 +1765,20 @@ def on_user_delete(db, user_id):
     """An account is about to be deleted (app.py's delete_user calls this
     first). Its member / access rows cascade away; its bell rows do not
     (notifications.user_id has no foreign key) and they hold task titles and
-    project names. Caller commits."""
+    project names. Their pm_task_assignees rows cascade too; the tasks'
+    first-assignee column moves on to whoever is next. Caller commits."""
     _scrub(db, user_id=user_id)
+    pids = {r['project_id'] for r in db.execute(
+        'SELECT DISTINCT project_id FROM pm_tasks WHERE assignee_id = %s', (user_id,)).fetchall()}
+    if not pids:
+        return
+    _lock_projects(db, pids)            # project rows first, as every module write
+    db.execute(
+        """UPDATE pm_tasks t SET assignee_id = (
+                 SELECT ta.user_id FROM pm_task_assignees ta
+                  WHERE ta.task_id = t.id AND ta.user_id <> %s
+                  ORDER BY ta.position, ta.user_id LIMIT 1)
+            WHERE t.assignee_id = %s""", (user_id, user_id))
 
 
 def pending_email_items(db, delay_min):
@@ -1654,8 +1810,8 @@ def run_hourly():
     DatabaseUnavailable). Own connection; never touches flask.session / ctx.
     (a) Due / overdue alerts for live, not-done tasks of non-archived
         projects: `due` when due today or tomorrow, `overdue` once past.
-        To the assignee when they are a current member with access, else
-        the owner. Each alert is CLAIMED with INSERT … ON CONFLICT DO
+        To every assignee who is a current member with access; when none
+        is, to the owner. Each alert is CLAIMED with INSERT … ON CONFLICT DO
         NOTHING RETURNING (ref = the due date, so a re-dated task alerts
         again) in the same transaction as its notification: two workers
         running at once send each alert once, and a crash loses neither.
@@ -1675,16 +1831,18 @@ def run_hourly():
                   SELECT t.id, t.project_id, t.title, t.due_date,
                          CASE WHEN t.due_date < %s THEN 'overdue' ELSE 'due' END AS kind,
                          COALESCE(
-                           (SELECT m.user_id FROM pm_members m
-                             WHERE m.project_id = t.project_id AND m.user_id = t.assignee_id
-                               AND {_access_sql('m.user_id')}),
-                           (SELECT m.user_id FROM pm_members m
-                             WHERE m.project_id = t.project_id AND m.role = 'owner'
-                               AND {_access_sql('m.user_id')})) AS rcpt
+                           NULLIF(ARRAY(SELECT m.user_id FROM pm_task_assignees ta
+                                          JOIN pm_members m ON m.project_id = t.project_id
+                                                           AND m.user_id = ta.user_id
+                                         WHERE ta.task_id = t.id AND {_access_sql('m.user_id')}
+                                         ORDER BY ta.position, ta.user_id), '{{}}'::int[]),
+                           ARRAY(SELECT m.user_id FROM pm_members m
+                                  WHERE m.project_id = t.project_id AND m.role = 'owner'
+                                    AND {_access_sql('m.user_id')})) AS rcpts
                     FROM pm_tasks t JOIN pm_projects p ON p.id = t.project_id
                    WHERE t.deleted_at IS NULL AND t.status <> 'done' AND p.status <> 'archived'
                      AND t.due_date IS NOT NULL AND t.due_date <= %s) q
-                 WHERE q.rcpt IS NOT NULL
+                 WHERE cardinality(q.rcpts) > 0
                    AND NOT EXISTS (SELECT 1 FROM pm_task_alerts a
                                     WHERE a.task_id = q.id AND a.kind = q.kind
                                       AND a.ref = CAST(q.due_date AS TEXT))
@@ -1699,7 +1857,7 @@ def run_hourly():
                 'ON CONFLICT DO NOTHING RETURNING task_id', (r['id'], r['kind'], ref)).fetchone()
             if got:
                 try:
-                    told = notify(db, r['project_id'], [r['rcpt']], r['kind'],
+                    told = notify(db, r['project_id'], list(r['rcpts']), r['kind'],
                                   _link(r['project_id'], 'tasks', task=r['id']),
                                   f"t:{r['id']}:{r['kind']}:{ref}", subject=r['title'])
                 except WriteLost:
@@ -1894,9 +2052,9 @@ def _routes_projects(app):
         counts = db.execute(
             f"""SELECT
                  (SELECT COUNT(*) FROM pm_comments c WHERE c.project_id = %s
-                     AND c.deleted_at IS NULL AND {_comment_visible_sql(c)})
-               + (SELECT COUNT(*) FROM pm_activity a WHERE a.project_id = %s{act_sql})
-                   AS discussion,
+                     AND c.deleted_at IS NULL AND {_comment_visible_sql(c)}) AS comments,
+                 (SELECT COUNT(*) FROM pm_activity a WHERE a.project_id = %s{act_sql})
+                   AS activity,
                  (SELECT COUNT(*) FROM pm_files f WHERE f.project_id = %s
                      AND f.deleted_at IS NULL AND {can_see_file_sql(c)}) AS files,
                  (SELECT COUNT(*) FROM pm_notes x WHERE x.project_id = %s
@@ -1917,9 +2075,12 @@ def _routes_projects(app):
             'shows': shows,
             'contacts': _contacts_out(db, pid),
             'markers': _markers_out(db, pid),
+            'teams': _teams_out(db, pid),
             'group_colors': _group_colors(db, pid),
             'venues': list(_d['get_distinct_venues'](db)),
-            'discussion_count': counts['discussion'],
+            'discussion_count': counts['comments'] + counts['activity'],
+            # Comments alone: the Discussion badge while activity is hidden (3.67.0).
+            'comment_count': counts['comments'],
             # A member who may not see the budget must not learn it has lines.
             'counts': {'files': counts['files'], 'notes': counts['notes'],
                        'budget_lines': counts['budget_lines'] if c.can_budget else 0},
@@ -2165,7 +2326,8 @@ def _routes_members(app):
     @wrap
     def pm_member_remove(db, uid, pid, target):
         """The owner removes someone, or a member leaves (target = self).
-        Their tasks keep assignee_id (the page shows "(not on project)");
+        Their tasks keep them as an assignee (the page shows "(not on
+        project)"); they leave the project's teams;
         their notifications about this project are scrubbed, read or not."""
         c = ctx(db, pid, 'view', lock=True)
         leaving = target == uid
@@ -2179,6 +2341,8 @@ def _routes_members(app):
         if m['role'] == 'owner':
             raise Refuse(400, 'Transfer ownership before leaving.')
         db.execute('DELETE FROM pm_members WHERE project_id = %s AND user_id = %s', (pid, target))
+        # Teams hold members only. Tasks keep the person (they did the work).
+        db.execute('DELETE FROM pm_team_members WHERE project_id = %s AND user_id = %s', (pid, target))
         _scrub(db, pid=pid, user_id=target)
         rev = touch(db, pid)
         activity(db, c, 'left' if leaving else 'removed', 'member', target,
@@ -2216,6 +2380,107 @@ def _routes_members(app):
         return jsonify({'success': True, 'rev': rev, 'members': _members_out(db, pid)})
 
 
+def _routes_teams(app):
+    """Teams (3.67.0): named sets of a project's members, a shortcut for
+    putting several people on a task at once. Editors manage them (they
+    are the ones assigning). Assigning a team copies its members onto the
+    task; editing a team later never touches tasks already assigned."""
+
+    def fields(db, pid, body, cur=None):
+        out = {}
+        if 'name' in body or cur is None:
+            out['name'] = clean_text(body.get('name'), CAPS['short'], 'Team name', line=True)
+            if not out['name']:
+                raise Refuse(400, 'Name the team.')
+            dup = db.execute('SELECT 1 FROM pm_teams WHERE project_id = %s AND LOWER(name) = LOWER(%s) '
+                             'AND id <> %s', (pid, out['name'], cur['id'] if cur else 0)).fetchone()
+            if dup:
+                raise Refuse(400, 'There is already a team with that name.')
+        if 'member_ids' in body:
+            raw = body['member_ids']
+            if not isinstance(raw, list) or len(raw) > LIMITS['members']:
+                raise Refuse(400, 'Team members are not valid.')
+            ids = sorted({to_int(v, 'Person') for v in raw})
+            if ids:
+                ok = {r['user_id'] for r in db.execute(
+                    'SELECT user_id FROM pm_members WHERE project_id = %s AND user_id = ANY(%s::int[])',
+                    (pid, ids)).fetchall()}
+                if len(ok) != len(ids):
+                    raise Refuse(400, 'Pick people on the project.')
+            out['member_ids'] = ids
+        return out
+
+    def set_members(db, pid, team_id, ids):
+        db.execute('DELETE FROM pm_team_members WHERE team_id = %s AND project_id = %s '
+                   'AND NOT (user_id = ANY(%s::int[]))', (team_id, pid, ids))
+        for u in ids:
+            db.execute('INSERT INTO pm_team_members (team_id, project_id, user_id) VALUES (%s, %s, %s) '
+                       'ON CONFLICT DO NOTHING', (team_id, pid, u))
+
+    def team_row(db, pid, team_id):
+        r = db.execute('SELECT id, name FROM pm_teams WHERE id = %s AND project_id = %s',
+                       (_url_id(team_id), pid)).fetchone()
+        if not r:
+            raise Refuse(404, _NOT_FOUND)
+        return r
+
+    @app.route('/api/projects/<int:pid>/teams', methods=['POST'], endpoint='pm_team_create')
+    @wrap
+    def pm_team_create(db, uid, pid):
+        c = ctx(db, pid, 'edit', lock=True)
+        f = fields(db, pid, _body())
+        n = db.execute('SELECT COUNT(*) AS n FROM pm_teams WHERE project_id = %s', (pid,)).fetchone()['n']
+        if n >= LIMITS['teams']:
+            raise Refuse(400, f"A project can have at most {LIMITS['teams']} teams.")
+        team_id = db.execute('INSERT INTO pm_teams (project_id, name, created_by) VALUES (%s, %s, %s) '
+                             'RETURNING id', (pid, f['name'], uid)).fetchone()['id']
+        set_members(db, pid, team_id, f.get('member_ids', []))
+        rev = touch(db, pid)
+        activity(db, c, 'created', 'team', team_id, f"created the team {_quote(f['name'])}")
+        db.commit()
+        syslog('PM_TEAM_CREATE', pid, team_id=team_id)
+        return jsonify({'success': True, 'rev': rev, 'id': team_id, 'teams': _teams_out(db, pid)})
+
+    @app.route('/api/projects/<int:pid>/teams/<int:team_id>', methods=['PUT'], endpoint='pm_team_update')
+    @wrap
+    def pm_team_update(db, uid, pid, team_id):
+        c = ctx(db, pid, 'edit', lock=True)
+        cur = team_row(db, pid, team_id)
+        f = fields(db, pid, _body(), cur)
+        have = sorted(r['user_id'] for r in db.execute(
+            'SELECT user_id FROM pm_team_members WHERE team_id = %s', (team_id,)).fetchall())
+        rename = 'name' in f and f['name'] != cur['name']
+        remember = 'member_ids' in f and f['member_ids'] != have
+        if not rename and not remember:
+            return jsonify({'success': True, 'unchanged': True, 'rev': c.project['rev'],
+                            'teams': _teams_out(db, pid)})
+        if rename:
+            db.execute('UPDATE pm_teams SET name = %s WHERE id = %s AND project_id = %s',
+                       (f['name'], team_id, pid))
+        if remember:
+            set_members(db, pid, team_id, f['member_ids'])
+        rev = touch(db, pid)
+        name = f.get('name', cur['name'])
+        activity(db, c, 'updated', 'team', team_id,
+                 f"renamed the team {_quote(cur['name'])} to {_quote(name)}" if rename and not remember
+                 else f'changed the team {_quote(name)}')
+        db.commit()
+        syslog('PM_TEAM_UPDATE', pid, team_id=team_id)
+        return jsonify({'success': True, 'rev': rev, 'teams': _teams_out(db, pid)})
+
+    @app.route('/api/projects/<int:pid>/teams/<int:team_id>', methods=['DELETE'], endpoint='pm_team_delete')
+    @wrap
+    def pm_team_delete(db, uid, pid, team_id):
+        c = ctx(db, pid, 'edit', lock=True)
+        cur = team_row(db, pid, team_id)
+        db.execute('DELETE FROM pm_teams WHERE id = %s AND project_id = %s', (team_id, pid))
+        rev = touch(db, pid)
+        activity(db, c, 'deleted', 'team', team_id, f"deleted the team {_quote(cur['name'])}")
+        db.commit()
+        syslog('PM_TEAM_DELETE', pid, team_id=team_id)
+        return jsonify({'success': True, 'rev': rev, 'teams': _teams_out(db, pid)})
+
+
 def _routes_tasks(app):
 
     def write_response(db, c, before, saved, rev, **extra):
@@ -2228,6 +2493,7 @@ def _routes_tasks(app):
         c = ctx(db, pid, 'edit', lock=True)
         body = _body()
         f = _task_fields(db, c, body)
+        who = f.pop('assignee_ids', [])
         dep_ids = _dep_ids(db, pid, body.get('depends_on'))
         if _live_task_count(db, pid) >= LIMITS['tasks']:
             raise Refuse(400, f"This project has reached its limit of {LIMITS['tasks']} tasks.")
@@ -2242,13 +2508,17 @@ def _routes_tasks(app):
                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                        CASE WHEN %s THEN CURRENT_TIMESTAMP END, %s, %s, %s, %s) RETURNING id""",
             (pid, f['title'], f.get('description', ''), status, f.get('priority', 1),
-             f.get('assignee_id'), f.get('group_name', ''), f.get('start_date'), f.get('due_date'),
+             who[0] if who else None, f.get('group_name', ''), f.get('start_date'), f.get('due_date'),
              f.get('is_milestone', 0), f.get('milestone_date'), order, f.get('contact_id'),
              status == 'done', uid if status == 'done' else None, uid, uid, c.name)).fetchone()['id']
         _set_deps(db, pid, tid, dep_ids)
+        if who:
+            _set_assignees(db, pid, tid, who)
         rev = touch(db, pid)
-        activity(db, c, 'created', 'task', tid, f"created task {_quote(f['title'])}")
-        _notify_assignee(db, c, tid, f['title'], f.get('assignee_id'))
+        activity(db, c, 'created', 'task', tid, f"created task {_quote(f['title'])}"
+                 + (f' for {_names(db, who)}' if who else ''))
+        for u in who:
+            _notify_assignee(db, c, tid, f['title'], u)
         resp = write_response(db, c, before, [tid], rev, id=tid)
         db.commit()
         syslog('PM_TASK_CREATE', pid, task_id=tid)
@@ -2263,12 +2533,17 @@ def _routes_tasks(app):
         c = ctx(db, pid, 'view', lock=True)
         body = _body()
         cur = live_task(db, pid, tid, code=404)
+        old_who = task_assignees(db, pid, tid)
         if not c.can_edit:
-            own_status = (set(body) == {'status'} and cur['assignee_id'] == uid
+            own_status = (set(body) == {'status'} and uid in old_who
                           and not c.readonly and not c.archived)
             if not own_status:
                 raise Refuse(403, _ARCHIVED if c.archived else _VIEW_ONLY)
         f = _task_fields(db, c, body, cur)
+        new_who = f.pop('assignee_ids', None)
+        # Order alone is not a change (the first one is only a default sort).
+        if new_who is not None and set(new_who) == set(old_who):
+            new_who = None
         # A date change that did not name the milestone still moves it.
         follow = _milestone_follow(f, cur) if ('milestone_date' not in body and not f.get('is_milestone')) else None
         if follow:
@@ -2285,7 +2560,7 @@ def _routes_tasks(app):
             if live_now == dep_ids:
                 dep_ids = None
         changed = {k: v for k, v in f.items() if not _same(cur[k], v)}
-        if not changed and dep_ids is None:     # an identical save is not a write
+        if not changed and dep_ids is None and new_who is None:     # an identical save is not a write
             return jsonify({'success': True, 'unchanged': True, 'rev': c.project['rev'], 'new_conflicts': [],
                             'tasks': _tasks_out(db, pid, [tid], (tasks, deps))})
         before = _conflicts(tasks, deps)
@@ -2303,9 +2578,11 @@ def _routes_tasks(app):
                    (*args, tid, pid))
         if dep_ids is not None:
             _set_deps(db, pid, tid, dep_ids)
+        added, removed = _set_assignees(db, pid, tid, new_who) if new_who is not None else ([], [])
         rev = touch(db, pid)
         title = changed.get('title', cur['title'])
-        keys = set(changed) | ({'depends_on'} if dep_ids is not None else set())
+        keys = (set(changed) | ({'depends_on'} if dep_ids is not None else set())
+                | ({'assignees'} if new_who is not None else set()))
         if follow:
             keys.discard('milestone_date')      # it followed the dates; it is not what was edited
         if keys == {'status'}:
@@ -2317,9 +2594,14 @@ def _routes_tasks(app):
                       if changed['milestone_date'] else f'cleared the key date on {_quote(title)}')
         elif keys <= {'start_date', 'due_date'}:
             detail = f'changed the dates of {_quote(title)}'
-        elif keys == {'assignee_id'}:
-            who = user_name(db, changed['assignee_id'])
-            detail = f'assigned {_quote(title)} to {who}' if who else f'unassigned {_quote(title)}'
+        elif keys == {'assignees'}:
+            bits = []
+            if added:
+                bits.append(f'assigned {_quote(title)} to {_names(db, added)}')
+            if removed:
+                bits.append(f"took {_names(db, removed)} off {_quote(title)}" if new_who
+                            else f'unassigned {_quote(title)}')
+            detail = '; '.join(bits)
         elif keys == {'depends_on'}:
             detail = f'changed what {_quote(title)} depends on'
         else:
@@ -2328,16 +2610,17 @@ def _routes_tasks(app):
             detail += (f'; its key date moved to {iso(follow[0])}' if follow[1] == 'moved'
                        else f'; its key date no longer fitted and moved to {iso(follow[0])}')
         activity(db, c, 'updated', 'task', tid, detail)
-        if 'assignee_id' in changed:
-            if cur['assignee_id']:
-                # "Assigned to you" / "Due soon" must not outlive the assignment.
-                _withdraw_task(db, pid, tid, user_id=cur['assignee_id'],
-                               kinds=('assign', 'due', 'overdue'))
-                _unassign(db, pid, tid, cur['assignee_id'])
-            _notify_assignee(db, c, tid, title, changed['assignee_id'])
-        elif 'status' in changed and cur['assignee_id']:
-            # Done (or back from done): the count of their notice follows.
-            _assign_notice(db, pid, cur['assignee_id'])
+        for u in removed:
+            # "Assigned to you" / "Due soon" must not outlive the assignment.
+            _withdraw_task(db, pid, tid, user_id=u, kinds=('assign', 'due', 'overdue'))
+            _unassign(db, pid, tid, u)
+        for u in added:
+            _notify_assignee(db, c, tid, title, u)
+        if 'status' in changed:
+            # Done (or back from done): the count of their notices follows.
+            for u in old_who:
+                if u not in removed:
+                    _assign_notice(db, pid, u)
         if changed.get('status') == 'done':
             _withdraw_task(db, pid, tid, kinds=('due', 'overdue'))
         elif 'due_date' in changed:
@@ -2346,6 +2629,51 @@ def _routes_tasks(app):
         resp = write_response(db, c, before, [tid], rev)
         db.commit()
         syslog('PM_TASK_UPDATE', pid, task_id=tid)
+        return jsonify(resp)
+
+    @app.route('/api/projects/<int:pid>/tasks/<int:tid>/deps/<int:did>', methods=['PUT'],
+               endpoint='pm_task_dep_overlap')
+    @wrap
+    def pm_task_dep_overlap(db, uid, pid, tid, did):
+        """Accept (or take back) an overlap on ONE dependency: `tid` may
+        begin up to `overlap_days` earlier than "after `did` finishes"
+        allows, for the reason in `note` (required with days > 0). 0 takes
+        it back. Never moves a date — it only changes what counts as a
+        conflict; an overlap that later grows past the days is one again."""
+        c = ctx(db, pid, 'edit', lock=True)
+        body = _body()
+        days = to_int(body.get('overlap_days'), 'Days', 0, 365)
+        note = clean_text(body.get('note'), CAPS['activity'], 'Reason', line=True) if days else ''
+        if days and not note:
+            raise Refuse(400, 'Say why this overlap is fine.')
+        t = live_task(db, pid, tid, code=404)
+        x = live_task(db, pid, did, code=404)
+        cur = db.execute('SELECT overlap_days, overlap_note FROM pm_task_deps '
+                         'WHERE task_id = %s AND depends_on_id = %s', (tid, did)).fetchone()
+        if not cur:
+            raise Refuse(404, _NOT_FOUND)
+        if cur['overlap_days'] == days and (cur['overlap_note'] or '') == note:
+            return jsonify({'success': True, 'unchanged': True, 'rev': c.project['rev'], 'new_conflicts': [],
+                            'tasks': _tasks_out(db, pid, [tid])})
+        before = _conflicts(*_sched(db, pid))
+        if days:
+            db.execute('UPDATE pm_task_deps SET overlap_days = %s, overlap_note = %s, overlap_by = %s, '
+                       'overlap_name = %s, overlap_at = CURRENT_TIMESTAMP '
+                       'WHERE task_id = %s AND depends_on_id = %s', (days, note, uid, c.name, tid, did))
+        else:
+            db.execute("UPDATE pm_task_deps SET overlap_days = 0, overlap_note = '', overlap_by = NULL, "
+                       "overlap_name = '', overlap_at = NULL WHERE task_id = %s AND depends_on_id = %s",
+                       (tid, did))
+        rev = touch(db, pid)
+        if days:
+            detail = (f"accepted {_quote(t['title'])} overlapping {_quote(x['title'])} by up to "
+                      f"{days} day{'' if days == 1 else 's'}: {note}")
+        else:
+            detail = f"took back the accepted overlap of {_quote(t['title'])} with {_quote(x['title'])}"
+        activity(db, c, 'updated', 'task', tid, detail)
+        resp = write_response(db, c, before, [tid], rev)
+        db.commit()
+        syslog('PM_TASK_OVERLAP', pid, task_id=tid, depends_on=did, days=days)
         return jsonify(resp)
 
     @app.route('/api/projects/<int:pid>/task-groups', methods=['PUT'], endpoint='pm_task_group_color')
@@ -2395,7 +2723,8 @@ def _routes_tasks(app):
         rev = touch(db, pid)
         activity(db, c, 'deleted', 'task', tid, f"deleted task {_quote(cur['title'])}")
         _withdraw_task(db, pid, tid, comments=True)
-        _assign_notice(db, pid, cur['assignee_id'])      # recount: the task left it
+        for u in task_assignees(db, pid, tid):
+            _assign_notice(db, pid, u)                   # recount: the task left it
         resp = write_response(db, c, before, [], rev, deleted=tid)
         db.commit()
         syslog('PM_TASK_DELETE', pid, task_id=tid)
@@ -2416,7 +2745,8 @@ def _routes_tasks(app):
                    'WHERE id = %s AND project_id = %s', (tid, pid))
         rev = touch(db, pid)
         activity(db, c, 'restored', 'task', tid, f"restored task {_quote(cur['title'])}")
-        _assign_notice(db, pid, cur['assignee_id'])      # recount: back in it, if still unseen
+        for u in task_assignees(db, pid, tid):
+            _assign_notice(db, pid, u)                   # recount: back in it, if still unseen
         resp = write_response(db, c, before, [tid], rev)
         db.commit()
         syslog('PM_TASK_RESTORE', pid, task_id=tid)
@@ -2520,9 +2850,9 @@ def _routes_tasks(app):
         n = len(moves)
         activity(db, c, 'shifted', 'task', tid, f"moved {n} task{'' if n == 1 else 's'} later")
         for m in moves:
-            who = tasks[m['id']]['assignee_id']
+            who = tasks[m['id']]['assignees']
             if who:
-                notify(db, pid, [who], 'shift', _link(pid, 'tasks', task=m['id']),
+                notify(db, pid, list(who), 'shift', _link(pid, 'tasks', task=m['id']),
                        f"t:{m['id']}:shift", actor_id=uid, subject=m['title'])
         resp = write_response(db, c, before, [m['id'] for m in moves], rev, moved=n)
         db.commit()
@@ -2679,13 +3009,16 @@ def _routes_comments(app):
                   'discussion': ('discussion', 'comment'),
                   'crew': ('crew', 'line'), 'crew_bucket': ('crew', 'bucket')}
 
-    def feed_items(db, c, cur):
+    def feed_items(db, c, cur, with_activity=True):
         """One page of the project-wide stream: pm_comments and pm_activity
         interleaved, newest first. They are separate tables with their own
         id sequences, so neither id is a cursor for the pair — the order is
         (created_at, source, id) and both sides are over-fetched and merged
         here. Comments on a file this reader may not see are left out in
-        SQL, and so are the activity rows of such a file."""
+        SQL, and so are the activity rows of such a file. with_activity=False
+        (the Discussion tab's chat-only view, 3.67.0) leaves the activity
+        side out entirely — the cursor still works: it only ever names a
+        comment then."""
         pid, owner = c['pid'], c['role'] == 'owner'
         c_cut, c_args = feed_cut('c', cur)
         items = [dict(out(r, c, owner), kind='comment', src='c', raw_at=r['raw_at'],
@@ -2699,13 +3032,13 @@ def _routes_comments(app):
                      [pid] + c_args + [_FEED_PAGE + 1]).fetchall()]
         a_cut, a_args = feed_cut('a', cur)
         vis_sql, vis_args = _activity_visible_sql(c)
-        for r in db.execute(
+        for r in ([] if not with_activity else db.execute(
                 f"""SELECT a.id, a.actor_name, a.verb, a.entity, a.entity_id, a.detail,
                            a.created_at AS raw_at, a.created_at::timestamptz AS at
                       FROM pm_activity a
                      WHERE a.project_id = %s{vis_sql}{a_cut}
                      ORDER BY a.created_at DESC, a.id DESC LIMIT %s""",
-                [pid] + vis_args + a_args + [_FEED_PAGE + 1]).fetchall():
+                [pid] + vis_args + a_args + [_FEED_PAGE + 1]).fetchall()):
             ent, eid = r['entity'], r['entity_id']
             items.append({'kind': 'activity', 'src': 'a', 'id': r['id'], 'raw_at': r['raw_at'],
                           'actor': r['actor_name'] or 'Former user', 'verb': r['verb'],
@@ -2751,7 +3084,8 @@ def _routes_comments(app):
         `cursor`."""
         c = ctx(db, pid)
         if request.args.get('feed') == '1':
-            items, more = feed_items(db, c, feed_before(request.args.get('before')))
+            items, more = feed_items(db, c, feed_before(request.args.get('before')),
+                                     with_activity=request.args.get('activity') != '0')
             return jsonify({'items': items, 'has_more': more, 'feed': True})
         tid, fid = request.args.get('task_id'), request.args.get('file_id')
         if tid not in (None, '') and fid not in (None, ''):
@@ -3491,7 +3825,11 @@ _CREW_SCHEDULED = 'Already scheduled — ask the scheduler to change it.'
 # Keys a crew write reads from the body; the task arrives as task_id and is
 # resolved here (app.py never reads pm_ tables for it).
 _CREW_KEYS = ('work_date', 'position_id', 'in_time', 'out_time', 'break_start',
-              'break_end', 'requested_name', 'notes')
+              'break_end', 'break2_start', 'break2_end', 'requested_name', 'notes')
+# One request may make several lines (3.68.0): N technicians × the days of a
+# date range, a labor preset, or a copied day. Never more than this at once.
+_CREW_BATCH_MAX = 100
+_CREW_DAYS_MAX = 31
 
 
 def _crew_resolve(db, overhead_project_id=None, overhead_group_id=None,
@@ -3674,6 +4012,10 @@ def _routes_crew(app):
             'candidates': (_d['crew_bucket_candidates'](db) if c.can_edit and not bucket else []),
             'lines': _d['crew_lines'](db, pid, dollars) if bucket else [],
             'positions': _d['crew_positions'](db),
+            # 3.68.0: who can be asked for by name, and the labor presets.
+            # Names + qualifications only (never a rate); editors only.
+            'techs': _d['crew_techs'](db, pid) if (c.can_edit and bucket) else [],
+            'presets': _d['crew_presets'](db) if (c.can_edit and bucket) else [],
             'tasks': [{'id': r['id'], 'title': r['title']} for r in db.execute(
                 'SELECT id, title FROM pm_tasks WHERE project_id = %s AND deleted_at IS NULL '
                 'ORDER BY sort_order, id', (pid,)).fetchall()],
@@ -3709,25 +4051,166 @@ def _routes_crew(app):
         return jsonify({'success': True, 'rev': rev, 'bucket': bucket,
                         'candidates': []})
 
+    def crew_room(db, pid, n):
+        """Refuse a batch that would take the bucket past LIMITS['crew_lines']."""
+        have = len(_d['crew_lines'](db, pid, False))
+        if have + n > LIMITS['crew_lines']:
+            raise Refuse(400, f"A project can have at most {LIMITS['crew_lines']} crew lines.")
+
+    def crew_batch(db, c, rows):
+        """Add each `fields` dict in rows (already validated by _crew_fields)
+        — one transaction, all or nothing. Returns the new line ids."""
+        if not rows:
+            raise Refuse(400, 'Nothing to request.')
+        if len(rows) > _CREW_BATCH_MAX:
+            raise Refuse(400, f'At most {_CREW_BATCH_MAX} crew lines at a time.')
+        crew_room(db, c.pid, len(rows))
+        ids = []
+        try:
+            for f in rows:
+                ids.append(_d['crew_add'](db, c.pid, f, c.uid))
+        except ValueError as e:
+            raise Refuse(400, str(e))
+        return ids
+
+    def crew_days(start, through):
+        """[start … through] as dates; through None = start only."""
+        if through is None or through == start:
+            return [start]
+        if through < start:
+            raise Refuse(400, 'The last day is before the first day.')
+        n = (through - start).days + 1
+        if n > _CREW_DAYS_MAX:
+            raise Refuse(400, f'Request at most {_CREW_DAYS_MAX} days at a time.')
+        return [start + timedelta(days=i) for i in range(n)]
+
+    def span_text(days):
+        if len(days) == 1:
+            return _fmt_day(days[0])
+        return f'{_fmt_day(days[0])} – {_fmt_day(days[-1])} ({len(days)} days)'
+
     @app.route('/api/projects/<int:pid>/crew', methods=['POST'], endpoint='pm_crew_add')
     @wrap
     def pm_crew_add(db, uid, pid):
-        """Request one crew line. It lands in the bucket's group for that
-        date (+ task) — found or created by app.py — where the scheduler
-        sees it, tagged with this project."""
+        """Request crew. One line per technician per day: `quantity` (1–50,
+        default 1) technicians on `work_date` — or on every day from
+        `work_date` through `through_date` — each line in the bucket's group
+        for its date (+ task), found or created by app.py, where the
+        scheduler sees it tagged with this project. `requested_names` (3.68.0)
+        names specific technicians: one line each, the rest of the quantity
+        left open (the count rises to cover the names). The old one-line
+        body (requested_name, no quantity) still works."""
         c = ctx(db, pid, 'edit', lock=True)
-        f = _crew_fields(db, pid, _body(), partial=False)
-        try:
-            lid = _d['crew_add'](db, pid, f, uid)
-        except ValueError as e:
-            raise Refuse(400, str(e))
+        body = _body()
+        f = _crew_fields(db, pid, body, partial=False)
+        qty = to_int(body.get('quantity', 1), 'How many', 1, 50)
+        names = body.get('requested_names')
+        if names is None:
+            names = [f.get('requested_name')] if (f.get('requested_name') or '').strip() else []
+        if not isinstance(names, list) or len(names) > 50:
+            raise Refuse(400, 'Requested technicians are not valid.')
+        clean = []
+        for n in names:
+            n = clean_text(n, 120, 'Requested technician', line=True)
+            if n and n.lower() not in {x.lower() for x in clean}:
+                clean.append(n)
+        qty = max(qty, len(clean))
+        start = date.fromisoformat(f['work_date'])
+        through = parse_date(body.get('through_date'), 'Last day') if body.get('through_date') else None
+        days = crew_days(start, through)
+        rows = []
+        for d in days:
+            for i in range(qty):
+                rows.append(dict(f, work_date=d.isoformat(),
+                                 requested_name=clean[i] if i < len(clean) else ''))
+        ids = crew_batch(db, c, rows)
         rev = touch(db, pid)
-        activity(db, c, 'requested', 'crew', lid,
-                 'requested crew: ' + _crew_what(db, {'position_id': f.get('position_id'),
-                                                'work_date': f['work_date']}, f.get('task_title')))
-        resp = _crew_write_out(db, c, rev, line_id=lid)
+        head = f'{qty} × ' if qty > 1 else ''
+        activity(db, c, 'requested', 'crew', ids[0],
+                 'requested crew: ' + head + _crew_what(
+                     db, {'position_id': f.get('position_id'), 'work_date': None}, f.get('task_title'))
+                 + ' · ' + span_text(days)
+                 + (f" · asked for {', '.join(clean[:3])}{' and others' if len(clean) > 3 else ''}"
+                    if clean else ''))
+        resp = _crew_write_out(db, c, rev, line_id=ids[0], line_ids=ids)
         db.commit()
-        syslog('PM_CREW_ADD', pid, line_id=lid)
+        syslog('PM_CREW_ADD', pid, line_id=ids[0], count=len(ids))
+        return resp
+
+    @app.route('/api/projects/<int:pid>/crew/preset', methods=['POST'], endpoint='pm_crew_preset')
+    @wrap
+    def pm_crew_preset(db, uid, pid):
+        """Apply a labor day preset (Settings → Job Positions) on `work_date`
+        (+ optional `task_id`): its rows × their quantities become lines,
+        like the show page's Labor tab does. Adds only — never touches lines
+        already there."""
+        c = ctx(db, pid, 'edit', lock=True)
+        body = _body()
+        base = _crew_fields(db, pid, {'work_date': body.get('work_date'), 'task_id': body.get('task_id')},
+                            partial=True)
+        if 'work_date' not in base:
+            raise Refuse(400, 'Pick a work date.')
+        preset_id = to_int(body.get('preset_id'), 'Preset')
+        preset = next((p for p in _d['crew_presets'](db) if p['id'] == preset_id), None)
+        if not preset:
+            raise Refuse(400, 'That preset no longer exists.')
+        rows = []
+        for r in preset['rows']:
+            for _ in range(r['quantity']):
+                rows.append(dict(base, position_id=r['position_id'], in_time=r['in_time'], out_time=r['out_time'],
+                                 break_start=r['break_start'], break_end=r['break_end'],
+                                 break2_start=r['break2_start'], break2_end=r['break2_end'],
+                                 requested_name='', notes=r['notes'] or ''))
+        if not rows:
+            raise Refuse(400, 'That preset has no rows.')
+        ids = crew_batch(db, c, rows)
+        rev = touch(db, pid)
+        activity(db, c, 'requested', 'crew', ids[0],
+                 f"requested crew from the preset {_quote(preset['name'])}: {len(ids)} "
+                 f"line{'' if len(ids) == 1 else 's'} · {_fmt_day(date.fromisoformat(base['work_date']))}"
+                 + (f" · {_quote(base['task_title'])}" if base.get('task_title') else ''))
+        resp = _crew_write_out(db, c, rev, line_id=ids[0], line_ids=ids)
+        db.commit()
+        syslog('PM_CREW_PRESET', pid, line_id=ids[0], count=len(ids), preset_id=preset_id)
+        return resp
+
+    @app.route('/api/projects/<int:pid>/crew/copy-day', methods=['POST'], endpoint='pm_crew_copy_day')
+    @wrap
+    def pm_crew_copy_day(db, uid, pid):
+        """Copy every line of `from_date` (scheduled or not) to `to_date` as
+        NEW requests: same task, position, times, requested technician and
+        notes — never the technician the scheduler put on it (the copy is a
+        request, the scheduler assigns it)."""
+        c = ctx(db, pid, 'edit', lock=True)
+        body = _body()
+        src = parse_date(body.get('from_date'), 'Day to copy')
+        dst = parse_date(body.get('to_date'), 'Copy to')
+        if src is None or dst is None:
+            raise Refuse(400, 'Pick both days.')
+        if src == dst:
+            raise Refuse(400, 'Pick a different day to copy to.')
+        lines = [l for l in _d['crew_lines'](db, pid, False) if l['work_date'] == src.isoformat()]
+        if not lines:
+            raise Refuse(400, 'There is no crew on that day.')
+        titles = {}
+        rows = []
+        for l in lines:
+            tid = l['task_id']
+            if tid and tid not in titles:
+                titles[tid] = _crew_task_title(db, pid, tid)
+            rows.append({'work_date': dst.isoformat(), 'task_id': tid if tid and titles.get(tid) else None,
+                         'task_title': titles.get(tid, '') if tid else '',
+                         'position_id': l['position_id'], 'in_time': l['in_time'], 'out_time': l['out_time'],
+                         'break_start': l['break_start'], 'break_end': l['break_end'],
+                         'break2_start': l['break2_start'], 'break2_end': l['break2_end'],
+                         'requested_name': l['requested_name'], 'notes': l['notes']})
+        ids = crew_batch(db, c, rows)
+        rev = touch(db, pid)
+        activity(db, c, 'requested', 'crew', ids[0],
+                 f"copied {len(ids)} crew line{'' if len(ids) == 1 else 's'} from {_fmt_day(src)} to {_fmt_day(dst)}")
+        resp = _crew_write_out(db, c, rev, line_id=ids[0], line_ids=ids)
+        db.commit()
+        syslog('PM_CREW_COPY_DAY', pid, line_id=ids[0], count=len(ids))
         return resp
 
     @app.route('/api/projects/<int:pid>/crew/<int:lid>', methods=['PUT'], endpoint='pm_crew_update')
@@ -3876,6 +4359,7 @@ def register(app, **deps):
     _routes_admin(app)          # before '/api/projects/<int:pid>…' for readability only
     _routes_projects(app)
     _routes_members(app)
+    _routes_teams(app)
     _routes_tasks(app)
     _routes_comments(app)
     _routes_shows(app)
