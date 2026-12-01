@@ -131,7 +131,7 @@
 {# ── Unmatched ────────────────────────────────────────────────────────────── #}
 <div class="form-section">
   <div class="form-section-header">
-    <span class="section-icon">◈</span> COMMENTS WITHOUT A SHOW
+    <span class="section-icon">◈</span> TECHNICAL COMMENTS WITHOUT A SHOW
     <span class="text-dim" id="gc-unmatched-count" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal;margin-left:8px"></span>
     {% if not view_only %}
     <div class="ml-auto"><button class="btn btn-sm btn-ghost" type="button" onclick="gcRematch(this)">⟳ Match again</button></div>
@@ -139,8 +139,11 @@
   </div>
   <div class="form-section-body">
     <p class="text-dim" style="font-size:12px;margin:0 0 10px">
-      These could not be placed on one show — the venue is spelled differently, the show was not in 321Theater that
+      Only technical comments are filed under a show; the rest are kept but never placed. These technical ones
+      could not be placed on one show — the venue is spelled differently, the show was not in 321Theater that
       week, or two shows fit. Put one on a show, or hide it if it is not worth keeping.
+      <b>Match again</b> also takes any non-technical comment the importer or the AI had placed back off its show
+      (one you assigned by hand stays).
     </p>
     <div id="gc-unmatched"><p class="text-dim" style="font-size:12px;margin:0">Loading…</p></div>
   </div>
@@ -435,7 +438,7 @@
 
   const COUNT_LABELS = [
     ['found', 'Comments in the file'], ['new', 'New'], ['duplicate', 'Already had'],
-    ['technical', 'Technical'], ['matched', 'On a show'], ['unmatched', 'Without a show'],
+    ['technical', 'Technical'], ['matched', 'Technical on a show'], ['unmatched', 'Technical without a show'],
     ['ignored', 'Ignored venue'],
   ];
 
@@ -618,7 +621,8 @@
     btn.disabled = true;
     try {
       const d = await postJSON('/settings/guest-comments/rematch', {});
-      toast(d.matched + ' of ' + d.checked + ' matched');
+      toast(d.matched + ' of ' + d.checked + ' matched' +
+            (d.unfiled ? ' · ' + d.unfiled + ' non-technical taken off a show' : ''));
       gcLoad();
     } catch (e) {
       alert(e.message);
@@ -886,7 +890,10 @@
       if (r.promoted) n.push(r.promoted + ' made technical');
       if (r.demoted) n.push(r.demoted + ' taken back');
       if (r.matched) n.push(r.matched + ' placed on a show');
-      const what = n.length ? ': ' + n.join(', ') + '.' : ', with nothing left to change.';
+      if (r.unfiled) n.push(r.unfiled + ' non-technical taken off a show');
+      const what = n.length ? ': ' + n.join(', ') + '.'
+        : ((job.partial || r.partial) ? ' before it could read anything (the AI gave no usable answer).'
+                                      : ', with nothing left to change.');
       if (job.partial || r.partial) {
         text = 'The review stopped before the end' + what +
                (RO ? ' The rest is still to read.' : ' Press Review with AI to carry on.');
@@ -1126,7 +1133,7 @@
       ? ' · ' + s.first_date + ' to ' + s.last_date : '';
     document.getElementById('gc-stats').textContent =
       s.total + ' comment' + (s.total === 1 ? '' : 's') + ' · ' + s.technical + ' technical · ' +
-      s.matched + ' on a show · ' + s.unmatched + ' without one' +
+      s.matched + ' on a show · ' + s.unmatched + ' technical without one' +
       (s.hidden ? ' · ' + s.hidden + ' hidden' : '') + span;
 
     const list = DATA.unmatched || [];

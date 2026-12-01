@@ -607,7 +607,14 @@ def chat(base, model, messages, *, fmt='json', options=None, deadline_s=180.0,
             # loses the thread can stream for minutes before max_bytes trips.
             'num_predict': answer_tokens(max_bytes)}
     opts.update(options or {})
-    payload = {'model': model, 'messages': messages, 'stream': True, 'options': opts}
+    # think: false (3.70.0). A thinking model (gemma4, qwen3…) otherwise
+    # spends num_predict on hidden reasoning before the first answer byte:
+    # a 12-comment answer then stopped at the token cap ("too_large") and the
+    # calls ran so long the guest review kept stopping early. Every prompt
+    # here asks for plain JSON. Ollama refuses only think: TRUE on a model
+    # without thinking; false is accepted (and ignored by older versions).
+    payload = {'model': model, 'messages': messages, 'stream': True, 'options': opts,
+               'think': False}
     if fmt:
         payload['format'] = fmt
     deadline = time.monotonic() + float(deadline_s)

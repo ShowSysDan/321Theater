@@ -42,7 +42,9 @@ it may only place a comment on a show `match_queue()` already offered it for
 that venue and date — `apply_matches()` re-derives that set from the database
 rather than trusting the answer.
 
-MATCHING — date, then name, then venue
+MATCHING — technical comments only (3.70.0), date, then name, then venue
+Only a comment that is technical (keyword or AI verdict) is ever placed on a
+show automatically; the rest are stored with no show. See `refile()`.
 `guest_survey.choose_show()` scores each candidate show; a tie is never
 guessed, it comes back unmatched with a reason for a person to resolve. The
 candidates are built here with ONE query per import: every show with a
@@ -107,6 +109,15 @@ GUEST_REVIEW = 'guest_review'    # the ai_jobs kind; ai_module imports this name
 # THE definition of "technical", now that there are two opinions. Every reader
 # uses it; never write `is_technical = 1` again.
 _TECH_SQL = 'COALESCE(ai_technical, is_technical) = 1'
+_NOT_TECH_SQL = 'COALESCE(ai_technical, is_technical, 0) <> 1'
+
+# ONLY TECHNICAL COMMENTS ARE FILED UNDER A SHOW (3.70.0, the owner's call:
+# "we only care about technical comments"). The importer, Re-match and the AI
+# match pass place technical comments only; a non-technical one is stored
+# (the AI may still promote it, and de-duplication needs the row) but stays
+# off every show. `refile()` keeps that true when a verdict changes. A show
+# a PERSON assigned ('manual') is theirs and never touched.
+_NOT_TECH_NOTE = 'Not technical: only technical comments are filed under a show'
 
 # The gate before a byte of the upload is parsed. guest_survey caps the parse
 # itself as well (MAX_BYTES / MAX_ROWS); this one is what a person is told.
@@ -633,6 +644,7 @@ def match_queue(db, limit):
         'SELECT id, venue_raw, show_raw, show_date, show_time, comment_text '
         'FROM guest_comments WHERE show_id IS NULL AND is_hidden = 0 '
         "AND COALESCE(match_method, '') <> 'manual' AND show_date IS NOT NULL "
+        f'AND {_TECH_SQL} '
         'ORDER BY show_date DESC, id DESC LIMIT %s', (MAX_AI_MATCH,)).fetchall()
     if not rows:
         return []
@@ -687,8 +699,8 @@ def apply_matches(db, picks, model):
     rows = db.execute(
         'SELECT id, venue_raw, show_date FROM guest_comments '
         'WHERE id = ANY(%s) AND show_id IS NULL AND is_hidden = 0 '
-        "AND COALESCE(match_method, '') <> 'manual' AND show_date IS NOT NULL",
-        (sorted(want),)).fetchall()
+        "AND COALESCE(match_method, '') <> 'manual' AND show_date IS NOT NULL "
+        f'AND {_TECH_SQL}', (sorted(want),)).fetchall()
     days = [d for d in (_as_date(r['show_date']) for r in rows) if d]
     if not days:
         return 0
@@ -709,7 +721,7 @@ def apply_matches(db, picks, model):
             "UPDATE guest_comments SET show_id = %s, match_method = 'ai', "
             "match_note = %s, ai_model = COALESCE(NULLIF(%s, ''), ai_model) "
             "WHERE id = %s AND show_id IS NULL "
-            "AND COALESCE(match_method, '') <> 'manual' RETURNING id",
+            f"AND COALESCE(match_method, '') <> 'manual' AND {_TECH_SQL} RETURNING id",
             (sid, note or 'matched by AI', model, r['id'])).fetchall()
         if wrote:
             assigned += 1
@@ -726,7 +738,7 @@ def review_stats(db):
     are allowed to say about a body of text nobody but an admin may read.
     Hidden comments are left out of all of it, so 'reviewed' + 'pending_review'
     is the live total and the page's arithmetic works."""
-    r = db.execute("""
+    r = db.execute(f"""
         SELECT COALESCE(SUM(CASE WHEN ai_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS reviewed,
                COALESCE(SUM(CASE WHEN ai_technical = 1 AND COALESCE(is_technical, 0) = 0
                                  THEN 1 ELSE 0 END), 0) AS promoted,
@@ -737,6 +749,7 @@ def review_stats(db):
                COALESCE(SUM(CASE WHEN ai_at IS NULL THEN 1 ELSE 0 END), 0) AS pending_review,
                COALESCE(SUM(CASE WHEN show_id IS NULL AND show_date IS NOT NULL
                                  AND COALESCE(match_method, '') <> 'manual'
+                                 AND {_TECH_SQL}
                                  THEN 1 ELSE 0 END), 0) AS pending_match,
                MAX(ai_at)::timestamptz AS last_at
           FROM guest_comments WHERE is_hidden = 0""").fetchone()
@@ -825,6 +838,9 @@ def clear_ai(db, comment_ids=None):
         "match_note = 'AI match undone' "
         f"WHERE match_method = 'ai'{where} RETURNING id", tuple(params)).fetchall())
     cleared = _clear_ai_verdicts(db, ids)
+    # The keyword verdict is back in force: a comment it calls technical goes
+    # back on its show, one it does not comes off (3.70.0).
+    refile(db)
     db.commit()
     return {'cleared': cleared, 'unmatched': unmatched}
 
@@ -847,6 +863,8 @@ def notify_review_done(db, user_id, stats):
         bits.append('%d no longer technical' % n('demoted'))
     if n('matched'):
         bits.append('%d matched to a show' % n('matched'))
+    if n('unfiled'):
+        bits.append('%d non-technical taken off a show' % n('unfiled'))
     _d['notify_users'](
         db, [user_id],
         title=('Guest comments: the AI review stopped early' if s.get('partial')
@@ -934,8 +952,9 @@ def _prepare(db, parsed):
 
     'new' / 'duplicate' here are what the file looks like against the data as
     it is now; the import's own `ON CONFLICT` is the authority and reports
-    its real numbers. 'technical' / 'matched' / 'unmatched' count the NEW rows
-    only — a duplicate changes nothing, by design."""
+    its real numbers. 'technical' counts the NEW rows; 'matched' / 'unmatched'
+    the new TECHNICAL ones (nothing else is placed on a show, 3.70.0) — a
+    duplicate changes nothing, by design."""
     vmap = load_venue_map(db)
     counts = {'found': len(parsed['comments']), 'ignored': 0, 'new': 0,
               'duplicate': 0, 'technical': 0, 'matched': 0, 'unmatched': 0}
@@ -950,12 +969,16 @@ def _prepare(db, parsed):
     cands = _candidates(db, parsed['date_from'], parsed['date_to'])
     rows, sample = [], []
     for c, venue in kept:
-        show_id, method, note = guest_survey.choose_show(dict(c, venue_raw=venue), cands)
+        if c['is_technical']:
+            show_id, method, note = guest_survey.choose_show(dict(c, venue_raw=venue), cands)
+        else:
+            show_id, method, note = None, 'none', _NOT_TECH_NOTE
         is_new = (c['response_id'], c['field_key']) not in existing
         if is_new:
             counts['new'] += 1
-            counts['technical'] += 1 if c['is_technical'] else 0
-            counts['matched' if show_id else 'unmatched'] += 1
+            if c['is_technical']:
+                counts['technical'] += 1
+                counts['matched' if show_id else 'unmatched'] += 1
         else:
             counts['duplicate'] += 1
         rows.append({'c': c, 'show_id': show_id, 'method': method, 'note': note[:500]})
@@ -1112,7 +1135,7 @@ def _import_view():
                                'ignored': prep['counts']['ignored'],
                                'new': new, 'duplicate': dup,
                                'technical': technical, 'matched': matched,
-                               'unmatched': new - matched}})
+                               'unmatched': technical - matched}})
 
 
 def _import_delete_view(iid):
@@ -1472,57 +1495,89 @@ def _hide_view():
     return jsonify({'success': True, 'changed': changed, 'hidden': bool(hidden)})
 
 
+def _rematch(db):
+    """Run the matcher again over every TECHNICAL comment still unmatched.
+    Comments stamped `manual` are left alone, and a comment that already has
+    a show is never moved. Caller commits. Returns {'checked', 'matched'}."""
+    rows = db.execute(
+        "SELECT id, venue_raw, show_raw, show_date, show_time, match_note "
+        "FROM guest_comments WHERE show_id IS NULL AND is_hidden = 0 "
+        f"AND COALESCE(match_method, '') <> 'manual' AND {_TECH_SQL} "
+        "ORDER BY show_date DESC NULLS LAST, id DESC LIMIT %s", (MAX_REMATCH,)).fetchall()
+    vmap = load_venue_map(db)
+    dates = [d for d in (_as_date(r['show_date']) for r in rows) if d]
+    cands = _candidates(db, min(dates), max(dates)) if dates else []
+    matched = 0
+    for r in rows:
+        keep, venue = _mapped_venue(r['venue_raw'], vmap)
+        if not keep:
+            continue
+        show_id, method, note = guest_survey.choose_show(
+            {'show_raw': r['show_raw'], 'venue_raw': venue,
+             'show_date': _as_date(r['show_date']),
+             'show_time': (r['show_time'] or '').strip()}, cands)
+        note = note[:500]
+        if show_id is None and note == (r['match_note'] or ''):
+            continue          # same answer as last time — don't write a row
+        # The same predicate the SELECT used, on the WRITE: this pass can
+        # run for thousands of rows, and the unmatched list's own Assign
+        # buttons stay live while it does. Without it, a show someone
+        # picked by hand mid-pass would be overwritten with None by a
+        # decision taken before they picked it.
+        wrote = db.execute(
+            "UPDATE guest_comments SET show_id = %s, match_method = %s, "
+            "match_note = %s WHERE id = %s AND show_id IS NULL "
+            "AND COALESCE(match_method, '') <> 'manual' RETURNING id",
+            (show_id, method, note, r['id'])).fetchall()
+        if show_id and wrote:
+            matched += 1            # a row someone claimed mid-pass isn't ours
+    return {'checked': len(rows), 'matched': matched}
+
+
+def unfile_non_technical(db):
+    """Take every NON-technical comment the importer or the AI put on a show
+    back off it (3.70.0). A person's assignment ('manual') stays. Caller
+    commits. Returns how many came off."""
+    return len(db.execute(
+        "UPDATE guest_comments SET show_id = NULL, match_method = 'none', match_note = %s "
+        "WHERE show_id IS NOT NULL AND COALESCE(match_method, '') <> 'manual' "
+        f"AND {_NOT_TECH_SQL} RETURNING id", (_NOT_TECH_NOTE,)).fetchall())
+
+
+def refile(db):
+    """Make "only technical comments sit on a show" true again after the
+    verdicts changed: unfile the non-technical ones, then run the ordinary
+    matcher over the technical ones without a show (an AI promotion, or a
+    demotion undone). Caller commits. Returns {'unfiled', 'checked',
+    'matched'}."""
+    unfiled = unfile_non_technical(db)
+    out = _rematch(db)
+    out['unfiled'] = unfiled
+    return out
+
+
 def _rematch_view():
-    """Run the matcher again over every comment still unmatched — after the
-    venue map was filled in, or after the show it belongs to was finally
-    created. Comments stamped `manual` are left alone, and a comment that
-    already has a show is never moved."""
+    """"Match again": take non-technical comments off shows, then run the
+    matcher over every technical comment still unmatched — after the venue
+    map was filled in, or after the show it belongs to was finally created."""
     refused = _readonly_refusal()
     if refused:
         return refused
     db = _d['get_db']()
     try:
-        rows = db.execute(
-            "SELECT id, venue_raw, show_raw, show_date, show_time, match_note "
-            "FROM guest_comments WHERE show_id IS NULL AND is_hidden = 0 "
-            "AND COALESCE(match_method, '') <> 'manual' "
-            "ORDER BY show_date DESC NULLS LAST, id DESC LIMIT %s", (MAX_REMATCH,)).fetchall()
-        vmap = load_venue_map(db)
-        dates = [d for d in (_as_date(r['show_date']) for r in rows) if d]
-        cands = _candidates(db, min(dates), max(dates)) if dates else []
-        matched = 0
-        for r in rows:
-            keep, venue = _mapped_venue(r['venue_raw'], vmap)
-            if not keep:
-                continue
-            show_id, method, note = guest_survey.choose_show(
-                {'show_raw': r['show_raw'], 'venue_raw': venue,
-                 'show_date': _as_date(r['show_date']),
-                 'show_time': (r['show_time'] or '').strip()}, cands)
-            note = note[:500]
-            if show_id is None and note == (r['match_note'] or ''):
-                continue          # same answer as last time — don't write a row
-            # The same predicate the SELECT used, on the WRITE: this pass can
-            # run for thousands of rows, and the unmatched list's own Assign
-            # buttons stay live while it does. Without it, a show someone
-            # picked by hand mid-pass would be overwritten with None by a
-            # decision taken before they picked it.
-            wrote = db.execute(
-                "UPDATE guest_comments SET show_id = %s, match_method = %s, "
-                "match_note = %s WHERE id = %s AND show_id IS NULL "
-                "AND COALESCE(match_method, '') <> 'manual' RETURNING id",
-                (show_id, method, note, r['id'])).fetchall()
-            if show_id and wrote:
-                matched += 1            # a row someone claimed mid-pass isn't ours
-        if rows:
+        res = refile(db)
+        if res['checked'] or res['unfiled']:
             _d['log_audit'](db, 'GUEST_COMMENT_REMATCH', 'guest_comment', None,
-                            detail=f'checked={len(rows)} matched={matched}')
+                            detail=(f"checked={res['checked']} matched={res['matched']} "
+                                    f"unfiled={res['unfiled']}"))
         db.commit()
     finally:
         db.close()
-    _d['syslog_logger'].info(f'GUEST_COMMENT_REMATCH checked={len(rows)} matched={matched} '
+    _d['syslog_logger'].info(f"GUEST_COMMENT_REMATCH checked={res['checked']} "
+                             f"matched={res['matched']} unfiled={res['unfiled']} "
                              f"by={session.get('username')}")
-    return jsonify({'success': True, 'checked': len(rows), 'matched': matched})
+    return jsonify({'success': True, 'checked': res['checked'], 'matched': res['matched'],
+                    'unfiled': res['unfiled']})
 
 
 def _review_view():
@@ -1718,13 +1773,14 @@ def _data_view():
                    COALESCE(SUM(CASE WHEN show_id IS NOT NULL AND is_hidden = 0
                                      THEN 1 ELSE 0 END), 0) AS matched,
                    COALESCE(SUM(CASE WHEN show_id IS NULL AND is_hidden = 0
+                                     AND {_TECH_SQL}
                                      THEN 1 ELSE 0 END), 0) AS unmatched,
                    COALESCE(SUM(CASE WHEN is_hidden = 1 THEN 1 ELSE 0 END), 0) AS hidden,
                    MIN(show_date) AS first_date, MAX(show_date) AS last_date
               FROM guest_comments""").fetchone()
         unmatched = [_row_out(r) for r in db.execute(
             f'SELECT {_COLS} FROM guest_comments '
-            f'WHERE show_id IS NULL AND is_hidden = 0 '
+            f'WHERE show_id IS NULL AND is_hidden = 0 AND {_TECH_SQL} '
             f'ORDER BY show_date DESC NULLS LAST, id DESC LIMIT %s',
             (MAX_UNMATCHED,)).fetchall()]
         # Hidden comments are out of every reader, so this list is the only
@@ -1736,9 +1792,10 @@ def _data_view():
             (MAX_HIDDEN,)).fetchall()]
         dates = [c['show_date'] for c in unmatched if c['show_date']]
         shows = _cand_json(_candidates(db, min(dates), max(dates))) if dates else []
-        seen = db.execute("""
+        seen = db.execute(f"""
             SELECT venue_raw, COUNT(*) AS n,
-                   COALESCE(SUM(CASE WHEN show_id IS NULL THEN 1 ELSE 0 END), 0) AS unmatched
+                   COALESCE(SUM(CASE WHEN show_id IS NULL AND {_TECH_SQL}
+                                     THEN 1 ELSE 0 END), 0) AS unmatched
               FROM guest_comments GROUP BY venue_raw
              ORDER BY COUNT(*) DESC, venue_raw LIMIT %s""", (MAX_VENUES,)).fetchall()
         vmap = load_venue_map(db)

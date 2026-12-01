@@ -63,7 +63,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import urlparse
 
-VERSION = '2'      # 2 (3.66.7): /api/show, max_ctx in tags, load takes num_ctx
+VERSION = '3'      # 2 (3.66.7): /api/show, max_ctx in tags, load takes num_ctx; 3 (3.70.0): chat passes think
 SIG_WINDOW_S = 60
 NONCE_TTL_S = 2 * SIG_WINDOW_S + 10
 BODY_MAX = 2 * 1024 * 1024
@@ -253,6 +253,8 @@ def clean_chat(body, cfg):
     payload = {'model': model, 'messages': out, 'stream': True, 'options': opts}
     if body.get('format') == 'json':
         payload['format'] = 'json'
+    if isinstance(body.get('think'), bool):
+        payload['think'] = body['think']     # 3: thinking on/off, a bool only
     return payload
 
 

@@ -96,6 +96,7 @@ _WEEKLY_BUDGET_S = 1800       # one weekly run, all model calls together
 _REDUCE_RESERVE_S = 90        # kept back from the per-show calls for the reduce
 _GUEST_BUDGET_S = 900         # one guest review, all model calls together
 _GUEST_BATCH = 25             # comments per classify call
+_GUEST_BATCH_MIN = 5          # a failed batch is retried halved down to this (3.70.0)
 _GUEST_TEXT_MAX = 600         # one comment, in the prompt
 _GUEST_MATCH_MAX = 12         # comments per match call
 _GUEST_CALL_MIN = 20          # below this much budget left, stop instead of starting a call
@@ -2355,8 +2356,9 @@ def _exec_guest_review(job, t0):
         db.close()
     to_read = int(st.get('pending_review') or 0) + (int(st.get('reviewed') or 0) if redo else 0)
     total = max(1, to_read + int(st.get('pending_match') or 0))
-    classified = promoted = demoted = matched = calls = 0
+    classified = promoted = demoted = matched = calls = unfiled = 0
     done, partial, wrote, stop, fails = 0, 0, False, False, 0
+    size = _GUEST_BATCH          # shrinks when a batch's answer is unusable (3.70.0)
     seen, skipped = set(), set()
     while not stop:
         if left() < _GUEST_CALL_MIN:
@@ -2377,7 +2379,7 @@ def _exec_guest_review(job, t0):
         # A comment this run has already answered for never comes round
         # again, whatever the queue hands back - a redo that keeps returning
         # the same oldest rows would otherwise loop for the whole budget.
-        batch = [c for c in (rows or []) if int(c['id']) not in seen][:_GUEST_BATCH]
+        batch = [c for c in (rows or []) if int(c['id']) not in seen][:size]
         if not batch:
             break
         ids = {int(c['id']) for c in batch}
@@ -2397,6 +2399,13 @@ def _exec_guest_review(job, t0):
             partial, stop = 1, True
             break
         calls += c
+        if not verdicts and size > _GUEST_BATCH_MIN:
+            # A long batch is the usual reason an answer is unusable (it ran
+            # past its cap, or the model lost its place): ask again for the
+            # same comments in smaller pieces before giving up on them.
+            size = max(_GUEST_BATCH_MIN, size // 2)
+            seen -= ids
+            continue
         if not verdicts:
             # Unusable even after _ask's own retry: leave those rows unread
             # for the next run and step over them. Two batches in a row means
@@ -2420,6 +2429,19 @@ def _exec_guest_review(job, t0):
         promoted += int(r.get('promoted') or 0)
         demoted += int(r.get('demoted') or 0)
         done += len(batch)
+    if wrote:
+        # Only TECHNICAL comments sit on a show (3.70.0): with the verdicts
+        # just written, take the non-technical ones off and run the ordinary
+        # matcher over newly technical ones before asking the model to place
+        # anything.
+        db = _d['get_db']()
+        try:
+            rf = gcm.refile(db) or {}
+            db.commit()
+        finally:
+            db.close()
+        unfiled = int(rf.get('unfiled') or 0)
+        matched += int(rf.get('matched') or 0)
     if not stop and left() >= _GUEST_CALL_MIN:
         _progress(job, stage='Placing comments against shows', done=done, total=max(total, done))
         db = _d['get_db']()
@@ -2464,7 +2486,7 @@ def _exec_guest_review(job, t0):
     elif not stop and int(st.get('pending_match') or 0):
         partial = 1          # the budget ran out with comments still to place
     result = {'classified': classified, 'promoted': promoted, 'demoted': demoted,
-              'matched': matched, 'batches': calls, 'partial': partial,
+              'matched': matched, 'unfiled': unfiled, 'batches': calls, 'partial': partial,
               # Where the calls ran and, when any left the AI node, why
               # (content-free codes) — the page says so (3.66.1).
               'via': dict(job.get('_via') or {}), 'fallback': dict(job.get('_fail_codes') or {}),
@@ -2472,7 +2494,7 @@ def _exec_guest_review(job, t0):
     _finish(job, 'done', stage='Done', progress_done=done, partial=partial,
             result_json=json.dumps(result))
     _log().info(f"AI_GUEST_REVIEW job={job['id']} classified={classified} promoted={promoted} "
-                f"demoted={demoted} matched={matched} calls={calls} partial={partial} "
+                f"demoted={demoted} matched={matched} unfiled={unfiled} calls={calls} partial={partial} "
                 f"secs={int(time.monotonic() - t0)} model={used_model(job)} "
                 f"node_calls={(job.get('_via') or {}).get('node', 0)} local_calls={(job.get('_via') or {}).get('local', 0)}")
     if job.get('requested_by'):
