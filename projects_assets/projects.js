@@ -71,7 +71,7 @@
      PM.newMarker(defaults?)        e.g. {date, end_date} — a Timeline marker
      PM.openMarker(id)              its dialog (read-only for non-editors)
      PM.newContact(defaults?)       e.g. {name, email}
-     PM.newCrewLine(defaults?)      e.g. {work_date, task_id} — a crew
+     PM.newCrewLine(defaults?)      e.g. {work_date, through_date, task_id} — a crew
                                 request to the scheduling team (Crew tab;
                                 needs the project's crew bucket). Lines are
                                 the scheduler's overhead rows: once one is
@@ -3912,17 +3912,26 @@
     // writes a second lunch, but a scheduler can add one in Overhead & Project
     // Crew and `hours` already nets it out — so it is shown whenever it is
     // there, or the times on screen would disagree with the total beside them.
-    function crewTimes(l) {
+    // forceTwo: draw the Lunch 2 slot even when this line has none, so the
+    // lines of a day where any line has one keep their columns aligned.
+    function crewTimes(l, forceTwo) {
       const t = v => v || '—';
       const span = (a, b) => (a || b) ? t(a) + '–' + t(b) : '—';
       const cell = (k, v) => h('span', null, h('span', {class: 'k', text: k}), h('span', {class: 'v', text: v}));
       const arrow = () => h('span', {class: 'pm-crew-arrow', 'aria-hidden': 'true', text: '→'});
-      const two = !!(l.break2_start || l.break2_end);
+      const two = !!(l.break2_start || l.break2_end || forceTwo);
+      // Two lunches: short labels (the words are in the title) so a shift
+      // still fits one row.
+      const lunch = (k, full, a, b) => {
+        const c = cell(k, span(a, b));
+        c.title = full + ' ' + span(a, b);
+        return c;
+      };
       const parts = [cell('In ', t(l.in_time)), arrow(),
-                     cell(two ? 'Lunch 1 ' : 'Lunch ', span(l.break_start, l.break_end))];
-      if (two) parts.push(arrow(), cell('Lunch 2 ', span(l.break2_start, l.break2_end)));
+                     two ? lunch('L1 ', 'Lunch 1', l.break_start, l.break_end) : cell('Lunch ', span(l.break_start, l.break_end))];
+      if (two) parts.push(arrow(), lunch('L2 ', 'Lunch 2', l.break2_start, l.break2_end));
       parts.push(arrow(), cell('Out ', t(l.out_time)));
-      return h('span', {class: 'pm-crew-times'}, ...parts);
+      return h('span', {class: 'pm-crew-times' + (two ? ' has-l2' : '')}, ...parts);
     }
     // Requested, or Scheduled — <tech>. Never colour alone: the words say it.
     function crewStatus(l) {
@@ -3976,6 +3985,24 @@
       if (!crewCanLines()) return;
       crewLineDialog(null, defaults || {});
     };
+    // Technicians for the picker, grouped "Qualified" (fully qualified for
+    // the chosen position) then "Others" — the show page's and Overhead's
+    // rule. Values are NAMES (requested_name stores the name). Archived
+    // technicians come from the server only while a line already names them.
+    function techOptions(positionId, exclude, keepName) {
+      const techs = (crewData && crewData.techs) || [];
+      const label = m => m.name + (m.archived ? ' (archived)' : '');
+      const skip = n => (exclude || []).some(x => x.toLowerCase() === n.toLowerCase());
+      const pick = techs.filter(m => !skip(m.name) && (!m.archived || (keepName && m.name === keepName)));
+      if (!positionId) return pick.map(m => ({value: m.name, label: label(m)}));
+      const q = pick.filter(m => (m.qualifications || []).indexOf(positionId) >= 0);
+      const o = pick.filter(m => (m.qualifications || []).indexOf(positionId) < 0);
+      const out = [];
+      if (q.length) out.push({group: 'Qualified', items: q.map(m => ({value: m.name, label: label(m)}))});
+      if (o.length) out.push({group: q.length ? 'Others' : 'Technicians', items: o.map(m => ({value: m.name, label: label(m)}))});
+      return out;
+    }
+
     function crewLineDialog(line, defaults) {
       if (!crewCanLines() || (line && line.is_scheduled)) return;
       const isNew = !line;
@@ -3983,21 +4010,26 @@
       const tlist = (data.tasks || []).slice();
       const v0 = line || {
         work_date: defaults.work_date || todayIso(), task_id: defaults.task_id == null ? null : +defaults.task_id,
-        position_id: null, in_time: '', break_start: '', break_end: '', out_time: '', requested_name: '', notes: ''};
+        position_id: null, in_time: '', break_start: '', break_end: '', break2_start: '', break2_end: '', out_time: '',
+        requested_name: '', notes: ''};
       // A task that was deleted reads as no task (the server does the same).
       const taskVal = v0.task_id != null && tlist.some(t => t.id === v0.task_id) ? v0.task_id : null;
       const B = {work_date: v0.work_date || '', task_id: taskVal,
                  position_id: v0.position_id == null ? null : +v0.position_id,
                  in_time: v0.in_time || '', break_start: v0.break_start || '', break_end: v0.break_end || '',
+                 break2_start: v0.break2_start || '', break2_end: v0.break2_end || '',
                  out_time: v0.out_time || '', requested_name: v0.requested_name || '', notes: v0.notes || ''};
       const d = PM.dialog({title: isNew ? 'Request crew' : 'Crew request', wide: true});
       const date = h('input', {type: 'date', class: 'field-input', required: true, value: B.work_date});
+      // New requests may run over several days (one set of lines per day).
+      const through = h('input', {type: 'date', class: 'field-input', value: isNew && defaults.through_date && defaults.through_date > B.work_date ? defaults.through_date : ''});
       const task = select([{value: '', label: 'General (no task)'}].concat(tlist.map(t => ({value: t.id, label: t.title}))), B.task_id);
       const posOpts = [{value: '', label: 'Any position'}].concat((data.positions || []).map(p => ({value: p.id, label: p.name})));
       if (B.position_id != null && !(data.positions || []).some(p => p.id === B.position_id)) {
         posOpts.push({value: B.position_id, label: line.position || '(removed position)'});
       }
       const pos = select(posOpts, B.position_id);
+      const posId = () => pos.value === '' ? null : +pos.value;
       const tm = k => {
         const i = h('input', {type: 'text', class: 'field-input pm-crew-time', maxLength: 8, autocomplete: 'off',
                               placeholder: 'HH:MM', inputmode: 'numeric', value: B[k]});
@@ -4009,25 +4041,115 @@
         });
         return i;
       };
-      const T = {in_time: tm('in_time'), break_start: tm('break_start'), break_end: tm('break_end'), out_time: tm('out_time')};
-      const TL = {in_time: 'In', break_start: 'Lunch start', break_end: 'Lunch end', out_time: 'Out'};
-      const who = h('input', {type: 'text', class: 'field-input', maxLength: 120, autocomplete: 'off', value: B.requested_name,
-                              placeholder: 'Optional — a technician you’d like'});
+      // In → Lunch 1 → Lunch 2 → Out, like every labor grid.
+      const T = {in_time: tm('in_time'), break_start: tm('break_start'), break_end: tm('break_end'),
+                 break2_start: tm('break2_start'), break2_end: tm('break2_end'), out_time: tm('out_time')};
+      const TL = {in_time: 'In', break_start: 'Lunch 1 start', break_end: 'Lunch 1 end',
+                  break2_start: 'Lunch 2 start', break2_end: 'Lunch 2 end', out_time: 'Out'};
       const notes = h('textarea', {class: 'field-input field-textarea', rows: 3, maxLength: 2000});
       notes.value = B.notes;
+
+      // Who: a NEW request picks any number of named technicians (one line
+      // each) plus a count; an existing line asks for one technician.
+      let named = [];
+      const qty = h('input', {type: 'number', class: 'field-input pm-crew-qty', min: 1, max: 50, step: 1, value: '1'});
+      const whoBox = h('div', {class: 'pm-chips pm-crew-who'});
+      const summary = h('p', {class: 'pm-note', 'aria-live': 'polite'});
+      let oneWho = null;                       // the edit dialog's select
+      function drawWho() {
+        if (!isNew) return;
+        clear(whoBox);
+        named.forEach(n => {
+          whoBox.appendChild(h('span', {class: 'pm-chip'}, h('span', {text: n}),
+            h('button', {type: 'button', class: 'pm-chip-x', text: '×', 'aria-label': 'Don’t ask for ' + n,
+                         onclick: () => { named = named.filter(x => x !== n); drawWho(); }})));
+        });
+        const opts = techOptions(posId(), named);
+        const add = select([{value: '', label: named.length ? 'Ask for someone else…' : 'Ask for a technician…'}].concat(opts), '',
+                           {'aria-label': 'Ask for a specific technician'});
+        add.style.width = 'auto';
+        add.style.maxWidth = '100%';
+        add.disabled = !opts.length;
+        add.addEventListener('change', () => {
+          if (!add.value) return;
+          named.push(add.value);
+          if ((parseInt(qty.value, 10) || 1) < named.length) qty.value = String(named.length);
+          drawWho();
+          const again = whoBox.querySelector('select');
+          if (again) again.focus();
+        });
+        whoBox.appendChild(add);
+        paintSummary();
+      }
+      function days() {
+        if (!date.value) return 0;
+        if (!through.value || through.value <= date.value) return 1;
+        return PM.diffDays(date.value, through.value) + 1;
+      }
+      function paintSummary() {
+        if (!isNew) return;
+        const n = Math.max(parseInt(qty.value, 10) || 1, named.length);
+        const dd = days();
+        const open = n - named.length;
+        let t = plural(n, 'technician') + (dd > 1 ? ' on each of ' + dd + ' days = ' + plural(n * dd, 'crew line') : '');
+        if (named.length) t += ' — ' + named.length + ' by name' + (open ? ', ' + open + ' open for the scheduler to fill' : '');
+        summary.textContent = t + '.';
+        summary.classList.toggle('is-over', n * dd > 100 || dd > 31);
+        if (n * dd > 100) summary.textContent += ' ⚠ At most 100 lines at a time.';
+        if (dd > 31) summary.textContent += ' ⚠ At most 31 days at a time.';
+      }
+      [qty, date, through].forEach(n => n.addEventListener('input', paintSummary));
+      pos.addEventListener('change', () => {
+        if (isNew) drawWho();
+        else if (oneWho) refillOne();
+      });
+      function refillOne() {
+        const cur = oneWho.value;
+        clear(oneWho);
+        const items = [{value: '', label: 'Anyone — the scheduler decides'}].concat(techOptions(posId(), [], cur));
+        // A name typed before 3.68.0 (or someone not in the list) stays as it is.
+        const known = (crewData.techs || []).some(m => m.name === cur);
+        if (cur && !known) items.push({value: cur, label: cur + ' (not in the technician list)'});
+        items.forEach(o => {
+          if (o.group) {
+            const g = h('optgroup', {label: o.group});
+            o.items.forEach(i => g.appendChild(h('option', {value: i.value, text: i.label})));
+            oneWho.appendChild(g);
+          } else oneWho.appendChild(h('option', {value: o.value, text: o.label}));
+        });
+        oneWho.value = cur;
+      }
+
+      const whoField = isNew
+        ? h('div', null,
+            h('div', {class: 'form-row cols-2 pm-crew-qtyrow'},
+              field('How many technicians', qty),
+              h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Ask for by name (optional)'}), whoBox)),
+            summary)
+        : (() => {
+            oneWho = h('select', {class: 'field-input', 'aria-label': 'Requested technician'});
+            oneWho.appendChild(h('option', {value: B.requested_name, text: B.requested_name || 'Anyone'}));
+            oneWho.value = B.requested_name;
+            refillOne();
+            return field('Requested technician', oneWho);
+          })();
       d.body.append(
-        h('div', {class: 'form-row cols-2'}, field('Date', date, {required: true}), field('Task', task)),
+        isNew
+          ? h('div', {class: 'form-row cols-3 pm-crew-daterow'}, field('Date', date, {required: true}),
+              field('Through (optional)', through, {hint: 'The same request on every day up to this one.'}), field('Task', task))
+          : h('div', {class: 'form-row cols-2'}, field('Date', date, {required: true}), field('Task', task)),
         field('Position', pos),
-        h('div', {class: 'form-row cols-4 pm-crew-timerow'}, Object.keys(T).map(k => field(TL[k], T[k]))),
-        field('Requested technician', who),
+        h('div', {class: 'pm-crew-timerow pm-crew-timerow6'}, Object.keys(T).map(k => field(TL[k], T[k]))),
+        whoField,
         field('Notes for the scheduler', notes),
-        h('p', {class: 'pm-note', text: 'The request goes to the scheduling team in Overhead & Project Crew. Once a technician is scheduled, only the scheduler can change it.'}));
+        h('p', {class: 'pm-note', text: 'Requests go to the scheduling team in Overhead & Project Crew. Each line is one technician for one shift; once a technician is scheduled, only the scheduler can change it.'}));
+      drawWho();
 
       // What the form holds now; null + a toast when a time can't be read.
       function values() {
         const v = {work_date: date.value || '', task_id: task.value === '' ? null : +task.value,
-                   position_id: pos.value === '' ? null : +pos.value,
-                   requested_name: who.value.trim(), notes: notes.value.trim()};
+                   position_id: posId(), notes: notes.value.trim()};
+        if (!isNew) v.requested_name = oneWho.value;
         for (const k of Object.keys(T)) {
           const t = typeof laborTimeHHMM === 'function' ? laborTimeHHMM(T[k].value) : T[k].value.trim();
           if (t == null) { PM.toast(TL[k] + ' isn’t a time — use HH:MM (e.g. 08:00 or 7pm).', true); T[k].focus(); return null; }
@@ -4043,8 +4165,15 @@
         if (!v) return;
         if (!v.work_date) { PM.toast('Pick a work date.', true); date.focus(); return; }
         let call;
-        if (isNew) call = PM.api('POST', '/crew', v);
-        else {
+        if (isNew) {
+          const n = parseInt(qty.value, 10);
+          if (!(n >= 1 && n <= 50)) { PM.toast('How many must be between 1 and 50.', true); qty.focus(); return; }
+          if (through.value && through.value < date.value) { PM.toast('The last day is before the first day.', true); through.focus(); return; }
+          v.quantity = Math.max(n, named.length);
+          v.requested_names = named.slice();
+          if (through.value && through.value > date.value) v.through_date = through.value;
+          call = PM.api('POST', '/crew', v);
+        } else {
           // PARTIAL: only what I changed — a field the scheduler (or another
           // member) changed meanwhile is never written back over.
           const ch = {};
@@ -4055,7 +4184,8 @@
         busy(save, call).then(resp => {
           d.close();
           crewWrote(resp);
-          if (!resp.unchanged) PM.toast(isNew ? '✓ Crew requested' : '✓ Saved');
+          const n = (resp.line_ids || []).length;
+          if (!resp.unchanged) PM.toast(isNew ? (n > 1 ? '✓ ' + n + ' crew lines requested' : '✓ Crew requested') : '✓ Saved');
         }, e => {
           if (e && (e.status === 409 || e.status === 404)) d.close();
           crewRefused(e);
@@ -4085,9 +4215,76 @@
       return d;
     }
 
-    /* ── Task dialog: the task's crew, read-only ─────────────────────────── */
-    // Returns {el, refresh(), stop()}. Drawn only once there is a bucket;
-    // editing happens on the Crew tab (one place for the form).
+    /* ── From a preset / copy a day ───────────────────────────────────────── */
+    // A labor day preset (Settings → Job Positions) applied on one date — the
+    // same presets the show page's Labor tab uses. Adds lines; never changes
+    // lines already there.
+    function crewPresetDialog(defaults) {
+      if (!crewCanLines()) return;
+      defaults = defaults || {};
+      const presets = crewData.presets || [];
+      if (!presets.length) { PM.toast('No labor presets yet — a scheduler makes them in Settings → Job Positions.', true); return; }
+      const d = PM.dialog({title: 'Request crew from a preset', wide: true, noDirtyGuard: true});
+      const pick = select(presets.map(p => ({value: p.id, label: p.name})), presets[0].id, {'aria-label': 'Preset'});
+      const date = h('input', {type: 'date', class: 'field-input', value: defaults.work_date || todayIso()});
+      const tlist = crewData.tasks || [];
+      const task = select([{value: '', label: 'General (no task)'}].concat(tlist.map(t => ({value: t.id, label: t.title}))),
+                          defaults.task_id && tlist.some(t => t.id === +defaults.task_id) ? +defaults.task_id : '');
+      const preview = h('ul', {class: 'pm-crew-tlist pm-crew-preview'});
+      const t = v => v || '—';
+      function paint() {
+        clear(preview);
+        const p = presets.find(x => x.id === +pick.value);
+        if (!p) return;
+        if (!p.rows.length) { preview.appendChild(h('li', null, h('span', {class: 'pm-note', text: 'This preset has no rows.'}))); return; }
+        p.rows.forEach(r => preview.appendChild(h('li', null,
+          h('span', {class: 'pm-crew-tl-pos', text: r.quantity + ' × ' + (r.position || 'Any position')}),
+          h('span', {class: 'pm-crew-times', text: 'In ' + t(r.in_time) + ' → Out ' + t(r.out_time)}))));
+      }
+      pick.addEventListener('change', paint);
+      paint();
+      d.body.append(field('Preset', pick), h('div', {class: 'form-row cols-2'}, field('Date', date), field('Task', task)), preview,
+                    h('p', {class: 'pm-note', text: 'Each row becomes that many open crew lines; the scheduler assigns who works them.'}));
+      const go = h('button', {type: 'button', class: 'btn btn-primary', text: 'Request'});
+      go.addEventListener('click', () => {
+        if (!crewCanLines()) return;
+        if (!date.value) { PM.toast('Pick a work date.', true); date.focus(); return; }
+        busy(go, PM.api('POST', '/crew/preset', {preset_id: +pick.value, work_date: date.value,
+                                                 task_id: task.value === '' ? null : +task.value})).then(resp => {
+          d.close();
+          crewWrote(resp);
+          PM.toast('✓ ' + plural((resp.line_ids || []).length, 'crew line') + ' requested');
+        }, crewRefused);
+      });
+      d.footer.append(h('button', {type: 'button', class: 'btn btn-ghost', text: 'Cancel', onclick: () => d.close()}), go);
+    }
+    // Every line of one day → new requests on another day (no technician:
+    // the scheduler assigns the copies).
+    function crewCopyDayDialog(fromDate) {
+      if (!crewCanLines()) return;
+      const n = (crewData.lines || []).filter(l => l.work_date === fromDate).length;
+      const d = PM.dialog({title: 'Copy a day’s crew', noDirtyGuard: true});
+      const to = h('input', {type: 'date', class: 'field-input', value: PM.addDays(fromDate, 1)});
+      d.body.append(h('p', {class: 'pm-desc', text: 'Copies ' + plural(n, 'crew line') + ' from ' + crewDay(fromDate) +
+                              ' — same positions, times, tasks, requested technicians and notes — as new requests.'}),
+                    field('Copy to', to));
+      const go = h('button', {type: 'button', class: 'btn btn-primary', text: 'Copy'});
+      go.addEventListener('click', () => {
+        if (!to.value) { PM.toast('Pick a day.', true); to.focus(); return; }
+        busy(go, PM.api('POST', '/crew/copy-day', {from_date: fromDate, to_date: to.value})).then(resp => {
+          d.close();
+          crewWrote(resp);
+          PM.toast('✓ ' + plural((resp.line_ids || []).length, 'crew line') + ' copied to ' + crewDay(to.value));
+        }, crewRefused);
+      });
+      d.footer.append(h('button', {type: 'button', class: 'btn btn-ghost', text: 'Cancel', onclick: () => d.close()}), go);
+    }
+
+    /* ── Task dialog: the task's crew ──────────────────────────────────── */
+    // Returns {el, refresh(), stop()}. Drawn only once there is a bucket.
+    // Editors request crew for THIS task right here (the task's dates fill
+    // the request: first day = start, through = due) and edit its open lines;
+    // the Crew tab stays the place to see every day.
     function taskCrewList(taskId, d) {
       const box = h('div', {class: 'pm-crew-task', hidden: true});
       let failed = false;
@@ -4096,7 +4293,20 @@
         if (failed || !crewData || !crewData.bucket) { box.hidden = true; return; }
         const lines = (crewData.lines || []).filter(l => l.task_id === taskId);
         box.hidden = false;
+        const t = PM.taskById(taskId);
+        const reqDefaults = () => {
+          const cur = PM.taskById(taskId) || t || {};
+          const first = cur.start_date || cur.due_date || todayIso();
+          return {task_id: taskId, work_date: first,
+                  through_date: (cur.due_date && cur.due_date > first) ? cur.due_date : ''};
+        };
         const head = h('div', {class: 'pm-crew-task-head'}, h('span', {class: 'pm-section-label', text: 'Crew'}),
+          crewCanLines() ? h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: '+ Request crew', data: {fk: 'crewreq'},
+                                        title: 'Ask the scheduling team for crew on this task',
+                                        onclick: () => PM.newCrewLine(reqDefaults())}) : null,
+          crewCanLines() && (crewData.presets || []).length
+            ? h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: 'From a preset…', data: {fk: 'crewpre'},
+                           onclick: () => crewPresetDialog(reqDefaults())}) : null,
           h('button', {type: 'button', class: 'pm-link-btn', text: 'Open the Crew tab', data: {fk: 'crewtab'}, onclick: () => {
             d.ask().then(closed => { if (closed) PM.setTab('crew'); });
           }}));
@@ -4107,7 +4317,11 @@
           h('span', {class: 'pm-crew-tl-day', text: crewDay(l.work_date)}),
           h('span', {class: 'pm-crew-tl-pos', text: l.position || 'Any position'}),
           crewTimes(l), crewStatus(l),
-          h('span', {class: 'pm-crew-tl-h', text: fmtHours(l.hours)}))));
+          !l.is_scheduled && l.requested_name ? h('span', {class: 'pm-note', text: 'Asked for ' + l.requested_name}) : null,
+          h('span', {class: 'pm-crew-tl-h', text: fmtHours(l.hours)}),
+          crewCanLines() && !l.is_scheduled
+            ? h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: 'Edit', data: {fk: 'tce' + l.id},
+                           'aria-label': 'Edit this crew request', onclick: () => crewLineDialog(l)}) : null)));
         box.appendChild(list);
       }
       crewSubs.add(draw);
@@ -4211,7 +4425,7 @@
             useBox));
       }
 
-      function lineRow(l) {
+      function lineRow(l, forceTwo) {
         const editable = crewCanLines() && !l.is_scheduled;
         const dollars = !!crewData.can_dollars;
         const title = crewTaskTitle(l);
@@ -4238,7 +4452,7 @@
         }
         return h('li', {class: 'pm-crew-line' + (l.is_scheduled ? ' is-sched' : '') + (target === l.id ? ' is-target' : ''),
                         id: 'pm-crew-line-' + l.id},
-          what, crewTimes(l), crewStatus(l), hours, money,
+          what, crewTimes(l, forceTwo), crewStatus(l), hours, money,
           h('div', {class: 'pm-crew-act'}, act),
           sub.length ? h('p', {class: 'pm-crew-sub', text: sub.join(' · ')}) : null);
       }
@@ -4273,7 +4487,11 @@
             h('div', {class: 'pm-crew-bucket'},
               h('span', {class: 'pm-section-label', text: 'Crew bucket'}),
               h('span', {class: 'n', text: b.name, title: 'The name scheduling staff see in Overhead & Project Crew'})),
-            crewCanLines() ? h('div', {class: 'pm-toolbar-right'}, addBtn) : null));
+            crewCanLines() ? h('div', {class: 'pm-toolbar-right'},
+              (data.presets || []).length ? h('button', {type: 'button', class: 'btn btn-ghost btn-sm', text: 'From a preset…', data: {fk: 'preset'},
+                                                         title: 'Request a labor day preset’s crew on one date',
+                                                         onclick: () => crewPresetDialog()}) : null,
+              addBtn) : null));
           if (b.archived) {
             head.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'status'},
               h('span', {text: 'The crew bucket is archived in Overhead & Project Crew, so no new crew can be requested. Ask a scheduler to restore it.'})));
@@ -4299,12 +4517,16 @@
           crewDays(lines).forEach(day => {
             const hrs = day.lines.reduce((s, l) => s + (l.hours || 0), 0);
             const list = h('ul', {class: 'pm-crew-lines' + (data.can_dollars ? ' has-money' : ''), 'aria-label': crewDay(day.date)});
-            day.lines.forEach(l => list.appendChild(lineRow(l)));
+            const two = day.lines.some(l => l.break2_start || l.break2_end);
+            day.lines.forEach(l => list.appendChild(lineRow(l, two)));
             body.appendChild(h('div', {class: 'form-section pm-crew-day'},
               h('div', {class: 'form-section-header'},
                 h('span', null, crewDay(day.date), h('span', {class: 'pm-count', text: String(day.lines.length)})),
                 h('span', {class: 'pm-h-actions'},
                   h('span', {class: 'pm-crew-dayh', text: fmtHours(hrs)}),
+                  crewCanLines() && day.date ? h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: 'Copy to…', data: {fk: 'cp' + day.date},
+                                                'aria-label': 'Copy the crew of ' + crewDay(day.date) + ' to another day',
+                                                onclick: () => crewCopyDayDialog(day.date)}) : null,
                   crewCanLines() ? h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: '+ Add', data: {fk: 'ad' + day.date},
                                                 'aria-label': 'Request crew on ' + crewDay(day.date),
                                                 onclick: () => PM.newCrewLine({work_date: day.date})}) : null)),

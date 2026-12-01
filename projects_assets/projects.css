@@ -792,3 +792,18 @@ button.pm-chip-ov:hover { background: color-mix(in srgb, var(--pm-st-done) 26%, 
 html.mobile-view button.pm-gc-dot { width: 22px; height: 22px; }
 html.mobile-view .pm-discussion-bar { padding: 8px 12px; }
 html.mobile-view .pm-banner-actions { width: 100%; }
+
+/* ═══ 3.68.0 — crew requests: six times in a shift's order, count + named technicians ═══ */
+.pm-crew-timerow6 { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0 10px; }
+.pm-crew-task-head { justify-content: flex-start; flex-wrap: wrap; }
+.pm-crew-task-head > .pm-section-label { margin-right: auto; }
+.pm-crew-qtyrow { align-items: start; }
+.pm-crew-qty { max-width: 110px; }
+.pm-crew-who { min-height: 38px; }
+.pm-crew-preview { margin: 4px 0 8px; }
+p.pm-note.is-over { color: var(--pm-warn-ink); }
+html.mobile-view .pm-crew-timerow6 { grid-template-columns: 1fr 1fr; }
+html.mobile-view .pm-dialog .form-row.pm-crew-daterow { grid-template-columns: 1fr; }
+/* A day with a second lunch: seven slots (In → Lunch 1 → Lunch 2 → Out), same widths. */
+.pm-crew-line > .pm-crew-times.has-l2 { grid-template-columns: 70px 10px 104px 10px 104px 10px 74px; }
+html.mobile-view .pm-crew-line > .pm-crew-times.has-l2 { display: flex; flex-wrap: wrap; gap: 2px 6px; }

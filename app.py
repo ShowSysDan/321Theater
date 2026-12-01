@@ -1022,7 +1022,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.67.0'
+APP_VERSION = '3.68.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -35148,7 +35148,9 @@ def _pm_show_figures(db, show_ids):
 
 _PM_CREW_NAME_MAX = 120
 _PM_CREW_TEXT_MAX = {'requested_name': 120, 'notes': 2000}
-_PM_CREW_TIME_KEYS = ('in_time', 'break_start', 'break_end', 'out_time')
+# 3.68.0: the second lunch too (labor presets carry one, and every other
+# labor grid offers it) — In → Lunch 1 → Lunch 2 → Out.
+_PM_CREW_TIME_KEYS = ('in_time', 'break_start', 'break_end', 'break2_start', 'break2_end', 'out_time')
 
 # Every line under a project's bucket. A group's pm_task_id counts only while
 # it is a live task of THAT project (a deleted task leaves a stale id).
@@ -35311,6 +35313,56 @@ def _pm_crew_positions(db):
         'SELECT id, name FROM job_positions ORDER BY sort_order, id').fetchall()]
 
 
+def _pm_crew_techs(db, pid):
+    """The technician picker (3.68.0): every ACTIVE technician, plus an
+    archived one only while a line of this project's bucket already asks for
+    them by name (crewForPicker's rule, server-side). Names and fully
+    qualified positions only — never a rate, level or training note (the same
+    fields /api/crew-members gives a non-scheduler)."""
+    rows = db.execute("""
+        SELECT cm.id, cm.name, COALESCE(cm.is_archived, 0) AS archived
+          FROM crew_members cm
+         WHERE COALESCE(cm.is_archived, 0) = 0
+            OR LOWER(cm.name) IN (
+                 SELECT LOWER(r.requested_name) FROM overhead_labor_requests r
+                   JOIN overhead_labor_groups g ON g.id = r.group_id
+                   JOIN overhead_projects op ON op.id = g.project_id
+                  WHERE op.pm_project_id = %s AND COALESCE(r.requested_name, '') <> '')
+         ORDER BY COALESCE(cm.is_archived, 0), LOWER(cm.name), cm.id""", (int(pid),)).fetchall()
+    ids = [r['id'] for r in rows]
+    quals = {}
+    if ids:
+        for q in db.execute('SELECT crew_member_id, position_id FROM crew_qualifications '
+                            'WHERE COALESCE(status, 2) = 2 AND crew_member_id = ANY(%s)', (ids,)).fetchall():
+            quals.setdefault(q['crew_member_id'], []).append(q['position_id'])
+    return [{'id': r['id'], 'name': r['name'], 'archived': bool(r['archived']),
+             'qualifications': sorted(quals.get(r['id'], []))} for r in rows]
+
+
+def _pm_crew_presets(db):
+    """Labor day presets (Settings → Job Positions) for the Crew tab's
+    "From a preset…" — the same rows the show page's Labor tab applies."""
+    presets = [{'id': r['id'], 'name': r['name'], 'rows': []} for r in db.execute(
+        'SELECT id, name FROM labor_presets ORDER BY sort_order, name, id').fetchall()]
+    at = {p['id']: p for p in presets}
+    for r in db.execute("""
+            SELECT lpr.preset_id, lpr.position_id, jp.name AS position, lpr.quantity,
+                   lpr.in_time, lpr.out_time, lpr.break_start, lpr.break_end,
+                   lpr.break2_start, lpr.break2_end, lpr.notes
+              FROM labor_preset_rows lpr LEFT JOIN job_positions jp ON jp.id = lpr.position_id
+             ORDER BY lpr.preset_id, lpr.sort_order, lpr.id""").fetchall():
+        p = at.get(r['preset_id'])
+        if p is not None:
+            p['rows'].append({k: (r[k] if r[k] is not None else '') for k in (
+                'position_id', 'position', 'in_time', 'out_time', 'break_start', 'break_end',
+                'break2_start', 'break2_end', 'notes')} | {'quantity': max(1, int(r['quantity'] or 1))})
+    for p in presets:
+        for row in p['rows']:
+            if row['position_id'] == '':
+                row['position_id'] = None
+    return presets
+
+
 def _pm_crew_fields(db, fields, partial):
     """Column values from a crew `fields` dict; only the keys present when
     `partial`. Raises ValueError with a plain message, never truncates."""
@@ -35411,9 +35463,10 @@ def _pm_crew_add(db, pid, fields, uid):
         INSERT INTO overhead_labor_requests
             (group_id, work_date, position_id, in_time, out_time, break_start, break_end,
              break2_start, break2_end, requested_name, notes, sort_order, created_by)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, '', '', %s, %s, %s, %s) RETURNING id
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
     """, (gid, f['work_date'], f['position_id'], f['in_time'], f['out_time'],
-          f['break_start'], f['break_end'], f['requested_name'], f['notes'],
+          f['break_start'], f['break_end'], f['break2_start'], f['break2_end'],
+          f['requested_name'], f['notes'],
           _max_sort_order(db, 'overhead_labor_requests', 'group_id=%s', (gid,)),
           uid)).fetchone()['id']
 
@@ -35512,6 +35565,8 @@ projects_module.register(
     crew_delete=_pm_crew_delete,
     crew_figures=_pm_crew_figures,
     crew_positions=_pm_crew_positions,
+    crew_techs=_pm_crew_techs,
+    crew_presets=_pm_crew_presets,
     can_report_labor=_can_report_labor,
 )
 

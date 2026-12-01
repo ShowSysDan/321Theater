@@ -136,6 +136,7 @@ LIMITS = types.MappingProxyType({
     'tasks': 2000, 'contacts': 500, 'budget_lines': 1000, 'sources_per_line': 20,
     'files': 2000, 'notes': 500, 'members': 100, 'depends_on': 50, 'owned_projects': 200,
     'markers': 500, 'shows': 500, 'link_shows': 50, 'assignees': 50, 'teams': 100,
+    'crew_lines': 3000,
 })
 # Text caps (characters). Over the cap is a 400 '<Field> is too long.'.
 CAPS = types.MappingProxyType({
@@ -3824,7 +3825,11 @@ _CREW_SCHEDULED = 'Already scheduled — ask the scheduler to change it.'
 # Keys a crew write reads from the body; the task arrives as task_id and is
 # resolved here (app.py never reads pm_ tables for it).
 _CREW_KEYS = ('work_date', 'position_id', 'in_time', 'out_time', 'break_start',
-              'break_end', 'requested_name', 'notes')
+              'break_end', 'break2_start', 'break2_end', 'requested_name', 'notes')
+# One request may make several lines (3.68.0): N technicians × the days of a
+# date range, a labor preset, or a copied day. Never more than this at once.
+_CREW_BATCH_MAX = 100
+_CREW_DAYS_MAX = 31
 
 
 def _crew_resolve(db, overhead_project_id=None, overhead_group_id=None,
@@ -4007,6 +4012,10 @@ def _routes_crew(app):
             'candidates': (_d['crew_bucket_candidates'](db) if c.can_edit and not bucket else []),
             'lines': _d['crew_lines'](db, pid, dollars) if bucket else [],
             'positions': _d['crew_positions'](db),
+            # 3.68.0: who can be asked for by name, and the labor presets.
+            # Names + qualifications only (never a rate); editors only.
+            'techs': _d['crew_techs'](db, pid) if (c.can_edit and bucket) else [],
+            'presets': _d['crew_presets'](db) if (c.can_edit and bucket) else [],
             'tasks': [{'id': r['id'], 'title': r['title']} for r in db.execute(
                 'SELECT id, title FROM pm_tasks WHERE project_id = %s AND deleted_at IS NULL '
                 'ORDER BY sort_order, id', (pid,)).fetchall()],
@@ -4042,25 +4051,166 @@ def _routes_crew(app):
         return jsonify({'success': True, 'rev': rev, 'bucket': bucket,
                         'candidates': []})
 
+    def crew_room(db, pid, n):
+        """Refuse a batch that would take the bucket past LIMITS['crew_lines']."""
+        have = len(_d['crew_lines'](db, pid, False))
+        if have + n > LIMITS['crew_lines']:
+            raise Refuse(400, f"A project can have at most {LIMITS['crew_lines']} crew lines.")
+
+    def crew_batch(db, c, rows):
+        """Add each `fields` dict in rows (already validated by _crew_fields)
+        — one transaction, all or nothing. Returns the new line ids."""
+        if not rows:
+            raise Refuse(400, 'Nothing to request.')
+        if len(rows) > _CREW_BATCH_MAX:
+            raise Refuse(400, f'At most {_CREW_BATCH_MAX} crew lines at a time.')
+        crew_room(db, c.pid, len(rows))
+        ids = []
+        try:
+            for f in rows:
+                ids.append(_d['crew_add'](db, c.pid, f, c.uid))
+        except ValueError as e:
+            raise Refuse(400, str(e))
+        return ids
+
+    def crew_days(start, through):
+        """[start … through] as dates; through None = start only."""
+        if through is None or through == start:
+            return [start]
+        if through < start:
+            raise Refuse(400, 'The last day is before the first day.')
+        n = (through - start).days + 1
+        if n > _CREW_DAYS_MAX:
+            raise Refuse(400, f'Request at most {_CREW_DAYS_MAX} days at a time.')
+        return [start + timedelta(days=i) for i in range(n)]
+
+    def span_text(days):
+        if len(days) == 1:
+            return _fmt_day(days[0])
+        return f'{_fmt_day(days[0])} – {_fmt_day(days[-1])} ({len(days)} days)'
+
     @app.route('/api/projects/<int:pid>/crew', methods=['POST'], endpoint='pm_crew_add')
     @wrap
     def pm_crew_add(db, uid, pid):
-        """Request one crew line. It lands in the bucket's group for that
-        date (+ task) — found or created by app.py — where the scheduler
-        sees it, tagged with this project."""
+        """Request crew. One line per technician per day: `quantity` (1–50,
+        default 1) technicians on `work_date` — or on every day from
+        `work_date` through `through_date` — each line in the bucket's group
+        for its date (+ task), found or created by app.py, where the
+        scheduler sees it tagged with this project. `requested_names` (3.68.0)
+        names specific technicians: one line each, the rest of the quantity
+        left open (the count rises to cover the names). The old one-line
+        body (requested_name, no quantity) still works."""
         c = ctx(db, pid, 'edit', lock=True)
-        f = _crew_fields(db, pid, _body(), partial=False)
-        try:
-            lid = _d['crew_add'](db, pid, f, uid)
-        except ValueError as e:
-            raise Refuse(400, str(e))
+        body = _body()
+        f = _crew_fields(db, pid, body, partial=False)
+        qty = to_int(body.get('quantity', 1), 'How many', 1, 50)
+        names = body.get('requested_names')
+        if names is None:
+            names = [f.get('requested_name')] if (f.get('requested_name') or '').strip() else []
+        if not isinstance(names, list) or len(names) > 50:
+            raise Refuse(400, 'Requested technicians are not valid.')
+        clean = []
+        for n in names:
+            n = clean_text(n, 120, 'Requested technician', line=True)
+            if n and n.lower() not in {x.lower() for x in clean}:
+                clean.append(n)
+        qty = max(qty, len(clean))
+        start = date.fromisoformat(f['work_date'])
+        through = parse_date(body.get('through_date'), 'Last day') if body.get('through_date') else None
+        days = crew_days(start, through)
+        rows = []
+        for d in days:
+            for i in range(qty):
+                rows.append(dict(f, work_date=d.isoformat(),
+                                 requested_name=clean[i] if i < len(clean) else ''))
+        ids = crew_batch(db, c, rows)
         rev = touch(db, pid)
-        activity(db, c, 'requested', 'crew', lid,
-                 'requested crew: ' + _crew_what(db, {'position_id': f.get('position_id'),
-                                                'work_date': f['work_date']}, f.get('task_title')))
-        resp = _crew_write_out(db, c, rev, line_id=lid)
+        head = f'{qty} × ' if qty > 1 else ''
+        activity(db, c, 'requested', 'crew', ids[0],
+                 'requested crew: ' + head + _crew_what(
+                     db, {'position_id': f.get('position_id'), 'work_date': None}, f.get('task_title'))
+                 + ' · ' + span_text(days)
+                 + (f" · asked for {', '.join(clean[:3])}{' and others' if len(clean) > 3 else ''}"
+                    if clean else ''))
+        resp = _crew_write_out(db, c, rev, line_id=ids[0], line_ids=ids)
         db.commit()
-        syslog('PM_CREW_ADD', pid, line_id=lid)
+        syslog('PM_CREW_ADD', pid, line_id=ids[0], count=len(ids))
+        return resp
+
+    @app.route('/api/projects/<int:pid>/crew/preset', methods=['POST'], endpoint='pm_crew_preset')
+    @wrap
+    def pm_crew_preset(db, uid, pid):
+        """Apply a labor day preset (Settings → Job Positions) on `work_date`
+        (+ optional `task_id`): its rows × their quantities become lines,
+        like the show page's Labor tab does. Adds only — never touches lines
+        already there."""
+        c = ctx(db, pid, 'edit', lock=True)
+        body = _body()
+        base = _crew_fields(db, pid, {'work_date': body.get('work_date'), 'task_id': body.get('task_id')},
+                            partial=True)
+        if 'work_date' not in base:
+            raise Refuse(400, 'Pick a work date.')
+        preset_id = to_int(body.get('preset_id'), 'Preset')
+        preset = next((p for p in _d['crew_presets'](db) if p['id'] == preset_id), None)
+        if not preset:
+            raise Refuse(400, 'That preset no longer exists.')
+        rows = []
+        for r in preset['rows']:
+            for _ in range(r['quantity']):
+                rows.append(dict(base, position_id=r['position_id'], in_time=r['in_time'], out_time=r['out_time'],
+                                 break_start=r['break_start'], break_end=r['break_end'],
+                                 break2_start=r['break2_start'], break2_end=r['break2_end'],
+                                 requested_name='', notes=r['notes'] or ''))
+        if not rows:
+            raise Refuse(400, 'That preset has no rows.')
+        ids = crew_batch(db, c, rows)
+        rev = touch(db, pid)
+        activity(db, c, 'requested', 'crew', ids[0],
+                 f"requested crew from the preset {_quote(preset['name'])}: {len(ids)} "
+                 f"line{'' if len(ids) == 1 else 's'} · {_fmt_day(date.fromisoformat(base['work_date']))}"
+                 + (f" · {_quote(base['task_title'])}" if base.get('task_title') else ''))
+        resp = _crew_write_out(db, c, rev, line_id=ids[0], line_ids=ids)
+        db.commit()
+        syslog('PM_CREW_PRESET', pid, line_id=ids[0], count=len(ids), preset_id=preset_id)
+        return resp
+
+    @app.route('/api/projects/<int:pid>/crew/copy-day', methods=['POST'], endpoint='pm_crew_copy_day')
+    @wrap
+    def pm_crew_copy_day(db, uid, pid):
+        """Copy every line of `from_date` (scheduled or not) to `to_date` as
+        NEW requests: same task, position, times, requested technician and
+        notes — never the technician the scheduler put on it (the copy is a
+        request, the scheduler assigns it)."""
+        c = ctx(db, pid, 'edit', lock=True)
+        body = _body()
+        src = parse_date(body.get('from_date'), 'Day to copy')
+        dst = parse_date(body.get('to_date'), 'Copy to')
+        if src is None or dst is None:
+            raise Refuse(400, 'Pick both days.')
+        if src == dst:
+            raise Refuse(400, 'Pick a different day to copy to.')
+        lines = [l for l in _d['crew_lines'](db, pid, False) if l['work_date'] == src.isoformat()]
+        if not lines:
+            raise Refuse(400, 'There is no crew on that day.')
+        titles = {}
+        rows = []
+        for l in lines:
+            tid = l['task_id']
+            if tid and tid not in titles:
+                titles[tid] = _crew_task_title(db, pid, tid)
+            rows.append({'work_date': dst.isoformat(), 'task_id': tid if tid and titles.get(tid) else None,
+                         'task_title': titles.get(tid, '') if tid else '',
+                         'position_id': l['position_id'], 'in_time': l['in_time'], 'out_time': l['out_time'],
+                         'break_start': l['break_start'], 'break_end': l['break_end'],
+                         'break2_start': l['break2_start'], 'break2_end': l['break2_end'],
+                         'requested_name': l['requested_name'], 'notes': l['notes']})
+        ids = crew_batch(db, c, rows)
+        rev = touch(db, pid)
+        activity(db, c, 'requested', 'crew', ids[0],
+                 f"copied {len(ids)} crew line{'' if len(ids) == 1 else 's'} from {_fmt_day(src)} to {_fmt_day(dst)}")
+        resp = _crew_write_out(db, c, rev, line_id=ids[0], line_ids=ids)
+        db.commit()
+        syslog('PM_CREW_COPY_DAY', pid, line_id=ids[0], count=len(ids))
         return resp
 
     @app.route('/api/projects/<int:pid>/crew/<int:lid>', methods=['PUT'], endpoint='pm_crew_update')
