@@ -17,8 +17,11 @@
   3.74.0: every highlight / issue / pattern / recommendation carries a
   source pill (PM = the production team's notes and staff comments, Guest =
   the audience survey, PM + Guest = both) — items from older runs have no
-  `source` and print without one. Sound levels have their own column and a
-  "Loudest show" tile (unit + max only on runs from 3.74.0).
+  `source` and print without one. 3.74.3: under each show's row, the PM's
+  own post-show notes (facts.pm_notes — runs from 3.74.3 on) in a
+  full-width line; "How it went" stays the AI's. Sound levels have their own column and a
+  per-show badge (unit + max only on runs from 3.74.0). 3.74.2: the header
+  figures sit in labelled groups; the Loudest show tile is gone (per show only).
 #}{% macro src(i) %}{% if i.source == 'pm' %}<span class="src src-pm">PM</span>{% elif i.source == 'guest' %}<span class="src src-guest">Guest</span>{% elif i.source == 'both' %}<span class="src src-both">PM + Guest</span>{% endif %}{% endmacro %}{% set C1 = vc.primary_text if vc else '#1a4a7a' %}{% set C2 = vc.secondary_text if vc else '#B8840A' %}{% set C1_BG = vc.primary_bg2 if vc else '#f4f7fa' %}
 <!DOCTYPE html>
 <html>
@@ -41,10 +44,16 @@
   .meta { text-align: right; font-size: 7.5pt; color: #555; }
   .legend { font-size: 6.5pt; color: #666; font-weight: normal; letter-spacing: 0; text-transform: none; float: right; }
   .legend .dot { width: 6px; height: 6px; margin: 0 2px 0 6px; }
-  .kpis { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 7px; }
-  .kpi { border: 1px solid #dde3ea; border-radius: 4px; padding: 3px 9px; min-width: 88px; background: {{ C1_BG }}; }
-  .kpi .v { font-size: 12pt; font-weight: 700; color: {{ C1 }}; }
-  .kpi .l { font-size: 6.5pt; color: #666; text-transform: uppercase; letter-spacing: .06em; }
+  .kgrid { display: flex; gap: 6px; margin-bottom: 6px; }
+  .kg { flex: 1 1 0; border: 1px solid #dde3ea; border-radius: 4px; background: {{ C1_BG }}; padding: 3px 8px 4px; }
+  .kg-h { font-size: 6.5pt; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: {{ C2 }}; border-bottom: 1px solid #dde3ea; padding-bottom: 2px; margin-bottom: 3px; }
+  .kg-row { display: flex; gap: 10px; }
+  .ks { flex: 1 1 auto; }
+  .ks .v { font-size: {{ '11pt' if cz >= 1 else '12pt' }}; font-weight: 700; color: {{ C1 }}; white-space: nowrap; }
+  .ks .v .of { font-size: 70%; font-weight: 400; color: #777; }
+  .ks .v .dot { width: 6px; height: 6px; vertical-align: 2px; }
+  .ks .l { font-size: 6pt; color: #666; text-transform: uppercase; letter-spacing: .06em; white-space: nowrap; }
+  .ks.tot .v { color: #1a1a1a; }
   .headline { font-size: {{ '11.5pt' if cz >= 1 else '13pt' }}; font-weight: 700; margin: 2px 0 3px; }
   .summary { margin: 0 0 6px; }
   .cols { display: flex; gap: 14px; }
@@ -64,14 +73,16 @@
   .num { text-align: right; white-space: nowrap; }
   .nowrap { white-space: nowrap; }
   .issue-line { display: block; }
+  tbody.show-b { break-inside: avoid; }
+  tr.has-pmn td { border-bottom: 0; }
+  tr.pmn td { padding-top: 0; padding-left: 12px; color: #333; font-size: 95%; }
+  .pmn-f { margin-right: 8px; }
+  .pmn-l { font-weight: 700; color: #555; }
   .src { display: inline-block; font-size: 6pt; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; border-radius: 3px; padding: 0 3px; margin-right: 3px; vertical-align: 1px; line-height: 1.35; white-space: nowrap; }
   .src-pm { color: {{ C1 }}; border: 1px solid {{ C1 }}; }
   .src-guest { color: #fff; background: #00796b; border: 1px solid #00796b; }
   .src-both { color: {{ C1 }}; border: 1px solid #00796b; background: #e0f2f1; }
   .src-legend { font-size: 6.5pt; color: #666; margin: -3px 0 6px; }
-  .kpi.sound { background: #1f2a36; border-color: #1f2a36; }
-  .kpi.sound .v { color: #fff; }
-  .kpi.sound .l { color: #c8d2dc; }
   .db { display: inline-block; background: #1f2a36; color: #fff; border-radius: 3px; padding: 1px 4px; font-weight: 700; white-space: nowrap; }
   .db small { font-weight: 400; font-size: 75%; color: #c8d2dc; }
   .db-max { font-size: 90%; color: #555; white-space: nowrap; margin-top: 1px; }
@@ -92,30 +103,59 @@
     </div>
   </div>
 
-  <div class="kpis">
-    <div class="kpi"><div class="v">{{ counts.shows or 0 }}</div><div class="l">Shows</div></div>
-    <div class="kpi"><div class="v">{{ counts.performances or 0 }}</div><div class="l">Performances</div></div>
-    <div class="kpi"><div class="v">{{ sev.high }} / {{ sev.medium }} / {{ sev.low }}</div><div class="l">Issues high / med / low</div></div>
-    <div class="kpi"><div class="v">{{ with_notes }} of {{ counts.shows or 0 }}</div><div class="l">Shows with notes</div></div>
+  {# Header figures, grouped (3.74.2): the week, its issues, the guest
+     survey, labor and money each in one labelled box; empty groups drop out. #}
+  <div class="kgrid">
+    <div class="kg">
+      <div class="kg-h">This week</div>
+      <div class="kg-row">
+        <div class="ks"><div class="v">{{ counts.shows or 0 }}</div><div class="l">Shows</div></div>
+        <div class="ks"><div class="v">{{ counts.performances or 0 }}</div><div class="l">Performances</div></div>
+        <div class="ks"><div class="v">{{ with_notes }}<span class="of"> / {{ counts.shows or 0 }}</span></div><div class="l">With notes</div></div>
+      </div>
+    </div>
+    <div class="kg">
+      <div class="kg-h">Issues</div>
+      <div class="kg-row">
+        <div class="ks"><div class="v"><span class="dot high"></span>{{ sev.high }}</div><div class="l">High</div></div>
+        <div class="ks"><div class="v"><span class="dot medium"></span>{{ sev.medium }}</div><div class="l">Medium</div></div>
+        <div class="ks"><div class="v"><span class="dot low"></span>{{ sev.low }}</div><div class="l">Low</div></div>
+      </div>
+    </div>
     {% if guest_total %}
-    <div class="kpi"><div class="v">{{ guest_total }}</div><div class="l">Guest comments</div></div>
-    <div class="kpi"><div class="v">{{ guest_technical }} / {{ guest_negative }}</div><div class="l">Guest technical / negative</div></div>
+    <div class="kg">
+      <div class="kg-h">Guest survey</div>
+      <div class="kg-row">
+        <div class="ks"><div class="v">{{ guest_total }}</div><div class="l">Comments</div></div>
+        <div class="ks"><div class="v">{{ guest_technical }}</div><div class="l">Technical</div></div>
+        <div class="ks"><div class="v">{{ guest_negative }}</div><div class="l">Negative</div></div>
+      </div>
+    </div>
     {% endif %}
-    <div class="kpi"><div class="v">{{ counts.settled or 0 }} of {{ counts.shows or 0 }}</div><div class="l">Labor settled</div></div>
-    {% if with_labor %}
-    <div class="kpi"><div class="v">{{ labor_total }}</div><div class="l">Settled labor</div></div>
-    <div class="kpi"><div class="v">{{ labor_hours }}</div><div class="l">Settled hours</div></div>
-    {% endif %}
-    {% if show_assets %}
-    <div class="kpi"><div class="v">{{ gear_total }}</div><div class="l">In-house gear</div></div>
-    <div class="kpi"><div class="v">{{ ext_total }}</div><div class="l">External rentals</div></div>
-    {% endif %}
+  </div>
+  <div class="kgrid">
+    <div class="kg">
+      <div class="kg-h">Labor</div>
+      <div class="kg-row">
+        <div class="ks"><div class="v">{{ counts.settled or 0 }}<span class="of"> / {{ counts.shows or 0 }}</span></div><div class="l">Shows settled</div></div>
+        {% if with_labor %}
+        <div class="ks"><div class="v">{{ labor_total }}</div><div class="l">Settled labor</div></div>
+        <div class="ks"><div class="v">{{ labor_hours }}</div><div class="l">Settled hours</div></div>
+        {% endif %}
+      </div>
+    </div>
     {% if show_money %}
-    <div class="kpi"><div class="v">{{ billed_total }}</div><div class="l">Billed total</div></div>
+    <div class="kg">
+      <div class="kg-h">Billing</div>
+      <div class="kg-row">
+        {% if show_assets %}
+        <div class="ks"><div class="v">{{ gear_total }}</div><div class="l">In-house gear</div></div>
+        <div class="ks"><div class="v">{{ ext_total }}</div><div class="l">External rentals</div></div>
+        {% endif %}
+        <div class="ks tot"><div class="v">{{ billed_total }}</div><div class="l">Billed total</div></div>
+      </div>
+    </div>
     {% endif %}
-    {% for l in loudest %}
-    <div class="kpi sound"><div class="v">{{ l.leq }} {{ l.unit }}</div><div class="l">Loudest show (Leq{% if loudest|length > 1 %}, {{ l.unit }}{% endif %}) · {{ l.name }}</div></div>
-    {% endfor %}
   </div>
   {% if show_src_legend %}<div class="src-legend"><span class="src src-pm">PM</span>production team’s post-show notes &amp; staff comments &nbsp; <span class="src src-guest">Guest</span>audience post-show survey</div>{% endif %}
 
@@ -187,9 +227,10 @@
       {% if show_sound %}<th class="nowrap">Sound</th>{% endif %}
       <th>How it went</th><th>Issues</th>
     </tr></thead>
-    <tbody>
+    {% set ncols = 6 + (1 if show_money else 0) + (1 if show_guest else 0) + (1 if show_sound else 0) %}
       {% for r in rows %}
-      <tr>
+      <tbody class="show-b">
+      <tr{% if r.pm_notes %} class="has-pmn"{% endif %}>
         <td><strong>{{ r.name }}</strong>{% if r.pm %}<div class="muted">PM {{ r.pm }}</div>{% endif %}</td>
         <td>{{ r.venue or '—' }}</td>
         <td class="nowrap">{{ r.dates }}</td>
@@ -200,8 +241,11 @@
         <td>{% if r.ai_failed or r.no_notes %}<span class="muted">{{ r.one_liner or '—' }}</span>{% else %}{{ r.one_liner }}{% endif %}</td>
         <td>{% for i in r.issues %}<span class="issue-line"><span class="dot {{ i.severity }}"></span>{{ src(i) }}{{ i.text }}</span>{% else %}<span class="muted">—</span>{% endfor %}</td>
       </tr>
+      {% if r.pm_notes %}
+      <tr class="pmn"><td colspan="{{ ncols }}"><span class="src src-pm">PM notes</span>{% for lbl, txt in r.pm_notes %}<span class="pmn-f"><span class="pmn-l">{{ lbl }}:</span> {{ txt }}</span>{% endfor %}</td></tr>
+      {% endif %}
+      </tbody>
       {% endfor %}
-    </tbody>
   </table>
 </body>
 </html>
