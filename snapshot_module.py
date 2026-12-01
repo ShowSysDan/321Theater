@@ -122,6 +122,9 @@ UNLISTED_TABLES = {
     'pm_files', 'pm_file_versions', 'pm_budget_lines', 'pm_budget_history',
     'pm_budget_sources', 'pm_notes', 'pm_note_versions', 'pm_markers',
     'pm_task_groups', 'pm_task_assignees', 'pm_teams', 'pm_team_members',
+    # Meetings (3.75.0)
+    'pm_meeting_series', 'pm_meetings', 'pm_meeting_attendees',
+    'pm_meeting_agenda',
 }
 PRIVATE_TABLES |= UNLISTED_TABLES
 RESTORE_BLOCKED |= UNLISTED_TABLES
@@ -131,6 +134,11 @@ RESTORE_BLOCKED |= UNLISTED_TABLES
 #   notifications / kind 'project' — that module's bell rows carry a task
 #       title and a project name for ONE recipient; an admin reading a backup
 #       must not see them.
+#   ai_jobs / kind 'pm_action_items' (3.75.0) — the AI action-item jobs of
+#       the module's meetings. Their payload is ids only and they keep no
+#       transcript, but the row itself says that a project meeting asked the
+#       AI something; to an admin reading a backup the module's tables do
+#       not exist, so neither do these rows.
 # The filter sits in the FOUR functions every path reads rows or counts
 # through — _scan_pg_dump and _read_pg_dump_table for the snapshot side,
 # _live_count and _read_live_table for the live side — so the table list, the
@@ -139,6 +147,7 @@ RESTORE_BLOCKED |= UNLISTED_TABLES
 # picked, updated or deleted from here. Never read a table's rows any other way.
 ROW_FILTERS = {
     'notifications': ('kind', frozenset({'project'})),
+    'ai_jobs': ('kind', frozenset({'pm_action_items'})),
 }
 
 # Churny operational tables — sorted to the bottom of the tables list so the

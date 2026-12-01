@@ -327,6 +327,26 @@
 .pm-n-body th, .pm-n-body td { border: 1px solid var(--border-light); padding: 6px 10px; vertical-align: top; text-align: left; min-width: 40px; overflow-wrap: anywhere; }
 .pm-n-body th { background: var(--bg-surface); color: var(--ink); font-weight: 600; }
 
+/* PM.noteEditor (3.75.0): one instance = div.pm-n-ed (positioned, so the
+   floating "Make task" button sits next to a selection without escaping). */
+.pm-n-ed { position: relative; min-width: 0; }
+.pm-n-ed.is-compact .pm-n-top { padding: 8px 14px 6px; }
+.pm-n-ed.is-compact .pm-n-body { min-height: 200px; }
+.pm-n-grow { flex: 1 1 auto; }
+.pm-n-float { position: absolute; z-index: 3; white-space: nowrap; box-shadow: 0 4px 14px rgba(0,0,0,.28); }
+.pm-n-chip {
+  display: inline-block; margin-right: 6px; padding: 0 6px; border-radius: 8px; font-size: 11px; font-weight: 600;
+  color: var(--orange-text); background: color-mix(in srgb, var(--accent) 14%, transparent); vertical-align: 1px;
+}
+/* A line a task was made from: a badge drawn by CSS only (never a node in
+   the editable text); a click on it opens the task (projects_docs.js). */
+.pm-n-body [data-task]::after {
+  content: "\2713 Task"; display: inline-block; margin-left: 8px; padding: 0 6px; border-radius: 8px;
+  font: 600 11px/1.6 var(--font-main); vertical-align: 1px; white-space: nowrap; cursor: pointer;
+  color: var(--pm-st-done-ink, #4ade80); background: color-mix(in srgb, var(--pm-st-done, #22C55E) 16%, transparent);
+  -webkit-user-select: none; user-select: none;
+}
+
 /* Versions dialog */
 .pm-dialog .modal-card.pm-n-vdlg { width: 860px; }
 .pm-n-vers { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: 16px; align-items: start; min-height: 300px; }
@@ -423,6 +443,10 @@ html.mobile-view .pm-n-banner, html.mobile-view .pm-n-meta { padding-left: 12px;
 html.mobile-view .pm-n-body table { table-layout: auto; display: block; overflow-x: auto; }
 html.mobile-view .pm-n-vers { grid-template-columns: minmax(0, 1fr); }
 html.mobile-view .pm-n-vlist { max-height: 30vh; }
+/* Phones: the toolbar's "Make task" (when a meeting view adds it) is the way;
+   the floating one would fight the phone's own selection menu. */
+html.mobile-view .pm-n-float { display: none !important; }
+html.mobile-view .pm-n-ed.is-compact .pm-n-body { min-height: 30vh; }
 /* mobile.css sizes every dialog to its content (width:auto !important): this one should use the screen. */
 html.mobile-view .pm-dialog .modal-card.pm-n-vdlg { min-width: calc(100vw - 20px); box-sizing: border-box; }
 html.mobile-view .pm-n-vers { min-height: 0; }

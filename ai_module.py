@@ -86,7 +86,18 @@ HOST = socket.gethostname()
 KIND_PULL = 'pull_model'
 WEEKLY = 'weekly_postshow'
 GUEST = 'guest_review'        # the guest-survey review pass (3.63.0)
-KINDS_INFER = ('extract', WEEKLY, GUEST)
+# Projects → Meetings: AI-suggested action items from a meeting's notes
+# (3.75.0). Project text stays OUT of ai_jobs: the payload is {pid, mid}, the
+# executor reads the note at run time through projects_meetings_module and
+# writes the suggestions onto pm_meetings; result_json holds a count and NO
+# transcript is kept (_NO_TX_KINDS). Its own prompt version, like GUEST.
+PM_ACTION = 'pm_action_items'
+PM_PROMPT_VERSION = 1
+KINDS_INFER = ('extract', WEEKLY, GUEST, PM_ACTION)
+# Kinds whose model calls are never recorded in transcript_json (Settings →
+# AI → History would not list them anyway, but the column is in every
+# backup): the meeting notes the model read are a project's private text.
+_NO_TX_KINDS = (PM_ACTION,)
 PROMPT_VERSION = 7          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 guest; 3.66.4 strict guest technical; 3.74.0 PM / guest sources
 # The guest-comment classifier has its OWN version from 3.74.0: it is stamped
 # on every comment (ai_prompt_version) and an older stamp means "read it
@@ -700,7 +711,8 @@ def enqueue(db, kind, *, requested_by=None, show_id=None, target_host=None, peri
         "RETURNING id",
         (kind, _tm(), requested_by, show_id, target_host, ps, pe, 1 if with_labor else 0,
          1 if auto else 0, stage, input_hash,
-         (PROMPT_VERSION if kind == WEEKLY else GUEST_PROMPT_VERSION if kind == GUEST else None),
+         (PROMPT_VERSION if kind == WEEKLY else GUEST_PROMPT_VERSION if kind == GUEST
+          else PM_PROMPT_VERSION if kind == PM_ACTION else None),
          json.dumps(show_ids) if show_ids is not None else None,
          json.dumps(payload, default=str) if payload is not None else None, model_name,
          model_hash)
@@ -853,7 +865,7 @@ def _recover():
             "UPDATE ai_jobs SET status='error', error_code=%s, stage='Not started', message=%s, "
             " finished_at=NOW(), payload_json=NULL "
             "WHERE status='queued' AND test_mode=%s AND ("
-            " (kind='extract' AND queued_at < NOW() - %s::interval) OR "
+            " (kind IN ('extract', 'pm_action_items') AND queued_at < NOW() - %s::interval) OR "
             " (kind='weekly_postshow' AND queued_at < NOW() - %s::interval)) "
             "RETURNING id", (code, msg, _tm(), ext, wk)).fetchall()]
         db.commit()
@@ -871,7 +883,10 @@ _CLAIM_SQL = (
     " model=COALESCE(model, %s) "
     "WHERE id = (SELECT id FROM ai_jobs WHERE status='queued' AND test_mode=%s "
     "            AND cancel_requested=0 AND {where} "
-    "            ORDER BY (kind = 'extract') DESC, id LIMIT 1 FOR UPDATE SKIP LOCKED) "
+    # Interactive kinds first: AI Extract and meeting action items are
+    # someone waiting on a page.
+    "            ORDER BY (kind IN ('extract', 'pm_action_items')) DESC, id "
+    "            LIMIT 1 FOR UPDATE SKIP LOCKED) "
     f"RETURNING {_JOB_COLS}")
 
 
@@ -911,7 +926,8 @@ def claim(infer_ok, pull_ok):
             # which is short like one — is never locked out by them.
             wk = db.execute("SELECT COUNT(*) AS n FROM ai_sessions WHERE status='running' "
                             "AND kind=%s AND test_mode = %s", (WEEKLY, _tm())).fetchone()['n']
-            kinds = list(KINDS_INFER) if int(wk or 0) < weekly_slot_limit() else ['extract', GUEST]
+            kinds = (list(KINDS_INFER) if int(wk or 0) < weekly_slot_limit()
+                     else ['extract', GUEST, PM_ACTION])
             row = db.execute(_CLAIM_SQL.format(where='kind = ANY(%s)'),
                              (HOST, _d['instance_id'], model(), _tm(), kinds)).fetchone()
             if not row:
@@ -1032,6 +1048,11 @@ def _tx_cut(t):
 
 
 def _tx_add(job, step, messages, reply=None, ms=0, error=None):
+    # ONE place covers success, error and cancel: _finish writes job['_tx']
+    # whenever it is set, so a kind that must keep no transcript (a
+    # project meeting's notes) never starts one.
+    if job.get('kind') in _NO_TX_KINDS:
+        return
     tx = job.setdefault('_tx', [])
     ent = {'step': str(step)[:200], 'ms': int(ms), 'at': datetime.now().isoformat(timespec='seconds'),
            'sent': [{'role': str(m.get('role') or ''), 'content': _tx_cut(m.get('content'))}
@@ -1201,6 +1222,8 @@ def _run_job(job):
                 _exec_weekly(job, t0)
             elif job['kind'] == GUEST:
                 _exec_guest_review(job, t0)
+            elif job['kind'] == PM_ACTION:
+                _exec_pm_action_items(job, t0)
             else:
                 _finish(job, 'error', error_code='unknown_kind', message='Unknown job.')
             # One closing line for every finished job (ids, codes, timings only).
@@ -1329,7 +1352,10 @@ def _job_view(job_id):
     finally:
         db.close()
     uid = session.get('user_id')
-    if not r or r['kind'] == WEEKLY or r['test_mode'] != _tm():
+    # A meeting's action-item job is read only through its project's own
+    # route (/api/projects/<pid>/meetings/<mid>/ai, behind the membership
+    # check): ai_module knows nothing about who may read a project.
+    if not r or r['kind'] in (WEEKLY, PM_ACTION) or r['test_mode'] != _tm():
         abort(404)
     is_admin = session.get('user_role') == 'admin'
     mine = r['requested_by'] == uid
@@ -3307,12 +3333,157 @@ def hourly_trim(db):
                "AND status NOT IN ('queued', 'running')", (tm,))
     db.execute("UPDATE ai_jobs SET result_json=NULL WHERE kind='extract' AND result_json IS NOT NULL "
                "AND test_mode=%s AND finished_at < NOW() - INTERVAL '1 hour'", (tm,))
-    db.execute("DELETE FROM ai_jobs WHERE kind IN ('extract', 'pull_model') AND test_mode=%s "
+    # pm_action_items: the suggestions live on pm_meetings; the job row is
+    # only the queue entry (the meeting tolerates a missing one).
+    db.execute("DELETE FROM ai_jobs WHERE kind IN ('extract', 'pull_model', 'pm_action_items') "
+               "AND test_mode=%s "
                "AND status NOT IN ('queued', 'running') AND created_at < NOW() - INTERVAL '7 days'", (tm,))
     db.execute("DELETE FROM ai_jobs WHERE kind='weekly_postshow' AND test_mode=%s "
                "AND status NOT IN ('queued', 'running') "
                "AND id NOT IN (SELECT id FROM ai_jobs WHERE kind='weekly_postshow' AND test_mode=%s "
                "ORDER BY id DESC LIMIT 100)", (tm, tm))
+
+
+# ── Projects → Meetings: AI action items (3.75.0) ────────────────────────────
+# A person on a meeting's page asks for suggested action items; nothing is
+# ever created from them — each one is a pre-filled "Make task" a person
+# accepts (the owner's call). Keep project text out of ai_jobs: the payload
+# is {pid, mid}, the note is read here at run time through the meetings
+# module (session-free helpers that re-check the module switch and that the
+# meeting still exists), the suggestions are written onto pm_meetings, the
+# job's result_json is a count, and no transcript is kept (_NO_TX_KINDS).
+# Member NAMES are sent as tokens P1..Pn with their names (an owner can only
+# be mapped back from a token we sent); the AI node keeps nothing.
+
+_PM_TEXT_MAX = 12000          # characters of note text in the prompt
+_PM_ITEMS_MAX = 15
+_PM_DEADLINE_S = 180
+
+_PM_ACTION_PROMPT = (
+    "You read the notes of a project meeting and list the ACTION ITEMS in them: concrete "
+    "things someone agreed to do after the meeting.\n"
+    "Rules:\n"
+    "- Only what the notes say. Never invent a task, a person or a date.\n"
+    "- Each item is one short imperative sentence (3 to 200 characters), e.g. "
+    "\"Send the rigging plot to the venue\".\n"
+    "- owner: the token (P1, P2, ...) of the ONE listed person the notes give the item to, "
+    "or null when the notes name nobody, name someone not in the list, or name several "
+    "people. Never guess from initials.\n"
+    "- due: the date the notes give for it as YYYY-MM-DD (work out words like \"next "
+    "Friday\" from the meeting date), or null when the notes give none.\n"
+    "- A line already marked done, or a plain statement of fact, is not an action item.\n"
+    "- At most 15 items, in the order they appear in the notes. None found = an empty list.\n"
+    "Return ONLY a JSON object:\n"
+    '{"items": [{"text": string, "owner": "P1" | null, "due": "YYYY-MM-DD" | null}]}')
+
+
+def _pm_meetings_module():
+    """The meetings data side, imported lazily and only while the Projects
+    module is on (the _guest_module shape). None = switched off."""
+    try:
+        if not _d['module_enabled']('projects'):
+            return None
+    except Exception:
+        return None
+    import projects_meetings_module
+    return projects_meetings_module
+
+
+def _pm_text(v, lo, hi):
+    """Model text → one clean line, or '' when shorter than `lo`; longer than
+    `hi` is clamped (model output, not a person's input)."""
+    if not isinstance(v, str):
+        return ''
+    v = ' '.join(_CTRL_RE.sub(' ', v).split())
+    if len(v) < lo:
+        return ''
+    if len(v) > hi:
+        v = v[:hi - 1].rstrip() + '…'
+    return v
+
+
+def validate_pm_actions(d, tokens, today=None):
+    """Whitelist the model's answer. `tokens` = {'P1': user id, …} — the ONLY
+    owners accepted (anything else → None); due = a real ISO date within two
+    years either side of today, else None; at most _PM_ITEMS_MAX items, text
+    3..200 characters, exact duplicates dropped. Raises on a non-object (the
+    _ask contract: a bad answer, retried once)."""
+    if not isinstance(d, dict) or not isinstance(d.get('items'), list):
+        raise ValueError('shape')
+    today = today or date.today()
+    lo, hi = today - timedelta(days=731), today + timedelta(days=731)
+    out, seen = [], set()
+    for it in d['items']:
+        if len(out) >= _PM_ITEMS_MAX:
+            break
+        if not isinstance(it, dict):
+            continue
+        text = _pm_text(it.get('text'), 3, 200)
+        if not text or text.lower() in seen:
+            continue
+        seen.add(text.lower())
+        owner = it.get('owner')
+        owner_id = tokens.get(owner.strip().upper()) if isinstance(owner, str) else None
+        due = None
+        if isinstance(it.get('due'), str) and re.fullmatch(r'\d{4}-\d{2}-\d{2}', it['due'].strip()):
+            try:
+                dd = date.fromisoformat(it['due'].strip())
+                if lo <= dd <= hi:
+                    due = dd.isoformat()
+            except ValueError:
+                pass
+        out.append({'text': text, 'owner_id': owner_id, 'due': due})
+    return {'items': out}
+
+
+def _exec_pm_action_items(job, t0):
+    pm = _pm_meetings_module()
+    if pm is None:
+        _finish(job, 'error', error_code='module_off', stage='Failed',
+                message='Projects is switched off.')
+        return
+    try:
+        p = json.loads(job['payload_json'] or '{}')
+        pid, mid = int(p['pid']), int(p['mid'])
+    except (ValueError, TypeError, KeyError):
+        _finish(job, 'error', error_code='bad_payload', stage='Failed', message='Unknown job.')
+        return
+    db = _d['get_db']()
+    try:
+        src = pm.meeting_ai_input(db, pid, mid)
+    finally:
+        db.close()          # never hold a connection across a model call
+    if not src or not (src.get('text') or '').strip():
+        _finish(job, 'error', error_code='gone', stage='Failed',
+                message='The meeting or its notes are no longer there.')
+        return
+    tokens = {m['token']: int(m['id']) for m in src.get('members') or ()}
+    people = '\n'.join(f"{m['token']} = {m.get('name') or 'member'}"
+                       for m in src.get('members') or ()) or '(none listed)'
+    text = src['text']
+    if len(text) > _PM_TEXT_MAX:
+        text = text[:_PM_TEXT_MAX].rstrip() + '\n…[the rest of the notes was not included]'
+    user = (f"Meeting date: {src.get('meeting_date') or date.today().isoformat()}\n"
+            f"Today: {date.today().isoformat()}\n"
+            f"People (owner tokens):\n{people}\n\n[Meeting notes]\n{text}")
+    _progress(job, stage='The AI model is reading the notes', done=0, total=1)
+    out, calls = _ask(job, [{'role': 'system', 'content': _PM_ACTION_PROMPT},
+                            {'role': 'user', 'content': user}],
+                      lambda d: validate_pm_actions(d, tokens), _PM_DEADLINE_S, step='Action items')
+    if out is None:
+        _finish(job, 'error', error_code='bad_json', stage='Failed', message=_ERR_TEXT['bad_json'])
+        return
+    db = _d['get_db']()
+    try:
+        stored = pm.meeting_ai_store(db, pid, mid, job['id'], out['items'], src.get('rev'),
+                                     job.get('requested_by'))     # commits
+    finally:
+        db.close()
+    n = len(out['items']) if stored else 0
+    _finish(job, 'done', stage='Done', progress_done=1,
+            result_json=json.dumps({'items': n, 'stored': bool(stored)}))     # counts only
+    _log().info(f"AI_PM_ACTIONS job={job['id']} project_id={pid} meeting_id={mid} items={n} "
+                f"stored={1 if stored else 0} calls={calls}")
 
 
 # ── Settings → AI (admin) ─────────────────────────────────────────────────────

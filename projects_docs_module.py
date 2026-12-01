@@ -47,6 +47,13 @@ The rules this file protects (they are the point of the feature)
   and again whenever they are served or rendered. A save is atomic on the
   note's own `rev` (409 with the current text on a mismatch) and the text it
   replaces is kept as a version first.
+- A MEETING's notes (3.75.0) are an ordinary pm_notes row with meeting_id
+  set: every member may write them, viewers included (ctx 'contribute' —
+  `_note_write_ctx` picks the level from the note), the notes route refuses
+  to delete them (409: delete the meeting), and they are listed with the
+  other notes (meeting_id / meeting_title / meeting_date). The only
+  attribute the sanitizer keeps besides a link's is data-task="<id>" (the
+  "Make task" line marker; pm_tasks.meeting_id is the real link).
 - GETs never lock, never bump a rev and never write — with one sanctioned
   exception: preview.pdf stores the converted PDF so LibreOffice runs once.
 - INVOICE / QUOTE (Budget tab, `_routes_invoice`): read-only, ctx 'budget'.
@@ -1580,6 +1587,29 @@ def _write_note(db, c, n, title, html):
         (title, html, project_docs.html_to_text(html), c.uid, c.name, n['id'], c.pid, n['rev'])).fetchone()
 
 
+def _note_write_ctx(db, pid, nid):
+    """ctx + the locked note for a write to note `nid` → (c, n).
+
+    The need level comes from the NOTE (3.75.0): a meeting's notes
+    (meeting_id set) may be written by every member, viewers included
+    ('contribute' → c.can_note — the owner's decision); any other note stays
+    'edit'. ctx runs before the note is known, so meeting_id is peeked
+    first (scoped to the project, unlocked; a missing note asks for 'edit'
+    and then 404s as before — a non-member gets ctx's 404 either way), and
+    re-checked on the row read UNDER the project lock: a meeting deleted in
+    between turns its note into an ordinary one (meeting_id NULL), which a
+    viewer may no longer write."""
+    core.url_id(nid)
+    peek = db.execute('SELECT meeting_id FROM pm_notes WHERE id = %s AND project_id = %s '
+                      'AND deleted_at IS NULL', (nid, pid)).fetchone()
+    meeting = bool(peek and peek['meeting_id'])
+    c = core.ctx(db, pid, 'contribute' if meeting else 'edit', lock=True)
+    n = _note(db, pid, nid)
+    if not (c.can_note if n['meeting_id'] else c.can_edit):
+        raise _refuse(403, 'You have view-only access to this project.')
+    return c, n
+
+
 def _conflict(n):
     return _refuse(409, 'Someone else changed this note.', current={
         'rev': n['rev'], 'title': n['title'], 'body_html': _safe_html(n['body_html']),
@@ -1591,12 +1621,22 @@ def _routes_notes(app):
     @app.route('/api/projects/<int:pid>/notes', methods=['GET'], endpoint='pm_notes')
     @core.wrap
     def pm_notes(db, uid, pid):
+        """Every live note, meeting notes included (3.75.0): they carry
+        meeting_id / meeting_title / meeting_date so the Notes tab can chip
+        them ("Meeting · <date>") and offer "Open meeting" — and search, PDF
+        and Word work on them like on any note."""
         core.ctx(db, pid)
         rows = db.execute(
-            'SELECT n.id, n.title, n.rev, n.updated_name, n.updated_at::timestamptz AS updated_tz '
-            'FROM pm_notes n WHERE n.project_id = %s AND n.deleted_at IS NULL '
+            'SELECT n.id, n.title, n.rev, n.updated_name, n.updated_at::timestamptz AS updated_tz, '
+            '       mt.id AS meeting_id, mt.title AS meeting_title, mt.meeting_date '
+            'FROM pm_notes n '
+            'LEFT JOIN pm_meetings mt ON mt.id = n.meeting_id AND mt.project_id = n.project_id '
+            'WHERE n.project_id = %s AND n.deleted_at IS NULL '
             'ORDER BY n.updated_at DESC, n.id DESC', (pid,)).fetchall()
-        return jsonify({'notes': [_note_head(r) for r in rows]})
+        return jsonify({'notes': [dict(_note_head(r), meeting_id=r['meeting_id'],
+                                       meeting_title=(r['meeting_title'] or '') if r['meeting_id'] else '',
+                                       meeting_date=core.iso(r['meeting_date']))
+                                  for r in rows]})
 
     @app.route('/api/projects/<int:pid>/notes', methods=['POST'], endpoint='pm_note_create')
     @core.wrap
@@ -1620,7 +1660,10 @@ def _routes_notes(app):
     @core.wrap
     def pm_note(db, uid, pid, nid):
         core.ctx(db, pid)
-        return jsonify({'note': _note_full(_note(db, pid, nid))})
+        n = _note(db, pid, nid)
+        # meeting_id rides along so an editor opened from a link knows whose
+        # rights apply (a meeting note: PM.can.note; else PM.can.edit).
+        return jsonify({'note': dict(_note_full(n), meeting_id=n['meeting_id'])})
 
     @app.route('/api/projects/<int:pid>/notes/<int:nid>', methods=['PUT'], endpoint='pm_note_update')
     @core.wrap
@@ -1632,9 +1675,9 @@ def _routes_notes(app):
 
         Typing does NOT bump the project rev (every open page would refetch
         every few seconds) and writes history / syslog only when it cuts a
-        version; a rename does bump it — the notes list shows titles."""
-        c = core.ctx(db, pid, 'edit', lock=True)
-        n = _note(db, pid, nid)
+        version; a rename does bump it — the notes list shows titles.
+        A meeting's notes take 'contribute' (viewers too), see _note_write_ctx."""
+        c, n = _note_write_ctx(db, pid, nid)
         body = core.body()
         base = core.to_int(body.get('base_rev'), 'base_rev', lo=0)
         title, html = n['title'], n['body_html'] or ''
@@ -1671,8 +1714,14 @@ def _routes_notes(app):
     @app.route('/api/projects/<int:pid>/notes/<int:nid>', methods=['DELETE'], endpoint='pm_note_delete')
     @core.wrap
     def pm_note_delete(db, uid, pid, nid):
+        """Soft delete. A meeting's notes are refused (409): they belong to
+        the meeting — deleting the MEETING turns them into an ordinary note,
+        so nothing typed is ever lost by accident."""
         c = core.ctx(db, pid, 'edit', lock=True)
         n = _note(db, pid, nid)
+        if n['meeting_id']:
+            raise _refuse(409, "These are a meeting's notes — delete the meeting instead "
+                               '(its notes then stay as an ordinary note).')
         db.execute('UPDATE pm_notes SET deleted_at = CURRENT_TIMESTAMP WHERE id = %s AND project_id = %s',
                    (nid, pid))
         rev = core.touch(db, pid)
@@ -1721,9 +1770,9 @@ def _routes_notes(app):
     @core.wrap
     def pm_note_version_restore(db, uid, pid, nid, vid):
         """Put an earlier text back. The text it replaces is kept as a version
-        first (always), so a restore can itself be undone."""
-        c = core.ctx(db, pid, 'edit', lock=True)
-        n = _note(db, pid, nid)
+        first (always), so a restore can itself be undone. Same rights as a
+        save (a meeting's notes: 'contribute')."""
+        c, n = _note_write_ctx(db, pid, nid)
         v = version_row(db, pid, nid, vid)
         title = v['title'] or 'Untitled'
         try:
@@ -1843,6 +1892,45 @@ def _capped(rows, cap=_PDF_LIST_MAX):
     return rows[:cap], max(0, len(rows) - cap)
 
 
+def _summary_meetings(db, pid, today, show_name):
+    """The summary's Meetings block (3.75.0): the next 10 scheduled meetings
+    and the last 10 held ones, each held one with its action items (tasks
+    made from it: title + status). Plain facts only — never a note body or
+    an agenda note. A show is named only when it is one of the linked shows
+    the reader can open (`show_name`), like the Shows block. None when the
+    project has neither, so the section is left out."""
+    cols = ('id, title, meeting_date, start_time, end_time, show_id, series_id')
+    up = db.execute(
+        f"SELECT {cols} FROM pm_meetings WHERE project_id = %s AND status = 'scheduled' "
+        'AND meeting_date >= %s ORDER BY meeting_date, start_time, id LIMIT %s',
+        (pid, today, _PDF_SHORT_MAX)).fetchall()
+    held = db.execute(
+        f"SELECT {cols} FROM pm_meetings WHERE project_id = %s AND status = 'held' "
+        'ORDER BY meeting_date DESC, start_time DESC, id DESC LIMIT %s',
+        (pid, _PDF_SHORT_MAX)).fetchall()
+    if not up and not held:
+        return None
+    items = {}
+    if held:
+        label_of = dict(_TASK_STATUS)
+        for t in db.execute(
+                'SELECT id, title, status, meeting_id FROM pm_tasks WHERE project_id = %s '
+                'AND deleted_at IS NULL AND meeting_id = ANY(%s) ORDER BY sort_order, id',
+                (pid, [m['id'] for m in held])).fetchall():
+            items.setdefault(t['meeting_id'], []).append(
+                {'title': t['title'], 'status': label_of.get(t['status'], t['status']),
+                 'done': t['status'] == 'done'})
+
+    def row(m, with_items):
+        a, b = (m['start_time'] or ''), (m['end_time'] or '')
+        its = items.get(m['id'], []) if with_items else []
+        return {'date': _fmt_date(m['meeting_date']), 'time': f'{a} – {b}' if a and b else a,
+                'title': m['title'], 'show': show_name.get(m['show_id'], '') if m['show_id'] else '',
+                'series': bool(m['series_id']), 'actions': its[:_PDF_LIST_MAX],
+                'actions_more': max(0, len(its) - _PDF_LIST_MAX)}
+    return {'upcoming': [row(m, False) for m in up], 'held': [row(m, True) for m in held]}
+
+
 def _summary(db, c, uid):
     """Everything the executive summary prints, as plain display-ready values
     (the template does no arithmetic and autoescapes every string). The
@@ -1919,7 +2007,9 @@ def _summary(db, c, uid):
     for t in tasks:
         if t['show_id'] and t['show_id'] not in from_task:
             from_task[t['show_id']] = t['title']
+    show_name = {}                      # linked shows THIS reader can open
     for s in (core.d['show_bars'](db, show_ids) if show_ids else []):
+        show_name[s.get('id')] = s['name']
         a, b = _fmt_date(s.get('start')), _fmt_date(s.get('end'))
         shows.append({'name': s['name'], 'venue': s.get('venue') or '',
                       'kind': 'Event' if s.get('show_mode') == 'event' else 'Show',
@@ -1980,6 +2070,7 @@ def _summary(db, c, uid):
         {'dates': _fmt_date(m['date']) + (f" \u2013 {_fmt_date(m['end_date'])}" if m['end_date'] else ''),
          'label': m['label'], 'notes': m['notes'] or '', 'past': i >= len(upcoming)}
         for i, m in enumerate(upcoming + past)])
+    meetings = _summary_meetings(db, pid, today, show_name)
     owner = next((m['name'] for m in members if m['role'] == 'owner'), '')
     over_rows, over_more = _capped([task_row(t) for t in overdue])
     next_rows, next_more = _capped([task_row(t) for t in coming], _PDF_SHORT_MAX)
@@ -2005,6 +2096,7 @@ def _summary(db, c, uid):
         'blocked': block_rows, 'blocked_more': block_more,
         'shows': shows, 'budget': budget,
         'markers': marker_rows, 'markers_more': marker_more,
+        'meetings': meetings,
         'team': [{'name': m['name'], 'role': _ROLE.get(m['role'], m['role'])} for m in members],
         'contacts': contact_rows, 'contacts_more': contact_more,
     }

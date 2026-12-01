@@ -279,6 +279,27 @@ _HREF_STRIP = re.compile(
     '[\x00-\x20\x7f-\xa0\u1680\u180e\u2000-\u200f\u2028-\u202f\u205f-\u206f\u3000\ufeff]')
 _HREF_OK = re.compile(r'(https?://|mailto:)(.+)', re.I | re.S)
 _A_OPEN = '<a href="%s" rel="noopener noreferrer" target="_blank">'
+# The ONE other attribute: data-task="<id>" marks a line of a meeting's notes
+# that a task was made from ("Make task", 3.75.0). Only on these block tags,
+# only 1-9 digits with no leading zero, and it is written back from the
+# INTEGER ('%d'), never echoed — so the output is still made only of strings
+# this code writes, and stays idempotent. The JS cleaner (projects_docs.js
+# cleanInto / scrubLive, N_TASK_TAGS) mirrors this exactly: the two are a
+# matched pair, or the editor's baseline never equals the stored text. It is
+# only a visual marker: the authoritative link is pm_tasks.meeting_id.
+_TASK_ATTR_TAGS = frozenset(('p', 'li', 'h2', 'h3', 'h4', 'blockquote', 'pre', 'td', 'th'))
+_TASK_ID_RE = re.compile(r'[1-9][0-9]{0,8}')
+
+
+def _task_attr(tag, attrs):
+    """' data-task="N"' for an allowed block tag whose FIRST data-task (the
+    one a browser uses) is a plain positive id, else ''."""
+    if tag not in _TASK_ATTR_TAGS:
+        return ''
+    v = next((v for k, v in attrs if k == 'data-task'), None)
+    if not isinstance(v, str) or not _TASK_ID_RE.fullmatch(v):
+        return ''
+    return ' data-task="%d"' % int(v)
 
 
 def _safe_href(value):
@@ -351,7 +372,8 @@ class _NoteSanitizer(HTMLParser):
                 return
             self.out.append(_A_OPEN % _html.escape(href, quote=True))
         else:
-            self.out.append('<%s>' % tag)      # no attribute is ever copied
+            # No attribute is ever copied; data-task is re-written from an int.
+            self.out.append('<%s%s>' % (tag, _task_attr(tag, attrs)))
             if tag not in _NOTE_INLINE:
                 self.inline_tail = False
         self.stack.append(tag)
@@ -423,7 +445,8 @@ def sanitize_note_html(html):
 
     Kept: p br h2 h3 h4 strong b em i u s ul ol li blockquote code pre hr
     table thead tbody tr th td, and a[href] for http / https / mailto (every
-    link gets rel="noopener noreferrer" target="_blank"). Every other tag is
+    link gets rel="noopener noreferrer" target="_blank"), and data-task="<id>"
+    on p li h2 h3 h4 blockquote pre td th (digits only). Every other tag is
     unwrapped with its text kept; the content of script / style / iframe /
     object / svg / math … is dropped; every other attribute is dropped.
 
@@ -2198,6 +2221,19 @@ def _selftest():
     assert S('<script>alert(1)</script>ok') == 'ok'
     assert S('<p onclick="x()" style="color:red" class="c">t</p>') == '<p>t</p>'
     assert S('<img src=x onerror=alert(1)>') == ''
+    # data-task (meeting "Make task" marker): kept on block tags from an int,
+    # dropped on inline tags / non-digit values, only the first one counts.
+    assert S('<p data-task="12">t</p>') == '<p data-task="12">t</p>'
+    assert S('<ul><li data-task="987654321" class="x">a</li></ul>') == '<ul><li data-task="987654321">a</li></ul>'
+    assert S('<p data-task="7" data-task="8" onclick="x()">t</p>') == '<p data-task="7">t</p>'
+    for bad in ('1 onclick=x', '0x1', '', '0', '012', '1234567890', ' 1', '1&quot;', '-1', '１'):
+        assert S('<p data-task="%s">t</p>' % bad) == '<p>t</p>', bad
+    assert S('<p data-task>t</p>') == '<p>t</p>'
+    assert S('<b data-task="3">t</b>') == '<b>t</b>'
+    assert S('<div data-task="3">t</div>') == 't<br>'
+    assert S('<td data-task="5">c</td>') == '<td data-task="5">c</td>'
+    assert S('<p data-task="&#49;&#50;">t</p>') == '<p data-task="12">t</p>'
+    assert html_to_text('<p data-task="4">line</p>') == 'line'
     assert S('<svg><script>alert(1)</script></svg>after') == 'after'
     assert S('<a href="javascript:alert(1)">x</a>') == 'x'
     assert S('<a href="JaVa&#9;ScRiPt:alert(1)">x</a>') == 'x'
@@ -2217,7 +2253,8 @@ def _selftest():
     assert S('1 < 2 & 3 > 2') == '1 &lt; 2 &amp; 3 &gt; 2'
     assert S('<table><tr><td>c</td></tr></table>') == '<table><tr><td>c</td></tr></table>'
     for sample in ('<p>Hi <b>there</b></p>', '<div>one</div>two<h1>T</h1>', '<b><i>x</b>y<a href="http://a/?x=&lt;">l',
-                   '&amp;lt;script&gt; &lt;b&gt;', '<ul><li>a<li>b</ul><pre>\n x\n</pre>'):
+                   '&amp;lt;script&gt; &lt;b&gt;', '<ul><li>a<li>b</ul><pre>\n x\n</pre>',
+                   '<p data-task="42">x<br>y</p><li data-task="9 x">z', '<h3 DATA-TASK="5">h</h3>'):
         once = S(sample)
         assert S(once) == once, sample
     try:
