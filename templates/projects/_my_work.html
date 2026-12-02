@@ -2,7 +2,8 @@
    dashboard.html ONLY when the person has module access (`my_work`), after
    the show board; `pm_work` = projects_module.my_work(db, uid): my
    non-archived projects, the open tasks assigned to me and (3.75.0) the
-   scheduled meetings of the next 14 days I am an attendee of — all limited
+   scheduled meetings of the next 14 days I am an attendee of (with their
+   Teams join link, 3.76.0) — all limited
    to projects I am still a member of. Server-rendered links, no script, no
    <link> (dashboard.html already links projects.css for this case).
    Jinja autoescapes every value; the colour is re-checked here because it
@@ -58,7 +59,13 @@
     <div class="form-section">
       <div class="pm-list" aria-label="Upcoming meetings">
         {% for m in _meetings %}
-        <a class="pm-row pm-mw-row" href="/projects/{{ m.project_id|int }}?tab=meetings&amp;meeting={{ m.id|int }}">
+        {# 3.76.0: a Teams "Join" link (m.join_url = the server-parsed,
+           host-allow-listed https link — never the invite text) sits BESIDE
+           the row link: links can't nest. Inline layout because this page
+           links only projects.css. #}
+        {% set _join = m.join_url if (m.join_url or '')[:8] == 'https://' else '' %}
+        {% if _join %}<div style="display:flex;align-items:center;gap:8px;padding-right:12px;flex-wrap:wrap;{% if not loop.last %}border-bottom:1px solid var(--pm-line){% endif %}">{% endif %}
+        <a class="pm-row pm-mw-row" href="/projects/{{ m.project_id|int }}?tab=meetings&amp;meeting={{ m.id|int }}"{% if _join %} style="flex:1 1 auto;min-width:0;border-bottom:0"{% endif %}>
           <span class="pm-badge" title="A meeting">Meeting</span>
           <span class="pm-row-main">
             <span class="pm-row-title">{{ m.title }}</span>
@@ -71,6 +78,7 @@
             <span class="pm-mw-due-rel">{{ m.date_rel }}</span>
           </span>
         </a>
+        {% if _join %}<a class="pm-badge pm-badge-accent no-prefetch" href="{{ _join }}" target="_blank" rel="noopener noreferrer" title="Join the Teams meeting (opens Teams)" style="text-decoration:none;font-weight:600;margin-left:auto">Join</a></div>{% endif %}
         {% endfor %}
       </div>
     </div>

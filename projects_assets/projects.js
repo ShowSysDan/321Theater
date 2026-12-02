@@ -34,7 +34,10 @@
                                  status (scheduled | held | cancelled),
                                  series_id, attendee_user_ids,
                                  attendee_contact_ids, action_count,
-                                 open_action_count, has_notes}] by date, start
+                                 open_action_count, has_notes, has_online,
+                                 join_url ('' | the server-validated https
+                                 Teams link — never the invite text, 3.76.0)}]
+                                 by date, start
                                  — their OWN entity, NOT tasks (never in deps /
                                  conflicts / shift plans / counts / alerts).
                                  [] from an older bundle.
@@ -101,6 +104,9 @@
      PM.openMeeting(id)             PROVIDED BY projects_meetings.js (may be
                                 absent: always test typeof === 'function')
                                 — the meeting on the Meetings tab
+     PM.meetingJoinLink(url, label?, cls?)  ditto (3.76.0) — an <a> "Join"
+                                link for a bundle row's join_url, or null
+                                when the url isn't an allow-listed Teams one
      PM.callMeeting({groups})       ditto — "Call a meeting from groups" with
                                 those task group names preselected (editors)
      PM.noteEditor({host, noteId, editable, compact, extraTools,
@@ -3421,10 +3427,18 @@
             const main = h('span', {class: 'pm-row-main'}, h('span', {class: 'pm-row-title', text: m.title}),
               sub ? h('span', {class: 'pm-row-sub', style: 'display:block', text: sub}) : null);
             const date = h('span', {class: 'pm-row-date', text: m.meeting_date === today ? 'Today' : PM.fmtDate(m.meeting_date)});
-            mtl.appendChild(hasMtg
+            const rowEl = hasMtg
               ? h('button', {type: 'button', class: 'pm-row', data: {fk: 'mtg' + m.id}, onclick: () => PM.openMeeting(m.id)},
                   main, m.series_id ? glyph('↻', 'Part of a series') : null, date)
-              : h('div', {class: 'pm-row'}, main, m.series_id ? glyph('↻', 'Part of a series') : null, date));
+              : h('div', {class: 'pm-row'}, main, m.series_id ? glyph('↻', 'Part of a series') : null, date);
+            // 3.76.0: a Teams "Join" link (built by projects_meetings.js from
+            // the server-validated join_url) sits BESIDE the row button — a
+            // link can't live inside a button.
+            const join = m.join_url && typeof PM.meetingJoinLink === 'function' ? PM.meetingJoinLink(m.join_url) : null;
+            if (join) {
+              join.dataset.fk = 'mtgjoin' + m.id;
+              mtl.appendChild(h('div', {class: 'pm-mt-rowwrap'}, rowEl, join));
+            } else mtl.appendChild(rowEl);
           });
           if (!next.length) mtl.appendChild(h('p', {class: 'pm-empty', text: 'No upcoming meetings.'}));
           clear(c.meetings).appendChild(mtl);
