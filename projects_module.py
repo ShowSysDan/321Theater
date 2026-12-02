@@ -156,6 +156,8 @@ LIMITS = types.MappingProxyType({
     # Meetings (3.75.0): per project / per meeting; a series materializes
     # at most 'series_occurrences' meetings.
     'meetings': 2000, 'meeting_attendees': 100, 'agenda_items': 200, 'series_occurrences': 104,
+    # Budget line worksheets (3.76.0): rows per line.
+    'worksheet_rows': 100,
 })
 # Text caps (characters). Over the cap is a 400 '<Field> is too long.'.
 CAPS = types.MappingProxyType({
@@ -170,7 +172,8 @@ _DATE_RE = re.compile(r'^\d{4}-\d{2}-\d{2}$')
 _ENTITY_RE = re.compile(r'^[a-z_]{1,30}$')
 # Budget activity is hidden from members who may not see the budget — every
 # reader of pm_activity goes through _activity_rows(), which applies this.
-BUDGET_ENTITIES = ('budget_line', 'budget_source')
+# 'budget_limit' (3.76.0): the overall / per-category budget limits.
+BUDGET_ENTITIES = ('budget_line', 'budget_source', 'budget_limit')
 
 _NAME_SQL = "COALESCE(NULLIF(TRIM(u.display_name), ''), u.username)"
 
@@ -1439,6 +1442,18 @@ def _ai_enabled():
         return False
 
 
+def _meeting_join_url(text):
+    """The validated Teams join link in a meeting's pasted invite text, or
+    '' (projects_meetings_module.parse_online_info is THE parser)."""
+    mod = _d.get('meetings')
+    if not text or mod is None or not hasattr(mod, 'parse_online_info'):
+        return ''
+    try:
+        return mod.parse_online_info(text).get('join_url') or ''
+    except Exception:
+        return ''
+
+
 def _meetings_out(db, pid):
     """The bundle's `meetings` list, built by projects_meetings_module
     (3.75.0). [] when that module did not load — a project page must open
@@ -1884,9 +1899,13 @@ def my_work(db, uid):
         'meeting_date': r['meeting_date'], 'start_time': r['start_time'] or '',
         'end_time': r['end_time'] or '', 'location': r['location'] or '', 'status': r['status'],
         'date_rel': _rel_days((r['meeting_date'] - today).days),
+        # 3.76.0: the Teams join link parsed from the pasted invite ('' =
+        # none). Only the validated link leaves the server, never the text.
+        'join_url': _meeting_join_url(r['online_info']),
     } for r in db.execute(
         """SELECT mt.id, mt.project_id, p.name AS project_name, p.color AS project_color,
-                  mt.title, mt.meeting_date, mt.start_time, mt.end_time, mt.location, mt.status
+                  mt.title, mt.meeting_date, mt.start_time, mt.end_time, mt.location, mt.status,
+                  mt.online_info
              FROM pm_meetings mt
              JOIN pm_projects p ON p.id = mt.project_id
              JOIN pm_members m ON m.project_id = mt.project_id AND m.user_id = %s
@@ -3304,6 +3323,10 @@ def _routes_comments(app):
                     i['link'] = _link(pid, 'discussion', comment=i['id'])
                 elif tab and i['entity_id'] is not None:
                     i['link'] = _link(pid, tab[0], **{tab[1]: i['entity_id']})
+                elif i.get('entity') == 'budget_limit':
+                    # A limit (overall / category budget, 3.76.0) has no
+                    # deep-link id of its own: open the Budget tab.
+                    i['link'] = _link(pid, 'budget')
                 else:
                     i['link'] = _link(pid)
             i['cursor'] = feed_cursor(src, i)
@@ -4573,7 +4596,8 @@ def register(app, **deps):
     create_show, can_create_show, show_bars, show_figures, and (3.66.0)
     crew_bucket, crew_bucket_candidates, crew_bucket_create,
     crew_bucket_link, crew_unlink, crew_lines, crew_add, crew_update,
-    crew_delete, crew_figures, crew_positions, can_report_labor.
+    crew_delete, crew_figures, crew_positions, can_report_labor, and
+    (3.76.0) position_rates. Every dep lands in `_d` (= core.d) as given.
     Builds `core` (the namespace projects_docs_module registers through),
     installs the ONE gate and the routes."""
     global _core

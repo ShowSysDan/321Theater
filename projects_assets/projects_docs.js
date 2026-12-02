@@ -10,7 +10,13 @@
                                 "Crew labor" card (the budget payload's
                                 `crew` block — server totals, $ only when
                                 sent), the
-                                Invoice / quote dialog (preview + PDF)
+                                Invoice / quote dialog (preview + PDF),
+                                the "Budget summary" card (3.76.0: overall
+                                budget + per-category budgets, inline edit,
+                                409 base checks → Load theirs / Keep mine,
+                                limit history) and each line's WORKSHEET
+                                dialog (qty × units × rate rows; optional
+                                "use the total as the estimate")
      PM.registerTab('files')    list by folder, upload (button + drop),
                                 versions, archive / restore / purge
      PM.registerTab('notes')    list (meeting notes chipped "Meeting · date")
@@ -747,6 +753,7 @@
   /* ═══ Tab: Budget ═════════════════════════════════════════════════════ */
   PM.registerTab('budget', (function () {
     let pane = null, statsBox = null, tableBox = null, addBtn = null, invBtn = null, showsBox = null, crewSec = null, crewBox = null;
+    let limSec = null, limBox = null, limAddBtn = null, inlineEdit = null;
     let data = null, seq = 0, latest = null, target = null, targetTimer = null;
     let shows = null, showsBusy = false, showsErr = '';
 
@@ -790,7 +797,18 @@
           h('span', {class: 'pm-h-actions'}, h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: 'Open Crew tab', data: {fk: 'crewtab'},
                                                            onclick: () => PM.setTab('crew')}))),
         crewBox);
-      pane.append(statsBox,
+      // Budget limits (3.76.0): the overall budget + one budget per category.
+      limBox = h('div', {class: 'form-section-body pm-b-limbody'});
+      limAddBtn = h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: '+ Category', data: {fk: 'limadd'},
+                               title: 'Budget a category, with or without lines in it yet', onclick: () => categoryDialog(null)});
+      limSec = h('div', {class: 'form-section pm-b-limsec', hidden: true},
+        h('div', {class: 'form-section-header'}, h('span', {text: 'Budget summary'}),
+          h('span', {class: 'pm-h-actions'},
+            h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: 'History', data: {fk: 'limhist'},
+                         title: 'Every change to the overall and category budgets', onclick: () => limitHistoryDialog()}),
+            limAddBtn)),
+        limBox);
+      pane.append(limSec, statsBox,
         h('div', {class: 'form-section'},
           h('div', {class: 'form-section-header'}, h('span', {text: 'Budget lines'}), h('span', {class: 'pm-h-actions'}, invBtn, addBtn)),
           tableBox),
@@ -870,6 +888,11 @@
       if (task) sub.appendChild(h('button', {type: 'button', class: 'pm-link-btn', text: 'Task: ' + task.title, data: {fk: 'lt' + l.id},
                                              onclick: () => PM.openTask(task.id)}));
       if (l.notes) sub.appendChild(h('span', {class: 'pm-b-notes', text: l.notes}));
+      const wsN = +l.worksheet_count || 0;
+      const wsBadge = wsN ? h('button', {type: 'button', class: 'pm-b-wsbadge' + (l.from_worksheet ? ' is-source' : ''), data: {fk: 'ws' + l.id},
+        text: '▦ ' + wsN, 'aria-label': 'Worksheet, ' + plural(wsN, 'row'),
+        title: 'Worksheet: ' + plural(wsN, 'row') + (l.from_worksheet ? ' — the estimate comes from it' : ''),
+        onclick: () => worksheetDialog(l)}) : null;
       const srcs = h('div', {class: 'pm-chips pm-b-srcs'});
       (l.sources || []).forEach(s => srcs.appendChild(sourceChip(s)));
       if (editable) {
@@ -881,7 +904,7 @@
       return h('tr', {class: 'pm-b-line' + (target === l.id ? ' is-target' : ''), id: 'pm-b-line-' + l.id, role: 'row'},
         h('td', {class: 'pm-b-main', role: 'cell'},
           h('button', {type: 'button', class: 'pm-b-desc', text: l.description, data: {fk: 'l' + l.id}, onclick: () => lineDialog(l)}),
-          sub.firstChild ? sub : null, srcs),
+          wsBadge, sub.firstChild ? sub : null, srcs),
         amounts(l), varianceCell(variance(l.variance)),
         h('td', {class: 'pm-b-act', role: 'cell'}, menu('pm-budget-line', {line: l.id}, 'Line actions')));
     }
@@ -918,6 +941,7 @@
     function draw() {
       if (!pane || !data) return;
       drawCrew();
+      drawLimits();
       addBtn.hidden = !canBudgetEdit();
       const lines = data.lines, t = data.totals;
       const tv = variance(t.variance);
@@ -928,7 +952,7 @@
           stat('Variance (vs committed/paid)', tv ? tv.text : '—',
                tv ? (nv === lines.length ? 'All lines' : nv + ' of ' + lines.length + ' lines') : 'Needs an estimate and a committed or paid amount',
                tv && tv.over),
-          stat('Remaining to pay', PM.money(t.remaining || 0), 'Committed, not paid yet'));
+          stat('Remaining to pay', PM.money(toPay(t, lines)), 'Committed, not paid yet'));
         statsBox.title = VAR_HINT;
         clear(tableBox);
         if (!lines.length) {
@@ -943,13 +967,21 @@
           h('thead', {role: 'rowgroup'}, h('tr', {role: 'row'},
             col('Line'), col('Estimate', 'pm-b-num'), col('Committed', 'pm-b-num'), col('Actual', 'pm-b-num'), h('th', {scope: 'col', role: 'columnheader', class: 'pm-b-num', title: VAR_HINT, text: 'Variance (vs committed/paid)'}),
             h('th', {scope: 'col', role: 'columnheader', class: 'pm-b-act', 'aria-label': 'Actions'}))));
-        // Categories in the order their first line appears (the server's order).
+        // Categories in the order their first line appears (the server's order),
+        // then — when the payload has budget categories (3.76.0) — in THEIR
+        // order (budgeted categories first, as the Budget summary lists them).
         const cats = [], at = {};
         lines.forEach(l => {
           const k = l.category || '';
           if (!(k in at)) { at[k] = cats.length; cats.push({name: k, lines: []}); }
           cats[at[k]].lines.push(l);
         });
+        if (Array.isArray(data.categories)) {
+          const rank = {};
+          data.categories.forEach((c, i) => { const k = catKey(c.name); if (!(k in rank)) rank[k] = i; });
+          const r = c => { const k = catKey(c.name); return k in rank ? rank[k] : 1e6; };
+          cats.sort((a, b) => r(a) - r(b));      // stable: unknown ones keep their order, last
+        }
         cats.forEach(c => {
           const sum = (data.by_category || []).find(x => (x.category || '') === c.name) || {estimate: 0, committed: 0, actual: 0, variance: null};
           const cv = variance(sum.variance);
@@ -987,10 +1019,674 @@
       if (!l) return [];
       const items = [{label: canBudgetEdit() ? 'Edit…' : 'Details…', onSelect: () => lineDialog(l)}];
       if (canBudgetEdit()) items.push({label: 'Add source…', onSelect: () => addSource(l)});
+      if (canBudgetEdit() || +l.worksheet_count > 0) {
+        items.push({label: canBudgetEdit() ? 'Worksheet…' : 'Worksheet', title: 'Show the work behind this line (qty × units × rate)',
+                    onSelect: () => worksheetDialog(l)});
+      }
       items.push({label: 'History…', onSelect: () => historyDialog(l)});
       if (canBudgetEdit()) items.push({separator: true}, {label: 'Delete…', danger: true, onSelect: () => deleteLine(l)});
       return items;
     });
+
+    /* ── Budget limits (3.76.0): overall budget + a budget per category ───── */
+    // Lines keep their free-text category; a category row matches them
+    // case-insensitively, trimmed (the server's rule — this is display only).
+    const catKey = n => String(n || '').trim().toLowerCase();
+    // "Remaining to pay" (committed, not paid yet). From 3.76.0 totals.remaining
+    // is the BUDGET remaining (overall budget − forecast); the to-pay figure is
+    // then remaining_to_pay, or the same per-line sum the server always made.
+    function toPay(t, lines) {
+      if (t.remaining_to_pay != null) return t.remaining_to_pay;
+      if (!('budget_total' in t) && !('forecast' in t)) return t.remaining || 0;
+      return Math.round(lines.reduce((s, l) => s + (l.committed == null ? 0 : Math.max(l.committed - (l.actual || 0), 0)), 0) * 100) / 100;
+    }
+    const isNum = v => v != null && v !== '' && isFinite(+v);
+    // Over a budget = the forecast is above it, or — while nothing is
+    // committed or paid yet — the estimate is.
+    function overBudget(budget, o) {
+      if (!isNum(budget)) return false;
+      const committedAny = typeof o.by_estimate === 'boolean' ? !o.by_estimate
+        : (+o.committed || 0) !== 0 || (+o.actual || 0) !== 0;
+      if (committedAny && isNum(o.forecast)) return +o.forecast > +budget + 0.004;
+      return isNum(o.estimate) && +o.estimate > +budget + 0.004;
+    }
+    // Forecast ÷ budget — or, while nothing is committed or paid (the
+    // over-budget rule above), the estimate ÷ budget, drawn hatched.
+    function bar(budget, o) {
+      if (!isNum(budget) || +budget <= 0) return null;
+      // The server's rule (by_estimate): estimate only while no line has a
+      // committed or paid figure at all — a 0 entered counts as one.
+      const committedAny = typeof o.by_estimate === 'boolean' ? !o.by_estimate
+        : (+o.committed || 0) !== 0 || (+o.actual || 0) !== 0;
+      const byEst = !committedAny && isNum(o.estimate) && +o.estimate > 0;
+      const what = byEst ? 'Estimate' : 'Forecast';
+      const v = byEst ? +o.estimate : (isNum(o.forecast) ? +o.forecast : 0);
+      const pct = Math.round(v / +budget * 100);
+      const over = typeof o.over === 'boolean' ? o.over : overBudget(budget, o);
+      const fill = h('span', {class: 'pm-b-bar-fill'});
+      fill.style.width = Math.max(0, Math.min(100, pct)) + '%';
+      return h('div', {class: 'pm-b-bar' + (over ? ' is-over' : '') + (byEst ? ' is-est' : ''), role: 'img',
+                       'aria-label': what + ' is ' + pct + '% of the budget' + (over ? ' — over budget' : ''),
+                       title: what + ' ' + PM.money(v) + ' of ' + PM.money(budget) + ' (' + pct + '%)'}, fill);
+    }
+    const isUncat = c => !!c && (c.uncategorized === true || (c.id == null && c.name === 'Uncategorized' && !('uncategorized' in c)));
+    const limitsOn = () => !!(data && (Array.isArray(data.categories) || 'budget_total' in data));
+
+    function drawLimits() {
+      if (!limSec) return;
+      limSec.hidden = !limitsOn();
+      if (limSec.hidden) return;
+      // Never redraw under an inline edit: it redraws itself when it ends.
+      if (inlineEdit) return;
+      const editable = canBudgetEdit();
+      limAddBtn.hidden = !editable;
+      const t = data.totals || {};
+      const total = 'budget_total' in data ? data.budget_total : t.budget_total;
+      const cats = Array.isArray(data.categories) ? data.categories : [];
+      const remaining = isNum(t.remaining) && isNum(total) ? t.remaining
+        : (isNum(total) && isNum(t.forecast) ? Math.round((total - t.forecast) * 100) / 100 : null);
+      const allocated = isNum(t.allocated) ? +t.allocated : 0;
+      const totalOver = isNum(total) && (typeof t.over === 'boolean' ? t.over
+        : overBudget(total, {committed: t.committed, actual: t.actual, forecast: t.forecast, estimate: t.estimate, by_estimate: t.by_estimate}));
+      const estOver = totalOver && !(isNum(remaining) && remaining < 0);   // over on the estimates alone
+      const unalloc = isNum(t.unallocated) ? +t.unallocated : (isNum(total) ? Math.round((total - allocated) * 100) / 100 : null);
+      keepFocus(limBox, () => {
+        clear(limBox);
+        const totalStat = h('div', {class: 'pm-b-stat pm-b-totalstat' + (isNum(total) ? '' : ' is-empty')},
+          h('span', {class: 'l', text: 'Overall budget'}),
+          editable
+            ? h('button', {type: 'button', class: 'pm-b-setbtn v', data: {fk: 'limtotal'},
+                           text: isNum(total) ? PM.money(total) : 'Set overall budget',
+                           title: isNum(total) ? 'Change the overall budget' : 'Put in the overall budget once you know it',
+                           onclick: () => totalDialog()})
+            : h('span', {class: 'v', text: isNum(total) ? PM.money(total) : 'Not set'}),
+          h('span', {class: 's', text: 'The whole project'}),
+          totalOver ? h('span', {class: 'pm-badge pm-badge-late', text: 'Over budget'}) : null);
+        limBox.appendChild(h('div', {class: 'pm-b-stats pm-b-limstats'},
+          totalStat,
+          stat('Allocated to categories', PM.money(allocated), plural(cats.filter(c => isNum(c.budget_amount)).length, 'category', 'categories') + ' budgeted'),
+          stat('Unallocated', isNum(unalloc) ? PM.money(unalloc) : '—', isNum(unalloc) ? (unalloc < 0 ? 'Categories add up to more than the total' : 'Not given to a category') : 'Needs an overall budget', isNum(unalloc) && unalloc < 0),
+          stat('Estimated', PM.money(t.estimate || 0), 'All lines'),
+          stat('Forecast', PM.money(isNum(t.forecast) ? t.forecast : 0), 'Larger of committed and paid'),
+          stat('Remaining', isNum(remaining) ? PM.money(remaining) : '—', isNum(remaining) ? (remaining < 0 ? 'Over the overall budget' : 'Budget minus forecast') : 'Needs an overall budget', isNum(remaining) && remaining < 0)));
+        if (estOver && isNum(t.estimate)) {
+          limBox.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'status'},
+            h('span', null, h('strong', {text: 'Over the overall budget.'}),
+              ' Estimates are ' + PM.money(+t.estimate - +total) + ' above ' + PM.money(total) + ' (nothing committed or paid yet).')));
+        }
+        if (isNum(total) && isNum(t.allocated) && +t.allocated > +total + 0.004) {
+          limBox.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'status'},
+            h('span', null, h('strong', {text: 'Allocated is more than the overall budget.'}),
+              ' The category budgets add up to ' + PM.money(t.allocated) + ', ' + PM.money(t.allocated - total) + ' above ' + PM.money(total) + '.')));
+        }
+        if (!cats.length) {
+          limBox.appendChild(h('p', {class: 'pm-note', text: editable
+            ? 'No categories yet. Add a category to give it a budget — before or after its lines exist.'
+            : 'No categories yet.'}));
+          return;
+        }
+        const col = (text, cls) => h('th', {scope: 'col', role: 'columnheader', class: cls || null, text});
+        const table = h('table', {class: 'data-table pm-b-table pm-b-lines pm-b-lim', role: 'table', 'aria-label': 'Budget by category'},
+          h('thead', {role: 'rowgroup'}, h('tr', {role: 'row'},
+            col('Category'), col('Budget', 'pm-b-num'), col('Estimate', 'pm-b-num'), col('Forecast', 'pm-b-num'),
+            col('Actual', 'pm-b-num'), col('Remaining', 'pm-b-num'), col('Used', 'pm-b-barcol'),
+            h('th', {scope: 'col', role: 'columnheader', class: 'pm-b-act', 'aria-label': 'Actions'}))));
+        const body = h('tbody', {role: 'rowgroup'});
+        const real = cats.filter(c => c.id != null);
+        cats.forEach(c => {
+          const over = typeof c.over === 'boolean' ? c.over : overBudget(c.budget_amount, c);
+          const nLines = Array.isArray(c.lines) ? c.lines.length : (+c.lines || 0);
+          const rem = isNum(c.remaining) ? +c.remaining : null;
+          // The Uncategorized bucket (lines with no category) is never a
+          // category of its own: no budget, no menu.
+          const named = !isUncat(c) && catKey(c.name) !== '';
+          body.appendChild(h('tr', {class: 'pm-b-limrow' + (over ? ' is-over' : ''), role: 'row', id: c.id != null ? 'pm-b-cat-' + c.id : null},
+            h('th', {scope: 'row', role: 'rowheader'},
+              h('span', {class: 'pm-b-catname', text: named ? c.name : 'Uncategorized'}),
+              h('span', {class: 'pm-count', text: plural(nLines, 'line'), title: 'Budget lines in this category'}),
+              over ? h('span', {class: 'pm-badge pm-badge-late', text: 'Over budget'}) : null),
+            budgetCell(c, editable && named),
+            num(c.estimate, 'Estimate'), num(isNum(c.forecast) ? c.forecast : null, 'Forecast'), num(c.actual, 'Actual'),
+            h('td', {class: 'pm-b-num' + (isNum(rem) && rem < 0 ? ' pm-b-err' : ''), role: 'cell', data: {label: 'Remaining'},
+                     text: isNum(rem) ? PM.money(rem) : '—'}),
+            h('td', {class: 'pm-b-barcol', role: 'cell', data: {label: 'Used'}}, bar(c.budget_amount, c)),
+            h('td', {class: 'pm-b-act', role: 'cell'},
+              editable && named ? menu('pm-budget-cat', {cat: c.id != null ? String(c.id) : 'n:' + catKey(c.name)}, 'Category actions') : null)));
+        });
+        table.appendChild(body);
+        limBox.appendChild(h('div', {class: 'pm-scroll-x pm-b-scroll', tabIndex: -1}, table));
+        if (editable && real.length) {
+          limBox.appendChild(h('p', {class: 'pm-note', text: 'Click a budget to change it. A category’s budget is only a limit — it is never billed.'}));
+        }
+      });
+    }
+
+    // The Budget cell: a button (editors) that turns into an input in place.
+    function budgetCell(c, editable) {
+      const td = h('td', {class: 'pm-b-num pm-b-budcell', role: 'cell', data: {label: 'Budget'}});
+      if (!editable) { td.textContent = isNum(c.budget_amount) ? PM.money(c.budget_amount) : '—'; return td; }
+      const key = c.id != null ? 'c' + c.id : 'n' + catKey(c.name);
+      td.appendChild(h('button', {type: 'button', class: 'pm-b-setbtn' + (isNum(c.budget_amount) ? '' : ' is-empty'), data: {fk: 'bud' + key},
+        text: isNum(c.budget_amount) ? PM.money(c.budget_amount) : 'Set',
+        title: 'Set this category’s budget', 'aria-label': 'Budget for ' + (c.name || 'category') + ': ' + (isNum(c.budget_amount) ? PM.money(c.budget_amount) : 'not set'),
+        onclick: () => inlineBudget(td, c, key)}));
+      return td;
+    }
+    function inlineBudget(td, c, key) {
+      if (!canBudgetEdit() || inlineEdit) return;
+      const base = isNum(c.budget_amount) ? +c.budget_amount : null;
+      const input = h('input', {type: 'text', class: 'field-input pm-b-money pm-b-inline', maxLength: 20, autocomplete: 'off',
+                                inputmode: 'decimal', placeholder: '0.00', value: moneyIn(base), data: {fk: 'bud' + key},
+                                'aria-label': 'Budget for ' + c.name + ' (empty = no budget)'});
+      inlineEdit = {key};
+      let done = false;
+      const finish = redraw => { if (done) return; done = true; inlineEdit = null; if (redraw) drawLimits(); };
+      const commit = () => {
+        if (done) return;
+        let amount;
+        try { amount = parseMoney(input, 'Budget'); } catch (e) { PM.toast(e.message, true); input.focus(); return; }
+        if (amount != null && amount < 0) { PM.toast('A budget can’t be negative.', true); input.focus(); return; }
+        if (amount === base) { finish(true); return; }
+        input.disabled = true;
+        const call = c.id != null
+          ? saveLimit('PUT', '/budget/categories/' + c.id, {amount}, base, 'the budget for “' + c.name + '”')
+          : saveLimit('POST', '/budget/categories', {name: c.name, amount}, null, 'the budget for “' + c.name + '”');
+        call.then(ok => { finish(false); if (ok) PM.toast('✓ Budget saved'); load().then(() => drawLimits()); },
+                  () => { finish(true); load(); });
+      };
+      input.addEventListener('keydown', e => {
+        if (e.key === 'Enter') { e.preventDefault(); commit(); }
+        else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(true); }
+      });
+      input.addEventListener('blur', () => { if (!done && !input.disabled) commit(); });
+      clear(td).appendChild(input);
+      input.focus();
+      input.select();
+    }
+
+    // One amount write with the base check. Resolves true (saved), false
+    // (nothing saved: "Load theirs", dismissed) — rejects only after toasting.
+    // On 409 the server sends `current`: the person picks Load theirs / Keep mine.
+    function curAmount(cur) {
+      if (cur && typeof cur === 'object') {
+        for (const k of ['budget_amount', 'amount', 'budget_total']) if (k in cur) return cur[k];
+        return undefined;
+      }
+      return cur;
+    }
+    function saveLimit(method, path, body, base, what) {
+      if (!canBudgetEdit()) return Promise.resolve(false);
+      const send = b => PM.api(method, path, Object.assign({}, body, 'amount' in body ? {base: b} : {}));
+      const attempt = b => send(b).then(resp => { wrote(resp); return true; }, e => {
+        // A POST has no base: its 409 is "that category already exists".
+        // A 409 naming ANOTHER category is a name clash, not a drift.
+        const c0 = e && e.data ? e.data.current : undefined;
+        const other = c0 && typeof c0 === 'object' && 'id' in c0 && path.indexOf('/budget/categories/') === 0
+          && String(c0.id) !== path.split('/').pop();
+        const cur = e && e.status === 409 && method !== 'POST' && !other ? curAmount(c0) : undefined;
+        if (cur === undefined) { say(e); throw e; }
+        return PM.choose('Someone changed ' + what + ' to ' + (isNum(cur) ? PM.money(cur) : '“not set”') + ' while you were editing. '
+                         + 'Yours is ' + (isNum(body.amount) ? PM.money(body.amount) : '“not set”') + '.',
+          [{label: 'Load theirs', value: 'theirs'}, {label: 'Keep mine', value: 'mine', kind: 'primary'}]).then(v => {
+          if (v === 'mine') return attempt(cur == null ? null : +cur);
+          return false;
+        });
+      });
+      return attempt(base);
+    }
+
+    function totalDialog() {
+      if (!canBudgetEdit()) return;
+      const t = data.totals || {};
+      const base = isNum('budget_total' in data ? data.budget_total : t.budget_total) ? +('budget_total' in data ? data.budget_total : t.budget_total) : null;
+      const d = PM.dialog({title: 'Overall budget'});
+      const amt = h('input', {type: 'text', class: 'field-input pm-b-money', maxLength: 20, autocomplete: 'off', inputmode: 'decimal',
+                              placeholder: '0.00', value: moneyIn(base)});
+      const why = h('input', {type: 'text', class: 'field-input', maxLength: 4000, autocomplete: 'off', placeholder: 'e.g. Approved by the client'});
+      d.body.append(
+        h('p', {class: 'pm-desc', text: 'The total the project may spend. Category budgets are allocated out of it; it is a limit, never billed.'}),
+        field('Overall budget', amt, {hint: 'Leave empty to clear it.'}),
+        field('Why? (optional)', why, {hint: 'Kept with the change in the budget history.'}),
+        h('p', {class: 'pm-note', text: 'Allocated to categories now: ' + PM.money(isNum(t.allocated) ? t.allocated : 0)}));
+      const save = h('button', {type: 'button', class: 'btn btn-primary', text: 'Save'});
+      const go = () => {
+        if (!canBudgetEdit()) return;
+        let amount;
+        try { amount = parseMoney(amt, 'Overall budget'); } catch (e) { PM.toast(e.message, true); amt.focus(); return; }
+        if (amount != null && amount < 0) { PM.toast('A budget can’t be negative.', true); amt.focus(); return; }
+        if (amount === base) { d.close(); return; }
+        const body = {amount};
+        if (why.value.trim()) body.note = why.value.trim();
+        busy(save, saveLimit('PUT', '/budget/total', body, base, 'the overall budget')).then(ok => {
+          d.close();
+          if (ok) PM.toast('✓ Overall budget saved');
+          load();
+        }, () => {});
+      };
+      save.addEventListener('click', go);
+      [amt, why].forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } }));
+      d.footer.append(h('button', {type: 'button', class: 'btn btn-ghost', text: 'Cancel', onclick: () => d.ask()}), save);
+    }
+
+    // Add (cat = null) or edit a budget category: name, budget, why.
+    function categoryDialog(cat) {
+      if (!canBudgetEdit()) return;
+      const isNew = !cat || cat.id == null;
+      const d = PM.dialog({title: isNew ? 'New budget category' : 'Budget category'});
+      const base = cat && isNum(cat.budget_amount) ? +cat.budget_amount : null;
+      const name = h('input', {type: 'text', class: 'field-input', maxLength: 120, autocomplete: 'off', value: (cat && cat.name) || '',
+                               placeholder: 'e.g. Consumables', readOnly: !!(cat && cat.id == null)});
+      const amt = h('input', {type: 'text', class: 'field-input pm-b-money', maxLength: 20, autocomplete: 'off', inputmode: 'decimal',
+                              placeholder: '0.00', value: moneyIn(base)});
+      const why = h('input', {type: 'text', class: 'field-input', maxLength: 4000, autocomplete: 'off'});
+      d.body.append(
+        field('Name', name, {required: true, hint: isNew ? 'Lines with this category (any capitalisation) count toward it.'
+                                                         : 'Renaming also renames the category on its lines.'}),
+        field('Budget', amt, {hint: 'Leave empty for no budget yet.'}),
+        field('Why? (optional)', why, {hint: 'Kept with a budget change in the budget history.'}));
+      const save = h('button', {type: 'button', class: 'btn btn-primary', text: isNew ? 'Add category' : 'Save'});
+      const go = () => {
+        if (!canBudgetEdit()) return;
+        const nm = name.value.trim();
+        if (!nm) { PM.toast('Give the category a name.', true); name.focus(); return; }
+        let amount;
+        try { amount = parseMoney(amt, 'Budget'); } catch (e) { PM.toast(e.message, true); amt.focus(); return; }
+        if (amount != null && amount < 0) { PM.toast('A budget can’t be negative.', true); amt.focus(); return; }
+        const body = {};
+        if (isNew) { body.name = nm; body.amount = amount; }
+        else {
+          if (nm !== cat.name) body.name = nm;
+          if (amount !== base) body.amount = amount;
+          if (!Object.keys(body).length) { d.close(); return; }
+        }
+        if ('amount' in body && why.value.trim()) body.note = why.value.trim();
+        const label = 'the budget for “' + nm + '”';
+        let call;
+        if (isNew) call = saveLimit('POST', '/budget/categories', body, null, label);
+        else if ('amount' in body) call = saveLimit('PUT', '/budget/categories/' + cat.id, body, base, label);
+        else call = PM.api('PUT', '/budget/categories/' + cat.id, body).then(resp => { wrote(resp); return true; }, e => { say(e); throw e; });
+        busy(save, call).then(ok => {
+          d.close();
+          if (ok) PM.toast(isNew ? '✓ Category added' : '✓ Saved');
+          load();
+        }, () => {});
+      };
+      save.addEventListener('click', go);
+      [name, amt, why].forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go(); } }));
+      d.footer.append(h('button', {type: 'button', class: 'btn btn-ghost', text: 'Cancel', onclick: () => d.ask()}), save);
+    }
+
+    function deleteCategory(cat) {
+      if (!canBudgetEdit() || cat.id == null) return;
+      PM.confirm('Remove the budget category “' + cat.name + '”? Its budget goes; its lines keep their category and amounts.', 'Remove').then(ok => {
+        if (!ok) return;
+        PM.api('DELETE', '/budget/categories/' + cat.id, {base: isNum(cat.budget_amount) ? +cat.budget_amount : null}).then(resp => {
+          PM.toast('✓ Category removed');
+          wrote(resp);
+          load();
+        }, e => { say(e); load(); });
+      });
+    }
+
+    function moveCategory(cat, dir) {
+      if (!canBudgetEdit() || cat.id == null) return;
+      const ids = data.categories.filter(c => c.id != null).map(c => c.id);
+      const i = ids.indexOf(cat.id), j = i + dir;
+      if (i < 0 || j < 0 || j >= ids.length) return;
+      ids.splice(j, 0, ids.splice(i, 1)[0]);
+      PM.api('PUT', '/budget/categories/order', {ids}).then(resp => { wrote(resp); load(); }, e => { say(e); load(); });
+    }
+
+    regMenu('pm-budget-cat', wrap => {
+      if (!canBudgetEdit() || !data || !Array.isArray(data.categories)) return [];
+      const ref = wrap.dataset.cat || '';
+      const cat = ref.slice(0, 2) === 'n:' ? data.categories.find(c => c.id == null && catKey(c.name) === ref.slice(2))
+                                            : data.categories.find(c => c.id != null && c.id === +ref);
+      if (!cat) return [];
+      if (cat.id == null) {
+        return [{label: 'Set a budget…', onSelect: () => categoryDialog(cat)}];
+      }
+      const real = data.categories.filter(c => c.id != null);
+      const i = real.indexOf(cat);
+      const items = [{label: 'Edit / rename…', onSelect: () => categoryDialog(cat)}];
+      if (i > 0) items.push({label: 'Move up', onSelect: () => moveCategory(cat, -1)});
+      if (i >= 0 && i < real.length - 1) items.push({label: 'Move down', onSelect: () => moveCategory(cat, 1)});
+      items.push({separator: true}, {label: 'Remove category…', danger: true, onSelect: () => deleteCategory(cat)});
+      return items;
+    });
+
+    function limitHistoryDialog() {
+      if (!PM.can.budget) return;
+      const d = PM.dialog({title: 'Budget history', wide: true, noDirtyGuard: true});
+      const box = h('div', {class: 'pm-b-hist'}, h('p', {class: 'pm-loading', role: 'status', text: 'Loading…'}));
+      d.body.appendChild(box);
+      d.footer.appendChild(h('button', {type: 'button', class: 'btn btn-primary', text: 'Close', onclick: () => d.close()}));
+      const val = v => (v == null || v === '' || !isFinite(+v)) ? '(not set)' : PM.money(+v);
+      PM.api('GET', '/budget/limits/history').then(j => {
+        clear(box);
+        const rows = Array.isArray(j) ? j : (j.history || j.rows || []);
+        if (!rows.length) {
+          box.appendChild(h('p', {class: 'pm-empty', text: 'No budget has been set yet.'}));
+          return;
+        }
+        rows.forEach(r => {
+          const what = r.category ? 'Category “' + r.category + '”' : 'Overall budget';
+          box.appendChild(h('div', {class: 'pm-b-hrow'},
+            h('div', {class: 'pm-b-hhead'}, h('strong', {text: r.actor || r.actor_name || 'Someone'}), h('time', {text: fmtWhen(r.at || r.created_at)})),
+            h('div', {class: 'pm-b-hchange'}, h('span', {class: 'pm-section-label', text: what}),
+              h('span', {class: 'old', text: val(r.old_value)}), h('span', {'aria-label': 'changed to', text: '→'}),
+              h('span', {class: 'new', text: val(r.new_value)})),
+            r.note ? h('div', {class: 'pm-b-hwhy'}, h('span', {class: 'pm-section-label', text: 'Why'}), ' ', r.note) : null));
+        });
+      }, e => { clear(box).appendChild(h('p', {class: 'pm-empty', role: 'alert', text: e.message})); });
+    }
+
+    /* ── Line worksheet (3.76.0): "show the work" behind a line ────────────
+       Row amount = qty × units × rate; a blank qty or units counts as 1, a
+       blank rate leaves the amount blank ("—", never 0). Total = the sum of
+       the non-blank amounts, to the cent — the server computes the same and
+       is the authority (it sets the estimate from it when asked). */
+    const WS_MAX = 100;
+    const WS_UNITS = ['hours', 'days', 'weeks', 'each', 'shifts', 'people', 'sets'];
+    // '' → null; a non-negative number → it; anything else → NaN (invalid).
+    function wsNum(raw, money) {
+      const s = String(raw == null ? '' : raw).replace(money ? /[$,\s]/g : /[,\s]/g, '');
+      if (s === '') return null;
+      // The server's limits: a rate has at most 2 decimals, qty / units at
+      // most 4 and ≤ 1,000,000,000 — so the amount shown here is the one it saves.
+      if (!(money ? /^(\d+(\.\d{0,2})?|\.\d{1,2})$/ : /^(\d+(\.\d{0,4})?|\.\d{1,4})$/).test(s)) return NaN;
+      const v = parseFloat(s);
+      return isFinite(v) && v <= (money ? 1e12 : 1e9) ? v : NaN;
+    }
+    // Python's round(x, 2), which the server uses: correctly rounded on the
+    // exact binary value (toFixed does that, half up), an exact tie — only a
+    // multiple of 1/8 that isn't of 1/4 — going to the even cent.
+    function roundCents(x) {
+      if (!isFinite(x)) return x;
+      if (Number.isInteger(x * 8) && !Number.isInteger(x * 4) && Math.abs(x) < 2 ** 40) {
+        const f = Math.floor(x * 100);
+        return (f % 2 === 0 ? f : f + 1) / 100;
+      }
+      return +x.toFixed(2);
+    }
+    function wsAmount(r) {
+      const q = wsNum(r.qty), u = wsNum(r.units), rate = wsNum(r.rate, true);
+      if (rate == null || Number.isNaN(rate) || Number.isNaN(q) || Number.isNaN(u)) return null;
+      return roundCents((q == null ? 1 : q) * (u == null ? 1 : u) * rate);
+    }
+    const wsTotal = rows => roundCents(rows.reduce((s, r) => { const a = wsAmount(r); return a == null ? s : s + a; }, 0));
+    const numIn = v => (v == null || v === '' || !isFinite(+v)) ? '' : String(+v);
+    const wsRow = r => ({id: r && r.id != null ? +r.id : null, label: (r && r.label) || '', qty: numIn(r && r.qty), units: numIn(r && r.units),
+                         unit_label: (r && r.unit_label) || '', rate: r && isNum(r.rate) ? (+r.rate).toFixed(2) : '',
+                         note: (r && r.note) || '', position_id: r && r.position_id != null ? +r.position_id : null,
+                         position_name: (r && r.position_name) || ''});
+    const wsRowsOf = cur => Array.isArray(cur) ? cur : (cur && Array.isArray(cur.rows) ? cur.rows : null);
+    // A position's bill rate, ONLY when the server sent one (it does so for
+    // people who may see labor dollars); otherwise the name fills the label.
+    function posRate(j, p) {
+      if (!p) return null;
+      // A rate of 0 is "no rate set" for that position: only the name fills.
+      const ok = v => isNum(v) && +v > 0;
+      if (ok(p.rate)) return +p.rate;
+      if (ok(p.bill_rate)) return +p.bill_rate;
+      const m = j && (j.rates || j.position_rates);
+      if (m && typeof m === 'object' && ok(m[p.id])) return +m[p.id];
+      return null;
+    }
+
+    function worksheetDialog(line) {
+      if (!PM.can.budget || !line) return;
+      const editable = canBudgetEdit();
+      const d = PM.dialog({title: 'Worksheet — ' + line.description, xl: true, noDirtyGuard: !editable,
+                           askClose: editable ? () => (dirty ? PM.confirm('Your worksheet changes aren’t saved. Discard them?', 'Discard') : true) : undefined});
+      d.el.classList.add('pm-b-wsdlg');
+      let rows = [], base = [], token = '', positions = [], payload = null, dirty = false, saving = false;
+      const box = h('div', {class: 'pm-b-ws'}, h('p', {class: 'pm-loading', role: 'status', text: 'Loading…'}));
+      d.body.appendChild(box);
+      const totalEl = h('span', {class: 'pm-b-ws-totv', 'aria-live': 'polite'});
+      const fromCb = h('input', {type: 'checkbox', disabled: !editable});
+      const why = h('input', {type: 'text', class: 'field-input', maxLength: 4000, autocomplete: 'off', placeholder: 'e.g. Crew plan v2', readOnly: !editable});
+      const estNote = h('p', {class: 'pm-note'});
+      const addRowBtn = editable ? h('button', {type: 'button', class: 'btn btn-ghost btn-sm', text: '+ Row', onclick: () => addRow()}) : null;
+      const save = editable ? h('button', {type: 'button', class: 'btn btn-primary', text: 'Save', disabled: true}) : null;
+      const tbody = h('tbody', {role: 'rowgroup'});
+      const listId = 'pm-ws-units-' + (++fieldSeq);
+      const touch = () => { dirty = true; if (save) save.disabled = false; };
+
+      function syncTotal() {
+        const t = wsTotal(rows);
+        totalEl.textContent = PM.money(t);
+        const est = line.estimate;
+        estNote.textContent = fromCb.checked
+          ? 'Saving sets this line’s estimate to ' + PM.money(t) + (isNum(est) && Math.abs(+est - t) > 0.004 ? ' (now ' + PM.money(est) + ').' : '.')
+          : 'This line’s estimate stays ' + (isNum(est) ? PM.money(est) : 'empty') + (fromCb.checked === !!line.from_worksheet ? '.' : ' (switching it off keeps the current estimate).');
+      }
+
+      function rowEl(r, i) {
+        const ro = !editable;
+        const inp = (key, extra) => {
+          const n = h('input', Object.assign({type: 'text', class: 'field-input', value: r[key], readOnly: ro, autocomplete: 'off',
+                                              data: {fk: 'ws' + i + key}}, extra || {}));
+          n.addEventListener('input', () => {
+            if (!editable) return;
+            r[key] = n.value;
+            if (key === 'qty' || key === 'units' || key === 'rate') {
+              const bad = Number.isNaN(wsNum(n.value, key === 'rate'));
+              n.classList.toggle('is-invalid', bad);
+              n.setAttribute('aria-invalid', bad ? 'true' : 'false');
+              const a = wsAmount(r);
+              amt.textContent = a == null ? '—' : PM.money(a);
+              syncTotal();
+            }
+            touch();
+          });
+          return n;
+        };
+        const label = inp('label', {maxLength: 500, placeholder: 'What is counted', 'aria-label': 'Item, row ' + (i + 1)});
+        const item = h('td', {class: 'pm-b-ws-item', role: 'cell', data: {label: 'Item'}});
+        if (positions.length && editable) {
+          const sel = select([{value: '', label: 'Position…'}].concat(positions.map(p => ({value: p.id, label: p.name}))),
+                             r.position_id, {class: 'field-input pm-b-ws-pos', 'aria-label': 'Job position, row ' + (i + 1), data: {fk: 'ws' + i + 'pos'}});
+          if (r.position_id != null && sel.value !== String(r.position_id)) sel.value = '';
+          sel.addEventListener('change', () => {
+            if (!editable) return;
+            const prev = positions.find(p => p.id === r.position_id);
+            const p = positions.find(x => String(x.id) === sel.value) || null;
+            r.position_id = p ? p.id : null;
+            if (p) {
+              if (!r.label.trim() || (prev && r.label === prev.name)) { r.label = p.name; label.value = p.name; }
+              const rate = posRate(payload, p);
+              if (rate != null) {                  // copied into the row: a later rate change never rewrites it
+                r.rate = rate.toFixed(2);
+                if (!r.unit_label.trim()) r.unit_label = 'hours';
+                drawRows(i, 'pos');
+              }
+            }
+            syncTotal();
+            touch();
+          });
+          item.append(sel, label);
+        } else {
+          const pn = r.position_id != null ? positions.find(p => p.id === r.position_id) : null;
+          const pname = pn ? pn.name : r.position_name;
+          item.append(label, pname && pname !== r.label ? h('span', {class: 'pm-note', text: pname}) : null);
+        }
+        const a0 = wsAmount(r);
+        const amt = h('span', {text: a0 == null ? '—' : PM.money(a0)});
+        const btn = (text, title, fn, dis) => h('button', {type: 'button', class: 'btn btn-ghost btn-xs pm-b-ws-btn', text, title, 'aria-label': title,
+                                                         disabled: !!dis, data: {fk: 'ws' + i + title}, onclick: fn});
+        const numCell = (key, label_, money) => {
+          const n = inp(key, {maxLength: 20, inputmode: 'decimal', class: 'field-input pm-b-money', placeholder: money ? '—' : '1',
+                              'aria-label': label_ + ', row ' + (i + 1)});
+          if (Number.isNaN(wsNum(r[key], money))) n.classList.add('is-invalid');
+          return h('td', {class: 'pm-b-ws-n', role: 'cell', data: {label: label_}}, n);
+        };
+        return h('tr', {role: 'row'},
+          h('td', {class: 'pm-b-ws-i', role: 'cell', text: String(i + 1)}),
+          item,
+          numCell('qty', 'Qty'),
+          numCell('units', 'Units'),
+          h('td', {class: 'pm-b-ws-u', role: 'cell', data: {label: 'Unit'}},
+            inp('unit_label', {maxLength: 40, list: listId, placeholder: 'hours', 'aria-label': 'Unit, row ' + (i + 1)})),
+          numCell('rate', 'Rate', true),
+          h('td', {class: 'pm-b-num pm-b-ws-amt', role: 'cell', data: {label: 'Amount'}}, amt),
+          h('td', {class: 'pm-b-ws-note', role: 'cell', data: {label: 'Note'}},
+            inp('note', {maxLength: 2000, placeholder: '', 'aria-label': 'Note, row ' + (i + 1)})),
+          editable ? h('td', {class: 'pm-b-ws-act', role: 'cell'},
+            btn('↑', 'Move up', () => moveRow(i, -1), i === 0),
+            btn('↓', 'Move down', () => moveRow(i, 1), i === rows.length - 1),
+            btn('×', 'Remove row', () => removeRow(i))) : null);
+      }
+      // Redraw the rows; focusRow/focusKey put the keyboard back where it was.
+      function drawRows(focusRow, focusKey) {
+        clear(tbody);
+        if (!rows.length) {
+          tbody.appendChild(h('tr', {role: 'row'}, h('td', {class: 'pm-note pm-b-ws-empty', role: 'cell', colSpan: editable ? 9 : 8,
+            text: editable ? 'No rows yet. Add one per thing you count — e.g. Stagehand · 4 × 10 hours × $38.50.' : 'This worksheet has no rows.'})));
+        }
+        rows.forEach((r, i) => tbody.appendChild(rowEl(r, i)));
+        if (addRowBtn) {
+          addRowBtn.disabled = rows.length >= WS_MAX;
+          addRowBtn.title = rows.length >= WS_MAX ? 'A worksheet holds at most ' + WS_MAX + ' rows' : '';
+        }
+        syncTotal();
+        if (focusRow != null && focusKey) {
+          const n = Array.from(tbody.querySelectorAll('[data-fk]')).find(x => x.dataset.fk === 'ws' + focusRow + focusKey);
+          if (n && !n.disabled) n.focus({preventScroll: true});
+        }
+      }
+      function addRow() {
+        if (!editable || rows.length >= WS_MAX) return;
+        rows.push(wsRow(null));
+        touch();
+        drawRows(rows.length - 1, 'label');
+      }
+      function removeRow(i) {
+        if (!editable) return;
+        rows.splice(i, 1);
+        touch();
+        drawRows(Math.min(i, rows.length - 1), 'label');
+      }
+      function moveRow(i, dir) {
+        if (!editable) return;
+        const j = i + dir;
+        if (j < 0 || j >= rows.length) return;
+        rows.splice(j, 0, rows.splice(i, 1)[0]);
+        touch();
+        drawRows(j, dir < 0 ? 'Move up' : 'Move down');
+      }
+
+      function adopt(j) {
+        payload = j || {};
+        positions = Array.isArray(payload.positions) ? payload.positions.filter(p => p && p.id != null).map(p => Object.assign({}, p, {id: +p.id})) : positions;
+        rows = (wsRowsOf(payload) || []).map(wsRow);
+        base = Array.isArray(payload.base) ? payload.base.map(Number) : rows.map(r => r.id).filter(id => id != null);
+        token = typeof payload.token === 'string' ? payload.token : '';
+        if ('from_worksheet' in payload) fromCb.checked = !!payload.from_worksheet;
+        dirty = false;
+        if (save) save.disabled = true;
+        d.clean();
+        drawRows();
+      }
+
+      function build() {
+        const col = (text, cls) => h('th', {scope: 'col', role: 'columnheader', class: cls || null, text});
+        const table = h('table', {class: 'data-table pm-b-wstable', role: 'table', 'aria-label': 'Worksheet rows'},
+          h('thead', {role: 'rowgroup'}, h('tr', {role: 'row'},
+            col('#', 'pm-b-ws-i'), col('Item / position'), col('Qty', 'pm-b-num'), col('× Units', 'pm-b-num'), col('Unit'),
+            col('× Rate', 'pm-b-num'), col('= Amount', 'pm-b-num'), col('Note'),
+            editable ? h('th', {scope: 'col', role: 'columnheader', class: 'pm-b-ws-act', 'aria-label': 'Row actions'}) : null)),
+          tbody,
+          h('tfoot', {role: 'rowgroup'}, h('tr', {role: 'row'},
+            h('th', {scope: 'row', role: 'rowheader', colSpan: 6, text: 'Worksheet total'}),
+            h('td', {class: 'pm-b-num pm-b-ws-amt', role: 'cell'}, totalEl),
+            h('td', {role: 'cell', colSpan: editable ? 2 : 1}))));
+        clear(box).append(
+          h('p', {class: 'pm-note', text: 'Each row: qty × units × rate. A blank qty or units counts as 1; a row without a rate has no amount.'}),
+          // Its own sideways scroll box: on a phone the grid scrolls, the dialog doesn't.
+          h('div', {class: 'pm-scroll-x pm-b-ws-scroll', tabIndex: -1}, table),
+          h('datalist', {id: listId}, WS_UNITS.map(u => h('option', {value: u}))),
+          addRowBtn ? h('div', {class: 'pm-b-ws-tools'}, addRowBtn) : null,
+          h('div', {class: 'pm-b-ws-opts'},
+            h('label', {class: 'pm-check'}, fromCb, 'Use worksheet total as this line’s estimate'),
+            estNote,
+            editable ? field('Why? (optional)', why, {hint: 'Kept with an estimate change in the line’s history.'}) : null));
+        fromCb.addEventListener('change', () => { if (!editable) return; syncTotal(); touch(); });
+      }
+
+      function body() {
+        // A row left completely empty is not sent (it holds nothing).
+        const blank = r => r.id == null && !r.label.trim() && !r.unit_label.trim() && !r.note.trim() &&
+                           wsNum(r.qty) == null && wsNum(r.units) == null && wsNum(r.rate, true) == null && r.position_id == null;
+        return {rows: rows.filter(r => !blank(r)).map(r => {
+          const o = {label: r.label.trim(), qty: wsNum(r.qty), units: wsNum(r.units), unit_label: r.unit_label.trim(),
+                     rate: wsNum(r.rate, true) == null ? null : Math.round(wsNum(r.rate, true) * 100) / 100,
+                     note: r.note.trim(), position_id: r.position_id};
+          if (r.id != null) o.id = r.id;
+          return o;
+        }), base: base.slice(), token, from_worksheet: !!fromCb.checked};
+      }
+      function go() {
+        if (!canBudgetEdit() || saving) return;
+        const badAt = rows.findIndex(r => ['qty', 'units'].some(k => Number.isNaN(wsNum(r[k]))) || Number.isNaN(wsNum(r.rate, true)));
+        if (badAt >= 0) {
+          PM.toast('Row ' + (badAt + 1) + ': qty and units must be numbers from 0 to 1,000,000,000 (up to 4 decimals); rate an amount of 0 or more (up to 2 decimals).', true);
+          const n = tbody.querySelector('tr:nth-child(' + (badAt + 1) + ') .is-invalid');
+          if (n) n.focus();
+          return;
+        }
+        if (rows.length > WS_MAX) { PM.toast('A worksheet holds at most ' + WS_MAX + ' rows.', true); return; }
+        const b = body();
+        if (why.value.trim()) b.note = why.value.trim();
+        saving = true;
+        busy(save, PM.api('PUT', '/budget/lines/' + line.id + '/worksheet', b)).then(resp => {
+          saving = false;
+          dirty = false;
+          d.close();
+          PM.toast(resp && resp.unchanged ? 'No changes' : '✓ Worksheet saved');
+          wrote(resp);
+          load();
+        }, e => {
+          saving = false;
+          if (e && e.status === 409 && e.data && wsRowsOf(e.data.current)) return conflict(e.data.current);
+          if (e && e.status === 409 && e.data && e.data.current !== undefined) return conflict(null);
+          say(e);
+        });
+      }
+      // Someone saved this worksheet since it was opened here.
+      function conflict(cur) {
+        PM.choose('Someone changed this worksheet while you were editing it. Load theirs replaces your rows with the saved ones; Keep mine saves yours over them.',
+          [{label: 'Load theirs', value: 'theirs'}, {label: 'Keep mine', value: 'mine', kind: 'primary'}]).then(v => {
+          if (!v) return;
+          const fetchCur = cur ? Promise.resolve(cur) : PM.api('GET', '/budget/lines/' + line.id + '/worksheet');
+          fetchCur.then(c => {
+            if (v === 'theirs') {
+              adopt(Object.assign({}, payload, Array.isArray(c) ? {rows: c} : c));
+              PM.toast('Loaded the saved worksheet.');
+              return;
+            }
+            // Keep mine: the base becomes theirs; my rows whose id they removed go in as new rows.
+            const theirs = (wsRowsOf(c) || []).map(r => +r.id).filter(id => isFinite(id));
+            rows.forEach(r => { if (r.id != null && theirs.indexOf(r.id) < 0) r.id = null; });
+            base = theirs;
+            if (c && !Array.isArray(c) && typeof c.token === 'string') token = c.token;
+            go();
+          }, say);
+        });
+      }
+
+      d.footer.append(h('button', {type: 'button', class: 'btn btn-ghost', text: editable ? 'Cancel' : 'Close', onclick: () => d.ask()}));
+      if (save) { save.addEventListener('click', go); d.footer.appendChild(save); }
+      PM.api('GET', '/budget/lines/' + line.id + '/worksheet').then(j => {
+        build();
+        adopt(j);
+        if (editable && !rows.length) addRow();
+        if (editable && rows.length === 1 && !rows[0].id) { dirty = false; save.disabled = true; d.clean(); }
+        d.focusFirst();
+      }, e => {
+        clear(box).appendChild(h('p', {class: 'pm-empty', role: 'alert', text: e.message}));
+      });
+    }
 
     /* ── Line dialog (add / edit / read) ─────────────────────────────────── */
     function parseMoney(input, label) {
@@ -1011,13 +1707,16 @@
       if (isNew && !editable) return;
       const d = PM.dialog({title: isNew ? 'New budget line' : 'Budget line', wide: true, noDirtyGuard: !editable});
       const listId = 'pm-cats-' + (++fieldSeq);
-      const cats = Array.from(new Set((data ? data.lines : []).map(l => l.category).filter(Boolean)));
+      const cats = Array.from(new Set((data ? data.lines : []).map(l => l.category)
+        .concat(data && Array.isArray(data.categories) ? data.categories.filter(c => !isUncat(c)).map(c => c.name) : []).filter(Boolean)));
+      const fromWs = !!(line && line.from_worksheet);
       const mk = (val, max, extra) => h('input', Object.assign({type: 'text', class: 'field-input', maxLength: max, autocomplete: 'off',
                                                                 readOnly: !editable, value: val || ''}, extra || {}));
       const f = {
         category: mk(line && line.category, 120, {list: listId, placeholder: 'e.g. Production'}),
         description: mk(line && line.description, 10000),
-        estimate: mk(moneyIn(line && line.estimate), 20, {inputmode: 'decimal', placeholder: '0.00', class: 'field-input pm-b-money'}),
+        estimate: mk(moneyIn(line && line.estimate), 20, {inputmode: 'decimal', placeholder: '0.00', class: 'field-input pm-b-money',
+                                                          readOnly: !editable || fromWs}),
         committed: mk(moneyIn(line && line.committed), 20, {inputmode: 'decimal', placeholder: '0.00', class: 'field-input pm-b-money'}),
         actual: mk(moneyIn(line && line.actual), 20, {inputmode: 'decimal', placeholder: '0.00', class: 'field-input pm-b-money'}),
         contact: select([{value: '', label: 'None'}].concat(PM.state.contacts.map(c => ({value: c.id, label: c.name + (c.company ? ' — ' + c.company : '')}))),
@@ -1034,11 +1733,19 @@
         h('div', {class: 'form-row cols-2'}, field('Category', f.category), field('Contact', f.contact)),
         h('datalist', {id: listId}, cats.map(c => h('option', {value: c}))),
         h('div', {class: 'form-row cols-3'},
-          field('Estimate', f.estimate, {hint: 'What you expect it to cost'}),
+          field('Estimate', f.estimate, {hint: fromWs ? 'From its worksheet — edit the worksheet or switch it off' : 'What you expect it to cost'}),
           field('Committed', f.committed, {hint: 'Signed or ordered'}),
           field('Actual', f.actual, {hint: 'Paid so far'})),
         field('Task', f.task),
         field('Notes', f.notes));
+      if (!isNew && (editable || +line.worksheet_count > 0)) {
+        const n = +line.worksheet_count || 0;
+        d.body.appendChild(h('div', {class: 'pm-b-wsline'},
+          h('span', {class: 'pm-note', text: n ? 'Worksheet: ' + plural(n, 'row') + (fromWs ? ' — the estimate is its total.' : '.')
+                                                : 'No worksheet yet — show the work behind this number (qty × units × rate).'}),
+          h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: n ? 'Open worksheet' : 'Start a worksheet',
+                       onclick: () => { d.ask().then(closed => { if (closed) worksheetDialog(line); }); }})));
+      }
       if (!isNew && editable) {
         d.body.appendChild(field('Why are you changing it? (optional)', f.why, {hint: 'Kept with the change in this line’s history.'}));
       }
@@ -1054,7 +1761,8 @@
         let v;
         try {
           v = {category: f.category.value.trim(), description: f.description.value.trim(),
-               estimate: parseMoney(f.estimate, 'Estimate'), committed: parseMoney(f.committed, 'Committed'),
+               estimate: fromWs ? (line.estimate == null ? null : line.estimate) : parseMoney(f.estimate, 'Estimate'),
+               committed: parseMoney(f.committed, 'Committed'),
                actual: parseMoney(f.actual, 'Actual'),
                contact_id: f.contact.value ? +f.contact.value : null, task_id: f.task.value ? +f.task.value : null,
                notes: f.notes.value.trim()};
@@ -1065,6 +1773,7 @@
         else {
           const ch = {};
           Object.keys(v).forEach(k => {
+            if (k === 'estimate' && fromWs) return;    // the worksheet owns it (the server refuses a change too)
             const old = (k === 'contact_id' || k === 'task_id' || k === 'estimate' || k === 'committed' || k === 'actual')
               ? (line[k] == null ? null : line[k]) : (line[k] || '');
             if (v[k] !== old) ch[k] = v[k];

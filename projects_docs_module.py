@@ -28,6 +28,23 @@ The rules this file protects (they are the point of the feature)
   in pm_activity under the entities `budget_line` / `budget_source` ONLY —
   the sibling's readers hide those two — and its detail never holds an
   amount. Activity about a budget-only file uses `budget_source` too.
+- BUDGET LIMITS (3.76.0, `_routes_limits`): the overall budget
+  (pm_projects.budget_total) and per-category budgets (pm_budget_categories;
+  lines keep free-text categories matched trimmed + case-insensitively).
+  Every amount write carries `base` (409 {current} on drift) and writes one
+  pm_budget_limit_history row — the ONLY place a limit amount is kept;
+  activity entity `budget_limit` (hidden like the other budget entities),
+  detail without amounts. Forecast = `_line_forecast`, the same rule the
+  variance uses. LINE WORKSHEETS (`_routes_worksheet`): rows qty × units ×
+  rate (blank qty / units = 1, blank rate = no amount); with
+  estimate_from_worksheet the save sets the line's estimate (normal
+  pm_budget_history row, "From worksheet") and the line PUT refuses an
+  estimate change (409). A save carries the GET's `token` (`_ws_token`:
+  every row's content, the flag and the estimate) → 409 {current} on any
+  drift, not just changed ids. Category rows / totals carry `by_estimate`
+  (`_limit_by_estimate`), the rule `over` uses, so the page's bar and the
+  PDF measure the same figure. A position's bill rate (dep `position_rates`) is
+  offered only under the crew $ rule and is copied into the row.
 - FILES follow CLAUDE.md "File redundancy": the bytes live on
   pm_file_versions (file_store kind `module_files`), every read goes through
   `file_store.read_bytes`, `content_sha256` is the hash of the UNCOMPRESSED
@@ -63,7 +80,9 @@ The rules this file protects (they are the point of the feature)
 """
 
 import gzip
+import hashlib
 import json
+import math
 import queue
 import re
 import threading
@@ -91,6 +110,10 @@ _NOTE_PDF_MAX_TAGS = 24_000      # see pm_note_pdf (≈ 12,000 elements, a few s
 _LONG_RUN = re.compile(r'(?:[^\s<>&]|&#?\w{1,10};){60}(?=[^\s<>&]|&#?\w{1,10};)')
 _TEXT_SPAN = re.compile(r'>([^<]+)')
 
+_WS_OWNS_ESTIMATE = ('This estimate comes from its worksheet \u2014 edit the worksheet '
+                     'or switch it off.')
+_WS_NUM_MAX = 1e9               # a worksheet quantity / unit count
+_CATEGORIES_MAX = 200           # budget category rows per project
 _MONEY = (('estimate', 'Estimate'), ('committed', 'Committed'), ('actual', 'Actual'))
 # (column, cap key in core.caps, label, single line)
 _LINE_TEXT = (('category', 'short', 'Category', True),
@@ -148,10 +171,20 @@ def _line_variance(ln):
     "paid" is not money saved while more is signed for); variance =
     estimate − forecast. None ("—") unless the line has an estimate AND a
     committed or paid amount: with nothing to compare there is no variance."""
-    est, com, act = ln['estimate'], ln['committed'], ln['actual']
-    if est is None or (com is None and act is None):
+    est, fc = ln['estimate'], _line_forecast(ln)
+    if est is None or fc is None:
         return None
-    return round(est - max(com or 0.0, act or 0.0), 2)
+    return round(est - fc, 2)
+
+
+def _line_forecast(ln):
+    """THE forecast rule (3.76.0, shared by the variance above, the budget
+    limits and the Summary PDF): the larger of committed and paid so far;
+    None when the line has neither (nothing to forecast from)."""
+    com, act = ln['committed'], ln['actual']
+    if com is None and act is None:
+        return None
+    return round(max(com or 0.0, act or 0.0), 2)
 
 
 def _variance_text(v):
@@ -317,10 +350,15 @@ def _sources(db, pid, line_id=None, source_id=None):
 
 def _budget(db, pid, lid=None):
     """{lines, totals, by_category} for the project's live lines (or the one
-    line `lid`). A line's task_id reads null while that task is deleted — the
+    line `lid`); for the whole project also (3.76.0) `budget_total`,
+    `categories` (the budget-limit rows, see _categories) and the limit keys
+    in `totals`. A line's task_id reads null while that task is deleted — the
     column keeps it, so restoring the task brings the link back."""
     sql = """SELECT l.id, l.category, l.description, l.estimate, l.committed, l.actual,
                     k.id AS contact_id, t.id AS task_id, l.notes, l.sort_order,
+                    COALESCE(l.estimate_from_worksheet, 0) AS from_ws,
+                    (SELECT COUNT(*) FROM pm_budget_worksheet_rows w
+                      WHERE w.line_id = l.id AND w.project_id = l.project_id) AS ws_count,
                     l.updated_at::timestamptz AS updated_tz
                FROM pm_budget_lines l
                LEFT JOIN pm_tasks t ON t.id = l.task_id AND t.project_id = l.project_id
@@ -343,8 +381,10 @@ def _budget(db, pid, lid=None):
             'actual': _num(r['actual']), 'contact_id': r['contact_id'], 'task_id': r['task_id'],
             'notes': r['notes'] or '', 'sort_order': r['sort_order'] or 0,
             'over': _over(r['estimate'], r['actual']),
+            'worksheet_count': int(r['ws_count'] or 0), 'from_worksheet': bool(r['from_ws']),
             'sources': by_line.get(r['id'], []), 'updated_at': core.ts(r['updated_tz'])})
         lines[-1]['variance'] = _line_variance(lines[-1])
+        lines[-1]['forecast'] = _line_forecast(lines[-1])
 
     def total(rows):
         # Sums are always numbers (an empty column is 0.00); only a single
@@ -359,13 +399,100 @@ def _budget(db, pid, lid=None):
         out['variance_lines'] = len(vs)
         out['remaining'] = round(sum(max(x['committed'] - (x['actual'] or 0.0), 0.0)
                                      for x in rows if x['committed'] is not None), 2)
+        out['remaining_to_pay'] = out['remaining']
+        out['forecast'] = round(sum(x['forecast'] for x in rows if x['forecast'] is not None), 2)
         return out
 
     cats = {}
     for ln in lines:
         cats.setdefault(ln['category'], []).append(ln)
-    return {'lines': lines, 'totals': total(lines),
-            'by_category': [dict(total(rows), category=cat) for cat, rows in cats.items()]}
+    out = {'lines': lines, 'totals': total(lines),
+           'by_category': [dict(total(rows), category=cat) for cat, rows in cats.items()]}
+    if lid is None:
+        row = db.execute('SELECT budget_total FROM pm_projects WHERE id = %s', (pid,)).fetchone()
+        btotal = _num(row['budget_total']) if row else None
+        out['budget_total'] = btotal
+        out['categories'] = _categories(db, pid, lines)
+        t = out['totals']
+        allocated = round(sum(x['budget_amount'] for x in out['categories']
+                              if x['budget_amount'] is not None), 2)
+        # `remaining` here is the BUDGET remaining (overall budget −
+        # forecast, null with no overall budget); what is committed but not
+        # paid yet stays in `remaining_to_pay` (and in by_category).
+        t.update(budget_total=btotal, allocated=allocated,
+                 unallocated=None if btotal is None else round(btotal - allocated, 2),
+                 remaining=None if btotal is None else round(btotal - t['forecast'], 2),
+                 over=btotal is not None and _limit_over(btotal, t['estimate'], t['forecast'], lines),
+                 by_estimate=_limit_by_estimate(lines),
+                 over_allocated=btotal is not None and allocated > btotal)
+    return out
+
+
+def _cat_key(name):
+    """How a line's free-text category matches a category row: trimmed,
+    whitespace folded, case-insensitive (the unique index is lower(name))."""
+    return ' '.join((name or '').split()).lower()
+
+
+def _limit_over(budget, estimate, forecast, rows):
+    """Over budget = the forecast is above the budget — or, while nothing on
+    those lines is committed or paid yet, the estimate is."""
+    if budget is None:
+        return False
+    if not _limit_by_estimate(rows):
+        return forecast > budget
+    return estimate > budget
+
+
+def _limit_by_estimate(rows):
+    """True while no line of `rows` has a committed or actual figure (even
+    0): budgets are then measured against the estimate. The page's bar and
+    the PDF read this flag so they use the same rule as `over`."""
+    return not any(x['forecast'] is not None for x in rows)
+
+
+def _categories(db, pid, lines):
+    """The Budget summary's category rows: every pm_budget_categories row
+    (sort_order, id) — budgeted or not, with or without lines — then one
+    synthetic row (id / budget null) per line category that has no row, then
+    'Uncategorized' for lines with no category. Each: {id, name,
+    budget_amount, sort_order, estimate, committed, actual, forecast,
+    remaining (budget − forecast, null without a budget), lines (count),
+    over}."""
+    groups, first_name, order = {}, {}, []
+    for ln in lines:
+        k = _cat_key(ln['category'])
+        if k not in groups:
+            groups[k], first_name[k] = [], ln['category']
+            order.append(k)
+        groups[k].append(ln)
+
+    def row(cid, name, budget, sort, rows):
+        est = round(sum(x['estimate'] for x in rows if x['estimate'] is not None), 2)
+        fc = round(sum(x['forecast'] for x in rows if x['forecast'] is not None), 2)
+        return {'id': cid, 'name': name, 'budget_amount': budget, 'sort_order': sort,
+                'estimate': est,
+                'committed': round(sum(x['committed'] for x in rows if x['committed'] is not None), 2),
+                'actual': round(sum(x['actual'] for x in rows if x['actual'] is not None), 2),
+                'forecast': fc,
+                'remaining': None if budget is None else round(budget - fc, 2),
+                'lines': len(rows), 'over': _limit_over(budget, est, fc, rows),
+                'by_estimate': _limit_by_estimate(rows)}
+
+    out, seen = [], set()
+    for r in db.execute('SELECT id, name, budget_amount, sort_order FROM pm_budget_categories '
+                        'WHERE project_id = %s ORDER BY sort_order, id', (pid,)).fetchall():
+        k = _cat_key(r['name'])
+        seen.add(k)
+        out.append(row(r['id'], r['name'], _num(r['budget_amount']), r['sort_order'] or 0,
+                       groups.get(k, [])))
+    for k in order:
+        if k and k not in seen:
+            out.append(row(None, first_name[k], None, None, groups[k]))
+    if '' in groups:
+        out.append(row(None, 'Uncategorized', None, None, groups['']))
+        out[-1]['uncategorized'] = True
+    return out
 
 
 def _line_fields(db, pid, body, cur=None):
@@ -483,6 +610,8 @@ def _routes_budget(app):
         body = core.body()
         why = core.clean_text(body.get('note'), core.caps['comment'], 'Reason')
         f = {k: v for k, v in _line_fields(db, pid, body, cur).items() if _line_changed(cur, k, v)}
+        if 'estimate' in f and cur['estimate_from_worksheet']:
+            raise _refuse(409, _WS_OWNS_ESTIMATE)
         if not f:                   # an identical save changes (and logs) nothing
             return jsonify({'success': True, 'unchanged': True, 'rev': c.project['rev'],
                             'line': _budget(db, pid, lid)['lines'][0]})
@@ -635,6 +764,526 @@ def _linked_show_ids(db, uid, pid):
 def _show_figures(db, uid, pid):
     figs = core.d['show_figures'](db, _linked_show_ids(db, uid, pid))
     return {'can': figs['can'], 'shows': figs['shows'], 'totals': figs['totals']}
+
+
+# ─── Budget limits: the overall budget + per-category budgets (3.76.0) ───────
+# Read = ctx 'budget', write = 'budget_edit'. Every amount write carries
+# `base` = the amount the page showed (null = not set); a different stored
+# amount → 409 {current}. Amounts are written ONLY to pm_budget_limit_history
+# (never pm_activity / syslog); activity uses the entity 'budget_limit',
+# which the sibling hides from members below the budget visibility.
+
+def _limit_activity(db, c, verb, cid, detail):
+    # projects_module lists 'budget_limit' in BUDGET_ENTITIES (3.76.0). Should
+    # it ever be missing, fall back to an entity that IS hidden — never one
+    # a member below the budget visibility could read (with no id: a
+    # category id is not a line id).
+    if 'budget_limit' in core.BUDGET_ENTITIES:
+        core.activity(db, c, verb, 'budget_limit', cid, detail)
+    else:
+        core.activity(db, c, verb, 'budget_line', None, detail)
+
+
+def _limit_amount(body, key='amount', label='Budget'):
+    try:
+        v = core.money(body.get(key), label)
+    except OverflowError:
+        raise _refuse(400, f'{label} is not a valid amount.')
+    if v is not None and v < 0:
+        raise _refuse(400, f'{label} can’t be negative.')
+    return v
+
+
+def _limit_base(body, current, current_payload):
+    """The base check: `base` must be in the body and equal what is stored."""
+    if 'base' not in body:
+        raise _refuse(400, 'Reload the page and try again.')
+    try:
+        base = core.money(body.get('base'), 'Base')
+    except OverflowError:
+        base = float('nan')
+    if base != _num(current):
+        raise _refuse(409, 'Someone else changed this budget while you were editing it.',
+                      current=current_payload)
+
+
+def _limit_history(db, c, category, old, new, note):
+    db.execute(
+        'INSERT INTO pm_budget_limit_history (project_id, category, old_value, new_value, note, '
+        'user_id, actor_name) VALUES (%s, %s, %s, %s, %s, %s, %s)',
+        (c.pid, category, old, new, note, c.uid, c.name))
+
+
+def _limits_out(db, pid):
+    b = _budget(db, pid)
+    return {'budget_total': b['budget_total'], 'categories': b['categories'], 'totals': b['totals']}
+
+
+def _category_row(db, pid, cid, code=404):
+    core.url_id(cid)
+    r = db.execute('SELECT id, name, budget_amount, sort_order FROM pm_budget_categories '
+                   'WHERE id = %s AND project_id = %s', (cid, pid)).fetchone()
+    if not r:
+        raise _refuse(code, _NOT_FOUND)
+    return r
+
+
+def _category_out(r):
+    return {'id': r['id'], 'name': r['name'], 'budget_amount': _num(r['budget_amount'])}
+
+
+def _category_clash(db, pid, name, not_id=None):
+    return db.execute(
+        'SELECT id, name, budget_amount FROM pm_budget_categories WHERE project_id = %s '
+        'AND lower(name) = lower(%s) AND id <> %s', (pid, name, not_id or 0)).fetchone()
+
+
+def _routes_limits(app):
+
+    @app.route('/api/projects/<int:pid>/budget/total', methods=['PUT'], endpoint='pm_budget_total')
+    @core.wrap
+    def pm_budget_total(db, uid, pid):
+        """{amount|null, note?, base} — the project's overall budget."""
+        c = core.ctx(db, pid, 'budget_edit', lock=True)
+        body = core.body()
+        amount = _limit_amount(body, label='Overall budget')
+        note = core.clean_text(body.get('note'), core.caps['comment'], 'Note')
+        cur = c.project.get('budget_total')
+        _limit_base(body, cur, {'budget_total': _num(cur)})
+        if amount == _num(cur):
+            return jsonify(dict(_limits_out(db, pid), success=True, unchanged=True,
+                                rev=c.project['rev']))
+        db.execute('UPDATE pm_projects SET budget_total = %s WHERE id = %s', (amount, pid))
+        _limit_history(db, c, '', _num(cur), amount, note)
+        rev = core.touch(db, pid)
+        _limit_activity(db, c, 'updated', None,
+                      'cleared the overall budget' if amount is None else 'set the overall budget')
+        db.commit()
+        core.syslog('PM_BUDGET_TOTAL', pid)
+        return jsonify(dict(_limits_out(db, pid), success=True, rev=rev))
+
+    @app.route('/api/projects/<int:pid>/budget/categories', methods=['POST'],
+               endpoint='pm_budget_category_create')
+    @core.wrap
+    def pm_budget_category_create(db, uid, pid):
+        """{name, amount|null, note?} — a category row (budgeted or not). The
+        name may be one lines already use (that is how a line category gets
+        its budget). No base: a new row has nothing to drift from — an
+        existing name is a 409 with the row as it is."""
+        c = core.ctx(db, pid, 'budget_edit', lock=True)
+        body = core.body()
+        name = core.clean_text(body.get('name'), core.caps['short'], 'Category', line=True,
+                               required=True)
+        amount = _limit_amount(body)
+        note = core.clean_text(body.get('note'), core.caps['comment'], 'Note')
+        clash = _category_clash(db, pid, name)
+        if clash:
+            raise _refuse(409, 'That category already exists.', current=_category_out(clash))
+        n = db.execute('SELECT COUNT(*) AS n, COALESCE(MAX(sort_order), 0) AS top '
+                       'FROM pm_budget_categories WHERE project_id = %s', (pid,)).fetchone()
+        if n['n'] >= _CATEGORIES_MAX:
+            raise _refuse(400, f'This project has reached its limit of {_CATEGORIES_MAX} budget categories.')
+        cid = db.execute(
+            'INSERT INTO pm_budget_categories (project_id, name, budget_amount, sort_order, '
+            'created_by, updated_by) VALUES (%s, %s, %s, %s, %s, %s) RETURNING id',
+            (pid, name, amount, n['top'] + 10, uid, uid)).fetchone()['id']
+        if amount is not None:
+            _limit_history(db, c, name, None, amount, note)
+        rev = core.touch(db, pid)
+        _limit_activity(db, c, 'created', cid,
+                      f'set the budget for {core.quote(name)}' if amount is not None
+                      else f'added the budget category {core.quote(name)}')
+        db.commit()
+        core.syslog('PM_BUDGET_CATEGORY_CREATE', pid, category_id=cid)
+        return jsonify(dict(_limits_out(db, pid), success=True, rev=rev, id=cid))
+
+    @app.route('/api/projects/<int:pid>/budget/categories/<int:cid>', methods=['PUT'],
+               endpoint='pm_budget_category_update')
+    @core.wrap
+    def pm_budget_category_update(db, uid, pid, cid):
+        """Partial: {name?, amount?, base (with amount), note?}. A rename
+        renames the category text of this project's matching live lines in
+        the same transaction; a name another category row holds is a 409."""
+        c = core.ctx(db, pid, 'budget_edit', lock=True)
+        cur = _category_row(db, pid, cid)
+        body = core.body()
+        note = core.clean_text(body.get('note'), core.caps['comment'], 'Note')
+        new = {}
+        if 'name' in body:
+            name = core.clean_text(body['name'], core.caps['short'], 'Category', line=True,
+                                   required=True)
+            if name != cur['name']:
+                clash = _category_clash(db, pid, name, cid)
+                if clash:
+                    raise _refuse(409, 'Another category already has that name.',
+                                  current=_category_out(clash))
+                new['name'] = name
+        if 'amount' in body:
+            amount = _limit_amount(body)
+            _limit_base(body, cur['budget_amount'], _category_out(cur))
+            if amount != _num(cur['budget_amount']):
+                new['budget_amount'] = amount
+        if not new:
+            return jsonify(dict(_limits_out(db, pid), success=True, unchanged=True,
+                                rev=c.project['rev']))
+        sets = ', '.join(f'{k} = %s' for k in new)       # keys from the two above
+        db.execute(f'UPDATE pm_budget_categories SET {sets}, updated_by = %s, '
+                   'updated_at = CURRENT_TIMESTAMP WHERE id = %s AND project_id = %s',
+                   (*new.values(), uid, cid, pid))
+        name = new.get('name', cur['name'])
+        bits = []
+        if 'name' in new:
+            old_key = _cat_key(cur['name'])
+            moved = [r for r in db.execute(
+                'SELECT id, category FROM pm_budget_lines WHERE project_id = %s '
+                'AND deleted_at IS NULL', (pid,)).fetchall() if _cat_key(r['category']) == old_key]
+            if moved:
+                ids = [r['id'] for r in moved]
+                db.execute('UPDATE pm_budget_lines SET category = %s, updated_at = CURRENT_TIMESTAMP '
+                           'WHERE project_id = %s AND id = ANY(%s)', (name, pid, ids))
+                db.executemany(
+                    'INSERT INTO pm_budget_history (line_id, project_id, user_id, actor_name, field, '
+                    'old_value, new_value, note) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)',
+                    [(r['id'], pid, uid, c.name, 'category', r['category'] or '', name,
+                      'Category renamed') for r in moved])
+            bits.append(f"renamed the budget category {core.quote(cur['name'])} to {core.quote(name)}")
+        if 'budget_amount' in new:
+            _limit_history(db, c, name, _num(cur['budget_amount']), new['budget_amount'], note)
+            bits.append(f'cleared the budget for {core.quote(name)}' if new['budget_amount'] is None
+                        else f'set the budget for {core.quote(name)}')
+        rev = core.touch(db, pid)
+        _limit_activity(db, c, 'updated', cid, ', '.join(bits))
+        db.commit()
+        core.syslog('PM_BUDGET_CATEGORY_UPDATE', pid, category_id=cid)
+        return jsonify(dict(_limits_out(db, pid), success=True, rev=rev))
+
+    @app.route('/api/projects/<int:pid>/budget/categories/<int:cid>', methods=['DELETE'],
+               endpoint='pm_budget_category_delete')
+    @core.wrap
+    def pm_budget_category_delete(db, uid, pid, cid):
+        """Drops the category's budget row only — lines keep their category
+        text. `base` (optional here) guards a budget someone just changed."""
+        c = core.ctx(db, pid, 'budget_edit', lock=True)
+        cur = _category_row(db, pid, cid)
+        body = request.get_json(silent=True)
+        body = body if isinstance(body, dict) else {}
+        note = core.clean_text(body.get('note'), core.caps['comment'], 'Note')
+        if 'base' in body:
+            _limit_base(body, cur['budget_amount'], _category_out(cur))
+        db.execute('DELETE FROM pm_budget_categories WHERE id = %s AND project_id = %s', (cid, pid))
+        if cur['budget_amount'] is not None:
+            _limit_history(db, c, cur['name'], _num(cur['budget_amount']), None, note)
+        rev = core.touch(db, pid)
+        _limit_activity(db, c, 'deleted', cid,
+                      f"removed the budget category {core.quote(cur['name'])}")
+        db.commit()
+        core.syslog('PM_BUDGET_CATEGORY_DELETE', pid, category_id=cid)
+        return jsonify(dict(_limits_out(db, pid), success=True, rev=rev, deleted=cid))
+
+    @app.route('/api/projects/<int:pid>/budget/categories/order', methods=['PUT'],
+               endpoint='pm_budget_category_order')
+    @core.wrap
+    def pm_budget_category_order(db, uid, pid):
+        """{ids} = EVERY category row of the project, in the new order (a
+        list that is not exactly the current set is a 409: reload)."""
+        c = core.ctx(db, pid, 'budget_edit', lock=True)
+        raw = core.body().get('ids')
+        if not isinstance(raw, list) or len(raw) > _CATEGORIES_MAX:
+            raise _refuse(400, 'Bad request.')
+        ids = [core.to_int(x, 'Category') for x in raw]
+        rows = db.execute('SELECT id, sort_order FROM pm_budget_categories WHERE project_id = %s '
+                          'ORDER BY sort_order, id', (pid,)).fetchall()
+        cur_ids = [r['id'] for r in rows]
+        if len(set(ids)) != len(ids) or set(ids) != set(cur_ids):
+            raise _refuse(409, 'The categories changed — reload and try again.',
+                          current=cur_ids)
+        if ids == cur_ids:
+            return jsonify(dict(_limits_out(db, pid), success=True, unchanged=True,
+                                rev=c.project['rev']))
+        db.executemany('UPDATE pm_budget_categories SET sort_order = %s WHERE id = %s AND project_id = %s',
+                       [((i + 1) * 10, x, pid) for i, x in enumerate(ids)])
+        rev = core.touch(db, pid)
+        _limit_activity(db, c, 'updated', None, 'reordered the budget categories')
+        db.commit()
+        core.syslog('PM_BUDGET_CATEGORY_ORDER', pid)
+        return jsonify(dict(_limits_out(db, pid), success=True, rev=rev))
+
+    @app.route('/api/projects/<int:pid>/budget/limits/history', methods=['GET'],
+               endpoint='pm_budget_limit_history')
+    @core.wrap
+    def pm_budget_limit_history(db, uid, pid):
+        core.ctx(db, pid, 'budget')
+        rows = db.execute(
+            'SELECT id, category, old_value, new_value, note, actor_name, '
+            'created_at::timestamptz AS at_tz FROM pm_budget_limit_history WHERE project_id = %s '
+            'ORDER BY id DESC LIMIT %s', (pid, _HISTORY_MAX)).fetchall()
+        return jsonify({'history': [{
+            'id': r['id'], 'category': r['category'] or '', 'overall': not (r['category'] or ''),
+            'old_value': _num(r['old_value']), 'new_value': _num(r['new_value']),
+            'note': r['note'] or '', 'actor': r['actor_name'] or 'Former user',
+            'at': core.ts(r['at_tz'])} for r in rows]})
+
+
+# ─── Line worksheets: the sub-calculation behind a line (3.76.0) ──────────────
+# Row amount = qty × units × rate; a blank qty or units counts as 1, a blank
+# rate leaves the row with NO amount ("—", never 0). Total = the sum of the
+# row amounts, to the cent. With from_worksheet on, the line's estimate IS
+# the total (set by the save, in the same transaction, with the normal
+# pm_budget_history row) and the line PUT refuses an estimate change.
+
+_WS_TEXT = (('label', 'short', 'Item', True), ('unit_label', 'short', 'Unit', True),
+            ('note', 'comment', 'Note', False))
+_WS_COLS = ('label', 'qty', 'units', 'unit_label', 'rate', 'note', 'position_id')
+
+
+def _ws_limit():
+    return core.limits.get('worksheet_rows', 100)
+
+
+def _ws_num(v, label):
+    if v is None or v == '':
+        return None
+    bad = _refuse(400, f'{label} must be a number from 0 to 1,000,000,000.')
+    if isinstance(v, bool):
+        raise bad
+    if isinstance(v, str):
+        try:
+            v = float(v.strip().replace(',', ''))
+        except ValueError:
+            raise bad
+    if isinstance(v, int) and abs(v) > 10 ** 12:
+        raise bad
+    if not isinstance(v, (int, float)) or not math.isfinite(v) or not 0 <= v <= _WS_NUM_MAX:
+        raise bad
+    return round(float(v), 4)
+
+
+def _ws_amount(r):
+    if r['rate'] is None:
+        return None
+    q = 1.0 if r['qty'] is None else float(r['qty'])
+    u = 1.0 if r['units'] is None else float(r['units'])
+    return round(q * u * float(r['rate']), 2)
+
+
+def _ws_total(rows):
+    return round(sum(a for a in (_ws_amount(r) for r in rows) if a is not None), 2)
+
+
+def _ws_qty(v):
+    """4 → '4', 2.5 → '2.5' (display text for the PDF)."""
+    return f'{float(v):,.4f}'.rstrip('0').rstrip('.') if v is not None else ''
+
+
+def _ws_rows(db, pid, line_id):
+    return db.execute(
+        'SELECT id, label, qty, units, unit_label, rate, note, position_id FROM pm_budget_worksheet_rows '
+        'WHERE line_id = %s AND project_id = %s ORDER BY sort_order, id', (line_id, pid)).fetchall()
+
+
+def _ws_token(rows, line):
+    """What the page loaded: every row's content in order plus the line's
+    worksheet flag and estimate. A save carrying any other token is a 409 —
+    the ids alone missed an edit to an existing row or to the flag."""
+    state = [[r['id'], r['label'] or '', None if r['qty'] is None else round(float(r['qty']), 4),
+              None if r['units'] is None else round(float(r['units']), 4), r['unit_label'] or '',
+              _num(r['rate']), r['note'] or '', r['position_id']] for r in rows]
+    state.append([int(line['estimate_from_worksheet'] or 0), _num(line['estimate'])])
+    return hashlib.sha256(json.dumps(state, separators=(',', ':')).encode()).hexdigest()[:32]
+
+
+def _ws_positions(db):
+    try:
+        return core.d['crew_positions'](db) or []
+    except Exception as e:      # display help only: a failure never blocks the worksheet
+        core.log_failure('worksheet_positions', e)
+        return []
+
+
+def _ws_payload(db, c, line):
+    rows = _ws_rows(db, c.pid, line['id'])
+    positions = _ws_positions(db)
+    pname = {p['id']: p['name'] for p in positions}
+    out_rows = [{'id': r['id'], 'label': r['label'] or '', 'qty': r['qty'], 'units': r['units'],
+                 'unit_label': r['unit_label'] or '', 'rate': _num(r['rate']), 'note': r['note'] or '',
+                 'position_id': r['position_id'], 'position_name': pname.get(r['position_id'], ''),
+                 'amount': _ws_amount(r)} for r in rows]
+    out = {'line_id': line['id'], 'rows': out_rows, 'total': _ws_total(rows),
+           'from_worksheet': bool(line['estimate_from_worksheet']),
+           'estimate': _num(line['estimate']), 'base': [r['id'] for r in rows],
+           'token': _ws_token(rows, line),
+           'can_edit': bool(c.can_edit), 'can_rates': False}
+    if c.can_edit:
+        # The position helper: names for every editor; the BILL rate only
+        # with the crew $ rule (budget visibility — ctx 'budget' already —
+        # AND the app's labor-report permission).
+        rates = {}
+        dollars = bool(c.can_budget) and bool(core.d['can_report_labor']())
+        reader = core.d.get('position_rates')
+        if dollars and reader:
+            try:
+                rates = reader(db) or {}
+            except Exception as e:
+                core.log_failure('worksheet_position_rates', e)
+                rates = {}
+        out['can_rates'] = bool(dollars and reader)
+        out['positions'] = [dict({'id': p['id'], 'name': p['name']},
+                                 **({'rate': _num(rates.get(p['id']))} if out['can_rates'] else {}))
+                            for p in positions]
+    return out
+
+
+def _ws_clean_rows(raw, cur_by_id, position_ids):
+    if not isinstance(raw, list):
+        raise _refuse(400, 'Bad request.')
+    if len(raw) > _ws_limit():
+        raise _refuse(400, f'A worksheet can have at most {_ws_limit()} rows.')
+    out, seen = [], set()
+    for i, r in enumerate(raw, 1):
+        if not isinstance(r, dict):
+            raise _refuse(400, 'Bad request.')
+        rid = r.get('id')
+        if rid in (None, '', 0):
+            rid = None
+        else:
+            rid = core.to_int(rid, 'Worksheet row')
+            if rid not in cur_by_id or rid in seen:
+                raise _refuse(400, 'That worksheet row is not on this line.')
+            seen.add(rid)
+        v = {'id': rid}
+        for k, cap, label, line in _WS_TEXT:
+            v[k] = core.clean_text(r.get(k), core.caps[cap], f'{label} (row {i})', line=line)
+        v['qty'] = _ws_num(r.get('qty'), f'Qty (row {i})')
+        v['units'] = _ws_num(r.get('units'), f'Units (row {i})')
+        try:
+            v['rate'] = core.money(r.get('rate'), f'Rate (row {i})')
+        except OverflowError:
+            raise _refuse(400, f'Rate (row {i}) is not a valid amount.')
+        if v['rate'] is not None and v['rate'] < 0:
+            raise _refuse(400, f'Rate (row {i}) can’t be negative.')
+        pos = r.get('position_id')
+        if pos in (None, '', 0):
+            v['position_id'] = None
+        else:
+            pos = core.to_int(pos, f'Position (row {i})')
+            # A position that has since been removed survives an unchanged save.
+            if pos not in position_ids and not (rid and cur_by_id[rid]['position_id'] == pos):
+                raise _refuse(400, f'That position (row {i}) no longer exists.')
+            v['position_id'] = pos
+        a = _ws_amount(v)
+        if a is not None and a > 1e12:
+            raise _refuse(400, f'Row {i} comes to more than this module can hold.')
+        out.append(v)
+    return out
+
+
+def _ws_same(cur, new):
+    for k in _WS_COLS:
+        a, b = cur[k], new[k]
+        if k in ('label', 'unit_label', 'note'):
+            if (a or '') != b:
+                return False
+        elif k == 'rate':
+            if _num(a) != b:
+                return False
+        elif k in ('qty', 'units'):
+            if (None if a is None else round(float(a), 4)) != b:
+                return False
+        elif a != b:
+            return False
+    return True
+
+
+def _routes_worksheet(app):
+
+    @app.route('/api/projects/<int:pid>/budget/lines/<int:lid>/worksheet', methods=['GET'],
+               endpoint='pm_budget_worksheet')
+    @core.wrap
+    def pm_budget_worksheet(db, uid, pid, lid):
+        c = core.ctx(db, pid, 'budget')
+        return jsonify(_ws_payload(db, c, _live_line(db, pid, lid)))
+
+    @app.route('/api/projects/<int:pid>/budget/lines/<int:lid>/worksheet', methods=['PUT'],
+               endpoint='pm_budget_worksheet_save')
+    @core.wrap
+    def pm_budget_worksheet_save(db, uid, pid, lid):
+        """{rows:[{id?, label, qty, units, unit_label, rate, note,
+        position_id?}], base:[ids in order], token, from_worksheet, note?}
+        replaces the line's rows and their order. `base` = the row ids the
+        page loaded, in order; `token` = the GET's token for exactly what it
+        showed (rows' content, the flag, the estimate) — anything else stored
+        now → 409 {current}."""
+        c = core.ctx(db, pid, 'budget_edit', lock=True)
+        line = _live_line(db, pid, lid)
+        body = core.body()
+        cur = _ws_rows(db, pid, lid)
+        cur_ids = [r['id'] for r in cur]
+        base = body.get('base')
+        if not isinstance(base, list) or len(base) > max(_ws_limit(), len(cur_ids)):
+            raise _refuse(400, 'Reload the page and try again.')
+        token = body.get('token')
+        if [core.to_int(x, 'Base') for x in base] != cur_ids or token != _ws_token(cur, line):
+            raise _refuse(409, 'Someone else changed this worksheet while you were editing it.',
+                          current=_ws_payload(db, c, line))
+        cur_by_id = {r['id']: r for r in cur}
+        position_ids = {p['id'] for p in _ws_positions(db)}
+        rows = _ws_clean_rows(body.get('rows'), cur_by_id, position_ids)
+        flag = (core.to_flag(body['from_worksheet'], 'Use worksheet total')
+                if 'from_worksheet' in body else int(line['estimate_from_worksheet'] or 0))
+        why = core.clean_text(body.get('note'), core.caps['comment'], 'Reason')
+        total = _ws_total(rows)
+        if total > 1e12:
+            raise _refuse(400, 'The worksheet total is more than this module can hold.')
+        keep = {r['id'] for r in rows if r['id']}
+        rows_same = ([r['id'] for r in rows] == cur_ids
+                     and all(_ws_same(cur_by_id[r['id']], r) for r in rows))
+        new_est = total if flag else _num(line['estimate'])
+        est_changed = bool(flag) and new_est != _num(line['estimate'])
+        flag_changed = flag != int(line['estimate_from_worksheet'] or 0)
+        if rows_same and not est_changed and not flag_changed:
+            return jsonify(dict(_ws_payload(db, c, line), success=True, unchanged=True,
+                                rev=c.project['rev'], line=_budget(db, pid, lid)['lines'][0]))
+        if not rows_same:
+            gone = [i for i in cur_ids if i not in keep]
+            if gone:
+                db.execute('DELETE FROM pm_budget_worksheet_rows WHERE line_id = %s AND project_id = %s '
+                           'AND id = ANY(%s)', (lid, pid, gone))
+            pos_of = {r['id']: n for n, r in enumerate(cur)}
+            for n, r in enumerate(rows):
+                vals = (n * 10, r['label'], r['qty'], r['units'], r['unit_label'], r['rate'],
+                        r['note'], r['position_id'])
+                if r['id'] is None:
+                    db.execute(
+                        'INSERT INTO pm_budget_worksheet_rows (line_id, project_id, sort_order, label, '
+                        'qty, units, unit_label, rate, note, position_id) '
+                        'VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)', (lid, pid, *vals))
+                elif not _ws_same(cur_by_id[r['id']], r) or pos_of[r['id']] != n:
+                    db.execute(
+                        'UPDATE pm_budget_worksheet_rows SET sort_order = %s, label = %s, qty = %s, '
+                        'units = %s, unit_label = %s, rate = %s, note = %s, position_id = %s, '
+                        'updated_at = CURRENT_TIMESTAMP WHERE id = %s AND line_id = %s AND project_id = %s',
+                        (*vals, r['id'], lid, pid))
+        if est_changed or flag_changed:
+            db.execute('UPDATE pm_budget_lines SET estimate_from_worksheet = %s, estimate = %s, '
+                       'updated_at = CURRENT_TIMESTAMP WHERE id = %s AND project_id = %s',
+                       (flag, new_est, lid, pid))
+        if est_changed:
+            db.execute(
+                'INSERT INTO pm_budget_history (line_id, project_id, user_id, actor_name, field, '
+                'old_value, new_value, note) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)',
+                (lid, pid, uid, c.name, 'estimate', _money_text(line['estimate']),
+                 _money_text(new_est), 'From worksheet' + (f' — {why}' if why else '')))
+        rev = core.touch(db, pid)
+        core.activity(db, c, 'updated', 'budget_line', lid,
+                      f"updated the worksheet of the budget line {core.quote(line['description'])}")
+        if est_changed:
+            _budget_alert(db, c, lid, _over(line['estimate'], line['actual']),
+                          _over(new_est, _num(line['actual'])))
+        db.commit()
+        core.syslog('PM_BUDGET_WORKSHEET_SAVE', pid, line_id=lid)
+        line = _live_line(db, pid, lid)
+        return jsonify(dict(_ws_payload(db, c, line), success=True, rev=rev,
+                            line=_budget(db, pid, lid)['lines'][0]))
 
 
 # ─── Files: rows ──────────────────────────────────────────────────────────────
@@ -1931,6 +2580,66 @@ def _summary_meetings(db, pid, today, show_name):
     return {'upcoming': [row(m, False) for m in up], 'held': [row(m, True) for m in held]}
 
 
+def _summary_limits(b):
+    """The Budget summary block of the PDF (3.76.0): the overall budget and
+    each category's budget vs forecast, as display text. None when no
+    overall budget and no category budget is set (the block is omitted)."""
+    t, cats = b['totals'], b['categories']
+    if t['budget_total'] is None and not any(x['budget_amount'] is not None for x in cats):
+        return None
+
+    def rem(v):
+        return _fmt_money(v) if v is not None else '\u2014'
+    rows = [{'name': x['name'], 'budget': _fmt_money(x['budget_amount']),
+             'estimate': _fmt_money(x['estimate']), 'forecast': _fmt_money(x['forecast']),
+             'remaining': rem(x['remaining']), 'over': bool(x['over']),
+             'neg': x['remaining'] is not None and x['remaining'] < 0,
+             'pct': _pct(x['estimate'] if x['by_estimate'] else x['forecast'], x['budget_amount'])
+                    if x['budget_amount'] else 0,
+             'has_budget': x['budget_amount'] is not None}
+            for x in cats]
+    return {'total': _fmt_money(t['budget_total']), 'has_total': t['budget_total'] is not None,
+            'allocated': _fmt_money(t['allocated']),
+            'unallocated': rem(t['unallocated']),
+            'over_allocated': bool(t['over_allocated']),
+            'estimate': _fmt_money(t['estimate']), 'forecast': _fmt_money(t['forecast']),
+            'remaining': rem(t['remaining']),
+            'neg': t['remaining'] is not None and t['remaining'] < 0,
+            'over': bool(t['over']),
+            'pct': _pct(t['estimate'] if t['by_estimate'] else t['forecast'], t['budget_total'])
+                   if t['budget_total'] else 0,
+            'rows': rows}
+
+
+def _summary_worksheets(db, pid, lines):
+    """Lines that have worksheet rows, each with its rows as display text
+    ('Stagehand', '4', '10 hours', '$38.50', '$1,540.00'). At most
+    _PDF_LIST_MAX lines (all of a printed line's rows — ≤ worksheet_rows)."""
+    with_ws = [ln for ln in lines if ln.get('worksheet_count')]
+    if not with_ws:
+        return [], 0
+    shown, more = with_ws[:_PDF_LIST_MAX], max(0, len(with_ws) - _PDF_LIST_MAX)
+    by_line, raw = {}, {}
+    for r in db.execute(
+            'SELECT line_id, label, qty, units, unit_label, rate, note FROM pm_budget_worksheet_rows '
+            'WHERE project_id = %s AND line_id = ANY(%s) ORDER BY line_id, sort_order, id',
+            (pid, [ln['id'] for ln in shown])).fetchall():
+        a = _ws_amount(r)
+        raw.setdefault(r['line_id'], []).append(r)
+        units = _ws_qty(r['units'])
+        if r['unit_label']:
+            units = (units + ' ' if units else '') + r['unit_label']
+        by_line.setdefault(r['line_id'], []).append({
+            'label': r['label'] or '', 'qty': _ws_qty(r['qty']), 'units': units,
+            'rate': _fmt_money(r['rate']) if r['rate'] is not None else '',
+            'amount': _fmt_money(a), 'note': r['note'] or ''})
+    out = [{'description': ln['description'], 'category': ln['category'] or 'Uncategorized',
+            'estimate': _fmt_money(ln['estimate']), 'from_worksheet': ln['from_worksheet'],
+            'total': _fmt_money(_ws_total(raw.get(ln['id'], []))),
+            'rows': by_line.get(ln['id'], [])} for ln in shown]
+    return out, more
+
+
 def _summary(db, c, uid):
     """Everything the executive summary prints, as plain display-ready values
     (the template does no arithmetic and autoescapes every string). The
@@ -2019,13 +2728,14 @@ def _summary(db, c, uid):
     budget = None
     if c.can_budget:
         b = _budget(db, pid)
+        limits = _summary_limits(b)
         if b['lines']:
             def brow(name, t):
                 var = t['variance']             # THE rule: _line_variance, summed by _budget
                 return {'name': name, 'estimate': _fmt_money(t['estimate']),
                         'committed': _fmt_money(t['committed']), 'actual': _fmt_money(t['actual']),
                         'variance': _variance_text(var), 'over': var is not None and var < 0,
-                        'remaining': _fmt_money(t['remaining']),
+                        'remaining': _fmt_money(t['remaining_to_pay']),
                         'committed_pct': _pct(t['committed'], t['estimate']),
                         'actual_pct': _pct(t['actual'], t['estimate'])}
             budget = {'total': brow('Total', b['totals']),
@@ -2035,6 +2745,8 @@ def _summary(db, c, uid):
                       'figures': None}
         else:
             budget = {'total': None, 'categories': [], 'lines': 0, 'over_lines': 0, 'figures': None}
+        budget['limits'] = limits
+        budget['worksheets'], budget['worksheets_more'] = _summary_worksheets(db, pid, b['lines'])
         if show_ids:
             figs = core.d['show_figures'](db, show_ids)
             can = figs.get('can') or {}
@@ -2052,7 +2764,7 @@ def _summary(db, c, uid):
                     # before any settlement) totals "—", never "$0.00".
                     'totals': ['—' if all(s.get(k) is None for s in figs['shows'])
                                else _fmt_money((figs.get('totals') or {}).get(k)) for k, _l in cols]}
-        if not budget['lines'] and not budget['figures']:
+        if not budget['lines'] and not budget['figures'] and not budget['limits']:
             budget = None           # nothing to print: the section is omitted
 
     contacts = [{'name': k['name'], 'company': k['company'], 'role': k['role']}
@@ -2237,10 +2949,7 @@ def _inv_line_amount(ln, basis):
         return ln['estimate']
     if basis == 'actual':
         return ln['actual']
-    com, act = ln['committed'], ln['actual']
-    if com is None and act is None:
-        return None
-    return round(max(com or 0.0, act or 0.0), 2)
+    return _line_forecast(ln)
 
 
 def _inv_dates(first, last):
@@ -2476,6 +3185,8 @@ def register(app, core_ns):
     global core
     core = core_ns
     _routes_budget(app)
+    _routes_limits(app)
+    _routes_worksheet(app)
     _routes_files(app)
     _routes_notes(app)
     _routes_summary(app)

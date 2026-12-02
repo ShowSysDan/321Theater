@@ -53,12 +53,23 @@ The rules this file protects (they are the owner's decisions)
   idempotent overwrite). Suggestions never create anything: each is a
   pre-filled "Make task" a person accepts.
 - GETs never lock and never write.
+- TEAMS / ONLINE INFO (3.76.0). `online_info` (meeting + series template)
+  is the Teams block pasted from the Outlook invite, kept as plain text
+  (control characters but newline / tab dropped, ≤ _ONLINE_MAX). Location
+  stays the room. `parse_online_info()` is THE parser (pure): the ONLY
+  link it ever yields is an https Teams join url on the host allow-list
+  (Safe Links unwrapped and re-checked); every other url stays plain text.
+  The text is project data for anyone who can view the meeting — and it
+  never reaches syslog, activity, notifications, search, the summary PDF or
+  the AI input. The bundle carries only `has_online` + the parsed
+  `join_url`; the full text and the parsed fields ride on the detail GET.
 """
 
 import json
 import re
 import sys
 from datetime import date, timedelta
+from urllib.parse import parse_qs, urlsplit
 
 from flask import jsonify, request
 
@@ -73,6 +84,7 @@ _FREQ_LABEL = {'weekly': 'weekly', 'biweekly': 'every 2 weeks', 'monthly': 'mont
 _INCLUDE = ('due', 'overdue', 'blocked', 'conflict', 'unassigned', 'all_open')
 _TIME_RE = re.compile(r'^([01]\d|2[0-3]):[0-5]\d$')
 _LOCATION_MAX = 300
+_ONLINE_MAX = 5000
 _AGENDA_TEXT_MAX = 500
 _AGENDA_NOTES_MAX = 2000
 _GROUPS_MAX = 10
@@ -81,9 +93,10 @@ _MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct',
 _TASK_STATUS_LABEL = {'todo': 'To do', 'doing': 'In progress', 'blocked': 'Blocked', 'done': 'Done'}
 # The meeting columns a "this and following" edit carries to later
 # occurrences (never the date or the status: those belong to ONE meeting).
-_FOLLOW_KEYS = ('title', 'start_time', 'end_time', 'location', 'show_id', 'agenda_groups')
+_FOLLOW_KEYS = ('title', 'start_time', 'end_time', 'location', 'online_info', 'show_id',
+                'agenda_groups')
 _MEETING_COLS = ('m.id, m.project_id, m.series_id, m.detached, m.title, m.meeting_date, m.start_time, '
-                 'm.end_time, m.location, m.show_id, m.status, m.agenda_groups, m.held_by, '
+                 'm.end_time, m.location, m.online_info, m.show_id, m.status, m.agenda_groups, m.held_by, '
                  'm.held_at::timestamptz AS held_tz, m.ai_job_id, m.ai_items_json, '
                  'm.ai_at::timestamptz AS ai_tz, m.ai_notes_rev, m.updated_name, '
                  'm.updated_at::timestamptz AS updated_tz')
@@ -187,6 +200,194 @@ def _live_note(db, pid, mid):
         'AND deleted_at IS NULL', (pid, mid)).fetchone()
 
 
+# ─── Teams / online meeting info (3.76.0) ─────────────────────────────────────
+
+# Hosts a Teams join link may live on: exact, or (only the first) any
+# sub-domain of it. Nothing else ever becomes a link.
+_TEAMS_SUFFIX_HOSTS = ('teams.microsoft.com',)
+_TEAMS_EXACT_HOSTS = ('teams.microsoft.com', 'teams.live.com', 'teams.microsoft.us',
+                      'gov.teams.microsoft.us', 'dod.teams.microsoft.us')
+_SAFELINKS_SUFFIX = '.safelinks.protection.outlook.com'
+_URL_RE = re.compile(r'https?://[^\s<>"\'`]+', re.I)
+_CTRL_RE = re.compile(r'[\x00-\x08\x0b-\x1f\x7f]')
+_MEETING_ID_RE = re.compile(r'(?<![A-Za-z])Meeting\s+ID\s*:\s*(\d[\d ]{4,40}\d)', re.I)
+_PASSCODE_RE = re.compile(r'Pass\s*code\s*:\s*([^\s<>]{1,64})', re.I)
+_CONF_ID_RE = re.compile(r'(?:Phone\s+)?Conference\s+ID\s*:\s*(\d[\d ]{2,40}#?)', re.I)
+# "+1 407-555-0100,,123456789# United States, Orlando" (Outlook may add a
+# "<tel:…>" copy of the number right after it; it is removed first).
+_DIAL_RE = re.compile(r'^\s*(\+\d[\d \-().]{5,24}\d(?:,{1,3}\d{1,20}#?)?)(?:\s+(.{0,80}))?\s*$')
+_DIAL_MAX = 10
+
+
+def _clean_online(v):
+    """The pasted invite text: plain text ≤ _ONLINE_MAX, NUL / CR handled by
+    clean_text, every other control character except newline and tab
+    dropped (an Outlook paste can carry vertical tabs / form feeds)."""
+    if isinstance(v, str):
+        v = _CTRL_RE.sub('', v.replace('\r\n', '\n').replace('\r', '\n'))
+    return core.clean_text(v, _ONLINE_MAX, 'Teams / online meeting')
+
+
+def _teams_url(u):
+    """`u` if it is an https Teams join url on the allow-list (no userinfo,
+    default port), else ''."""
+    if not u or len(u) > 2000 or any(ch.isspace() or ord(ch) < 32 or ch == '\\' for ch in u):
+        return ''
+    try:
+        p = urlsplit(u)
+        port = p.port
+    except ValueError:
+        return ''
+    if p.scheme.lower() != 'https' or '@' in p.netloc or port not in (None, 443):
+        return ''
+    host = (p.hostname or '').lower().rstrip('.')
+    if host in _TEAMS_EXACT_HOSTS or any(host.endswith('.' + h) for h in _TEAMS_SUFFIX_HOSTS):
+        return u
+    return ''
+
+
+def _unwrap_safelink(u):
+    """An Outlook Safe Links wrapper → the url it carries (decoded), else
+    `u` unchanged. One level only; the result is re-validated by the caller."""
+    try:
+        p = urlsplit(u)
+    except ValueError:
+        return u
+    host = (p.hostname or '').lower()
+    if p.scheme.lower() == 'https' and host.endswith(_SAFELINKS_SUFFIX):
+        vals = parse_qs(p.query).get('url')
+        if vals:
+            return vals[0].strip()
+    return u
+
+
+def parse_online_info(text):
+    """THE parser of a meeting's pasted Teams block (pure, never raises):
+    {provider 'teams' | '', join_url, meeting_id, passcode,
+     dial: [{number, tel, label}], conference_id}. join_url is ONLY an https
+    Teams url (Safe Links unwrapped, Outlook's <…> brackets dropped)."""
+    out = {'provider': '', 'join_url': '', 'meeting_id': '', 'passcode': '', 'dial': [],
+           'conference_id': ''}
+    if not isinstance(text, str) or not text.strip():
+        return out
+    text = text[:_ONLINE_MAX * 2]
+    for m in _URL_RE.finditer(text):
+        u = m.group(0).rstrip('.,;:!?)]}>')
+        u = _teams_url(_unwrap_safelink(u))
+        if u:
+            out['join_url'] = u
+            break
+    m = _MEETING_ID_RE.search(text)
+    if m:
+        out['meeting_id'] = ' '.join(m.group(1).split())
+    m = _PASSCODE_RE.search(text)
+    if m:
+        out['passcode'] = m.group(1)
+    m = _CONF_ID_RE.search(text)
+    if m:
+        out['conference_id'] = ' '.join(m.group(1).split())
+    seen = set()
+    for line in text.split('\n'):
+        line = re.sub(r'<[^>\n]*>', ' ', line)
+        m = _DIAL_RE.match(line)
+        if not m:
+            continue
+        number = ' '.join(m.group(1).split())
+        tel = ''.join(ch for ch in number if ch.isdigit() or ch in '+,')
+        if tel in seen:
+            continue
+        seen.add(tel)
+        out['dial'].append({'number': number, 'tel': 'tel:' + tel,
+                            'label': ' '.join((m.group(2) or '').split())})
+        if len(out['dial']) >= _DIAL_MAX:
+            break
+    if out['join_url'] or (out['meeting_id'] and re.search(r'\bteams\b', text, re.I)):
+        out['provider'] = 'teams'
+    return out
+
+
+def _selftest():
+    """python3 -c 'import projects_meetings_module as m; m._selftest()'"""
+    outlook = (
+        "________________________________________________________________________________\n"
+        "Microsoft Teams Need help?<https://aka.ms/JoinTeamsMeeting?omkt=en-US>\n"
+        "Join the meeting now<https://teams.microsoft.com/l/meetup-join/19%3ameeting_"
+        "NjM2ZTk0YjQtZmY0Ny00%40thread.v2/0?context=%7b%22Tid%22%3a%22abc%22%7d>\n"
+        "Meeting ID: 284 937 116 705\n"
+        "Passcode: Ve3HN6uL\n"
+        "________________________________\n"
+        "Dial in by phone\n"
+        "+1 407-555-0100,,986054273#<tel:+14075550100,,986054273#> United States, Orlando\n"
+        "(833) 555-0199,,986054273#<tel:8335550199,,986054273#> United States (Toll-free)\n"
+        "Find a local number<https://dialin.teams.microsoft.com/abc?id=986054273>\n"
+        "Phone conference ID: 986 054 273#\n"
+        "Join on a video conferencing device\n"
+        "Tenant key: 123456789@t.plcm.vc\n"
+        "For organizers: Meeting options<https://teams.microsoft.com/meetingOptions/?x=1>\n")
+    r = parse_online_info(outlook)
+    assert r['provider'] == 'teams', r
+    assert r['join_url'].startswith('https://teams.microsoft.com/l/meetup-join/19%3ameeting_'), r
+    assert r['join_url'].endswith('%7d'), r
+    assert r['meeting_id'] == '284 937 116 705', r
+    assert r['passcode'] == 'Ve3HN6uL', r
+    assert r['conference_id'] == '986 054 273#', r
+    assert r['dial'] == [{'number': '+1 407-555-0100,,986054273#', 'tel': 'tel:+14075550100,,986054273',
+                          'label': 'United States, Orlando'}], r
+    # The new short form + Safe Links wrapping.
+    safe = ('Join: https://nam12.safelinks.protection.outlook.com/?url=https%3A%2F%2Fteams.microsoft.com'
+            '%2Fmeet%2F2849371167%3Fp%3DabcDEF&data=05%7C02&sdata=x&reserved=0\n'
+            'Meeting ID: 284 937 116 7\nPasscode: abc123')
+    r = parse_online_info(safe)
+    assert r['join_url'] == 'https://teams.microsoft.com/meet/2849371167?p=abcDEF', r
+    # A Safe Link that carries a non-Teams url is never a link.
+    r = parse_online_info('https://nam12.safelinks.protection.outlook.com/?url=https%3A%2F%2Fevil.example'
+                          '%2Fteams.microsoft.com&data=1 Meeting ID: 123 456 789')
+    assert r['join_url'] == '' and r['meeting_id'] == '123 456 789', r
+    # Host allow-list: look-alikes, http, userinfo, ports, javascript.
+    for bad in ('https://teams.microsoft.com.evil.example/l/x', 'http://teams.microsoft.com/l/x',
+                'https://user@teams.microsoft.com/l/x', 'https://teams.microsoft.com:8443/l/x',
+                'https://evilteams.microsoft.com/l/x', 'https://teams.live.com.evil.example/x',
+                'https://x.teams.live.com/x', 'javascript:alert(1)//teams.microsoft.com/',
+                'https://teams.microsoft.com\\@evil.example/'):
+        assert parse_online_info('Join ' + bad)['join_url'] == '', bad
+    # Only the https url itself is ever returned, never the text around it.
+    assert parse_online_info('javascript:x//https://teams.microsoft.com/l/y')['join_url'] == \
+        'https://teams.microsoft.com/l/y'
+    for good in ('https://teams.live.com/meet/9876543210', 'https://gov.teams.microsoft.us/l/meetup-join/x',
+                 'https://dod.teams.microsoft.us/l/meetup-join/x', 'https://teams.microsoft.us/l/x',
+                 'https://emea.teams.microsoft.com/l/meetup-join/x', 'HTTPS://Teams.Microsoft.com/l/x'):
+        assert parse_online_info(f'<{good}>.')['join_url'] == good, good
+    # A first non-Teams url stays plain text; the Teams one is found after it.
+    r = parse_online_info('Agenda https://example.com/a\nhttps://teams.live.com/meet/1?p=2')
+    assert r['join_url'] == 'https://teams.live.com/meet/1?p=2' and r['provider'] == 'teams', r
+    # A room only: nothing parsed.
+    r = parse_online_info('Conference Room B, 3rd floor')
+    assert r == {'provider': '', 'join_url': '', 'meeting_id': '', 'passcode': '', 'dial': [],
+                 'conference_id': ''}, r
+    assert parse_online_info(None)['join_url'] == '' and parse_online_info('')['dial'] == []
+    # Several dial-ins, de-duplicated, with plain-text numbers too.
+    r = parse_online_info('+1 469-555-0100,,1#  United States, Dallas\n+1 469-555-0100,,1#\n'
+                          '+44 20 3855 0000,,1# United Kingdom, London\nMeeting ID: 1 2 3')
+    assert [d['tel'] for d in r['dial']] == ['tel:+14695550100,,1', 'tel:+442038550000,,1'], r
+    # Control characters (but newline / tab) are dropped on the way in.
+    global core
+    saved = core
+    try:
+        import types as _types
+
+        def _ct(v, mx, field):
+            assert isinstance(v, str) and len(v) <= mx
+            return v.strip()
+        core = _types.SimpleNamespace(clean_text=_ct)
+        assert _clean_online('a\x0b\x0cb\r\nc\td\x07') == 'ab\nc\td'
+    finally:
+        core = saved
+    # Huge input stays fast and bounded.
+    big = ('+1 407-555-0100,,1# x\n' * 400) + 'https://teams.microsoft.com/l/x'
+    assert len(parse_online_info(big)['dial']) == 1
+    print('parse_online_info: ok')
+
+
 # ─── Validation ───────────────────────────────────────────────────────────────
 
 def _valid_show(db, uid, pid, sid):
@@ -268,6 +469,8 @@ def _fields(db, uid, pid, body, cur=None):
         out['end_time'] = _time(body.get('end_time'), 'End time')
     if cur is None or 'location' in body:
         out['location'] = core.clean_text(body.get('location'), _LOCATION_MAX, 'Location', line=True)
+    if cur is None or 'online_info' in body:
+        out['online_info'] = _clean_online(body.get('online_info'))
     if cur is None or 'show_id' in body:
         sid = body.get('show_id')
         if cur is not None and sid is not None and sid != '' and \
@@ -379,7 +582,7 @@ def meetings_out(db, pid):
     ordered by date and start time. Compact: no agenda, no note text."""
     rows = db.execute(
         """SELECT m.id, m.title, m.meeting_date, m.start_time, m.end_time, m.location, m.show_id,
-                  m.status, m.series_id, m.detached,
+                  m.status, m.series_id, m.detached, m.online_info,
                   (SELECT COUNT(*) FROM pm_tasks t WHERE t.project_id = m.project_id
                       AND t.meeting_id = m.id AND t.deleted_at IS NULL) AS action_count,
                   (SELECT COUNT(*) FROM pm_tasks t WHERE t.project_id = m.project_id
@@ -408,7 +611,11 @@ def meetings_out(db, pid):
             'series_id': r['series_id'], 'detached': bool(r['detached']),
             'attendee_user_ids': users, 'attendee_contact_ids': contacts,
             'action_count': r['action_count'], 'open_action_count': r['open_action_count'],
-            'has_notes': bool(r['has_notes'])})
+            'has_notes': bool(r['has_notes']),
+            # 3.76.0: never the invite text itself in the bundle — only that
+            # there is one and its validated Teams link ('' = none).
+            'has_online': bool((r['online_info'] or '').strip()),
+            'join_url': parse_online_info(r['online_info'])['join_url']})
     return out
 
 
@@ -498,6 +705,7 @@ def _meeting_full(db, pid, m):
         'start_time': m['start_time'] or '', 'end_time': m['end_time'] or '',
         'location': m['location'] or '', 'show_id': m['show_id'], 'status': m['status'],
         'series_id': m['series_id'], 'detached': bool(m['detached']),
+        'online_info': m['online_info'] or '', 'online': parse_online_info(m['online_info']),
         'agenda_groups': _json_list(m['agenda_groups']),
         'held_at': core.ts(m['held_tz']), 'held_by': m['held_by'],
         'updated_name': m['updated_name'] or '', 'updated_at': core.ts(m['updated_tz']),
@@ -591,18 +799,20 @@ def _create(db, c, f, att, agenda, repeat):
         freq, until, count, _ = repeat
         sid = db.execute(
             'INSERT INTO pm_meeting_series (project_id, title, freq, start_date, until_date, occurrences, '
-            'start_time, end_time, location, show_id, agenda_groups, attendee_json, created_by) '
-            'VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id',
+            'start_time, end_time, location, online_info, show_id, agenda_groups, attendee_json, '
+            'created_by) '
+            'VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id',
             (pid, f['title'], freq, f['meeting_date'], until, count if until is None else None,
-             f['start_time'], f['end_time'], f['location'], f['show_id'], groups,
+             f['start_time'], f['end_time'], f['location'], f['online_info'], f['show_id'], groups,
              json.dumps(att), uid)).fetchone()['id']
     ids = []
     for d in dates:
         mid = db.execute(
             'INSERT INTO pm_meetings (project_id, series_id, title, meeting_date, start_time, end_time, '
-            'location, show_id, agenda_groups, created_by, updated_by, updated_name) '
-            'VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id',
-            (pid, sid, f['title'], d, f['start_time'], f['end_time'], f['location'], f['show_id'],
+            'location, online_info, show_id, agenda_groups, created_by, updated_by, updated_name) '
+            'VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id',
+            (pid, sid, f['title'], d, f['start_time'], f['end_time'], f['location'], f['online_info'],
+             f['show_id'],
              groups, uid, uid, c.name)).fetchone()['id']
         ids.append(mid)
         _set_attendees(db, pid, mid, att)

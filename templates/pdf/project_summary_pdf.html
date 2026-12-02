@@ -279,6 +279,41 @@
   {% if s.budget %}
   <div class="keep">
   <div class="section-title">Budget{% if s.budget.lines %} <span class="n">· {{ s.budget.lines }} line{{ '' if s.budget.lines == 1 else 's' }}{% if s.budget.over_lines %}, {{ s.budget.over_lines }} over estimate{% endif %}</span>{% endif %}</div>
+  {% if s.budget.limits %}{% set L = s.budget.limits %}
+  <div class="sub-title plain">Budget limits</div>
+  <div class="cards">
+    <div class="card"><div class="v">{{ L.total if L.has_total else 'Not set' }}</div><div class="l">Overall budget</div></div>
+    <div class="card{{ ' warn' if L.over_allocated }}"><div class="v">{{ L.allocated }}</div><div class="l">Allocated to categories</div></div>
+    <div class="card"><div class="v">{{ L.unallocated }}</div><div class="l">Unallocated</div></div>
+    <div class="card"><div class="v">{{ L.forecast }}</div><div class="l">Forecast</div></div>
+    <div class="card{{ ' warn' if L.neg or L.over }}"><div class="v">{{ L.remaining }}</div><div class="l">Remaining (budget − forecast)</div></div>
+  </div>
+  {% if L.over_allocated %}<div class="more">The category budgets add up to more than the overall budget.</div>{% endif %}
+  {% if L.rows %}
+  <table>
+    <colgroup><col style="width: 28%"><col style="width: 14%"><col style="width: 14%"><col style="width: 14%"><col style="width: 14%"><col style="width: 16%"></colgroup>
+    <thead><tr><th>Category</th><th class="num">Budget</th><th class="num">Estimate</th><th class="num">Forecast</th><th class="num">Remaining</th><th>Forecast of budget</th></tr></thead>
+    <tbody>
+      {% for r in L.rows %}
+      <tr>
+        <td>{{ r.name }}</td><td class="num">{{ r.budget }}</td><td class="num">{{ r.estimate }}</td><td class="num">{{ r.forecast }}</td>
+        <td class="num{{ ' flag' if r.neg or r.over }}">{{ r.remaining }}</td>
+        <td style="vertical-align: middle">{% if r.has_budget %}<div class="bar{{ ' over' if r.over }}"><span style="width: {{ r.pct }}%"></span></div>{% else %}<span class="muted">No budget</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+      {% if L.has_total %}
+      <tr class="total">
+        <td>Overall</td><td class="num">{{ L.total }}</td><td class="num">{{ L.estimate }}</td><td class="num">{{ L.forecast }}</td>
+        <td class="num{{ ' flag' if L.neg or L.over }}">{{ L.remaining }}</td>
+        <td style="vertical-align: middle"><div class="bar{{ ' over' if L.over }}"><span style="width: {{ L.pct }}%"></span></div></td>
+      </tr>
+      {% endif %}
+    </tbody>
+  </table>
+  <div class="more" style="color: #777">Forecast = the larger of committed and paid, per line. Over budget = forecast above the budget (the estimate, while nothing is committed or paid).</div>
+  {% endif %}
+  {% if s.budget.total %}<div class="sub-title plain">Spending</div>{% endif %}
+  {% endif %}
   {% if s.budget.total %}
   <div class="cards">
     <div class="card"><div class="v">{{ s.budget.total.estimate }}</div><div class="l">Estimate</div></div>
@@ -308,6 +343,22 @@
   <div class="more" style="color: #777">Variance = estimate minus the larger of committed and paid, on lines that have both; "—" where there is nothing to compare yet.</div>
   {% endif %}
   </div>
+  {% if s.budget.worksheets %}
+  <div class="sub-title plain" style="margin-top: 10px">Worksheets <span class="muted" style="text-transform: none; letter-spacing: 0; font-weight: 400">· how these estimates were worked out</span></div>
+  <table>
+    <colgroup><col style="width: 34%"><col style="width: 9%"><col style="width: 16%"><col style="width: 13%"><col style="width: 13%"><col style="width: 15%"></colgroup>
+    <thead><tr><th>Line / item</th><th class="num">Qty</th><th class="num">× Units</th><th class="num">× Rate</th><th class="num">= Amount</th><th>Note</th></tr></thead>
+    {% for w in s.budget.worksheets %}
+    <tbody>
+      <tr class="keep"><td colspan="4"><b>{{ w.description }}</b> <span class="muted">· {{ w.category }}{% if w.from_worksheet %} · estimate from worksheet{% endif %}</span></td><td class="num"><b>{{ w.total }}</b></td><td class="muted">Estimate {{ w.estimate }}</td></tr>
+      {% for r in w.rows %}
+      <tr><td style="padding-left: 16px">{{ r.label or '—' }}</td><td class="num">{{ r.qty }}</td><td class="num">{{ r.units }}</td><td class="num">{{ r.rate }}</td><td class="num">{{ r.amount }}</td><td>{{ r.note }}</td></tr>
+      {% endfor %}
+    </tbody>
+    {% endfor %}
+  </table>
+  {% if s.budget.worksheets_more %}<div class="more">… and {{ s.budget.worksheets_more }} more line{{ '' if s.budget.worksheets_more == 1 else 's' }} with a worksheet.</div>{% endif %}
+  {% endif %}
   {% if s.budget.figures %}
   <div class="section-title" style="border-bottom-color: #ccc; color: #555; margin-top: 11px">Costs on the linked shows</div>
   <table>

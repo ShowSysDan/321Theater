@@ -2182,7 +2182,9 @@ CREATE TABLE IF NOT EXISTS pm_projects (
     rev                 INTEGER NOT NULL DEFAULT 0,
     created_by          INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    updated_at          TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    -- The overall budget limit (3.76.0). NULL = not set yet.
+    budget_total        DOUBLE PRECISION
 );
 
 -- role: owner | editor | viewer. At most ONE owner per project, enforced by
@@ -2249,7 +2251,10 @@ CREATE TABLE IF NOT EXISTS pm_meeting_series (
     attendee_json TEXT DEFAULT '{}',
     created_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    -- Teams / online meeting invite text as pasted from Outlook (3.76.0),
+    -- copied to occurrences like location.
+    online_info   TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_pm_meeting_series_project ON pm_meeting_series(project_id);
 
@@ -2281,7 +2286,10 @@ CREATE TABLE IF NOT EXISTS pm_meetings (
     created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
     updated_name  TEXT DEFAULT '',
-    updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    -- Teams / online meeting invite text as pasted from Outlook (3.76.0).
+    -- location stays the room.
+    online_info   TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_pm_meetings_project ON pm_meetings(project_id, meeting_date);
 CREATE INDEX IF NOT EXISTS idx_pm_meetings_series ON pm_meetings(series_id);
@@ -2544,9 +2552,66 @@ CREATE TABLE IF NOT EXISTS pm_budget_lines (
     created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    deleted_at  TIMESTAMP
+    deleted_at  TIMESTAMP,
+    -- 1 = the estimate is the line's worksheet total (3.76.0), kept in step
+    -- by the worksheet save and read-only in the line editor.
+    estimate_from_worksheet INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_pm_budget_lines_project ON pm_budget_lines(project_id);
+
+-- A line's worksheet (3.76.0): the sub-calculation behind its estimate.
+-- Row amount = qty x units x rate (blank qty / units count as 1, a blank
+-- rate leaves the row without an amount). position_id is a plain INTEGER
+-- (job_positions, display only - the rate is copied into the row).
+CREATE TABLE IF NOT EXISTS pm_budget_worksheet_rows (
+    id          SERIAL PRIMARY KEY,
+    line_id     INTEGER NOT NULL REFERENCES pm_budget_lines(id) ON DELETE CASCADE,
+    project_id  INTEGER NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
+    sort_order  INTEGER DEFAULT 0,
+    label       TEXT DEFAULT '',
+    qty         DOUBLE PRECISION,
+    units       DOUBLE PRECISION,
+    unit_label  TEXT DEFAULT '',
+    rate        DOUBLE PRECISION,
+    note        TEXT DEFAULT '',
+    position_id INTEGER,
+    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_pm_budget_ws_line ON pm_budget_worksheet_rows(line_id, sort_order);
+CREATE INDEX IF NOT EXISTS idx_pm_budget_ws_project ON pm_budget_worksheet_rows(project_id);
+
+-- Budget categories with an optional budget limit (3.76.0). A row exists
+-- independently of lines (budget a category before any line). Lines keep
+-- their free-text category and match a row case-insensitively + trimmed,
+-- hence the unique index on lower(name).
+CREATE TABLE IF NOT EXISTS pm_budget_categories (
+    id            SERIAL PRIMARY KEY,
+    project_id    INTEGER NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
+    name          TEXT NOT NULL,
+    budget_amount DOUBLE PRECISION,
+    sort_order    INTEGER DEFAULT 0,
+    created_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_pm_budget_categories_name ON pm_budget_categories(project_id, lower(name));
+
+-- Every change of a budget limit (3.76.0). category '' = the overall total.
+-- Amounts live HERE only, never in pm_activity or syslog.
+CREATE TABLE IF NOT EXISTS pm_budget_limit_history (
+    id         SERIAL PRIMARY KEY,
+    project_id INTEGER NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
+    category   TEXT DEFAULT '',
+    old_value  DOUBLE PRECISION,
+    new_value  DOUBLE PRECISION,
+    note       TEXT DEFAULT '',
+    user_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    actor_name TEXT DEFAULT '',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_pm_budget_limit_history_project ON pm_budget_limit_history(project_id, created_at);
 
 -- One row per changed field of a budget line (old / new as text, plus the
 -- optional "why" note of that save).
@@ -2838,6 +2903,13 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'REFERENCES "{app_schema}".pm_meetings(id) ON DELETE SET NULL',
         f'CREATE UNIQUE INDEX IF NOT EXISTS idx_pm_notes_meeting ON "{app_schema}".pm_notes(meeting_id) '
         f'WHERE meeting_id IS NOT NULL',
+        # Projects (3.76.0): budget limits, line worksheets, Teams info.
+        # The three new tables come whole from PG_SCHEMA; no index here is on
+        # a migrated column.
+        f'ALTER TABLE "{app_schema}".pm_projects ADD COLUMN IF NOT EXISTS budget_total DOUBLE PRECISION',
+        f'ALTER TABLE "{app_schema}".pm_budget_lines ADD COLUMN IF NOT EXISTS estimate_from_worksheet INTEGER DEFAULT 0',
+        f"ALTER TABLE \"{app_schema}\".pm_meetings ADD COLUMN IF NOT EXISTS online_info TEXT DEFAULT ''",
+        f"ALTER TABLE \"{app_schema}\".pm_meeting_series ADD COLUMN IF NOT EXISTS online_info TEXT DEFAULT ''",
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_by INTEGER',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_at TIMESTAMP',
         f"ALTER TABLE \"{app_schema}\".shows ADD COLUMN IF NOT EXISTS performance_company TEXT DEFAULT ''",

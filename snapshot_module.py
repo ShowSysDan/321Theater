@@ -125,6 +125,8 @@ UNLISTED_TABLES = {
     # Meetings (3.75.0)
     'pm_meeting_series', 'pm_meetings', 'pm_meeting_attendees',
     'pm_meeting_agenda',
+    # Budget limits + line worksheets (3.76.0)
+    'pm_budget_categories', 'pm_budget_limit_history', 'pm_budget_worksheet_rows',
 }
 PRIVATE_TABLES |= UNLISTED_TABLES
 RESTORE_BLOCKED |= UNLISTED_TABLES

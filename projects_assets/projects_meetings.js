@@ -136,6 +136,49 @@
     setTimeout(tick, 700);
   }
 
+  /* ── Teams / online meeting (3.76.0) ────────────────────────────────────
+     The server's parse_online_info() is THE parser: the only link ever drawn
+     is its validated https Teams `join_url`; everything else in the pasted
+     invite stays text. The invite text itself is never put in a url or in
+     localStorage. */
+  const ONLINE_MAX = 5000;
+  // Defence in depth: the server already allow-listed the host.
+  function safeJoinUrl(u) {
+    if (typeof u !== 'string' || !u) return '';
+    try {
+      const x = new URL(u);
+      const host = x.hostname.toLowerCase();
+      const ok = x.protocol === 'https:' && !x.username && !x.password && !x.port &&
+        (host === 'teams.microsoft.com' || host.endsWith('.teams.microsoft.com') || host === 'teams.live.com' ||
+         host === 'teams.microsoft.us' || host === 'gov.teams.microsoft.us' || host === 'dod.teams.microsoft.us');
+      return ok ? u : '';
+    } catch (e) { return ''; }
+  }
+  function joinLink(u, label, cls) {
+    const href = safeJoinUrl(u);
+    if (!href) return null;
+    return h('a', {class: cls || 'pm-mt-join no-prefetch', href, target: '_blank', rel: 'noopener noreferrer',
+                   title: 'Join the Teams meeting (opens Teams)', text: label || 'Join',
+                   onclick: e => e.stopPropagation()});
+  }
+  PM.meetingJoinLink = joinLink;
+  async function copyText(text, what) {
+    let ok = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); ok = true; }
+    } catch (e) { ok = false; }
+    if (!ok) {
+      // Plain-HTTP LAN access has no Clipboard API: a hidden textarea.
+      const ta = h('textarea', {readOnly: true, class: 'pm-mt-copybuf', 'aria-hidden': 'true'});
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      ta.remove();
+    }
+    PM.toast(ok ? '✓ ' + what + ' copied' : 'Could not copy — select it and copy by hand.', !ok);
+  }
+
   /* ── Dates and times (local dates, 'HH:MM' strings — never toISOString) ── */
   function fmtTime(t) {
     const m = /^(\d{2}):(\d{2})$/.exec(t || '');
@@ -293,13 +336,24 @@
     return select(opts, current == null ? '' : current);
   }
 
+  const ONLINE_HINT = 'Paste the Teams block from the Outlook invite (Join link, Meeting ID, Passcode, dial-in).';
+  function onlineInput(value) {
+    const ta = h('textarea', {class: 'field-input pm-mt-online-in', rows: 4, maxLength: ONLINE_MAX,
+                              placeholder: 'Microsoft Teams meeting — Join the meeting now …'});
+    ta.value = value;
+    return ta;
+  }
+  // What the server will store (it trims ends and turns CRLF into LF), so
+  // an untouched box never counts as a change.
+  const onlineValue = ta => ta.value.replace(/\r\n?/g, '\n').trim();
+
   function meetingDialog(m, defaults) {
     if (!canEdit()) return;
     const isNew = !m;
     const d = PM.dialog({title: isNew ? 'New meeting' : 'Edit meeting', wide: true});
     const v = m || {title: defaults.title || '', meeting_date: defaults.date || todayIso(),
                     start_time: defaults.start_time || '', end_time: defaults.end_time || '',
-                    location: '', show_id: defaults.show_id == null ? null : +defaults.show_id,
+                    location: '', online_info: '', show_id: defaults.show_id == null ? null : +defaults.show_id,
                     attendees: {users: [], contacts: []}, agenda_groups: defaults.groups || []};
     const dirty = () => { d.overlay.dataset.dirty = '1'; };
     const title = h('input', {type: 'text', class: 'field-input', maxLength: 200, autocomplete: 'off',
@@ -312,8 +366,9 @@
     const end = h('input', {type: 'time', class: 'field-input', step: 300});
     end.value = v.end_time || '';
     const loc = h('input', {type: 'text', class: 'field-input', maxLength: 300, autocomplete: 'off',
-                            placeholder: 'Room, address or call link'});
+                            placeholder: 'e.g. Conference Room B'});
     loc.value = v.location || '';
+    const online = onlineInput(v.online_info || '');
     const show = showSelect(v.show_id);
     const att = attendeePicker(v.attendees || {}, {onChange: dirty});
     const groups = groupPicker(v.agenda_groups || [], {onChange: dirty});
@@ -368,7 +423,8 @@
       field('Title', title, {required: true}),
       h('div', {class: 'form-row cols-3 pm-mt-when'}, field('Date', date, {required: true}), field('Starts', start), field('Ends', end)),
       rep ? rep.el : null,
-      h('div', {class: 'form-row cols-2'}, field('Location', loc), field('Show', show, {hint: (PM.state.shows || []).length ? '' : 'Link a show to the project to pick it here.'})),
+      h('div', {class: 'form-row cols-2'}, field('Room / location', loc), field('Show', show, {hint: (PM.state.shows || []).length ? '' : 'Link a show to the project to pick it here.'})),
+      field('Teams / online meeting', online, {hint: ONLINE_HINT}),
       h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Attendees'}), att.el,
         h('p', {class: 'pm-note', text: 'Members on the list get a notification. Nobody gets an e-mail or a calendar invite.'})),
       h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Standing task groups for the agenda'}), groups.el,
@@ -382,8 +438,9 @@
       if (!date.value) { PM.toast('Pick a date for the meeting.', true); date.focus(); return; }
       if (start.value && end.value && end.value < start.value) { PM.toast('The meeting ends before it starts.', true); end.focus(); return; }
       if (rep) { const bad = rep.check(); if (bad) { PM.toast(bad, true); return; } }
+      if (online.value.length > ONLINE_MAX) { PM.toast('The Teams / online meeting text is too long (at most ' + ONLINE_MAX + ' characters).', true); online.focus(); return; }
       const body = {title: title.value.trim(), meeting_date: date.value, start_time: start.value || '',
-                    end_time: end.value || '', location: loc.value.trim(),
+                    end_time: end.value || '', location: loc.value.trim(), online_info: onlineValue(online),
                     show_id: show.value === '' ? null : +show.value,
                     attendees: att.get(), agenda_groups: groups.get()};
       let call;
@@ -393,7 +450,7 @@
       } else {
         // Partial: only what changed.
         const ch = {};
-        ['title', 'meeting_date', 'start_time', 'end_time', 'location', 'show_id'].forEach(k => {
+        ['title', 'meeting_date', 'start_time', 'end_time', 'location', 'online_info', 'show_id'].forEach(k => {
           const was = m[k] == null ? (k === 'show_id' ? null : '') : m[k];
           if (body[k] !== was) ch[k] = body[k];
         });
@@ -476,7 +533,9 @@
     date.value = todayIso();
     const start = h('input', {type: 'time', class: 'field-input', step: 300});
     const end = h('input', {type: 'time', class: 'field-input', step: 300});
-    const loc = h('input', {type: 'text', class: 'field-input', maxLength: 300, autocomplete: 'off'});
+    const loc = h('input', {type: 'text', class: 'field-input', maxLength: 300, autocomplete: 'off',
+                            placeholder: 'e.g. Conference Room B'});
+    const online = onlineInput('');
     const show = showSelect(null);
     const pv = h('div', {class: 'pm-mt-preview', 'aria-live': 'polite'});
 
@@ -531,7 +590,8 @@
       pv,
       field('Title', title, {hint: 'Leave empty for the suggested title.'}),
       h('div', {class: 'form-row cols-3 pm-mt-when'}, field('Date', date, {required: true}), field('Starts', start), field('Ends', end)),
-      h('div', {class: 'form-row cols-2'}, field('Location', loc), field('Show', show)));
+      h('div', {class: 'form-row cols-2'}, field('Room / location', loc), field('Show', show)),
+      field('Teams / online meeting', online, {hint: ONLINE_HINT}));
     preview();
 
     const go = h('button', {type: 'button', class: 'btn btn-primary', text: 'Call the meeting'});
@@ -542,8 +602,10 @@
       if (!date.value) { PM.toast('Pick a date for the meeting.', true); date.focus(); return; }
       if (start.value && end.value && end.value < start.value) { PM.toast('The meeting ends before it starts.', true); end.focus(); return; }
       if (last && last.too_many) { PM.toast('Too many tasks for one agenda — narrow the rules.', true); return; }
+      if (online.value.length > ONLINE_MAX) { PM.toast('The Teams / online meeting text is too long (at most ' + ONLINE_MAX + ' characters).', true); online.focus(); return; }
       const body = {groups: names.filter(g => picked.has(g)), filter: filter(), meeting_date: date.value,
                     start_time: start.value || '', end_time: end.value || '', location: loc.value.trim(),
+                    online_info: onlineValue(online),
                     show_id: show.value === '' ? null : +show.value};
       if (title.value.trim()) body.title = title.value.trim();
       busy(go, PM.api('POST', '/meetings/from-groups', body)).then(resp => {
@@ -738,7 +800,17 @@
     }
 
     /* ── List ────────────────────────────────────────────────────────────── */
+    // A row is a <button>; a Join link can't live inside it (no links in
+    // buttons), so upcoming meetings with a Teams link get it beside the row.
     function row(m) {
+      const b = rowButton(m);
+      const isPast = m.status !== 'scheduled' || m.meeting_date < todayIso();
+      const join = isPast ? null : joinLink(m.join_url);
+      if (!join) return b;
+      join.dataset.fk = 'join' + m.id;
+      return h('div', {class: 'pm-mt-rowwrap'}, b, join);
+    }
+    function rowButton(m) {
       const sh = m.show_id ? showById(m.show_id) : null;
       const att = (m.attendee_user_ids || []).length + (m.attendee_contact_ids || []).length;
       const isPast = m.status !== 'scheduled' || m.meeting_date < todayIso();
@@ -901,6 +973,7 @@
         actions: h('div', {class: 'pm-mt-actions'}),
         actionActs: h('span', {class: 'pm-h-actions'}),
         ai: h('div', {class: 'form-section pm-mt-ai', hidden: true}),
+        online: h('div', {class: 'form-section pm-mt-online', hidden: true}),
       };
       const agendaBox = parts.agenda;
       agendaBox.addEventListener('focusout', () => setTimeout(() => {
@@ -913,13 +986,14 @@
       put(detailBox, parts.back, parts.head,
         h('div', {class: 'pm-cols pm-mt-cols'},
           h('div', null, sec('Agenda', parts.agenda, parts.agendaActs), sec('Notes', parts.notes, null, 'pm-mt-notes-sec')),
-          h('div', null, sec('Attendees', parts.att), sec('Action items', parts.actions, parts.actionActs), parts.ai)));
+          h('div', null, parts.online, sec('Attendees', parts.att), sec('Action items', parts.actions, parts.actionActs), parts.ai)));
     }
     function drawDetail() {
       if (!cur || !parts) return;
       const m = cur.data;
       keepFocus(detailBox, () => {
         drawHead(m);
+        drawOnline(m);
         drawAttendees(m);
         if (editingAgenda()) {
           // Never rebuild what the person is in (a note, a status select, a
@@ -979,6 +1053,54 @@
       }
       put(box, h('div', {class: 'pm-mt-title-row'}, h('h2', {class: 'pm-mt-title', text: m.title}), acts), meta, series,
         m.status === 'held' && m.held_at ? h('p', {class: 'pm-note', text: 'Held — the agenda shows each task as it was then and as it is now.'}) : null);
+    }
+
+    // The Teams card (3.76.0): Join (only the server-parsed, allow-listed
+    // link), Meeting ID / Passcode with Copy, dial-ins as tel: links, and the
+    // whole pasted invite on demand (textContent, pre-wrap). Anyone who can
+    // view the meeting sees it — it is project data.
+    let onlineOpenFor = null;            // meeting id whose full text is shown
+    function drawOnline(m) {
+      const box = clear(parts.online);
+      const text = m.online_info || '';
+      box.hidden = !text.trim();
+      if (box.hidden) return;
+      const o = m.online || {};
+      const isTeams = o.provider === 'teams' || !!o.join_url;
+      const body = h('div', {class: 'form-section-body pm-mt-online-body'});
+      const join = joinLink(o.join_url, 'Join Teams meeting', 'btn btn-primary btn-sm pm-mt-join-btn no-prefetch');
+      if (join) {
+        join.dataset.fk = 'join';
+        put(body, h('div', {class: 'pm-mt-online-join'}, join,
+          m.status !== 'scheduled' ? h('span', {class: 'pm-note', text: m.status === 'cancelled' ? 'This meeting was cancelled.' : 'This meeting was held.'}) : null));
+      }
+      const kv = (label, value, fk) => h('div', {class: 'pm-mt-online-kv'},
+        h('span', {class: 'k', text: label}), h('span', {class: 'v', text: value}),
+        h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Copy', data: {fk},
+                     'aria-label': 'Copy ' + label, onclick: () => copyText(value, label)}));
+      if (o.meeting_id) body.appendChild(kv('Meeting ID', o.meeting_id, 'cpid'));
+      if (o.passcode) body.appendChild(kv('Passcode', o.passcode, 'cppw'));
+      if ((o.dial || []).length) {
+        const ul = h('ul', {class: 'pm-mt-online-dial'});
+        o.dial.forEach(dl => {
+          const tel = typeof dl.tel === 'string' && /^tel:[0-9+,]+$/.test(dl.tel) ? dl.tel : '';
+          ul.appendChild(h('li', null,
+            tel ? h('a', {class: 'no-prefetch', href: tel, text: dl.number}) : h('span', {text: dl.number}),
+            dl.label ? h('span', {class: 'pm-note', text: ' ' + dl.label}) : null));
+        });
+        put(body, h('div', {class: 'pm-mt-online-sub', text: 'Dial in by phone'}), ul);
+      }
+      if (o.conference_id) body.appendChild(kv('Phone conference ID', o.conference_id, 'cpconf'));
+      if (!join && !o.meeting_id && !(o.dial || []).length) {
+        body.appendChild(h('p', {class: 'pm-note', text: isTeams ? 'No join link found in the pasted text.' : 'The details as entered:'}));
+      }
+      const open = onlineOpenFor === m.id || (!join && !o.meeting_id && !(o.dial || []).length);
+      const full = h('div', {class: 'pm-mt-online-full', text: text, hidden: !open});
+      const tog = h('button', {type: 'button', class: 'pm-link-btn', data: {fk: 'onlinefull'},
+                               text: open ? 'Hide full invite text' : 'Show full invite text', 'aria-expanded': open ? 'true' : 'false',
+                               onclick: () => { onlineOpenFor = onlineOpenFor === m.id ? null : m.id; keepFocus(parts.online, () => drawOnline(cur.data)); }});
+      put(body, tog, full);
+      put(box, h('div', {class: 'form-section-header'}, h('span', {text: isTeams ? 'Teams' : 'Online meeting'})), body);
     }
 
     function setStatus(btn, status) {

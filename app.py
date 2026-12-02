@@ -1022,7 +1022,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.75.0'
+APP_VERSION = '3.76.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -35315,6 +35315,17 @@ def _pm_crew_positions(db):
         'SELECT id, name FROM job_positions ORDER BY sort_order, id').fetchall()]
 
 
+def _pm_position_rates(db):
+    """{position_id: hourly BILL rate} for the Projects budget worksheet's
+    position helper (3.76.0) — the rate an UNASSIGNED labor line bills at in
+    _calc_labor_cost_for_show: the position's override_rate, else the
+    estimate rate (_estimate_hourly_rate). The module shows it only to a
+    member who passes the crew $ rule and copies it into the row."""
+    est = _estimate_hourly_rate(db)
+    return {r['id']: (float(r['override_rate']) if r['override_rate'] is not None else est)
+            for r in db.execute('SELECT id, override_rate FROM job_positions').fetchall()}
+
+
 def _pm_crew_techs(db, pid):
     """The technician picker (3.68.0): every ACTIVE technician, plus an
     archived one only while a line of this project's bucket already asks for
@@ -35567,6 +35578,7 @@ projects_module.register(
     crew_delete=_pm_crew_delete,
     crew_figures=_pm_crew_figures,
     crew_positions=_pm_crew_positions,
+    position_rates=_pm_position_rates,
     crew_techs=_pm_crew_techs,
     crew_presets=_pm_crew_presets,
     can_report_labor=_can_report_labor,
