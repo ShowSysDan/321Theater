@@ -1022,7 +1022,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.76.0'
+APP_VERSION = '3.77.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -2982,18 +2982,56 @@ def _run_once_per_host(tag, fn):
             f.close()
 
 
-def run_hourly_backup():
+# How many local backups each schedule keeps (.env, per server — a test box
+# with a small disk can keep fewer, 3.77.0). 0 = that schedule makes no
+# backups at all; existing files are left alone (nothing deletes them).
+# Read at each run, so an edited .env applies from the next run.
+_BACKUP_KEEP_DEFAULTS = {'hourly': 24, 'daily': 30}
+_BACKUP_KEEP_MAX = 1000
+_backup_keep_warned = set()
+
+
+def _backup_keep(kind):
+    key = f'BACKUP_{kind.upper()}_KEEP'
+    default = _BACKUP_KEEP_DEFAULTS[kind]
+    raw = (app_config.get(key, '') or '').strip()
+    if not raw:
+        return default
+    try:
+        n = int(raw)
+        if not 0 <= n <= _BACKUP_KEEP_MAX:
+            raise ValueError
+        return n
+    except ValueError:
+        if (key, raw) not in _backup_keep_warned:
+            _backup_keep_warned.add((key, raw))
+            syslog_logger.error(f'CONFIG_INVALID key={key} value={raw[:40]!r} '
+                                f'using={default} (expected 0-{_BACKUP_KEEP_MAX})')
+        return default
+
+
+def run_hourly_backup(manual=False):
     # Per-worker job (not leader-gated — backups are per-server-redundant by
     # design) but a host-lock keeps all 4 workers of one host from each
     # running a full pg_dump simultaneously and overwriting one file.
     # Returns False when another worker already holds the lock.
+    # BACKUP_HOURLY_KEEP=0 turns the schedule off; an admin's "Back up now"
+    # (manual=True) still writes one, pruning to the default count.
+    keep = _backup_keep('hourly')
+    if keep == 0:
+        if not manual:
+            return True
+        keep = _BACKUP_KEEP_DEFAULTS['hourly']
     return _run_once_per_host('backup_hourly',
-                              lambda: _run_db_backup('hourly', '%Y%m%d_%H%M', keep=24))
+                              lambda: _run_db_backup('hourly', '%Y%m%d_%H%M', keep=keep))
 
 
 def run_daily_backup():
+    keep = _backup_keep('daily')
+    if keep == 0:
+        return
     _run_once_per_host('backup_daily',
-                       lambda: _run_db_backup('daily', '%Y%m%d', keep=30))
+                       lambda: _run_db_backup('daily', '%Y%m%d', keep=keep))
 
 
 def run_hourly_maintenance():
@@ -15903,7 +15941,7 @@ def backup_status():
 @admin_required
 def manual_backup():
     try:
-        if not run_hourly_backup():
+        if not run_hourly_backup(manual=True):
             # Another worker on this server is mid-backup (the host lock):
             # nothing was written, so don't claim success.
             return jsonify({'success': False, 'error': 'A backup is already running on '
