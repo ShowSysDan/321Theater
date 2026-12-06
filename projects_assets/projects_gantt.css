@@ -346,6 +346,11 @@ span.pm-g-off { cursor: default; }
 }
 .pm-g-mkadd:hover { border-style: solid; border-color: var(--accent); }
 .pm-g-mklane.can-add { pointer-events: auto; cursor: cell; }
+.pm-g-mkghost {
+  position: absolute; z-index: 4; top: calc((var(--pm-g-row) - 20px) / 2); height: 20px; box-sizing: border-box;
+  border: 1px dashed var(--accent); border-radius: 2px; pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
 .pm-g-mk {
   position: absolute; z-index: 3; top: calc((var(--pm-g-row) - 20px) / 2); height: 20px; box-sizing: border-box; min-width: 14px;
   display: flex; align-items: center; padding: 0 6px 0 7px; overflow: hidden; cursor: pointer;

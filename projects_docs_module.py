@@ -1361,7 +1361,7 @@ def _files_out(db, c, archived=False, fid=None):
     else:
         where.append('f.deleted_at IS NOT NULL' if archived else 'f.deleted_at IS NULL')
     rows = db.execute(
-        f"""SELECT f.id, f.title, f.folder, f.budget_only, (f.deleted_at IS NOT NULL) AS archived,
+        f"""SELECT f.id, f.title, f.folder, f.budget_only, f.task_id, (f.deleted_at IS NOT NULL) AS archived,
                    (SELECT COUNT(*) FROM pm_file_versions x
                      WHERE x.file_id = f.id AND x.project_id = f.project_id
                        AND x.preview_of IS NULL) AS versions,
@@ -1388,6 +1388,7 @@ def _files_out(db, c, archived=False, fid=None):
         item = {
             'id': r['id'], 'title': r['title'] or r['filename'] or '', 'folder': r['folder'] or '',
             'budget_only': bool(r['budget_only']), 'archived': bool(r['archived']),
+            'task_id': r['task_id'],
             'versions': r['versions'], 'comment_count': r['comment_count'],
             'current': None if r['v_id'] is None else {
                 'id': r['v_id'], 'version': r['version'], 'filename': r['filename'],
@@ -1399,6 +1400,101 @@ def _files_out(db, c, archived=False, fid=None):
             item['used_by_lines'] = used.get(r['id'], [])
         out.append(item)
     return out
+
+
+# ─── Files: comparing two versions (3.78.0) ──────────────────────────────────
+# A diff of the extracted TEXT, paragraph by paragraph (one line each), with
+# changed paragraphs also marked word by word. Bounded: each side is cut at
+# _CMP_MAX_CHARS / _CMP_MAX_LINES (the answer says so) and unchanged runs are
+# folded to _CMP_CONTEXT lines either side of a change.
+_CMP_MAX_CHARS = 400_000
+_CMP_MAX_LINES = 5000
+_CMP_CONTEXT = 2
+_CMP_WORD_PAIR_MAX = 2000        # characters of a paragraph pair worth a word diff
+
+
+def _compare_text(v):
+    """The text compared for a version: an e-mail's body (its headers are
+    in extracted_text only for search), else the extracted text."""
+    if v['email_json']:
+        try:
+            e = json.loads(v['email_json'])
+            if isinstance(e, dict) and e.get('body_text'):
+                return str(e['body_text'])
+        except ValueError:
+            pass
+    return v['extracted_text'] or ''
+
+
+def _cmp_lines(text):
+    lines = [' '.join(ln.split()) for ln in text[:_CMP_MAX_CHARS].replace('\r', '').split('\n')]
+    lines = [ln for ln in lines if ln]
+    cut = len(text) > _CMP_MAX_CHARS or len(lines) > _CMP_MAX_LINES
+    return lines[:_CMP_MAX_LINES], cut
+
+
+def _word_diff(a, b):
+    """[[op, text]] for one changed paragraph pair: op '=' / '-' / '+'."""
+    import difflib
+    wa, wb = re.findall(r'\S+|\s+', a), re.findall(r'\S+|\s+', b)
+    out = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, wa, wb, autojunk=False).get_opcodes():
+        if tag == 'equal':
+            out.append(['=', ''.join(wa[i1:i2])])
+            continue
+        if i2 > i1:
+            out.append(['-', ''.join(wa[i1:i2])])
+        if j2 > j1:
+            out.append(['+', ''.join(wb[j1:j2])])
+    return out
+
+
+def _text_diff(text_a, text_b):
+    """{blocks, added, removed, changed, truncated, same}. A block is
+    {t: 'eq', lines, skipped?} | {t: 'del'|'add', lines} | {t: 'chg', words}
+    (one paragraph rewritten). Plain data; the page builds it with
+    textContent."""
+    import difflib
+    a, cut_a = _cmp_lines(text_a)
+    b, cut_b = _cmp_lines(text_b)
+    blocks, added, removed, changed = [], 0, 0, 0
+    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    ops = sm.get_opcodes()
+    for n, (tag, i1, i2, j1, j2) in enumerate(ops):
+        if tag == 'equal':
+            run = a[i1:i2]
+            first, last = n == 0, n == len(ops) - 1
+            keep_head = 0 if first else _CMP_CONTEXT
+            keep_tail = 0 if last else _CMP_CONTEXT
+            if len(run) > keep_head + keep_tail + 1:
+                if keep_head:
+                    blocks.append({'t': 'eq', 'lines': run[:keep_head]})
+                blocks.append({'t': 'eq', 'lines': [], 'skipped': len(run) - keep_head - keep_tail})
+                if keep_tail:
+                    blocks.append({'t': 'eq', 'lines': run[-keep_tail:]})
+            else:
+                blocks.append({'t': 'eq', 'lines': run})
+            continue
+        old, new = a[i1:i2], b[j1:j2]
+        if tag == 'replace' and len(old) == len(new):
+            for x, y in zip(old, new):
+                if len(x) + len(y) <= _CMP_WORD_PAIR_MAX:
+                    blocks.append({'t': 'chg', 'words': _word_diff(x, y)})
+                    changed += 1
+                else:
+                    blocks.append({'t': 'del', 'lines': [x]})
+                    blocks.append({'t': 'add', 'lines': [y]})
+                    removed += 1
+                    added += 1
+            continue
+        if old:
+            blocks.append({'t': 'del', 'lines': old})
+            removed += len(old)
+        if new:
+            blocks.append({'t': 'add', 'lines': new})
+            added += len(new)
+    return {'blocks': blocks, 'added': added, 'removed': removed, 'changed': changed,
+            'truncated': cut_a or cut_b, 'same': not (added or removed or changed)}
 
 
 # ─── Files: storing ───────────────────────────────────────────────────────────
@@ -1462,8 +1558,43 @@ def _warn(line):
         pass
 
 
+_TASK_FILE_BUDGET = "A task's file can't be budget-only (everyone on the task works with it)."
+
+
+def _upload_ctx(db, pid, line_id=None, file_id=None, task_id=None, lock=False):
+    """The ctx an upload runs under (3.78.0). Editors as before; budget
+    sources need 'budget_edit'. Deliverable tasks add ONE widening: someone
+    ASSIGNED to the task — viewers too — may upload a file to it, or a new
+    version of a file already on it (they do the work; they hand it in).
+    Not a read-only account, not an archived project. Returns (c, task row
+    or None)."""
+    if line_id is not None:
+        if task_id is not None:
+            raise _refuse(400, _TASK_FILE_BUDGET)
+        return core.ctx(db, pid, 'budget_edit', lock=lock), None
+    c = core.ctx(db, pid, 'view', lock=lock)
+    tid = task_id
+    if tid is None and file_id is not None:
+        r = db.execute(f'SELECT f.task_id FROM pm_files f WHERE f.id = %s AND f.project_id = %s '
+                       f'AND f.deleted_at IS NULL AND {core.can_see_file_sql(c)}',
+                       (file_id, pid)).fetchone()
+        tid = r['task_id'] if r else None
+    task = db.execute('SELECT * FROM pm_tasks WHERE id = %s AND project_id = %s AND deleted_at IS NULL',
+                      (core.to_int(tid, 'Task'), pid)).fetchone() if tid is not None else None
+    if task_id is not None and task is None:
+        raise _refuse(400, 'That task is not on this project.')
+    if c.can_edit:
+        return c, task
+    if c.archived:
+        raise _refuse(403, 'This project is archived.')
+    if (not c.readonly and task is not None
+            and c.uid in core.task_assignees(db, pid, task['id'])):
+        return c, task
+    raise _refuse(403, 'You have view-only access to this project.')
+
+
 def _store(db, pid, data, filename, claimed_mime, *, title='', folder='', file_id=None,
-           line_id=None, from_file=None, verb='uploaded'):
+           line_id=None, from_file=None, verb='uploaded', task_id=None):
     """Step 1 of an upload — ONE short transaction under the project lock:
     the pm_files row (or the lock on an existing one), the version row WITH
     its bytes, current_version_id, the budget source when `line_id` is given,
@@ -1475,7 +1606,10 @@ def _store(db, pid, data, filename, claimed_mime, *, title='', folder='', file_i
     budget_only flag and folder, and it must still be visible to the caller
     now that we hold the lock."""
     fs = core.d['file_store']
-    c = core.ctx(db, pid, 'budget_edit' if line_id is not None else 'edit', lock=True)
+    if from_file is not None or (task_id is None and file_id is None):
+        c, task = core.ctx(db, pid, 'budget_edit' if line_id is not None else 'edit', lock=True), None
+    else:
+        c, task = _upload_ctx(db, pid, line_id=line_id, file_id=file_id, task_id=task_id, lock=True)
     line = _live_line(db, pid, line_id, code=400) if line_id is not None else None
     if line is not None:
         _source_room(db, pid, line['id'])
@@ -1490,6 +1624,10 @@ def _store(db, pid, data, filename, claimed_mime, *, title='', folder='', file_i
         # version number below can never be handed out twice.
         f = _file(db, c, file_id, lock=True, code=400)
         fid = f['id']
+        if task_id is not None and f['task_id'] != task_id:
+            raise _refuse(400, 'That file belongs to a different task.')
+        if line is not None and f['task_id'] is not None:
+            raise _refuse(400, _TASK_FILE_BUDGET)
         n = db.execute('SELECT COUNT(*) AS n FROM pm_file_versions WHERE file_id = %s '
                        'AND project_id = %s AND preview_of IS NULL', (fid, pid)).fetchone()['n']
         if n >= _MAX_VERSIONS:
@@ -1505,9 +1643,9 @@ def _store(db, pid, data, filename, claimed_mime, *, title='', folder='', file_i
             raise _refuse(400, f"This project has reached its limit of {core.limits['files']} files.")
         shown = title or filename
         fid = db.execute(
-            'INSERT INTO pm_files (project_id, title, folder, budget_only, created_by) '
-            'VALUES (%s, %s, %s, %s, %s) RETURNING id',
-            (pid, shown, folder, budget_only, c.uid)).fetchone()['id']
+            'INSERT INTO pm_files (project_id, title, folder, budget_only, created_by, task_id) '
+            'VALUES (%s, %s, %s, %s, %s, %s) RETURNING id',
+            (pid, shown, folder, budget_only, c.uid, task['id'] if task is not None else None)).fetchone()['id']
     # The next version number counts REAL versions only (a cached preview is
     # a negative-numbered row of the same file).
     v = db.execute(
@@ -1530,6 +1668,8 @@ def _store(db, pid, data, filename, claimed_mime, *, title='', folder='', file_i
     rev = core.touch(db, pid)
     detail = (f'{verb} version {v["version"]} of the file {core.quote(shown)}' if file_id is not None
               else f'{verb} the file {core.quote(shown)}')
+    if task is not None:
+        detail += f' for the task {core.quote(task["title"])}'
     _file_activity(db, c, 'uploaded', fid, budget_only, detail)
     db.commit()
     return {'c': c, 'fid': fid, 'vid': v['id'], 'version': v['version'], 'rev': rev,
@@ -1724,7 +1864,11 @@ def _routes_files(app):
         # a byte of the file is kept.
         raw_line = (request.form.get('line_id') or '').strip() or None
         raw_file = (request.form.get('file_id') or '').strip() or None
-        core.ctx(db, pid, 'budget_edit' if raw_line is not None else 'edit')
+        raw_task = (request.form.get('task_id') or '').strip() or None
+        line_n = core.to_int(raw_line, 'Budget line') if raw_line is not None else None
+        file_n = core.to_int(raw_file, 'File') if raw_file is not None else None
+        task_n = core.to_int(raw_task, 'Task') if raw_task is not None else None
+        _upload_ctx(db, pid, line_id=line_n, file_id=file_n, task_id=task_n)
         db.rollback()
         up = request.files.get('file')
         if up is None:
@@ -1738,9 +1882,9 @@ def _routes_files(app):
         title = core.clean_text(request.form.get('title'), core.caps['title'], 'Title', line=True)
         folder = core.clean_text(request.form.get('folder'), core.caps['short'], 'Folder', line=True)
         s = _store(db, pid, data, filename, up.mimetype or '', title=title, folder=folder,
-                   file_id=core.to_int(raw_file, 'File') if raw_file is not None else None,
-                   line_id=core.to_int(raw_line, 'Budget line') if raw_line is not None else None)
-        core.syslog('PM_FILE_UPLOAD', pid, file_id=s['fid'], version_id=s['vid'])
+                   file_id=file_n, line_id=line_n, task_id=task_n)
+        core.syslog('PM_FILE_UPLOAD', pid, file_id=s['fid'], version_id=s['vid'],
+                    **({'task_id': task_n} if task_n is not None else {}))
         return jsonify(_finish_store(db, s, data))
 
     @app.route('/api/projects/<int:pid>/files/<int:fid>', methods=['GET'], endpoint='pm_file_detail')
@@ -1794,6 +1938,7 @@ def _routes_files(app):
         out = {
             'file': {'id': f['id'], 'title': f['title'] or v['filename'], 'folder': f['folder'] or '',
                      'budget_only': bool(f['budget_only']), 'archived': f['deleted_at'] is not None,
+                     'task_id': f['task_id'],
                      'current_version_id': f['current_version_id'], 'comment_count': ncomments},
             'version_id': v['id'],
             'versions': [{'id': r['id'], 'version': r['version'], 'filename': r['filename'],
@@ -1810,6 +1955,37 @@ def _routes_files(app):
                       AND l.deleted_at IS NULL ORDER BY s.line_id""", (pid, fid)).fetchall()]
         return jsonify(out)
 
+    @app.route('/api/projects/<int:pid>/files/<int:fid>/compare', methods=['GET'], endpoint='pm_file_compare')
+    @core.wrap
+    def pm_file_compare(db, uid, pid, fid):
+        """Compare two versions' TEXT (3.78.0): ?a=<older vid>&b=<newer vid>.
+        Works on whatever text extraction got out of them — Word, PDF, text,
+        e-mail, slides; formatting / layout changes are not seen. Read-only.
+        Answers {available: false, reason} when either side has no text yet."""
+        c = core.ctx(db, pid)
+        f = _file(db, c, fid, 'any')
+        ids = []
+        for k in ('a', 'b'):
+            raw = request.args.get(k) or ''
+            if not re.fullmatch(r'\d{1,10}', raw):
+                raise _refuse(400, 'Pick two versions to compare.')
+            ids.append(int(raw))
+        va, vb = (_version(db, f, i, extra=', v.extracted_text, v.email_json') for i in ids)
+        if va['version'] > vb['version']:
+            va, vb = vb, va
+        head = {'a': {'id': va['id'], 'version': va['version'], 'filename': va['filename']},
+                'b': {'id': vb['id'], 'version': vb['version'], 'filename': vb['filename']}}
+        for v in (va, vb):
+            if (v['extract_status'] or '') == '':
+                return jsonify(dict(head, available=False,
+                                    reason=f"Version {v['version']} is still being read. Try again in a moment."))
+            if not (v['extracted_text'] or '').strip():
+                return jsonify(dict(head, available=False,
+                                    reason=f"No text could be read from version {v['version']} "
+                                           "(a scan, an image or an unsupported type), so it can't be compared."))
+        out = _text_diff(_compare_text(va), _compare_text(vb))
+        return jsonify(dict(head, available=True, **out))
+
     @app.route('/api/projects/<int:pid>/files/<int:fid>', methods=['PUT'], endpoint='pm_file_update')
     @core.wrap
     def pm_file_update(db, uid, pid, fid):
@@ -1824,8 +2000,16 @@ def _routes_files(app):
             new['folder'] = core.clean_text(body['folder'], core.caps['short'], 'Folder', line=True)
         if 'budget_only' in body:
             new['budget_only'] = core.to_flag(body['budget_only'], 'Budget only')
+        if 'task_id' in body:
+            t = core.live_task(db, pid, body['task_id']) if body['task_id'] is not None else None
+            new['task_id'] = t['id'] if t else None
         new = {k: v for k, v in new.items()
-               if (int(f[k] or 0) if k == 'budget_only' else (f[k] or '')) != v}
+               if (int(f[k] or 0) if k == 'budget_only' else
+                   (f[k] if k == 'task_id' else (f[k] or ''))) != v}
+        if new.get('budget_only') == 1 and new.get('task_id', f['task_id']) is not None:
+            raise _refuse(400, _TASK_FILE_BUDGET)
+        if new.get('task_id') is not None and int(new.get('budget_only', f['budget_only']) or 0):
+            raise _refuse(400, _TASK_FILE_BUDGET)
         if 'budget_only' in new and not c.can_budget:
             raise _refuse(403, 'Only people who can see the budget can change that.')
         if not new:
@@ -1833,7 +2017,7 @@ def _routes_files(app):
                             'file': _files_out(db, c, fid=fid)[0]})
         if new.get('budget_only') == 1:
             _make_budget_only(db, pid, fid)
-        sets = ', '.join(f'{k} = %s' for k in new)          # keys from the three above
+        sets = ', '.join(f'{k} = %s' for k in new)          # keys from the four above
         db.execute(f'UPDATE pm_files SET {sets} WHERE id = %s AND project_id = %s',
                    (*new.values(), fid, pid))
         name = core.quote(new.get('title', f['title']))
@@ -1845,6 +2029,12 @@ def _routes_files(app):
         if 'budget_only' in new:
             bits.append(f'made the file {name} ' + ('budget-only' if new['budget_only']
                                                      else 'visible to everyone on the project'))
+        if 'task_id' in new:
+            if new['task_id']:
+                tt = core.live_task(db, pid, new['task_id'])
+                bits.append(f"attached the file {name} to the task {core.quote(tt['title'])}")
+            else:
+                bits.append(f'detached the file {name} from its task')
         rev = core.touch(db, pid)
         _file_activity(db, c, 'updated', fid, new.get('budget_only', f['budget_only']), ', '.join(bits))
         db.commit()

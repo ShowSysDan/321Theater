@@ -207,6 +207,130 @@
                       text: KINDS[k].tile});
   }
 
+  // A deliverable task's assignee may upload files / new versions to THAT
+  // task even as a viewer (3.78.0; the server's _upload_ctx is the rule).
+  function mineTask(tid) {
+    const t = tid != null && PM.taskById(+tid);
+    return !!(t && PM.assignees(t).indexOf(PM.me.id) >= 0 && !PM.me.readonly && !PM.me.archived);
+  }
+  const canAddVersion = f => !f.archived && (PM.can.edit || mineTask(f.task_id));
+
+  /* ── Compare two versions' text (3.78.0) ─────────────────────────────── */
+  // The server diffs the extracted TEXT paragraph by paragraph; formatting
+  // and layout changes are not seen (said in the dialog).
+  function compareDialog(fid, versions, title) {
+    const vs = versions.slice().sort((a, b) => a.version - b.version);
+    if (vs.length < 2) return;
+    const d = PM.dialog({title: 'Compare versions — ' + title, wide: true, noDirtyGuard: true});
+    const opt = x => ({value: x.id, label: 'Version ' + x.version + ' — ' + byWhen(x.uploaded_by, x.at)});
+    const a = select(vs.map(opt), vs[vs.length - 2].id, {'aria-label': 'Older version'});
+    const b = select(vs.map(opt), vs[vs.length - 1].id, {'aria-label': 'Newer version'});
+    const out = h('div', {class: 'pm-cmp', 'aria-live': 'polite'});
+    let seq = 0;
+    function run() {
+      const my = ++seq;
+      if (a.value === b.value) { clear(out).appendChild(h('p', {class: 'pm-note', text: 'Pick two different versions.'})); return; }
+      clear(out).appendChild(h('p', {class: 'pm-loading', role: 'status', text: 'Comparing…'}));
+      PM.api('GET', '/files/' + (+fid) + '/compare?a=' + (+a.value) + '&b=' + (+b.value)).then(j => {
+        if (my !== seq) return;
+        clear(out);
+        if (!j.available) { out.appendChild(h('p', {class: 'pm-banner pm-banner-warn', text: j.reason || 'These versions can’t be compared.'})); return; }
+        const sum = j.same ? 'No text changes between version ' + j.a.version + ' and version ' + j.b.version + '.'
+          : [j.changed ? plural(j.changed, 'paragraph') + ' changed' : '', j.added ? plural(j.added, 'paragraph') + ' added' : '',
+             j.removed ? plural(j.removed, 'paragraph') + ' removed' : ''].filter(Boolean).join(' · ');
+        out.appendChild(h('p', {class: 'pm-cmp-sum'}, h('strong', {text: 'Version ' + j.a.version + ' → ' + j.b.version + ': '}), sum));
+        if (j.truncated) out.appendChild(h('p', {class: 'pm-note', text: 'These files are long: only the first part of each was compared.'}));
+        const box = h('div', {class: 'pm-cmp-body'});
+        (j.blocks || []).forEach(bk => {
+          if (bk.t === 'eq' && bk.skipped) { box.appendChild(h('div', {class: 'pm-cmp-skip', text: '⋯ ' + plural(bk.skipped, 'unchanged paragraph') + ' ⋯'})); return; }
+          if (bk.t === 'chg') {
+            const p = h('div', {class: 'pm-cmp-line pm-cmp-chg'});
+            (bk.words || []).forEach(w => {
+              p.appendChild(w[0] === '+' ? h('ins', {text: w[1]}) : w[0] === '-' ? h('del', {text: w[1]}) : document.createTextNode(w[1]));
+            });
+            box.appendChild(p);
+            return;
+          }
+          const cls = bk.t === 'add' ? 'pm-cmp-add' : bk.t === 'del' ? 'pm-cmp-del' : 'pm-cmp-eq';
+          const mark = bk.t === 'add' ? '+ ' : bk.t === 'del' ? '− ' : '';
+          (bk.lines || []).forEach(ln => box.appendChild(h('div', {class: 'pm-cmp-line ' + cls}, mark ? h('span', {class: 'pm-cmp-mark', 'aria-hidden': 'true', text: mark}) : null, ln)));
+        });
+        out.appendChild(box);
+      }, e => { if (my === seq) clear(out).appendChild(h('p', {class: 'pm-note', role: 'alert', text: e.message})); });
+    }
+    a.addEventListener('change', run);
+    b.addEventListener('change', run);
+    d.body.append(
+      h('div', {class: 'form-row cols-2'}, field('From', a), field('To', b)),
+      h('p', {class: 'pm-note', text: 'Compares the words in each version (Word, PDF, text and e-mail files). Formatting, images and layout changes are not shown — open each version to see those.'}),
+      out);
+    d.footer.appendChild(h('button', {type: 'button', class: 'btn btn-primary', text: 'Close', onclick: () => d.close()}));
+    run();
+    return d;
+  }
+
+  /* ── A task's files (3.78.0): the Deliverable panel of the task dialog ── */
+  // PM.taskFilesPanel({taskId, onChange}) → {el, refresh()}. Lists the live
+  // files attached to the task (GET /files filtered by task_id), opens one
+  // in the drawer, uploads new files to the task for editors and the
+  // task's assignees.
+  PM.taskFilesPanel = function (opts) {
+    const tid = +opts.taskId;
+    const el = h('div', {class: 'pm-tf'});
+    const list = h('div', {class: 'pm-list'});
+    const picker = h('input', {type: 'file', multiple: true, hidden: true, 'aria-hidden': 'true', tabIndex: -1});
+    const status = h('div', {class: 'pm-tf-status', 'aria-live': 'polite'});
+    let seq = 0, alive = true;
+    const canUpload = () => !PM.me.archived && (PM.can.edit || mineTask(tid));
+    const up = h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Upload file…', onclick: () => { if (canUpload()) picker.click(); }});
+    picker.addEventListener('change', () => {
+      const files = Array.from(picker.files || []);
+      picker.value = '';
+      if (!files.length || !canUpload()) return;
+      (async () => {
+        for (const f of files) {
+          status.textContent = 'Uploading ' + f.name + '…';
+          const fd = new FormData();
+          fd.append('file', f);
+          fd.append('task_id', String(tid));
+          try {
+            await uploadOne(fd, p => { status.textContent = 'Uploading ' + f.name + '… ' + Math.round(p * 100) + '%'; });
+          } catch (e) { say(e); }
+        }
+        status.textContent = '';
+        await wrote(null, true);
+        if (filesChanged) filesChanged();
+        refresh();
+        if (opts.onChange) opts.onChange();
+      })();
+    });
+    function refresh() {
+      const my = ++seq;
+      up.hidden = !canUpload();
+      return PM.api('GET', '/files').then(j => {
+        if (!alive || my !== seq) return;
+        const mine = (j.files || []).filter(f => f.task_id === tid);
+        clear(list);
+        if (!mine.length) list.appendChild(h('p', {class: 'pm-empty', text: 'No files on this task yet.' + (canUpload() ? ' Upload a draft any time to show progress.' : '')}));
+        mine.forEach(f => {
+          const c = f.current || {};
+          list.appendChild(h('div', {class: 'pm-row pm-tf-row'},
+            kindTile(c.kind),
+            h('button', {type: 'button', class: 'pm-row-main pm-tf-open', onclick: () => openFile(f.id, {onClose: refresh})},
+              h('span', {class: 'pm-row-title', text: f.title}),
+              h('span', {class: 'pm-row-sub', style: 'display:block',
+                         text: ['version ' + (c.version || 1) + (f.versions > 1 ? ' of ' + f.versions : ''), byWhen(c.uploaded_by, c.at)].filter(Boolean).join(' · ')})),
+            f.versions > 1 ? h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Compare…',
+              onclick: () => PM.api('GET', '/files/' + f.id).then(det => compareDialog(f.id, det.versions, f.title), say)}) : null));
+        });
+      }, e => { if (alive && my === seq) clear(list).appendChild(h('p', {class: 'pm-note', text: e.message})); });
+    }
+    el.append(h('div', {class: 'pm-tf-head'}, h('span', {class: 'pm-section-label', text: 'Files'}), up), status, list, picker);
+    refresh();
+    return {el, refresh, stop() { alive = false; }};
+  };
+  PM.openFile = (fid, opts) => openFile(fid, opts);
+
   // Folder names seen in the Files list — the datalist of "Rename / move".
   let knownFolders = [];
   let filesChanged = null;        // set by the Files tab: refresh its list
@@ -383,6 +507,7 @@
       drawers.delete(syncContact);
       if ((changed || commented) && filesChanged) filesChanged();
       if (changed && budgetChanged) budgetChanged();
+      if (opts.onClose) { try { opts.onClose(); } catch (e) { /* the caller's own trouble */ } }
     }});
     d.el.classList.add('pm-fd');
     const head = h('div', {class: 'pm-fd-head'});
@@ -494,6 +619,12 @@
           h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Open the current version',
                        onclick: () => { autoTried = false; load(f.current_version_id); }})));
       }
+      const ft = f.task_id != null ? PM.taskById(f.task_id) : null;
+      if (ft) {
+        notices.appendChild(h('div', {class: 'pm-fd-used'}, h('span', {class: 'pm-section-label', text: 'Delivered on task'}),
+          h('span', {class: 'pm-chips'}, h('button', {type: 'button', class: 'pm-chip', text: ft.title,
+            onclick: () => d.ask().then(ok => { if (ok) PM.openTask(ft.id); })}))));
+      }
       const used = f.used_by_lines || [];
       if (used.length) {
         const row = h('div', {class: 'pm-fd-used'}, h('span', {class: 'pm-section-label', text: 'Used by budget line'}));
@@ -523,7 +654,9 @@
             h('a', {class: 'btn btn-xs btn-ghost no-prefetch', href: fileUrl(fid, x.id, 'download'), text: 'Download',
                     'aria-label': 'Download version ' + x.version})));
         });
-        extra.append(h('span', {class: 'pm-section-label', text: 'Versions (' + det.versions.length + ')'}), list);
+        extra.append(h('div', {class: 'pm-tf-head'}, h('span', {class: 'pm-section-label', text: 'Versions (' + det.versions.length + ')'}),
+          h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Compare versions…',
+                       onclick: () => compareDialog(fid, det.versions, f.title)})), list);
       }
 
       drawComments(f);
@@ -541,10 +674,11 @@
       }
       if (left.firstChild) d.footer.appendChild(left);
       if (editable) {
-        d.footer.append(
-          h('button', {type: 'button', class: 'btn btn-ghost', text: 'Rename / move…',
-                       onclick: () => renameDialog(f, () => { changed = true; load(det.version_id); })}),
-          h('button', {type: 'button', class: 'btn btn-ghost', text: 'Upload new version', onclick: () => picker.click()}));
+        d.footer.append(h('button', {type: 'button', class: 'btn btn-ghost', text: 'Rename / move…',
+                                     onclick: () => renameDialog(f, () => { changed = true; load(det.version_id); })}));
+      }
+      if (canAddVersion(f)) {
+        d.footer.append(h('button', {type: 'button', class: 'btn btn-ghost', text: 'Upload new version', onclick: () => picker.click()}));
       }
       d.footer.append(
         h('a', {class: 'btn btn-ghost no-prefetch', href: fileUrl(fid, v.id, 'download'), text: 'Download'}),
@@ -553,7 +687,7 @@
     }
 
     function newVersion(file) {
-      if (!PM.can.edit) return;
+      if (!det || !canAddVersion(det.file)) return;
       const fd = new FormData();
       fd.append('file', file);
       fd.append('file_id', String(fid));
@@ -2397,6 +2531,9 @@
       const tags = h('span', {class: 'pm-f-tags'});
       if (f.budget_only) tags.appendChild(h('span', {class: 'pm-badge pm-badge-warn', text: 'Budget only', title: 'Visible only to people who can see the budget'}));
       if (f.versions > 1) tags.appendChild(h('span', {class: 'pm-badge', text: f.versions + ' versions'}));
+      const ftask = f.task_id != null ? PM.taskById(f.task_id) : null;
+      if (ftask) tags.appendChild(h('span', {class: 'pm-badge pm-badge-accent', text: 'Task: ' + (ftask.title.length > 40 ? ftask.title.slice(0, 39) + '…' : ftask.title),
+        title: 'Delivered on the task “' + ftask.title + '”'}));
       if ((f.used_by_lines || []).length) tags.appendChild(h('span', {class: 'pm-badge pm-badge-accent', text: 'Budget source',
         title: 'A budget line cites this file'}));
       if (c.extract_status === 'error') tags.appendChild(h('span', {class: 'pm-badge pm-badge-muted', text: 'Text not read', title: 'Search will not find this file’s text — open it to try again'}));

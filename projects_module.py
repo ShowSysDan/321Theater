@@ -1064,7 +1064,8 @@ def _first_in_line(db, pid):
     editors before viewers, then longest on the project — skipping anyone
     who could not act as owner (no module access, a read-only or locked
     account). None while an owner who can act exists (_acting_owner_id).
-    There is no admin claim."""
+    An admin doesn't claim: they assign an owner from Settings → Projects
+    (pm_admin_set_owner, 3.78.0)."""
     r = db.execute(
         f"""SELECT m.user_id FROM pm_members m JOIN users u ON u.id = m.user_id
              WHERE m.project_id = %s AND m.role IN ('editor', 'viewer')
@@ -1343,7 +1344,10 @@ def _shift_token(moves):
 _TASK_COLS = """t.id, t.title, t.description, t.status, t.priority, t.assignee_id, t.group_name,
        t.start_date, t.due_date, t.is_milestone, t.milestone_date, t.sort_order, t.show_id, t.contact_id,
        t.meeting_id, t.completed_at::timestamptz AS completed_at, t.created_at::timestamptz AS created_at,
-       t.updated_at::timestamptz AS updated_at, t.updated_name,
+       t.updated_at::timestamptz AS updated_at, t.updated_name, COALESCE(t.requires_file, 0) AS requires_file,
+       (SELECT COUNT(*) FROM pm_files f
+         WHERE f.project_id = t.project_id AND f.task_id = t.id AND f.deleted_at IS NULL
+           AND COALESCE(f.budget_only, 0) = 0 AND f.current_version_id IS NOT NULL) AS file_count,
        (SELECT COUNT(*) FROM pm_comments c
          WHERE c.project_id = t.project_id AND c.task_id = t.id AND c.deleted_at IS NULL) AS comment_count"""
 
@@ -1389,6 +1393,8 @@ def _tasks_out(db, pid, ids=None, sched=None):
             'show_id': r['show_id'], 'contact_id': r['contact_id'],
             # The meeting this task came from (an action item, 3.75.0) or None.
             'meeting_id': r['meeting_id'],
+            # A deliverable (3.78.0): Done needs file_count > 0.
+            'requires_file': bool(r['requires_file']), 'file_count': r['file_count'],
             'depends_on': sorted(d for d in deps.get(tid, ())
                                  if d in tasks and not tasks[d]['gone']),
             'comment_count': r['comment_count'],
@@ -1629,6 +1635,8 @@ def _task_fields(db, c, body, cur=None):
         out['is_milestone'] = to_flag(body['is_milestone'], 'Milestone')
     if 'milestone_date' in body:
         out['milestone_date'] = parse_date(body['milestone_date'], 'Key date')
+    if 'requires_file' in body:
+        out['requires_file'] = to_flag(body['requires_file'], 'Needs a file')
     # A whole-day Milestone has no span to mark: turning it on clears the key date.
     if out.get('is_milestone'):
         out['milestone_date'] = None
@@ -1687,6 +1695,19 @@ def _task_fields(db, c, body, cur=None):
     if ms is not None and ((start and ms < start) or (due and ms > due)):
         raise Refuse(400, "The key date must be between the task's start and due dates.")
     return out
+
+
+_NEEDS_FILE = 'This task needs its file — upload it to the task before marking it Done.'
+
+
+def _task_file_count(db, pid, tid):
+    """Live, non-budget files with at least one version attached to task
+    `tid` — what a deliverable task needs before it can be Done (3.78.0).
+    Same rule as file_count in _TASK_COLS."""
+    return db.execute(
+        'SELECT COUNT(*) AS n FROM pm_files WHERE project_id = %s AND task_id = %s '
+        'AND deleted_at IS NULL AND COALESCE(budget_only, 0) = 0 AND current_version_id IS NOT NULL',
+        (pid, tid)).fetchone()['n']
 
 
 def _milestone_follow(f, cur):
@@ -2459,7 +2480,7 @@ def _routes_projects(app):
     def pm_claim_owner(db, uid, pid):
         """An ownerless project (its owner's account was deleted, locked, or
         lost access to the module) is taken over by the ONE member first in
-        line. Never by an admin. An owner row that can no longer act is
+        line (an admin assigns one instead: pm_admin_set_owner). An owner row that can no longer act is
         demoted to editor first (the unique index allows one owner)."""
         c = ctx(db, pid, 'view', lock=True)
         if _acting_owner_id(db, pid) is not None:
@@ -2749,19 +2770,22 @@ def _routes_tasks(app):
             raise Refuse(400, f"This project has reached its limit of {LIMITS['tasks']} tasks.")
         before = _conflicts(*_sched(db, pid))
         status = f.get('status', 'todo')
+        if status == 'done' and f.get('requires_file'):
+            raise Refuse(409, _NEEDS_FILE)      # a brand-new task has no file yet
         order = db.execute('SELECT COALESCE(MAX(sort_order), 0) + 10 AS n FROM pm_tasks WHERE project_id = %s',
                            (pid,)).fetchone()['n']
         tid = db.execute(
             """INSERT INTO pm_tasks (project_id, title, description, status, priority, assignee_id,
                       group_name, start_date, due_date, is_milestone, milestone_date, sort_order,
                       contact_id, meeting_id, completed_at, completed_by, created_by, updated_by,
-                      updated_name)
+                      updated_name, requires_file)
                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                       CASE WHEN %s THEN CURRENT_TIMESTAMP END, %s, %s, %s, %s) RETURNING id""",
+                       CASE WHEN %s THEN CURRENT_TIMESTAMP END, %s, %s, %s, %s, %s) RETURNING id""",
             (pid, f['title'], f.get('description', ''), status, f.get('priority', 1),
              who[0] if who else None, f.get('group_name', ''), f.get('start_date'), f.get('due_date'),
              f.get('is_milestone', 0), f.get('milestone_date'), order, f.get('contact_id'),
-             f.get('meeting_id'), status == 'done', uid if status == 'done' else None, uid, uid, c.name)).fetchone()['id']
+             f.get('meeting_id'), status == 'done', uid if status == 'done' else None, uid, uid, c.name,
+             f.get('requires_file', 0))).fetchone()['id']
         _set_deps(db, pid, tid, dep_ids)
         if who:
             _set_assignees(db, pid, tid, who)
@@ -2814,6 +2838,9 @@ def _routes_tasks(app):
         if not changed and dep_ids is None and new_who is None:     # an identical save is not a write
             return jsonify({'success': True, 'unchanged': True, 'rev': c.project['rev'], 'new_conflicts': [],
                             'tasks': _tasks_out(db, pid, [tid], (tasks, deps))})
+        if changed.get('status') == 'done' and int(changed.get('requires_file', cur['requires_file']) or 0) \
+                and not _task_file_count(db, pid, tid):
+            raise Refuse(409, _NEEDS_FILE)
         before = _conflicts(tasks, deps)
         sets, args = ['updated_at = CURRENT_TIMESTAMP', 'updated_by = %s', 'updated_name = %s'], [uid, c.name]
         for k, v in changed.items():            # keys come from _task_fields' fixed list
@@ -2855,6 +2882,9 @@ def _routes_tasks(app):
             detail = '; '.join(bits)
         elif keys == {'depends_on'}:
             detail = f'changed what {_quote(title)} depends on'
+        elif keys == {'requires_file'}:
+            detail = (f'made {_quote(title)} need a file to finish' if changed['requires_file']
+                      else f'{_quote(title)} no longer needs a file to finish')
         elif keys == {'meeting_id'}:
             detail = (f'linked {_quote(title)} to a meeting' if changed['meeting_id']
                       else f'unlinked {_quote(title)} from its meeting')
@@ -4026,6 +4056,61 @@ def _routes_admin(app):
             'updated_at': ts(r['updated_tz']), 'member': bool(r['is_member'])}
             for r in rows]})
 
+    @app.route('/api/projects/admin/projects/<int:pid>/owner', methods=['POST'],
+               endpoint='pm_admin_set_owner')
+    @wrap_admin
+    def pm_admin_set_owner(db, uid, pid):
+        """An admin makes someone the project's owner (3.78.0, the owner's
+        call) — for when the owner left, was locked out or removed and the
+        project needs a new manager. The new owner = anyone who can use the
+        module right now (pm_access, usable account, not read-only); not on
+        the project yet → added as owner. The old owner (if any) stays as an
+        editor. Works on archived projects and with the module off (it is a
+        repair). A read-only admin can't (it changes project data, like
+        Clone show). Under the project row lock, old owner demoted FIRST
+        (one-owner unique index). Activity names the admin; syslog ids
+        only; no audit row (the module's own logging rule)."""
+        if session.get('is_readonly') or session.get('is_restricted'):
+            raise Refuse(403, 'Read-only accounts cannot change a project owner.')
+        p = db.execute('SELECT id FROM pm_projects WHERE id = %s FOR UPDATE',
+                       (_url_id(pid),)).fetchone()
+        if not p:
+            raise Refuse(404, _NOT_FOUND)
+        target = to_int(_body().get('user_id'), 'Person')
+        u = db.execute(
+            f"""SELECT u.id, {_NAME_SQL} AS name FROM users u
+                 WHERE u.id = %s AND {_USABLE_USER_SQL} AND COALESCE(u.is_readonly, 0) = 0
+                   AND {_access_sql('u.id')}""", (target,)).fetchone()
+        if not u:
+            raise Refuse(400, "That person can't be made the owner — they need Projects access "
+                              "and an account that isn't read-only.")
+        cur = db.execute('SELECT user_id, role FROM pm_members WHERE project_id = %s AND user_id = %s',
+                         (pid, target)).fetchone()
+        if cur and cur['role'] == 'owner':
+            return jsonify({'success': True, 'unchanged': True})
+        if not cur:
+            n = db.execute('SELECT COUNT(*) AS n FROM pm_members WHERE project_id = %s',
+                           (pid,)).fetchone()['n']
+            if n >= LIMITS['members']:
+                raise Refuse(400, f"A project can have at most {LIMITS['members']} people.")
+        db.execute("UPDATE pm_members SET role = 'editor' WHERE project_id = %s AND role = 'owner'",
+                   (pid,))
+        if cur:
+            db.execute("UPDATE pm_members SET role = 'owner' WHERE project_id = %s AND user_id = %s",
+                       (pid, target))
+        else:
+            db.execute("INSERT INTO pm_members (project_id, user_id, role, added_by) "
+                       "VALUES (%s, %s, 'owner', %s)", (pid, target, uid))
+        touch(db, pid)
+        c = {'pid': pid, 'uid': uid, 'name': user_name(db, uid)}
+        activity(db, c, 'owner', 'member', target,
+                 f"made {u['name']} the owner (as an administrator)")
+        notify(db, pid, [target], 'owner', _link(pid), 'o', actor_id=uid)
+        _withdraw_budget(db, pid)
+        db.commit()
+        syslog('PM_OWNER_ADMIN_SET', pid, user_id=target)
+        return jsonify({'success': True})
+
     @app.route('/api/projects/admin/access', methods=['GET'], endpoint='pm_admin_access')
     @wrap_admin
     def pm_admin_access(db, uid):
@@ -4627,7 +4712,7 @@ def register(app, **deps):
         support_active=support_active, support_any=support_any,
         support_expires=support_expires,
         sched=_sched, conflicts=_conflict_map, task_groups=_task_groups,
-        task_assignees=task_assignees, names=_names, members_out=_members_out,
+        task_assignees=task_assignees, task_file_count=_task_file_count, names=_names, members_out=_members_out,
         tasks_out=_tasks_out, lock_projects=_lock_projects, same=_same,
         fmt_day=_fmt_day, rel_days=_rel_days, ai_enabled=_ai_enabled,
         TASK_STATUSES=TASK_STATUSES, TASK_STATUS_LABEL=_TASK_STATUS_LABEL,

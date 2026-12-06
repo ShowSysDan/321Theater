@@ -2341,7 +2341,10 @@ CREATE TABLE IF NOT EXISTS pm_tasks (
     deleted_name TEXT DEFAULT '',
     -- The meeting this task came from = an ACTION ITEM (3.75.0). Its index
     -- is in _apply_column_migrations (an index on a migrated column).
-    meeting_id   INTEGER REFERENCES pm_meetings(id) ON DELETE SET NULL
+    meeting_id   INTEGER REFERENCES pm_meetings(id) ON DELETE SET NULL,
+    -- A DELIVERABLE task (3.78.0): it can't be set Done until a live file
+    -- with a version is attached to it (pm_files.task_id).
+    requires_file INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_pm_tasks_project ON pm_tasks(project_id);
 CREATE INDEX IF NOT EXISTS idx_pm_tasks_assignee ON pm_tasks(assignee_id);
@@ -2497,7 +2500,10 @@ CREATE TABLE IF NOT EXISTS pm_files (
     created_by         INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at         TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     deleted_at         TIMESTAMP,
-    deleted_by         INTEGER REFERENCES users(id) ON DELETE SET NULL
+    deleted_by         INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    -- The task this file was delivered on (3.78.0). Its index is in
+    -- _apply_column_migrations (an index on a migrated column).
+    task_id            INTEGER REFERENCES pm_tasks(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_pm_files_project ON pm_files(project_id);
 
@@ -2910,6 +2916,11 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".pm_budget_lines ADD COLUMN IF NOT EXISTS estimate_from_worksheet INTEGER DEFAULT 0',
         f"ALTER TABLE \"{app_schema}\".pm_meetings ADD COLUMN IF NOT EXISTS online_info TEXT DEFAULT ''",
         f"ALTER TABLE \"{app_schema}\".pm_meeting_series ADD COLUMN IF NOT EXISTS online_info TEXT DEFAULT ''",
+        # Projects (3.78.0): deliverable tasks — files attached to a task.
+        f'ALTER TABLE "{app_schema}".pm_tasks ADD COLUMN IF NOT EXISTS requires_file INTEGER DEFAULT 0',
+        f'ALTER TABLE "{app_schema}".pm_files ADD COLUMN IF NOT EXISTS task_id INTEGER '
+        f'REFERENCES "{app_schema}".pm_tasks(id) ON DELETE SET NULL',
+        f'CREATE INDEX IF NOT EXISTS idx_pm_files_task ON "{app_schema}".pm_files(task_id)',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_by INTEGER',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_at TIMESTAMP',
         f"ALTER TABLE \"{app_schema}\".shows ADD COLUMN IF NOT EXISTS performance_company TEXT DEFAULT ''",

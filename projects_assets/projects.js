@@ -2306,6 +2306,7 @@
         group_name: t.group_name || '', start_date: t.start_date || null, due_date: t.due_date || null,
         is_milestone: !!t.is_milestone, milestone_date: t.milestone_date || null,
         contact_id: t.contact_id == null ? null : +t.contact_id,
+        requires_file: !!t.requires_file,
         depends_on: (t.depends_on || []).slice().sort((a, b) => a - b)});
       let B = snap(task || opts.defaults || {});       // what the SERVER holds (the baseline)
       // A new task made from a meeting keeps its meeting id (not a field the
@@ -2316,9 +2317,10 @@
       const d = PM.dialog({title: isNew ? 'New task' : 'Task', xl: true,
                            noDirtyGuard: !editable && !ownStatus && !PM.can.comment,
                            askClose: () => askClose(),
-                           onClose: () => { if (crew) crew.stop(); if (taskDlg && taskDlg.d === d) taskDlg = null; }});
+                           onClose: () => { if (crew) crew.stop(); if (filesPanel) filesPanel.stop(); if (taskDlg && taskDlg.d === d) taskDlg = null; }});
       const ro = !editable;
       let crew = null;           // the task's crew lines (read-only; set below)
+      let filesPanel = null;     // the task's files (3.78.0; set below)
 
       // Controls
       const title = h('input', {type: 'text', class: 'field-input', maxLength: 200, readOnly: ro, autocomplete: 'off'});
@@ -2333,6 +2335,8 @@
       const start = h('input', {type: 'date', class: 'field-input', readOnly: ro});
       const due = h('input', {type: 'date', class: 'field-input', readOnly: ro});
       const milestone = h('input', {type: 'checkbox', disabled: ro});
+      // A deliverable (3.78.0): Done needs a file on the task (server-checked).
+      const needsFile = h('input', {type: 'checkbox', disabled: ro});
       // Key date: a point INSIDE the task's span, drawn as a ◆ on its bar
       // (milestone_date). Not the same as "Milestone", where the whole task
       // IS one day — then there is no span to mark and the input is off.
@@ -2377,6 +2381,7 @@
         milestone_date: {get: () => milestone.checked ? (B.is_milestone ? B.milestone_date : null) : (keyDate.value || null),
                          set: v => { keyDate.value = v || ''; syncKeyDate(); }, el: keyDate},
         contact_id:   {get: () => intOrNull(contact.value),  set: v => { contact.value = v == null ? '' : String(v); }, el: contact},
+        requires_file: {get: () => needsFile.checked,        set: v => { needsFile.checked = !!v; }, el: needsFile},
         depends_on:   {get: () => deps.slice().sort((a, b) => a - b), set: v => { deps = v.slice(); drawDeps(); }, el: depBox},
       };
       const same = (a, b) => Array.isArray(a) ? a.join(',') === (b || []).join(',') : a === b;
@@ -2549,7 +2554,16 @@
             'The whole task is one day (◆ instead of a bar)')),
         h('div', {class: 'form-row cols-2'}, h('div', null, field('Group', group), groupList), field('Contact', contact)),
         h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Depends on (must finish first)'}), depBox),
+        h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Deliverable'}),
+          h('label', {class: 'pm-check', style: 'min-height:38px'}, needsFile,
+            'Needs a file — it can’t be marked Done until a file is uploaded to this task')),
         showRow, meetingRow);
+      if (!isNew && typeof PM.taskFilesPanel === 'function') {
+        filesPanel = PM.taskFilesPanel({taskId: id});
+        d.body.appendChild(filesPanel.el);
+      } else if (isNew) {
+        d.body.appendChild(h('p', {class: 'pm-note', text: 'Files (drafts and the finished deliverable) can be uploaded once the task is added.'}));
+      }
       if (!isNew) {
         crew = taskCrewList(id, d);
         d.body.appendChild(crew.el);
@@ -2936,7 +2950,7 @@
       }
       const v = m || {label: '', date: defaults.date || todayIso(), end_date: defaults.end_date || null, color: '', notes: ''};
       const label = h('input', {type: 'text', class: 'field-input', maxLength: 200, autocomplete: 'off',
-                                placeholder: 'e.g. Labor Day, Building closed for fumigation'});
+                                placeholder: 'e.g. Labor Day, Dan out of office, Building closed for fumigation'});
       label.value = v.label;
       const start = h('input', {type: 'date', class: 'field-input', required: true});
       start.value = v.date || '';
@@ -2947,8 +2961,8 @@
       const sw = swatches(v.color, () => { d.overlay.dataset.dirty = '1'; });
       d.body.append(
         field('Label', label, {required: true}),
-        h('div', {class: 'form-row cols-2'}, field('Date', start, {required: true}),
-          field('Until', end, {hint: 'Optional — for something that runs several days.'})),
+        h('div', {class: 'form-row cols-2'}, field(end.value ? 'From' : 'Date', start, {required: true}),
+          field('Until (multi-day)', end, {hint: 'Optional — e.g. an out-of-office or work-from-home week. On the Timeline you can also drag across dates.'})),
         h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Colour'}), sw.el),
         field('Notes', notes),
         h('p', {class: 'pm-note', text: 'A marker is a dated note on the Timeline. Unlike a task, it has no status, dependencies or reminders.'}));
@@ -3628,6 +3642,11 @@
             : h('span', {class: 'pm-glyph pm-glyph-warn', title: label, text: '⚠ conflict'}));
         }
         if (t.comment_count) out.push(glyph('💬 ' + t.comment_count, plural(t.comment_count, 'comment')));
+        if (t.requires_file || t.file_count) {
+          out.push(glyph('📎 ' + (t.file_count || 0), t.file_count ? plural(t.file_count, 'file') + ' on this task'
+                                                                   : 'Needs a file before it can be Done',
+                         t.requires_file && !t.file_count && t.status !== 'done' ? 'pm-glyph-warn' : undefined));
+        }
         if (t.show_id) {
           const s = PM.state.shows.find(x => x.id === t.show_id);
           out.push(s ? h('a', {class: 'pm-chip', href: '/shows/' + s.id, target: '_blank', rel: 'noopener', title: 'Open show (new tab)', data: {fk: 'sc' + t.id}},
