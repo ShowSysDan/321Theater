@@ -42,8 +42,8 @@ The rules (keep every one):
   run is created with_labor=1 only for them, and a with_labor run is 404 for
   everyone else); $ and headcounts are never sent to the model; amounts,
   e-mails, phone numbers and known names are scrubbed before the model sees
-  text. A run has a 30-min budget (45 s per show with notes when more, ≤ 4 h;
-  no show cap since 3.79.3): past it the rest falls back (partial),
+  text. A run has 3 min per show with notes + 5 min for the weekly call
+  (at least 30 min, no cap; no show cap since 3.79.3): past it the rest falls back (partial),
   it never fails. Model output is shared by model_hash (labor-free), so the
   same week with / without labor (or the e-mail) runs the model once.
 * Rental $ (3.58.0): every weekly run's facts carry billed in-house gear and
@@ -110,9 +110,9 @@ GUEST_PROMPT_VERSION = 6
 MAX_RANGE_DAYS = 14
 MAX_LIVE_WEEKLY = 3
 _WEEKLY_BUDGET_S = 1800       # one weekly run, all model calls together (at least)
-_WEEKLY_BUDGET_PER_SHOW_S = 45   # …more for a busy week: no show cap since 3.79.3
-_WEEKLY_BUDGET_MAX_S = 4 * 3600  # never hold an AI slot longer than this
-_REDUCE_RESERVE_S = 90        # kept back from the per-show calls for the reduce
+_WEEKLY_PER_SHOW_S = 180      # one show's summary call(s); the run gets this per show,
+                              # no overall cap (3.79.3: the AI box exists for this job)
+_REDUCE_RESERVE_S = 300       # kept back from the per-show calls for the reduce
 _GUEST_BUDGET_S = 900         # one guest review, all model calls together
 _GUEST_BATCH = 25             # comments per classify call
 _GUEST_BATCH_MIN = 5          # a failed batch is retried halved down to this (3.70.0)
@@ -862,8 +862,13 @@ def _recover():
             " finished_at=NOW(), payload_json=NULL "
             "WHERE status='queued' AND test_mode=%s AND ("
             " (kind IN ('extract', 'pm_action_items') AND queued_at < NOW() - %s::interval) OR "
-            " (kind='weekly_postshow' AND queued_at < NOW() - %s::interval)) "
-            "RETURNING id", (code, msg, _tm(), ext, wk)).fetchall()]
+            " (kind='weekly_postshow' AND queued_at < NOW() - %s::interval "
+            # Behind a live weekly run it is only waiting its turn: a busy
+            # week has no time cap (3.79.3), so never expire it meanwhile.
+            "  AND NOT EXISTS (SELECT 1 FROM ai_jobs w WHERE w.kind='weekly_postshow' "
+            "   AND w.status='running' AND w.test_mode=%s "
+            "   AND w.heartbeat_at > NOW() - INTERVAL '6 minutes'))) "
+            "RETURNING id", (code, msg, _tm(), ext, wk, _tm())).fetchall()]
         db.commit()
     finally:
         db.close()
@@ -2209,11 +2214,11 @@ def _dg_has(dg, what):
 
 
 def _weekly_budget(digests):
-    """Seconds one weekly run may spend on model calls: 30 min, or 45 s per
-    show with notes when that is more (a busy two-week range), at most 4 h.
-    Past it the remaining shows fall back (partial) as before."""
+    """Seconds one weekly run may spend on model calls: 3 min per show with
+    notes plus the reduce's reserve (at least 30 min), no overall cap — a
+    busy week simply runs longer. Past it the rest falls back (partial)."""
     n = sum(1 for dg in digests if dg.get('has_text'))
-    return min(_WEEKLY_BUDGET_MAX_S, max(_WEEKLY_BUDGET_S, _WEEKLY_BUDGET_PER_SHOW_S * n))
+    return max(_WEEKLY_BUDGET_S, _WEEKLY_PER_SHOW_S * n + _REDUCE_RESERVE_S)
 
 
 def _exec_weekly(job, t0):
@@ -2254,7 +2259,7 @@ def _exec_weekly(job, t0):
             continue
         # Out of time → the remaining shows get the fallback text (partial),
         # never a failed run that throws away the summaries already made.
-        budget = min(150.0, left() - _REDUCE_RESERVE_S)
+        budget = min(float(_WEEKLY_PER_SHOW_S), left() - _REDUCE_RESERVE_S)
         res, c = (None, 0) if budget < 20 else _ask(
             job, [{'role': 'system', 'content': _WS_SHOW_PROMPT},
                   {'role': 'user', 'content': dg['user']}],
@@ -2275,7 +2280,7 @@ def _exec_weekly(job, t0):
     if any(s.get('ai') for s in shows.values()) and left() >= 30:
         week, c = _ask(job, [{'role': 'system', 'content': _WS_WEEK_PROMPT},
                              {'role': 'user', 'content': _reduce_input(order, shows, facts, counts)}],
-                       lambda d: validate_week(d, valid, gids, pids), min(180.0, left()),
+                       lambda d: validate_week(d, valid, gids, pids), min(float(_REDUCE_RESERVE_S), left()),
                        step='Weekly summary (all shows)')
         calls += c
     if not week:

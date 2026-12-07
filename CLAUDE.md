@@ -789,8 +789,9 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   `scrub()` also masks money amounts as `[amount]` on the way IN.
   Model output is whitelisted / clamped / money-stripped (`validate_show` /
   `validate_week`), one retry, deterministic fallback (`partial`). A run
-  has a budget of 30 min (`_WEEKLY_BUDGET_S`) or 45 s per show with notes,
-  ≤ 4 h (`_weekly_budget`; NO show cap since 3.79.3 — don't add one back;
+  has `_weekly_budget`: `_WEEKLY_PER_SHOW_S` (180 s) per show with notes +
+  `_REDUCE_RESERVE_S` (300 s), at least 30 min, NO overall cap and NO show
+  cap (3.79.3, the owner's call: the AI box exists for this — don't add one back;
   `_reduce_input` drops whole lowest-severity shows, never cuts the JSON,
   when it is over `_REDUCE_MAX`): when it runs out the remaining
   shows / the reduce use the fallback and the run still finishes 'done'
