@@ -115,6 +115,10 @@ rows: `row['col']`, `row[0]`, `.get()`, `dict(row)`). No rewriting happens, so:
   `default=str` (a bare dumps raises and, inside never-raise helpers like
   `log_audit`, the row silently vanishes; this dropped every
   snapshot-bearing EDIT/DELETE audit entry on PG until 2.18.0).
+- Years past 9999 (PG allows them, Python doesn't): db_adapter's SAFE_*
+  casters read such a DATE / TIMESTAMP as None (syslog
+  `DB_DATE_OUT_OF_RANGE`) and app.py `_refuse_big_years` (before_request)
+  400s any write carrying a 5+-digit-year date (3.79.2). Keep both.
 - `DATE` columns can't be compared to `''` or `LIKE`d without a cast
   (`CAST(show_date AS TEXT) ILIKE %s`).
 - Errors: any exception rolls the transaction back before re-raising (PG
@@ -785,7 +789,11 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   `scrub()` also masks money amounts as `[amount]` on the way IN.
   Model output is whitelisted / clamped / money-stripped (`validate_show` /
   `validate_week`), one retry, deterministic fallback (`partial`). A run
-  has a 30-min budget (`_WEEKLY_BUDGET_S`): when it runs out the remaining
+  has `_weekly_budget`: `_WEEKLY_PER_SHOW_S` (180 s) per show with notes +
+  `_REDUCE_RESERVE_S` (300 s), at least 30 min, NO overall cap and NO show
+  cap (3.79.3, the owner's call: the AI box exists for this — don't add one back;
+  `_reduce_input` drops whole lowest-severity shows, never cuts the JSON,
+  when it is over `_REDUCE_MAX`): when it runs out the remaining
   shows / the reduce use the fallback and the run still finishes 'done'
   (partial) — never fail a run and throw its summaries away. Model output
   is reused by `ai_jobs.model_hash` (`model_hash()`: exactly what the model
@@ -1700,9 +1708,86 @@ in full. Module key `projects`, default OFF.
 - **Budget limits (3.76.0)** — `pm_projects.budget_total` + `pm_budget_categories` (budget per category, UNIQUE (project_id, lower(name)); lines keep free-text `category`, matched trimmed / space-folded / case-insensitive by `_cat_key`; renaming a category renames its lines with a pm_budget_history row each; deleting drops only the budget) + `pm_budget_limit_history` (the ONLY place limit amounts are kept). Routes `…/budget/total`, `…/budget/categories[/<cid>|/order]`, `…/budget/limits/history` (read 'budget', write 'budget_edit'); every amount write carries `base` → 409 `{current}`. Activity entity `budget_limit` (in `BUDGET_ENTITIES`, never an amount). Payload `totals.remaining` = overall budget − forecast (null without a total); the old "remaining to pay" is `totals.remaining_to_pay`. Forecast = `_line_forecast` (max(committed, actual)); "over" = `_limit_over` with `_limit_by_estimate` (estimate rule only while NO line of the set has committed / actual, 0 counts) — the tab's bar/badge and the PDF read the server's `over` / `by_estimate`, never their own rule. A limit is never billed (invoice unchanged).
 - **Line worksheets (3.76.0)** — `pm_budget_worksheet_rows` (label, qty, units, unit_label, rate, note, position_id plain int) + `pm_budget_lines.estimate_from_worksheet`. Amount = qty × units × rate (blank qty / units = 1, blank rate = no amount), total rounded to cents; rates are money (≤ 2 decimals, the JS refuses more). `PUT …/budget/lines/<lid>/worksheet` carries a content TOKEN of rows + flag + estimate (not just ids) → 409 `{current}`; with the flag on the server sets the estimate (pm_budget_history note "From worksheet") and the line PUT 409s an estimate change. Position rates (dep `position_rates` = app.py `_pm_position_rates`: override_rate else `_estimate_hourly_rate`) only for budget visibility AND `can_report_labor`; copied into the row. ≤ `LIMITS['worksheet_rows']` (100).
 - **Teams info (3.76.0)** — `pm_meetings.online_info` / `pm_meeting_series.online_info` (plain text ≤ 5000, the pasted Outlook block; copied like location). `parse_online_info()` (pure, `_selftest()`): Safe Links unwrapped, join_url only for https Teams hosts (exact / dot-suffix allow-list, no userinfo), meeting id / passcode / `+`-prefixed dial lines → `tel:` / conference id. Links are drawn ONLY from the parsed join_url. Never put online_info in search, activity, notifications, the summary PDF or AI input. Bundle rows `has_online` / `join_url`; My Work `join_url`.
+- **Deliverable tasks + file compare (3.78.0)** — `pm_tasks.requires_file` + `pm_files.task_id` (ON DELETE SET NULL). Done is refused (409 `_NEEDS_FILE`) while `_task_file_count` (live, non-budget files with a version on the task — the same rule as bundle `file_count`) is 0; checked in task create + update only (the only status writers). Uploads go through `_upload_ctx` (projects_docs_module): editors as before, PLUS the task's ASSIGNEES (viewers too; not read-only, not archived) may upload a file to THAT task or a new version of a file already on it — the one sanctioned widening; the drawer mirrors it with `canAddVersion`. A task's file is never budget-only (refused both ways). `GET …/files/<fid>/compare?a=&b=` diffs the two versions' EXTRACTED text (`_text_diff`: paragraphs via difflib, word diff on rewritten paragraphs, capped `_CMP_*`, unchanged runs folded) — read-only, `{available: false, reason}` until both are extracted; formatting is never compared (the dialog says so). Front end: `PM.taskFilesPanel` / `PM.openFile` (projects_docs.js), used by the task dialog.
+- **Admin owner change (3.78.0)** — `POST /api/projects/admin/projects/<pid>/owner` (`pm_admin_set_owner`, any admin, works with the module off / archived, refused for read-only admins): new owner = anyone passing `_access_sql` + usable + not read-only, inserted as owner if not a member; the old owner row → editor FIRST (one-owner index). Activity names the admin; syslog `PM_OWNER_ADMIN_SET`; no audit row. Support access itself still never gets `can_manage`.
+- **Markers by drag (3.78.0)** — on the Timeline Markers row a mouse/pen drag across empty dates (`startMarkerDrag`, `mkDrag` counts in `busyNow`) opens New marker with date + end_date; a click still adds one day; a press on a chip never starts it.
 - **Markers (3.53.0)** `pm_markers` (date + optional inclusive end, label, colour, notes; hard delete, activity line kept): bundle key `markers`, routes `pm_marker_*`, Timeline Markers row + line/band, Overview card, search, summary PDF. Markers are NOT tasks: never read by dependencies, conflicts, shift plans, My Work, alerts or counts — keep it so.
 - **Linking shows (3.53.0)**: `POST …/shows` takes `{show_ids: [...]}` (≤ `LIMITS['link_shows']`, all-or-nothing validation, already-linked skipped; `{show_id}` / `{new}` still work).
 - **Invoice / Quote (3.53.0)** on the Budget tab (`_invoice` in projects_docs_module.py, budget-visibility gated like every budget route): basis estimate / forecast / actual, scope all / tasks / range (task span overlaps the range), show costs only via the injected `_pm_show_figures` (never fork billing; cancelled + test shows never billed). The query string carries only ids / dates / enums; bill-to, number and notes come ONLY from a POST form body and are never stored or logged.
+
+## Tentative shows, show tasks, follower schedules (3.79.0) — keep every gate
+- **Tentative show** = a real `shows` row with `is_tentative = 1`, an owner
+  (`tentative_owner_id`) and, when made in a project,
+  `tentative_project_id`. Visible ONLY to the owner, admins (role admin, not
+  a document viewer) and that project's members
+  (`_tentative_visible` → `projects_module.can_see_project`). `can_access_show`
+  applies it, and `_tentative_guard` (before_request) 404s ANY route with a
+  `show_id` view arg for anyone else — keep both.
+- **Everywhere else it doesn't exist:** every query that lists / counts /
+  schedules / books / mails across shows carries `_SHOW_REAL_SQL` /
+  `_real_show_sql(alias)` / `COALESCE(x.is_tentative, 0) = 0` — wherever a
+  query excludes `is_test` / `is_cancelled` for reporting, demand, the
+  timeline or jobs, it must exclude `is_tentative` too (same list, plus the
+  board, My Shows PM matching, Archived, calendar, public pages, `/api/shows`,
+  Labor Scheduler / Overview / no-labor, approvals + pending count, unit
+  clash checks, find_module `_sources_sql` (per-branch NOT EXISTS) +
+  `_show_rows`, chat show picker / thread tag, guest matching + assign,
+  Spot `plan`, ai_module `weekly_shows`). A NEW cross-show query needs it.
+  Deliberately NOT filtered: Prism's duplicate guard (a draft blocks a
+  doubled import) and admin-only tools (audit log, Who's Online, File
+  Manager, DB snapshots, AI history).
+- No side effects while tentative: `_reset_asset_approval` /
+  `_notify_asset_change` skip it, `_send_pdf_email` / `email_pdf` refuse,
+  `_stage_field_alerts` + `run_field_change_alerts` skip, mentions only
+  notify people who can see it, no arts-group auto-create, approve → 409,
+  piano request → 409, clone / merge refuse it. Gear add / edit skip the
+  COUNT checks on a draft (`skip_counts` / `draft`) — never the pinned-unit
+  clash against real shows.
+- **Confirm** = `_confirm_tentative_show` (routes `/shows/<id>/tentative/confirm`
+  for owner / admin, `pm_show_confirm` for project editors via dep
+  `confirm_show`): `projects_module.on_show_confirmed` FIRST (project row
+  locks before the show), clear flag + owner + project, then
+  `_show_gear_shortages` (clash → 409; shortage → 409 `needs_override` unless
+  override by admin / content admin / asset manager), audit SHOW_CREATE
+  ("confirmed tentative show"; creation logged SHOW_CREATE_TENTATIVE), then
+  `_reset_asset_approval(…, 'show_confirmed')`. After the COMMIT both
+  routes call `_confirm_postcheck` (dep `confirm_recheck`): a clash, or a
+  shortage the confirmer did not override, puts the show back to tentative
+  (same owner / project; audit SHOW_CONFIRM_ROLLBACK) and 409s — the asset
+  post-commit rule. Owner reassignment:
+  `/shows/<id>/tentative/owner` (admin, not read-only; Settings → Shows
+  Tentative list). Deleting the owner nulls `tentative_owner_id`; deleting
+  a project nulls `tentative_project_id`; unlinking a draft from its project
+  nulls it too (owner-only again). A draft is linkable only to its own
+  project, or (no project yet) by its owner, which adopts it.
+- **Show tasks:** `pm_tasks.kind` task | schedule | advance (`TASK_KINDS`).
+  The task dialog embeds `/shows/<id>?tab=schedule|advance&embed=1`
+  (`embed` → `html.embed-view` + `<base target="_top">`; CSS hides the
+  chrome in style.css / mobile.css) — THE show page, never a copy. The
+  parent calls the frame's `window.embedFlush()` (app.js) before closing so a
+  debounced save isn't dropped. Phones get a full-screen link instead.
+  Progress = dep `show_progress` (`_pm_show_progress`, counts only) on
+  bundle `shows[].progress`. Routes: `pm_task_set_show` (PUT; linked shows
+  only), `pm_show_link {new, task_id}`, `pm_task_to_show {tentative}`.
+- **Followers:** `shows.schedule_follows_show_id` + `schedule_follow_offset`
+  (days). `_copy_schedule_to_follower` rewrites the follower's non-piano
+  rows (dates shifted, legacy perf rows take the performance date) and its
+  schedule_meta (dark_day keys shifted), then piano sync. It runs after
+  every primary save, history restore and merge (`_sync_schedule_followers`)
+  — any NEW schedule write path must call it. A follower's own schedule save
+  / restore is a 409 (`_follow_refusal`); its page renders the tab view-only
+  (`restricted` widened for that tab only; app.js `_schedRO()` /
+  `window.SCHED_FOLLOWS`). No chains (`_set_schedule_follow`). Lock order:
+  primary, then follower (as a save + sync takes them). A tentative
+  primary may only be followed by a tentative show of the SAME project (a
+  copy would publish the draft). Every copy also snapshots the follower's
+  history. A merge re-points the duplicate's followers to the keeper
+  (detaches them when the keeper itself follows). Detach =
+  `/shows/<id>/schedule-follow/detach` or `pm_task_follower_detach`.
+  Schedule only — advance does not follow (not asked for yet).
+- Colour: `--tentative` (#A78BFA dark / #7C3AED light): orange = show, teal
+  = event, slate = past, purple = draft. `.show-card-tentative` has a dashed
+  edge.
 
 ## Guest Comments browse & delete (guest_comments_module.py, 3.69.0)
 - Settings → Guest Comments → Browse & delete: `_browse_where()` is THE filter (show / how = auto | ai | manual | on_show | unmatched / technical / hidden / import_id incl. `none` = left over / dates / q) for the list (`/browse`), and `/delete-matching` (which deletes only when the same filters still give the SAME set: `expected` count AND `sig` = md5 of the sorted ids, `_SET_SIG` / hashlib — else 409; the page sends the filters behind the list on screen, `B.f`, never the live controls). `/delete` = ids (≤ MAX_IDS); `/reset` = every comment + import history (typed DELETE), venue map kept; import delete takes `{everything: true}` to drop hand-set / hidden ones too. All admin, `_readonly_refusal()` on writes. Delete is permanent (Hide is the soft way). Audit/syslog: counts + filter NAMES only — never comment text or search words. The show page's Manage link (`?show=<id>`) is applied once, on first load.

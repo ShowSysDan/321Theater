@@ -319,6 +319,42 @@
   </div>
 </div>
 
+{# ── Tentative show (3.79.0) ─────────────────────────────────────────────── #}
+{% if tentative_info %}
+<div class="tentative-banner" id="tentative-banner">
+  <span class="tentative-badge">TENTATIVE</span>
+  <span class="tb-text">
+    A private draft{% if tentative_info.project %} in the project <strong>{{ tentative_info.project }}</strong>{% elif tentative_info.in_project %} in a project{% endif %}.
+    Only {% if tentative_info.is_owner %}you{% else %}{{ tentative_info.owner or 'its owner' }}{% endif %}{% if tentative_info.in_project %}, the project's members{% endif %} and admins can see it.
+    It's left out of the Shows board, Home, reports and the Labor Scheduler; its labor requests are drafts and its gear doesn't take inventory.
+  </span>
+  {% if tentative_info.can_confirm %}
+  <button type="button" class="btn btn-primary btn-sm" onclick="confirmTentativeShow({{ show.id }}, this)">Confirm show</button>
+  {% endif %}
+</div>
+{% endif %}
+
+{# ── Follower schedule (3.79.0) ─────────────────────────────────────────── #}
+{% if follow_info and (follow_info.follows or follow_info.followers) %}
+<div class="follow-banner" id="follow-banner">
+  <span class="tb-text">
+  {% if follow_info.follows %}
+    🔗 This production schedule <strong>follows</strong>
+    {% if follow_info.follows.id %}<a href="{{ url_for('show_page', show_id=follow_info.follows.id, tab='schedule') }}">{{ follow_info.follows.name }}</a>{% else %}{{ follow_info.follows.name }}{% endif %}
+    ({{ '%+d' % follow_info.follows.offset }} day{{ '' if follow_info.follows.offset in (1, -1) else 's' }}): it's a read-only copy, updated whenever that schedule is saved. Edit it there, or Detach to make it this show's own.
+  {% else %}
+    🔗 {{ follow_info.followers|length }} other show{{ '' if follow_info.followers|length == 1 else 's' }} follow{{ 's' if follow_info.followers|length == 1 else '' }} this production schedule:
+    {% for f in follow_info.followers %}<a href="{{ url_for('show_page', show_id=f.id, tab='schedule') }}">{{ f.name }}</a> ({{ '%+d' % f.offset }}d){{ ', ' if not loop.last }}{% endfor %}.
+    Saving here updates {{ 'it' if follow_info.followers|length == 1 else 'them' }} too.
+  {% endif %}
+  </span>
+  {% if follow_info.follows and not restricted %}
+  <button type="button" class="btn btn-ghost btn-sm" onclick="detachScheduleFollow({{ show.id }}, this)">Detach</button>
+  {% endif %}
+</div>
+<script>window.SCHED_FOLLOWS = {{ 'true' if follow_info.follows else 'false' }};</script>
+{% endif %}
+
 {# ── AI Extract Modal ─────────────────────────────────────────────────────── #}
 {% if not restricted and ollama_enabled %}
 <div id="ai-extract-modal" class="modal-overlay" style="display:none" onclick="if(event.target===this)closeAiExtract()">
@@ -806,6 +842,10 @@
 {# ════════════════════════════════════════════════════════════════════════════ #}
 {#                       PRODUCTION SCHEDULE TAB                                #}
 {# ════════════════════════════════════════════════════════════════════════════ #}
+{# A follower schedule (3.79.0) renders view-only: `restricted` is widened for
+   this tab only and put back after it. #}
+{% set _restricted_page = restricted %}
+{% set restricted = restricted or (follow_info and follow_info.follows) %}
 
 {# Pass data to JS #}
 <script>
@@ -818,7 +858,7 @@ window.SCHED_TEMPLATES = SCHED_TEMPLATES;
 window.CAN_EDIT_SCHED_TEMPLATES = {{ 'true' if can_edit_sched_templates else 'false' }};
 // Tools menus (Production Schedule + Labor Requests): editors only — the
 // read-only and restricted roles can't save what the tools change.
-window.CAN_USE_SHOW_TOOLS = {{ 'false' if restricted or session.get('is_readonly') else 'true' }};
+window.CAN_USE_SHOW_TOOLS = {{ 'false' if _restricted_page or session.get('is_readonly') else 'true' }};
 // Mutable so the labor-tab dropdowns can react to live venue edits on the
 // Advance Sheet. Read everywhere via window.SHOW_VENUE.
 window.SHOW_VENUE = {{ show.venue | tojson }};
@@ -1153,6 +1193,7 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
 
 </form>
 </div>{# end tab-schedule #}
+{% set restricted = _restricted_page %}
 
 
 {# ════════════════════════════════════════════════════════════════════════════ #}

@@ -1064,7 +1064,8 @@ def _first_in_line(db, pid):
     editors before viewers, then longest on the project — skipping anyone
     who could not act as owner (no module access, a read-only or locked
     account). None while an owner who can act exists (_acting_owner_id).
-    There is no admin claim."""
+    An admin doesn't claim: they assign an owner from Settings → Projects
+    (pm_admin_set_owner, 3.78.0)."""
     r = db.execute(
         f"""SELECT m.user_id FROM pm_members m JOIN users u ON u.id = m.user_id
              WHERE m.project_id = %s AND m.role IN ('editor', 'viewer')
@@ -1343,7 +1344,11 @@ def _shift_token(moves):
 _TASK_COLS = """t.id, t.title, t.description, t.status, t.priority, t.assignee_id, t.group_name,
        t.start_date, t.due_date, t.is_milestone, t.milestone_date, t.sort_order, t.show_id, t.contact_id,
        t.meeting_id, t.completed_at::timestamptz AS completed_at, t.created_at::timestamptz AS created_at,
-       t.updated_at::timestamptz AS updated_at, t.updated_name,
+       t.updated_at::timestamptz AS updated_at, t.updated_name, COALESCE(t.requires_file, 0) AS requires_file,
+       COALESCE(t.kind, 'task') AS kind,
+       (SELECT COUNT(*) FROM pm_files f
+         WHERE f.project_id = t.project_id AND f.task_id = t.id AND f.deleted_at IS NULL
+           AND COALESCE(f.budget_only, 0) = 0 AND f.current_version_id IS NOT NULL) AS file_count,
        (SELECT COUNT(*) FROM pm_comments c
          WHERE c.project_id = t.project_id AND c.task_id = t.id AND c.deleted_at IS NULL) AS comment_count"""
 
@@ -1389,6 +1394,11 @@ def _tasks_out(db, pid, ids=None, sched=None):
             'show_id': r['show_id'], 'contact_id': r['contact_id'],
             # The meeting this task came from (an action item, 3.75.0) or None.
             'meeting_id': r['meeting_id'],
+            # A deliverable (3.78.0): Done needs file_count > 0.
+            'requires_file': bool(r['requires_file']), 'file_count': r['file_count'],
+            # A show task (3.79.0): 'schedule' / 'advance' edit show_id's
+            # Production Schedule / Advance inside the task; 'task' = plain.
+            'kind': r['kind'] if r['kind'] in TASK_KINDS else 'task',
             'depends_on': sorted(d for d in deps.get(tid, ())
                                  if d in tasks and not tasks[d]['gone']),
             'comment_count': r['comment_count'],
@@ -1629,6 +1639,10 @@ def _task_fields(db, c, body, cur=None):
         out['is_milestone'] = to_flag(body['is_milestone'], 'Milestone')
     if 'milestone_date' in body:
         out['milestone_date'] = parse_date(body['milestone_date'], 'Key date')
+    if 'requires_file' in body:
+        out['requires_file'] = to_flag(body['requires_file'], 'Needs a file')
+    if 'kind' in body:
+        out['kind'] = one_of(body['kind'], TASK_KINDS, 'Task type')
     # A whole-day Milestone has no span to mark: turning it on clears the key date.
     if out.get('is_milestone'):
         out['milestone_date'] = None
@@ -1687,6 +1701,24 @@ def _task_fields(db, c, body, cur=None):
     if ms is not None and ((start and ms < start) or (due and ms > due)):
         raise Refuse(400, "The key date must be between the task's start and due dates.")
     return out
+
+
+# Task types (3.79.0): a plain task, or a SHOW task whose show's Production
+# Schedule / Advance is edited inside it (the show page itself, embedded).
+TASK_KINDS = ('task', 'schedule', 'advance')
+_KIND_LABEL = {'task': 'a task', 'schedule': 'a production schedule task', 'advance': 'an advance task'}
+
+_NEEDS_FILE = 'This task needs its file — upload it to the task before marking it Done.'
+
+
+def _task_file_count(db, pid, tid):
+    """Live, non-budget files with at least one version attached to task
+    `tid` — what a deliverable task needs before it can be Done (3.78.0).
+    Same rule as file_count in _TASK_COLS."""
+    return db.execute(
+        'SELECT COUNT(*) AS n FROM pm_files WHERE project_id = %s AND task_id = %s '
+        'AND deleted_at IS NULL AND COALESCE(budget_only, 0) = 0 AND current_version_id IS NOT NULL',
+        (pid, tid)).fetchone()['n']
 
 
 def _milestone_follow(f, cur):
@@ -1796,7 +1828,7 @@ def _new_show_fields(raw):
     return name, iso(d), venue, mode
 
 
-def _create_show(db, c, fields):
+def _create_show(db, c, fields, tentative=False):
     """Create a REAL show (visible to everyone in the app) through the
     injected helper — the same inserts and the same SHOW_CREATE audit row
     `new_show` writes, with nothing that names this module — and link it.
@@ -1804,16 +1836,20 @@ def _create_show(db, c, fields):
     if c['readonly'] or not _can_create_show():
         raise Refuse(403, "You can't create shows.")
     name, show_date, venue, mode = fields
-    sid = _d['create_show'](db, name, show_date, venue, mode, c['uid'])
+    # Tentative (3.79.0): a private draft that lives in this project (its
+    # members see it; the rest of the app does not) until someone confirms it.
+    sid = _d['create_show'](db, name, show_date, venue, mode, c['uid'],
+                            tentative=bool(tentative), project_id=c['pid'])
     db.execute('INSERT INTO pm_shows (project_id, show_id, linked_by) VALUES (%s, %s, %s)',
                (c['pid'], sid, c['uid']))
     return sid, name
 
 
-def _show_created_log(sid, name):
+def _show_created_log(sid, name, tentative=False):
     # Byte-for-byte the line new_show writes (a show's name is app-public).
     try:
-        _d['syslog_logger'].info(f'SHOW_CREATE show_id={sid} name={name} by={_username()}')
+        verb = 'SHOW_CREATE_TENTATIVE' if tentative else 'SHOW_CREATE'
+        _d['syslog_logger'].info(f'{verb} show_id={sid} name={name} by={_username()}')
     except Exception:
         pass
 
@@ -1955,6 +1991,38 @@ def _lock_projects(db, pids):
                (sorted(pids),)).fetchall()
 
 
+def can_see_project(db, pid, uid):
+    """True when user `uid` may open project `pid` right now: the module is
+    on, they are a member, and their account can use the module
+    (_access_sql). app.py asks this for a TENTATIVE show that lives in a
+    project (3.79.0) — such a show is visible to the project's members. Never
+    raises on a missing project (False)."""
+    if not pid or not uid:
+        return False
+    r = db.execute(
+        f"SELECT (SELECT value FROM app_settings WHERE key = %s) AS on_, "
+        f"EXISTS (SELECT 1 FROM pm_members m WHERE m.project_id = %s AND m.user_id = %s) "
+        f"AND {_access_sql('%s')} AS ok", (_SETTING, pid, uid, uid, uid)).fetchone()
+    return bool(r) and r['on_'] == '1' and bool(r['ok'])
+
+
+def project_names(db, uid, pids):
+    """{pid: name} of the given projects that `uid` may open (members only) —
+    for labelling tentative shows in My Shows / Settings. Others are left
+    out: a name is shown only to someone who could open it."""
+    pids = sorted({int(p) for p in pids if p})
+    if not pids or not uid:
+        return {}
+    on = db.execute('SELECT value FROM app_settings WHERE key = %s', (_SETTING,)).fetchone()
+    if not on or on['value'] != '1':
+        return {}
+    rows = db.execute(
+        f"SELECT p.id, p.name FROM pm_projects p WHERE p.id = ANY(%s::int[]) AND EXISTS "
+        f"(SELECT 1 FROM pm_members m WHERE m.project_id = p.id AND m.user_id = %s) "
+        f"AND {_access_sql('%s')}", (pids, uid, uid, uid)).fetchall()
+    return {r['id']: r['name'] for r in rows}
+
+
 def on_show_delete(db, show_id):
     """A show is about to be deleted (app.py's _purge_show calls this first).
     The foreign keys clean up by themselves (pm_shows rows go, pm_tasks.show_id
@@ -1967,6 +2035,19 @@ def on_show_delete(db, show_id):
         'UNION SELECT project_id FROM pm_meetings WHERE show_id = %s '
         'UNION SELECT project_id FROM pm_meeting_series WHERE show_id = %s',
         (show_id, show_id, show_id, show_id)).fetchall()}
+    if not pids:
+        return
+    _lock_projects(db, pids)
+    db.execute('UPDATE pm_projects SET rev = rev + 1 WHERE id = ANY(%s::int[])', (sorted(pids),))
+
+
+def on_show_confirmed(db, show_id):
+    """A tentative show became an ordinary show (app.py 3.79.0): move the
+    linked projects' rev so open pages redraw its badge. Caller commits."""
+    pids = {r['project_id'] for r in db.execute(
+        'SELECT project_id FROM pm_shows WHERE show_id = %s '
+        'UNION SELECT project_id FROM pm_tasks WHERE show_id = %s',
+        (show_id, show_id)).fetchall()}
     if not pids:
         return
     _lock_projects(db, pids)
@@ -2285,6 +2366,11 @@ def _routes_projects(app):
             'SELECT show_id FROM pm_shows WHERE project_id = %s ORDER BY id', (pid,)).fetchall()]
         show_ids = [s for s in show_ids if _d['can_access_show'](uid, s)]
         shows = _show_bars(db, show_ids)
+        # Progress of each show's schedule / advance (3.79.0, counts only)
+        # for show tasks' progress line.
+        prog = _d['show_progress'](db, [x['id'] for x in shows]) if shows else {}
+        for x in shows:
+            x['progress'] = prog.get(x['id'])
         # 'discussion' counts the whole FEED (3.64.0) — every comment of
         # this project, whatever it hangs off, plus the activity rows it is
         # interleaved with. The key name is unchanged so older open pages
@@ -2309,6 +2395,8 @@ def _routes_projects(app):
             'me': {'id': uid, 'name': c.name, 'role': c.role, 'can_edit': c.can_edit,
                    'can_manage': c.can_manage, 'can_comment': c.can_comment,
                    'can_budget': c.can_budget, 'can_create_show': (not c.readonly) and _can_create_show(),
+                   # Confirm a tentative show / set a follower (3.79.0).
+                   'can_confirm_show': c.can_edit and (not c.readonly) and _can_create_show(),
                    'can_claim': owner is None and _first_in_line(db, pid) == uid and not c.readonly,
                    # 3.75.0: meeting notes are open to every role (viewers
                    # too); support = a non-member admin (support access).
@@ -2459,7 +2547,7 @@ def _routes_projects(app):
     def pm_claim_owner(db, uid, pid):
         """An ownerless project (its owner's account was deleted, locked, or
         lost access to the module) is taken over by the ONE member first in
-        line. Never by an admin. An owner row that can no longer act is
+        line (an admin assigns one instead: pm_admin_set_owner). An owner row that can no longer act is
         demoted to editor first (the unique index allows one owner)."""
         c = ctx(db, pid, 'view', lock=True)
         if _acting_owner_id(db, pid) is not None:
@@ -2489,6 +2577,9 @@ def _delete_project(db, pid):
     # The crew bucket and every shift in it stay (technicians' work history
     # is never destroyed); it just stops being this project's.
     _d['crew_unlink'](db, pid)
+    # Its tentative (draft) shows stay, as their owners' private drafts
+    # (Settings → Shows lists them for admins, 3.79.0).
+    db.execute('UPDATE shows SET tentative_project_id = NULL WHERE tentative_project_id = %s', (pid,))
     db.execute('DELETE FROM pm_projects WHERE id = %s', (pid,))
     return keys
 
@@ -2749,19 +2840,22 @@ def _routes_tasks(app):
             raise Refuse(400, f"This project has reached its limit of {LIMITS['tasks']} tasks.")
         before = _conflicts(*_sched(db, pid))
         status = f.get('status', 'todo')
+        if status == 'done' and f.get('requires_file'):
+            raise Refuse(409, _NEEDS_FILE)      # a brand-new task has no file yet
         order = db.execute('SELECT COALESCE(MAX(sort_order), 0) + 10 AS n FROM pm_tasks WHERE project_id = %s',
                            (pid,)).fetchone()['n']
         tid = db.execute(
             """INSERT INTO pm_tasks (project_id, title, description, status, priority, assignee_id,
                       group_name, start_date, due_date, is_milestone, milestone_date, sort_order,
                       contact_id, meeting_id, completed_at, completed_by, created_by, updated_by,
-                      updated_name)
+                      updated_name, requires_file, kind)
                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                       CASE WHEN %s THEN CURRENT_TIMESTAMP END, %s, %s, %s, %s) RETURNING id""",
+                       CASE WHEN %s THEN CURRENT_TIMESTAMP END, %s, %s, %s, %s, %s, %s) RETURNING id""",
             (pid, f['title'], f.get('description', ''), status, f.get('priority', 1),
              who[0] if who else None, f.get('group_name', ''), f.get('start_date'), f.get('due_date'),
              f.get('is_milestone', 0), f.get('milestone_date'), order, f.get('contact_id'),
-             f.get('meeting_id'), status == 'done', uid if status == 'done' else None, uid, uid, c.name)).fetchone()['id']
+             f.get('meeting_id'), status == 'done', uid if status == 'done' else None, uid, uid, c.name,
+             f.get('requires_file', 0), f.get('kind', 'task'))).fetchone()['id']
         _set_deps(db, pid, tid, dep_ids)
         if who:
             _set_assignees(db, pid, tid, who)
@@ -2814,6 +2908,9 @@ def _routes_tasks(app):
         if not changed and dep_ids is None and new_who is None:     # an identical save is not a write
             return jsonify({'success': True, 'unchanged': True, 'rev': c.project['rev'], 'new_conflicts': [],
                             'tasks': _tasks_out(db, pid, [tid], (tasks, deps))})
+        if changed.get('status') == 'done' and int(changed.get('requires_file', cur['requires_file']) or 0) \
+                and not _task_file_count(db, pid, tid):
+            raise Refuse(409, _NEEDS_FILE)
         before = _conflicts(tasks, deps)
         sets, args = ['updated_at = CURRENT_TIMESTAMP', 'updated_by = %s', 'updated_name = %s'], [uid, c.name]
         for k, v in changed.items():            # keys come from _task_fields' fixed list
@@ -2855,6 +2952,11 @@ def _routes_tasks(app):
             detail = '; '.join(bits)
         elif keys == {'depends_on'}:
             detail = f'changed what {_quote(title)} depends on'
+        elif keys == {'requires_file'}:
+            detail = (f'made {_quote(title)} need a file to finish' if changed['requires_file']
+                      else f'{_quote(title)} no longer needs a file to finish')
+        elif keys == {'kind'}:
+            detail = f"made {_quote(title)} {_KIND_LABEL[changed['kind']]}"
         elif keys == {'meeting_id'}:
             detail = (f'linked {_quote(title)} to a meeting' if changed['meeting_id']
                       else f'unlinked {_quote(title)} from its meeting')
@@ -3124,16 +3226,19 @@ def _routes_tasks(app):
                             (pid,)).fetchone()['n']
         if linked >= LIMITS['shows']:
             raise Refuse(400, f"A project can have at most {LIMITS['shows']} linked shows.")
-        fields = _new_show_fields(_body())
+        body = _body()
+        fields = _new_show_fields(body)
+        tentative = to_flag(body.get('tentative', 0), 'Tentative')
         before = _conflicts(*_sched(db, pid))
-        sid, name = _create_show(db, c, fields)
+        sid, name = _create_show(db, c, fields, tentative)
         db.execute('UPDATE pm_tasks SET show_id = %s, updated_at = CURRENT_TIMESTAMP, updated_by = %s, '
                    'updated_name = %s WHERE id = %s AND project_id = %s', (sid, uid, c.name, tid, pid))
         rev = touch(db, pid)
-        activity(db, c, 'created', 'show', sid, f"made the show {_quote(name)} from {_quote(cur['title'])}")
+        activity(db, c, 'created', 'show', sid,
+                 f"made the {'tentative ' if tentative else ''}show {_quote(name)} from {_quote(cur['title'])}")
         resp = write_response(db, c, before, [tid], rev, show_id=sid)
         db.commit()
-        _show_created_log(sid, name)
+        _show_created_log(sid, name, tentative)
         syslog('PM_TASK_TO_SHOW', pid, task_id=tid, show_id=sid)
         return jsonify(resp)
 
@@ -3507,10 +3612,13 @@ def _routes_shows(app):
                  FROM shows s
                 WHERE NOT EXISTS (SELECT 1 FROM pm_shows l
                                    WHERE l.project_id = %s AND l.show_id = s.id)
+                  AND (COALESCE(s.is_tentative, 0) = 0
+                       OR s.tentative_project_id = %s
+                       OR (s.tentative_project_id IS NULL AND s.tentative_owner_id = %s))
                   AND (s.name ILIKE %s OR COALESCE(s.venue, '') ILIKE %s)
                 ORDER BY (COALESCE(s.status, 'active') <> 'active'), (s.show_date IS NULL),
                          ABS(s.show_date - %s), s.id DESC LIMIT 60""",
-            (pid, like, like, date.today())).fetchall()
+            (pid, pid, uid, like, like, date.today())).fetchall()
         can = _d['can_access_show']
         return jsonify({'results': [{
             'id': r['id'], 'name': r['name'], 'date': iso(r['show_date']), 'venue': r['venue'] or '',
@@ -3533,11 +3641,25 @@ def _routes_shows(app):
         if body.get('new') is not None:
             if linked_count >= LIMITS['shows']:
                 raise Refuse(400, f"A project can have at most {LIMITS['shows']} linked shows.")
-            sid, created = _create_show(db, c, _new_show_fields(body['new']))
+            tentative = to_flag((body['new'] or {}).get('tentative', 0) if isinstance(body['new'], dict) else 0,
+                                'Tentative')
+            # Optional (3.79.0): the schedule / advance task this show is for.
+            task = None
+            if body.get('task_id') not in (None, ''):
+                task = live_task(db, pid, to_int(body.get('task_id'), 'Task'), code=400)
+                if task['show_id']:
+                    raise Refuse(409, 'That task already has a show.')
+            sid, created = _create_show(db, c, _new_show_fields(body['new']), tentative)
+            if task:
+                db.execute('UPDATE pm_tasks SET show_id = %s, updated_at = CURRENT_TIMESTAMP, updated_by = %s, '
+                           'updated_name = %s WHERE id = %s AND project_id = %s',
+                           (sid, uid, c.name, task['id'], pid))
             rev = touch(db, pid)
-            activity(db, c, 'linked', 'show', sid, f'created and linked the show {_quote(created)}')
+            activity(db, c, 'linked', 'show', sid,
+                     f"created and linked the {'tentative ' if tentative else ''}show {_quote(created)}"
+                     + (f" for {_quote(task['title'])}" if task else ''))
             db.commit()
-            _show_created_log(sid, created)
+            _show_created_log(sid, created, tentative)
             syslog('PM_SHOW_LINK', pid, show_id=sid)
             return jsonify({'success': True, 'rev': rev, 'show_id': sid, 'show_ids': [sid], 'skipped': 0})
         raw = body.get('show_ids')
@@ -3552,10 +3674,22 @@ def _routes_shows(app):
             sid = to_int(v, 'Show')
             if sid not in ids:
                 ids.append(sid)
-        names = {r['id']: r['name'] for r in db.execute(
-            'SELECT id, name FROM shows WHERE id = ANY(%s::int[])', (ids,)).fetchall()}
+        srows = {r['id']: r for r in db.execute(
+            'SELECT id, name, COALESCE(is_tentative, 0) AS is_tentative, tentative_project_id, '
+            'tentative_owner_id FROM shows WHERE id = ANY(%s::int[])', (ids,)).fetchall()}
+        names = {k: r['name'] for k, r in srows.items()}
+        adopt = []
         for sid in ids:
-            if sid not in names or not _d['can_access_show'](uid, sid):
+            r = srows.get(sid)
+            # A tentative (draft) show belongs to ONE project: its own, or —
+            # when it has none — the caller's own draft, which this project
+            # then adopts (its members can see it from now on).
+            if r is not None and r['is_tentative'] and r['tentative_project_id'] != pid:
+                if r['tentative_project_id'] is None and r['tentative_owner_id'] == uid:
+                    adopt.append(sid)
+                else:
+                    r = None
+            if r is None or not _d['can_access_show'](uid, sid):
                 raise Refuse(400, "That show can't be linked." if len(ids) == 1
                              else "One of those shows can't be linked.")
         already = {r['show_id'] for r in db.execute(
@@ -3571,6 +3705,10 @@ def _routes_shows(app):
             'INSERT INTO pm_shows (project_id, show_id, linked_by) '
             'SELECT %s, x, %s FROM unnest(%s::int[]) AS x',
             (pid, uid, todo))
+        adopt = [sid for sid in adopt if sid in todo]
+        if adopt:
+            db.execute('UPDATE shows SET tentative_project_id = %s WHERE id = ANY(%s::int[]) '
+                       'AND is_tentative = 1 AND tentative_project_id IS NULL', (pid, adopt))
         rev = touch(db, pid)
         for sid in todo:
             activity(db, c, 'linked', 'show', sid, f"linked the show {_quote(names[sid])}")
@@ -3599,6 +3737,10 @@ def _routes_shows(app):
                    (uid, c.name, pid, show_id))
         db.execute('UPDATE pm_meeting_series SET show_id = NULL, updated_at = CURRENT_TIMESTAMP '
                    'WHERE project_id = %s AND show_id = %s', (pid, show_id))
+        # A tentative show of this project goes back to being its owner's
+        # private draft (the project's members no longer see it).
+        db.execute('UPDATE shows SET tentative_project_id = NULL WHERE id = %s '
+                   'AND tentative_project_id = %s', (show_id, pid))
         rev = touch(db, pid)
         s = db.execute('SELECT name FROM shows WHERE id = %s', (show_id,)).fetchone()
         activity(db, c, 'unlinked', 'show', show_id,
@@ -3607,6 +3749,121 @@ def _routes_shows(app):
         syslog('PM_SHOW_UNLINK', pid, show_id=show_id)
         return jsonify({'success': True, 'rev': rev,
                         'tasks': _tasks_out(db, pid, [t for t in tids])})
+
+    # ─── Show tasks (3.79.0): confirm a tentative show, the task's show,
+    # followers. A show here must be LINKED to this project (pm_shows) and
+    # one the caller may open; the app's own helpers do the show work.
+
+    def _linked_show(db, pid, uid, sid, what='That show'):
+        r = db.execute('SELECT s.id, s.name, COALESCE(s.is_tentative, 0) AS is_tentative, '
+                       's.schedule_follows_show_id FROM pm_shows l JOIN shows s ON s.id = l.show_id '
+                       'WHERE l.project_id = %s AND l.show_id = %s', (pid, sid)).fetchone()
+        if not r or not _d['can_access_show'](uid, sid):
+            raise Refuse(400, f"{what} isn't linked to this project.")
+        return r
+
+    @app.route('/api/projects/<int:pid>/shows/<int:show_id>/confirm', methods=['POST'],
+               endpoint='pm_show_confirm')
+    @wrap
+    def pm_show_confirm(db, uid, pid, show_id):
+        """Confirm a tentative show linked to this project (editors): the
+        app's own confirm (gear check / override, audit SHOW_CREATE)."""
+        c = ctx(db, pid, 'edit', lock=True)
+        s = _linked_show(db, pid, uid, _url_id(show_id))
+        if not s['is_tentative']:
+            raise Refuse(409, 'This show is already confirmed.')
+        override = _body().get('override_availability') is True
+        ok, payload, status = _d['confirm_show'](db, show_id, override)
+        if not ok:
+            db.rollback()
+            return jsonify(dict(payload, error=payload.get('error') or 'Not confirmed.')), status
+        rev = touch(db, pid)
+        activity(db, c, 'confirmed', 'show', show_id, f"confirmed the show {_quote(s['name'])}")
+        db.commit()
+        back = _d['confirm_recheck'](show_id, payload)
+        if back:
+            # Put back to tentative by the app (gear race); the project's
+            # rev moved above, so open pages refetch and see it.
+            return jsonify(dict(back[0], rev=rev)), back[1]
+        syslog('PM_SHOW_CONFIRM', pid, show_id=show_id)
+        return jsonify({'success': True, 'rev': rev, 'show_id': show_id,
+                        'override': bool(payload.get('override'))})
+
+    @app.route('/api/projects/<int:pid>/tasks/<int:tid>/show', methods=['PUT'],
+               endpoint='pm_task_set_show')
+    @wrap
+    def pm_task_set_show(db, uid, pid, tid):
+        """Point a task at one of the project's linked shows ({show_id}), or
+        at none ({show_id: null}). The show itself is never touched."""
+        c = ctx(db, pid, 'edit', lock=True)
+        cur = live_task(db, pid, tid, code=404)
+        raw = _body().get('show_id')
+        sid = None if raw in (None, '') else to_int(raw, 'Show')
+        s = _linked_show(db, pid, uid, sid) if sid is not None else None
+        if (cur['show_id'] or None) == sid:
+            return jsonify({'success': True, 'unchanged': True, 'rev': c.project['rev'],
+                            'tasks': _tasks_out(db, pid, [tid])})
+        db.execute('UPDATE pm_tasks SET show_id = %s, updated_at = CURRENT_TIMESTAMP, updated_by = %s, '
+                   'updated_name = %s WHERE id = %s AND project_id = %s', (sid, uid, c.name, tid, pid))
+        rev = touch(db, pid)
+        activity(db, c, 'updated', 'task', tid,
+                 f"linked {_quote(cur['title'])} to the show {_quote(s['name'])}" if s
+                 else f"unlinked the show from {_quote(cur['title'])}")
+        db.commit()
+        syslog('PM_TASK_SHOW', pid, task_id=tid, show_id=sid or 0)
+        return jsonify({'success': True, 'rev': rev, 'tasks': _tasks_out(db, pid, [tid])})
+
+    @app.route('/api/projects/<int:pid>/tasks/<int:tid>/followers', methods=['POST'],
+               endpoint='pm_task_follower_add')
+    @wrap
+    def pm_task_follower_add(db, uid, pid, tid):
+        """One schedule, several shows: {show_id, offset?} makes that linked
+        show's schedule a shifted, read-only copy of the task's show
+        (offset = days; default the gap between their first dates)."""
+        c = ctx(db, pid, 'edit', lock=True)
+        cur = live_task(db, pid, tid, code=404)
+        if cur['kind'] != 'schedule' or not cur['show_id']:
+            raise Refuse(400, 'Only a schedule task with a show can have followers.')
+        body = _body()
+        # The task's show must still be one this project links (and this
+        # person may open) — a stale task.show_id never becomes a primary.
+        _linked_show(db, pid, uid, cur['show_id'])
+        f = _linked_show(db, pid, uid, to_int(body.get('show_id'), 'Show'))
+        offset = body.get('offset')
+        if offset not in (None, ''):
+            offset = to_int(offset, 'Gap (days)', lo=-3660, hi=3660)
+        else:
+            offset = None
+        if f['schedule_follows_show_id'] == cur['show_id']:
+            raise Refuse(409, 'That show already follows this schedule.')
+        try:
+            off = _d['set_schedule_follow'](db, f['id'], cur['show_id'], offset)
+        except ValueError as e:
+            raise Refuse(400, str(e))
+        rev = touch(db, pid)
+        activity(db, c, 'updated', 'task', tid,
+                 f"made {_quote(f['name'])} follow the schedule of {_quote(cur['title'])} "
+                 f"({off:+d} days)")
+        db.commit()
+        syslog('PM_SCHEDULE_FOLLOW', pid, task_id=tid, show_id=f['id'], offset=off)
+        return jsonify({'success': True, 'rev': rev, 'offset': off})
+
+    @app.route('/api/projects/<int:pid>/tasks/<int:tid>/followers/<int:show_id>', methods=['DELETE'],
+               endpoint='pm_task_follower_detach')
+    @wrap
+    def pm_task_follower_detach(db, uid, pid, tid, show_id):
+        """Detach a follower: its copy stays, it is its own schedule again."""
+        c = ctx(db, pid, 'edit', lock=True)
+        cur = live_task(db, pid, tid, code=404)
+        f = _linked_show(db, pid, uid, _url_id(show_id))
+        if not cur['show_id'] or f['schedule_follows_show_id'] != cur['show_id']:
+            raise Refuse(404, _NOT_FOUND)
+        _d['clear_schedule_follow'](db, show_id)
+        rev = touch(db, pid)
+        activity(db, c, 'updated', 'task', tid, f"detached {_quote(f['name'])} from {_quote(cur['title'])}")
+        db.commit()
+        syslog('PM_SCHEDULE_DETACH', pid, task_id=tid, show_id=show_id)
+        return jsonify({'success': True, 'rev': rev})
 
 
 # ─── Timeline markers ────────────────────────────────────────────────────────
@@ -4025,6 +4282,61 @@ def _routes_admin(app):
             'owner_name': r['owner_name'] or '', 'members': r['members'],
             'updated_at': ts(r['updated_tz']), 'member': bool(r['is_member'])}
             for r in rows]})
+
+    @app.route('/api/projects/admin/projects/<int:pid>/owner', methods=['POST'],
+               endpoint='pm_admin_set_owner')
+    @wrap_admin
+    def pm_admin_set_owner(db, uid, pid):
+        """An admin makes someone the project's owner (3.78.0, the owner's
+        call) — for when the owner left, was locked out or removed and the
+        project needs a new manager. The new owner = anyone who can use the
+        module right now (pm_access, usable account, not read-only); not on
+        the project yet → added as owner. The old owner (if any) stays as an
+        editor. Works on archived projects and with the module off (it is a
+        repair). A read-only admin can't (it changes project data, like
+        Clone show). Under the project row lock, old owner demoted FIRST
+        (one-owner unique index). Activity names the admin; syslog ids
+        only; no audit row (the module's own logging rule)."""
+        if session.get('is_readonly') or session.get('is_restricted'):
+            raise Refuse(403, 'Read-only accounts cannot change a project owner.')
+        p = db.execute('SELECT id FROM pm_projects WHERE id = %s FOR UPDATE',
+                       (_url_id(pid),)).fetchone()
+        if not p:
+            raise Refuse(404, _NOT_FOUND)
+        target = to_int(_body().get('user_id'), 'Person')
+        u = db.execute(
+            f"""SELECT u.id, {_NAME_SQL} AS name FROM users u
+                 WHERE u.id = %s AND {_USABLE_USER_SQL} AND COALESCE(u.is_readonly, 0) = 0
+                   AND {_access_sql('u.id')}""", (target,)).fetchone()
+        if not u:
+            raise Refuse(400, "That person can't be made the owner — they need Projects access "
+                              "and an account that isn't read-only.")
+        cur = db.execute('SELECT user_id, role FROM pm_members WHERE project_id = %s AND user_id = %s',
+                         (pid, target)).fetchone()
+        if cur and cur['role'] == 'owner':
+            return jsonify({'success': True, 'unchanged': True})
+        if not cur:
+            n = db.execute('SELECT COUNT(*) AS n FROM pm_members WHERE project_id = %s',
+                           (pid,)).fetchone()['n']
+            if n >= LIMITS['members']:
+                raise Refuse(400, f"A project can have at most {LIMITS['members']} people.")
+        db.execute("UPDATE pm_members SET role = 'editor' WHERE project_id = %s AND role = 'owner'",
+                   (pid,))
+        if cur:
+            db.execute("UPDATE pm_members SET role = 'owner' WHERE project_id = %s AND user_id = %s",
+                       (pid, target))
+        else:
+            db.execute("INSERT INTO pm_members (project_id, user_id, role, added_by) "
+                       "VALUES (%s, %s, 'owner', %s)", (pid, target, uid))
+        touch(db, pid)
+        c = {'pid': pid, 'uid': uid, 'name': user_name(db, uid)}
+        activity(db, c, 'owner', 'member', target,
+                 f"made {u['name']} the owner (as an administrator)")
+        notify(db, pid, [target], 'owner', _link(pid), 'o', actor_id=uid)
+        _withdraw_budget(db, pid)
+        db.commit()
+        syslog('PM_OWNER_ADMIN_SET', pid, user_id=target)
+        return jsonify({'success': True})
 
     @app.route('/api/projects/admin/access', methods=['GET'], endpoint='pm_admin_access')
     @wrap_admin
@@ -4627,7 +4939,7 @@ def register(app, **deps):
         support_active=support_active, support_any=support_any,
         support_expires=support_expires,
         sched=_sched, conflicts=_conflict_map, task_groups=_task_groups,
-        task_assignees=task_assignees, names=_names, members_out=_members_out,
+        task_assignees=task_assignees, task_file_count=_task_file_count, names=_names, members_out=_members_out,
         tasks_out=_tasks_out, lock_projects=_lock_projects, same=_same,
         fmt_day=_fmt_day, rel_days=_rel_days, ai_enabled=_ai_enabled,
         TASK_STATUSES=TASK_STATUSES, TASK_STATUS_LABEL=_TASK_STATUS_LABEL,

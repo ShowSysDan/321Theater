@@ -524,3 +524,28 @@ html.mobile-view .pm-b-wstable { min-width: 900px; }
 html.mobile-view .pm-b-wstable .field-input { font-size: 16px; }
 html.mobile-view .pm-b-ws-btn { min-width: 34px; min-height: 34px; }
 html.mobile-view .pm-dialog .modal-card.pm-b-wsdlg { width: auto; }
+
+/* ── Compare versions + a task's files (3.78.0) ───────────────────────────── */
+.pm-tf-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pm-tf { display: flex; flex-direction: column; gap: 6px; margin-top: 4px; }
+.pm-tf-status { font-size: 12px; color: var(--text-dim); min-height: 0; }
+.pm-tf-row { display: flex; align-items: center; gap: 10px; }
+.pm-tf-open { background: none; border: 0; padding: 0; text-align: left; cursor: pointer; color: inherit; font: inherit; min-width: 0; flex: 1 1 auto; }
+.pm-tf-open:hover .pm-row-title { text-decoration: underline; }
+.pm-cmp { display: flex; flex-direction: column; gap: 8px; }
+.pm-cmp-sum { margin: 0; font-size: 13px; }
+.pm-cmp-body {
+  max-height: 60vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 6px 0; font-size: 13px; line-height: 1.5; background: var(--bg-card);
+}
+.pm-cmp-line { padding: 2px 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.pm-cmp-eq { color: var(--text-dim); }
+.pm-cmp-add { background: color-mix(in srgb, var(--green, #22c55e) 14%, transparent); }
+.pm-cmp-del { background: color-mix(in srgb, var(--red, #ef4444) 12%, transparent); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--red, #ef4444) 60%, transparent); }
+.pm-cmp-mark { font-family: var(--font-mono); color: var(--text-muted); text-decoration: none; display: inline-block; }
+.pm-cmp-chg { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.pm-cmp-chg ins { text-decoration: none; background: color-mix(in srgb, var(--green, #22c55e) 28%, transparent); border-radius: 2px; }
+.pm-cmp-chg del { background: color-mix(in srgb, var(--red, #ef4444) 24%, transparent); border-radius: 2px; }
+.pm-cmp-skip { padding: 4px 12px; color: var(--text-muted); font-size: 12px; font-style: italic; }
+html.mobile-view .pm-cmp-body { max-height: 55vh; font-size: 12.5px; }
+html.mobile-view .pm-tf-row { flex-wrap: wrap; }

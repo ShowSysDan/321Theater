@@ -5,8 +5,9 @@
 #}
 <!DOCTYPE html>
 {% set _tpref = (user.theme if user and user.theme in ('dark', 'light', 'auto') else ('auto' if not user or not user.theme else 'dark')) %}
-<html lang="en" data-theme="{{ _tpref if _tpref != 'auto' else 'dark' }}" data-theme-pref="{{ _tpref }}"{% if is_mobile_view or test_mode or readonly_view %} class="{{ 'mobile-view' if is_mobile_view }}{{ ' test-mode' if test_mode }}{{ ' readonly-view' if readonly_view }}"{% endif %}>
+<html lang="en" data-theme="{{ _tpref if _tpref != 'auto' else 'dark' }}" data-theme-pref="{{ _tpref }}"{% if is_mobile_view or test_mode or readonly_view or embed %} class="{{ 'mobile-view' if is_mobile_view }}{{ ' test-mode' if test_mode }}{{ ' readonly-view' if readonly_view }}{{ ' embed-view' if embed }}"{% endif %}>
 <head>
+{% if embed %}<base target="_top">{# embedded tab (3.79.0): links open in the whole window #}{% endif %}
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>{% if test_mode %}[TEST] {% endif %}{% block title %}3·2·1→Theater{% endblock %}</title>

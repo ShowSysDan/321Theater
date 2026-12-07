@@ -213,7 +213,8 @@
   let hlPath = null;
   let parked = null;            // the scroll position while another tab is shown
 
-  const busyNow = () => !!drag || !!kbd;
+  let mkDrag = null;     // dragging out a multi-day marker on the Markers row (3.78.0)
+  const busyNow = () => !!drag || !!kbd || !!mkDrag;
 
   // What the chart shows for a task right now (an optimistic value wins).
   function eff(t) {
@@ -565,7 +566,7 @@
                                                     t.milestone_date, t.group_name, t.priority,
                                                     t.sort_order, t.show_id, PM.assignees(t), t.depends_on, t.conflict_with,
                                                     t.overlap_ok || null, t.dep_overlaps || null]; }),
-      (s.shows || []).map(x => [x.id, x.name, x.start, x.end, x.perf_dates, x.show_mode, x.is_past ? 1 : 0, x.is_test ? 1 : 0]),
+      (s.shows || []).map(x => [x.id, x.name, x.start, x.end, x.perf_dates, x.show_mode, x.is_past ? 1 : 0, x.is_test ? 1 : 0, x.is_tentative ? 1 : 0]),
       (s.markers || []).map(m => [m.id, m.date, m.end_date, m.label, m.color, m.notes]),
       (s.meetings || []).map(m => [m.id, m.meeting_date, m.start_time, m.end_time, m.title, m.status, m.location, m.series_id]),
       typeof PM.openMeeting === 'function',
@@ -996,7 +997,7 @@
       l.appendChild(chip);
     });
     if (!markers.length && PM.can.edit) {
-      const hint = el('span', 'pm-g-nodate pm-g-mkhint', (isPhone() || !finePointer.matches ? 'Tap' : 'Click') + ' a date on this row to add a marker');
+      const hint = el('span', 'pm-g-nodate pm-g-mkhint', (isPhone() || !finePointer.matches ? 'Tap a date on this row to add a marker' : 'Click a date on this row to add a marker, or drag across dates for several days'));
       hint.setAttribute('aria-hidden', 'true');
       l.appendChild(hint);
     }
@@ -1265,6 +1266,7 @@
     name.appendChild(el('span', 'pm-badge ' + (x.show_mode === 'event' ? 'pm-badge-event' : 'pm-badge-accent'), kind));
     if (x.is_past) name.appendChild(el('span', 'pm-badge pm-badge-muted', 'Past'));
     if (x.is_test) name.appendChild(el('span', 'pm-badge pm-badge-muted', 'Test'));
+    if (x.is_tentative) name.appendChild(el('span', 'pm-badge pm-badge-tentative', 'Tentative'));
     const l = lane(W);
     if (!x.start) {
       l.appendChild(el('span', 'pm-g-nodate', 'no date yet'));
@@ -1682,9 +1684,10 @@
 
   /* ═══ Pointer drag: move / resize ══════════════════════════════════════ */
   function onPointerDown(e) {
-    if (drag || e.button !== 0 || e.pointerType === 'touch' || !canDrag() || !R) return;
+    if (drag || mkDrag || e.button !== 0 || e.pointerType === 'touch' || !canDrag() || !R) return;
     const t0 = e.target;
     if (!t0.closest) return;
+    if (!t0.closest('[data-marker]') && t0.closest('[data-mklane]')) { startMarkerDrag(e, t0.closest('[data-mklane]')); return; }
     const bar = t0.closest('.pm-g-bar.can-drag');
     if (!bar || t0.closest('[data-review]')) return;
     const id = +bar.dataset.id, t = PM.taskById(id);
@@ -1703,6 +1706,60 @@
     bar.addEventListener('pointercancel', onPointerCancel);
     bar.addEventListener('lostpointercapture', onPointerCancel);
     document.addEventListener('keydown', onDragKey, true);
+  }
+  // Drag across dates on the Markers row → a NEW marker spanning those days
+  // (3.78.0). A plain click still adds a one-day marker (onClick). Mouse /
+  // pen only, like bar drags; touch users set "Until" in the dialog.
+  function startMarkerDrag(e, laneEl) {
+    const a = dateAt(laneEl, e.clientX);
+    if (!a) return;
+    const ghost = el('div', 'pm-g-mkghost');
+    ghost.hidden = true;
+    laneEl.appendChild(ghost);
+    mkDrag = {lane: laneEl, ghost, a, b: a, x0: e.clientX, pointer: e.pointerId, moved: false};
+    try { laneEl.setPointerCapture(e.pointerId); } catch (err) { /* still works while over the lane */ }
+    const move = ev => {
+      const d = mkDrag;
+      if (!d || ev.pointerId !== d.pointer) return;
+      if (!d.moved && Math.abs(ev.clientX - d.x0) < 6) return;
+      d.moved = true;
+      const r = d.lane.getBoundingClientRect();
+      const i = Math.max(0, Math.min(R.days - 1, Math.floor((ev.clientX - r.left) / R.dw)));
+      d.b = PM.addDays(R.start, i);
+      const lo = d.a < d.b ? d.a : d.b, hi = d.a < d.b ? d.b : d.a;
+      const gm = geom(lo, hi, false);
+      d.ghost.hidden = false;
+      d.ghost.style.left = gm.left + 'px';
+      d.ghost.style.width = gm.width + 'px';
+      const len = PM.diffDays(lo, hi) + 1;
+      tip.hidden = false;
+      tip.textContent = 'New marker: ' + fmtSpan(lo, hi) + (len > 1 ? ' · ' + plural(len, 'day') : '');
+      const tw = tip.offsetWidth || 160;
+      tip.style.left = Math.max(8, Math.min(window.innerWidth - tw - 8, ev.clientX - tw / 2)) + 'px';
+      tip.style.top = Math.max(8, r.top - 34) + 'px';
+    };
+    const end = ev => {
+      const d = mkDrag;
+      if (!d || (ev && ev.pointerId !== d.pointer)) return;
+      mkDrag = null;
+      d.lane.removeEventListener('pointermove', move);
+      d.lane.removeEventListener('pointerup', end);
+      d.lane.removeEventListener('pointercancel', cancel);
+      document.removeEventListener('keydown', esc, true);
+      if (d.ghost.parentNode) d.ghost.parentNode.removeChild(d.ghost);
+      tip.hidden = true;
+      if (!d.moved || !ev) { if (pending) draw(true); return; }
+      eatClickUntil = performance.now() + 350;         // the click after the drag is not a one-day add
+      const lo = d.a < d.b ? d.a : d.b, hi = d.a < d.b ? d.b : d.a;
+      PM.newMarker(hi !== lo ? {date: lo, end_date: hi} : {date: lo});
+      if (pending) draw(true);
+    };
+    const cancel = () => end(null);
+    const esc = ev => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); if (mkDrag) mkDrag.moved = false; cancel(); } };
+    laneEl.addEventListener('pointermove', move);
+    laneEl.addEventListener('pointerup', end);
+    laneEl.addEventListener('pointercancel', cancel);
+    document.addEventListener('keydown', esc, true);
   }
   function onPointerMove(e) {
     if (!drag || e.pointerId !== drag.pointer) return;

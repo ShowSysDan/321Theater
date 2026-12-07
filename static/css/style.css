@@ -43,6 +43,8 @@
   --event-dim:   #0F8A7E;
   --past:        #94A3B8;   /* slate – dates gone by, waiting to auto-archive (3.19.3) */
   --past-dim:    #64748B;
+  --tentative:   #A78BFA;   /* violet – tentative (draft) show, 3.79.0 */
+  --tentative-dim: #7C5CD6;
   --green:       #22C55E;
   --red:         #EF4444;
   --yellow:      #EAB308;
@@ -865,6 +867,35 @@ html[data-theme="light"] select.field-input {
   --accent: var(--past);
   --accent-dim: var(--past-dim);
 }
+/* Tentative (3.79.0): a private draft show. Violet flag + badge; declared
+   after past so a draft always reads as a draft. */
+.show-card.show-card-tentative {
+  --accent: var(--tentative);
+  --accent-dim: var(--tentative-dim);
+  border-style: dashed;
+}
+.tentative-badge {
+  display: inline-block; font-size: 9px; font-weight: 700; padding: 1px 6px;
+  border-radius: 3px; letter-spacing: .06em; vertical-align: middle;
+  background: color-mix(in srgb, var(--tentative) 20%, transparent);
+  color: var(--tentative);
+}
+.tentative-banner {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  margin: 0 0 12px; padding: 10px 14px; border-radius: 8px; font-size: 13px;
+  border: 1px dashed var(--tentative);
+  background: color-mix(in srgb, var(--tentative) 9%, transparent);
+}
+.tentative-banner .tb-text { flex: 1 1 320px; min-width: 0; }
+.follow-banner {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
+  margin: 0 0 12px; padding: 10px 14px; border-radius: 8px; font-size: 13px;
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--blue) 8%, transparent);
+}
+.follow-banner .tb-text { flex: 1 1 320px; min-width: 0; }
+.tentative-opt { display: flex; gap: 10px; align-items: flex-start; font-size: 13px; cursor: pointer; }
+.tentative-opt input { margin-top: 3px; }
 .today-card.today-card-event {
   --accent: var(--event);
   --accent-dim: var(--event-dim);
@@ -1619,6 +1650,8 @@ html[data-theme="light"] {
   --event-dim:   #0a7268;
   --past:        #475569;   /* slate – past show/event (light theme) */
   --past-dim:    #94A3B8;
+  --tentative:   #7C3AED;   /* violet – tentative show (light theme) */
+  --tentative-dim: #A78BFA;
   --green:       #16a34a;
   --red:         #dc2626;
   --yellow:      #ca8a04;
@@ -3711,3 +3744,17 @@ a.pm-proj-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 
   font: 700 8.5px/1.5 var(--font-mono); letter-spacing: .07em; text-transform: uppercase; color: var(--ink); }
 :where(.tl-scroll) .tl-proj-pm .tl-proj-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 :where(.tl-scroll) a.tl-proj-pm:hover .tl-proj-n { text-decoration: underline; }
+
+/* ── Embedded show tab (3.79.0) ──────────────────────────────────────────
+   /shows/<id>?tab=schedule|advance&embed=1 — loaded in an iframe by a
+   show task's panel. The SAME page with the chrome hidden: no sidebar,
+   mobile bars, inbox, tab strip or show title; the save status stays. */
+html.embed-view .sidebar, html.embed-view .m-header, html.embed-view .m-showtabs,
+html.embed-view .m-tabbar, html.embed-view .inbox-fab, html.embed-view .tab-nav,
+html.embed-view .show-header > div:first-child,
+html.embed-view .show-header .header-actions > :not(#save-status):not(#presence-indicator):not(#save-btn),
+html.embed-view .test-mode-frame, html.embed-view #site-msg-container,
+html.embed-view .deps-alert { display: none !important; }
+html.embed-view .main-content { max-width: none; padding: 0 16px 32px; margin: 0; }
+html.embed-view .page-header.show-header { margin: 0 -16px 10px; padding: 8px 16px; min-height: 0; justify-content: flex-end; }
+html.embed-view body { padding: 0 !important; }

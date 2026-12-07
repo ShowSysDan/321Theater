@@ -279,6 +279,10 @@ def _sources_sql(cond, cond_params=(), show_ids=None, piano=None):
         if kind == 'piano' and not piano:
             continue
         conds = [where] if where else []
+        # Tentative (draft) shows are private to their owner / project:
+        # never indexed, for anyone (3.79.0).
+        conds.append(f'NOT EXISTS (SELECT 1 FROM shows tz WHERE tz.id = {show} '
+                     f'AND tz.is_tentative = 1)')
         if show_ids is not None:
             conds.append(f'{show} = ANY(%s)')
             params.append(list(show_ids))
@@ -429,7 +433,8 @@ _SHOW_FROM = """
 
 
 def _show_rows(db, where_sql, params):
-    return _d['get_db_rows'](db, f'SELECT {_SHOW_COLS} {_SHOW_FROM} WHERE {where_sql}', params)
+    return _d['get_db_rows'](db, f'SELECT {_SHOW_COLS} {_SHOW_FROM} WHERE ({where_sql}) '
+                                 f'AND COALESCE(s.is_tentative, 0) = 0', params)
 
 
 # ─── Presentation helpers ─────────────────────────────────────────────────────

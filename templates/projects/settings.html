@@ -72,6 +72,7 @@
     <p class="pma-note">
       Every project, most recently changed first. <strong>Open</strong> lets you into a project to help its members —
       as an administrator you can change what an editor can, but not its members or settings.
+      <strong>Change owner</strong> hands a project to anyone with Projects access (the old owner stays as an editor).
     </p>
     <input type="search" id="pma-pfilter" class="field-input" placeholder="Filter by project, owner or status…" aria-label="Filter projects" autocomplete="off" style="max-width:360px">
     <div id="pma-projects" class="pma-projects"><p class="pma-note">Loading…</p></div>
@@ -122,6 +123,10 @@
 .pma-proj .st { font-size: 10px; padding: 1px 6px; border-radius: 3px; background: var(--bg-hover); color: var(--text-dim); margin-left: 6px; white-space: nowrap; }
 .pma-proj .is-disabled { opacity: .5; pointer-events: none; }
 .pma-proj .btn { flex-shrink: 0; }
+.pma-owner { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 8px 4px 12px 26px; border-bottom: 1px solid var(--border); }
+.pma-owner select { max-width: 320px; }
+html.mobile-view .pma-owner { padding-left: 4px; }
+html.mobile-view .pma-owner select { max-width: none; flex: 1 1 100%; }
 html.mobile-view .pma-users { grid-template-columns: minmax(0, 1fr); }
 html.mobile-view .pma-proj { flex-wrap: wrap; }
 html.mobile-view #pma-pfilter { max-width: none !important; }
@@ -325,8 +330,54 @@ html.mobile-view #pma-filter { max-width: none !important; }
         b.title = 'Switch the module on first.';
       }
       row.appendChild(b);
+      var ob = el('button', 'btn btn-sm btn-ghost', 'Change owner');
+      ob.type = 'button';
+      ob.addEventListener('click', function () { ownerPicker(p, row, ob); });
+      row.insertBefore(ob, b);
       box.appendChild(row);
     });
+  }
+  // Change owner (3.78.0): anyone with Projects access. Not on the project
+  // yet → added as owner; the old owner stays as an editor.
+  function ownerPicker(p, row, btn) {
+    var open = row.nextSibling && row.nextSibling.classList && row.nextSibling.classList.contains('pma-owner');
+    if (open) { row.parentNode.removeChild(row.nextSibling); return; }
+    var panel = el('div', 'pma-owner');
+    var sel = document.createElement('select');
+    sel.className = 'field-input';
+    sel.setAttribute('aria-label', 'New owner of ' + p.name);
+    var people = ((data && data.users) || []).filter(function (u) { return u.has_access; });
+    var first = document.createElement('option');
+    first.value = ''; first.textContent = people.length ? 'Pick the new owner…' : 'Nobody has Projects access yet';
+    sel.appendChild(first);
+    people.forEach(function (u) {
+      var o = document.createElement('option');
+      o.value = String(u.id);
+      o.textContent = u.name + ' (' + u.username + ')';
+      sel.appendChild(o);
+    });
+    var save = el('button', 'btn btn-sm btn-primary', 'Make owner');
+    save.type = 'button';
+    var cancel = el('button', 'btn btn-sm btn-ghost', 'Cancel');
+    cancel.type = 'button';
+    cancel.addEventListener('click', function () { panel.parentNode.removeChild(panel); btn.focus(); });
+    save.addEventListener('click', function () {
+      if (!sel.value) { toast('Pick a person first.', true); sel.focus(); return; }
+      var who = sel.options[sel.selectedIndex].textContent;
+      if (!window.confirm('Make ' + who + ' the owner of “' + p.name + '”?\n' +
+                          (p.owner_name ? p.owner_name + ' stays on the project as an editor.' : ''))) return;
+      save.disabled = true;
+      call('POST', '/projects/' + parseInt(p.id, 10) + '/owner', {user_id: parseInt(sel.value, 10)}).then(function (j) {
+        toast(j.unchanged ? 'They are already the owner.' : '✓ Owner changed');
+        loadProjects();
+      }, function (e) { save.disabled = false; toast(e.message, true); });
+    });
+    panel.appendChild(el('span', 'pma-note', 'New owner:'));
+    panel.appendChild(sel);
+    panel.appendChild(save);
+    panel.appendChild(cancel);
+    row.parentNode.insertBefore(panel, row.nextSibling);
+    sel.focus();
   }
   function loadProjects() {
     return call('GET', '/projects').then(function (j) {

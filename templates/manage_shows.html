@@ -17,6 +17,68 @@
 </div>
 {{ settings_nav_open('shows') }}
 
+{% if tentative %}
+<div class="form-section" id="tentative-shows">
+  <div class="form-section-header">
+    <span class="section-icon">◇</span> TENTATIVE SHOWS
+    <span class="tentative-badge" style="margin-left:6px">{{ tentative|length }}</span>
+  </div>
+  <div class="form-section-body" style="border-bottom:1px solid var(--border)">
+    <p class="text-dim" style="font-size:12px;margin:0">
+      Private drafts (long advances, cost estimates, shows a project isn't sure of yet). Only the owner,
+      the project's members and admins see them; they are left out of the board, Home, reports, the
+      Labor Scheduler and asset availability. <strong>Confirm</strong> makes one an ordinary show.
+    </p>
+  </div>
+  <div class="form-section-body no-pad">
+    <table class="data-table" id="tentative-table">
+      <thead><tr>
+        <th>Show</th><th>Venue</th><th>Date</th><th>Owner</th><th>Project</th>
+        <th style="text-align:center" title="Labor lines / gear lines drafted on it">Labor · Gear</th>
+        {% if can_tentative %}<th style="text-align:right">Action</th>{% endif %}
+      </tr></thead>
+      <tbody>
+      {% for t in tentative %}
+        <tr data-id="{{ t.id }}">
+          <td><a href="{{ url_for('show_page', show_id=t.id) }}" style="font-weight:500">{{ t.name }}</a>
+            <div class="text-dim" style="font-size:10px">created {{ t.created_on }}</div></td>
+          <td class="text-dim">{{ t.venue or '—' }}</td>
+          <td class="text-dim" style="white-space:nowrap">{{ t.first_date or '—' }}</td>
+          <td>
+            {% if can_tentative %}
+            <select class="field-input field-input-sm tent-owner" aria-label="Owner of {{ t.name }}"
+                    data-was="{{ t.tentative_owner_id or '' }}" onchange="saveTentativeOwner(this, {{ t.id }})">
+              {% if not t.tentative_owner_id %}<option value="">— nobody —</option>
+              {% elif t.tentative_owner_id not in owner_choices|map(attribute='id')|list %}
+              <option value="{{ t.tentative_owner_id }}" selected disabled>{{ t.owner or '—' }} (can't sign in)</option>{% endif %}
+              {% for u in owner_choices %}
+              <option value="{{ u.id }}" {% if u.id == t.tentative_owner_id %}selected{% endif %}>{{ u.name }}</option>
+              {% endfor %}
+            </select>
+            <span class="field-msg tent-msg" style="font-size:11px"></span>
+            {% else %}{{ t.owner or '—' }}{% endif %}
+          </td>
+          <td class="text-dim">{{ t.project or '—' }}</td>
+          <td class="text-dim" style="text-align:center">{{ t.labor_lines }} · {{ t.gear_lines }}</td>
+          {% if can_tentative %}
+          <td style="text-align:right;white-space:nowrap">
+            <button type="button" class="btn btn-xs btn-primary"
+                    onclick="confirmTentativeShow({{ t.id }}, this, () => location.reload())">Confirm show</button>
+            <form method="post" action="{{ url_for('delete_show', show_id=t.id) }}" style="display:inline"
+                  data-name="{{ t.name }}"
+                  onsubmit="return confirm('Delete the tentative show “' + this.dataset.name + '” and everything on it? This cannot be undone.')">
+              <button class="btn btn-xs btn-danger-ghost">Delete</button>
+            </form>
+          </td>
+          {% endif %}
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endif %}
+
 <div class="form-section">
   <div class="form-section-header">
     <span class="section-icon">◈</span> ALL SHOWS
@@ -185,6 +247,24 @@ async function saveAutoArchiveDays(btn) {
   } finally {
     btn.disabled = false;
   }
+}
+
+async function saveTentativeOwner(sel, id) {
+  const msg = sel.parentElement.querySelector('.tent-msg');
+  if (!sel.value) return;
+  sel.disabled = true;
+  try {
+    const r = await fetch('/shows/' + id + '/tentative/owner', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
+      body: JSON.stringify({user_id: Number(sel.value)}),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (d.success) { sel.dataset.was = sel.value; msg.textContent = '✓'; msg.style.color = 'var(--accent)'; }
+    else { sel.value = sel.dataset.was; msg.textContent = d.error || 'Save failed'; msg.style.color = 'var(--danger)'; }
+  } catch (e) {
+    sel.value = sel.dataset.was; msg.textContent = 'Save failed'; msg.style.color = 'var(--danger)';
+  } finally { sel.disabled = false; }
 }
 
 function confirmArchive(form) {

@@ -526,6 +526,20 @@ CREATE TABLE IF NOT EXISTS shows (
     -- hand on the show page / Settings -> Shows. Cleared by a restore. Left
     -- out of reports, asset demand and the timeline, like is_test.
     is_cancelled INTEGER DEFAULT 0,
+    -- 1 = a TENTATIVE show (3.79.0): a private draft (a long advance / a cost
+    -- estimate, or a show a project isn't sure of yet). Seen only by its
+    -- owner, the members of tentative_project_id and admins; everywhere else
+    -- (board, Home, reports, labor scheduling, asset demand, e-mails, search)
+    -- it does not exist. Confirming it clears the flag. No FKs on the owner /
+    -- project columns (the same as the ALTERs that add them).
+    is_tentative INTEGER DEFAULT 0,
+    tentative_owner_id INTEGER DEFAULT NULL,
+    tentative_project_id INTEGER DEFAULT NULL,
+    -- A FOLLOWER schedule (3.79.0): this show's production schedule is a
+    -- read-only copy of that show's, moved by schedule_follow_offset days,
+    -- re-copied after every save there. NULL = its own schedule.
+    schedule_follows_show_id INTEGER REFERENCES shows(id) ON DELETE SET NULL,
+    schedule_follow_offset INTEGER DEFAULT 0,
     -- When (and by whom) the post-show labor was settled with "Settle Now"
     -- (3.6.0). NULL = not settled yet: no labor snapshot is taken until a
     -- person presses the button, and the Final Invoice bills no labor.
@@ -2341,7 +2355,13 @@ CREATE TABLE IF NOT EXISTS pm_tasks (
     deleted_name TEXT DEFAULT '',
     -- The meeting this task came from = an ACTION ITEM (3.75.0). Its index
     -- is in _apply_column_migrations (an index on a migrated column).
-    meeting_id   INTEGER REFERENCES pm_meetings(id) ON DELETE SET NULL
+    meeting_id   INTEGER REFERENCES pm_meetings(id) ON DELETE SET NULL,
+    -- A DELIVERABLE task (3.78.0): it can't be set Done until a live file
+    -- with a version is attached to it (pm_files.task_id).
+    requires_file INTEGER DEFAULT 0,
+    -- 'task' | 'schedule' | 'advance' (3.79.0): a show task — its show_id's
+    -- Production Schedule / Advance is edited inside the task.
+    kind TEXT DEFAULT 'task'
 );
 CREATE INDEX IF NOT EXISTS idx_pm_tasks_project ON pm_tasks(project_id);
 CREATE INDEX IF NOT EXISTS idx_pm_tasks_assignee ON pm_tasks(assignee_id);
@@ -2497,7 +2517,10 @@ CREATE TABLE IF NOT EXISTS pm_files (
     created_by         INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at         TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     deleted_at         TIMESTAMP,
-    deleted_by         INTEGER REFERENCES users(id) ON DELETE SET NULL
+    deleted_by         INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    -- The task this file was delivered on (3.78.0). Its index is in
+    -- _apply_column_migrations (an index on a migrated column).
+    task_id            INTEGER REFERENCES pm_tasks(id) ON DELETE SET NULL
 );
 CREATE INDEX IF NOT EXISTS idx_pm_files_project ON pm_files(project_id);
 
@@ -2910,6 +2933,23 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".pm_budget_lines ADD COLUMN IF NOT EXISTS estimate_from_worksheet INTEGER DEFAULT 0',
         f"ALTER TABLE \"{app_schema}\".pm_meetings ADD COLUMN IF NOT EXISTS online_info TEXT DEFAULT ''",
         f"ALTER TABLE \"{app_schema}\".pm_meeting_series ADD COLUMN IF NOT EXISTS online_info TEXT DEFAULT ''",
+        # Projects (3.78.0): deliverable tasks — files attached to a task.
+        f'ALTER TABLE "{app_schema}".pm_tasks ADD COLUMN IF NOT EXISTS requires_file INTEGER DEFAULT 0',
+        f'ALTER TABLE "{app_schema}".pm_files ADD COLUMN IF NOT EXISTS task_id INTEGER '
+        f'REFERENCES "{app_schema}".pm_tasks(id) ON DELETE SET NULL',
+        f'CREATE INDEX IF NOT EXISTS idx_pm_files_task ON "{app_schema}".pm_files(task_id)',
+        # Tentative shows, follower schedules, show tasks — 3.79.0
+        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS is_tentative INTEGER DEFAULT 0',
+        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS tentative_owner_id INTEGER DEFAULT NULL',
+        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS tentative_project_id INTEGER DEFAULT NULL',
+        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS schedule_follows_show_id INTEGER '
+        f'REFERENCES "{app_schema}".shows(id) ON DELETE SET NULL',
+        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS schedule_follow_offset INTEGER DEFAULT 0',
+        f'CREATE INDEX IF NOT EXISTS idx_shows_tentative ON "{app_schema}".shows(tentative_owner_id) '
+        f'WHERE is_tentative = 1',
+        f'CREATE INDEX IF NOT EXISTS idx_shows_follows ON "{app_schema}".shows(schedule_follows_show_id) '
+        f'WHERE schedule_follows_show_id IS NOT NULL',
+        f"ALTER TABLE \"{app_schema}\".pm_tasks ADD COLUMN IF NOT EXISTS kind TEXT DEFAULT 'task'",
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_by INTEGER',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_at TIMESTAMP',
         f"ALTER TABLE \"{app_schema}\".shows ADD COLUMN IF NOT EXISTS performance_company TEXT DEFAULT ''",

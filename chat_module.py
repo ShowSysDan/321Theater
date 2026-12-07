@@ -361,6 +361,7 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
                           COALESCE(s.show_date, s.load_in_date) AS d
                      FROM shows s
                     WHERE s.status = 'active'
+                      AND COALESCE(s.is_tentative, 0) = 0
                       AND (%s = '' OR s.name ILIKE %s OR COALESCE(s.venue, '') ILIKE %s)
                     ORDER BY (COALESCE(s.show_date, s.load_in_date) IS NULL),
                              (COALESCE(s.show_date, s.load_in_date) < CURRENT_DATE),
@@ -465,7 +466,10 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
                     return _err('One of those people can no longer receive messages.', 409)
             show = None
             if show_id is not None:
-                show = db.execute('SELECT id, name, status FROM shows WHERE id = %s',
+                # A tentative (draft) show is private to its owner / project:
+                # never tag one in a conversation others read.
+                show = db.execute('SELECT id, name, status FROM shows WHERE id = %s '
+                                  'AND COALESCE(is_tentative, 0) = 0',
                                   (show_id,)).fetchone()
                 if not show or not can_access_show(uid, show_id):
                     return _err('Show not found.', 404)
