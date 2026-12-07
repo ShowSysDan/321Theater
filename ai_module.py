@@ -42,7 +42,8 @@ The rules (keep every one):
   run is created with_labor=1 only for them, and a with_labor run is 404 for
   everyone else); $ and headcounts are never sent to the model; amounts,
   e-mails, phone numbers and known names are scrubbed before the model sees
-  text. A run has a 30-min budget: past it the rest falls back (partial),
+  text. A run has a 30-min budget (45 s per show with notes when more, ≤ 4 h;
+  no show cap since 3.79.3): past it the rest falls back (partial),
   it never fails. Model output is shared by model_hash (labor-free), so the
   same week with / without labor (or the e-mail) runs the model once.
 * Rental $ (3.58.0): every weekly run's facts carry billed in-house gear and
@@ -106,10 +107,11 @@ PROMPT_VERSION = 7          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 
 # guest prompts change.
 GUEST_PROMPT_VERSION = 6
                             # comments; 3.63.0 the guest review prompts
-MAX_SHOWS = 40
 MAX_RANGE_DAYS = 14
 MAX_LIVE_WEEKLY = 3
-_WEEKLY_BUDGET_S = 1800       # one weekly run, all model calls together
+_WEEKLY_BUDGET_S = 1800       # one weekly run, all model calls together (at least)
+_WEEKLY_BUDGET_PER_SHOW_S = 45   # …more for a busy week: no show cap since 3.79.3
+_WEEKLY_BUDGET_MAX_S = 4 * 3600  # never hold an AI slot longer than this
 _REDUCE_RESERVE_S = 90        # kept back from the per-show calls for the reduce
 _GUEST_BUDGET_S = 900         # one guest review, all model calls together
 _GUEST_BATCH = 25             # comments per classify call
@@ -144,12 +146,6 @@ class _Cancelled(Exception):
 
 class _Lost(Exception):
     """This worker no longer owns the job (recovered / cancelled elsewhere)."""
-
-
-class TooManyShows(Exception):
-    def __init__(self, n):
-        super().__init__(n)
-        self.n = n
 
 
 def _log():
@@ -921,7 +917,7 @@ def claim(infer_ok, pull_ok):
                            (_WAIT_STAGE, _tm(), list(KINDS_INFER), _WAIT_STAGE))
                 db.commit()
                 return None
-            # Weekly runs hold a slot for up to 30 min: they may use at most
+            # Weekly runs hold a slot for 30 min or more: they may use at most
             # limit-1 slots, so interactive AI Extract — and a guest review,
             # which is short like one — is never locked out by them.
             wk = db.execute("SELECT COUNT(*) AS n FROM ai_sessions WHERE status='running' "
@@ -1811,11 +1807,10 @@ def fmt_range(a, b):
 
 def build_inputs(db, start, end, with_labor, access=None):
     """(show_ids, facts, digests, counts, input_hash) — pure DB reads; no
-    request needed (the weekly e-mail job calls it too). Raises TooManyShows."""
+    request needed (the weekly e-mail job calls it too). No show cap
+    (3.79.3): a busy week gets a longer budget (`_weekly_budget`)."""
     as_date = _d['as_date']
     picked = weekly_shows(db, start, end, access)
-    if len(picked) > MAX_SHOWS:
-        raise TooManyShows(len(picked))
     ids = [r['id'] for _f, r in picked]
     facts, digests = {}, []
     if not ids:
@@ -2180,7 +2175,25 @@ def _reduce_input(order, shows, facts, counts):
         txt = build(dh, df)
         if len(txt) <= _REDUCE_MAX:
             return txt
-    return txt[:_REDUCE_MAX]
+    # Still too long (a busy range — no show cap since 3.79.3): keep the
+    # shows with the most serious issues whole and drop the rest, saying how
+    # many were left out. Never cut the JSON text itself (that sent the model
+    # half a document).
+    data = json.loads(txt)
+    rank = {'high': 0, 'medium': 1, 'low': 2}
+
+    def weight(it):
+        iss = it.get('issues') or []
+        return (min([rank.get(i.get('severity'), 3) for i in iss] or [4]), -len(iss))
+    keep = sorted(data['shows'], key=weight)
+    while keep:
+        keep.pop()
+        data['counts']['shows_with_notes_not_listed'] = len(data['shows']) - len(keep)
+        out = json.dumps({'counts': data['counts'],
+                          'shows': [it for it in data['shows'] if it in keep]}, ensure_ascii=False)
+        if len(out) <= _REDUCE_MAX:
+            return out
+    return json.dumps({'counts': data['counts'], 'shows': []}, ensure_ascii=False)
 
 
 def _dg_has(dg, what):
@@ -2193,6 +2206,14 @@ def _dg_has(dg, what):
     if what == 'guest':
         return '\n[Guest comments]\n' in u
     return bool(re.search(r'\n\[(?!Guest comments\])[^\]\n]+\]\n', u))
+
+
+def _weekly_budget(digests):
+    """Seconds one weekly run may spend on model calls: 30 min, or 45 s per
+    show with notes when that is more (a busy two-week range), at most 4 h.
+    Past it the remaining shows fall back (partial) as before."""
+    n = sum(1 for dg in digests if dg.get('has_text'))
+    return min(_WEEKLY_BUDGET_MAX_S, max(_WEEKLY_BUDGET_S, _WEEKLY_BUDGET_PER_SHOW_S * n))
 
 
 def _exec_weekly(job, t0):
@@ -2215,8 +2236,10 @@ def _exec_weekly(job, t0):
             _log().info(f"AI_SUMMARY_REUSED job={job['id']} from={src['_id']}")
             return
 
+    run_budget = _weekly_budget(digests)
+
     def left():
-        return _WEEKLY_BUDGET_S - (time.monotonic() - t0)
+        return run_budget - (time.monotonic() - t0)
     shows, calls, partial = {}, 0, 0
     for i, dg in enumerate(digests):
         _progress(job, stage=f'Summarising show {i + 1} of {n}', done=i, total=total)
@@ -2776,11 +2799,7 @@ def _weekly_start_view():
     uid = session.get('user_id')
     db = _d['get_db']()
     try:
-        try:
-            ids, facts, digests, counts, h = build_inputs(db, start, end, wl, _access())
-        except TooManyShows as e:
-            return jsonify({'error': f'Too many shows ({e.n}) — pick a shorter range '
-                                     f'(at most {MAX_SHOWS}).'}), 400
+        ids, facts, digests, counts, h = build_inputs(db, start, end, wl, _access())
         if not ids:
             return jsonify({'error': 'No shows took place in that range.'}), 400
         db.execute("SELECT pg_advisory_xact_lock(hashtext('ai_jobs:weekly'))")
@@ -3173,12 +3192,7 @@ def _weekly_email_work(now):
                              "VALUES (%s, %s, 'preparing') ON CONFLICT (period_end) DO NOTHING "
                              "RETURNING period_end", (end, start)).fetchone()
             if got:
-                try:
-                    ids, facts, digests, counts, h = build_inputs(db, start, end, 0, None)
-                except TooManyShows as e:
-                    ids = None
-                    db.execute("UPDATE ai_weekly_email_log SET status='failed', message=%s "
-                               "WHERE period_end=%s", (f'Too many shows ({e.n}).', end))
+                ids, facts, digests, counts, h = build_inputs(db, start, end, 0, None)
                 if ids == []:
                     db.execute("UPDATE ai_weekly_email_log SET status='skipped', "
                                "message='No shows that week.' WHERE period_end=%s", (end,))
