@@ -115,6 +115,10 @@ rows: `row['col']`, `row[0]`, `.get()`, `dict(row)`). No rewriting happens, so:
   `default=str` (a bare dumps raises and, inside never-raise helpers like
   `log_audit`, the row silently vanishes; this dropped every
   snapshot-bearing EDIT/DELETE audit entry on PG until 2.18.0).
+- Years past 9999 (PG allows them, Python doesn't): db_adapter's SAFE_*
+  casters read such a DATE / TIMESTAMP as None (syslog
+  `DB_DATE_OUT_OF_RANGE`) and app.py `_refuse_big_years` (before_request)
+  400s any write carrying a 5+-digit-year date (3.79.2). Keep both.
 - `DATE` columns can't be compared to `''` or `LIKE`d without a cast
   (`CAST(show_date AS TEXT) ILIKE %s`).
 - Errors: any exception rolls the transaction back before re-raising (PG

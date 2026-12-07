@@ -55,6 +55,34 @@ class DBIntegrityError(Exception):
     Other integrity errors (FK, NOT NULL, CHECK) propagate as psycopg2's own."""
 
 
+# ─── Dates Python can't hold (3.79.2) ─────────────────────────────────────────
+# PostgreSQL stores years up to 294276 (and 'infinity'); Python's date stops at
+# 9999. One such value (a typed "62026" from a date box that allows 6-digit
+# years) made every page that read it 500 ("year 62026 is out of range").
+# Reading it as None keeps the page up (the field just shows empty so a person
+# can retype it); the raw value is logged once per process so it can be found.
+_BAD_DATES_LOGGED = set()
+
+
+def _safe_caster(base, name):
+    def cast(value, cur):
+        try:
+            return base(value, cur)
+        except (ValueError, OverflowError):
+            if value not in _BAD_DATES_LOGGED and len(_BAD_DATES_LOGGED) < 100:
+                _BAD_DATES_LOGGED.add(value)
+                _log.error(f"DB_DATE_OUT_OF_RANGE type={name} value={value[:40]!r} "
+                           f"(read as empty — fix the stored value)")
+            return None
+    return psycopg2.extensions.new_type(base.values, f'SAFE_{name}', cast)
+
+
+for _base, _name in ((psycopg2.extensions.DATE, 'DATE'),
+                     (psycopg2.extensions.PYDATETIME, 'TIMESTAMP'),
+                     (psycopg2.extensions.PYDATETIMETZ, 'TIMESTAMPTZ')):
+    psycopg2.extensions.register_type(_safe_caster(_base, _name))
+
+
 # ─── Query Timing Hook ─────────────────────────────────────────────────────────
 # app.py assigns a callable here (db_adapter.query_timer_hook = fn) that is
 # invoked with (sql, duration_seconds) after every execute()/executemany() —

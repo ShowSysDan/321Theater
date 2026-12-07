@@ -591,6 +591,46 @@ _CSRF_SAFE_METHODS = frozenset(('GET', 'HEAD', 'OPTIONS'))
 _CSRF_EXEMPT_ENDPOINTS = frozenset(('login', 'static'))
 
 
+# A date box in Chromium accepts a 5- or 6-digit year ("62026-12-07");
+# PostgreSQL stores it, Python can't read it back. Refuse such a value on
+# EVERY write (form or JSON, any depth) before a route sees it (3.79.2).
+_BIG_YEAR_RE = re.compile(r'^\s*[+-]?\d{5,}-\d{1,2}-\d{1,2}([ T].*)?$')
+
+
+def _has_big_year(v, depth=0):
+    if isinstance(v, str):
+        return len(v) <= 64 and bool(_BIG_YEAR_RE.match(v))
+    if depth > 6:
+        return False
+    if isinstance(v, dict):
+        return any(_has_big_year(x, depth + 1) for x in v.values())
+    if isinstance(v, (list, tuple)):
+        return any(_has_big_year(x, depth + 1) for x in v)
+    return False
+
+
+@app.before_request
+def _refuse_big_years():
+    if request.method in ('GET', 'HEAD', 'OPTIONS'):
+        return
+    bad = False
+    try:
+        if request.is_json:
+            bad = _has_big_year(request.get_json(silent=True))
+        elif request.form:
+            bad = any(_has_big_year(v) for v in request.form.values())
+    except Exception:
+        bad = False
+    if not bad:
+        return
+    syslog_logger.warning(f"DATE_YEAR_REFUSED endpoint={request.endpoint} "
+                          f"by={session.get('username')}")
+    msg = 'A date has a year with more than four digits. Check the year and try again.'
+    if request.is_json or request.headers.get('X-Requested-With'):
+        return jsonify({'success': False, 'error': msg}), 400
+    return msg, 400
+
+
 @app.before_request
 def _csrf_protect():
     """Block cross-site state-changing requests."""
@@ -1022,7 +1062,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.79.1'
+APP_VERSION = '3.79.2'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
