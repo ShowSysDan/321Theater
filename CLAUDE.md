@@ -1707,6 +1707,71 @@ in full. Module key `projects`, default OFF.
 - **Linking shows (3.53.0)**: `POST …/shows` takes `{show_ids: [...]}` (≤ `LIMITS['link_shows']`, all-or-nothing validation, already-linked skipped; `{show_id}` / `{new}` still work).
 - **Invoice / Quote (3.53.0)** on the Budget tab (`_invoice` in projects_docs_module.py, budget-visibility gated like every budget route): basis estimate / forecast / actual, scope all / tasks / range (task span overlaps the range), show costs only via the injected `_pm_show_figures` (never fork billing; cancelled + test shows never billed). The query string carries only ids / dates / enums; bill-to, number and notes come ONLY from a POST form body and are never stored or logged.
 
+## Tentative shows, show tasks, follower schedules (3.79.0) — keep every gate
+- **Tentative show** = a real `shows` row with `is_tentative = 1`, an owner
+  (`tentative_owner_id`) and, when made in a project,
+  `tentative_project_id`. Visible ONLY to the owner, admins (role admin, not
+  a document viewer) and that project's members
+  (`_tentative_visible` → `projects_module.can_see_project`). `can_access_show`
+  applies it, and `_tentative_guard` (before_request) 404s ANY route with a
+  `show_id` view arg for anyone else — keep both.
+- **Everywhere else it doesn't exist:** every query that lists / counts /
+  schedules / books / mails across shows carries `_SHOW_REAL_SQL` /
+  `_real_show_sql(alias)` / `COALESCE(x.is_tentative, 0) = 0` — wherever a
+  query excludes `is_test` / `is_cancelled` for reporting, demand, the
+  timeline or jobs, it must exclude `is_tentative` too (same list, plus the
+  board, My Shows PM matching, Archived, calendar, public pages, `/api/shows`,
+  Labor Scheduler / Overview / no-labor, approvals + pending count, unit
+  clash checks, find_module `_sources_sql` (per-branch NOT EXISTS) +
+  `_show_rows`, chat show picker / thread tag, guest matching + assign,
+  Spot `plan`, ai_module `weekly_shows`). A NEW cross-show query needs it.
+  Deliberately NOT filtered: Prism's duplicate guard (a draft blocks a
+  doubled import) and admin-only tools (audit log, Who's Online, File
+  Manager, DB snapshots, AI history).
+- No side effects while tentative: `_reset_asset_approval` /
+  `_notify_asset_change` skip it, `_send_pdf_email` / `email_pdf` refuse,
+  `_stage_field_alerts` + `run_field_change_alerts` skip, mentions only
+  notify people who can see it, no arts-group auto-create, approve → 409,
+  piano request → 409, clone / merge refuse it. Gear add / edit skip the
+  COUNT checks on a draft (`skip_counts` / `draft`) — never the pinned-unit
+  clash against real shows.
+- **Confirm** = `_confirm_tentative_show` (routes `/shows/<id>/tentative/confirm`
+  for owner / admin, `pm_show_confirm` for project editors via dep
+  `confirm_show`): `projects_module.on_show_confirmed` FIRST (project row
+  locks before the show), clear flag + owner + project, then
+  `_show_gear_shortages` (clash → 409; shortage → 409 `needs_override` unless
+  override by admin / content admin / asset manager), audit SHOW_CREATE
+  ("confirmed tentative show"; creation logged SHOW_CREATE_TENTATIVE), then
+  `_reset_asset_approval(…, 'show_confirmed')`. Owner reassignment:
+  `/shows/<id>/tentative/owner` (admin, not read-only; Settings → Shows
+  Tentative list). Deleting the owner nulls `tentative_owner_id`; deleting
+  a project nulls `tentative_project_id`; unlinking a draft from its project
+  nulls it too (owner-only again). A draft is linkable only to its own
+  project, or (no project yet) by its owner, which adopts it.
+- **Show tasks:** `pm_tasks.kind` task | schedule | advance (`TASK_KINDS`).
+  The task dialog embeds `/shows/<id>?tab=schedule|advance&embed=1`
+  (`embed` → `html.embed-view` + `<base target="_top">`; CSS hides the
+  chrome in style.css / mobile.css) — THE show page, never a copy. The
+  parent calls the frame's `window.embedFlush()` (app.js) before closing so a
+  debounced save isn't dropped. Phones get a full-screen link instead.
+  Progress = dep `show_progress` (`_pm_show_progress`, counts only) on
+  bundle `shows[].progress`. Routes: `pm_task_set_show` (PUT; linked shows
+  only), `pm_show_link {new, task_id}`, `pm_task_to_show {tentative}`.
+- **Followers:** `shows.schedule_follows_show_id` + `schedule_follow_offset`
+  (days). `_copy_schedule_to_follower` rewrites the follower's non-piano
+  rows (dates shifted, legacy perf rows take the performance date) and its
+  schedule_meta (dark_day keys shifted), then piano sync. It runs after
+  every primary save, history restore and merge (`_sync_schedule_followers`)
+  — any NEW schedule write path must call it. A follower's own schedule save
+  / restore is a 409 (`_follow_refusal`); its page renders the tab view-only
+  (`restricted` widened for that tab only; app.js `_schedRO()` /
+  `window.SCHED_FOLLOWS`). No chains (`_set_schedule_follow`). Detach =
+  `/shows/<id>/schedule-follow/detach` or `pm_task_follower_detach`.
+  Schedule only — advance does not follow (not asked for yet).
+- Colour: `--tentative` (#A78BFA dark / #7C3AED light): orange = show, teal
+  = event, slate = past, purple = draft. `.show-card-tentative` has a dashed
+  edge.
+
 ## Guest Comments browse & delete (guest_comments_module.py, 3.69.0)
 - Settings → Guest Comments → Browse & delete: `_browse_where()` is THE filter (show / how = auto | ai | manual | on_show | unmatched / technical / hidden / import_id incl. `none` = left over / dates / q) for the list (`/browse`), and `/delete-matching` (which deletes only when the same filters still give the SAME set: `expected` count AND `sig` = md5 of the sorted ids, `_SET_SIG` / hashlib — else 409; the page sends the filters behind the list on screen, `B.f`, never the live controls). `/delete` = ids (≤ MAX_IDS); `/reset` = every comment + import history (typed DELETE), venue map kept; import delete takes `{everything: true}` to drop hand-set / hidden ones too. All admin, `_readonly_refusal()` on writes. Delete is permanent (Hide is the soft way). Audit/syslog: counts + filter NAMES only — never comment text or search words. The show page's Manage link (`?show=<id>`) is applied once, on first load.
 

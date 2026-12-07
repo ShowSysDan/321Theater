@@ -587,3 +587,15 @@ html.mobile-view .snav-jump select { flex: 1; min-width: 0; font-size: 16px; }
    the tag takes its own line instead of being clipped by the card. */
 html.mobile-view .oh-group-name-display { flex-wrap: wrap; min-width: 0; max-width: 100%; }
 html.mobile-view .pm-proj-tag { max-width: 100%; }
+
+/* Embedded show tab (3.79.0): no phone chrome either (the task panel opens
+   it full-window on phones, but keep it tidy if one is embedded). */
+html.mobile-view.embed-view .main-content { padding: 0 10px 24px !important; margin-top: 0 !important; }
+html.mobile-view.embed-view body { padding-top: 0 !important; padding-bottom: 0 !important; }
+html.mobile-view.embed-view .app-layout { padding-top: 0; }
+
+/* My Work's "New draft show" (3.79.0): the badge alone + "+ Draft" on phones,
+   so the page title keeps its line. */
+html.mobile-view .phead-cta-draft { flex: 0 0 auto; padding: 0 10px; }
+html.mobile-view .phead-cta-draft .phead-cta-label { font-size: 0; }
+html.mobile-view .phead-cta-draft .phead-cta-label::after { content: "+ Draft"; font-size: 13px; }

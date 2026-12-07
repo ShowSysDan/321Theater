@@ -1022,7 +1022,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.78.0'
+APP_VERSION = '3.79.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -2522,8 +2522,98 @@ def get_accessible_shows(user_id):
 
 
 def can_access_show(user_id, show_id):
+    """May this user open this show? Every ordinary show: yes. A TENTATIVE
+    show (3.79.0): only its owner, the members of its project and admins
+    (_tentative_visible). A show id that doesn't exist answers True so the
+    route's own lookup gives its usual 404."""
     accessible = get_accessible_shows(user_id)
-    return accessible is None or show_id in accessible
+    if accessible is not None and show_id not in accessible:
+        return False
+    try:
+        sid = int(show_id)
+    except (TypeError, ValueError):
+        return True
+    db = get_db()
+    try:
+        row = db.execute(_TENTATIVE_ROW_SQL, (sid,)).fetchone()
+        return _tentative_visible(db, user_id, row)
+    finally:
+        db.close()
+
+
+# ─── Tentative shows (3.79.0) ───────────────────────────────────────────────
+# A tentative show is a real shows row (is_tentative = 1) that is a private
+# DRAFT: a long advance / production cost estimate, or a show a project isn't
+# sure of yet. It has an owner (tentative_owner_id) and, when made in a
+# project, a project (tentative_project_id). Who sees it: the owner, that
+# project's members, app admins. Everywhere else it doesn't exist — every
+# query that lists, counts, schedules, books or mails across shows carries
+# _SHOW_REAL_SQL (alias s) / _real_show_sql(alias). Its labor requests are
+# drafts (never on the Labor Scheduler / Overview / alerts) and its gear books
+# no inventory (asset demand skips it). Confirming it (owner, admin,
+# Settings -> Shows, or a project editor) clears the flag; from then on it is
+# an ordinary show.
+_SHOW_REAL_SQL = 'COALESCE(s.is_tentative, 0) = 0'
+
+
+def _real_show_sql(alias='s'):
+    """The 'not a tentative show' predicate for a shows alias."""
+    return f'COALESCE({alias}.is_tentative, 0) = 0'
+
+
+_TENTATIVE_ROW_SQL = ('SELECT id, COALESCE(is_tentative, 0) AS is_tentative, tentative_owner_id, '
+                      'tentative_project_id FROM shows WHERE id = %s')
+
+
+def _tentative_visible(db, user_id, row):
+    """True when `row` (_TENTATIVE_ROW_SQL) is an ordinary show, missing, or a
+    tentative show this user may see: owner, admin (role admin, not a
+    document viewer), or a member of its project."""
+    if not row or not row['is_tentative']:
+        return True
+    if not user_id:
+        return False
+    if row['tentative_owner_id'] and int(row['tentative_owner_id']) == int(user_id):
+        return True
+    u = db.execute('SELECT role, COALESCE(is_document_viewer, 0) AS viewer FROM users WHERE id = %s',
+                   (user_id,)).fetchone()
+    if u and u['role'] == 'admin' and not u['viewer']:
+        return True
+    if row['tentative_project_id']:
+        try:
+            return projects_module.can_see_project(db, row['tentative_project_id'], user_id)
+        except db_adapter.DatabaseUnavailable:
+            raise
+        except Exception:
+            syslog_logger.exception('TENTATIVE_PROJECT_CHECK_FAILED')
+            return False
+    return False
+
+
+def _is_tentative(db, show_id):
+    r = db.execute('SELECT COALESCE(is_tentative, 0) AS t FROM shows WHERE id = %s',
+                   (show_id,)).fetchone()
+    return bool(r and r['t'])
+
+
+@app.before_request
+def _tentative_guard():
+    """ONE chokepoint for every route with a `show_id` in its URL: a
+    tentative show the caller may not see is a plain 404, exactly like a
+    show that doesn't exist — whatever the route's own checks (many show
+    routes only check the role). Ordinary shows cost one PK read."""
+    va = request.view_args or {}
+    sid = va.get('show_id')
+    if not isinstance(sid, int):
+        return None
+    db = get_db()
+    try:
+        row = db.execute(_TENTATIVE_ROW_SQL, (sid,)).fetchone()
+        if row and row['is_tentative'] and not _tentative_visible(db, session.get('user_id'), row):
+            abort(404)
+    finally:
+        db.close()
+    return None
 
 
 def is_restricted_user(user_id):
@@ -2616,13 +2706,14 @@ def viewer_accessible_shows(user_id):
     db = get_db()
     if not venues:
         rows = db.execute(
-            "SELECT id FROM shows WHERE COALESCE(status, 'active') != 'archived'"
+            "SELECT id FROM shows WHERE COALESCE(status, 'active') != 'archived' "
+            "AND COALESCE(is_tentative, 0) = 0"
         ).fetchall()
     else:
         ph = ','.join(['%s'] * len(venues))
         rows = db.execute(
             f"SELECT id FROM shows WHERE COALESCE(status, 'active') != 'archived' "
-            f"AND venue IN ({ph})", venues
+            f"AND COALESCE(is_tentative, 0) = 0 AND venue IN ({ph})", venues
         ).fetchall()
     db.close()
     return [r['id'] for r in rows]
@@ -3853,6 +3944,9 @@ def _send_pdf_email(show_id, pdf_type, triggered_by, exported_by_id=None, days_b
     # (shared helper so the diagnostics agree on who would receive).
     db = get_db()
     try:
+        if _is_tentative(db, show_id):
+            # A tentative draft (3.79.0) is never mailed to the report list.
+            return False, 'Tentative show — confirm it before e-mailing its PDFs.', 0
         recipients = _pdf_email_recipients(db, show_id, pdf_type)
     finally:
         db.close()
@@ -4100,7 +4194,8 @@ def _plan_scheduled_emails(db, target_date):
         return []
 
     shows = db.execute(
-        "SELECT id, name, show_date FROM shows WHERE status='active'"
+        "SELECT id, name, show_date FROM shows WHERE status='active' "
+        "AND COALESCE(is_tentative, 0) = 0"   # a tentative draft is never e-mailed (3.79.0)
     ).fetchall()
     if not shows:
         return []
@@ -4285,7 +4380,7 @@ def _plan_no_labor_alerts(db, target_date):
     # should behave as if they don't exist for staffing alerts (shows.is_test).
     shows = db.execute(
         "SELECT id, name, venue, show_date FROM shows "
-        "WHERE status='active' AND COALESCE(is_test, 0) = 0"
+        "WHERE status='active' AND COALESCE(is_test, 0) = 0 AND COALESCE(is_tentative, 0) = 0"
     ).fetchall()
     if not shows:
         return []
@@ -4678,7 +4773,7 @@ def auto_archive_past_shows():
     # show with no dates at all is left alone.
     db.execute("""
         UPDATE shows s SET status = 'archived', archived_on = CURRENT_DATE
-        WHERE s.status = 'active'
+        WHERE s.status = 'active' AND COALESCE(s.is_tentative, 0) = 0
           AND NOT EXISTS (SELECT 1 FROM show_performances p
                            WHERE p.show_id = s.id AND p.perf_date IS NULL)
           AND GREATEST((SELECT MAX(p.perf_date) FROM show_performances p
@@ -5163,6 +5258,8 @@ def _stage_field_alerts(db, show_id, data, prev_values, actor_user_id):
     keys = [str(k) for k in data.keys()]
     if not keys:
         return
+    if _is_tentative(db, show_id):
+        return      # a tentative draft (3.79.0) alerts nobody
     placeholders = ','.join('%s' for _ in keys)
     alert_rows = db.execute(
         f"""SELECT field_key, label, alert_departments, alert_contact_ids
@@ -5381,7 +5478,13 @@ def _notify_comment_mentions(db, show_id, body, actor_id, actor_name=None, old_b
             who -= _mention_user_ids(db, old_body)
         if not who:
             return []
-        show = db.execute('SELECT name FROM shows WHERE id=%s', (show_id,)).fetchone()
+        show = db.execute(_TENTATIVE_ROW_SQL.replace('SELECT id,', 'SELECT id, name,'),
+                          (show_id,)).fetchone()
+        if show and show['is_tentative']:
+            # A tentative draft (3.79.0): only people who can open it are told.
+            who = {u for u in who if _tentative_visible(db, u, show)}
+            if not who:
+                return []
         if actor_name is None:
             a = db.execute("SELECT COALESCE(NULLIF(TRIM(display_name), ''), username) AS n "
                            'FROM users WHERE id=%s', (actor_id,)).fetchone()
@@ -5681,6 +5784,7 @@ def run_field_change_alerts():
                  JOIN form_fields f ON f.field_key = s.field_key
             LEFT JOIN shows sh ON sh.id = s.show_id
                 WHERE s.pending_hash IS NOT NULL
+                  AND COALESCE(sh.is_tentative, 0) = 0
                   AND s.pending_updated_at IS NOT NULL
                   AND s.pending_updated_at <= NOW() - %s * INTERVAL '1 minute'""",
             (_FIELD_ALERT_QUIET_MINUTES,)
@@ -7263,7 +7367,7 @@ def _my_pm_show_ids(db, user_id):
     ph = ','.join(['%s'] * len(names))
     rows = db.execute(f"""
         SELECT s.id FROM shows s
-        WHERE s.status = 'active' AND (
+        WHERE s.status = 'active' AND COALESCE(s.is_tentative, 0) = 0 AND (
           EXISTS (SELECT 1 FROM advance_data ad
                   WHERE ad.show_id = s.id AND ad.field_key = 'production_manager'
                     AND LOWER(TRIM(ad.field_value)) IN ({ph}))
@@ -7315,12 +7419,13 @@ def _render_show_board(mine=False, extra=None):
               (SELECT COUNT(*) FROM show_performances WHERE show_id=s.id) as perf_count,
               {_eff_date} as show_date
             FROM shows s LEFT JOIN users u ON s.created_by = u.id
-            WHERE s.status = 'active'
+            WHERE s.status = 'active' AND {_SHOW_REAL_SQL}
             ORDER BY {_eff_date} ASC NULLS LAST
         """).fetchall()
         # Archived shows live on /shows/archived; the board only counts them.
         archived_count = db.execute(
-            "SELECT COUNT(*) AS n FROM shows WHERE status = 'archived'").fetchone()['n']
+            "SELECT COUNT(*) AS n FROM shows WHERE status = 'archived' "
+            "AND COALESCE(is_tentative, 0) = 0").fetchone()['n']
     else:
         if accessible:
             placeholders = ','.join(['%s'] * len(accessible))
@@ -7329,11 +7434,12 @@ def _render_show_board(mine=False, extra=None):
                   (SELECT COUNT(*) FROM show_performances WHERE show_id=s.id) as perf_count,
                   {_eff_date} as show_date
                 FROM shows s LEFT JOIN users u ON s.created_by = u.id
-                WHERE s.status = 'active' AND s.id IN ({placeholders})
+                WHERE s.status = 'active' AND s.id IN ({placeholders}) AND {_SHOW_REAL_SQL}
                 ORDER BY {_eff_date} ASC NULLS LAST
             """, accessible).fetchall()
             archived_count = db.execute(
                 f"SELECT COUNT(*) AS n FROM shows WHERE status = 'archived' "
+                f"AND COALESCE(is_tentative, 0) = 0 "
                 f"AND id IN ({placeholders})", accessible).fetchone()['n']
         else:
             active = []
@@ -7466,6 +7572,29 @@ def _render_show_board(mine=False, extra=None):
         _tag_order = {'Show Day': 0, 'Performance': 1, 'Load-In': 2, 'In Production': 3, 'Load-Out': 4, 'Today': 5}
         today_shows.sort(key=lambda t: (_tag_order.get(t['tags'][0], 9), (t['name'] or '').lower()))
 
+    # My Shows (3.79.0): the TENTATIVE shows this person owns ride along as
+    # violet cards (never on the shared board, never in Happening Today).
+    # A tentative show made in a project also lives on that project's page.
+    tentative_count = 0
+    if mine:
+        trows = db.execute(f"""
+            SELECT s.*, u.display_name as creator,
+              (SELECT COUNT(*) FROM show_performances WHERE show_id=s.id) as perf_count,
+              {_eff_date} as show_date
+            FROM shows s LEFT JOIN users u ON s.created_by = u.id
+            WHERE COALESCE(s.is_tentative, 0) = 1 AND s.tentative_owner_id = %s
+              AND COALESCE(s.status, 'active') = 'active'
+            ORDER BY {_eff_date} ASC NULLS LAST""", (session['user_id'],)).fetchall()
+        tents = _attach_perfs(trows)
+        pnames = projects_module.project_names(
+            db, session['user_id'], [t['tentative_project_id'] for t in tents]) if tents else {}
+        for t in tents:
+            t['is_tentative'] = True
+            t['is_past'] = False
+            t['archives_on_label'] = ''
+            t['tentative_project'] = pnames.get(t['tentative_project_id']) or ''
+        tentative_count = len(tents)
+        active = active + tents
     db.close()
     # `restricted` = view only: hides New Show, which new_show() refuses for
     # read-only accounts (is_restricted itself is always False now).
@@ -7510,6 +7639,7 @@ def _render_show_board(mine=False, extra=None):
                            home_density=home_density,
                            my_shows=mine,
                            archived_count=archived_count,
+                           tentative_count=tentative_count,
                            user=get_current_user(),
                            **{'my_work': False, **(extra or {})})
 
@@ -7692,7 +7822,8 @@ def _timeline_day(db, day, include_test=False, accessible=None):
     prev = day - timedelta(days=1)
     p_iso = prev.isoformat()
     # A cancelled show never happened: not on any day.
-    where, params = ['COALESCE(s.is_cancelled, 0) = 0'], [d_iso, p_iso, p_iso, d_iso, p_iso, d_iso]
+    where, params = (['COALESCE(s.is_cancelled, 0) = 0', 'COALESCE(s.is_tentative, 0) = 0'],
+                     [d_iso, p_iso, p_iso, d_iso, p_iso, d_iso])
     if accessible is not None:
         where.append('s.id = ANY(%s)')
         params.append(list(accessible) or [0])
@@ -7933,7 +8064,7 @@ def archived_shows_page():
     accessible = get_accessible_shows(session['user_id'])
     _eff = """COALESCE(s.show_date,
         (SELECT MIN(perf_date) FROM show_performances WHERE show_id=s.id AND perf_date IS NOT NULL))"""
-    where, params = ["s.status = 'archived'"], []
+    where, params = ["s.status = 'archived'", 'COALESCE(s.is_tentative, 0) = 0'], []
     if accessible is not None:
         if not accessible:
             where.append('FALSE')
@@ -8022,12 +8153,16 @@ def new_show():
         show_date = request.form.get('show_date') or None
         show_time = request.form.get('show_time', '')
         venue     = request.form.get('venue', "Judson's Live")
+        # Tentative (3.79.0): a private draft only its owner (and admins) see.
+        tentative = request.form.get('tentative') == '1'
 
         db = get_db()
         cur = db.execute("""
-            INSERT INTO shows (name, show_date, show_time, venue, created_by)
-            VALUES (%s, %s, %s, %s, %s) RETURNING id
-        """, (name, show_date, show_time, venue, session['user_id']))
+            INSERT INTO shows (name, show_date, show_time, venue, created_by,
+                               is_tentative, tentative_owner_id)
+            VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id
+        """, (name, show_date, show_time, venue, session['user_id'],
+              1 if tentative else 0, session['user_id'] if tentative else None))
         show_id = cur.fetchone()['id']
 
         for key, val in [('show_name', name), ('show_date', show_date or ''),
@@ -8045,14 +8180,18 @@ def new_show():
                 VALUES (%s, %s, %s, 0)
             """, (show_id, show_date, show_time))
 
-        log_audit(db, 'SHOW_CREATE', 'show', show_id, show_id=show_id,
-                  after={'name': name, 'show_date': show_date, 'venue': venue})
+        # A tentative show is logged SHOW_CREATE_TENTATIVE; it gets its
+        # SHOW_CREATE row when it is confirmed (_confirm_tentative_show).
+        log_audit(db, 'SHOW_CREATE_TENTATIVE' if tentative else 'SHOW_CREATE', 'show', show_id,
+                  show_id=show_id, after={'name': name, 'show_date': show_date, 'venue': venue})
         db.commit()
         db.close()
-        syslog_logger.info(f"SHOW_CREATE show_id={show_id} name={name} by={session.get('username')}")
+        syslog_logger.info(f"{'SHOW_CREATE_TENTATIVE' if tentative else 'SHOW_CREATE'} "
+                           f"show_id={show_id} name={name} by={session.get('username')}")
         return redirect(url_for('show_page', show_id=show_id, tab='advance'))
 
-    return render_template('new_show.html', user=get_current_user())
+    return render_template('new_show.html', user=get_current_user(),
+                           tentative_default=request.args.get('tentative') == '1')
 
 
 # ─── Show Page (all tabs) ─────────────────────────────────────────────────────
@@ -8210,7 +8349,33 @@ def show_page(show_id):
 
     db2.close()
 
+    # Tentative (3.79.0) + follower schedule (3.79.0) banners, and the embed
+    # mode a project task's Schedule / Advance panel loads (?embed=1: one
+    # tab, no chrome — the SAME page, so every show-workflow rule applies).
+    db3 = get_db()
+    try:
+        tentative_info = None
+        if show['is_tentative']:
+            o = db3.execute("SELECT COALESCE(NULLIF(display_name, ''), username) AS n FROM users "
+                            "WHERE id = %s", (show['tentative_owner_id'],)).fetchone() \
+                if show['tentative_owner_id'] else None
+            pn = projects_module.project_names(db3, session['user_id'], [show['tentative_project_id']]) \
+                if show['tentative_project_id'] else {}
+            tentative_info = {
+                'owner': o['n'] if o else '',
+                'is_owner': show['tentative_owner_id'] == session['user_id'],
+                'project': pn.get(show['tentative_project_id']) or '',
+                'in_project': bool(show['tentative_project_id']),
+                'can_confirm': _tentative_can_manage(db3, show),
+            }
+        follow_info = _schedule_follow_info(db3, show)
+    finally:
+        db3.close()
+    embed = request.args.get('embed') == '1' and tab in ('advance', 'schedule')
     return render_template('show.html',
+                           tentative_info=tentative_info,
+                           follow_info=follow_info,
+                           embed=embed,
                            pdf_form_status=pdf_form_status,
                            security_signin_enabled=security_signin_enabled,
                            spot_enabled=module_enabled('spot'),
@@ -8274,6 +8439,10 @@ def save_advance(show_id):
             "SELECT field_key FROM form_fields WHERE field_type='arts_group_dropdown'"
         ).fetchall()
     }
+    if _is_tentative(db, show_id):
+        # A tentative draft (3.79.0) never publishes a new company name into
+        # the shared Arts Groups list.
+        arts_group_keys = set()
 
     # Snapshot the *current* values for every key we're about to write — used
     # later to detect changes on alert-enabled fields. Read-before-write keeps
@@ -8983,6 +9152,10 @@ def save_schedule(show_id):
     # One schedule write at a time per show (the piano sync takes the same
     # lock), so two saves can't interleave their row changes.
     db.execute('SELECT 1 FROM shows WHERE id=%s FOR UPDATE', (show_id,))
+    refused = _follow_refusal(db, show_id)
+    if refused:
+        db.rollback(); db.close()
+        return refused
     if isinstance(data.get('meta'), dict) and data['meta']:
         fields, dark_days = _schedule_meta_allowed(db, show_id)
         for key, val in data['meta'].items():
@@ -9032,12 +9205,187 @@ def save_schedule(show_id):
                  else ' rows=unchanged')
     log_audit(db, 'FORM_SAVE', 'form', show_id, show_id=show_id,
               detail='type=schedule' + rows_note)
+    _sync_schedule_followers(db, show_id)
     rev_after = _schedule_rev(db, show_id)[0]
     db.commit()
     db.close()
     syslog_logger.info(f"FORM_SAVE show_id={show_id} type=schedule{rows_note} "
                        f"by={session.get('username')}")
     return jsonify({'success': True, 'rev': rev_after, 'ids': ids_out})
+
+
+# ─── Follower schedules (3.79.0) ────────────────────────────────────────────
+# One production schedule serving two shows that are otherwise the same (a
+# week apart, say). The FOLLOWER (shows.schedule_follows_show_id = primary)
+# holds a read-only copy of the primary's rows and schedule meta, every date
+# moved by shows.schedule_follow_offset days, re-copied server-side after
+# every write to the primary's schedule (save, history restore, merge). Only
+# one editable copy and one direction, so there is nothing to merge. Detach
+# turns the follower into an independent schedule (it keeps the copy).
+# Piano rows are never copied (each show's piano sync owns its own). No
+# chains: a follower can't be a primary and a primary can't follow.
+
+def _shift_iso(d, days):
+    try:
+        return (date.fromisoformat(str(d)[:10]) + timedelta(days=days)).isoformat()
+    except (TypeError, ValueError):
+        return None
+
+
+def _copy_schedule_to_follower(db, primary_id, follower_id, offset):
+    """Replace the follower's schedule (non-piano rows + all schedule meta)
+    with the primary's, moved by `offset` days. Legacy rows (no day_date,
+    tied to a performance) get the performance's date. Caller holds both show
+    locks and commits."""
+    perf_dates = {r['id']: _as_date(r['perf_date']) for r in db.execute(
+        'SELECT id, perf_date FROM show_performances WHERE show_id = %s', (primary_id,)).fetchall()}
+    rows = db.execute(
+        'SELECT day_date, perf_id, sort_order, start_time, end_time, description, notes '
+        'FROM schedule_rows WHERE show_id = %s AND piano_tuning_id IS NULL ORDER BY sort_order, id',
+        (primary_id,)).fetchall()
+    db.execute('DELETE FROM schedule_rows WHERE show_id = %s AND piano_tuning_id IS NULL', (follower_id,))
+    for i, r in enumerate(rows):
+        day = r['day_date']
+        if not day and r['perf_id'] and perf_dates.get(r['perf_id']):
+            day = perf_dates[r['perf_id']].isoformat()
+        new_day = _shift_iso(day, offset) if day else None
+        db.execute(
+            'INSERT INTO schedule_rows (show_id, day_date, perf_id, sort_order, start_time, end_time, '
+            'description, notes) VALUES (%s, %s, NULL, %s, %s, %s, %s, %s)',
+            (follower_id, new_day, i, r['start_time'] or '', r['end_time'] or '',
+             r['description'] or '', r['notes'] or ''))
+    meta = db.execute('SELECT field_key, field_value FROM schedule_meta WHERE show_id = %s',
+                      (primary_id,)).fetchall()
+    db.execute('DELETE FROM schedule_meta WHERE show_id = %s', (follower_id,))
+    for m in meta:
+        key = m['field_key']
+        if key.startswith(DARK_DAY_PREFIX):
+            nd = _shift_iso(key[len(DARK_DAY_PREFIX):], offset)
+            if not nd:
+                continue
+            key = DARK_DAY_PREFIX + nd
+        db.execute('INSERT INTO schedule_meta (show_id, field_key, field_value) VALUES (%s, %s, %s) '
+                   'ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value',
+                   (follower_id, key, m['field_value']))
+    _sync_piano_schedule_rows(db, follower_id)
+    db.execute('UPDATE shows SET updated_at = CURRENT_TIMESTAMP WHERE id = %s', (follower_id,))
+
+
+def _sync_schedule_followers(db, primary_id):
+    """After any write to `primary_id`'s schedule: re-copy it into every show
+    that follows it (each locked in id order). Caller commits."""
+    followers = db.execute(
+        'SELECT id, COALESCE(schedule_follow_offset, 0) AS off FROM shows '
+        'WHERE schedule_follows_show_id = %s ORDER BY id', (primary_id,)).fetchall()
+    for f in followers:
+        db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (f['id'],))
+        _copy_schedule_to_follower(db, primary_id, f['id'], f['off'])
+    if followers:
+        syslog_logger.info(f"SCHEDULE_FOLLOW_SYNC primary={primary_id} followers={len(followers)}")
+
+
+def _follow_refusal(db, show_id):
+    """A (response, 409) when this show's schedule follows another — its
+    schedule is written only by the copy — else None."""
+    r = db.execute('SELECT f.schedule_follows_show_id AS p, s.name FROM shows f '
+                   'LEFT JOIN shows s ON s.id = f.schedule_follows_show_id WHERE f.id = %s',
+                   (show_id,)).fetchone()
+    if r and r['p']:
+        return jsonify({'success': False, 'follows': True,
+                        'error': 'This production schedule follows another show — edit it there, '
+                                 'or Detach it first.'}), 409
+    return None
+
+
+def _show_first_date(db, show_id):
+    r = db.execute(f'SELECT {_SHOW_FIRST_DATE_SQL} AS d FROM shows s WHERE s.id = %s',
+                   (show_id,)).fetchone()
+    return _as_date(r['d']) if r else None
+
+
+def _set_schedule_follow(db, follower_id, primary_id, offset=None):
+    """Make `follower_id` follow `primary_id` (offset None = the gap between
+    their first dates, 0 when either has none) and copy at once. Raises
+    ValueError(message) on a refused link. Caller commits; the follower's
+    previous schedule stays in its version history (a snapshot is taken)."""
+    if follower_id == primary_id:
+        raise ValueError("A show can't follow its own schedule.")
+    for sid in sorted((follower_id, primary_id)):
+        db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (sid,))
+    p = db.execute('SELECT id, schedule_follows_show_id FROM shows WHERE id = %s', (primary_id,)).fetchone()
+    f = db.execute('SELECT id FROM shows WHERE id = %s', (follower_id,)).fetchone()
+    if not p or not f:
+        raise ValueError('Show not found.')
+    if p['schedule_follows_show_id']:
+        raise ValueError('That schedule itself follows another show.')
+    if db.execute('SELECT 1 FROM shows WHERE schedule_follows_show_id = %s LIMIT 1',
+                  (follower_id,)).fetchone():
+        raise ValueError('Other shows follow this one — it can\'t follow another.')
+    if offset is None:
+        a, b = _show_first_date(db, primary_id), _show_first_date(db, follower_id)
+        offset = (b - a).days if a and b else 0
+    try:
+        offset = int(offset)
+    except (TypeError, ValueError):
+        raise ValueError('The gap must be a whole number of days.')
+    if abs(offset) > 3660:
+        raise ValueError('The gap must be within ten years.')
+    db.execute('UPDATE shows SET schedule_follows_show_id = %s, schedule_follow_offset = %s WHERE id = %s',
+               (primary_id, offset, follower_id))
+    _copy_schedule_to_follower(db, primary_id, follower_id, offset)
+    _snapshot_form_history(db, follower_id, 'schedule', _schedule_state_snapshot(db, follower_id),
+                           note=f'Now follows the schedule of show #{primary_id} ({offset:+d} days)')
+    return offset
+
+
+def _clear_schedule_follow(db, follower_id):
+    """Detach: the copy stays, edits are this show's own from now on."""
+    r = db.execute('UPDATE shows SET schedule_follows_show_id = NULL, schedule_follow_offset = 0 '
+                   'WHERE id = %s AND schedule_follows_show_id IS NOT NULL RETURNING id',
+                   (follower_id,)).fetchone()
+    return bool(r)
+
+
+def _schedule_follow_info(db, show):
+    """Banner data for the show page: what this schedule follows and which
+    shows follow it (names only for shows this person may open)."""
+    uid = session.get('user_id')
+    info = {'follows': None, 'followers': []}
+    if show['schedule_follows_show_id']:
+        p = db.execute(_TENTATIVE_ROW_SQL.replace('SELECT id,', 'SELECT id, name,'),
+                       (show['schedule_follows_show_id'],)).fetchone()
+        if p:
+            vis = _tentative_visible(db, uid, p)
+            info['follows'] = {'id': p['id'] if vis else None, 'name': p['name'] if vis else 'another show',
+                               'offset': show['schedule_follow_offset'] or 0}
+    for f in db.execute(_TENTATIVE_ROW_SQL.replace('SELECT id,', 'SELECT id, name, schedule_follow_offset,')
+                        .replace('WHERE id = %s', 'WHERE schedule_follows_show_id = %s ORDER BY id'),
+                        (show['id'],)).fetchall():
+        if _tentative_visible(db, uid, f):
+            info['followers'].append({'id': f['id'], 'name': f['name'],
+                                      'offset': f['schedule_follow_offset'] or 0})
+    return info
+
+
+@app.route('/shows/<int:show_id>/schedule-follow/detach', methods=['POST'])
+@login_required
+def schedule_follow_detach(show_id):
+    """The follower's banner "Detach": anyone who may edit this show."""
+    if not can_access_show(session['user_id'], show_id):
+        return jsonify({'success': False, 'error': 'Access denied.'}), 403
+    if session.get('is_readonly') or session.get('is_restricted'):
+        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    db = get_db()
+    try:
+        db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (show_id,))
+        if not _clear_schedule_follow(db, show_id):
+            return jsonify({'success': False, 'error': 'This schedule is already its own.'}), 409
+        log_audit(db, 'SCHEDULE_FOLLOW_DETACH', 'show', show_id, show_id=show_id)
+        db.commit()
+    finally:
+        db.close()
+    syslog_logger.info(f"SCHEDULE_FOLLOW_DETACH show_id={show_id} by={session.get('username')}")
+    return jsonify({'success': True})
 
 
 @app.route('/shows/<int:show_id>/save/postnotes', methods=['POST'])
@@ -9410,6 +9758,11 @@ def restore_history(show_id, hist_id):
     # Lock first: a save committing between the state check and the write
     # would otherwise be overwritten without the 409.
     db.execute('SELECT 1 FROM shows WHERE id=%s FOR UPDATE', (show_id,))
+    if form_type == 'schedule':
+        refused = _follow_refusal(db, show_id)
+        if refused:
+            db.rollback(); db.close()
+            return refused
 
     # A restore is bound to the state the person previewed (3.32.2): the
     # client sends the latest version id its "what would change" was computed
@@ -9535,6 +9888,8 @@ def restore_history(show_id, hist_id):
     note = (f"Restored the version saved {when.strftime('%m/%d/%Y %H:%M') if when else '?'} "
             f"by {who}")
     _snapshot_form_history(db, show_id, form_type, _current_form_state(db, show_id, form_type), note=note)
+    if form_type == 'schedule':
+        _sync_schedule_followers(db, show_id)
     log_audit(db, 'HISTORY_RESTORE', 'form', hist_id, show_id=show_id,
               detail=f'type={form_type}')
     db.commit()
@@ -11867,6 +12222,13 @@ def email_pdf(show_id, pdf_type):
         # Mails the whole distribution list and cuts a new export version.
         return jsonify({'success': False, 'error': 'Read-only access'}), 403
     get_show_or_404(show_id)
+    _db = get_db()
+    try:
+        if _is_tentative(_db, show_id):
+            return jsonify({'success': False, 'error': 'This is a tentative show — confirm it '
+                            'before e-mailing its PDFs to the distribution list.'}), 409
+    finally:
+        _db.close()
     triggered_by = session.get('username') or session.get('user_display') or 'user'
     exported_by_id = session.get('user_id')
 
@@ -12194,8 +12556,39 @@ def manage_shows():
                EXISTS (SELECT 1 FROM show_performances
                         WHERE show_id=s.id AND perf_date IS NULL) AS has_undated_perf
         FROM shows s LEFT JOIN users u ON s.created_by = u.id
+        WHERE {_SHOW_REAL_SQL}
         ORDER BY {eff_date} DESC NULLS LAST, s.name
     """).fetchall()
+    # Tentative shows (3.79.0): their own list, for admins only (staff reach
+    # this page too, and a tentative show is private to its owner / project).
+    tentative, owner_choices = [], []
+    if session.get('user_role') == 'admin':
+        tentative = [dict(r) for r in db.execute(f"""
+            SELECT s.id, s.name, s.venue, s.tentative_project_id,
+                   COALESCE(NULLIF(o.display_name, ''), o.username) AS owner,
+                   s.tentative_owner_id, {eff_date} AS first_date, s.created_at::date AS created_on,
+                   (SELECT COUNT(*) FROM labor_requests lr WHERE lr.show_id = s.id) AS labor_lines,
+                   (SELECT COUNT(*) FROM show_assets sa WHERE sa.show_id = s.id) AS gear_lines
+              FROM shows s LEFT JOIN users o ON o.id = s.tentative_owner_id
+             WHERE COALESCE(s.is_tentative, 0) = 1
+             ORDER BY s.created_at DESC, s.id DESC""").fetchall()]
+        pnames = {}
+        if tentative:
+            pids = sorted({t['tentative_project_id'] for t in tentative if t['tentative_project_id']})
+            if pids:
+                # An admin sees the project's NAME only when they are a
+                # member; otherwise "a project" (contents stay private).
+                pnames = projects_module.project_names(db, session['user_id'], pids)
+            owner_choices = [dict(r) for r in db.execute(
+                "SELECT id, COALESCE(NULLIF(display_name, ''), username) AS name FROM users "
+                "WHERE COALESCE(is_locked, 0) = 0 AND COALESCE(pending_approval, 0) = 0 "
+                "AND COALESCE(is_document_viewer, 0) = 0 ORDER BY LOWER(COALESCE(NULLIF(display_name, ''), username))"
+            ).fetchall()]
+        for t in tentative:
+            t['first_date'] = t['first_date'].isoformat() if hasattr(t['first_date'], 'isoformat') else t['first_date']
+            t['created_on'] = t['created_on'].isoformat() if hasattr(t['created_on'], 'isoformat') else t['created_on']
+            pid = t['tentative_project_id']
+            t['project'] = (pnames.get(pid) or 'a project') if pid else ''
     db.close()
 
     def _norm(v):
@@ -12227,6 +12620,9 @@ def manage_shows():
                            archived_count=archived_count,
                            auto_archive_days=grace,
                            auto_archive_days_max=AUTO_ARCHIVE_DAYS_MAX,
+                           tentative=tentative, owner_choices=owner_choices,
+                           can_tentative=(session.get('user_role') == 'admin'
+                                          and not session.get('is_readonly')),
                            # Archive / Restore: staff_or_admin_required's
                            # _readonly_guard refuses read-only staff.
                            can_write=(session.get('user_role') == 'admin'
@@ -12453,7 +12849,7 @@ def _clone_source_info(db, show_id):
     """The source show for the clone dialog: dates, performances and how
     much of each optional group there is. None when the show is gone."""
     s = db.execute('SELECT id, name, venue, show_date, show_time, load_in_date, load_out_date '
-                   'FROM shows WHERE id=%s', (show_id,)).fetchone()
+                   'FROM shows WHERE id=%s AND COALESCE(is_tentative, 0) = 0', (show_id,)).fetchone()
     if not s:
         return None
     perfs = db.execute(
@@ -12508,7 +12904,7 @@ def _clone_admin_refusal():
     return None
 
 
-def _clone_shortages(db, windows):
+def _clone_shortages(db, windows, when='on the new dates'):
     """Over-booking of a clone's asset lines on their new dates: ([message],
     {new show_assets id: source line}). `windows` = {(start, end): [line +
     new_sa_id]}. Run before the commit (the clone's own lines are visible to
@@ -12526,14 +12922,14 @@ def _clone_shortages(db, windows):
                 if r['asset_type_id'] not in short:
                     short.add(r['asset_type_id'])
                     shortages.append(f'"{r["type_name"]}" is over-booked by '
-                                     f'{-a["available"]} on the new dates.')
+                                     f'{-a["available"]} {when}.')
             if r['is_system'] or r['is_package']:
                 for sh in _system_component_shortages(
                         db, r['asset_type_id'], r['quantity'] or 1, ws, we,
                         back_out_system_qty=r['quantity'] or 1):
                     short_lines[r['new_sa_id']] = r
                     shortages.append(f'"{r["type_name"]}": component '
-                                     f'"{sh["component_name"]}" is short on the new dates.')
+                                     f'"{sh["component_name"]}" is short {when}.')
     return shortages, short_lines
 
 
@@ -12609,7 +13005,7 @@ def clone_show(show_id):
     db = get_db()
     try:
         src = db.execute('SELECT * FROM shows WHERE id=%s FOR SHARE', (show_id,)).fetchone()
-        if not src:
+        if not src or src['is_tentative']:      # a tentative draft is not cloned (3.79.0)
             db.close()
             return jsonify({'success': False, 'error': 'Show not found.'}), 404
         src = dict(src)
@@ -12893,7 +13289,8 @@ def bulk_archive_shows():
     db = get_db()
     placeholders = ','.join('%s' for _ in ids)
     rows = db.execute(
-        f"SELECT id, name FROM shows WHERE id IN ({placeholders}) AND status='active'",
+        f"SELECT id, name FROM shows WHERE id IN ({placeholders}) AND status='active' "
+        f"AND COALESCE(is_tentative, 0) = 0",
         tuple(ids)
     ).fetchall()
     archived = [r['id'] for r in rows]
@@ -12929,7 +13326,7 @@ def bulk_delete_shows():
     db = get_db()
     placeholders = ','.join('%s' for _ in ids)
     rows = db.execute(
-        f"SELECT id, name FROM shows WHERE id IN ({placeholders})",
+        f"SELECT id, name FROM shows WHERE id IN ({placeholders}) AND COALESCE(is_tentative, 0) = 0",
         tuple(ids)
     ).fetchall()
     deleted_ids = [r['id'] for r in rows]
@@ -13045,6 +13442,150 @@ def delete_show(show_id):
     return redirect(url_for('dashboard'))
 
 
+# ─── Tentative shows: confirm / owner (3.79.0) ──────────────────────────────
+
+def _show_gear_shortages(db, show_id):
+    """Over-booking of a show's own gear lines over their rental dates, as
+    the show is NOW counted (run after a confirm cleared the flag, inside its
+    transaction): ([count shortages], [pinned-unit clashes]). A pinned unit
+    booked elsewhere is never overridable."""
+    rows = db.execute("""
+        SELECT sa.id AS new_sa_id, sa.asset_type_id, sa.quantity, sa.asset_item_id,
+               sa.rental_start, sa.rental_end, at.name AS type_name,
+               COALESCE(at.is_system, 0) AS is_system, COALESCE(at.is_package, 0) AS is_package
+          FROM show_assets sa JOIN asset_types at ON at.id = sa.asset_type_id
+         WHERE sa.show_id = %s ORDER BY sa.id""", (show_id,)).fetchall()
+    if not rows:
+        return [], []
+    win = _show_rental_windows(db, [show_id]).get(show_id, (None, None))
+    windows, clashes = {}, []
+    for r in rows:
+        ws = _as_date(r['rental_start']) or win[0]
+        we = _as_date(r['rental_end']) or win[1]
+        if not ws or not we:
+            continue
+        windows.setdefault((ws.isoformat(), we.isoformat()), []).append(dict(r))
+        if r['asset_item_id']:
+            c = db.execute(f"""
+                SELECT s.name, ai.barcode FROM show_assets sa
+                  JOIN shows s ON s.id = sa.show_id
+                  LEFT JOIN asset_items ai ON ai.id = sa.asset_item_id
+                 WHERE sa.asset_item_id = %s AND sa.show_id <> %s AND {_SHOW_REAL_SQL}
+                   AND sa.rental_end >= %s AND sa.rental_start <= %s LIMIT 1""",
+                (r['asset_item_id'], show_id, ws, we)).fetchone()
+            if c:
+                clashes.append(f'Unit {c["barcode"] or "#" + str(r["asset_item_id"])} '
+                               f'("{r["type_name"]}") is already booked for "{c["name"]}".')
+    shortages, _ = _clone_shortages(db, windows, when='on its dates')
+    return shortages, clashes
+
+
+def _tentative_can_manage(db, show):
+    """Owner (not read-only) or admin (not read-only) may confirm a tentative
+    show from its page. Project editors confirm through the project."""
+    if session.get('is_readonly') or session.get('is_restricted'):
+        return False
+    if session.get('user_role') == 'admin':
+        return True
+    return bool(show['tentative_owner_id'] and show['tentative_owner_id'] == session.get('user_id'))
+
+
+def _confirm_tentative_show(db, show_id, override):
+    """Turn a tentative show into an ordinary one inside the caller's
+    transaction (show row locked here). Returns (ok, payload, status).
+    Gear is checked AFTER the flag clears (its lines now count): a shortage
+    is a 409 `needs_override` unless `override` (asset approvers only); a
+    pinned-unit clash is always a 409. Audit SHOW_CREATE — the moment the show
+    joins the app — then the gear approval runs for real."""
+    # Linked projects' rows are locked FIRST (the module's lock order: the
+    # project row before anything it touches) and their rev moved.
+    projects_module.on_show_confirmed(db, show_id)
+    show = db.execute('SELECT id, name, show_date, venue, COALESCE(is_tentative, 0) AS t '
+                      'FROM shows WHERE id = %s FOR UPDATE', (show_id,)).fetchone()
+    if not show:
+        return False, {'success': False, 'error': 'Show not found.'}, 404
+    if not show['t']:
+        return False, {'success': False, 'error': 'This show is already confirmed.'}, 409
+    db.execute('UPDATE shows SET is_tentative = 0, tentative_owner_id = NULL, '
+               'tentative_project_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = %s', (show_id,))
+    shortages, clashes = _show_gear_shortages(db, show_id)
+    if clashes:
+        return False, {'success': False, 'error': ' '.join(clashes) +
+                       ' Pick another unit on the Assets tab first.'}, 409
+    can_override = bool(session.get('user_role') == 'admin' or session.get('is_content_admin')
+                        or session.get('is_asset_manager'))
+    if shortages and not (override and can_override):
+        return False, {'success': False, 'needs_override': can_override, 'shortages': shortages,
+                       'error': 'Not enough gear on this show\'s dates: ' + ' '.join(shortages)
+                       + ('' if can_override else ' Ask an asset manager to confirm it, or '
+                          'change the gear first.')}, 409
+    sd = _as_date(show['show_date'])
+    log_audit(db, 'SHOW_CREATE', 'show', show_id, show_id=show_id,
+              after={'name': show['name'], 'show_date': sd.isoformat() if sd else None,
+                     'venue': show['venue'] or ''},
+              detail='confirmed tentative show' + (' availability_override=1' if shortages else ''))
+    if db.execute('SELECT 1 FROM show_assets WHERE show_id = %s LIMIT 1', (show_id,)).fetchone():
+        _reset_asset_approval(db, show_id, 'show_confirmed')
+    return True, {'success': True, 'show_id': show_id,
+                  'override': bool(shortages)}, 200
+
+
+@app.route('/shows/<int:show_id>/tentative/confirm', methods=['POST'])
+@login_required
+def confirm_tentative_show(show_id):
+    """Show page / Settings -> Shows "Confirm show": owner or admin."""
+    data = _json_obj()
+    db = get_db()
+    try:
+        show = db.execute(_TENTATIVE_ROW_SQL, (show_id,)).fetchone()
+        if not show:
+            return jsonify({'success': False, 'error': 'Show not found.'}), 404
+        if not _tentative_can_manage(db, show):
+            return jsonify({'success': False, 'error': 'Only the owner or an admin can confirm this show.'}), 403
+        ok, payload, status = _confirm_tentative_show(db, show_id, data.get('override_availability') is True)
+        if not ok:
+            db.rollback()
+            return jsonify(payload), status
+        db.commit()
+    finally:
+        db.close()
+    syslog_logger.info(f"SHOW_CONFIRM show_id={show_id} override={int(payload['override'])} "
+                       f"by={session.get('username')}")
+    return jsonify(payload)
+
+
+@app.route('/shows/<int:show_id>/tentative/owner', methods=['POST'])
+@admin_required
+def tentative_show_owner(show_id):
+    """Settings -> Shows: an admin hands a tentative show to someone else
+    (an approved, unlocked account that isn't a document viewer)."""
+    if session.get('is_readonly'):
+        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    try:
+        uid = int(_json_obj().get('user_id'))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'error': 'Pick a person.'}), 400
+    db = get_db()
+    try:
+        u = db.execute("SELECT id, COALESCE(NULLIF(display_name, ''), username) AS name FROM users "
+                       "WHERE id = %s AND COALESCE(is_locked, 0) = 0 AND COALESCE(pending_approval, 0) = 0 "
+                       "AND COALESCE(is_document_viewer, 0) = 0", (uid,)).fetchone()
+        if not u:
+            return jsonify({'success': False, 'error': "That person can't own a show."}), 400
+        row = db.execute('UPDATE shows SET tentative_owner_id = %s, updated_at = CURRENT_TIMESTAMP '
+                         'WHERE id = %s AND COALESCE(is_tentative, 0) = 1 RETURNING id',
+                         (uid, show_id)).fetchone()
+        if not row:
+            return jsonify({'success': False, 'error': 'Not a tentative show.'}), 404
+        log_audit(db, 'SHOW_TENTATIVE_OWNER', 'show', show_id, show_id=show_id,
+                  detail=f'owner_user_id={uid}')
+        db.commit()
+    finally:
+        db.close()
+    syslog_logger.info(f"SHOW_TENTATIVE_OWNER show_id={show_id} owner={uid} by={session.get('username')}")
+    return jsonify({'success': True, 'owner': u['name']})
+
+
 # ─── Merge Duplicate Shows ────────────────────────────────────────────────────
 #
 # Two entries get created for one event; both have labor/assets attached so
@@ -13074,7 +13615,8 @@ def merge_shows_preview(keeper_id):
     db = get_db()
     keeper = db.execute('SELECT * FROM shows WHERE id=%s', (keeper_id,)).fetchone()
     source = db.execute('SELECT * FROM shows WHERE id=%s', (source_id,)).fetchone()
-    if not keeper or not source:
+    # A tentative draft (3.79.0) is never merged (confirm it first).
+    if not keeper or not source or keeper['is_tentative'] or source['is_tentative']:
         db.close()
         return jsonify({'success': False, 'error': 'Show not found.'}), 404
     keeper, source = dict(keeper), dict(source)
@@ -13129,7 +13671,8 @@ def merge_shows(keeper_id):
     db = get_db()
     keeper = db.execute('SELECT * FROM shows WHERE id=%s', (keeper_id,)).fetchone()
     source = db.execute('SELECT * FROM shows WHERE id=%s', (source_id,)).fetchone()
-    if not keeper or not source:
+    # A tentative draft (3.79.0) is never merged (confirm it first).
+    if not keeper or not source or keeper['is_tentative'] or source['is_tentative']:
         db.close()
         return jsonify({'success': False, 'error': 'Show not found.'}), 404
     keeper, source = dict(keeper), dict(source)
@@ -13174,6 +13717,7 @@ def merge_shows(keeper_id):
         _purge_show(db, source_id)
         # The duplicate's piano tunings moved but its schedule rows didn't.
         _sync_piano_schedule_rows(db, keeper_id)
+        _sync_schedule_followers(db, keeper_id)
         log_audit(db, 'SHOW_MERGE', 'show', keeper_id, show_id=keeper_id,
                   detail=f"absorbed show {source_id} ('{source.get('name')}'); "
                          f"labor={moved.get('labor_requests')}, files={moved.get('show_attachments')}, "
@@ -13206,7 +13750,8 @@ def move_attachment(show_id, aid):
     db = get_db()
     att = db.execute('SELECT id FROM show_attachments WHERE id=%s AND show_id=%s',
                      (aid, show_id)).fetchone()
-    target = db.execute('SELECT name FROM shows WHERE id=%s', (target_id,)).fetchone()
+    target = db.execute('SELECT name FROM shows WHERE id=%s AND COALESCE(is_tentative, 0) = 0',
+                        (target_id,)).fetchone()
     if not att or not target:
         db.close()
         return jsonify({'success': False, 'error': 'File or target show not found.'}), 404
@@ -14356,6 +14901,9 @@ def delete_user(uid):
     # those rows first — keeping the historical record, dropping only the
     # author reference — to mirror the ON DELETE SET NULL behavior elsewhere.
     db.execute('UPDATE shows SET created_by=NULL WHERE created_by=%s', (uid,))
+    # A deleted owner's tentative drafts stay (admins reassign them in
+    # Settings → Shows; a project draft stays with its project).
+    db.execute('UPDATE shows SET tentative_owner_id=NULL WHERE tentative_owner_id=%s', (uid,))
     db.execute('UPDATE shows SET last_saved_by=NULL WHERE last_saved_by=%s', (uid,))
     db.execute('UPDATE export_log SET exported_by=NULL WHERE exported_by=%s', (uid,))
     # Show comments outlive the account (3.25.0): stamp the author's current
@@ -15518,7 +16066,7 @@ def pdf_designer_page():
     db = get_db()
     recent_shows = db.execute(
         "SELECT id, name, show_date FROM shows "
-        "WHERE status != 'archived' "
+        "WHERE status != 'archived' AND COALESCE(is_tentative, 0) = 0 "
         "ORDER BY show_date DESC NULLS LAST, id DESC LIMIT 10"
     ).fetchall()
     db.close()
@@ -16073,7 +16621,8 @@ def api_notifications_mark_all_read():
 def api_shows():
     db = get_db()
     shows = db.execute(
-        "SELECT id, name, show_date, status FROM shows ORDER BY show_date DESC NULLS LAST"
+        "SELECT id, name, show_date, status FROM shows "
+        "WHERE COALESCE(is_tentative, 0) = 0 ORDER BY show_date DESC NULLS LAST"
     ).fetchall()
     db.close()
     return jsonify([_normalize_row_dates(dict(s)) for s in shows])   # ISO show_date
@@ -17256,7 +17805,7 @@ def public_shows():
     db = get_db()
     shows = db.execute("""
         SELECT id, name, show_date, show_time, venue, advance_version, schedule_version
-        FROM shows WHERE status='active'
+        FROM shows WHERE status='active' AND COALESCE(is_tentative, 0) = 0
         ORDER BY show_date ASC NULLS LAST
     """).fetchall()
     db.close()
@@ -17271,7 +17820,7 @@ def public_advance_pdf(show_id):
         WHERE show_id=%s AND export_type='advance'
         ORDER BY exported_at DESC LIMIT 1
     """, (show_id,)).fetchone()
-    show = db.execute("SELECT * FROM shows WHERE id=%s AND status='active'", (show_id,)).fetchone()
+    show = db.execute("SELECT * FROM shows WHERE id=%s AND status='active' AND COALESCE(is_tentative, 0) = 0", (show_id,)).fetchone()
     db.close()
     if not show or not row:
         abort(404)
@@ -17296,7 +17845,7 @@ def public_schedule_pdf(show_id):
         WHERE show_id=%s AND export_type='schedule'
         ORDER BY exported_at DESC LIMIT 1
     """, (show_id,)).fetchone()
-    show = db.execute("SELECT * FROM shows WHERE id=%s AND status='active'", (show_id,)).fetchone()
+    show = db.execute("SELECT * FROM shows WHERE id=%s AND status='active' AND COALESCE(is_tentative, 0) = 0", (show_id,)).fetchone()
     db.close()
     if not show or not row:
         abort(404)
@@ -20355,6 +20904,7 @@ def labor_scheduler_no_labor():
                        ON pf.show_id = s.id
                 {_pm_join_sql('ad')}
                 WHERE COALESCE(s.status, 'active') != 'archived'
+                  AND COALESCE(s.is_tentative, 0) = 0
                   AND lr.show_id IS NULL   -- the join column: lets PG anti-join on idx_labor_requests_show
             """
             params = []
@@ -20407,6 +20957,7 @@ def _labor_active_day(db, now):
         FROM labor_requests lr
         JOIN shows s ON s.id = lr.show_id
         WHERE (COALESCE(s.status, 'active') != 'archived' OR lr.is_scheduled = 1)
+          AND COALESCE(s.is_tentative, 0) = 0
           AND COALESCE(lr.work_date, s.show_date) = %s
         UNION ALL
         SELECT r.in_time, r.out_time
@@ -20491,6 +21042,7 @@ def labor_overview():
         -- Archived shows normally drop off this view, but scheduled labor on a
         -- past show must stay visible so hours worked can still be referenced.
         WHERE (COALESCE(s.status, 'active') != 'archived' OR lr.is_scheduled = 1)
+          AND COALESCE(s.is_tentative, 0) = 0
           AND COALESCE(lr.work_date, s.show_date) BETWEEN %s AND %s
         ORDER BY work_date, s.name, lr.sort_order, lr.id
     """, (week_start.isoformat(), week_end.isoformat())).fetchall()
@@ -20684,6 +21236,7 @@ def api_labor_scheduler_list():
         -- Archived shows normally drop off the scheduler, but scheduled labor on
         -- a past show must stay visible so hours worked can still be referenced.
         WHERE (s.status != 'archived' OR lr.is_scheduled = 1)
+          AND COALESCE(s.is_tentative, 0) = 0
           AND COALESCE(lr.work_date, s.show_date) BETWEEN %s AND %s
     """
     params = [date_from, date_to]
@@ -20744,7 +21297,8 @@ def api_labor_scheduler_list():
                     f"       ad_pm.field_value AS show_pm "
                     f"FROM shows s "
                     f"{_pm_join_sql()} "
-                    f"WHERE s.id IN ({ph}) AND s.status != 'archived'",
+                    f"WHERE s.id IN ({ph}) AND s.status != 'archived' "
+                    f"AND COALESCE(s.is_tentative, 0) = 0",
                     missing
                 ).fetchall()
                 for er in extra_rows:
@@ -21105,6 +21659,7 @@ def api_labor_scheduler_shows_without_labor():
         FROM shows s
         LEFT JOIN labor_requests lr ON lr.show_id = s.id
         WHERE COALESCE(s.status, 'active') != 'archived'
+          AND COALESCE(s.is_tentative, 0) = 0
           AND lr.show_id IS NULL   -- the join column: lets PG anti-join on idx_labor_requests_show
     """
     params = []
@@ -24151,7 +24706,8 @@ def _component_demand_many(db, type_ids, start_date=None, end_date=None):
         FROM show_assets sa
         JOIN shows s ON s.id = sa.show_id
         WHERE sa.asset_type_id = ANY(%s) AND COALESCE(s.is_test, 0) = 0
-          AND COALESCE(s.is_cancelled, 0) = 0{date_filter}
+          AND COALESCE(s.is_cancelled, 0) = 0
+          AND COALESCE(s.is_tentative, 0) = 0{date_filter}
         ORDER BY sa.rental_start, sa.id
     """, [ids] + date_params).fetchall()
     for r in direct:
@@ -24175,7 +24731,8 @@ def _component_demand_many(db, type_ids, start_date=None, end_date=None):
         JOIN asset_types sys ON sys.id = m.system_type_id
         JOIN shows s         ON s.id = sa.show_id
         WHERE m.component_type_id = ANY(%s) AND COALESCE(s.is_test, 0) = 0
-          AND COALESCE(s.is_cancelled, 0) = 0{date_filter}
+          AND COALESCE(s.is_cancelled, 0) = 0
+          AND COALESCE(s.is_tentative, 0) = 0{date_filter}
         ORDER BY sa.rental_start, sa.id, sys.id
     """, [ids] + date_params).fetchall()
     for r in indirect:
@@ -24800,7 +25357,8 @@ def assets_availability_bulk():
     params = []
     # Exclude test/demo shows from the by-show demand summary (mirrors the
     # by_type numbers above, which already skip test shows via _component_demand).
-    where  = ["COALESCE(s.is_test, 0) = 0", "COALESCE(s.is_cancelled, 0) = 0"]
+    where  = ["COALESCE(s.is_test, 0) = 0", "COALESCE(s.is_cancelled, 0) = 0",
+              "COALESCE(s.is_tentative, 0) = 0"]
     if accessible_ids is not None and len(accessible_ids) > 0:
         placeholders = ','.join(['%s'] * len(accessible_ids))
         where.append(f's.id IN ({placeholders})')
@@ -25078,7 +25636,7 @@ def _asset_state_table(db, state):
 
 
 _ASSET_CHANGE_LABELS = {
-    'asset_added': 'gear added', 'asset_edited': 'gear line changed',
+    'show_confirmed': 'tentative show confirmed with gear', 'asset_added': 'gear added', 'asset_edited': 'gear line changed',
     'asset_removed': 'gear removed', 'asset_company_repriced': 'lines re-priced to company rates',
     'asset_price_reset': 'a price was reset', 'asset_visibility_toggled': 'a line was hidden/shown',
     'external_rental_added': 'external rental added',
@@ -25091,8 +25649,8 @@ def _notify_asset_change(db, show_id, row, reason, reapproval):
     """In-app bell notification for asset managers when a show's gear changes
     while it isn't (or stops being) approved. ONE unread item per show, kept
     fresh as edits continue (coalesced), linking to the show's Assets tab.
-    Demo/test shows are skipped; the actor never notifies themself."""
-    if row['is_test']:
+    Demo/test and tentative shows are skipped; the actor never notifies themself."""
+    if row['is_test'] or (row.get('is_tentative') if hasattr(row, 'get') else 0):
         return
     name = row['name'] or f'Show #{show_id}'
     who = session.get('display_name') or session.get('username') or 'Someone'
@@ -25137,11 +25695,15 @@ def _reset_asset_approval(db, show_id, reason, pin_tunings=True):
     _piano_schedule_refresh(db, show_id)
     row = db.execute(
         'SELECT s.assets_approved, s.assets_approval_snapshot, s.assets_approval_lines, '
-        's.assets_approved_at, s.name, s.is_test, '
+        's.assets_approved_at, s.name, s.is_test, COALESCE(s.is_tentative, 0) AS is_tentative, '
         "COALESCE(NULLIF(u.display_name, ''), u.username) AS approver "
         'FROM shows s LEFT JOIN users u ON u.id = s.assets_approved_by WHERE s.id=%s', (show_id,)
     ).fetchone()
     if not row:
+        return
+    if row['is_tentative']:
+        # A tentative show's gear is a draft (3.79.0): no approval, no bell,
+        # no e-mail. Confirming the show runs this again for real.
         return
     stored = row['assets_approval_snapshot']
     if not stored:
@@ -25432,7 +25994,7 @@ def show_asset_add(show_id):
             SELECT sa.id, s.name as show_name, sa.rental_start, sa.rental_end
             FROM show_assets sa
             JOIN shows s ON s.id = sa.show_id
-            WHERE sa.asset_item_id=%s
+            WHERE sa.asset_item_id=%s AND COALESCE(s.is_tentative, 0) = 0
               AND sa.rental_end >= %s AND sa.rental_start <= %s
         """, (asset_item_id, rental_start, rental_end)).fetchone()
         if conflict:
@@ -25487,12 +26049,15 @@ def show_asset_add(show_id):
     # override_availability after its warning + confirm. It skips the count
     # checks only — a pinned unit's double-booking is still refused above.
     override_avail = bool(data.get('override_availability')) and bool(is_price_authority)
+    # A tentative (draft) show books nothing (3.79.0): its gear is never
+    # refused for a shortage here — Confirm show checks it then.
+    skip_counts = override_avail or _is_tentative(db, show_id)
 
     # Server-side availability enforcement. Counts all existing show_assets for
     # this type in the requested date range (the requesting show may have none
     # yet, or may already hold lines from earlier requests this same click-burst
     # fired in parallel) and rejects if this new line would push it negative.
-    pre_avail = (None if override_avail else
+    pre_avail = (None if skip_counts else
                  _get_asset_availability(db, asset_type_id, rental_start, rental_end))
     if pre_avail and not pre_avail.get('unlimited'):
         remaining = pre_avail.get('available')
@@ -25514,7 +26079,7 @@ def show_asset_add(show_id):
     # quantity from that component type's GLOBAL inventory. Reject the add if any
     # component is short for the requested window. (The direct check above is
     # skipped for systems because their own availability is unlimited.)
-    if type_row and (type_row['is_system'] or type_row['is_package']) and not override_avail:
+    if type_row and (type_row['is_system'] or type_row['is_package']) and not skip_counts:
         shortages = _system_component_shortages(db, asset_type_id, quantity, rental_start, rental_end)
         if shortages:
             sys_name = type_row['name'] or f'System #{asset_type_id}'
@@ -25546,7 +26111,7 @@ def show_asset_add(show_id):
     # writers (from different sessions) can both pass it and both insert. After
     # committing, re-read the now-visible state and roll back if we caused an
     # over-allocation.
-    post_avail = (None if override_avail else
+    post_avail = (None if skip_counts else
                   _get_asset_availability(db, asset_type_id, rental_start, rental_end))
     if (post_avail and not post_avail.get('unlimited')
             and post_avail.get('available') is not None
@@ -25572,7 +26137,7 @@ def show_asset_add(show_id):
     # adders each see the other's draw and at least one rolls back. Passing
     # back_out_system_qty=quantity reduces the test to "did a component go
     # negative?" (mirrors the direct-asset guard above).
-    if type_row and (type_row['is_system'] or type_row['is_package']) and not override_avail:
+    if type_row and (type_row['is_system'] or type_row['is_package']) and not skip_counts:
         post_shortages = _system_component_shortages(
             db, asset_type_id, quantity, rental_start, rental_end,
             back_out_system_qty=quantity
@@ -25681,7 +26246,7 @@ def show_asset_edit(show_id, sa_id):
             SELECT sa.id, s.name as show_name, sa.rental_start, sa.rental_end
             FROM show_assets sa
             JOIN shows s ON s.id = sa.show_id
-            WHERE sa.asset_item_id=%s AND sa.id != %s
+            WHERE sa.asset_item_id=%s AND sa.id != %s AND COALESCE(s.is_tentative, 0) = 0
               AND sa.rental_end >= %s AND sa.rental_start <= %s
         """, (existing['asset_item_id'], sa_id, rental_start, rental_end)).fetchone()
         if conflict:
@@ -25699,7 +26264,10 @@ def show_asset_edit(show_id, sa_id):
     # Server-side availability enforcement. _get_asset_availability sums the
     # CURRENT show_assets rows (which include this one) — back out this row's
     # existing quantity so we measure the post-update delta cleanly.
-    pre_avail = _get_asset_availability(db, existing['asset_type_id'], rental_start, rental_end)
+    # A tentative (draft) show books nothing (3.79.0): no count checks.
+    draft = _is_tentative(db, show_id)
+    pre_avail = (None if draft else
+                 _get_asset_availability(db, existing['asset_type_id'], rental_start, rental_end))
     if pre_avail and not pre_avail.get('unlimited'):
         remaining = pre_avail.get('available')
         if remaining is not None:
@@ -25736,7 +26304,7 @@ def show_asset_edit(show_id, sa_id):
         'SELECT is_system, is_package, name FROM asset_types WHERE id=%s',
         (existing['asset_type_id'],)
     ).fetchone()
-    if edit_type and (edit_type['is_system'] or edit_type['is_package']):
+    if edit_type and (edit_type['is_system'] or edit_type['is_package']) and not draft:
         own_overlaps = (
             existing['rental_start'] and existing['rental_end']
             and rental_start and rental_end
@@ -25772,7 +26340,8 @@ def show_asset_edit(show_id, sa_id):
     # Post-commit verification — see show_asset_add for rationale. If a
     # concurrent writer pushed us over after we passed the pre-check, restore
     # the original values and reject.
-    post_avail = _get_asset_availability(db, existing['asset_type_id'], rental_start, rental_end)
+    post_avail = (None if draft else
+                  _get_asset_availability(db, existing['asset_type_id'], rental_start, rental_end))
     if (post_avail and not post_avail.get('unlimited')
             and post_avail.get('available') is not None
             and post_avail['available'] < 0):
@@ -25805,7 +26374,7 @@ def show_asset_edit(show_id, sa_id):
     # Post-commit re-check for System/Package edits (see show_asset_add). The
     # updated line is now visible to _component_demand; back_out_system_qty=new
     # qty reduces the test to "did a component go negative?".
-    if edit_type and (edit_type['is_system'] or edit_type['is_package']):
+    if edit_type and (edit_type['is_system'] or edit_type['is_package']) and not draft:
         post_shortages = _system_component_shortages(
             db, existing['asset_type_id'], quantity, rental_start, rental_end,
             back_out_system_qty=quantity
@@ -26224,6 +26793,7 @@ def asset_approvals():
         FROM shows s
         LEFT JOIN users u ON u.id = s.assets_approved_by
         WHERE COALESCE(s.status, 'active') {status_filter}
+          AND COALESCE(s.is_tentative, 0) = 0
         ORDER BY effective_date NULLS LAST, s.id
     """).fetchall()
     shows = [dict(r) for r in shows]
@@ -26328,6 +26898,7 @@ def asset_approvals_pending_count():
         FROM shows s
         WHERE COALESCE(s.status, 'active') = 'active'
           AND COALESCE(s.assets_approved, 0) = 0
+          AND COALESCE(s.is_tentative, 0) = 0
     """).fetchall()
 
     pending = 0
@@ -26361,10 +26932,15 @@ def asset_approvals_pending_count():
 @asset_manager_required
 def show_assets_approve(show_id):
     db = get_db()
-    row = db.execute('SELECT assets_approved, name FROM shows WHERE id=%s', (show_id,)).fetchone()
+    row = db.execute('SELECT assets_approved, name, COALESCE(is_tentative, 0) AS is_tentative '
+                     'FROM shows WHERE id=%s', (show_id,)).fetchone()
     if not row:
         db.close()
         return jsonify({'error': 'Show not found'}), 404
+    if row['is_tentative']:
+        db.close()
+        return jsonify({'error': 'This is a tentative show: its gear is a draft and '
+                                 'books nothing. Confirm the show first.'}), 409
     snapshot = _compute_asset_snapshot_hash(db, show_id)
     approved_state = _asset_approval_state(db, show_id)
     db.execute("""
@@ -27789,6 +28365,7 @@ def combined_invoice_page():
                     SELECT 1 FROM post_show_notes n
                      WHERE n.show_id = s.id AND n.field_key = %s)) AS labor_settled
         FROM shows s
+        WHERE COALESCE(s.is_tentative, 0) = 0
         ORDER BY {eff_date} DESC NULLS LAST, s.name
     """, (_PSL_INIT_KEY,)).fetchall()
     db.close()
@@ -28122,8 +28699,10 @@ def _piano_pin_unit(db, show_id, type_id, unit_id, near_date=None, reset=True):
 
     def free(ln):
         return not db.execute("""
-            SELECT 1 FROM show_assets WHERE asset_item_id=%s AND id <> %s
-              AND rental_end >= %s AND rental_start <= %s""",
+            SELECT 1 FROM show_assets sa2 JOIN shows s2 ON s2.id = sa2.show_id
+             WHERE sa2.asset_item_id=%s AND sa2.id <> %s
+               AND COALESCE(s2.is_tentative, 0) = 0
+               AND sa2.rental_end >= %s AND sa2.rental_start <= %s""",
             (unit_id, ln['id'], ln['rental_start'], ln['rental_end'])).fetchone()
 
     # The line covering the tuning date first (the reservation that matters),
@@ -28736,10 +29315,16 @@ def show_piano_tuning_create(show_id):
     if not vals.get('requested_date'):
         return jsonify({'error': 'Pick the date the piano needs tuning.'}), 400
     db = get_db()
-    show = db.execute('SELECT name FROM shows WHERE id=%s', (show_id,)).fetchone()
+    show = db.execute('SELECT name, COALESCE(is_tentative, 0) AS is_tentative '
+                      'FROM shows WHERE id=%s', (show_id,)).fetchone()
     if not show:
         db.close()
         return jsonify({'error': 'Show not found'}), 404
+    if show['is_tentative']:
+        # A request bells the piano manager: nothing goes out for a draft.
+        db.close()
+        return jsonify({'error': 'This is a tentative show. Confirm it before '
+                                 'requesting a piano tuning.'}), 409
     if vals.get('piano_asset_type_id') and not vals.get('piano_asset_item_id'):
         # "Any unit" where only one unit can be meant → name it (3.34.0), so
         # the S/N reaches the request, its schedule row and the reservation.
@@ -30227,7 +30812,8 @@ def _readiness_list_ids(db, window, include_test, q):
     asked), last day today or later, first day within `window` days
     (window None = any; undated shows only then). Sorted by first day."""
     today = date.today()
-    where = ["s.status = 'active'", 'COALESCE(s.is_cancelled, 0) = 0']
+    where = ["s.status = 'active'", 'COALESCE(s.is_cancelled, 0) = 0',
+             'COALESCE(s.is_tentative, 0) = 0']
     params = []
     if not include_test:
         where.append('COALESCE(s.is_test, 0) = 0')
@@ -31637,7 +32223,7 @@ def _build_shows_calendar_days(db, accessible, date_from, date_to):
     """
     from datetime import date as _date, timedelta
     params = []
-    where_parts = ["s.status != 'archived'"]
+    where_parts = ["s.status != 'archived'", 'COALESCE(s.is_tentative, 0) = 0']
     if date_from:
         where_parts.append("COALESCE(s.show_date, s.load_in_date, s.load_out_date) >= %s")
         params.append(date_from)
@@ -31916,7 +32502,7 @@ def api_dashboard_reservation_timeline():
         JOIN asset_categories ac ON ac.id = at.category_id
         LEFT JOIN asset_items ai ON ai.id = sa.asset_item_id
         WHERE sa.is_hidden = 0 AND s.status != 'archived'
-          AND COALESCE(s.is_test, 0) = 0
+          AND COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_tentative, 0) = 0
         ORDER BY ac.sort_order, ac.name, at.sort_order, at.name
     """).fetchall()
     db.close()
@@ -32264,6 +32850,7 @@ def _report_shows(db):
         FROM shows s
         LEFT JOIN advance_data ad ON ad.show_id = s.id AND ad.field_key = 'performance_company'
         WHERE COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_cancelled, 0) = 0
+          AND COALESCE(s.is_tentative, 0) = 0
     """).fetchall()
     out = {}
     for r in rows:
@@ -32433,6 +33020,7 @@ def reports_page():
              for r in db.execute(
                  "SELECT id, name, COALESCE(show_date, load_in_date) AS d FROM shows "
                  "WHERE COALESCE(is_test, 0) = 0 AND COALESCE(is_cancelled, 0) = 0 "
+                 "AND COALESCE(is_tentative, 0) = 0 "
                  "ORDER BY d DESC NULLS LAST, id DESC LIMIT 3000").fetchall()]
     adv_sections = []           # [(section label, [{key, label}])] in form order
     for r in _report_adv_fields(db):
@@ -34757,7 +35345,8 @@ def asset_reports_data():
     params = []
     # Test/demo shows are excluded from reporting so a test show's assets never
     # show up as real revenue/inventory usage — see shows.is_test.
-    where = ["COALESCE(s.is_test, 0) = 0", "COALESCE(s.is_cancelled, 0) = 0"]
+    where = ["COALESCE(s.is_test, 0) = 0", "COALESCE(s.is_cancelled, 0) = 0",
+             "COALESCE(s.is_tentative, 0) = 0"]
 
     if company:
         where.append("""
@@ -35002,13 +35591,16 @@ def _pm_can_create_show():
                 and not session.get('is_document_viewer'))
 
 
-def _pm_create_show(db, name, show_date, venue, show_mode, user_id):
+def _pm_create_show(db, name, show_date, venue, show_mode, user_id, tentative=False, project_id=None):
     """Create an ordinary show exactly as new_show does — the shows row, the
     advance_data seeds, one performance when dated — and return its id.
     The audit row is byte-for-byte new_show's (same action, entity, `after`
     keys in the same order, NO detail): the audit log is admin-readable, so
     nothing in it may say where the show was created from. Raises ValueError
-    on a bad argument. Caller commits (and writes new_show's syslog line)."""
+    on a bad argument. Caller commits (and writes new_show's syslog line).
+    `tentative` (3.79.0): a draft that lives in `project_id` — seen by the
+    project's members, owned by `user_id`; audited SHOW_CREATE_TENTATIVE (its
+    SHOW_CREATE comes with the confirm), exactly as new_show does."""
     name = (name or '').strip()
     if not name:
         raise ValueError('name')
@@ -35024,9 +35616,12 @@ def _pm_create_show(db, name, show_date, venue, show_mode, user_id):
     venue = (venue or '').strip()
     show_time = ''                      # no time is asked for: set on the show
     show_id = db.execute("""
-        INSERT INTO shows (name, show_date, show_time, venue, show_mode, created_by)
-        VALUES (%s, %s, %s, %s, %s, %s) RETURNING id
-    """, (name, show_date, show_time, venue, show_mode, user_id)).fetchone()['id']
+        INSERT INTO shows (name, show_date, show_time, venue, show_mode, created_by,
+                           is_tentative, tentative_owner_id, tentative_project_id)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
+    """, (name, show_date, show_time, venue, show_mode, user_id,
+          1 if tentative else 0, user_id if tentative else None,
+          project_id if tentative else None)).fetchone()['id']
 
     for key, val in [('show_name', name), ('show_date', show_date or ''),
                      ('show_time', show_time), ('venue', venue)]:
@@ -35043,8 +35638,8 @@ def _pm_create_show(db, name, show_date, venue, show_mode, user_id):
             VALUES (%s, %s, %s, 0)
         """, (show_id, show_date, show_time))
 
-    log_audit(db, 'SHOW_CREATE', 'show', show_id, show_id=show_id,
-              after={'name': name, 'show_date': show_date, 'venue': venue})
+    log_audit(db, 'SHOW_CREATE_TENTATIVE' if tentative else 'SHOW_CREATE', 'show', show_id,
+              show_id=show_id, after={'name': name, 'show_date': show_date, 'venue': venue})
     return show_id
 
 
@@ -35072,7 +35667,8 @@ def _pm_show_bars(db, show_ids):
     out = []
     for r in db.execute("""
         SELECT id, name, venue, show_mode, status, show_date, load_in_date,
-               load_out_date, prism_status, is_test
+               load_out_date, prism_status, is_test, COALESCE(is_tentative, 0) AS is_tentative,
+               schedule_follows_show_id, COALESCE(schedule_follow_offset, 0) AS follow_offset
           FROM shows WHERE id = ANY(%s)
     """, (ids,)).fetchall():
         pd = perfs.get(r['id'], [])
@@ -35089,9 +35685,68 @@ def _pm_show_bars(db, show_ids):
             'perf_dates': [d.isoformat() for d in pd],
             'is_past': bool(last and last < today and r['id'] not in undated),
             'prism_status': r['prism_status'], 'is_test': bool(r['is_test']),
+            'is_tentative': bool(r['is_tentative']),
+            'follows': r['schedule_follows_show_id'], 'follow_offset': r['follow_offset'],
         })
     out.sort(key=lambda s: (s['start'] is None, s['start'] or '', s['id']))
     return out
+
+
+def _pm_show_progress(db, show_ids):
+    """{show_id: {schedule: {days, rows, last_at, last_by}, advance:
+    {answered, total}}} for a show task's progress line (3.79.0). Counts only
+    — never a value. Rows = non-piano rows with any text; days = their
+    distinct dates; last = the show's last schedule version (form_history).
+    Advance = fields of the form (not notes / piano / pdf / upload types)
+    with a real answer ('', '-', '[]', 'false' are unanswered)."""
+    ids = _pm_int_ids(show_ids)
+    if not ids:
+        return {}
+    out = {sid: {'schedule': {'days': 0, 'rows': 0, 'last_at': None, 'last_by': ''},
+                 'advance': {'answered': 0, 'total': 0}} for sid in ids}
+    for r in db.execute("""
+        SELECT show_id, COUNT(*) AS n, COUNT(DISTINCT day_date) AS d FROM schedule_rows
+         WHERE show_id = ANY(%s) AND piano_tuning_id IS NULL
+           AND (TRIM(COALESCE(description, '')) <> '' OR TRIM(COALESCE(start_time, '')) <> '')
+         GROUP BY show_id""", (ids,)).fetchall():
+        out[r['show_id']]['schedule'].update(rows=r['n'], days=r['d'])
+    for r in db.execute("""
+        SELECT DISTINCT ON (fh.show_id) fh.show_id, fh.saved_at::timestamptz AS at,
+               COALESCE(NULLIF(u.display_name, ''), u.username, '') AS who
+          FROM form_history fh LEFT JOIN users u ON u.id = fh.saved_by
+         WHERE fh.show_id = ANY(%s) AND fh.form_type = 'schedule'
+         ORDER BY fh.show_id, fh.id DESC""", (ids,)).fetchall():
+        out[r['show_id']]['schedule'].update(last_at=_ts_out(r['at']), last_by=r['who'])
+    skip = list(_RPT_ADV_SKIP_TYPES)
+    total = db.execute('SELECT COUNT(*) AS n FROM form_fields WHERE field_type <> ALL(%s)',
+                       (skip,)).fetchone()['n']
+    for sid in ids:
+        out[sid]['advance']['total'] = total
+    for r in db.execute("""
+        SELECT ad.show_id, COUNT(*) AS n FROM advance_data ad
+          JOIN form_fields ff ON ff.field_key = ad.field_key
+         WHERE ad.show_id = ANY(%s) AND ff.field_type <> ALL(%s)
+           AND TRIM(COALESCE(ad.field_value, '')) NOT IN ('', '-', '[]', 'false')
+         GROUP BY ad.show_id""", (ids, skip)).fetchall():
+        out[r['show_id']]['advance']['answered'] = r['n']
+    return out
+
+
+def _pm_confirm_show(db, show_id, override):
+    """A project editor's Confirm show (the module locked the project row
+    first): the app's own confirm. (ok, payload, status)."""
+    if session.get('is_readonly') or session.get('is_restricted'):
+        return False, {'success': False, 'error': 'Read-only access.'}, 403
+    return _confirm_tentative_show(db, show_id, bool(override))
+
+
+def _pm_set_follow(db, follower_id, primary_id, offset=None):
+    return _set_schedule_follow(db, follower_id, primary_id, offset)
+
+
+def _pm_clear_follow(db, show_id):
+    db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (show_id,))
+    return _clear_schedule_follow(db, show_id)
 
 
 def _pm_show_figures(db, show_ids):
@@ -35605,6 +36260,10 @@ projects_module.register(
     can_create_show=_pm_can_create_show,
     show_bars=_pm_show_bars,
     show_figures=_pm_show_figures,
+    show_progress=_pm_show_progress,
+    confirm_show=_pm_confirm_show,
+    set_schedule_follow=_pm_set_follow,
+    clear_schedule_follow=_pm_clear_follow,
     crew_bucket=_pm_crew_bucket,
     crew_bucket_candidates=_pm_crew_bucket_candidates,
     crew_bucket_create=_pm_crew_bucket_create,

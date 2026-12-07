@@ -299,6 +299,21 @@
     }
     return PM.fmtDate(a || b);
   }
+  // A show task's progress line (3.79.0): counts only, from the bundle.
+  PM.showProgressText = function (s, kind) {
+    const p = s && s.progress;
+    if (!p) return '';
+    if (kind === 'advance') {
+      const a = p.advance || {};
+      return 'Advance: ' + (a.answered || 0) + ' of ' + (a.total || 0) + ' answered';
+    }
+    const sc = p.schedule || {};
+    if (!sc.rows) return 'Schedule: no rows yet';
+    let txt = 'Schedule: ' + plural(sc.days || 0, 'day') + ', ' + plural(sc.rows, 'row');
+    if (sc.last_at) txt += ', last edited ' + fmtWhen(sc.last_at) + (sc.last_by ? ' by ' + sc.last_by : '');
+    return txt;
+  };
+
   // A server timestamp → "Nov 14, 3:05 PM" in the browser's zone.
   function fmtWhen(ts) {
     const d = typeof parseServerTime === 'function' ? parseServerTime(ts) : null;
@@ -948,6 +963,7 @@
       // the flag falls back to edit.
       PM.can = {edit: !!s.me.can_edit, manage: !!s.me.can_manage, comment: !!s.me.can_comment,
                 budget: !!s.me.can_budget, createShow: !!s.me.can_create_show,
+                confirmShow: !!s.me.can_confirm_show,
                 note: s.me.can_note != null ? !!s.me.can_note : !!s.me.can_edit};
       // me.ai (Settings → AI on) and me.support ride along on PM.me as sent.
       if (!Array.isArray(s.meetings)) s.meetings = [];
@@ -2306,7 +2322,7 @@
         group_name: t.group_name || '', start_date: t.start_date || null, due_date: t.due_date || null,
         is_milestone: !!t.is_milestone, milestone_date: t.milestone_date || null,
         contact_id: t.contact_id == null ? null : +t.contact_id,
-        requires_file: !!t.requires_file,
+        requires_file: !!t.requires_file, kind: t.kind || 'task',
         depends_on: (t.depends_on || []).slice().sort((a, b) => a - b)});
       let B = snap(task || opts.defaults || {});       // what the SERVER holds (the baseline)
       // A new task made from a meeting keeps its meeting id (not a field the
@@ -2337,6 +2353,11 @@
       const milestone = h('input', {type: 'checkbox', disabled: ro});
       // A deliverable (3.78.0): Done needs a file on the task (server-checked).
       const needsFile = h('input', {type: 'checkbox', disabled: ro});
+      // What the task is (3.79.0): a plain task, or the show's production
+      // schedule / advance (its show's own editor opens inside the task).
+      const kindSel = select([{value: 'task', label: 'Task'}, {value: 'schedule', label: 'Production schedule (a show’s schedule)'},
+                              {value: 'advance', label: 'Advance (a show’s advance)'}], B.kind, {disabled: ro});
+      kindSel.addEventListener('change', () => drawShow());
       // Key date: a point INSIDE the task's span, drawn as a ◆ on its bar
       // (milestone_date). Not the same as "Milestone", where the whole task
       // IS one day — then there is no span to mark and the input is off.
@@ -2382,6 +2403,7 @@
                          set: v => { keyDate.value = v || ''; syncKeyDate(); }, el: keyDate},
         contact_id:   {get: () => intOrNull(contact.value),  set: v => { contact.value = v == null ? '' : String(v); }, el: contact},
         requires_file: {get: () => needsFile.checked,        set: v => { needsFile.checked = !!v; }, el: needsFile},
+        kind:         {get: () => kindSel.value,             set: v => { kindSel.value = v || 'task'; }, el: kindSel},
         depends_on:   {get: () => deps.slice().sort((a, b) => a - b), set: v => { deps = v.slice(); drawDeps(); }, el: depBox},
       };
       const same = (a, b) => Array.isArray(a) ? a.join(',') === (b || []).join(',') : a === b;
@@ -2495,28 +2517,173 @@
         }
       }
 
-      // The linked show / "Make a show from this"
-      const showRow = h('div', {class: 'pm-field-row'});
+      // The linked show (3.79.0: a show task's panel). Re-drawn on every
+      // 'state' unless the person is using one of its controls; the embedded
+      // editor lives in its own box, rebuilt only when the show / kind change.
+      const showRow = h('div', {class: 'pm-show-panel'});
+      const embedBox = h('div', {class: 'pm-show-embed-box'});
+      let embedSig = null;
+      const TASK_KINDS = {task: 'Task', schedule: 'Production schedule', advance: 'Advance'};
+      const phoneish = () => document.documentElement.classList.contains('mobile-view') ||
+                             (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
+      function embedUrl(sid, kind) {
+        return '/shows/' + sid + '?tab=' + (kind === 'advance' ? 'advance' : 'schedule') + '&embed=1';
+      }
+      function drawEmbed(t, s, kind) {
+        const want = (t && s && (kind === 'schedule' || kind === 'advance')) ? s.id + '|' + kind : '';
+        if (want === embedSig) return;
+        embedSig = want;
+        clear(embedBox);
+        embedBox.hidden = !want;
+        if (!want) return;
+        const what = kind === 'advance' ? 'advance' : 'production schedule';
+        const url = embedUrl(s.id, kind);
+        if (phoneish()) {
+          embedBox.appendChild(h('a', {class: 'btn btn-sm btn-primary no-prefetch', href: url, target: '_blank', rel: 'noopener',
+                                      text: 'Open the ' + what + ' ↗'}));
+          embedBox.appendChild(h('p', {class: 'pm-note', text: 'Opens full screen. It saves as you type — close it to come back here.'}));
+          return;
+        }
+        const frame = h('iframe', {class: 'pm-show-embed', src: url, loading: 'lazy',
+                                   title: (kind === 'advance' ? 'Advance' : 'Production schedule') + ' of ' + s.name});
+        embedBox.append(
+          h('div', {class: 'pm-show-embed-head'},
+            h('span', {class: 'pm-section-label', text: kind === 'advance' ? 'Advance' : 'Production schedule'}),
+            h('span', {class: 'pm-note', text: 'The show’s own editor — it saves as you type and is the same on the show page.'}),
+            h('a', {class: 'btn btn-xs btn-ghost no-prefetch', href: '/shows/' + s.id + '?tab=' + (kind === 'advance' ? 'advance' : 'schedule'),
+                    target: '_blank', rel: 'noopener', text: 'Open on the show page ↗'})),
+          frame);
+      }
+      // A debounced save inside the frame is flushed before the dialog goes.
+      function flushEmbed() {
+        const f = embedBox.querySelector('iframe');
+        try {
+          const w = f && f.contentWindow;
+          if (w && typeof w.embedHasUnsaved === 'function' && w.embedHasUnsaved()) return w.embedFlush();
+        } catch (e) { /* not loaded yet */ }
+        return Promise.resolve(true);
+      }
+      function setTaskShow(sid, btn) {
+        return busy(btn, PM.api('PUT', '/tasks/' + id + '/show', {show_id: sid})).then(resp => {
+          const mine = (resp.tasks || []).find(x => x.id === id);
+          if (mine) baseStamp = mine.updated_at;
+          PM.applyWrite(resp);
+          return PM.reload();
+        }).catch(say);
+      }
+      const confirmShow = (sh, btn) => PM.confirmShow(sh, btn);
       function drawShow() {
+        if (showRow.contains(document.activeElement)) return;     // someone is using it
         clear(showRow);
         const t = isNew ? null : PM.taskById(id);
-        if (!t) return;
+        const kind = kindSel.value;
+        if (!t) { drawEmbed(null, null, kind); return; }
+        const linked = PM.state.shows || [];
+        const s = t.show_id ? linked.find(x => x.id === t.show_id) : null;
+        const head = h('div', {class: 'pm-field-row'});
+        showRow.appendChild(head);
         if (t.show_id) {
-          const s = PM.state.shows.find(x => x.id === t.show_id);
-          showRow.appendChild(h('span', {class: 'pm-section-label', text: 'Show'}));
-          showRow.appendChild(s
+          head.appendChild(h('span', {class: 'pm-section-label', text: 'Show'}));
+          head.appendChild(s
             ? h('a', {class: 'pm-chip', href: '/shows/' + s.id, target: '_blank', rel: 'noopener', title: 'Open show (new tab)'},
                 h('span', {text: 'Open show: ' + s.name}), h('span', {'aria-hidden': 'true', text: '↗'}))
             : h('span', {class: 'pm-chip'}, h('span', {text: 'Linked to a show you can’t open'})));
-        } else if (editable && PM.can.createShow) {
-          showRow.appendChild(h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Make a show from this…', onclick: () => {
+          if (s && s.is_tentative) {
+            head.appendChild(h('span', {class: 'pm-badge pm-badge-tentative', title: 'A private draft: only this project’s members and admins see it',
+                                        text: 'TENTATIVE'}));
+            if (editable && PM.can.confirmShow) {
+              head.appendChild(h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Confirm show…',
+                                            onclick: e => confirmShow(s, e.currentTarget)}));
+            }
+          }
+          if (s && (kind === 'schedule' || kind === 'advance')) {
+            showRow.appendChild(h('p', {class: 'pm-note pm-show-progress', text: PM.showProgressText(s, kind)}));
+          }
+          if (s && s.follows) {
+            const p = linked.find(x => x.id === s.follows);
+            showRow.appendChild(h('p', {class: 'pm-note', text: 'Its schedule follows ' + (p ? p.name : 'another show') +
+              ' (' + (s.follow_offset >= 0 ? '+' : '') + s.follow_offset + ' days) — read-only there.'}));
+          }
+          if (editable) {
+            const others = linked.filter(x => x.id !== t.show_id);
+            head.appendChild(h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Unlink from task',
+              title: 'The show stays linked to the project; only this task stops pointing at it',
+              onclick: e => setTaskShow(null, e.currentTarget)}));
+            if (others.length) {
+              const pick = select([{value: '', label: 'Use another project show…'}].concat(others.map(x => ({value: x.id, label: x.name}))), '',
+                                  {'aria-label': 'Point this task at another linked show'});
+              pick.style.width = 'auto';
+              pick.addEventListener('change', () => { if (pick.value) setTaskShow(+pick.value, pick); });
+              head.appendChild(pick);
+            }
+          }
+          // Followers: one schedule, several shows (schedule tasks only).
+          if (s && kind === 'schedule' && t.kind === 'schedule') {
+            const fol = linked.filter(x => x.follows === s.id);
+            const box = h('div', {class: 'pm-followers'},
+              h('span', {class: 'pm-section-label', text: 'Shows that copy this schedule'}));
+            fol.forEach(f => {
+              box.appendChild(h('div', {class: 'pm-follower'},
+                h('span', {text: f.name + ' (' + (f.follow_offset >= 0 ? '+' : '') + f.follow_offset + ' days)'}),
+                editable ? h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Detach',
+                  title: 'Keep its copy, edit it on its own from now on',
+                  onclick: e => {
+                    const btn = e.currentTarget;
+                    PM.confirm('Detach ' + f.name + '? It keeps the rows it has now and stops following this schedule.', 'Detach')
+                      .then(ok => ok && busy(btn, PM.api('DELETE', '/tasks/' + id + '/followers/' + f.id))
+                        .then(resp => { PM.applyWrite(resp); return PM.reload(); }).catch(say));
+                  }}) : null));
+            });
+            if (!fol.length) box.appendChild(h('span', {class: 'pm-note', text: 'None. A show a week later with the same schedule can follow this one.'}));
+            const cand = linked.filter(x => x.id !== s.id && !x.follows && !linked.some(y => y.follows === x.id) && !s.follows);
+            if (editable && cand.length) {
+              const pick = select([{value: '', label: 'Add a show…'}].concat(cand.map(x => ({value: x.id, label: x.name}))), '',
+                                  {'aria-label': 'A linked show that should copy this schedule'});
+              pick.style.width = 'auto';
+              const gap = h('input', {type: 'number', class: 'field-input', step: 1, min: -3660, max: 3660, placeholder: 'auto',
+                                      style: 'width:90px', 'aria-label': 'Gap in days (blank = between their first dates)'});
+              const add = h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Follow', onclick: () => {
+                if (!pick.value) { PM.toast('Pick a show.', true); return; }
+                const name = (cand.find(x => x.id === +pick.value) || {}).name || 'that show';
+                PM.confirm('Replace the schedule of ' + name + ' with a shifted copy of this one? Its current schedule stays in its history. ' +
+                           'From then on it is read-only there and follows every change made here.', 'Follow').then(ok => {
+                  if (!ok) return;
+                  const body = {show_id: +pick.value};
+                  if (gap.value !== '') body.offset = +gap.value;
+                  busy(add, PM.api('POST', '/tasks/' + id + '/followers', body))
+                    .then(resp => { PM.applyWrite(resp); PM.toast('✓ ' + name + ' now follows this schedule (' + (resp.offset >= 0 ? '+' : '') + resp.offset + ' days)'); return PM.reload(); })
+                    .catch(say);
+                });
+              }});
+              box.appendChild(h('div', {class: 'pm-field-row'}, pick, h('label', {class: 'pm-note'}, 'Gap (days) ', gap), add));
+            }
+            showRow.appendChild(box);
+          }
+        } else if (editable) {
+          const linkable = linked;
+          if (kind !== 'task' && linkable.length) {
+            const pick = select([{value: '', label: 'Use a show linked to this project…'}].concat(linkable.map(x =>
+              ({value: x.id, label: x.name + (x.is_tentative ? ' (tentative)' : '')}))), '',
+              {'aria-label': 'Point this task at a linked show'});
+            pick.style.width = 'auto';
+            pick.addEventListener('change', () => { if (pick.value) setTaskShow(+pick.value, pick); });
+            head.appendChild(pick);
+          }
+          if (PM.can.createShow) {
             const cur = PM.taskById(id) || t;
-            // A milestone IS the day; otherwise the show starts when the work does.
-            PM.newShow({task_id: id, name: cur.title,
+            const dflt = () => ({task_id: id, name: cur.title,
                         show_date: cur.is_milestone ? (cur.due_date || cur.start_date) : (cur.start_date || cur.due_date),
                         onDone: resp => { const mine = (resp.tasks || []).find(x => x.id === id); if (mine) baseStamp = mine.updated_at; }});
-          }}));
+            if (kind !== 'task') {
+              head.appendChild(h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Start a draft show…',
+                title: 'A tentative show: private to this project until someone confirms it',
+                onclick: () => PM.newShow(Object.assign(dflt(), {tentative: true}))}));
+            }
+            head.appendChild(h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Make a show from this…',
+                                          onclick: () => PM.newShow(dflt())}));
+          }
         }
+        drawEmbed(t, s, t.kind === kind ? kind : 'task');
       }
 
       // The meeting this task is an action item of (a link, when the
@@ -2544,6 +2711,7 @@
 
       d.body.append(banners,
         field('Title', title, {required: editable}),
+        field('What it is', kindSel),
         field('Description', desc),
         h('div', {class: 'form-row cols-2'}, field('Status', status), field('Priority', priority)),
         h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Assigned to'}), assignee.el),
@@ -2557,7 +2725,7 @@
         h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Deliverable'}),
           h('label', {class: 'pm-check', style: 'min-height:38px'}, needsFile,
             'Needs a file — it can’t be marked Done until a file is uploaded to this task')),
-        showRow, meetingRow);
+        showRow, embedBox, meetingRow);
       if (!isNew && typeof PM.taskFilesPanel === 'function') {
         filesPanel = PM.taskFilesPanel({taskId: id});
         d.body.appendChild(filesPanel.el);
@@ -2611,6 +2779,11 @@
       // Closing (×, Esc, backdrop, Cancel): a comment typed but not posted
       // is never dropped silently — and neither are unsaved field changes.
       function askClose() {
+        // An edit typed into the embedded schedule / advance is saved first.
+        return flushEmbed().then(ok => ok ? askClose2()
+          : PM.confirm('An edit in the show’s editor couldn’t be saved yet. Close anyway?', 'Close'));
+      }
+      function askClose2() {
         const draft = !!(thread && thread.hasDraft());
         const dirtyFields = (editable || ownStatus) && !deleted && Object.keys(changes()).length > 0;
         if (!draft) return dirtyFields ? PM.confirm('You have unsaved changes. Discard them?', 'Discard') : Promise.resolve(true);
@@ -2637,6 +2810,7 @@
         }
         saving = true;
         try {
+          await flushEmbed();
           // Save takes a typed comment with it (it used to vanish silently):
           // post it first; a failed post keeps the dialog open with the text.
           let posted = false;
@@ -2738,6 +2912,21 @@
       return list;
     }
 
+    // Confirm a tentative show (3.79.0): it becomes an ordinary show.
+    PM.confirmShow = function confirmShow(s, btn, override) {
+      const go = () => busy(btn, PM.api('POST', '/shows/' + s.id + '/confirm', override ? {override_availability: true} : {}))
+        .then(resp => { PM.applyWrite(resp); PM.toast('✓ ' + s.name + ' is now a confirmed show'); return PM.reload(); })
+        .catch(e => {
+          const body = e && e.data;
+          if (body && body.needs_override) {
+            PM.confirm(body.error + ' Confirm anyway?', 'Confirm anyway').then(ok => { if (ok) confirmShow(s, btn, true); });
+          } else say(e);
+        });
+      if (override) return go();
+      PM.confirm('Confirm “' + s.name + '”? It becomes an ordinary show that everyone can see: its labor goes to the Labor Scheduler and its gear books inventory.',
+                 'Confirm show').then(ok => { if (ok) go(); });
+    };
+
     /* ── Shows: create a real one, or link an existing one ───────────────── */
     PM.newShow = function (defaults) {
       defaults = defaults || {};
@@ -2753,26 +2942,49 @@
       const venue = h('input', {type: 'text', class: 'field-input', maxLength: 200, list: vl.id, autocomplete: 'off'});
       venue.value = defaults.venue || '';
       const mode = select([{value: 'show', label: 'Show'}, {value: 'event', label: 'Event'}], defaults.show_mode || 'show');
+      // Tentative (3.79.0): a private draft — only this project's members
+      // (and admins) see it until someone presses Confirm show.
+      const tent = h('input', {type: 'checkbox'});
+      tent.checked = !!defaults.tentative;
+      // Which schedule / advance task the new show belongs to (not when the
+      // dialog was opened FROM a task — that task is the one).
+      const taskOpts = fromTask ? [] : PM.state.tasks.filter(t => !t.show_id && (t.kind === 'schedule' || t.kind === 'advance'))
+        .map(t => ({value: t.id, label: t.title + ' (' + (t.kind === 'schedule' ? 'Production schedule' : 'Advance') + ')'}));
+      const taskPick = taskOpts.length ? select([{value: '', label: 'None'}].concat(taskOpts), '') : null;
+      const warn = h('div', {class: 'pm-banner pm-banner-warn', role: 'note'});
+      function drawWarn() {
+        clear(warn).append(tent.checked
+          ? h('span', null, h('strong', {text: 'A tentative show: a private draft.'}),
+              ' Only this project’s members and admins see it. Its labor and gear are drafts (no scheduling, no inventory) until someone confirms the show.')
+          : h('span', null, h('strong', {text: 'This creates a real show that everyone in 3·2·1→Theater can see.'}),
+              ' The project itself stays private.'));
+      }
+      tent.addEventListener('change', drawWarn);
+      drawWarn();
       // "Create and add another": the shows made in this dialog so far.
       const made = h('div', {class: 'pm-made', role: 'status', hidden: true});
       const madeNames = [];
       d.body.append(
-        h('div', {class: 'pm-banner pm-banner-warn', role: 'note'},
-          h('span', null, h('strong', {text: 'This creates a real show that everyone in 3·2·1→Theater can see.'}),
-            ' The project itself stays private.')),
+        warn,
         made,
         field('Show name', name, {required: true}),
         h('div', {class: 'form-row cols-2'}, field('Date', date), field('Type', mode)),
-        h('div', null, field('Venue', venue), vl));
+        h('div', null, field('Venue', venue), vl),
+        h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Tentative'}),
+          h('label', {class: 'pm-check', style: 'min-height:38px'}, tent,
+            'Not sure yet — keep it a private draft in this project')),
+        taskPick ? field('For task', taskPick) : null);
       const go = h('button', {type: 'button', class: 'btn btn-primary', text: 'Create show'});
       const again = fromTask ? null : h('button', {type: 'button', class: 'btn btn-ghost', text: 'Create and add another',
                                                   title: 'Create this show and keep the dialog open for the next one (venue and type are kept)'});
       const cancel = h('button', {type: 'button', class: 'btn btn-ghost', text: 'Cancel', onclick: () => d.ask()});
       function create(keepOpen) {
         if (!name.value.trim()) { PM.toast('Give the show a name.', true); name.focus(); return; }
-        const body = {name: name.value, show_date: date.value || null, venue: venue.value, show_mode: mode.value};
+        const body = {name: name.value, show_date: date.value || null, venue: venue.value, show_mode: mode.value,
+                      tentative: tent.checked};
+        const tsel = taskPick && taskPick.value ? +taskPick.value : null;
         const call = fromTask ? PM.api('POST', '/tasks/' + defaults.task_id + '/to-show', body)
-                              : PM.api('POST', '/shows', {new: body});
+                              : PM.api('POST', '/shows', tsel ? {new: body, task_id: tsel} : {new: body});
         if (again) again.disabled = true;
         busy(go, call).then(resp => {
           if (again) again.disabled = false;
@@ -2784,6 +2996,7 @@
             clear(made).append(h('strong', {text: '✓ Created ' + madeNames.length + (madeNames.length === 1 ? ' show: ' : ' shows: ')}),
                                madeNames.join(', '));
             name.value = '';
+            if (taskPick) taskPick.value = '';
             cancel.textContent = 'Done';
             d.clean();
             name.focus();
@@ -3412,6 +3625,10 @@
               sh.is_past ? h('span', {class: 'pm-badge pm-badge-muted', text: 'Past'}) : null,
               sh.status !== 'active' ? h('span', {class: 'pm-badge pm-badge-muted', text: 'Archived'}) : null,
               sh.is_test ? h('span', {class: 'pm-badge pm-badge-muted', text: 'Test'}) : null,
+              sh.is_tentative ? h('span', {class: 'pm-badge pm-badge-tentative', title: 'A private draft: only this project’s members and admins see it', text: 'Tentative'}) : null,
+              sh.is_tentative && PM.can.edit && PM.can.confirmShow
+                ? h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Confirm…', data: {fk: 'cf' + sh.id},
+                               title: 'Make it an ordinary show', onclick: e => PM.confirmShow(sh, e.currentTarget)}) : null,
               PM.can.edit ? h('button', {type: 'button', class: 'pm-chip-x', title: 'Unlink this show', 'aria-label': 'Unlink ' + sh.name,
                                          text: '×', data: {fk: 'un' + sh.id}, onclick: () => unlink(sh)}) : null));
           });
@@ -3652,6 +3869,14 @@
           out.push(s ? h('a', {class: 'pm-chip', href: '/shows/' + s.id, target: '_blank', rel: 'noopener', title: 'Open show (new tab)', data: {fk: 'sc' + t.id}},
                         h('span', {text: s.name}), h('span', {'aria-hidden': 'true', text: '↗'}))
                      : h('span', {class: 'pm-chip'}, h('span', {text: 'Show'})));
+          if (s && s.is_tentative) out.push(h('span', {class: 'pm-badge pm-badge-tentative', title: 'A private draft show', text: 'TENTATIVE'}));
+          // A show task's progress line (3.79.0): counts from the show itself.
+          if (s && (t.kind === 'schedule' || t.kind === 'advance') && typeof PM.showProgressText === 'function') {
+            const txt = PM.showProgressText(s, t.kind);
+            if (txt) out.push(h('span', {class: 'pm-note pm-show-progress', text: txt}));
+          }
+        } else if (t.kind === 'schedule' || t.kind === 'advance') {
+          out.push(h('span', {class: 'pm-note', text: (t.kind === 'schedule' ? 'Schedule' : 'Advance') + ': no show yet'}));
         }
         return out;
       }

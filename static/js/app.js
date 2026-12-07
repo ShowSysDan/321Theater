@@ -1764,6 +1764,11 @@ function _applyDarkDays() {
 function _showToolsOk() {
   return !RESTRICTED && window.CAN_USE_SHOW_TOOLS !== false;
 }
+// The schedule editor is view-only for restricted / read-only pages AND for
+// a schedule that follows another show (3.79.0, window.SCHED_FOLLOWS).
+function _schedRO() {
+  return (typeof RESTRICTED !== 'undefined' && RESTRICTED) || window.SCHED_FOLLOWS === true;
+}
 
 ToolsMenu.register('sched-tab', () => {
   const defs = [{label: 'Import from another show…',
@@ -1827,7 +1832,7 @@ function _buildPaneHeader(d, dayNum, totalDays) {
     : '';
   const keyArg = JSON.stringify(d.date_key);
   let actions = '';
-  if (!RESTRICTED) {
+  if (!_schedRO()) {
     // Same markup as show.html's day header: the per-day Tools menu (built
     // when it opens — ToolsMenu 'sched-day') + the visible "+ Add Row".
     const tools = _showToolsOk()
@@ -1841,7 +1846,7 @@ function _buildPaneHeader(d, dayNum, totalDays) {
   const dark = (totalDays > 1 && d.perf_date && !d.orphan) ? `
       <label class="sched-dark-toggle" title="Leave this day off the printed production schedule">
         <input type="checkbox" class="sched-meta sched-dark" data-key="dark_day:${_esc(d.date_key)}"
-               ${d.dark ? 'checked' : ''} ${RESTRICTED ? 'disabled' : ''}> Dark day — omit from print
+               ${d.dark ? 'checked' : ''} ${_schedRO() ? 'disabled' : ''}> Dark day — omit from print
       </label>` : '';
   return `
     <div class="form-section-header">
@@ -1883,9 +1888,9 @@ function _buildDayPane(d, dayNum, totalDays) {
   wrapper.dataset.perfId = d.primary_perf_id || '';
   wrapper.style.display = 'none';
   const keyArg = JSON.stringify(d.date_key);
-  const dragCol = RESTRICTED ? '' : '<th style="width:24px"></th>';
-  const delCol  = RESTRICTED ? '' : '<th style="width:40px"></th>';
-  const footer  = RESTRICTED ? '' : `
+  const dragCol = _schedRO() ? '' : '<th style="width:24px"></th>';
+  const delCol  = _schedRO() ? '' : '<th style="width:40px"></th>';
+  const footer  = _schedRO() ? '' : `
       <div class="form-section-footer">
         <button type="button" class="btn btn-ghost btn-sm" onclick='addScheduleRow(${keyArg})'>+ Add Row</button>
       </div>`;
@@ -2627,6 +2632,8 @@ function _schedForgetDeletions() {
 }
 
 async function _saveScheduleNow(opts) {
+  // A follower schedule (3.79.0) is a read-only copy: nothing to save here.
+  if (window.SCHED_FOLLOWS) return;
   if (_schedResyncNeeded) { try { await _schedResync(); } catch (_) { return; } }
   const metaAll = collectScheduleData().meta;
   const meta = {};
@@ -2733,18 +2740,18 @@ function _schedServerRow(r) {
     tr.dataset.pianoId = r.piano_id;
     tr.title = "From Piano Tuning — edit it in the Advance tab's Piano Tuning panel";
     tr.innerHTML = `
-      ${RESTRICTED ? '' : '<td class="drag-col"></td>'}
+      ${_schedRO() ? '' : '<td class="drag-col"></td>'}
       <td><input type="text" class="sched-cell" value="${_esc(r.start_time)}" readonly tabindex="-1"></td>
       <td><input type="text" class="sched-cell" value="${_esc(r.end_time)}" readonly tabindex="-1"></td>
       <td><input type="text" class="sched-cell" value="${_esc(r.description)}" readonly tabindex="-1"></td>
       <td><input type="text" class="sched-cell" value="${_esc(r.notes)}" readonly tabindex="-1"></td>
-      ${RESTRICTED ? '' : '<td><span class="piano-sched-lock" title="Managed by Piano Tuning">🎹</span></td>'}`;
+      ${_schedRO() ? '' : '<td><span class="piano-sched-lock" title="Managed by Piano Tuning">🎹</span></td>'}`;
     return tr;
   }
   const tr = _schedNewRow(r);
   tr.dataset.rowId = r.id;
   _schedBindRowFocus(tr);
-  if (RESTRICTED) {
+  if (_schedRO()) {
     tr.querySelector('.drag-col')?.remove();
     tr.querySelector('.row-del-btn')?.closest('td')?.remove();
     tr.querySelectorAll('.sched-cell').forEach(i => { i.readOnly = true; });   // not disabled: long text stays scrollable
@@ -7009,3 +7016,64 @@ function pwRulesBind(newId, confirmId, rulesId, onChange) {
     input.select();
   });
 })();
+
+// ── Tentative shows (3.79.0): "Confirm show" — show page + Settings → Shows.
+// The server checks the gear on the show's dates once it counts; a shortage
+// comes back as needs_override (asset approvers only), which we confirm once.
+async function confirmTentativeShow(id, btn, done) {
+  if (!confirm('Confirm this show?\n\nIt becomes an ordinary show: everyone sees it on the Shows board, ' +
+               'Home and reports, its labor requests reach the Labor Scheduler and its gear takes ' +
+               'inventory. This can\'t be undone here.')) return;
+  const send = async (override) => {
+    const r = await fetch('/shows/' + id + '/tentative/confirm', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
+      body: JSON.stringify(override ? {override_availability: true} : {}),
+    });
+    return r.json().catch(() => ({error: 'Confirm failed (' + r.status + ').'}));
+  };
+  if (btn) btn.disabled = true;
+  try {
+    let d = await send(false);
+    if (!d.success && d.needs_override) {
+      if (confirm((d.shortages || []).join('\n') + '\n\nConfirm anyway and over-book this gear?')) {
+        d = await send(true);
+      } else { return; }
+    }
+    if (!d.success) { alert(d.error || 'Confirm failed.'); return; }
+    if (typeof done === 'function') done(d); else location.reload();
+  } catch (e) {
+    alert('Confirm failed.');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+window.confirmTentativeShow = confirmTentativeShow;
+
+// Follower schedule (3.79.0): "Detach" — the copy becomes this show's own.
+async function detachScheduleFollow(id, btn) {
+  if (!confirm('Detach this production schedule?\n\nIt keeps the rows it has now, but stops ' +
+               'following the other show: from now on it is edited here.')) return;
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch('/shows/' + id + '/schedule-follow/detach', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
+      body: '{}',
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!d.success) { alert(d.error || 'Detach failed.'); return; }
+    location.reload();
+  } catch (e) { alert('Detach failed.'); }
+  finally { if (btn) btn.disabled = false; }
+}
+window.detachScheduleFollow = detachScheduleFollow;
+
+// Embedded editor (3.79.0, ?embed=1 inside another page's dialog): the
+// parent page asks before it removes the frame, so a debounced save is
+// never dropped. Resolves when nothing is left unsaved.
+window.embedHasUnsaved = function () { return !!_isDirty; };
+window.embedFlush = function () {
+  if (!_isDirty) return Promise.resolve(true);
+  return Promise.resolve(saveActive()).then(() => !_isDirty, () => false);
+};

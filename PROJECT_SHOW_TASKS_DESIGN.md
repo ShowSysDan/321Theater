@@ -1,7 +1,16 @@
 # Projects → show tasks (Schedule / Advance) — design for review
 
-Status: **proposal, not built** (written with 3.78.0). Nothing in the code
-uses this yet.
+Status: **built in 3.79.0** (all three phases). This file is the original
+proposal; where the build differs, the code and CLAUDE.md → "Tentative
+shows, show tasks, follower schedules" are the truth. Differences from the
+proposal: a tentative show has an OWNER and is visible to the owner, admins
+and (when made in a project) that project's members, so a draft can also
+be made outside a project (My Work → New draft show); its gear is never
+refused for a shortage while it's a draft (checked at Confirm); a task
+points at its show through the existing `pm_tasks.show_id` (no
+`pm_task_shows` table) and followers live on the show
+(`shows.schedule_follows_show_id`); only the schedule follows (not the
+advance); Done is not gated on the schedule.
 
 ## What was asked
 

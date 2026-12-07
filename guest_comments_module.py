@@ -491,11 +491,11 @@ def _candidates(db, d_from, d_to):
         SELECT x.id, x.name, x.venue, x.d, x.t FROM (
           SELECT s.id, s.name, s.venue, p.perf_date AS d, p.perf_time AS t
             FROM shows s JOIN show_performances p ON p.show_id = s.id
-           WHERE COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_cancelled, 0) = 0
+           WHERE COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_cancelled, 0) = 0 AND COALESCE(s.is_tentative, 0) = 0
           UNION ALL
           SELECT s.id, s.name, s.venue, s.show_date, s.show_time
             FROM shows s
-           WHERE COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_cancelled, 0) = 0
+           WHERE COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_cancelled, 0) = 0 AND COALESCE(s.is_tentative, 0) = 0
              AND NOT EXISTS (SELECT 1 FROM show_performances p WHERE p.show_id = s.id)
         ) x
         WHERE x.d IS NOT NULL AND x.d BETWEEN %s AND %s
@@ -1660,7 +1660,8 @@ def _assign_view():
         if not db.execute('SELECT 1 FROM guest_comments WHERE id = %s', (cid,)).fetchone():
             abort(404)
         if show_id is not None and not db.execute(
-                'SELECT 1 FROM shows WHERE id = %s', (show_id,)).fetchone():
+                'SELECT 1 FROM shows WHERE id = %s AND COALESCE(is_tentative, 0) = 0',
+                (show_id,)).fetchone():
             return jsonify({'success': False, 'error': 'That show no longer exists.'}), 404
         note = ('assigned by hand' if show_id is not None else 'left unmatched by hand')
         db.execute("UPDATE guest_comments SET show_id = %s, match_method = 'manual', "

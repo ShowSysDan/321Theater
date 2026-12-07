@@ -817,3 +817,20 @@ html.mobile-view .pm-crew-line > .pm-crew-times.has-l2 { display: flex; flex-wra
 .pm-task-meeting[hidden] { display: none; }
 .pm-chip-link > span:last-child { color: var(--orange-text); }
 html.mobile-view .pm-tgroup-call { min-height: 36px; }
+
+/* Show tasks (3.79.0): tentative badge, the show panel, the embedded editor */
+.pm-badge-tentative { background: color-mix(in srgb, var(--tentative, #A78BFA) 20%, transparent);
+                      color: var(--tentative, #A78BFA); font-weight: 600; letter-spacing: .04em; }
+.pm-show-panel { display: flex; flex-direction: column; gap: 6px; }
+.pm-show-panel:empty { display: none; }
+.pm-show-progress { margin: 0; }
+.pm-followers { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px;
+                border: 1px solid var(--border, rgba(255,255,255,.08)); border-radius: 8px; }
+.pm-follower { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pm-show-embed-box { display: flex; flex-direction: column; gap: 6px; }
+.pm-show-embed-box[hidden] { display: none; }
+.pm-show-embed-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.pm-show-embed-head .pm-note { flex: 1 1 200px; }
+.pm-show-embed { width: 100%; height: min(70vh, 760px); border: 1px solid var(--border, rgba(255,255,255,.1));
+                 border-radius: 8px; background: var(--bg, #17181b); }
+html.mobile-view .pm-show-embed { height: 60vh; }

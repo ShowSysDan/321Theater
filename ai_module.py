@@ -1770,7 +1770,7 @@ def weekly_shows(db, start, end, access=None):
                (SELECT MIN(p.perf_date) FROM show_performances p WHERE p.show_id = s.id) AS min_perf,
                (SELECT MAX(p.perf_date) FROM show_performances p WHERE p.show_id = s.id) AS max_perf
           FROM shows s
-         WHERE COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_cancelled, 0) = 0
+         WHERE COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_cancelled, 0) = 0 AND COALESCE(s.is_tentative, 0) = 0
            AND (EXISTS (SELECT 1 FROM show_performances p
                          WHERE p.show_id = s.id AND p.perf_date BETWEEN %s AND %s)
                 OR s.show_date BETWEEN %s AND %s

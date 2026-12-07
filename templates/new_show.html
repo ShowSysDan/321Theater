@@ -22,6 +22,17 @@
         <input type="text" name="name" class="field-input" placeholder="e.g. Judy Carmichael" autofocus required>
       </div>
     </div>
+    <div class="form-row">
+      <label class="tentative-opt">
+        <input type="checkbox" name="tentative" value="1" {% if tentative_default %}checked{% endif %}>
+        <span>
+          <strong>Tentative</strong> <span class="tentative-badge">TENTATIVE</span><br>
+          <span class="text-dim">A private draft — a long advance or a production cost estimate before the
+          show is certain. Only you (and admins) see it: it stays off the Shows board, Home, reports and
+          the Labor Scheduler, and its gear doesn't take inventory. Confirm it on the show page when it's real.</span>
+        </span>
+      </label>
+    </div>
     <div class="form-actions">
       <a href="{{ url_for('dashboard') }}" class="btn btn-ghost">Cancel</a>
       <button type="submit" class="btn btn-primary">Create Show →</button>

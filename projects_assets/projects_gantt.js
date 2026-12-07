@@ -566,7 +566,7 @@
                                                     t.milestone_date, t.group_name, t.priority,
                                                     t.sort_order, t.show_id, PM.assignees(t), t.depends_on, t.conflict_with,
                                                     t.overlap_ok || null, t.dep_overlaps || null]; }),
-      (s.shows || []).map(x => [x.id, x.name, x.start, x.end, x.perf_dates, x.show_mode, x.is_past ? 1 : 0, x.is_test ? 1 : 0]),
+      (s.shows || []).map(x => [x.id, x.name, x.start, x.end, x.perf_dates, x.show_mode, x.is_past ? 1 : 0, x.is_test ? 1 : 0, x.is_tentative ? 1 : 0]),
       (s.markers || []).map(m => [m.id, m.date, m.end_date, m.label, m.color, m.notes]),
       (s.meetings || []).map(m => [m.id, m.meeting_date, m.start_time, m.end_time, m.title, m.status, m.location, m.series_id]),
       typeof PM.openMeeting === 'function',
@@ -1266,6 +1266,7 @@
     name.appendChild(el('span', 'pm-badge ' + (x.show_mode === 'event' ? 'pm-badge-event' : 'pm-badge-accent'), kind));
     if (x.is_past) name.appendChild(el('span', 'pm-badge pm-badge-muted', 'Past'));
     if (x.is_test) name.appendChild(el('span', 'pm-badge pm-badge-muted', 'Test'));
+    if (x.is_tentative) name.appendChild(el('span', 'pm-badge pm-badge-tentative', 'Tentative'));
     const l = lane(W);
     if (!x.start) {
       l.appendChild(el('span', 'pm-g-nodate', 'no date yet'));
