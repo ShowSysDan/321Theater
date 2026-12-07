@@ -2781,7 +2781,8 @@
       function askClose() {
         // An edit typed into the embedded schedule / advance is saved first.
         return flushEmbed().then(ok => ok ? askClose2()
-          : PM.confirm('An edit in the show’s editor couldn’t be saved yet. Close anyway?', 'Close'));
+          : PM.confirm('An edit in the show’s editor couldn’t be saved yet. Close anyway?', 'Close')
+              .then(go => (go ? askClose2() : false)));
       }
       function askClose2() {
         const draft = !!(thread && thread.hasDraft());

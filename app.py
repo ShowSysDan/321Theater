@@ -1022,7 +1022,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.79.0'
+APP_VERSION = '3.79.1'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -9280,6 +9280,10 @@ def _sync_schedule_followers(db, primary_id):
     for f in followers:
         db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (f['id'],))
         _copy_schedule_to_follower(db, primary_id, f['id'], f['off'])
+        # The follower keeps its own history (identical copies record
+        # nothing; the same person's saves coalesce), so a Detach later
+        # can still go back to any copied state.
+        _snapshot_form_history(db, f['id'], 'schedule', _schedule_state_snapshot(db, f['id']))
     if followers:
         syslog_logger.info(f"SCHEDULE_FOLLOW_SYNC primary={primary_id} followers={len(followers)}")
 
@@ -9310,12 +9314,21 @@ def _set_schedule_follow(db, follower_id, primary_id, offset=None):
     previous schedule stays in its version history (a snapshot is taken)."""
     if follower_id == primary_id:
         raise ValueError("A show can't follow its own schedule.")
-    for sid in sorted((follower_id, primary_id)):
-        db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (sid,))
-    p = db.execute('SELECT id, schedule_follows_show_id FROM shows WHERE id = %s', (primary_id,)).fetchone()
-    f = db.execute('SELECT id FROM shows WHERE id = %s', (follower_id,)).fetchone()
+    # Primary first, then the follower — the order every schedule save takes
+    # (save the primary → `_sync_schedule_followers` locks each follower).
+    db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (primary_id,))
+    db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (follower_id,))
+    cols = ('id, schedule_follows_show_id, COALESCE(is_tentative, 0) AS tent, '
+            'tentative_project_id AS tproj')
+    p = db.execute(f'SELECT {cols} FROM shows WHERE id = %s', (primary_id,)).fetchone()
+    f = db.execute(f'SELECT {cols} FROM shows WHERE id = %s', (follower_id,)).fetchone()
     if not p or not f:
         raise ValueError('Show not found.')
+    # A draft's schedule must never be copied onto a show people can see
+    # (or into another project's draft): the follower would publish it.
+    if p['tent'] and (not f['tent'] or f['tproj'] != p['tproj']):
+        raise ValueError("A tentative show's schedule can only be followed by a tentative "
+                         "show of the same project.")
     if p['schedule_follows_show_id']:
         raise ValueError('That schedule itself follows another show.')
     if db.execute('SELECT 1 FROM shows WHERE schedule_follows_show_id = %s LIMIT 1',
@@ -13500,7 +13513,8 @@ def _confirm_tentative_show(db, show_id, override):
     # Linked projects' rows are locked FIRST (the module's lock order: the
     # project row before anything it touches) and their rev moved.
     projects_module.on_show_confirmed(db, show_id)
-    show = db.execute('SELECT id, name, show_date, venue, COALESCE(is_tentative, 0) AS t '
+    show = db.execute('SELECT id, name, show_date, venue, COALESCE(is_tentative, 0) AS t, '
+                      'tentative_owner_id, tentative_project_id '
                       'FROM shows WHERE id = %s FOR UPDATE', (show_id,)).fetchone()
     if not show:
         return False, {'success': False, 'error': 'Show not found.'}, 404
@@ -13527,7 +13541,38 @@ def _confirm_tentative_show(db, show_id, override):
     if db.execute('SELECT 1 FROM show_assets WHERE show_id = %s LIMIT 1', (show_id,)).fetchone():
         _reset_asset_approval(db, show_id, 'show_confirmed')
     return True, {'success': True, 'show_id': show_id,
-                  'override': bool(shortages)}, 200
+                  'override': bool(shortages), 'overridden': bool(override and can_override),
+                  '_restore': (show['tentative_owner_id'], show['tentative_project_id'])}, 200
+
+
+def _confirm_postcheck(show_id, payload):
+    """After a confirm COMMITTED: re-check the gear (the asset rule — two
+    confirms / bookings racing past each other's pre-check). A shortage the
+    confirmer did not override puts the show back to tentative (same owner /
+    project) and returns (payload, 409); else None. Pinned-unit clashes are
+    re-checked too, override or not."""
+    owner, proj = payload.pop('_restore', (None, None))
+    db = get_db()
+    try:
+        db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (show_id,))
+        shortages, clashes = _show_gear_shortages(db, show_id)
+        if not clashes and (not shortages or payload.get('overridden')):
+            db.rollback()
+            return None
+        db.execute('UPDATE shows SET is_tentative = 1, tentative_owner_id = %s, '
+                   'tentative_project_id = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s',
+                   (owner, proj, show_id))
+        log_audit(db, 'SHOW_CONFIRM_ROLLBACK', 'show', show_id, show_id=show_id,
+                  detail='gear became short while confirming; back to tentative')
+        db.commit()
+    finally:
+        db.close()
+    syslog_logger.warning(f"SHOW_CONFIRM_ROLLBACK show_id={show_id}")
+    msg = ' '.join(clashes or shortages)
+    return {'success': False, 'needs_override': bool(shortages and not clashes),
+            'shortages': shortages,
+            'error': 'Someone booked the same gear at the same moment — the show is still '
+                     'tentative. ' + msg}, 409
 
 
 @app.route('/shows/<int:show_id>/tentative/confirm', methods=['POST'])
@@ -13549,6 +13594,9 @@ def confirm_tentative_show(show_id):
         db.commit()
     finally:
         db.close()
+    back = _confirm_postcheck(show_id, payload)
+    if back:
+        return jsonify(back[0]), back[1]
     syslog_logger.info(f"SHOW_CONFIRM show_id={show_id} override={int(payload['override'])} "
                        f"by={session.get('username')}")
     return jsonify(payload)
@@ -13714,6 +13762,28 @@ def merge_shows(keeper_id):
             params.append(keeper_id)
             db.execute(f"UPDATE shows SET {', '.join(sets)} WHERE id=%s", params)
         # 5. Delete the now-emptied duplicate.
+        # Shows that followed the duplicate's schedule follow the keeper now
+        # (unless the keeper itself follows someone: no chains — detach).
+        # A keeper that followed the duplicate just keeps its copy.
+        db.execute('UPDATE shows SET schedule_follows_show_id = NULL, schedule_follow_offset = 0 '
+                   'WHERE id = %s AND schedule_follows_show_id = %s', (keeper_id, source_id))
+        _src_followers = db.execute(
+            'SELECT id FROM shows WHERE schedule_follows_show_id = %s AND id <> %s',
+            (source_id, keeper_id)).fetchall()
+        if _src_followers:
+            _kf = db.execute('SELECT schedule_follows_show_id AS p FROM shows WHERE id = %s',
+                             (keeper_id,)).fetchone()
+            if _kf and _kf['p']:
+                db.execute('UPDATE shows SET schedule_follows_show_id = NULL, schedule_follow_offset = 0 '
+                           'WHERE schedule_follows_show_id = %s', (source_id,))
+                syslog_logger.info(f"SCHEDULE_FOLLOW_DETACH merged={source_id} keeper={keeper_id} "
+                                   f"count={len(_src_followers)} reason=keeper-follows")
+            else:
+                db.execute('UPDATE shows SET schedule_follows_show_id = %s '
+                           'WHERE schedule_follows_show_id = %s AND id <> %s',
+                           (keeper_id, source_id, keeper_id))
+                syslog_logger.info(f"SCHEDULE_FOLLOW_REPOINT merged={source_id} keeper={keeper_id} "
+                                   f"count={len(_src_followers)}")
         _purge_show(db, source_id)
         # The duplicate's piano tunings moved but its schedule rows didn't.
         _sync_piano_schedule_rows(db, keeper_id)
@@ -36262,6 +36332,7 @@ projects_module.register(
     show_figures=_pm_show_figures,
     show_progress=_pm_show_progress,
     confirm_show=_pm_confirm_show,
+    confirm_recheck=_confirm_postcheck,
     set_schedule_follow=_pm_set_follow,
     clear_schedule_follow=_pm_clear_follow,
     crew_bucket=_pm_crew_bucket,

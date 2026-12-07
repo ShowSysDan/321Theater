@@ -3780,6 +3780,11 @@ def _routes_shows(app):
         rev = touch(db, pid)
         activity(db, c, 'confirmed', 'show', show_id, f"confirmed the show {_quote(s['name'])}")
         db.commit()
+        back = _d['confirm_recheck'](show_id, payload)
+        if back:
+            # Put back to tentative by the app (gear race); the project's
+            # rev moved above, so open pages refetch and see it.
+            return jsonify(dict(back[0], rev=rev)), back[1]
         syslog('PM_SHOW_CONFIRM', pid, show_id=show_id)
         return jsonify({'success': True, 'rev': rev, 'show_id': show_id,
                         'override': bool(payload.get('override'))})
@@ -3820,6 +3825,9 @@ def _routes_shows(app):
         if cur['kind'] != 'schedule' or not cur['show_id']:
             raise Refuse(400, 'Only a schedule task with a show can have followers.')
         body = _body()
+        # The task's show must still be one this project links (and this
+        # person may open) — a stale task.show_id never becomes a primary.
+        _linked_show(db, pid, uid, cur['show_id'])
         f = _linked_show(db, pid, uid, to_int(body.get('show_id'), 'Show'))
         offset = body.get('offset')
         if offset not in (None, ''):

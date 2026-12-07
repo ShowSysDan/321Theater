@@ -48,7 +48,9 @@
             {% if can_tentative %}
             <select class="field-input field-input-sm tent-owner" aria-label="Owner of {{ t.name }}"
                     data-was="{{ t.tentative_owner_id or '' }}" onchange="saveTentativeOwner(this, {{ t.id }})">
-              {% if not t.tentative_owner_id %}<option value="">— nobody —</option>{% endif %}
+              {% if not t.tentative_owner_id %}<option value="">— nobody —</option>
+              {% elif t.tentative_owner_id not in owner_choices|map(attribute='id')|list %}
+              <option value="{{ t.tentative_owner_id }}" selected disabled>{{ t.owner or '—' }} (can't sign in)</option>{% endif %}
               {% for u in owner_choices %}
               <option value="{{ u.id }}" {% if u.id == t.tentative_owner_id %}selected{% endif %}>{{ u.name }}</option>
               {% endfor %}

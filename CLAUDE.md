@@ -1742,7 +1742,11 @@ in full. Module key `projects`, default OFF.
   `_show_gear_shortages` (clash → 409; shortage → 409 `needs_override` unless
   override by admin / content admin / asset manager), audit SHOW_CREATE
   ("confirmed tentative show"; creation logged SHOW_CREATE_TENTATIVE), then
-  `_reset_asset_approval(…, 'show_confirmed')`. Owner reassignment:
+  `_reset_asset_approval(…, 'show_confirmed')`. After the COMMIT both
+  routes call `_confirm_postcheck` (dep `confirm_recheck`): a clash, or a
+  shortage the confirmer did not override, puts the show back to tentative
+  (same owner / project; audit SHOW_CONFIRM_ROLLBACK) and 409s — the asset
+  post-commit rule. Owner reassignment:
   `/shows/<id>/tentative/owner` (admin, not read-only; Settings → Shows
   Tentative list). Deleting the owner nulls `tentative_owner_id`; deleting
   a project nulls `tentative_project_id`; unlinking a draft from its project
@@ -1765,7 +1769,12 @@ in full. Module key `projects`, default OFF.
   — any NEW schedule write path must call it. A follower's own schedule save
   / restore is a 409 (`_follow_refusal`); its page renders the tab view-only
   (`restricted` widened for that tab only; app.js `_schedRO()` /
-  `window.SCHED_FOLLOWS`). No chains (`_set_schedule_follow`). Detach =
+  `window.SCHED_FOLLOWS`). No chains (`_set_schedule_follow`). Lock order:
+  primary, then follower (as a save + sync takes them). A tentative
+  primary may only be followed by a tentative show of the SAME project (a
+  copy would publish the draft). Every copy also snapshots the follower's
+  history. A merge re-points the duplicate's followers to the keeper
+  (detaches them when the keeper itself follows). Detach =
   `/shows/<id>/schedule-follow/detach` or `pm_task_follower_detach`.
   Schedule only — advance does not follow (not asked for yet).
 - Colour: `--tentative` (#A78BFA dark / #7C3AED light): orange = show, teal
