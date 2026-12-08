@@ -1062,7 +1062,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.81.1'
+APP_VERSION = '3.82.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -4959,20 +4959,32 @@ def _schedule_span_dates(load_in, load_out, perf_dates):
     return sorted(dates)
 
 
+def _date_only_day(load_in, load_out, perf_dates, show_date):
+    """A date-only show's one schedule day (ISO), else None (3.81.1): the
+    show has a show_date but no load dates and NO performance at all — an
+    undated performance is a day of its own, so it never gets a second,
+    synthetic one. Such a show (SHOW DATE typed on the Advance tab, legacy
+    or merged shows) used to have no schedule day: the editor showed rows
+    on that date as OFF-DATE and the schedule PDF dropped them."""
+    perf_dates = list(perf_dates)
+    if perf_dates or _schedule_span_dates(load_in, load_out, ()):
+        return None
+    d = _as_date(show_date)
+    return d.isoformat() if d else None
+
+
 def _schedule_day_dates(load_in, load_out, perf_dates, show_date):
-    """The days a show's production schedule has: `_schedule_span_dates`,
-    or — when that is empty (no load dates, no dated performance) — the
-    single show_date (3.81.1). A date-only show (SHOW DATE typed on the
-    Advance tab with no performance, legacy or merged shows) used to have
-    no schedule day at all: the editor showed its rows as OFF-DATE and the
-    schedule PDF dropped every row dated on the show date. The ONE place
-    that rule lives — the editor, the PDF, the timeline and
-    `_show_span_dates` all call it."""
+    """The dated days a show's production schedule has: `_schedule_span_dates`
+    (load-in → load-out ∪ performance dates), or a date-only show's
+    `_date_only_day`. pass EVERY performance's date, None for an undated
+    one. The ONE place that rule lives — the editor, the PDFs, the timeline
+    and `_show_span_dates` all call it."""
+    perf_dates = list(perf_dates)
     dates = _schedule_span_dates(load_in, load_out, perf_dates)
     if not dates:
-        d = _as_date(show_date)
+        d = _date_only_day(load_in, load_out, perf_dates, show_date)
         if d:
-            dates = [d.isoformat()]
+            dates = [d]
     return dates
 
 
@@ -4982,8 +4994,8 @@ def _show_span_dates(db, show_row):
     single legacy show_date. For paperwork that prints one column or section
     per day (e.g. the security sign-in sheet's per-day initials columns)."""
     perf_rows = db.execute(
-        'SELECT perf_date FROM show_performances '
-        'WHERE show_id=%s AND perf_date IS NOT NULL', (show_row['id'],)).fetchall()
+        'SELECT perf_date FROM show_performances WHERE show_id=%s',
+        (show_row['id'],)).fetchall()
     return _schedule_day_dates(show_row['load_in_date'],
                                show_row['load_out_date'],
                                [r['perf_date'] for r in perf_rows],
@@ -5035,12 +5047,14 @@ def _build_schedule_days(db, show_id, show_row=None, include_orphans=False):
         schedule_days[idx]['perfs'].append(_p)
         schedule_days[idx]['perf_ids'].append(_p['id'])
 
-    _span = _schedule_day_dates(
-        show_row['load_in_date'] if show_row else None,
-        show_row['load_out_date'] if show_row else None,
-        [_p.get('perf_date') for _p in performances],
-        show_row['show_date'] if show_row else None,
-    )
+    _li = show_row['load_in_date'] if show_row else None
+    _lo = show_row['load_out_date'] if show_row else None
+    _pds = [_p.get('perf_date') for _p in performances]
+    _span = _schedule_day_dates(_li, _lo, _pds, show_row['show_date'] if show_row else None)
+    # A date-only show's day FLOATS (3.81.1): the editor saves rows added
+    # there with no day_date (as the old no-days pane did), so they follow
+    # the show date — and later the first real day — wherever it moves.
+    _floating = _date_only_day(_li, _lo, _pds, show_row['show_date'] if show_row else None)
     for _k in _span:
         if _k not in _date_to_idx:
             _date_to_idx[_k] = len(schedule_days)
@@ -5076,6 +5090,7 @@ def _build_schedule_days(db, show_id, show_row=None, include_orphans=False):
         if not d.get('date_key'):
             d['date_key'] = d.get('perf_date') or f"__null_{d['primary_perf_id']}"
         d['orphan'] = bool(d.get('orphan'))
+        d['floating'] = bool(_floating) and d['date_key'] == _floating and not d['orphan']
         if not d['orphan']:
             day_num += 1
         d['day_num'] = day_num   # orphan days don't take a DAY number
@@ -11910,10 +11925,11 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
         if pd:
             perf_by_date.setdefault(pd, []).append(p)
 
-    ordered_dates = _schedule_day_dates(li, lo, perf_by_date.keys(), show['show_date'])
+    _all_perf_dates = [_iso_pdf(p.get('perf_date')) or None for p in performances]
+    ordered_dates = _schedule_day_dates(li, lo, _all_perf_dates, show['show_date'])
     # A date-only show's one day is its show_date (3.81.1): it keeps the
     # show time the old no-days fallback printed.
-    _date_only = not _schedule_span_dates(li, lo, perf_by_date.keys())
+    _date_only = bool(_date_only_day(li, lo, _all_perf_dates, show['show_date']))
 
     for pd in ordered_dates:
         perfs_here = perf_by_date.get(pd, [])
@@ -32737,6 +32753,7 @@ def api_dashboard_venue_overview():
                   FROM show_performances WHERE perf_date IS NOT NULL GROUP BY show_id)
             SELECT s.id, s.name, COALESCE(s.venue, '') AS venue, s.show_date,
                    s.load_in_date, s.load_out_date, p.p_first, p.p_last,
+                   COALESCE(s.assets_approved, 0) AS assets_approved,
                    COALESCE(p.p_count, 0) AS p_count,
                    LEAST(s.load_in_date, s.show_date, p.p_first) AS span_start,
                    GREATEST(s.load_out_date, s.show_date, p.p_last) AS span_end
@@ -32752,7 +32769,30 @@ def api_dashboard_venue_overview():
         rows = rows[:_VENUE_OV_MAX_SHOWS]
         ids = [r['id'] for r in rows]
         pms, notes, comments, ccount = {}, {}, {}, {}
+        perf_dates, crew, gear, issued, ready = {}, {}, {}, {}, {}
+        if ids:
+            for r in db.execute(
+                    'SELECT DISTINCT show_id, perf_date FROM show_performances '
+                    'WHERE show_id = ANY(%s) AND perf_date IS NOT NULL ORDER BY show_id, perf_date',
+                    (ids,)).fetchall():
+                perf_dates.setdefault(r['show_id'], []).append(r['perf_date'].isoformat())
+        # Readiness (3.82.0): the admin-only beta score, so only admins see it here.
+        show_ready = full and session.get('user_role') == 'admin'
         if full and ids:
+            for r in db.execute(
+                    'SELECT show_id, COUNT(*) AS n, COUNT(scheduled_crew_member_id) AS sched '
+                    'FROM labor_requests WHERE show_id = ANY(%s) GROUP BY show_id', (ids,)).fetchall():
+                crew[r['show_id']] = {'requested': int(r['n']), 'scheduled': int(r['sched'])}
+            for r in db.execute(
+                    'SELECT show_id, COUNT(*) AS n FROM show_assets WHERE show_id = ANY(%s) '
+                    'AND COALESCE(is_hidden, 0) = 0 GROUP BY show_id', (ids,)).fetchall():
+                gear[r['show_id']] = int(r['n'])
+            for r in db.execute(
+                    "SELECT show_id, MAX(version) AS v FROM export_log WHERE show_id = ANY(%s) "
+                    "AND export_type = 'schedule' GROUP BY show_id", (ids,)).fetchall():
+                issued[r['show_id']] = r['v']
+            if show_ready:
+                ready = _show_readiness_many(db, ids)
             pms = _pm_contacts_many(db, ids)
             for r in db.execute("""
                 SELECT a.show_id, f.label, a.field_value
@@ -32797,8 +32837,22 @@ def api_dashboard_venue_overview():
              'first_perf': iso(r['p_first'] or r['show_date']),
              'last_perf': iso(r['p_last'] or r['show_date']),
              'perf_count': int(r['p_count'] or 0),
+             'perf_dates': perf_dates.get(r['id'], []),
              'start': iso(r['span_start']), 'end': iso(r['span_end'])}
         if full:
+            s['crew'] = crew.get(r['id'], {'requested': 0, 'scheduled': 0})
+            s['gear_lines'] = gear.get(r['id'], 0)
+            s['gear_approved'] = bool(r['assets_approved'])
+            s['schedule_issued'] = issued.get(r['id'])
+            rd = ready.get(r['id'])
+            if rd:
+                s['readiness'] = {
+                    'score': rd.get('score'), 'band': rd.get('band'),
+                    'pace': (rd.get('pace') or {}).get('label'),
+                    'components': {k: {'pct': c.get('pct'), 'applies': bool(c.get('applies'))}
+                                   for k, c in (rd.get('components') or {}).items()},
+                    'issues': [{'sev': i.get('sev'), 'text': i.get('text'), 'tab': i.get('tab')}
+                               for i in (rd.get('issues') or [])[:3]]}
             pm = pms.get(r['id']) or {}
             card = pm.get('show_pm')
             covers = sorted({c['name'] for c in (pm.get('days') or {}).values()
@@ -32812,6 +32866,7 @@ def api_dashboard_venue_overview():
         groups.setdefault(venue.lower(), {'venue': venue, 'shows': []})['shows'].append(s)
     venues = sorted(groups.values(), key=lambda g: (g['venue'] == '', g['venue'].lower()))
     return jsonify({'from': d_from.isoformat(), 'to': d_to.isoformat(), 'full': full,
+                    'readiness': bool(full and session.get('user_role') == 'admin'),
                     'truncated': truncated, 'venues': venues})
 
 

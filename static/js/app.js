@@ -1610,6 +1610,24 @@ function _schedDayLabel(d, short) {
   return `DAY ${d.day_num || ''}` + (date ? (short ? ' · ' : ': ') + date : '');
 }
 
+/* A pane whose day starts / stops floating (3.81.1: a date-only show gains
+   or loses its first load date or performance): its rows' baseline day part
+   follows, so they don't all read as edited and get re-saved. */
+function _schedSetFloating(pane, d) {
+  const was = pane.dataset.floating === '1';
+  if (was === !!d.floating) return;
+  if (d.floating) pane.dataset.floating = '1'; else delete pane.dataset.floating;
+  if (typeof _schedRowBase === 'undefined') return;
+  const day = _schedPaneDay(pane);
+  pane.querySelectorAll('tr.schedule-row[data-row-id]').forEach(tr => {
+    const id = parseInt(tr.dataset.rowId, 10);
+    const old = _schedRowBase.get(id);
+    if (!old) return;
+    const b = JSON.parse(old); b[0] = day.day_date; b[1] = day.perf_id;
+    _schedRowBase.set(id, JSON.stringify(b));
+  });
+}
+
 function _renderScheduleDays(days) {
   const form = document.getElementById('schedule-form');
   if (!form || !days.length) return;  // empty → leave fallback HTML alone
@@ -1680,6 +1698,7 @@ function _renderScheduleDays(days) {
   // added between existing ones.
   const ordered = days.map((d, idx) => {
     if (existing[d.date_key]) {
+      _schedSetFloating(existing[d.date_key], d);
       _updateDayPaneHeader(existing[d.date_key], d, idx + 1, days.length);
       _schedDayPmEnsure(existing[d.date_key]);   // e.g. the promoted fallback pane
       return existing[d.date_key];
@@ -1897,6 +1916,7 @@ function _buildDayPane(d, dayNum, totalDays) {
   wrapper.className = 'sched-day-pane hidden';
   wrapper.dataset.dayKey = d.date_key;
   wrapper.dataset.perfId = d.primary_perf_id || '';
+  if (d.floating) wrapper.dataset.floating = '1';
   wrapper.style.display = 'none';
   const keyArg = JSON.stringify(d.date_key);
   const dragCol = _schedRO() ? '' : '<th style="width:24px"></th>';
@@ -2403,7 +2423,8 @@ function collectScheduleData() {
     const rawPerfId = pane.dataset.perfId;
     const rawDayKey = pane.dataset.dayKey || '';
     const perfId    = (rawPerfId && rawPerfId !== '') ? parseInt(rawPerfId, 10) : null;
-    const dayDate   = /^\d{4}-\d{2}-\d{2}$/.test(rawDayKey) ? rawDayKey : null;
+    const floating  = pane.dataset.floating === '1';
+    const dayDate   = (!floating && /^\d{4}-\d{2}-\d{2}$/.test(rawDayKey)) ? rawDayKey : null;
     pane.querySelectorAll('.schedule-row').forEach(tr => {
       const cells = tr.querySelectorAll('.sched-cell');
       rows.push({
@@ -2450,6 +2471,9 @@ let _schedCid = 0;
 
 function _schedPaneKey(pane) { return pane.dataset.dayKey || ''; }
 function _schedPaneDay(pane) {
+  // A date-only show's day floats (3.81.1): rows saved there carry no day,
+  // so they follow the show date (and later the first real day).
+  if (pane.dataset.floating === '1') return {day_date: null, perf_id: null};
   const k = _schedPaneKey(pane);
   const dayDate = /^\d{4}-\d{2}-\d{2}$/.test(k) ? k : null;
   const pid = pane.dataset.perfId ? parseInt(pane.dataset.perfId, 10) : null;

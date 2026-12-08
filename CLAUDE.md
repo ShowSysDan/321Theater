@@ -488,6 +488,9 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   editor, both schedule PDFs, the timeline and `_show_span_dates` use it —
   never call `_schedule_span_dates` alone for "the show's days" (the PDF
   dropped every row on a date-only show's date that way).
+  A date-only show = no load dates and NO performance (an undated one
+  counts); its day is `floating` and the editor saves its rows with no
+  day (`_schedPaneDay`), so they follow the date.
 - The heartbeat's "another user saved — reload" banner is suppressed on
   schedule/postnotes (they merge live); keep it for the other tabs.
 - **Dark days (3.31.0):** schedule_meta `dark_day:<YYYY-MM-DD>`='1' (header
@@ -2346,8 +2349,12 @@ in full. Module key `projects`, default OFF.
   `/data`, `/show/<id>` (GETs, side-effect free), `/preview` (POST, unsaved
   knobs, writes nothing), `/config` (POST save / `{reset:true}`; audit
   SETTINGS_CHANGE, syslog READINESS_CONFIG). All `@admin_required`; the only
-  entry point is the Settings menu (Features → Readiness). No show-page / board / nav
-  surface until the owner asks (rollout: APP_MODULES key, then show card).
+  entry point is the Settings menu (Features → Readiness). One other surface
+  (3.82.0, the owner's call): the Shows by Venue dashboard widget, for
+  signed-in ADMINS only (`/api/dashboard/venue-overview` adds `readiness`
+  only when `user_role == 'admin'` — never read-only non-admins, viewers or
+  public links). No show-page / board / nav surface until the owner asks
+  (rollout: APP_MODULES key, then show card).
 - `readiness.py` is PURE (never imports app.py, no DB, never raises):
   `DEFAULTS` / `RANGES` / `PENALTY_CODES`, `clean_knobs(raw, strict)`,
   `score(facts, knobs, today, fields)`; `python3 readiness.py` = self-test.

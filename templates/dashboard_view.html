@@ -344,6 +344,100 @@ a.vo-name:hover { color: var(--orange-text, var(--accent)); text-decoration: und
 .vo-actions a:hover { text-decoration: underline; }
 .vo-empty { padding: 28px; text-align: center; color: var(--text-dim); font-size: 12.5px; }
 .vo-warn { font-size: 11.5px; color: var(--text-dim); margin: 0 0 10px; }
+
+/* ── Single-venue dashboard (3.82.0) ─────────────────────────────── */
+.vd { display: flex; flex-direction: column; gap: 14px; }
+.vd .form-section { margin: 0; }
+.vd-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+.vd-kpi { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 11px 14px; min-width: 0; }
+.vd-kpi .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; }
+.vd-kpi .v small { font-size: 12px; font-weight: 600; color: var(--text-dim); margin-left: 3px; }
+.vd-kpi .l { font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim); margin-top: 3px; }
+.vd-kpi .s { font-size: 11px; color: var(--text-dim); margin-top: 2px; overflow-wrap: anywhere; }
+.vd-kpi.vd-hot .v { color: var(--orange-text, var(--accent)); }
+.vd-kpi.vd-bad .v { color: var(--red); }
+.vd-kpi.vd-good .v { color: var(--green); }
+.vd-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 340px); gap: 14px; align-items: start; }
+.vd-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+@media (max-width: 1100px) { .vd-cols { grid-template-columns: minmax(0, 1fr); } }
+.vd-hd-sub { margin-left: auto; font-size: 10.5px; font-weight: 600; color: var(--text-dim); letter-spacing: .04em; text-transform: none; }
+/* timeline */
+.vd-tl-scroll { overflow-x: auto; }
+.vd-tl { position: relative; min-width: calc(190px + var(--n) * 14px); }
+.vd-tl-row { display: grid; grid-template-columns: 190px repeat(var(--n), minmax(0, 1fr)); align-items: center; min-height: 26px; position: relative; z-index: 1; }
+.vd-tl-row + .vd-tl-row { border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
+.vd-tl-head { min-height: 34px; align-items: end; border-bottom: 1px solid var(--border); }
+.vd-tl-lbl { grid-column: 1; grid-row: 1; padding: 3px 10px 3px 2px; font-size: 11.5px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.vd-tl-lbl a { color: var(--text); text-decoration: none; font-weight: 600; }
+.vd-tl-lbl a:hover { color: var(--orange-text, var(--accent)); text-decoration: underline; }
+.vd-tl-lbl .pm { color: var(--text-dim); font-weight: 400; margin-left: 5px; }
+.vd-tl-day { grid-row: 1; text-align: center; font-size: 9.5px; color: var(--text-dim); line-height: 1.2; font-variant-numeric: tabular-nums; overflow: hidden; }
+.vd-tl-day.mo { color: var(--text); font-weight: 700; }
+.vd-tl-day.today { color: var(--orange-text, var(--accent)); font-weight: 700; }
+.vd-tl-bar { grid-row: 1; height: 14px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 28%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); cursor: default; min-width: 4px; }
+.vd-tl-bar.past { background: color-mix(in srgb, var(--text-dim) 22%, transparent); border-color: color-mix(in srgb, var(--text-dim) 40%, transparent); }
+.vd-tl-perf { grid-row: 1; height: 14px; margin: 0 1px; border-radius: 3px; background: var(--accent); pointer-events: none; }
+.vd-tl-perf.past { background: var(--text-dim); }
+.vd-tl-bg { position: absolute; inset: 0; display: grid; grid-template-columns: 190px repeat(var(--n), minmax(0, 1fr)); pointer-events: none; z-index: 0; }
+.vd-tl-bg div.we { background: color-mix(in srgb, var(--text-dim) 7%, transparent); }
+.vd-tl-bg div.today { background: color-mix(in srgb, var(--accent) 14%, transparent); box-shadow: inset 1px 0 0 var(--accent), inset -1px 0 0 var(--accent); }
+.vd-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11px; color: var(--text-dim); margin-top: 8px; }
+.vd-legend i { display: inline-block; width: 14px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+/* table */
+.vd-scroll { overflow-x: auto; }
+.vd-table { width: 100%; font-size: 12px; border-collapse: collapse; }
+.vd-table th { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim); font-weight: 700; text-align: left; padding: 8px 8px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.vd-table td { padding: 8px 8px; border-bottom: 1px solid color-mix(in srgb, var(--border) 60%, transparent); vertical-align: top; }
+.vd-table tr.vd-row { cursor: pointer; }
+.vd-table tr.vd-row:hover td { background: color-mix(in srgb, var(--text-dim) 6%, transparent); }
+.vd-table tr.vd-row.now td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.vd-table .nm { font-weight: 600; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+.vd-table a.nm:hover { color: var(--orange-text, var(--accent)); text-decoration: underline; }
+.vd-table .sub { font-size: 11px; color: var(--text-dim); margin-top: 2px; }
+.vd-table .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.vd-when { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 10px; margin-top: 3px; background: color-mix(in srgb, var(--text-dim) 15%, transparent); color: var(--text-dim); white-space: nowrap; }
+.vd-when.now { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--orange-text, var(--accent)); }
+.vd-pill { display: inline-block; font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 10px; white-space: nowrap; }
+.vd-pill.ok { background: color-mix(in srgb, var(--green) 16%, transparent); color: var(--green); }
+.vd-pill.warn { background: color-mix(in srgb, var(--yellow) 18%, transparent); color: var(--yellow); }
+.vd-pill.bad { background: color-mix(in srgb, var(--red) 15%, transparent); color: var(--red); }
+.vd-pill.dim { background: color-mix(in srgb, var(--text-dim) 13%, transparent); color: var(--text-dim); }
+.vd-meter { width: 64px; height: 5px; border-radius: 3px; background: color-mix(in srgb, var(--text-dim) 20%, transparent); margin-top: 4px; overflow: hidden; }
+.vd-meter > i { display: block; height: 100%; background: var(--green); }
+.vd-ring { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+.vd-ring svg { flex-shrink: 0; }
+.vd-ring .b { font-size: 10.5px; color: var(--text-dim); }
+.vd-caret { color: var(--text-dim); font-size: 10px; display: inline-block; transition: transform .15s; }
+.vd-row.open .vd-caret { transform: rotate(90deg); }
+.vd-detail td { background: color-mix(in srgb, var(--text-dim) 4%, transparent); padding: 10px 14px 14px 22px; }
+.vd-detail-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 12px 22px; }
+.vd-cap { font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim); margin: 0 0 4px; }
+.vd-issue { font-size: 11.5px; margin: 2px 0; line-height: 1.4; }
+.vd-issue::before { content: '●'; margin-right: 6px; font-size: 8px; vertical-align: 2px; color: var(--yellow); }
+.vd-issue.error::before { color: var(--red); }
+.vd-issue.info::before { color: var(--text-dim); }
+.vd-comp { display: grid; grid-template-columns: 74px 1fr 34px; gap: 6px; align-items: center; font-size: 11px; margin: 3px 0; }
+.vd-comp .vd-meter { width: auto; margin: 0; }
+/* side panels */
+.vd-week-day { padding: 6px 0; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
+.vd-week-day:first-child { border-top: 0; padding-top: 0; }
+.vd-week-day .d { font-size: 11px; font-weight: 700; color: var(--text); }
+.vd-week-day.today .d { color: var(--orange-text, var(--accent)); }
+.vd-week-day .e { font-size: 11.5px; margin-top: 2px; overflow-wrap: anywhere; }
+.vd-week-day .e .k { display: inline-block; min-width: 62px; color: var(--text-dim); font-size: 10.5px; }
+.vd-week-day .dark { font-size: 11px; color: var(--text-dim); font-style: italic; margin-top: 2px; }
+.vd-bar-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px 22px; gap: 8px; align-items: center; font-size: 11.5px; margin: 5px 0; }
+.vd-bar-row .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.vd-bar-row .t { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--text-dim) 18%, transparent); overflow: hidden; }
+.vd-bar-row .t i { display: block; height: 100%; background: var(--accent); }
+.vd-bar-row .c { text-align: right; font-variant-numeric: tabular-nums; color: var(--text-dim); }
+.vd-feed li { font-size: 11.5px; line-height: 1.45; padding: 6px 0; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); list-style: none; overflow-wrap: anywhere; }
+.vd-feed { margin: 0; padding: 0; }
+.vd-feed li:first-child { border-top: 0; padding-top: 0; }
+.vd-feed .who { color: var(--text-dim); font-size: 10.5px; display: block; }
+.vd-feed .who a { color: var(--text); font-weight: 600; text-decoration: none; }
+.vd-feed .who a:hover { text-decoration: underline; }
+.vd-beta { font-size: 9px; font-weight: 700; letter-spacing: .06em; padding: 1px 5px; border-radius: 4px; background: color-mix(in srgb, var(--event, #14b8a6) 22%, transparent); color: var(--text); margin-left: 4px; vertical-align: 1px; }
 /* Room to scroll the last widget clear of the floating inbox button. */
 html.has-inbox:not(.mobile-view) #widgets-container { padding-bottom: 72px; }
 
@@ -954,6 +1048,8 @@ function renderVenueOverview(section) {
     return;
   }
   const today = localTodayIso();
+  // One venue (picked, or the only one in range): the venue dashboard.
+  if (pick || groups.length === 1) { out.appendChild(_vdRender(groups[0], data, today)); return; }
   const grid = _voEl('div', 'vo-grid');
   groups.forEach(g => {
     const card = _voEl('div', 'form-section');
@@ -1052,6 +1148,445 @@ function _voShowEl(s, full, today) {
     li.appendChild(acts);
   }
   return li;
+}
+
+/* ── Single-venue dashboard (3.82.0) ─────────────────────────────── */
+function _vdIsoAdd(iso, n) {
+  const d = _voDate(iso); d.setDate(d.getDate() + n);
+  return localIsoDate(d);
+}
+function _vdDays(a, b) { return Math.round((_voDate(b) - _voDate(a)) / 86400000); }
+function _vdShowLink(s, cls, tab) {
+  if (ANON) return _voEl('span', cls, s.name);
+  const a = _voEl('a', cls, s.name);
+  a.href = `/shows/${encodeURIComponent(s.id)}?tab=${tab || 'advance'}`;
+  return a;
+}
+function _vdCard(title, sub) {
+  const card = _voEl('div', 'form-section');
+  const hd = _voEl('div', 'form-section-header');
+  hd.appendChild(_voEl('span', 'section-icon', '◈'));
+  hd.appendChild(document.createTextNode(' ' + title));
+  if (sub) hd.appendChild(_voEl('span', 'vd-hd-sub', sub));
+  card.appendChild(hd);
+  const body = _voEl('div', 'form-section-body');
+  card.appendChild(body);
+  card._body = body;
+  return card;
+}
+function _vdKpi(value, label, sub, tone) {
+  const k = _voEl('div', 'vd-kpi' + (tone ? ' vd-' + tone : ''));
+  const v = _voEl('div', 'v', String(value));
+  k.appendChild(v);
+  k.appendChild(_voEl('div', 'l', label));
+  if (sub) k.appendChild(_voEl('div', 's', sub));
+  return k;
+}
+function _vdTone(score) {
+  if (score == null) return 'var(--text-dim)';
+  if (score >= 90) return 'var(--green)';
+  if (score >= 67) return 'var(--event, #14b8a6)';
+  if (score >= 34) return 'var(--yellow)';
+  return 'var(--red)';
+}
+function _vdRing(score, size) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const r = size / 2 - 3, c = 2 * Math.PI * r;
+  const svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('width', size); svg.setAttribute('height', size);
+  svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
+  const mk = (stroke, dash) => {
+    const el = document.createElementNS(NS, 'circle');
+    el.setAttribute('cx', size / 2); el.setAttribute('cy', size / 2); el.setAttribute('r', r);
+    el.setAttribute('fill', 'none'); el.setAttribute('stroke-width', '3.5');
+    el.setAttribute('stroke', stroke);
+    if (dash != null) {
+      el.setAttribute('stroke-dasharray', `${dash} ${c}`);
+      el.setAttribute('stroke-linecap', 'round');
+      el.setAttribute('transform', `rotate(-90 ${size / 2} ${size / 2})`);
+    }
+    svg.appendChild(el);
+  };
+  mk('color-mix(in srgb, var(--text-dim) 22%, transparent)', null);
+  if (score != null) mk(_vdTone(score), c * Math.max(0, Math.min(100, score)) / 100);
+  const t = document.createElementNS(NS, 'text');
+  t.setAttribute('x', '50%'); t.setAttribute('y', '50%');
+  t.setAttribute('text-anchor', 'middle'); t.setAttribute('dominant-baseline', 'central');
+  t.setAttribute('font-size', size > 40 ? '13' : '10'); t.setAttribute('font-weight', '700');
+  t.setAttribute('fill', 'currentColor');
+  t.textContent = score == null ? '–' : String(score);
+  svg.appendChild(t);
+  return svg;
+}
+
+function _vdRender(g, data, today) {
+  const shows = g.shows || [];
+  const full = !!data.full, ready = !!data.readiness;
+  const root = _voEl('div', 'vd');
+  const wk = _vdIsoAdd(today, 7);
+
+  // ── KPI tiles ──
+  const kpis = _voEl('div', 'vd-kpis');
+  const inHouse = shows.filter(s => s.start <= today && s.end >= today);
+  const soon = shows.filter(s => s.start > today && s.start <= wk);
+  const perfs = shows.reduce((n, s) => n + (s.perf_dates || []).filter(d => d >= data.from && d <= data.to).length, 0);
+  const busy = new Set();
+  shows.forEach(s => {
+    let d = s.start < data.from ? data.from : s.start;
+    const end = s.end > data.to ? data.to : s.end;
+    for (let i = 0; d <= end && i < 400; i++, d = _vdIsoAdd(d, 1)) busy.add(d);
+  });
+  const rangeDays = _vdDays(data.from, data.to) + 1;
+  kpis.appendChild(_vdKpi(shows.length, 'Shows', `${_voFmt(data.from)} – ${_voFmt(data.to)}`));
+  kpis.appendChild(_vdKpi(inHouse.length, 'In house now',
+    inHouse.length ? inHouse.map(s => s.name).join(', ') : 'Venue is dark today', inHouse.length ? 'hot' : ''));
+  kpis.appendChild(_vdKpi(soon.length, 'Arriving next 7 days', soon.length ? soon.map(s => s.name).join(', ') : ''));
+  kpis.appendChild(_vdKpi(perfs, 'Performances', 'in this range'));
+  const occ = Math.round(100 * busy.size / Math.max(1, rangeDays));
+  const occK = _vdKpi(occ, 'Days booked', `${busy.size} of ${rangeDays} days`);
+  occK.querySelector('.v').appendChild(_voEl('small', null, '%'));
+  kpis.appendChild(occK);
+  if (full) {
+    const noPm = shows.filter(s => !(s.pm && s.pm.name));
+    kpis.appendChild(_vdKpi(noPm.length, 'No PM assigned',
+      noPm.length ? noPm.map(s => s.name).join(', ') : 'Every show has a PM', noPm.length ? 'bad' : 'good'));
+    const req = shows.reduce((n, s) => n + ((s.crew || {}).requested || 0), 0);
+    const sch = shows.reduce((n, s) => n + ((s.crew || {}).scheduled || 0), 0);
+    const ck = _vdKpi(req ? Math.round(100 * sch / req) : '—', 'Crew scheduled',
+      req ? `${sch} of ${req} shifts` : 'No shifts requested', req && sch < req ? '' : (req ? 'good' : ''));
+    if (req) ck.querySelector('.v').appendChild(_voEl('small', null, '%'));
+    kpis.appendChild(ck);
+  }
+  if (ready) {
+    const sc = shows.map(s => s.readiness && s.readiness.score).filter(v => v != null);
+    const avg = sc.length ? Math.round(sc.reduce((a, b) => a + b, 0) / sc.length) : null;
+    const low = shows.filter(s => s.readiness && s.readiness.score != null && s.readiness.score < 34 && s.end >= today);
+    const rk = _vdKpi(avg == null ? '—' : avg, 'Avg readiness',
+      low.length ? `${low.length} show${low.length === 1 ? '' : 's'} under 34%` : (sc.length ? 'No show under 34%' : ''));
+    rk.querySelector('.l').appendChild(_voEl('span', 'vd-beta', 'BETA'));
+    if (avg != null) rk.querySelector('.v').style.color = _vdTone(avg);
+    kpis.appendChild(rk);
+  }
+  root.appendChild(kpis);
+
+  // ── Occupancy timeline ──
+  root.appendChild(_vdTimeline(shows, data, today, full));
+
+  // ── Table + side panels ──
+  const cols = _voEl('div', 'vd-cols');
+  cols.appendChild(_vdTable(shows, data, today, full, ready));
+  const side = _voEl('div', 'vd-side');
+  side.appendChild(_vdWeek(shows, data, today));
+  if (full) {
+    side.appendChild(_vdPmLoad(shows));
+    side.appendChild(_vdFeed(shows));
+  }
+  cols.appendChild(side);
+  root.appendChild(cols);
+  return root;
+}
+
+function _vdTimeline(shows, data, today, full) {
+  const n = Math.min(400, _vdDays(data.from, data.to) + 1);
+  const days = [];
+  for (let i = 0; i < n; i++) days.push(_vdIsoAdd(data.from, i));
+  const card = _vdCard('OCCUPANCY', `${n} days`);
+  const sc = _voEl('div', 'vd-tl-scroll');
+  const tl = _voEl('div', 'vd-tl');
+  tl.style.setProperty('--n', n);
+  const bg = _voEl('div', 'vd-tl-bg');
+  bg.appendChild(_voEl('div'));
+  days.forEach(d => {
+    const wd = _voDate(d).getDay();
+    bg.appendChild(_voEl('div', d === today ? 'today' : (wd === 0 || wd === 6 ? 'we' : null)));
+  });
+  tl.appendChild(bg);
+  const head = _voEl('div', 'vd-tl-row vd-tl-head');
+  head.appendChild(_voEl('div', 'vd-tl-lbl'));
+  const every = n > 70 ? 7 : (n > 35 ? 2 : 1);
+  days.forEach((d, i) => {
+    const dt = _voDate(d);
+    const first = dt.getDate() === 1 || i === 0;
+    const cell = _voEl('div', 'vd-tl-day' + (first ? ' mo' : '') + (d === today ? ' today' : ''));
+    cell.style.gridColumn = String(i + 2);
+    if (first) cell.textContent = dt.toLocaleDateString(undefined, { month: 'short' });
+    else if (d === today || i % every === 0) cell.textContent = String(dt.getDate());
+    cell.title = _voFmt(d);
+    head.appendChild(cell);
+  });
+  tl.appendChild(head);
+  const idx = d => _vdDays(data.from, d);
+  shows.forEach(s => {
+    const row = _voEl('div', 'vd-tl-row');
+    const lbl = _voEl('div', 'vd-tl-lbl');
+    lbl.appendChild(_vdShowLink(s, null));
+    if (full && s.pm && s.pm.name) lbl.appendChild(_voEl('span', 'pm', s.pm.name));
+    lbl.title = s.name;
+    row.appendChild(lbl);
+    const a = Math.max(0, idx(s.start)), b = Math.min(n - 1, idx(s.end));
+    if (b >= a) {
+      const past = s.end < today;
+      const bar = _voEl('div', 'vd-tl-bar' + (past ? ' past' : ''));
+      bar.style.gridColumn = `${a + 2} / ${b + 3}`;
+      const bits = [s.name];
+      if (s.load_in_date) bits.push('Load-in ' + _voFmt(s.load_in_date));
+      if ((s.perf_dates || []).length) bits.push(`${s.perf_dates.length} performance${s.perf_dates.length === 1 ? '' : 's'}`);
+      if (s.load_out_date) bits.push('Load-out ' + _voFmt(s.load_out_date));
+      bar.title = bits.join(' · ');
+      row.appendChild(bar);
+      (s.perf_dates || []).forEach(pd => {
+        const k = idx(pd);
+        if (k < 0 || k >= n) return;
+        const m = _voEl('div', 'vd-tl-perf' + (past ? ' past' : ''));
+        m.style.gridColumn = String(k + 2);
+        row.appendChild(m);
+      });
+    }
+    tl.appendChild(row);
+  });
+  sc.appendChild(tl);
+  card._body.appendChild(sc);
+  const lg = _voEl('div', 'vd-legend');
+  [['In house (load-in → load-out)', 'color-mix(in srgb, var(--accent) 28%, transparent)'],
+   ['Performance', 'var(--accent)'], ['Today', 'color-mix(in srgb, var(--accent) 14%, transparent)'],
+   ['Weekend', 'color-mix(in srgb, var(--text-dim) 12%, transparent)']].forEach(([t, c]) => {
+    const sp = _voEl('span'); const sw = _voEl('i'); sw.style.background = c;
+    sp.appendChild(sw); sp.appendChild(document.createTextNode(t)); lg.appendChild(sp);
+  });
+  card._body.appendChild(lg);
+  return card;
+}
+
+const _VD_COMP_LABELS = { advance: 'Advance', schedule: 'Schedule', labor: 'Labor', crew: 'Crew', gear: 'Gear' };
+
+function _vdTable(shows, data, today, full, ready) {
+  const card = _vdCard('SHOWS', `${shows.length} show${shows.length === 1 ? '' : 's'}${full ? ' · click a row for notes' : ''}`);
+  const sc = _voEl('div', 'vd-scroll');
+  const t = _voEl('table', 'vd-table');
+  const hr = _voEl('tr');
+  const heads = ['Show', 'Dates'];
+  if (full) heads.push('PM', 'Crew', 'Gear', 'Schedule', 'Notes');
+  if (ready) heads.push('Readiness');
+  heads.forEach(h => hr.appendChild(_voEl('th', null, h)));
+  const thead = _voEl('thead'); thead.appendChild(hr); t.appendChild(thead);
+  const tb = _voEl('tbody');
+  shows.forEach(s => {
+    const tr = _voEl('tr', 'vd-row' + (s.start <= today && s.end >= today ? ' now' : ''));
+    // Show
+    const c1 = _voEl('td');
+    if (full) c1.appendChild(_voEl('span', 'vd-caret', '▶ '));
+    c1.appendChild(_vdShowLink(s, 'nm'));
+    const when = _voWhen(s, today) || (s.end < today ? 'Past' : '');
+    if (when) { c1.appendChild(_voEl('br')); c1.appendChild(_voEl('span', 'vd-when' + (when === 'In house now' ? ' now' : ''), when)); }
+    tr.appendChild(c1);
+    // Dates
+    const c2 = _voEl('td', 'num');
+    const fi = s.first_perf ? _voFmt(s.first_perf) + (s.last_perf && s.last_perf !== s.first_perf ? ' – ' + _voFmt(s.last_perf) : '') : '—';
+    c2.appendChild(_voEl('div', null, fi));
+    const sub = [];
+    if (s.perf_count > 1) sub.push(`${s.perf_count} perfs`);
+    if (s.load_in_date) sub.push('in ' + _voFmt(s.load_in_date));
+    if (s.load_out_date) sub.push('out ' + _voFmt(s.load_out_date));
+    if (sub.length) c2.appendChild(_voEl('div', 'sub', sub.join(' · ')));
+    tr.appendChild(c2);
+    if (full) {
+      const c3 = _voEl('td');
+      if (s.pm && s.pm.name) {
+        c3.appendChild(_voEl('div', null, s.pm.name));
+        const bits = [s.pm.phone, s.pm.email].filter(Boolean);
+        if (bits.length) c3.title = bits.join(' · ');
+      } else c3.appendChild(_voEl('span', 'vd-pill bad', 'Not assigned'));
+      if (s.cover_pms && s.cover_pms.length) c3.appendChild(_voEl('div', 'sub', '+ ' + s.cover_pms.join(', ')));
+      tr.appendChild(c3);
+      const cr = s.crew || {}, c4 = _voEl('td', 'num');
+      if (cr.requested) {
+        c4.appendChild(_voEl('div', null, `${cr.scheduled}/${cr.requested}`));
+        const m = _voEl('div', 'vd-meter'); const fill = _voEl('i');
+        fill.style.width = Math.round(100 * cr.scheduled / cr.requested) + '%';
+        if (cr.scheduled < cr.requested) fill.style.background = 'var(--yellow)';
+        m.appendChild(fill); c4.appendChild(m);
+        c4.title = `${cr.scheduled} of ${cr.requested} shifts have a technician`;
+      } else c4.appendChild(_voEl('span', 'vd-pill dim', 'None'));
+      tr.appendChild(c4);
+      const c5 = _voEl('td');
+      if (s.gear_lines) {
+        c5.appendChild(_voEl('span', 'vd-pill ' + (s.gear_approved ? 'ok' : 'warn'), s.gear_approved ? 'Approved' : 'Pending'));
+        c5.appendChild(_voEl('div', 'sub', `${s.gear_lines} line${s.gear_lines === 1 ? '' : 's'}`));
+      } else c5.appendChild(_voEl('span', 'vd-pill dim', 'None'));
+      tr.appendChild(c5);
+      const c6 = _voEl('td');
+      c6.appendChild(s.schedule_issued ? _voEl('span', 'vd-pill ok', 'v' + s.schedule_issued)
+                                       : _voEl('span', 'vd-pill dim', 'Not issued'));
+      tr.appendChild(c6);
+      const c7 = _voEl('td', 'num');
+      const nn = (s.notes || []).length, cc = s.comment_count || 0;
+      c7.appendChild(_voEl('div', null, nn ? `${nn} note${nn === 1 ? '' : 's'}` : '—'));
+      if (cc) c7.appendChild(_voEl('div', 'sub', `${cc} comment${cc === 1 ? '' : 's'}`));
+      tr.appendChild(c7);
+    }
+    if (ready) {
+      const c8 = _voEl('td');
+      const r = s.readiness;
+      if (r) {
+        const w = _voEl('span', 'vd-ring');
+        w.style.color = 'var(--text)';
+        w.appendChild(_vdRing(r.score, 34));
+        w.appendChild(_voEl('span', 'b', r.band || ''));
+        c8.appendChild(w);
+      } else c8.appendChild(_voEl('span', 'vd-pill dim', '—'));
+      tr.appendChild(c8);
+    }
+    tb.appendChild(tr);
+    if (full) {
+      const det = _voEl('tr', 'vd-detail');
+      det.hidden = true;
+      const td = _voEl('td'); td.colSpan = heads.length;
+      td.appendChild(_vdDetail(s, ready));
+      det.appendChild(td);
+      tb.appendChild(det);
+      tr.addEventListener('click', e => {
+        if (e.target.closest('a')) return;
+        det.hidden = !det.hidden;
+        tr.classList.toggle('open', !det.hidden);
+      });
+    }
+  });
+  t.appendChild(tb);
+  sc.appendChild(t);
+  card._body.classList.add('no-pad');
+  card._body.appendChild(sc);
+  return card;
+}
+
+function _vdDetail(s, ready) {
+  const grid = _voEl('div', 'vd-detail-grid');
+  const col = cap => { const c = _voEl('div'); c.appendChild(_voEl('div', 'vd-cap', cap)); grid.appendChild(c); return c; };
+  const nc = col('Advance notes');
+  if ((s.notes || []).length) {
+    s.notes.forEach(n => {
+      const d = _voEl('div', 'vo-note');
+      d.appendChild(_voEl('span', 'vo-lbl', n.label || 'Notes'));
+      d.appendChild(document.createTextNode(n.text));
+      nc.appendChild(d);
+    });
+  } else nc.appendChild(_voEl('div', 'sub text-dim', 'No notes on the advance yet.'));
+  const cc = col('Latest comments');
+  if ((s.comments || []).length) {
+    const ul = _voEl('ul', 'vo-cmts');
+    s.comments.forEach(c => {
+      const li = _voEl('li');
+      let who = c.author || '';
+      const at = (c.at && typeof parseServerTime === 'function') ? parseServerTime(c.at) : null;
+      if (at && !isNaN(at)) who += ', ' + at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      li.appendChild(_voEl('span', 'vo-who', who + ':'));
+      li.appendChild(document.createTextNode(c.text));
+      ul.appendChild(li);
+    });
+    cc.appendChild(ul);
+  } else cc.appendChild(_voEl('div', 'sub text-dim', 'No comments yet.'));
+  if (ready && s.readiness) {
+    const r = s.readiness;
+    const rc = col('Readiness');
+    rc.querySelector('.vd-cap').appendChild(_voEl('span', 'vd-beta', 'BETA'));
+    Object.keys(_VD_COMP_LABELS).forEach(k => {
+      const comp = (r.components || {})[k];
+      if (!comp) return;
+      const row = _voEl('div', 'vd-comp');
+      row.appendChild(_voEl('span', null, _VD_COMP_LABELS[k]));
+      const m = _voEl('div', 'vd-meter');
+      if (comp.applies && comp.pct != null) {
+        const f = _voEl('i'); f.style.width = comp.pct + '%'; f.style.background = _vdTone(comp.pct); m.appendChild(f);
+      }
+      row.appendChild(m);
+      row.appendChild(_voEl('span', 'num', comp.applies && comp.pct != null ? comp.pct + '%' : 'n/a'));
+      rc.appendChild(row);
+    });
+    (r.issues || []).forEach(i => rc.appendChild(_voEl('div', 'vd-issue ' + (i.sev || ''), i.text)));
+    if (r.pace) rc.appendChild(_voEl('div', 'sub', 'Pace: ' + r.pace));
+  }
+  const ac = _voEl('div', 'vo-actions');
+  [['Advance →', 'advance'], ['Schedule →', 'schedule'], ['Labor →', 'labor'], ['Comments →', 'comments']].forEach(([t, tab]) => {
+    const a = _voEl('a', null, t); a.href = `/shows/${encodeURIComponent(s.id)}?tab=${tab}`; ac.appendChild(a);
+  });
+  const wrap = _voEl('div'); wrap.appendChild(grid); wrap.appendChild(ac);
+  return wrap;
+}
+
+function _vdWeek(shows, data, today) {
+  const start = (today >= data.from && today <= data.to) ? today : data.from;
+  const card = _vdCard('NEXT 7 DAYS', _voFmt(start) + ' →');
+  for (let i = 0; i < 7; i++) {
+    const d = _vdIsoAdd(start, i);
+    const box = _voEl('div', 'vd-week-day' + (d === today ? ' today' : ''));
+    box.appendChild(_voEl('div', 'd', (d === today ? 'Today · ' : '') + _voFmt(d)));
+    const ev = [];
+    shows.forEach(s => {
+      if (s.start > d || s.end < d) return;
+      const kinds = [];
+      if (s.load_in_date === d) kinds.push('Load-in');
+      if ((s.perf_dates || []).includes(d) || (!(s.perf_dates || []).length && s.first_perf === d)) kinds.push('Show');
+      if (s.load_out_date === d) kinds.push('Load-out');
+      ev.push([kinds.length ? kinds.join(' + ') : 'In house', s]);
+    });
+    if (!ev.length) box.appendChild(_voEl('div', 'dark', 'Dark'));
+    ev.forEach(([k, s]) => {
+      const e = _voEl('div', 'e');
+      e.appendChild(_voEl('span', 'k', k));
+      e.appendChild(_vdShowLink(s, null));
+      box.appendChild(e);
+    });
+    card._body.appendChild(box);
+  }
+  return card;
+}
+
+function _vdPmLoad(shows) {
+  const card = _vdCard('PM WORKLOAD');
+  const by = new Map();
+  shows.forEach(s => {
+    const k = (s.pm && s.pm.name) || '';
+    by.set(k, (by.get(k) || 0) + 1);
+  });
+  const rows = [...by.entries()].sort((a, b) => (a[0] === '') - (b[0] === '') || b[1] - a[1] || a[0].localeCompare(b[0]));
+  const max = Math.max(1, ...rows.map(r => r[1]));
+  rows.forEach(([name, n]) => {
+    const r = _voEl('div', 'vd-bar-row');
+    const nm = _voEl('span', 'n', name || 'Not assigned');
+    if (!name) nm.style.color = 'var(--red)';
+    nm.title = name || 'Not assigned';
+    r.appendChild(nm);
+    const t = _voEl('div', 't'); const f = _voEl('i'); f.style.width = Math.round(100 * n / max) + '%';
+    if (!name) f.style.background = 'var(--red)';
+    t.appendChild(f); r.appendChild(t);
+    r.appendChild(_voEl('span', 'c', String(n)));
+    card._body.appendChild(r);
+  });
+  if (!rows.length) card._body.appendChild(_voEl('div', 'text-dim', 'No shows.'));
+  return card;
+}
+
+function _vdFeed(shows) {
+  const card = _vdCard('RECENT COMMENTS');
+  const all = [];
+  shows.forEach(s => (s.comments || []).forEach(c => all.push([c, s])));
+  all.sort((a, b) => String(b[0].at || '').localeCompare(String(a[0].at || '')));
+  if (!all.length) { card._body.appendChild(_voEl('div', 'text-dim', 'No comments on these shows yet.')); return card; }
+  const ul = _voEl('ul', 'vd-feed');
+  all.slice(0, 8).forEach(([c, s]) => {
+    const li = _voEl('li');
+    const who = _voEl('span', 'who');
+    const a = _vdShowLink(s, null, 'comments');
+    who.appendChild(a);
+    let meta = ' · ' + (c.author || '');
+    const at = (c.at && typeof parseServerTime === 'function') ? parseServerTime(c.at) : null;
+    if (at && !isNaN(at)) meta += ', ' + at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    who.appendChild(document.createTextNode(meta));
+    li.appendChild(who);
+    li.appendChild(document.createTextNode(c.text));
+    ul.appendChild(li);
+  });
+  card._body.appendChild(ul);
+  return card;
 }
 
 /* ── Calendar widget ─────────────────────────────────────────────── */
