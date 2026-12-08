@@ -1062,7 +1062,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.81.0'
+APP_VERSION = '3.81.1'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -4959,6 +4959,23 @@ def _schedule_span_dates(load_in, load_out, perf_dates):
     return sorted(dates)
 
 
+def _schedule_day_dates(load_in, load_out, perf_dates, show_date):
+    """The days a show's production schedule has: `_schedule_span_dates`,
+    or — when that is empty (no load dates, no dated performance) — the
+    single show_date (3.81.1). A date-only show (SHOW DATE typed on the
+    Advance tab with no performance, legacy or merged shows) used to have
+    no schedule day at all: the editor showed its rows as OFF-DATE and the
+    schedule PDF dropped every row dated on the show date. The ONE place
+    that rule lives — the editor, the PDF, the timeline and
+    `_show_span_dates` all call it."""
+    dates = _schedule_span_dates(load_in, load_out, perf_dates)
+    if not dates:
+        d = _as_date(show_date)
+        if d:
+            dates = [d.isoformat()]
+    return dates
+
+
 def _show_span_dates(db, show_row):
     """Sorted ISO dates a show/event covers — the same load-in → load-out ∪
     performance-dates span the production schedule uses, falling back to the
@@ -4967,14 +4984,10 @@ def _show_span_dates(db, show_row):
     perf_rows = db.execute(
         'SELECT perf_date FROM show_performances '
         'WHERE show_id=%s AND perf_date IS NOT NULL', (show_row['id'],)).fetchall()
-    dates = _schedule_span_dates(show_row['load_in_date'],
-                                 show_row['load_out_date'],
-                                 [r['perf_date'] for r in perf_rows])
-    if not dates:
-        d = _as_date(show_row['show_date'])
-        if d:
-            dates = [d.isoformat()]
-    return dates
+    return _schedule_day_dates(show_row['load_in_date'],
+                               show_row['load_out_date'],
+                               [r['perf_date'] for r in perf_rows],
+                               show_row['show_date'])
 
 
 def _build_schedule_days(db, show_id, show_row=None, include_orphans=False):
@@ -5022,10 +5035,11 @@ def _build_schedule_days(db, show_id, show_row=None, include_orphans=False):
         schedule_days[idx]['perfs'].append(_p)
         schedule_days[idx]['perf_ids'].append(_p['id'])
 
-    _span = _schedule_span_dates(
+    _span = _schedule_day_dates(
         show_row['load_in_date'] if show_row else None,
         show_row['load_out_date'] if show_row else None,
         [_p.get('perf_date') for _p in performances],
+        show_row['show_date'] if show_row else None,
     )
     for _k in _span:
         if _k not in _date_to_idx:
@@ -8049,8 +8063,8 @@ def _timeline_day(db, day, include_test=False, accessible=None):
     for s in shows:
         sid = s['id']
         perfs = perfs_by.get(sid, [])
-        span = _schedule_span_dates(s['load_in_date'], s['load_out_date'],
-                                    [p['perf_date'] for p in perfs])
+        span = _schedule_day_dates(s['load_in_date'], s['load_out_date'],
+                                   [p['perf_date'] for p in perfs], s['show_date'])
         eff = _as_date(s['show_date']) or next(
             (_as_date(p['perf_date']) for p in perfs if p['perf_date']), None)
         on_day = d_iso in span or (eff == day)
@@ -8967,6 +8981,7 @@ _SCHEDULE_SYNC_HASH_SQL = """
             || '#' || coalesce((SELECT string_agg(field_key || '=' || coalesce(field_value, ''), E'\\n' ORDER BY field_key)
                                 FROM schedule_meta WHERE show_id = s.id), '')
             || '#' || coalesce(s.load_in_date::text, '') || '/' || coalesce(s.load_out_date::text, '')
+            || '/' || coalesce(s.show_date::text, '')
             || '#' || coalesce((SELECT string_agg(coalesce(perf_date::text, '') || ':' || id, ',' ORDER BY id)
                                 FROM show_performances WHERE show_id = s.id), '')
             || '#' || coalesce(cv.covers, '')
@@ -8983,8 +8998,8 @@ _SCHEDULE_SYNC_HASH_SQL = """
         ) AS h
         FROM shows s
         CROSS JOIN LATERAL (
-            SELECT LEAST(s.load_in_date, s.load_out_date, p.lo, r.lo) AS lo,
-                   GREATEST(s.load_in_date, s.load_out_date, p.hi, r.hi) AS hi
+            SELECT LEAST(s.load_in_date, s.load_out_date, s.show_date, p.lo, r.lo) AS lo,
+                   GREATEST(s.load_in_date, s.load_out_date, s.show_date, p.hi, r.hi) AS hi
             FROM (SELECT min(perf_date) AS lo, max(perf_date) AS hi
                   FROM show_performances WHERE show_id = s.id) p,
                  (SELECT min(t.d) AS lo, max(t.d) AS hi FROM (
@@ -11895,11 +11910,16 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
         if pd:
             perf_by_date.setdefault(pd, []).append(p)
 
-    ordered_dates = _schedule_span_dates(li, lo, perf_by_date.keys())
+    ordered_dates = _schedule_day_dates(li, lo, perf_by_date.keys(), show['show_date'])
+    # A date-only show's one day is its show_date (3.81.1): it keeps the
+    # show time the old no-days fallback printed.
+    _date_only = not _schedule_span_dates(li, lo, perf_by_date.keys())
 
     for pd in ordered_dates:
         perfs_here = perf_by_date.get(pd, [])
-        primary = perfs_here[0] if perfs_here else {'perf_date': pd, 'perf_time': ''}
+        primary = perfs_here[0] if perfs_here else {
+            'perf_date': pd,
+            'perf_time': (show['show_time'] or '') if _date_only else ''}
         day_rows = list(rows_by_date.get(pd, []))
         for p in perfs_here:
             day_rows += rows_by_perf.get(p['id'], [])
