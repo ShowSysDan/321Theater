@@ -348,6 +348,7 @@ a.vo-name:hover { color: var(--orange-text, var(--accent)); text-decoration: und
 /* ── Single-venue dashboard (3.82.0) ─────────────────────────────── */
 .vd { display: flex; flex-direction: column; gap: 14px; }
 .vd .form-section { margin: 0; }
+.vd-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; color: var(--text); }
 .vd-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
 .vd-kpi { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 11px 14px; min-width: 0; }
 .vd-kpi .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; }
@@ -1156,6 +1157,13 @@ function _vdIsoAdd(iso, n) {
   return localIsoDate(d);
 }
 function _vdDays(a, b) { return Math.round((_voDate(b) - _voDate(a)) / 86400000); }
+const _VD_MAX_DAYS = 401;   // the server allows to − from ≤ 400 days
+/* A show's performance dates — one per performance (two on a day = two);
+   a show with only a show date counts that date. */
+function _vdPerfs(s) {
+  if ((s.perf_dates || []).length) return s.perf_dates;
+  return s.first_perf ? [s.first_perf] : [];
+}
 function _vdShowLink(s, cls, tab) {
   if (ANON) return _voEl('span', cls, s.name);
   const a = _voEl('a', cls, s.name);
@@ -1224,23 +1232,41 @@ function _vdRender(g, data, today) {
   const full = !!data.full, ready = !!data.readiness;
   const root = _voEl('div', 'vd');
   const wk = _vdIsoAdd(today, 7);
+  const ttl = _voEl('div', 'vd-title');
+  ttl.appendChild(_voEl('span', 'section-icon', '◈'));
+  ttl.appendChild(_voEl('span', null, g.venue || 'No venue set'));
+  root.appendChild(ttl);
+  // The data holds only shows in [from, to]: anything about today / the
+  // next week says so instead of reading a day outside the range as dark.
+  const todayIn = today >= data.from && today <= data.to;
+  const soonEnd = wk < data.to ? wk : data.to;
 
   // ── KPI tiles ──
   const kpis = _voEl('div', 'vd-kpis');
   const inHouse = shows.filter(s => s.start <= today && s.end >= today);
   const soon = shows.filter(s => s.start > today && s.start <= wk);
-  const perfs = shows.reduce((n, s) => n + (s.perf_dates || []).filter(d => d >= data.from && d <= data.to).length, 0);
+  const perfs = shows.reduce((n, s) => n + _vdPerfs(s).filter(d => d >= data.from && d <= data.to).length, 0);
   const busy = new Set();
   shows.forEach(s => {
     let d = s.start < data.from ? data.from : s.start;
     const end = s.end > data.to ? data.to : s.end;
-    for (let i = 0; d <= end && i < 400; i++, d = _vdIsoAdd(d, 1)) busy.add(d);
+    for (let i = 0; d <= end && i < _VD_MAX_DAYS; i++, d = _vdIsoAdd(d, 1)) busy.add(d);
   });
   const rangeDays = _vdDays(data.from, data.to) + 1;
   kpis.appendChild(_vdKpi(shows.length, 'Shows', `${_voFmt(data.from)} – ${_voFmt(data.to)}`));
-  kpis.appendChild(_vdKpi(inHouse.length, 'In house now',
-    inHouse.length ? inHouse.map(s => s.name).join(', ') : 'Venue is dark today', inHouse.length ? 'hot' : ''));
-  kpis.appendChild(_vdKpi(soon.length, 'Arriving next 7 days', soon.length ? soon.map(s => s.name).join(', ') : ''));
+  if (todayIn) {
+    kpis.appendChild(_vdKpi(inHouse.length, 'In house now',
+      inHouse.length ? inHouse.map(s => s.name).join(', ') : 'Venue is dark today', inHouse.length ? 'hot' : ''));
+  } else {
+    kpis.appendChild(_vdKpi('—', 'In house now', 'Today is outside the date range'));
+  }
+  if (today < data.to && today >= _vdIsoAdd(data.from, -1)) {
+    const lim = soonEnd < wk ? ` (range ends ${_voFmt(data.to)})` : '';
+    kpis.appendChild(_vdKpi(soon.length, 'Arriving next 7 days',
+      (soon.length ? soon.map(s => s.name).join(', ') : '') + lim));
+  } else {
+    kpis.appendChild(_vdKpi('—', 'Arriving next 7 days', 'Outside the date range'));
+  }
   kpis.appendChild(_vdKpi(perfs, 'Performances', 'in this range'));
   const occ = Math.round(100 * busy.size / Math.max(1, rangeDays));
   const occK = _vdKpi(occ, 'Days booked', `${busy.size} of ${rangeDays} days`);
@@ -1287,7 +1313,7 @@ function _vdRender(g, data, today) {
 }
 
 function _vdTimeline(shows, data, today, full) {
-  const n = Math.min(400, _vdDays(data.from, data.to) + 1);
+  const n = Math.min(_VD_MAX_DAYS, _vdDays(data.from, data.to) + 1);
   const days = [];
   for (let i = 0; i < n; i++) days.push(_vdIsoAdd(data.from, i));
   const card = _vdCard('OCCUPANCY', `${n} days`);
@@ -1330,11 +1356,12 @@ function _vdTimeline(shows, data, today, full) {
       bar.style.gridColumn = `${a + 2} / ${b + 3}`;
       const bits = [s.name];
       if (s.load_in_date) bits.push('Load-in ' + _voFmt(s.load_in_date));
-      if ((s.perf_dates || []).length) bits.push(`${s.perf_dates.length} performance${s.perf_dates.length === 1 ? '' : 's'}`);
+      const pn = _vdPerfs(s).length;
+      if (pn) bits.push(`${pn} performance${pn === 1 ? '' : 's'}`);
       if (s.load_out_date) bits.push('Load-out ' + _voFmt(s.load_out_date));
       bar.title = bits.join(' · ');
       row.appendChild(bar);
-      (s.perf_dates || []).forEach(pd => {
+      [...new Set(_vdPerfs(s))].forEach(pd => {
         const k = idx(pd);
         if (k < 0 || k >= n) return;
         const m = _voEl('div', 'vd-tl-perf' + (past ? ' past' : ''));
@@ -1505,7 +1532,7 @@ function _vdDetail(s, ready) {
     if (r.pace) rc.appendChild(_voEl('div', 'sub', 'Pace: ' + r.pace));
   }
   const ac = _voEl('div', 'vo-actions');
-  [['Advance →', 'advance'], ['Schedule →', 'schedule'], ['Labor →', 'labor'], ['Comments →', 'comments']].forEach(([t, tab]) => {
+  [['Advance →', 'advance'], ['Schedule →', 'schedule'], ['Labor →', 'staffing'], ['Comments →', 'comments']].forEach(([t, tab]) => {
     const a = _voEl('a', null, t); a.href = `/shows/${encodeURIComponent(s.id)}?tab=${tab}`; ac.appendChild(a);
   });
   const wrap = _voEl('div'); wrap.appendChild(grid); wrap.appendChild(ac);
@@ -1524,11 +1551,12 @@ function _vdWeek(shows, data, today) {
       if (s.start > d || s.end < d) return;
       const kinds = [];
       if (s.load_in_date === d) kinds.push('Load-in');
-      if ((s.perf_dates || []).includes(d) || (!(s.perf_dates || []).length && s.first_perf === d)) kinds.push('Show');
+      if (_vdPerfs(s).includes(d)) kinds.push('Show');
       if (s.load_out_date === d) kinds.push('Load-out');
       ev.push([kinds.length ? kinds.join(' + ') : 'In house', s]);
     });
-    if (!ev.length) box.appendChild(_voEl('div', 'dark', 'Dark'));
+    if (d > data.to || d < data.from) box.appendChild(_voEl('div', 'dark', 'Outside the date range'));
+    else if (!ev.length) box.appendChild(_voEl('div', 'dark', 'Dark'));
     ev.forEach(([k, s]) => {
       const e = _voEl('div', 'e');
       e.appendChild(_voEl('span', 'k', k));

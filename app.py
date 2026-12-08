@@ -1062,7 +1062,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.82.0'
+APP_VERSION = '3.82.1'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -32772,8 +32772,8 @@ def api_dashboard_venue_overview():
         perf_dates, crew, gear, issued, ready = {}, {}, {}, {}, {}
         if ids:
             for r in db.execute(
-                    'SELECT DISTINCT show_id, perf_date FROM show_performances '
-                    'WHERE show_id = ANY(%s) AND perf_date IS NOT NULL ORDER BY show_id, perf_date',
+                    'SELECT show_id, perf_date FROM show_performances '
+                    'WHERE show_id = ANY(%s) AND perf_date IS NOT NULL ORDER BY show_id, perf_date, id',
                     (ids,)).fetchall():
                 perf_dates.setdefault(r['show_id'], []).append(r['perf_date'].isoformat())
         # Readiness (3.82.0): the admin-only beta score, so only admins see it here.
