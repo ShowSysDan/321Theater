@@ -1062,7 +1062,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.83.0'
+APP_VERSION = '3.83.1'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -32771,7 +32771,15 @@ def api_dashboard_venue_overview():
         ids = [r['id'] for r in rows]
         pms, notes, comments, ccount = {}, {}, {}, {}
         perf_dates, crew, gear, issued, ready, cost = {}, {}, {}, {}, {}, {}
-        show_cost = full and _can_report_labor()
+        # Labor $ is only drawn by the one-venue dashboard: work it out for
+        # the picked venue (?venue=), or when the range holds one venue only.
+        _vkey = lambda v: ' '.join((v or '').split()).lower()
+        want = _vkey(request.args.get('venue', '')[:200])
+        venues_here = {_vkey(r['venue']) for r in rows}
+        cost_ids = []
+        if full and _can_report_labor() and (want or len(venues_here) == 1):
+            cost_ids = [r['id'] for r in rows if not want or _vkey(r['venue']) == want]
+        show_cost = bool(cost_ids)
         if ids:
             for r in db.execute(
                     'SELECT show_id, perf_date FROM show_performances '
@@ -32798,7 +32806,8 @@ def api_dashboard_venue_overview():
             # Labor $ (3.83.0): the live estimate engine, only for people who
             # may see labor costs, only for shows with requested shifts.
             if show_cost:
-                for sid in [i for i in ids if i in crew][:_VENUE_OV_COST_MAX]:
+                cost_ids = [i for i in cost_ids if i in crew]
+                for sid in cost_ids[:_VENUE_OV_COST_MAX]:
                     try:
                         cost[sid] = float(_calc_labor_cost_for_show(db, sid)[1] or 0)
                     except Exception as e:
@@ -32880,8 +32889,7 @@ def api_dashboard_venue_overview():
     return jsonify({'from': d_from.isoformat(), 'to': d_to.isoformat(), 'full': full,
                     'readiness': bool(full and session.get('user_role') == 'admin'),
                     'labor_cost': bool(full and _can_report_labor()),
-                    'labor_cost_capped': bool(full and _can_report_labor()
-                                              and sum(1 for i in ids if i in crew) > _VENUE_OV_COST_MAX),
+                    'labor_cost_capped': len(cost_ids) > _VENUE_OV_COST_MAX,
                     'truncated': truncated, 'venues': venues})
 
 

@@ -637,7 +637,10 @@ function buildWidgetEl(idx, wtype) {
         const w = _currentWidgets[idx];
         if (w) { if (vSel.value) w.venue = vSel.value; else delete w.venue; }
         saveWidgets();
-        renderVenueOverview(section);
+        // Labor estimates are worked out for the picked venue only (3.83.1):
+        // a viewer who sees them reloads; everyone else just re-draws.
+        if (section._vo && section._vo.labor_cost) loadWidget(idx);
+        else renderVenueOverview(section);
       });
       section._venueSel = vSel;
       dateRow.append(vLbl, vSel);
@@ -1008,7 +1011,11 @@ function renderByShow(data) {
 async function loadVenueOverviewWidget(idx, section, loadEl, contentEl) {
   const { from, to } = getWidgetDates(section);
   const seq = (section._voSeq = (section._voSeq || 0) + 1);
-  const resp = await fetch(`/api/dashboard/venue-overview?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}` + SLUG_Q);
+  // The select is empty until the first answer fills it: fall back to the
+  // saved pick ("All venues" deletes it, so that still sends none).
+  const venue = (section._venueSel && section._venueSel.value) || (_currentWidgets[idx] || {}).venue || '';
+  const resp = await fetch(`/api/dashboard/venue-overview?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`
+    + (venue ? `&venue=${encodeURIComponent(venue)}` : '') + SLUG_Q);
   const ct = resp.headers.get('content-type') || '';
   if (!ct.includes('application/json')) throw new Error(`Could not load (status ${resp.status}). You may need to sign in again.`);
   const data = await resp.json();
@@ -1310,7 +1317,7 @@ function _vdRender(g, data, today) {
   const hero = _voEl('div', 'vd-heros');
   const inHouse = shows.filter(s => s.start <= today && s.end >= today);
   const next = shows.filter(s => s.start > today).sort((a, b) => a.start.localeCompare(b.start))[0];
-  const t1 = _vdHero('Today', inHouse.length ? 'hot' : '');
+  const t1 = _vdHero('Today', todayIn && inHouse.length ? 'hot' : '');
   if (!todayIn) {
     _vdBig(t1, '—');
     t1.appendChild(_voEl('div', 's', 'Today is outside the date range'));
