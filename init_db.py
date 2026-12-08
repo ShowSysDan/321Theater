@@ -526,6 +526,9 @@ CREATE TABLE IF NOT EXISTS shows (
     -- hand on the show page / Settings -> Shows. Cleared by a restore. Left
     -- out of reports, asset demand and the timeline, like is_test.
     is_cancelled INTEGER DEFAULT 0,
+    -- The first show date the production schedule was auto-issued for
+    -- (3.81.0, app.run_schedule_auto_issue). NULL = not yet.
+    schedule_auto_issued_for DATE DEFAULT NULL,
     -- 1 = a TENTATIVE show (3.79.0): a private draft (a long advance / a cost
     -- estimate, or a show a project isn't sure of yet). Seen only by its
     -- owner, the members of tentative_project_id and admins; everywhere else
@@ -3198,6 +3201,8 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS restored_on DATE DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS archived_on DATE DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS is_cancelled INTEGER DEFAULT 0',
+        # Production schedule auto-issue — 3.81.0
+        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS schedule_auto_issued_for DATE DEFAULT NULL',
         # "Settle Now" — post-show labor settled explicitly — 3.6.0
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS labor_settled_at TIMESTAMP DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS labor_settled_by INTEGER',

@@ -144,7 +144,16 @@
 
 <!-- Running footer elements must be declared early for WeasyPrint to pick them up -->
 <div class="footer-left">{{ show.name }}  ·  {{ show.show_date | dowdate or show.show_date or '—' }}  ·  Dr. Phillips Center for the Performing Arts</div>
+{#- View draft (3.81.0): the same document, marked DRAFT on every page and
+    not versioned. With draft false the output is byte-identical to before
+    (the export content hash is taken on this HTML). #}
+{%- set _draft = draft if draft is defined else false %}
+{%- if _draft %}
+<div class="footer-right">PRODUCTION SCHEDULE DRAFT  ·  not issued  ·  {{ export_date }}</div>
+<div style="position:fixed;top:42%;left:0;right:0;text-align:center;transform:rotate(-28deg);font-size:120pt;font-weight:bold;letter-spacing:.12em;color:rgba(200,30,30,.10);z-index:0">DRAFT</div>
+{%- else %}
 <div class="footer-right">PRODUCTION SCHEDULE v{{ version }}  ·  Exported {{ export_date }}</div>
+{%- endif %}
 
 {% set d = schedule_meta %}
 {% set a = advance_data %}
@@ -189,7 +198,7 @@
     </div>
   </div>
   <div class="doc-meta">
-    <div class="version">v{{ version }}</div>
+    {% if _draft %}<div class="version" style="color:#c81e1e">DRAFT</div>{% else %}<div class="version">v{{ version }}</div>{% endif %}
     <div>{{ export_date }}</div>
   </div>
 </div>

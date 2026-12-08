@@ -315,6 +315,35 @@
 .srw-table td.num, .srw-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .srw-table td { white-space: nowrap; }
 .srw-table th:last-child, .srw-table td:last-child { padding-right: 20px; }
+/* ── Shows by Venue widget (3.80.0) ──────────────────────────────── */
+.vo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 16px; align-items: start; }
+.vo-grid .form-section { margin: 0; }
+.vo-count { margin-left: auto; font-size: 10.5px; font-weight: 600; color: var(--text-dim); letter-spacing: .04em; }
+.vo-list { list-style: none; margin: 0; padding: 0; }
+.vo-show { border-left: 3px solid var(--accent-dim, rgba(240,124,30,.45)); padding: 8px 10px 9px 12px; margin: 0 0 10px; background: var(--bg-surface, transparent); border-radius: 0 var(--radius) var(--radius) 0; }
+.vo-show:last-child { margin-bottom: 0; }
+.vo-show:hover { border-left-color: var(--accent); }
+.vo-show.vo-now { border-left-color: var(--accent); }
+.vo-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.vo-name { font-weight: 600; font-size: 13px; color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
+a.vo-name:hover { color: var(--orange-text, var(--accent)); text-decoration: underline; }
+.vo-when { margin-left: auto; flex-shrink: 0; font-size: 10px; font-weight: 600; color: var(--text-dim); white-space: nowrap; }
+.vo-show.vo-now .vo-when { color: var(--orange-text, var(--accent)); }
+.vo-dates { font-size: 11.5px; color: var(--text-dim); margin-top: 3px; display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.vo-dates b { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.vo-pm { font-size: 11.5px; margin-top: 4px; color: var(--text); overflow-wrap: anywhere; }
+.vo-pm .vo-lbl, .vo-note .vo-lbl { color: var(--text-dim); font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; margin-right: 6px; }
+.vo-pm .vo-none { color: var(--text-dim); font-style: italic; }
+.vo-pm a { color: inherit; }
+.vo-note { font-size: 11.5px; margin-top: 5px; line-height: 1.45; color: var(--text); overflow-wrap: anywhere; white-space: pre-line; }
+.vo-cmts { margin: 6px 0 0; padding: 0 0 0 8px; border-left: 1px solid var(--border); list-style: none; }
+.vo-cmts li { font-size: 11.5px; line-height: 1.45; margin-top: 3px; overflow-wrap: anywhere; }
+.vo-cmts .vo-who { color: var(--text-dim); font-size: 10.5px; margin-right: 4px; }
+.vo-actions { display: flex; gap: 12px; margin-top: 6px; font-size: 11px; }
+.vo-actions a { color: var(--orange-text, var(--accent)); text-decoration: none; }
+.vo-actions a:hover { text-decoration: underline; }
+.vo-empty { padding: 28px; text-align: center; color: var(--text-dim); font-size: 12.5px; }
+.vo-warn { font-size: 11.5px; color: var(--text-dim); margin: 0 0 10px; }
 /* Room to scroll the last widget clear of the floating inbox button. */
 html.has-inbox:not(.mobile-view) #widgets-container { padding-bottom: 72px; }
 
@@ -407,6 +436,7 @@ const WIDGET_LABELS = {
   asset_calendar: 'Asset Availability Calendar',
   reservation_timeline: 'Reservation Timeline',
   saved_report:   'Saved Report',
+  venue_overview: 'Shows by Venue',
 };
 
 /* ── Safe fetch: throws if not JSON ─────────────────────────────── */
@@ -444,6 +474,11 @@ function buildWidgetEl(idx, wtype) {
       const y = now.getFullYear(), m = now.getMonth();
       fromDefault = new Date(y, m, 1).toISOString().slice(0,10);
       toDefault   = new Date(y, m + 1, 0).toISOString().slice(0,10);
+    } else if (wtype === 'venue_overview') {
+      // About two months of upcoming shows.
+      fromDefault = localIsoDate(now);
+      const end = new Date(); end.setDate(end.getDate() + 60);
+      toDefault = localIsoDate(end);
     } else {
       fromDefault = localIsoDate(now);
       const end = new Date(); end.setDate(end.getDate() + 90);
@@ -465,6 +500,24 @@ function buildWidgetEl(idx, wtype) {
     dateRow.append(lbl, fromInput, sep, toInput);
     fromInput.addEventListener('change', () => loadWidget(idx));
     toInput.addEventListener('change', () => loadWidget(idx));
+    if (wtype === 'venue_overview') {
+      // Venue filter: options come from the loaded data (venueOvFilterInto);
+      // the pick is kept in the widget config for the dashboard's owner.
+      const vLbl = document.createElement('label');
+      vLbl.style.cssText = 'font-size:11px;color:var(--text-dim);white-space:nowrap;margin-left:8px';
+      vLbl.textContent = 'Venue:';
+      const vSel = document.createElement('select');
+      vSel.className = 'field-input field-input-sm vo-venue';
+      vSel.style.cssText = 'width:auto;max-width:220px';
+      vSel.addEventListener('change', () => {
+        const w = _currentWidgets[idx];
+        if (w) { if (vSel.value) w.venue = vSel.value; else delete w.venue; }
+        saveWidgets();
+        renderVenueOverview(section);
+      });
+      section._venueSel = vSel;
+      dateRow.append(vLbl, vSel);
+    }
     section.appendChild(dateRow);
   }
 
@@ -613,6 +666,7 @@ async function loadWidget(idx) {
     else if (wtype === 'asset_calendar') await loadAssetCalendarWidget(idx, section, loadEl, contentEl);
     else if (wtype === 'reservation_timeline') await loadTimelineWidget(idx, section, loadEl, contentEl);
     else if (wtype === 'saved_report')  await loadSavedReportWidget(idx, section, loadEl, contentEl);
+    else if (wtype === 'venue_overview') await loadVenueOverviewWidget(idx, section, loadEl, contentEl);
     else                                await loadAvailWidget(idx, section, loadEl, contentEl);
   } catch(e) {
     loadEl.innerHTML = `<span style="color:var(--red)">Error: ${escHtml(e.message)}</span>`;
@@ -820,6 +874,184 @@ function renderByShow(data) {
     html += '</tbody></table></div></div>';
   }
   return html;
+}
+
+/* ── Shows by Venue widget (3.80.0) ──────────────────────────────────
+   Upcoming shows (default: the next ~2 months) grouped by venue: dates,
+   PM, the advance form's notes fields and the latest comments, with a link
+   to each show's Advance tab. A public link gets names + dates only (the
+   server leaves PM / notes / comments out). Built with textContent only. */
+async function loadVenueOverviewWidget(idx, section, loadEl, contentEl) {
+  const { from, to } = getWidgetDates(section);
+  const seq = (section._voSeq = (section._voSeq || 0) + 1);
+  const resp = await fetch(`/api/dashboard/venue-overview?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}` + SLUG_Q);
+  const ct = resp.headers.get('content-type') || '';
+  if (!ct.includes('application/json')) throw new Error(`Could not load (status ${resp.status}). You may need to sign in again.`);
+  const data = await resp.json();
+  if (seq !== section._voSeq) return;            // a newer load replaced this one
+  if (!resp.ok) throw new Error(data.error || `Could not load (status ${resp.status}).`);
+  section._vo = data;
+  venueOvFilterInto(section, idx);
+  loadEl.style.display = 'none';
+  contentEl.style.display = 'block';
+  renderVenueOverview(section);
+}
+
+function venueOvFilterInto(section, idx) {
+  const sel = section._venueSel;
+  if (!sel) return;
+  const want = sel.value || ((_currentWidgets[idx] || {}).venue || '');
+  const names = (section._vo.venues || []).map(v => v.venue || '');
+  if (want && !names.includes(want)) names.push(want);   // keep a saved pick with no shows right now
+  sel.textContent = '';
+  const all = document.createElement('option');
+  all.value = ''; all.textContent = 'All venues';
+  sel.appendChild(all);
+  names.sort((a, b) => a.localeCompare(b)).forEach(n => {
+    const o = document.createElement('option');
+    o.value = n; o.textContent = n || '(No venue)';
+    sel.appendChild(o);
+  });
+  sel.value = want;
+}
+
+function _voDate(iso) {
+  if (!iso) return null;
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+function _voFmt(iso) {
+  const d = _voDate(iso);
+  return d ? d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : '';
+}
+function _voWhen(s, today) {
+  if (s.start <= today && s.end >= today) return 'In house now';
+  const days = Math.round((_voDate(s.start) - _voDate(today)) / 86400000);
+  if (days === 1) return 'Tomorrow';
+  if (days > 1 && days < 14) return `In ${days} days`;
+  if (days >= 14) return `In ${Math.round(days / 7)} weeks`;
+  return '';
+}
+function _voEl(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text != null) e.textContent = text;
+  return e;
+}
+
+function renderVenueOverview(section) {
+  const data = section._vo;
+  const out = section._contentEl;
+  if (!data || !out) return;
+  out.textContent = '';
+  const pick = section._venueSel ? section._venueSel.value : '';
+  const groups = (data.venues || []).filter(g => !pick || g.venue === pick);
+  if (data.truncated) {
+    out.appendChild(_voEl('p', 'vo-warn', 'Showing the first 500 shows in this range. Narrow the dates to see the rest.'));
+  }
+  if (!groups.length) {
+    out.appendChild(_voEl('div', 'form-section vo-empty', pick ? 'No shows at this venue in this date range.' : 'No upcoming shows in this date range.'));
+    return;
+  }
+  const today = localTodayIso();
+  const grid = _voEl('div', 'vo-grid');
+  groups.forEach(g => {
+    const card = _voEl('div', 'form-section');
+    const hd = _voEl('div', 'form-section-header');
+    hd.appendChild(_voEl('span', 'section-icon', '◈'));
+    hd.appendChild(document.createTextNode(' ' + (g.venue || 'No venue set').toUpperCase()));
+    hd.appendChild(_voEl('span', 'vo-count', `${g.shows.length} show${g.shows.length === 1 ? '' : 's'}`));
+    card.appendChild(hd);
+    const body = _voEl('div', 'form-section-body');
+    const list = _voEl('ul', 'vo-list');
+    g.shows.forEach(s => list.appendChild(_voShowEl(s, data.full, today)));
+    body.appendChild(list);
+    card.appendChild(body);
+    grid.appendChild(card);
+  });
+  out.appendChild(grid);
+}
+
+function _voShowEl(s, full, today) {
+  const li = _voEl('li', 'vo-show');
+  if (s.start <= today && s.end >= today) li.classList.add('vo-now');
+  const top = _voEl('div', 'vo-top');
+  let name;
+  if (ANON) {
+    name = _voEl('span', 'vo-name', s.name);
+  } else {
+    name = _voEl('a', 'vo-name', s.name);
+    name.href = `/shows/${encodeURIComponent(s.id)}?tab=advance`;
+    name.title = 'Open the advance form';
+  }
+  top.appendChild(name);
+  const when = _voWhen(s, today);
+  if (when) top.appendChild(_voEl('span', 'vo-when', when));
+  li.appendChild(top);
+
+  const dates = _voEl('div', 'vo-dates');
+  const part = (lbl, text) => {
+    const sp = _voEl('span', null, lbl + ' ');
+    sp.appendChild(_voEl('b', null, text));
+    dates.appendChild(sp);
+  };
+  if (s.load_in_date) part('Load-in', _voFmt(s.load_in_date));
+  if (s.first_perf) {
+    let t = _voFmt(s.first_perf);
+    if (s.last_perf && s.last_perf !== s.first_perf) t += ' – ' + _voFmt(s.last_perf);
+    part(s.perf_count > 1 ? `Shows (${s.perf_count})` : 'Show', t);
+  }
+  if (s.load_out_date) part('Load-out', _voFmt(s.load_out_date));
+  li.appendChild(dates);
+
+  if (full) {
+    const pm = _voEl('div', 'vo-pm');
+    pm.appendChild(_voEl('span', 'vo-lbl', 'PM'));
+    if (s.pm && s.pm.name) {
+      pm.appendChild(document.createTextNode(s.pm.name));
+      const bits = [s.pm.phone, s.pm.email].filter(Boolean);
+      if (bits.length) pm.title = bits.join(' · ');
+    } else {
+      pm.appendChild(_voEl('span', 'vo-none', 'Not assigned'));
+    }
+    if (s.cover_pms && s.cover_pms.length) {
+      pm.appendChild(_voEl('span', 'text-dim', ' · covering: ' + s.cover_pms.join(', ')));
+    }
+    li.appendChild(pm);
+
+    (s.notes || []).forEach(n => {
+      const d = _voEl('div', 'vo-note');
+      d.appendChild(_voEl('span', 'vo-lbl', n.label || 'Notes'));
+      d.appendChild(document.createTextNode(n.text));
+      li.appendChild(d);
+    });
+
+    if (s.comments && s.comments.length) {
+      const ul = _voEl('ul', 'vo-cmts');
+      s.comments.forEach(c => {
+        const item = _voEl('li');
+        let who = c.author || '';
+        const at = (c.at && typeof parseServerTime === 'function') ? parseServerTime(c.at) : null;
+        if (at && !isNaN(at)) who += ', ' + at.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+        item.appendChild(_voEl('span', 'vo-who', who + ':'));
+        item.appendChild(document.createTextNode(c.text));
+        ul.appendChild(item);
+      });
+      li.appendChild(ul);
+    }
+
+    const acts = _voEl('div', 'vo-actions');
+    const adv = _voEl('a', null, 'Advance form →');
+    adv.href = `/shows/${encodeURIComponent(s.id)}?tab=advance`;
+    acts.appendChild(adv);
+    const cm = _voEl('a', null, s.comment_count
+      ? (s.comment_count > (s.comments || []).length ? `All ${s.comment_count} comments →` : 'Comments →')
+      : 'Add a comment →');
+    cm.href = `/shows/${encodeURIComponent(s.id)}?tab=comments`;
+    acts.appendChild(cm);
+    li.appendChild(acts);
+  }
+  return li;
 }
 
 /* ── Calendar widget ─────────────────────────────────────────────── */
@@ -1572,6 +1804,7 @@ window.addEventListener('DOMContentLoaded', () => {
           <option value="combined">All Assets — combined availability</option>
           <option value="by_category">Assets by Category</option>
           <option value="by_show">Assets by Show</option>
+          <option value="venue_overview">Shows by Venue — next 2 months, PMs + notes</option>
           <option value="calendar">Shows Calendar</option>
           <option value="skills">Skill Coverage</option>
         </select>

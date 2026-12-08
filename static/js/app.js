@@ -1780,6 +1780,17 @@ ToolsMenu.register('sched-tab', () => {
                onSelect: () => openSaveSchedTemplate()});
   }
   defs.push({separator: true});
+  // Schedule PDF (3.81.0): a draft look writes nothing; Issue versions it.
+  const sp = window.SCHED_PDF;
+  if (sp && sp.showId) {
+    defs.push({label: 'View draft PDF', title: 'The schedule as it stands now, marked DRAFT. No version is issued.',
+               onSelect: () => window.open(`/shows/${sp.showId}/export/schedule/draft.pdf`, '_blank', 'noopener')});
+    if (sp.canIssue && typeof issueSchedulePdf === 'function') {
+      defs.push({label: 'Issue PDF…', title: 'Issue the next version of the production schedule',
+                 onSelect: () => issueSchedulePdf(sp.showId, null)});
+    }
+    defs.push({separator: true});
+  }
   defs.push({label: 'History', title: 'Past versions of this schedule and what changed',
              onSelect: () => openHistory('schedule')});
   return defs;

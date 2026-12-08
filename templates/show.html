@@ -856,6 +856,9 @@ const SCHED_TEMPLATES = {{ sched_templates | default([]) | tojson }};
 window.SCHED_PERFORMANCES = SCHED_PERFORMANCES;
 window.SCHED_TEMPLATES = SCHED_TEMPLATES;
 window.CAN_EDIT_SCHED_TEMPLATES = {{ 'true' if can_edit_sched_templates else 'false' }};
+// Production schedule PDF (3.81.0): View draft for everyone on the page;
+// Issue only where the issue route allows it (not read-only / restricted).
+window.SCHED_PDF = {showId: {{ show.id }}, canIssue: {{ 'false' if restricted else 'true' }}};
 // Tools menus (Production Schedule + Labor Requests): editors only — the
 // read-only and restricted roles can't save what the tools change.
 window.CAN_USE_SHOW_TOOLS = {{ 'false' if _restricted_page or session.get('is_readonly') else 'true' }};
@@ -3737,17 +3740,27 @@ window._psSettlement = {{ post_show_settlement | tojson }};
         </div>
         <h3 class="export-card-title">Production Schedule PDF</h3>
       </div>
-      <p class="export-card-desc">Day-of schedule with timeline, contacts, and venue info.</p>
+      <p class="export-card-desc">Day-of schedule with timeline, contacts, and venue info.
+        <strong>View draft</strong> has no version number; <strong>Issue</strong> makes the one everyone sees{% if schedule_auto_issue_days %} (also automatic {{ schedule_auto_issue_days }} days before the show){% endif %}.</p>
       <div class="export-card-foot">
+        {# 3.81.0: opening the schedule no longer versions it — only Issue (and
+           the auto-issue job / an e-mail) does. #}
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <a href="{{ url_for('export_schedule', show_id=show.id) }}" class="btn btn-primary btn-sm" target="_blank">Export → v{{ (show.schedule_version or 0) + 1 }}</a>
+          <a href="{{ url_for('export_schedule_draft', show_id=show.id) }}" class="btn btn-ghost btn-sm no-prefetch" target="_blank" rel="noopener" title="The schedule as it stands now, marked DRAFT. No version is issued.">View draft</a>
           {% if not restricted %}
-          <button class="btn btn-ghost btn-sm" title="Email to report recipients" onclick="emailPdf({{ show.id }}, 'schedule', this)">
+          <button type="button" class="btn btn-primary btn-sm" id="sched-issue-btn" onclick="issueSchedulePdf({{ show.id }}, this)"
+                  title="Issue the next version (keeps v{{ show.schedule_version or 0 }} when nothing changed)">Issue → v{{ (show.schedule_version or 0) + 1 }}</button>
+          {% endif %}
+          <a href="{{ url_for('export_schedule', show_id=show.id) }}" id="sched-issued-link" class="btn btn-ghost btn-sm no-prefetch" target="_blank" rel="noopener"
+             data-v="{{ show.schedule_version or 0 }}"
+             {% if not show.schedule_version %}style="display:none"{% endif %} title="Download the latest issued version">Download v{{ show.schedule_version or 0 }}</a>
+          {% if not restricted %}
+          <button class="btn btn-ghost btn-sm" title="Issue the current schedule (if it changed) and email it to report recipients" onclick="emailPdf({{ show.id }}, 'schedule', this)">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="14" height="14" style="margin-right:3px;vertical-align:middle"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>Email
           </button>
           {% endif %}
         </div>
-        {% if show.schedule_version > 0 %}<span class="version-badge">Current: v{{ show.schedule_version }}</span>{% endif %}
+        <span class="version-badge" id="sched-version-badge"{% if not show.schedule_version %} style="display:none"{% endif %}>Issued: v<span>{{ show.schedule_version or 0 }}</span></span>
       </div>
     </div>
 
@@ -6660,6 +6673,41 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       saveLaborRow(tr.querySelector('.labor-field'));
     });
   }
+
+// Issue the production schedule (3.81.0): the next version, or the latest
+// one again when nothing changed. Opens the issued PDF.
+async function issueSchedulePdf(showId, btn) {
+  const link = document.getElementById('sched-issued-link');
+  const cur = link ? (parseInt(link.dataset.v || '0', 10) || 0) : 0;
+  if (!confirm(`Issue the production schedule as v${cur + 1}?\n\nRead-only accounts and document viewers will see this version. If nothing changed since v${cur || '—'}, that version is kept.`)) return;
+  // Open the tab now (inside the click) so a popup blocker doesn't stop it.
+  const win = window.open('about:blank', '_blank');
+  const orig = btn ? btn.textContent : '';
+  if (btn) { btn.disabled = true; btn.textContent = 'Issuing…'; }
+  try {
+    const resp = await fetch(`/shows/${showId}/export/schedule/issue`, {method: 'POST', headers: {'X-Requested-With': 'XMLHttpRequest'}});
+    let d = {};
+    try { d = await resp.json(); } catch (_) { d = {}; }
+    if (!resp.ok || !d.success) throw new Error(d.error || `Issue failed (status ${resp.status}).`);
+    const v = d.version;
+    if (link) { link.dataset.v = v; link.textContent = `Download v${v}`; link.style.display = ''; }
+    const badge = document.getElementById('sched-version-badge');
+    if (badge) { badge.style.display = ''; badge.querySelector('span').textContent = v; }
+    const ib = document.getElementById('sched-issue-btn');
+    if (ib) { ib.textContent = `Issue → v${v + 1}`; ib.title = `Issue the next version (keeps v${v} when nothing changed)`; }
+    if (btn && btn !== ib) btn.textContent = orig;
+    if (typeof showSaveToast === 'function') {
+      showSaveToast(d.is_new ? `✓ Issued production schedule v${v}` : `No changes since v${v}: kept v${v}`);
+    }
+    if (win) win.location = d.url; else window.open(d.url, '_blank');
+  } catch (e) {
+    if (win) win.close();
+    alert(e.message || String(e));
+    if (btn) btn.textContent = orig;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
 
 async function emailPdf(showId, pdfType, btn) {
   const labels = { advance: 'Advance Sheet', schedule: 'Production Schedule', postnotes: 'Post-Show Report' };

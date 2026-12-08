@@ -483,6 +483,11 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
 - Off-date rows: `_build_schedule_days(..., include_orphans=True)` keeps
   rows whose date left the load range / performances visible (⚠ OFF-DATE);
   never filter rows out of the editor render.
+- **Schedule days = `_schedule_day_dates()` (3.81.1):** load-in → load-out ∪
+  performance dates, else the single show_date (a date-only show). The
+  editor, both schedule PDFs, the timeline and `_show_span_dates` use it —
+  never call `_schedule_span_dates` alone for "the show's days" (the PDF
+  dropped every row on a date-only show's date that way).
 - The heartbeat's "another user saved — reload" banner is suppressed on
   schedule/postnotes (they merge live); keep it for the other tabs.
 - **Dark days (3.31.0):** schedule_meta `dark_day:<YYYY-MM-DD>`='1' (header
@@ -533,6 +538,18 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   function of it), so export reuse still works. `page._page_box` is
   WeasyPrint-internal: an AttributeError falls back to the plain, un-fitted
   PDF — keep that fallback so an upgrade can't break schedule exports.
+
+## Production schedule: drafts vs issued versions (3.81.0) — keep it
+- Only three things ISSUE (cut / reuse a schedule version via
+  `_build_schedule_pdf` without preview): `POST …/export/schedule/issue`
+  (refuses read-only), `run_schedule_auto_issue` (hourly, leader-gated, once
+  per `shows.schedule_auto_issued_for` = the first show date it issued for,
+  `schedule_auto_issue_days` app_setting, default 15, 0 = off) and a schedule
+  PDF e-mail. `GET …/export/schedule` (also /viewer and /public) serves the
+  LATEST ISSUED file only — never make a GET build or version a schedule
+  again. View draft = `…/export/schedule/draft.pdf` (`draft=True` → preview
+  path, DRAFT mark, nothing written). schedule_pdf.html must render
+  byte-identically with draft false (the export content hash is raw HTML).
 
 ## Show auto-archive grace + PAST badge (3.6.0)
 - `auto_archive_past_shows()` archives when GREATEST(max perf date, load-out,
