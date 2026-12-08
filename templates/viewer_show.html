@@ -30,16 +30,28 @@
     {% else %}
     <div style="display:flex;flex-direction:column;gap:8px">
       {% for key, label in doc_types %}
+      {% if key == 'schedule' and not schedule_issued %}
+      {# 3.81.0: only an ISSUED schedule is shown; it is issued automatically
+         ahead of the show, or by a production manager. #}
+      <div class="btn btn-ghost" aria-disabled="true"
+           style="display:flex;align-items:center;justify-content:space-between;text-align:left;padding:12px 16px;cursor:default;opacity:.6">
+        <span>
+          <span style="font-weight:500">{{ label }}</span>
+          <span class="text-dim" style="font-size:11px;display:block">Not issued yet. It is issued ahead of the show.</span>
+        </span>
+      </div>
+      {% else %}
       <a href="{{ url_for('viewer_export', show_id=show.id, doc_type=key) }}"
          target="_blank" rel="noopener"
-         class="btn btn-ghost"
+         class="btn btn-ghost no-prefetch"
          style="display:flex;align-items:center;justify-content:space-between;text-align:left;padding:12px 16px;text-decoration:none">
         <span>
           <span style="font-weight:500">{{ label }}</span>
-          <span class="text-dim" style="font-size:11px;display:block">PDF</span>
+          <span class="text-dim" style="font-size:11px;display:block">PDF{% if key == 'schedule' and schedule_issued %} · v{{ schedule_issued.version }}{% if schedule_issued.at %}, issued {{ schedule_issued.at.strftime('%b %-d') }}{% endif %}{% endif %}</span>
         </span>
         <span style="font-size:18px;color:var(--text-dim)">↗</span>
       </a>
+      {% endif %}
       {% endfor %}
     </div>
     {% endif %}

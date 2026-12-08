@@ -1062,7 +1062,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.80.0'
+APP_VERSION = '3.81.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -4487,6 +4487,96 @@ def _scheduler_alert_recipients(db):
     return emails, user_ids
 
 
+# ─── Production schedule auto-issue (3.81.0) ─────────────────────────────────
+# Once per show, `schedule_auto_issue_days` (default 15 = two weeks + one day)
+# before its first show date (_SHOW_FIRST_DATE_SQL: show date / first
+# performance, else load-in), the production schedule is ISSUED, so read-only
+# accounts and document viewers have an issued version to open. Unchanged
+# content keeps the latest version (no bump). 0 = off.
+# shows.schedule_auto_issued_for = the first date it was issued for: a show
+# whose date moves is issued again on the new schedule.
+SCHEDULE_AUTO_ISSUE_DEFAULT = 15
+SCHEDULE_AUTO_ISSUE_MAX = 120
+
+
+def _schedule_auto_issue_days():
+    try:
+        n = int(get_app_setting('schedule_auto_issue_days', str(SCHEDULE_AUTO_ISSUE_DEFAULT)))
+    except (TypeError, ValueError):
+        n = SCHEDULE_AUTO_ISSUE_DEFAULT
+    return max(0, min(n, SCHEDULE_AUTO_ISSUE_MAX))
+
+
+def run_schedule_auto_issue():
+    """APScheduler job (hourly, leader-gated): issue the production schedule
+    of every active, real show whose first date is 0..N days away and that
+    has not been auto-issued yet. Claim first (conditional UPDATE), then
+    build; a failed build un-claims so the next hour retries."""
+    if not am_i_leader():
+        return
+    days = _schedule_auto_issue_days()
+    if days <= 0:
+        return
+    today = date.today()
+    try:
+        db = get_db()
+    except db_adapter.DatabaseUnavailable as e:
+        syslog_logger.error(f'SCHEDULE_AUTO_ISSUE_SKIPPED reason=db_unavailable error={e}')
+        return
+    try:
+        rows = db.execute(f"""
+            SELECT id, first_date FROM (
+                SELECT s.id, s.schedule_auto_issued_for, {_SHOW_FIRST_DATE_SQL} AS first_date
+                  FROM shows s
+                 WHERE s.status = 'active' AND {_SHOW_REAL_SQL}
+                   AND COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_cancelled, 0) = 0) x
+             WHERE first_date BETWEEN %s AND %s
+               AND schedule_auto_issued_for IS DISTINCT FROM first_date
+             ORDER BY id
+        """, (today, today + timedelta(days=days))).fetchall()
+        due = [(r['id'], r['first_date']) for r in rows]
+    finally:
+        db.close()
+    for sid, first in due:
+        db = get_db()
+        try:
+            claimed = db.execute(
+                'UPDATE shows SET schedule_auto_issued_for = %s '
+                'WHERE id = %s AND schedule_auto_issued_for IS DISTINCT FROM %s '
+                'RETURNING id', (first, sid, first)).fetchone()
+            db.commit()
+        finally:
+            db.close()
+        if not claimed:
+            continue
+        try:
+            with app.app_context():
+                _h, version, _s, pdf_bytes, log_id, is_new = _build_schedule_pdf(
+                    sid, exported_by_id=None, base_url='/')
+            if not pdf_bytes or not log_id:
+                raise RuntimeError('no PDF output')
+            if is_new:
+                _push_export_to_s3_async(sid, 'schedule', version, pdf_bytes, log_id,
+                                         'schedule_auto_issue')
+            syslog_logger.info(f'SCHEDULE_AUTO_ISSUE show_id={sid} v={version} '
+                               f'new={int(bool(is_new))} days={days}')
+        except db_adapter.DatabaseUnavailable as e:
+            syslog_logger.error(f'SCHEDULE_AUTO_ISSUE_SKIPPED reason=db_unavailable error={e}')
+            return
+        except Exception as e:
+            syslog_logger.error(f'SCHEDULE_AUTO_ISSUE_FAILED show_id={sid} '
+                                f'error={type(e).__name__}')
+            app.logger.exception(f'Schedule auto-issue failed for show {sid}')
+            try:
+                db = get_db()
+                db.execute('UPDATE shows SET schedule_auto_issued_for = NULL '
+                           'WHERE id = %s AND schedule_auto_issued_for = %s', (sid, first))
+                db.commit()
+                db.close()
+            except Exception:
+                pass
+
+
 def run_no_labor_alerts():
     """APScheduler job (cron, top of every hour; leader-gated): warns schedulers
     about active shows approaching their date with NO labor requested, so they
@@ -4724,6 +4814,13 @@ def start_scheduler():
         # wrapper; every alert is claimed atomically in the module, so a
         # late or doubled fire sends nothing twice.
         scheduler.add_job(_run_pm_hourly, 'interval', hours=1, id='pm_hourly')
+        # Production schedule auto-issue (3.81.0): leader-gated inside the
+        # job; each show is claimed (schedule_auto_issued_for) before it is
+        # built, so a doubled fire issues nothing twice. minute=40 keeps it
+        # clear of the top-of-hour jobs.
+        scheduler.add_job(run_schedule_auto_issue, 'cron', minute=40,
+                          id='schedule_auto_issue', misfire_grace_time=3600,
+                          coalesce=True, max_instances=1)
         # AI (3.55.0). NOT leader-gated: every worker probes ITS OWN machine's
         # Ollama (published by the cluster heartbeat), and claims queued AI
         # jobs only while that probe passes — the claim is atomic (FOR UPDATE
@@ -8430,6 +8527,7 @@ def show_page(show_id):
                            schedule_rows=_schedule_rows_for_editor(sched_rows, schedule_days),
                            can_edit_sched_templates=(session.get('user_role') == 'admin'
                                                      or bool(session.get('is_content_admin'))),
+                           schedule_auto_issue_days=_schedule_auto_issue_days(),
                            schedule_meta=schedule_meta,
                            sched_meta_fields=get_schedule_meta_fields(),
                            sched_day_pm=sched_day_pm,
@@ -11703,14 +11801,21 @@ def _render_attachment_wrapper_pdf(data, mime, filename, section_label,
         return None
 
 
-def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=False):
+def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=False,
+                        draft=False):
     """
     Build the schedule PDF.  Works both in a request context (base_url=None reads
     from request.url_root) and in a background context (pass base_url='/').
     exported_by_id defaults to session['user_id'] when not supplied.
     preview=True (PDF Designer): render without versioning — no export_log row,
     no version bump, no stored-export reuse; returns log_id None, is_new False.
+    draft=True (3.81.0, "View draft"): the same no-version render, marked
+    DRAFT on every page. Without preview / draft a call ISSUES a version
+    (or reuses the latest one when nothing changed): only the Issue button,
+    the auto-issue job and a PDF e-mail do that.
     """
+    if draft:
+        preview = True
     # Only consult the Flask session when there's a request to read it from.
     # Background callers (scheduled emails run in an APScheduler thread with an
     # app context but NO request context) pass exported_by_id explicitly, or
@@ -11877,6 +11982,7 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
                                wifi_qr_b64=wifi_qr_b64,
                                crew_call_times=crew_call_times,
                                version=version,
+                               draft=draft,
                                layout=sched_layout,
                                export_date=export_date)
 
@@ -11898,8 +12004,11 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
             )
             return None, cached_row['version'], dict(show), cached_bytes, cached_row['id'], False
 
-        new_v = (show['schedule_version'] or 0) + 1
-        db.execute('UPDATE shows SET schedule_version=%s WHERE id=%s', (new_v, show_id))
+        # Atomic bump (3.81.0): two issues at once (a click + the auto-issue
+        # job) must never both write the same version number.
+        new_v = db.execute(
+            'UPDATE shows SET schedule_version = COALESCE(schedule_version, 0) + 1 '
+            'WHERE id=%s RETURNING schedule_version', (show_id,)).fetchone()['schedule_version']
         log_cur = db.execute(
             "INSERT INTO export_log (show_id, export_type, version, exported_by, content_hash) "
             "VALUES (%s, 'schedule', %s, %s, %s) RETURNING id", (show_id, new_v, exported_by_id, content_hash))
@@ -11925,7 +12034,8 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
 
     if preview:
         syslog_logger.info(
-            f"PDF_DESIGNER_PREVIEW show_id={show_id} type=schedule by={exported_by_id}")
+            f"{'SCHEDULE_DRAFT_VIEW' if draft else 'PDF_DESIGNER_PREVIEW'} "
+            f"show_id={show_id} type=schedule by={exported_by_id}")
         return html, new_v, dict(show), pdf_bytes, None, False
     _stash_export_bytes(log_id, pdf_bytes)
     syslog_logger.info(
@@ -12123,47 +12233,144 @@ def export_advance(show_id):
         return resp
 
 
+# ─── Production schedule: drafts + issued versions (3.81.0) ──────────────────
+# Opening the schedule PDF used to BUILD it, and every build after an edit cut
+# a new version — so early in the process V# climbed with every look (and a
+# read-only account or a document viewer opening it bumped it too). Now:
+#   View draft  GET  …/export/schedule/draft.pdf — the current schedule, marked
+#               DRAFT, no version, nothing written (anyone who can open the
+#               show page, read-only included).
+#   Issue       POST …/export/schedule/issue — cuts the next version (or keeps
+#               the latest when nothing changed). Not for read-only accounts.
+#   Download    GET  …/export/schedule — the LATEST ISSUED version's stored
+#               file; writes nothing. Document viewers reach it through
+#               /viewer/shows/<id>/schedule.pdf.
+# Versions are also issued by the auto-issue job (schedule_auto_issue_days
+# before the first show date, once per show) and by a schedule PDF e-mail.
+
+def _schedule_pdf_filename(show, version):
+    safe_name = (show.get('name') or 'Show').replace(' ', '_').replace('/', '-')
+    return f"Schedule_{safe_name}_{show.get('show_date') or 'nodate'}_{version}.pdf"
+
+
+def _push_export_to_s3_async(show_id, export_type, version, pdf_bytes, log_id, context):
+    """Archive a freshly issued export in S3 (background; same as the
+    interactive export routes)."""
+    if not (pdf_bytes and log_id and s3_storage.is_configured()):
+        return
+    key = f"exports/{show_id}/{export_type}/v{version}.pdf"
+
+    def _push():
+        try:
+            s3_storage.upload_file(key, pdf_bytes, 'application/pdf')
+            with app.app_context():
+                _mark_export_in_s3(log_id, key)
+        except Exception as e:
+            app.logger.error(f"S3 push failed for {export_type} PDF log_id={log_id}: {e}")
+            syslog_logger.error(f"S3_PUSH_FAILED context={context} show_id={show_id} "
+                                f"log_id={log_id} error={e}")
+    threading.Thread(target=_push, daemon=True).start()
+
+
+def _latest_issued_export(db, show_id, export_type):
+    """The newest export_log row of this type (bytes columns for file_store), or None."""
+    return db.execute(
+        f"SELECT {_cols_except(db, 'export_log', 'pdf_data')}, {file_store.in_db_col('exports')} "
+        "FROM export_log WHERE show_id=%s AND export_type=%s "
+        "ORDER BY version DESC, id DESC LIMIT 1", (show_id, export_type)).fetchone()
+
+
+def _pdf_notice_page(title, message, status):
+    """A small self-contained page for a PDF link that has no PDF to give."""
+    from markupsafe import escape
+    body = (f'<!doctype html><meta charset="utf-8"><title>{escape(title)}</title>'
+            '<body style="font-family:system-ui,sans-serif;max-width:560px;margin:80px auto;'
+            'padding:0 20px;color:#222;line-height:1.5">'
+            f'<h2 style="margin:0 0 8px">{escape(title)}</h2><p>{escape(message)}</p></body>')
+    resp = make_response(body, status)
+    resp.headers['Content-Type'] = 'text/html; charset=utf-8'
+    return resp
+
+
 @app.route('/shows/<int:show_id>/export/schedule')
 @login_required
 def export_schedule(show_id):
+    """The latest ISSUED production schedule (read-only: never builds or
+    versions anything)."""
+    if not can_access_show(session['user_id'], show_id):
+        abort(403)
+    show = dict(get_show_or_404(show_id))
+    db = get_db()
+    try:
+        row = _latest_issued_export(db, show_id, 'schedule')
+    finally:
+        db.close()
+    if not row:
+        return _pdf_notice_page(
+            'Production schedule not issued yet',
+            f"No version of the production schedule for {show.get('name') or 'this show'} "
+            "has been issued yet. It is issued automatically ahead of the show, or a "
+            "production manager can issue it from the show's Export tab.", 404)
+    try:
+        data = file_store.read_bytes('exports', row)
+    except file_store.FileMissing:
+        return _pdf_notice_page(
+            'Production schedule file missing',
+            f"The stored file for schedule v{row['version']} is missing. Ask a production "
+            "manager to issue the schedule again.", 404)
+    except file_store.FileUnavailable as e:
+        app.logger.error(f"Download failed for schedule export_log {row['id']}: {e}")
+        abort(503)
+    resp = make_response(data)
+    resp.headers['Content-Type'] = 'application/pdf'
+    resp.headers['Content-Disposition'] = _safe_content_disposition(
+        _schedule_pdf_filename(show, f"v{row['version']}"))
+    return resp
+
+
+@app.route('/shows/<int:show_id>/export/schedule/draft.pdf')
+@login_required
+def export_schedule_draft(show_id):
+    """View draft: the schedule as it stands now, marked DRAFT, no version.
+    Writes nothing, so read-only accounts may use it (document viewers never
+    reach it: not in _VIEWER_ALLOWED_ENDPOINTS)."""
     if not can_access_show(session['user_id'], show_id):
         abort(403)
     get_show_or_404(show_id)
-    html, version, show, pdf_bytes, log_id, is_new = _build_schedule_pdf(show_id)
-    safe_name = show['name'].replace(' ', '_').replace('/', '-')
-    filename  = f"Schedule_{safe_name}_{show.get('show_date','nodate')}_v{version}.pdf"
-    if pdf_bytes:
-        resp = make_response(pdf_bytes)
-        resp.headers['Content-Type'] = 'application/pdf'
-        resp.headers['Content-Disposition'] = _safe_content_disposition(filename)
-        # Push to S3 in background for archival (public links, export history).
-        # Only for freshly built versions — a reused version is already archived.
-        if is_new and s3_storage.is_configured():
-            _s3_key = f"exports/{show_id}/schedule/v{version}.pdf"
-            _pdf = pdf_bytes
-            _lid = log_id
-            def _push_schedule():
-                try:
-                    s3_storage.upload_file(_s3_key, _pdf, 'application/pdf')
-                    with app.app_context():
-                        _mark_export_in_s3(_lid, _s3_key)
-                except Exception as e:
-                    app.logger.error(f"S3 push failed for schedule PDF log_id={_lid}: {e}")
-                    syslog_logger.error(f"S3_PUSH_FAILED context=schedule_export show_id={show_id} log_id={_lid} error={e}")
-            threading.Thread(target=_push_schedule, daemon=True).start()
-        return resp
-    try:
-        from weasyprint import HTML
-        pdf = HTML(string=html, base_url=request.url_root).write_pdf(font_config=_wp_font_config())
-        resp = make_response(pdf)
-        resp.headers['Content-Type'] = 'application/pdf'
-        resp.headers['Content-Disposition'] = _safe_content_disposition(filename)
-        return resp
-    except Exception as e:
-        app.logger.error(f"PDF_FALLBACK_FAILED show_id={show_id} type=schedule error={e}")
-        resp = make_response(html)
-        resp.headers['Content-Type'] = 'text/html'
-        return resp
+    html, _v, show, pdf_bytes, _lid, _new = _build_schedule_pdf(show_id, draft=True)
+    if not pdf_bytes:
+        app.logger.error(f"PDF_GENERATION_FAILED show_id={show_id} type=schedule_draft")
+        return _pdf_notice_page('Draft could not be built',
+                                'The draft PDF could not be generated. Try again in a moment.', 500)
+    resp = make_response(pdf_bytes)
+    resp.headers['Content-Type'] = 'application/pdf'
+    # inline: opens in the browser's PDF viewer for a quick look.
+    resp.headers['Content-Disposition'] = _safe_content_disposition(
+        _schedule_pdf_filename(show, 'DRAFT'))
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+@app.route('/shows/<int:show_id>/export/schedule/issue', methods=['POST'])
+@login_required
+def issue_schedule(show_id):
+    """Issue the production schedule: the next version, or the latest one
+    again when nothing changed since it was issued."""
+    if not can_access_show(session['user_id'], show_id):
+        return jsonify({'success': False, 'error': 'Access denied.'}), 403
+    if session.get('is_readonly'):
+        return jsonify({'success': False, 'error': 'Read-only accounts can\'t issue the schedule.'}), 403
+    get_show_or_404(show_id)
+    _html, version, _show, pdf_bytes, log_id, is_new = _build_schedule_pdf(show_id)
+    if not pdf_bytes or not log_id:
+        app.logger.error(f"PDF_GENERATION_FAILED show_id={show_id} type=schedule_issue")
+        return jsonify({'success': False, 'error': 'The schedule PDF could not be generated.'}), 500
+    if is_new:
+        _push_export_to_s3_async(show_id, 'schedule', version, pdf_bytes, log_id, 'schedule_issue')
+    syslog_logger.info(f"SCHEDULE_ISSUE show_id={show_id} v={version} new={int(bool(is_new))} "
+                       f"by={session.get('username')}")
+    return jsonify({'success': True, 'version': version, 'is_new': bool(is_new),
+                    'url': url_for('export_schedule', show_id=show_id)})
 
 
 @app.route('/shows/<int:show_id>/export/history/<int:log_id>/download')
@@ -12488,11 +12695,23 @@ def viewer_show(show_id):
     _, _, doc_types_allow = get_document_viewer_settings(user_id)
     doc_types = [(d, DOCUMENT_TYPE_LABELS[d]) for d in DOCUMENT_TYPES
                  if (not doc_types_allow) or d in doc_types_allow]
+    # The schedule is the latest ISSUED version (3.81.0): say which one, or
+    # that none is issued yet, instead of linking to a "not issued" page.
+    db = get_db()
+    try:
+        sched = db.execute(
+            "SELECT version, exported_at::timestamptz AS at FROM export_log "
+            "WHERE show_id=%s AND export_type='schedule' ORDER BY version DESC, id DESC LIMIT 1",
+            (show_id,)).fetchone()
+    finally:
+        db.close()
+    schedule_issued = ({'version': sched['version'], 'at': sched['at']} if sched else None)
     return render_template(
         'viewer_show.html',
         user=get_current_user(),
         show=dict(show),
         doc_types=doc_types,
+        schedule_issued=schedule_issued,
     )
 
 
@@ -12673,6 +12892,8 @@ def manage_shows():
                            archived_count=archived_count,
                            auto_archive_days=grace,
                            auto_archive_days_max=AUTO_ARCHIVE_DAYS_MAX,
+                           schedule_auto_issue_days=_schedule_auto_issue_days(),
+                           schedule_auto_issue_max=SCHEDULE_AUTO_ISSUE_MAX,
                            tentative=tentative, owner_choices=owner_choices,
                            can_tentative=(session.get('user_role') == 'admin'
                                           and not session.get('is_readonly')),
@@ -12711,6 +12932,29 @@ def save_auto_archive_days():
     global _auto_archive_at
     _auto_archive_at = 0.0
     syslog_logger.info(f"SETTINGS_CHANGE detail=auto_archive_days={days} by={session.get('username')}")
+    return jsonify({'success': True, 'days': days})
+
+
+@app.route('/settings/schedule-auto-issue', methods=['POST'])
+@admin_required
+def save_schedule_auto_issue_days():
+    """Settings → Shows: issue each show's production schedule automatically
+    N days before its first show date (3.81.0). 0 = off."""
+    data = request.get_json(force=True) or {}
+    try:
+        days = int(data.get('days'))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'error': 'Enter a whole number of days.'}), 400
+    if not 0 <= days <= SCHEDULE_AUTO_ISSUE_MAX:
+        return jsonify({'success': False,
+                        'error': f'Days must be between 0 and {SCHEDULE_AUTO_ISSUE_MAX}.'}), 400
+    db = get_db()
+    db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) '
+               'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
+               ('schedule_auto_issue_days', str(days)))
+    log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail=f'schedule_auto_issue_days={days}')
+    db.commit(); db.close()
+    syslog_logger.info(f"SETTINGS_CHANGE detail=schedule_auto_issue_days={days} by={session.get('username')}")
     return jsonify({'success': True, 'days': days})
 
 

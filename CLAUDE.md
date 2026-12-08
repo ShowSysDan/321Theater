@@ -534,6 +534,18 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   WeasyPrint-internal: an AttributeError falls back to the plain, un-fitted
   PDF — keep that fallback so an upgrade can't break schedule exports.
 
+## Production schedule: drafts vs issued versions (3.81.0) — keep it
+- Only three things ISSUE (cut / reuse a schedule version via
+  `_build_schedule_pdf` without preview): `POST …/export/schedule/issue`
+  (refuses read-only), `run_schedule_auto_issue` (hourly, leader-gated, once
+  per `shows.schedule_auto_issued_for` = the first show date it issued for,
+  `schedule_auto_issue_days` app_setting, default 15, 0 = off) and a schedule
+  PDF e-mail. `GET …/export/schedule` (also /viewer and /public) serves the
+  LATEST ISSUED file only — never make a GET build or version a schedule
+  again. View draft = `…/export/schedule/draft.pdf` (`draft=True` → preview
+  path, DRAFT mark, nothing written). schedule_pdf.html must render
+  byte-identically with draft false (the export content hash is raw HTML).
+
 ## Show auto-archive grace + PAST badge (3.6.0)
 - `auto_archive_past_shows()` archives when GREATEST(max perf date, load-out,
   show_date) < today − `auto_archive_days` (app_settings, default 3, 0–365,

@@ -101,6 +101,20 @@
       {% endif %}
       <span id="auto-archive-msg" class="field-msg" style="font-size:11px"></span>
     </div>
+    {# 3.81.0: run_schedule_auto_issue issues the production schedule once per
+       show this many days before its first show date (0 = off). #}
+    <div id="schedule-auto-issue-setting" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px;font-size:12px">
+      <label for="schedule-auto-issue-days" style="font-weight:600">Issue the production schedule</label>
+      <input type="number" id="schedule-auto-issue-days" class="field-input field-input-sm" style="width:72px"
+             min="0" max="{{ schedule_auto_issue_max }}" step="1" value="{{ schedule_auto_issue_days }}"
+             {% if user.role != 'admin' %}disabled title="Only an admin can change this"{% endif %}>
+      <span>days before the first show date</span>
+      <span class="text-dim">(15 = two weeks + one day; 0 = off)</span>
+      {% if user.role == 'admin' %}
+      <button type="button" class="btn btn-xs btn-primary" onclick="saveScheduleAutoIssueDays(this)">Save</button>
+      {% endif %}
+      <span id="schedule-auto-issue-msg" class="field-msg" style="font-size:11px"></span>
+    </div>
   </div>
   <div class="form-section-body no-pad">
     <div class="table-toolbar">
@@ -242,6 +256,28 @@ async function saveAutoArchiveDays(btn) {
       : (d.error || 'Save failed');
     msg.style.color = d.success ? 'var(--accent)' : 'var(--danger)';
     if (d.success) setTimeout(() => location.reload(), 900);
+  } catch (e) {
+    msg.textContent = 'Save failed'; msg.style.color = 'var(--danger)';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function saveScheduleAutoIssueDays(btn) {
+  const input = document.getElementById('schedule-auto-issue-days');
+  const msg = document.getElementById('schedule-auto-issue-msg');
+  btn.disabled = true;
+  try {
+    const r = await fetch('/settings/schedule-auto-issue', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
+      body: JSON.stringify({days: input.value}),
+    });
+    const d = await r.json();
+    msg.textContent = d.success
+      ? (d.days ? `✓ Saved: issued ${d.days} day${d.days === 1 ? '' : 's'} before the first show date.` : '✓ Saved: automatic issue is off.')
+      : (d.error || 'Save failed');
+    msg.style.color = d.success ? 'var(--accent)' : 'var(--danger)';
   } catch (e) {
     msg.textContent = 'Save failed'; msg.style.color = 'var(--danger)';
   } finally {
