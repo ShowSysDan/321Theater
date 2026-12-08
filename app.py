@@ -1062,7 +1062,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.81.2'
+APP_VERSION = '3.82.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -32753,6 +32753,7 @@ def api_dashboard_venue_overview():
                   FROM show_performances WHERE perf_date IS NOT NULL GROUP BY show_id)
             SELECT s.id, s.name, COALESCE(s.venue, '') AS venue, s.show_date,
                    s.load_in_date, s.load_out_date, p.p_first, p.p_last,
+                   COALESCE(s.assets_approved, 0) AS assets_approved,
                    COALESCE(p.p_count, 0) AS p_count,
                    LEAST(s.load_in_date, s.show_date, p.p_first) AS span_start,
                    GREATEST(s.load_out_date, s.show_date, p.p_last) AS span_end
@@ -32768,7 +32769,30 @@ def api_dashboard_venue_overview():
         rows = rows[:_VENUE_OV_MAX_SHOWS]
         ids = [r['id'] for r in rows]
         pms, notes, comments, ccount = {}, {}, {}, {}
+        perf_dates, crew, gear, issued, ready = {}, {}, {}, {}, {}
+        if ids:
+            for r in db.execute(
+                    'SELECT DISTINCT show_id, perf_date FROM show_performances '
+                    'WHERE show_id = ANY(%s) AND perf_date IS NOT NULL ORDER BY show_id, perf_date',
+                    (ids,)).fetchall():
+                perf_dates.setdefault(r['show_id'], []).append(r['perf_date'].isoformat())
+        # Readiness (3.82.0): the admin-only beta score, so only admins see it here.
+        show_ready = full and session.get('user_role') == 'admin'
         if full and ids:
+            for r in db.execute(
+                    'SELECT show_id, COUNT(*) AS n, COUNT(scheduled_crew_member_id) AS sched '
+                    'FROM labor_requests WHERE show_id = ANY(%s) GROUP BY show_id', (ids,)).fetchall():
+                crew[r['show_id']] = {'requested': int(r['n']), 'scheduled': int(r['sched'])}
+            for r in db.execute(
+                    'SELECT show_id, COUNT(*) AS n FROM show_assets WHERE show_id = ANY(%s) '
+                    'AND COALESCE(is_hidden, 0) = 0 GROUP BY show_id', (ids,)).fetchall():
+                gear[r['show_id']] = int(r['n'])
+            for r in db.execute(
+                    "SELECT show_id, MAX(version) AS v FROM export_log WHERE show_id = ANY(%s) "
+                    "AND export_type = 'schedule' GROUP BY show_id", (ids,)).fetchall():
+                issued[r['show_id']] = r['v']
+            if show_ready:
+                ready = _show_readiness_many(db, ids)
             pms = _pm_contacts_many(db, ids)
             for r in db.execute("""
                 SELECT a.show_id, f.label, a.field_value
@@ -32813,8 +32837,22 @@ def api_dashboard_venue_overview():
              'first_perf': iso(r['p_first'] or r['show_date']),
              'last_perf': iso(r['p_last'] or r['show_date']),
              'perf_count': int(r['p_count'] or 0),
+             'perf_dates': perf_dates.get(r['id'], []),
              'start': iso(r['span_start']), 'end': iso(r['span_end'])}
         if full:
+            s['crew'] = crew.get(r['id'], {'requested': 0, 'scheduled': 0})
+            s['gear_lines'] = gear.get(r['id'], 0)
+            s['gear_approved'] = bool(r['assets_approved'])
+            s['schedule_issued'] = issued.get(r['id'])
+            rd = ready.get(r['id'])
+            if rd:
+                s['readiness'] = {
+                    'score': rd.get('score'), 'band': rd.get('band'),
+                    'pace': (rd.get('pace') or {}).get('label'),
+                    'components': {k: {'pct': c.get('pct'), 'applies': bool(c.get('applies'))}
+                                   for k, c in (rd.get('components') or {}).items()},
+                    'issues': [{'sev': i.get('sev'), 'text': i.get('text'), 'tab': i.get('tab')}
+                               for i in (rd.get('issues') or [])[:3]]}
             pm = pms.get(r['id']) or {}
             card = pm.get('show_pm')
             covers = sorted({c['name'] for c in (pm.get('days') or {}).values()
@@ -32828,6 +32866,7 @@ def api_dashboard_venue_overview():
         groups.setdefault(venue.lower(), {'venue': venue, 'shows': []})['shows'].append(s)
     venues = sorted(groups.values(), key=lambda g: (g['venue'] == '', g['venue'].lower()))
     return jsonify({'from': d_from.isoformat(), 'to': d_to.isoformat(), 'full': full,
+                    'readiness': bool(full and session.get('user_role') == 'admin'),
                     'truncated': truncated, 'venues': venues})
 
 
