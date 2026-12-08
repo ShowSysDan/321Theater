@@ -600,10 +600,11 @@ html.mobile-view .phead-cta-draft { flex: 0 0 auto; padding: 0 10px; }
 html.mobile-view .phead-cta-draft .phead-cta-label { font-size: 0; }
 html.mobile-view .phead-cta-draft .phead-cta-label::after { content: "+ Draft"; font-size: 13px; }
 
-/* Single-venue dashboard (3.82.0): a narrower show-name column on the
-   occupancy timeline; the timeline and table scroll sideways in their cards. */
-html.mobile-view .vd-tl { min-width: calc(120px + var(--n) * 14px); }
-html.mobile-view .vd-tl-row,
-html.mobile-view .vd-tl-bg { grid-template-columns: 120px repeat(var(--n), minmax(0, 1fr)); }
-html.mobile-view .vd-tl-lbl .pm { display: none; }
-html.mobile-view .vd-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* Single-venue dashboard (3.82.0, 3.83.0): two hero tiles per row with
+   smaller numbers; the 7-day strip scrolls sideways. */
+html.mobile-view .vd-heros { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+html.mobile-view .vd-hero { padding: 12px 12px 11px; }
+html.mobile-view .vd-hero .v { font-size: 30px; }
+html.mobile-view .vd-hero .v.word { font-size: 22px; }
+html.mobile-view .vd-week { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 4px; }
+html.mobile-view .vd-day { flex: 0 0 46%; scroll-snap-align: start; }

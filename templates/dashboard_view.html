@@ -348,42 +348,78 @@ a.vo-name:hover { color: var(--orange-text, var(--accent)); text-decoration: und
 /* ── Single-venue dashboard (3.82.0) ─────────────────────────────── */
 .vd { display: flex; flex-direction: column; gap: 14px; }
 .vd .form-section { margin: 0; }
-.vd-title { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 600; color: var(--text); }
-.vd-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
-.vd-kpi { background: var(--bg-card); border: 1px solid var(--border); border-radius: var(--radius); padding: 11px 14px; min-width: 0; }
-.vd-kpi .v { font-size: 22px; font-weight: 700; font-variant-numeric: tabular-nums; line-height: 1.15; }
-.vd-kpi .v small { font-size: 12px; font-weight: 600; color: var(--text-dim); margin-left: 3px; }
-.vd-kpi .l { font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim); margin-top: 3px; }
-.vd-kpi .s { font-size: 11px; color: var(--text-dim); margin-top: 2px; overflow-wrap: anywhere; }
-.vd-kpi.vd-hot .v { color: var(--orange-text, var(--accent)); }
-.vd-kpi.vd-bad .v { color: var(--red); }
-.vd-kpi.vd-good .v { color: var(--green); }
+.vd-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.vd-title .nm { font-size: 20px; font-weight: 600; color: var(--text); letter-spacing: -.01em; }
+.vd-title .rng { font-size: 12px; color: var(--text-dim); }
+/* hero numbers */
+.vd-heros { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.vd-hero { position: relative; background: var(--bg-card); border: 1px solid var(--border); border-radius: calc(var(--radius) + 2px); padding: 16px 18px 15px; min-width: 0; overflow: hidden; box-shadow: var(--hl, none); }
+.vd-hero::before { content: ''; position: absolute; left: 0; top: 0; right: 0; height: 3px; background: color-mix(in srgb, var(--text-dim) 35%, transparent); }
+.vd-hero.vd-hot::before { background: var(--accent); }
+.vd-hero.vd-good::before { background: var(--green); }
+.vd-hero.vd-warn::before { background: var(--yellow); }
+.vd-hero.vd-bad::before { background: var(--red); }
+.vd-hero .l { font-size: 10.5px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); }
+.vd-hero .v { font-size: 40px; font-weight: 700; line-height: 1.05; margin-top: 6px; font-variant-numeric: tabular-nums; letter-spacing: -.02em; color: var(--text); }
+.vd-hero .v.word { font-size: 28px; }
+.vd-hero .v small { font-size: 18px; font-weight: 600; color: var(--text-dim); margin-left: 2px; }
+.vd-hero.vd-hot .v { color: var(--orange-text, var(--accent)); }
+.vd-hero.vd-good .v { color: var(--green); }
+.vd-hero.vd-warn .v { color: var(--yellow); }
+.vd-hero.vd-bad .v { color: var(--red); }
+.vd-hero .s { font-size: 12px; color: var(--text-dim); margin-top: 6px; overflow-wrap: anywhere; line-height: 1.4; }
+.vd-hero .s.bad { color: var(--red); font-weight: 600; margin-top: 2px; }
+.vd-hero .s a, .vd-hero .big-name a { color: var(--text); font-weight: 600; text-decoration: none; }
+.vd-hero .s a:hover, .vd-hero .big-name a:hover { color: var(--orange-text, var(--accent)); text-decoration: underline; }
+.vd-hero .big-name { font-size: 14px; margin-top: 4px; overflow-wrap: anywhere; }
+.vd-hero .cost { margin-top: 8px; padding-top: 8px; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); font-size: 12px; color: var(--text-dim); }
+.vd-hero .cost b { font-size: 17px; color: var(--text); font-variant-numeric: tabular-nums; margin-right: 2px; }
+.vd-hero .cost .dim { display: block; font-size: 11px; margin-top: 1px; }
+.vd-hero .ring-row { display: flex; align-items: center; gap: 14px; margin-top: 8px; }
+.vd-hero .ring-row .s { margin-top: 0; }
+.vd-meter.wide { width: 100%; height: 6px; margin-top: 8px; }
+/* next 7 days */
+.vd-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; }
+.vd-day { border: 1px solid var(--border); border-radius: var(--radius); padding: 9px 10px 10px; min-width: 0; background: color-mix(in srgb, var(--text-dim) 3%, transparent); }
+.vd-day.today { border-color: var(--accent); box-shadow: inset 0 3px 0 var(--accent); }
+.vd-day.off { opacity: .55; }
+.vd-day .dh { display: flex; align-items: baseline; gap: 5px; margin-bottom: 7px; }
+.vd-day .wd { font-size: 10.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim); }
+.vd-day.today .wd { color: var(--orange-text, var(--accent)); }
+.vd-day .dn { font-size: 20px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; margin-left: auto; }
+.vd-day .mo { font-size: 10.5px; color: var(--text-dim); }
+.vd-day .dark { font-size: 11.5px; color: var(--text-dim); font-style: italic; }
+.vd-day .ev { border-left: 3px solid color-mix(in srgb, var(--text-dim) 45%, transparent); padding: 3px 0 3px 7px; margin-top: 6px; min-width: 0; }
+.vd-day .ev.show { border-left-color: var(--accent); }
+.vd-day .ev.in { border-left-color: var(--event, #14b8a6); }
+.vd-day .ev.out { border-left-color: var(--past, #64748b); }
+.vd-day .tags { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 2px; }
+.vd-day .tag { font-size: 9.5px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; padding: 0 5px; border-radius: 3px; background: color-mix(in srgb, var(--text-dim) 16%, transparent); color: var(--text-dim); }
+.vd-day .tag.show { background: color-mix(in srgb, var(--accent) 20%, transparent); color: var(--orange-text, var(--accent)); }
+.vd-day .tag.in { background: color-mix(in srgb, var(--event, #14b8a6) 20%, transparent); color: var(--event, #14b8a6); }
+.vd-day .tag.out { background: color-mix(in srgb, var(--past, #64748b) 25%, transparent); color: var(--text); }
+.vd-day .en { display: block; font-size: 12px; font-weight: 600; color: var(--text); text-decoration: none; overflow-wrap: anywhere; line-height: 1.3; }
+.vd-day a.en:hover { color: var(--orange-text, var(--accent)); text-decoration: underline; }
+.vd-day .pm { font-size: 10.5px; color: var(--text-dim); margin-top: 1px; overflow-wrap: anywhere; }
+@media (max-width: 1250px) { .vd-week { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+/* needs attention */
+.vd-attn-row { padding: 9px 0; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
+.vd-attn-row:first-child { border-top: 0; padding-top: 0; }
+.vd-attn-row .h { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.vd-attn-row .nm { font-weight: 600; font-size: 13px; color: var(--text); text-decoration: none; }
+.vd-attn-row a.nm:hover { color: var(--orange-text, var(--accent)); text-decoration: underline; }
+.vd-attn-row .vd-when { margin-top: 0; }
+.vd-attn-row .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.vd-prob { font-size: 11.5px; padding: 3px 9px; border-radius: 12px; text-decoration: none; border: 1px solid transparent; overflow-wrap: anywhere; }
+.vd-prob.bad { background: color-mix(in srgb, var(--red) 14%, transparent); color: var(--red); border-color: color-mix(in srgb, var(--red) 35%, transparent); }
+.vd-prob.warn { background: color-mix(in srgb, var(--yellow) 14%, transparent); color: var(--yellow); border-color: color-mix(in srgb, var(--yellow) 32%, transparent); }
+a.vd-prob:hover { filter: brightness(1.15); text-decoration: underline; }
+.vd-allclear { display: flex; align-items: center; gap: 12px; font-size: 13px; color: var(--text); padding: 6px 0; }
+.vd-allclear .tick { width: 30px; height: 30px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--green); font-weight: 700; flex-shrink: 0; }
 .vd-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(260px, 340px); gap: 14px; align-items: start; }
 .vd-side { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 @media (max-width: 1100px) { .vd-cols { grid-template-columns: minmax(0, 1fr); } }
 .vd-hd-sub { margin-left: auto; font-size: 10.5px; font-weight: 600; color: var(--text-dim); letter-spacing: .04em; text-transform: none; }
-/* timeline */
-.vd-tl-scroll { overflow-x: auto; }
-.vd-tl { position: relative; min-width: calc(190px + var(--n) * 14px); }
-.vd-tl-row { display: grid; grid-template-columns: 190px repeat(var(--n), minmax(0, 1fr)); align-items: center; min-height: 26px; position: relative; z-index: 1; }
-.vd-tl-row + .vd-tl-row { border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
-.vd-tl-head { min-height: 34px; align-items: end; border-bottom: 1px solid var(--border); }
-.vd-tl-lbl { grid-column: 1; grid-row: 1; padding: 3px 10px 3px 2px; font-size: 11.5px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.vd-tl-lbl a { color: var(--text); text-decoration: none; font-weight: 600; }
-.vd-tl-lbl a:hover { color: var(--orange-text, var(--accent)); text-decoration: underline; }
-.vd-tl-lbl .pm { color: var(--text-dim); font-weight: 400; margin-left: 5px; }
-.vd-tl-day { grid-row: 1; text-align: center; font-size: 9.5px; color: var(--text-dim); line-height: 1.2; font-variant-numeric: tabular-nums; overflow: hidden; }
-.vd-tl-day.mo { color: var(--text); font-weight: 700; }
-.vd-tl-day.today { color: var(--orange-text, var(--accent)); font-weight: 700; }
-.vd-tl-bar { grid-row: 1; height: 14px; border-radius: 4px; background: color-mix(in srgb, var(--accent) 28%, transparent); border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent); cursor: default; min-width: 4px; }
-.vd-tl-bar.past { background: color-mix(in srgb, var(--text-dim) 22%, transparent); border-color: color-mix(in srgb, var(--text-dim) 40%, transparent); }
-.vd-tl-perf { grid-row: 1; height: 14px; margin: 0 1px; border-radius: 3px; background: var(--accent); pointer-events: none; }
-.vd-tl-perf.past { background: var(--text-dim); }
-.vd-tl-bg { position: absolute; inset: 0; display: grid; grid-template-columns: 190px repeat(var(--n), minmax(0, 1fr)); pointer-events: none; z-index: 0; }
-.vd-tl-bg div.we { background: color-mix(in srgb, var(--text-dim) 7%, transparent); }
-.vd-tl-bg div.today { background: color-mix(in srgb, var(--accent) 14%, transparent); box-shadow: inset 1px 0 0 var(--accent), inset -1px 0 0 var(--accent); }
-.vd-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11px; color: var(--text-dim); margin-top: 8px; }
-.vd-legend i { display: inline-block; width: 14px; height: 9px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
 /* table */
 .vd-scroll { overflow-x: auto; }
 .vd-table { width: 100%; font-size: 12px; border-collapse: collapse; }
@@ -420,13 +456,6 @@ a.vo-name:hover { color: var(--orange-text, var(--accent)); text-decoration: und
 .vd-comp { display: grid; grid-template-columns: 74px 1fr 34px; gap: 6px; align-items: center; font-size: 11px; margin: 3px 0; }
 .vd-comp .vd-meter { width: auto; margin: 0; }
 /* side panels */
-.vd-week-day { padding: 6px 0; border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
-.vd-week-day:first-child { border-top: 0; padding-top: 0; }
-.vd-week-day .d { font-size: 11px; font-weight: 700; color: var(--text); }
-.vd-week-day.today .d { color: var(--orange-text, var(--accent)); }
-.vd-week-day .e { font-size: 11.5px; margin-top: 2px; overflow-wrap: anywhere; }
-.vd-week-day .e .k { display: inline-block; min-width: 62px; color: var(--text-dim); font-size: 10.5px; }
-.vd-week-day .dark { font-size: 11px; color: var(--text-dim); font-style: italic; margin-top: 2px; }
 .vd-bar-row { display: grid; grid-template-columns: minmax(0, 1fr) 90px 22px; gap: 8px; align-items: center; font-size: 11.5px; margin: 5px 0; }
 .vd-bar-row .n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .vd-bar-row .t { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--text-dim) 18%, transparent); overflow: hidden; }
@@ -1182,14 +1211,6 @@ function _vdCard(title, sub) {
   card._body = body;
   return card;
 }
-function _vdKpi(value, label, sub, tone) {
-  const k = _voEl('div', 'vd-kpi' + (tone ? ' vd-' + tone : ''));
-  const v = _voEl('div', 'v', String(value));
-  k.appendChild(v);
-  k.appendChild(_voEl('div', 'l', label));
-  if (sub) k.appendChild(_voEl('div', 's', sub));
-  return k;
-}
 function _vdTone(score) {
   if (score == null) return 'var(--text-dim)';
   if (score >= 90) return 'var(--green)';
@@ -1199,14 +1220,14 @@ function _vdTone(score) {
 }
 function _vdRing(score, size) {
   const NS = 'http://www.w3.org/2000/svg';
-  const r = size / 2 - 3, c = 2 * Math.PI * r;
+  const r = size / 2 - (size >= 60 ? 4 : 3), c = 2 * Math.PI * r;
   const svg = document.createElementNS(NS, 'svg');
   svg.setAttribute('width', size); svg.setAttribute('height', size);
   svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
   const mk = (stroke, dash) => {
     const el = document.createElementNS(NS, 'circle');
     el.setAttribute('cx', size / 2); el.setAttribute('cy', size / 2); el.setAttribute('r', r);
-    el.setAttribute('fill', 'none'); el.setAttribute('stroke-width', '3.5');
+    el.setAttribute('fill', 'none'); el.setAttribute('stroke-width', size >= 60 ? '6' : '3.5');
     el.setAttribute('stroke', stroke);
     if (dash != null) {
       el.setAttribute('stroke-dasharray', `${dash} ${c}`);
@@ -1220,11 +1241,56 @@ function _vdRing(score, size) {
   const t = document.createElementNS(NS, 'text');
   t.setAttribute('x', '50%'); t.setAttribute('y', '50%');
   t.setAttribute('text-anchor', 'middle'); t.setAttribute('dominant-baseline', 'central');
-  t.setAttribute('font-size', size > 40 ? '13' : '10'); t.setAttribute('font-weight', '700');
+  t.setAttribute('font-size', size >= 60 ? '19' : (size > 40 ? '13' : '10')); t.setAttribute('font-weight', '700');
   t.setAttribute('fill', 'currentColor');
   t.textContent = score == null ? '–' : String(score);
   svg.appendChild(t);
   return svg;
+}
+
+function _vdMoney(v) {
+  if (v == null || isNaN(v)) return '—';
+  if (v >= 100000) return '$' + Math.round(v / 1000) + 'k';
+  return '$' + Math.round(v).toLocaleString();
+}
+function _vdHero(label, tone) {
+  const k = _voEl('div', 'vd-hero' + (tone ? ' vd-' + tone : ''));
+  k.appendChild(_voEl('div', 'l', label));
+  return k;
+}
+function _vdBig(k, value, unit) {
+  const v = _voEl('div', 'v', String(value));
+  if (unit) v.appendChild(_voEl('small', null, unit));
+  k.appendChild(v);
+  return v;
+}
+
+/* What needs fixing, per upcoming show, most urgent first (3.83.0). Each
+   problem links to the tab where it is fixed. Display only. */
+function _vdProblems(shows, data, today, ready) {
+  const out = [];
+  shows.forEach(s => {
+    if (s.end < today) return;
+    const days = _vdDays(today, s.start);   // ≤ 0 = in house
+    const p = [];
+    const add = (sev, text, tab) => p.push({ sev, text, tab });
+    if (!(s.pm && s.pm.name)) add('bad', 'No PM assigned', 'advance');
+    const cr = s.crew || {};
+    if (cr.requested && cr.scheduled < cr.requested && days <= 21)
+      add(days <= 7 ? 'bad' : 'warn', `${cr.requested - cr.scheduled} of ${cr.requested} shifts need a tech`, 'staffing');
+    if (!cr.requested && days <= 14) add(days <= 7 ? 'bad' : 'warn', 'No crew requested', 'staffing');
+    if (s.gear_lines && !s.gear_approved) add('warn', 'Gear waiting for approval', 'assets');
+    if (!s.schedule_issued && days <= 15) add(days <= 7 ? 'bad' : 'warn', 'Schedule not issued', 'schedule');
+    if (ready && s.readiness && s.readiness.score != null && s.readiness.score < 34 && days <= 21) {
+      // Its first issue on a tab no chip above already covers.
+      const seen = new Set(p.map(x => x.tab));
+      const top = (s.readiness.issues || []).find(i => !seen.has(i.tab));
+      add('warn', `Readiness ${s.readiness.score}%` + (top ? ' · ' + top.text : ''), (top && top.tab) || 'advance');
+    }
+    if (p.length) out.push({ s, days, problems: p, worst: p.some(x => x.sev === 'bad') ? 0 : 1 });
+  });
+  out.sort((a, b) => a.days - b.days || a.worst - b.worst);
+  return out;
 }
 
 function _vdRender(g, data, today) {
@@ -1232,19 +1298,40 @@ function _vdRender(g, data, today) {
   const full = !!data.full, ready = !!data.readiness;
   const root = _voEl('div', 'vd');
   const wk = _vdIsoAdd(today, 7);
+  const todayIn = today >= data.from && today <= data.to;
+
   const ttl = _voEl('div', 'vd-title');
   ttl.appendChild(_voEl('span', 'section-icon', '◈'));
-  ttl.appendChild(_voEl('span', null, g.venue || 'No venue set'));
+  ttl.appendChild(_voEl('span', 'nm', g.venue || 'No venue set'));
+  ttl.appendChild(_voEl('span', 'rng', `${_voFmt(data.from)} – ${_voFmt(data.to)}`));
   root.appendChild(ttl);
-  // The data holds only shows in [from, to]: anything about today / the
-  // next week says so instead of reading a day outside the range as dark.
-  const todayIn = today >= data.from && today <= data.to;
-  const soonEnd = wk < data.to ? wk : data.to;
 
-  // ── KPI tiles ──
-  const kpis = _voEl('div', 'vd-kpis');
+  // ── Hero numbers ──
+  const hero = _voEl('div', 'vd-heros');
   const inHouse = shows.filter(s => s.start <= today && s.end >= today);
-  const soon = shows.filter(s => s.start > today && s.start <= wk);
+  const next = shows.filter(s => s.start > today).sort((a, b) => a.start.localeCompare(b.start))[0];
+  const t1 = _vdHero('Today', inHouse.length ? 'hot' : '');
+  if (!todayIn) {
+    _vdBig(t1, '—');
+    t1.appendChild(_voEl('div', 's', 'Today is outside the date range'));
+  } else if (inHouse.length) {
+    const v = _vdBig(t1, inHouse.length === 1 ? 'In house' : `${inHouse.length} in house`);
+    v.classList.add('word');
+    const nm = _voEl('div', 'big-name');
+    inHouse.forEach((s, i) => { if (i) nm.appendChild(document.createTextNode(', ')); nm.appendChild(_vdShowLink(s, null)); });
+    t1.appendChild(nm);
+  } else {
+    const v = _vdBig(t1, 'Dark'); v.classList.add('word');
+  }
+  if (next) {
+    const nx = _voEl('div', 's');
+    nx.appendChild(document.createTextNode('Next: '));
+    nx.appendChild(_vdShowLink(next, null));
+    nx.appendChild(document.createTextNode(' · ' + (_voWhen(next, today) || _voFmt(next.start))));
+    t1.appendChild(nx);
+  }
+  hero.appendChild(t1);
+
   const perfs = shows.reduce((n, s) => n + _vdPerfs(s).filter(d => d >= data.from && d <= data.to).length, 0);
   const busy = new Set();
   shows.forEach(s => {
@@ -1253,134 +1340,107 @@ function _vdRender(g, data, today) {
     for (let i = 0; d <= end && i < _VD_MAX_DAYS; i++, d = _vdIsoAdd(d, 1)) busy.add(d);
   });
   const rangeDays = _vdDays(data.from, data.to) + 1;
-  kpis.appendChild(_vdKpi(shows.length, 'Shows', `${_voFmt(data.from)} – ${_voFmt(data.to)}`));
-  if (todayIn) {
-    kpis.appendChild(_vdKpi(inHouse.length, 'In house now',
-      inHouse.length ? inHouse.map(s => s.name).join(', ') : 'Venue is dark today', inHouse.length ? 'hot' : ''));
-  } else {
-    kpis.appendChild(_vdKpi('—', 'In house now', 'Today is outside the date range'));
-  }
-  if (today < data.to && today >= _vdIsoAdd(data.from, -1)) {
-    const lim = soonEnd < wk ? ` (range ends ${_voFmt(data.to)})` : '';
-    kpis.appendChild(_vdKpi(soon.length, 'Arriving next 7 days',
-      (soon.length ? soon.map(s => s.name).join(', ') : '') + lim));
-  } else {
-    kpis.appendChild(_vdKpi('—', 'Arriving next 7 days', 'Outside the date range'));
-  }
-  kpis.appendChild(_vdKpi(perfs, 'Performances', 'in this range'));
-  const occ = Math.round(100 * busy.size / Math.max(1, rangeDays));
-  const occK = _vdKpi(occ, 'Days booked', `${busy.size} of ${rangeDays} days`);
-  occK.querySelector('.v').appendChild(_voEl('small', null, '%'));
-  kpis.appendChild(occK);
+  const t2 = _vdHero('Shows');
+  _vdBig(t2, shows.length);
+  t2.appendChild(_voEl('div', 's', `${perfs} performance${perfs === 1 ? '' : 's'} · ${Math.round(100 * busy.size / Math.max(1, rangeDays))}% of days booked`));
+  hero.appendChild(t2);
+
+  let probs = [];
   if (full) {
-    const noPm = shows.filter(s => !(s.pm && s.pm.name));
-    kpis.appendChild(_vdKpi(noPm.length, 'No PM assigned',
-      noPm.length ? noPm.map(s => s.name).join(', ') : 'Every show has a PM', noPm.length ? 'bad' : 'good'));
     const req = shows.reduce((n, s) => n + ((s.crew || {}).requested || 0), 0);
     const sch = shows.reduce((n, s) => n + ((s.crew || {}).scheduled || 0), 0);
-    const ck = _vdKpi(req ? Math.round(100 * sch / req) : '—', 'Crew scheduled',
-      req ? `${sch} of ${req} shifts` : 'No shifts requested', req && sch < req ? '' : (req ? 'good' : ''));
-    if (req) ck.querySelector('.v').appendChild(_voEl('small', null, '%'));
-    kpis.appendChild(ck);
+    const pct = req ? Math.round(100 * sch / req) : null;
+    const t3 = _vdHero('Crew scheduled', pct == null ? '' : (pct >= 100 ? 'good' : (pct < 50 ? 'bad' : 'warn')));
+    _vdBig(t3, pct == null ? '—' : pct, pct == null ? '' : '%');
+    if (req) {
+      const m = _voEl('div', 'vd-meter wide'); const f = _voEl('i'); f.style.width = pct + '%'; m.appendChild(f);
+      t3.appendChild(m);
+    }
+    t3.appendChild(_voEl('div', 's', req ? `${sch} of ${req} shifts have a tech` : 'No shifts requested'));
+    if (data.labor_cost) {
+      const costs = shows.map(s => s.labor_est).filter(v => v != null);
+      if (costs.length) {
+        const tot = costs.reduce((a, b) => a + b, 0);
+        const c = _voEl('div', 'cost');
+        c.appendChild(_voEl('b', null, _vdMoney(tot / costs.length)));
+        c.appendChild(document.createTextNode(' avg labor / show'));
+        c.appendChild(_voEl('span', 'dim', `${_vdMoney(tot)} total across ${costs.length} show${costs.length === 1 ? '' : 's'} (estimate)` + (data.labor_cost_capped ? ', first 150 shows' : '')));
+        t3.appendChild(c);
+      }
+    }
+    hero.appendChild(t3);
+
+    probs = _vdProblems(shows, data, today, ready);
+    const nP = probs.reduce((n, x) => n + x.problems.length, 0);
+    const nBad = probs.reduce((n, x) => n + x.problems.filter(p => p.sev === 'bad').length, 0);
+    const t4 = _vdHero('Needs attention', nP ? (nBad ? 'bad' : 'warn') : 'good');
+    _vdBig(t4, nP || '✓');
+    t4.appendChild(_voEl('div', 's', nP ? `across ${probs.length} show${probs.length === 1 ? '' : 's'}${nBad ? ` · ${nBad} urgent` : ''}` : 'Nothing to chase'));
+    hero.appendChild(t4);
   }
   if (ready) {
-    const sc = shows.map(s => s.readiness && s.readiness.score).filter(v => v != null);
+    const sc = shows.filter(s => s.end >= today).map(s => s.readiness && s.readiness.score).filter(v => v != null);
     const avg = sc.length ? Math.round(sc.reduce((a, b) => a + b, 0) / sc.length) : null;
-    const low = shows.filter(s => s.readiness && s.readiness.score != null && s.readiness.score < 34 && s.end >= today);
-    const rk = _vdKpi(avg == null ? '—' : avg, 'Avg readiness',
-      low.length ? `${low.length} show${low.length === 1 ? '' : 's'} under 34%` : (sc.length ? 'No show under 34%' : ''));
-    rk.querySelector('.l').appendChild(_voEl('span', 'vd-beta', 'BETA'));
-    if (avg != null) rk.querySelector('.v').style.color = _vdTone(avg);
-    kpis.appendChild(rk);
+    const t5 = _vdHero('Readiness');
+    t5.querySelector('.l').appendChild(_voEl('span', 'vd-beta', 'BETA'));
+    const row = _voEl('div', 'ring-row');
+    const ring = _vdRing(avg, 64); ring.classList.add('big');
+    row.appendChild(ring);
+    const txt = _voEl('div');
+    txt.appendChild(_voEl('div', 's', avg == null ? 'No upcoming shows scored' : 'Average of upcoming shows'));
+    const low = sc.filter(v => v < 34).length;
+    if (low) txt.appendChild(_voEl('div', 's bad', `${low} under 34%`));
+    row.appendChild(txt);
+    t5.appendChild(row);
+    hero.appendChild(t5);
   }
-  root.appendChild(kpis);
+  root.appendChild(hero);
 
-  // ── Occupancy timeline ──
-  root.appendChild(_vdTimeline(shows, data, today, full));
+  // ── Next 7 days ──
+  root.appendChild(_vdWeek(shows, data, today));
 
-  // ── Table + side panels ──
-  const cols = _voEl('div', 'vd-cols');
-  cols.appendChild(_vdTable(shows, data, today, full, ready));
-  const side = _voEl('div', 'vd-side');
-  side.appendChild(_vdWeek(shows, data, today));
+  // ── Attention + side panels ──
   if (full) {
+    const cols = _voEl('div', 'vd-cols');
+    cols.appendChild(_vdAttention(probs, today));
+    const side = _voEl('div', 'vd-side');
     side.appendChild(_vdPmLoad(shows));
     side.appendChild(_vdFeed(shows));
+    cols.appendChild(side);
+    root.appendChild(cols);
   }
-  cols.appendChild(side);
-  root.appendChild(cols);
+  root.appendChild(_vdTable(shows, data, today, full, ready));
   return root;
 }
 
-function _vdTimeline(shows, data, today, full) {
-  const n = Math.min(_VD_MAX_DAYS, _vdDays(data.from, data.to) + 1);
-  const days = [];
-  for (let i = 0; i < n; i++) days.push(_vdIsoAdd(data.from, i));
-  const card = _vdCard('OCCUPANCY', `${n} days`);
-  const sc = _voEl('div', 'vd-tl-scroll');
-  const tl = _voEl('div', 'vd-tl');
-  tl.style.setProperty('--n', n);
-  const bg = _voEl('div', 'vd-tl-bg');
-  bg.appendChild(_voEl('div'));
-  days.forEach(d => {
-    const wd = _voDate(d).getDay();
-    bg.appendChild(_voEl('div', d === today ? 'today' : (wd === 0 || wd === 6 ? 'we' : null)));
+function _vdAttention(probs, today) {
+  const card = _vdCard('NEEDS ATTENTION', probs.length ? 'most urgent first' : '');
+  card.classList.add('vd-attn');
+  if (!probs.length) {
+    const ok = _voEl('div', 'vd-allclear');
+    ok.appendChild(_voEl('span', 'tick', '✓'));
+    ok.appendChild(_voEl('span', null, 'All clear: every upcoming show has a PM, crew, approved gear and its schedule on time.'));
+    card._body.appendChild(ok);
+    return card;
+  }
+  const MAX = 12;
+  probs.slice(0, MAX).forEach(({ s, days, problems }) => {
+    const row = _voEl('div', 'vd-attn-row');
+    const head = _voEl('div', 'h');
+    head.appendChild(_vdShowLink(s, 'nm'));
+    const when = days <= 0 ? 'In house now' : (_voWhen(s, today) || _voFmt(s.start));
+    head.appendChild(_voEl('span', 'vd-when' + (days <= 0 ? ' now' : ''), when));
+    row.appendChild(head);
+    const chips = _voEl('div', 'chips');
+    problems.forEach(p => {
+      const a = _voEl(ANON ? 'span' : 'a', 'vd-prob ' + p.sev, p.text);
+      if (!ANON) a.href = `/shows/${encodeURIComponent(s.id)}?tab=${encodeURIComponent(p.tab)}`;
+      chips.appendChild(a);
+    });
+    row.appendChild(chips);
+    card._body.appendChild(row);
   });
-  tl.appendChild(bg);
-  const head = _voEl('div', 'vd-tl-row vd-tl-head');
-  head.appendChild(_voEl('div', 'vd-tl-lbl'));
-  const every = n > 70 ? 7 : (n > 35 ? 2 : 1);
-  days.forEach((d, i) => {
-    const dt = _voDate(d);
-    const first = dt.getDate() === 1 || i === 0;
-    const cell = _voEl('div', 'vd-tl-day' + (first ? ' mo' : '') + (d === today ? ' today' : ''));
-    cell.style.gridColumn = String(i + 2);
-    if (first) cell.textContent = dt.toLocaleDateString(undefined, { month: 'short' });
-    else if (d === today || i % every === 0) cell.textContent = String(dt.getDate());
-    cell.title = _voFmt(d);
-    head.appendChild(cell);
-  });
-  tl.appendChild(head);
-  const idx = d => _vdDays(data.from, d);
-  shows.forEach(s => {
-    const row = _voEl('div', 'vd-tl-row');
-    const lbl = _voEl('div', 'vd-tl-lbl');
-    lbl.appendChild(_vdShowLink(s, null));
-    if (full && s.pm && s.pm.name) lbl.appendChild(_voEl('span', 'pm', s.pm.name));
-    lbl.title = s.name;
-    row.appendChild(lbl);
-    const a = Math.max(0, idx(s.start)), b = Math.min(n - 1, idx(s.end));
-    if (b >= a) {
-      const past = s.end < today;
-      const bar = _voEl('div', 'vd-tl-bar' + (past ? ' past' : ''));
-      bar.style.gridColumn = `${a + 2} / ${b + 3}`;
-      const bits = [s.name];
-      if (s.load_in_date) bits.push('Load-in ' + _voFmt(s.load_in_date));
-      const pn = _vdPerfs(s).length;
-      if (pn) bits.push(`${pn} performance${pn === 1 ? '' : 's'}`);
-      if (s.load_out_date) bits.push('Load-out ' + _voFmt(s.load_out_date));
-      bar.title = bits.join(' · ');
-      row.appendChild(bar);
-      [...new Set(_vdPerfs(s))].forEach(pd => {
-        const k = idx(pd);
-        if (k < 0 || k >= n) return;
-        const m = _voEl('div', 'vd-tl-perf' + (past ? ' past' : ''));
-        m.style.gridColumn = String(k + 2);
-        row.appendChild(m);
-      });
-    }
-    tl.appendChild(row);
-  });
-  sc.appendChild(tl);
-  card._body.appendChild(sc);
-  const lg = _voEl('div', 'vd-legend');
-  [['In house (load-in → load-out)', 'color-mix(in srgb, var(--accent) 28%, transparent)'],
-   ['Performance', 'var(--accent)'], ['Today', 'color-mix(in srgb, var(--accent) 14%, transparent)'],
-   ['Weekend', 'color-mix(in srgb, var(--text-dim) 12%, transparent)']].forEach(([t, c]) => {
-    const sp = _voEl('span'); const sw = _voEl('i'); sw.style.background = c;
-    sp.appendChild(sw); sp.appendChild(document.createTextNode(t)); lg.appendChild(sp);
-  });
-  card._body.appendChild(lg);
+  if (probs.length > MAX) card._body.appendChild(_voEl('div', 'sub text-dim', `+ ${probs.length - MAX} more show${probs.length - MAX === 1 ? '' : 's'} in the table below`));
   return card;
 }
 
@@ -1392,7 +1452,9 @@ function _vdTable(shows, data, today, full, ready) {
   const t = _voEl('table', 'vd-table');
   const hr = _voEl('tr');
   const heads = ['Show', 'Dates'];
-  if (full) heads.push('PM', 'Crew', 'Gear', 'Schedule', 'Notes');
+  if (full) heads.push('PM', 'Crew');
+  if (full && data.labor_cost) heads.push('Labor est.');
+  if (full) heads.push('Gear', 'Schedule', 'Notes');
   if (ready) heads.push('Readiness');
   heads.forEach(h => hr.appendChild(_voEl('th', null, h)));
   const thead = _voEl('thead'); thead.appendChild(hr); t.appendChild(thead);
@@ -1435,6 +1497,7 @@ function _vdTable(shows, data, today, full, ready) {
         c4.title = `${cr.scheduled} of ${cr.requested} shifts have a technician`;
       } else c4.appendChild(_voEl('span', 'vd-pill dim', 'None'));
       tr.appendChild(c4);
+      if (data.labor_cost) tr.appendChild(_voEl('td', 'num', s.labor_est != null ? _vdMoney(s.labor_est) : '—'));
       const c5 = _voEl('td');
       if (s.gear_lines) {
         c5.appendChild(_voEl('span', 'vd-pill ' + (s.gear_approved ? 'ok' : 'warn'), s.gear_approved ? 'Approved' : 'Pending'));
@@ -1541,30 +1604,42 @@ function _vdDetail(s, ready) {
 
 function _vdWeek(shows, data, today) {
   const start = (today >= data.from && today <= data.to) ? today : data.from;
-  const card = _vdCard('NEXT 7 DAYS', _voFmt(start) + ' →');
+  const card = _vdCard('NEXT 7 DAYS', start === today ? 'from today' : 'from ' + _voFmt(start));
+  const strip = _voEl('div', 'vd-week');
   for (let i = 0; i < 7; i++) {
     const d = _vdIsoAdd(start, i);
-    const box = _voEl('div', 'vd-week-day' + (d === today ? ' today' : ''));
-    box.appendChild(_voEl('div', 'd', (d === today ? 'Today · ' : '') + _voFmt(d)));
+    const dt = _voDate(d);
+    const out = d > data.to || d < data.from;
+    const box = _voEl('div', 'vd-day' + (d === today ? ' today' : ''));
+    const hd = _voEl('div', 'dh');
+    hd.appendChild(_voEl('span', 'wd', d === today ? 'Today' : dt.toLocaleDateString(undefined, { weekday: 'short' })));
+    hd.appendChild(_voEl('span', 'dn', String(dt.getDate())));
+    hd.appendChild(_voEl('span', 'mo', dt.toLocaleDateString(undefined, { month: 'short' })));
+    box.appendChild(hd);
     const ev = [];
-    shows.forEach(s => {
+    if (!out) shows.forEach(s => {
       if (s.start > d || s.end < d) return;
       const kinds = [];
-      if (s.load_in_date === d) kinds.push('Load-in');
-      if (_vdPerfs(s).includes(d)) kinds.push('Show');
-      if (s.load_out_date === d) kinds.push('Load-out');
-      ev.push([kinds.length ? kinds.join(' + ') : 'In house', s]);
+      if (s.load_in_date === d) kinds.push(['in', 'Load-in']);
+      if (_vdPerfs(s).includes(d)) kinds.push(['show', 'Show']);
+      if (s.load_out_date === d) kinds.push(['out', 'Load-out']);
+      if (!kinds.length) kinds.push(['house', 'In house']);
+      ev.push([kinds, s]);
     });
-    if (d > data.to || d < data.from) box.appendChild(_voEl('div', 'dark', 'Outside the date range'));
-    else if (!ev.length) box.appendChild(_voEl('div', 'dark', 'Dark'));
-    ev.forEach(([k, s]) => {
-      const e = _voEl('div', 'e');
-      e.appendChild(_voEl('span', 'k', k));
-      e.appendChild(_vdShowLink(s, null));
+    if (out) { box.classList.add('off'); box.appendChild(_voEl('div', 'dark', 'Outside range')); }
+    else if (!ev.length) { box.classList.add('off'); box.appendChild(_voEl('div', 'dark', 'Dark')); }
+    ev.forEach(([kinds, s]) => {
+      const e = _voEl('div', 'ev ' + kinds[0][0]);
+      const tags = _voEl('div', 'tags');
+      kinds.forEach(([k, t]) => tags.appendChild(_voEl('span', 'tag ' + k, t)));
+      e.appendChild(tags);
+      e.appendChild(_vdShowLink(s, 'en'));
+      if (data.full && s.pm && s.pm.name) e.appendChild(_voEl('div', 'pm', s.pm.name));
       box.appendChild(e);
     });
-    card._body.appendChild(box);
+    strip.appendChild(box);
   }
+  card._body.appendChild(strip);
   return card;
 }
 

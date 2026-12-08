@@ -1062,7 +1062,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.82.1'
+APP_VERSION = '3.83.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -32724,6 +32724,7 @@ def api_dashboard_shows_calendar():
 _VENUE_OV_MAX_DAYS = 400
 _VENUE_OV_MAX_SHOWS = 500
 _VENUE_OV_COMMENTS = 3
+_VENUE_OV_COST_MAX = 150   # shows whose labor estimate one load works out
 _VENUE_OV_TEXT_MAX = 400
 
 
@@ -32769,7 +32770,8 @@ def api_dashboard_venue_overview():
         rows = rows[:_VENUE_OV_MAX_SHOWS]
         ids = [r['id'] for r in rows]
         pms, notes, comments, ccount = {}, {}, {}, {}
-        perf_dates, crew, gear, issued, ready = {}, {}, {}, {}, {}
+        perf_dates, crew, gear, issued, ready, cost = {}, {}, {}, {}, {}, {}
+        show_cost = full and _can_report_labor()
         if ids:
             for r in db.execute(
                     'SELECT show_id, perf_date FROM show_performances '
@@ -32793,6 +32795,14 @@ def api_dashboard_venue_overview():
                 issued[r['show_id']] = r['v']
             if show_ready:
                 ready = _show_readiness_many(db, ids)
+            # Labor $ (3.83.0): the live estimate engine, only for people who
+            # may see labor costs, only for shows with requested shifts.
+            if show_cost:
+                for sid in [i for i in ids if i in crew][:_VENUE_OV_COST_MAX]:
+                    try:
+                        cost[sid] = float(_calc_labor_cost_for_show(db, sid)[1] or 0)
+                    except Exception as e:
+                        syslog_logger.warning(f'VENUE_OV_COST_FAILED show_id={sid} err={type(e).__name__}')
             pms = _pm_contacts_many(db, ids)
             for r in db.execute("""
                 SELECT a.show_id, f.label, a.field_value
@@ -32844,6 +32854,8 @@ def api_dashboard_venue_overview():
             s['gear_lines'] = gear.get(r['id'], 0)
             s['gear_approved'] = bool(r['assets_approved'])
             s['schedule_issued'] = issued.get(r['id'])
+            if r['id'] in cost:
+                s['labor_est'] = round(cost[r['id']], 2)
             rd = ready.get(r['id'])
             if rd:
                 s['readiness'] = {
@@ -32867,6 +32879,9 @@ def api_dashboard_venue_overview():
     venues = sorted(groups.values(), key=lambda g: (g['venue'] == '', g['venue'].lower()))
     return jsonify({'from': d_from.isoformat(), 'to': d_to.isoformat(), 'full': full,
                     'readiness': bool(full and session.get('user_role') == 'admin'),
+                    'labor_cost': bool(full and _can_report_labor()),
+                    'labor_cost_capped': bool(full and _can_report_labor()
+                                              and sum(1 for i in ids if i in crew) > _VENUE_OV_COST_MAX),
                     'truncated': truncated, 'venues': venues})
 
 
