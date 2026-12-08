@@ -488,6 +488,9 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   editor, both schedule PDFs, the timeline and `_show_span_dates` use it —
   never call `_schedule_span_dates` alone for "the show's days" (the PDF
   dropped every row on a date-only show's date that way).
+  A date-only show = no load dates and NO performance (an undated one
+  counts); its day is `floating` and the editor saves its rows with no
+  day (`_schedPaneDay`), so they follow the date.
 - The heartbeat's "another user saved — reload" banner is suppressed on
   schedule/postnotes (they merge live); keep it for the other tabs.
 - **Dark days (3.31.0):** schedule_meta `dark_day:<YYYY-MM-DD>`='1' (header

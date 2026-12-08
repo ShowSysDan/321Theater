@@ -1004,7 +1004,7 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
   {% endif %}
   <div class="sched-day-pane {% if not loop.first %}hidden{% endif %}"
        data-day-key="{{ d.date_key }}"
-       data-perf-id="{{ d.primary_perf_id or '' }}"
+       data-perf-id="{{ d.primary_perf_id or '' }}"{% if d.floating %} data-floating="1"{% endif %}
        style="{% if not loop.first %}display:none{% endif %}">
 
     <div class="form-section">
