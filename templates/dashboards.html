@@ -4,13 +4,13 @@
   MIT Licensed — see LICENSE for details.
 #}
 {% extends "base.html" %}
-{% block title %}Asset Dashboards — 3·2·1→Theater{% endblock %}
+{% block title %}Dashboards — 3·2·1→Theater{% endblock %}
 
 {% block content %}
 <div class="page-header">
   <div>
-    <h1 class="page-title">Asset Availability Dashboards</h1>
-    <p class="page-sub">Track asset availability across shows</p>
+    <h1 class="page-title">Dashboards</h1>
+    <p class="page-sub">Track asset availability and upcoming shows</p>
   </div>
   <button class="btn btn-primary" onclick="openNewDashModal()">+ New Dashboard</button>
 </div>
@@ -35,7 +35,11 @@
       <div style="font-size:11px;color:var(--text-dim)">
         {% if wlist %}
           {{ wlist|length }} widget{{ 's' if wlist|length != 1 else '' }}:
-          {{ wlist | map(attribute='type') | join(', ') }}
+          {% set _wl = {'combined': 'All Assets', 'by_category': 'Assets by Category', 'by_show': 'Assets by Show',
+                        'calendar': 'Shows Calendar', 'skills': 'Skill Coverage', 'asset_calendar': 'Asset Calendar',
+                        'reservation_timeline': 'Reservation Timeline', 'saved_report': 'Saved Report',
+                        'venue_overview': 'Shows by Venue'} %}
+          {% for w in wlist %}{{ _wl.get(w.type, w.type) }}{{ ', ' if not loop.last }}{% endfor %}
         {% else %}
           Layout: {{ 'saved reports' if d.layout == 'saved_report' else d.layout }}
         {% endif %}
@@ -78,6 +82,7 @@
           <option value="combined">Combined — all categories</option>
           <option value="by_category">By Category</option>
           <option value="by_show">By Show</option>
+          <option value="venue_overview">Shows by Venue — next 2 months, PMs + notes</option>
           <option value="calendar">Shows Calendar — per-day show count</option>
           <option value="skills">Skills Overview — technician coverage</option>
         </select>

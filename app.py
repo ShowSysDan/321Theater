@@ -1062,7 +1062,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.79.4'
+APP_VERSION = '3.80.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -2797,7 +2797,7 @@ _VIEWER_ALLOWED_ENDPOINTS = frozenset({
 _PUBLIC_DASH_DATA_ENDPOINTS = frozenset({
     'assets_availability_bulk', 'api_dashboard_shows_calendar',
     'api_dashboard_skills_summary', 'api_dashboard_asset_calendar',
-    'api_dashboard_reservation_timeline',
+    'api_dashboard_reservation_timeline', 'api_dashboard_venue_overview',
 })
 
 
@@ -32430,6 +32430,125 @@ def api_dashboard_shows_calendar():
     days = _build_shows_calendar_days(db, accessible, date_from, date_to)
     db.close()
     return jsonify({'days': days})
+
+
+# ─── Shows by Venue widget (3.80.0) ──────────────────────────────────────────
+# Upcoming shows grouped by venue for a date window (the widget defaults to
+# today + 60 days). A show is in the window when its span (load-in / show
+# date / performances / load-out) overlaps it. Only real, active shows: no
+# archived, test, cancelled or tentative ones. PM, advance notes fields and
+# the latest comments are INTERNAL: they go only to a signed-in non-viewer
+# (_dashboard_full_access — read-only accounts included, they can read every
+# show anyway); a public dashboard link gets names, dates and venues, the
+# same as the Shows Calendar widget.
+_VENUE_OV_MAX_DAYS = 400
+_VENUE_OV_MAX_SHOWS = 500
+_VENUE_OV_COMMENTS = 3
+_VENUE_OV_TEXT_MAX = 400
+
+
+def _venue_ov_clip(text):
+    t = ' '.join(str(text or '').split())
+    return t if len(t) <= _VENUE_OV_TEXT_MAX else t[:_VENUE_OV_TEXT_MAX - 1].rstrip() + '…'
+
+
+@app.route('/api/dashboard/venue-overview')
+def api_dashboard_venue_overview():
+    """Shows by Venue widget data: {from, to, full, truncated, venues: [{venue, shows}]}."""
+    if not _dashboard_data_access_ok():
+        abort(403)
+    d_from = _as_date(request.args.get('from') or '')
+    d_to = _as_date(request.args.get('to') or '')
+    if not d_from or not d_to or d_to < d_from:
+        return jsonify({'error': 'Pick a from and to date (from on or before to).'}), 400
+    if (d_to - d_from).days > _VENUE_OV_MAX_DAYS:
+        return jsonify({'error': f'Pick a range of at most {_VENUE_OV_MAX_DAYS} days.'}), 400
+    full = _dashboard_full_access()
+    db = get_db()
+    try:
+        rows = db.execute(f"""
+            WITH p AS (
+                SELECT show_id, MIN(perf_date) AS p_first, MAX(perf_date) AS p_last,
+                       COUNT(perf_date) AS p_count
+                  FROM show_performances WHERE perf_date IS NOT NULL GROUP BY show_id)
+            SELECT s.id, s.name, COALESCE(s.venue, '') AS venue, s.show_date,
+                   s.load_in_date, s.load_out_date, p.p_first, p.p_last,
+                   COALESCE(p.p_count, 0) AS p_count,
+                   LEAST(s.load_in_date, s.show_date, p.p_first) AS span_start,
+                   GREATEST(s.load_out_date, s.show_date, p.p_last) AS span_end
+              FROM shows s LEFT JOIN p ON p.show_id = s.id
+             WHERE s.status = 'active' AND {_SHOW_REAL_SQL}
+               AND COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_cancelled, 0) = 0
+               AND LEAST(s.load_in_date, s.show_date, p.p_first) <= %s
+               AND GREATEST(s.load_out_date, s.show_date, p.p_last) >= %s
+             ORDER BY span_start, LOWER(s.name), s.id
+             LIMIT %s
+        """, (d_to, d_from, _VENUE_OV_MAX_SHOWS + 1)).fetchall()
+        truncated = len(rows) > _VENUE_OV_MAX_SHOWS
+        rows = rows[:_VENUE_OV_MAX_SHOWS]
+        ids = [r['id'] for r in rows]
+        pms, notes, comments, ccount = {}, {}, {}, {}
+        if full and ids:
+            pms = _pm_contacts_many(db, ids)
+            for r in db.execute("""
+                SELECT a.show_id, f.label, a.field_value
+                  FROM advance_data a
+                  JOIN form_fields f ON f.field_key = a.field_key
+                  JOIN form_sections fs ON fs.id = f.section_id
+                 WHERE a.show_id = ANY(%s) AND COALESCE(f.is_notes_field, 0) = 1
+                   AND TRIM(COALESCE(a.field_value, '')) NOT IN ('', '-')
+                 ORDER BY a.show_id, fs.sort_order, fs.id, f.sort_order, f.id
+            """, (ids,)).fetchall():
+                notes.setdefault(r['show_id'], []).append(
+                    {'label': r['label'] or '', 'text': _venue_ov_clip(r['field_value'])})
+            for r in db.execute("""
+                SELECT show_id, body, created_at, author, n FROM (
+                    SELECT sc.show_id, sc.body, sc.created_at::timestamptz AS created_at,
+                           COALESCE(NULLIF(TRIM(u.display_name), ''), u.username,
+                                    NULLIF(sc.author_name, ''), 'Former user') AS author,
+                           COUNT(*) OVER (PARTITION BY sc.show_id) AS n,
+                           ROW_NUMBER() OVER (PARTITION BY sc.show_id
+                                              ORDER BY sc.created_at DESC, sc.id DESC) AS rn
+                      FROM show_comments sc LEFT JOIN users u ON u.id = sc.user_id
+                     WHERE sc.show_id = ANY(%s) AND sc.deleted_at IS NULL) x
+                 WHERE rn <= %s
+                 ORDER BY show_id, created_at DESC
+            """, (ids, _VENUE_OV_COMMENTS)).fetchall():
+                ccount[r['show_id']] = int(r['n'])
+                comments.setdefault(r['show_id'], []).append(
+                    {'author': r['author'], 'at': _ts_out(r['created_at']),
+                     'text': _venue_ov_clip(r['body'])})
+    finally:
+        db.close()
+
+    def iso(v):
+        dv = _as_date(v)
+        return dv.isoformat() if dv else None
+
+    groups = {}
+    for r in rows:
+        venue = ' '.join(r['venue'].split())
+        s = {'id': r['id'], 'name': r['name'],
+             'load_in_date': iso(r['load_in_date']), 'load_out_date': iso(r['load_out_date']),
+             'first_perf': iso(r['p_first'] or r['show_date']),
+             'last_perf': iso(r['p_last'] or r['show_date']),
+             'perf_count': int(r['p_count'] or 0),
+             'start': iso(r['span_start']), 'end': iso(r['span_end'])}
+        if full:
+            pm = pms.get(r['id']) or {}
+            card = pm.get('show_pm')
+            covers = sorted({c['name'] for c in (pm.get('days') or {}).values()
+                             if c and c.get('name') and (not card or c['name'] != card['name'])})
+            s['pm'] = ({'name': card['name'], 'phone': card['phone'], 'email': card['email']}
+                       if card and card.get('name') else None)
+            s['cover_pms'] = covers
+            s['notes'] = notes.get(r['id'], [])
+            s['comments'] = comments.get(r['id'], [])
+            s['comment_count'] = ccount.get(r['id'], 0)
+        groups.setdefault(venue.lower(), {'venue': venue, 'shows': []})['shows'].append(s)
+    venues = sorted(groups.values(), key=lambda g: (g['venue'] == '', g['venue'].lower()))
+    return jsonify({'from': d_from.isoformat(), 'to': d_to.isoformat(), 'full': full,
+                    'truncated': truncated, 'venues': venues})
 
 
 @app.route('/api/dashboard/skills-summary')
