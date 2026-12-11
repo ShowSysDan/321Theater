@@ -3809,6 +3809,83 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       </div>
     </div>
 
+    <!-- Partial Invoice PDF (3.83.0): bill only a date range of a long run -->
+    <div class="export-card" id="partial-invoice-card">
+      <div class="export-card-header">
+        <div class="export-card-icon">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="24" height="24"><rect x="3" y="4" width="18" height="18" rx="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="8" y1="15" x2="13" y2="15"/></svg>
+        </div>
+        <h3 class="export-card-title">Partial Invoice PDF</h3>
+      </div>
+      <p class="export-card-desc">Bill only part of the run. Labor bills by work date; gear is prorated by the days of its rental inside the range. Back-to-back ranges add up to the full invoice.</p>
+      <div class="pi-grid">
+        <label class="pi-field"><span>From</span>
+          <input type="date" id="pi-from" class="field-input field-input-sm" value="{{ invoice_window[0] }}"></label>
+        <label class="pi-field"><span>To</span>
+          <input type="date" id="pi-to" class="field-input field-input-sm" value="{{ invoice_window[1] }}"></label>
+        <label class="pi-field pi-wide"><span>Document</span>
+          <select id="pi-doc" class="field-input field-input-sm">
+            <option value="final">Partial Invoice (actual labor + assets)</option>
+            <option value="preshow">Pre-Show Estimate (labor + assets)</option>
+            <option value="assets">Asset Estimate</option>
+            <option value="labor">Labor Estimate</option>
+          </select></label>
+        <label class="pi-check pi-wide">
+          <input type="checkbox" id="pi-undated">
+          <span>Include external rentals &amp; undated charges <span class="text-dim">(bill these once — normally on the first invoice)</span></span></label>
+      </div>
+      {% if not post_show_settlement %}
+      <p class="ps-unsettled-hint" style="font-size:11px;color:#f59e0b;margin:0 0 10px">
+        ⚠ Labor isn't settled yet, so a Partial Invoice bills no labor. Settle Now on the Post-Show tab first (you can settle early and Re-sync later as the run goes on).
+      </p>
+      {% endif %}
+      <p id="pi-error" class="pi-error" style="display:none"></p>
+      <div class="export-card-foot">
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <button type="button" class="btn btn-primary btn-sm" onclick="exportPartialInvoice()">Export PDF</button>
+        </div>
+      </div>
+    </div>
+    <script>
+    (function () {
+      var SHOW_ID = {{ show.id | int }};
+      var FIRST_DAY = {{ (invoice_window[0] or '') | tojson }};
+      var URLS = {
+        final: '/shows/' + SHOW_ID + '/post-show-invoice.pdf',
+        preshow: '/shows/' + SHOW_ID + '/pre-show-estimate.pdf',
+        assets: '/shows/' + SHOW_ID + '/assets/invoice.pdf',
+        labor: '/shows/' + SHOW_ID + '/labor-estimate.pdf'
+      };
+      var fromEl = document.getElementById('pi-from');
+      var toEl = document.getElementById('pi-to');
+      var undEl = document.getElementById('pi-undated');
+      var errEl = document.getElementById('pi-error');
+      if (!fromEl || !toEl || !undEl) return;
+      var touched = false;   // once the user ticks/unticks it, leave it alone
+      function autoUndated() {
+        if (touched) return;
+        // Undated charges go on the invoice that starts the run.
+        undEl.checked = !FIRST_DAY || !fromEl.value || fromEl.value <= FIRST_DAY;
+      }
+      undEl.addEventListener('change', function () { touched = true; });
+      fromEl.addEventListener('change', autoUndated);
+      autoUndated();
+      window.exportPartialInvoice = function () {
+        var f = fromEl.value, t = toEl.value;
+        var msg = '';
+        if (!f || !t) msg = 'Pick both a From and a To date.';
+        else if (f > t) msg = 'From must be on or before To.';
+        errEl.textContent = msg;
+        errEl.style.display = msg ? '' : 'none';
+        if (msg) return;
+        var doc = document.getElementById('pi-doc').value;
+        var base = Object.prototype.hasOwnProperty.call(URLS, doc) ? URLS[doc] : URLS.final;
+        var qs = new URLSearchParams({ from: f, to: t, undated: undEl.checked ? '1' : '0' });
+        window.open(base + '?' + qs.toString(), '_blank', 'noopener');
+      };
+    })();
+    </script>
+
     {% if security_signin_enabled %}
     <!-- Security Sign-In Sheet (optional module — Settings → Modules) -->
     <div class="export-card">

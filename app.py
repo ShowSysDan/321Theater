@@ -57,6 +57,7 @@ from datetime import datetime, date, timedelta
 from urllib.parse import urlencode
 from werkzeug.exceptions import HTTPException
 from functools import wraps
+from collections import namedtuple
 from io import BytesIO
 
 import app_config
@@ -1062,7 +1063,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.82.0'
+APP_VERSION = '3.83.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -8498,6 +8499,9 @@ def show_page(show_id):
     # is pulled from the schedule until someone presses Settle Now (3.6.0).
     post_show_labor_data = _post_show_labor_rows(db2, show_id)
     post_show_settlement = _post_show_settlement(db2, show_id)
+    # Default range of the Exports tab's Partial Invoice card (3.83.0).
+    _iw = _show_rental_window(db2, show_id)
+    invoice_window = [d.isoformat() if d else '' for d in _iw]
 
     # Asset categories (for the Assets tab)
     asset_cats = db2.execute('SELECT * FROM asset_categories ORDER BY sort_order, name').fetchall()
@@ -8578,6 +8582,7 @@ def show_page(show_id):
                            labor_requests_data=labor_requests_data,
                            post_show_labor_data=post_show_labor_data,
                            post_show_settlement=post_show_settlement,
+                           invoice_window=invoice_window,
                            asset_categories=asset_categories_for_tab,
                            is_content_admin_user=session.get('is_content_admin', False),
                            can_edit_advance=can_edit_advance,
@@ -20274,9 +20279,15 @@ def _insert_labor_day_subtotals(lines):
     return out
 
 
-def _calc_labor_cost_for_show(db, show_id):
+def _calc_labor_cost_for_show(db, show_id, period=None):
     """Return labor line items and total for a show — a live cost ESTIMATE that
     is useful *before* anything is scheduled (for client quoting).
+
+    `period` (an InvoicePeriod, 3.83.0) = a partial estimate: only lines whose
+    work date is in the range (undated ones only when period.undated) are
+    emitted and counted as crew. Overtime is still allocated over the WHOLE
+    show first, so a week that straddles two partial invoices bills its OT on
+    the shifts that really crossed 40 h — the pieces add up to the full total.
 
     Per-line rate resolution:
       • the position's special rate (``job_positions.override_rate``) if set;
@@ -20379,6 +20390,8 @@ def _calc_labor_cost_for_show(db, show_id):
     crew_count = 0
     for p in pre:
         r = p['row']
+        if period is not None and not _in_invoice_period(period, r['work_date']):
+            continue
         hours, base_rate = p['hours'], p['base_rate']
         rate = base_rate
         spread = 0.0
@@ -20692,9 +20705,15 @@ def _post_show_hide_billable(db, show_id):
     return bool(row and str(row['field_value']).strip() == '1')
 
 
-def _calc_post_show_labor_cost(db, show_id):
+def _calc_post_show_labor_cost(db, show_id, period=None):
     """Final-invoice labor: bill ACTUAL hours × frozen rate from post_show_labor.
     Never exposes the technician name.
+
+    `period` (an InvoicePeriod, 3.83.0) = a partial invoice: only lines whose
+    work date is in the range (undated ones only when period.undated) are
+    billed, and per-crew extras count only those. Overtime is allocated over
+    the WHOLE settlement first, so consecutive partial invoices add up to the
+    full Final Invoice to the cent.
 
     Per-crew billable extras (e.g. parking) behave one of two ways depending on
     the show's "fold into hourly rate" toggle:
@@ -20756,6 +20775,8 @@ def _calc_post_show_labor_cost(db, show_id):
     total = 0.0
     billed_count = 0
     for d, (straight, ot) in zip(rows, splits_all):
+        if period is not None and not _in_invoice_period(period, d.get('work_date')):
+            continue
         hours = d['hours']
         base_rate = float(d.get('pay_rate_snapshot') or 0)
         rate = base_rate
@@ -28435,15 +28456,150 @@ def _fetch_external_rental_pdfs(db, show_id):
 
 
 
-def _fetch_show_assets_and_externals(db, show_id):
+# ─── Partial invoices (3.83.0) ───────────────────────────────────────────────
+# A long run (a month-long engagement) can be billed in pieces: every invoice
+# / estimate PDF takes ?from=YYYY-MM-DD&to=YYYY-MM-DD[&undated=0|1] and then
+# bills only what falls inside that date range. The rules are built so that
+# consecutive partial invoices covering the whole run add up EXACTLY to the
+# full invoice (nothing billed twice, nothing lost):
+#   • Labor lines bill when their work date is in the range. Overtime is still
+#     allocated over the WHOLE show (the 40 h Monday–Sunday week does not
+#     restart at an invoice boundary); only the lines are filtered. Per-crew
+#     extras count only the crew billed in the range. (The engines take
+#     `period`; never filter their output elsewhere.)
+#   • A rented gear line is prorated by day: its line total × days of its
+#     rental inside the range ÷ its rental days, with cumulative rounding so
+#     the pieces sum to the cent. A line with no rental dates uses the show's
+#     production window. A consumable (flat charge) bills whole on the
+#     invoice that holds its start date.
+#   • Undated charges — external rentals (and their paperwork), undated labor
+#     lines, gear on an undated show — bill only when `undated` is on
+#     (default: when the range starts on or before the show's first day).
+InvoicePeriod = namedtuple('InvoicePeriod', 'start end undated')
+_INVOICE_PERIOD_MAX_DAYS = 3660
+
+
+def _invoice_period_from_request():
+    """(InvoicePeriod or None, error text or None) from ?from / ?to /
+    ?undated. Neither date = a full invoice (None). `undated` may be left
+    out: the caller then resolves it with _invoice_period_resolve()."""
+    raw_from = (request.args.get('from') or '').strip()
+    raw_to = (request.args.get('to') or '').strip()
+    if not raw_from and not raw_to:
+        return None, None
+    d_from, d_to = _as_date(raw_from), _as_date(raw_to)
+    if not d_from or not d_to or len(raw_from) != 10 or len(raw_to) != 10:
+        return None, 'A partial invoice needs a valid From and To date (YYYY-MM-DD).'
+    if d_from > d_to:
+        return None, 'The partial invoice From date must be on or before the To date.'
+    if (d_to - d_from).days > _INVOICE_PERIOD_MAX_DAYS:
+        return None, 'The partial invoice date range is too long.'
+    raw_u = (request.args.get('undated') or '').strip()
+    if raw_u not in ('', '0', '1'):
+        return None, 'Invalid undated option.'
+    return InvoicePeriod(d_from, d_to, None if raw_u == '' else raw_u == '1'), None
+
+
+def _invoice_period_resolve(period, window):
+    """Fill in `undated` when the request left it out: on when the range
+    starts on or before the show's first day (window = _show_rental_window)
+    or the show has no dates at all."""
+    if period is None or period.undated is not None:
+        return period
+    first = window[0] if window else None
+    return period._replace(undated=(first is None or period.start <= first))
+
+
+def _in_invoice_period(period, d):
+    """Whether a dated (or undated: d None) charge belongs on this invoice."""
+    if period is None:
+        return True
+    d = _as_date(d)
+    if d is None:
+        return bool(period.undated)
+    return period.start <= d <= period.end
+
+
+def _invoice_period_label(period):
+    if period is None:
+        return ''
+    if period.start == period.end:
+        return period.start.isoformat()
+    return f'{period.start.isoformat()} – {period.end.isoformat()}'
+
+
+def _invoice_period_ctx(period):
+    """Template variables every invoice / estimate PDF gets. Empty for a
+    full invoice, so those render exactly as before."""
+    if period is None:
+        return {}
+    return {'invoice_period': _invoice_period_label(period),
+            'invoice_period_undated': bool(period.undated)}
+
+
+def _invoice_period_log(period):
+    if period is None:
+        return ''
+    return (f' from={period.start.isoformat()} to={period.end.isoformat()}'
+            f" undated={'auto' if period.undated is None else int(bool(period.undated))}")
+
+
+def _invoice_period_filename(period):
+    if period is None:
+        return ''
+    return f'_{period.start.isoformat()}_to_{period.end.isoformat()}'
+
+
+def _asset_line_period_bill(a, period, window):
+    """Prorate one gear line for a partial invoice (see the block comment
+    above). Returns the line dict with billed_total / bill_* keys added, or
+    None when nothing of it falls in the range."""
+    total = round(float(a.get('locked_price') or 0) * int(a.get('quantity') or 0), 2)
+    s, e = _as_date(a.get('rental_start')), _as_date(a.get('rental_end'))
+    if not s and not e:
+        s, e = window if window else (None, None)
+    s, e = s or e, e or s
+    out = dict(a)
+    if s is None:
+        if not period.undated:
+            return None
+        out.update(billed_total=total, bill_note='undated — billed in full')
+        return out
+    if e < s:
+        e = s
+    if a.get('is_consumable'):
+        if not (period.start <= s <= period.end):
+            return None
+        out.update(billed_total=total, bill_note='flat charge — billed in full')
+        return out
+    lo, hi = max(s, period.start), min(e, period.end)
+    if lo > hi:
+        return None
+    n = (e - s).days + 1
+    before, through = (lo - s).days, (hi - s).days + 1
+    billed = round(round(total * through / n, 2) - round(total * before / n, 2), 2)
+    days = through - before
+    note = (f'billed {lo.isoformat()}' if lo == hi else
+            f'billed {lo.isoformat()} – {hi.isoformat()}')
+    if days < n:
+        note += f' ({days} of {n} days)'
+    out.update(billed_total=billed, bill_note=note)
+    return out
+
+
+def _fetch_show_assets_and_externals(db, show_id, period=None):
     """Assets + external rentals for a show's invoices, with subtotals.
     Shared by the asset invoice and the final (post-show) invoice so the
     two stay in lock-step. A piano tuning's linked external-rental line is
-    included only when its manager chose to bill it (_ER_BILLED_SQL, 3.47.0)."""
+    included only when its manager chose to bill it (_ER_BILLED_SQL, 3.47.0).
+    With a `period` (partial invoice, 3.83.0) gear lines are prorated by day
+    (_asset_line_period_bill: each kept line gains `billed_total` and
+    `bill_note`) and external rentals come only when period.undated."""
     assets = db.execute("""
         SELECT sa.quantity, sa.locked_price, sa.rental_start, sa.rental_end, sa.notes,
                sa.asset_item_id, ai.barcode AS unit_barcode,
                at.name as type_name, at.manufacturer, at.model,
+               COALESCE(at.is_consumable, 0) AS is_consumable,
                ac.name as category_name
         FROM show_assets sa
         JOIN asset_types at ON at.id = sa.asset_type_id
@@ -28460,6 +28616,15 @@ def _fetch_show_assets_and_externals(db, show_id):
     """, (show_id,)).fetchall()
     assets_list = [dict(a) for a in assets]
     ext_list    = [dict(e) for e in external_rentals]
+    if period is not None:
+        window = _show_rental_window(db, show_id)
+        assets_list = [b for b in (_asset_line_period_bill(a, period, window)
+                                   for a in assets_list) if b is not None]
+        if not period.undated:
+            ext_list = []
+        assets_subtotal = round(sum(a['billed_total'] for a in assets_list), 2)
+        external_subtotal = round(sum(e['cost'] or 0 for e in ext_list), 2)
+        return assets_list, ext_list, assets_subtotal, external_subtotal
     assets_subtotal   = sum((a['locked_price'] or 0) * a['quantity'] for a in assets_list)
     external_subtotal = sum(e['cost'] or 0 for e in ext_list)
     return assets_list, ext_list, assets_subtotal, external_subtotal
@@ -28476,17 +28641,22 @@ def _show_performance_company(db, show_id):
 @app.route('/shows/<int:show_id>/assets/invoice.pdf')
 @login_required
 def show_asset_invoice(show_id):
-    """Generate a PDF invoice for all show assets and external rentals."""
+    """Generate a PDF invoice for all show assets and external rentals.
+    ?from=&to=[&undated=] = a partial estimate for that date range (3.83.0)."""
     if not can_access_show(session['user_id'], show_id):
         abort(403)
+    period, perr = _invoice_period_from_request()
+    if perr:
+        return perr, 400
     db = get_db()
     try:
         show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
         if not show:
             abort(404)
+        period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
 
         assets_list, ext_list, assets_subtotal, external_subtotal = \
-            _fetch_show_assets_and_externals(db, show_id)
+            _fetch_show_assets_and_externals(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
         pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
         grand_total = assets_subtotal + external_subtotal
@@ -28503,6 +28673,7 @@ def show_asset_invoice(show_id):
             performance_company=performance_company,
             layout=pdf_layouts.PdfLayout('asset_invoice', get_app_setting),
             generated_date=date.today().isoformat(),
+            **_invoice_period_ctx(period),
         )
 
         try:
@@ -28512,8 +28683,10 @@ def show_asset_invoice(show_id):
             app.logger.error(f'WeasyPrint invoice error: {e}')
             return f'PDF generation failed: {e}', 500
 
-        # Append any uploaded external rental PDFs
-        er_pdfs = _fetch_external_rental_pdfs(db, show_id)
+        # Append any uploaded external rental PDFs (a partial invoice carries
+        # them only when it bills the undated charges).
+        er_pdfs = (_fetch_external_rental_pdfs(db, show_id)
+                   if period is None or period.undated else [])
         if er_pdfs:
             pdf_bytes = _merge_pdfs(pdf_bytes, er_pdfs)
     finally:
@@ -28522,7 +28695,8 @@ def show_asset_invoice(show_id):
     safe_name = secure_filename(show['name'] or f'show_{show_id}')
     resp = make_response(pdf_bytes)
     resp.headers['Content-Type'] = 'application/pdf'
-    resp.headers['Content-Disposition'] = _safe_content_disposition(f'Asset_Estimate_{safe_name}.pdf')
+    resp.headers['Content-Disposition'] = _safe_content_disposition(
+        f'Asset_Estimate_{safe_name}{_invoice_period_filename(period)}.pdf')
     return resp
 
 
@@ -28531,15 +28705,20 @@ def show_asset_invoice(show_id):
 def show_labor_estimate(show_id):
     """Pre-schedule labor cost ESTIMATE PDF (client quote). Uses
     _calc_labor_cost_for_show — position special rates, else the highest
-    included tech rate — so it produces a number before any tech is assigned."""
+    included tech rate — so it produces a number before any tech is assigned.
+    ?from=&to=[&undated=] = a partial estimate for that date range (3.83.0)."""
     if not can_access_show(session['user_id'], show_id):
         abort(403)
+    period, perr = _invoice_period_from_request()
+    if perr:
+        return perr, 400
     db = get_db()
     try:
         show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
         if not show:
             abort(404)
-        labor_lines, labor_total = _calc_labor_cost_for_show(db, show_id)
+        period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
+        labor_lines, labor_total = _calc_labor_cost_for_show(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
         logo_data = _get_logo_for_venue(db, show['venue'] if show else '')
         pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
@@ -28555,6 +28734,7 @@ def show_labor_estimate(show_id):
         performance_company=performance_company,
         generated_date=date.today().isoformat(),
         logo_data=logo_data,
+        **_invoice_period_ctx(period),
     )
     try:
         from weasyprint import HTML as WP_HTML
@@ -28564,10 +28744,12 @@ def show_labor_estimate(show_id):
         return f'PDF generation failed: {e}', 500
 
     safe_name = secure_filename(show['name'] or f'show_{show_id}')
-    syslog_logger.info(f"LABOR_ESTIMATE_EXPORT show_id={show_id} total={labor_total} by={session.get('username')}")
+    syslog_logger.info(f"LABOR_ESTIMATE_EXPORT show_id={show_id} total={labor_total}"
+                       f"{_invoice_period_log(period)} by={session.get('username')}")
     resp = make_response(pdf_bytes)
     resp.headers['Content-Type'] = 'application/pdf'
-    resp.headers['Content-Disposition'] = _safe_content_disposition(f'Labor_Estimate_{safe_name}.pdf')
+    resp.headers['Content-Disposition'] = _safe_content_disposition(
+        f'Labor_Estimate_{safe_name}{_invoice_period_filename(period)}.pdf')
     return resp
 
 
@@ -28576,19 +28758,25 @@ def show_labor_estimate(show_id):
 def show_pre_show_estimate(show_id):
     """Combined pre-show ESTIMATE / quote PDF: labor estimate + asset & external
     rental estimate in one document. Labor comes from _calc_labor_cost_for_show
-    (works before scheduling); assets reuse the asset-estimate figures."""
+    (works before scheduling); assets reuse the asset-estimate figures.
+    ?from=&to=[&undated=] = a partial estimate for that date range (3.83.0)."""
     if not can_access_show(session['user_id'], show_id):
         abort(403)
+    period, perr = _invoice_period_from_request()
+    if perr:
+        return perr, 400
     db = get_db()
     try:
         show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
         if not show:
             abort(404)
+        period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
         assets_list, ext_list, assets_subtotal, external_subtotal = \
-            _fetch_show_assets_and_externals(db, show_id)
-        labor_lines, labor_total = _calc_labor_cost_for_show(db, show_id)
+            _fetch_show_assets_and_externals(db, show_id, period)
+        labor_lines, labor_total = _calc_labor_cost_for_show(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
-        er_pdfs = _fetch_external_rental_pdfs(db, show_id)
+        er_pdfs = (_fetch_external_rental_pdfs(db, show_id)
+                   if period is None or period.undated else [])
         logo_data = _get_logo_for_venue(db, show['venue'] if show else '')
         pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
     finally:
@@ -28612,6 +28800,7 @@ def show_pre_show_estimate(show_id):
         performance_company=performance_company,
         generated_date=date.today().isoformat(),
         logo_data=logo_data,
+        **_invoice_period_ctx(period),
     )
     try:
         from weasyprint import HTML as WP_HTML
@@ -28624,10 +28813,12 @@ def show_pre_show_estimate(show_id):
         pdf_bytes = _merge_pdfs(pdf_bytes, er_pdfs)
 
     safe_name = secure_filename(show['name'] or f'show_{show_id}')
-    syslog_logger.info(f"PRE_SHOW_ESTIMATE_EXPORT show_id={show_id} labor={labor_total} assets={assets_total} total={grand_total} by={session.get('username')}")
+    syslog_logger.info(f"PRE_SHOW_ESTIMATE_EXPORT show_id={show_id} labor={labor_total} assets={assets_total} total={grand_total}"
+                       f"{_invoice_period_log(period)} by={session.get('username')}")
     resp = make_response(pdf_bytes)
     resp.headers['Content-Type'] = 'application/pdf'
-    resp.headers['Content-Disposition'] = _safe_content_disposition(f'Pre_Show_Estimate_{safe_name}.pdf')
+    resp.headers['Content-Disposition'] = _safe_content_disposition(
+        f'Pre_Show_Estimate_{safe_name}{_invoice_period_filename(period)}.pdf')
     return resp
 
 
@@ -28636,17 +28827,23 @@ def show_pre_show_estimate(show_id):
 @app.route('/shows/<int:show_id>/post-show-invoice.pdf')
 @login_required
 def show_post_invoice(show_id):
-    """Generate a combined PDF invoice for show assets, external rentals, and labor."""
+    """Generate a combined PDF invoice for show assets, external rentals, and labor.
+    ?from=&to=[&undated=] = a PARTIAL invoice: only the gear days and labor
+    dates inside that range (3.83.0 — see "Partial invoices")."""
     if not can_access_show(session['user_id'], show_id):
         abort(403)
+    period, perr = _invoice_period_from_request()
+    if perr:
+        return perr, 400
     db = get_db()
     try:
         show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
         if not show:
             abort(404)
+        period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
 
         assets_list, ext_list, assets_subtotal, external_subtotal = \
-            _fetch_show_assets_and_externals(db, show_id)
+            _fetch_show_assets_and_externals(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
 
         # Final Invoice bills ACTUAL labor recorded on the Post-Show tab
@@ -28656,10 +28853,11 @@ def show_post_invoice(show_id):
         # back (3.6.0).
         labor_settled = _post_show_settlement(db, show_id) is not None
         if labor_settled:
-            labor_lines, labor_total = _calc_post_show_labor_cost(db, show_id)
+            labor_lines, labor_total = _calc_post_show_labor_cost(db, show_id, period)
         else:
             labor_lines, labor_total = [], 0.0
-        er_pdfs = _fetch_external_rental_pdfs(db, show_id)
+        er_pdfs = (_fetch_external_rental_pdfs(db, show_id)
+                   if period is None or period.undated else [])
         logo_data = _get_logo_for_venue(db, show['venue'] if show else '')
         pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
     finally:
@@ -28683,6 +28881,7 @@ def show_post_invoice(show_id):
         layout=pdf_layouts.PdfLayout('post_show_invoice', get_app_setting),
         generated_date=date.today().isoformat(),
         logo_data=logo_data,
+        **_invoice_period_ctx(period),
     )
 
     try:
@@ -28698,7 +28897,12 @@ def show_post_invoice(show_id):
     safe_name = secure_filename(show['name'] or f'show_{show_id}')
     resp = make_response(pdf_bytes)
     resp.headers['Content-Type'] = 'application/pdf'
-    resp.headers['Content-Disposition'] = _safe_content_disposition(f'Post_Show_Invoice_{safe_name}.pdf')
+    if period is not None:
+        syslog_logger.info(f"PARTIAL_INVOICE_EXPORT show_id={show_id} total={grand_total}"
+                           f"{_invoice_period_log(period)} by={session.get('username')}")
+    resp.headers['Content-Disposition'] = _safe_content_disposition(
+        (f'Partial_Invoice_{safe_name}{_invoice_period_filename(period)}.pdf' if period
+         else f'Post_Show_Invoice_{safe_name}.pdf'))
     return resp
 
 
@@ -28783,7 +28987,12 @@ def combined_invoice_pdf():
     """ONE PDF for several shows: a per-show breakdown of internal assets
     (gear), external rentals, and actual labor, with per-show totals plus a
     combined grand total — then every attached 3rd-party rental PDF,
-    watermarked with the show it belongs to."""
+    watermarked with the show it belongs to. ?from=&to=[&undated=] bills only
+    that date range of every show (partial invoice, 3.83.0); left out,
+    `undated` is decided per show (_invoice_period_resolve)."""
+    period_req, perr = _invoice_period_from_request()
+    if perr:
+        return perr, 400
     ids = _parse_show_ids_param(request.args.get('shows', ''))
     if ids is None:
         return 'Invalid show list.', 400
@@ -28807,16 +29016,18 @@ def combined_invoice_pdf():
 
     sections = []
     unsettled = _unsettled_show_ids(db, ids)
+    windows = _show_rental_windows(db, ids) if period_req is not None else {}
     for sid in ids:
         show = by_id[sid]
+        period = _invoice_period_resolve(period_req, windows.get(sid))
         assets_list, ext_list, assets_subtotal, external_subtotal = \
-            _fetch_show_assets_and_externals(db, sid)
+            _fetch_show_assets_and_externals(db, sid, period)
         # Same rule as the single-show Final Invoice: actual labor once the
         # show is settled (Settle Now), otherwise none — flagged on the page.
         if sid in unsettled:
             labor_lines, labor_total = [], 0.0
         else:
-            labor_lines, labor_total = _calc_post_show_labor_cost(db, sid)
+            labor_lines, labor_total = _calc_post_show_labor_cost(db, sid, period)
 
         perf = db.execute(
             'SELECT MIN(perf_date) AS first_perf, MAX(perf_date) AS last_perf '
@@ -28842,6 +29053,7 @@ def combined_invoice_pdf():
             'external_subtotal': external_subtotal,
             'labor_total': labor_total,
             'show_total': round(assets_subtotal + external_subtotal + labor_total, 2),
+            'bill_undated': period is None or bool(period.undated),
         })
 
     # Chronological on the invoice no matter the selection order.
@@ -28852,6 +29064,8 @@ def combined_invoice_pdf():
     # so each group's watermark says which show it belongs to.
     attachment_groups = []
     for sec in sections:
+        if not sec['bill_undated']:
+            continue  # partial invoice that leaves this show's undated charges out
         pdfs = _fetch_external_rental_pdfs(db, sec['show']['id'])
         if pdfs:
             attachment_groups.append((sec['show'].get('name') or '', pdfs))
@@ -28892,6 +29106,7 @@ def combined_invoice_pdf():
         combined_labor=combined_labor,
         grand_total=grand_total,
         generated_date=date.today().isoformat(),
+        **_invoice_period_ctx(period_req),
     )
 
     try:
@@ -28907,8 +29122,13 @@ def combined_invoice_pdf():
             extras_watermark=f'3rd-party rental attachment — {show_name}')
 
     base = secure_filename(companies[0]) if len(companies) == 1 else ''
-    fname = (f'Combined_Invoice_{base}_{date.today().isoformat()}.pdf' if base
-             else f'Combined_Invoice_{date.today().isoformat()}.pdf')
+    if period_req is not None:
+        syslog_logger.info(f"PARTIAL_COMBINED_INVOICE_EXPORT shows={len(sections)} total={grand_total}"
+                           f"{_invoice_period_log(period_req)} by={session.get('username')}")
+        fname = f"Combined_Invoice_{base + '_' if base else ''}{_invoice_period_filename(period_req)[1:]}.pdf"
+    else:
+        fname = (f'Combined_Invoice_{base}_{date.today().isoformat()}.pdf' if base
+                 else f'Combined_Invoice_{date.today().isoformat()}.pdf')
     resp = make_response(pdf_bytes)
     resp.headers['Content-Type'] = 'application/pdf'
     resp.headers['Content-Disposition'] = _safe_content_disposition(fname)

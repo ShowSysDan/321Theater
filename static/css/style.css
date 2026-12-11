@@ -3758,3 +3758,14 @@ html.embed-view .deps-alert { display: none !important; }
 html.embed-view .main-content { max-width: none; padding: 0 16px 32px; margin: 0; }
 html.embed-view .page-header.show-header { margin: 0 -16px 10px; padding: 8px 16px; min-height: 0; justify-content: flex-end; }
 html.embed-view body { padding: 0 !important; }
+
+/* ── Partial Invoice export card (3.83.0) ─────────────────────────────── */
+.pi-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
+.pi-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.pi-field > span { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim); }
+.pi-field .field-input { width: 100%; box-sizing: border-box; }
+.pi-wide { grid-column: 1 / -1; }
+.pi-check { display: flex; gap: 8px; align-items: flex-start; font-size: 12px; color: var(--text); cursor: pointer; }
+.pi-check input { margin-top: 2px; flex-shrink: 0; }
+.pi-error { font-size: 11px; color: var(--red); margin: 0; }
+.ci-partial > summary { cursor: pointer; font-size: 12px; color: var(--text); }
