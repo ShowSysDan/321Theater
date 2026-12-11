@@ -358,6 +358,15 @@ apps. For a 321Theater access change, use this app's own flags instead
 - The Post-Show tab's on-page total is reconciled against
   `GET /shows/<id>/post-show-labor/cost` (server math) — don't reintroduce a
   JS-only total.
+- **Partial invoices (3.83.0):** every invoice / estimate PDF takes `?from=&to=[&undated=]`
+  (`_invoice_period_from_request` → `InvoicePeriod`, `_invoice_period_resolve`).
+  Labor filtering is the engines' `period` arg (OT still allocated over the
+  WHOLE show first; extras count only in-range crew) — never filter engine
+  output elsewhere. Gear = `_asset_line_period_bill` (day proration with
+  cumulative rounding; consumables whole on their start date). External
+  rentals + undated lines only when `undated`. Invariant: back-to-back ranges
+  sum EXACTLY to the full invoice; full invoices render as before (no period
+  = no new template vars).
 - Per-day covering PM + day notes live in `show_labor_days`
   (`GET/PUT /shows/<id>/labor-days`); cover PM stores the contact NAME, same
   convention as the `production_manager` advance field.

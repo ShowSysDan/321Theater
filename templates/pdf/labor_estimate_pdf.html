@@ -78,6 +78,7 @@
     <div class="doc-title">
       <h1>Labor Estimate</h1>
       <div class="doc-date">Generated {{ generated_date }}</div>
+      {% if invoice_period is defined %}<div class="doc-date"><strong>Partial: {{ invoice_period }}</strong></div>{% if not invoice_period_undated %}<div class="doc-date">External rentals &amp; undated charges not included</div>{% endif %}{% endif %}
     </div>
   </div>
 

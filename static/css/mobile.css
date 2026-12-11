@@ -607,3 +607,8 @@ html.mobile-view .vd-tl-row,
 html.mobile-view .vd-tl-bg { grid-template-columns: 120px repeat(var(--n), minmax(0, 1fr)); }
 html.mobile-view .vd-tl-lbl .pm { display: none; }
 html.mobile-view .vd-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+
+/* Partial Invoice card (3.83.0): stack the dates on narrow phones. */
+@media (max-width: 380px) {
+  html.mobile-view .pi-grid { grid-template-columns: 1fr; }
+}

@@ -29,6 +29,26 @@
     </p>
     <div id="sel-chips" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center"></div>
     <p id="sel-unsettled" style="display:none;margin:0;font-size:12px;color:#f59e0b"></p>
+    <details id="ci-partial" class="ci-partial">
+      <summary>Partial invoice — bill only a date range (optional)</summary>
+      <p class="text-dim" style="font-size:12px;margin:8px 0">
+        Leave both dates empty to bill everything. With a range, each show bills only labor worked on those
+        dates and the gear days inside them (prorated). Back-to-back ranges add up to the full invoice.
+      </p>
+      <div class="pi-grid" style="max-width:520px">
+        <label class="pi-field"><span>From</span>
+          <input type="date" id="ci-from" class="field-input field-input-sm"></label>
+        <label class="pi-field"><span>To</span>
+          <input type="date" id="ci-to" class="field-input field-input-sm"></label>
+        <label class="pi-field pi-wide"><span>External rentals &amp; undated charges</span>
+          <select id="ci-undated" class="field-input field-input-sm">
+            <option value="">Automatic — on the invoice that covers each show's first day</option>
+            <option value="1">Include for every show</option>
+            <option value="0">Leave out</option>
+          </select></label>
+      </div>
+      <p id="ci-period-error" class="pi-error" style="display:none;margin-top:6px"></p>
+    </details>
   </div>
 </div>
 
@@ -202,7 +222,24 @@ function renderSelection() {
 function generatePdf() {
   if (!selected.size) return;
   const ids = Array.from(selected.keys()).join(',');
-  window.open(PDF_URL + '?shows=' + ids, '_blank');
+  const qs = new URLSearchParams({ shows: ids });
+  // Partial invoice (3.83.0): both dates or neither.
+  const f = document.getElementById('ci-from').value;
+  const t = document.getElementById('ci-to').value;
+  const errEl = document.getElementById('ci-period-error');
+  let msg = '';
+  if ((f && !t) || (!f && t)) msg = 'A partial invoice needs both a From and a To date.';
+  else if (f && t && f > t) msg = 'From must be on or before To.';
+  errEl.textContent = msg;
+  errEl.style.display = msg ? '' : 'none';
+  if (msg) { document.getElementById('ci-partial').open = true; return; }
+  if (f && t) {
+    qs.set('from', f);
+    qs.set('to', t);
+    const u = document.getElementById('ci-undated').value;
+    if (u === '0' || u === '1') qs.set('undated', u);
+  }
+  window.open(PDF_URL + '?' + qs.toString(), '_blank');
 }
 
 function filterShows() {

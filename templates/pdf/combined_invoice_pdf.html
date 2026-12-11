@@ -70,6 +70,7 @@
   <div class="doc-title">
     <h1>Combined Invoice</h1>
     <div class="doc-date">Generated {{ generated_date }}</div>
+    {% if invoice_period is defined %}<div class="doc-date"><strong>Partial invoice: {{ invoice_period }}</strong></div>{% endif %}
   </div>
 </div>
 
@@ -133,6 +134,7 @@
     {% if sec.date_label %}<span><strong>Date:</strong> {{ sec.date_label }}</span>{% endif %}
     {% if sec.show.venue %}<span><strong>Venue:</strong> {{ sec.show.venue }}</span>{% endif %}
     {% if sec.performance_company %}<span><strong>Company:</strong> {{ sec.performance_company }}</span>{% endif %}
+    {% if invoice_period is defined and not sec.bill_undated %}<span>External rentals &amp; undated charges not included</span>{% endif %}
   </div>
 </div>
 
@@ -161,10 +163,10 @@
       <td class="num">{{ a.quantity }}</td>
       <td class="text-dim">
         {% if a.rental_start %}{{ a.rental_start }}{% endif %}
-        {% if a.rental_start and a.rental_end and a.rental_start != a.rental_end %} – {{ a.rental_end }}{% endif %}
+        {% if a.rental_start and a.rental_end and a.rental_start != a.rental_end %} – {{ a.rental_end }}{% endif %}{% if a.bill_note is defined %}<br><em style="font-size:9px">{{ a.bill_note }}</em>{% endif %}
       </td>
       <td class="num">${{ '%.2f' | format(a.locked_price or 0) }}</td>
-      <td class="num">${{ '%.2f' | format((a.locked_price or 0) * a.quantity) }}</td>
+      <td class="num">${{ '%.2f' | format(a.billed_total if a.billed_total is defined else (a.locked_price or 0) * a.quantity) }}</td>
     </tr>
     {% endfor %}
     <tr class="total-row">
