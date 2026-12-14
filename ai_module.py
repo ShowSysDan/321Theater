@@ -1439,6 +1439,8 @@ _NOTE_KEYS = (('show_notes_tour', 'Show Notes (Tour/Client)'), ('house_notes', '
               ('miscellaneous', 'Miscellaneous'))
 _NOTE_MAX = 1500
 _PM_NOTE_PDF_MAX = 600       # one post-show note field, printed in the weekly PDF (3.74.3)
+_GUEST_NOTE_PDF_MAX = 1500   # one guest survey comment, printed in full in the weekly PDF (3.84.0)
+_GUEST_NOTES_PDF_PER_SHOW = 40  # guest comments printed under one show (the rest are counted)
 _COMMENT_MAX = 400
 _COMMENTS_PER_SHOW = 15
 _SHOW_PROMPT_MAX = 6000
@@ -1948,6 +1950,21 @@ def build_inputs(db, start, end, with_labor, access=None):
         f['guest_comments'] = len(gcs)
         f['guest_technical'] = len(g_tech)
         f['guest_negative'] = sum(1 for c in gcs if c.get('sentiment') == 'negative')
+        # The guests' own words (3.84.0), printed in full under the show in
+        # the PDF (the summary up top is the AI's). Facts only — the model
+        # gets its own (shorter) copy through the digest. Contacts and money
+        # masked like the PM notes; no respondent name is ever read.
+        f['guest_notes'] = []
+        for c in gcs[:_GUEST_NOTES_PDF_PER_SHOW]:
+            body = _cut(scrub(' '.join(str(c.get('text') or '').split())), _GUEST_NOTE_PDF_MAX)
+            if not body:
+                continue
+            d = c.get('show_date')
+            when = f'{d:%b} {d.day}' if hasattr(d, 'day') else ''
+            areas = ', '.join(c.get('areas') or [])
+            f['guest_notes'].append([' · '.join(x for x in (when, areas) if x),
+                                     c.get('sentiment') or '', body])
+        f['guest_notes_more'] = max(0, len(gcs) - _GUEST_NOTES_PDF_PER_SHOW)
         facts[str(sid)] = f
         # ── text for the model (scrubbed; no names, no $, no headcounts) ──
         known = set(names.get(sid, ()))
@@ -3057,6 +3074,12 @@ def _pdf_context(res, show_assets=False):
                      'issues': [dict(i, text=_untag(i.get('text'))) for i in s.get('issues', [])],
                      'pm_notes': [x for x in (f.get('pm_notes') or [])
                                   if isinstance(x, (list, tuple)) and len(x) == 2 and x[1]],
+                     # Guest comments in full (3.84.0; older runs have none).
+                     'guest_notes': [{'label': str(x[0] or ''), 'neg': x[1] == 'negative',
+                                      'text': str(x[2])}
+                                     for x in (f.get('guest_notes') or [])
+                                     if isinstance(x, (list, tuple)) and len(x) == 3 and x[2]],
+                     'guest_notes_more': int(f.get('guest_notes_more') or 0),
                      'peak_leq': f.get('peak_leq'),
                      'sound': sound_cell(f),
                      'guest': guest_cell(f)})
