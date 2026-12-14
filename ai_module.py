@@ -3180,7 +3180,36 @@ def email_settings():
         return v if lo <= v <= hi else d
     return {'enabled': _setting('weekly_summary_email_enabled', '0') == '1',
             'day': _int('weekly_summary_email_day', 0, 0, 6),
-            'hour': _int('weekly_summary_email_hour', 7, 0, 23), 'recipients': rec}
+            'hour': _int('weekly_summary_email_hour', 7, 0, 23), 'recipients': rec,
+            # 3.85.0: hold the week until that week's guest survey export has
+            # been imported (and the AI has finished reading it), at most
+            # wait_hours past the send time - then it goes anyway.
+            'wait_guest': _setting('weekly_summary_email_wait_guest', '0') == '1',
+            'wait_hours': _int('weekly_summary_email_wait_hours', WAIT_HOURS_DEFAULT,
+                               1, WAIT_HOURS_MAX)}
+
+
+WAIT_HOURS_DEFAULT = 36     # Monday 07:00 send -> Tuesday 19:00 at the latest
+WAIT_HOURS_MAX = 120
+
+
+def _guest_ready(db, end):
+    """Is the week ending `end` ready to summarise, guest-comment-wise
+    (3.85.0)? Yes when the Guest Comments module is off (nothing to wait
+    for); otherwise only once a survey export was imported AFTER the week
+    ended (the weekly pull covers the last 9 days, so an import on or after
+    the day after `end` holds that week) and no guest review job is still
+    queued / running (so the AI's technical / non-technical reading and its
+    show placement are in before the week is read). Both on the DB clock."""
+    if _guest_module() is None:
+        return True
+    imp = db.execute('SELECT EXISTS (SELECT 1 FROM guest_survey_imports '
+                     'WHERE imported_at >= %s) AS x', (end + timedelta(days=1),)).fetchone()['x']
+    if not imp:
+        return False
+    live = db.execute("SELECT EXISTS (SELECT 1 FROM ai_jobs WHERE kind=%s AND test_mode=%s "
+                      "AND status IN ('queued', 'running')) AS x", (GUEST, _tm())).fetchone()['x']
+    return not live
 
 
 def _recipient_rows(db, ids):
@@ -3194,7 +3223,10 @@ def _recipient_rows(db, ids):
 def weekly_email_tick(now=None):
     """Scheduler job (every 15 min). Leader-gated: enqueues the week's
     summary once, at/after the configured day + hour (within 24 h), and
-    mails it once a capable worker has generated it."""
+    mails it once a capable worker has generated it. With "Wait for guest
+    comments" on (3.85.0) the week's ledger row sits 'waiting' until
+    _guest_ready() (an import after the week ended, no live guest review) or
+    the send time + wait_hours, whichever comes first."""
     if not _d['am_i_leader']():
         return
     try:
@@ -3211,15 +3243,34 @@ def _weekly_email_work(now):
     slot = datetime.combine(now.date() - timedelta(days=back), dtime(cfg['hour']))
     if slot > now:
         slot -= timedelta(days=7)
+    wait = timedelta(hours=cfg['wait_hours']) if cfg['wait_guest'] else timedelta(0)
     db = _d['get_db']()
     try:
-        if now - slot < timedelta(hours=24):
+        # The claim window: 24 h from the send time, plus the guest hold.
+        if now - slot < timedelta(hours=24) + wait:
             end = slot.date() - timedelta(days=1)
             start = end - timedelta(days=6)
-            got = db.execute("INSERT INTO ai_weekly_email_log (period_end, period_start, status) "
-                             "VALUES (%s, %s, 'preparing') ON CONFLICT (period_end) DO NOTHING "
-                             "RETURNING period_end", (end, start)).fetchone()
+            # 3.85.0: the week's row is created 'waiting' and CLAIMED by the
+            # conditional UPDATE below (one claimer, as the INSERT was).
+            db.execute("INSERT INTO ai_weekly_email_log (period_end, period_start, status) "
+                       "VALUES (%s, %s, 'waiting') ON CONFLICT (period_end) DO NOTHING", (end, start))
+            note = ''
+            go = True
+            if wait:
+                go = _guest_ready(db, end)
+                if not go and now >= slot + wait:
+                    go, note = True, ('Sent without that week\u2019s guest comments: '
+                                      'none were imported by the deadline.')
+                elif not go:         # shown under the settings; written once
+                    wm = _wait_msg(slot + wait)
+                    db.execute("UPDATE ai_weekly_email_log SET message=%s WHERE period_end=%s "
+                               "AND status='waiting' AND message IS DISTINCT FROM %s", (wm, end, wm))
+            got = db.execute("UPDATE ai_weekly_email_log SET status='preparing', message=%s "
+                             "WHERE period_end=%s AND status='waiting' RETURNING period_end",
+                             (note, end)).fetchone() if go else None
             if got:
+                if note:
+                    _log().info(f'AI_WEEKLY_EMAIL_NO_GUEST end={end.isoformat()}')
                 ids, facts, digests, counts, h = build_inputs(db, start, end, 0, None)
                 if ids == []:
                     db.execute("UPDATE ai_weekly_email_log SET status='skipped', "
@@ -3256,6 +3307,11 @@ def _weekly_email_work(now):
         kick()
     for r in due:
         _send_weekly(r['period_end'], r['job_id'])
+
+
+def _wait_msg(deadline):
+    return ('Waiting for that week\u2019s guest comments (import + AI review); sends anyway at '
+            + deadline.strftime('%Y-%m-%d %H:%M') + '.')
 
 
 def _send_weekly(period_end, job_id):
@@ -3319,9 +3375,13 @@ def _send_weekly(period_end, job_id):
         _log().error(f'AI_WEEKLY_EMAIL_FAILED job={job_id} err={type(e).__name__}')
     db = _d['get_db']()
     try:
-        db.execute("UPDATE ai_weekly_email_log SET status=%s, message=%s, recipients=%s, "
+        # A successful send keeps the claim's note ("sent without guest
+        # comments"); a failure replaces it with the reason.
+        db.execute("UPDATE ai_weekly_email_log SET status=%s, "
+                   "message=CASE WHEN %s='sent' THEN COALESCE(NULLIF(%s, ''), message) ELSE %s END, "
+                   "recipients=%s, "
                    "sent_at=CASE WHEN %s='sent' THEN NOW() ELSE sent_at END WHERE period_end=%s",
-                   (status, msg, n, status, period_end))
+                   (status, status, msg, msg, n, status, period_end))
         db.commit()
     finally:
         db.close()
@@ -3832,6 +3892,17 @@ def _email_save_view():
             if not lo <= v <= hi:
                 return jsonify({'success': False, 'error': f'Invalid {k}.'}), 400
             vals[f'weekly_summary_email_{k}'] = str(v)
+    if 'wait_guest' in body:
+        vals['weekly_summary_email_wait_guest'] = '1' if body.get('wait_guest') in (True, 1, '1') else '0'
+    if 'wait_hours' in body:
+        try:
+            v = int(body.get('wait_hours'))
+        except (TypeError, ValueError):
+            v = 0
+        if not 1 <= v <= WAIT_HOURS_MAX:
+            return jsonify({'success': False,
+                            'error': f'Hold for 1 to {WAIT_HOURS_MAX} hours.'}), 400
+        vals['weekly_summary_email_wait_hours'] = str(v)
     if 'recipients' in body:
         rec = body.get('recipients')
         if not isinstance(rec, list) or len(rec) > 200:

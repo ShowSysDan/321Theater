@@ -1194,6 +1194,17 @@
         </div>
       </div>
       <div class="field-group">
+        <label class="checkbox-label"><input type="checkbox" id="ws-email-wait-guest" onchange="wsWaitToggle()"> Wait for guest comments</label>
+        <p class="field-hint">Holds the e-mail past the day and hour above until that week&rsquo;s guest survey export has been imported (Settings &rarr; Guest Comments) and the AI has finished reading it, then sends within 15 minutes. If no import arrives in time it sends anyway, noting that guest comments were missing. Has no effect while Guest Comments is switched off.</p>
+      </div>
+      <div class="field-group" id="ws-email-wait-row">
+        <label class="field-label">SEND ANYWAY AFTER</label>
+        <select id="ws-email-wait-hours" class="field-input" style="width:auto">
+          {% for h, l in [(12, '12 hours'), (24, '24 hours'), (36, '36 hours'), (48, '48 hours'), (60, '60 hours'), (72, '72 hours'), (96, '96 hours'), (120, '120 hours')] %}<option value="{{ h }}">{{ l }}</option>{% endfor %}
+        </select>
+        <span id="ws-email-deadline" class="field-hint"></span>
+      </div>
+      <div class="field-group">
         <label class="field-label">RECIPIENTS</label>
         <div id="ws-email-people" class="ai-people"><span class="text-dim">Loading…</span></div>
       </div>
@@ -6020,6 +6031,13 @@ async function loadWeeklyEmail() {
   document.getElementById('ws-email-enabled').checked = !!st.enabled;
   document.getElementById('ws-email-day').value = String(st.day);
   document.getElementById('ws-email-hour').value = String(st.hour);
+  document.getElementById('ws-email-wait-guest').checked = !!st.wait_guest;
+  const wh = document.getElementById('ws-email-wait-hours');
+  if (![...wh.options].some(o => o.value === String(st.wait_hours))) {
+    const o = document.createElement('option'); o.value = String(st.wait_hours); o.textContent = st.wait_hours + ' hours'; wh.appendChild(o);
+  }
+  wh.value = String(st.wait_hours);
+  wsWaitToggle();
   const box = document.getElementById('ws-email-people');
   box.replaceChildren();
   const chosen = new Set(st.recipients);
@@ -6032,12 +6050,28 @@ async function loadWeeklyEmail() {
     l.append(cb, t); box.appendChild(l);
   });
 }
+const _WS_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+function wsWaitToggle() {
+  const on = document.getElementById('ws-email-wait-guest').checked;
+  document.getElementById('ws-email-wait-row').style.display = on ? '' : 'none';
+  // "Latest send" in plain words: day + hour + the hold.
+  const t = parseInt(document.getElementById('ws-email-day').value, 10) * 24
+          + parseInt(document.getElementById('ws-email-hour').value, 10)
+          + parseInt(document.getElementById('ws-email-wait-hours').value, 10);
+  document.getElementById('ws-email-deadline').textContent = on
+    ? ' Latest send: ' + _WS_DAYS[Math.floor(t / 24) % 7] + ' ' + String(t % 24).padStart(2, '0') + ':00' : '';
+}
+['ws-email-day', 'ws-email-hour', 'ws-email-wait-hours'].forEach(id => {
+  const el = document.getElementById(id); if (el) el.addEventListener('change', wsWaitToggle);
+});
 async function saveWeeklyEmail() {
   const msg = document.getElementById('ws-email-msg');
   const recipients = Array.from(document.querySelectorAll('#ws-email-people input:checked')).map(c => parseInt(c.value, 10));
   const body = {enabled: document.getElementById('ws-email-enabled').checked,
                 day: parseInt(document.getElementById('ws-email-day').value, 10),
-                hour: parseInt(document.getElementById('ws-email-hour').value, 10), recipients};
+                hour: parseInt(document.getElementById('ws-email-hour').value, 10),
+                wait_guest: document.getElementById('ws-email-wait-guest').checked,
+                wait_hours: parseInt(document.getElementById('ws-email-wait-hours').value, 10), recipients};
   msg.style.display = '';
   try {
     const r = await fetch('/settings/ai/weekly-email', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
