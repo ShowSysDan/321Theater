@@ -872,7 +872,12 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   claims the week in `ai_weekly_email_log` (INSERT … ON CONFLICT DO NOTHING)
   before enqueueing, delivers on queued → sending (the claim), recipients
   re-checked with `_saved_report_recipient_sql`, only via `_mail` +
-  `_send_email`, never labor $.
+  `_send_email`, never labor $. **Wait for guest comments (3.85.0):** the
+  week's row is inserted `waiting` and CLAIMED by `UPDATE … WHERE
+  status='waiting' RETURNING` once `_guest_ready()` (a guest_survey_imports
+  row after the week's end AND no live guest_review job; true when the
+  module is off) or send time + `wait_hours` passed (then note "sent
+  without"); claim window = 24 h + the hold.
 - **Install:** the app never installs anything. `sudo bash install.sh
   --with-ollama` runs Ollama's installer and writes ONE drop-in
   (`ollama.service.d/50-321theater-localhost.conf`, OLLAMA_HOST=127.0.0.1)
