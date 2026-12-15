@@ -1063,7 +1063,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.87.0'
+APP_VERSION = '3.87.1'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -3142,18 +3142,22 @@ def get_schedule_meta_fields(include_retired=False):
     return out
 
 
-def _sched_meta_fields_for_show(fields, schedule_meta, advance_data):
+def _sched_meta_fields_for_show(fields, schedule_meta, advance_data, show_created=None):
     """Schedule header fields as one show sees them: live ones, plus retired
-    ones this show holds a value for (an advance mirror reads the advance
-    value, else the field's own value)."""
+    ones this show holds a value for. The field's own value always counts;
+    an advance MIRROR's advance value counts only on a show created before
+    the field was retired (3.87.1) — the advance field may still be live, and
+    a new show filling it must not bring the retired header field back.
+    `_sched_key_data_counts` uses the same rule."""
+    created = _as_dt(show_created) if show_created else None
     out = []
     for f in fields:
         if f.get('retired'):
-            v = None
-            if f.get('advance_field_key'):
+            v = (schedule_meta or {}).get(f['field_key'])
+            if (not _adv_value_present(v) and f.get('advance_field_key')
+                    and created and f.get('retired_at')
+                    and created < _as_dt(f['retired_at'])):
                 v = (advance_data or {}).get(f['advance_field_key'])
-            if not _adv_value_present(v):
-                v = (schedule_meta or {}).get(f['field_key'])
             if not _adv_value_present(v):
                 continue
         out.append(f)
@@ -8703,7 +8707,8 @@ def show_page(show_id):
                                            _adv_attach_keys, pdf_form_status)
     adv_legacy = _adv_legacy_values(form_sections, advance_data, contacts_by_dept)
     sched_meta_fields = _sched_meta_fields_for_show(
-        get_schedule_meta_fields(include_retired=True), schedule_meta, advance_data)
+        get_schedule_meta_fields(include_retired=True), schedule_meta, advance_data,
+        show.get('created_at') if show else None)
 
     db2.close()
 
@@ -12218,7 +12223,8 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
                                # the PDF of a show that has the value.
                                sched_meta_fields=_sched_meta_fields_for_show(
                                    get_schedule_meta_fields(include_retired=True),
-                                   schedule_meta, advance_data),
+                                   schedule_meta, advance_data,
+                                   show.get('created_at') if show else None),
                                advance_data=advance_data,
                                contact_map=contact_map,
                                contact_name_map=contact_name_map,
@@ -14298,6 +14304,22 @@ def merge_shows(keeper_id):
                     'INSERT INTO advance_data (show_id, field_key, field_value) '
                     'VALUES (%s, %s, %s) ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value', (keeper_id, r['field_key'], r['field_value']))
                 filled += 1
+        # 3b. Schedule header values + filled PDF forms (3.87.1): the
+        #     duplicate's would otherwise be deleted with it. Fill blanks only
+        #     (the keeper's own values win); dark-day flags are per date and
+        #     stay with the duplicate's dates.
+        db.execute(f"""
+            INSERT INTO schedule_meta (show_id, field_key, field_value)
+            SELECT %s, field_key, field_value FROM schedule_meta
+             WHERE show_id = %s AND {_ADV_EMPTY_SQL} AND field_key NOT LIKE %s
+            ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
+             WHERE {_ADV_EMPTY_SQL.replace('field_value', 'schedule_meta.field_value').replace(
+                 'NOT IN', 'IN')}""",
+            (keeper_id, source_id, DARK_DAY_PREFIX + '%'))
+        db.execute("""UPDATE pdf_submissions SET show_id = %s
+                       WHERE show_id = %s AND field_key NOT IN
+                             (SELECT field_key FROM pdf_submissions WHERE show_id = %s)""",
+                   (keeper_id, source_id, keeper_id))
         # 4. Advance fill-blanks — scalar columns on the shows row.
         sets, params = [], []
         for key, _label in _ADVANCE_SCALAR_FIELDS:
@@ -14948,6 +14970,13 @@ def audit_undo(log_id):
             set_clause = ', '.join(f'"{c}" = %s' for c in cols)
             values = [before[c] for c in cols] + [entity_id]
             db.execute(f'UPDATE {table} SET {set_clause} WHERE id = %s', values)
+            # The restore routes' rule holds for undo too (3.87.1): the form
+            # shows ONE Piano Tuning panel, so never end with two live ones.
+            if table in ('form_fields', 'form_sections') and db.execute(
+                    "SELECT COUNT(*) AS n FROM form_fields WHERE field_type='piano_tuning' AND "
+                    + _ff_live_sql()).fetchone()['n'] > 1:
+                return _refuse(409, "Can't undo: the form would have two Piano Tuning "
+                                    "fields — remove one of them first.")
             undo_before, undo_after = before_undo, before
 
         elif kind == 'delete':
@@ -15867,6 +15896,18 @@ def edit_form_field(fid):
     if not _sec or (_sec['retired_at'] and str(_sid) != str(before.get('section_id'))):
         db.close()
         return jsonify({'success': False, 'error': 'Pick a section that is on the form.'}), 400
+    # A type change into / out of a type that stores its data elsewhere (or
+    # draws no value at all) would hide what shows already hold (3.87.1):
+    # refuse it while any show has data — add a new field instead.
+    _old_t = before.get('field_type') or 'text'
+    _new_t = data.get('field_type') or 'text'
+    if (_old_t != _new_t and ({_old_t, _new_t} & _FIELD_TYPES_NO_SWITCH)
+            and _adv_key_data_counts(db, [before.get('field_key')]).get(before.get('field_key'))):
+        db.close()
+        return jsonify({'success': False, 'error':
+                        'Shows already hold data for this field, so it can\'t change to or from '
+                        'a file upload, PDF form, notes or piano tuning field — that would hide '
+                        'their data. Retire this field and add a new one instead.'}), 409
     alert_depts = data.get('alert_departments') or []
     alert_contacts = data.get('alert_contact_ids') or []
     alert_depts_json    = json.dumps(alert_depts)    if alert_depts    else None
@@ -15927,6 +15968,11 @@ def edit_form_field(fid):
 # values. "Delete permanently" exists only for a retired item no show holds
 # data for. Restore puts it back where it was.
 
+# Field types whose data lives somewhere else (attachments, PDF submissions)
+# or that hold no value: no type change into / out of them once shows hold data.
+_FIELD_TYPES_NO_SWITCH = frozenset({'file_upload', 'pdf_form', 'notes', 'piano_tuning'})
+
+
 def _adv_key_data_counts(db, keys):
     """{field_key: number of shows holding data} — a non-blank advance value,
     a live attachment under the key, or a PDF-form submission."""
@@ -15949,14 +15995,27 @@ def _adv_key_data_counts(db, keys):
 
 
 def _sched_key_data_counts(db, keys):
-    """{schedule header field_key: number of shows holding a value}."""
+    """{schedule header field_key: number of shows holding a value} — its own
+    schedule_meta value, or (a retired advance mirror) the advance value on a
+    show created before the field was retired: the same rule as
+    _sched_meta_fields_for_show, so "shows with data" == "shows that show it"."""
     keys = [k for k in keys if k]
     if not keys:
         return {}
     return {r['field_key']: r['n'] for r in db.execute(f"""
-        SELECT field_key, COUNT(DISTINCT show_id) AS n FROM schedule_meta
-         WHERE field_key = ANY(%s) AND {_ADV_EMPTY_SQL}
-         GROUP BY field_key""", (keys,)).fetchall()}
+        SELECT field_key, COUNT(DISTINCT show_id) AS n FROM (
+            SELECT field_key, show_id FROM schedule_meta
+             WHERE field_key = ANY(%s) AND {_ADV_EMPTY_SQL}
+            UNION ALL
+            SELECT f.field_key, ad.show_id
+              FROM schedule_meta_fields f
+              JOIN advance_data ad ON ad.field_key = f.advance_field_key
+              JOIN shows s ON s.id = ad.show_id
+             WHERE f.field_key = ANY(%s) AND f.retired_at IS NOT NULL
+               AND COALESCE(f.advance_field_key, '') <> ''
+               AND s.created_at < f.retired_at
+               AND {_ADV_EMPTY_SQL.replace('field_value', 'ad.field_value')}
+        ) x GROUP BY field_key""", (keys, keys)).fetchall()}
 
 
 def _retired_definitions():
@@ -15999,10 +16058,22 @@ def _orphan_values(db):
     """Values shows still hold under a key that has NO definition row —
     left by fields hard-deleted before 3.87.0. {'advance': [{key, shows}],
     'schedule': [...]}. System keys the app writes itself are left out."""
-    adv = [{'key': r['field_key'], 'shows': r['n']} for r in db.execute(f"""
-        SELECT field_key, COUNT(DISTINCT show_id) AS n FROM advance_data a
-         WHERE {_ADV_EMPTY_SQL}
-           AND NOT EXISTS (SELECT 1 FROM form_fields f WHERE f.field_key = a.field_key)
+    # Text values, live field attachments and PDF-form submissions (3.87.1:
+    # a deleted upload / PDF form field left its files there). `kind` is
+    # what the key holds — recover recreates the matching field type.
+    adv = [{'key': r['field_key'], 'shows': r['n'], 'kind': r['kind']} for r in db.execute(f"""
+        SELECT field_key, COUNT(DISTINCT show_id) AS n,
+               CASE MAX(rank) WHEN 3 THEN 'pdf_form' WHEN 2 THEN 'file_upload'
+                    ELSE 'text' END AS kind
+          FROM (
+            SELECT field_key, show_id, 1 AS rank FROM advance_data WHERE {_ADV_EMPTY_SQL}
+            UNION ALL
+            SELECT field_key, show_id, 2 FROM show_attachments
+             WHERE deleted_at IS NULL AND COALESCE(field_key, '') <> ''
+            UNION ALL
+            SELECT field_key, show_id, 3 FROM pdf_submissions
+          ) a
+         WHERE NOT EXISTS (SELECT 1 FROM form_fields f WHERE f.field_key = a.field_key)
            AND field_key <> ALL(%s)
          GROUP BY field_key ORDER BY field_key LIMIT 200""",
         (sorted(_ADV_PROTECTED_KEYS),)).fetchall() if _ORPHAN_KEY_RE.match(r['field_key'] or '')]
@@ -16038,6 +16109,19 @@ def recover_form_field():
         long_text = db.execute(
             "SELECT 1 FROM advance_data WHERE field_key=%s AND (field_value LIKE %s "
             "OR LENGTH(field_value) > 120) LIMIT 1", (key, '%\n%')).fetchone()
+        # Files / filled PDF forms under the key → the matching field type
+        # (3.87.1), so the shows show them again where they were.
+        sub = db.execute("SELECT template_id FROM pdf_submissions WHERE field_key=%s "
+                         "ORDER BY (template_id IS NULL), last_saved_at DESC LIMIT 1",
+                         (key,)).fetchone()
+        has_files = db.execute("SELECT 1 FROM show_attachments WHERE field_key=%s "
+                               "AND deleted_at IS NULL LIMIT 1", (key,)).fetchone()
+        if sub:
+            ftype, tpl = 'pdf_form', sub['template_id']
+        elif has_files:
+            ftype, tpl = 'file_upload', None
+        else:
+            ftype, tpl = ('textarea' if long_text else 'text'), None
         sec = db.execute('SELECT id FROM form_sections WHERE section_key=%s',
                          (_RECOVERED_SECTION_KEY,)).fetchone()
         if sec:
@@ -16052,9 +16136,9 @@ def recover_form_field():
                         (sid,)).fetchone()['m'] or 0
         fid = db.execute(
             "INSERT INTO form_fields (section_id, field_key, label, field_type, sort_order, "
-            "width_hint, retired_at) VALUES (%s, %s, %s, %s, %s, 'full', NOW()) RETURNING id",
-            (sid, key, _recovered_label(key), 'textarea' if long_text else 'text',
-             mo + 10)).fetchone()['id']
+            "width_hint, pdf_template_id, retired_at) "
+            "VALUES (%s, %s, %s, %s, %s, 'full', %s, NOW()) RETURNING id",
+            (sid, key, _recovered_label(key), ftype, mo + 10, tpl)).fetchone()['id']
         log_audit(db, 'FIELD_RECOVER', 'form_field', fid, detail=key,
                   after=_snapshot_row(db, 'form_fields', fid))
         db.commit()
@@ -16181,7 +16265,11 @@ def purge_form_field(fid):
         before = _snapshot_row(db, 'form_fields', fid)
         if not before:
             return jsonify({'success': False, 'error': 'Field not found.'}), 404
-        if not before.get('retired_at'):
+        # Retired itself, or sitting in a retired section (3.87.1) — either
+        # way it is off the form.
+        sec_retired = db.execute('SELECT retired_at FROM form_sections WHERE id=%s',
+                                 (before.get('section_id'),)).fetchone()
+        if not before.get('retired_at') and not (sec_retired and sec_retired['retired_at']):
             return jsonify({'success': False, 'error': 'Remove (retire) the field first.'}), 409
         key = before['field_key']
         db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('form_field_purge:' + key,))

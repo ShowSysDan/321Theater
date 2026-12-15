@@ -1137,7 +1137,7 @@ function _syncScheduleMirrors() {
         raw = el.value || '';
       }
     });
-    div.textContent = _formatAdvDisplay(raw) || '—';
+    div.textContent = _formatAdvDisplay(raw) || div.dataset.metaFallback || '—';
   });
 
   // Composite load-in / load-out mirrors
@@ -1305,7 +1305,11 @@ function bindAdvanceForm() {
     };
     // restore
     let vals = [];
-    try { vals = JSON.parse(hidden.value || '[]'); } catch(e) { if (hidden.value) vals = [hidden.value]; }
+    try { vals = JSON.parse(hidden.value || '[]'); } catch(e) { vals = hidden.value ? [hidden.value] : []; }
+    // A value saved under another field type may parse to a number / bool /
+    // null / object: normalise to strings like the server does (3.87.1).
+    if (!Array.isArray(vals)) vals = (vals == null || vals === '') ? [] : [vals];
+    vals = vals.filter(v => v != null && String(v) !== '').map(String);
     list.querySelectorAll('input[type=checkbox]').forEach(cb => { cb.checked = vals.includes(cb.value); });
     updateSummary();
     // If anything was saved already, treat the field as user-touched so the
@@ -3376,6 +3380,14 @@ function _normalizeCondPunct(s) {
     .replace(/[‘’ʼ]/g, "'")
     .replace(/[“”]/g, '"');
 }
+/* True when the trigger field now differs from what the server holds
+   (`_advBaseline`), i.e. someone changed it on this page. Before the
+   baseline exists (page load) nothing counts as changed. */
+function _condTriggerEdited(trigger, key) {
+  if (!_advBaseline || !(key in _advBaseline)) return false;
+  const local = trigger.type === 'checkbox' ? (trigger.checked ? 'true' : 'false') : trigger.value;
+  return local !== _advBaseline[key];
+}
 function _evaluateAllConditionalsImpl() {
   // Track <select>s whose currently-selected option got hidden so we can
   // reset them in a second pass.
@@ -3388,6 +3400,7 @@ function _evaluateAllConditionalsImpl() {
     const clauses = cond.split('&&').map(c => c.trim()).filter(Boolean);
     let matches = true;
     let evaluated = false;
+    let edited = false;   // a trigger was changed on THIS page (3.87.1)
     for (const clause of clauses) {
       let key, rhs, invert;
       const neq = clause.indexOf('!=');
@@ -3406,6 +3419,7 @@ function _evaluateAllConditionalsImpl() {
       const trigger = document.querySelector(`[data-key="${key}"]`);
       if (!trigger) continue;
       evaluated = true;
+      if (_condTriggerEdited(trigger, key)) edited = true;
       const currentVal = _normalizeCondPunct(
         trigger.type === 'checkbox' ? (trigger.checked ? 'true' : 'false') : trigger.value);
       const ok = invert ? !allowed.includes(currentVal) : allowed.includes(currentVal);
@@ -3414,6 +3428,10 @@ function _evaluateAllConditionalsImpl() {
     // No parseable clause with a live trigger → leave the element alone
     // (same lenient behavior the single-condition parser had).
     if (!evaluated) return;
+    // Only a trigger changed here may reset / clear a saved value: a show
+    // whose stored answer sits under a condition that is false (older data,
+    // a condition edited later) keeps it exactly as saved (3.87.1).
+    el._condEdited = edited;
     if (el.tagName === 'OPTION') {
       // Hide the option entirely (display:none works on <option> in modern
       // browsers; also flip the disabled attr for older Safari).
@@ -3421,7 +3439,7 @@ function _evaluateAllConditionalsImpl() {
       el.disabled = !matches;
       el.style.display = matches ? '' : 'none';
       const sel = el.parentElement;
-      if (sel && sel.tagName === 'SELECT' && !matches && sel.value === el.value) {
+      if (sel && sel.tagName === 'SELECT' && !matches && edited && sel.value === el.value) {
         _affectedSelects.add(sel);
       }
     } else {
@@ -3450,24 +3468,31 @@ function _autoSelectVisibleMultiChecks() {
     const visible = items.filter(it => it.style.display !== 'none');
     const hidden  = items.filter(it => it.style.display === 'none');
 
-    // Always uncheck hidden options — user can't reach them to fix it themselves.
+    // Uncheck hidden options — user can't reach them to fix it themselves —
+    // but only when a trigger was changed on this page: a saved pick hidden
+    // by a condition that was already false stays saved (3.87.1).
     let hiddenCleared = false;
+    let keptHidden = false;
     hidden.forEach(it => {
       const cb = it.querySelector('input[type=checkbox]');
-      if (cb && cb.checked) { cb.checked = false; hiddenCleared = true; }
+      if (!cb || !cb.checked) return;
+      if (it._condEdited) { cb.checked = false; hiddenCleared = true; }
+      else keptHidden = true;
     });
 
-    // If nothing visible is checked anymore, allow auto-check to run again.
+    // If nothing visible is checked anymore, allow auto-check to run again —
+    // unless the show holds saved picks it can't show (legacy / kept hidden).
     const anyVisibleChecked = visible.some(it => {
       const cb = it.querySelector('input[type=checkbox]');
       return cb && cb.checked;
     });
-    if (!anyVisibleChecked) delete list.dataset.userTouched;
+    const savedElsewhere = keptHidden || !!list.querySelector('.multi-check-legacy input:checked');
+    if (!anyVisibleChecked && !savedElsewhere) delete list.dataset.userTouched;
 
     if (hiddenCleared) list.dispatchEvent(new Event('change', {bubbles: true}));
 
-    // Don't fight the user if they've made a visible selection.
-    if (list.dataset.userTouched === '1') return;
+    // Don't fight the user if they've made a selection (or the show has one).
+    if (list.dataset.userTouched === '1' || savedElsewhere) return;
 
     if (visible.length === 0 || visible.length > 2) return;
     const boxes = visible.map(it => it.querySelector('input[type=checkbox]')).filter(Boolean);

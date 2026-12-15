@@ -939,7 +939,7 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
         <div class="field-group" {% if f.width_hint == 'full' %}style="grid-column:1 / -1"{% endif %}>
           <label class="field-label">{{ f.label }}{% if f.retired %} <span class="adv-retired-tag" title="This field was removed from the schedule template. It still shows here because this show has a value; clear it and it disappears.">Retired</span>{% endif %}</label>
           {% if f.advance_field_key %}
-            <div class="field-input sched-adv-mirror" data-adv-key="{{ f.advance_field_key }}" style="background:var(--bg-hover);color:var(--text-muted);cursor:default">
+            <div class="field-input sched-adv-mirror" data-adv-key="{{ f.advance_field_key }}" data-meta-fallback="{{ meta(f.field_key) }}" style="background:var(--bg-hover);color:var(--text-muted);cursor:default">
               {{ adv(f.advance_field_key) | multi or meta(f.field_key) or '—' }}
             </div>
             <p class="field-hint" style="font-size:10px;color:var(--text-muted);margin-top:3px">From Advance Sheet</p>
@@ -1170,7 +1170,7 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
         <div class="field-group" {% if f.width_hint == 'full' %}style="grid-column:1 / -1"{% endif %}>
           <label class="field-label">{{ f.label }}{% if f.retired %} <span class="adv-retired-tag" title="This field was removed from the schedule template. It still shows here because this show has a value; clear it and it disappears.">Retired</span>{% endif %}</label>
           {% if f.advance_field_key %}
-            <div class="field-input sched-adv-mirror" data-adv-key="{{ f.advance_field_key }}" style="background:var(--bg-hover);color:var(--text-muted);cursor:default">
+            <div class="field-input sched-adv-mirror" data-adv-key="{{ f.advance_field_key }}" data-meta-fallback="{{ meta(f.field_key) }}" style="background:var(--bg-hover);color:var(--text-muted);cursor:default">
               {{ adv(f.advance_field_key) | multi or meta(f.field_key) or '—' }}
             </div>
             <p class="field-hint" style="font-size:10px;color:var(--text-muted);margin-top:3px">From Advance Sheet</p>

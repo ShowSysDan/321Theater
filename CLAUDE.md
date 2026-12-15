@@ -270,6 +270,17 @@ in threaded workers).
   adopting a value the control can't show into the baseline (so no save
   posts the stand-in). Values with no definition at all (hard-deleted before
   3.87.0) are listed in Settings and `…/recover` recreates them retired.
+- 3.87.1: a conditional (show_when) option hides / resets / clears a saved
+  value ONLY when a trigger changed on this page (`_condTriggerEdited` vs
+  `_advBaseline`; `el._condEdited`) — never on page load. `edit_form_field`
+  409s a type change into / out of `_FIELD_TYPES_NO_SWITCH` while shows hold
+  data. A retired schedule MIRROR field shows by its advance value only on
+  shows created before `retired_at` (`_sched_meta_fields_for_show(…,
+  show_created)` == `_sched_key_data_counts`, keep them equal). A field in a
+  retired section is purgeable. Readiness enforces a retired required key /
+  cue only where the show answered it (`live_known`). Orphan scan also covers
+  attachments + pdf_submissions (`kind`). Show merge fills schedule_meta
+  blanks and moves pdf_submissions the keeper lacks.
 
 ## Settings menu (3.57.0) — ONE grouped menu, nothing nested
 - `templates/_settings_nav.html` is THE Settings navigation: groups You /

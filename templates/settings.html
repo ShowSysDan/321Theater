@@ -411,7 +411,7 @@
                   <button class="btn btn-xs btn-ghost" onclick="restoreField({{ rf.id }})">Restore</button>
                   {% endif %}
                   <button class="btn btn-xs btn-danger-ghost" onclick="purgeField({{ rf.id }})"
-                          {% if rf.shows or not rf.field_retired %}disabled title="{% if rf.shows %}{{ rf.shows }} show(s) still have a value — it stays so their data keeps showing{% else %}Remove the field itself first{% endif %}"{% endif %}>Delete permanently</button>
+                          {% if rf.shows %}disabled title="{{ rf.shows }} show(s) still have a value — it stays so their data keeps showing"{% endif %}>Delete permanently</button>
                 </div></td>
                 {% endif %}
               </tr>
@@ -426,7 +426,7 @@
             <tbody>
               {% for o in _rf.orphans %}
               <tr>
-                <td><code style="font-size:11px;font-family:var(--font-mono)">{{ o.key }}</code></td>
+                <td><code style="font-size:11px;font-family:var(--font-mono)">{{ o.key }}</code>{% if o.kind and o.kind != 'text' %} <span class="field-type-badge">{{ 'PDF form' if o.kind == 'pdf_form' else 'files' }}</span>{% endif %}</td>
                 <td class="text-dim">{{ o.shows }}</td>
                 {% if not readonly_view %}
                 <td><button class="btn btn-xs btn-ghost" data-key="{{ o.key }}" onclick="recoverField(this.dataset.key, 'form')">Recover</button></td>
