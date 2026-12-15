@@ -236,6 +236,52 @@ killing it alone orphaned soffice.bin at full CPU); at most `_LO_SLOTS` (2)
 per worker. Never call soffice any other way, and never `preexec_fn` (unsafe
 in threaded workers).
 
+## Form fields are RETIRED, never deleted (3.87.0) — no data loss, keep every rule
+- `retired_at` on `form_sections`, `form_fields`, `schedule_meta_fields`.
+  The delete routes RETIRE (`FIELD_RETIRE` / `SECTION_RETIRE` /
+  `SCHED_FIELD_RETIRE`, undo-able update kinds); `…/restore`; `…/purge` = the
+  only hard DELETE, refused unless retired AND no show holds data
+  (`_adv_key_data_counts` / `_sched_key_data_counts`: non-blank value, live
+  field attachment, pdf_submission). A section purge needs it EMPTY (the FK
+  cascades fields). Never reintroduce a hard delete of a definition with data.
+- A retired row keeps its key for good (UNIQUE): never make the index partial,
+  never let a new field adopt old shows' values. `_ADV_PROTECTED_KEYS` can't
+  be retired; nor an advance key a live schedule field mirrors.
+- `get_form_fields_for_template(include_retired=False)` / `get_schedule_meta_fields(…)`
+  default to the LIVE form (new input, pickers, `/api/form-fields`). Per-show
+  surfaces load with `include_retired=True` and filter with
+  `_adv_sections_for_show` / `_sched_meta_fields_for_show` (show page, schedule
+  PDF: retired items appear only where the show has a value). The advance PDF
+  passes everything (its template prints only fields with a value — keeps
+  every other show's HTML / export hash identical). A field in a retired
+  section counts as retired (`f['retired']`; SQL `_ff_live_sql(alias)`).
+- Live-only readers: field-change alerts (retire also clears
+  `field_alert_state`), AI Extract hints, arts-group auto-create, piano
+  one-per-form, `_pm_show_progress`, readiness `counted` (retired stay `known`),
+  clone (skips retired values). Readers that keep retired rows: history labels,
+  `_schedule_meta_allowed` (legacy shows must still save / restore), reports
+  (labelled "(retired)"), merge catalog, PDF designer catalog, find_module,
+  pdf_form lookups, pdf_template delete guard. A NEW reader picks one side on
+  purpose.
+- Edits never hide data: `_adv_legacy_values()` → show.html renders a stored
+  value the definition can't show as a "(no longer an option)" choice / legacy
+  multi-select box (`.multi-check-legacy`, ignored by auto-select) / "Saved
+  value" note; app.js `_advSetValue` + `_advKeepUnshowable` keep the poll from
+  adopting a value the control can't show into the baseline (so no save
+  posts the stand-in). Values with no definition at all (hard-deleted before
+  3.87.0) are listed in Settings and `…/recover` recreates them retired.
+- 3.87.1: a conditional (show_when) option hides / resets / clears a saved
+  value ONLY when a trigger changed on this page (`_condTriggerEdited` vs
+  `_advBaseline`; `el._condEdited`) — never on page load. `edit_form_field`
+  409s a type change into / out of `_FIELD_TYPES_NO_SWITCH` while shows hold
+  data. A retired schedule MIRROR field shows by its advance value only on
+  shows created before `retired_at` (`_sched_meta_fields_for_show(…,
+  show_created)` == `_sched_key_data_counts`, keep them equal). A field in a
+  retired section is purgeable. Readiness enforces a retired required key /
+  cue only where the show answered it (`live_known`). Orphan scan also covers
+  attachments + pdf_submissions (`kind`). Show merge fills schedule_meta
+  blanks and moves pdf_submissions the keeper lacks.
+
 ## Settings menu (3.57.0) — ONE grouped menu, nothing nested
 - `templates/_settings_nav.html` is THE Settings navigation: groups You /
   People / Shows & Paperwork / Communication / Features / Activity / Server.

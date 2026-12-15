@@ -291,7 +291,7 @@
     </div>
 
     {% for f in _full_fields %}
-    {% set fval = (adv(f.advance_field_key) if f.advance_field_key else m(f.field_key)) | trim %}
+    {% set fval = ((adv(f.advance_field_key) if f.advance_field_key else '') or m(f.field_key)) | trim %}
     {% if fval %}
     <div style="background:{{ C2_BG2 }}; border:1px solid {{ C2_SOFT }}; padding:4px 8px; margin-bottom:10px; font-size:8pt;">
       <strong>{{ f.label }}:</strong> {{ fval }}
@@ -329,7 +329,7 @@
         <div class="contacts-box-head">{{ layout.label('contacts_grid', 'Artist / Tour Contacts') }}</div>
         <table class="contacts-table">
           {% for f in _smf_contacts %}
-          {% set fval = (adv(f.advance_field_key) if f.advance_field_key else m(f.field_key)) | trim %}
+          {% set fval = ((adv(f.advance_field_key) if f.advance_field_key else '') or m(f.field_key)) | trim %}
           {% if fval and fval not in ['-',''] %}
           <tr>
             <td class="lbl">{{ f.label }}</td>

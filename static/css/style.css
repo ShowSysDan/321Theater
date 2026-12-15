@@ -3769,3 +3769,18 @@ html.embed-view body { padding: 0 !important; }
 .pi-check input { margin-top: 2px; flex-shrink: 0; }
 .pi-error { font-size: 11px; color: var(--red); margin: 0; }
 .ci-partial > summary { cursor: pointer; font-size: 12px; color: var(--text); }
+
+/* Retired form fields + values no longer among a field's options (3.87.0).
+   Shown only on shows that hold such a value. */
+.adv-retired-tag {
+  display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 8px;
+  font-size: 10px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
+  vertical-align: middle; color: var(--text-dim); border: 1px dashed var(--border, rgba(127,127,127,.5));
+}
+.adv-legacy-note { margin: 4px 0 0; font-size: 11px; color: var(--text-dim); }
+.adv-legacy-note span { color: var(--text); font-family: inherit; }
+.adv-legacy-em { font-size: 10px; color: var(--text-dim); font-style: italic; }
+.retired-list { margin-top: 18px; }
+.retired-list summary { cursor: pointer; font-weight: 600; color: var(--text-dim); }
+.retired-list table { width: 100%; margin-top: 8px; font-size: 12px; }
+.retired-list td, .retired-list th { padding: 4px 6px; text-align: left; vertical-align: top; }

@@ -28,7 +28,10 @@ Facts contract (one dict per show; dates are ISO 'YYYY-MM-DD' strings):
   labor         [{date: iso|None, sched: bool, crew: bool, archived: bool,
                   named: bool, at: iso|None}] — training shifts left out
   gear          {lines: int, approved: bool, snapshot: bool, approved_at}
-and, shared by every show, `fields`: [{key, type, notes: bool}] in form order.
+and, shared by every show, `fields`: [{key, type, notes: bool, retired: bool}]
+in form order. A retired field (removed from the form, 3.87.0) stays `known`
+(required / labor-cue keys and labels still resolve) but is never a counted
+question and its ticks never count.
 """
 import math
 from datetime import date, timedelta
@@ -370,9 +373,16 @@ def _score(f, k, today, fields):
     # ── 2.2 Advance ─────────────────────────────────────────────────────
     adv = f.get('adv') or {}
     known = {fd['key'] for fd in fields}
+    # A retired field is only drawn on shows that hold a value for it, so a
+    # show without one can't answer it: never enforce it there (3.87.1).
+    live_known = {fd['key'] for fd in fields if not fd.get('retired')}
+
+    def _answered(x):
+        v = adv.get(x)
+        return bool(v) and v[0] > 0 and v[1] not in ('N/A', '-')
     counted = [fd for fd in fields
                if fd.get('type') not in ADV_SKIP_TYPES and not fd.get('notes')
-               and fd['key'] not in ADV_SKIP_KEYS]
+               and fd['key'] not in ADV_SKIP_KEYS and not fd.get('retired')]
     ans = 0.0
     for fd in counted:
         c = adv.get(fd['key'])
@@ -383,6 +393,7 @@ def _score(f, k, today, fields):
             continue                  # '-' typed into a text box is not an answer
         ans += float(c[0])
     cb_ticked = sum(1 for fd in fields if fd.get('type') == 'checkbox'
+                    and not fd.get('retired')
                     and adv.get(fd['key']) and adv[fd['key']][0] > 0)
     cb = min(cb_ticked, ADV_CHECKBOX_MAX_SHARE * len(counted))
     req_keys = [x for x in k['adv_required_keys'].split(',') if x]
@@ -395,7 +406,7 @@ def _score(f, k, today, fields):
         fill = min(1.0, (ans + cb) / max(1, len(counted)))
         A = min(1.0, fill / k['advance_target'])
         for x in req_keys:
-            if x in unknown_req:
+            if x in unknown_req or (x not in live_known and not _answered(x)):
                 continue
             v = adv.get(x)
             if not v or v[0] <= 0 or v[1] in ('N/A', '-'):
@@ -448,8 +459,10 @@ def _score(f, k, today, fields):
     cue_role = dict(zip(('load_in', 'show_call', 'load_out'), cue_keys))
     cues = {x: (adv.get(x) or (0, ''))[1] for x in cue_keys}
     cue_yes = [x for x in cue_keys if cues.get(x) == 'Yes']
-    all_no = bool(cue_keys) and all(x in known for x in cue_keys) and \
-        all(cues.get(x) == 'No' for x in cue_keys)
+    # Retired cue questions count only where this show answered them.
+    eff_cues = [x for x in cue_keys if x in live_known or (x in known and cues.get(x))]
+    all_no = bool(eff_cues) and all(x in known for x in cue_keys) and \
+        all(cues.get(x) == 'No' for x in eff_cues)
     unknown_cues = [x for x in cue_keys if x not in known]
     dated = [ln for ln in lab if _d(ln.get('date'))]
     undated = len(lab) - len(dated)
@@ -790,6 +803,16 @@ def _selftest():
     lab = [{'date': run[1], 'sched': True}, {'date': run[2], 'sched': True}]
     r = score(base(adv={'li2': (1, 'No')}, labor=lab), dict(K, labor_cue_keys='li2'), T, flds)
     assert r['components']['labor']['detail']['expected_days'] == 3, r['components']['labor']['detail']
+
+    # A retired field (3.87.0) is never a question: answering it changes nothing,
+    # and it doesn't make every other show's percentage drop.
+    rf = fields + [{'key': 'gone', 'type': 'text', 'retired': True}]
+    a1 = score(base(adv=adv30), K, T, fields)['components']['advance']
+    a2 = score(base(adv=dict(adv30, gone=(1, 'x'))), K, T, rf)['components']['advance']
+    assert a1['pct'] == a2['pct'] and a1['detail']['counted'] == a2['detail']['counted'], (a1, a2)
+    # A retired REQUIRED key is not enforced on a show that has no value (3.87.1).
+    a3 = score(base(adv=adv30), dict(K, adv_required_keys='gone'), T, rf)['components']['advance']
+    assert a3['pct'] == a1['pct'] and not a3['detail']['missing_required'], a3
 
     # Advance gaming: checkbox ticks are capped; '-' in a text box isn't an answer.
     cbf = [{'key': 'production_manager', 'type': 'contact_dropdown'}] + \

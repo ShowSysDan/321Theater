@@ -175,11 +175,12 @@ async function _pollAdvanceSync() {
           if (!isFirstPoll) _flashField(el);
         }
       } else if (el.value !== value) {
-        el.value = value;
+        _advSetValue(el, value);
         mergedCount++;
         if (!isFirstPoll) _flashField(el);
         evaluateAllConditionals();
       }
+      _advKeepUnshowable(el, key, value);
     }
     if (mergedCount > 0 && !isFirstPoll) {
       showSaveToast(`↓ ${mergedCount} field${mergedCount > 1 ? 's' : ''} updated`);
@@ -1136,7 +1137,7 @@ function _syncScheduleMirrors() {
         raw = el.value || '';
       }
     });
-    div.textContent = _formatAdvDisplay(raw) || '—';
+    div.textContent = _formatAdvDisplay(raw) || div.dataset.metaFallback || '—';
   });
 
   // Composite load-in / load-out mirrors
@@ -1152,6 +1153,35 @@ function _syncScheduleMirrors() {
   if (loEl) loEl.textContent = loDate || '—';
 }
 
+/* Set an advance control to a stored value (3.87.0). A <select> that has no
+   such option (an option removed from the form, a contact who left the
+   department) gets one, marked "(no longer an option)", instead of
+   silently showing something else. */
+function _advSetValue(el, value) {
+  el.value = value;
+  if (el.tagName === 'SELECT' && el.value !== value && value !== '') {
+    const o = document.createElement('option');
+    o.value = value;
+    o.textContent = value + ' (no longer an option)';
+    o.className = 'adv-legacy-opt';
+    el.appendChild(o);
+    el.value = value;
+  }
+}
+
+/* A control that still can't show the stored value (a checkbox holding
+   text after a type change, a date input given free text): keep the
+   baseline at what the control shows, so the next save of ANY field never
+   posts the control's stand-in over the stored value. Nothing is sent for
+   this key until someone really changes it here. */
+function _advKeepUnshowable(el, key, value) {
+  if (!_advBaseline || !(key in _advBaseline)) return;
+  const local = el.type === 'checkbox' ? (el.checked ? 'true' : 'false') : el.value;
+  if (local === value) return;
+  if (el.type === 'checkbox' && (value === '' || value === 'false')) return;  // '' = unticked
+  _advBaseline[key] = local;
+}
+
 /* Values other people saved to a field while it was focused here: apply
    them once it is left, if nothing was typed into it meanwhile. */
 function _advApplyPending() {
@@ -1162,7 +1192,8 @@ function _advApplyPending() {
     delete _advPending[key];
     if (_advBaseline && local !== _advBaseline[key]) return;   // typed here: this tab's edit wins
     if (_advBaseline) _advBaseline[key] = value;
-    if (el.type === 'checkbox') el.checked = (value === 'true'); else el.value = value;
+    if (el.type === 'checkbox') el.checked = (value === 'true'); else _advSetValue(el, value);
+    _advKeepUnshowable(el, key, value);
     _flashField(el);
     evaluateAllConditionals();
   });
@@ -1274,7 +1305,11 @@ function bindAdvanceForm() {
     };
     // restore
     let vals = [];
-    try { vals = JSON.parse(hidden.value || '[]'); } catch(e) { if (hidden.value) vals = [hidden.value]; }
+    try { vals = JSON.parse(hidden.value || '[]'); } catch(e) { vals = hidden.value ? [hidden.value] : []; }
+    // A value saved under another field type may parse to a number / bool /
+    // null / object: normalise to strings like the server does (3.87.1).
+    if (!Array.isArray(vals)) vals = (vals == null || vals === '') ? [] : [vals];
+    vals = vals.filter(v => v != null && String(v) !== '').map(String);
     list.querySelectorAll('input[type=checkbox]').forEach(cb => { cb.checked = vals.includes(cb.value); });
     updateSummary();
     // If anything was saved already, treat the field as user-touched so the
@@ -3345,6 +3380,14 @@ function _normalizeCondPunct(s) {
     .replace(/[‘’ʼ]/g, "'")
     .replace(/[“”]/g, '"');
 }
+/* True when the trigger field now differs from what the server holds
+   (`_advBaseline`), i.e. someone changed it on this page. Before the
+   baseline exists (page load) nothing counts as changed. */
+function _condTriggerEdited(trigger, key) {
+  if (!_advBaseline || !(key in _advBaseline)) return false;
+  const local = trigger.type === 'checkbox' ? (trigger.checked ? 'true' : 'false') : trigger.value;
+  return local !== _advBaseline[key];
+}
 function _evaluateAllConditionalsImpl() {
   // Track <select>s whose currently-selected option got hidden so we can
   // reset them in a second pass.
@@ -3357,6 +3400,7 @@ function _evaluateAllConditionalsImpl() {
     const clauses = cond.split('&&').map(c => c.trim()).filter(Boolean);
     let matches = true;
     let evaluated = false;
+    let edited = false;   // a trigger was changed on THIS page (3.87.1)
     for (const clause of clauses) {
       let key, rhs, invert;
       const neq = clause.indexOf('!=');
@@ -3375,6 +3419,7 @@ function _evaluateAllConditionalsImpl() {
       const trigger = document.querySelector(`[data-key="${key}"]`);
       if (!trigger) continue;
       evaluated = true;
+      if (_condTriggerEdited(trigger, key)) edited = true;
       const currentVal = _normalizeCondPunct(
         trigger.type === 'checkbox' ? (trigger.checked ? 'true' : 'false') : trigger.value);
       const ok = invert ? !allowed.includes(currentVal) : allowed.includes(currentVal);
@@ -3383,6 +3428,10 @@ function _evaluateAllConditionalsImpl() {
     // No parseable clause with a live trigger → leave the element alone
     // (same lenient behavior the single-condition parser had).
     if (!evaluated) return;
+    // Only a trigger changed here may reset / clear a saved value: a show
+    // whose stored answer sits under a condition that is false (older data,
+    // a condition edited later) keeps it exactly as saved (3.87.1).
+    el._condEdited = edited;
     if (el.tagName === 'OPTION') {
       // Hide the option entirely (display:none works on <option> in modern
       // browsers; also flip the disabled attr for older Safari).
@@ -3390,7 +3439,7 @@ function _evaluateAllConditionalsImpl() {
       el.disabled = !matches;
       el.style.display = matches ? '' : 'none';
       const sel = el.parentElement;
-      if (sel && sel.tagName === 'SELECT' && !matches && sel.value === el.value) {
+      if (sel && sel.tagName === 'SELECT' && !matches && edited && sel.value === el.value) {
         _affectedSelects.add(sel);
       }
     } else {
@@ -3413,28 +3462,37 @@ function _evaluateAllConditionalsImpl() {
 
 function _autoSelectVisibleMultiChecks() {
   document.querySelectorAll('.multi-check-list[data-auto-select-visible="1"]').forEach(list => {
-    const items = Array.from(list.querySelectorAll('.multi-check-item'));
+    // Legacy picks ("no longer an option", 3.87.0) are the show's saved data:
+    // never auto-checked or auto-cleared.
+    const items = Array.from(list.querySelectorAll('.multi-check-item:not(.multi-check-legacy)'));
     const visible = items.filter(it => it.style.display !== 'none');
     const hidden  = items.filter(it => it.style.display === 'none');
 
-    // Always uncheck hidden options — user can't reach them to fix it themselves.
+    // Uncheck hidden options — user can't reach them to fix it themselves —
+    // but only when a trigger was changed on this page: a saved pick hidden
+    // by a condition that was already false stays saved (3.87.1).
     let hiddenCleared = false;
+    let keptHidden = false;
     hidden.forEach(it => {
       const cb = it.querySelector('input[type=checkbox]');
-      if (cb && cb.checked) { cb.checked = false; hiddenCleared = true; }
+      if (!cb || !cb.checked) return;
+      if (it._condEdited) { cb.checked = false; hiddenCleared = true; }
+      else keptHidden = true;
     });
 
-    // If nothing visible is checked anymore, allow auto-check to run again.
+    // If nothing visible is checked anymore, allow auto-check to run again —
+    // unless the show holds saved picks it can't show (legacy / kept hidden).
     const anyVisibleChecked = visible.some(it => {
       const cb = it.querySelector('input[type=checkbox]');
       return cb && cb.checked;
     });
-    if (!anyVisibleChecked) delete list.dataset.userTouched;
+    const savedElsewhere = keptHidden || !!list.querySelector('.multi-check-legacy input:checked');
+    if (!anyVisibleChecked && !savedElsewhere) delete list.dataset.userTouched;
 
     if (hiddenCleared) list.dispatchEvent(new Event('change', {bubbles: true}));
 
-    // Don't fight the user if they've made a visible selection.
-    if (list.dataset.userTouched === '1') return;
+    // Don't fight the user if they've made a selection (or the show has one).
+    if (list.dataset.userTouched === '1' || savedElsewhere) return;
 
     if (visible.length === 0 || visible.length > 2) return;
     const boxes = visible.map(it => it.querySelector('input[type=checkbox]')).filter(Boolean);
@@ -3663,7 +3721,19 @@ async function openSchedFieldModal(id) {
         modal.querySelector('[name="field_key"]').value       = field.field_key || '';
         modal.querySelector('[name="field_type"]').value      = field.field_type || 'text';
         modal.querySelector('[name="width_hint"]').value      = field.width_hint || 'half';
-        if (advSel) advSel.value = field.advance_field_key || '';
+        if (advSel) {
+          const want = field.advance_field_key || '';
+          advSel.value = want;
+          // Linked to an advance field that has since been retired: keep the
+          // link visible instead of silently clearing it on Save (3.87.0).
+          if (want && advSel.value !== want) {
+            const o = document.createElement('option');
+            o.value = want;
+            o.textContent = `${want} (retired advance field)`;
+            advSel.appendChild(o);
+            advSel.value = want;
+          }
+        }
         const sicEl = modal.querySelector('[name="show_in_contacts"]');
         if (sicEl) sicEl.checked = !!field.show_in_contacts;
       }
@@ -3711,11 +3781,50 @@ async function saveSchedField() {
 }
 
 async function deleteSchedField(fid) {
-  if (!confirm('Delete this schedule field? It disappears from the schedule; values already saved on shows are kept.')) return;
-  const resp = await fetch(`/settings/schedule-meta-fields/${fid}/delete`, {method: 'POST'});
-  const d = await resp.json();
-  if (d.success) location.reload();
-  else alert(d.error || 'Delete failed.');
+  if (!confirm('Remove this schedule field?\n\nNew shows won\'t have it. Shows that already have a value keep showing it (page and PDF), so no data is lost. You can restore it from "Retired schedule fields".')) return;
+  await _retirePost(`/settings/schedule-meta-fields/${fid}/delete`, 'Remove failed.');
+}
+
+/* ── Retire / restore / delete permanently (3.87.0) ───────────────
+   Removing a form field, section or schedule field RETIRES it (kept for the
+   shows that hold a value). Restore puts it back; Delete permanently is only
+   allowed for a retired item no show has data for. */
+async function _retirePost(url, failMsg) {
+  if (window.READONLY_VIEW) return;
+  try {
+    const resp = await fetch(url, {method: 'POST'});
+    let d = {};
+    try { d = await resp.json(); } catch (_) {}
+    if (d.success) location.reload();
+    else alert(d.error || failMsg);
+  } catch (_) { alert('Network error.'); }
+}
+function restoreField(fid) { return _retirePost(`/settings/form-fields/${fid}/restore`, 'Restore failed.'); }
+function restoreSection(sid) { return _retirePost(`/settings/form-sections/${sid}/restore`, 'Restore failed.'); }
+function restoreSchedField(fid) { return _retirePost(`/settings/schedule-meta-fields/${fid}/restore`, 'Restore failed.'); }
+function purgeField(fid) {
+  if (!confirm('Delete this retired field permanently?\n\nNo show has a value for it. This cannot be undone, and its field key becomes free for a new field.')) return;
+  return _retirePost(`/settings/form-fields/${fid}/purge`, 'Delete failed.');
+}
+function purgeSection(sid) {
+  if (!confirm('Delete this retired, empty section permanently? This cannot be undone.')) return;
+  return _retirePost(`/settings/form-sections/${sid}/purge`, 'Delete failed.');
+}
+async function recoverField(key, kind) {
+  if (window.READONLY_VIEW || !key) return;
+  const url = kind === 'schedule' ? '/settings/schedule-meta-fields/recover' : '/settings/form-fields/recover';
+  try {
+    const resp = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                   body: JSON.stringify({field_key: key})});
+    let d = {};
+    try { d = await resp.json(); } catch (_) {}
+    if (d.success) location.reload();
+    else alert(d.error || 'Recover failed.');
+  } catch (_) { alert('Network error.'); }
+}
+function purgeSchedField(fid) {
+  if (!confirm('Delete this retired schedule field permanently?\n\nNo show has a value for it. This cannot be undone.')) return;
+  return _retirePost(`/settings/schedule-meta-fields/${fid}/purge`, 'Delete failed.');
 }
 
 /* ── Field Add/Edit Modal ─────────────────────────────────────── */
@@ -3754,6 +3863,10 @@ function openFieldModal(fid, sectionId) {
       if (sel) sel.value = sectionId;
     }
   }
+  // A field's key can't change once saved (the server ignores it; shows'
+  // values are stored under it) — lock it while editing (3.87.0).
+  const keyEl = modal.querySelector('[name="field_key"]');
+  if (keyEl) { keyEl.readOnly = !!fid; keyEl.style.opacity = fid ? '0.5' : ''; }
   modal.style.display = '';
   _toggleFieldTypeOptions(modal.querySelector('[name="field_type"]')?.value);
 }
@@ -3907,11 +4020,8 @@ async function saveField() {
 }
 
 async function deleteField(fid) {
-  if (!confirm('Delete this field? It disappears from the form; values already saved on shows are kept.')) return;
-  const resp = await fetch(`/settings/form-fields/${fid}/delete`, {method:'POST'});
-  const d = await resp.json();
-  if (d.success) location.reload();
-  else alert(d.error || 'Delete failed.');
+  if (!confirm('Remove this field from the form?\n\nNew shows won\'t have it. Shows that already have a value keep showing it (page and PDF), so no data is lost. You can restore it from "Retired fields".')) return;
+  await _retirePost(`/settings/form-fields/${fid}/delete`, 'Remove failed.');
 }
 
 /* ── Section Add/Edit Modal ──────────────────────────────────── */
@@ -3981,11 +4091,8 @@ async function saveSection() {
 }
 
 async function deleteSection(sid) {
-  if (!confirm('Delete this section and ALL its fields? This cannot be undone.')) return;
-  const resp = await fetch(`/settings/form-sections/${sid}/delete`, {method:'POST'});
-  const d = await resp.json();
-  if (d.success) location.reload();
-  else alert(d.error || 'Delete failed.');
+  if (!confirm('Remove this section and its fields from the form?\n\nNew shows won\'t have it. Shows that already have values in it keep showing them (page and PDF), so no data is lost. You can restore it from "Retired fields".')) return;
+  await _retirePost(`/settings/form-sections/${sid}/delete`, 'Remove failed.');
 }
 
 /* ── Schedule Template Editor (Settings) ─────────────────────── */
@@ -5754,7 +5861,9 @@ function _bindScheduleTimeParsing() {
           statusEl.textContent = '✓ field_key is available';
           statusEl.style.color = 'var(--success, #4caf50)';
         } else {
-          statusEl.textContent = `✗ field_key already used by: "${d.conflict || 'another field'}"`;
+          statusEl.textContent = d.retired
+            ? `✗ field_key belongs to a retired field: "${d.conflict || ''}"`
+            : `✗ field_key already used by: "${d.conflict || 'another field'}"`;
           statusEl.style.color = 'var(--danger, #f44336)';
         }
       }).catch(() => {});
