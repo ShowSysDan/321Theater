@@ -99,7 +99,7 @@ KINDS_INFER = ('extract', WEEKLY, GUEST, PM_ACTION)
 # AI → History would not list them anyway, but the column is in every
 # backup): the meeting notes the model read are a project's private text.
 _NO_TX_KINDS = (PM_ACTION,)
-PROMPT_VERSION = 7          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 guest; 3.66.4 strict guest technical; 3.74.0 PM / guest sources
+PROMPT_VERSION = 8          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 guest; 3.66.4 strict guest technical; 3.74.0 PM / guest sources; 3.86.0 short issue titles
 # The guest-comment classifier has its OWN version from 3.74.0: it is stamped
 # on every comment (ai_prompt_version) and an older stamp means "read it
 # again", so a weekly-prompt change must not send every stored comment back
@@ -1499,7 +1499,9 @@ _WS_SHOW_PROMPT = (
     'from the production team\'s notes when there are any),\n'
     ' "highlights": [{"text": string (<=140 chars, what went well or was notable), '
     '"source": "pm"|"guest"}] (0-3),\n'
-    ' "issues": [{"text": string (<=160 chars, what happened and its effect), '
+    ' "issues": [{"text": string (<=90 chars, a short headline of the problem and its effect, '
+    'e.g. "Background lights too intense — guest had to cover their eyes"; never quote or retell '
+    'a comment, the full notes and comments are printed beside it), '
     '"severity": "high"|"medium"|"low", '
     '"category": "equipment"|"safety"|"house"|"crew"|"client"|"schedule"|"other", '
     '"source": "pm"|"guest"}] (0-4),\n'
@@ -1528,8 +1530,9 @@ _WS_WEEK_PROMPT = (
     'problems and their effect, and what stood out),\n'
     ' "highlights": [{"text": string <=160, "show_ids": [int], "source": "pm"|"guest"|"both"}] '
     '(0-4, things that went well),\n'
-    ' "issues": [{"text": string <=180, "severity": "high"|"medium"|"low", "show_ids": [int], '
-    '"source": "pm"|"guest"|"both"}] (0-6, most severe first, each one problem with its effect),\n'
+    ' "issues": [{"text": string <=110, "severity": "high"|"medium"|"low", "show_ids": [int], '
+    '"source": "pm"|"guest"|"both"}] (0-6, most severe first, each one problem with its effect '
+    'as a short headline, never a quoted comment),\n'
     ' "patterns": [{"text": string <=180, "show_ids": [int], "source": "pm"|"guest"|"both"}] '
     '(0-4, trends or repeated problems '
     'across two or more shows, venues or gear; [] when nothing repeats),\n'
@@ -3022,14 +3025,15 @@ def _pdf_context(res, show_assets=False):
         return f'${v:,.2f}'
 
     def guest_cell(f):
-        """'7 (2 tech, 1 neg)' — '' for a show with no guest comments, and
-        for every run made before 3.62.0 (the facts simply lack the keys)."""
+        """'3 (1 neg)' — '' for a show with no guest comments, and for every
+        run made before 3.62.0 (the facts simply lack the keys). No "tech"
+        count since 3.86.0: only technical comments are kept (3.71.0), so it
+        always equalled the total."""
         n = int(f.get('guest_comments') or 0)
         if not n:
             return ''
-        bits = [f'{v} {w}' for v, w in ((int(f.get('guest_technical') or 0), 'tech'),
-                                        (int(f.get('guest_negative') or 0), 'neg')) if v]
-        return f"{n} ({', '.join(bits)})" if bits else str(n)
+        neg = int(f.get('guest_negative') or 0)
+        return f'{n} ({neg} neg)' if neg else str(n)
     def sound_cell(f):
         """{'leq', 'unit', 'max'} for the Sound column (3.74.0) — None for a
         show with no capture. Runs before 3.74.0 stored no unit or max."""
@@ -3055,15 +3059,19 @@ def _pdf_context(res, show_assets=False):
             gear_total += gin
             ext_total += gext
         billed_total += billed
-        parts = []
-        if show_assets:
+        # 3.86.0: only the parts that carry money; "Labor not settled" stays
+        # (it is what the reader needs to know about a $0 line).
+        parts, unsettled_part = [], False
+        if show_assets and gin:
             parts.append(f'Gear {money(gin)}')
-            if gext:
-                parts.append(f'External {money(gext)}')
+        if show_assets and gext:
+            parts.append(f'External {money(gext)}')
         if wl:
-            parts.append(f'Labor {money(lab)}' if lab is not None
-                         else ('Labor not settled' if not f.get('settled') else 'Labor —'))
-        rows.append({'billed': money(billed), 'billed_parts': parts,
+            if lab:
+                parts.append(f'Labor {money(lab)}')
+            elif lab is None and not f.get('settled'):
+                unsettled_part = True
+        rows.append({'billed': money(billed), 'billed_parts': parts, 'labor_unsettled': unsettled_part,
                      'name': f.get('name', ''), 'venue': f.get('venue', ''), 'dates': f.get('dates', ''),
                      'perfs': len(f.get('perfs') or []), 'pm': f.get('pm', ''),
                      'settled': f.get('settled'),
@@ -3094,6 +3102,7 @@ def _pdf_context(res, show_assets=False):
         'show_assets': show_assets, 'show_money': show_assets or wl,
         'gear_total': money(gear_total), 'ext_total': money(ext_total), 'billed_total': money(billed_total),
         'unsettled': [r['name'] for r in rows if not r['settled']],
+        'unsettled_groups': _unsettled_groups(rows),
         'issues': [dict(i, text=_untag(i.get('text')), shows=label(i.get('show_ids'))) for i in week.get('issues', [])],
         'patterns': [dict(i, text=_untag(i.get('text')), shows=label(i.get('show_ids'))) for i in week.get('patterns') or []],
         'recommendations': [dict(i, text=_untag(i.get('text')), shows=label(i.get('show_ids')))
@@ -3125,6 +3134,23 @@ def _pdf_context(res, show_assets=False):
         'partial': bool(res.get('partial')),
         'venues': sorted({r['venue'] for r in rows if r['venue']}),
     }
+
+
+def _unsettled_groups(rows):
+    """Shows whose labor is not settled, by venue (3.86.0): [{'venue', 'n',
+    'names', 'more'}], largest first. A venue is grouped by the part before
+    ' - ' ('Front Yard - FYHF Chalet' and 'Front Yard' are one line); at most
+    three names are printed per line, the rest counted."""
+    groups = {}
+    for r in rows:
+        if r['settled']:
+            continue
+        v = (r['venue'] or '').split(' - ')[0].strip() or 'No venue'
+        groups.setdefault(v, []).append(r['name'])
+    out = [{'venue': v, 'n': len(ns), 'names': ns if len(ns) <= 4 else ns[:3],
+            'more': 0 if len(ns) <= 4 else len(ns) - 3} for v, ns in groups.items()]
+    out.sort(key=lambda g: (-g['n'], g['venue'].lower()))
+    return out
 
 
 _SRC_LABEL = {'pm': 'PM', 'guest': 'Guest', 'both': 'PM + Guest'}

@@ -24,6 +24,12 @@
   figures sit in labelled groups; the Loudest show tile is gone (per show only).
   3.84.0: under the PM notes, the show's guest survey comments in full
   (facts.guest_notes — runs from 3.84.0 on), one per line.
+  3.86.0 rebalance: issues are short headlines (the full words are in the
+  PM notes / guest comments lines under the show); Follow-ups merged into
+  Recommendations; unsettled labor is a by-venue table (unsettled_groups)
+  next to Patterns; the Guest feedback / Post-show survey blocks are gone
+  (they repeated the issues and the figures); a show with no notes prints
+  "—", and $0 billing parts are left out.
 #}{% macro src(i) %}{% if i.source == 'pm' %}<span class="src src-pm">PM</span>{% elif i.source == 'guest' %}<span class="src src-guest">Guest</span>{% elif i.source == 'both' %}<span class="src src-both">PM + Guest</span>{% endif %}{% endmacro %}{% set C1 = vc.primary_text if vc else '#1a4a7a' %}{% set C2 = vc.secondary_text if vc else '#B8840A' %}{% set C1_BG = vc.primary_bg2 if vc else '#f4f7fa' %}
 <!DOCTYPE html>
 <html>
@@ -75,6 +81,10 @@
   .num { text-align: right; white-space: nowrap; }
   .nowrap { white-space: nowrap; }
   .issue-line { display: block; }
+  table.shows-t { table-layout: fixed; } td.c-venue { font-size: 95%; } td.c-how, td.c-iss { word-wrap: break-word; }
+  .unsettled { color: #a05a00; font-style: italic; }
+  table.uns-t { width: auto; font-size: inherit; } table.uns-t td { border: 0; padding: 0 6px 1px 0; }
+  table.uns-t td.c { text-align: right; font-weight: 700; color: {{ C1 }}; } table.uns-t td.v { font-weight: 700; white-space: nowrap; color: #333; }
   tbody.show-b { break-inside: avoid; }
   tr.has-pmn td { border-bottom: 0; }
   tr.pmn td { padding-top: 0; padding-left: 12px; color: #333; font-size: 95%; }
@@ -131,7 +141,7 @@
       <div class="kg-h">Guest survey</div>
       <div class="kg-row">
         <div class="ks"><div class="v">{{ guest_total }}</div><div class="l">Comments</div></div>
-        <div class="ks"><div class="v">{{ guest_technical }}</div><div class="l">Technical</div></div>
+        <div class="ks"><div class="v">{{ with_guest }}<span class="of"> / {{ counts.shows or 0 }}</span></div><div class="l">Shows</div></div>
         <div class="ks"><div class="v">{{ guest_negative }}</div><div class="l">Negative</div></div>
       </div>
     </div>
@@ -166,6 +176,7 @@
   {% if week.headline %}<div class="headline">{{ week.headline }}</div>{% endif %}
   {% if week.summary %}<p class="summary">{{ week.summary }}</p>{% endif %}
 
+  {% set recs = recommendations + follow_ups %}
   <div class="cols">
     <div>
       <div class="sec">Highlights</div>
@@ -176,23 +187,12 @@
       <div class="sec">Issues &amp; incidents<span class="legend"><span class="dot high"></span>High<span class="dot medium"></span>Medium<span class="dot low"></span>Low</span></div>
       {% if issues %}<ul style="list-style:none;padding-left:0">{% for i in issues %}<li><span class="dot {{ i.severity }}"></span>{{ src(i) }}{{ i.text }}{% if i.shows %} <span class="shows-ref">({{ i.shows }})</span>{% endif %}</li>{% endfor %}</ul>
       {% else %}<div class="muted">None reported.</div>{% endif %}
-    </div>
-  </div>
-
-  <div class="cols">
-    <div>
-      <div class="sec">Labor &amp; settlement</div>
-      {% if unsettled %}<div>Not settled yet: {{ unsettled|join(', ') }}</div>{% else %}<div>Every show is settled.</div>{% endif %}
-      {% if week.labor_note %}<div class="muted" style="margin-top:2px">{{ week.labor_note }}</div>{% endif %}
-    </div>
-    <div>
-      <div class="sec">Follow-ups</div>
-      {% if follow_ups %}<ul>{% for f in follow_ups %}<li>{{ f.text }}{% if f.shows %} <span class="shows-ref">({{ f.shows }})</span>{% endif %}</li>{% endfor %}</ul>
+      <div class="sec">Recommendations &amp; follow-ups</div>
+      {% if recs %}<ul>{% for p in recs %}<li>{{ src(p) }}{{ p.text }}{% if p.shows %} <span class="shows-ref">({{ p.shows }})</span>{% endif %}</li>{% endfor %}</ul>
       {% else %}<div class="muted">None open.</div>{% endif %}
     </div>
   </div>
 
-  {% if patterns or recommendations %}
   <div class="cols">
     <div>
       <div class="sec">Patterns &amp; trends</div>
@@ -200,30 +200,19 @@
       {% else %}<div class="muted">Nothing repeated across shows.</div>{% endif %}
     </div>
     <div>
-      <div class="sec">Recommendations</div>
-      {% if recommendations %}<ul>{% for p in recommendations %}<li>{{ src(p) }}{{ p.text }}{% if p.shows %} <span class="shows-ref">({{ p.shows }})</span>{% endif %}</li>{% endfor %}</ul>
-      {% else %}<div class="muted">None.</div>{% endif %}
+      {% if unsettled_groups %}
+      <div class="sec">Labor not settled · {{ unsettled|length }} of {{ counts.shows or 0 }}</div>
+      <table class="uns-t">{% for g in unsettled_groups %}<tr><td class="c">{{ g.n }}</td><td class="v">{{ g.venue }}</td><td>{{ g.names|join(', ') }}{% if g.more %} <span class="muted">+ {{ g.more }} more</span>{% endif %}</td></tr>{% endfor %}</table>
+      {% else %}<div class="sec">Labor &amp; settlement</div><div>Every show is settled.</div>{% endif %}
+      {% if week.labor_note %}<div class="muted" style="margin-top:2px">{{ week.labor_note }}</div>{% endif %}
     </div>
   </div>
-  {% endif %}
-
-  {% if guest_feedback or guest_total %}
-  <div class="cols">
-    <div>
-      <div class="sec">Guest feedback</div>
-      {% if guest_feedback %}<ul>{% for g in guest_feedback %}<li>{{ g.text }}{% if g.shows %} <span class="shows-ref">({{ g.shows }})</span>{% endif %}</li>{% endfor %}</ul>
-      {% else %}<div class="muted">Nothing the guests repeated.</div>{% endif %}
-    </div>
-    <div>
-      <div class="sec">Post-show survey</div>
-      <div>{{ guest_total }} guest comment{{ '' if guest_total == 1 else 's' }} on {{ with_guest }} of {{ counts.shows or 0 }} shows.</div>
-      <div class="muted" style="margin-top:2px">{{ guest_technical }} about something technical · {{ guest_negative }} negative.</div>
-    </div>
-  </div>
-  {% endif %}
 
   <div class="sec">Shows</div>
-  <table>
+  {# Fixed layout (3.86.0): the fact columns get set widths; How it went and
+     Issues share the rest equally, whichever optional columns print. #}
+  <table class="shows-t">
+    <colgroup><col style="width:15%"><col style="width:10%"><col style="width:10%"><col style="width:4.5%">{% if show_money %}<col style="width:11%">{% endif %}{% if show_guest %}<col style="width:5.5%">{% endif %}{% if show_sound %}<col style="width:9%">{% endif %}<col><col></colgroup>
     <thead><tr>
       <th>Show</th><th>Venue</th><th>Dates</th><th class="num">Perfs</th>
       {% if show_money %}<th class="num">Billed</th>{% endif %}
@@ -235,15 +224,15 @@
       {% for r in rows %}
       <tbody class="show-b">
       <tr{% if r.pm_notes or r.guest_notes %} class="has-pmn"{% endif %}>
-        <td><strong>{{ r.name }}</strong>{% if r.pm %}<div class="muted">PM {{ r.pm }}</div>{% endif %}</td>
-        <td>{{ r.venue or '—' }}</td>
-        <td class="nowrap">{{ r.dates }}</td>
+        <td class="c-show"><strong>{{ r.name }}</strong>{% if r.pm %}<div class="muted">PM {{ r.pm }}</div>{% endif %}</td>
+        <td class="c-venue">{{ r.venue or '—' }}</td>
+        <td>{{ r.dates }}</td>
         <td class="num">{{ r.perfs }}</td>
-        {% if show_money %}<td class="num nowrap"><strong>{{ r.billed }}</strong>{% for p in r.billed_parts %}<div class="muted">{{ p }}</div>{% endfor %}</td>{% endif %}
+        {% if show_money %}<td class="num nowrap"><strong>{{ r.billed }}</strong>{% for p in r.billed_parts %}<div class="muted">{{ p }}</div>{% endfor %}{% if r.labor_unsettled %}<div class="unsettled">Labor not settled</div>{% endif %}</td>{% endif %}
         {% if show_guest %}<td class="nowrap">{% if r.guest %}{{ r.guest }}{% else %}<span class="muted">—</span>{% endif %}</td>{% endif %}
         {% if show_sound %}<td>{% if r.sound %}<span class="db">{{ r.sound.leq }} <small>{{ r.sound.unit }} Leq</small></span>{% if r.sound.max %}<div class="db-max">max {{ r.sound.max }}</div>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>{% endif %}
-        <td>{% if r.ai_failed or r.no_notes %}<span class="muted">{{ r.one_liner or '—' }}</span>{% else %}{{ r.one_liner }}{% endif %}</td>
-        <td>{% for i in r.issues %}<span class="issue-line"><span class="dot {{ i.severity }}"></span>{{ src(i) }}{{ i.text }}</span>{% else %}<span class="muted">—</span>{% endfor %}</td>
+        <td class="c-how">{% if r.no_notes %}<span class="muted">—</span>{% elif r.ai_failed %}<span class="muted">{{ r.one_liner or '—' }}</span>{% else %}{{ r.one_liner }}{% endif %}</td>
+        <td class="c-iss">{% for i in r.issues %}<span class="issue-line"><span class="dot {{ i.severity }}"></span>{{ src(i) }}{{ i.text }}</span>{% else %}<span class="muted">—</span>{% endfor %}</td>
       </tr>
       {% if r.pm_notes %}
       <tr class="pmn{% if r.guest_notes %} has-pmn{% endif %}"><td colspan="{{ ncols }}"><span class="src src-pm">PM notes</span>{% for lbl, txt in r.pm_notes %}<span class="pmn-f"><span class="pmn-l">{{ lbl }}:</span> {{ txt }}</span>{% endfor %}</td></tr>
