@@ -28,7 +28,10 @@ Facts contract (one dict per show; dates are ISO 'YYYY-MM-DD' strings):
   labor         [{date: iso|None, sched: bool, crew: bool, archived: bool,
                   named: bool, at: iso|None}] — training shifts left out
   gear          {lines: int, approved: bool, snapshot: bool, approved_at}
-and, shared by every show, `fields`: [{key, type, notes: bool}] in form order.
+and, shared by every show, `fields`: [{key, type, notes: bool, retired: bool}]
+in form order. A retired field (removed from the form, 3.87.0) stays `known`
+(required / labor-cue keys and labels still resolve) but is never a counted
+question and its ticks never count.
 """
 import math
 from datetime import date, timedelta
@@ -372,7 +375,7 @@ def _score(f, k, today, fields):
     known = {fd['key'] for fd in fields}
     counted = [fd for fd in fields
                if fd.get('type') not in ADV_SKIP_TYPES and not fd.get('notes')
-               and fd['key'] not in ADV_SKIP_KEYS]
+               and fd['key'] not in ADV_SKIP_KEYS and not fd.get('retired')]
     ans = 0.0
     for fd in counted:
         c = adv.get(fd['key'])
@@ -383,6 +386,7 @@ def _score(f, k, today, fields):
             continue                  # '-' typed into a text box is not an answer
         ans += float(c[0])
     cb_ticked = sum(1 for fd in fields if fd.get('type') == 'checkbox'
+                    and not fd.get('retired')
                     and adv.get(fd['key']) and adv[fd['key']][0] > 0)
     cb = min(cb_ticked, ADV_CHECKBOX_MAX_SHARE * len(counted))
     req_keys = [x for x in k['adv_required_keys'].split(',') if x]
@@ -790,6 +794,13 @@ def _selftest():
     lab = [{'date': run[1], 'sched': True}, {'date': run[2], 'sched': True}]
     r = score(base(adv={'li2': (1, 'No')}, labor=lab), dict(K, labor_cue_keys='li2'), T, flds)
     assert r['components']['labor']['detail']['expected_days'] == 3, r['components']['labor']['detail']
+
+    # A retired field (3.87.0) is never a question: answering it changes nothing,
+    # and it doesn't make every other show's percentage drop.
+    rf = fields + [{'key': 'gone', 'type': 'text', 'retired': True}]
+    a1 = score(base(adv=adv30), K, T, fields)['components']['advance']
+    a2 = score(base(adv=dict(adv30, gone=(1, 'x'))), K, T, rf)['components']['advance']
+    assert a1['pct'] == a2['pct'] and a1['detail']['counted'] == a2['detail']['counted'], (a1, a2)
 
     # Advance gaming: checkbox ticks are capped; '-' in a text box isn't an answer.
     cbf = [{'key': 'production_manager', 'type': 'contact_dropdown'}] + \

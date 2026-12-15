@@ -705,7 +705,8 @@ CREATE TABLE IF NOT EXISTS form_sections (
     collapsible INTEGER DEFAULT 1,
     icon TEXT DEFAULT '◈',
     default_open INTEGER DEFAULT 1,
-    asset_category_id INTEGER REFERENCES asset_categories(id) ON DELETE SET NULL
+    asset_category_id INTEGER REFERENCES asset_categories(id) ON DELETE SET NULL,
+    retired_at TIMESTAMP DEFAULT NULL
 );
 
 CREATE TABLE IF NOT EXISTS arts_groups (
@@ -754,7 +755,8 @@ CREATE TABLE IF NOT EXISTS form_fields (
     notes_content TEXT DEFAULT NULL,
     alert_departments TEXT DEFAULT NULL,
     alert_contact_ids TEXT DEFAULT NULL,
-    pdf_template_id INTEGER DEFAULT NULL
+    pdf_template_id INTEGER DEFAULT NULL,
+    retired_at TIMESTAMP DEFAULT NULL
 );
 
 CREATE TABLE IF NOT EXISTS pdf_templates (
@@ -997,7 +999,8 @@ CREATE TABLE IF NOT EXISTS schedule_meta_fields (
     advance_field_key TEXT DEFAULT NULL,
     sort_order       INTEGER DEFAULT 0,
     width_hint       TEXT DEFAULT 'half',
-    show_in_contacts INTEGER DEFAULT 0
+    show_in_contacts INTEGER DEFAULT 0,
+    retired_at       TIMESTAMP DEFAULT NULL
 );
 
 CREATE TABLE IF NOT EXISTS schedule_templates (
@@ -3124,6 +3127,12 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f"ALTER TABLE \"{app_schema}\".shows ADD COLUMN IF NOT EXISTS show_mode TEXT DEFAULT 'show'",
         f'ALTER TABLE "{app_schema}".contacts ADD COLUMN IF NOT EXISTS mode_filter TEXT DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".schedule_meta_fields ADD COLUMN IF NOT EXISTS show_in_contacts INTEGER DEFAULT 0',
+        # Retire instead of delete (3.87.0): a removed form section / field /
+        # schedule header field keeps its row, so shows that hold a value
+        # still show it. NULL = active.
+        f'ALTER TABLE "{app_schema}".form_sections ADD COLUMN IF NOT EXISTS retired_at TIMESTAMP DEFAULT NULL',
+        f'ALTER TABLE "{app_schema}".form_fields ADD COLUMN IF NOT EXISTS retired_at TIMESTAMP DEFAULT NULL',
+        f'ALTER TABLE "{app_schema}".schedule_meta_fields ADD COLUMN IF NOT EXISTS retired_at TIMESTAMP DEFAULT NULL',
         f"ALTER TABLE \"{app_schema}\".labor_requests ADD COLUMN IF NOT EXISTS break_start TEXT DEFAULT ''",
         f"ALTER TABLE \"{app_schema}\".labor_requests ADD COLUMN IF NOT EXISTS break_end TEXT DEFAULT ''",
         f"ALTER TABLE \"{app_schema}\".labor_requests ADD COLUMN IF NOT EXISTS break2_start TEXT DEFAULT ''",

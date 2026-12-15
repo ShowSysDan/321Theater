@@ -1063,7 +1063,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.86.1'
+APP_VERSION = '3.87.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -2937,16 +2937,24 @@ def _iso_dates_deep(v):
     return v
 
 
-def get_form_fields_for_template():
-    """Returns ordered list of sections, each with a .fields list."""
+def get_form_fields_for_template(include_retired=False):
+    """Returns ordered list of sections, each with a .fields list.
+
+    Retire, never delete (3.87.0): a removed section / field keeps its row
+    (`retired_at`). Default = the LIVE form only (new shows, pickers). With
+    include_retired=True every row comes back and each section / field
+    carries `retired` (a field in a retired section is retired too); a
+    per-show surface then filters with _adv_sections_for_show(), so a show
+    that holds a value for a retired field keeps showing it."""
     db = get_db()
     sections = db.execute(
-        'SELECT * FROM form_sections ORDER BY sort_order'
+        'SELECT * FROM form_sections ORDER BY sort_order, id'
     ).fetchall()
     fields = db.execute(
-        'SELECT * FROM form_fields ORDER BY section_id, sort_order'
+        'SELECT * FROM form_fields ORDER BY section_id, sort_order, id'
     ).fetchall()
     db.close()
+    sec_retired = {s['id']: bool(s.get('retired_at')) for s in sections}
 
     # Keys already hardcoded in the template (load-in/out section)
     _hardcoded_keys = {'load_in_date', 'load_in_time', 'load_out_date', 'load_out_time'}
@@ -2955,6 +2963,9 @@ def get_form_fields_for_template():
         fd = dict(f)
         if fd['field_key'] in _hardcoded_keys:
             continue  # skip — these are rendered by the hardcoded load-in/out section
+        fd['retired'] = bool(fd.get('retired_at')) or sec_retired.get(fd['section_id'], False)
+        if fd['retired'] and not include_retired:
+            continue
         if fd['options_json']:
             try:
                 fd['options'] = json.loads(fd['options_json'])
@@ -2978,19 +2989,175 @@ def get_form_fields_for_template():
     result = []
     for s in sections:
         sd = dict(s)
+        sd['retired'] = bool(sd.get('retired_at'))
+        if sd['retired'] and not include_retired:
+            continue
         sd['fields'] = field_map.get(s['id'], [])
         result.append(sd)
     return result
 
 
-def get_schedule_meta_fields():
-    """Returns ordered list of schedule meta field templates."""
+# Advance keys the app itself writes on every show or reads app-wide (show
+# creation, performances → show_date/time, My Shows / PM cards, company
+# rates, load-in/out). Retiring one would not hide it (every show has a
+# value) or would quietly break those features, so Settings refuses.
+_ADV_PROTECTED_KEYS = frozenset({
+    'show_name', 'show_date', 'show_time', 'venue', 'production_manager',
+    'performance_company', 'load_in_date', 'load_in_time', 'load_out_date',
+    'load_out_time'})
+# Field types that never hold a value of their own: once retired they are
+# never drawn again.
+_ADV_VALUELESS_TYPES = ('notes', 'piano_tuning')
+# What counts as "no value" when deciding whether a show still shows a
+# retired field (same set the advance PDF treats as blank, plus an empty
+# multi-select list).
+_ADV_EMPTY_VALUES = ('', '-', '—', 'none', 'false', '[]')
+_ADV_EMPTY_SQL = "LOWER(BTRIM(COALESCE(field_value, ''))) NOT IN ('', '-', '—', 'none', 'false', '[]')"
+
+
+def _ff_live_sql(a='form_fields'):
+    """SQL: form field `a` is on the LIVE form (neither it nor its section
+    is retired). Use it for anything that acts on new input (alerts, AI
+    Extract, counts of questions); lookups by key / history / reports over
+    past shows read retired rows too."""
+    return (f"{a}.retired_at IS NULL AND NOT EXISTS (SELECT 1 FROM form_sections _rs "
+            f"WHERE _rs.id = {a}.section_id AND _rs.retired_at IS NOT NULL)")
+
+
+def _adv_value_present(v):
+    return str(v if v is not None else '').strip().lower() not in _ADV_EMPTY_VALUES
+
+
+def _adv_field_has_value(f, advance_data, attach_keys=(), pdf_status=None):
+    """Does this show hold data for advance field f? (attachments for a
+    file_upload, a submission for a pdf_form, else a non-blank value)."""
+    ftype = f.get('field_type')
+    key = f['field_key']
+    if ftype in _ADV_VALUELESS_TYPES:
+        return False
+    if ftype == 'file_upload' and key in attach_keys:
+        return True
+    if ftype == 'pdf_form' and pdf_status and pdf_status.get(key):
+        return True
+    return _adv_value_present(advance_data.get(key))
+
+
+def _adv_sections_for_show(sections, advance_data, attach_keys=(), pdf_status=None):
+    """The form as one show sees it: every live section / field, plus the
+    retired ones this show holds a value for (they stay editable so the
+    value can still be corrected or cleared). `sections` must come from
+    get_form_fields_for_template(include_retired=True)."""
+    out = []
+    for s in sections:
+        keep = [f for f in s.get('fields', [])
+                if not f.get('retired')
+                or _adv_field_has_value(f, advance_data, attach_keys, pdf_status)]
+        if s.get('retired') and not keep:
+            continue
+        sd = dict(s)
+        sd['fields'] = keep
+        out.append(sd)
+    return out
+
+
+def _adv_legacy_values(sections, advance_data, contacts_by_dept=None):
+    """Stored values the current field definition can no longer show — an
+    option removed from a list, a contact who left the department or was
+    renamed, a field whose type changed. {field_key: {'value', 'items'}}:
+    the show page renders them as an extra "(no longer an option)" choice
+    or a "Saved value" note, so editing the form never hides or overwrites
+    a show's data."""
+    out = {}
+    contacts_by_dept = contacts_by_dept or {}
+    for s in sections:
+        for f in s.get('fields', []):
+            key = f['field_key']
+            raw = advance_data.get(key)
+            cur = str(raw if raw is not None else '')
+            if not cur.strip():
+                continue
+            ftype = f.get('field_type')
+            opts = []
+            for o in f.get('options') or []:
+                if isinstance(o, dict):
+                    o = o.get('value') if o.get('value') is not None else o.get('label')
+                if o is not None:
+                    opts.append(str(o))
+            if ftype == 'select' and f.get('allow_multi'):
+                try:
+                    vals = json.loads(cur)
+                    vals = vals if isinstance(vals, list) else [vals]
+                except (ValueError, TypeError):
+                    vals = [cur]
+                items = [str(v) for v in vals if v is not None and str(v) != '' and str(v) not in opts]
+                if items:
+                    out[key] = {'value': cur, 'items': items}
+            elif ftype == 'select':
+                if cur not in opts:
+                    out[key] = {'value': cur, 'items': [cur]}
+            elif ftype == 'contact_dropdown':
+                names = [c['name'] for c in contacts_by_dept.get(f.get('contact_dept'), [])]
+                if cur not in names and cur != '-':
+                    out[key] = {'value': cur, 'items': [cur]}
+            elif ftype == 'yes_no':
+                if cur not in ('-', 'Yes', 'No'):
+                    out[key] = {'value': cur, 'items': [cur]}
+            elif ftype == 'checkbox':
+                if cur not in ('true', 'false'):
+                    out[key] = {'value': cur, 'items': []}
+            elif ftype == 'date':
+                if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', cur):
+                    out[key] = {'value': cur, 'items': []}
+            elif ftype == 'time':
+                if not re.fullmatch(r'\d{2}:\d{2}(:\d{2})?', cur):
+                    out[key] = {'value': cur, 'items': []}
+            elif ftype == 'number':
+                try:
+                    float(cur)
+                except ValueError:
+                    out[key] = {'value': cur, 'items': []}
+    return out
+
+
+def get_schedule_meta_fields(include_retired=False):
+    """Returns ordered list of schedule meta field templates.
+
+    Default = live fields only. include_retired=True returns every row with
+    `retired` set; per-show surfaces filter with _sched_meta_fields_for_show
+    (a show that holds a value keeps showing the retired field). Never filter
+    _schedule_meta_allowed by retired_at: legacy shows must still be able to
+    edit / restore those values."""
     db = get_db()
     rows = db.execute(
         'SELECT * FROM schedule_meta_fields ORDER BY sort_order, id'
     ).fetchall()
     db.close()
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        d = dict(r)
+        d['retired'] = bool(d.get('retired_at'))
+        if d['retired'] and not include_retired:
+            continue
+        out.append(d)
+    return out
+
+
+def _sched_meta_fields_for_show(fields, schedule_meta, advance_data):
+    """Schedule header fields as one show sees them: live ones, plus retired
+    ones this show holds a value for (an advance mirror reads the advance
+    value, else the field's own value)."""
+    out = []
+    for f in fields:
+        if f.get('retired'):
+            v = None
+            if f.get('advance_field_key'):
+                v = (advance_data or {}).get(f['advance_field_key'])
+            if not _adv_value_present(v):
+                v = (schedule_meta or {}).get(f['field_key'])
+            if not _adv_value_present(v):
+                continue
+        out.append(f)
+    return out
 
 
 # ─── Backup Scheduler ─────────────────────────────────────────────────────────
@@ -5433,7 +5600,8 @@ def _stage_field_alerts(db, show_id, data, prev_values, actor_user_id):
               FROM form_fields
              WHERE field_key IN ({placeholders})
                AND (alert_departments IS NOT NULL OR alert_contact_ids IS NOT NULL)
-               AND field_type NOT IN ('notes', 'piano_tuning')""",
+               AND field_type NOT IN ('notes', 'piano_tuning')
+               AND {_ff_live_sql()}""",
         tuple(keys)
     ).fetchall()
     if not alert_rows:
@@ -6257,6 +6425,15 @@ _UNDO_ACTIONS = {
     'SECTION_ADD':              ('form_section', 'create'),
     'SECTION_EDIT':             ('form_section', 'update'),
     'SECTION_DELETE':           ('form_section', 'delete'),
+    # Retire / restore (3.87.0) flip retired_at back; DELETE = a purge.
+    'FIELD_RETIRE':             ('form_field', 'update'),
+    'FIELD_RESTORE':            ('form_field', 'update'),
+    'SECTION_RETIRE':           ('form_section', 'update'),
+    'SECTION_RESTORE':          ('form_section', 'update'),
+    'SCHED_FIELD_EDIT':         ('schedule_meta_field', 'update'),
+    'SCHED_FIELD_RETIRE':       ('schedule_meta_field', 'update'),
+    'SCHED_FIELD_RESTORE':      ('schedule_meta_field', 'update'),
+    'SCHED_FIELD_DELETE':       ('schedule_meta_field', 'delete'),
     'TEMPLATE_ADD':             ('schedule_template', 'create'),
     'LABOR_PRESET_ADD':         ('labor_preset', 'create'),
     'ARTS_GROUP_ADD':           ('arts_group', 'create'),
@@ -8461,7 +8638,7 @@ def show_page(show_id):
 
     db.close()
 
-    form_sections = get_form_fields_for_template()
+    form_sections = get_form_fields_for_template(include_retired=True)
     # `restricted` (Jinja) / RESTRICTED (JS) = view only: every use hides or
     # disables an editing control whose save route refuses read-only
     # accounts. is_restricted itself is always False now, so it must carry
@@ -8517,6 +8694,17 @@ def show_page(show_id):
     except Exception:
         pdf_form_status = {}
 
+    # Retired advance fields / schedule header fields (3.87.0): this show
+    # keeps showing the ones it holds data for.
+    _adv_attach_keys = {r['field_key'] for r in db2.execute(
+        "SELECT DISTINCT field_key FROM show_attachments WHERE show_id=%s "
+        "AND deleted_at IS NULL AND COALESCE(field_key, '') <> ''", (show_id,)).fetchall()}
+    form_sections = _adv_sections_for_show(form_sections, advance_data,
+                                           _adv_attach_keys, pdf_form_status)
+    adv_legacy = _adv_legacy_values(form_sections, advance_data, contacts_by_dept)
+    sched_meta_fields = _sched_meta_fields_for_show(
+        get_schedule_meta_fields(include_retired=True), schedule_meta, advance_data)
+
     db2.close()
 
     # Tentative (3.79.0) + follower schedule (3.79.0) banners, and the embed
@@ -8562,7 +8750,7 @@ def show_page(show_id):
                                                      or bool(session.get('is_content_admin'))),
                            schedule_auto_issue_days=_schedule_auto_issue_days(),
                            schedule_meta=schedule_meta,
-                           sched_meta_fields=get_schedule_meta_fields(),
+                           sched_meta_fields=sched_meta_fields,
                            sched_day_pm=sched_day_pm,
                            # PUT /labor-days refuses readonly + restricted
                            day_pm_can_edit=not (restricted or session.get('is_readonly')),
@@ -8572,6 +8760,7 @@ def show_page(show_id):
                            arts_groups=arts_groups,
                            departments=DEPARTMENTS,
                            form_sections=form_sections,
+                           adv_legacy=adv_legacy,
                            last_saved_display_name=last_saved_display_name,
                            last_saved_at=last_saved_at,
                            restricted=restricted,
@@ -8608,7 +8797,8 @@ def save_advance(show_id):
     # auto-created in the global arts_groups table on save.
     arts_group_keys = {
         r['field_key'] for r in db.execute(
-            "SELECT field_key FROM form_fields WHERE field_type='arts_group_dropdown'"
+            "SELECT field_key FROM form_fields WHERE field_type='arts_group_dropdown' "
+            "AND " + _ff_live_sql()
         ).fetchall()
     }
     if _is_tentative(db, show_id):
@@ -9237,6 +9427,8 @@ def _schedule_save_reject(data, ops):
 def _schedule_meta_allowed(db, show_id):
     """(configured Venue & Tech field keys, dates a dark flag may be set on =
     the show's schedule days) — one round of queries per save."""
+    # EVERY row, retired ones included (3.87.0): a show that still shows a
+    # retired field must be able to edit / clear / restore its value.
     fields = {r['field_key'] for r in db.execute('SELECT field_key FROM schedule_meta_fields').fetchall()}
     dark_days = {d['date_key'] for d in _build_schedule_days(db, show_id, include_orphans=True)[1]
                  if d.get('perf_date')}
@@ -11244,7 +11436,11 @@ def _build_advance_pdf(show_id, exported_by_id=None, base_url=None, preview=Fals
 
     # Fetch form sections; if fetch fails, PDF falls back to generic rendering
     try:
-        form_sections = get_form_fields_for_template()
+        # Retired sections / fields included (3.87.0): the template prints
+        # only fields with a value, so a show that holds data for a retired
+        # field keeps it on its PDF — and the HTML (export content hash) of
+        # every other show is unchanged by a retirement.
+        form_sections = get_form_fields_for_template(include_retired=True)
     except Exception as e:
         app.logger.warning(f'Could not load form_sections for PDF: {e}')
         form_sections = []
@@ -11273,10 +11469,15 @@ def _build_advance_pdf(show_id, exported_by_id=None, base_url=None, preview=Fals
     db.close()
 
     # Map section.id -> list of rentals for sections that link a category.
+    # A RETIRED section still lists gear for shows created before it was
+    # retired (their PDF stays as it was); newer shows don't get it.
+    _show_created = _as_dt(show['created_at']) if show and show.get('created_at') else None
     assets_by_section = {
         s['id']: assets_by_category.get(s.get('asset_category_id'), [])
         for s in form_sections
         if s.get('asset_category_id')
+        and (not s.get('retired') or (_show_created and s.get('retired_at')
+                                      and _show_created < _as_dt(s['retired_at'])))
     }
 
     layout = pdf_layouts.PdfLayout('advance', get_app_setting, form_sections=form_sections)
@@ -12012,7 +12213,12 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
                                run_days=run_days,
                                dark_count=dark_count,
                                schedule_meta=schedule_meta,
-                               sched_meta_fields=get_schedule_meta_fields(),
+                               # live fields + retired ones this show holds a
+                               # value for (3.87.0) — a retirement never changes
+                               # the PDF of a show that has the value.
+                               sched_meta_fields=_sched_meta_fields_for_show(
+                                   get_schedule_meta_fields(include_retired=True),
+                                   schedule_meta, advance_data),
                                advance_data=advance_data,
                                contact_map=contact_map,
                                contact_name_map=contact_name_map,
@@ -13141,9 +13347,12 @@ def toggle_show_mode(show_id):
 #     show_performances  the dialog's list (dates + times, edited by the admin)
 #     advance_data       every field except file_upload / pdf_form /
 #                        piano_tuning fields (they point at files / tunings of
-#                        the source); show_name / dates / load range rewritten;
+#                        the source) and RETIRED fields (3.87.0: a clone is a
+#                        new show, and retired fields don't follow new shows);
+#                        show_name / dates / load range rewritten;
 #                        other 'date' fields shifted by the offset.
-#     schedule_meta      all keys; dark_day:<date> keys moved to the new date
+#     schedule_meta      all keys except retired header fields (3.87.0);
+#                        dark_day:<date> keys moved to the new date
 #                        (dropped if that date is not a day of the clone).
 #     security_signin_names  the sign-in list (names only).
 #     show_labor_billable_items  the per-show billable extras selection.
@@ -13389,8 +13598,13 @@ def clone_show(show_id):
                 perf_map[sid] = pid
 
         # Advance fields.
-        types = {r['field_key']: r['field_type'] for r in db.execute(
-            'SELECT field_key, field_type FROM form_fields').fetchall()}
+        _ff = db.execute(
+            'SELECT field_key, field_type, NOT (' + _ff_live_sql() + ') AS retired '
+            'FROM form_fields').fetchall()
+        types = {r['field_key']: r['field_type'] for r in _ff}
+        retired_keys = {r['field_key'] for r in _ff if r['retired']}
+        retired_meta = {r['field_key'] for r in db.execute(
+            'SELECT field_key FROM schedule_meta_fields WHERE retired_at IS NOT NULL').fetchall()}
         rewrite = {'show_name': name,
                    'load_in_date': load_in.isoformat() if load_in else '',
                    'load_out_date': load_out.isoformat() if load_out else ''}
@@ -13398,7 +13612,8 @@ def clone_show(show_id):
         for r in db.execute('SELECT field_key, field_value FROM advance_data WHERE show_id=%s',
                             (show_id,)).fetchall():
             k, v = r['field_key'], r['field_value']
-            if types.get(k) in _CLONE_ADV_SKIP_TYPES or k in ('show_date', 'show_time'):
+            if types.get(k) in _CLONE_ADV_SKIP_TYPES or k in ('show_date', 'show_time') \
+                    or k in retired_keys:
                 continue
             if types.get(k) == 'date' and _as_date(v) and len(str(v).strip()) == 10:
                 v = (_as_date(v) + offset).isoformat()
@@ -13415,6 +13630,8 @@ def clone_show(show_id):
         for r in db.execute('SELECT field_key, field_value FROM schedule_meta WHERE show_id=%s',
                             (show_id,)).fetchall():
             k = r['field_key']
+            if k in retired_meta:
+                continue
             if k.startswith(DARK_DAY_PREFIX):
                 nd = move(k[len(DARK_DAY_PREFIX):])
                 if new_days is None:
@@ -13760,9 +13977,12 @@ def _advance_field_catalog():
     """Ordered [(field_key, label)] for the advance EAV fields, from the form
     definition."""
     out = []
-    for sec in get_form_fields_for_template():
+    # Retired fields included (3.87.0): a merge must still show and keep a
+    # value either show holds for one (the caller skips keys both lack).
+    for sec in get_form_fields_for_template(include_retired=True):
         for f in sec.get('fields', []):
-            out.append((f['field_key'], f.get('label') or f['field_key']))
+            lbl = f.get('label') or f['field_key']
+            out.append((f['field_key'], lbl + (' (retired)' if f.get('retired') else '')))
     return out
 
 
@@ -14684,6 +14904,25 @@ def audit_undo(log_id):
             if before_undo is None:
                 return _refuse(409, f'{label} no longer exists — nothing to undo')
             in_use = _undo_blocking_refs(db, table, entity_id)
+            # Form definitions have no FK from the values (advance_data /
+            # schedule_meta are keyed by field_key), so check by hand
+            # (3.87.0): never hard-delete a field shows hold data for, nor a
+            # section that still holds fields (the FK cascades).
+            if table == 'form_fields':
+                _n = _adv_key_data_counts(db, [before_undo['field_key']]).get(
+                    before_undo['field_key'], 0)
+                if _n:
+                    in_use = list(in_use or []) + [('advance values', _n)]
+            elif table == 'schedule_meta_fields':
+                _n = _sched_key_data_counts(db, [before_undo['field_key']]).get(
+                    before_undo['field_key'], 0)
+                if _n:
+                    in_use = list(in_use or []) + [('schedule values', _n)]
+            elif table == 'form_sections':
+                _n = db.execute('SELECT COUNT(*) AS n FROM form_fields WHERE section_id=%s',
+                                (entity_id,)).fetchone()['n']
+                if _n:
+                    in_use = list(in_use or []) + [('form_fields', _n)]
             if in_use:
                 used = ', '.join(f'{n} in {t}' for t, n in in_use)
                 return _refuse(409, f"Can't undo: {label} is in use ({used}). Deleting it "
@@ -14700,6 +14939,10 @@ def audit_undo(log_id):
             # Only restore columns that exist in both before_json and the
             # current row (a snapshot never includes BYTEA file columns).
             cols = [c for c in before.keys() if c in before_undo and c != 'id']
+            # Undoing an EDIT never retires / un-retires (3.87.0): only the
+            # RETIRE / RESTORE entries move retired_at.
+            if not row['action'].endswith(('_RETIRE', '_RESTORE')):
+                cols = [c for c in cols if c != 'retired_at']
             if not cols:
                 return _refuse(400, 'No matching columns to restore')
             set_clause = ', '.join(f'"{c}" = %s' for c in cols)
@@ -14809,6 +15052,9 @@ def settings():
     _can_manage_crew = _is_ca or session.get('is_scheduler', False) or session.get('is_labor_scheduler', False)
     form_sections = get_form_fields_for_template() if _is_ca else []
     sched_meta_fields = get_schedule_meta_fields() if _is_ca else []
+    retired_form, retired_sched = ({'sections': [], 'fields': []}, [])
+    if _is_ca:
+        retired_form, retired_sched = _retired_definitions()
 
     db3 = get_db()
     sched_templates = [dict(t) for t in db3.execute(
@@ -14946,6 +15192,8 @@ def settings():
                            asset_categories=asset_categories,
                            arts_groups=arts_groups,
                            sched_meta_fields=sched_meta_fields,
+                           retired_form=retired_form,
+                           retired_sched=retired_sched,
                            syslog_settings=safe_settings,
                            db_settings=db_settings if _is_admin else {},
                            ai_settings=ai_settings,
@@ -15532,8 +15780,13 @@ def add_form_field():
     options_json = json.dumps(options) if options else None
 
     db = get_db()
+    _sec = db.execute('SELECT retired_at FROM form_sections WHERE id=%s',
+                      (section_id,)).fetchone() if str(section_id).isdigit() else None
+    if not _sec or _sec['retired_at']:
+        db.close()
+        return jsonify({'success': False, 'error': 'Pick a section that is on the form.'}), 400
     if data.get('field_type') == 'piano_tuning' and db.execute(
-            "SELECT 1 FROM form_fields WHERE field_type='piano_tuning'").fetchone():
+            "SELECT 1 FROM form_fields WHERE field_type='piano_tuning' AND " + _ff_live_sql()).fetchone():
         db.close()
         return jsonify({'success': False, 'error': 'The form already has a Piano Tuning field — '
                         'move that one instead (only one panel can show).'}), 400
@@ -15582,7 +15835,9 @@ def add_form_field():
         syslog_logger.info(f"FIELD_ADD key={field_key} by={session.get('username')}")
         return jsonify({'success': True, 'id': fid})
     except DBIntegrityError:
-        return jsonify({'success': False, 'error': f'field_key "{field_key}" already exists.'}), 400
+        return jsonify({'success': False, 'error': f'field_key "{field_key}" already exists '
+                        f'(a retired field keeps its key — restore it from Retired fields '
+                        f'instead).'}), 400
     finally:
         db.close()
 
@@ -15595,11 +15850,23 @@ def edit_form_field(fid):
     options_json = json.dumps(options) if options else None
     db = get_db()
     if data.get('field_type') == 'piano_tuning' and db.execute(
-            "SELECT 1 FROM form_fields WHERE field_type='piano_tuning' AND id <> %s", (fid,)).fetchone():
+            "SELECT 1 FROM form_fields WHERE field_type='piano_tuning' AND id <> %s AND "
+            + _ff_live_sql(), (fid,)).fetchone():
         db.close()
         return jsonify({'success': False, 'error': 'The form already has a Piano Tuning field — '
                         'only one panel can show.'}), 400
     before = _snapshot_row(db, 'form_fields', fid)
+    if not before:
+        db.close()
+        return jsonify({'success': False, 'error': 'Field not found.'}), 404
+    # A live field can't be moved into a retired / missing section (it would
+    # vanish from new shows); a retired field's own section is fine.
+    _sid = data.get('section_id')
+    _sec = db.execute('SELECT retired_at FROM form_sections WHERE id=%s',
+                      (_sid,)).fetchone() if str(_sid or '').isdigit() else None
+    if not _sec or (_sec['retired_at'] and str(_sid) != str(before.get('section_id'))):
+        db.close()
+        return jsonify({'success': False, 'error': 'Pick a section that is on the form.'}), 400
     alert_depts = data.get('alert_departments') or []
     alert_contacts = data.get('alert_contact_ids') or []
     alert_depts_json    = json.dumps(alert_depts)    if alert_depts    else None
@@ -15652,14 +15919,283 @@ def edit_form_field(fid):
     return jsonify({'success': True})
 
 
+# ─── Retire, never delete (3.87.0) ────────────────────────────────────────────
+# Removing an advance field / form section / schedule header field RETIRES it
+# (retired_at): new shows don't get it, but a show that holds a value keeps
+# showing it (page + PDF) — no data is ever hidden by a form edit. The row
+# keeps its key for good (UNIQUE), so a new field can never adopt old shows'
+# values. "Delete permanently" exists only for a retired item no show holds
+# data for. Restore puts it back where it was.
+
+def _adv_key_data_counts(db, keys):
+    """{field_key: number of shows holding data} — a non-blank advance value,
+    a live attachment under the key, or a PDF-form submission."""
+    keys = [k for k in keys if k]
+    if not keys:
+        return {}
+    out = {}
+    for r in db.execute(f"""
+        SELECT field_key, COUNT(DISTINCT show_id) AS n FROM (
+            SELECT show_id, field_key FROM advance_data
+             WHERE field_key = ANY(%s) AND {_ADV_EMPTY_SQL}
+            UNION ALL
+            SELECT show_id, field_key FROM show_attachments
+             WHERE field_key = ANY(%s) AND deleted_at IS NULL
+            UNION ALL
+            SELECT show_id, field_key FROM pdf_submissions WHERE field_key = ANY(%s)
+        ) x GROUP BY field_key""", (keys, keys, keys)).fetchall():
+        out[r['field_key']] = r['n']
+    return out
+
+
+def _sched_key_data_counts(db, keys):
+    """{schedule header field_key: number of shows holding a value}."""
+    keys = [k for k in keys if k]
+    if not keys:
+        return {}
+    return {r['field_key']: r['n'] for r in db.execute(f"""
+        SELECT field_key, COUNT(DISTINCT show_id) AS n FROM schedule_meta
+         WHERE field_key = ANY(%s) AND {_ADV_EMPTY_SQL}
+         GROUP BY field_key""", (keys,)).fetchall()}
+
+
+def _retired_definitions():
+    """Settings → Form Fields' Retired lists: (form {sections, fields},
+    schedule fields), each field with the number of shows holding data."""
+    all_secs = get_form_fields_for_template(include_retired=True)
+    sections, fields = [], []
+    for sct in all_secs:
+        if sct['retired']:
+            sections.append({'id': sct['id'], 'label': sct['label'], 'icon': sct.get('icon') or '',
+                             'retired_at': sct.get('retired_at'),
+                             'n_fields': len(sct.get('fields') or [])})
+        for f in sct.get('fields') or []:
+            if f.get('retired'):
+                fields.append({'id': f['id'], 'label': f['label'], 'field_key': f['field_key'],
+                               'field_type': f['field_type'], 'section_label': sct['label'],
+                               'section_retired': bool(sct['retired']),
+                               'field_retired': bool(f.get('retired_at'))})
+    sched = [dict(f) for f in get_schedule_meta_fields(include_retired=True) if f['retired']]
+    db = get_db()
+    try:
+        counts = _adv_key_data_counts(db, [f['field_key'] for f in fields])
+        scounts = _sched_key_data_counts(db, [f['field_key'] for f in sched])
+        orphans = _orphan_values(db)
+    finally:
+        db.close()
+    for f in fields:
+        f['shows'] = counts.get(f['field_key'], 0)
+    for f in sched:
+        f['shows'] = scounts.get(f['field_key'], 0)
+    return {'sections': sections, 'fields': fields, 'orphans': orphans['advance']}, \
+        {'fields': sched, 'orphans': orphans['schedule']}
+
+
+_ORPHAN_KEY_RE = re.compile(r'^[a-z0-9_]{1,100}$')
+_RECOVERED_SECTION_KEY = 'recovered_fields'
+
+
+def _orphan_values(db):
+    """Values shows still hold under a key that has NO definition row —
+    left by fields hard-deleted before 3.87.0. {'advance': [{key, shows}],
+    'schedule': [...]}. System keys the app writes itself are left out."""
+    adv = [{'key': r['field_key'], 'shows': r['n']} for r in db.execute(f"""
+        SELECT field_key, COUNT(DISTINCT show_id) AS n FROM advance_data a
+         WHERE {_ADV_EMPTY_SQL}
+           AND NOT EXISTS (SELECT 1 FROM form_fields f WHERE f.field_key = a.field_key)
+           AND field_key <> ALL(%s)
+         GROUP BY field_key ORDER BY field_key LIMIT 200""",
+        (sorted(_ADV_PROTECTED_KEYS),)).fetchall() if _ORPHAN_KEY_RE.match(r['field_key'] or '')]
+    sched = [{'key': r['field_key'], 'shows': r['n']} for r in db.execute(f"""
+        SELECT field_key, COUNT(DISTINCT show_id) AS n FROM schedule_meta m
+         WHERE {_ADV_EMPTY_SQL}
+           AND NOT EXISTS (SELECT 1 FROM schedule_meta_fields f WHERE f.field_key = m.field_key)
+           AND field_key <> 'security_email' AND field_key NOT LIKE %s
+         GROUP BY field_key ORDER BY field_key LIMIT 200""",
+        (DARK_DAY_PREFIX + '%',)).fetchall() if _ORPHAN_KEY_RE.match(r['field_key'] or '')]
+    return {'advance': adv, 'schedule': sched}
+
+
+def _recovered_label(key):
+    return key.replace('_', ' ').strip().title() or key
+
+
+@app.route('/settings/form-fields/recover', methods=['POST'])
+@content_admin_required
+def recover_form_field():
+    """Give orphaned advance values (their field was deleted before 3.87.0)
+    a definition again: a RETIRED text field in the retired "Recovered
+    fields" section, so the shows that hold them show them again. Restore /
+    edit it afterwards like any field."""
+    key = str((_json_obj().get('field_key') or '')).strip()
+    if not _ORPHAN_KEY_RE.match(key) or key in _ADV_PROTECTED_KEYS:
+        return jsonify({'success': False, 'error': 'Not a recoverable key.'}), 400
+    db = get_db()
+    try:
+        db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('form_field_recover',))
+        if db.execute('SELECT 1 FROM form_fields WHERE field_key=%s', (key,)).fetchone():
+            return jsonify({'success': False, 'error': 'That key already has a field.'}), 409
+        long_text = db.execute(
+            "SELECT 1 FROM advance_data WHERE field_key=%s AND (field_value LIKE %s "
+            "OR LENGTH(field_value) > 120) LIMIT 1", (key, '%\n%')).fetchone()
+        sec = db.execute('SELECT id FROM form_sections WHERE section_key=%s',
+                         (_RECOVERED_SECTION_KEY,)).fetchone()
+        if sec:
+            sid = sec['id']
+        else:
+            mo = db.execute('SELECT MAX(sort_order) AS m FROM form_sections').fetchone()['m'] or 0
+            sid = db.execute(
+                "INSERT INTO form_sections (section_key, label, sort_order, icon, retired_at) "
+                "VALUES (%s, 'Recovered fields', %s, '◈', NOW()) RETURNING id",
+                (_RECOVERED_SECTION_KEY, mo + 10)).fetchone()['id']
+        mo = db.execute('SELECT MAX(sort_order) AS m FROM form_fields WHERE section_id=%s',
+                        (sid,)).fetchone()['m'] or 0
+        fid = db.execute(
+            "INSERT INTO form_fields (section_id, field_key, label, field_type, sort_order, "
+            "width_hint, retired_at) VALUES (%s, %s, %s, %s, %s, 'full', NOW()) RETURNING id",
+            (sid, key, _recovered_label(key), 'textarea' if long_text else 'text',
+             mo + 10)).fetchone()['id']
+        log_audit(db, 'FIELD_RECOVER', 'form_field', fid, detail=key,
+                  after=_snapshot_row(db, 'form_fields', fid))
+        db.commit()
+    finally:
+        db.close()
+    syslog_logger.info(f"FIELD_RECOVER id={fid} by={session.get('username')}")
+    return jsonify({'success': True, 'id': fid})
+
+
+@app.route('/settings/schedule-meta-fields/recover', methods=['POST'])
+@content_admin_required
+def recover_sched_meta_field():
+    """Orphaned schedule header values → a RETIRED schedule field again."""
+    key = str((_json_obj().get('field_key') or '')).strip()
+    if not _ORPHAN_KEY_RE.match(key) or key == 'security_email':
+        return jsonify({'success': False, 'error': 'Not a recoverable key.'}), 400
+    db = get_db()
+    try:
+        db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('sched_field_recover',))
+        if db.execute('SELECT 1 FROM schedule_meta_fields WHERE field_key=%s', (key,)).fetchone():
+            return jsonify({'success': False, 'error': 'That key already has a field.'}), 409
+        long_text = db.execute(
+            "SELECT 1 FROM schedule_meta WHERE field_key=%s AND (field_value LIKE %s "
+            "OR LENGTH(field_value) > 120) LIMIT 1", (key, '%\n%')).fetchone()
+        mo = db.execute('SELECT MAX(sort_order) AS m FROM schedule_meta_fields').fetchone()['m'] or 0
+        fid = db.execute(
+            "INSERT INTO schedule_meta_fields (field_key, label, field_type, sort_order, "
+            "width_hint, retired_at) VALUES (%s, %s, %s, %s, %s, NOW()) RETURNING id",
+            (key, _recovered_label(key), 'textarea' if long_text else 'text', mo + 10,
+             'full' if long_text else 'half')).fetchone()['id']
+        log_audit(db, 'SCHED_FIELD_RECOVER', 'schedule_meta_field', fid, detail=key,
+                  after=_snapshot_row(db, 'schedule_meta_fields', fid))
+        db.commit()
+    finally:
+        db.close()
+    syslog_logger.info(f"SCHED_FIELD_RECOVER id={fid} by={session.get('username')}")
+    return jsonify({'success': True, 'id': fid})
+
+
+def _adv_retire_refusal(db, keys):
+    """Why these advance keys can't be retired, or None."""
+    prot = sorted(k for k in keys if k in _ADV_PROTECTED_KEYS)
+    if prot:
+        return (f"{', '.join(prot)} can't be removed — the app itself uses "
+                f"{'it' if len(prot) == 1 else 'them'} (show name / dates / venue, "
+                f"My Shows and PM cards, company rates). Edit the label instead.")
+    mirrors = db.execute(
+        'SELECT label FROM schedule_meta_fields WHERE advance_field_key = ANY(%s) '
+        'AND retired_at IS NULL ORDER BY sort_order, id', (list(keys),)).fetchall()
+    if mirrors:
+        return ('The production schedule header shows this field ('
+                + ', '.join(m['label'] for m in mirrors)
+                + '). Unlink or remove that schedule field first.')
+    return None
+
+
 @app.route('/settings/form-fields/<int:fid>/delete', methods=['POST'])
 @content_admin_required
 def delete_form_field(fid):
+    """Remove a field from the form = RETIRE it (3.87.0). Shows that hold a
+    value keep it; new shows don't get it. Restore brings it back."""
     db = get_db()
-    before = _snapshot_row(db, 'form_fields', fid)
-    log_audit(db, 'FIELD_DELETE', 'form_field', fid, before=before)
-    db.execute('DELETE FROM form_fields WHERE id=%s', (fid,))
-    db.commit(); db.close()
+    try:
+        before = _snapshot_row(db, 'form_fields', fid)
+        if not before:
+            return jsonify({'success': False, 'error': 'Field not found.'}), 404
+        if before.get('retired_at'):
+            return jsonify({'success': True, 'retired': True})
+        why = _adv_retire_refusal(db, [before['field_key']])
+        if why:
+            return jsonify({'success': False, 'error': why}), 409
+        db.execute('UPDATE form_fields SET retired_at = NOW() WHERE id=%s AND retired_at IS NULL',
+                   (fid,))
+        # A retired field stops alerting: drop anything still waiting to go out.
+        db.execute('DELETE FROM field_alert_state WHERE field_key=%s', (before['field_key'],))
+        after = _snapshot_row(db, 'form_fields', fid)
+        n = _adv_key_data_counts(db, [before['field_key']]).get(before['field_key'], 0)
+        log_audit(db, 'FIELD_RETIRE', 'form_field', fid,
+                  detail=f"{before.get('label') or before['field_key']} (kept on {n} show(s))",
+                  before=before, after=after)
+        db.commit()
+    finally:
+        db.close()
+    syslog_logger.info(f"FIELD_RETIRE id={fid} shows_with_data={n} by={session.get('username')}")
+    return jsonify({'success': True, 'retired': True, 'shows_with_data': n})
+
+
+@app.route('/settings/form-fields/<int:fid>/restore', methods=['POST'])
+@content_admin_required
+def restore_form_field(fid):
+    db = get_db()
+    try:
+        before = _snapshot_row(db, 'form_fields', fid)
+        if not before:
+            return jsonify({'success': False, 'error': 'Field not found.'}), 404
+        sec = db.execute('SELECT label, retired_at FROM form_sections WHERE id=%s',
+                         (before['section_id'],)).fetchone()
+        if sec and sec['retired_at']:
+            return jsonify({'success': False, 'error': f"Its section \"{sec['label']}\" is "
+                            f"retired — restore the section first."}), 409
+        if before.get('field_type') == 'piano_tuning' and db.execute(
+                "SELECT 1 FROM form_fields WHERE field_type='piano_tuning' AND id <> %s AND "
+                + _ff_live_sql(), (fid,)).fetchone():
+            return jsonify({'success': False, 'error': 'The form already has a Piano Tuning '
+                            'field — only one panel can show.'}), 409
+        db.execute('UPDATE form_fields SET retired_at = NULL WHERE id=%s', (fid,))
+        after = _snapshot_row(db, 'form_fields', fid)
+        log_audit(db, 'FIELD_RESTORE', 'form_field', fid,
+                  detail=before.get('label') or before['field_key'], before=before, after=after)
+        db.commit()
+    finally:
+        db.close()
+    syslog_logger.info(f"FIELD_RESTORE id={fid} by={session.get('username')}")
+    return jsonify({'success': True})
+
+
+@app.route('/settings/form-fields/<int:fid>/purge', methods=['POST'])
+@content_admin_required
+def purge_form_field(fid):
+    """Delete a RETIRED field for good — only while no show holds data for
+    it (nothing to lose). Its key is free again afterwards."""
+    db = get_db()
+    try:
+        before = _snapshot_row(db, 'form_fields', fid)
+        if not before:
+            return jsonify({'success': False, 'error': 'Field not found.'}), 404
+        if not before.get('retired_at'):
+            return jsonify({'success': False, 'error': 'Remove (retire) the field first.'}), 409
+        key = before['field_key']
+        db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('form_field_purge:' + key,))
+        n = _adv_key_data_counts(db, [key]).get(key, 0)
+        if n:
+            return jsonify({'success': False, 'shows_with_data': n,
+                            'error': f'{n} show(s) still hold a value for this field — it '
+                                     f'stays (retired) so their data keeps showing.'}), 409
+        log_audit(db, 'FIELD_DELETE', 'form_field', fid, before=before,
+                  detail=before.get('label') or key)
+        db.execute('DELETE FROM form_fields WHERE id=%s', (fid,))
+        db.commit()
+    finally:
+        db.close()
     syslog_logger.info(f"FIELD_DELETE id={fid} by={session.get('username')}")
     return jsonify({'success': True})
 
@@ -15895,16 +16431,20 @@ def rename_pdf_template(tid):
 def delete_pdf_template(tid):
     db = get_db()
     # Refuse if any form_fields still reference this template.
+    # Retired fields count too (3.87.0): shows that filled the form still
+    # need its template to open / print it.
     refs = db.execute(
-        'SELECT field_key FROM form_fields WHERE pdf_template_id=%s', (tid,)
+        'SELECT field_key, retired_at FROM form_fields WHERE pdf_template_id=%s', (tid,)
     ).fetchall()
     if refs:
         db.close()
         return jsonify({
             'success': False,
             'error': 'In use by form fields: '
-                     + ', '.join(r['field_key'] for r in refs)
-                     + '. Re-point or delete those fields first.'
+                     + ', '.join(r['field_key'] + (' (retired)' if r['retired_at'] else '')
+                                 for r in refs)
+                     + '. Re-point those fields first. A retired field keeps its template '
+                       'so shows that filled the form can still open it.'
         }), 400
     before = _snapshot_row(db, 'pdf_templates', tid)
     if before and before.get('s3_key'):
@@ -16408,11 +16948,91 @@ def edit_form_section(sid):
 @app.route('/settings/form-sections/<int:sid>/delete', methods=['POST'])
 @content_admin_required
 def delete_form_section(sid):
+    """Remove a section = RETIRE it (3.87.0). Never a DELETE: that cascaded
+    every field in it away. Its fields stay as they are (restoring the
+    section brings back the ones that were live); a show that holds a value
+    for any of them keeps showing the section."""
     db = get_db()
-    before = _snapshot_row(db, 'form_sections', sid)
-    log_audit(db, 'SECTION_DELETE', 'form_section', sid, before=before)
-    db.execute('DELETE FROM form_sections WHERE id=%s', (sid,))
-    db.commit(); db.close()
+    try:
+        before = _snapshot_row(db, 'form_sections', sid)
+        if not before:
+            return jsonify({'success': False, 'error': 'Section not found.'}), 404
+        if before.get('retired_at'):
+            return jsonify({'success': True, 'retired': True})
+        live_keys = [r['field_key'] for r in db.execute(
+            'SELECT field_key FROM form_fields WHERE section_id=%s AND retired_at IS NULL',
+            (sid,)).fetchall()]
+        why = _adv_retire_refusal(db, live_keys)
+        if why:
+            return jsonify({'success': False, 'error': 'This section holds a field that must '
+                            'stay on the form — move it to another section first. ' + why}), 409
+        db.execute('UPDATE form_sections SET retired_at = NOW() WHERE id=%s AND retired_at IS NULL',
+                   (sid,))
+        if live_keys:
+            db.execute('DELETE FROM field_alert_state WHERE field_key = ANY(%s)', (live_keys,))
+        after = _snapshot_row(db, 'form_sections', sid)
+        log_audit(db, 'SECTION_RETIRE', 'form_section', sid,
+                  detail=before.get('label') or before.get('section_key'),
+                  before=before, after=after)
+        db.commit()
+    finally:
+        db.close()
+    syslog_logger.info(f"SECTION_RETIRE id={sid} by={session.get('username')}")
+    return jsonify({'success': True, 'retired': True})
+
+
+@app.route('/settings/form-sections/<int:sid>/restore', methods=['POST'])
+@content_admin_required
+def restore_form_section(sid):
+    db = get_db()
+    try:
+        before = _snapshot_row(db, 'form_sections', sid)
+        if not before:
+            return jsonify({'success': False, 'error': 'Section not found.'}), 404
+        # Two live Piano Tuning fields can't coexist (one panel).
+        if db.execute("""SELECT 1 FROM form_fields f
+                          WHERE f.section_id = %s AND f.field_type = 'piano_tuning'
+                            AND f.retired_at IS NULL""", (sid,)).fetchone() and db.execute(
+                "SELECT 1 FROM form_fields WHERE field_type='piano_tuning' AND section_id <> %s "
+                "AND " + _ff_live_sql(), (sid,)).fetchone():
+            return jsonify({'success': False, 'error': 'This section holds a Piano Tuning field '
+                            'and the form already has one — remove one of them first.'}), 409
+        db.execute('UPDATE form_sections SET retired_at = NULL WHERE id=%s', (sid,))
+        after = _snapshot_row(db, 'form_sections', sid)
+        log_audit(db, 'SECTION_RESTORE', 'form_section', sid,
+                  detail=before.get('label') or before.get('section_key'),
+                  before=before, after=after)
+        db.commit()
+    finally:
+        db.close()
+    syslog_logger.info(f"SECTION_RESTORE id={sid} by={session.get('username')}")
+    return jsonify({'success': True})
+
+
+@app.route('/settings/form-sections/<int:sid>/purge', methods=['POST'])
+@content_admin_required
+def purge_form_section(sid):
+    """Delete a RETIRED, EMPTY section for good. A section that still holds
+    fields is refused (the FK would cascade them away)."""
+    db = get_db()
+    try:
+        before = _snapshot_row(db, 'form_sections', sid)
+        if not before:
+            return jsonify({'success': False, 'error': 'Section not found.'}), 404
+        if not before.get('retired_at'):
+            return jsonify({'success': False, 'error': 'Remove (retire) the section first.'}), 409
+        n = db.execute('SELECT COUNT(*) AS n FROM form_fields WHERE section_id=%s',
+                       (sid,)).fetchone()['n']
+        if n:
+            return jsonify({'success': False, 'error': f'The section still holds {n} field(s). '
+                            'Delete those permanently first (possible only for fields no show '
+                            'has a value for).'}), 409
+        log_audit(db, 'SECTION_DELETE', 'form_section', sid, before=before,
+                  detail=before.get('label') or before.get('section_key'))
+        db.execute('DELETE FROM form_sections WHERE id=%s', (sid,))
+        db.commit()
+    finally:
+        db.close()
     syslog_logger.info(f"SECTION_DELETE id={sid} by={session.get('username')}")
     return jsonify({'success': True})
 
@@ -16442,11 +17062,23 @@ PDF_DESIGNER_ENABLED_TYPES = {'advance', 'postnotes', 'asset_invoice', 'post_sho
 
 def _resolve_advance_form_sections():
     """Helper: returns form_sections (or [] on failure) for advance catalog."""
+    # Retired sections / fields stay in the catalog (3.87.0), labelled: the
+    # advance PDF still prints them for shows that hold a value, so a layout
+    # saved now must keep their order / hide / label settings.
     try:
-        return get_form_fields_for_template()
+        secs = get_form_fields_for_template(include_retired=True)
     except Exception as e:
         app.logger.warning(f'pdf_designer: form_sections fetch failed: {e}')
         return []
+    out = []
+    for sct in secs:
+        sd = dict(sct, label=(sct.get('label') or sct.get('section_key') or '')
+                  + (' (retired)' if sct.get('retired') else ''))
+        sd['fields'] = [dict(f, label=(f.get('label') or f['field_key'])
+                             + (' (retired)' if f.get('retired') else ''))
+                        for f in sct.get('fields', [])]
+        out.append(sd)
+    return out
 
 
 def _pdf_designer_catalog(pdf_type):
@@ -16710,7 +17342,8 @@ def add_sched_meta_field():
         db.commit()
         return jsonify({'success': True, 'id': fid})
     except DBIntegrityError:
-        return jsonify({'success': False, 'error': f'field_key "{field_key}" already exists.'}), 400
+        return jsonify({'success': False, 'error': f'field_key "{field_key}" already exists '
+                        f'(a retired field keeps its key — restore it instead).'}), 400
     finally:
         db.close()
 
@@ -16719,7 +17352,13 @@ def add_sched_meta_field():
 @content_admin_required
 def edit_sched_meta_field(fid):
     data = request.get_json(force=True) or {}
+    if not str(data.get('label') or '').strip():
+        return jsonify({'success': False, 'error': 'Label required.'}), 400
     db = get_db()
+    before = _snapshot_row(db, 'schedule_meta_fields', fid)
+    if not before:
+        db.close()
+        return jsonify({'success': False, 'error': 'Field not found.'}), 404
     db.execute("""
         UPDATE schedule_meta_fields
         SET label=%s, field_type=%s, advance_field_key=%s, width_hint=%s, show_in_contacts=%s
@@ -16730,6 +17369,9 @@ def edit_sched_meta_field(fid):
           data.get('width_hint', 'half'),
           1 if data.get('show_in_contacts') else 0,
           fid))
+    after = _snapshot_row(db, 'schedule_meta_fields', fid)
+    log_audit(db, 'SCHED_FIELD_EDIT', 'schedule_meta_field', fid,
+              detail=data.get('label', ''), before=before, after=after)
     db.commit(); db.close()
     return jsonify({'success': True})
 
@@ -16737,9 +17379,75 @@ def edit_sched_meta_field(fid):
 @app.route('/settings/schedule-meta-fields/<int:fid>/delete', methods=['POST'])
 @content_admin_required
 def delete_sched_meta_field(fid):
+    """Remove a schedule header field = RETIRE it (3.87.0): shows that hold
+    a value keep showing it (page + schedule PDF); new shows don't get it.
+    Its key stays writable (_schedule_meta_allowed reads every row)."""
     db = get_db()
-    db.execute('DELETE FROM schedule_meta_fields WHERE id=%s', (fid,))
-    db.commit(); db.close()
+    try:
+        before = _snapshot_row(db, 'schedule_meta_fields', fid)
+        if not before:
+            return jsonify({'success': False, 'error': 'Field not found.'}), 404
+        if before.get('retired_at'):
+            return jsonify({'success': True, 'retired': True})
+        db.execute('UPDATE schedule_meta_fields SET retired_at = NOW() '
+                   'WHERE id=%s AND retired_at IS NULL', (fid,))
+        after = _snapshot_row(db, 'schedule_meta_fields', fid)
+        n = _sched_key_data_counts(db, [before['field_key']]).get(before['field_key'], 0)
+        log_audit(db, 'SCHED_FIELD_RETIRE', 'schedule_meta_field', fid,
+                  detail=f"{before.get('label') or before['field_key']} (kept on {n} show(s))",
+                  before=before, after=after)
+        db.commit()
+    finally:
+        db.close()
+    syslog_logger.info(f"SCHED_FIELD_RETIRE id={fid} shows_with_data={n} by={session.get('username')}")
+    return jsonify({'success': True, 'retired': True, 'shows_with_data': n})
+
+
+@app.route('/settings/schedule-meta-fields/<int:fid>/restore', methods=['POST'])
+@content_admin_required
+def restore_sched_meta_field(fid):
+    db = get_db()
+    try:
+        before = _snapshot_row(db, 'schedule_meta_fields', fid)
+        if not before:
+            return jsonify({'success': False, 'error': 'Field not found.'}), 404
+        db.execute('UPDATE schedule_meta_fields SET retired_at = NULL WHERE id=%s', (fid,))
+        after = _snapshot_row(db, 'schedule_meta_fields', fid)
+        log_audit(db, 'SCHED_FIELD_RESTORE', 'schedule_meta_field', fid,
+                  detail=before.get('label') or before['field_key'], before=before, after=after)
+        db.commit()
+    finally:
+        db.close()
+    syslog_logger.info(f"SCHED_FIELD_RESTORE id={fid} by={session.get('username')}")
+    return jsonify({'success': True})
+
+
+@app.route('/settings/schedule-meta-fields/<int:fid>/purge', methods=['POST'])
+@content_admin_required
+def purge_sched_meta_field(fid):
+    """Delete a RETIRED schedule header field for good — only while no show
+    holds a value for it."""
+    db = get_db()
+    try:
+        before = _snapshot_row(db, 'schedule_meta_fields', fid)
+        if not before:
+            return jsonify({'success': False, 'error': 'Field not found.'}), 404
+        if not before.get('retired_at'):
+            return jsonify({'success': False, 'error': 'Remove (retire) the field first.'}), 409
+        key = before['field_key']
+        db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('sched_field_purge:' + key,))
+        n = _sched_key_data_counts(db, [key]).get(key, 0)
+        if n:
+            return jsonify({'success': False, 'shows_with_data': n,
+                            'error': f'{n} show(s) still hold a value for this field — it '
+                                     f'stays (retired) so their data keeps showing.'}), 409
+        log_audit(db, 'SCHED_FIELD_DELETE', 'schedule_meta_field', fid, before=before,
+                  detail=before.get('label') or key)
+        db.execute('DELETE FROM schedule_meta_fields WHERE id=%s', (fid,))
+        db.commit()
+    finally:
+        db.close()
+    syslog_logger.info(f"SCHED_FIELD_DELETE id={fid} by={session.get('username')}")
     return jsonify({'success': True})
 
 
@@ -17519,7 +18227,9 @@ def _get_distinct_venues(db):
         try:
             opts = json.loads(ff['options_json'])
             for o in opts:
-                v = (o or '').strip()
+                if isinstance(o, dict):       # {"value": …, "show_when": …} options
+                    o = o.get('value') or o.get('label')
+                v = str(o or '').strip()
                 if v and v != '—' and v != '-':
                     venues.add(v)
         except Exception:
@@ -18267,16 +18977,23 @@ def check_field_key():
     if not key:
         return jsonify({'available': False, 'conflict': None})
     db = get_db()
+    # A retired field keeps its key for good (3.87.0): reusing it would
+    # attach every old show's value to the new field.
     if exclude_id:
         row = db.execute(
-            'SELECT id, label FROM form_fields WHERE field_key=%s AND id!=%s', (key, exclude_id)
+            'SELECT id, label, retired_at FROM form_fields WHERE field_key=%s AND id!=%s',
+            (key, exclude_id)
         ).fetchone()
     else:
         row = db.execute(
-            'SELECT id, label FROM form_fields WHERE field_key=%s', (key,)
+            'SELECT id, label, retired_at FROM form_fields WHERE field_key=%s', (key,)
         ).fetchone()
     db.close()
     if row:
+        if row['retired_at']:
+            return jsonify({'available': False, 'retired': True, 'id': row['id'],
+                            'conflict': f"{row['label']} (retired — restore it from Retired "
+                                        f"fields instead)"})
         return jsonify({'available': False, 'conflict': row['label']})
     return jsonify({'available': True})
 
@@ -19451,7 +20168,10 @@ def _ai_extract_impl(show_id):
     # Load form fields with ai_hint
     db = get_db()
     field_rows = db.execute(
-        'SELECT field_key, label, ai_hint FROM form_fields WHERE ai_hint IS NOT NULL AND ai_hint != \'\''
+        # Live fields only (3.87.0): Extract must never fill a retired field —
+        # the value would bring it back on that show.
+        "SELECT field_key, label, ai_hint FROM form_fields WHERE ai_hint IS NOT NULL "
+        "AND ai_hint != '' AND " + _ff_live_sql()
     ).fetchall()
     db.close()
 
@@ -31259,11 +31979,15 @@ def _readiness_same(a, b):
 
 
 def _readiness_fields(db):
-    """The advance form's fields in form order (shared by every show)."""
+    """The advance form's fields in form order (shared by every show).
+    Retired fields come along flagged (3.87.0): readiness keeps them `known`
+    but never counts them as questions."""
     return [{'key': r['field_key'], 'label': r['label'], 'type': r['field_type'] or 'text',
-             'allow_multi': r['allow_multi'], 'notes': bool(r['is_notes_field'])}
+             'allow_multi': r['allow_multi'], 'notes': bool(r['is_notes_field']),
+             'retired': bool(r['retired'])}
             for r in db.execute("""
-                SELECT f.field_key, f.label, f.field_type, f.allow_multi, f.is_notes_field
+                SELECT f.field_key, f.label, f.field_type, f.allow_multi, f.is_notes_field,
+                       (f.retired_at IS NOT NULL OR s.retired_at IS NOT NULL) AS retired
                   FROM form_fields f JOIN form_sections s ON s.id = f.section_id
                  ORDER BY s.sort_order, s.id, f.sort_order, f.id""").fetchall()]
 
@@ -33792,8 +34516,9 @@ def reports_page():
                  "ORDER BY d DESC NULLS LAST, id DESC LIMIT 3000").fetchall()]
     adv_sections = []           # [(section label, [{key, label}])] in form order
     for r in _report_adv_fields(db):
-        if not adv_sections or adv_sections[-1][0] != r['section']:
-            adv_sections.append((r['section'], []))
+        _sec = 'Retired fields' if r['retired'] else r['section']
+        if not adv_sections or adv_sections[-1][0] != _sec:
+            adv_sections.append((_sec, []))
         adv_sections[-1][1].append({'key': r['field_key'], 'label': r['label'] or r['field_key']})
     db.close()
     return render_template('reports.html', venues=venues, companies=companies,
@@ -34499,13 +35224,18 @@ _RPT_ADV_SKIP_TYPES = ('notes', 'piano_tuning', 'pdf_form', 'file_upload')
 
 def _report_adv_fields(db):
     """Reportable advance fields in form order, with their section label."""
-    return db.execute("""
+    # Retired fields are listed too (3.87.0) — reports cover past shows and a
+    # saved report may name one — after the live form, labelled "(retired)".
+    return [dict(r, label=(r['label'] + ' (retired)') if r['retired'] else r['label'])
+            for r in db.execute("""
         SELECT f.field_key, f.label, f.field_type, f.allow_multi, f.options_json,
-               s.label AS section
+               s.label AS section,
+               (f.retired_at IS NOT NULL OR s.retired_at IS NOT NULL) AS retired
         FROM form_fields f JOIN form_sections s ON s.id = f.section_id
         WHERE f.field_type <> ALL(%s)
-        ORDER BY s.sort_order, s.id, f.sort_order, f.id""",
-        (list(_RPT_ADV_SKIP_TYPES),)).fetchall()
+        ORDER BY (f.retired_at IS NOT NULL OR s.retired_at IS NOT NULL),
+                 s.sort_order, s.id, f.sort_order, f.id""",
+        (list(_RPT_ADV_SKIP_TYPES),)).fetchall()]
 
 
 def _report_adv_values(ftype, allow_multi, raw):
@@ -34588,6 +35318,10 @@ def report_advance_field():
                      'value': ', '.join(vals),
                      'updated': _ts_out(r['updated_at']) if r and vals else None})
     rows.sort(key=lambda x: (x['date'] or '', x['name'] or ''))
+    # Answers shows still hold that are no longer options on the form
+    # (3.87.0): still listed, so they can be filtered on.
+    if options and f['field_type'] not in ('yes_no', 'checkbox'):
+        options += sorted(v for v in counts if v not in options and v != 'N/A')
     return jsonify({
         'field': {'key': f['field_key'], 'label': f['label'], 'type': f['field_type'],
                   'section': f['section'], 'multi': bool(f['allow_multi']), 'options': options},
@@ -36486,8 +37220,10 @@ def _pm_show_progress(db, show_ids):
          ORDER BY fh.show_id, fh.id DESC""", (ids,)).fetchall():
         out[r['show_id']]['schedule'].update(last_at=_ts_out(r['at']), last_by=r['who'])
     skip = list(_RPT_ADV_SKIP_TYPES)
-    total = db.execute('SELECT COUNT(*) AS n FROM form_fields WHERE field_type <> ALL(%s)',
-                       (skip,)).fetchone()['n']
+    # Questions on the LIVE form only (3.87.0): a retired field neither
+    # counts as a question nor as an answer.
+    total = db.execute('SELECT COUNT(*) AS n FROM form_fields WHERE field_type <> ALL(%s) AND '
+                       + _ff_live_sql(), (skip,)).fetchone()['n']
     for sid in ids:
         out[sid]['advance']['total'] = total
     for r in db.execute("""
@@ -36495,6 +37231,7 @@ def _pm_show_progress(db, show_ids):
           JOIN form_fields ff ON ff.field_key = ad.field_key
          WHERE ad.show_id = ANY(%s) AND ff.field_type <> ALL(%s)
            AND TRIM(COALESCE(ad.field_value, '')) NOT IN ('', '-', '[]', 'false')
+           AND """ + _ff_live_sql('ff') + """
          GROUP BY ad.show_id""", (ids, skip)).fetchall():
         out[r['show_id']]['advance']['answered'] = r['n']
     return out

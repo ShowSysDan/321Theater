@@ -362,6 +362,82 @@
           </div>
         </div>
         {% endfor %}
+
+        {# Retired (removed) sections + fields (3.87.0): kept for the shows that
+           hold a value. Not draggable, no .field-row / data-section-id (the
+           reorder code must never pick them up). #}
+        {% set _rf = retired_form if retired_form is defined else {'sections': [], 'fields': [], 'orphans': []} %}
+        {% if _rf.sections or _rf.fields or _rf.orphans %}
+        <details class="retired-list" id="retired-form-list">
+          <summary>Retired fields ({{ _rf.fields|length }}{% if _rf.sections %} · {{ _rf.sections|length }} section{{ '' if _rf.sections|length == 1 else 's' }}{% endif %})</summary>
+          <p class="text-dim" style="font-size:12px;margin:6px 0 0">Removed from the form: new shows don't get them. A show that already has a value keeps showing it (page and PDF), so nothing is lost. <strong>Restore</strong> puts it back where it was. <strong>Delete permanently</strong> is only possible when no show has a value.</p>
+          {% if _rf.sections %}
+          <table class="field-editor-table">
+            <thead><tr><th>SECTION</th><th style="width:110px">FIELDS IN IT</th><th style="width:140px">REMOVED</th>{% if not readonly_view %}<th style="width:220px">ACTIONS</th>{% endif %}</tr></thead>
+            <tbody>
+              {% for sct in _rf.sections %}
+              <tr>
+                <td>{{ sct.icon }} {{ sct.label }}</td>
+                <td class="text-dim">{{ sct.n_fields }}</td>
+                <td class="text-dim" style="font-size:11px">{{ sct.retired_at | string | truncate(16, True, '') }}</td>
+                {% if not readonly_view %}
+                <td><div class="action-btns">
+                  <button class="btn btn-xs btn-ghost" onclick="restoreSection({{ sct.id }})">Restore</button>
+                  <button class="btn btn-xs btn-danger-ghost" onclick="purgeSection({{ sct.id }})"
+                          {% if sct.n_fields %}disabled title="Still holds fields — delete those permanently first"{% endif %}>Delete permanently</button>
+                </div></td>
+                {% endif %}
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+          {% endif %}
+          {% if _rf.fields %}
+          <table class="field-editor-table">
+            <thead><tr><th>LABEL</th><th style="width:170px">FIELD KEY</th><th style="width:110px">TYPE</th><th>SECTION</th><th style="width:110px">SHOWS WITH DATA</th>{% if not readonly_view %}<th style="width:220px">ACTIONS</th>{% endif %}</tr></thead>
+            <tbody>
+              {% for rf in _rf.fields %}
+              <tr>
+                <td>{{ rf.label }}</td>
+                <td><code style="font-size:11px;font-family:var(--font-mono)">{{ rf.field_key }}</code></td>
+                <td><span class="field-type-badge">{{ rf.field_type }}</span></td>
+                <td class="text-dim" style="font-size:11px">{{ rf.section_label }}{% if rf.section_retired %} <em>(retired section)</em>{% endif %}</td>
+                <td class="text-dim">{{ rf.shows }}</td>
+                {% if not readonly_view %}
+                <td><div class="action-btns">
+                  {% if rf.section_retired %}
+                  <button class="btn btn-xs btn-ghost" disabled title="Restore its section first">Restore</button>
+                  {% elif rf.field_retired %}
+                  <button class="btn btn-xs btn-ghost" onclick="restoreField({{ rf.id }})">Restore</button>
+                  {% endif %}
+                  <button class="btn btn-xs btn-danger-ghost" onclick="purgeField({{ rf.id }})"
+                          {% if rf.shows or not rf.field_retired %}disabled title="{% if rf.shows %}{{ rf.shows }} show(s) still have a value — it stays so their data keeps showing{% else %}Remove the field itself first{% endif %}"{% endif %}>Delete permanently</button>
+                </div></td>
+                {% endif %}
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+          {% endif %}
+          {% if _rf.orphans %}
+          <p class="text-dim" style="font-size:12px;margin:12px 0 0"><strong>Values with no field.</strong> These were left behind by fields deleted before 3.87.0. The shows still hold the values, but nothing shows them. <strong>Recover</strong> recreates the field as a retired field in “Recovered fields”, so those shows show the value again. You can then restore or edit it like any other field.</p>
+          <table class="field-editor-table">
+            <thead><tr><th>FIELD KEY</th><th style="width:110px">SHOWS WITH DATA</th>{% if not readonly_view %}<th style="width:220px">ACTIONS</th>{% endif %}</tr></thead>
+            <tbody>
+              {% for o in _rf.orphans %}
+              <tr>
+                <td><code style="font-size:11px;font-family:var(--font-mono)">{{ o.key }}</code></td>
+                <td class="text-dim">{{ o.shows }}</td>
+                {% if not readonly_view %}
+                <td><button class="btn btn-xs btn-ghost" data-key="{{ o.key }}" onclick="recoverField(this.dataset.key, 'form')">Recover</button></td>
+                {% endif %}
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+          {% endif %}
+        </details>
+        {% endif %}
       </div>
     </div>
   </div>{# end ftab-advance #}
@@ -411,6 +487,43 @@
             {% endfor %}
           </tbody>
         </table>
+        {% set _rsx = retired_sched if retired_sched is defined else {'fields': [], 'orphans': []} %}
+        {% set _rs = _rsx.fields %}
+        {% if _rs or _rsx.orphans %}
+        <details class="retired-list" id="retired-sched-list" style="padding:0 14px 12px">
+          <summary>Retired schedule fields ({{ _rs|length }}{% if _rsx.orphans %} · {{ _rsx.orphans|length }} with no field{% endif %})</summary>
+          <p class="text-dim" style="font-size:12px;margin:6px 0 0">Removed from the schedule: new shows don't get them. A show that already has a value keeps showing it (page and schedule PDF).</p>
+          <table class="field-editor-table">
+            <thead><tr><th>LABEL</th><th style="width:170px">FIELD KEY</th><th style="width:110px">SHOWS WITH DATA</th>{% if not readonly_view %}<th style="width:220px">ACTIONS</th>{% endif %}</tr></thead>
+            <tbody>
+              {% for f in _rs %}
+              <tr>
+                <td>{{ f.label }}</td>
+                <td><code style="font-size:11px;font-family:var(--font-mono)">{{ f.field_key }}</code></td>
+                <td class="text-dim">{{ f.shows }}</td>
+                {% if not readonly_view %}
+                <td><div class="action-btns">
+                  <button class="btn btn-xs btn-ghost" onclick="restoreSchedField({{ f.id }})">Restore</button>
+                  <button class="btn btn-xs btn-danger-ghost" onclick="purgeSchedField({{ f.id }})"
+                          {% if f.shows %}disabled title="{{ f.shows }} show(s) still have a value — it stays so their data keeps showing"{% endif %}>Delete permanently</button>
+                </div></td>
+                {% endif %}
+              </tr>
+              {% endfor %}
+              {% for o in _rsx.orphans %}
+              <tr>
+                <td class="text-dim"><em>No field</em> (deleted before 3.87.0)</td>
+                <td><code style="font-size:11px;font-family:var(--font-mono)">{{ o.key }}</code></td>
+                <td class="text-dim">{{ o.shows }}</td>
+                {% if not readonly_view %}
+                <td><button class="btn btn-xs btn-ghost" data-key="{{ o.key }}" onclick="recoverField(this.dataset.key, 'schedule')" title="Recreate it as a retired field, so the shows that hold a value show it again">Recover</button></td>
+                {% endif %}
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </details>
+        {% endif %}
       </div>
     </div>
   </div>{# end ftab-schedule #}
@@ -5179,6 +5292,8 @@ if (window.READONLY_VIEW) {
   ['editContact', 'deleteContact',
    'openSectionModal', 'deleteSection', 'openFieldModal', 'deleteField',
    'openSchedFieldModal', 'deleteSchedField', 'addSchedTmplRow', 'saveSchedTemplate',
+   'restoreField', 'restoreSection', 'restoreSchedField', 'purgeField', 'purgeSection',
+   'purgeSchedField', 'recoverField',
    'deleteSchedTemplate',
    'openArtsGroupAdd', 'saveArtsGroupModal', 'deleteArtsGroup', 'agShowExtraContacts',
    'agAddExtraContact', '_agDeleteExtraContact',

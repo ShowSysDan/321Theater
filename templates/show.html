@@ -45,6 +45,15 @@
    a Markup string, which then fails equality checks against unescaped
    option values like "Judson's Live". #}
 {% set cur = advance_data.get(field.field_key, '') %}
+{% if cur is none %}{% set cur = '' %}{% endif %}
+{# Retire-not-delete (3.87.0): a retired field is only here because this show
+   holds a value for it. `_legacy` = the stored value the current definition
+   can no longer show (option removed, contact gone, type changed): it gets
+   an extra "(no longer an option)" choice or a "Saved value" note so the
+   value is never hidden or overwritten by a form edit. #}
+{% set _legacy = (adv_legacy | default({})).get(field.field_key) %}
+{% set _rtag %}{% if field.retired %} <span class="adv-retired-tag" title="This field was removed from the form. It still shows here because this show has a value; clear it and it disappears.">Retired</span>{% endif %}{% endset %}
+{% set _lnote %}{% if _legacy and not _legacy['items'] %}<p class="adv-legacy-note">Saved value: <span>{{ _legacy['value'] }}</span> <em>(the field's type changed — this value is kept)</em></p>{% endif %}{% endset %}
 
 {% if field.field_type == 'notes' %}
   {# 'notes' field type: read-only instructional block. Renders text + auto-linked
@@ -108,12 +117,13 @@
   <label class="checkbox-label adv-field-wrapper" style="grid-column:{{ span }}" {% if field.conditional_show_when %}data-show-when="{{ field.conditional_show_when }}"{% endif %}>
     <input type="checkbox" class="adv-checkbox adv-field" data-key="{{ field.field_key }}"
            {% if cur == 'true' %}checked{% endif %} {% if restricted %}disabled{% endif %}>
-    {{ field.label }}
+    {{ field.label }}{{ _rtag }}
   </label>
+  {% if _lnote|trim %}<div style="grid-column:{{ span }}">{{ _lnote }}</div>{% endif %}
 
 {% elif field.is_notes_field %}
   <div class="notes-section" style="grid-column:span 12">
-    <button type="button" class="notes-toggle" onclick="toggleNotes(this)">▸ {{ field.label }}</button>
+    <button type="button" class="notes-toggle" onclick="toggleNotes(this)">▸ {{ field.label }}{{ _rtag }}</button>
     <div class="notes-body hidden">
       <textarea class="field-input field-textarea adv-field" data-key="{{ field.field_key }}"
                 rows="3" placeholder="{{ field.placeholder }}" {% if restricted %}disabled{% endif %}>{{ cur }}</textarea>
@@ -128,7 +138,7 @@
 
   <div class="field-group{% if not field.conditional_show_when %} adv-field-wrapper{% endif %}"
        {% if not field.conditional_show_when %}style="grid-column:{{ span }}"{% endif %}>
-    <label class="field-label">{{ field.label }}</label>
+    <label class="field-label">{{ field.label }}{{ _rtag }}</label>
 
     {% if field.field_type == 'yes_no' and field.display_as == 'toggle' %}
       {% set sv = cur if cur and cur != '' else '-' %}
@@ -140,12 +150,14 @@
           <span class="yn-label yn-label-yes">YES</span>
         </div>
       </div>
+      {% if _legacy %}<p class="adv-legacy-note">Saved value: <span>{{ _legacy['value'] }}</span> <em>(no longer an option — kept)</em></p>{% endif %}
 
     {% elif field.field_type == 'yes_no' %}
       <select class="field-input adv-field" data-key="{{ field.field_key }}" {% if restricted %}disabled{% endif %}>
         <option value="-" {% if cur in ['-',''] %}selected{% endif %}>—</option>
         <option value="Yes" {% if cur == 'Yes' %}selected{% endif %}>Yes</option>
         <option value="No" {% if cur == 'No' %}selected{% endif %}>No</option>
+        {% if _legacy %}<option value="{{ cur }}" selected class="adv-legacy-opt">{{ cur }} (no longer an option)</option>{% endif %}
       </select>
 
     {% elif field.field_type == 'select' and field.allow_multi %}
@@ -163,6 +175,11 @@
             <input type="checkbox" value="{{ _opt_val }}" {% if restricted %}disabled{% endif %}>{{ _opt_val }}
           </label>
           {% endfor %}
+          {% for _li in (_legacy['items'] if _legacy else []) %}
+          <label class="multi-check-item multi-check-legacy" title="No longer an option on the form — kept on this show; untick to remove it">
+            <input type="checkbox" value="{{ _li }}" {% if restricted %}disabled{% endif %}>{{ _li }} <em class="adv-legacy-em">(no longer an option)</em>
+          </label>
+          {% endfor %}
         </div>
       </div>
 
@@ -178,6 +195,7 @@
           <option value="{{ opt }}" {% if cur == opt %}selected{% endif %}>{{ opt }}</option>
           {% endif %}
         {% endfor %}
+        {% if _legacy %}<option value="{{ cur }}" selected class="adv-legacy-opt">{{ cur }} (no longer an option)</option>{% endif %}
       </select>
 
     {% elif field.field_type == 'contact_dropdown' %}
@@ -187,6 +205,7 @@
         {% for c in contacts_by_dept.get(field.contact_dept, []) %}
         <option value="{{ c.name }}" {% if cur == c.name %}selected{% endif %}>{{ c.name }}{% if c.title %} · {{ c.title }}{% endif %}</option>
         {% endfor %}
+        {% if _legacy %}<option value="{{ cur }}" selected class="adv-legacy-opt">{{ cur }} (no longer listed)</option>{% endif %}
       </select>
 
     {% elif field.field_type == 'arts_group_dropdown' %}
@@ -247,6 +266,7 @@
              value="{{ cur }}"
              placeholder="{{ field.placeholder }}"
              {% if restricted %}{{ 'readonly' if field.field_type == 'text' else 'disabled' }}{% endif %}>
+      {{ _lnote }}
     {% endif %}
   </div>
 
@@ -917,10 +937,10 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
         {% for f in _smf_tech %}
         <div class="field-group" {% if f.width_hint == 'full' %}style="grid-column:1 / -1"{% endif %}>
-          <label class="field-label">{{ f.label }}</label>
+          <label class="field-label">{{ f.label }}{% if f.retired %} <span class="adv-retired-tag" title="This field was removed from the schedule template. It still shows here because this show has a value; clear it and it disappears.">Retired</span>{% endif %}</label>
           {% if f.advance_field_key %}
             <div class="field-input sched-adv-mirror" data-adv-key="{{ f.advance_field_key }}" style="background:var(--bg-hover);color:var(--text-muted);cursor:default">
-              {{ adv(f.advance_field_key) | multi or '—' }}
+              {{ adv(f.advance_field_key) | multi or meta(f.field_key) or '—' }}
             </div>
             <p class="field-hint" style="font-size:10px;color:var(--text-muted);margin-top:3px">From Advance Sheet</p>
           {% elif f.field_type == 'textarea' %}
@@ -1148,10 +1168,10 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
       <div class="form-row cols-2">
         {% for f in _smf_contacts %}
         <div class="field-group" {% if f.width_hint == 'full' %}style="grid-column:1 / -1"{% endif %}>
-          <label class="field-label">{{ f.label }}</label>
+          <label class="field-label">{{ f.label }}{% if f.retired %} <span class="adv-retired-tag" title="This field was removed from the schedule template. It still shows here because this show has a value; clear it and it disappears.">Retired</span>{% endif %}</label>
           {% if f.advance_field_key %}
             <div class="field-input sched-adv-mirror" data-adv-key="{{ f.advance_field_key }}" style="background:var(--bg-hover);color:var(--text-muted);cursor:default">
-              {{ adv(f.advance_field_key) | multi or '—' }}
+              {{ adv(f.advance_field_key) | multi or meta(f.field_key) or '—' }}
             </div>
             <p class="field-hint" style="font-size:10px;color:var(--text-muted);margin-top:3px">From Advance Sheet</p>
           {% elif f.field_type == 'textarea' %}
