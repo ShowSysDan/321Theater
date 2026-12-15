@@ -81,7 +81,7 @@
   .num { text-align: right; white-space: nowrap; }
   .nowrap { white-space: nowrap; }
   .issue-line { display: block; }
-  table.shows-t { table-layout: fixed; } td.c-venue { font-size: 95%; } td.c-how, td.c-iss { word-wrap: break-word; }
+  table.shows-t { table-layout: fixed; } table.shows-t td, table.shows-t th { padding-left: 5px; padding-right: 5px; } table.shows-t td.num { padding-right: 8px; } td.c-venue { font-size: 95%; } td.c-how, td.c-iss { word-wrap: break-word; }
   .unsettled { color: #a05a00; font-style: italic; }
   table.uns-t { width: auto; font-size: inherit; } table.uns-t td { border: 0; padding: 0 6px 1px 0; }
   table.uns-t td.c { text-align: right; font-weight: 700; color: {{ C1 }}; } table.uns-t td.v { font-weight: 700; white-space: nowrap; color: #333; }
@@ -212,7 +212,7 @@
   {# Fixed layout (3.86.0): the fact columns get set widths; How it went and
      Issues share the rest equally, whichever optional columns print. #}
   <table class="shows-t">
-    <colgroup><col style="width:15%"><col style="width:10%"><col style="width:10%"><col style="width:4.5%">{% if show_money %}<col style="width:11%">{% endif %}{% if show_guest %}<col style="width:5.5%">{% endif %}{% if show_sound %}<col style="width:9%">{% endif %}<col><col></colgroup>
+    <colgroup><col style="width:14%"><col style="width:11%"><col style="width:8%"><col style="width:4.5%">{% if show_money %}<col style="width:12%">{% endif %}{% if show_guest %}<col style="width:5.5%">{% endif %}{% if show_sound %}<col style="width:12%">{% endif %}<col><col></colgroup>
     <thead><tr>
       <th>Show</th><th>Venue</th><th>Dates</th><th class="num">Perfs</th>
       {% if show_money %}<th class="num">Billed</th>{% endif %}

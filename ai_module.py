@@ -3005,6 +3005,16 @@ def _weekly_pdf_view(run_id, slug=None):
 
 # ── PDF ───────────────────────────────────────────────────────────────────────
 
+def _short_dates(text, end):
+    """A row's date range without the report's own year (3.86.0: the header
+    already gives the week, and ", 2026" made the Dates column wrap to three
+    lines). Another year stays, so a run into January still says so."""
+    d = _d['as_date'](end) if end else None
+    if not text or not d:
+        return text or ''
+    return re.sub(r',\s*%d(?!\d)' % d.year, '', str(text))
+
+
 def _pdf_context(res, show_assets=False):
     as_date = _d['as_date']
     facts, shows, week = res.get('facts') or {}, res.get('shows') or {}, res.get('week') or {}
@@ -3072,7 +3082,8 @@ def _pdf_context(res, show_assets=False):
             elif lab is None and not f.get('settled'):
                 unsettled_part = True
         rows.append({'billed': money(billed), 'billed_parts': parts, 'labor_unsettled': unsettled_part,
-                     'name': f.get('name', ''), 'venue': f.get('venue', ''), 'dates': f.get('dates', ''),
+                     'name': f.get('name', ''), 'venue': f.get('venue', ''),
+                     'dates': _short_dates(f.get('dates', ''), res.get('end')),
                      'perfs': len(f.get('perfs') or []), 'pm': f.get('pm', ''),
                      'settled': f.get('settled'),
                      'labor': (f"${float(f['labor_total']):,.2f}" if f.get('labor_total') is not None
