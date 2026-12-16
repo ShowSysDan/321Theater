@@ -2471,10 +2471,12 @@ The app uses **two schemas** within one database:
 
 | Schema | Default Name | Contents | Purpose |
 |--------|-------------|----------|---------|
-| **Shared** | `shared` | `users`, `app_settings`, `password_reset_tokens`, `user_pending_registration`, `site_messages`, `site_message_dismissals`, `app_sessions` | User/auth + session data — designed to be shared across multiple apps |
+| **Shared** | `shared` | `users`, `app_settings`, `password_reset_tokens`, `user_pending_registration`, `site_messages`, `site_message_dismissals`, `site_message_views`, `app_sessions` | User/auth + session data — designed to be shared across multiple apps |
 | **App** | `theater321` | Shows, schedules, contacts, forms, assets, labor, exports, comments, active_sessions, audit_log, and all other theater-specific tables | App-specific data |
 
 This separation means another app can connect to the same PostgreSQL database and share the user/auth system without touching theater data. With the shared `app_sessions` table, logging in to either app authenticates the user in both — see **[SHARED_SESSIONS.md](SHARED_SESSIONS.md)** for the porting guide for the companion app.
+
+Every table and column, and what each one is for, is documented in **[DB_SCHEMA.md](DB_SCHEMA.md)** (kept in step with `init_db.py`; `python3 tools/check_schema_doc.py` lists anything missing).
 
 #### Setup
 
