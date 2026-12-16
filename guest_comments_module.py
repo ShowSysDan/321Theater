@@ -960,18 +960,25 @@ def _read_upload():
     return raw, name, None
 
 
-def _existing_keys(db, response_ids):
-    """The (response_id, field_key) pairs already stored, so the preview can
-    say how much of the file is last week's overlap. Probed in chunks: a
-    weekly export is small, but the parser allows 50 000 responses."""
+def _keys_in(db, table, response_ids):
+    """The (response_id, field_key) pairs of `response_ids` present in
+    `table` (guest_comments or guest_comment_discards), probed in chunks."""
+    assert table in ('guest_comments', 'guest_comment_discards')
     out = set()
     ids = sorted({r for r in response_ids if r})
     for i in range(0, len(ids), _EXISTS_CHUNK):
-        for r in db.execute('SELECT response_id, field_key FROM guest_comments '
+        for r in db.execute(f'SELECT response_id, field_key FROM {table} '
                             'WHERE response_id = ANY(%s)',
                             (ids[i:i + _EXISTS_CHUNK],)).fetchall():
             out.add((r['response_id'], r['field_key']))
     return out
+
+
+def _existing_keys(db, response_ids):
+    """The (response_id, field_key) pairs already stored, so the preview can
+    say how much of the file is last week's overlap. Probed in chunks: a
+    weekly export is small, but the parser allows 50 000 responses."""
+    return _keys_in(db, 'guest_comments', response_ids)
 
 
 def _prepare(db, parsed):
@@ -1038,17 +1045,26 @@ def _prepare(db, parsed):
 
 # ─── Routes: import ───────────────────────────────────────────────────────────
 
+def _read_and_parse():
+    """The uploaded CSV, parsed: (parsed, filename, None), or (None, None,
+    400 response) when there is no readable file or nothing parses."""
+    raw, filename, err = _read_upload()
+    if err:
+        return None, None, (jsonify({'success': False, 'error': err}), 400)
+    parsed = guest_survey.parse_csv(raw)
+    if not parsed['ok']:
+        return None, None, (jsonify({'success': False, 'problems': parsed['problems'],
+                                     'error': (parsed['problems'] or
+                                               ['Nothing could be read from that file.'])[0]}), 400)
+    return parsed, filename, None
+
+
 def _preview_view():
     """"Check file": parse the upload, say what it holds and what would be
     stored. Writes nothing — not even an import row."""
-    raw, filename, err = _read_upload()
+    parsed, filename, err = _read_and_parse()
     if err:
-        return jsonify({'success': False, 'error': err}), 400
-    parsed = guest_survey.parse_csv(raw)
-    if not parsed['ok']:
-        return jsonify({'success': False, 'problems': parsed['problems'],
-                        'error': (parsed['problems'] or
-                                  ['Nothing could be read from that file.'])[0]}), 400
+        return err
     db = _d['get_db']()
     try:
         prep = _prepare(db, parsed)
@@ -1101,14 +1117,9 @@ def _import_view():
     refused = _readonly_refusal()
     if refused:
         return refused
-    raw, filename, err = _read_upload()
+    parsed, filename, err = _read_and_parse()
     if err:
-        return jsonify({'success': False, 'error': err}), 400
-    parsed = guest_survey.parse_csv(raw)
-    if not parsed['ok']:
-        return jsonify({'success': False, 'problems': parsed['problems'],
-                        'error': (parsed['problems'] or
-                                  ['Nothing could be read from that file.'])[0]}), 400
+        return err
     db = _d['get_db']()
     try:
         prep = _prepare(db, parsed)
@@ -1309,6 +1320,7 @@ def _browse_where(src):
 
 _BROWSE_FROM = 'FROM guest_comments gc LEFT JOIN shows s ON s.id = gc.show_id'
 _GC_TECH_SQL = _TECH_SQL.replace('ai_technical', 'gc.ai_technical').replace('is_technical', 'gc.is_technical')
+_GC_COLS = ', '.join('gc.' + c.strip() for c in _COLS.split(','))
 # The EXACT set a filter matches, as one value: Browse hands it out, and
 # delete-matching deletes only when the same filters still give the same set
 # — a count alone could not tell two equal-sized sets apart.
@@ -1324,7 +1336,7 @@ def _browse_view():
     offset = _int(request.args.get('offset')) or 0
     if not 0 <= offset <= MAX_BROWSE_OFFSET:
         return jsonify({'success': False, 'error': 'Bad page.'}), 400
-    cols = ', '.join('gc.' + c.strip() for c in _COLS.split(','))
+    cols = _GC_COLS
     db = _d['get_db']()
     try:
         head = db.execute(f'SELECT COUNT(*) AS n, {_SET_SIG} AS sig {_BROWSE_FROM} WHERE {where}',
@@ -1476,7 +1488,7 @@ def _export_view():
             kargs += [win[0], win[1]]
             dconds.append('x.ai_technical IS NOT NULL AND x.ai_at BETWEEN %s AND %s')
             dargs += [win[0], win[1]]
-        cols = ', '.join('gc.' + c.strip() for c in _COLS.split(','))
+        cols = _GC_COLS
         kept = [] if result == 'discarded' else db.execute(
             f'SELECT {cols}, gc.import_id, gc.ai_model, gc.ai_at, gi.filename AS import_file, '
             f's.name AS show_name {_BROWSE_FROM} '
@@ -1536,6 +1548,22 @@ def _export_view():
                              'Cache-Control': 'no-store'})
 
 
+def _ids_from(data):
+    """{ids: [...]} of a hide / delete / AI-clear call → (sorted unique ids,
+    None), or (None, 400 response)."""
+    which = (jsonify({'success': False, 'error': 'Which comments?'}), 400)
+    raw = data.get('ids')
+    if not isinstance(raw, list) or not raw:
+        return None, which
+    if len(raw) > MAX_IDS:
+        return None, (jsonify({'success': False,
+                               'error': f'At most {MAX_IDS} comments at a time.'}), 400)
+    ids = sorted({i for i in (_int(x) for x in raw) if i is not None})
+    if not ids:
+        return None, which
+    return ids, None
+
+
 def _delete_view():
     """Delete comments for good: {ids: [...]} (≤ MAX_IDS). Unlike Hide there
     is no way back — the next import of the same week would bring an
@@ -1544,14 +1572,9 @@ def _delete_view():
     refused = _readonly_refusal()
     if refused:
         return refused
-    raw = _body().get('ids')
-    if not isinstance(raw, list) or not raw:
-        return jsonify({'success': False, 'error': 'Which comments?'}), 400
-    if len(raw) > MAX_IDS:
-        return jsonify({'success': False, 'error': f'At most {MAX_IDS} comments at a time.'}), 400
-    ids = sorted({i for i in (_int(x) for x in raw) if i is not None})
-    if not ids:
-        return jsonify({'success': False, 'error': 'Which comments?'}), 400
+    ids, err = _ids_from(_body())
+    if err:
+        return err
     db = _d['get_db']()
     try:
         n = len(db.execute('DELETE FROM guest_comments WHERE id = ANY(%s) RETURNING id',
@@ -1684,15 +1707,9 @@ def _hide_view():
     if refused:
         return refused
     data = _body()
-    raw = data.get('ids')
-    if not isinstance(raw, list) or not raw:
-        return jsonify({'success': False, 'error': 'Which comments?'}), 400
-    if len(raw) > MAX_IDS:
-        return jsonify({'success': False,
-                        'error': f'At most {MAX_IDS} comments at a time.'}), 400
-    ids = sorted({i for i in (_int(x) for x in raw) if i is not None})
-    if not ids:
-        return jsonify({'success': False, 'error': 'Which comments?'}), 400
+    ids, err = _ids_from(data)
+    if err:
+        return err
     hidden = 1 if data.get('hidden', True) in (True, 1, '1', 'true', 'on') else 0
     db = _d['get_db']()
     try:
@@ -1807,13 +1824,7 @@ def _ai_will_review():
 def _discarded_keys(db, response_ids):
     """The (response_id, field_key) pairs discarded before, so an import
     does not store them again."""
-    out = set()
-    ids = sorted({r for r in response_ids if r})
-    for i in range(0, len(ids), _EXISTS_CHUNK):
-        for r in db.execute('SELECT response_id, field_key FROM guest_comment_discards '
-                            'WHERE response_id = ANY(%s)', (ids[i:i + _EXISTS_CHUNK],)).fetchall():
-            out.add((r['response_id'], r['field_key']))
-    return out
+    return _keys_in(db, 'guest_comment_discards', response_ids)
 
 
 def refile(db):
@@ -1908,15 +1919,9 @@ def _ai_clear_view():
     want_all = data.get('all') in (True, 1, '1', 'true', 'on')
     ids = None
     if not want_all:
-        raw = data.get('ids')
-        if not isinstance(raw, list) or not raw:
-            return jsonify({'success': False, 'error': 'Which comments?'}), 400
-        if len(raw) > MAX_IDS:
-            return jsonify({'success': False,
-                            'error': f'At most {MAX_IDS} comments at a time.'}), 400
-        ids = [i for i in (_int(x) for x in raw) if i is not None]
-        if not ids:
-            return jsonify({'success': False, 'error': 'Which comments?'}), 400
+        ids, err = _ids_from(data)
+        if err:
+            return err
     db = _d['get_db']()
     try:
         res = clear_ai(db, ids)
