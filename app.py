@@ -13042,6 +13042,9 @@ def viewer_shows_calendar():
         return jsonify({'error': 'Forbidden.'}), 403
     date_from = request.args.get('from', '')
     date_to   = request.args.get('to', '')
+    err = _shows_calendar_range_error(date_from, date_to)
+    if err:
+        return jsonify({'error': err}), 400
     accessible = viewer_accessible_shows(session['user_id'])
     db = get_db()
     days = _build_shows_calendar_days(db, accessible, date_from, date_to)
@@ -33611,20 +33614,12 @@ def maintenance_notice_delete(notice_id):
 # pg_advisory_xact_lock(hashtext('ai_sessions')), so concurrent claims can't
 # overshoot ai_max_sessions. Long jobs keep their slot alive via heartbeat_at.
 
-def _get_ai_slot_limit():
-    return ai_module.slot_limit()
-
-
-def _count_active_ai_sessions():
-    return ai_module.count_active()
-
-
 @app.route('/api/ai/slots')
 @login_required
 def ai_slots_status():
     """Return current AI slot availability for dynamic UI."""
-    limit = _get_ai_slot_limit()
-    count = _count_active_ai_sessions()
+    limit = ai_module.slot_limit()
+    count = ai_module.count_active()
     return jsonify({
         'limit': limit,
         'active': count,
@@ -33635,6 +33630,28 @@ def ai_slots_status():
 
 # ─── Asset Availability Dashboard ─────────────────────────────────────────────
 
+# Longest from..to span the Shows Calendar feeds accept: one dict is built per
+# day, and the dashboard feed is reachable anonymously with a public slug.
+_SHOWS_CAL_MAX_DAYS = 3660
+
+
+def _shows_calendar_range_error(date_from, date_to):
+    """None when the optional from / to strings are ISO dates (from on or
+    before to) spanning at most _SHOWS_CAL_MAX_DAYS; else the 400 message."""
+    from datetime import date as _date
+    try:
+        d_from = _date.fromisoformat(date_from) if date_from else None
+        d_to = _date.fromisoformat(date_to) if date_to else None
+    except (TypeError, ValueError):
+        return 'Invalid date'
+    if d_from and d_to:
+        if d_to < d_from:
+            return 'Pick a from date on or before the to date.'
+        if (d_to - d_from).days > _SHOWS_CAL_MAX_DAYS:
+            return f'Pick a range of at most {_SHOWS_CAL_MAX_DAYS} days.'
+    return None
+
+
 def _build_shows_calendar_days(db, accessible, date_from, date_to):
     """Build the per-day show buckets used by the calendar widget.
 
@@ -33642,8 +33659,11 @@ def _build_shows_calendar_days(db, accessible, date_from, date_to):
     restriction. A show appears on each of its load-in, show, and load-out
     dates. When both `date_from` and `date_to` are given, every day in the
     range is emitted (even empty ones) so the client can lay out a full grid.
+    An unreadable or over-long range gives [] (the routes 400 it first).
     """
     from datetime import date as _date, timedelta
+    if _shows_calendar_range_error(date_from, date_to):
+        return []
     params = []
     where_parts = ["s.status != 'archived'", 'COALESCE(s.is_tentative, 0) = 0']
     if date_from:
@@ -33737,6 +33757,9 @@ def api_dashboard_shows_calendar():
         abort(403)
     date_from = request.args.get('from', '')
     date_to   = request.args.get('to', '')
+    err = _shows_calendar_range_error(date_from, date_to)
+    if err:
+        return jsonify({'error': err}), 400
     db = get_db()
     accessible = get_accessible_shows(session['user_id']) if _dashboard_full_access() else None
     days = _build_shows_calendar_days(db, accessible, date_from, date_to)
@@ -33904,60 +33927,45 @@ def api_dashboard_venue_overview():
 
 @app.route('/api/dashboard/skills-summary')
 def api_dashboard_skills_summary():
-    """Return technician skill coverage per position."""
+    """Return technician skill coverage per position (active technicians only)."""
     if not _dashboard_data_access_ok():
         abort(403)
     db = get_db()
-    total_crew = db.execute(
-        'SELECT COUNT(*) FROM crew_members WHERE COALESCE(is_archived, 0) = 0').fetchone()[0]
-    cats = db.execute("""
-        SELECT pc.id, pc.name
-        FROM position_categories pc
-        ORDER BY pc.sort_order, pc.id
-    """).fetchall()
-    result = []
-    for cat in cats:
+    try:
+        total_crew = db.execute(
+            'SELECT COUNT(*) FROM crew_members WHERE COALESCE(is_archived, 0) = 0').fetchone()[0]
+        cats = db.execute("""
+            SELECT pc.id, pc.name
+            FROM position_categories pc
+            ORDER BY pc.sort_order, pc.id
+        """).fetchall()
         positions = db.execute("""
-            SELECT jp.id, jp.name, jp.venue,
+            SELECT jp.id, jp.name, jp.venue, jp.category_id,
                    COUNT(cq.crew_member_id) as qualified_count
             FROM job_positions jp
             LEFT JOIN crew_qualifications cq ON cq.position_id = jp.id
                  AND COALESCE(cq.status, 2) = 2
                  AND cq.crew_member_id IN (SELECT id FROM crew_members
                                             WHERE COALESCE(is_archived, 0) = 0)
-            WHERE jp.category_id = %s
             GROUP BY jp.id
             ORDER BY jp.sort_order, jp.id
-        """, (cat['id'],)).fetchall()
-        if positions:
-            result.append({
-                'id': cat['id'],
-                'name': cat['name'],
-                'positions': [{'id': p['id'], 'name': p['name'], 'venue': p['venue'],
-                               'qualified': p['qualified_count'],
-                               'unqualified': max(0, total_crew - p['qualified_count'])}
-                              for p in positions]
-            })
+        """).fetchall()
+    finally:
+        db.close()
+
+    def _pos(p):
+        return {'id': p['id'], 'name': p['name'], 'venue': p['venue'],
+                'qualified': p['qualified_count'],
+                'unqualified': max(0, total_crew - p['qualified_count'])}
+
+    by_cat = {}
+    for p in positions:
+        by_cat.setdefault(p['category_id'], []).append(_pos(p))
+    result = [{'id': cat['id'], 'name': cat['name'], 'positions': by_cat[cat['id']]}
+              for cat in cats if by_cat.get(cat['id'])]
     # Uncategorized positions
-    uncategorized = db.execute("""
-        SELECT jp.id, jp.name, jp.venue,
-               COUNT(cq.crew_member_id) as qualified_count
-        FROM job_positions jp
-        LEFT JOIN crew_qualifications cq ON cq.position_id = jp.id
-             AND COALESCE(cq.status, 2) = 2
-        WHERE jp.category_id IS NULL
-        GROUP BY jp.id
-        ORDER BY jp.sort_order, jp.id
-    """).fetchall()
-    if uncategorized:
-        result.append({
-            'id': None, 'name': 'Other',
-            'positions': [{'id': p['id'], 'name': p['name'], 'venue': p['venue'],
-                           'qualified': p['qualified_count'],
-                           'unqualified': max(0, total_crew - p['qualified_count'])}
-                          for p in uncategorized]
-        })
-    db.close()
+    if by_cat.get(None):
+        result.append({'id': None, 'name': 'Other', 'positions': by_cat[None]})
     return jsonify({'total_crew': total_crew, 'categories': result})
 
 
@@ -33972,43 +33980,48 @@ def api_dashboard_asset_calendar():
     date_to   = request.args.get('to')
     if not type_id or not date_from or not date_to:
         return jsonify({'error': 'type_id, from, to required'}), 400
-
-    db = get_db()
-    row = db.execute(
-        f"SELECT {_cols_except(db, 'asset_types', 'photo', 'at')}, ac.name AS category_name "
-        'FROM asset_types at JOIN asset_categories ac ON ac.id = at.category_id WHERE at.id = %s',
-        (type_id,)
-    ).fetchone()
-    if not row:
-        db.close()
-        return jsonify({'error': 'Not found'}), 404
-
-    unlimited = bool(row['is_system'] or row['is_package'] or
-                     (row['is_consumable'] and not row['track_quantity']))
-    total = in_maint = reserve = 0
-
-    if not unlimited:
-        total = db.execute(
-            "SELECT COUNT(*) FROM asset_items WHERE asset_type_id=%s AND status!='retired'",
-            (type_id,)
-        ).fetchone()[0]
-        in_maint = db.execute(
-            "SELECT COUNT(*) FROM asset_items WHERE asset_type_id=%s AND status='maintenance'",
-            (type_id,)
-        ).fetchone()[0]
-        reserve = row['reserve_count'] or 0
-
-    # Direct lines for this type PLUS indirect demand from systems that include
-    # it as a component (see _component_demand), so the calendar agrees with
-    # _get_asset_availability and the overbooked scan.
-    reservations = [] if unlimited else _component_demand(db, type_id, date_from, date_to)
-    db.close()
-
+    # Parse (and cap the span) BEFORE any SQL: the route is reachable with a
+    # public slug, and one dict is built per day.
     try:
         cur = _date.fromisoformat(date_from)
         end = _date.fromisoformat(date_to)
     except ValueError:
         return jsonify({'error': 'Invalid date'}), 400
+    if end < cur or (end - cur).days > _VENUE_OV_MAX_DAYS:
+        return jsonify({'error': f'Pick a range of at most {_VENUE_OV_MAX_DAYS} days '
+                                 '(from on or before to).'}), 400
+
+    db = get_db()
+    try:
+        row = db.execute(
+            f"SELECT {_cols_except(db, 'asset_types', 'photo', 'at')}, ac.name AS category_name "
+            'FROM asset_types at JOIN asset_categories ac ON ac.id = at.category_id WHERE at.id = %s',
+            (type_id,)
+        ).fetchone()
+        if not row:
+            return jsonify({'error': 'Not found'}), 404
+
+        unlimited = bool(row['is_system'] or row['is_package'] or
+                         (row['is_consumable'] and not row['track_quantity']))
+        total = in_maint = reserve = 0
+
+        if not unlimited:
+            total = db.execute(
+                "SELECT COUNT(*) FROM asset_items WHERE asset_type_id=%s AND status!='retired'",
+                (type_id,)
+            ).fetchone()[0]
+            in_maint = db.execute(
+                "SELECT COUNT(*) FROM asset_items WHERE asset_type_id=%s AND status='maintenance'",
+                (type_id,)
+            ).fetchone()[0]
+            reserve = row['reserve_count'] or 0
+
+        # Direct lines for this type PLUS indirect demand from systems that include
+        # it as a component (see _component_demand), so the calendar agrees with
+        # _get_asset_availability and the overbooked scan.
+        reservations = [] if unlimited else _component_demand(db, type_id, cur, end)
+    finally:
+        db.close()
 
     days = []
     while cur <= end:
@@ -34136,6 +34149,41 @@ def api_dashboard_reservation_timeline():
     })
 
 
+def _dash_config(raw):
+    """A dashboard's stored config_json as a dict ({} when blank, malformed
+    or not an object)."""
+    try:
+        c = json.loads(raw or '{}')
+    except (TypeError, ValueError):
+        return {}
+    return c if isinstance(c, dict) else {}
+
+
+def _dash_widgets(cfg):
+    """The widget list of a parsed dashboard config ([] when missing / not a list)."""
+    w = cfg.get('widgets')
+    return w if isinstance(w, list) else []
+
+
+def _is_saved_report_widget(w, rid=None):
+    """True for a saved-report widget (pointing at saved report `rid`, when given)."""
+    return (isinstance(w, dict) and w.get('type') == 'saved_report'
+            and (rid is None or w.get('saved_report_id') == rid))
+
+
+def _dashboard_catalog(db):
+    """(categories, asset types) the dashboard page draws its widgets from."""
+    cats = [dict(c) for c in db.execute(
+        'SELECT * FROM asset_categories ORDER BY sort_order, name').fetchall()]
+    types = [dict(t) for t in db.execute(f"""
+        SELECT {_cols_except(db, 'asset_types', 'photo', 'at')}, ac.name as category_name
+        FROM asset_types at
+        JOIN asset_categories ac ON ac.id = at.category_id
+        ORDER BY ac.sort_order, at.sort_order, at.name
+    """).fetchall()]
+    return cats, types
+
+
 @app.route('/dashboards')
 @login_required
 def dashboards_list():
@@ -34151,7 +34199,7 @@ def dashboards_list():
     dashboards = []
     for r in rows:
         d = dict(r)
-        d['config'] = json.loads(d.get('config_json') or '{}')
+        d['config'] = _dash_config(d.get('config_json'))
         dashboards.append(d)
     return render_template('dashboards.html',
                            dashboards=dashboards,
@@ -34161,12 +34209,14 @@ def dashboards_list():
 @app.route('/dashboards/new', methods=['POST'])
 @login_required
 def dashboard_create():
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     if data.get('is_public') and session.get('is_readonly'):
         # A public link is readable with no sign-in at all (3.29.0).
         return jsonify({'success': False, 'error': 'Read-only accounts can\'t publish a public dashboard.'}), 403
     name = (data.get('name') or 'My Dashboard').strip()
     slug = secrets.token_urlsafe(12) if data.get('is_public') else None
+    config = data.get('config', {})
+    config = config if isinstance(config, dict) else {}
     db = get_db()
     _new_id = db.execute("""
         INSERT INTO asset_dashboards (user_id, name, is_public, public_slug, layout, config_json)
@@ -34175,7 +34225,7 @@ def dashboard_create():
           1 if data.get('is_public') else 0,
           slug,
           data.get('layout', 'combined'),
-          json.dumps(data.get('config', {})))).fetchone()['id']
+          json.dumps(config))).fetchone()['id']
     db.commit()
     row = db.execute('SELECT * FROM asset_dashboards WHERE id=%s', (_new_id,)).fetchone()
     db.close()
@@ -34194,19 +34244,13 @@ def dashboard_view(dash_id):
         if session.get('user_role') != 'admin':
             db.close()
             abort(403)
-    cats = db.execute('SELECT * FROM asset_categories ORDER BY sort_order, name').fetchall()
-    types = db.execute(f"""
-        SELECT {_cols_except(db, 'asset_types', 'photo', 'at')}, ac.name as category_name
-        FROM asset_types at
-        JOIN asset_categories ac ON ac.id = at.category_id
-        ORDER BY ac.sort_order, at.sort_order, at.name
-    """).fetchall()
+    cats, types = _dashboard_catalog(db)
     db.close()
-    config = json.loads(d['config_json'] or '{}')
+    config = _dash_config(d['config_json'])
     return render_template('dashboard_view.html',
                            dash=dict(d),
-                           categories=[dict(c) for c in cats],
-                           asset_types=[dict(t) for t in types],
+                           categories=cats,
+                           asset_types=types,
                            config=config,
                            user=get_current_user())
 
@@ -34219,7 +34263,7 @@ def dashboard_edit(dash_id):
     if not d or d['user_id'] != session['user_id']:
         db.close()
         abort(403)
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     if data.get('is_public') and not d['is_public'] and session.get('is_readonly'):
         db.close()
         return jsonify({'success': False, 'error': 'Read-only accounts can\'t publish a public dashboard.'}), 403
@@ -34233,16 +34277,13 @@ def dashboard_edit(dash_id):
     # and left out was removed on purpose.
     config = data.get('config', {})
     if isinstance(config, dict) and isinstance(config.get('widgets'), list):
-        try:
-            stored = (json.loads(d['config_json'] or '{}') or {}).get('widgets') or []
-        except (ValueError, AttributeError):
-            stored = []
+        stored = _dash_widgets(_dash_config(d['config_json']))
         known = {w.get('saved_report_id') for w in config['widgets']
-                 if isinstance(w, dict) and w.get('type') == 'saved_report'}
+                 if _is_saved_report_widget(w)}
         base = data.get('base_saved')
         known |= {x for x in base if isinstance(x, int)} if isinstance(base, list) else set()
-        for w in stored if isinstance(stored, list) else []:
-            if (isinstance(w, dict) and w.get('type') == 'saved_report'
+        for w in stored:
+            if (_is_saved_report_widget(w)
                     and isinstance(w.get('saved_report_id'), int)
                     and w['saved_report_id'] not in known and len(config['widgets']) < 40):
                 config['widgets'].append(w)
@@ -34329,24 +34370,17 @@ def public_dashboard(slug):
     if not d:
         db.close()
         abort(404)
-    cats = db.execute('SELECT * FROM asset_categories ORDER BY sort_order, name').fetchall()
-    types = db.execute(f"""
-        SELECT {_cols_except(db, 'asset_types', 'photo', 'at')}, ac.name as category_name
-        FROM asset_types at
-        JOIN asset_categories ac ON ac.id = at.category_id
-        ORDER BY ac.sort_order, at.sort_order, at.name
-    """).fetchall()
+    cats, asset_types = _dashboard_catalog(db)
     db.close()
-    config = json.loads(d['config_json'] or '{}')
+    config = _dash_config(d['config_json'])
     # A document viewer gets the signed-out page (no viewer chrome, and the
     # widgets fetch the anonymous data shape — see _dashboard_full_access).
     user = None if session.get('is_document_viewer') else get_current_user()
-    asset_types = [dict(t) for t in types]
     if not user:
         asset_types = [{k: t.get(k) for k in _PUBLIC_DASH_TYPE_KEYS} for t in asset_types]
     return render_template('dashboard_view.html',
                            dash=dict(d),
-                           categories=[dict(c) for c in cats],
+                           categories=cats,
                            asset_types=asset_types,
                            config=config,
                            public=True,
@@ -34636,13 +34670,15 @@ def report_overview():
         by_month[m] = by_month.get(m, 0) + 1
         by_status[s['status'] or 'active'] = by_status.get(s['status'] or 'active', 0) + 1
     totals = {'shows': len(shows), 'settled': sum(1 for s in shows.values() if s['settled'])}
-    if _can_report_assets():
+    can_a, can_p = _can_report_assets(), _can_report_piano()
+    # One query gives both the external and the piano totals per show.
+    ext = _report_externals(db, ids) if (can_a or can_p) else {}
+    if can_a:
         a_tot = 0.0
         for r in _report_asset_lines(db, ids):
             amt = float(r['locked_price'] or 0) * int(r['quantity'] or 1)
             a_tot += amt
             by_venue[shows[r['show_id']]['venue'] or 'Unassigned']['assets'] += amt
-        ext = _report_externals(db, ids)
         e_tot = 0.0
         for sid, (e, _p) in ext.items():
             e_tot += e
@@ -34653,8 +34689,7 @@ def report_overview():
         for sid, amt in labor.items():
             by_venue[shows[sid]['venue'] or 'Unassigned']['labor'] += amt
         totals['labor'] = round(sum(labor.values()), 2)
-    if _can_report_piano():
-        ext = _report_externals(db, ids)
+    if can_p:
         p_tot = 0.0
         for sid, (_e, p) in ext.items():
             p_tot += p
@@ -35089,6 +35124,19 @@ def report_item_shows():
                                'last': out[0]['date'] if out else None}})
 
 
+def _row_hours(r, prefix=''):
+    """Display hours of a labor row's in / out / two lunches (columns named
+    `<prefix>in_time` …). Report display only — billing stays in the engines."""
+    return _calc_hours(r[prefix + 'in_time'], r[prefix + 'out_time'],
+                       r[prefix + 'break_start'], r[prefix + 'break_end'],
+                       r[prefix + 'break2_start'], r[prefix + 'break2_end'])
+
+
+def _settle_line_hours(r):
+    """Hours of a post_show_labor line: manual hours on an added-hours line."""
+    return float(r['manual_hours'] or 0) if r['is_added_hours'] else _row_hours(r)
+
+
 @app.route('/api/reports/labor')
 @reports_required
 def report_labor():
@@ -35131,8 +35179,7 @@ def report_labor():
             FROM labor_requests lr JOIN shows s ON s.id = lr.show_id
             LEFT JOIN job_positions jp ON jp.id = lr.position_id
             WHERE lr.show_id = ANY(%s)""", (ids,)).fetchall():
-            hrs = _calc_hours(r['in_time'], r['out_time'], r['break_start'], r['break_end'],
-                              r['break2_start'], r['break2_end'])
+            hrs = _row_hours(r)
             p = positions.setdefault(r['position'], {'position': r['position'], 'requested': 0,
                                                      'filled': 0, 'hours': 0.0})
             p['requested'] += 1
@@ -35157,9 +35204,7 @@ def report_labor():
             t = techs.get(r['crew_member_id'])
             if not t:
                 continue
-            hrs = (float(r['manual_hours'] or 0) if r['is_added_hours'] else
-                   _calc_hours(r['in_time'], r['out_time'], r['break_start'], r['break_end'],
-                               r['break2_start'], r['break2_end']))
+            hrs = _settle_line_hours(r)
             if hrs <= 0:
                 continue
             t['actual_shifts'] += 1
@@ -35176,11 +35221,9 @@ def report_labor():
         if not t or not _in_range(r['work_date']):
             continue
         if r['actual_in_time'] and r['actual_out_time']:
-            hrs = _calc_hours(r['actual_in_time'], r['actual_out_time'], r['actual_break_start'],
-                              r['actual_break_end'], r['actual_break2_start'], r['actual_break2_end'])
+            hrs = _row_hours(r, 'actual_')
         else:
-            hrs = _calc_hours(r['in_time'], r['out_time'], r['break_start'], r['break_end'],
-                              r['break2_start'], r['break2_end'])
+            hrs = _row_hours(r)
         t['overhead_shifts'] += 1
         t['overhead_hours'] += hrs
         _seen(t, r['work_date'])
@@ -35257,15 +35300,8 @@ def report_piano():
         live = st != 'cancelled'
         cost = float(r['cost'] or 0) if live and r['cost'] is not None else 0.0
         totals['cost'] += cost
-        v = vendors.setdefault((r['vendor'] or '').strip() or '(No vendor yet)', {
-            'vendor': (r['vendor'] or '').strip() or '(No vendor yet)', 'tunings': 0,
-            'completed': 0, 'cancelled': 0, 'cost': 0.0, 'priced': 0})
-        v['tunings'] += 1
-        v['completed'] += st == 'completed'
-        v['cancelled'] += st == 'cancelled'
-        if live and r['cost'] is not None:
-            v['cost'] += cost
-            v['priced'] += 1
+        vk = (r['vendor'] or '').strip() or '(No vendor yet)'
+        _bump(vendors, vk, 'vendor', vk, live, cost, r['cost'] is not None, st)
         sh = shows.get(r['show_id']) or {}
         if r['show_id'] is None:
             gk, glabel = '__house__', f"House — {(r['purpose'] or 'Maintenance')}"
@@ -35796,18 +35832,14 @@ def report_labor_lines():
                    'position': r['position'] or '(No position)',
                    'tech': r['tech'] or '', 'requested_name': r['requested_name'] or '',
                    'sched': f"{r['in_time'] or ''}–{r['out_time'] or ''}".strip('–'),
-                   'sched_hours': round(_calc_hours(r['in_time'], r['out_time'], r['break_start'],
-                                                    r['break_end'], r['break2_start'],
-                                                    r['break2_end']), 2),
+                   'sched_hours': round(_row_hours(r), 2),
                    'training': bool(r['training']), 'worked_by': '', 'actual': '',
                    'actual_hours': None,
                    'state': 'training' if r['training'] else ('scheduled' if r['tech'] else 'unfilled')}
             if st:
                 row['worked_by'] = st['worked_by'] or ''
                 row['actual'] = f"{st['in_time'] or ''}–{st['out_time'] or ''}".strip('–')
-                row['actual_hours'] = round(_calc_hours(
-                    st['in_time'], st['out_time'], st['break_start'], st['break_end'],
-                    st['break2_start'], st['break2_end']), 2)
+                row['actual_hours'] = round(_row_hours(st), 2)
                 row['state'] = 'settled'
             rows.append(row)
         # Settlement lines with no request behind them (added at settlement).
@@ -35823,9 +35855,7 @@ def report_labor_lines():
             if (pos_f and r['position_id'] != pos_f) or (tech_f and r['crew_member_id'] != tech_f):
                 continue
             sh = shows[r['show_id']]
-            hrs = (float(r['manual_hours'] or 0) if r['is_added_hours'] else
-                   _calc_hours(r['in_time'], r['out_time'], r['break_start'], r['break_end'],
-                               r['break2_start'], r['break2_end']))
+            hrs = _settle_line_hours(r)
             rows.append({'show_id': r['show_id'], 'show': sh['name'], 'company': sh['company'],
                          'venue': sh['venue'], 'date': _as_date(r['work_date']).isoformat()
                          if r['work_date'] else sh['date'],
@@ -35962,9 +35992,7 @@ def report_variance():
             SELECT show_id, in_time, out_time, break_start, break_end, break2_start, break2_end
               FROM labor_requests WHERE show_id = ANY(%s) AND COALESCE(is_training_shift, 0) = 0""",
                 (ids,)).fetchall():
-            est_hours[r['show_id']] = est_hours.get(r['show_id'], 0.0) + _calc_hours(
-                r['in_time'], r['out_time'], r['break_start'], r['break_end'],
-                r['break2_start'], r['break2_end'])
+            est_hours[r['show_id']] = est_hours.get(r['show_id'], 0.0) + _row_hours(r)
         for r in db.execute("""
             SELECT psl.show_id, psl.in_time, psl.out_time, psl.break_start, psl.break_end,
                    psl.break2_start, psl.break2_end, psl.is_added_hours, psl.manual_hours,
@@ -35972,9 +36000,7 @@ def report_variance():
               FROM post_show_labor psl LEFT JOIN labor_requests lr ON lr.id = psl.source_request_id
              WHERE psl.show_id = ANY(%s) AND COALESCE(lr.is_training_shift, 0) = 0""",
                 (ids,)).fetchall():
-            h = (float(r['manual_hours'] or 0) if r['is_added_hours'] else
-                 _calc_hours(r['in_time'], r['out_time'], r['break_start'], r['break_end'],
-                             r['break2_start'], r['break2_end']))
+            h = _settle_line_hours(r)
             act_hours[r['show_id']] = act_hours.get(r['show_id'], 0.0) + h
             if r['is_added_hours'] or not r['source_request_id']:
                 added[r['show_id']] = added.get(r['show_id'], 0) + 1
@@ -36661,14 +36687,10 @@ def saved_reports_edit(rid):
             # report could only say it is gone.
             for d in db.execute('SELECT id, config_json FROM asset_dashboards '
                                 'WHERE user_id = %s FOR UPDATE', (uid,)).fetchall():
-                try:
-                    cfg = json.loads(d['config_json'] or '{}')
-                except ValueError:
-                    continue
-                ws = cfg.get('widgets') if isinstance(cfg, dict) else None
-                if not isinstance(ws, list):
-                    continue
-                keep = [w for w in ws if not (isinstance(w, dict) and w.get('type') == 'saved_report'
+                cfg = _dash_config(d['config_json'])
+                ws = _dash_widgets(cfg)
+                # str() on both sides: a stored id may be a string.
+                keep = [w for w in ws if not (_is_saved_report_widget(w)
                                               and str(w.get('saved_report_id')) == str(rid))]
                 if len(keep) != len(ws):
                     cfg['widgets'] = keep
@@ -36845,16 +36867,11 @@ def saved_reports_to_dashboard(rid):
                            'WHERE id = %s AND user_id = %s FOR UPDATE', (did, uid)).fetchone()
             if not d:
                 return jsonify({'error': 'Dashboard not found.'}), 404
-            try:
-                cfg = json.loads(d['config_json'] or '{}')
-            except ValueError:
-                cfg = {}
-            cfg = cfg if isinstance(cfg, dict) else {}
-            widgets = cfg.get('widgets')
-            if not isinstance(widgets, list) or not widgets:
+            cfg = _dash_config(d['config_json'])
+            widgets = _dash_widgets(cfg)
+            if not widgets:
                 widgets = [{'type': d['layout'] or 'combined'}]    # a pre-widget dashboard
-            already = any(isinstance(w, dict) and w.get('type') == 'saved_report'
-                          and w.get('saved_report_id') == rid for w in widgets)
+            already = any(_is_saved_report_widget(w, rid) for w in widgets)
             if not already:
                 if len(widgets) >= 40:
                     return jsonify({'error': 'That dashboard is full.'}), 409
@@ -36892,12 +36909,8 @@ def saved_reports_widget(rid):
         if row and not mine:
             for d in db.execute('SELECT config_json FROM asset_dashboards '
                                 'WHERE user_id = %s AND is_public = 1', (row['user_id'],)).fetchall():
-                try:
-                    ws = (json.loads(d['config_json'] or '{}') or {}).get('widgets') or []
-                except (ValueError, AttributeError):
-                    ws = []
-                if any(isinstance(w, dict) and w.get('type') == 'saved_report'
-                       and w.get('saved_report_id') == rid for w in ws):
+                ws = _dash_widgets(_dash_config(d['config_json']))
+                if any(_is_saved_report_widget(w, rid) for w in ws):
                     shared = True
                     break
     finally:
@@ -36924,51 +36937,35 @@ def asset_reports():
 @app.route('/api/reports/assets')
 @asset_manager_required
 def asset_reports_data():
-    company   = request.args.get('company', '')
-    venue     = request.args.get('venue', '')
-    asset_type_id = request.args.get('asset_type_id', '')
-    asset_category_id = request.args.get('asset_category_id', '')
-    date_from = request.args.get('from', '')
-    date_to   = request.args.get('to', '')
+    # Invalid ids read as "no filter" (never a 500).
+    asset_type_id = request.args.get('asset_type_id', type=int)
+    asset_category_id = request.args.get('asset_category_id', type=int)
     db = get_db()
+    try:
+        return _asset_reports_rows(db, asset_type_id, asset_category_id)
+    finally:
+        db.close()
 
+
+def _asset_reports_rows(db, asset_type_id, asset_category_id):
     params = []
     # Test/demo shows are excluded from reporting so a test show's assets never
     # show up as real revenue/inventory usage — see shows.is_test.
     where = ["COALESCE(s.is_test, 0) = 0", "COALESCE(s.is_cancelled, 0) = 0",
              "COALESCE(s.is_tentative, 0) = 0"]
 
-    if company:
-        where.append("""
-            s.id IN (
-                SELECT show_id FROM advance_data
-                WHERE field_key='performance_company' AND field_value=%s
-            )
-        """)
-        params.append(company)
-
-    if venue:
-        where.append("s.venue = %s")
-        params.append(venue)
-
     if asset_type_id:
         where.append("sa.asset_type_id = %s")
-        params.append(int(asset_type_id))
+        params.append(asset_type_id)
 
     if asset_category_id:
         where.append("at.category_id = %s")
-        params.append(int(asset_category_id))
+        params.append(asset_category_id)
 
-    if date_from:
-        where.append("COALESCE(s.show_date, '9999-12-31') >= %s")
-        params.append(date_from)
-    if date_to:
-        where.append("COALESCE(s.show_date, '0001-01-01') <= %s")
-        params.append(date_to)
-
-    if any(_report_drill().values()):
-        where.append("s.id = ANY(%s)")
-        params.append(list(_report_shows(db)) or [0])
+    # Company / venue / dates / drill filters: the same show set every other
+    # report tab uses (effective date, trimmed venue, _company_key match).
+    where.append("s.id = ANY(%s)")
+    params.append(list(_report_shows(db)) or [0])
 
     where_sql = ('WHERE ' + ' AND '.join(where)) if where else ''
 
@@ -36991,7 +36988,6 @@ def asset_reports_data():
     """, params).fetchall()
 
     total_revenue = sum(r['line_total'] or 0 for r in rows)
-    db.close()
     return jsonify({
         # ISO dates for the table and the CSV export (was HTTP-date text).
         'rows': [_normalize_row_dates({**dict(r), 'unit': (r['unit_barcode'] or f"#{r['asset_item_id']}")
@@ -37331,10 +37327,6 @@ def _pm_confirm_show(db, show_id, override):
     if session.get('is_readonly') or session.get('is_restricted'):
         return False, {'success': False, 'error': 'Read-only access.'}, 403
     return _confirm_tentative_show(db, show_id, bool(override))
-
-
-def _pm_set_follow(db, follower_id, primary_id, offset=None):
-    return _set_schedule_follow(db, follower_id, primary_id, offset)
 
 
 def _pm_clear_follow(db, show_id):
@@ -37856,7 +37848,7 @@ projects_module.register(
     show_progress=_pm_show_progress,
     confirm_show=_pm_confirm_show,
     confirm_recheck=_confirm_postcheck,
-    set_schedule_follow=_pm_set_follow,
+    set_schedule_follow=_set_schedule_follow,
     clear_schedule_follow=_pm_clear_follow,
     crew_bucket=_pm_crew_bucket,
     crew_bucket_candidates=_pm_crew_bucket_candidates,
