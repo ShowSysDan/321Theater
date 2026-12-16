@@ -38076,13 +38076,5 @@ if __name__ == '__main__':
         print("PostgreSQL not configured. Fill in PG_* in .env (see .env.example), then run: python init_db.py")
         run_port = 5400
     else:
-        try:
-            _db = get_db()
-            _row = _db.execute(
-                "SELECT value FROM app_settings WHERE key='app_port'"
-            ).fetchone()
-            _db.close()
-            run_port = int(_row['value']) if _row else 5400
-        except Exception:
-            run_port = 5400
+        run_port = db_adapter.read_app_port()
     app.run(debug=os.environ.get('FLASK_DEBUG', '0') == '1', port=run_port)
