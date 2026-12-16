@@ -3211,7 +3211,6 @@ async function toggleUserLock(id, isLocked, btn) {
 let _resetPwRulesUpdate = null;
 
 /* ── Devices (3.33.0) ───────────────────────────────────────────── */
-function _escD(v) { return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 async function openUserDevices(uid, name) {
   document.getElementById('user-devices-title').textContent = `Devices — ${name}`;
   const body = document.getElementById('user-devices-body');
@@ -3226,11 +3225,11 @@ async function openUserDevices(uid, name) {
     body.innerHTML = `<table class="data-table" style="font-size:12px"><thead><tr>
         <th>Browser</th><th>System</th><th>Type</th><th>Screen</th><th>Window</th><th>Scale</th><th>Touch</th><th>Site mode</th><th>Locale</th><th>Last seen</th><th>First seen</th><th>Visits</th>
       </tr></thead><tbody>${j.clients.map(c => `
-      <tr title="${_escD(c.user_agent)}">
-        <td>${_escD(c.browser)}</td><td>${_escD(c.os)}</td><td>${_escD(c.device)}</td>
+      <tr title="${_esc(c.user_agent)}">
+        <td>${_esc(c.browser)}</td><td>${_esc(c.os)}</td><td>${_esc(c.device)}</td>
         <td>${c.screen_w || '?'}×${c.screen_h || '?'}</td><td>${c.viewport_w || '?'}×${c.viewport_h || '?'}</td>
         <td>${c.dpr ? (+c.dpr).toFixed(2).replace(/\.?0+$/, '') + '×' : '—'}</td><td>${c.touch ? 'yes' : 'no'}</td>
-        <td>${_escD(c.view_mode)}</td><td>${_escD([c.lang, c.tz].filter(Boolean).join(' · '))}</td>
+        <td>${_esc(c.view_mode)}</td><td>${_esc([c.lang, c.tz].filter(Boolean).join(' · '))}</td>
         <td style="white-space:nowrap">${when(c.last_seen)}</td><td style="white-space:nowrap">${when(c.first_seen)}</td><td>${c.hits}</td>
       </tr>`).join('')}</tbody></table>`;
   } catch (e) {
@@ -3546,10 +3545,6 @@ function _agRenderExtraContacts() {
   });
 }
 
-function _esc(s) {
-  return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
-
 function agShowExtraContacts() {
   agAddExtraContact();
 }
@@ -3679,11 +3674,8 @@ async function deleteLogo() {
 }
 
 // ── Per-Venue Logos ──────────────────────────────────────────────
-function _venueLogoEsc(s) {
-  const d = document.createElement('div');
-  d.textContent = (s == null) ? '' : String(s);
-  return d.innerHTML;
-}
+// Quote-safe: used inside value="…" attributes too (app.js _esc).
+function _venueLogoEsc(s) { return _esc(s); }
 
 /* ── Venue Branding: logos + paperwork colors, one panel, one dataset ──
    The list is one summary line per venue; Edit opens #venue-branding-modal
@@ -4526,6 +4518,7 @@ async function saveClusterSettings(form) {
 
 /* ── File Manager ───────────────────────────────────────────────── */
 function _fmtBytes(b) {
+  b = Number(b) || 0;
   if (b > 1048576) return (b/1048576).toFixed(1) + ' MB';
   if (b > 1024)    return Math.round(b/1024) + ' KB';
   return b + ' B';
@@ -5442,7 +5435,7 @@ async function loadPdfEmailPreview() {
       + 'Turn on an Advance Sheet or Production Schedule auto-email above.</span>';
     return;
   }
-  let html = 'Next run: <strong>' + _emailErrEsc(d.next_send_human) + '</strong> '
+  let html = 'Next run: <strong>' + _esc(d.next_send_human) + '</strong> '
     + '<span style="opacity:.6">(server time)</span>';
   if (!d.delivery_ok) {
     html += '<div style="margin-top:8px;color:#F6AD55">⚠ No send method is configured above, '
@@ -5457,8 +5450,8 @@ async function loadPdfEmailPreview() {
     d.items.forEach(it => {
       const du = it.days_until;
       const outLbl = du === 0 ? 'show day' : (du === 1 ? '1 day out' : du + ' days out');
-      html += '<li><strong>' + _emailErrEsc(it.show_name || ('Show #' + it.show_id)) + '</strong> — '
-        + _emailErrEsc(it.doc)
+      html += '<li><strong>' + _esc(it.show_name || ('Show #' + it.show_id)) + '</strong> — '
+        + _esc(it.doc)
         + ' <span style="opacity:.6">(' + outLbl + ' · ' + it.trigger_days + '-day trigger)</span></li>';
     });
     html += '</ul>';
@@ -5471,12 +5464,6 @@ if (document.getElementById('email_provider')) toggleEmailMode();
 if (document.getElementById('pdf-email-preview')) loadPdfEmailPreview();
 
 // ── Email Send Errors panel ──────────────────────────────────────────────────
-function _emailErrEsc(s) {
-  if (s == null) return '';
-  return String(s).replace(/[&<>"']/g, c => (
-    {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]
-  ));
-}
 function _emailErrFmtTime(iso) {
   if (!iso) return '—';
   // 2026-05-07T14:23:01 -> "2026-05-07 14:23"
@@ -5512,12 +5499,12 @@ async function loadEmailErrors() {
     }
     tbody.innerHTML = rows.map(e => {
       const showCell = e.show_id
-        ? `<a href="/shows/${e.show_id}?tab=export" target="_blank" rel="noopener" style="color:var(--accent)">${_emailErrEsc(e.show_name || ('#' + e.show_id))}</a>`
+        ? `<a href="/shows/${e.show_id}?tab=export" target="_blank" rel="noopener" style="color:var(--accent)">${_esc(e.show_name || ('#' + e.show_id))}</a>`
         : '—';
-      const ctx = [e.pdf_type].filter(Boolean).map(_emailErrEsc).join(' / ') || '—';
+      const ctx = [e.pdf_type].filter(Boolean).map(_esc).join(' / ') || '—';
       const cls = e.resolved ? 'style="opacity:0.55"' : '';
       const resend = e.can_resend
-        ? `<button class="btn btn-xs btn-ghost" data-addr="${_emailAttr(e.recipient || '')}" onclick="resendFromError(${e.message_id | 0}, this.dataset.addr)" title="Send the same message again — you can correct the address first">↻ Resend</button>`
+        ? `<button class="btn btn-xs btn-ghost" data-addr="${_esc(e.recipient || '')}" onclick="resendFromError(${e.message_id | 0}, this.dataset.addr)" title="Send the same message again — you can correct the address first">↻ Resend</button>`
         : '';
       const actions = (e.resolved
         ? '<span class="text-dim" style="font-size:11px">reviewed</span>'
@@ -5525,13 +5512,13 @@ async function loadEmailErrors() {
       return `
         <tr ${cls}>
           <td class="text-dim" style="font-size:11px;font-family:var(--font-mono,monospace)">${_emailErrFmtTime(e.sent_at)}</td>
-          <td style="font-size:12px"><strong>${_emailErrEsc(e.recipient || '—')}</strong>
-              ${e.subject ? `<div class="text-dim" style="font-size:10px">${_emailErrEsc(e.subject)}</div>` : ''}</td>
-          <td style="font-size:11px;color:var(--text);max-width:340px;word-break:break-word">${e.explain ? `<strong title="${_emailAttr(e.explain.detail)}">${_emailErrEsc(e.explain.title)}</strong><div class="text-dim">${_emailErrEsc(e.error_msg || '')}</div>` : _emailErrEsc(e.error_msg || '')}</td>
-          <td class="text-dim" style="font-size:11px;font-family:var(--font-mono,monospace)">${_emailErrEsc(e.smtp_code || '')}</td>
+          <td style="font-size:12px"><strong>${_esc(e.recipient || '—')}</strong>
+              ${e.subject ? `<div class="text-dim" style="font-size:10px">${_esc(e.subject)}</div>` : ''}</td>
+          <td style="font-size:11px;color:var(--text);max-width:340px;word-break:break-word">${e.explain ? `<strong title="${_esc(e.explain.detail)}">${_esc(e.explain.title)}</strong><div class="text-dim">${_esc(e.error_msg || '')}</div>` : _esc(e.error_msg || '')}</td>
+          <td class="text-dim" style="font-size:11px;font-family:var(--font-mono,monospace)">${_esc(e.smtp_code || '')}</td>
           <td class="text-dim" style="font-size:11px">${ctx}</td>
           <td style="font-size:11px">${showCell}</td>
-          <td class="text-dim" style="font-size:11px">${_emailErrEsc(e.triggered_by || '')}</td>
+          <td class="text-dim" style="font-size:11px">${_esc(e.triggered_by || '')}</td>
           <td style="text-align:center">${actions}</td>
         </tr>`;
     }).join('');
@@ -5591,11 +5578,7 @@ if (document.getElementById('email-errors-tbody')) {
 }
 
 // ── Recent Email Activity ─────────────────────────────────────────────────────
-function _emailLogEsc(s) {
-  const d = document.createElement('div');
-  d.textContent = (s == null) ? '' : String(s);
-  return d.innerHTML;
-}
+function _emailLogEsc(s) { return _esc(s); }
 
 function _emailLogFmtWhen(ts) {
   if (!ts) return '';
@@ -5606,11 +5589,6 @@ function _emailLogFmtWhen(ts) {
 }
 
 let _emailLogRows = [], _emailLogRecipient = '', _emailLogTimer = null;
-// Attribute-safe escaping (the text escapers above leave quotes alone).
-function _emailAttr(s) {
-  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-}
 const EMAIL_LOG_PAGE = 100;
 
 function _emailLogParams(offset) {
@@ -5720,8 +5698,10 @@ function closeEmailDetail() {
   if (m) m.style.display = 'none';
 }
 
-function _fmtBytes(n) {
-  n = n | 0;
+// Named apart from the File Manager's _fmtBytes: a second top-level
+// declaration of the same name replaced it for every caller on this page.
+function _emailFmtBytes(n) {
+  n = Number(n) || 0;
   return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB';
 }
 
@@ -5742,7 +5722,7 @@ async function openEmailDetail(logId) {
   const st = d.recipient_stats || {};
   const facts = [
     ['To', `<span style="font-family:var(--font-mono,monospace)">${E(d.recipient)}</span>
-      <button type="button" class="btn btn-xs btn-ghost" data-addr="${_emailAttr(d.recipient)}" onclick="filterEmailLogRecipient(this.dataset.addr)">All emails to this address</button>`],
+      <button type="button" class="btn btn-xs btn-ghost" data-addr="${_esc(d.recipient)}" onclick="filterEmailLogRecipient(this.dataset.addr)">All emails to this address</button>`],
     ['When', E(_emailLogFmtWhen(d.sent_at))],
     ['Type', E(d.purpose_label || d.purpose || '—')],
     ['Show', d.show_id ? `<a href="/shows/${d.show_id}" target="_blank" rel="noopener">${E(d.show_name || '#' + d.show_id)}</a>` : '—'],
@@ -5769,7 +5749,7 @@ async function openEmailDetail(logId) {
     h += '<div class="email-detail-h">Resend</div>';
     if (m.can_resend) {
       h += `<div class="email-resend-row">
-        <input type="text" id="email-resend-to" class="field-input field-input-sm" value="${_emailAttr(d.recipient)}"
+        <input type="text" id="email-resend-to" class="field-input field-input-sm" value="${_esc(d.recipient)}"
                placeholder="address, or several separated by commas">
         <button type="button" class="btn btn-sm btn-primary" id="email-resend-btn"
                 onclick="resendEmail(${m.id}, ${d.id})">Resend</button></div>
@@ -5780,7 +5760,7 @@ async function openEmailDetail(logId) {
     }
     if ((m.attachments || []).length) {
       h += '<div class="email-detail-h">Attachments</div><ul class="email-detail-list">' + m.attachments.map(a =>
-        `<li>📎 ${E(a.filename)} <span class="text-dim">(${_fmtBytes(a.size_bytes)})</span></li>`).join('') + '</ul>';
+        `<li>📎 ${E(a.filename)} <span class="text-dim">(${_emailFmtBytes(a.size_bytes)})</span></li>`).join('') + '</ul>';
     }
     if (m.body_html || m.body_text) {
       h += '<div class="email-detail-h">Message</div><iframe id="email-preview-frame" class="email-preview-frame" sandbox title="Email preview"></iframe>';
@@ -6273,7 +6253,7 @@ async function loadMessages() {
     return `
     <tr id="msg-row-${m.id}">
       <td><span class="role-badge">${typeMap[m.msg_type]||m.msg_type}</span></td>
-      <td><strong>${_escHtml(m.title)}</strong>${_audienceIsAll(m.audience) ? '' : `<div class="text-dim text-sm">For: ${_escHtml(_audienceLabel(m.audience))}</div>`}${m.show_on_login ? '<div class="text-dim text-sm">Also on the sign-in page</div>' : ''}</td>
+      <td><strong>${_esc(m.title)}</strong>${_audienceIsAll(m.audience) ? '' : `<div class="text-dim text-sm">For: ${_esc(_audienceLabel(m.audience))}</div>`}${m.show_on_login ? '<div class="text-dim text-sm">Also on the sign-in page</div>' : ''}</td>
       <td>${statusHtml}</td>
       <td>
         <button class="btn btn-xs btn-ghost" onclick="showReceipts(${m.id})"
@@ -6359,14 +6339,9 @@ function _fmtReceiptRow(r, tsKey) {
   const name = r.display_name || r.username || ('User #' + r.user_id);
   const ts = r[tsKey] ? String(r[tsKey]).replace('T',' ').slice(0,16) : '';
   return `<div style="display:flex;justify-content:space-between;gap:8px;padding:4px 0;border-bottom:1px solid var(--border)">
-            <span>${_escHtml(name)}</span>
+            <span>${_esc(name)}</span>
             <span class="text-dim">${ts}</span>
           </div>`;
-}
-
-function _escHtml(s) {
-  return String(s).replace(/[&<>"']/g, c => (
-    {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 }
 
 async function showReceipts(id) {
@@ -6413,7 +6388,7 @@ async function checkUpdates() {
   logEl.innerHTML = '<div style="color:var(--text-dim)">Fetching…</div>';
   const resp = await fetch('/settings/update/check');
   const d = await resp.json();
-  if (d.error) { logEl.innerHTML = `<div style="color:#EF4444">Error: ${d.error}</div>`; return; }
+  if (d.error) { logEl.innerHTML = `<div style="color:#EF4444">Error: ${_esc(d.error)}</div>`; return; }
   const commitEl = document.getElementById('update-commits');
   const filesEl  = document.getElementById('update-files');
   if (!d.available) {
@@ -6423,8 +6398,8 @@ async function checkUpdates() {
     document.getElementById('update-apply-btn').style.display = 'none';
     return;
   }
-  commitEl.innerHTML = `<div style="margin-bottom:8px"><strong>${d.commits.length} commit(s) available:</strong><ul style="margin:4px 0 0 16px;font-size:12px;color:var(--text-dim)">${d.commits.map(c=>`<li>${c}</li>`).join('')}</ul></div>`;
-  filesEl.innerHTML  = d.files.length ? `<div style="font-size:11px;color:var(--text-dim)">Changed files: ${d.files.join(', ')}</div>` : '';
+  commitEl.innerHTML = `<div style="margin-bottom:8px"><strong>${d.commits.length} commit(s) available:</strong><ul style="margin:4px 0 0 16px;font-size:12px;color:var(--text-dim)">${d.commits.map(c=>`<li>${_esc(c)}</li>`).join('')}</ul></div>`;
+  filesEl.innerHTML  = d.files.length ? `<div style="font-size:11px;color:var(--text-dim)">Changed files: ${d.files.map(_esc).join(', ')}</div>` : '';
   logEl.innerHTML    = '<div style="color:#FBBF24">Updates available. Click "Apply Update" to proceed.</div>';
   document.getElementById('update-apply-btn').style.display = 'inline-flex';
 }
@@ -6456,18 +6431,18 @@ async function pollUpdateStatus() {
     const d = await resp.json();
     const logEl = document.getElementById('update-log');
     // Show new log lines
-    if (d.log && d.log.length) logEl.innerHTML = d.log.map(l=>`<div>${l}</div>`).join('');
+    if (d.log && d.log.length) logEl.innerHTML = d.log.map(l=>`<div>${_esc(l)}</div>`).join('');
     const phaseEl = document.getElementById('update-phase-badge');
     if (d.phase === 'done') {
       phaseEl.innerHTML = '<span style="color:#22C55E">✓ Update complete!</span>';
       clearInterval(_updatePollTimer);
       setTimeout(() => location.reload(), 2000);
     } else if (d.phase === 'failed') {
-      phaseEl.innerHTML = `<span style="color:#EF4444">✗ Update failed: ${d.error || 'unknown error'}</span>`;
+      phaseEl.innerHTML = `<span style="color:#EF4444">✗ Update failed: ${_esc(d.error || 'unknown error')}</span>`;
       clearInterval(_updatePollTimer);
       document.getElementById('update-apply-btn').disabled=false;
     } else {
-      phaseEl.innerHTML = `<span style="color:#FBBF24">${d.phase}…</span>`;
+      phaseEl.innerHTML = `<span style="color:#FBBF24">${_esc(d.phase)}…</span>`;
     }
   } catch(e) {
     document.getElementById('update-log').innerHTML += '<div style="color:#FBBF24">Waiting for service to come back…</div>';
@@ -6688,7 +6663,6 @@ async function loadAdminDashboards() {
       wrap.innerHTML = '<p class="text-dim text-sm">No public dashboards found.</p>';
       return;
     }
-    const origin = window.location.origin;
     let html = `<table class="data-table" style="width:100%">
       <thead><tr>
         <th>NAME</th>
@@ -6700,19 +6674,19 @@ async function loadAdminDashboards() {
     for (const d of dashboards) {
       const publicUrl = d.public_url || '';
       const urlCell = publicUrl
-        ? `<a href="${publicUrl}" target="_blank" rel="noopener" style="word-break:break-all;font-size:11px">${publicUrl}</a>
-           <button class="btn btn-xs btn-ghost" style="margin-left:6px"
-             onclick="navigator.clipboard.writeText(${JSON.stringify(publicUrl)}).then(()=>{this.textContent='Copied!';setTimeout(()=>this.textContent='Copy',2000)},()=>0)"
+        ? `<a href="${_esc(publicUrl)}" target="_blank" rel="noopener" style="word-break:break-all;font-size:11px">${_esc(publicUrl)}</a>
+           <button class="btn btn-xs btn-ghost" style="margin-left:6px" data-url="${_esc(publicUrl)}"
+             onclick="navigator.clipboard.writeText(this.dataset.url).then(()=>{this.textContent='Copied!';setTimeout(()=>this.textContent='Copy',2000)},()=>0)"
            >Copy</button>`
         : '<span class="text-dim">—</span>';
       const viewLink = `<a href="/dashboards/${d.id}" class="btn btn-xs btn-ghost" target="_blank">View</a>`;
       const makePrivateBtn = d.is_public ? `<button class="btn btn-xs btn-danger-ghost" style="margin-left:4px"
         onclick="adminMakeDashboardPrivate(${d.id}, this)">Make Private</button>` : '';
       html += `<tr>
-        <td>${escHtml(d.name || '')}</td>
-        <td>${escHtml(d.owner_name || d.username || '')}</td>
+        <td>${_esc(d.name || '')}</td>
+        <td>${_esc(d.owner_name || d.username || '')}</td>
         <td>${urlCell}</td>
-        <td class="text-dim">${escHtml(d.layout || '')}</td>
+        <td class="text-dim">${_esc(d.layout || '')}</td>
         <td><div class="action-btns">${viewLink}${makePrivateBtn}</div></td>
       </tr>`;
     }
@@ -6789,7 +6763,7 @@ async function _renderAudiencePicker(containerId, selected, withEmail, onChange)
       const n = withEmail ? g.emails : g.members;
       const tip = g.members == null ? '' : (withEmail ? `${g.emails} with an email address (of ${g.members})` : `${g.members} account(s)`);
       const count = n == null ? '' : ` <span class="text-dim text-sm">(${n})</span>`;
-      return `<label class="checkbox-label" title="${_escHtml(tip)}"><input type="checkbox" data-aud="${g.key}"${pick.has(g.key) ? ' checked' : ''}> ${_escHtml(g.label)}${count}</label>`;
+      return `<label class="checkbox-label" title="${_esc(tip)}"><input type="checkbox" data-aud="${g.key}"${pick.has(g.key) ? ' checked' : ''}> ${_esc(g.label)}${count}</label>`;
     }).join('');
   const all = box.querySelector('[data-aud-all]');
   const items = [...box.querySelectorAll('[data-aud]')];
@@ -6869,7 +6843,7 @@ async function loadMaintNotices() {
     const hp = on => on ? ' <span title="Sent as high priority" style="color:#EF4444;font-weight:700">!</span>' : '';
     const emailLine = (label, at, count, err, prio) => {
       if (!at) return '';
-      const errHtml = err ? ` <span title="${_escHtml(err)}" style="color:var(--danger);cursor:help">⚠</span>` : '';
+      const errHtml = err ? ` <span title="${_esc(err)}" style="color:var(--danger);cursor:help">⚠</span>` : '';
       return `<div class="text-sm">${label}: ${count} sent${hp(prio)}${errHtml}<span class="text-dim"> · ${_fmtStamp(at)}</span></div>`;
     };
     const emails = (emailLine('Notice', n.notice_sent_at, n.notice_sent_count, n.notice_send_error, n.high_priority) +
@@ -6880,9 +6854,9 @@ async function loadMaintNotices() {
       : `<button class="btn btn-xs btn-primary" onclick="openMaintComplete(${n.id})" title="Mark the work complete and email everyone">✓ Work Complete</button>`;
     return `
     <tr id="maint-row-${n.id}">
-      <td><strong>${_escHtml(n.title)}</strong>${n.author ? `<div class="text-dim text-sm">by ${_escHtml(n.author)}</div>` : ''}</td>
-      <td class="text-sm">${n.window_text ? _escHtml(n.window_text) : '<span class="text-dim">—</span>'}</td>
-      <td><span class="dept-badge">${_escHtml(_audienceLabel(n.audience))}</span></td>
+      <td><strong>${_esc(n.title)}</strong>${n.author ? `<div class="text-dim text-sm">by ${_esc(n.author)}</div>` : ''}</td>
+      <td class="text-sm">${n.window_text ? _esc(n.window_text) : '<span class="text-dim">—</span>'}</td>
+      <td><span class="dept-badge">${_esc(_audienceLabel(n.audience))}</span></td>
       <td>${status}</td>
       <td>${emails}</td>
       <td>
@@ -7088,10 +7062,6 @@ async function deleteMaint(id) {
   loadMaintNotices();
   loadMessages();
   showSaveToast('Maintenance notice deleted');
-}
-
-function escHtml(s) {
-  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 </script>
 
