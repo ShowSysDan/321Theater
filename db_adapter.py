@@ -555,6 +555,7 @@ def read_app_port(default=5400):
     except Exception:
         return default
 
+
 def ensure_schemas(conn, app_schema, shared_schema):
     """CREATE SCHEMA IF NOT EXISTS for both schemas (autocommit)."""
     _validate_identifier(app_schema, 'app_schema')
