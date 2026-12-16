@@ -1604,73 +1604,57 @@ function dismissMsg(id, btn) {
     .then(() => { const el = document.getElementById('site-msg-'+id); if(el) el.remove(); });
 }
 
-// ── Approvals queue badge ─────────────────────────────────────────────────────
-// Shows the count of unapproved shows inside the 6-week window on the nav link,
-// and turns red+pulses when at least one is due within the next 7 days.
-(function() {
-  const badge = document.getElementById('nav-approvals-badge');
+// ── Nav count badges (catalog 'badge' names → #nav-<name>-badge) ───────────────
+// One poller per badge: fetch the count endpoint, let `render` paint it, every
+// 60 s while the tab is visible and again when it comes back into view.
+function _navBadgePoller(name, url, render) {
+  const badge = document.getElementById('nav-' + name + '-badge');
   if (!badge) return;
-  let _timer = null;
-
-  async function refreshBadge() {
+  async function tick() {
     try {
-      const r = await fetch('/api/asset-approvals/pending-count', {
-        headers: {'X-Requested-With': 'XMLHttpRequest'}
-      });
+      const r = await fetch(url, {headers: {'X-Requested-With': 'XMLHttpRequest'}});
       if (!r.ok) return;
-      const d = await r.json();
-      const pending = d.pending | 0;
-      const urgent  = d.urgent  | 0;
-      if (pending <= 0) {
-        badge.hidden = true;
-        badge.textContent = '';
-        badge.classList.remove('urgent');
-        return;
-      }
-      badge.hidden = false;
-      badge.textContent = String(pending);
-      badge.classList.toggle('urgent', urgent > 0);
-      badge.title = urgent > 0
-        ? `${pending} pending approval${pending === 1 ? '' : 's'} · ${urgent} due within ${d.urgent_days} day${d.urgent_days === 1 ? '' : 's'}`
-        : `${pending} pending approval${pending === 1 ? '' : 's'} in the next ${d.window_days} days`;
+      render(badge, await r.json());
     } catch (_) { /* silent */ }
   }
+  tick();
+  setInterval(() => { if (!document.hidden) tick(); }, 60 * 1000);
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+}
 
-  refreshBadge();
-  // Periodic refresh so a long-lived tab stays in sync without a full reload.
-  _timer = setInterval(refreshBadge, 60 * 1000);
-  // Catch focus-back-to-tab cases for snappier feedback.
-  document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) refreshBadge();
-  });
-})();
-
-// ── Piano Tuning badge (3.12.1) ───────────────────────────────────────────────
-// New requests + open cancellation requests waiting on the piano manager;
-// red + pulsing when one is needed within a week or a cancellation is waiting.
-(function() {
-  const badge = document.getElementById('nav-piano-badge');
-  if (!badge) return;
-  async function refresh() {
-    try {
-      const r = await fetch('/api/piano-tunings/pending-count', {headers: {'X-Requested-With': 'XMLHttpRequest'}});
-      if (!r.ok) return;
-      const d = await r.json();
-      const n = (d.pending | 0);
-      badge.hidden = n <= 0;
-      badge.textContent = n > 0 ? String(n) : '';
-      badge.classList.toggle('urgent', n > 0 && ((d.urgent | 0) > 0 || (d.cancel_requests | 0) > 0));
-      const parts = [];
-      if (d.requested) parts.push(`${d.requested} new request${d.requested === 1 ? '' : 's'}`);
-      if (d.cancel_requests) parts.push(`${d.cancel_requests} cancellation request${d.cancel_requests === 1 ? '' : 's'}`);
-      if (d.urgent) parts.push(`${d.urgent} needed within ${d.urgent_days} days`);
-      badge.title = parts.join(' · ');
-    } catch (_) { /* silent */ }
+// Approvals queue: the count of unapproved shows inside the 6-week window on
+// the nav link; red + pulsing when at least one is due within the next 7 days.
+_navBadgePoller('approvals', '/api/asset-approvals/pending-count', (badge, d) => {
+  const pending = d.pending | 0;
+  const urgent  = d.urgent  | 0;
+  if (pending <= 0) {
+    badge.hidden = true;
+    badge.textContent = '';
+    badge.classList.remove('urgent');
+    return;
   }
-  refresh();
-  setInterval(refresh, 60 * 1000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-})();
+  badge.hidden = false;
+  badge.textContent = String(pending);
+  badge.classList.toggle('urgent', urgent > 0);
+  badge.title = urgent > 0
+    ? `${pending} pending approval${pending === 1 ? '' : 's'} · ${urgent} due within ${d.urgent_days} day${d.urgent_days === 1 ? '' : 's'}`
+    : `${pending} pending approval${pending === 1 ? '' : 's'} in the next ${d.window_days} days`;
+});
+
+// Piano Tuning (3.12.1): new requests + open cancellation requests waiting on
+// the piano manager; red + pulsing when one is needed within a week or a
+// cancellation is waiting.
+_navBadgePoller('piano', '/api/piano-tunings/pending-count', (badge, d) => {
+  const n = (d.pending | 0);
+  badge.hidden = n <= 0;
+  badge.textContent = n > 0 ? String(n) : '';
+  badge.classList.toggle('urgent', n > 0 && ((d.urgent | 0) > 0 || (d.cancel_requests | 0) > 0));
+  const parts = [];
+  if (d.requested) parts.push(`${d.requested} new request${d.requested === 1 ? '' : 's'}`);
+  if (d.cancel_requests) parts.push(`${d.cancel_requests} cancellation request${d.cancel_requests === 1 ? '' : 's'}`);
+  if (d.urgent) parts.push(`${d.urgent} needed within ${d.urgent_days} days`);
+  badge.title = parts.join(' · ');
+});
 </script>
 {% endif %}
 </body>
