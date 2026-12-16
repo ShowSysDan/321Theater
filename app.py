@@ -1067,7 +1067,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.87.1'
+APP_VERSION = '3.87.2'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -31557,7 +31557,6 @@ def _run_update(service_name):
 
 
 def _run_update_steps(service_name):
-    import glob as _glob
     update_archive = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                   'backups', f'pre_update_{datetime.now().strftime("%Y%m%d_%H%M%S")}')
     archived_files = []
