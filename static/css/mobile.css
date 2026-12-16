@@ -125,12 +125,6 @@ html.mobile-view.m-drawer-open .m-backdrop { opacity: 1; pointer-events: auto; }
 /* Comfortable touch targets inside the drawer */
 html.mobile-view .nav-item { padding: 13px 16px; font-size: 15px; }
 
-/* Notification panel opens from the drawer bell — keep it above the drawer */
-html.mobile-view .notif-panel {
-  left: 8px; right: 8px; width: auto; z-index: 1300;
-  bottom: calc(70px + env(safe-area-inset-bottom));
-}
-
 /* ── Touch-friendly controls ─────────────────────────────────────────────── */
 html.mobile-view .btn { min-height: 42px; white-space: normal; }
 html.mobile-view .btn-sm { min-height: 36px; }
