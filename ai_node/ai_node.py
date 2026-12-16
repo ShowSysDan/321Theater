@@ -440,6 +440,26 @@ class Handler(http.server.BaseHTTPRequestHandler):
             obj = {'version': str((obj or {}).get('version') or '')[:40]}
         self._json(200, obj)
 
+    @staticmethod
+    def _req_model(req, cfg, require_list=False):
+        """(model, None) or (None, (status, code)) for a body naming one
+        model. require_list: refuse while NODE_MODELS is empty (pull)."""
+        m = req.get('model') if isinstance(req, dict) else None
+        if not _valid_model(m):
+            return None, (400, 'bad_model')
+        if (require_list and not cfg['models']) or not model_allowed(m, cfg['models']):
+            return None, (403, 'model_not_allowed')
+        return m, None
+
+    @staticmethod
+    def _first_byte_budget(req, default, cap):
+        """The caller's own first-byte budget from the SIGNED body
+        (node_first_byte_s), clamped to [FIRST_BYTE_MIN_S, cap]."""
+        want = req.get('node_first_byte_s')
+        if isinstance(want, (int, float)) and not isinstance(want, bool) and want == want:
+            return max(FIRST_BYTE_MIN_S, min(cap, float(want)))
+        return default
+
     def do_POST(self):
         self._t0 = time.monotonic()
         body = self._body()                  # read first, so a refusal isn't a reset
@@ -455,21 +475,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             return self._err(400, 'bad_json')
         cfg = self.server.cfg
         if self.path == '/api/pull':
-            m = req.get('model') if isinstance(req, dict) else None
-            if not _valid_model(m):
-                return self._err(400, 'bad_model')
-            if not cfg['models'] or not model_allowed(m, cfg['models']):
-                return self._err(403, 'model_not_allowed')
-            return self._stream('/api/pull', {'model': m, 'stream': True}, None, 120)
+            m, refused = self._req_model(req, cfg, require_list=True)
+            if refused:
+                return self._err(*refused)
+            return self._stream('/api/pull', {'model': m, 'stream': True}, 120)
         if self.path == '/api/show':
             # A model's own maximum context length (3.66.7) - the ONE number
             # the app needs from Ollama's /api/show; nothing else of it
             # (template, licence, parameters) leaves the node.
-            m = req.get('model') if isinstance(req, dict) else None
-            if not _valid_model(m):
-                return self._err(400, 'bad_model')
-            if not model_allowed(m, cfg['models']):
-                return self._err(403, 'model_not_allowed')
+            m, refused = self._req_model(req, cfg)
+            if refused:
+                return self._err(*refused)
             try:
                 with ollama_open(cfg, '/api/show', {'model': m}, timeout=15) as r:
                     data = r.read(16 * 1024 * 1024 + 1)
@@ -490,17 +506,12 @@ class Handler(http.server.BaseHTTPRequestHandler):
             # Load (warm up) a model so the first real call doesn't wait for
             # it (3.61.1). Ollama loads a model on an EMPTY chat; same model
             # rule as chat; takes a model slot like any call.
-            m = req.get('model') if isinstance(req, dict) else None
-            if not _valid_model(m):
-                return self._err(400, 'bad_model')
-            if not model_allowed(m, cfg['models']):
-                return self._err(403, 'model_not_allowed')
+            m, refused = self._req_model(req, cfg)
+            if refused:
+                return self._err(*refused)
             # Wait no longer than the caller does (its budget is in the
             # signed body, as for chat), so an abandoned load frees its slot.
-            fb = 300.0
-            want = req.get('node_first_byte_s')
-            if isinstance(want, (int, float)) and not isinstance(want, bool) and want == want:
-                fb = max(FIRST_BYTE_MIN_S, min(600.0, float(want)))
+            fb = self._first_byte_budget(req, 300.0, 600.0)
             t0 = time.monotonic()
             sem = self.server.slots
             if not sem.acquire(timeout=min(cfg['queue_s'], fb)):
@@ -536,10 +547,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         # The caller's own first-byte budget (in the SIGNED body): once it
         # has given up, nothing should keep waiting for a slot or hold the
         # model for it (the app would count that capacity as free).
-        fb = FIRST_BYTE_MAX_S
-        want = req.get('node_first_byte_s')
-        if isinstance(want, (int, float)) and not isinstance(want, bool) and want == want:
-            fb = max(FIRST_BYTE_MIN_S, min(FIRST_BYTE_MAX_S, float(want)))
+        fb = self._first_byte_budget(req, FIRST_BYTE_MAX_S, FIRST_BYTE_MAX_S)
         t0 = time.monotonic()
         sem = self.server.slots
         if not sem.acquire(timeout=min(cfg['queue_s'], fb)):
@@ -548,11 +556,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             left = fb - (time.monotonic() - t0)
             if left < 1:
                 return self._err(503, 'node_busy')
-            return self._stream('/api/chat', payload, sem, left)
+            return self._stream('/api/chat', payload, left)
         finally:
             sem.release()
 
-    def _stream(self, path, payload, _sem, first_byte_s):
+    def _stream(self, path, payload, first_byte_s):
         """Relay Ollama's NDJSON stream line by line. A caller that hangs up
         closes the upstream request, which stops the generation."""
         try:

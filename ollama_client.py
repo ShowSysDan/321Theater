@@ -134,29 +134,46 @@ def normalize_fingerprint(fp):
     return v if _FP_RE.match(v) else ''
 
 
+def _parse_base(url, schemes):
+    """The structural checks validate_url and validate_node_url share, on a
+    stripped URL: (err, scheme, host, port). err is None or one of 'url'
+    (unparseable), 'scheme', 'userinfo', 'path'; host is lower-case ('' when
+    absent), port None when not given. Each caller maps err to its own
+    message and applies its own host rule, port check and default port."""
+    try:
+        p = urlparse(url)
+        port = p.port
+    except ValueError:
+        return 'url', None, '', None
+    if p.scheme not in schemes:
+        return 'scheme', None, '', None
+    if p.username or p.password or '@' in (p.netloc or ''):
+        return 'userinfo', None, '', None
+    if p.query or p.fragment or p.params or (p.path not in ('', '/')):
+        return 'path', None, '', None
+    return None, p.scheme, (p.hostname or '').lower(), port
+
+
+def _base_url(scheme, host, port):
+    h = f'[{host}]' if ':' in host else host
+    return f'{scheme}://{h}:{port}'
+
+
 def validate_node_url(url):
     """(ok, message, normalized_base) for AI_NODE_URL: https://host:port."""
     if not isinstance(url, str) or not url.strip() or len(url) > 200:
         return False, 'AI_NODE_URL is empty.', None
-    try:
-        p = urlparse(url.strip())
-        port = p.port
-    except ValueError:
-        return False, 'AI_NODE_URL is not a valid URL.', None
-    if p.scheme != 'https':
-        return False, 'AI_NODE_URL must start with https://.', None
-    if p.username or p.password or '@' in (p.netloc or ''):
-        return False, 'AI_NODE_URL may not contain a user name or password.', None
-    if p.query or p.fragment or p.params or (p.path not in ('', '/')):
-        return False, 'AI_NODE_URL is just https://address:port (no path).', None
-    host = (p.hostname or '').lower()
+    err, scheme, host, port = _parse_base(url.strip(), ('https',))
+    if err:
+        return False, {'url': 'AI_NODE_URL is not a valid URL.',
+                       'scheme': 'AI_NODE_URL must start with https://.',
+                       'userinfo': 'AI_NODE_URL may not contain a user name or password.',
+                       'path': 'AI_NODE_URL is just https://address:port (no path).'}[err], None
     if not host:
         return False, 'AI_NODE_URL has no address.', None
     if port is not None and not 1 <= port <= 65535:
         return False, 'AI_NODE_URL has an invalid port.', None
-    port = port or 443
-    h = f'[{host}]' if ':' in host else host
-    return True, '', f'https://{h}:{port}'
+    return True, '', _base_url(scheme, host, port or 443)
 
 
 def make_node(url, secret, fingerprint):
@@ -232,26 +249,18 @@ def validate_url(url):
     url = url.strip()
     if not url or len(url) > 200:
         return False, 'Enter an Ollama URL such as http://127.0.0.1:11434.', None
-    try:
-        p = urlparse(url)
-        port = p.port
-    except ValueError:
-        return False, 'That is not a valid URL.', None
-    if p.scheme not in ('http', 'https'):
-        return False, 'The Ollama URL must start with http:// or https://.', None
-    if p.username or p.password or '@' in (p.netloc or ''):
-        return False, 'The Ollama URL may not contain a user name or password.', None
-    if p.query or p.fragment or p.params or (p.path not in ('', '/')):
-        return False, 'The Ollama URL is just the address and port (no path).', None
-    host = (p.hostname or '').lower()
+    err, scheme, host, port = _parse_base(url, ('http', 'https'))
+    if err:
+        return False, {'url': 'That is not a valid URL.',
+                       'scheme': 'The Ollama URL must start with http:// or https://.',
+                       'userinfo': 'The Ollama URL may not contain a user name or password.',
+                       'path': 'The Ollama URL is just the address and port (no path).'}[err], None
     if host != 'localhost' and not _is_loopback_literal(host):
         return False, ('Ollama is reached on this server only (it has no password): '
                        'use localhost, 127.0.0.1 or [::1].'), None
     if port is not None and not (1 <= port <= 65535):
         return False, 'The port must be 1–65535.', None
-    port = port or (443 if p.scheme == 'https' else 80)
-    h = f'[{host}]' if ':' in host else host
-    return True, '', f'{p.scheme}://{h}:{port}'
+    return True, '', _base_url(scheme, host, port or (443 if scheme == 'https' else 80))
 
 
 def valid_model(name):
@@ -564,34 +573,12 @@ def _iter_lines(resp, deadline, max_bytes, should_cancel=None):
         yield obj
 
 
-# Context window steps (3.66.6). Ollama's num_ctx is a hard window: a
-# prompt longer than it is CUT FROM THE FRONT - the system instructions go
-# first - and the model then rambles until max_bytes trips ("too_large").
-# The window is sized to the prompt, in three fixed steps only, because
-# Ollama reloads a model whenever the requested num_ctx changes.
-CTX_STEPS = (8192, 16384, 32768, 65536, 131072, 262144)
-
-
 def answer_tokens(max_bytes):
     """num_predict for an answer allowed max_bytes characters: a quarter of
     the byte cap in tokens (65 536 -> 4096 tokens, ~16 KB of JSON - several
     times any real answer), at most 8192. Kept modest because it is also
     reserved inside the context window."""
     return int(max(512, min(8192, int(max_bytes) // 16)))
-
-
-def context_for(messages, max_bytes=65536):
-    """The smallest CTX_STEPS window that holds the prompt (~3 characters per
-    token, generous for English and JSON) plus the answer budget."""
-    chars = 0
-    for m in messages or []:
-        if isinstance(m, dict):
-            chars += len(str(m.get('content') or ''))
-    need = chars // 3 + answer_tokens(max_bytes) + 256
-    for step in CTX_STEPS:
-        if need <= step:
-            return step
-    return CTX_STEPS[-1]
 
 
 def chat(base, model, messages, *, fmt='json', options=None, deadline_s=180.0,
@@ -602,7 +589,9 @@ def chat(base, model, messages, *, fmt='json', options=None, deadline_s=180.0,
     ≤ read_timeout and the overall deadline is enforced between chunks."""
     if not valid_model(model):
         raise OllamaError('bad_model')
-    opts = {'temperature': 0.2, 'num_ctx': int(num_ctx) if num_ctx else context_for(messages, max_bytes),
+    # num_ctx: the caller's ONE fixed window per target (ai_module.window_for,
+    # 3.66.7 - Ollama reloads a model whenever it changes); 32768 if none.
+    opts = {'temperature': 0.2, 'num_ctx': int(num_ctx) if num_ctx else 32768,
             # Stop a runaway answer at the token level (3.66.6): a model that
             # loses the thread can stream for minutes before max_bytes trips.
             'num_predict': answer_tokens(max_bytes)}
