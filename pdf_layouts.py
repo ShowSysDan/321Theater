@@ -107,29 +107,6 @@ def get_catalog(pdf_type, form_sections=None):
     return list(LAYOUT_CATALOG.get(pdf_type, []))
 
 
-def default_layout(pdf_type, form_sections=None):
-    """Return the default (no-overrides) layout JSON dict for a pdf_type."""
-    catalog = get_catalog(pdf_type, form_sections=form_sections)
-    return {
-        'version': 1,
-        'type': pdf_type,
-        'sections': [
-            {
-                'key': s['key'],
-                'visible': True,
-                'label': '',
-                'font_size_pt': None,
-                'page_break_before': False,
-                'fields': [
-                    {'key': f['key'], 'visible': True, 'label': ''}
-                    for f in s.get('fields', [])
-                ],
-            }
-            for s in catalog
-        ],
-    }
-
-
 def _parse_or_default(raw, catalog, pdf_type):
     """Parse saved JSON; on any failure return defaults derived from catalog.
     Drops unknown section/field keys silently and forces required-section visibility."""
@@ -145,6 +122,7 @@ def _parse_or_default(raw, catalog, pdf_type):
 
     cat_section_keys = {s['key'] for s in catalog}
     cat_field_keys = {s['key']: {f['key'] for f in s.get('fields', [])} for s in catalog}
+    cat_field_order = {s['key']: [f['key'] for f in s.get('fields', [])] for s in catalog}
     required_keys = {s['key'] for s in catalog if s.get('required')}
 
     saved_sections = []
@@ -172,9 +150,12 @@ def _parse_or_default(raw, catalog, pdf_type):
                 'visible': bool(f.get('visible', True)),
                 'label': str(f.get('label') or ''),
             })
-        # Append catalog fields that weren't in saved layout (default-visible).
-        for fkey in valid_field_keys - seen_f:
-            saved_fields.append({'key': fkey, 'visible': True, 'label': ''})
+        # Append catalog fields that weren't in saved layout (default-visible),
+        # in catalog order (a set difference iterated in per-process hash order).
+        for fkey in cat_field_order.get(skey, []):
+            if fkey not in seen_f:
+                seen_f.add(fkey)
+                saved_fields.append({'key': fkey, 'visible': True, 'label': ''})
 
         saved_sections.append({
             'key': skey,
@@ -188,19 +169,24 @@ def _parse_or_default(raw, catalog, pdf_type):
     # Append catalog sections that were missing from the saved layout.
     for s in catalog:
         if s['key'] not in seen:
-            saved_sections.append({
-                'key': s['key'],
-                'visible': True,
-                'label': '',
-                'font_size_pt': None,
-                'page_break_before': False,
-                'fields': [
-                    {'key': f['key'], 'visible': True, 'label': ''}
-                    for f in s.get('fields', [])
-                ],
-            })
+            saved_sections.append(_default_section(s))
 
     return {'version': 1, 'type': pdf_type, 'sections': saved_sections}
+
+
+def _default_section(s):
+    """A catalog section's default (no-overrides) layout entry."""
+    return {
+        'key': s['key'],
+        'visible': True,
+        'label': '',
+        'font_size_pt': None,
+        'page_break_before': False,
+        'fields': [
+            {'key': f['key'], 'visible': True, 'label': ''}
+            for f in s.get('fields', [])
+        ],
+    }
 
 
 def _layout_from_catalog(catalog, pdf_type):
@@ -208,20 +194,7 @@ def _layout_from_catalog(catalog, pdf_type):
     return {
         'version': 1,
         'type': pdf_type,
-        'sections': [
-            {
-                'key': s['key'],
-                'visible': True,
-                'label': '',
-                'font_size_pt': None,
-                'page_break_before': False,
-                'fields': [
-                    {'key': f['key'], 'visible': True, 'label': ''}
-                    for f in s.get('fields', [])
-                ],
-            }
-            for s in catalog
-        ],
+        'sections': [_default_section(s) for s in catalog],
     }
 
 
@@ -242,7 +215,6 @@ def validate_payload(payload, catalog, pdf_type):
     """
     if not isinstance(payload, dict):
         return None, 'Payload must be an object.'
-    cat_section_keys = {s['key'] for s in catalog}
     required_keys = {s['key'] for s in catalog if s.get('required')}
     for sec in payload.get('sections') or []:
         if not isinstance(sec, dict):

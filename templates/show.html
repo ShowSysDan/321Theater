@@ -4420,10 +4420,10 @@ window._psSettlement = {{ post_show_settlement | tojson }};
   function _refreshPerfRow(p, isNew) {
     const tbody = document.getElementById('perf-tbody');
     const existingRow = tbody.querySelector(`tr[data-id="${p.id}"]`);
-    const timeCell = `<td class="text-dim" style="font-size:12px">${p.perf_time || '—'}</td>`;
+    const timeCell = `<td class="text-dim" style="font-size:12px">${_esc(p.perf_time || '—')}</td>`;
     const actionsCell = `<td><div class="action-btns">
       <button type="button" class="btn btn-xs btn-ghost"
-        onclick='editPerf(${p.id}, ${JSON.stringify(p.perf_date || '')}, ${JSON.stringify(p.perf_time || '')})'>Edit</button>
+        onclick="editPerf(${p.id}, ${_esc(JSON.stringify(p.perf_date || ''))}, ${_esc(JSON.stringify(p.perf_time || ''))})">Edit</button>
       <button type="button" class="btn btn-xs btn-danger-ghost"
         onclick="deletePerf(${p.id})">×</button>
     </div></td>`;
@@ -4434,7 +4434,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
     } else {
       const tr = document.createElement('tr');
       tr.dataset.id = p.id;
-      tr.innerHTML = `<td>${p.perf_date || '—'}</td>${timeCell}${actionsCell}`;
+      tr.innerHTML = `<td>${_esc(p.perf_date || '—')}</td>${timeCell}${actionsCell}`;
       tbody.appendChild(tr);
     }
     document.getElementById('perf-table').style.display = '';
@@ -5522,9 +5522,27 @@ window._psSettlement = {{ post_show_settlement | tojson }};
   window._psBillableItems = window._psBillableItems || [];
   window._psHideBillable = {{ 'true' if notes_data.get('hide_billable_in_rate') == '1' else 'false' }};
 
-  async function loadBillableItemsPicker() {
-    const section = document.getElementById('labor-billables-section');
-    const body = document.getElementById('labor-billables-body');
+  /* One picker builder + two savers serve both copies of the billable-extras
+     picker: the Post-Show tab (labor-billables-* / ps-*) and the Labor
+     Requests tab's estimate box (le-*, next to the Estimated Labor Cost). Both
+     read and write the SAME per-show settings (billable-item selection +
+     hide_billable_in_rate); a save keeps the shared cache and the other copy's
+     controls in step, then re-costs its own tab via `after`. */
+  // A function, not a top-level const: a tab init that runs before this line
+  // is reached would otherwise hit the const's temporal dead zone.
+  function _billablePickers() { return {
+    ps: {section: 'labor-billables-section', body: 'labor-billables-body',
+         hideWrap: 'ps-hide-billable-wrap', hideCb: 'ps-hide-billable',
+         after: () => _renderPostShowLabor()},
+    le: {section: 'le-billables-section', body: 'le-billables-body',
+         hideWrap: 'le-hide-billable-wrap', hideCb: 'le-hide-billable',
+         after: () => loadLaborCost()},
+  }; }
+
+  async function _loadBillablePicker(key) {
+    const cfg = _billablePickers()[key];
+    const section = document.getElementById(cfg.section);
+    const body = document.getElementById(cfg.body);
     if (!section || !body) return;
     try {
       const r = await fetch(`/shows/{{ show.id }}/billable-items`);
@@ -5532,11 +5550,11 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       const d = await r.json();
       const items = d.items || [];
       window._psBillableItems = items;
-      const hideWrap = document.getElementById('ps-hide-billable-wrap');
+      const hideWrap = document.getElementById(cfg.hideWrap);
       if (!items.length) {
         section.style.display = 'none';
         if (hideWrap) hideWrap.style.display = 'none';
-        _renderPostShowLabor();
+        if (key === 'ps') _renderPostShowLabor();
         return;
       }
       section.style.display = '';
@@ -5553,7 +5571,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
         cb.checked = !!it.selected;
         cb.style.accentColor = 'var(--accent)';
         if (restricted) cb.disabled = true;
-        cb.addEventListener('change', () => saveBillableSelection(lbl, cb));
+        cb.addEventListener('change', () => _saveBillableSelection(key, lbl, cb));
         const txt = document.createElement('span');
         const cost = parseFloat(it.cost_per_crew || 0).toFixed(2);
         txt.innerHTML = `${_esc(it.name)} <span class="text-dim" style="font-size:11px">$${cost}/crew</span>`;
@@ -5562,18 +5580,13 @@ window._psSettlement = {{ post_show_settlement | tojson }};
         body.appendChild(lbl);
       });
       // Reflect the current selection/toggle in the labor billing math.
-      _renderPostShowLabor();
+      if (key === 'ps') _renderPostShowLabor();
     } catch(e) { /* silently ignore */ }
   }
 
-  // Tiny escape helper for inserted text (no global _esc on show.html).
-  function _esc(s) {
-    if (s == null) return '';
-    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  }
-
-  async function saveBillableSelection(lbl, changedCb) {
-    const body = document.getElementById('labor-billables-body');
+  async function _saveBillableSelection(key, lbl, changedCb) {
+    const cfg = _billablePickers()[key];
+    const body = document.getElementById(cfg.body);
     const ids = Array.from(body.querySelectorAll('label[data-bid]'))
       .filter(l => l.querySelector('input[type=checkbox]').checked)
       .map(l => parseInt(l.dataset.bid, 10));
@@ -5591,19 +5604,28 @@ window._psSettlement = {{ post_show_settlement | tojson }};
         return;
       }
       lbl.style.borderColor = changedCb.checked ? 'var(--accent)' : 'var(--border)';
-      // Keep the cached selection in sync and re-cost the labor lines.
+      // Keep the cached selection and the other picker copy in sync.
       const bid = parseInt(lbl.dataset.bid, 10);
       const it = (window._psBillableItems || []).find(x => x.id === bid);
       if (it) it.selected = changedCb.checked ? 1 : 0;
+      const all = _billablePickers();
+      Object.keys(all).forEach(k => {
+        if (k === key) return;
+        const other = document.getElementById(all[k].body);
+        const ol = other && other.querySelector(`label[data-bid="${bid}"]`);
+        if (!ol) return;
+        ol.querySelector('input[type=checkbox]').checked = changedCb.checked;
+        ol.style.borderColor = changedCb.checked ? 'var(--accent)' : 'var(--border)';
+      });
       showSaveToast('✓ Saved');
-      _renderPostShowLabor();
+      cfg.after();
     } catch(e) {
       changedCb.checked = !changedCb.checked;
       showSaveToast('✗ Network error', 'error');
     }
   }
 
-  async function savePostShowHideBillable(cb) {
+  async function _saveHideBillable(key, cb) {
     try {
       const r = await fetch(`/shows/{{ show.id }}/post-show-labor/hide-billable`, {
         method: 'POST',
@@ -5617,110 +5639,27 @@ window._psSettlement = {{ post_show_settlement | tojson }};
         return;
       }
       window._psHideBillable = !!d.hide;
+      // Keep both tabs' toggles visually in sync.
+      const all = _billablePickers();
+      Object.keys(all).forEach(k => {
+        const el = document.getElementById(all[k].hideCb);
+        if (el && el !== cb) el.checked = cb.checked;
+      });
       showSaveToast('✓ Saved');
-      _renderPostShowLabor();
+      _billablePickers()[key].after();
     } catch(e) {
       cb.checked = !cb.checked;
       showSaveToast('✗ Network error', 'error');
     }
   }
 
-  /* ── Estimate-tab copy of the billable picker + fold toggle ──────────────
-     Lives on the Labor Requests (Staffing) tab, next to the Estimated Labor
-     Cost box. Reads/writes the SAME per-show settings as the Post-Show tab
-     (billable-item selection + hide_billable_in_rate), then re-costs the
-     estimate. Distinct element IDs (le-*) avoid colliding with the Post-Show
-     controls that share this page. */
-  async function loadEstBillablePicker() {
-    const section = document.getElementById('le-billables-section');
-    const body = document.getElementById('le-billables-body');
-    if (!section || !body) return;
-    try {
-      const r = await fetch(`/shows/{{ show.id }}/billable-items`);
-      if (!r.ok) { section.style.display = 'none'; return; }
-      const d = await r.json();
-      const items = d.items || [];
-      const hideWrap = document.getElementById('le-hide-billable-wrap');
-      if (!items.length) {
-        section.style.display = 'none';
-        if (hideWrap) hideWrap.style.display = 'none';
-        return;
-      }
-      section.style.display = '';
-      if (hideWrap) hideWrap.style.display = 'flex';
-      body.innerHTML = '';
-      const restricted = {{ 'true' if session.get('is_restricted') or session.get('is_readonly') else 'false' }};
-      items.forEach(it => {
-        const lbl = document.createElement('label');
-        lbl.style.cssText = 'display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid var(--border);border-radius:var(--radius);font-size:12px;cursor:pointer;user-select:none' + (restricted ? ';opacity:.7;cursor:default' : '');
-        lbl.dataset.bid = it.id;
-        if (it.selected) lbl.style.borderColor = 'var(--accent)';
-        const cb = document.createElement('input');
-        cb.type = 'checkbox';
-        cb.checked = !!it.selected;
-        cb.style.accentColor = 'var(--accent)';
-        if (restricted) cb.disabled = true;
-        cb.addEventListener('change', () => saveEstBillableSelection(lbl, cb));
-        const txt = document.createElement('span');
-        const cost = parseFloat(it.cost_per_crew || 0).toFixed(2);
-        txt.innerHTML = `${_esc(it.name)} <span class="text-dim" style="font-size:11px">$${cost}/crew</span>`;
-        lbl.appendChild(cb);
-        lbl.appendChild(txt);
-        body.appendChild(lbl);
-      });
-    } catch(e) { /* silently ignore */ }
-  }
-
-  async function saveEstBillableSelection(lbl, changedCb) {
-    const body = document.getElementById('le-billables-body');
-    const ids = Array.from(body.querySelectorAll('label[data-bid]'))
-      .filter(l => l.querySelector('input[type=checkbox]').checked)
-      .map(l => parseInt(l.dataset.bid, 10));
-    try {
-      const r = await fetch(`/shows/{{ show.id }}/billable-items`, {
-        method: 'PUT',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({billable_item_ids: ids}),
-      });
-      const d = await r.json();
-      if (!d.success) {
-        changedCb.checked = !changedCb.checked;
-        showSaveToast('✗ ' + (d.error || 'Save failed'), 'error');
-        return;
-      }
-      lbl.style.borderColor = changedCb.checked ? 'var(--accent)' : 'var(--border)';
-      showSaveToast('✓ Saved');
-      loadLaborCost();
-    } catch(e) {
-      changedCb.checked = !changedCb.checked;
-      showSaveToast('✗ Network error', 'error');
-    }
-  }
-
-  async function saveEstHideBillable(cb) {
-    try {
-      const r = await fetch(`/shows/{{ show.id }}/post-show-labor/hide-billable`, {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({hide: cb.checked}),
-      });
-      const d = await r.json();
-      if (!d.success) {
-        cb.checked = !cb.checked;
-        showSaveToast('✗ ' + (d.error || 'Save failed'), 'error');
-        return;
-      }
-      window._psHideBillable = !!d.hide;
-      // Keep the Post-Show tab's toggle visually in sync if it's on the page.
-      const psCb = document.getElementById('ps-hide-billable');
-      if (psCb) psCb.checked = cb.checked;
-      showSaveToast('✓ Saved');
-      loadLaborCost();
-    } catch(e) {
-      cb.checked = !cb.checked;
-      showSaveToast('✗ Network error', 'error');
-    }
-  }
+  // Post-Show tab, just above the Actual Labor editor (feeds the Actual
+  // Labor billing math and the Final Invoice PDF).
+  function loadBillableItemsPicker() { return _loadBillablePicker('ps'); }
+  function savePostShowHideBillable(cb) { return _saveHideBillable('ps', cb); }
+  // Labor Requests (Staffing) tab, next to the Estimated Labor Cost box.
+  function loadEstBillablePicker() { return _loadBillablePicker('le'); }
+  function saveEstHideBillable(cb) { return _saveHideBillable('le', cb); }
 
   async function loadLaborCost() {
     const section = document.getElementById('labor-cost-section');
@@ -5753,7 +5692,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
           return `
             <tr style="background:var(--bg-subtle, transparent)">
               <td class="text-dim text-sm">—</td>
-              <td>${l.position_name || '—'} <span class="text-dim" style="font-size:10px">(per crew)</span></td>
+              <td>${_esc(l.position_name || '—')} <span class="text-dim" style="font-size:10px">(per crew)</span></td>
               <td class="text-dim text-sm">${qty} crew</td>
               <td style="text-align:right" class="mono">× ${qty}</td>
               <td style="text-align:right" class="mono">$${parseFloat(l.hourly_rate).toFixed(2)}/crew</td>
@@ -5763,9 +5702,9 @@ window._psSettlement = {{ post_show_settlement | tojson }};
         if (l.is_training) {
           return `
             <tr style="color:var(--text-dim)">
-              <td class="text-dim text-sm">${l.work_date || '—'}</td>
-              <td>${l.position_name || '—'} <span class="labor-training-badge">Training</span></td>
-              <td>${l.tech_name || '—'}</td>
+              <td class="text-dim text-sm">${_esc(l.work_date || '—')}</td>
+              <td>${_esc(l.position_name || '—')} <span class="labor-training-badge">Training</span></td>
+              <td>${_esc(l.tech_name || '—')}</td>
               <td style="text-align:right">${parseFloat(l.hours).toFixed(2)}h</td>
               <td style="text-align:right" class="text-dim">No charge</td>
               <td style="text-align:right" class="mono">$0.00</td>
@@ -5776,9 +5715,9 @@ window._psSettlement = {{ post_show_settlement | tojson }};
           // billed at time and a half.
           return `
             <tr class="labor-ot-row" title="Hours beyond 40 in a work week (Mon–Sun) on this show for this technician — billed at 1.5× the labor rate">
-              <td class="text-dim text-sm">${l.work_date || '—'}</td>
-              <td>${l.position_name || '—'}${l.is_estimate ? ' ' + estTag : ''}</td>
-              <td>${l.is_scheduled ? (l.tech_name || '—') : '<span class="text-dim">Unscheduled</span>'}</td>
+              <td class="text-dim text-sm">${_esc(l.work_date || '—')}</td>
+              <td>${_esc(l.position_name || '—')}${l.is_estimate ? ' ' + estTag : ''}</td>
+              <td>${l.is_scheduled ? _esc(l.tech_name || '—') : '<span class="text-dim">Unscheduled</span>'}</td>
               <td style="text-align:right">${parseFloat(l.hours).toFixed(2)}h</td>
               <td style="text-align:right" class="mono">$${parseFloat(l.hourly_rate).toFixed(2)}/hr</td>
               <td style="text-align:right" class="mono">$${parseFloat(l.line_total).toFixed(2)}</td>
@@ -5786,9 +5725,9 @@ window._psSettlement = {{ post_show_settlement | tojson }};
         }
         return `
           <tr>
-            <td class="text-dim text-sm">${l.work_date || '—'}</td>
-            <td>${l.position_name || '—'}${l.is_estimate ? ' ' + estTag : ''}</td>
-            <td>${l.is_scheduled ? (l.tech_name + (l.level_name ? `<br><span class="text-dim" style="font-size:10px">${l.level_name}</span>` : '')) : '<span class="text-dim">Unscheduled</span>'}</td>
+            <td class="text-dim text-sm">${_esc(l.work_date || '—')}</td>
+            <td>${_esc(l.position_name || '—')}${l.is_estimate ? ' ' + estTag : ''}</td>
+            <td>${l.is_scheduled ? (_esc(l.tech_name || '') + (l.level_name ? `<br><span class="text-dim" style="font-size:10px">${_esc(l.level_name)}</span>` : '')) : '<span class="text-dim">Unscheduled</span>'}</td>
             <td style="text-align:right">${parseFloat(l.hours).toFixed(2)}h</td>
             <td style="text-align:right" class="mono">$${parseFloat(l.hourly_rate).toFixed(2)}/hr</td>
             <td style="text-align:right" class="mono">$${parseFloat(l.line_total).toFixed(2)}</td>
@@ -6843,6 +6782,9 @@ async function emailPdf(showId, pdfType, btn) {
 (function pollAiSlots() {
   const btn = document.getElementById('ai-extract-btn');
   if (!btn) return;
+  // Background tabs don't poll (each poll is a DB count); the next tick
+  // after the tab is shown again refreshes the button.
+  if (document.hidden) { setTimeout(pollAiSlots, 5000); return; }
   fetch('/api/ai/slots').then(r => r.json()).then(d => {
     if (d.busy) {
       btn.disabled = true;

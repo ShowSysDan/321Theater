@@ -248,16 +248,25 @@ if [ -f "${OWN_SITE}" ] && [ "${REWRITE_CADDY}" -eq 0 ]; then
     info "${OWN_SITE} already serves ${SITE} — leaving it untouched."
     info "(To regenerate from GATE_APP_INTERNAL_URLS: install.sh --rewrite-caddy)"
 else
-    python3 - "${SRC_DIR}/Caddyfile.example" "${OWN_SITE}" "${UPSTREAM_URLS}" << 'PYEOF'
+    python3 - "${SRC_DIR}/Caddyfile.example" "${OWN_SITE}" "${UPSTREAM_URLS}" << 'PYEOF' \
+        || { caddy_restore; error "Caddy site generation failed: nothing was reloaded and the Caddy files are back as they were."; }
 import sys
 src, dst, raw = sys.argv[1], sys.argv[2], sys.argv[3]
+# Stripping https:// to host:port would silently send plain HTTP to what the
+# operator declared a TLS upstream: refuse it instead.
+bad = [u.strip() for u in raw.split(',') if u.strip().lower().startswith('https://')]
+if bad:
+    sys.exit('GATE_APP_INTERNAL_URLS: https upstreams are not supported here: ' + ', '.join(bad))
 ups = []
 for u in raw.split(','):
     u = u.strip()
     if not u:
         continue
-    u = u.removeprefix('http://').removeprefix('https://').split('/')[0]
-    ups.append(u)
+    u = u.removeprefix('http://').split('/')[0]
+    if u:
+        ups.append(u)
+if not ups:
+    sys.exit('GATE_APP_INTERNAL_URLS has no usable server')
 marker = '\t\treverse_proxy 10.201.2.101:5400\n'
 text = open(src).read()
 assert marker in text, 'upstream marker line missing from Caddyfile.example'

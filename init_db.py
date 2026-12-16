@@ -2767,24 +2767,16 @@ SHARED_TABLES = {
     'app_sessions',
 }
 
-# Regex to extract the table name from a CREATE TABLE statement
-_CREATE_TABLE_RE = re.compile(
-    r'CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+(\w+)', re.IGNORECASE
-)
-_CREATE_INDEX_RE = re.compile(
-    r'CREATE\s+(?:UNIQUE\s+)?INDEX\s+IF\s+NOT\s+EXISTS\s+\w+\s+ON\s+(\w+)',
-    re.IGNORECASE,
-)
-
-
 def _table_for_stmt(stmt):
-    """Return the table name referenced by a CREATE TABLE or CREATE INDEX statement."""
-    m = _CREATE_TABLE_RE.search(stmt)
+    """Return the table name referenced by a CREATE TABLE or CREATE INDEX statement.
+
+    Uses _MK_TABLE_RE / _MK_INDEX_RE (defined below; read at call time)."""
+    m = _MK_TABLE_RE.search(stmt)
     if m:
-        return m.group(1)
-    m = _CREATE_INDEX_RE.search(stmt)
+        return m.group(2)
+    m = _MK_INDEX_RE.search(stmt)
     if m:
-        return m.group(1)
+        return m.group(3)
     return None
 
 
@@ -3395,64 +3387,57 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
             cat['tables'].add((m.group(1) or app_schema, m.group(2)))
         n += 1
 
+    # Data backfills. Each runs in its own SAVEPOINT so one failure can't
+    # silently abort the rest of the migration transaction, and each only
+    # touches rows it actually changes (no whole-table row locks per start).
+    def _backfill(label, sql, params=None):
+        cur.execute('SAVEPOINT _bf')
+        try:
+            cur.execute(sql, params)
+            cur.execute('RELEASE SAVEPOINT _bf')
+        except Exception as e:
+            cur.execute('ROLLBACK TO SAVEPOINT _bf')
+            print(f"[migrate_pg] {label} backfill warning: {e}")
     if settle_is_new:
         _settle_now_upgrade(cur, app_schema)
     if archived_on_is_new:
         # Only a manual archive leaves a SHOW_ARCHIVE audit row; one older
         # than the show's last restore belongs to an earlier archive. Shows
         # the auto-archiver closed (always after their last day) stay NULL.
-        cur.execute('SAVEPOINT _archived_on')
-        try:
-            cur.execute(f'''
-                UPDATE "{app_schema}".shows s
-                   SET archived_on = x.d
-                  FROM (SELECT a.show_id, MAX(a.timestamp)::date AS d
-                          FROM "{app_schema}".audit_log a
-                         WHERE a.action = 'SHOW_ARCHIVE' AND a.show_id IS NOT NULL
-                           AND a.timestamp > COALESCE(
-                                 (SELECT MAX(r.timestamp) FROM "{app_schema}".audit_log r
-                                   WHERE r.action = 'SHOW_RESTORE' AND r.show_id = a.show_id),
-                                 TIMESTAMP '1900-01-01')
-                         GROUP BY a.show_id) x
-                 WHERE x.show_id = s.id AND s.status = 'archived'
-                   AND s.archived_on IS NULL''')
-            cur.execute('RELEASE SAVEPOINT _archived_on')
-        except Exception as e:
-            cur.execute('ROLLBACK TO SAVEPOINT _archived_on')
-            print(f"[migrate_pg] shows.archived_on backfill warning: {e}")
+        _backfill('shows.archived_on', f'''
+            UPDATE "{app_schema}".shows s
+               SET archived_on = x.d
+              FROM (SELECT a.show_id, MAX(a.timestamp)::date AS d
+                      FROM "{app_schema}".audit_log a
+                     WHERE a.action = 'SHOW_ARCHIVE' AND a.show_id IS NOT NULL
+                       AND a.timestamp > COALESCE(
+                             (SELECT MAX(r.timestamp) FROM "{app_schema}".audit_log r
+                               WHERE r.action = 'SHOW_RESTORE' AND r.show_id = a.show_id),
+                             TIMESTAMP '1900-01-01')
+                     GROUP BY a.show_id) x
+             WHERE x.show_id = s.id AND s.status = 'archived'
+               AND s.archived_on IS NULL''')
     if cancelled_is_new:
         # After the archived_on step above (an upgrade from before 3.51.0
         # runs both in this start). Same "first date" as app.py
         # _SHOW_FIRST_DATE_SQL.
-        cur.execute('SAVEPOINT _cancelled')
-        try:
-            cur.execute(f'''
-                UPDATE "{app_schema}".shows s SET is_cancelled = 1
-                 WHERE s.status = 'archived' AND s.archived_on IS NOT NULL
-                   AND s.archived_on < COALESCE(LEAST(s.show_date,
-                              (SELECT MIN(p.perf_date) FROM "{app_schema}".show_performances p
-                                WHERE p.show_id = s.id)), s.load_in_date)''')
-            cur.execute('RELEASE SAVEPOINT _cancelled')
-        except Exception as e:
-            cur.execute('ROLLBACK TO SAVEPOINT _cancelled')
-            print(f"[migrate_pg] shows.is_cancelled backfill warning: {e}")
+        _backfill('shows.is_cancelled', f'''
+            UPDATE "{app_schema}".shows s SET is_cancelled = 1
+             WHERE s.status = 'archived' AND s.archived_on IS NOT NULL
+               AND s.archived_on < COALESCE(LEAST(s.show_date,
+                          (SELECT MIN(p.perf_date) FROM "{app_schema}".show_performances p
+                            WHERE p.show_id = s.id)), s.load_in_date)''')
     if piano_er_is_new:
-        cur.execute('SAVEPOINT _piano_er')
-        try:
-            cur.execute(f'''
-                INSERT INTO "{app_schema}".show_external_rentals
-                    (show_id, description, cost, pdf_filename, sort_order, piano_tuning_id)
-                SELECT t.show_id,
-                       'Piano tuning' || CASE WHEN COALESCE(t.piano, '') <> ''
-                                              THEN ' — ' || t.piano ELSE '' END
-                       || COALESCE(' (' || COALESCE(t.tuning_date, t.requested_date)::text || ')', ''),
-                       t.cost, '', 1000 + t.id, t.id
-                FROM "{app_schema}".piano_tunings t
-                WHERE t.status <> 'cancelled' AND t.cost IS NOT NULL''')
-            cur.execute('RELEASE SAVEPOINT _piano_er')
-        except Exception as e:
-            cur.execute('ROLLBACK TO SAVEPOINT _piano_er')
-            print(f"[migrate_pg] piano external-rental backfill warning: {e}")
+        _backfill('piano external-rental', f'''
+            INSERT INTO "{app_schema}".show_external_rentals
+                (show_id, description, cost, pdf_filename, sort_order, piano_tuning_id)
+            SELECT t.show_id,
+                   'Piano tuning' || CASE WHEN COALESCE(t.piano, '') <> ''
+                                          THEN ' — ' || t.piano ELSE '' END
+                   || COALESCE(' (' || COALESCE(t.tuning_date, t.requested_date)::text || ')', ''),
+                   t.cost, '', 1000 + t.id, t.id
+            FROM "{app_schema}".piano_tunings t
+            WHERE t.status <> 'cancelled' AND t.cost IS NOT NULL''')
     # 3.19.0: asset_company_rates is keyed by id (one company may hold
     # several dated periods per type). Upgrades still carry the 3.8.0
     # (asset_type_id, company) primary key: swap it once. A catalog read
@@ -3466,90 +3451,62 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
                 (f'"{app_schema}".asset_company_rates',))
     _pk = cur.fetchone()
     if _pk is not None and list(_pk[1]) != ['id']:
-        cur.execute('SAVEPOINT _acr_pk')
-        try:
-            cur.execute(f'ALTER TABLE "{app_schema}".asset_company_rates '
-                        f'DROP CONSTRAINT "{_pk[0]}"')
-            cur.execute(f'ALTER TABLE "{app_schema}".asset_company_rates ADD PRIMARY KEY (id)')
-            cur.execute('RELEASE SAVEPOINT _acr_pk')
-        except Exception as e:
-            cur.execute('ROLLBACK TO SAVEPOINT _acr_pk')
-            print(f"[migrate_pg] company-rate primary key warning: {e}")
+        _backfill('company-rate primary key',
+                  f'ALTER TABLE "{app_schema}".asset_company_rates '
+                  f'DROP CONSTRAINT "{_pk[0]}"; '
+                  f'ALTER TABLE "{app_schema}".asset_company_rates ADD PRIMARY KEY (id)')
     if approval_lines_is_new:
-        cur.execute('SAVEPOINT _appr_lines')
-        try:
-            cur.execute(f'''
-                UPDATE "{app_schema}".shows s SET assets_approval_lines = json_build_object(
-                  'a', COALESCE((SELECT json_agg(json_build_object(
-                          't', sa.asset_type_id, 'u', sa.asset_item_id, 'q', sa.quantity,
-                          's', sa.rental_start::text, 'e', sa.rental_end::text,
-                          'p', sa.locked_price, 'h', COALESCE(sa.is_hidden, 0)) ORDER BY sa.id)
-                        FROM "{app_schema}".show_assets sa WHERE sa.show_id = s.id), '[]'::json),
-                  'x', COALESCE((SELECT json_agg(json_build_object(
-                          'd', er.description, 'c', er.cost, 'f', COALESCE(er.pdf_filename, ''))
-                          ORDER BY er.id)
-                        FROM "{app_schema}".show_external_rentals er
-                        WHERE er.show_id = s.id AND er.piano_tuning_id IS NULL), '[]'::json)
-                )::text
-                WHERE s.assets_approved = 1 AND s.assets_approval_lines IS NULL''')
-            cur.execute('RELEASE SAVEPOINT _appr_lines')
-        except Exception as e:
-            cur.execute('ROLLBACK TO SAVEPOINT _appr_lines')
-            print(f"[migrate_pg] approval lines backfill warning: {e}")
+        _backfill('approval lines', f'''
+            UPDATE "{app_schema}".shows s SET assets_approval_lines = json_build_object(
+              'a', COALESCE((SELECT json_agg(json_build_object(
+                      't', sa.asset_type_id, 'u', sa.asset_item_id, 'q', sa.quantity,
+                      's', sa.rental_start::text, 'e', sa.rental_end::text,
+                      'p', sa.locked_price, 'h', COALESCE(sa.is_hidden, 0)) ORDER BY sa.id)
+                    FROM "{app_schema}".show_assets sa WHERE sa.show_id = s.id), '[]'::json),
+              'x', COALESCE((SELECT json_agg(json_build_object(
+                      'd', er.description, 'c', er.cost, 'f', COALESCE(er.pdf_filename, ''))
+                      ORDER BY er.id)
+                    FROM "{app_schema}".show_external_rentals er
+                    WHERE er.show_id = s.id AND er.piano_tuning_id IS NULL), '[]'::json)
+            )::text
+            WHERE s.assets_approved = 1 AND s.assets_approval_lines IS NULL''')
     if piano_log_is_new:
         # Mirrors app.py's _piano_service_unit (the unit the tuning names,
         # else the one unit of its model pinned on the show, else the
         # model's only unit) and _piano_service_body.
-        cur.execute('SAVEPOINT _piano_log')
-        try:
-            cur.execute(f'''
-                INSERT INTO "{app_schema}".asset_logs
-                    (asset_item_id, user_id, log_date, log_type, body, piano_tuning_id)
-                SELECT c.unit_id,
-                       (SELECT u.id FROM "{shared_schema}".users u WHERE u.id = c.updated_by),
-                       COALESCE(c.tuning_date, c.completed_at::date, c.requested_date, CURRENT_DATE),
-                       'service',
-                       'Piano tuning #' || c.id || ' — '
-                       || CASE WHEN c.show_id IS NULL
-                               THEN 'House: ' || COALESCE(NULLIF(c.purpose, ''), 'Maintenance')
-                               ELSE COALESCE(c.show_name, 'Show #' || c.show_id) END
-                       || CASE WHEN COALESCE(c.vendor, '') <> '' THEN ' · ' || c.vendor ELSE '' END
-                       || CASE WHEN c.cost IS NOT NULL
-                               THEN ' · $' || to_char(c.cost, 'FM999,999,990.00') ELSE '' END,
-                       c.id
-                FROM (
-                    SELECT t.*, s.name AS show_name, COALESCE(
-                        (SELECT ai.id FROM "{app_schema}".asset_items ai
-                          WHERE ai.id = t.piano_asset_item_id),
-                        (SELECT MIN(sa.asset_item_id) FROM "{app_schema}".show_assets sa
-                          WHERE sa.show_id = t.show_id AND sa.asset_type_id = t.piano_asset_type_id
-                            AND sa.asset_item_id IS NOT NULL
-                         HAVING COUNT(DISTINCT sa.asset_item_id) = 1),
-                        (SELECT MIN(ai.id) FROM "{app_schema}".asset_items ai
-                          WHERE ai.asset_type_id = t.piano_asset_type_id
-                            AND COALESCE(ai.status, '') <> 'retired'
-                         HAVING COUNT(*) = 1)) AS unit_id
-                    FROM "{app_schema}".piano_tunings t
-                    LEFT JOIN "{app_schema}".shows s ON s.id = t.show_id
-                    WHERE t.status = 'completed'
-                ) c
-                WHERE c.unit_id IS NOT NULL''')
-            cur.execute('RELEASE SAVEPOINT _piano_log')
-        except Exception as e:
-            cur.execute('ROLLBACK TO SAVEPOINT _piano_log')
-            print(f"[migrate_pg] piano service-log backfill warning: {e}")
+        _backfill('piano service-log', f'''
+            INSERT INTO "{app_schema}".asset_logs
+                (asset_item_id, user_id, log_date, log_type, body, piano_tuning_id)
+            SELECT c.unit_id,
+                   (SELECT u.id FROM "{shared_schema}".users u WHERE u.id = c.updated_by),
+                   COALESCE(c.tuning_date, c.completed_at::date, c.requested_date, CURRENT_DATE),
+                   'service',
+                   'Piano tuning #' || c.id || ' — '
+                   || CASE WHEN c.show_id IS NULL
+                           THEN 'House: ' || COALESCE(NULLIF(c.purpose, ''), 'Maintenance')
+                           ELSE COALESCE(c.show_name, 'Show #' || c.show_id) END
+                   || CASE WHEN COALESCE(c.vendor, '') <> '' THEN ' · ' || c.vendor ELSE '' END
+                   || CASE WHEN c.cost IS NOT NULL
+                           THEN ' · $' || to_char(c.cost, 'FM999,999,990.00') ELSE '' END,
+                   c.id
+            FROM (
+                SELECT t.*, s.name AS show_name, COALESCE(
+                    (SELECT ai.id FROM "{app_schema}".asset_items ai
+                      WHERE ai.id = t.piano_asset_item_id),
+                    (SELECT MIN(sa.asset_item_id) FROM "{app_schema}".show_assets sa
+                      WHERE sa.show_id = t.show_id AND sa.asset_type_id = t.piano_asset_type_id
+                        AND sa.asset_item_id IS NOT NULL
+                     HAVING COUNT(DISTINCT sa.asset_item_id) = 1),
+                    (SELECT MIN(ai.id) FROM "{app_schema}".asset_items ai
+                      WHERE ai.asset_type_id = t.piano_asset_type_id
+                        AND COALESCE(ai.status, '') <> 'retired'
+                     HAVING COUNT(*) = 1)) AS unit_id
+                FROM "{app_schema}".piano_tunings t
+                LEFT JOIN "{app_schema}".shows s ON s.id = t.show_id
+                WHERE t.status = 'completed'
+            ) c
+            WHERE c.unit_id IS NOT NULL''')
 
-    # Data backfills. Each runs in its own SAVEPOINT so one failure can't
-    # silently abort the rest of the migration transaction, and each only
-    # touches rows it actually changes (no whole-table row locks per start).
-    def _backfill(label, sql, params=None):
-        cur.execute('SAVEPOINT _bf')
-        try:
-            cur.execute(sql, params)
-            cur.execute('RELEASE SAVEPOINT _bf')
-        except Exception as e:
-            cur.execute('ROLLBACK TO SAVEPOINT _bf')
-            print(f"[migrate_pg] {label} backfill warning: {e}")
     # 3.10.2: Piano Tuning's 'sent' (to vendor) status merged into
     # 'scheduled' — touches only rows still marked 'sent'.
     _backfill('piano tuning sent→scheduled', f"""
@@ -3980,7 +3937,8 @@ def migrate_db_postgres():
     """
     settings = db_adapter.read_db_settings()
     if not db_adapter.is_configured(settings):
-        print(f"[migrate_pg] {db_adapter.CONFIG_PATH} missing — skipping migrations")
+        print(f"[migrate_pg] PostgreSQL is not configured: set PG_HOST / PG_DBNAME / PG_USER / "
+              f"PG_PASSWORD in {app_config.ENV_PATH} (see .env.example) — skipping migrations")
         return
     try:
         app_schema, shared_schema = db_adapter.schemas(settings)
@@ -4007,7 +3965,8 @@ def reset_postgres(settings=None):
     """DROP both schemas (all data) after an interactive YES confirmation."""
     settings = settings if settings is not None else db_adapter.read_db_settings()
     if not db_adapter.is_configured(settings):
-        print(f"{db_adapter.CONFIG_PATH} not found or missing [postgresql] section.")
+        print(f"PostgreSQL is not configured: set PG_HOST / PG_DBNAME / PG_USER / PG_PASSWORD "
+              f"in {app_config.ENV_PATH} (see .env.example)")
         return False
     app_schema, shared_schema = db_adapter.schemas(settings)
     confirm = input(f"This will DROP schemas '{app_schema}' and '{shared_schema}' and ALL their data. Type YES to confirm: ")

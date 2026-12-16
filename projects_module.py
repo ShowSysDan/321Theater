@@ -110,7 +110,6 @@ import math
 import os
 import re
 import shutil
-import time
 import types
 from datetime import date, datetime, timedelta
 from functools import wraps
@@ -334,11 +333,6 @@ def support_active(pid=None, db=None):
     if _core is None or not _support_admin():
         return False
     return _module_on_memo(db)
-
-
-def support_expires(pid=None):
-    """Kept for callers of the first 3.75.0 draft: support never expires (0)."""
-    return 0
 
 
 def support_any():
@@ -898,20 +892,28 @@ def _acting_owner_id(db, pid):
     return r['user_id'] if r else None
 
 
+def _ref_id(v, code, label):
+    """An id a live_* reader was given: from a request BODY (code 400) it is
+    coerced with to_int; from the URL (404) it must already be a sane int."""
+    return to_int(v, label) if code == 400 else _url_id(v)
+
+
+def _not_on(code, thing):
+    """The live_* refusal: a plain 404 for a url id, else a 400 naming it."""
+    return Refuse(code, _NOT_FOUND if code == 404 else f'That {thing} is not on this project.')
+
+
 def live_task(db, pid, tid, code=400):
     """The live task `tid` OF THIS PROJECT, or Refuse. For an id named in a
     request BODY (default → 400); routes pass code=404 for a url id. None
     stays None (a nullable reference)."""
     if tid is None:
         return None
-    if code == 400:
-        tid = to_int(tid, 'Task')
-    else:
-        _url_id(tid)
+    tid = _ref_id(tid, code, 'Task')
     r = db.execute('SELECT * FROM pm_tasks WHERE id = %s AND project_id = %s AND deleted_at IS NULL',
                    (tid, pid)).fetchone()
     if not r:
-        raise Refuse(code, _NOT_FOUND if code == 404 else 'That task is not on this project.')
+        raise _not_on(code, 'task')
     return r
 
 
@@ -919,14 +921,11 @@ def live_contact(db, pid, cid, code=400):
     """Same as live_task, for a project contact."""
     if cid is None:
         return None
-    if code == 400:
-        cid = to_int(cid, 'Contact')
-    else:
-        _url_id(cid)
+    cid = _ref_id(cid, code, 'Contact')
     r = db.execute('SELECT * FROM pm_contacts WHERE id = %s AND project_id = %s AND deleted_at IS NULL',
                    (cid, pid)).fetchone()
     if not r:
-        raise Refuse(code, _NOT_FOUND if code == 404 else 'That contact is not on this project.')
+        raise _not_on(code, 'contact')
     return r
 
 
@@ -946,16 +945,13 @@ def live_file(db, c, fid, code=400, archived_ok=False):
     comments reachable); a write needs a live one. None stays None."""
     if fid is None:
         return None
-    if code == 400:
-        fid = to_int(fid, 'File')
-    else:
-        _url_id(fid)
+    fid = _ref_id(fid, code, 'File')
     r = db.execute(
         f'SELECT f.id, f.title, f.budget_only, f.deleted_at FROM pm_files f '
         f'WHERE f.id = %s AND f.project_id = %s AND {can_see_file_sql(c)}',
         (fid, c['pid'])).fetchone()
     if not r or (r['deleted_at'] is not None and not archived_ok):
-        raise Refuse(code, _NOT_FOUND if code == 404 else 'That file is not on this project.')
+        raise _not_on(code, 'file')
     return r
 
 
@@ -1954,6 +1950,27 @@ def my_work(db, uid):
     return {'projects': projects, 'tasks': tasks, 'meetings': meetings}
 
 
+# Every module table that names a show — the show hooks below find the
+# affected projects through all of them.
+_SHOW_REF_TABLES = ('pm_shows', 'pm_tasks', 'pm_meetings', 'pm_meeting_series')
+
+
+def _show_projects(db, show_id):
+    """The ids of every project naming `show_id` (any _SHOW_REF_TABLES row),
+    with their project rows LOCKED (_lock_projects) when there are any."""
+    pids = {r['project_id'] for r in db.execute(
+        ' UNION '.join(f'SELECT project_id FROM {t} WHERE show_id = %s' for t in _SHOW_REF_TABLES),
+        (show_id,) * len(_SHOW_REF_TABLES)).fetchall()}
+    if pids:
+        _lock_projects(db, pids)
+    return pids
+
+
+def _bump_revs(db, pids):
+    """Move the projects' rev so open pages refetch."""
+    db.execute('UPDATE pm_projects SET rev = rev + 1 WHERE id = ANY(%s::int[])', (sorted(pids),))
+
+
 def on_show_merge(db, source_id, keeper_id):
     """Two shows are being merged (app.py calls this BEFORE its move loop —
     deliberately not in _SHOW_MERGE_MOVE_TABLES, whose row counts are shown
@@ -1962,15 +1979,9 @@ def on_show_merge(db, source_id, keeper_id):
     links and the tasks pointing at the source move to the keeper. The
     affected projects' rev moves so open pages refetch. Meetings and meeting
     series naming the source (3.75.0) follow it too. Caller commits."""
-    pids = {r['project_id'] for r in db.execute(
-        'SELECT project_id FROM pm_shows WHERE show_id = %s '
-        'UNION SELECT project_id FROM pm_tasks WHERE show_id = %s '
-        'UNION SELECT project_id FROM pm_meetings WHERE show_id = %s '
-        'UNION SELECT project_id FROM pm_meeting_series WHERE show_id = %s',
-        (source_id, source_id, source_id, source_id)).fetchall()}
+    pids = _show_projects(db, source_id)
     if not pids:
         return
-    _lock_projects(db, pids)
     db.execute(
         'DELETE FROM pm_shows WHERE show_id = %s AND project_id IN '
         '(SELECT k.project_id FROM pm_shows k WHERE k.show_id = %s)', (source_id, keeper_id))
@@ -1978,7 +1989,7 @@ def on_show_merge(db, source_id, keeper_id):
     db.execute('UPDATE pm_tasks SET show_id = %s WHERE show_id = %s', (keeper_id, source_id))
     db.execute('UPDATE pm_meetings SET show_id = %s WHERE show_id = %s', (keeper_id, source_id))
     db.execute('UPDATE pm_meeting_series SET show_id = %s WHERE show_id = %s', (keeper_id, source_id))
-    db.execute('UPDATE pm_projects SET rev = rev + 1 WHERE id = ANY(%s::int[])', (sorted(pids),))
+    _bump_revs(db, pids)
 
 
 def _lock_projects(db, pids):
@@ -2029,29 +2040,17 @@ def on_show_delete(db, show_id):
     becomes NULL, and so does a meeting's / meeting series' show_id); this
     only moves the affected projects' rev so open pages refetch instead of
     showing a bar for a show that no longer exists. Caller commits."""
-    pids = {r['project_id'] for r in db.execute(
-        'SELECT project_id FROM pm_shows WHERE show_id = %s '
-        'UNION SELECT project_id FROM pm_tasks WHERE show_id = %s '
-        'UNION SELECT project_id FROM pm_meetings WHERE show_id = %s '
-        'UNION SELECT project_id FROM pm_meeting_series WHERE show_id = %s',
-        (show_id, show_id, show_id, show_id)).fetchall()}
-    if not pids:
-        return
-    _lock_projects(db, pids)
-    db.execute('UPDATE pm_projects SET rev = rev + 1 WHERE id = ANY(%s::int[])', (sorted(pids),))
+    pids = _show_projects(db, show_id)
+    if pids:
+        _bump_revs(db, pids)
 
 
 def on_show_confirmed(db, show_id):
     """A tentative show became an ordinary show (app.py 3.79.0): move the
     linked projects' rev so open pages redraw its badge. Caller commits."""
-    pids = {r['project_id'] for r in db.execute(
-        'SELECT project_id FROM pm_shows WHERE show_id = %s '
-        'UNION SELECT project_id FROM pm_tasks WHERE show_id = %s',
-        (show_id, show_id)).fetchall()}
-    if not pids:
-        return
-    _lock_projects(db, pids)
-    db.execute('UPDATE pm_projects SET rev = rev + 1 WHERE id = ANY(%s::int[])', (sorted(pids),))
+    pids = _show_projects(db, show_id)
+    if pids:
+        _bump_revs(db, pids)
 
 
 def on_user_delete(db, user_id):
@@ -2401,7 +2400,6 @@ def _routes_projects(app):
                    # 3.75.0: meeting notes are open to every role (viewers
                    # too); support = a non-member admin (support access).
                    'can_note': c.can_note, 'support': c.support,
-                   'support_expires': support_expires(pid) if c.support else 0,
                    'ai': _ai_enabled(),
                    'readonly': c.readonly, 'archived': c.archived},
             'members': _members_out(db, pid),
@@ -2533,7 +2531,7 @@ def _routes_projects(app):
     @app.route('/api/projects/<int:pid>', methods=['DELETE'], endpoint='pm_api_delete')
     @wrap
     def pm_api_delete(db, uid, pid):
-        c = ctx(db, pid, 'owner', lock=True)
+        ctx(db, pid, 'owner', lock=True)
         if _body().get('confirm') != 'DELETE':
             raise Refuse(400, 'Type DELETE to confirm.')
         keys = _delete_project(db, pid)
@@ -3206,6 +3204,10 @@ def _routes_tasks(app):
         n = len(moves)
         activity(db, c, 'shifted', 'task', tid, f"moved {n} task{'' if n == 1 else 's'} later")
         for m in moves:
+            if m['new_due'] != m['old_due']:
+                # Re-dated (same rule as a task save): notices about the old
+                # date are no longer true.
+                _withdraw_task(db, pid, m['id'], kinds=('due', 'overdue'))
             who = tasks[m['id']]['assignees']
             if who:
                 notify(db, pid, list(who), 'shift', _link(pid, 'tasks', task=m['id']),
@@ -4418,6 +4420,8 @@ def _routes_admin(app):
         """Delete a project NOBODY is on any more (every member's account was
         deleted) — the only thing an admin can do to a project, and only to
         one with no members: a project with even one member answers 404."""
+        if session.get('is_readonly') or session.get('is_restricted'):
+            raise Refuse(403, 'Read-only accounts cannot delete a project.')
         if _body().get('confirm') != 'DELETE':
             raise Refuse(400, 'Type DELETE to confirm.')
         p = db.execute('SELECT id FROM pm_projects WHERE id = %s FOR UPDATE', (_url_id(pid),)).fetchone()
@@ -4919,31 +4923,28 @@ def register(app, **deps):
         wrap=wrap, wrap_admin=wrap_admin, ctx=ctx, Refuse=Refuse, touch=touch,
         activity=activity, notify=notify, syslog=syslog, member_ids=member_ids,
         user_name=user_name, d=_d, clean_text=clean_text, parse_date=parse_date,
-        money=money, iso=iso, ts=ts, valid_color=valid_color, live_task=live_task,
+        money=money, iso=iso, ts=ts, live_task=live_task,
         live_contact=live_contact, can_see_file_sql=can_see_file_sql,
         # 3.64.0, for the Files tab: a file's comment count as a droppable
         # scalar subquery, and the sweep a PURGE owes its comments
         # (pm_comments.file_id is a plain INTEGER — nothing cascades).
-        live_file=live_file, file_comment_count_sql=_file_comment_count_sql,
+        file_comment_count_sql=_file_comment_count_sql,
         purge_file_comments=_purge_file_comments,
         # Beyond the spec's list — the same helpers this file uses:
         body=_body, to_int=to_int, to_flag=to_flag, one_of=one_of, url_id=_url_id,
-        like=_like, snippet=_snippet, link=_link, withdraw=_withdraw, scrub=_scrub,
+        link=_link, withdraw=_withdraw,
         owner_id=_owner_id, log_failure=_log_failure, s3_cleanup=_s3_cleanup,
         quote=_quote, limits=LIMITS, caps=CAPS, BUDGET_ENTITIES=BUDGET_ENTITIES,
         access_sql=_access_sql, NAME_SQL=_NAME_SQL,
         # 3.66.0: the Budget tab's crew block, same $ rule as the Crew tab.
         crew_figures=_crew_figures,
-        # 3.75.0, for projects_meetings_module: admin support, the task
-        # readers it builds agendas from, and the AI switch.
-        support_active=support_active, support_any=support_any,
-        support_expires=support_expires,
-        sched=_sched, conflicts=_conflict_map, task_groups=_task_groups,
-        task_assignees=task_assignees, task_file_count=_task_file_count, names=_names, members_out=_members_out,
-        tasks_out=_tasks_out, lock_projects=_lock_projects, same=_same,
-        fmt_day=_fmt_day, rel_days=_rel_days, ai_enabled=_ai_enabled,
-        TASK_STATUSES=TASK_STATUSES, TASK_STATUS_LABEL=_TASK_STATUS_LABEL,
-        WriteLost=WriteLost, INT_MAX=_INT_MAX)
+        # 3.75.0, for projects_meetings_module: the task readers it builds
+        # agendas from.
+        conflict_map=_conflict_map, task_groups=_task_groups,
+        task_assignees=task_assignees,
+        # The bundle readers + formatting the summary PDF reuses.
+        members_out=_members_out, tasks_out=_tasks_out, contacts_out=_contacts_out,
+        markers_out=_markers_out, fmt_day=_fmt_day, TASK_STATUS_LABEL=_TASK_STATUS_LABEL)
     _core = core
 
     @app.before_request

@@ -22,6 +22,7 @@ app_config.py / .env.example). Any key missing there falls back to the legacy
 db_config.ini [postgresql] section (next to this file, or the path in
 THEATER_DB_CONFIG), so installs that haven't ported their config keep working.
 """
+import contextlib
 import logging
 import os
 import re
@@ -246,13 +247,17 @@ class DBConnection:
       aborts the whole transaction on an error, so this keeps the connection
       usable for the caller's next statement.
     - UniqueViolation is re-raised as DBIntegrityError.
+    - Inside `with db.savepoint():` a failed statement does NOT roll the
+      whole transaction back: the block's exit rolls back to its savepoint
+      (undoing only the block's own work) and re-raises. That is what a
+      "never raises" helper wraps its writes in, so a failure it swallows
+      can't silently discard the caller's earlier, uncommitted writes.
     - close() hands a pooled connection back to the pool (rolled back first);
       an unpooled one is really closed. Calling close() twice is harmless.
     """
 
-    def __init__(self, conn, schema=None, pool=None, reused=False):
+    def __init__(self, conn, pool=None, reused=False):
         self._conn = conn
-        self._schema = schema
         self._pool = pool          # _ConnectionPool, or None = really close
         self._reusable = pool is not None
         # A connection that sat idle in the pool may have died (PostgreSQL
@@ -260,6 +265,7 @@ class DBConnection:
         # reconnect — safe because nothing in that transaction can have
         # committed. Cleared after the first statement succeeds.
         self._first_stmt_retry = reused
+        self._sp_depth = 0         # open savepoint() blocks
 
     @property
     def raw(self):
@@ -309,7 +315,7 @@ class DBConnection:
             op(cur)
         except psycopg2.errors.UniqueViolation as e:
             self._first_stmt_retry = False
-            self._safe_rollback()
+            self._rollback_after_error()
             raise DBIntegrityError(str(e)) from e
         except Exception:
             if self._first_stmt_retry and self._conn.closed:
@@ -331,10 +337,46 @@ class DBConnection:
                     self._safe_rollback()
                     raise
             self._first_stmt_retry = False
-            self._safe_rollback()
+            self._rollback_after_error()
             raise
         self._first_stmt_retry = False
         return cur
+
+    def _rollback_after_error(self):
+        """A statement failed. Inside a savepoint() block the block's exit
+        rolls back to its savepoint, keeping the caller's earlier work;
+        otherwise the whole transaction is rolled back as always."""
+        if self._sp_depth > 0 and not self._conn.closed:
+            return
+        self._safe_rollback()
+
+    @contextlib.contextmanager
+    def savepoint(self):
+        """Run a block in its own SAVEPOINT. On success it is released; on
+        any exception the block's work is rolled back (ROLLBACK TO) and the
+        exception re-raised, leaving the rest of the transaction intact. If
+        the ROLLBACK TO itself fails (dead connection), the whole transaction
+        is rolled back, as it would have been without the savepoint.
+        Transaction-scoped: SAVEPOINT leaves no session state."""
+        name = f'sp_{self._sp_depth + 1}'
+        self.execute(f'SAVEPOINT {name}')
+        self._sp_depth += 1
+        try:
+            yield self
+            # Still counted as open here: a failed RELEASE (the block
+            # swallowed an error of its own and left the transaction
+            # aborted) is undone to the savepoint below, not wholesale.
+            self.execute(f'RELEASE SAVEPOINT {name}')
+        except BaseException:
+            self._sp_depth -= 1
+            try:
+                if self._conn.closed:
+                    raise psycopg2.InterfaceError('connection closed')
+                self._conn.cursor().execute(f'ROLLBACK TO SAVEPOINT {name}')
+            except Exception:
+                self._safe_rollback()
+            raise
+        self._sp_depth -= 1
 
     def _safe_rollback(self):
         """Roll back after a failed statement. Re-raises nothing on a dead
@@ -414,13 +456,7 @@ class _ConnectionPool:
         self._lock = threading.Lock()
 
     def fresh_connection(self):
-        try:
-            return raw_connect(self.settings, **_POOL_KEEPALIVE)
-        except DatabaseUnavailable:
-            raise
-        except Exception as e:
-            _log.error(f'PostgreSQL connection FAILED: {e}')
-            raise DatabaseUnavailable(f'PostgreSQL connection failed: {e}') from e
+        return _connect_or_unavailable(self.settings, **_POOL_KEEPALIVE)
 
     def acquire(self):
         """(connection, reused?) — an idle pooled connection when one is
@@ -527,30 +563,38 @@ def connect(settings=None):
         pool = _get_pool(s)
         if pool is not None:
             conn, reused = pool.acquire()
-            return DBConnection(conn, schema=schemas(s)[0], pool=pool, reused=reused)
+            return DBConnection(conn, pool=pool, reused=reused)
+    return DBConnection(_connect_or_unavailable(s))
+
+
+def _connect_or_unavailable(settings, **extra):
+    """raw_connect(), with any connect failure raised as DatabaseUnavailable
+    (logged). Shared by the pool's fresh connections and unpooled connect()."""
     try:
-        conn = raw_connect(s)
+        return raw_connect(settings, **extra)
     except DatabaseUnavailable:
         raise
     except Exception as e:
         _log.error(f'PostgreSQL connection FAILED: {e}')
         raise DatabaseUnavailable(f'PostgreSQL connection failed: {e}') from e
-    return DBConnection(conn, schema=schemas(s)[0])
 
 
-def ensure_schemas(conn, app_schema, shared_schema):
-    """CREATE SCHEMA IF NOT EXISTS for both schemas (autocommit)."""
-    _validate_identifier(app_schema, 'app_schema')
-    _validate_identifier(shared_schema, 'shared_schema')
-    prev = conn.autocommit
-    conn.autocommit = True
+def read_app_port(default=5400):
+    """The port configured in Settings (app_settings 'app_port') as an int,
+    else `default` -- when PG is unconfigured / unreachable, the setting is
+    absent or it isn't a number. Shared by start.sh, install.sh and app.py's
+    __main__; never raises."""
     try:
-        cur = conn.cursor()
-        cur.execute(f'CREATE SCHEMA IF NOT EXISTS "{app_schema}"')
-        cur.execute(f'CREATE SCHEMA IF NOT EXISTS "{shared_schema}"')
-        cur.close()
-    finally:
-        conn.autocommit = prev
+        db = connect()
+        try:
+            r = db.execute(
+                "SELECT value FROM app_settings WHERE key='app_port'"
+            ).fetchone()
+        finally:
+            db.close()
+        return int(str(r['value']).strip()) if r and r['value'] else default
+    except Exception:
+        return default
 
 
 def test_postgres_connection(host, port, dbname, user, password,

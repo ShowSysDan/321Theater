@@ -339,7 +339,8 @@
 {% endblock %}
 
 {% block content %}
-{# can_edit (route: admin / scheduler / content admin) also needs an account
+{# can_edit (route: _can_schedule_labor — admin / staff / scheduler / content
+   admin) also needs an account
    that may write: a read-only one (readonly_view) opens the same dialog
    read-only instead (qualifications + training notes, nothing clickable). #}
 {% set can_view_quals = can_edit %}
@@ -724,7 +725,11 @@ function _refreshCount() {
       if (tr.style.display !== 'none') visibleMembers++;
     });
     const posName = skillSel.selectedOptions[0]?.text || '';
-    countEl.innerHTML = `${visibleMembers} of ${TOTAL_MEMBERS} technicians qualified for <strong>${posName}</strong> &nbsp;·&nbsp; ${visiblePos} positions`;
+    // posName is the option's DECODED text (a job position name): never innerHTML.
+    countEl.textContent = `${visibleMembers} of ${TOTAL_MEMBERS} technicians qualified for `;
+    const b = document.createElement('strong');
+    b.textContent = posName;
+    countEl.append(b, ` \u00a0\u00b7\u00a0 ${visiblePos} positions`);
   } else {
     countEl.innerHTML = `${TOTAL_MEMBERS} technicians &nbsp;·&nbsp; ${visiblePos} positions`;
   }

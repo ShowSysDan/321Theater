@@ -1070,6 +1070,20 @@
   window.addEventListener('pagehide', function () {
     clearInterval(timers.status); clearInterval(timers.thread); clearInterval(timers.list);
   });
+  // Back/forward-cache restore: pagehide stopped every timer, so start them
+  // again (without show(), which would touch the mobile history entries).
+  window.addEventListener('pageshow', function (e) {
+    if (!e.persisted) return;
+    clearInterval(timers.status); timers.status = setInterval(pollStatus, STATUS_MS);
+    pollStatus();
+    clearInterval(timers.thread); timers.thread = null;
+    clearInterval(timers.list); timers.list = null;
+    if (S.open && S.view === 'threads') {
+      timers.list = setInterval(function () { if (!document.hidden) loadThreads(); }, LIST_MS);
+    } else if (S.open && S.view === 'thread') {
+      timers.thread = setInterval(pollThread, THREAD_MS);
+    }
+  });
 
   show(S.view);
   pollStatus();

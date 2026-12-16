@@ -67,7 +67,6 @@ The rules this file protects (they are the owner's decisions)
 
 import json
 import re
-import sys
 from datetime import date, timedelta
 from urllib.parse import parse_qs, urlsplit
 
@@ -89,8 +88,6 @@ _AGENDA_TEXT_MAX = 500
 _AGENDA_NOTES_MAX = 2000
 _GROUPS_MAX = 10
 _WINDOW_MAX = 90
-_MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
-_TASK_STATUS_LABEL = {'todo': 'To do', 'doing': 'In progress', 'blocked': 'Blocked', 'done': 'Done'}
 # The meeting columns a "this and following" edit carries to later
 # occurrences (never the date or the status: those belong to ONE meeting).
 _FOLLOW_KEYS = ('title', 'start_time', 'end_time', 'location', 'online_info', 'show_id',
@@ -107,11 +104,6 @@ def _refuse(code, message, **extra):
 
 
 # ─── Small helpers ────────────────────────────────────────────────────────────
-
-def _fmt_day(d):
-    """'Sep 7, 2026' (English month names — never %b, it follows the locale)."""
-    return f'{_MONTHS[d.month - 1]} {d.day}, {d.year}' if d else ''
-
 
 def _same(old, new):
     """Is a validated value what the row already holds? (NULL text = '';
@@ -131,32 +123,16 @@ def _json_list(v):
     return [x for x in out if isinstance(x, str)] if isinstance(out, list) else []
 
 
-def _sibling():
-    """projects_module itself (already loaded — it is what registered us),
-    for the few shared helpers older `core` namespaces may not carry."""
-    return sys.modules.get('projects_module')
-
-
 def _task_groups(db, pid):
     """Every task group name of the project (THE rule lives in
-    projects_module._task_groups; the local copy is the same SQL, used only
-    if `core` doesn't export it)."""
-    fn = getattr(core, 'task_groups', None) or getattr(_sibling(), '_task_groups', None)
-    if fn:
-        return fn(db, pid)
-    names = {r['name'] for r in db.execute(
-        "SELECT name FROM pm_task_groups WHERE project_id = %s AND name <> ''", (pid,)).fetchall()}
-    names |= {r['group_name'] for r in db.execute(
-        "SELECT DISTINCT group_name FROM pm_tasks WHERE project_id = %s AND deleted_at IS NULL "
-        "AND group_name <> ''", (pid,)).fetchall()}
-    return sorted(names, key=lambda n: (n.lower(), n))
+    projects_module._task_groups)."""
+    return core.task_groups(db, pid)
 
 
 def _conflict_ids(db, pid):
     """Task ids with a dependency conflict — THE conflict rule (accepted
     overlaps included) from projects_module, never re-derived here."""
-    fn = getattr(core, 'conflict_map', None) or getattr(_sibling(), '_conflict_map', None)
-    return set(fn(db, pid)) if fn else set()
+    return set(core.conflict_map(db, pid))
 
 
 def _link(pid, mid):
@@ -188,7 +164,7 @@ def _id_list(v, field):
 
 def _title_with_date(title, d):
     """'<title> — <date>' within the title cap (the title part gives way)."""
-    tail = f' — {_fmt_day(d)}'
+    tail = f' — {core.fmt_day(d)}'
     room = core.caps['title'] - len(tail)
     t = title if len(title) <= room else title[:max(1, room - 1)].rstrip() + '…'
     return t + tail
@@ -767,15 +743,9 @@ def _withdraw_meeting(db, pid, mid):
 def _notify(db, c, mid, title, d, users, what=''):
     """The 'meeting' notice to member attendees (core.notify filters to
     members with access and drops the actor)."""
-    subject = f'{title} · {_fmt_day(d)}' + (f' · {what}' if what else '')
+    subject = f'{title} · {core.fmt_day(d)}' + (f' · {what}' if what else '')
     core.notify(db, c.pid, users, 'meeting', _link(c.pid, mid), f'm:{mid}', actor_id=c.uid,
                 subject=subject)
-
-
-def _member_attendees(db, pid, mid):
-    return [r['user_id'] for r in db.execute(
-        'SELECT user_id FROM pm_meeting_attendees WHERE project_id = %s AND meeting_id = %s '
-        'AND user_id IS NOT NULL', (pid, mid)).fetchall()]
 
 
 def _note_has_text(db, pid, mid):
@@ -830,15 +800,15 @@ def _created(db, c, f, att, ids, sid, dates, repeat, how='scheduled'):
     if sid:
         core.activity(db, c, 'created', 'meeting', ids[0],
                       f"{how} the meeting series {core.quote(f['title'])} ({len(ids)} meetings, "
-                      f"{_FREQ_LABEL[repeat[0]]} from {_fmt_day(dates[0])})")
+                      f"{_FREQ_LABEL[repeat[0]]} from {core.fmt_day(dates[0])})")
         today = date.today()
         first = next((i for i, d in zip(ids, dates) if d >= today), ids[0])
         core.notify(db, c.pid, att['users'], 'meeting', _link(c.pid, first), f'ms:{sid}',
                     actor_id=c.uid,
-                    subject=f"{f['title']} · {_FREQ_LABEL[repeat[0]]} from {_fmt_day(dates[0])}")
+                    subject=f"{f['title']} · {_FREQ_LABEL[repeat[0]]} from {core.fmt_day(dates[0])}")
     else:
         core.activity(db, c, 'created', 'meeting', ids[0],
-                      f"{how} the meeting {core.quote(f['title'])} ({_fmt_day(dates[0])})")
+                      f"{how} the meeting {core.quote(f['title'])} ({core.fmt_day(dates[0])})")
         _notify(db, c, ids[0], f['title'], dates[0], att['users'])
     return rev
 
@@ -1059,7 +1029,7 @@ def _routes_meetings(app):
         elif st == 'scheduled':
             what = f'reopened the meeting {core.quote(title)}'
         elif 'meeting_date' in changed:
-            what = f'moved the meeting {core.quote(title)} to {_fmt_day(d)}'
+            what = f'moved the meeting {core.quote(title)} to {core.fmt_day(d)}'
         else:
             what = f'updated the meeting {core.quote(title)}'
         if touched > 1:
@@ -1118,11 +1088,11 @@ def _routes_meetings(app):
         rev = core.touch(db, pid)
         if len(ids) > 1:
             core.activity(db, c, 'deleted', 'meeting', mid,
-                          f"deleted the meeting {core.quote(cur['title'])} ({_fmt_day(cur['meeting_date'])}) "
+                          f"deleted the meeting {core.quote(cur['title'])} ({core.fmt_day(cur['meeting_date'])}) "
                           f"and {len(ids) - 1} later meeting{'s' if len(ids) > 2 else ''} of its series")
         else:
             core.activity(db, c, 'deleted', 'meeting', mid,
-                          f"deleted the meeting {core.quote(cur['title'])} ({_fmt_day(cur['meeting_date'])})")
+                          f"deleted the meeting {core.quote(cur['title'])} ({core.fmt_day(cur['meeting_date'])})")
         db.commit()
         core.syslog('PM_MEETING_DELETE', pid, meeting_id=mid, count=len(ids),
                     series_id=cur['series_id'] if series_gone else 0)

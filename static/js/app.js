@@ -124,6 +124,16 @@ function parseServerTime(v) {
   return isNaN(d.getTime()) ? null : d;
 }
 
+/* A field's value as its form stores it. Advance: checkbox = 'true' /
+   'false'. Schedule meta: checkbox = '1' / ''. Every collector and every
+   baseline comparison reads through these, so the encodings can't drift. */
+function _advFieldValue(el) {
+  return el.type === 'checkbox' ? (el.checked ? 'true' : 'false') : el.value;
+}
+function _schedMetaValue(el) {
+  return el.type === 'checkbox' ? (el.checked ? '1' : '') : el.value;
+}
+
 /* ── Real-time Sync ─────────────────────────────────────────────── */
 
 /**
@@ -163,7 +173,7 @@ async function _pollAdvanceSync() {
       if (!el) continue;
       if (el === focused) { _advPending[key] = value; continue; }   // applied on focusout
       if (_advBaseline && key in _advBaseline) {
-        const local = el.type === 'checkbox' ? (el.checked ? 'true' : 'false') : el.value;
+        const local = _advFieldValue(el);
         if (local !== _advBaseline[key] && local !== value) continue;  // unsaved edit here wins
         _advBaseline[key] = value;
       }
@@ -1087,7 +1097,18 @@ function showMsg(el, text, type) {
 
 function fmtDate(s) {
   if (!s) return '—';
-  return String(s).substring(0, 16).replace('T', ' ');
+  const str = String(s);
+  // ISO WITH an offset (the server's _ts_out): show it in this browser's
+  // local time. Anything else keeps the old first-16-characters display.
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?([+-]\d{2}:?\d{2}|Z)$/i.test(str)) {
+    const d = parseServerTime(str);
+    if (d) {
+      const p2 = n => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} `
+           + `${p2(d.getHours())}:${p2(d.getMinutes())}`;
+    }
+  }
+  return str.substring(0, 16).replace('T', ' ');
 }
 
 function saveActive() {
@@ -1176,7 +1197,7 @@ function _advSetValue(el, value) {
    this key until someone really changes it here. */
 function _advKeepUnshowable(el, key, value) {
   if (!_advBaseline || !(key in _advBaseline)) return;
-  const local = el.type === 'checkbox' ? (el.checked ? 'true' : 'false') : el.value;
+  const local = _advFieldValue(el);
   if (local === value) return;
   if (el.type === 'checkbox' && (value === '' || value === 'false')) return;  // '' = unticked
   _advBaseline[key] = local;
@@ -1188,7 +1209,7 @@ function _advApplyPending() {
   Object.entries(_advPending).forEach(([key, value]) => {
     const el = document.querySelector(`#advance-form [data-key="${CSS.escape(key)}"]`);
     if (!el || el === document.activeElement) return;
-    const local = el.type === 'checkbox' ? (el.checked ? 'true' : 'false') : el.value;
+    const local = _advFieldValue(el);
     delete _advPending[key];
     if (_advBaseline && local !== _advBaseline[key]) return;   // typed here: this tab's edit wins
     if (_advBaseline) _advBaseline[key] = value;
@@ -1431,11 +1452,7 @@ function collectAdvanceData() {
   document.querySelectorAll('#advance-form .adv-field').forEach(el => {
     const key = el.dataset.key;
     if (!key) return;
-    if (el.type === 'checkbox') {
-      data[key] = el.checked ? 'true' : 'false';
-    } else {
-      data[key] = el.value;
-    }
+    data[key] = _advFieldValue(el);
   });
   return data;
 }
@@ -1445,26 +1462,31 @@ function saveAdvance() {
   return _serializedSave('advance', _saveAdvanceNow);
 }
 
-async function _saveAdvanceNow() {
-  const all = collectAdvanceData();
-  if (!_advBaseline) _advBaseline = {};
+// Advance + Post-Show notes save (3.32.0 live model): post ONLY the keys
+// that differ from the baseline (what the server holds). `getBase()` is read
+// again after the response, since the baseline object can be replaced while
+// the save is in flight. `bumpSeq` marks a save so a racing poll is dropped.
+async function _saveFieldMap(url, collect, getBase, bumpSeq) {
+  const all = collect();
+  const base = getBase();
   const changed = {};
-  Object.entries(all).forEach(([k, v]) => { if (_advBaseline[k] !== v) changed[k] = v; });
+  Object.entries(all).forEach(([k, v]) => { if (base[k] !== v) changed[k] = v; });
   if (!Object.keys(changed).length) { _isDirty = false; setSaveStatus('', ''); return; }
-  _advSaveSeq++;
+  bumpSeq();
   setSaveStatus('saving', 'Saving...');
   try {
-    const resp = await fetch(`/shows/${SHOW_ID}/save/advance`, {
+    const resp = await fetch(url, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(changed)
     });
     const d = await resp.json();
     if (d.success) {
-      Object.assign(_advBaseline, changed);
+      const after = getBase();
+      Object.assign(after, changed);
       // Still dirty if the person kept typing while this save was in flight.
-      const now = collectAdvanceData();
-      _isDirty = Object.keys(now).some(k => now[k] !== _advBaseline[k]);
+      const now = collect();
+      _isDirty = Object.keys(now).some(k => now[k] !== after[k]);
       // No cursor jump past our own write any more (3.32.0): it could skip
       // someone else's edit that landed just before ours. Our own values
       // coming back are no-ops (same value as the field already shows).
@@ -1479,6 +1501,12 @@ async function _saveAdvanceNow() {
     setSaveStatus('error', '✗ Network error');
     showSaveToast('✗ Network error', 'error');
   }
+}
+
+function _saveAdvanceNow() {
+  return _saveFieldMap(`/shows/${SHOW_ID}/save/advance`, collectAdvanceData,
+                       () => (_advBaseline || (_advBaseline = {})),
+                       () => { _advSaveSeq++; });
 }
 
 /* ── Schedule Form ──────────────────────────────────────────────── */
@@ -1523,10 +1551,15 @@ function _maybeAutoSortAfterEdit(el) {
 }
 
 /* Add a row to the day identified by dayKey (date string, or null for legacy single-day) */
+// The <tbody> of a day: dayKey = date string, or null / undefined / '' for
+// the legacy single-day pane ('schedule-rows-null').
+function _schedTbody(dayKey) {
+  const k = (dayKey === null || dayKey === undefined || dayKey === '') ? 'null' : dayKey;
+  return document.getElementById(`schedule-rows-${k}`);
+}
+
 function addScheduleRow(dayKey) {
-  const key = (dayKey !== undefined && dayKey !== null && dayKey !== '') ? dayKey : null;
-  const tbodyId = key !== null ? `schedule-rows-${key}` : 'schedule-rows-null';
-  const tbody = document.getElementById(tbodyId);
+  const tbody = _schedTbody(dayKey);
   if (!tbody) return;
   const tr = _schedNewRow({});
   tbody.appendChild(tr);
@@ -1540,8 +1573,7 @@ function removeRow(btn) {
 
 /* ── Sort schedule rows by start time ──────────────────────────── */
 function sortSchedRowsByTime(dayKey) {
-  const tbodyId = (dayKey !== null && dayKey !== undefined && dayKey !== '') ? `schedule-rows-${dayKey}` : 'schedule-rows-null';
-  const tbody = document.getElementById(tbodyId);
+  const tbody = _schedTbody(dayKey);
   if (!tbody) return;
   const rows = Array.from(tbody.querySelectorAll('.schedule-row'));
   rows.sort((a, b) => {
@@ -1564,6 +1596,8 @@ function sortSchedRowsByTime(dayKey) {
 }
 
 /* ── Drag-to-reorder schedule rows ─────────────────────────────── */
+let _dragSrc = null;   // the schedule row being dragged
+
 function _bindRowDrag(tr) {
   const handle = tr.querySelector('.row-drag-handle');
   if (!handle) return;
@@ -2175,14 +2209,13 @@ function _confirmTemplateApply(existingCount) {
 /* Apply a saved template to a day */
 async function applySchedTemplate(templateId, dayKey) {
   if (!templateId) return;
-  const tbodyId = (dayKey !== null && dayKey !== undefined && dayKey !== '') ? `schedule-rows-${dayKey}` : 'schedule-rows-null';
-  const tbody   = document.getElementById(tbodyId);
+  const tbody   = _schedTbody(dayKey);
   if (!tbody) return;
 
   // Count existing rows that have any content (so a single blank/placeholder
   // row doesn't trigger the prompt).
   const existingRows = Array.from(tbody.querySelectorAll('.schedule-row')).filter(tr =>
-    Array.from(tr.querySelectorAll('.sched-cell')).some(c => (c.value || '').trim())
+    _schedHasText(_schedCells(tr))
   );
 
   let mode = 'replace';
@@ -2202,9 +2235,7 @@ async function applySchedTemplate(templateId, dayKey) {
     // Merge: strip out any all-empty rows currently in the tbody so they
     // don't end up sandwiched between real entries.
     Array.from(tbody.querySelectorAll('.schedule-row')).forEach(tr => {
-      const hasContent = Array.from(tr.querySelectorAll('.sched-cell'))
-        .some(c => (c.value || '').trim());
-      if (!hasContent) tr.remove();
+      if (!_schedHasText(_schedCells(tr))) tr.remove();
     });
   }
 
@@ -2249,11 +2280,9 @@ function _schedFmtDate(iso) {
 }
 
 function _schedDayRows(pane) {
-  return Array.from(pane.querySelectorAll('.schedule-row:not(.piano-sched-row)')).map(tr => {
-    const c = tr.querySelectorAll('.sched-cell');
-    return {start_time: c[0]?.value || '', end_time: c[1]?.value || '',
-            description: c[2]?.value || '', notes: c[3]?.value || ''};
-  }).filter(r => Object.values(r).some(v => v.trim()));
+  // Not .map(_schedCells): map's index argument would land in `sel`.
+  return Array.from(pane.querySelectorAll('.schedule-row:not(.piano-sched-row)'))
+    .map(tr => _schedCells(tr)).filter(_schedHasText);
 }
 
 function _schedModal(title, bodyHtml, footHtml, width) {
@@ -2383,7 +2412,7 @@ async function _schedImportPick(srcId) {
           tbody.querySelectorAll('.schedule-row:not(.piano-sched-row)').forEach(tr => tr.remove());
         } else {
           tbody.querySelectorAll('.schedule-row:not(.piano-sched-row)').forEach(tr => {
-            if (!Array.from(tr.querySelectorAll('.sched-cell')).some(c => c.value.trim())) tr.remove();
+            if (!_schedHasText(_schedCells(tr))) tr.remove();
           });
         }
         rows.forEach(r => { tbody.appendChild(_schedNewRow(r)); n++; });
@@ -2450,7 +2479,7 @@ function collectScheduleData() {
   const meta = {};
   document.querySelectorAll('#schedule-form .sched-meta').forEach(el => {
     const key = el.dataset.key;
-    if (key) meta[key] = el.type === 'checkbox' ? (el.checked ? '1' : '') : el.value;
+    if (key) meta[key] = _schedMetaValue(el);
   });
   const rows = [];
   // Collect all day panes (multi-day or single legacy)
@@ -2461,17 +2490,10 @@ function collectScheduleData() {
     const floating  = pane.dataset.floating === '1';
     const dayDate   = (!floating && /^\d{4}-\d{2}-\d{2}$/.test(rawDayKey)) ? rawDayKey : null;
     pane.querySelectorAll('.schedule-row').forEach(tr => {
-      const cells = tr.querySelectorAll('.sched-cell');
-      rows.push({
-        perf_id:     perfId,
-        day_date:    dayDate,
-        start_time:  cells[0]?.value || '',
-        end_time:    cells[1]?.value || '',
-        description: cells[2]?.value || '',
-        notes:       cells[3]?.value || '',
+      rows.push(Object.assign({perf_id: perfId, day_date: dayDate}, _schedCells(tr), {
         // Piano Tuning rows keep their link; the server re-derives their text.
         piano_tuning_id: tr.dataset.pianoId ? parseInt(tr.dataset.pianoId, 10) : null,
-      });
+      }));
     });
   });
   return {meta, rows};
@@ -2514,8 +2536,8 @@ function _schedPaneDay(pane) {
   const pid = pane.dataset.perfId ? parseInt(pane.dataset.perfId, 10) : null;
   return {day_date: dayDate, perf_id: dayDate ? null : pid};
 }
-function _schedCells(tr) {
-  const c = tr.querySelectorAll('.sched-cell');
+function _schedCells(tr, sel = '.sched-cell') {
+  const c = tr.querySelectorAll(sel);
   return {start_time: c[0]?.value || '', end_time: c[1]?.value || '',
           description: c[2]?.value || '', notes: c[3]?.value || ''};
 }
@@ -2709,7 +2731,6 @@ async function _saveScheduleNow(opts) {
   const meta = {};
   Object.entries(metaAll).forEach(([k, v]) => { if (_schedMetaBaseline[k] !== v) meta[k] = v; });
   const payload = {meta};
-  let held = false;
   const p = _schedReady ? _schedPending() : {any: false};
   if (p.any) {
     let send = true;
@@ -2740,7 +2761,7 @@ async function _saveScheduleNow(opts) {
     window._schedNextNote = null;
   }
   if (!payload.ops && !Object.keys(meta).length) {
-    _isDirty = held;
+    _isDirty = false;
     setSaveStatus('', '');
     return;
   }
@@ -2781,7 +2802,7 @@ async function _saveScheduleNow(opts) {
         });
       }
       Object.assign(_schedMetaBaseline, meta);
-      _isDirty = held || !!(_schedPending().any) ||
+      _isDirty = !!(_schedPending().any) ||
                  Object.entries(collectScheduleData().meta).some(([k, v]) => _schedMetaBaseline[k] !== v);
       setSaveStatus('saved', '✓ Saved');
       showSaveToast('✓ Saved');
@@ -2885,7 +2906,7 @@ function _schedApplyMetaPending() {
     const el = document.querySelector(`#schedule-form .sched-meta[data-key="${CSS.escape(key)}"]`);
     if (!el || el === document.activeElement) return;
     delete _schedMetaPending[key];
-    const local = el.type === 'checkbox' ? (el.checked ? '1' : '') : el.value;
+    const local = _schedMetaValue(el);
     if (local !== (_schedMetaBaseline[key] ?? local)) return;
     _schedMetaBaseline[key] = value;
     if (local !== value) {
@@ -3007,7 +3028,7 @@ function _schedMerge(form, st) {
       else delete _schedMetaPending[key];
       return;
     }
-    const local = el.type === 'checkbox' ? (el.checked ? '1' : '') : el.value;
+    const local = _schedMetaValue(el);
     if (local !== (_schedMetaBaseline[key] ?? local) && local !== value) return;
     _schedMetaBaseline[key] = value;
     if (local !== value) {
@@ -3068,10 +3089,15 @@ function _schedDayPmBlankLabel() {
   const sp = _schedDayPm.show_pm;
   return sp && sp.name ? `— Show PM (${sp.name}) —` : '— Show PM —';
 }
+/* A name with its whitespace runs collapsed to single spaces, ends trimmed. */
+function _collapseWs(s) {
+  return String(s || '').split(/\s+/).filter(Boolean).join(' ');
+}
+
 /* The card shown for a picked value: blank → the show PM; a name → its
    contact from the PM pool (or the server-resolved card already held). */
 function _schedDayPmCardFor(iso, name) {
-  name = String(name || '').split(/\s+/).filter(Boolean).join(' ');
+  name = _collapseWs(name);
   if (!name) return _schedDayPm.show_pm ? Object.assign({}, _schedDayPm.show_pm, {is_cover: false}) : null;
   const held = _schedDayPm.days[iso];
   if (held && held.is_cover && held.name === name) return held;
@@ -3247,7 +3273,7 @@ function _schedDayPmMerge(st) {
     const sel = bar.querySelector('.sched-daypm-select');
     // Compare as the server stores it (whitespace collapsed), so a picked
     // name the save normalised isn't "different" on every poll.
-    if (sel && sel === document.activeElement && sel.value.split(/\s+/).filter(Boolean).join(' ') !== cover) {
+    if (sel && sel === document.activeElement && _collapseWs(sel.value) !== cover) {
       _schedDayPmPending[iso] = card;
       out.skipped++;
       return;
@@ -3300,36 +3326,10 @@ function _notesApplyPending() {
   });
 }
 
-async function _savePostNotesNow() {
-  const all = collectPostNotesData();
-  if (!_notesBaseline) _notesBaseline = {};
-  const changed = {};
-  Object.entries(all).forEach(([k, v]) => { if (_notesBaseline[k] !== v) changed[k] = v; });
-  if (!Object.keys(changed).length) { _isDirty = false; setSaveStatus('', ''); return; }
-  _notesSaveSeq++;
-  setSaveStatus('saving', 'Saving...');
-  try {
-    const resp = await fetch(`/shows/${SHOW_ID}/save/postnotes`, {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(changed)
-    });
-    const d = await resp.json();
-    if (d.success) {
-      Object.assign(_notesBaseline, changed);
-      const now = collectPostNotesData();
-      _isDirty = Object.keys(now).some(k => now[k] !== _notesBaseline[k]);
-      setSaveStatus('saved', '✓ Saved');
-      showSaveToast('✓ Saved');
-      setTimeout(() => setSaveStatus('', ''), 3000);
-    } else {
-      setSaveStatus('error', '✗ Save failed');
-      showSaveToast('✗ Save failed', 'error');
-    }
-  } catch(e) {
-    setSaveStatus('error', '✗ Network error');
-    showSaveToast('✗ Network error', 'error');
-  }
+function _savePostNotesNow() {
+  return _saveFieldMap(`/shows/${SHOW_ID}/save/postnotes`, collectPostNotesData,
+                       () => (_notesBaseline || (_notesBaseline = {})),
+                       () => { _notesSaveSeq++; });
 }
 
 /* Live Post-Show notes (3.32.0): every ~3 s on that tab, merge fields other
@@ -3385,7 +3385,7 @@ function _normalizeCondPunct(s) {
    baseline exists (page load) nothing counts as changed. */
 function _condTriggerEdited(trigger, key) {
   if (!_advBaseline || !(key in _advBaseline)) return false;
-  const local = trigger.type === 'checkbox' ? (trigger.checked ? 'true' : 'false') : trigger.value;
+  const local = _advFieldValue(trigger);
   return local !== _advBaseline[key];
 }
 function _evaluateAllConditionalsImpl() {
@@ -3416,12 +3416,11 @@ function _evaluateAllConditionalsImpl() {
         invert = false;
       }
       const allowed = rhs.split(',').map(v => v.trim()).filter(Boolean);
-      const trigger = document.querySelector(`[data-key="${key}"]`);
+      const trigger = document.querySelector(`[data-key="${CSS.escape(key)}"]`);
       if (!trigger) continue;
       evaluated = true;
       if (_condTriggerEdited(trigger, key)) edited = true;
-      const currentVal = _normalizeCondPunct(
-        trigger.type === 'checkbox' ? (trigger.checked ? 'true' : 'false') : trigger.value);
+      const currentVal = _normalizeCondPunct(_advFieldValue(trigger));
       const ok = invert ? !allowed.includes(currentVal) : allowed.includes(currentVal);
       if (!ok) { matches = false; break; }
     }
@@ -3547,31 +3546,61 @@ window.addEventListener('beforeunload', e => {
    SETTINGS PAGE — Form Field Editor
 ═══════════════════════════════════════════════════════════════ */
 
-/* ── Drag-to-reorder for form fields ────────────────────────── */
-let _dragSrc = null;
-
-function initFieldDrag() {
-  document.querySelectorAll('.field-row[draggable]').forEach(row => {
-    row.addEventListener('dragstart', e => {
-      _dragSrc = row;
-      row.classList.add('dragging');
+/* ── Drag-to-reorder (form fields, sections, schedule meta) ──── */
+// ONE binder for every settings list. `src` is shared by the nodes of ONE
+// call (dragover on a row moves the row being dragged), and separate per
+// list, so a field drag never moves a section and vice versa.
+//   handle:   selector of a grip inside each node; the node is draggable only
+//             while the grip is pressed (nodes without one are skipped).
+//   stopProp: stop dragstart bubbling (rows nested inside a draggable section).
+function _bindDragReorder(nodes, {handle = null, stopProp = false, onDrop} = {}) {
+  let src = null;
+  nodes.forEach(node => {
+    if (handle) {
+      const grip = node.querySelector(handle);
+      if (!grip) return;
+      grip.addEventListener('mousedown', () => { node.draggable = true; });
+      grip.addEventListener('mouseup',   () => { node.draggable = false; });
+    }
+    node.addEventListener('dragstart', e => {
+      src = node;
+      node.classList.add('dragging');
       e.dataTransfer.effectAllowed = 'move';
-      e.stopPropagation();
+      if (stopProp) e.stopPropagation();
     });
-    row.addEventListener('dragover', e => {
+    node.addEventListener('dragover', e => {
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
-      if (!_dragSrc || _dragSrc === row) return;
-      const rect = row.getBoundingClientRect();
+      if (!src || src === node) return;
+      const rect = node.getBoundingClientRect();
       const mid  = rect.top + rect.height / 2;
-      row.parentNode.insertBefore(_dragSrc, e.clientY < mid ? row : row.nextSibling);
+      node.parentNode.insertBefore(src, e.clientY < mid ? node : node.nextSibling);
     });
-    row.addEventListener('dragend', () => {
-      if (_dragSrc) _dragSrc.classList.remove('dragging');
-      _dragSrc = null;
-      _saveFieldOrder();
+    node.addEventListener('dragend', () => {
+      if (handle) node.draggable = false;
+      if (src) src.classList.remove('dragging');
+      src = null;
+      if (onDrop) onDrop();
     });
   });
+}
+
+// POST a new order; toast on success.
+async function _postOrder(url, body) {
+  try {
+    const resp = await fetch(url, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(body)
+    });
+    const d = await resp.json().catch(() => ({}));
+    if (d.success) showSaveToast('✓ Order saved');
+  } catch (_) {}
+}
+
+function initFieldDrag() {
+  _bindDragReorder(document.querySelectorAll('.field-row[draggable]'),
+                   {stopProp: true, onDrop: _saveFieldOrder});
 }
 
 async function _saveFieldOrder() {
@@ -3579,92 +3608,29 @@ async function _saveFieldOrder() {
   const sectionId = document.querySelector('.field-row[draggable]')?.closest('[data-section-id]')?.dataset.sectionId;
   const url = sectionId ? `/settings/form-fields/reorder` : `/settings/form-sections/reorder`;
   const body = sectionId ? {field_ids: ids} : {section_ids: ids};
-  const resp = await fetch(url, {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify(body)
-  });
-  if ((await resp.json()).success) showSaveToast('✓ Order saved');
+  await _postOrder(url, body);
 }
 
 /* ── Section Drag-to-Reorder ─────────────────────────────────── */
-let _dragSectionSrc = null;
-
 function initSectionDrag() {
-  document.querySelectorAll('[data-section-id]').forEach(section => {
-    const handle = section.querySelector('.section-drag-handle');
-    if (!handle) return;
-
-    handle.addEventListener('mousedown', () => { section.draggable = true; });
-    handle.addEventListener('mouseup',   () => { section.draggable = false; });
-
-    section.addEventListener('dragstart', e => {
-      _dragSectionSrc = section;
-      section.classList.add('dragging');
-      e.dataTransfer.effectAllowed = 'move';
-    });
-    section.addEventListener('dragover', e => {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      if (!_dragSectionSrc || _dragSectionSrc === section) return;
-      const rect = section.getBoundingClientRect();
-      const mid  = rect.top + rect.height / 2;
-      section.parentNode.insertBefore(_dragSectionSrc, e.clientY < mid ? section : section.nextSibling);
-    });
-    section.addEventListener('dragend', () => {
-      section.draggable = false;
-      if (_dragSectionSrc) _dragSectionSrc.classList.remove('dragging');
-      _dragSectionSrc = null;
-      _saveSectionOrder();
-    });
-  });
+  _bindDragReorder(document.querySelectorAll('[data-section-id]'),
+                   {handle: '.section-drag-handle', onDrop: _saveSectionOrder});
 }
 
 async function _saveSectionOrder() {
   const ids = [...document.querySelectorAll('[data-section-id]')].map(el => Number(el.dataset.sectionId));
-  const resp = await fetch('/settings/form-sections/reorder', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({section_ids: ids})
-  });
-  if ((await resp.json()).success) showSaveToast('✓ Order saved');
+  await _postOrder('/settings/form-sections/reorder', {section_ids: ids});
 }
 
 /* ── Schedule Meta Field Drag-to-Reorder ─────────────────────── */
-let _dragSchedSrc = null;
-
 function initSchedMetaDrag() {
-  document.querySelectorAll('.sched-meta-row[draggable]').forEach(row => {
-    row.addEventListener('dragstart', e => {
-      _dragSchedSrc = row;
-      row.classList.add('dragging');
-      e.dataTransfer.effectAllowed = 'move';
-      e.stopPropagation();
-    });
-    row.addEventListener('dragover', e => {
-      e.preventDefault();
-      e.dataTransfer.dropEffect = 'move';
-      if (!_dragSchedSrc || _dragSchedSrc === row) return;
-      const rect = row.getBoundingClientRect();
-      const mid  = rect.top + rect.height / 2;
-      row.parentNode.insertBefore(_dragSchedSrc, e.clientY < mid ? row : row.nextSibling);
-    });
-    row.addEventListener('dragend', () => {
-      if (_dragSchedSrc) _dragSchedSrc.classList.remove('dragging');
-      _dragSchedSrc = null;
-      _saveSchedMetaOrder();
-    });
-  });
+  _bindDragReorder(document.querySelectorAll('.sched-meta-row[draggable]'),
+                   {stopProp: true, onDrop: _saveSchedMetaOrder});
 }
 
 async function _saveSchedMetaOrder() {
   const ids = [...document.querySelectorAll('.sched-meta-row[draggable]')].map(r => Number(r.dataset.id));
-  const resp = await fetch('/settings/schedule-meta-fields/reorder', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({field_ids: ids})
-  });
-  if ((await resp.json()).success) showSaveToast('✓ Order saved');
+  await _postOrder('/settings/schedule-meta-fields/reorder', {field_ids: ids});
 }
 
 /* ── Schedule Meta Field Add/Edit Modal ──────────────────────── */
@@ -3768,16 +3734,7 @@ async function saveSchedField() {
   const url = _editSchedFieldId
     ? `/settings/schedule-meta-fields/${_editSchedFieldId}/edit`
     : `/settings/schedule-meta-fields/add`;
-  try {
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(data)
-    });
-    const d = await resp.json();
-    if (d.success) { closeSchedFieldModal(); location.reload(); }
-    else alert(d.error || 'Save failed.');
-  } catch(_) { alert('Network error.'); }
+  await _settingsPost(url, 'Save failed.', data, () => { closeSchedFieldModal(); location.reload(); });
 }
 
 async function deleteSchedField(fid) {
@@ -3789,15 +3746,25 @@ async function deleteSchedField(fid) {
    Removing a form field, section or schedule field RETIRES it (kept for the
    shows that hold a value). Restore puts it back; Delete permanently is only
    allowed for a retired item no show has data for. */
-async function _retirePost(url, failMsg) {
-  if (window.READONLY_VIEW) return;
+// The settings editors' one POST: JSON `body` when given; on success
+// `onSuccess(d)` (default: reload the page), else alert the server's error.
+async function _settingsPost(url, failMsg, body, onSuccess) {
+  const opts = {method: 'POST'};
+  if (body !== undefined) {
+    opts.headers = {'Content-Type': 'application/json'};
+    opts.body = JSON.stringify(body);
+  }
   try {
-    const resp = await fetch(url, {method: 'POST'});
+    const resp = await fetch(url, opts);
     let d = {};
     try { d = await resp.json(); } catch (_) {}
-    if (d.success) location.reload();
+    if (d.success) { if (onSuccess) onSuccess(d); else location.reload(); }
     else alert(d.error || failMsg);
   } catch (_) { alert('Network error.'); }
+}
+async function _retirePost(url, failMsg, body, onSuccess) {
+  if (window.READONLY_VIEW) return;
+  return _settingsPost(url, failMsg, body, onSuccess);
 }
 function restoreField(fid) { return _retirePost(`/settings/form-fields/${fid}/restore`, 'Restore failed.'); }
 function restoreSection(sid) { return _retirePost(`/settings/form-sections/${sid}/restore`, 'Restore failed.'); }
@@ -3813,14 +3780,7 @@ function purgeSection(sid) {
 async function recoverField(key, kind) {
   if (window.READONLY_VIEW || !key) return;
   const url = kind === 'schedule' ? '/settings/schedule-meta-fields/recover' : '/settings/form-fields/recover';
-  try {
-    const resp = await fetch(url, {method: 'POST', headers: {'Content-Type': 'application/json'},
-                                   body: JSON.stringify({field_key: key})});
-    let d = {};
-    try { d = await resp.json(); } catch (_) {}
-    if (d.success) location.reload();
-    else alert(d.error || 'Recover failed.');
-  } catch (_) { alert('Network error.'); }
+  return _retirePost(url, 'Recover failed.', {field_key: key});
 }
 function purgeSchedField(fid) {
   if (!confirm('Delete this retired schedule field permanently?\n\nNo show has a value for it. This cannot be undone.')) return;
@@ -3955,7 +3915,7 @@ async function _populatePdfTemplatePicker() {
       const list = await r.json();
       const opts = ['<option value="">— Select a template —</option>'];
       for (const t of (list || [])) {
-        opts.push(`<option value="${t.id}">${(t.name || '').replace(/</g, '&lt;')}</option>`);
+        opts.push(`<option value="${_esc(t.id)}">${_esc(t.name || '')}</option>`);
       }
       sel.innerHTML = opts.join('');
       sel.dataset.loaded = '1';
@@ -4007,16 +3967,7 @@ async function saveField() {
   const url = _editFieldId
     ? `/settings/form-fields/${_editFieldId}/edit`
     : `/settings/form-fields/add`;
-  try {
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(data)
-    });
-    const d = await resp.json();
-    if (d.success) { closeFieldModal(); location.reload(); }
-    else { alert(d.error || 'Save failed.'); }
-  } catch(e) { alert('Network error.'); }
+  await _settingsPost(url, 'Save failed.', data, () => { closeFieldModal(); location.reload(); });
 }
 
 async function deleteField(fid) {
@@ -4078,16 +4029,7 @@ async function saveSection() {
   const url = _editSectionId
     ? `/settings/form-sections/${_editSectionId}/edit`
     : `/settings/form-sections/add`;
-  try {
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(data)
-    });
-    const d = await resp.json();
-    if (d.success) { closeSectionModal(); location.reload(); }
-    else alert(d.error || 'Save failed.');
-  } catch(e) { alert('Network error.'); }
+  await _settingsPost(url, 'Save failed.', data, () => { closeSectionModal(); location.reload(); });
 }
 
 async function deleteSection(sid) {
@@ -4160,36 +4102,18 @@ async function saveSchedTemplate() {
   if (!name) { alert('Template name is required.'); return; }
   const rows = [];
   document.querySelectorAll('#sched-tmpl-rows .schedule-row').forEach(tr => {
-    const cells = tr.querySelectorAll('.tmpl-cell');
-    rows.push({
-      start_time:  cells[0]?.value || '',
-      end_time:    cells[1]?.value || '',
-      description: cells[2]?.value || '',
-      notes:       cells[3]?.value || '',
-    });
+    rows.push(_schedCells(tr, '.tmpl-cell'));
   });
   const url = _editSchedTmplId
     ? `/settings/schedule-templates/${_editSchedTmplId}/edit`
     : '/settings/schedule-templates/add';
-  try {
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({name, rows})
-    });
-    const d = await resp.json();
-    if (d.success) { closeSchedTemplateModal(); location.reload(); }
-    else alert(d.error || 'Save failed.');
-  } catch(e) { alert('Network error.'); }
+  await _settingsPost(url, 'Save failed.', {name, rows}, () => { closeSchedTemplateModal(); location.reload(); });
 }
 
 async function deleteSchedTemplate(tid) {
   if (window.READONLY_VIEW) return;
   if (!confirm('Delete this template?')) return;
-  const resp = await fetch(`/settings/schedule-templates/${tid}/delete`, {method:'POST'});
-  const d = await resp.json();
-  if (d.success) location.reload();
-  else alert(d.error || 'Delete failed.');
+  await _retirePost(`/settings/schedule-templates/${tid}/delete`, 'Delete failed.');
 }
 
 /* ── Labor Day Preset editor (Settings → Job Positions) ──────────
@@ -4362,10 +4286,7 @@ async function saveLaborPreset() {
 async function deleteLaborPreset(pid) {
   if (window.READONLY_VIEW) return;
   if (!confirm('Delete this preset? Shows it was applied to keep their labor lines.')) return;
-  const resp = await fetch(`/settings/labor-presets/${pid}/delete`, {method:'POST'});
-  const d = await resp.json();
-  if (d.success) loadLaborPresets();
-  else alert(d.error || 'Delete failed.');
+  await _retirePost(`/settings/labor-presets/${pid}/delete`, 'Delete failed.', undefined, () => loadLaborPresets());
 }
 
 /* ── Server Settings (port change + live restart) ────────────── */
@@ -4550,13 +4471,6 @@ document.addEventListener('DOMContentLoaded', () => _themeIcon(document.document
 
 const _NOTIF_POLL_MS = 60000; // 60 s — bell badge refresh cadence
 let _notifPollTimer = null;
-let _notifPanelOpen = false;
-
-function _escNotif(s) {
-  return String(s ?? '')
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
 
 function _formatNotifTime(iso) {
   if (!iso) return '';
@@ -4611,15 +4525,15 @@ async function _loadNotifPanel() {
       list.innerHTML = j.notifications.map(n => {
         const cls = n.read_at ? 'notif-item' : 'notif-item unread';
         const t = _formatNotifTime(n.created_at);
-        const titleHtml = _escNotif(n.title || '');
-        const bodyHtml  = n.body ? `<div class="notif-item-body">${_escNotif(n.body)}</div>` : '';
+        const titleHtml = _esc(n.title || '');
+        const bodyHtml  = n.body ? `<div class="notif-item-body">${_esc(n.body)}</div>` : '';
         const inner = `
           <div class="notif-item-title">${titleHtml}</div>
           ${bodyHtml}
-          <div class="notif-item-meta">${_escNotif(t)} · ${_escNotif(_NOTIF_KIND_LABELS[n.kind] || n.kind)}</div>
+          <div class="notif-item-meta">${_esc(t)} · ${_esc(_NOTIF_KIND_LABELS[n.kind] || n.kind)}</div>
         `;
         if (n.link_url) {
-          return `<a href="${_escNotif(n.link_url)}" class="${cls}" data-nid="${n.id}" onclick="markNotifRead(${n.id})">${inner}</a>`;
+          return `<a href="${_esc(n.link_url)}" class="${cls}" data-nid="${n.id}" onclick="markNotifRead(${n.id})">${inner}</a>`;
         }
         return `<div class="${cls}" data-nid="${n.id}" onclick="markNotifRead(${n.id})">${inner}</div>`;
       }).join('');
@@ -4641,13 +4555,7 @@ function toggleNotifPanel(ev) {
   if (window.Inbox) {
     if (typeof mCloseDrawer === 'function') mCloseDrawer();
     window.Inbox.toggle('notifications');
-    return;
   }
-  const panel = document.getElementById('notif-panel');
-  if (!panel) return;
-  _notifPanelOpen = !_notifPanelOpen;
-  panel.hidden = !_notifPanelOpen;
-  if (_notifPanelOpen) _loadNotifPanel();
 }
 
 async function markNotifRead(nid) {
@@ -4666,18 +4574,6 @@ async function markAllNotifRead() {
   refreshNotifBadge();
   if (window.Inbox) window.Inbox.refresh();
 }
-
-// Close the panel when clicking outside of it (but allow clicks inside the
-// panel — including links — to behave normally first).
-document.addEventListener('click', (e) => {
-  if (!_notifPanelOpen) return;
-  const panel = document.getElementById('notif-panel');
-  const bell = document.getElementById('notif-bell-btn');
-  if (!panel || !bell) return;
-  if (panel.contains(e.target) || bell.contains(e.target)) return;
-  _notifPanelOpen = false;
-  panel.hidden = true;
-});
 
 // Start the badge polling once the page is ready — only where base.html drew
 // the bell (not for document viewers, whose gate 403s the poll, nor on the
@@ -4703,6 +4599,19 @@ if (document.readyState === 'loading') {
 const _PDF_FILLER_SCALE = 1.6;
 let _pdfFillerState = null;  // {show_id, field_key, fields, values, pdf_url}
 let _pdfFillerSaveTimer = null;
+// pdf.js loading task of the open filler: getDocument starts a Web Worker per
+// call, and only destroy() ends it, so close / reopen must destroy it.
+let _pdfFillerTask = null;
+// Bumped on every open and close, so a load that finishes (or fails) after
+// the dialog was closed or reopened never writes into it.
+let _pdfFillerSeq = 0;
+
+function _pdfFillerDestroyTask() {
+  if (_pdfFillerTask) {
+    try { _pdfFillerTask.destroy(); } catch (_) {}
+    _pdfFillerTask = null;
+  }
+}
 
 function _ensurePdfJs() {
   // Loads the self-hosted pdf.js bundle (static/js/vendor/pdfjs). We
@@ -4739,6 +4648,8 @@ async function openPdfFormFiller(fieldKey, label) {
   // download button). Clear everything so each open is fresh.
   if (_pdfFillerSaveTimer) { clearTimeout(_pdfFillerSaveTimer); _pdfFillerSaveTimer = null; }
   _pdfFillerState = null;
+  _pdfFillerDestroyTask();
+  const seq = ++_pdfFillerSeq;
   const titleEl    = document.getElementById('pdf-filler-title');
   const statusEl   = document.getElementById('pdf-filler-status');
   const bodyEl     = document.getElementById('pdf-filler-body');
@@ -4759,12 +4670,18 @@ async function openPdfFormFiller(fieldKey, label) {
     const r = await fetch(`/shows/${SHOW_ID}/pdf-form/${encodeURIComponent(fieldKey)}/data`,
                           {credentials: 'same-origin'});
     if (!r.ok) {
-      const t = await r.text();
-      if (bodyEl) bodyEl.innerHTML =
-        `<div class="pdf-filler-error">${t || 'Failed to load.'}</div>`;
+      let msg = 'Failed to load.';
+      try { const d = await r.json(); if (d && d.error) msg = String(d.error); } catch (_) {}
+      if (bodyEl && seq === _pdfFillerSeq) {
+        const div = document.createElement('div');
+        div.className = 'pdf-filler-error';
+        div.textContent = msg;
+        bodyEl.replaceChildren(div);
+      }
       return;
     }
     const data = await r.json();
+    if (seq !== _pdfFillerSeq) return;
     // Pre-fill from advance: any PDF field with a `source_key` that doesn't
     // already have a saved value picks up the current advance value as its
     // default. The user can still edit it; their edit will be persisted to
@@ -4797,6 +4714,9 @@ async function openPdfFormFiller(fieldKey, label) {
     }
     await _renderPdfFillerPages();
   } catch (e) {
+    // A render cut short by close / reopen (its task destroyed) lands here
+    // too: leave the dialog alone then.
+    if (seq !== _pdfFillerSeq) return;
     console.error('openPdfFormFiller error:', e);
     if (bodyEl) bodyEl.innerHTML =
       '<div class="pdf-filler-error">Network error. Check the browser console.</div>';
@@ -4808,7 +4728,10 @@ async function _renderPdfFillerPages() {
   body.innerHTML = '<div class="pdf-filler-loading">Rendering PDF…</div>';
   await _ensurePdfJs();
   // isEvalSupported:false closes CVE-2024-4367 (script from a crafted font) in the bundled pdf.js 3.x.
-  const pdf = await pdfjsLib.getDocument({ url: _pdfFillerState.pdf_url, isEvalSupported: false }).promise;
+  _pdfFillerDestroyTask();
+  const task = pdfjsLib.getDocument({ url: _pdfFillerState.pdf_url, isEvalSupported: false });
+  _pdfFillerTask = task;
+  const pdf = await task.promise;
   body.innerHTML = '';
   const fieldsByPage = {};
   for (const f of _pdfFillerState.fields) {
@@ -5062,6 +4985,8 @@ function closePdfFormFiller() {
   if (bodyEl)   bodyEl.innerHTML = '';
   if (download) { download.style.display = 'none'; download.onclick = null; }
   _pdfFillerState = null;
+  _pdfFillerSeq++;
+  _pdfFillerDestroyTask();
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -5139,7 +5064,7 @@ function renderComments(comments) {
     }
     return `
       <div class="comment-item ${isDeleted ? 'comment-deleted' : ''}" data-id="${c.id}">
-        <div class="comment-avatar" style="background:${color};${isDeleted ? 'opacity:.4' : ''}">${c.initials}</div>
+        <div class="comment-avatar" style="background:${color};${isDeleted ? 'opacity:.4' : ''}">${_esc(c.initials || '')}</div>
         <div class="comment-bubble" style="${isDeleted ? 'opacity:.6' : ''}">
           <div class="comment-header">
             <strong>${_esc(c.author)}</strong>
@@ -5263,7 +5188,7 @@ function crewLabel(m) {
 }
 
 function _esc(str) {
-  return String(str)
+  return String(str ?? '')
     .replace(/&/g,'&amp;').replace(/</g,'&lt;')
     .replace(/>/g,'&gt;').replace(/"/g,'&quot;')
     .replace(/'/g,'&#39;');
@@ -5428,6 +5353,12 @@ async function loadAttachments() {
   } catch(_) {}
 }
 
+function _fmtFileSize(n) {
+  return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB'
+       : n > 1024    ? Math.round(n / 1024) + ' KB'
+       : n + ' B';
+}
+
 function renderAttachments(files) {
   const list = document.getElementById('attachments-list');
   if (!list) return;
@@ -5436,11 +5367,7 @@ function renderAttachments(files) {
     return;
   }
   list.innerHTML = files.map(f => {
-    const size = f.file_size > 1048576
-      ? (f.file_size / 1048576).toFixed(1) + ' MB'
-      : f.file_size > 1024
-      ? Math.round(f.file_size / 1024) + ' KB'
-      : f.file_size + ' B';
+    const size = _fmtFileSize(f.file_size);
     const time = fmtDate(f.created_at);
     const fieldBadge = f.field_key
       ? `<span class="badge" style="background:rgba(184,132,10,.15);color:#B8840A;border:1px solid rgba(184,132,10,.3);font-size:10px;padding:1px 6px;border-radius:99px;margin-left:6px">↳ ${_esc(f.field_key)}</span>`
@@ -5505,6 +5432,23 @@ function handleFileDragLeave(e) {
   e.currentTarget.classList.remove('drag-over');
 }
 
+// POST a file to the show's attachments. onProgress(pct); onDone(parsed JSON,
+// or null when the answer wasn't JSON); onError() on a network failure.
+function _xhrUpload(formData, {onProgress, onDone, onError} = {}) {
+  const xhr = new XMLHttpRequest();
+  xhr.upload.addEventListener('progress', e => {
+    if (e.lengthComputable && onProgress) onProgress(Math.round(e.loaded / e.total * 100));
+  });
+  xhr.addEventListener('load', () => {
+    let d = null;
+    try { d = JSON.parse(xhr.responseText); } catch (_) {}
+    if (onDone) onDone(d);
+  });
+  xhr.addEventListener('error', () => { if (onError) onError(); });
+  xhr.open('POST', `/shows/${SHOW_ID}/attachments`);
+  xhr.send(formData);
+}
+
 function uploadFile(file) {
   const zone = document.getElementById('upload-zone');
   const progressWrap = document.getElementById('upload-progress-wrap');
@@ -5520,38 +5464,33 @@ function uploadFile(file) {
   if (progressBar)  progressBar.style.width = '0%';
   if (progressLabel) progressLabel.textContent = '0%';
 
-  const xhr = new XMLHttpRequest();
-  xhr.upload.addEventListener('progress', e => {
-    if (e.lengthComputable && progressBar && progressLabel) {
-      const pct = Math.round(e.loaded / e.total * 100);
-      progressBar.style.width = pct + '%';
-      progressLabel.textContent = pct + '%';
-    }
-  });
-  xhr.addEventListener('load', () => {
+  const finish = () => {
     _isUploading = false;
     if (zone) zone.classList.remove('uploading');
     if (progressWrap) progressWrap.style.display = 'none';
-    try {
-      const d = JSON.parse(xhr.responseText);
+  };
+  _xhrUpload(formData, {
+    onProgress: pct => {
+      if (progressBar && progressLabel) {
+        progressBar.style.width = pct + '%';
+        progressLabel.textContent = pct + '%';
+      }
+    },
+    onDone: d => {
+      finish();
+      if (!d) { alert('Upload failed.'); return; }
       if (d.success) {
         loadAttachments();
         showSaveToast('✓ File attached');
       } else {
         alert(d.error || 'Upload failed.');
       }
-    } catch(_) {
-      alert('Upload failed.');
-    }
+    },
+    onError: () => {
+      finish();
+      alert('Network error during upload.');
+    },
   });
-  xhr.addEventListener('error', () => {
-    _isUploading = false;
-    if (zone) zone.classList.remove('uploading');
-    if (progressWrap) progressWrap.style.display = 'none';
-    alert('Network error during upload.');
-  });
-  xhr.open('POST', `/shows/${SHOW_ID}/attachments`);
-  xhr.send(formData);
 }
 
 /* ── Per-field file_upload (advance form) ─────────────────────────── */
@@ -5567,11 +5506,7 @@ async function loadAdvFieldFiles(wrap) {
     if (!ul) return;
     if (!files.length) { ul.innerHTML = ''; return; }
     ul.innerHTML = files.map(f => {
-      const size = f.file_size > 1048576
-        ? (f.file_size / 1048576).toFixed(1) + ' MB'
-        : f.file_size > 1024
-        ? Math.round(f.file_size / 1024) + ' KB'
-        : f.file_size + ' B';
+      const size = _fmtFileSize(f.file_size);
       const desc = f.description ? ` <span class="text-dim">— ${_esc(f.description)}</span>` : '';
       const delBtn = _canEditFiles()
         ? `<button class="btn btn-xs btn-danger-ghost" style="margin-left:auto"
@@ -5602,16 +5537,14 @@ function uploadAdvField(input) {
   if (desc) formData.append('description', desc);
 
   if (status) { status.textContent = 'Uploading…'; status.style.color = 'var(--text-muted)'; }
-  const xhr = new XMLHttpRequest();
-  xhr.upload.addEventListener('progress', e => {
-    if (e.lengthComputable && status) {
-      status.textContent = `Uploading ${Math.round(e.loaded / e.total * 100)}%`;
-    }
-  });
-  xhr.addEventListener('load', () => {
-    input.value = '';
-    try {
-      const d = JSON.parse(xhr.responseText);
+  _xhrUpload(formData, {
+    onProgress: pct => { if (status) status.textContent = `Uploading ${pct}%`; },
+    onDone: d => {
+      input.value = '';
+      if (!d) {
+        if (status) { status.textContent = '✗ Upload failed'; status.style.color = 'var(--danger)'; }
+        return;
+      }
       if (d.success) {
         if (status) { status.textContent = '✓ Uploaded'; status.style.color = 'var(--accent)'; }
         const descInput = wrap.querySelector('.adv-file-desc');
@@ -5623,30 +5556,33 @@ function uploadAdvField(input) {
       } else {
         if (status) { status.textContent = '✗ ' + (d.error || 'Upload failed'); status.style.color = 'var(--danger)'; }
       }
-    } catch(_) {
-      if (status) { status.textContent = '✗ Upload failed'; status.style.color = 'var(--danger)'; }
-    }
+    },
+    onError: () => {
+      input.value = '';
+      if (status) { status.textContent = '✗ Network error'; status.style.color = 'var(--danger)'; }
+    },
   });
-  xhr.addEventListener('error', () => {
-    input.value = '';
-    if (status) { status.textContent = '✗ Network error'; status.style.color = 'var(--danger)'; }
-  });
-  xhr.open('POST', `/shows/${SHOW_ID}/attachments`);
-  xhr.send(formData);
 }
 
 async function deleteAdvFieldFile(aid, btn) {
   if (!SHOW_ID || !aid) return;
   if (!confirm('Remove this file? An admin can restore it from Settings → File Manager.')) return;
   const wrap = btn.closest('.adv-file-upload');
-  const resp = await fetch(`/shows/${SHOW_ID}/attachments/${aid}/delete`, {method:'POST'});
-  const d = await resp.json();
-  if (d.success) {
+  if (await _archiveAttachment(aid)) {
     if (wrap) loadAdvFieldFiles(wrap);
     if (typeof loadAttachments === 'function') loadAttachments();
-  } else {
-    alert(d.error || 'Delete failed.');
   }
+}
+
+// Archive (soft-delete) one attachment; alerts the error. True on success.
+async function _archiveAttachment(aid) {
+  let d = {};
+  try {
+    const r = await fetch(`/shows/${SHOW_ID}/attachments/${aid}/delete`, {method: 'POST'});
+    d = await r.json().catch(() => ({}));
+  } catch (_) { alert('Network error.'); return false; }
+  if (!d.success) alert(d.error || 'Delete failed.');
+  return !!d.success;
 }
 
 function initAdvFileFields() {
@@ -5655,10 +5591,7 @@ function initAdvFileFields() {
 
 async function deleteAttachment(aid) {
   if (!confirm('Remove this attachment? An admin can restore it from Settings → File Manager.')) return;
-  const resp = await fetch(`/shows/${SHOW_ID}/attachments/${aid}/delete`, {method:'POST'});
-  const d = await resp.json();
-  if (d.success) loadAttachments();
-  else alert(d.error || 'Delete failed.');
+  if (await _archiveAttachment(aid)) loadAttachments();
 }
 
 // Admin: re-home a file to another show. Reuses the global modal styling.
@@ -5775,6 +5708,14 @@ function laborTimeHHMM(raw) {
   const m = /^(\d{1,2}):(\d)$/.exec(s);
   const v = String(parseTimeToHHMM(m ? `${m[1]}:0${m[2]}` : s) || '');
   return /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : null;
+}
+
+/* Blur normaliser for labor time inputs (Labor Scheduler, Overhead & Project
+   Crew): canonical 'HH:MM' via laborTimeHHMM, or the trimmed text left as
+   typed when it isn't a time (the server then names the bad column). */
+function laborTimeNormalize(raw) {
+  const v = laborTimeHHMM(raw);
+  return v === null ? String(raw == null ? '' : raw).trim() : v;
 }
 
 /* Schedule time cell → canonical text. Next-day items of a long show day
@@ -6226,7 +6167,7 @@ async function applyAiSuggestions() {
     if (d.success) {
       // Update fields in the UI
       Object.entries(payload).forEach(([key, value]) => {
-        const fieldEl = document.querySelector(`[data-key="${key}"]`);
+        const fieldEl = document.querySelector(`[data-key="${CSS.escape(key)}"]`);
         if (fieldEl) {
           if (fieldEl.tagName === 'INPUT' || fieldEl.tagName === 'TEXTAREA') {
             fieldEl.value = value;
@@ -6275,7 +6216,7 @@ async function loadReadReceipts() {
       return `<span class="read-receipt-chip"
                     style="border-color:${color}33;background:${color}11"
                     title="${_esc(r.author)} · v${r.version_read} · ${time}">
-        <span class="read-receipt-avatar" style="background:${color}">${r.initials}</span>
+        <span class="read-receipt-avatar" style="background:${color}">${_esc(r.initials || '')}</span>
         ${_esc(r.author.split(' ')[0])} <span class="read-version">v${r.version_read}</span>
       </span>`;
     }).join('');
@@ -6312,10 +6253,10 @@ window.LaborDays = {
      a name outside the pool has none client-side; the server's PM cards
      (_pm_contacts_many) resolve against every contact. */
   contactFor(name) {
-    const k = String(name || '').split(/\s+/).filter(Boolean).join(' ').toLowerCase();
+    const k = _collapseWs(name).toLowerCase();
     if (!k) return null;
     return (this._pmContacts || []).find(c =>
-      String(c.name || '').split(/\s+/).filter(Boolean).join(' ').toLowerCase() === k) || null;
+      _collapseWs(c.name).toLowerCase() === k) || null;
   },
 
   /* Link targets for a contact's phone / email — '' when the value isn't

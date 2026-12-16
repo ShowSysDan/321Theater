@@ -132,17 +132,6 @@ def normalize_tag(raw):
     return s
 
 
-def extract_tags(text):
-    """Distinct normalized tags in a text, in order of first appearance."""
-    out, seen = [], set()
-    for m in TAG_RE.finditer(str(text or '')):
-        t = m.group(1).lower()
-        if len(t) <= TAG_MAX_LEN and t not in seen:
-            seen.add(t)
-            out.append(t)
-    return out
-
-
 def _tag_spans(text):
     """[(start, end, tag)] of every tag in text ('#' included in the span)."""
     out = []
@@ -361,6 +350,15 @@ def show_tag_counts(db, show_id, limit=SHOW_STRIP_MAX):
             int(rows[0]['total']) if rows else 0)
 
 
+# A show's date span: earliest / latest of load-in / out, show date and its
+# performances (`p`). {s} = the shows alias.
+_PERF_SPAN_JOIN = ('LEFT JOIN LATERAL (SELECT MIN(perf_date) AS first_perf, '
+                   'MAX(perf_date) AS last_perf FROM show_performances '
+                   'WHERE show_id = {s}.id) p ON TRUE')
+_SPAN_START = 'LEAST({s}.load_in_date, {s}.show_date, p.first_perf)'
+_SPAN_END = 'GREATEST({s}.load_out_date, {s}.show_date, p.last_perf)'
+
+
 def tag_occurrences(db, tag, show_ids=None, limit=TAG_PAGE_CAP):
     """Source rows holding #tag (each text box once), newest show first (the
     tag page's order, so the cap drops the OLDEST), at most `limit`. Every
@@ -371,11 +369,10 @@ def tag_occurrences(db, tag, show_ids=None, limit=TAG_PAGE_CAP):
     return _d['get_db_rows'](db, f"""
         SELECT s.*, COUNT(*) OVER () AS total FROM ({src}) s
         JOIN shows sh ON sh.id = s.show_id
-        LEFT JOIN LATERAL (SELECT MIN(perf_date) AS first_perf, MAX(perf_date) AS last_perf
-                           FROM show_performances WHERE show_id = sh.id) p ON TRUE
+        {_PERF_SPAN_JOIN.format(s='sh')}
         WHERE s.body ~ %s
-        ORDER BY GREATEST(sh.load_out_date, sh.show_date, p.last_perf) DESC NULLS LAST,
-                 LEAST(sh.load_in_date, sh.show_date, p.first_perf) DESC NULLS LAST,
+        ORDER BY {_SPAN_END.format(s='sh')} DESC NULLS LAST,
+                 {_SPAN_START.format(s='sh')} DESC NULLS LAST,
                  s.show_id DESC, s.kind, s.ref
         LIMIT %s
     """, params + [_tag_exact_pg(tag), limit])
@@ -416,18 +413,17 @@ def content_hits(db, q, show_ids):
     return out
 
 
-_SHOW_COLS = """
+_SHOW_COLS = f"""
     s.id, s.name, s.venue, s.status, s.is_test, s.show_mode, s.prism_status,
     s.show_date,
-    LEAST(s.load_in_date, s.show_date, p.first_perf) AS span_start,
-    GREATEST(s.load_out_date, s.show_date, p.last_perf) AS span_end,
+    {_SPAN_START.format(s='s')} AS span_start,
+    {_SPAN_END.format(s='s')} AS span_end,
     COALESCE(NULLIF(NULLIF(TRIM(adc.field_value), ''), '-'),
              NULLIF(TRIM(s.performance_company), '')) AS company
 """
-_SHOW_FROM = """
+_SHOW_FROM = f"""
     FROM shows s
-    LEFT JOIN LATERAL (SELECT MIN(perf_date) AS first_perf, MAX(perf_date) AS last_perf
-                       FROM show_performances WHERE show_id = s.id) p ON TRUE
+    {_PERF_SPAN_JOIN.format(s='s')}
     LEFT JOIN advance_data adc ON adc.show_id = s.id AND adc.field_key = 'performance_company'
 """
 
@@ -787,10 +783,10 @@ def _api_search_view():
         where.append('lower(TRIM(s.venue)) = lower(%s)')
         params.append(venue)
     if d_to:
-        where.append('LEAST(s.load_in_date, s.show_date, p.first_perf) <= %s')
+        where.append(_SPAN_START.format(s='s') + ' <= %s')
         params.append(d_to)
     if d_from:
-        where.append('GREATEST(s.load_out_date, s.show_date, p.last_perf) >= %s')
+        where.append(_SPAN_END.format(s='s') + ' >= %s')
         params.append(d_from)
 
     name_key = _d['name_key']

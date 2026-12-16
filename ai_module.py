@@ -329,15 +329,15 @@ def local_url():
     return norm if ok else oc.DEFAULT_URL
 
 
-def ollama_url():
-    """Kept for callers that want ONE answer: the node when it is the
-    first choice right now, else this machine's Ollama. Model calls go
-    through _targets() (node first, this machine's Ollama as fallback)."""
-    t = _targets()
-    return t[0][0] if t else local_url()
+def _ready(side, mdl):
+    """A probed side (this machine's Ollama or the AI node) is ready for a
+    model call: answering, has the model THIS server would ask it for, and
+    (node) allowed to serve it."""
+    return bool(side and side.get('running') and side.get('has_model')
+                and side.get('model') == mdl and not side.get('not_allowed'))
 
 
-def _targets(kind='infer'):
+def _targets():
     """[(base, model)] — where to send a model call, in order (3.61.1). The AI node first when
     its last probe found it answering with the model; this machine's Ollama
     next when it has the model; a node whose probe failed (or is unknown)
@@ -349,12 +349,7 @@ def _targets(kind='infer'):
     nb = _node()
     lb, lm = local_url(), local_model()
     nm = node_model() if nb else ''
-    if kind == KIND_PULL:
-        ok_local, ok_node = bool(st.get('running')), bool(nd.get('running'))
-    else:   # ready = answering AND has the model THIS server would ask it for
-        ok_local = bool(st.get('running') and st.get('has_model') and st.get('model') == lm)
-        ok_node = bool(nd.get('running') and nd.get('has_model') and nd.get('model') == nm
-                       and not nd.get('not_allowed'))
+    ok_local, ok_node = _ready(st, lm), _ready(nd, nm)
     out = []
     if nb and ok_node:
         out.append((nb, nm))
@@ -409,7 +404,7 @@ def ctx_setting():
     return v if v in CTX_CHOICES else 'auto'
 
 
-def window_for(base, mdl=None):
+def window_for(base):
     """The num_ctx every call to `base` uses: (tokens, model_max, cap)."""
     st = local_state()
     is_node = oc.is_node(base)
@@ -558,9 +553,7 @@ def local_ok(kind='infer'):
     nd = st.get('node') or {}
     if kind == KIND_PULL:
         return bool(st.get('running') or nd.get('running'))
-    return bool((st.get('running') and st.get('has_model') and st.get('model') == local_model())
-                or (nd.get('running') and nd.get('has_model') and nd.get('model') == node_model()
-                    and not nd.get('not_allowed')))
+    return _ready(st, local_model()) or _ready(nd, node_model())
 
 
 def heartbeat_state():
@@ -1093,7 +1086,7 @@ def _chat(job, step, messages, **kw):
         via = ' (AI node)' if oc.is_node(base) else (' (this server)' if len(targets) > 1 else '')
         try:
             ckw = dict(kw)              # each target its own window (a failover changes it)
-            ckw.setdefault('num_ctx', window_for(base, m)[0])
+            ckw.setdefault('num_ctx', window_for(base)[0])
             raw = oc.chat(base, m, messages, should_cancel=_canceller(job), **ckw)
         except oc.OllamaError as e:
             _tx_add(job, step + via, messages, None, (time.monotonic() - t) * 1000, error=e.code)
@@ -1388,12 +1381,19 @@ def _job_cancel_view(job_id):
 
 # ── model pull (Settings → AI) ────────────────────────────────────────────────
 
-def _exec_pull(job):
+def _pull_payload(text):
+    """A pull_model job's payload ({target, action}) as a dict — {} when it
+    is missing or unreadable. Each reader applies its own defaults."""
     try:
-        pl = json.loads(job.get('payload_json') or '{}') or {}
-        target, action = pl.get('target'), pl.get('action')
-    except (ValueError, AttributeError):
-        target = action = None
+        d = json.loads(text or '{}')
+    except (ValueError, TypeError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def _exec_pull(job):
+    pl = _pull_payload(job.get('payload_json'))
+    target, action = pl.get('target'), pl.get('action')
     if target == 'node':
         base = _node()
         if not base:
@@ -1416,7 +1416,7 @@ def _exec_pull(job):
         # Load (warm up) the model so the first real call doesn't wait for it
         # (3.61.1). Silent until done: kept under the 6-minute recovery limit.
         _progress(job, stage=f'Loading {name} into memory on {where}', done=0, total=0)
-        oc.load(base, name, timeout=300, num_ctx=window_for(base, name)[0])
+        oc.load(base, name, timeout=300, num_ctx=window_for(base)[0])
         _finish(job, 'done', stage='Loaded', message=f'{name} is loaded and ready on {where}.')
         _log().info(f"AI_MODEL_LOADED job={job['id']} host={HOST} target={target or 'local'} model={name}")
         probe_refresh()
@@ -1873,13 +1873,12 @@ def build_inputs(db, start, end, with_labor, access=None):
     # that is off, missing or unhappy must never fail the run, and only the
     # exception TYPE is logged (comment text never reaches syslog).
     guest = {}
-    if _d['module_enabled']('guest_comments'):
-        try:
-            import guest_comments_module
-            guest = guest_comments_module.comments_for_shows(db, ids, technical_only=True)
-        except Exception as e:
-            guest = {}
-            _log().warning(f'AI_SUMMARY_GUEST_FAILED err={type(e).__name__}')
+    try:
+        gcm = _guest_module()
+        guest = gcm.comments_for_shows(db, ids, technical_only=True) if gcm else {}
+    except Exception as e:
+        guest = {}
+        _log().warning(f'AI_SUMMARY_GUEST_FAILED err={type(e).__name__}')
     total_perfs = 0
     for _first, s in picked:
         sid = s['id']
@@ -2152,6 +2151,7 @@ def _ask(job, messages, validator, deadline, step='AI call'):
         # Codes only: the step text names the show.
         _log().warning(f"AI_CALL_FAILED job={job['id']} kind={job['kind']} "
                        f"code={re.sub(r'[^a-z0-9_]', '_', e.code)[:40]}")
+        job['_last_err'] = e.code       # in-memory only: lets a caller name the failure
         return None, calls + 1
 
 
@@ -3024,6 +3024,11 @@ def _pdf_context(res, show_assets=False):
 
     def label(ids):
         return ', '.join(names.get(i, f'#{i}') for i in ids or [])
+
+    def items(key, untag=True):
+        """A week list with each item's show names (and tag-free text)."""
+        return [dict(i, **({'text': _untag(i.get('text'))} if untag else {}),
+                     shows=label(i.get('show_ids'))) for i in week.get(key) or []]
     rows = []
     sev = {'high': 0, 'medium': 0, 'low': 0}
     labor_total, labor_hours = 0.0, 0.0
@@ -3114,14 +3119,12 @@ def _pdf_context(res, show_assets=False):
         'gear_total': money(gear_total), 'ext_total': money(ext_total), 'billed_total': money(billed_total),
         'unsettled': [r['name'] for r in rows if not r['settled']],
         'unsettled_groups': _unsettled_groups(rows),
-        'issues': [dict(i, text=_untag(i.get('text')), shows=label(i.get('show_ids'))) for i in week.get('issues', [])],
-        'patterns': [dict(i, text=_untag(i.get('text')), shows=label(i.get('show_ids'))) for i in week.get('patterns') or []],
-        'recommendations': [dict(i, text=_untag(i.get('text')), shows=label(i.get('show_ids')))
-                            for i in week.get('recommendations') or []],
+        'issues': items('issues'),
+        'patterns': items('patterns'),
+        'recommendations': items('recommendations'),
         # Guest survey feedback (3.62.0). Every read is defensive: a stored
         # result from an older run has neither the week key nor the facts.
-        'guest_feedback': [dict(i, shows=label(i.get('show_ids')))
-                           for i in week.get('guest_feedback') or []],
+        'guest_feedback': items('guest_feedback', untag=False),
         'guest_total': counts.get('guest_comments') or 0,
         'guest_technical': counts.get('guest_technical') or 0,
         'guest_negative': counts.get('guest_negative') or 0,
@@ -3140,8 +3143,8 @@ def _pdf_context(res, show_assets=False):
         # Notes coverage: runs before 3.59.0 have no count — work it out.
         'with_notes': counts.get('with_notes', sum(
             1 for k in order if (shows.get(k) or {}).get('ai') or (shows.get(k) or {}).get('ai_failed'))),
-        'highlights': [dict(i, text=_untag(i.get('text')), shows=label(i.get('show_ids'))) for i in week.get('highlights', [])],
-        'follow_ups': [dict(i, shows=label(i.get('show_ids'))) for i in week.get('follow_ups', [])],
+        'highlights': items('highlights'),
+        'follow_ups': items('follow_ups', untag=False),
         'partial': bool(res.get('partial')),
         'venues': sorted({r['venue'] for r in rows if r['venue']}),
     }
@@ -3610,7 +3613,10 @@ def _exec_pm_action_items(job, t0):
                             {'role': 'user', 'content': user}],
                       lambda d: validate_pm_actions(d, tokens), _PM_DEADLINE_S, step='Action items')
     if out is None:
-        _finish(job, 'error', error_code='bad_json', stage='Failed', message=_ERR_TEXT['bad_json'])
+        # A model error / timeout is reported as itself, not as a bad answer.
+        code = job.pop('_last_err', None) or 'bad_json'
+        _finish(job, 'error', error_code=code, stage='Failed',
+                message=_ERR_TEXT.get(code, 'The AI job failed. Try again.'))
         return
     db = _d['get_db']()
     try:
@@ -3802,10 +3808,7 @@ def _pull_lines(rows, nd):
         node_name = (urlparse(nb).hostname or '') if nb else ''
     out, seen = [], set()
     for p in rows:                                   # newest first
-        try:
-            pl = json.loads(p['payload_json'] or '{}') or {}
-        except (ValueError, TypeError):
-            pl = {}
+        pl = _pull_payload(p['payload_json'])
         target = 'node' if pl.get('target') == 'node' else 'local'
         action = pl.get('action') or ('load' if (p['stage'] or '').startswith(('Load', 'Waiting to load'))
                                       else 'pull')
@@ -3881,10 +3884,7 @@ def _pull_view():
                        (host, _tm())).fetchone()
         if r:
             db.commit()
-            try:
-                pl = json.loads(r['payload_json'] or '{}') or {}
-            except ValueError:
-                pl = {}
+            pl = _pull_payload(r['payload_json'])
             if (pl.get('target') or 'local') == target and (pl.get('action') or 'pull') == action:
                 return jsonify({'success': True, 'job_id': r['id'], 'existing': True})
             return jsonify({'success': False, 'error': 'Another model download or load is already '

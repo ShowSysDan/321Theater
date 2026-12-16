@@ -135,6 +135,18 @@ rows: `row['col']`, `row[0]`, `.get()`, `dict(row)`). No rewriting happens, so:
 - Errors: any exception rolls the transaction back before re-raising (PG
   aborts the whole transaction on error). UniqueViolation →
   `db_adapter.DBIntegrityError`; other integrity errors are psycopg2's own.
+- **Never-raise side helpers use `with db.savepoint():` (3.87.2)** —
+  `log_audit`, `create_notification`, `notify_users`, mention sync, contact
+  sync, save_advance's arts-group / field-alert steps. Inside a savepoint a
+  failed statement rolls back to the savepoint only, so a swallowed audit /
+  notification error can no longer silently discard the caller's save
+  (before, the adapter rolled back the WHOLE transaction and the route still
+  answered success). A new helper that swallows DB errors on the caller's
+  connection must do the same.
+- Shared small helpers (3.87.2): `_put_app_setting(db, key, value)` is the
+  one app_settings overwrite upsert (caller commits); `_show_write_refusal(
+  show_id)` is the JSON show-write preamble (access, then the raw read-only
+  rule); `_is_asset_authority()` = admin / content admin / asset manager.
 
 ### Schema (init_db.py)
 - Every table / column is documented in `DB_SCHEMA.md`; a schema change
@@ -2309,8 +2321,8 @@ in full. Module key `projects`, default OFF.
   `.sched-meta`, and `bindScheduleForm` routes its events away from
   `scheduleSave`. `_schedDayPmToLabor` / `window.schedDayPmExternal` keep the
   two tabs in step.
-- PM resolution is ONLY `_pm_contacts_many` / `_pm_contacts_for_show` /
-  `_pm_contact_for_day` (cover PM for the day, else the advance
+- PM resolution is ONLY `_pm_contacts_many` / `_pm_contacts_for_show`
+  (cover PM for the day, else the advance
   `production_manager`; '' / '-' = none). Names match contacts by
   `_name_key`; in SQL use `init_db.pg_name_key(expr)` (Python's whitespace
   set spelled out — `[[:space:]]` misses NBSP), which `idx_contacts_name_key`

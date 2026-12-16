@@ -610,7 +610,6 @@ class _TextExtractor(HTMLParser):
         pass
 
 
-_SP_NL = re.compile(r'[ \t]+\n')
 _NL3 = re.compile(r'\n{3,}')
 
 

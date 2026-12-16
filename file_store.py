@@ -624,6 +624,14 @@ def _lock_is_held(db):
     return bool(row)
 
 
+# A 'running' row nobody's lock covers was left by a dead worker.
+_MARK_INTERRUPTED_SQL = (
+    "UPDATE file_migration_runs SET status='interrupted', "
+    "finished_at=COALESCE(finished_at, NOW()), "
+    "message='Worker stopped mid-run (restart/deploy); re-run to resume.' "
+    "WHERE status='running'")
+
+
 def start_migration(direction, kinds, user_id=None, username='', instance=''):
     """Start a run in a background thread. Returns (run_id, None) or
     (None, error_message) when one is already running."""
@@ -636,10 +644,7 @@ def start_migration(direction, kinds, user_id=None, username='', instance=''):
             lock_db.close()
             return None, 'A file migration is already running.'
         # We hold the lock, so any 'running' row is left over from a dead worker.
-        lock_db.execute("UPDATE file_migration_runs SET status='interrupted', "
-                        "finished_at=COALESCE(finished_at, NOW()), "
-                        "message='Worker stopped mid-run (restart/deploy); re-run to resume.' "
-                        "WHERE status='running'")
+        lock_db.execute(_MARK_INTERRUPTED_SQL)
         run_id = lock_db.execute(
             "INSERT INTO file_migration_runs (direction, kinds, status, started_by, "
             "started_by_name, instance) VALUES (%s,%s,'running',%s,%s,%s) RETURNING id",
@@ -710,10 +715,7 @@ def _reconcile_dead_runs(db):
     """A 'running' row whose lock nobody holds belongs to a dead worker."""
     if db.execute("SELECT 1 FROM file_migration_runs WHERE status='running' LIMIT 1").fetchone() \
             and not _lock_is_held(db):
-        db.execute("UPDATE file_migration_runs SET status='interrupted', "
-                   "finished_at=COALESCE(finished_at, NOW()), "
-                   "message='Worker stopped mid-run (restart/deploy); re-run to resume.' "
-                   "WHERE status='running'")
+        db.execute(_MARK_INTERRUPTED_SQL)
         db.commit()
 
 
@@ -721,6 +723,13 @@ def _reconcile_dead_runs(db):
 
 def _bool(v):
     return v is True or str(v).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def _json_obj():
+    """The request's JSON body when it is an object, else {} (a bare string /
+    number / list body must not 500 on .get())."""
+    d = request.get_json(force=True, silent=True)
+    return d if isinstance(d, dict) else {}
 
 
 def register(app, **deps):
@@ -756,7 +765,7 @@ def register(app, **deps):
     @app.route('/settings/file-storage', methods=['POST'])
     @admin_required
     def file_storage_save():
-        data = request.get_json(force=True) or {}
+        data = _json_obj()
         dual = '1' if _bool(data.get('dual_write')) else '0'
         pref = str(data.get('read_preference') or 's3').strip().lower()
         if pref not in ('s3', 'db'):
@@ -779,7 +788,7 @@ def register(app, **deps):
     @app.route('/settings/file-storage/migrate', methods=['POST'])
     @admin_required
     def file_storage_migrate():
-        data = request.get_json(force=True) or {}
+        data = _json_obj()
         direction = str(data.get('direction') or '')
         if direction not in DIRECTIONS:
             return jsonify({'success': False, 'error': 'Unknown direction.'}), 400

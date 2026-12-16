@@ -53,7 +53,6 @@ No websockets (the app has none): chat.js polls /api/chat/status every
 hidden.
 """
 
-import re
 from datetime import datetime, timedelta, timezone
 
 from flask import abort, jsonify, request, session
@@ -229,15 +228,29 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
     _MSG_COLS = ("m.id, m.thread_id, m.user_id, m.author_name, m.kind, m.body, m.comment_id, "
                  "m.created_at::timestamptz AS created_at, m.remind_at, m.remind_done_at")
 
-    def _thread_out(db, t, uid):
-        mem = _members(db, [t['id']])[t['id']]
-        return {'id': t['id'], 'members': mem,
+    # A thread with its show's name + status (_thread_out's input).
+    _THREAD_SQL = ('SELECT t.*, s.name AS show_name, s.status AS show_status '
+                   'FROM chat_threads t LEFT JOIN shows s ON s.id = t.show_id')
+
+    def _thread_base(r, uid, with_date=False):
+        """The JSON shape every thread answer shares (single + list)."""
+        show = None
+        if r['show_id']:
+            show = {'id': r['show_id'], 'name': r['show_name'],
+                    'status': r['show_status'] or 'active'}
+            if with_date:
+                show['date'] = r['show_date'].isoformat() if r['show_date'] else ''
+        return {'id': r['id'],
                 # From the thread's own key: a conversation whose other
                 # person's account was deleted is NOT a note to self.
-                'is_self': (t['member_key'] or '') == str(uid),
-                'show': ({'id': t['show_id'], 'name': t['show_name'],
-                          'status': t['show_status'] or 'active'} if t['show_id'] else None),
-                'post_to_comments': bool(t['post_to_comments']) and bool(t['show_id']),
+                'is_self': (r['member_key'] or '') == str(uid),
+                'show': show,
+                # "Public" = the flag AND a show (a deleted show leaves the flag).
+                'post_to_comments': bool(r['post_to_comments']) and bool(r['show_id'])}
+
+    def _thread_out(db, t, uid):
+        mem = _members(db, [t['id']])[t['id']]
+        return {**_thread_base(t, uid), 'members': mem,
                 'can_comment': _can_comment()}
 
     def _insert_message(db, t, uid, name, body, *, kind='message', remind_at=None):
@@ -413,13 +426,7 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
             mem = members.get(r['id'], [])
             body = (r['last_body'] or '')
             out.append({
-                'id': r['id'], 'members': mem,
-                'is_self': (r['member_key'] or '') == str(uid),
-                'show': ({'id': r['show_id'], 'name': r['show_name'],
-                          'status': r['show_status'] or 'active',
-                          'date': r['show_date'].isoformat() if r['show_date'] else ''}
-                         if r['show_id'] else None),
-                'post_to_comments': bool(r['post_to_comments']) and bool(r['show_id']),
+                **_thread_base(r, uid, True), 'members': mem,
                 'unread': int(r['unread'] or 0), 'reminders': int(r['reminders'] or 0),
                 'last_at': ts_out(r['last_at']), 'last_id': r['last_message_id'] or 0,
                 'last': {'body': body[:160] + ('…' if len(body) > 160 else ''),
@@ -442,8 +449,12 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
         remind_at, err = _parse_remind(data.get('remind_at'))
         if err:
             return _err(err)
+        raw_ids = data.get('user_ids') or []
+        if not isinstance(raw_ids, list):
+            # A string would be split into its digits (other people's ids).
+            return _err('Unreadable recipients.')
         try:
-            others = sorted({int(x) for x in (data.get('user_ids') or [])} - {uid})
+            others = sorted({int(x) for x in raw_ids} - {uid})
             show_id = int(data['show_id']) if data.get('show_id') not in (None, '') else None
         except (TypeError, ValueError):
             return _err('Unreadable recipients.')
@@ -478,8 +489,7 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
             # ONE thread (transaction-scoped lock; nothing session-level).
             db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', (f'chat:{key}:{show_id}',))
             t = db.execute(
-                """SELECT t.*, s.name AS show_name, s.status AS show_status
-                     FROM chat_threads t LEFT JOIN shows s ON s.id = t.show_id
+                _THREAD_SQL + """
                     WHERE t.member_key = %s AND t.show_id IS NOT DISTINCT FROM %s
                       AND EXISTS (SELECT 1 FROM chat_participants p
                                    WHERE p.thread_id = t.id AND p.user_id = %s)
@@ -500,10 +510,7 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
                     (show_id, key, 1 if want_public else 0, uid)).fetchone()['id']
                 db.executemany('INSERT INTO chat_participants (thread_id, user_id) VALUES (%s, %s)',
                                [(tid, u) for u in sorted(set(others) | {uid})])
-                t = db.execute(
-                    """SELECT t.*, s.name AS show_name, s.status AS show_status
-                         FROM chat_threads t LEFT JOIN shows s ON s.id = t.show_id
-                        WHERE t.id = %s""", (tid,)).fetchone()
+                t = db.execute(_THREAD_SQL + ' WHERE t.id = %s', (tid,)).fetchone()
                 created = True
             elif bool(t['post_to_comments']) and t['show_id'] and not want_public:
                 # The writer believes this is private; the thread publishes.
