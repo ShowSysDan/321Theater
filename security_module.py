@@ -220,6 +220,12 @@ def _parse_names_csv(text):
     return names
 
 
+def _json_obj():
+    """The JSON body as a dict, or {} (a list / string body must not 500)."""
+    d = request.get_json(silent=True)
+    return d if isinstance(d, dict) else {}
+
+
 def _parse_names_payload():
     """The shared parser behind POST .../security/parse: multipart `file`
     (CSV) or JSON {'text': ...} (paste box). Returns (names, error)."""
@@ -237,7 +243,7 @@ def _parse_names_payload():
                 return None, 'Could not read that file as text/CSV.'
         return _parse_names_csv(text), None
 
-    data = request.get_json(silent=True) or {}
+    data = _json_obj()
     text = str(data.get('text') or '')
     if len(text) > MAX_PARSE_BYTES:
         return None, 'Pasted text too large (512 KB max).'
@@ -271,7 +277,7 @@ def _names_save_view(show_id):
     show = _require_show(show_id)
     if not _is_editor():
         abort(403)
-    data = request.get_json(silent=True) or {}
+    data = _json_obj()
     raw = data.get('names')
     if not isinstance(raw, list):
         return jsonify({'success': False, 'error': 'names must be a list.'}), 400
@@ -409,7 +415,7 @@ def _pdf_view(show_id):
     except Exception as e:
         _d['app'].logger.error(
             f'WeasyPrint security-signin error show_id={show_id}: {e}')
-        return f'PDF generation failed: {e}', 500
+        return 'PDF generation failed.', 500
 
     _d['syslog_logger'].info(
         f"SECURITY_SIGNIN_EXPORT show_id={show_id} count={len(names)} "
@@ -427,7 +433,7 @@ def _pdf_view(show_id):
 def register(app, **deps):
     """
     Wire the module into the Flask app. `deps` must provide:
-      get_db, get_current_user, login_required, can_access_show,
+      get_db, login_required, can_access_show,
       module_enabled, log_audit, syslog_logger, get_venue_pdf_colors,
       get_logo_for_venue, safe_content_disposition, show_span_dates,
       pdf_font_config (the shared WeasyPrint FontConfiguration getter), and
