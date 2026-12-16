@@ -147,6 +147,14 @@
      PM.toast(msg, isError?)
      PM.el(tag, cls?, text?)    createElement + className + textContent
      PM.clear(node)
+     PM.h(tag, props?, ...children), PM.add(node, child)
+                                THE element builder (strings → text nodes,
+                                no HTML path) and its child appender
+     PM.busy(btn, promise), PM.say(err), PM.plural(n, one, many?),
+     PM.parseIso(iso), PM.fmtWhen(ts), PM.field(label, control, opts?),
+     PM.select(options, value, props?), PM.keepFocus(box, fn, fallback?)
+                                the small form / render helpers every tab
+                                file shares (one copy, here)
      PM.richText(str) -> DocumentFragment
                                 project text for display: escaped, newlines
                                 kept, @Name highlighted for current members,
@@ -224,6 +232,9 @@
 
   // h('div', {class, text, onclick, 'aria-label', …}, ...children) — the one
   // element builder. Strings become TEXT nodes; there is no HTML path.
+  // Shared with the tab files as PM.h / PM.add (with the small helpers below:
+  // PM.busy, PM.say, PM.plural, PM.parseIso, PM.fmtWhen, PM.field,
+  // PM.select, PM.keepFocus) so there is one copy of each.
   function h(tag, props) {
     const n = document.createElement(tag);
     if (props) {
@@ -237,7 +248,8 @@
         else if (k === 'value' || k === 'checked' || k === 'disabled' || k === 'hidden' || k === 'readOnly' ||
                  k === 'type' || k === 'href' || k === 'id' || k === 'title' || k === 'tabIndex' ||
                  k === 'placeholder' || k === 'htmlFor' || k === 'selected' || k === 'rows' || k === 'maxLength' ||
-                 k === 'name' || k === 'target' || k === 'rel' || k === 'required') n[k] = v;
+                 k === 'name' || k === 'target' || k === 'rel' || k === 'required' || k === 'min' || k === 'max' ||
+                 k === 'multiple' || k === 'colSpan' || k === 'src' || k === 'alt') n[k] = v;
         else n.setAttribute(k, v === true ? '' : String(v));
       }
     }
@@ -249,6 +261,8 @@
     if (Array.isArray(c)) { c.forEach(x => add(n, x)); return; }
     n.appendChild(typeof c === 'object' ? c : document.createTextNode(String(c)));
   }
+  PM.h = h;
+  PM.add = add;
   PM.el = function (tag, cls, text) {
     const n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -264,6 +278,7 @@
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
     return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
   }
+  PM.parseIso = parseIso;
   function todayIso() {
     return (PM.state && PM.state.today) || window.localTodayIso();
   }
@@ -324,12 +339,13 @@
     hr = hr % 12 || 12;
     return day + ', ' + hr + ':' + String(d.getMinutes()).padStart(2, '0') + ' ' + ap;
   }
+  PM.fmtWhen = fmtWhen;
   PM.money = function (v) {
     if (v == null || v === '' || !isFinite(+v)) return '—';
     const n = +v;
     return (n < 0 ? '−$' : '$') + Math.abs(n).toLocaleString('en-US', {minimumFractionDigits: 2, maximumFractionDigits: 2});
   };
-  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : (many || one + 's'));
+  const plural = PM.plural = (n, one, many) => n + ' ' + (n === 1 ? one : (many || one + 's'));
   const isHex = v => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v);
   function initials(name) {
     const parts = String(name || '?').trim().split(/\s+/).slice(0, 2);
@@ -657,6 +673,8 @@
     s.value = value == null ? '' : String(value);
     return s;
   }
+  PM.field = field;
+  PM.select = select;
   // Disable a button while its request runs (no double submit); returns the
   // promise so callers can chain.
   function busy(btn, promise) {
@@ -665,7 +683,8 @@
     promise.then(done, done);
     return promise;
   }
-  const say = e => PM.toast((e && e.message) || 'Something went wrong.', true);
+  PM.busy = busy;
+  const say = PM.say = e => PM.toast((e && e.message) || 'Something went wrong.', true);
 
   // The same markup ToolsMenu.html() makes, built as DOM. Items come from the
   // provider registered under `provider` when the menu OPENS (never stale).
@@ -687,17 +706,23 @@
   // Re-render `box` with `fn` but keep keyboard focus on the "same" control
   // (matched by data-fk) — a poll must not throw a keyboard user to <body>.
   // `fallback()` names where focus goes when that control is gone (the row
-  // left the list).
+  // left the list). A kept text box that was only MOVED gets its caret back.
   function keepFocus(box, fn, fallback) {
     const a = document.activeElement;
     const key = (a && box.contains(a) && a.dataset) ? a.dataset.fk : null;
+    let s0 = null, s1 = null;
+    try { if (key && typeof a.selectionStart === 'number') { s0 = a.selectionStart; s1 = a.selectionEnd; } } catch (e) { /* not a text box */ }
     fn();
-    if (key) {
+    if (key && document.activeElement !== a) {
       const again = Array.from(box.querySelectorAll('[data-fk]')).find(n => n.dataset.fk === key) ||
                     (fallback ? fallback() : null);
-      if (again) again.focus({preventScroll: true});
+      if (again) {
+        again.focus({preventScroll: true});
+        if (again === a && s0 != null) { try { a.setSelectionRange(s0, s1); } catch (e) { /* not a text box */ } }
+      }
     }
   }
+  PM.keepFocus = keepFocus;
   // True while the user is in a form control inside `box` (rule (a)). A
   // <select> whose choice was just sent (data-sent) is no longer being
   // edited: it may be redrawn, and keepFocus puts the focus on its twin.
@@ -2523,7 +2548,6 @@
       const showRow = h('div', {class: 'pm-show-panel'});
       const embedBox = h('div', {class: 'pm-show-embed-box'});
       let embedSig = null;
-      const TASK_KINDS = {task: 'Task', schedule: 'Production schedule', advance: 'Advance'};
       const phoneish = () => document.documentElement.classList.contains('mobile-view') ||
                              (window.matchMedia && window.matchMedia('(pointer: coarse)').matches);
       function embedUrl(sid, kind) {

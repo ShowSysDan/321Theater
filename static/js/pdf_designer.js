@@ -51,12 +51,6 @@
     return currentCatalog.find(s => s.key === key) || null;
   }
 
-  function findCatalogField(secKey, fieldKey) {
-    const s = findCatalogSection(secKey);
-    if (!s) return null;
-    return (s.fields || []).find(f => f.key === fieldKey) || null;
-  }
-
   // ── render ─────────────────────────────────────────────────────
   function render() {
     if (!currentLayout || !currentCatalog) {
@@ -115,9 +109,6 @@
   function bindDragHandlers() {
     elEdit.querySelectorAll('.pd-section-row').forEach(row => {
       row.addEventListener('dragstart', e => {
-        if (!e.target.closest('.drag-handle') && e.target !== row) {
-          // Only drag from handle or row itself, not from input/select
-        }
         dragSrcKey = row.dataset.key;
         row.classList.add('dragging');
         e.dataTransfer.effectAllowed = 'move';

@@ -124,7 +124,7 @@
 
   /* ── Small helpers ─────────────────────────────────────────────────────── */
   const todayIso = () => (PM.state && PM.state.today) || window.localTodayIso();
-  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : (many || one + 's'));
+  const plural = PM.plural;
   const isHex = v => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v);
   function noonDate(iso) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
