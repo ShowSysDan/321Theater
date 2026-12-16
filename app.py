@@ -11791,7 +11791,7 @@ def _json_obj():
     """The request's JSON body as a dict — {} for a missing, invalid or
     non-object body (a bare string / number / list): routes then answer with
     their own 400 instead of an AttributeError 500 (3.49.0 review)."""
-    data = request.get_json(silent=True)
+    data = request.get_json(force=True, silent=True)
     return data if isinstance(data, dict) else {}
 
 
@@ -14483,7 +14483,7 @@ def s3_settings_save():
     """Save S3 storage config. `source` picks ini (db_config.ini, the
     historical default) or gui (the values saved here). The secret key is
     write-only: blank on save keeps the stored one."""
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     source = (data.get('source') or 'ini').strip().lower()
     if source not in ('ini', 'gui'):
         return jsonify({'success': False, 'error': "source must be 'ini' or 'gui'."}), 400
@@ -14507,7 +14507,7 @@ def s3_settings_save():
                         'error': 'GUI mode needs at least one endpoint URL.'}), 400
     db = get_db()
     def _set(key, value):
-        db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', (key, value))
+        _put_app_setting(db, key, value)
     _set('s3_config_source', source)
     _set('s3_endpoints', json.dumps(cleaned))
     _set('s3_access_key', access_key)
@@ -14527,10 +14527,19 @@ def s3_settings_save():
 @app.route('/admin/audit')
 @admin_required
 def audit_log_view():
-    db = get_db()
-    page = max(1, int(request.args.get('page', 1)))
+    try:
+        page = max(1, int(request.args.get('page', 1)))
+    except (TypeError, ValueError):
+        page = 1
     per_page = 50
     offset = (page - 1) * per_page
+
+    def _iso_day(v):
+        """A YYYY-MM-DD filter value, or None (an unreadable one is skipped)."""
+        try:
+            return date.fromisoformat(v).isoformat() if v else None
+        except (TypeError, ValueError):
+            return None
 
     filters = []
     params = []
@@ -14539,52 +14548,57 @@ def audit_log_view():
             filters.append('al.user_id = %s')
             params.append(int(request.args['user_id']))
         except ValueError:
-            pass
+            filters.pop()
     if request.args.get('show_id'):
         try:
             filters.append('al.show_id = %s')
             params.append(int(request.args['show_id']))
         except ValueError:
-            pass
+            filters.pop()
     if request.args.get('action'):
         filters.append('al.action LIKE %s')
         params.append(f"%{request.args['action'].upper()}%")
-    if request.args.get('date_from'):
+    date_from = _iso_day(request.args.get('date_from'))
+    if date_from:
         filters.append('al.timestamp >= %s')
-        params.append(request.args['date_from'])
-    if request.args.get('date_to'):
+        params.append(date_from)
+    date_to = _iso_day(request.args.get('date_to'))
+    if date_to:
         filters.append('al.timestamp <= %s')
-        params.append(request.args['date_to'] + ' 23:59:59')
+        params.append(date_to + ' 23:59:59')
 
     where = ('WHERE ' + ' AND '.join(filters)) if filters else ''
 
-    total_row = db.execute(
-        f'SELECT COUNT(*) FROM audit_log al {where}', params
-    ).fetchone()
-    total = list(total_row.values())[0] if total_row else 0
+    db = get_db()
+    try:
+        total_row = db.execute(
+            f'SELECT COUNT(*) FROM audit_log al {where}', params
+        ).fetchone()
+        total = list(total_row.values())[0] if total_row else 0
 
-    rows = db.execute(f"""
-        SELECT al.id, al.timestamp, al.username, al.action, al.entity_type,
-               al.entity_id, al.show_id, al.before_json, al.after_json,
-               al.ip_address, al.detail,
-               al.undone_at, al.undone_by, al.undone_by_log_id,
-               s.name as show_name,
-               u.display_name as display_name
-        FROM audit_log al
-        LEFT JOIN shows s ON al.show_id = s.id
-        LEFT JOIN users u ON al.user_id = u.id
-        {where}
-        ORDER BY al.timestamp DESC
-        LIMIT %s OFFSET %s
-    """, params + [per_page, offset]).fetchall()
+        rows = db.execute(f"""
+            SELECT al.id, al.timestamp, al.username, al.action, al.entity_type,
+                   al.entity_id, al.show_id, al.before_json, al.after_json,
+                   al.ip_address, al.detail,
+                   al.undone_at, al.undone_by, al.undone_by_log_id,
+                   s.name as show_name,
+                   u.display_name as display_name
+            FROM audit_log al
+            LEFT JOIN shows s ON al.show_id = s.id
+            LEFT JOIN users u ON al.user_id = u.id
+            {where}
+            ORDER BY al.timestamp DESC
+            LIMIT %s OFFSET %s
+        """, params + [per_page, offset]).fetchall()
 
-    users = db.execute(
-        'SELECT id, username, display_name FROM users ORDER BY username'
-    ).fetchall()
-    shows = db.execute(
-        'SELECT id, name FROM shows ORDER BY name'
-    ).fetchall()
-    db.close()
+        users = db.execute(
+            'SELECT id, username, display_name FROM users ORDER BY username'
+        ).fetchall()
+        shows = db.execute(
+            'SELECT id, name FROM shows ORDER BY name'
+        ).fetchall()
+    finally:
+        db.close()
 
     entries = []
     for r in rows:
@@ -14801,9 +14815,7 @@ def performance_live_control():
     db = get_db()
     try:
         prev = db.execute("SELECT value FROM app_settings WHERE key='perf_live_until'").fetchone()
-        db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) '
-                   'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-                   ('perf_live_until', f'{until:.0f}'))
+        _put_app_setting(db, 'perf_live_until', f'{until:.0f}')
         db.commit()
     finally:
         db.close()
@@ -15350,7 +15362,7 @@ def add_contact():
 @app.route('/settings/contacts/<int:cid>/edit', methods=['POST'])
 @content_admin_required
 def edit_contact(cid):
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     db = get_db()
     before = _snapshot_row(db, 'contacts', cid)
     # venue_filter is only updated when the key is present in the payload;
@@ -15466,7 +15478,7 @@ def add_user():
 @app.route('/settings/users/<int:uid>/edit', methods=['POST'])
 @admin_required
 def edit_user(uid):
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     display_name = (data.get('display_name') or '').strip()
     email = (data.get('email') or '').strip()
     role = data.get('role', 'user')
@@ -15661,7 +15673,7 @@ def toggle_user_lock(uid):
 @app.route('/settings/users/<int:uid>/reset_password', methods=['POST'])
 @admin_required
 def admin_reset_user_password(uid):
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     pw = data.get('password','')
     if not pw:
         return jsonify({'success': False, 'error': 'Password required.'})
@@ -15744,7 +15756,7 @@ def set_view_mode():
 @app.route('/account/theme', methods=['POST'])
 @login_required
 def set_theme():
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     theme = data.get('theme', 'dark')
     if theme not in ('dark', 'light', 'auto'):   # auto = follow the OS (3.15.0)
         theme = 'dark'
@@ -15759,7 +15771,7 @@ def set_theme():
 @app.route('/account/change_password', methods=['POST'])
 @login_required
 def change_own_password():
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     current = data.get('current_password','')
     new_pw  = data.get('new_password','')
     db = get_db()
@@ -15821,18 +15833,61 @@ def _normalize_field_options(options):
     return out
 
 
+def _live_piano_field_exists(db, exclude_id=None, exclude_section=None):
+    """Is there already a LIVE Piano Tuning field on the form (one panel per
+    form), leaving out field `exclude_id` / the fields of `exclude_section`?"""
+    sql, p = "SELECT 1 FROM form_fields WHERE field_type='piano_tuning'", []
+    if exclude_id is not None:
+        sql += ' AND id <> %s'
+        p.append(exclude_id)
+    if exclude_section is not None:
+        sql += ' AND section_id <> %s'
+        p.append(exclude_section)
+    return db.execute(sql + ' AND ' + _ff_live_sql(), tuple(p) or None).fetchone() is not None
+
+
+def _form_field_values(data):
+    """The form_fields columns add_form_field and edit_form_field both write
+    from the request body, in column order (section / key / label / sort
+    order stay with each route)."""
+    options = _normalize_field_options(data.get('options', []))
+    alert_depts = data.get('alert_departments') or []
+    alert_contacts = data.get('alert_contact_ids') or []
+    pdf_tid = data.get('pdf_template_id')
+    return {
+        'field_type': data.get('field_type', 'text'),
+        'options_json': json.dumps(options) if options else None,
+        'contact_dept': data.get('contact_dept'),
+        'conditional_show_when': _normalize_show_when(data.get('conditional_show_when')),
+        'help_text': data.get('help_text'),
+        'placeholder': data.get('placeholder', ''),
+        'width_hint': data.get('width_hint', 'full'),
+        'is_notes_field': 1 if data.get('is_notes_field') else 0,
+        'ai_hint': data.get('ai_hint') or None,
+        'display_as': data.get('display_as') or None,
+        'allow_multi': 1 if data.get('allow_multi') else 0,
+        'auto_select_visible': 1 if data.get('auto_select_visible') else 0,
+        'hide_from_pdf': 1 if data.get('hide_from_pdf') else 0,
+        'upload_button_only': 1 if data.get('upload_button_only') else 0,
+        'notes_content': data.get('notes_content') or None,
+        'alert_departments': json.dumps(alert_depts) if alert_depts else None,
+        'alert_contact_ids': (json.dumps([int(c) for c in alert_contacts if str(c).strip().isdigit()])
+                              if alert_contacts else None),
+        'pdf_template_id': int(pdf_tid) if pdf_tid and str(pdf_tid).strip().isdigit() else None,
+    }
+
+
 @app.route('/settings/form-fields/add', methods=['POST'])
 @content_admin_required
 def add_form_field():
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     section_id = data.get('section_id')
     field_key  = data.get('field_key','').strip().lower().replace(' ','_')
     label      = data.get('label','').strip()
     if not section_id or not field_key or not label:
         return jsonify({'success': False, 'error': 'section_id, field_key, and label required.'}), 400
 
-    options = _normalize_field_options(data.get('options', []))
-    options_json = json.dumps(options) if options else None
+    vals = _form_field_values(data)
 
     db = get_db()
     _sec = db.execute('SELECT retired_at FROM form_sections WHERE id=%s',
@@ -15840,8 +15895,7 @@ def add_form_field():
     if not _sec or _sec['retired_at']:
         db.close()
         return jsonify({'success': False, 'error': 'Pick a section that is on the form.'}), 400
-    if data.get('field_type') == 'piano_tuning' and db.execute(
-            "SELECT 1 FROM form_fields WHERE field_type='piano_tuning' AND " + _ff_live_sql()).fetchone():
+    if data.get('field_type') == 'piano_tuning' and _live_piano_field_exists(db):
         db.close()
         return jsonify({'success': False, 'error': 'The form already has a Piano Tuning field — '
                         'move that one instead (only one panel can show).'}), 400
@@ -15849,40 +15903,12 @@ def add_form_field():
     max_order = db.execute(
         'SELECT MAX(sort_order) FROM form_fields WHERE section_id=%s', (section_id,)
     ).fetchone()[0] or 0
-    alert_depts = data.get('alert_departments') or []
-    alert_contacts = data.get('alert_contact_ids') or []
-    alert_depts_json    = json.dumps(alert_depts)    if alert_depts    else None
-    alert_contacts_json = json.dumps([int(c) for c in alert_contacts if str(c).strip().isdigit()]) if alert_contacts else None
-    pdf_tid = data.get('pdf_template_id')
-    pdf_tid = int(pdf_tid) if pdf_tid and str(pdf_tid).strip().isdigit() else None
     try:
-        cur = db.execute("""
-            INSERT INTO form_fields
-            (section_id, field_key, label, field_type, sort_order,
-             options_json, contact_dept, conditional_show_when,
-             help_text, placeholder, width_hint, is_notes_field, ai_hint,
-             display_as, allow_multi, auto_select_visible, hide_from_pdf, upload_button_only,
-             notes_content, alert_departments, alert_contact_ids, pdf_template_id)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
-        """, (section_id, field_key, label,
-              data.get('field_type','text'), max_order + 10,
-              options_json,
-              data.get('contact_dept'),
-              _normalize_show_when(data.get('conditional_show_when')),
-              data.get('help_text'),
-              data.get('placeholder',''),
-              data.get('width_hint','full'),
-              1 if data.get('is_notes_field') else 0,
-              data.get('ai_hint') or None,
-              data.get('display_as') or None,
-              1 if data.get('allow_multi') else 0,
-              1 if data.get('auto_select_visible') else 0,
-              1 if data.get('hide_from_pdf') else 0,
-              1 if data.get('upload_button_only') else 0,
-              data.get('notes_content') or None,
-              alert_depts_json,
-              alert_contacts_json,
-              pdf_tid))
+        cols = ('section_id', 'field_key', 'label', 'sort_order') + tuple(vals)
+        cur = db.execute(
+            f"INSERT INTO form_fields ({', '.join(cols)}) "
+            f"VALUES ({', '.join(['%s'] * len(cols))}) RETURNING id",
+            (section_id, field_key, label, max_order + 10) + tuple(vals.values()))
         fid = cur.fetchone()['id']
         log_audit_change(db, 'FIELD_ADD', 'form_field', fid, detail=field_key,
                          table='form_fields')
@@ -15900,13 +15926,10 @@ def add_form_field():
 @app.route('/settings/form-fields/<int:fid>/edit', methods=['POST'])
 @content_admin_required
 def edit_form_field(fid):
-    data = request.get_json(force=True) or {}
-    options = _normalize_field_options(data.get('options', []))
-    options_json = json.dumps(options) if options else None
+    data = _json_obj()
+    vals = _form_field_values(data)
     db = get_db()
-    if data.get('field_type') == 'piano_tuning' and db.execute(
-            "SELECT 1 FROM form_fields WHERE field_type='piano_tuning' AND id <> %s AND "
-            + _ff_live_sql(), (fid,)).fetchone():
+    if data.get('field_type') == 'piano_tuning' and _live_piano_field_exists(db, exclude_id=fid):
         db.close()
         return jsonify({'success': False, 'error': 'The form already has a Piano Tuning field — '
                         'only one panel can show.'}), 400
@@ -15934,12 +15957,6 @@ def edit_form_field(fid):
                         'Shows already hold data for this field, so it can\'t change to or from '
                         'a file upload, PDF form, notes or piano tuning field — that would hide '
                         'their data. Retire this field and add a new one instead.'}), 409
-    alert_depts = data.get('alert_departments') or []
-    alert_contacts = data.get('alert_contact_ids') or []
-    alert_depts_json    = json.dumps(alert_depts)    if alert_depts    else None
-    alert_contacts_json = json.dumps([int(c) for c in alert_contacts if str(c).strip().isdigit()]) if alert_contacts else None
-    pdf_tid = data.get('pdf_template_id')
-    pdf_tid = int(pdf_tid) if pdf_tid and str(pdf_tid).strip().isdigit() else None
     # Safety net: if this is a pdf_form field and the payload didn't include
     # a usable template id (key missing, blank, or 0), DON'T overwrite the
     # existing binding with NULL. A client-side race could submit blank
@@ -15949,35 +15966,14 @@ def edit_form_field(fid):
     #   - changing field_type away from pdf_form (handled — pdf_tid still
     #     becomes None), or
     #   - sending a different non-blank pdf_template_id explicitly.
-    if (pdf_tid is None
+    if (vals['pdf_template_id'] is None
             and data.get('field_type') == 'pdf_form'
             and before and before.get('pdf_template_id')):
-        pdf_tid = before['pdf_template_id']
-    db.execute("""
-        UPDATE form_fields SET
-            section_id=%s, label=%s, field_type=%s,
-            options_json=%s, contact_dept=%s, conditional_show_when=%s,
-            help_text=%s, placeholder=%s, width_hint=%s, is_notes_field=%s, ai_hint=%s,
-            display_as=%s, allow_multi=%s, auto_select_visible=%s, hide_from_pdf=%s, upload_button_only=%s,
-            notes_content=%s, alert_departments=%s, alert_contact_ids=%s, pdf_template_id=%s
-        WHERE id=%s
-    """, (data.get('section_id'), data.get('label',''),
-          data.get('field_type','text'), options_json,
-          data.get('contact_dept'), _normalize_show_when(data.get('conditional_show_when')),
-          data.get('help_text'), data.get('placeholder',''),
-          data.get('width_hint','full'),
-          1 if data.get('is_notes_field') else 0,
-          data.get('ai_hint') or None,
-          data.get('display_as') or None,
-          1 if data.get('allow_multi') else 0,
-          1 if data.get('auto_select_visible') else 0,
-          1 if data.get('hide_from_pdf') else 0,
-          1 if data.get('upload_button_only') else 0,
-          data.get('notes_content') or None,
-          alert_depts_json,
-          alert_contacts_json,
-          pdf_tid,
-          fid))
+        vals['pdf_template_id'] = before['pdf_template_id']
+    db.execute(
+        'UPDATE form_fields SET section_id=%s, label=%s, '
+        + ', '.join(f'{c}=%s' for c in vals) + ' WHERE id=%s',
+        (data.get('section_id'), data.get('label', '')) + tuple(vals.values()) + (fid,))
     after = _snapshot_row(db, 'form_fields', fid)
     log_audit(db, 'FIELD_EDIT', 'form_field', fid, detail=data.get('label',''),
               before=before, after=after)
@@ -16265,9 +16261,8 @@ def restore_form_field(fid):
         if sec and sec['retired_at']:
             return jsonify({'success': False, 'error': f"Its section \"{sec['label']}\" is "
                             f"retired — restore the section first."}), 409
-        if before.get('field_type') == 'piano_tuning' and db.execute(
-                "SELECT 1 FROM form_fields WHERE field_type='piano_tuning' AND id <> %s AND "
-                + _ff_live_sql(), (fid,)).fetchone():
+        if before.get('field_type') == 'piano_tuning' and _live_piano_field_exists(
+                db, exclude_id=fid):
             return jsonify({'success': False, 'error': 'The form already has a Piano Tuning '
                             'field — only one panel can show.'}), 409
         db.execute('UPDATE form_fields SET retired_at = NULL WHERE id=%s', (fid,))
@@ -16314,16 +16309,35 @@ def purge_form_field(fid):
     return jsonify({'success': True})
 
 
+_REORDER_TABLES = frozenset({'form_fields', 'form_sections', 'schedule_meta_fields'})
+
+
+def _reorder_rows(table, ids):
+    """Set sort_order = 0, 10, 20… on `table` in the order of `ids` (the
+    three Settings reorder routes). A non-list / non-id body is a 400; a
+    null entry (the page's Number() of a row without an id) keeps its slot
+    and touches nothing, as before."""
+    assert table in _REORDER_TABLES
+    if not isinstance(ids, list) or not all(
+            x is None or (isinstance(x, int) and not isinstance(x, bool))
+            or (isinstance(x, str) and x.isdigit()) for x in ids):
+        return jsonify({'success': False, 'error': 'ids must be a list of ids.'}), 400
+    db = get_db()
+    try:
+        for i, x in enumerate(ids):
+            if x is None:
+                continue
+            db.execute(f'UPDATE {table} SET sort_order=%s WHERE id=%s', (i * 10, int(x)))
+        db.commit()
+    finally:
+        db.close()
+    return jsonify({'success': True})
+
+
 @app.route('/settings/form-fields/reorder', methods=['POST'])
 @content_admin_required
 def reorder_form_fields():
-    data = request.get_json(force=True) or {}
-    field_ids = data.get('field_ids', [])
-    db = get_db()
-    for i, fid in enumerate(field_ids):
-        db.execute('UPDATE form_fields SET sort_order=%s WHERE id=%s', (i * 10, fid))
-    db.commit(); db.close()
-    return jsonify({'success': True})
+    return _reorder_rows('form_fields', _json_obj().get('field_ids', []))
 
 
 # ─── PDF Form Templates (settings + filler) ───────────────────────────────────
@@ -16482,7 +16496,7 @@ def pdf_template_file(tid):
 @app.route('/settings/pdf-templates/<int:tid>/fields', methods=['POST'])
 @content_admin_required
 def save_pdf_template_fields(tid):
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     fields = data.get('fields', [])
     if not isinstance(fields, list):
         return jsonify({'success': False, 'error': 'fields must be a list.'}), 400
@@ -16491,22 +16505,31 @@ def save_pdf_template_fields(tid):
     for i, f in enumerate(fields):
         if not isinstance(f, dict):
             continue
-        nm = (f.get('name') or f.get('field_key') or '').strip()
+        nm = str(f.get('name') or f.get('field_key') or '').strip()
         if not nm:
             nm = f'field_{i+1}'
+        try:
+            page = int(f.get('page', 0))
+            x, y, w, h, fs = (float(f.get(k, d)) for k, d in
+                              (('x', 0), ('y', 0), ('w', 100), ('h', 20), ('font_size', 10)))
+        except (TypeError, ValueError):
+            page, x = None, math.nan
+        if page is None or not all(math.isfinite(v) for v in (x, y, w, h, fs)):
+            return jsonify({'success': False, 'error': f'Field {nm}: page/position/size '
+                            f'must be numbers.'}), 400
         clean.append({
             'name':  nm,
-            'label': (f.get('label') or nm).strip(),
+            'label': str(f.get('label') or nm).strip(),
             'type':  (f.get('type') or 'text'),
-            'page':  int(f.get('page', 0)),
-            'x':     float(f.get('x', 0)),
-            'y':     float(f.get('y', 0)),
-            'w':     float(f.get('w', 100)),
-            'h':     float(f.get('h', 20)),
-            'font_size': float(f.get('font_size', 10)),
+            'page':  page,
+            'x':     x,
+            'y':     y,
+            'w':     w,
+            'h':     h,
+            'font_size': fs,
             # Optional: pre-fill this PDF field from an advance form
             # field on the same show. Blank means no auto-pull.
-            'source_key': (f.get('source_key') or '').strip() or None,
+            'source_key': str(f.get('source_key') or '').strip() or None,
         })
     db = get_db()
     db.execute(
@@ -16526,7 +16549,7 @@ def save_pdf_template_fields(tid):
 @app.route('/settings/pdf-templates/<int:tid>/rename', methods=['POST'])
 @content_admin_required
 def rename_pdf_template(tid):
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     name = (data.get('name') or '').strip()
     description = (data.get('description') or '').strip()
     if not name:
@@ -16561,15 +16584,19 @@ def delete_pdf_template(tid):
                        'so shows that filled the form can still open it.'
         }), 400
     before = _snapshot_row(db, 'pdf_templates', tid)
-    if before and before.get('s3_key'):
-        try:
-            s3_storage.delete_file(before['s3_key'])
-        except Exception as e:
-            syslog_logger.error(f"S3_DELETE_FAILED table=pdf_templates id={tid} error={e}")
+    s3_key = before.get('s3_key') if before else None
     log_audit(db, 'PDF_TEMPLATE_DELETE', 'pdf_template', tid,
               detail=before['name'] if before else str(tid), before=before)
     db.execute('DELETE FROM pdf_templates WHERE id=%s', (tid,))
     db.commit(); db.close()
+    # The S3 object goes only once the row is gone (a failed delete must
+    # not leave a template pointing at a deleted object).
+    if s3_key:
+        try:
+            s3_storage.delete_file(s3_key)
+        except Exception as e:
+            syslog_logger.error(f"S3_DELETE_FAILED table=pdf_templates id={tid} "
+                                f"error={type(e).__name__}")
     syslog_logger.info(
         f"PDF_TEMPLATE_DELETE id={tid} name={(before['name'] if before else '?')!r} "
         f"by={session.get('username')}"
@@ -16603,6 +16630,18 @@ def _get_pdf_field_for_show(db, show_id, field_key):
     return dict(row) if row else None
 
 
+def _pdf_form_advance_values(db, show_id, fields):
+    """{advance key: value} of this show for every source_key the PDF-form
+    fields reference (the filler's pre-fill and the export's fallback)."""
+    keys = sorted({f['source_key'] for f in fields
+                   if isinstance(f, dict) and f.get('source_key')})
+    if not keys:
+        return {}
+    return {r['field_key']: r['field_value'] for r in db.execute(
+        'SELECT field_key, field_value FROM advance_data '
+        'WHERE show_id=%s AND field_key = ANY(%s)', (show_id, keys)).fetchall()}
+
+
 @app.route('/shows/<int:show_id>/pdf-form/<field_key>/data')
 @login_required
 def pdf_form_data(show_id, field_key):
@@ -16632,17 +16671,7 @@ def pdf_form_data(show_id, field_key):
         template_fields = json.loads(tmpl['fields_json'] or '[]')
     except (json.JSONDecodeError, TypeError):
         template_fields = []
-    source_keys = sorted({f['source_key'] for f in template_fields
-                          if f.get('source_key')})
-    advance_values = {}
-    if source_keys:
-        placeholders = ','.join('%s' for _ in source_keys)
-        for row in db.execute(
-            f"SELECT field_key, field_value FROM advance_data "
-            f"WHERE show_id=%s AND field_key IN ({placeholders})",
-            tuple([show_id] + source_keys)
-        ).fetchall():
-            advance_values[row['field_key']] = row['field_value']
+    advance_values = _pdf_form_advance_values(db, show_id, template_fields)
     db.close()
     if sub:
         try:
@@ -16694,7 +16723,7 @@ def pdf_form_save(show_id, field_key):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     if session.get('is_readonly') or session.get('is_restricted'):
         return jsonify({'success': False, 'error': 'Read-only access.'}), 403
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     values = data.get('values') or {}
     if not isinstance(values, dict):
         return jsonify({'success': False, 'error': 'values must be an object.'}), 400
@@ -16777,7 +16806,6 @@ def pdf_form_export(show_id, field_key):
         'WHERE show_id=%s AND field_key=%s',
         (show_id, field_key)
     ).fetchone()
-    db.close()
     try:
         values = json.loads(sub['values_json'] or '{}') if sub else {}
     except (json.JSONDecodeError, TypeError):
@@ -16798,24 +16826,14 @@ def pdf_form_export(show_id, field_key):
             fields = json.loads(tmpl['fields_json'] or '[]')
         except (json.JSONDecodeError, TypeError):
             fields = []
+    # Advance values for any source_key referenced by these fields, so
+    # `_stamp_pdf_form` can fall back to them for fields the user didn't
+    # explicitly override in the filler.
+    advance_values = _pdf_form_advance_values(db, show_id, fields)
+    db.close()
     raw = _pdf_template_bytes(dict(tmpl))
     if not raw:
         abort(404)
-    # Pull advance values for any source_key referenced by this template so
-    # `_stamp_pdf_form` can fall back to them for fields the user didn't
-    # explicitly override in the filler.
-    advance_values = {}
-    source_keys = sorted({f['source_key'] for f in fields if f.get('source_key')})
-    if source_keys:
-        db2 = get_db()
-        placeholders = ','.join('%s' for _ in source_keys)
-        for row in db2.execute(
-            f"SELECT field_key, field_value FROM advance_data "
-            f"WHERE show_id=%s AND field_key IN ({placeholders})",
-            tuple([show_id] + source_keys)
-        ).fetchall():
-            advance_values[row['field_key']] = row['field_value']
-        db2.close()
     try:
         filled = _stamp_pdf_form(raw, fields, values, advance_values=advance_values)
     except PdfStampLibraryMissing as e:
@@ -17005,7 +17023,7 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
 @app.route('/settings/form-sections/add', methods=['POST'])
 @content_admin_required
 def add_form_section():
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     section_key = data.get('section_key','').strip().lower().replace(' ','_')
     label = data.get('label','').strip()
     if not section_key or not label:
@@ -17038,7 +17056,7 @@ def add_form_section():
 @app.route('/settings/form-sections/<int:sid>/edit', methods=['POST'])
 @content_admin_required
 def edit_form_section(sid):
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     db = get_db()
     before = _snapshot_row(db, 'form_sections', sid)
     asset_cat_raw = data.get('asset_category_id')
@@ -17106,9 +17124,8 @@ def restore_form_section(sid):
         # Two live Piano Tuning fields can't coexist (one panel).
         if db.execute("""SELECT 1 FROM form_fields f
                           WHERE f.section_id = %s AND f.field_type = 'piano_tuning'
-                            AND f.retired_at IS NULL""", (sid,)).fetchone() and db.execute(
-                "SELECT 1 FROM form_fields WHERE field_type='piano_tuning' AND section_id <> %s "
-                "AND " + _ff_live_sql(), (sid,)).fetchone():
+                            AND f.retired_at IS NULL""", (sid,)).fetchone() and \
+                _live_piano_field_exists(db, exclude_section=sid):
             return jsonify({'success': False, 'error': 'This section holds a Piano Tuning field '
                             'and the form already has one — remove one of them first.'}), 409
         db.execute('UPDATE form_sections SET retired_at = NULL WHERE id=%s', (sid,))
@@ -17154,13 +17171,7 @@ def purge_form_section(sid):
 @app.route('/settings/form-sections/reorder', methods=['POST'])
 @content_admin_required
 def reorder_form_sections():
-    data = request.get_json(force=True) or {}
-    section_ids = data.get('section_ids', [])
-    db = get_db()
-    for i, sid in enumerate(section_ids):
-        db.execute('UPDATE form_sections SET sort_order=%s WHERE id=%s', (i * 10, sid))
-    db.commit(); db.close()
-    return jsonify({'success': True})
+    return _reorder_rows('form_sections', _json_obj().get('section_ids', []))
 
 
 # ─── PDF Layout Designer (admin) ──────────────────────────────────────────────
@@ -17242,6 +17253,16 @@ def pdf_designer_layout_get(pdf_type):
     return jsonify({'pdf_type': pdf_type, 'layout': layout, 'catalog': catalog})
 
 
+def _app_setting_json(key):
+    """A JSON app_setting parsed, or None when unset / unreadable — the
+    audit before-image of the layout save / reset routes."""
+    raw = get_app_setting(key, '')
+    try:
+        return json.loads(raw) if raw else None
+    except Exception:
+        return None
+
+
 @app.route('/admin/pdf-designer/<pdf_type>/layout.json', methods=['POST'])
 @content_admin_required
 def pdf_designer_layout_save(pdf_type):
@@ -17256,16 +17277,11 @@ def pdf_designer_layout_save(pdf_type):
     cleaned, err = pdf_layouts.validate_payload(payload, catalog, pdf_type)
     if err:
         return jsonify({'error': err}), 400
-    db = get_db()
     key = f'pdf_layout_{pdf_type}'
-    before_raw = get_app_setting(key, '')
-    try:
-        before_obj = json.loads(before_raw) if before_raw else None
-    except Exception:
-        before_obj = None
+    before_obj = _app_setting_json(key)
+    db = get_db()
     new_value = json.dumps(cleaned)
-    db.execute('INSERT INTO app_settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-               (key, new_value))
+    _put_app_setting(db, key, new_value)
     log_audit_change(db, 'LAYOUT_EDIT', 'pdf_layout', None,
                      detail=pdf_type, before=before_obj, after=cleaned)
     db.commit(); db.close()
@@ -17279,13 +17295,9 @@ def pdf_designer_layout_reset(pdf_type):
         abort(404)
     if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
         return jsonify({'error': 'pdf type not enabled yet'}), 404
-    db = get_db()
     key = f'pdf_layout_{pdf_type}'
-    before_raw = get_app_setting(key, '')
-    try:
-        before_obj = json.loads(before_raw) if before_raw else None
-    except Exception:
-        before_obj = None
+    before_obj = _app_setting_json(key)
+    db = get_db()
     db.execute('DELETE FROM app_settings WHERE key=%s', (key,))
     log_audit_change(db, 'LAYOUT_RESET', 'pdf_layout', None,
                      detail=pdf_type, before=before_obj, after=None)
@@ -17308,9 +17320,15 @@ def pdf_designer_preview(pdf_type):
         return ('show_id query param required', 400)
 
     db = get_db()
-    show = db.execute('SELECT id FROM shows WHERE id=%s', (show_id,)).fetchone()
-    db.close()
-    if not show:
+    try:
+        show = db.execute(_TENTATIVE_ROW_SQL, (show_id,)).fetchone()
+        # A tentative show exists only for its owner / project / admins: the
+        # show_id is a query arg, so _tentative_guard never sees it here.
+        hidden = bool(show and show['is_tentative']
+                      and not _tentative_visible(db, session.get('user_id'), show))
+    finally:
+        db.close()
+    if not show or hidden:
         return ('show not found', 404)
 
     # Tuple-returning builders (advance, schedule, postnotes) return a 6-tuple
@@ -17346,7 +17364,7 @@ def pdf_designer_preview(pdf_type):
             return ('builder not wired', 404)
     except Exception as e:
         app.logger.error(f'pdf_designer preview {pdf_type} show={show_id}: {e}')
-        return (f'preview failed: {e}', 500)
+        return ('preview failed', 500)
 
     if not pdf_bytes:
         return ('empty PDF', 500)
@@ -17387,14 +17405,9 @@ def nav_editor_layout_save():
     cleaned, err = nav_layout.validate_payload(payload)
     if err:
         return jsonify({'error': err}), 400
+    before_obj = _app_setting_json(nav_layout.NAV_SETTING_KEY)
     db = get_db()
-    before_raw = get_app_setting(nav_layout.NAV_SETTING_KEY, '')
-    try:
-        before_obj = json.loads(before_raw) if before_raw else None
-    except Exception:
-        before_obj = None
-    db.execute('INSERT INTO app_settings (key, value) VALUES (%s, %s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-               (nav_layout.NAV_SETTING_KEY, json.dumps(cleaned)))
+    _put_app_setting(db, nav_layout.NAV_SETTING_KEY, json.dumps(cleaned))
     log_audit_change(db, 'LAYOUT_EDIT', 'nav_layout', None,
                      detail='sidebar', before=before_obj, after=cleaned)
     db.commit(); db.close()
@@ -17404,12 +17417,8 @@ def nav_editor_layout_save():
 @app.route('/admin/navigation/reset', methods=['POST'])
 @admin_required
 def nav_editor_layout_reset():
+    before_obj = _app_setting_json(nav_layout.NAV_SETTING_KEY)
     db = get_db()
-    before_raw = get_app_setting(nav_layout.NAV_SETTING_KEY, '')
-    try:
-        before_obj = json.loads(before_raw) if before_raw else None
-    except Exception:
-        before_obj = None
     db.execute('DELETE FROM app_settings WHERE key=%s', (nav_layout.NAV_SETTING_KEY,))
     log_audit_change(db, 'LAYOUT_RESET', 'nav_layout', None,
                      detail='sidebar', before=before_obj, after=None)
@@ -17434,7 +17443,7 @@ def api_schedule_meta_fields():
 @app.route('/settings/schedule-meta-fields/add', methods=['POST'])
 @content_admin_required
 def add_sched_meta_field():
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     field_key = data.get('field_key', '').strip().lower().replace(' ', '_')
     label = data.get('label', '').strip()
     if not field_key or not label:
@@ -17465,7 +17474,7 @@ def add_sched_meta_field():
 @app.route('/settings/schedule-meta-fields/<int:fid>/edit', methods=['POST'])
 @content_admin_required
 def edit_sched_meta_field(fid):
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     if not str(data.get('label') or '').strip():
         return jsonify({'success': False, 'error': 'Label required.'}), 400
     db = get_db()
@@ -17568,13 +17577,7 @@ def purge_sched_meta_field(fid):
 @app.route('/settings/schedule-meta-fields/reorder', methods=['POST'])
 @content_admin_required
 def reorder_sched_meta_fields():
-    data = request.get_json(force=True) or {}
-    field_ids = data.get('field_ids', [])
-    db = get_db()
-    for i, fid in enumerate(field_ids):
-        db.execute('UPDATE schedule_meta_fields SET sort_order=%s WHERE id=%s', (i * 10, fid))
-    db.commit(); db.close()
-    return jsonify({'success': True})
+    return _reorder_rows('schedule_meta_fields', _json_obj().get('field_ids', []))
 
 
 # ─── Syslog Settings ──────────────────────────────────────────────────────────
@@ -17589,7 +17592,7 @@ def save_server_settings():
     now = _time_mod.time()
     if now - _last_port_change < 30:
         return jsonify({'success': False, 'error': 'Port was changed recently. Wait 30 seconds.'}), 429
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     port_str = str(data.get('app_port', '5400')).strip()
     try:
         port_val = int(port_str)
@@ -17599,33 +17602,29 @@ def save_server_settings():
         return jsonify({'success': False, 'error': 'Invalid port number.'}), 400
 
     db = get_db()
-    db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-               ('app_port', str(port_val)))
+    _put_app_setting(db, 'app_port', str(port_val))
     log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail=f'app_port={port_val}')
     db.commit(); db.close()
     _last_port_change = now
     syslog_logger.info(f"SETTINGS_CHANGE key=app_port value={port_val} by={session.get('username')}")
 
-    # Check if running under the showadvance systemd service
-    svc_active = False
-    try:
-        result = subprocess.run(
-            ['systemctl', 'is-active', 'showadvance'],
-            capture_output=True, text=True, timeout=3
-        )
-        svc_active = result.stdout.strip() == 'active'
-    except Exception:
-        pass
+    # The systemd unit this process runs under (install.sh names it
+    # 321theater; old installs used showadvance). Only those two are ever
+    # restarted — never whatever other unit the detection might report
+    # (a dev run in a login shell sits in user@<uid>.service).
+    svc = _detect_service_name() or ''
+    if svc.endswith('.service'):
+        svc = svc[:-len('.service')]
+    svc_active = svc in ('321theater', 'showadvance')
 
     if svc_active:
         # Schedule restart after response is sent (1 s delay so the JSON
         # response reaches the browser before the process is killed)
         def _do_restart():
-            import time as _time
-            _time.sleep(1.0)
+            time.sleep(1.0)
             try:
                 subprocess.run(
-                    ['sudo', 'systemctl', 'restart', 'showadvance'],
+                    ['sudo', 'systemctl', 'restart', svc],
                     timeout=10
                 )
             except Exception as exc:
@@ -17647,7 +17646,7 @@ def save_server_settings():
 @app.route('/settings/syslog', methods=['POST'])
 @admin_required
 def save_syslog_settings():
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     # Validate syslog host — block metadata/link-local to prevent exfiltration
     syslog_host = data.get('syslog_host', '')
     if syslog_host and _is_blocked_host(syslog_host):
@@ -17670,8 +17669,7 @@ def save_syslog_settings():
     for key in ('syslog_host', 'syslog_port', 'syslog_facility', 'syslog_enabled',
                 'syslog_format'):
         if key in data:
-            db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-                       (key, str(data[key])))
+            _put_app_setting(db, key, str(data[key]))
     log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail='syslog')
     db.commit(); db.close()
     reload_syslog_handler()
@@ -17863,7 +17861,7 @@ def api_time():
 def api_god_mode():
     db = get_db()
     sessions = db.execute("""
-        SELECT u.display_name, u.username, acs.tab, acs.last_seen,
+        SELECT u.display_name, u.username, acs.tab, acs.last_seen::timestamptz AS last_seen,
                s.name as show_name, s.id as show_id
         FROM active_sessions acs
         JOIN users u ON acs.user_id = u.id
@@ -17872,8 +17870,8 @@ def api_god_mode():
         ORDER BY acs.last_seen DESC
     """).fetchall()
     users = db.execute("""
-        SELECT id, display_name, username, role, last_login,
-               last_conn_path, last_conn_ip, last_conn_at
+        SELECT id, display_name, username, role, last_login::timestamptz AS last_login,
+               last_conn_path, last_conn_ip, last_conn_at::timestamptz AS last_conn_at
         FROM users ORDER BY display_name
     """).fetchall()
     db.close()
@@ -17883,17 +17881,17 @@ def api_god_mode():
             'show': r['show_name'],
             'show_id': r['show_id'],
             'tab': r['tab'],
-            'last_seen': r['last_seen'],
+            'last_seen': _ts_out(r['last_seen']),
         } for r in sessions],
         'users': [{
             'id': u['id'],
             'name': u['display_name'] or u['username'],
             'username': u['username'],
             'role': u['role'],
-            'last_login': u['last_login'] or '—',
+            'last_login': _ts_out(u['last_login']) or '—',
             'last_conn_path': u['last_conn_path'] or '',
             'last_conn_ip': u['last_conn_ip'] or '',
-            'last_conn_at': u['last_conn_at'],
+            'last_conn_at': _ts_out(u['last_conn_at']),
         } for u in users],
     })
 
@@ -18038,10 +18036,21 @@ def api_schedule_template(tid):
     return jsonify({'id': t['id'], 'name': t['name'], 'rows': rows})
 
 
+def _insert_schedule_template_rows(db, tid, rows):
+    """Write a schedule template's rows in order (non-dict entries skipped)."""
+    rows = [r for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict)]
+    for i, row in enumerate(rows):
+        db.execute("""INSERT INTO schedule_template_rows
+                      (template_id, sort_order, start_time, end_time, description, notes)
+                      VALUES (%s,%s,%s,%s,%s,%s)""",
+                   (tid, i, row.get('start_time',''), row.get('end_time',''),
+                    row.get('description',''), row.get('notes','')))
+
+
 @app.route('/settings/schedule-templates/add', methods=['POST'])
 @content_admin_required
 def add_schedule_template():
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     name = data.get('name', '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'Name required.'}), 400
@@ -18050,12 +18059,7 @@ def add_schedule_template():
     cur = db.execute('INSERT INTO schedule_templates (name, sort_order) VALUES (%s,%s) RETURNING id',
                      (name, max_o + 10))
     tid = cur.fetchone()['id']
-    for i, row in enumerate(data.get('rows', [])):
-        db.execute("""INSERT INTO schedule_template_rows
-                      (template_id, sort_order, start_time, end_time, description, notes)
-                      VALUES (%s,%s,%s,%s,%s,%s)""",
-                   (tid, i, row.get('start_time',''), row.get('end_time',''),
-                    row.get('description',''), row.get('notes','')))
+    _insert_schedule_template_rows(db, tid, data.get('rows', []))
     log_audit(db, 'TEMPLATE_ADD', 'schedule_template', tid, detail=name)
     db.commit(); db.close()
     syslog_logger.info(f"TEMPLATE_ADD id={tid} name={name!r} by={session.get('username')}")
@@ -18065,19 +18069,14 @@ def add_schedule_template():
 @app.route('/settings/schedule-templates/<int:tid>/edit', methods=['POST'])
 @content_admin_required
 def edit_schedule_template(tid):
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     name = data.get('name', '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'Name required.'}), 400
     db = get_db()
     db.execute('UPDATE schedule_templates SET name=%s WHERE id=%s', (name, tid))
     db.execute('DELETE FROM schedule_template_rows WHERE template_id=%s', (tid,))
-    for i, row in enumerate(data.get('rows', [])):
-        db.execute("""INSERT INTO schedule_template_rows
-                      (template_id, sort_order, start_time, end_time, description, notes)
-                      VALUES (%s,%s,%s,%s,%s,%s)""",
-                   (tid, i, row.get('start_time',''), row.get('end_time',''),
-                    row.get('description',''), row.get('notes','')))
+    _insert_schedule_template_rows(db, tid, data.get('rows', []))
     log_audit(db, 'TEMPLATE_EDIT', 'schedule_template', tid, detail=name)
     db.commit(); db.close()
     syslog_logger.info(f"TEMPLATE_EDIT id={tid} name={name!r} by={session.get('username')}")
@@ -18140,6 +18139,22 @@ def _insert_preset_rows(db, pid, rows):
                     r['notes']))
 
 
+def _labor_preset_rows(db, preset_ids):
+    """{preset id: [rows with position_name]} in each preset's order, in
+    ONE query."""
+    out = {}
+    if not preset_ids:
+        return out
+    for r in db.execute("""
+        SELECT lpr.*, jp.name AS position_name
+        FROM labor_preset_rows lpr
+        LEFT JOIN job_positions jp ON lpr.position_id = jp.id
+        WHERE lpr.preset_id = ANY(%s) ORDER BY lpr.preset_id, lpr.sort_order, lpr.id
+    """, (list(preset_ids),)).fetchall():
+        out.setdefault(r['preset_id'], []).append(dict(r))
+    return out
+
+
 @app.route('/api/labor-presets')
 @login_required
 def api_labor_presets():
@@ -18147,13 +18162,9 @@ def api_labor_presets():
     presets = [dict(p) for p in db.execute(
         'SELECT * FROM labor_presets ORDER BY sort_order, name'
     ).fetchall()]
+    by_preset = _labor_preset_rows(db, [p['id'] for p in presets])
     for p in presets:
-        p['rows'] = [dict(r) for r in db.execute("""
-            SELECT lpr.*, jp.name AS position_name
-            FROM labor_preset_rows lpr
-            LEFT JOIN job_positions jp ON lpr.position_id = jp.id
-            WHERE lpr.preset_id=%s ORDER BY lpr.sort_order, lpr.id
-        """, (p['id'],)).fetchall()]
+        p['rows'] = by_preset.get(p['id'], [])
         p['row_count'] = sum(r['quantity'] or 1 for r in p['rows'])
     db.close()
     return jsonify(presets)
@@ -18166,12 +18177,7 @@ def api_labor_preset(pid):
     p = db.execute('SELECT * FROM labor_presets WHERE id=%s', (pid,)).fetchone()
     if not p:
         db.close(); return jsonify({'error': 'Not found'}), 404
-    rows = [dict(r) for r in db.execute("""
-        SELECT lpr.*, jp.name AS position_name
-        FROM labor_preset_rows lpr
-        LEFT JOIN job_positions jp ON lpr.position_id = jp.id
-        WHERE lpr.preset_id=%s ORDER BY lpr.sort_order, lpr.id
-    """, (pid,)).fetchall()]
+    rows = _labor_preset_rows(db, [pid]).get(pid, [])
     db.close()
     return jsonify({'id': p['id'], 'name': p['name'], 'rows': rows})
 
@@ -18179,7 +18185,7 @@ def api_labor_preset(pid):
 @app.route('/settings/labor-presets/add', methods=['POST'])
 @scheduler_required
 def add_labor_preset():
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'Name required.'}), 400
@@ -18202,7 +18208,7 @@ def add_labor_preset():
 @app.route('/settings/labor-presets/<int:pid>/edit', methods=['POST'])
 @scheduler_required
 def edit_labor_preset(pid):
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'Name required.'}), 400
@@ -18250,7 +18256,7 @@ def apply_labor_preset(show_id, pid):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     if session.get('is_readonly') or session.get('is_restricted'):
         return jsonify({'success': False, 'error': 'Read-only access.'}), 403
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     try:
         wd = date.fromisoformat(str(data.get('work_date') or '').strip()).isoformat()
     except ValueError:
@@ -18298,12 +18304,11 @@ def apply_labor_preset(show_id, pid):
 @app.route('/settings/wifi', methods=['POST'])
 @admin_required
 def save_wifi_settings():
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     db = get_db()
     for key in ('wifi_network', 'wifi_password'):
         if key in data:
-            db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-                       (key, data[key]))
+            _put_app_setting(db, key, data[key])
     log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail='wifi')
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE detail=wifi by={session.get('username')}")
@@ -18316,11 +18321,10 @@ def save_paperwork_time_settings():
     """Toggle the 12-hour hint on printed paperwork times (see the
     `dualtime` template filter). The app UI itself is 24-hour only —
     this setting affects PDF output exclusively."""
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     enabled = '1' if data.get('paperwork_dual_time') else '0'
     db = get_db()
-    db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-               ('paperwork_dual_time', enabled))
+    _put_app_setting(db, 'paperwork_dual_time', enabled)
     log_audit(db, 'SETTINGS_CHANGE', 'setting', None,
               detail=f'paperwork_dual_time={enabled}')
     db.commit(); db.close()
@@ -18391,7 +18395,7 @@ def arts_groups_list():
 @app.route('/settings/arts-groups/add', methods=['POST'])
 @content_admin_required
 def arts_groups_add():
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'Name required.'}), 400
@@ -18444,7 +18448,7 @@ def arts_groups_get(gid):
 @app.route('/settings/arts-groups/<int:gid>/edit', methods=['POST'])
 @content_admin_required
 def arts_groups_edit(gid):
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'Name required.'}), 400
@@ -18475,7 +18479,7 @@ def arts_groups_edit(gid):
 @app.route('/settings/arts-groups/<int:gid>/contacts/add', methods=['POST'])
 @content_admin_required
 def arts_group_contact_add(gid):
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     c_name = (data.get('name') or '').strip()
     db = get_db()
     try:
@@ -18504,7 +18508,7 @@ def arts_group_contact_add(gid):
 @app.route('/settings/arts-groups/<int:gid>/contacts/<int:cid>/edit', methods=['POST'])
 @content_admin_required
 def arts_group_contact_edit(gid, cid):
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     c_name = (data.get('name') or '').strip()
     db = get_db()
     try:
@@ -18556,25 +18560,34 @@ def arts_groups_delete(gid):
         db.close()
 
 
+# Only safe image MIME types (no SVG — it can carry JavaScript).
+_ALLOWED_LOGO_MIMES = ('image/png', 'image/jpeg', 'image/gif', 'image/webp')
+
+
+def _logo_file_to_data_url(f):
+    """An uploaded logo file → (data-URL, None), or (None, error response)
+    when it is over 2 MB or not an allowed image type."""
+    import base64
+    data = f.read()
+    if len(data) > 2 * 1024 * 1024:
+        return None, (jsonify({'success': False, 'error': 'Logo too large (max 2 MB).'}), 413)
+    mime = f.content_type or 'image/png'
+    if mime not in _ALLOWED_LOGO_MIMES:
+        return None, (jsonify({'success': False,
+                               'error': 'Unsupported image type. Allowed: PNG, JPEG, GIF, WebP.'}), 400)
+    return f'data:{mime};base64,' + base64.b64encode(data).decode(), None
+
+
 @app.route('/settings/logo', methods=['POST'])
 @admin_required
 def save_logo():
     f = request.files.get('logo')
     if f and f.filename:
-        import base64
-        data = f.read()
-        if len(data) > 2 * 1024 * 1024:
-            return jsonify({'success': False, 'error': 'Logo too large (max 2 MB).'}), 413
-        mime = f.content_type or 'image/png'
-        # Only allow safe image MIME types (reject SVG — can contain JavaScript)
-        _allowed_logo_mimes = ('image/png', 'image/jpeg', 'image/gif', 'image/webp')
-        if mime not in _allowed_logo_mimes:
-            return jsonify({'success': False,
-                            'error': f'Unsupported image type. Allowed: PNG, JPEG, GIF, WebP.'}), 400
-        b64 = base64.b64encode(data).decode()
-        logo_data = f'data:{mime};base64,{b64}'
+        logo_data, err = _logo_file_to_data_url(f)
+        if err:
+            return err
     else:
-        data_uri = str((request.get_json(force=True) or {}).get('logo_data', '') or '')
+        data_uri = str(_json_obj().get('logo_data', '') or '')
         # Only an inline image: the value lands in every PDF's <img src>, and
         # WeasyPrint would fetch an http:// or file:// URL from the server (3.29.0).
         if data_uri and not re.match(r'^data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$', data_uri):
@@ -18585,8 +18598,7 @@ def save_logo():
         logo_data = data_uri
 
     db = get_db()
-    db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-               ('logo_data', logo_data))
+    _put_app_setting(db, 'logo_data', logo_data)
     log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail='logo_upload')
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE detail=logo_upload by={session.get('username')}")
@@ -18597,7 +18609,7 @@ def save_logo():
 @admin_required
 def delete_logo():
     db = get_db()
-    db.execute("INSERT INTO app_settings (key, value) VALUES ('logo_data', '') ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value")
+    _put_app_setting(db, 'logo_data', '')
     log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail='logo_delete')
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE detail=logo_delete by={session.get('username')}")
@@ -18616,9 +18628,6 @@ def _get_logo_for_venue(db, venue_name):
         if row and row['logo_data']:
             return row['logo_data']
     return get_app_setting('logo_data', '') or ''
-
-
-_ALLOWED_LOGO_MIMES = ('image/png', 'image/jpeg', 'image/gif', 'image/webp')
 
 
 @app.route('/settings/venue-branding', methods=['GET'])
@@ -18676,22 +18685,15 @@ def venue_branding_list():
 def venue_logo_upload():
     """Upload or replace the logo for a venue. Multipart form with fields
     `venue` (str) and `logo` (file)."""
-    import base64
     venue_name = (request.form.get('venue') or '').strip()
     if not venue_name:
         return jsonify({'success': False, 'error': 'Venue name required.'}), 400
     f = request.files.get('logo')
     if not f or not f.filename:
         return jsonify({'success': False, 'error': 'No file uploaded.'}), 400
-    data = f.read()
-    if len(data) > 2 * 1024 * 1024:
-        return jsonify({'success': False, 'error': 'Logo too large (max 2 MB).'}), 413
-    mime = f.content_type or 'image/png'
-    if mime not in _ALLOWED_LOGO_MIMES:
-        return jsonify({'success': False,
-                        'error': 'Unsupported image type. Allowed: PNG, JPEG, GIF, WebP.'}), 400
-    b64 = base64.b64encode(data).decode()
-    logo_data = f'data:{mime};base64,{b64}'
+    logo_data, err = _logo_file_to_data_url(f)
+    if err:
+        return err
     db = get_db()
     db.execute(
         "INSERT INTO venue_logos (venue_name, logo_data, updated_at) "
@@ -18710,7 +18712,7 @@ def venue_logo_upload():
 @app.route('/settings/venue-logos/delete', methods=['POST'])
 @admin_required
 def venue_logo_delete():
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     venue_name = (data.get('venue') or '').strip()
     if not venue_name:
         return jsonify({'success': False, 'error': 'Venue name required.'}), 400
@@ -18883,7 +18885,7 @@ def venue_colors_save():
     """Set (or clear) a venue's paperwork colors. Blank both = remove the
     override entirely — that venue's PDFs go back to the app default theme
     (the banner text color goes with it). banner_text_color blank = Auto."""
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     venue_name = (data.get('venue') or '').strip()
     if not venue_name:
         return jsonify({'success': False, 'error': 'Venue name required.'}), 400
@@ -18970,17 +18972,14 @@ def modules_save():
     routes re-check the flag per request), no restart needed. An 'unlisted'
     module can be switched here like any other, but it is echoed back only
     to a caller who named it or may see it listed."""
-    data = request.get_json(force=True) or {}
-    if not isinstance(data, dict):
-        data = {}
+    data = _json_obj()
     changed = []
     db = get_db()
     for m in APP_MODULES:
         if m['key'] not in data:
             continue
         enabled = '1' if data[m['key']] else '0'
-        db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-                   (f"module_{m['key']}_enabled", enabled))
+        _put_app_setting(db, f"module_{m['key']}_enabled", enabled)
         changed.append((m['key'], enabled))
         if not m.get('unlisted'):
             # An unlisted module (none today) leaves no Audit Log row: every
@@ -19009,8 +19008,7 @@ def save_upload_size():
     except (ValueError, TypeError):
         mb = 20
     db = get_db()
-    db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-               ('upload_max_mb', str(mb)))
+    _put_app_setting(db, 'upload_max_mb', str(mb))
     log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail=f'upload_max_mb={mb}')
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE detail=upload_max_mb={mb} by={session.get('username')}")
@@ -19031,14 +19029,15 @@ def public_shows():
     return render_template('public.html', shows=shows)
 
 
-@app.route('/public/shows/<int:show_id>/advance')
-def public_advance_pdf(show_id):
+def _public_export_pdf(show_id, export_type, label):
+    """The newest stored `export_type` PDF of an active, non-tentative show
+    (the public advance / schedule links)."""
     db = get_db()
     row = db.execute(f"""
         SELECT id, s3_key, {file_store.in_db_col('exports')} FROM export_log
-        WHERE show_id=%s AND export_type='advance'
+        WHERE show_id=%s AND export_type=%s
         ORDER BY exported_at DESC LIMIT 1
-    """, (show_id,)).fetchone()
+    """, (show_id, export_type)).fetchone()
     show = db.execute("SELECT * FROM shows WHERE id=%s AND status='active' AND COALESCE(is_tentative, 0) = 0", (show_id,)).fetchone()
     db.close()
     if not show or not row:
@@ -19048,37 +19047,22 @@ def public_advance_pdf(show_id):
     except file_store.FileMissing:
         abort(404)
     except file_store.FileUnavailable as e:
-        app.logger.error(f"Download failed for public advance PDF show_id={show_id}: {e}")
+        app.logger.error(f"Download failed for public {export_type} PDF show_id={show_id}: {e}")
         abort(503)
     resp = make_response(data)
     resp.headers['Content-Type'] = 'application/pdf'
-    resp.headers['Content-Disposition'] = f'inline; filename="Advance_{show_id}.pdf"'
+    resp.headers['Content-Disposition'] = f'inline; filename="{label}_{show_id}.pdf"'
     return resp
+
+
+@app.route('/public/shows/<int:show_id>/advance')
+def public_advance_pdf(show_id):
+    return _public_export_pdf(show_id, 'advance', 'Advance')
 
 
 @app.route('/public/shows/<int:show_id>/schedule')
 def public_schedule_pdf(show_id):
-    db = get_db()
-    row = db.execute(f"""
-        SELECT id, s3_key, {file_store.in_db_col('exports')} FROM export_log
-        WHERE show_id=%s AND export_type='schedule'
-        ORDER BY exported_at DESC LIMIT 1
-    """, (show_id,)).fetchone()
-    show = db.execute("SELECT * FROM shows WHERE id=%s AND status='active' AND COALESCE(is_tentative, 0) = 0", (show_id,)).fetchone()
-    db.close()
-    if not show or not row:
-        abort(404)
-    try:
-        data = file_store.read_bytes('exports', row)
-    except file_store.FileMissing:
-        abort(404)
-    except file_store.FileUnavailable as e:
-        app.logger.error(f"Download failed for public schedule PDF show_id={show_id}: {e}")
-        abort(503)
-    resp = make_response(data)
-    resp.headers['Content-Type'] = 'application/pdf'
-    resp.headers['Content-Disposition'] = f'inline; filename="Schedule_{show_id}.pdf"'
-    return resp
+    return _public_export_pdf(show_id, 'schedule', 'Schedule')
 
 
 # ─── Field Key Availability Check ─────────────────────────────────────────────
@@ -19148,9 +19132,6 @@ def _is_blocked_host(hostname):
     try:
         ip = ipaddress.ip_address(hostname)
         if ip.is_link_local or ip.is_reserved:
-            return True
-        # Block metadata IP range (169.254.x.x)
-        if ip.is_private and str(ip).startswith('169.254.'):
             return True
     except ValueError:
         pass  # DNS name, not an IP literal — not blocked
