@@ -29422,6 +29422,33 @@ def _show_performance_company(db, show_id):
     return row['field_value'] if row else ''
 
 
+def _render_invoice_pdf(html_str, label):
+    """WeasyPrint an invoice / estimate page → (pdf_bytes, None), or
+    (None, error response) with the full error logged under `label` and only
+    _client_error_text() handed to the browser."""
+    try:
+        from weasyprint import HTML as WP_HTML
+        return WP_HTML(string=html_str, base_url=request.host_url).write_pdf(
+            font_config=_wp_font_config()), None
+    except Exception as e:
+        app.logger.error(f'WeasyPrint {label} error: {e}')
+        return None, (f'PDF generation failed: {_client_error_text(e)}', 500)
+
+
+def _pdf_response(pdf_bytes, filename):
+    resp = make_response(pdf_bytes)
+    resp.headers['Content-Type'] = 'application/pdf'
+    resp.headers['Content-Disposition'] = _safe_content_disposition(filename)
+    return resp
+
+
+def _billed_rental_pdfs(db, show_id, period):
+    """Uploaded external-rental PDFs to append — a partial invoice carries
+    them only when it bills the undated charges."""
+    return (_fetch_external_rental_pdfs(db, show_id)
+            if period is None or period.undated else [])
+
+
 @app.route('/shows/<int:show_id>/assets/invoice.pdf')
 @login_required
 def show_asset_invoice(show_id):
@@ -29460,28 +29487,21 @@ def show_asset_invoice(show_id):
             **_invoice_period_ctx(period),
         )
 
-        try:
-            from weasyprint import HTML as WP_HTML
-            pdf_bytes = WP_HTML(string=html_str, base_url=request.host_url).write_pdf(font_config=_wp_font_config())
-        except Exception as e:
-            app.logger.error(f'WeasyPrint invoice error: {e}')
-            return f'PDF generation failed: {e}', 500
+        pdf_bytes, err = _render_invoice_pdf(html_str, 'invoice')
+        if err:
+            return err
 
         # Append any uploaded external rental PDFs (a partial invoice carries
         # them only when it bills the undated charges).
-        er_pdfs = (_fetch_external_rental_pdfs(db, show_id)
-                   if period is None or period.undated else [])
+        er_pdfs = _billed_rental_pdfs(db, show_id, period)
         if er_pdfs:
             pdf_bytes = _merge_pdfs(pdf_bytes, er_pdfs)
     finally:
         db.close()
 
     safe_name = secure_filename(show['name'] or f'show_{show_id}')
-    resp = make_response(pdf_bytes)
-    resp.headers['Content-Type'] = 'application/pdf'
-    resp.headers['Content-Disposition'] = _safe_content_disposition(
-        f'Asset_Estimate_{safe_name}{_invoice_period_filename(period)}.pdf')
-    return resp
+    return _pdf_response(
+        pdf_bytes, f'Asset_Estimate_{safe_name}{_invoice_period_filename(period)}.pdf')
 
 
 @app.route('/shows/<int:show_id>/labor-estimate.pdf')
@@ -29520,21 +29540,15 @@ def show_labor_estimate(show_id):
         logo_data=logo_data,
         **_invoice_period_ctx(period),
     )
-    try:
-        from weasyprint import HTML as WP_HTML
-        pdf_bytes = WP_HTML(string=html_str, base_url=request.host_url).write_pdf(font_config=_wp_font_config())
-    except Exception as e:
-        app.logger.error(f'WeasyPrint labor-estimate error: {e}')
-        return f'PDF generation failed: {e}', 500
+    pdf_bytes, err = _render_invoice_pdf(html_str, 'labor-estimate')
+    if err:
+        return err
 
     safe_name = secure_filename(show['name'] or f'show_{show_id}')
     syslog_logger.info(f"LABOR_ESTIMATE_EXPORT show_id={show_id} total={labor_total}"
                        f"{_invoice_period_log(period)} by={session.get('username')}")
-    resp = make_response(pdf_bytes)
-    resp.headers['Content-Type'] = 'application/pdf'
-    resp.headers['Content-Disposition'] = _safe_content_disposition(
-        f'Labor_Estimate_{safe_name}{_invoice_period_filename(period)}.pdf')
-    return resp
+    return _pdf_response(
+        pdf_bytes, f'Labor_Estimate_{safe_name}{_invoice_period_filename(period)}.pdf')
 
 
 @app.route('/shows/<int:show_id>/pre-show-estimate.pdf')
@@ -29559,8 +29573,7 @@ def show_pre_show_estimate(show_id):
             _fetch_show_assets_and_externals(db, show_id, period)
         labor_lines, labor_total = _calc_labor_cost_for_show(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
-        er_pdfs = (_fetch_external_rental_pdfs(db, show_id)
-                   if period is None or period.undated else [])
+        er_pdfs = _billed_rental_pdfs(db, show_id, period)
         logo_data = _get_logo_for_venue(db, show['venue'] if show else '')
         pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
     finally:
@@ -29586,12 +29599,9 @@ def show_pre_show_estimate(show_id):
         logo_data=logo_data,
         **_invoice_period_ctx(period),
     )
-    try:
-        from weasyprint import HTML as WP_HTML
-        pdf_bytes = WP_HTML(string=html_str, base_url=request.host_url).write_pdf(font_config=_wp_font_config())
-    except Exception as e:
-        app.logger.error(f'WeasyPrint pre-show-estimate error: {e}')
-        return f'PDF generation failed: {e}', 500
+    pdf_bytes, err = _render_invoice_pdf(html_str, 'pre-show-estimate')
+    if err:
+        return err
 
     if er_pdfs:
         pdf_bytes = _merge_pdfs(pdf_bytes, er_pdfs)
@@ -29599,11 +29609,8 @@ def show_pre_show_estimate(show_id):
     safe_name = secure_filename(show['name'] or f'show_{show_id}')
     syslog_logger.info(f"PRE_SHOW_ESTIMATE_EXPORT show_id={show_id} labor={labor_total} assets={assets_total} total={grand_total}"
                        f"{_invoice_period_log(period)} by={session.get('username')}")
-    resp = make_response(pdf_bytes)
-    resp.headers['Content-Type'] = 'application/pdf'
-    resp.headers['Content-Disposition'] = _safe_content_disposition(
-        f'Pre_Show_Estimate_{safe_name}{_invoice_period_filename(period)}.pdf')
-    return resp
+    return _pdf_response(
+        pdf_bytes, f'Pre_Show_Estimate_{safe_name}{_invoice_period_filename(period)}.pdf')
 
 
 # ─── Post-Show Combined Invoice PDF ──────────────────────────────────────────
@@ -29640,8 +29647,7 @@ def show_post_invoice(show_id):
             labor_lines, labor_total = _calc_post_show_labor_cost(db, show_id, period)
         else:
             labor_lines, labor_total = [], 0.0
-        er_pdfs = (_fetch_external_rental_pdfs(db, show_id)
-                   if period is None or period.undated else [])
+        er_pdfs = _billed_rental_pdfs(db, show_id, period)
         logo_data = _get_logo_for_venue(db, show['venue'] if show else '')
         pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
     finally:
@@ -29668,26 +29674,20 @@ def show_post_invoice(show_id):
         **_invoice_period_ctx(period),
     )
 
-    try:
-        from weasyprint import HTML as WP_HTML
-        pdf_bytes = WP_HTML(string=html_str, base_url=request.host_url).write_pdf(font_config=_wp_font_config())
-    except Exception as e:
-        app.logger.error(f'WeasyPrint post-invoice error: {e}')
-        return f'PDF generation failed: {e}', 500
+    pdf_bytes, err = _render_invoice_pdf(html_str, 'post-invoice')
+    if err:
+        return err
 
     if er_pdfs:
         pdf_bytes = _merge_pdfs(pdf_bytes, er_pdfs)
 
     safe_name = secure_filename(show['name'] or f'show_{show_id}')
-    resp = make_response(pdf_bytes)
-    resp.headers['Content-Type'] = 'application/pdf'
     if period is not None:
         syslog_logger.info(f"PARTIAL_INVOICE_EXPORT show_id={show_id} total={grand_total}"
                            f"{_invoice_period_log(period)} by={session.get('username')}")
-    resp.headers['Content-Disposition'] = _safe_content_disposition(
-        (f'Partial_Invoice_{safe_name}{_invoice_period_filename(period)}.pdf' if period
-         else f'Post_Show_Invoice_{safe_name}.pdf'))
-    return resp
+    return _pdf_response(
+        pdf_bytes, (f'Partial_Invoice_{safe_name}{_invoice_period_filename(period)}.pdf' if period
+                    else f'Post_Show_Invoice_{safe_name}.pdf'))
 
 
 # ─── Combined Multi-Show Invoice ─────────────────────────────────────────────
@@ -29789,76 +29789,77 @@ def combined_invoice_pdf():
             abort(403)
 
     db = get_db()
-    placeholders = ','.join(['%s'] * len(ids))
-    rows = db.execute(f'SELECT * FROM shows WHERE id IN ({placeholders})',
-                      tuple(ids)).fetchall()
-    by_id = {r['id']: dict(r) for r in rows}
-    missing = [str(sid) for sid in ids if sid not in by_id]
-    if missing:
+    try:
+        placeholders = ','.join(['%s'] * len(ids))
+        rows = db.execute(f'SELECT * FROM shows WHERE id IN ({placeholders})',
+                          tuple(ids)).fetchall()
+        by_id = {r['id']: dict(r) for r in rows}
+        missing = [str(sid) for sid in ids if sid not in by_id]
+        if missing:
+            return 'Show(s) not found: ' + ', '.join(missing), 404
+
+        sections = []
+        unsettled = _unsettled_show_ids(db, ids)
+        windows = _show_rental_windows(db, ids) if period_req is not None else {}
+        for sid in ids:
+            show = by_id[sid]
+            period = _invoice_period_resolve(period_req, windows.get(sid))
+            assets_list, ext_list, assets_subtotal, external_subtotal = \
+                _fetch_show_assets_and_externals(db, sid, period)
+            # Same rule as the single-show Final Invoice: actual labor once the
+            # show is settled (Settle Now), otherwise none — flagged on the page.
+            if sid in unsettled:
+                labor_lines, labor_total = [], 0.0
+            else:
+                labor_lines, labor_total = _calc_post_show_labor_cost(db, sid, period)
+
+            perf = db.execute(
+                'SELECT MIN(perf_date) AS first_perf, MAX(perf_date) AS last_perf '
+                'FROM show_performances WHERE show_id=%s AND perf_date IS NOT NULL',
+                (sid,)).fetchone()
+            eff_first = _as_date(show.get('show_date')) or _as_date(perf['first_perf'])
+            eff_last = _as_date(perf['last_perf'])
+            date_label = eff_first.isoformat() if eff_first else ''
+            if eff_first and eff_last and eff_last > eff_first:
+                date_label += f' – {eff_last.isoformat()}'
+
+            sections.append({
+                'show': show,
+                'performance_company': _show_performance_company(db, sid),
+                'date_label': date_label,
+                'sort_date': eff_first,
+                'last_date': eff_last or eff_first,
+                'assets': assets_list,
+                'external_rentals': ext_list,
+                'labor_lines': labor_lines,
+                'labor_settled': sid not in unsettled,
+                'assets_subtotal': assets_subtotal,
+                'external_subtotal': external_subtotal,
+                'labor_total': labor_total,
+                'show_total': round(assets_subtotal + external_subtotal + labor_total, 2),
+                'bill_undated': period is None or bool(period.undated),
+            })
+
+        # Chronological on the invoice no matter the selection order.
+        sections.sort(key=lambda sec: (sec['sort_date'] or date.max,
+                                       sec['show'].get('name') or ''))
+
+        # 3rd-party rental PDFs, appended in invoice order and grouped per show
+        # so each group's watermark says which show it belongs to.
+        attachment_groups = []
+        for sec in sections:
+            if not sec['bill_undated']:
+                continue  # partial invoice that leaves this show's undated charges out
+            pdfs = _fetch_external_rental_pdfs(db, sec['show']['id'])
+            if pdfs:
+                attachment_groups.append((sec['show'].get('name') or '', pdfs))
+        # Venue colors apply only when every billed show shares one venue — a
+        # mixed-venue combined invoice keeps the default theme.
+        _venues = {(sec['show'].get('venue') or '').strip() for sec in sections}
+        pdf_colors = (_get_venue_pdf_colors(db, next(iter(_venues)))
+                      if len(_venues) == 1 and next(iter(_venues)) else None)
+    finally:
         db.close()
-        return 'Show(s) not found: ' + ', '.join(missing), 404
-
-    sections = []
-    unsettled = _unsettled_show_ids(db, ids)
-    windows = _show_rental_windows(db, ids) if period_req is not None else {}
-    for sid in ids:
-        show = by_id[sid]
-        period = _invoice_period_resolve(period_req, windows.get(sid))
-        assets_list, ext_list, assets_subtotal, external_subtotal = \
-            _fetch_show_assets_and_externals(db, sid, period)
-        # Same rule as the single-show Final Invoice: actual labor once the
-        # show is settled (Settle Now), otherwise none — flagged on the page.
-        if sid in unsettled:
-            labor_lines, labor_total = [], 0.0
-        else:
-            labor_lines, labor_total = _calc_post_show_labor_cost(db, sid, period)
-
-        perf = db.execute(
-            'SELECT MIN(perf_date) AS first_perf, MAX(perf_date) AS last_perf '
-            'FROM show_performances WHERE show_id=%s AND perf_date IS NOT NULL',
-            (sid,)).fetchone()
-        eff_first = _as_date(show.get('show_date')) or _as_date(perf['first_perf'])
-        eff_last = _as_date(perf['last_perf'])
-        date_label = eff_first.isoformat() if eff_first else ''
-        if eff_first and eff_last and eff_last > eff_first:
-            date_label += f' – {eff_last.isoformat()}'
-
-        sections.append({
-            'show': show,
-            'performance_company': _show_performance_company(db, sid),
-            'date_label': date_label,
-            'sort_date': eff_first,
-            'last_date': eff_last or eff_first,
-            'assets': assets_list,
-            'external_rentals': ext_list,
-            'labor_lines': labor_lines,
-            'labor_settled': sid not in unsettled,
-            'assets_subtotal': assets_subtotal,
-            'external_subtotal': external_subtotal,
-            'labor_total': labor_total,
-            'show_total': round(assets_subtotal + external_subtotal + labor_total, 2),
-            'bill_undated': period is None or bool(period.undated),
-        })
-
-    # Chronological on the invoice no matter the selection order.
-    sections.sort(key=lambda sec: (sec['sort_date'] or date.max,
-                                   sec['show'].get('name') or ''))
-
-    # 3rd-party rental PDFs, appended in invoice order and grouped per show
-    # so each group's watermark says which show it belongs to.
-    attachment_groups = []
-    for sec in sections:
-        if not sec['bill_undated']:
-            continue  # partial invoice that leaves this show's undated charges out
-        pdfs = _fetch_external_rental_pdfs(db, sec['show']['id'])
-        if pdfs:
-            attachment_groups.append((sec['show'].get('name') or '', pdfs))
-    # Venue colors apply only when every billed show shares one venue — a
-    # mixed-venue combined invoice keeps the default theme.
-    _venues = {(sec['show'].get('venue') or '').strip() for sec in sections}
-    pdf_colors = (_get_venue_pdf_colors(db, next(iter(_venues)))
-                  if len(_venues) == 1 and next(iter(_venues)) else None)
-    db.close()
 
     combined_assets = round(sum(sec['assets_subtotal'] for sec in sections), 2)
     combined_external = round(sum(sec['external_subtotal'] for sec in sections), 2)
@@ -29893,12 +29894,9 @@ def combined_invoice_pdf():
         **_invoice_period_ctx(period_req),
     )
 
-    try:
-        from weasyprint import HTML as WP_HTML
-        pdf_bytes = WP_HTML(string=html_str, base_url=request.host_url).write_pdf(font_config=_wp_font_config())
-    except Exception as e:
-        app.logger.error(f'WeasyPrint combined-invoice error: {e}')
-        return f'PDF generation failed: {e}', 500
+    pdf_bytes, err = _render_invoice_pdf(html_str, 'combined-invoice')
+    if err:
+        return err
 
     for show_name, pdfs in attachment_groups:
         pdf_bytes = _merge_pdfs(
@@ -29913,10 +29911,7 @@ def combined_invoice_pdf():
     else:
         fname = (f'Combined_Invoice_{base}_{date.today().isoformat()}.pdf' if base
                  else f'Combined_Invoice_{date.today().isoformat()}.pdf')
-    resp = make_response(pdf_bytes)
-    resp.headers['Content-Type'] = 'application/pdf'
-    resp.headers['Content-Disposition'] = _safe_content_disposition(fname)
-    return resp
+    return _pdf_response(pdf_bytes, fname)
 
 
 # ─── Piano Tuning (3.9.0) ────────────────────────────────────────────────────
@@ -29958,6 +29953,11 @@ PIANO_HOUSE_PURPOSES = ('Maintenance', 'Rehearsal', 'Recording', 'Event', 'Seaso
 
 def _piano_module_on():
     return module_enabled('piano_tuning')
+
+
+def _piano_when(d, t):
+    """A piano date + time as an e-mail fact ('' when neither is set)."""
+    return ' '.join(x for x in (_mail_date(d), t or '') if x)
 
 
 def _piano_asset_types(db):
@@ -30764,8 +30764,7 @@ def show_piano_tuning_create(show_id):
               facts=req_facts + [
                   ('Piano', (vals.get('piano') or '—')
                    + (" (not on the show's Assets tab yet)" if not_on_show else '')),
-                  ('Needed', ' '.join(x for x in (_mail_date(vals.get('requested_date')),
-                                                  vals.get('requested_time') or '') if x)),
+                  ('Needed', _piano_when(vals.get('requested_date'), vals.get('requested_time'))),
                   ('Requested by', who)],
               blocks=[{'heading': 'Notes', 'text': vals['notes']}] if vals.get('notes') else [],
               button=('Open on the Piano Tuning list', _mail_url(f'/piano-tuning?open={tid}'))))
@@ -30961,8 +30960,7 @@ def piano_tuning_update(tid):
                            f"by={session.get('username')}")
     if requester:
         r = _piano_out(row)
-        when = f"{r['tuning_date'] or ''} {r['tuning_start'] or ''}".strip()
-        when = ' '.join(x for x in (_mail_date(r['tuning_date']), r['tuning_start'] or '') if x)
+        when = _piano_when(r['tuning_date'], r['tuning_start'])
         _piano_notify(
             [requester['email']],
             f'3·2·1→THEATER: Piano Tuning Scheduled — {cur["show_name"]}',
@@ -30972,8 +30970,7 @@ def piano_tuning_update(tid):
                         + (" It is on the show's production schedule." if r['tuning_date'] else ''),
                   facts=[('Show', cur['show_name']), ('When', when or 'Time to be confirmed'),
                          ('Piano', r['piano'] or '—'), ('Vendor', r['vendor'] or ''),
-                         ('Needed', ' '.join(x for x in (_mail_date(r['requested_date']),
-                                                         r['requested_time'] or '') if x))],
+                         ('Needed', _piano_when(r['requested_date'], r['requested_time']))],
                   button=('Open the show', _mail_url(f'/shows/{show_id}?tab=advance#piano-tuning-section')
                           if show_id else '')))
     return jsonify({'success': True, 'tuning': _piano_out(row)})
@@ -30992,15 +30989,15 @@ def piano_tunings_pending_count():
     r = db.execute("""
         SELECT COUNT(*) FILTER (WHERE t.status = 'requested') AS requested,
                COUNT(*) FILTER (WHERE t.cancel_requested_at IS NOT NULL
-                                  AND t.status IN ('requested', 'seen', 'scheduled')) AS cancels,
+                                  AND t.status = ANY(%(open)s)) AS cancels,
                COUNT(*) FILTER (WHERE (t.status = 'requested'
-                                       OR (t.cancel_requested_at IS NOT NULL AND t.status IN ('seen', 'scheduled')))
-                                  AND COALESCE(t.tuning_date, t.requested_date) <= CURRENT_DATE + %s) AS urgent,
+                                       OR (t.cancel_requested_at IS NOT NULL AND t.status = ANY(%(open)s)))
+                                  AND COALESCE(t.tuning_date, t.requested_date) <= CURRENT_DATE + %(days)s) AS urgent,
                COUNT(*) FILTER (WHERE t.status = 'requested'
-                                   OR (t.cancel_requested_at IS NOT NULL AND t.status IN ('seen', 'scheduled'))) AS pending
+                                   OR (t.cancel_requested_at IS NOT NULL AND t.status = ANY(%(open)s))) AS pending
         FROM piano_tunings t LEFT JOIN shows s ON s.id = t.show_id
         WHERE t.show_id IS NULL OR COALESCE(s.status, 'active') = 'active'
-    """, (PIANO_URGENT_DAYS,)).fetchone()
+    """, {'open': list(PIANO_OPEN_STATUSES), 'days': PIANO_URGENT_DAYS}).fetchone()
     db.close()
     return jsonify({'pending': r['pending'] or 0, 'requested': r['requested'] or 0,
                     'cancel_requests': r['cancels'] or 0, 'urgent': r['urgent'] or 0,
@@ -31029,7 +31026,8 @@ def piano_tunings_list():
     status = request.args.get('status', 'open')
     where, params = [], []
     if status == 'open':
-        where.append("t.status IN ('requested', 'seen', 'scheduled')")
+        where.append('t.status = ANY(%s)')
+        params.append(list(PIANO_OPEN_STATUSES))
     elif status in PIANO_STATUSES:
         where.append('t.status = %s')
         params.append(status)
@@ -31325,7 +31323,7 @@ def piano_tuning_cancel_request(tid):
         db.close()
         syslog_logger.info(f"PIANO_TUNING_CANCEL_REQUEST id={tid} show_id={t['show_id']} "
                            f"by={session.get('username')}")
-        when = ' '.join(x for x in (_mail_date(t['tuning_date']), t['tuning_start'] or '') if x) \
+        when = _piano_when(t['tuning_date'], t['tuning_start']) \
             if t['tuning_date'] else 'Not scheduled yet'
         _piano_notify(
             recipients,
@@ -31376,8 +31374,7 @@ def piano_tuning_cancel_request(tid):
                   intro=f'{who} could not cancel this piano tuning, so it is still on. '
                         f'Contact them with any questions.',
                   facts=[('Show', t['show_name']), ('Piano', t['piano'] or '—'),
-                         ('Tuning', ' '.join(x for x in (_mail_date(t['tuning_date']),
-                                                         t['tuning_start'] or '') if x)
+                         ('Tuning', _piano_when(t['tuning_date'], t['tuning_start'])
                           or 'Not scheduled yet'),
                          ('Vendor', t['vendor'] or '')],
                   button=('Open the show', _mail_url(
@@ -31546,7 +31543,17 @@ def _update_public(lines):
 
 
 def _run_update(service_name):
-    """Background thread: git pull + archive + restart + rollback on failure."""
+    """Background thread: git pull + archive + restart + rollback on failure.
+    Always clears the running flag when it ends (up to date, failed, no
+    service), so a later Apply in this worker isn't refused with 409."""
+    try:
+        _run_update_steps(service_name)
+    finally:
+        with _update_lock:
+            _update_state['running'] = False
+
+
+def _run_update_steps(service_name):
     import glob as _glob
     update_archive = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                                   'backups', f'pre_update_{datetime.now().strftime("%Y%m%d_%H%M%S")}')
@@ -31600,9 +31607,11 @@ def _run_update(service_name):
 
         # Run DB migration
         _update_log('Running database migrations…')
-        r = subprocess.run(['python', 'init_db.py', '--migrate'],
+        r = subprocess.run([sys.executable, 'init_db.py', '--migrate'],
                            capture_output=True, text=True, timeout=60,
                            cwd=os.path.dirname(os.path.abspath(__file__)))
+        if r.returncode != 0:
+            raise RuntimeError(f'migrations failed: {(r.stderr or r.stdout).strip()[-500:]}')
         _update_log(r.stdout.strip() or 'Migrations complete.')
 
         # Restart service
@@ -31680,21 +31689,36 @@ def update_check():
 @admin_required
 def update_apply():
     """Start the update process in a background thread."""
+    data = _json_obj()
+    service_name = data.get('service_name')
+    # Only a plain systemd unit name (argv, never a shell — but an
+    # option-looking '--…' would still be parsed by systemctl).
+    if service_name is not None and not isinstance(service_name, str):
+        return jsonify({'error': 'Invalid service name'}), 400
+    if service_name and (not re.fullmatch(r'[A-Za-z0-9@_.:-]+', service_name)
+                         or service_name.startswith('-')):
+        return jsonify({'error': 'Invalid service name'}), 400
     with _update_lock:
         if _update_state['running']:
             return jsonify({'error': 'Update already in progress'}), 409
         _update_state.update({'running': True, 'log': [], 'phase': 'starting', 'error': None})
-    data = request.get_json(force=True) or {}
-    service_name = data.get('service_name') or _detect_service_name()
-    log_audit(get_db(), 'APP_UPDATE_START', 'system', None,
-              detail=f'service={service_name} by={session.get("username")}')
     try:
-        get_db().commit()
-        get_db().close()
+        service_name = service_name or _detect_service_name()
+        db = get_db()
+        try:
+            log_audit(db, 'APP_UPDATE_START', 'system', None,
+                      detail=f'service={service_name} by={session.get("username")}')
+            db.commit()
+        except Exception:
+            pass
+        finally:
+            db.close()
+        t = threading.Thread(target=_run_update, args=(service_name,), daemon=True)
+        t.start()
     except Exception:
-        pass
-    t = threading.Thread(target=_run_update, args=(service_name,), daemon=True)
-    t.start()
+        with _update_lock:
+            _update_state['running'] = False
+        raise
     syslog_logger.info(f'APP_UPDATE_START service={service_name} by={session.get("username")}')
     return jsonify({'success': True, 'service': service_name})
 
@@ -32600,19 +32624,21 @@ def pending_registrations():
 def approve_registration(reg_id):
     data = request.get_json(force=True) or {}
     role = data.get('role', 'user')
+    if role not in ('user', 'staff', 'admin'):   # same list as edit_user
+        return jsonify({'error': 'Invalid role'}), 400
     db = get_db()
     reg = db.execute('SELECT * FROM user_pending_registration WHERE id=%s', (reg_id,)).fetchone()
     if not reg:
         db.close()
         return jsonify({'error': 'Not found'}), 404
     try:
-        db.execute("""
+        uid = db.execute("""
             INSERT INTO users (username, display_name, email, password_hash, role, email_confirmed, theme)
             VALUES (%s,%s,%s,%s,%s,1,'auto')
+            RETURNING id
         """, (reg['username'], reg['display_name'] or reg['username'],
-              reg['email'], reg['password_hash'], role))
+              reg['email'], reg['password_hash'], role)).fetchone()['id']
         db.commit()
-        uid = db.execute('SELECT id FROM users WHERE username=%s', (reg['username'],)).fetchone()['id']
         db.execute('DELETE FROM user_pending_registration WHERE id=%s', (reg_id,))
         db.commit()
         log_audit(db, 'USER_APPROVED', 'user', uid,
@@ -32679,8 +32705,12 @@ def _forgot_password_route():
             error = 'Enter your username or email.'
         else:
             db = get_db()
+            # Username is exact (as at login); e-mail is case-insensitive
+            # (registration stores it lowercased). An exact username wins.
             user = db.execute(
-                'SELECT * FROM users WHERE username=%s OR email=%s', (identifier, identifier)
+                'SELECT * FROM users WHERE username=%s OR LOWER(email)=LOWER(%s) '
+                'ORDER BY (username=%s) DESC, id LIMIT 1',
+                (identifier, identifier, identifier)
             ).fetchone()
             # Always show success even if user not found (security best practice)
             if user and user.get('email'):
@@ -33331,6 +33361,26 @@ def maintenance_audience_counts():
                                for k, label in AUDIENCE_GROUPS]})
 
 
+def _maint_recipients(db, audience, extra):
+    """The audience groups' addresses plus the validated extras (lowercase
+    de-dupe against the audience list)."""
+    recipients = _audience_emails(db, audience)
+    seen = {a.lower() for a in recipients}
+    return recipients + [a for a in extra if a.lower() not in seen]
+
+
+def _maint_deliver(kind, row, body_html, recipients, subject, high_priority, purpose):
+    """Send a maintenance / completion e-mail → the _maint_send result dict
+    (or the 'No recipients' one). Takes no connection: the caller closes its
+    own before the SMTP round-trips."""
+    if not recipients:
+        return {'total': 0, 'sent': 0, 'failed': 0,
+                'errors': ['No recipients: nobody in the selected groups has an email address.']}
+    sender = session.get('display_name') or session.get('username') or 'an administrator'
+    text, html_body = _maint_email(kind, row, body_html, sender)
+    return _maint_send(subject, recipients, text, html_body, bool(high_priority), purpose)
+
+
 @app.route('/settings/maintenance', methods=['POST'])
 @app.route('/settings/maintenance/<int:notice_id>', methods=['PUT'])
 @admin_required
@@ -33420,19 +33470,12 @@ def maintenance_notice_save(notice_id=None):
 
     send = None
     if send_email:
-        recipients = _audience_emails(db, audience)
-        seen = {a.lower() for a in recipients}
-        recipients += [a for a in extra if a.lower() not in seen]
+        recipients = _maint_recipients(db, audience, extra)
         row = _maint_fetch(db, notice_id)
         db.close()   # don't hold a connection across SMTP round-trips
-        if not recipients:
-            send = {'total': 0, 'sent': 0, 'failed': 0,
-                    'errors': ['No recipients: nobody in the selected groups has an email address.']}
-        else:
-            sender = session.get('display_name') or session.get('username') or 'an administrator'
-            text, html_body = _maint_email('notice', row, row['body_html'], sender)
-            send = _maint_send(subject or f'Scheduled Maintenance: {title}', recipients,
-                               text, html_body, bool(high_priority), 'maintenance_notice')
+        send = _maint_deliver('notice', row, row['body_html'], recipients,
+                              subject or f'Scheduled Maintenance: {title}',
+                              high_priority, 'maintenance_notice')
         db = get_db()
         db.execute("""
             UPDATE maintenance_notices
@@ -33523,18 +33566,11 @@ def maintenance_notice_complete(notice_id):
 
     send = None
     if send_email:
-        recipients = _audience_emails(db, audience)
-        seen = {a.lower() for a in recipients}
-        recipients += [a for a in extra if a.lower() not in seen]
-        db.close()
-        if not recipients:
-            send = {'total': 0, 'sent': 0, 'failed': 0,
-                    'errors': ['No recipients: nobody in the selected groups has an email address.']}
-        else:
-            sender = session.get('display_name') or session.get('username') or 'an administrator'
-            text, html_body = _maint_email('complete', n, body_html, sender)
-            send = _maint_send(subject or f'Maintenance Complete: {n["title"]}', recipients,
-                               text, html_body, bool(high_priority), 'maintenance_complete')
+        recipients = _maint_recipients(db, audience, extra)
+        db.close()   # don't hold a connection across SMTP round-trips
+        send = _maint_deliver('complete', n, body_html, recipients,
+                              subject or f'Maintenance Complete: {n["title"]}',
+                              high_priority, 'maintenance_complete')
         db = get_db()
         db.execute("""
             UPDATE maintenance_notices
