@@ -17,6 +17,17 @@ Full rules live in README.md → "Version Numbering". Do not skip this — the
 version shows in every page's sidebar footer and is how the user verifies a
 deploy actually took.
 
+## EVERY schema change: update DB_SCHEMA.md in the same commit
+`DB_SCHEMA.md` documents every table and column (purpose, type / default /
+FK, and a note on what it holds, allowed values, what NULL / 0 / 1 mean).
+Any change that adds, drops, renames or re-purposes a table or column in
+`init_db.py` (PG_SCHEMA or `_apply_column_migrations`) also updates
+DB_SCHEMA.md — a new value or rule for an existing column too, not just new
+names. Then run `python3 tools/check_schema_doc.py` (static, no DB needed;
+exit 1 lists every missing / stale table or column) and fix anything it
+reports before committing. It checks names only — keep types and notes right
+by hand. A DB_SCHEMA.md-only edit is docs-only (no version bump).
+
 ## Database: PostgreSQL-native, PostgreSQL ONLY (3.0.0+)
 
 **There is no SQLite anywhere.** The SQLite backend, the `advance.db`
@@ -126,6 +137,8 @@ rows: `row['col']`, `row[0]`, `.get()`, `dict(row)`). No rewriting happens, so:
   `db_adapter.DBIntegrityError`; other integrity errors are psycopg2's own.
 
 ### Schema (init_db.py)
+- Every table / column is documented in `DB_SCHEMA.md`; a schema change
+  updates it in the same commit (see the rule at the top of this file).
 - `PG_SCHEMA` (CREATE TABLE/INDEX IF NOT EXISTS) + `_apply_column_migrations`
   (ADD COLUMN IF NOT EXISTS …) are the whole schema. `migrate_db_postgres()`
   runs both on every startup. `python3 init_db.py` also seeds a FRESH
