@@ -22,6 +22,7 @@ app_config.py / .env.example). Any key missing there falls back to the legacy
 db_config.ini [postgresql] section (next to this file, or the path in
 THEATER_DB_CONFIG), so installs that haven't ported their config keep working.
 """
+import contextlib
 import logging
 import os
 import re
@@ -246,6 +247,11 @@ class DBConnection:
       aborts the whole transaction on an error, so this keeps the connection
       usable for the caller's next statement.
     - UniqueViolation is re-raised as DBIntegrityError.
+    - Inside `with db.savepoint():` a failed statement does NOT roll the
+      whole transaction back: the block's exit rolls back to its savepoint
+      (undoing only the block's own work) and re-raises. That is what a
+      "never raises" helper wraps its writes in, so a failure it swallows
+      can't silently discard the caller's earlier, uncommitted writes.
     - close() hands a pooled connection back to the pool (rolled back first);
       an unpooled one is really closed. Calling close() twice is harmless.
     """
@@ -260,6 +266,7 @@ class DBConnection:
         # reconnect — safe because nothing in that transaction can have
         # committed. Cleared after the first statement succeeds.
         self._first_stmt_retry = reused
+        self._sp_depth = 0         # open savepoint() blocks
 
     @property
     def raw(self):
@@ -309,7 +316,7 @@ class DBConnection:
             op(cur)
         except psycopg2.errors.UniqueViolation as e:
             self._first_stmt_retry = False
-            self._safe_rollback()
+            self._rollback_after_error()
             raise DBIntegrityError(str(e)) from e
         except Exception:
             if self._first_stmt_retry and self._conn.closed:
@@ -331,10 +338,46 @@ class DBConnection:
                     self._safe_rollback()
                     raise
             self._first_stmt_retry = False
-            self._safe_rollback()
+            self._rollback_after_error()
             raise
         self._first_stmt_retry = False
         return cur
+
+    def _rollback_after_error(self):
+        """A statement failed. Inside a savepoint() block the block's exit
+        rolls back to its savepoint, keeping the caller's earlier work;
+        otherwise the whole transaction is rolled back as always."""
+        if self._sp_depth > 0 and not self._conn.closed:
+            return
+        self._safe_rollback()
+
+    @contextlib.contextmanager
+    def savepoint(self):
+        """Run a block in its own SAVEPOINT. On success it is released; on
+        any exception the block's work is rolled back (ROLLBACK TO) and the
+        exception re-raised, leaving the rest of the transaction intact. If
+        the ROLLBACK TO itself fails (dead connection), the whole transaction
+        is rolled back, as it would have been without the savepoint.
+        Transaction-scoped: SAVEPOINT leaves no session state."""
+        name = f'sp_{self._sp_depth + 1}'
+        self.execute(f'SAVEPOINT {name}')
+        self._sp_depth += 1
+        try:
+            yield self
+            # Still counted as open here: a failed RELEASE (the block
+            # swallowed an error of its own and left the transaction
+            # aborted) is undone to the savepoint below, not wholesale.
+            self.execute(f'RELEASE SAVEPOINT {name}')
+        except BaseException:
+            self._sp_depth -= 1
+            try:
+                if self._conn.closed:
+                    raise psycopg2.InterfaceError('connection closed')
+                self._conn.cursor().execute(f'ROLLBACK TO SAVEPOINT {name}')
+            except Exception:
+                self._safe_rollback()
+            raise
+        self._sp_depth -= 1
 
     def _safe_rollback(self):
         """Roll back after a failed statement. Re-raises nothing on a dead
