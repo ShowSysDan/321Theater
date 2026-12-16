@@ -45,41 +45,14 @@
   const PM = window.PM;
   if (!PM || typeof PM.registerTab !== 'function' || !document.getElementById('pm-pane-meetings')) return;
 
-  /* ── Small helpers (this file's own; core's are private to it) ─────────── */
+  /* ── Small helpers (core's, shared through window.PM) ──────────────────── */
 
-  // h('div', {class, text, onclick, 'aria-label', …}, ...children): strings
-  // become TEXT nodes — there is no HTML path.
-  function h(tag, props) {
-    const n = document.createElement(tag);
-    if (props) {
-      for (const k of Object.keys(props)) {
-        const v = props[k];
-        if (v == null || v === false) continue;
-        if (k === 'class') n.className = v;
-        else if (k === 'text') n.textContent = v;
-        else if (k === 'data') Object.keys(v).forEach(d => { n.dataset[d] = String(v[d]); });
-        else if (k.slice(0, 2) === 'on') n.addEventListener(k.slice(2), v);
-        else if (k === 'value' || k === 'checked' || k === 'disabled' || k === 'hidden' || k === 'readOnly' ||
-                 k === 'type' || k === 'href' || k === 'id' || k === 'title' || k === 'tabIndex' ||
-                 k === 'placeholder' || k === 'htmlFor' || k === 'selected' || k === 'rows' || k === 'maxLength' ||
-                 k === 'name' || k === 'target' || k === 'rel' || k === 'required' || k === 'min' || k === 'max') n[k] = v;
-        else n.setAttribute(k, v === true ? '' : String(v));
-      }
-    }
-    for (let i = 2; i < arguments.length; i++) add(n, arguments[i]);
-    return n;
-  }
-  function add(n, c) {
-    if (c == null || c === false) return;
-    if (Array.isArray(c)) { c.forEach(x => add(n, x)); return; }
-    n.appendChild(typeof c === 'object' ? c : document.createTextNode(String(c)));
-  }
+  const h = PM.h, add = PM.add;
   // put(el, ...children): Element.append() without its "null" text — a
   // null / false child is skipped (conditional parts pass null).
   function put(n) { for (let i = 1; i < arguments.length; i++) add(n, arguments[i]); return n; }
   const clear = PM.clear;
-  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : (many || one + 's'));
-  const say = e => PM.toast((e && e.message) || 'Something went wrong.', true);
+  const plural = PM.plural, say = PM.say;
   const todayIso = () => (PM.state && PM.state.today) || window.localTodayIso();
   const canEdit = () => !!PM.can.edit;
   // PM.can.note (core, from me.can_note); an older core without it → the bundle flag.
@@ -90,43 +63,7 @@
   // ticking their own task — never a read-only account / archived project.
   const canSetStatus = t => canEdit() || (mineTask(t) && !PM.me.readonly && !PM.me.archived);
 
-  function busy(btn, promise) {
-    if (btn) btn.disabled = true;
-    const done = () => { if (btn && btn.isConnected) btn.disabled = false; };
-    promise.then(done, done);
-    return promise;
-  }
-  let fieldSeq = 0;
-  function field(label, control, opts) {
-    opts = opts || {};
-    if (!control.id) control.id = 'pm-mf-' + (++fieldSeq);
-    return h('div', {class: 'field-group' + (opts.required ? ' required' : '')},
-             h('label', {class: 'field-label', htmlFor: control.id, text: label}), control,
-             opts.hint ? h('p', {class: 'pm-note', text: opts.hint}) : null);
-  }
-  function select(options, value, props) {
-    const s = h('select', Object.assign({class: 'field-input'}, props || {}));
-    options.forEach(o => s.appendChild(h('option', {value: String(o.value), text: o.label})));
-    s.value = value == null ? '' : String(value);
-    return s;
-  }
-  // Re-render `box` with `fn`, keeping keyboard focus on the "same" control
-  // (matched by data-fk): a poll must not throw a keyboard user to <body>.
-  // A kept text box that was only MOVED gets its caret back too.
-  function keepFocus(box, fn) {
-    const a = document.activeElement;
-    const key = (a && box.contains(a) && a.dataset) ? a.dataset.fk : null;
-    let s0 = null, s1 = null;
-    try { if (key && typeof a.selectionStart === 'number') { s0 = a.selectionStart; s1 = a.selectionEnd; } } catch (e) { /* not a text box */ }
-    fn();
-    if (key && document.activeElement !== a) {
-      const again = Array.from(box.querySelectorAll('[data-fk]')).find(n => n.dataset.fk === key);
-      if (again) {
-        again.focus({preventScroll: true});
-        if (again === a && s0 != null) { try { a.setSelectionRange(s0, s1); } catch (e) { /* not a text box */ } }
-      }
-    }
-  }
+  const busy = PM.busy, field = PM.field, select = PM.select, keepFocus = PM.keepFocus;
   const blocked = () => !!((window.ToolsMenu && window.ToolsMenu.isOpen && window.ToolsMenu.isOpen()) || PM.dialogOpen());
   // Run fn now, or — however many times it was asked — once nothing is open
   // on top (the button that opened a dialog must still be there for focus).
@@ -198,10 +135,7 @@
   }
   const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   const ORD = ['1st', '2nd', '3rd', '4th', '5th'];
-  function parseIso(iso) {
-    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || '');
-    return m ? new Date(+m[1], +m[2] - 1, +m[3]) : null;
-  }
+  const parseIso = PM.parseIso;
   function weekdayName(iso) {
     const d = parseIso(iso);
     return d ? WEEKDAYS[d.getDay()] : '';

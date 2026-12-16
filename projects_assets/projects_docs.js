@@ -2,7 +2,8 @@
    Projects module — Budget, Files and Notes tabs.
    Served ONLY by the gated route /projects/assets/projects_docs.js (never
    static/). Built against window.PM exactly as documented at the top of
-   projects.js; nothing else of that file is used.
+   projects.js (incl. its shared helpers PM.h, PM.busy, PM.field, …);
+   nothing else of that file is used.
 
    What lives here
      PM.registerTab('budget')   lines by category, sources, history, the
@@ -53,77 +54,15 @@
   const PM = window.PM;
   if (!PM || typeof PM.registerTab !== 'function' || !document.getElementById('pm-pane-files')) return;
 
-  /* ── Small helpers (this file's own; core's are private to it) ─────────── */
+  /* ── Small helpers (core's, shared through window.PM) ──────────────────── */
 
-  // h('div', {class, text, onclick, 'aria-label', …}, ...children): strings
-  // become TEXT nodes — there is no HTML path.
-  function h(tag, props) {
-    const n = document.createElement(tag);
-    if (props) {
-      for (const k of Object.keys(props)) {
-        const v = props[k];
-        if (v == null || v === false) continue;
-        if (k === 'class') n.className = v;
-        else if (k === 'text') n.textContent = v;
-        else if (k === 'data') Object.keys(v).forEach(d => { n.dataset[d] = String(v[d]); });
-        else if (k.slice(0, 2) === 'on') n.addEventListener(k.slice(2), v);
-        else if (k === 'value' || k === 'checked' || k === 'disabled' || k === 'hidden' || k === 'readOnly' ||
-                 k === 'type' || k === 'href' || k === 'id' || k === 'title' || k === 'tabIndex' ||
-                 k === 'placeholder' || k === 'htmlFor' || k === 'selected' || k === 'rows' || k === 'maxLength' ||
-                 k === 'name' || k === 'target' || k === 'rel' || k === 'multiple' || k === 'colSpan' || k === 'src' ||
-                 k === 'alt') n[k] = v;
-        else n.setAttribute(k, v === true ? '' : String(v));
-      }
-    }
-    for (let i = 2; i < arguments.length; i++) add(n, arguments[i]);
-    return n;
-  }
-  function add(n, c) {
-    if (c == null || c === false) return;
-    if (Array.isArray(c)) { c.forEach(x => add(n, x)); return; }
-    n.appendChild(typeof c === 'object' ? c : document.createTextNode(String(c)));
-  }
+  const h = PM.h, add = PM.add;
   const clear = PM.clear;
-  const plural = (n, one, many) => n + ' ' + (n === 1 ? one : (many || one + 's'));
-  const say = e => PM.toast((e && e.message) || 'Something went wrong.', true);
+  const plural = PM.plural, say = PM.say;
   const isPhone = () => document.documentElement.classList.contains('mobile-view');
   const canBudgetEdit = () => !!(PM.can.edit && PM.can.budget);
 
-  function busy(btn, promise) {
-    if (btn) btn.disabled = true;
-    const done = () => { if (btn && btn.isConnected) btn.disabled = false; };
-    promise.then(done, done);
-    return promise;
-  }
-  let fieldSeq = 0;
-  function field(label, control, opts) {
-    opts = opts || {};
-    if (!control.id) control.id = 'pm-df-' + (++fieldSeq);
-    return h('div', {class: 'field-group' + (opts.required ? ' required' : '')},
-             h('label', {class: 'field-label', htmlFor: control.id, text: label}), control,
-             opts.hint ? h('p', {class: 'pm-note', text: opts.hint}) : null);
-  }
-  function select(options, value, props) {
-    const s = h('select', Object.assign({class: 'field-input'}, props || {}));
-    options.forEach(o => {
-      if (o.group) {
-        const g = h('optgroup', {label: o.group});
-        o.items.forEach(i => g.appendChild(h('option', {value: String(i.value), text: i.label})));
-        s.appendChild(g);
-      } else s.appendChild(h('option', {value: String(o.value), text: o.label}));
-    });
-    s.value = value == null ? '' : String(value);
-    return s;
-  }
-  // A server timestamp → "Nov 14, 3:05 PM" in the browser's zone.
-  function fmtWhen(ts) {
-    const d = typeof parseServerTime === 'function' ? parseServerTime(ts) : null;
-    if (!d) return '';
-    let hr = d.getHours();
-    const ap = hr >= 12 ? 'PM' : 'AM';
-    hr = hr % 12 || 12;
-    return PM.fmtDate(window.localIsoDate(d)) + ', ' + hr + ':' + String(d.getMinutes()).padStart(2, '0') + ' ' + ap;
-  }
+  const busy = PM.busy, field = PM.field, select = PM.select, fmtWhen = PM.fmtWhen;
   function fmtSize(n) {
     n = +n || 0;
     if (n < 1024) return n + ' B';
@@ -132,17 +71,7 @@
   }
   const byWhen = (name, ts) => [name, fmtWhen(ts)].filter(Boolean).join(' · ');
 
-  // Re-render `box` with `fn`, keeping keyboard focus on the "same" control
-  // (matched by data-fk): a poll must not throw a keyboard user to <body>.
-  function keepFocus(box, fn) {
-    const a = document.activeElement;
-    const key = (a && box.contains(a) && a.dataset) ? a.dataset.fk : null;
-    fn();
-    if (key) {
-      const again = Array.from(box.querySelectorAll('[data-fk]')).find(n => n.dataset.fk === key);
-      if (again) again.focus({preventScroll: true});
-    }
-  }
+  const keepFocus = PM.keepFocus;
 
   // The app's action menu (window.ToolsMenu), built as DOM. Items come from
   // the provider registered under `provider` when the menu OPENS.
