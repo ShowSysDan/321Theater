@@ -85,7 +85,7 @@ from init_db import pg_name_key  # SQL twin of _name_key (idx_contacts_name_key'
 from flask import (Flask, render_template, request, redirect, url_for,
                    flash, session, jsonify, make_response, abort, send_file,
                    has_request_context, has_app_context, g)
-from markupsafe import Markup
+from markupsafe import Markup, escape
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
 
@@ -228,8 +228,7 @@ if _TRUSTED_PROXY_IPS:
 _secret = app_config.get('SECRET_KEY')
 if not _secret:
     # Auto-generate if still missing (first run / dev mode)
-    import secrets as _secrets_mod
-    _secret = _secrets_mod.token_hex(32)
+    _secret = secrets.token_hex(32)
     app.logger.warning(
         'SECRET_KEY not set — generated an ephemeral key. '
         'Run install.sh or set SECRET_KEY in .env for persistent sessions.'
@@ -261,7 +260,6 @@ app.config['MAX_CONTENT_LENGTH'] = 512 * 1024 * 1024
 #
 # Set DISABLE_DB_SESSIONS=1 in the environment to fall back to Flask's default
 # signed-cookie sessions (e.g. for troubleshooting).
-import secrets as _secrets_mod
 from flask.sessions import SessionInterface as _FlaskSessionInterface, SessionMixin as _FlaskSessionMixin
 from werkzeug.datastructures import CallbackDict as _CallbackDict
 
@@ -314,6 +312,15 @@ def _session_cookie_domain_setting():
         return st['domain']
 
 
+def _request_host_name():
+    """request.host lower-cased, without its port (an IPv6 literal loses its
+    brackets). Needs a request context."""
+    host = (request.host or '').lower()
+    if host.startswith('['):
+        return host[1:host.find(']')]
+    return host.rsplit(':', 1)[0] if host.count(':') == 1 else host
+
+
 def _request_cookie_domain():
     """The Domain to put on the session cookie for THIS request: the
     configured SESSION_COOKIE_DOMAIN when the request's host is that domain
@@ -322,7 +329,7 @@ def _request_cookie_domain():
     if not dom:
         return None
     try:
-        host = (request.host or '').lower()
+        name = _request_host_name()
         # Through the VPS gateway the cookie stays host-only (3.56.1): Caddy
         # keeps the public Host, so a public name under the domain would
         # otherwise hand a live sid (and a Secure parent-domain cookie that
@@ -331,9 +338,8 @@ def _request_cookie_domain():
             return None
     except RuntimeError:
         return None
-    if host.startswith('['):
+    if ':' in name:
         return None                      # IPv6 literal
-    name = host.rsplit(':', 1)[0] if host.count(':') == 1 else host
     if name == dom or name.endswith('.' + dom):
         return dom
     st = _cookie_domain_state
@@ -376,7 +382,7 @@ class _DBSessionInterface(_FlaskSessionInterface):
     The cookie carries only a 256-bit random session ID."""
 
     def _new_sid(self):
-        return _secrets_mod.token_urlsafe(32)
+        return secrets.token_urlsafe(32)
 
     def _load(self, sid):
         """Return (data_dict, ok). ok=False if the row is missing or expired."""
@@ -775,11 +781,9 @@ def autolink_filter(value):
     in the advance form."""
     if not value:
         return ''
-    import re as _re
-    from markupsafe import Markup, escape
     text = str(value)
     escaped = escape(text)  # turns < > & into entities, returns Markup
-    url_re = _re.compile(r'(https?://[^\s<>"\']+)')
+    url_re = re.compile(r'(https?://[^\s<>"\']+)')
     linked = url_re.sub(
         lambda m: f'<a href="{m.group(1)}" target="_blank" rel="noopener">{m.group(1)}</a>',
         str(escaped)
@@ -1115,13 +1119,10 @@ except ImportError:
 def _get_upload_max():
     """Read upload_max_mb from app_settings, default 20."""
     try:
-        db = get_db()
-        row = db.execute("SELECT value FROM app_settings WHERE key='upload_max_mb'").fetchone()
-        db.close()
-        mb = int(row['value']) if row and row['value'] else 20
-        return mb * 1024 * 1024
-    except Exception:
-        return 20 * 1024 * 1024
+        mb = int(get_app_setting('upload_max_mb', '20') or 20)
+    except (TypeError, ValueError):
+        mb = 20
+    return mb * 1024 * 1024
 
 DEPARTMENTS = ['Production', 'Programming', 'Event Manager', 'Education Team',
                'Hospitality', 'Guest Services', 'Security', 'Runners']
@@ -2404,8 +2405,12 @@ def _populate_session_from_user(user, ts=None):
     if user.get('theme') is not None:
         session['theme']          = user['theme'] or 'dark'
     session['is_restricted']      = is_restricted_user(uid)
-    session['is_content_admin']   = is_content_admin(uid)
-    session['is_labor_scheduler'] = is_labor_scheduler(uid)
+    staff_role = user['role'] in ('admin', 'staff')
+    session['is_content_admin']   = staff_role
+    # The ROLE alone (admin/staff) grants the Labor Scheduler; it is NOT the
+    # full access predicate (the per-user is_scheduler permission also grants
+    # the page) — use _can_schedule_labor for any access/visibility check.
+    session['is_labor_scheduler'] = staff_role
     session['is_readonly']        = bool(user.get('is_readonly', 0))
     session['is_scheduler']       = bool(user.get('is_scheduler', 0))
     session['is_asset_manager']   = bool(user.get('is_asset_manager', 0))
@@ -2564,14 +2569,6 @@ def get_current_user():
 # signatures because dozens of routes call them; they are the seam for
 # reintroducing per-user show access control if it is ever needed.
 
-def is_content_admin(user_id):
-    """True if the user is a system admin or a staff user."""
-    db = get_db()
-    user = db.execute('SELECT role FROM users WHERE id=%s', (user_id,)).fetchone()
-    db.close()
-    return bool(user) and user['role'] in ('admin', 'staff')
-
-
 def get_accessible_shows(user_id):
     """Returns None (= no restriction) or a list of accessible show IDs."""
     return None
@@ -2687,16 +2684,6 @@ def is_restricted_user(user_id):
     """Always False since restricted user-groups were removed; the session
     flag and its template checks stay wired to this."""
     return False
-
-
-def is_labor_scheduler(user_id):
-    """True if the user's ROLE alone (admin/staff) grants the Labor Scheduler.
-    NOT the full access predicate: the per-user is_scheduler permission also
-    grants the page — use _can_schedule_labor for any access/visibility check."""
-    db = get_db()
-    user = db.execute('SELECT role FROM users WHERE id=%s', (user_id,)).fetchone()
-    db.close()
-    return bool(user) and user['role'] in ('admin', 'staff')
 
 
 # ─── Document Viewer ─────────────────────────────────────────────────────────
@@ -3584,7 +3571,7 @@ def _build_mime_message(subject, from_addr, recipients, body_text=None,
         mime = att.get('mimetype', 'application/octet-stream')
         part.add_header('Content-Type', mime)
         part.add_header('Content-Disposition',
-                        f'attachment; filename="{att["filename"]}"')
+                        'attachment', filename=att['filename'])
         msg.attach(part)
 
     return msg
@@ -3998,8 +3985,7 @@ def _request_host_trusted():
         return False
     if request.environ.get('werkzeug.proxy_fix.orig_remote_addr'):
         return True
-    host = (request.host or '').lower()
-    name = host[1:host.find(']')] if host.startswith('[') else host.rsplit(':', 1)[0] if host.count(':') == 1 else host
+    name = _request_host_name()
     if not name:
         return False
     try:
@@ -4130,16 +4116,6 @@ def _pdf_email_recipients(db, show_id, pdf_type):
         if show_venue in allowed:
             recipients.append(r['email'])
     return recipients
-
-
-# Variables admins may use in the custom PDF-email subject / body templates.
-# Keep this list in sync with the help text rendered in settings.html so the
-# UI never advertises a token the renderer doesn't know about.
-PDF_EMAIL_TEMPLATE_VARS = (
-    'show_name', 'show_date', 'venue', 'pm_name',
-    'type_label', 'pdf_filename', 'sender', 'sent_datetime',
-    'sent_date', 'sent_time', 'app_name',
-)
 
 
 def _render_email_template(template, context):
@@ -4411,6 +4387,16 @@ def _scheduled_email_triggers():
     return triggers
 
 
+def _first_perf_dates(db, show_ids):
+    """{show_id: first performance date} for just these shows (shared by the
+    scheduled-email and no-labor planners)."""
+    return {r['show_id']: r['first_perf'] for r in db.execute(
+        "SELECT show_id, MIN(perf_date) AS first_perf FROM show_performances "
+        "WHERE show_id = ANY(%s) GROUP BY show_id",
+        (list(show_ids),)
+    ).fetchall()}
+
+
 def _plan_scheduled_emails(db, target_date):
     """Read-only: decide which documents a scheduled run on `target_date` would
     send, mirroring run_scheduled_pdf_emails()'s selection logic exactly so the
@@ -4438,13 +4424,8 @@ def _plan_scheduled_emails(db, target_date):
     if not shows:
         return []
 
-    perfs = db.execute(
-        "SELECT show_id, MIN(perf_date) AS first_perf "
-        "FROM show_performances GROUP BY show_id"
-    ).fetchall()
-    first_perf = {r['show_id']: r['first_perf'] for r in perfs}
-
     show_ids = [s['id'] for s in shows]
+    first_perf = _first_perf_dates(db, show_ids)
     placeholders = ','.join(['%s'] * len(show_ids))
     already_sent = set()
     for r in db.execute(
@@ -4486,6 +4467,17 @@ def _plan_scheduled_emails(db, target_date):
     return plan
 
 
+def _pdf_email_send_hour():
+    """The saved auto-email send hour (0-23, default 6). ONE reader for the
+    scheduled-email job, the no-labor job, the Settings preview and the
+    diagnostics page, so they can never disagree."""
+    try:
+        h = int(get_app_setting('pdf_email_send_hour', '6'))
+    except (TypeError, ValueError):
+        h = 6
+    return max(0, min(23, h))
+
+
 def run_scheduled_pdf_emails():
     """
     APScheduler job: fires at the top of every hour but only does work DURING
@@ -4504,10 +4496,7 @@ def run_scheduled_pdf_emails():
     if not am_i_leader():
         app.logger.info('Scheduled PDF email: skipped — not cluster leader')
         return
-    try:
-        send_hour = int(get_app_setting('pdf_email_send_hour', '6'))
-    except (TypeError, ValueError):
-        send_hour = 6
+    send_hour = _pdf_email_send_hour()
     # Act ONLY in the configured send hour — automated mail must go out in the
     # operator's chosen morning window, not as an off-hour burst. Robustness
     # comes from two places instead of a same-day "catch up later today":
@@ -4623,12 +4612,8 @@ def _plan_no_labor_alerts(db, target_date):
     if not shows:
         return []
 
-    first_perf = {r['show_id']: r['first_perf'] for r in db.execute(
-        "SELECT show_id, MIN(perf_date) AS first_perf "
-        "FROM show_performances GROUP BY show_id"
-    ).fetchall()}
-
     show_ids = [s['id'] for s in shows]
+    first_perf = _first_perf_dates(db, show_ids)
     placeholders = ','.join(['%s'] * len(show_ids))
     # Shows that already have at least one labor line — excluded entirely.
     has_labor = {r['show_id'] for r in db.execute(
@@ -4792,10 +4777,7 @@ def run_no_labor_alerts():
         return
     if get_app_setting('no_labor_alert_enabled', '0') not in ('1', 'true'):
         return
-    try:
-        send_hour = int(get_app_setting('pdf_email_send_hour', '6'))
-    except (TypeError, ValueError):
-        send_hour = 6
+    send_hour = _pdf_email_send_hour()
     if datetime.now().hour != send_hour:
         return
 
@@ -6710,7 +6692,7 @@ def _login_route():
             next_url = request.form.get('next') or url_for('index')
             session.clear()
             try:
-                session.sid = _secrets_mod.token_urlsafe(32)
+                session.sid = secrets.token_urlsafe(32)
                 session.new = True
             except AttributeError:
                 pass  # Non-DB session backend in use (DISABLE_DB_SESSIONS=1)
@@ -19974,11 +19956,7 @@ def pdf_email_preview():
     """Preview the next scheduled auto-email run for the Settings page: when it
     will fire and exactly which documents would go out, using the same planner
     the real job uses. Reflects *saved* settings (save first to see changes)."""
-    try:
-        send_hour = int(get_app_setting('pdf_email_send_hour', '6'))
-    except (TypeError, ValueError):
-        send_hour = 6
-    send_hour = max(0, min(23, send_hour))
+    send_hour = _pdf_email_send_hour()
 
     # Next wall-clock occurrence of the send hour (server local time, matching
     # run_scheduled_pdf_emails). That run will see this date as its "today".
@@ -20050,10 +20028,7 @@ def pdf_email_diagnose():
     Gunicorn round-robins requests across its 4 workers, so refresh a few times
     to sample each worker's scheduler/leader view."""
     now = datetime.now()
-    try:
-        send_hour = int(get_app_setting('pdf_email_send_hour', '6'))
-    except (TypeError, ValueError):
-        send_hour = 6
+    send_hour = _pdf_email_send_hour()
 
     # 1. APScheduler state in THIS worker (each worker runs its own scheduler).
     sched = globals().get('_scheduler')
