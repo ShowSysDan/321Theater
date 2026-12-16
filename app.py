@@ -1284,6 +1284,14 @@ def get_app_setting(key, default=''):
         return default
 
 
+def _put_app_setting(db, key, value):
+    """Upsert one app_settings row on the caller's connection (the caller
+    commits). The ONE writer of the plain overwrite upsert."""
+    db.execute('INSERT INTO app_settings (key, value) VALUES (%s, %s) '
+               'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
+               (key, value))
+
+
 # ─── Optional feature modules (Settings → Modules) ──────────────────
 # Registry of the sandboxed feature modules an admin can switch on/off at
 # runtime. Each entry's flag lives in app_settings as
@@ -2300,6 +2308,13 @@ def scheduler_required(f):
     return decorated
 
 
+def _is_asset_authority():
+    """Admin, content admin or asset manager — the asset_manager_required
+    rule (display / override checks; the decorator adds the read-only guard)."""
+    return bool(session.get('user_role') == 'admin' or session.get('is_content_admin')
+                or session.get('is_asset_manager'))
+
+
 def asset_manager_required(f):
     """Allow admins, content-admins, or users with is_asset_manager flag."""
     @wraps(f)
@@ -2556,6 +2571,17 @@ def get_current_user():
 
 def get_accessible_shows(user_id):
     """Returns None (= no restriction) or a list of accessible show IDs."""
+    return None
+
+
+def _show_write_refusal(show_id):
+    """The JSON show-write preamble: (response, 403) when this user can't
+    reach the show, or is a read-only / restricted account (the RAW session
+    rule — read-only admins are refused too); None when the write may go on."""
+    if not can_access_show(session['user_id'], show_id):
+        return jsonify({'success': False, 'error': 'Access denied.'}), 403
+    if session.get('is_readonly') or session.get('is_restricted'):
+        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
     return None
 
 
@@ -7223,7 +7249,7 @@ def _gateway_db():
 
 def _gateway_json_body():
     """Parsed JSON body as a dict — never raises on junk payloads."""
-    data = request.get_json(silent=True)
+    data = request.get_json(force=True, silent=True)
     return data if isinstance(data, dict) else {}
 
 
