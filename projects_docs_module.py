@@ -133,8 +133,6 @@ _OFFICE_EXTS = frozenset(('doc', 'docx', 'odt', 'rtf', 'ppt', 'pptx', 'odp', 'xl
 # Stored types a browser may show in place. Everything else is a download.
 _INLINE_KINDS = frozenset(('pdf', 'image', 'text'))
 
-_MONTHS = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')
-_TASK_STATUS = (('todo', 'To do'), ('doing', 'In progress'), ('blocked', 'Blocked'), ('done', 'Done'))
 _PROJECT_STATUS = {'planning': 'Planning', 'active': 'Active', 'on_hold': 'On hold',
                    'done': 'Done', 'archived': 'Archived'}
 _ROLE = {'owner': 'Owner', 'editor': 'Editor', 'viewer': 'Viewer'}
@@ -241,7 +239,7 @@ def _fmt_date(v):
             v = date.fromisoformat(v[:10])
         except ValueError:
             return ''
-    return f'{_MONTHS[v.month - 1]} {v.day}, {v.year}'
+    return core.fmt_day(v)
 
 
 def _fmt_money(v):
@@ -2751,7 +2749,7 @@ def _summary_meetings(db, pid, today, show_name):
         return None
     items = {}
     if held:
-        label_of = dict(_TASK_STATUS)
+        label_of = dict(core.TASK_STATUS_LABEL)
         for t in db.execute(
                 'SELECT id, title, status, meeting_id FROM pm_tasks WHERE project_id = %s '
                 'AND deleted_at IS NULL AND meeting_id = ANY(%s) ORDER BY sort_order, id',
@@ -2836,10 +2834,9 @@ def _summary(db, c, uid):
     Budget block — and the linked shows' figures in it — exist only when the
     person generating the PDF can see the budget; each show figure only where
     their own Reports permissions cover it (same gates as …/budget/shows)."""
-    import projects_module as pm        # the sibling is loaded: it called register()
     p, pid, today = c.project, c.pid, date.today()
-    tasks = pm._tasks_out(db, pid)
-    members = pm._members_out(db, pid)
+    tasks = core.tasks_out(db, pid)
+    members = core.members_out(db, pid)
     names = {m['id']: m['name'] for m in members}
 
     def who(t):
@@ -2852,7 +2849,7 @@ def _summary(db, c, uid):
     total = len(tasks)
     done = sum(1 for t in tasks if t['status'] == 'done')
     statuses = [{'label': label, 'key': key, 'count': n, 'pct': _pct(n, total)}
-                for key, label in _TASK_STATUS
+                for key, label in core.TASK_STATUS_LABEL.items()
                 for n in [sum(1 for t in tasks if t['status'] == key)]]
     open_tasks = [t for t in tasks if t['status'] != 'done']
     overdue = sorted((t for t in open_tasks if d(t['due_date']) and d(t['due_date']) < today),
@@ -2862,7 +2859,7 @@ def _summary(db, c, uid):
     coming = sorted((t for t in open_tasks if not t['is_milestone']
                      and d(t['due_date']) and today <= d(t['due_date']) <= horizon),
                     key=lambda t: (t['due_date'], t['id']))
-    label_of = dict(_TASK_STATUS)
+    label_of = dict(core.TASK_STATUS_LABEL)
 
     def task_row(t):
         return {'title': t['title'], 'assignee': who(t), 'due': _fmt_date(t['due_date']),
@@ -2958,13 +2955,13 @@ def _summary(db, c, uid):
             budget = None           # nothing to print: the section is omitted
 
     contacts = [{'name': k['name'], 'company': k['company'], 'role': k['role']}
-                for k in pm._contacts_out(db, pid)]
+                for k in core.contacts_out(db, pid)]
     # Timeline markers (feature A): dated notes that are not tasks. Ordered
     # like the Overview card: upcoming / running ones first (soonest first),
     # then past ones newest first — so the cap never hides an upcoming
     # closure behind a long tail of holidays already gone by.
     upcoming, past = [], []
-    for m in pm._markers_out(db, pid):
+    for m in core.markers_out(db, pid):
         last = d(m['end_date']) or d(m['date'])
         (past if last and last < today else upcoming).append(m)
     past.reverse()
@@ -3054,7 +3051,7 @@ _INV_GROUPS = ('category', 'task')
 _INV_RULES = ('finish', 'overlap')
 _INV_TASKS_MAX = 500
 _INV_NUMBER_MAX = 60
-_INV_ID_LIST = re.compile(r'^\d{1,10}(?:,\d{1,10}){0,499}$')
+_INV_ID_LIST = re.compile(r'^\d{1,10}(?:,\d{1,10}){0,%d}$' % (_INV_TASKS_MAX - 1))
 
 
 def _inv_flag(v, default):
