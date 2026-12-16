@@ -2518,7 +2518,8 @@ def _refresh_session_roles():
             user = db.execute(
                 'SELECT id, role, display_name, is_readonly, is_scheduler, is_asset_manager, '
                 '       is_piano_manager, is_document_viewer, viewer_venues, viewer_doc_types, '
-                '       viewer_labor_overview, viewer_show_calendar, is_locked '
+                '       viewer_labor_overview, viewer_show_calendar, is_locked, '
+                '       COALESCE(pending_approval, 0) AS pending_approval '
                 'FROM users WHERE id=%s',
                 (session['user_id'],)
             ).fetchone()
@@ -2531,6 +2532,14 @@ def _refresh_session_roles():
                 if status_poll:
                     return None
                 flash('This account has been locked. Contact an administrator.', 'error')
+                return redirect(url_for('login'))
+            # Same for an account put back to "awaiting approval" (the
+            # shared directory's pending_approval = refused sign-in).
+            if user['pending_approval']:
+                session.clear()
+                if status_poll:
+                    return None
+                flash('This account is awaiting approval. Contact an administrator.', 'error')
                 return redirect(url_for('login'))
             if status_poll:
                 return None
@@ -5115,7 +5124,6 @@ def _schedule_span_dates(load_in, load_out, perf_dates):
     returned — we don't gap-fill between disjoint performances when there's no
     load-in/out context to define a run.
     """
-    from datetime import date as _date, timedelta as _td
     def _norm(v):
         s = str(v)[:10] if v else ''
         return s or None
@@ -5127,13 +5135,13 @@ def _schedule_span_dates(load_in, load_out, perf_dates):
         start = li or (perfs[0] if perfs else lo)
         end   = lo or (perfs[-1] if perfs else li)
         try:
-            _d1 = _date.fromisoformat(start)
-            _d2 = _date.fromisoformat(end)
+            _d1 = date.fromisoformat(start)
+            _d2 = date.fromisoformat(end)
             if _d2 >= _d1:
                 _cur = _d1
                 while _cur <= _d2:
                     dates.add(_cur.isoformat())
-                    _cur += _td(days=1)
+                    _cur += timedelta(days=1)
         except (ValueError, TypeError):
             pass
     return sorted(dates)
@@ -5205,10 +5213,7 @@ def _build_schedule_days(db, show_id, show_row=None, include_orphans=False):
     """, (show_id,)).fetchall()
     performances = [dict(p) for p in performances]
     for _p in performances:
-        _pd = _p.get('perf_date')
-        if _pd is not None and not isinstance(_pd, str):
-            try: _p['perf_date'] = _pd.strftime('%Y-%m-%d')
-            except AttributeError: _p['perf_date'] = str(_pd)
+        _p['perf_date'] = _iso_or_raw(_p.get('perf_date'))
 
     schedule_days = []
     _date_to_idx = {}
@@ -5348,7 +5353,6 @@ def _schedule_rev(db, show_id):
     schedule can no longer replace their work with its stale (or empty)
     copy. Piano rows are left out — their sync re-places them without any
     PM edit and must not invalidate open tabs."""
-    import hashlib
     rows = [dict(r) for r in db.execute(
         'SELECT day_date, perf_id, start_time, end_time, description, notes, piano_tuning_id '
         'FROM schedule_rows WHERE show_id=%s ORDER BY sort_order, id', (show_id,)).fetchall()]
@@ -5590,8 +5594,12 @@ def _schedule_state_snapshot(db, show_id):
 
 def _hash_field_value(v):
     """Stable hash for change-detection. Uses sha1 of the string form."""
-    import hashlib
     return hashlib.sha1((v or '').encode('utf-8', errors='replace')).hexdigest()
+
+
+# The five pending_* columns a field alert clears (no '%': safe beside params).
+_FIELD_ALERT_CLEAR_PENDING = ('pending_value=NULL, pending_prev_value=NULL, pending_hash=NULL, '
+                              'pending_updated_at=NULL, pending_updated_by=NULL')
 
 
 def _stage_field_alerts(db, show_id, data, prev_values, actor_user_id):
@@ -5635,11 +5643,8 @@ def _stage_field_alerts(db, show_id, data, prev_values, actor_user_id):
         if state and state['last_alerted_hash'] == new_hash:
             # Value bounced back to whatever was last alerted — clear pending.
             db.execute(
-                """UPDATE field_alert_state
-                      SET pending_value=NULL, pending_prev_value=NULL,
-                          pending_hash=NULL, pending_updated_at=NULL,
-                          pending_updated_by=NULL
-                    WHERE show_id=%s AND field_key=%s""",
+                f"UPDATE field_alert_state SET {_FIELD_ALERT_CLEAR_PENDING} "
+                "WHERE show_id=%s AND field_key=%s",
                 (show_id, key)
             )
             continue
@@ -5722,12 +5727,15 @@ def create_notification(db, user_id, title, body='', link_url=None,
     if not user_id:
         return
     try:
-        db.execute(
-            """INSERT INTO notifications
-                 (user_id, kind, title, body, link_url, show_id, field_key)
-               VALUES (%s,%s,%s,%s,%s,%s,%s)""",
-            (int(user_id), kind, title or '', body or '', link_url, show_id, field_key)
-        )
+        # Savepoint: a swallowed failure undoes only this insert, never the
+        # caller's earlier uncommitted writes.
+        with db.savepoint():
+            db.execute(
+                """INSERT INTO notifications
+                     (user_id, kind, title, body, link_url, show_id, field_key)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s)""",
+                (int(user_id), kind, title or '', body or '', link_url, show_id, field_key)
+            )
     except Exception as e:
         app.logger.warning(f'create_notification failed for user {user_id}: {e}')
 
@@ -5743,22 +5751,23 @@ def notify_users(db, user_ids, title, body='', link_url=None, kind='system',
     if not ids:
         return
     try:
-        done = set()
-        if coalesce_key:
-            ph = ','.join(['%s'] * len(ids))
-            done = {r['user_id'] for r in db.execute(
-                f"""UPDATE notifications SET title=%s, body=%s, link_url=%s,
-                           created_at=CURRENT_TIMESTAMP
-                     WHERE user_id IN ({ph}) AND kind=%s AND read_at IS NULL
-                       AND show_id IS NOT DISTINCT FROM %s AND field_key=%s
-                 RETURNING user_id""",
-                (title or '', body or '', link_url, *ids, kind, show_id, coalesce_key)).fetchall()}
-        rows = [(u, kind, title or '', body or '', link_url, show_id, coalesce_key)
-                for u in ids if u not in done]
-        if rows:
-            db.executemany(
-                'INSERT INTO notifications (user_id, kind, title, body, link_url, show_id, field_key) '
-                'VALUES (%s,%s,%s,%s,%s,%s,%s)', rows)
+        with db.savepoint():    # a failure undoes only these rows
+            done = set()
+            if coalesce_key:
+                ph = ','.join(['%s'] * len(ids))
+                done = {r['user_id'] for r in db.execute(
+                    f"""UPDATE notifications SET title=%s, body=%s, link_url=%s,
+                               created_at=CURRENT_TIMESTAMP
+                         WHERE user_id IN ({ph}) AND kind=%s AND read_at IS NULL
+                           AND show_id IS NOT DISTINCT FROM %s AND field_key=%s
+                     RETURNING user_id""",
+                    (title or '', body or '', link_url, *ids, kind, show_id, coalesce_key)).fetchall()}
+            rows = [(u, kind, title or '', body or '', link_url, show_id, coalesce_key)
+                    for u in ids if u not in done]
+            if rows:
+                db.executemany(
+                    'INSERT INTO notifications (user_id, kind, title, body, link_url, show_id, field_key) '
+                    'VALUES (%s,%s,%s,%s,%s,%s,%s)', rows)
     except Exception as e:
         # A PostgreSQL error can quote the failing row — title and body. For
         # the private kind (the optional module's rows: a task title, a
@@ -5819,31 +5828,32 @@ def _notify_comment_mentions(db, show_id, body, actor_id, actor_name=None, old_b
     (_mention_notifications_sync). Caller commits; never raises. Returns the
     user ids notified."""
     try:
-        text = (body or '')[:_MENTION_SCAN_MAX]
-        who = _mention_user_ids(db, text) - {actor_id}
-        if old_body:
-            who -= _mention_user_ids(db, old_body)
-        if not who:
-            return []
-        show = db.execute(_TENTATIVE_ROW_SQL.replace('SELECT id,', 'SELECT id, name,'),
-                          (show_id,)).fetchone()
-        if show and show['is_tentative']:
-            # A tentative draft (3.79.0): only people who can open it are told.
-            who = {u for u in who if _tentative_visible(db, u, show)}
+        with db.savepoint():    # a failure undoes only this helper's rows
+            text = (body or '')[:_MENTION_SCAN_MAX]
+            who = _mention_user_ids(db, text) - {actor_id}
+            if old_body:
+                who -= _mention_user_ids(db, old_body)
             if not who:
                 return []
-        if actor_name is None:
-            a = db.execute("SELECT COALESCE(NULLIF(TRIM(display_name), ''), username) AS n "
-                           'FROM users WHERE id=%s', (actor_id,)).fetchone()
-            actor_name = a['n'] if a else 'Someone'
-        notify_users(db, who,
-                     f"{actor_name} mentioned you — {show['name'] if show else 'a show'}",
-                     _mention_excerpt(text),
-                     link_url=(f'/shows/{show_id}?tab=comments&comment={int(comment_id)}'
-                               if comment_id else f'/shows/{show_id}?tab=comments'),
-                     kind='mention', show_id=show_id,
-                     coalesce_key=f'comment:{int(comment_id)}' if comment_id else None)
-        return sorted(who)
+            show = db.execute(_TENTATIVE_ROW_SQL.replace('SELECT id,', 'SELECT id, name,'),
+                              (show_id,)).fetchone()
+            if show and show['is_tentative']:
+                # A tentative draft (3.79.0): only people who can open it are told.
+                who = {u for u in who if _tentative_visible(db, u, show)}
+                if not who:
+                    return []
+            if actor_name is None:
+                a = db.execute("SELECT COALESCE(NULLIF(TRIM(display_name), ''), username) AS n "
+                               'FROM users WHERE id=%s', (actor_id,)).fetchone()
+                actor_name = a['n'] if a else 'Someone'
+            notify_users(db, who,
+                         f"{actor_name} mentioned you — {show['name'] if show else 'a show'}",
+                         _mention_excerpt(text),
+                         link_url=(f'/shows/{show_id}?tab=comments&comment={int(comment_id)}'
+                                   if comment_id else f'/shows/{show_id}?tab=comments'),
+                         kind='mention', show_id=show_id,
+                         coalesce_key=f'comment:{int(comment_id)}' if comment_id else None)
+            return sorted(who)
     except Exception as e:
         app.logger.warning(f'_notify_comment_mentions failed (show {show_id}): {e}')
         return []
@@ -5860,18 +5870,19 @@ def _mention_notifications_sync(db, show_id, comment_id, new_body=None):
     or, after an edit, kept only for people still mentioned, with the new
     text. Read / already-emailed ones are history and stay. Never raises."""
     try:
-        key = f'comment:{int(comment_id)}'
-        cond = ("kind = 'mention' AND show_id = %s AND field_key = %s "
-                'AND read_at IS NULL AND emailed_at IS NULL')
-        if new_body is None:
-            db.execute(f'DELETE FROM notifications WHERE {cond}', (show_id, key))
-            return
-        still = sorted(_mention_user_ids(db, new_body))
-        db.execute(f'DELETE FROM notifications WHERE {cond} AND NOT (user_id = ANY(%s))',
-                   (show_id, key, still))
-        db.execute(f'UPDATE notifications SET body = %s, link_url = %s WHERE {cond}',
-                   (_mention_excerpt(new_body),
-                    f'/shows/{show_id}?tab=comments&comment={int(comment_id)}', show_id, key))
+        with db.savepoint():    # a failure undoes only this helper's rows
+            key = f'comment:{int(comment_id)}'
+            cond = ("kind = 'mention' AND show_id = %s AND field_key = %s "
+                    'AND read_at IS NULL AND emailed_at IS NULL')
+            if new_body is None:
+                db.execute(f'DELETE FROM notifications WHERE {cond}', (show_id, key))
+                return
+            still = sorted(_mention_user_ids(db, new_body))
+            db.execute(f'DELETE FROM notifications WHERE {cond} AND NOT (user_id = ANY(%s))',
+                       (show_id, key, still))
+            db.execute(f'UPDATE notifications SET body = %s, link_url = %s WHERE {cond}',
+                       (_mention_excerpt(new_body),
+                        f'/shows/{show_id}?tab=comments&comment={int(comment_id)}', show_id, key))
     except Exception as e:
         app.logger.warning(f'_mention_notifications_sync failed (comment {comment_id}): {e}')
 
@@ -6152,11 +6163,8 @@ def run_field_change_alerts():
         if r['pending_hash'] == r['last_alerted_hash']:
             # Defensive — cleared concurrently. Drop the pending state.
             db.execute(
-                """UPDATE field_alert_state
-                      SET pending_value=NULL, pending_prev_value=NULL,
-                          pending_hash=NULL, pending_updated_at=NULL,
-                          pending_updated_by=NULL
-                    WHERE id=%s""", (r['state_id'],)
+                f"UPDATE field_alert_state SET {_FIELD_ALERT_CLEAR_PENDING} WHERE id=%s",
+                (r['state_id'],)
             )
             db.commit()
             continue
@@ -6216,12 +6224,10 @@ def run_field_change_alerts():
 
         # Mark alerted; clear pending.
         db.execute(
-            """UPDATE field_alert_state
+            f"""UPDATE field_alert_state
                   SET last_alerted_value=%s, last_alerted_hash=%s,
                       last_alerted_at=CURRENT_TIMESTAMP,
-                      pending_value=NULL, pending_prev_value=NULL,
-                      pending_hash=NULL, pending_updated_at=NULL,
-                      pending_updated_by=NULL
+                      {_FIELD_ALERT_CLEAR_PENDING}
                 WHERE id=%s""",
             (r['pending_value'], r['pending_hash'], r['state_id'])
         )
@@ -6264,22 +6270,24 @@ def _sync_contact_for_user(db, user_id, *, display_name=None, email=None,
     name_val = (display_name or '').strip()
     email_val = (email or '').strip()
 
-    linked = db.execute(
-        'SELECT id FROM contacts WHERE user_id=%s ORDER BY id LIMIT 1', (user_id,)
-    ).fetchone()
-
-    if linked:
+    def _push(cid):
         # Update name + email (but only if user has them). Keep existing
         # department / recipient flags / phone untouched.
-        sets = []
-        params = []
+        sets, params = [], []
         if name_val:
             sets.append('name=%s'); params.append(name_val)
         if email_val:
             sets.append('email=%s'); params.append(email_val)
         if sets:
-            params.append(linked['id'])
-            db.execute(f"UPDATE contacts SET {', '.join(sets)} WHERE id=%s", tuple(params))
+            db.execute(f"UPDATE contacts SET {', '.join(sets)} WHERE id=%s",
+                       tuple(params + [cid]))
+
+    linked = db.execute(
+        'SELECT id FROM contacts WHERE user_id=%s ORDER BY id LIMIT 1', (user_id,)
+    ).fetchone()
+
+    if linked:
+        _push(linked['id'])
         return
 
     # Try to match an existing contact by email or name to avoid duplicates.
@@ -6298,15 +6306,7 @@ def _sync_contact_for_user(db, user_id, *, display_name=None, email=None,
     if match:
         db.execute('UPDATE contacts SET user_id=%s WHERE id=%s', (user_id, match['id']))
         # Also push name/email through so the contact reflects the user.
-        sets = []
-        params = []
-        if name_val:
-            sets.append('name=%s'); params.append(name_val)
-        if email_val:
-            sets.append('email=%s'); params.append(email_val)
-        if sets:
-            params.append(match['id'])
-            db.execute(f"UPDATE contacts SET {', '.join(sets)} WHERE id=%s", tuple(params))
+        _push(match['id'])
         return
 
     # Fresh insert. The partial unique index on contacts(user_id) WHERE
@@ -6314,15 +6314,18 @@ def _sync_contact_for_user(db, user_id, *, display_name=None, email=None,
     # inserted a row for this user between our SELECT above and this
     # INSERT. Treat that as a benign no-op — the other worker's row is
     # equivalent and the next call will see it via the `linked` branch.
+    # The savepoint keeps a swallowed failure from also undoing the caller's
+    # earlier uncommitted writes (e.g. earlier users in the backfill loop).
     try:
-        db.execute(
-            """INSERT INTO contacts (name, title, department, phone, email,
-                                     report_recipient, advance_recipient,
-                                     production_recipient, postnotes_recipient,
-                                     system_recipient, venue_filter, user_id)
-                VALUES (%s,%s,%s,%s,%s,0,0,0,0,0,NULL,%s)""",
-            (name_val or 'Unnamed user', '', '', '', email_val, user_id)
-        )
+        with db.savepoint():
+            db.execute(
+                """INSERT INTO contacts (name, title, department, phone, email,
+                                         report_recipient, advance_recipient,
+                                         production_recipient, postnotes_recipient,
+                                         system_recipient, venue_filter, user_id)
+                    VALUES (%s,%s,%s,%s,%s,0,0,0,0,0,NULL,%s)""",
+                (name_val or 'Unnamed user', '', '', '', email_val, user_id)
+            )
     except DBIntegrityError:
         pass  # concurrent worker beat us to it — exactly the case the index exists for
     except Exception as e:
@@ -6352,27 +6355,28 @@ def log_audit(db, action, entity_type, entity_id=None, show_id=None,
               before=None, after=None, detail=None):
     """Write one row to audit_log. Never raises — audit failure must not block normal flow."""
     try:
-        # default=str: on PostgreSQL, row snapshots contain datetime/date/
-        # Decimal objects — without it json.dumps
-        # raised and the silent except dropped every EDIT/DELETE audit row
-        # that carried a before/after snapshot.
-        db.execute("""
-            INSERT INTO audit_log
-              (user_id, username, action, entity_type, entity_id,
-               show_id, before_json, after_json, ip_address, detail)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
-        """, (
-            session.get('user_id'),
-            session.get('username', ''),
-            action,
-            entity_type,
-            str(entity_id) if entity_id is not None else None,
-            show_id,
-            json.dumps(before, default=str) if before is not None else None,
-            json.dumps(after, default=str)  if after  is not None else None,
-            request.remote_addr,
-            detail,
-        ))
+        with db.savepoint():    # a failed insert must not undo the caller's writes
+            # default=str: on PostgreSQL, row snapshots contain datetime/date/
+            # Decimal objects — without it json.dumps
+            # raised and the silent except dropped every EDIT/DELETE audit row
+            # that carried a before/after snapshot.
+            db.execute("""
+                INSERT INTO audit_log
+                  (user_id, username, action, entity_type, entity_id,
+                   show_id, before_json, after_json, ip_address, detail)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+            """, (
+                session.get('user_id'),
+                session.get('username', ''),
+                action,
+                entity_type,
+                str(entity_id) if entity_id is not None else None,
+                show_id,
+                json.dumps(before, default=str) if before is not None else None,
+                json.dumps(after, default=str)  if after  is not None else None,
+                request.remote_addr,
+                detail,
+            ))
     except Exception:
         pass
 
@@ -6671,6 +6675,19 @@ def _login_route():
                 syslog_logger.info(
                     f"LOGIN_BLOCKED_LOCKED user={username} ip={request.remote_addr}")
                 flash('This account has been locked. Contact an administrator.', 'error')
+                return _render_login()
+            # Accounts awaiting approval (pending_approval, set by the shared
+            # user directory) are refused the same way, also only after a
+            # correct password.
+            try:
+                _pending = user['pending_approval']
+            except (KeyError, IndexError):
+                _pending = 0
+            if _pending:
+                db.close()
+                syslog_logger.info(
+                    f"LOGIN_BLOCKED_PENDING user={username} ip={request.remote_addr}")
+                flash('This account is awaiting approval. Contact an administrator.', 'error')
                 return _render_login()
             # Update last_login + how they connected (internal vs VPS gateway)
             _cpath = _connection_path()
@@ -7415,8 +7432,8 @@ def gateway_otp_request():
     if not _gateway_auth_ok():
         abort(404)
     data = _gateway_json_body()
-    email = (data.get('email') or '').strip().lower()
-    client_ip = (data.get('client_ip') or '')[:64]
+    email = str(data.get('email') or '').strip().lower()
+    client_ip = str(data.get('client_ip') or '')[:64]
     generic = {'status': 'ok'}
     if not email or '@' not in email or len(email) > 254:
         return jsonify(generic)
@@ -7430,7 +7447,8 @@ def gateway_otp_request():
                    (now - timedelta(days=1),))
         user = db.execute(
             "SELECT id FROM users WHERE lower(email) = %s AND email != '' "
-            'AND COALESCE(is_locked, 0) = 0 LIMIT 1', (email,)
+            'AND COALESCE(is_locked, 0) = 0 '
+            'AND COALESCE(pending_approval, 0) = 0 LIMIT 1', (email,)
         ).fetchone()
         if user:
             code = f'{secrets.randbelow(10**6):06d}'
@@ -7486,9 +7504,9 @@ def gateway_otp_verify():
     if not _gateway_auth_ok():
         abort(404)
     data = _gateway_json_body()
-    email = (data.get('email') or '').strip().lower()
-    code = (data.get('code') or '').strip()
-    client_ip = (data.get('client_ip') or '')[:64]
+    email = str(data.get('email') or '').strip().lower()
+    code = str(data.get('code') or '').strip()
+    client_ip = str(data.get('client_ip') or '')[:64]
     if not email or not code or len(code) > 16:
         return jsonify({'valid': False})
     db = _gateway_db()
@@ -7578,9 +7596,9 @@ def admin_view_as():
     real_role = session.get('_real_role', session.get('user_role'))
     if real_role != 'admin':
         return jsonify({'error': 'Forbidden'}), 403
-    data = request.get_json() or {}
+    data = _json_obj()
     view_as = data.get('role', '')
-    if view_as not in _VIEW_AS_PROFILES:
+    if not isinstance(view_as, str) or view_as not in _VIEW_AS_PROFILES:
         return jsonify({'error': 'Invalid role'}), 400
     # Save real values if not already saved
     if '_real_role' not in session:
@@ -7769,15 +7787,19 @@ def _render_show_board(mine=False, extra=None):
         (SELECT MIN(perf_date) FROM show_performances
          WHERE show_id=s.id AND perf_date IS NOT NULL))"""
 
-    if accessible is None:
-        active = db.execute(f"""
+    def _board_rows(where_sql, params=None):
+        """Board cards: shows matching `where_sql`, by effective date."""
+        return db.execute(f"""
             SELECT s.*, u.display_name as creator,
               (SELECT COUNT(*) FROM show_performances WHERE show_id=s.id) as perf_count,
               {_eff_date} as show_date
             FROM shows s LEFT JOIN users u ON s.created_by = u.id
-            WHERE s.status = 'active' AND {_SHOW_REAL_SQL}
+            WHERE {where_sql}
             ORDER BY {_eff_date} ASC NULLS LAST
-        """).fetchall()
+        """, params).fetchall()
+
+    if accessible is None:
+        active = _board_rows(f"s.status = 'active' AND {_SHOW_REAL_SQL}")
         # Archived shows live on /shows/archived; the board only counts them.
         archived_count = db.execute(
             "SELECT COUNT(*) AS n FROM shows WHERE status = 'archived' "
@@ -7785,14 +7807,9 @@ def _render_show_board(mine=False, extra=None):
     else:
         if accessible:
             placeholders = ','.join(['%s'] * len(accessible))
-            active = db.execute(f"""
-                SELECT s.*, u.display_name as creator,
-                  (SELECT COUNT(*) FROM show_performances WHERE show_id=s.id) as perf_count,
-                  {_eff_date} as show_date
-                FROM shows s LEFT JOIN users u ON s.created_by = u.id
-                WHERE s.status = 'active' AND s.id IN ({placeholders}) AND {_SHOW_REAL_SQL}
-                ORDER BY {_eff_date} ASC NULLS LAST
-            """, accessible).fetchall()
+            active = _board_rows(
+                f"s.status = 'active' AND s.id IN ({placeholders}) AND {_SHOW_REAL_SQL}",
+                accessible)
             archived_count = db.execute(
                 f"SELECT COUNT(*) AS n FROM shows WHERE status = 'archived' "
                 f"AND COALESCE(is_tentative, 0) = 0 "
@@ -7802,12 +7819,6 @@ def _render_show_board(mine=False, extra=None):
             archived_count = 0
 
     # Attach full performance list per show (for multi-date display on card)
-    def _norm_date(v):
-        if v is None or isinstance(v, str):
-            return v
-        try: return v.strftime('%Y-%m-%d')
-        except AttributeError: return str(v)
-
     def _attach_perfs(rows):
         if not rows:
             return []
@@ -7823,14 +7834,14 @@ def _render_show_board(mine=False, extra=None):
         by_show = {}
         for p in perfs:
             by_show.setdefault(p['show_id'], []).append(
-                {'perf_date': _norm_date(p['perf_date']), 'perf_time': p['perf_time']}
+                {'perf_date': _iso_or_raw(p['perf_date']), 'perf_time': p['perf_time']}
             )
         out = []
         for r in rows:
             d = dict(r)
             for k in ('show_date', 'load_in_date', 'load_out_date'):
                 if k in d:
-                    d[k] = _norm_date(d[k])
+                    d[k] = _iso_or_raw(d[k])
             d['performances'] = by_show.get(r['id'], [])
             out.append(d)
         return out
@@ -7933,14 +7944,9 @@ def _render_show_board(mine=False, extra=None):
     # A tentative show made in a project also lives on that project's page.
     tentative_count = 0
     if mine:
-        trows = db.execute(f"""
-            SELECT s.*, u.display_name as creator,
-              (SELECT COUNT(*) FROM show_performances WHERE show_id=s.id) as perf_count,
-              {_eff_date} as show_date
-            FROM shows s LEFT JOIN users u ON s.created_by = u.id
-            WHERE COALESCE(s.is_tentative, 0) = 1 AND s.tentative_owner_id = %s
-              AND COALESCE(s.status, 'active') = 'active'
-            ORDER BY {_eff_date} ASC NULLS LAST""", (session['user_id'],)).fetchall()
+        trows = _board_rows(
+            "COALESCE(s.is_tentative, 0) = 1 AND s.tentative_owner_id = %s "
+            "AND COALESCE(s.status, 'active') = 'active'", (session['user_id'],))
         tents = _attach_perfs(trows)
         pnames = projects_module.project_names(
             db, session['user_id'], [t['tentative_project_id'] for t in tents]) if tents else {}
@@ -8468,7 +8474,7 @@ def save_home_layout_prefs():
     Either field is optional; only present keys are written. Unknown values
     are rejected so the column always holds one of the documented options.
     """
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     layout  = data.get('layout')
     density = data.get('density')
     sets, params = [], []
@@ -8797,13 +8803,12 @@ def show_page(show_id):
 @app.route('/shows/<int:show_id>/save/advance', methods=['POST'])
 @login_required
 def save_advance(show_id):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
 
     get_show_or_404(show_id)
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     db = get_db()
 
     # Field keys whose type is arts_group_dropdown — any new value gets
@@ -8853,14 +8858,18 @@ def save_advance(show_id):
     new_groups = [v.strip() for k, v in to_write.items() if k in arts_group_keys and v.strip()]
     if new_groups:
         try:
-            max_order = db.execute('SELECT MAX(sort_order) FROM arts_groups').fetchone()[0] or 0
-            for name in new_groups:
-                cur = db.execute(
-                    'INSERT INTO arts_groups (name, sort_order) VALUES (%s, %s) ON CONFLICT DO NOTHING',
-                    (name, max_order + 10)
-                )
-                if cur.rowcount:
-                    max_order += 10   # each newly created group sorts after the last
+            # Savepoint: a swallowed failure here must not undo the advance
+            # writes above (a failed statement otherwise rolls back the
+            # whole transaction and the save would report success).
+            with db.savepoint():
+                max_order = db.execute('SELECT MAX(sort_order) FROM arts_groups').fetchone()[0] or 0
+                for name in new_groups:
+                    cur = db.execute(
+                        'INSERT INTO arts_groups (name, sort_order) VALUES (%s, %s) ON CONFLICT DO NOTHING',
+                        (name, max_order + 10)
+                    )
+                    if cur.rowcount:
+                        max_order += 10   # each newly created group sorts after the last
         except Exception as e:
             app.logger.warning(f'arts_groups upsert failed for {new_groups!r}: {e}')
 
@@ -8877,7 +8886,8 @@ def save_advance(show_id):
     # 10-min background job). Only fields that have alert_departments or
     # alert_contact_ids configured are considered.
     try:
-        _stage_field_alerts(db, show_id, data, prev_values, session.get('user_id'))
+        with db.savepoint():    # a failure must not undo the writes above
+            _stage_field_alerts(db, show_id, data, prev_values, session.get('user_id'))
     except Exception as e:
         app.logger.warning(f'_stage_field_alerts failed for show {show_id}: {e}')
 
@@ -8966,29 +8976,50 @@ def _labor_work_date(raw):
     return date.fromisoformat(raw.strip()).isoformat()
 
 
+def _iso_or_raw(v):
+    """A date / datetime as 'YYYY-MM-DD'; None and strings unchanged; any
+    other value as str()."""
+    if v is None or isinstance(v, str):
+        return v
+    try:
+        return v.strftime('%Y-%m-%d')
+    except AttributeError:
+        return str(v)
+
+
 def _perf_to_json(row):
     """Serialize a performance row with perf_date as YYYY-MM-DD string."""
     d = dict(row)
-    pd = d.get('perf_date')
-    if pd is not None and not isinstance(pd, str):
-        try:
-            d['perf_date'] = pd.strftime('%Y-%m-%d')
-        except AttributeError:
-            d['perf_date'] = str(pd)
+    d['perf_date'] = _iso_or_raw(d.get('perf_date'))
     return d
+
+
+def _perf_inputs(data):
+    """(perf_date 'YYYY-MM-DD' | None, perf_time, error | None) from a
+    performance add / update body. A date that isn't a real date is refused
+    (it was a PostgreSQL DataError → 500); a JSON-number time (1930) is
+    read as its text."""
+    raw = data.get('perf_date')
+    perf_date = _sched_day_date(raw) if raw else None
+    if raw and not perf_date:
+        return None, None, 'Not a date.'
+    t = data.get('perf_time')
+    perf_time = _normalize_perf_time(t if isinstance(t, str) else
+                                     (str(t) if t is not None else ''))
+    return perf_date, perf_time, None
 
 
 @app.route('/shows/<int:show_id>/performances', methods=['POST'])
 @login_required
 def add_performance(show_id):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     get_show_or_404(show_id)
-    data = request.get_json(force=True) or {}
-    perf_date = data.get('perf_date') or None
-    perf_time = _normalize_perf_time(data.get('perf_time'))
+    data = _json_obj()
+    perf_date, perf_time, bad = _perf_inputs(data)
+    if bad:
+        return jsonify({'success': False, 'error': bad}), 400
     db = get_db()
     cur = db.execute("""
         INSERT INTO show_performances (show_id, perf_date, perf_time, sort_order)
@@ -9006,10 +9037,9 @@ def add_performance(show_id):
 @app.route('/shows/<int:show_id>/performances/<int:perf_id>', methods=['PUT'])
 @login_required
 def update_performance(show_id, perf_id):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     db = get_db()
     perf = db.execute(
         'SELECT * FROM show_performances WHERE id=%s AND show_id=%s', (perf_id, show_id)
@@ -9017,10 +9047,13 @@ def update_performance(show_id, perf_id):
     if not perf:
         db.close()
         return jsonify({'success': False, 'error': 'Not found.'}), 404
-    data = request.get_json(force=True) or {}
+    perf_date, perf_time, bad = _perf_inputs(_json_obj())
+    if bad:
+        db.close()
+        return jsonify({'success': False, 'error': bad}), 400
     db.execute("""
         UPDATE show_performances SET perf_date=%s, perf_time=%s WHERE id=%s
-    """, (data.get('perf_date') or None, _normalize_perf_time(data.get('perf_time')), perf_id))
+    """, (perf_date, perf_time, perf_id))
     _sync_show_primary_date(db, show_id)
     db.commit()
     perf = db.execute('SELECT * FROM show_performances WHERE id=%s', (perf_id,)).fetchone()
@@ -9031,10 +9064,9 @@ def update_performance(show_id, perf_id):
 @app.route('/shows/<int:show_id>/performances/<int:perf_id>', methods=['DELETE'])
 @login_required
 def delete_performance(show_id, perf_id):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     db = get_db()
     perf = db.execute(
         'SELECT * FROM show_performances WHERE id=%s AND show_id=%s', (perf_id, show_id)
@@ -9392,7 +9424,6 @@ def sync_schedule(show_id):
 @login_required
 def sync_postnotes(show_id):
     """Live Post-Show notes poll (3.32.0): all note fields when they changed."""
-    import hashlib
     if not can_access_show(session['user_id'], show_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     db = get_db()
@@ -9514,13 +9545,12 @@ def save_schedule(show_id):
     this editor added / changed / deleted + the order of days it reordered,
     see _apply_schedule_ops) OR, from pre-3.32.0 pages, `rows` (the whole
     list). Emptying a schedule that had rows needs `allow_clear`."""
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
 
     get_show_or_404(show_id)
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
     ops = data.get('ops') if isinstance(data.get('ops'), dict) else None
     bad = _schedule_save_reject(data, ops)
     if bad:
