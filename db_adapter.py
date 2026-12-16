@@ -250,9 +250,8 @@ class DBConnection:
       an unpooled one is really closed. Calling close() twice is harmless.
     """
 
-    def __init__(self, conn, schema=None, pool=None, reused=False):
+    def __init__(self, conn, pool=None, reused=False):
         self._conn = conn
-        self._schema = schema
         self._pool = pool          # _ConnectionPool, or None = really close
         self._reusable = pool is not None
         # A connection that sat idle in the pool may have died (PostgreSQL
@@ -414,13 +413,7 @@ class _ConnectionPool:
         self._lock = threading.Lock()
 
     def fresh_connection(self):
-        try:
-            return raw_connect(self.settings, **_POOL_KEEPALIVE)
-        except DatabaseUnavailable:
-            raise
-        except Exception as e:
-            _log.error(f'PostgreSQL connection FAILED: {e}')
-            raise DatabaseUnavailable(f'PostgreSQL connection failed: {e}') from e
+        return _connect_or_unavailable(self.settings, **_POOL_KEEPALIVE)
 
     def acquire(self):
         """(connection, reused?) — an idle pooled connection when one is
@@ -527,30 +520,20 @@ def connect(settings=None):
         pool = _get_pool(s)
         if pool is not None:
             conn, reused = pool.acquire()
-            return DBConnection(conn, schema=schemas(s)[0], pool=pool, reused=reused)
+            return DBConnection(conn, pool=pool, reused=reused)
+    return DBConnection(_connect_or_unavailable(s))
+
+
+def _connect_or_unavailable(settings, **extra):
+    """raw_connect(), with any connect failure raised as DatabaseUnavailable
+    (logged). Shared by the pool's fresh connections and unpooled connect()."""
     try:
-        conn = raw_connect(s)
+        return raw_connect(settings, **extra)
     except DatabaseUnavailable:
         raise
     except Exception as e:
         _log.error(f'PostgreSQL connection FAILED: {e}')
         raise DatabaseUnavailable(f'PostgreSQL connection failed: {e}') from e
-    return DBConnection(conn, schema=schemas(s)[0])
-
-
-def ensure_schemas(conn, app_schema, shared_schema):
-    """CREATE SCHEMA IF NOT EXISTS for both schemas (autocommit)."""
-    _validate_identifier(app_schema, 'app_schema')
-    _validate_identifier(shared_schema, 'shared_schema')
-    prev = conn.autocommit
-    conn.autocommit = True
-    try:
-        cur = conn.cursor()
-        cur.execute(f'CREATE SCHEMA IF NOT EXISTS "{app_schema}"')
-        cur.execute(f'CREATE SCHEMA IF NOT EXISTS "{shared_schema}"')
-        cur.close()
-    finally:
-        conn.autocommit = prev
 
 
 def test_postgres_connection(host, port, dbname, user, password,
