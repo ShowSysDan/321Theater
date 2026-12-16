@@ -171,6 +171,11 @@ def _loose_prep(s):
     return t
 
 
+def _loose_of(prepped):
+    """The loose characters of an already-prepared (_loose_prep) string."""
+    return ''.join(ch for ch in prepped if _is_loose(ch))
+
+
 def loose_key(s):
     """A show name reduced to the letters and digits that carry meaning.
 
@@ -181,7 +186,7 @@ def loose_key(s):
     Determination Symphony'. Comparing on alphanumerics only settles all of
     those. (prism_module._venue_for_event's norm() is the same idea.)
     """
-    return ''.join(ch for ch in _loose_prep(s) if _is_loose(ch))
+    return _loose_of(_loose_prep(s))
 
 
 _EMAIL_RE = re.compile(r'[\w.+-]+@[\w-]+\.[\w.-]+')
@@ -708,8 +713,7 @@ def score_candidate(comment, cand):
     survey_raw = comment.get('show_raw') or ''
     survey_name, show_name = name_key(survey_raw), name_key(cand.get('name'))
     s_prep, d_prep = _loose_prep(survey_raw), _loose_prep(cand.get('name'))
-    s_loose = ''.join(ch for ch in s_prep if _is_loose(ch))
-    d_loose = ''.join(ch for ch in d_prep if _is_loose(ch))
+    s_loose, d_loose = _loose_of(s_prep), _loose_of(d_prep)
     if not survey_name or not show_name:
         name_score = 0
     elif survey_name == show_name:

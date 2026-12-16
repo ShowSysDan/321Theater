@@ -59,7 +59,7 @@ import threading
 import time
 from datetime import date, datetime, timedelta
 
-from flask import jsonify, redirect, render_template, request, session, url_for
+from flask import jsonify, redirect, render_template, request, url_for
 
 import app_config  # dependency-free; child_env() for the node subprocess
 
@@ -196,6 +196,29 @@ def _bridge_dir(settings):
     return settings.get('prism_bridge_dir') or DEFAULT_BRIDGE_DIR
 
 
+def _node_timeout(settings):
+    """prism_node_timeout setting in seconds (120 when unset / unreadable)."""
+    try:
+        return int(settings.get('prism_node_timeout') or 120)
+    except (TypeError, ValueError):
+        return 120
+
+
+def _event_statuses(settings):
+    """prism_event_statuses CSV → list of int status keys ([] = all)."""
+    return [int(s) for s in
+            str(settings.get('prism_event_statuses') or '2').split(',')
+            if s.strip().isdigit()]
+
+
+def _event_args(win_start, win_end, statuses):
+    """get_events.js args for a date window + optional status filter."""
+    args = {'startDate': win_start.isoformat(), 'endDate': win_end.isoformat()}
+    if statuses:
+        args['eventStatus'] = statuses
+    return args
+
+
 def _bridge_call(script_name, args=None, *, settings, timeout=None, debug_sink=None):
     """
     Run a prism_bridge Node script and return parsed JSON from stdout.
@@ -215,10 +238,7 @@ def _bridge_call(script_name, args=None, *, settings, timeout=None, debug_sink=N
     if not os.path.isfile(script_path):
         raise PrismBridgeError(f'Bridge script not found: {script_path}')
 
-    try:
-        node_timeout = timeout or int(settings.get('prism_node_timeout') or 120)
-    except (TypeError, ValueError):
-        node_timeout = 120
+    node_timeout = timeout or _node_timeout(settings)
 
     # The vendor SDK gets its token and nothing of the app's own secrets.
     env = app_config.child_env(PRISM_TOKEN=settings.get('prism_token', ''))
@@ -450,10 +470,7 @@ def run_prism_sync(trigger='manual', triggered_by=''):
                 # can't block syncs forever. NOTE: the message is bound as a
                 # parameter — db_adapter rewrites every literal '?' in SQL
                 # text to %s for PostgreSQL, prose included.
-                try:
-                    node_timeout = int(settings.get('prism_node_timeout') or 120)
-                except (TypeError, ValueError):
-                    node_timeout = 120
+                node_timeout = _node_timeout(settings)
                 stale_cutoff = (datetime.now() - timedelta(seconds=node_timeout * 3 + 60))
                 db.execute("UPDATE prism_sync_log SET status='error', "
                            "error_text=%s, finished_at=CURRENT_TIMESTAMP "
@@ -474,9 +491,7 @@ def run_prism_sync(trigger='manual', triggered_by=''):
                     lookahead = 365
                 win_start = date.today()
                 win_end = win_start + timedelta(days=lookahead)
-                statuses = [int(s) for s in
-                            str(settings.get('prism_event_statuses') or '2').split(',')
-                            if s.strip().isdigit()]
+                statuses = _event_statuses(settings)
 
                 # Every event this run touches gets last_synced_at = this
                 # same app-clock instant, so the "missing in Prism" badge
@@ -506,16 +521,22 @@ def run_prism_sync(trigger='manual', triggered_by=''):
                 _log(f'Prism sync preflight FAILED ({trigger}): {e}', error=True)
                 return summary
 
+            def _fail(e, label):
+                db.rollback()
+                db.execute(
+                    "UPDATE prism_sync_log SET status='error', finished_at=CURRENT_TIMESTAMP, "
+                    "error_text=%s, debug_log=%s WHERE id=%s",
+                    (str(e)[:2000], '\n'.join(log_lines)[:_DEBUG_LOG_MAX_CHARS], log_id))
+                db.commit()
+                _log(f'Prism sync {label} ({trigger}): {e}', error=True)
+
             dbg(f'sync start trigger={trigger} by={triggered_by or "?"} '
                 f'window={win_start}→{win_end} statuses={statuses or "all"}')
 
             try:
                 _refresh_venues(db, settings, dbg)
 
-                args = {'startDate': win_start.isoformat(),
-                        'endDate': win_end.isoformat()}
-                if statuses:
-                    args['eventStatus'] = statuses
+                args = _event_args(win_start, win_end, statuses)
                 events = _bridge_call('get_events.js', args, settings=settings,
                                       debug_sink=dbg)
                 if not isinstance(events, list):
@@ -574,23 +595,11 @@ def run_prism_sync(trigger='manual', triggered_by=''):
                 dbg(f'ERROR {e}')
                 if e.detail:
                     dbg(f'detail: {json.dumps(e.detail)[:2000]}')
-                db.rollback()
-                db.execute(
-                    "UPDATE prism_sync_log SET status='error', finished_at=CURRENT_TIMESTAMP, "
-                    "error_text=%s, debug_log=%s WHERE id=%s",
-                    (str(e)[:2000], '\n'.join(log_lines)[:_DEBUG_LOG_MAX_CHARS], log_id))
-                db.commit()
-                _log(f'Prism sync FAILED ({trigger}): {e}', error=True)
+                _fail(e, 'FAILED')
             except Exception as e:
                 summary['error'] = f'Unexpected error: {e}'
                 dbg(f'UNEXPECTED {type(e).__name__}: {e}')
-                db.rollback()
-                db.execute(
-                    "UPDATE prism_sync_log SET status='error', finished_at=CURRENT_TIMESTAMP, "
-                    "error_text=%s, debug_log=%s WHERE id=%s",
-                    (str(e)[:2000], '\n'.join(log_lines)[:_DEBUG_LOG_MAX_CHARS], log_id))
-                db.commit()
-                _log(f'Prism sync CRASHED ({trigger}): {e}', error=True)
+                _fail(e, 'CRASHED')
         finally:
             db.close()
     finally:
@@ -790,6 +799,14 @@ def import_staged_events(db, ids, user_id, username, auto=False):
     left NEW, so they don't retry on every sync (Restore to New re-arms one).
     """
     results = []
+    # Lock every staged event first (in id order, so two imports can't
+    # deadlock): a concurrent import (two admins, or a manual import racing
+    # the sync's auto-import) then waits here and re-reads the committed row
+    # as 'imported' below instead of creating the show a second time.
+    lock_ids = sorted({i for i in ids if isinstance(i, int)})
+    if lock_ids:
+        db.execute('SELECT id FROM prism_events WHERE id = ANY(%s) '
+                   'ORDER BY id FOR UPDATE', (lock_ids,)).fetchall()
     for eid in ids:
         row = db.execute('SELECT * FROM prism_events WHERE id=%s', (eid,)).fetchone()
         if row is None:
@@ -1073,12 +1090,7 @@ def _debug_fetch_view():
 
     win_start = date.today()
     win_end = win_start + timedelta(days=days)
-    statuses = [int(s) for s in
-                str(settings.get('prism_event_statuses') or '2').split(',')
-                if s.strip().isdigit()]
-    args = {'startDate': win_start.isoformat(), 'endDate': win_end.isoformat()}
-    if statuses:
-        args['eventStatus'] = statuses
+    args = _event_args(win_start, win_end, _event_statuses(settings))
 
     log_lines = []
     out = {'ok': False, 'request': {'script': 'get_events.js', 'args': args},

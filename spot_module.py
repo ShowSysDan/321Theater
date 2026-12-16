@@ -295,7 +295,7 @@ def _perf_start(d, t, tz):
     return datetime(d.year, d.month, d.day, hm[0], hm[1], tzinfo=tz)
 
 
-def _schedule_end(sched, perf_id, d, start, tz):
+def _schedule_end(sched, perf_id, d, start):
     """End of the production-schedule row on that performance's day that
     starts at the performance time; None when there isn't one."""
     best = None
@@ -393,7 +393,7 @@ def plan(db, cfg, *, show_id=None, start_date=None, end_date=None, mapping=None)
             item['problem'] = 'No performance time (HH:MM) in the advance.'
         else:
             end = _schedule_end(sched_by_show.get(r['show_id'], []),
-                                r['perf_id'], r['d'], start, tz)
+                                r['perf_id'], r['d'], start)
             item['end_source'] = 'schedule' if end else 'default'
             item['end'] = end or start + default_len
             item['due_at'] = item['end'] + grace
@@ -661,19 +661,19 @@ def _item_json(item, cfg, now, *, admin):
     return out
 
 
-def captures_for_show(db, show_id):
-    """Captured sound levels for the Post-Show Notes PDF: [{label, report
-    range, detection, monitors}] — [] when nothing's been captured (so the PDF
-    is byte-identical to before for every show without Spot data)."""
+def _captured_rows(db, show_ids):
+    """Captured performances of `show_ids` (the one row filter shared by
+    captures_for_show / captures_for_report): yields (row, monitors,
+    detection) with stats_json / detection_json decoded ([] / None when
+    unreadable)."""
     rows = db.execute("""
-        SELECT c.stats_json, c.detection_json, c.report_start, c.report_end,
-               c.sched_start
+        SELECT c.show_id, c.perf_key, c.stats_json, c.detection_json,
+               c.report_start, c.report_end, c.sched_start, c.sched_end
           FROM spot_captures c
           LEFT JOIN show_performances p ON p.id = c.perf_id
-         WHERE c.show_id=%s AND c.status='captured' AND c.stats_json IS NOT NULL
+         WHERE c.show_id = ANY(%s) AND c.status='captured' AND c.stats_json IS NOT NULL
            AND (c.perf_id IS NULL OR p.id IS NOT NULL)
-         ORDER BY c.sched_start, c.id""", (show_id,)).fetchall()
-    out = []
+         ORDER BY c.sched_start, c.id""", (list(show_ids),)).fetchall()
     for r in rows:
         try:
             mons = json.loads(r['stats_json'] or '[]')
@@ -683,6 +683,15 @@ def captures_for_show(db, show_id):
             det = json.loads(r['detection_json']) if r['detection_json'] else None
         except ValueError:
             det = None
+        yield r, mons, det
+
+
+def captures_for_show(db, show_id):
+    """Captured sound levels for the Post-Show Notes PDF: [{label, report
+    range, detection, monitors}] — [] when nothing's been captured (so the PDF
+    is byte-identical to before for every show without Spot data)."""
+    out = []
+    for r, mons, det in _captured_rows(db, [show_id]):
         out.append({
             'date': (r['sched_start'] or '')[:10], 'time': _hm(r['sched_start']),
             'report_start': _hm(r['report_start']), 'report_end': _hm(r['report_end']),
@@ -706,24 +715,8 @@ def captures_for_report(db, show_ids):
     captured. Same row filter as captures_for_show()."""
     if not show_ids:
         return []
-    rows = db.execute("""
-        SELECT c.show_id, c.perf_key, c.stats_json, c.detection_json,
-               c.report_start, c.report_end, c.sched_start, c.sched_end
-          FROM spot_captures c
-          LEFT JOIN show_performances p ON p.id = c.perf_id
-         WHERE c.show_id = ANY(%s) AND c.status='captured' AND c.stats_json IS NOT NULL
-           AND (c.perf_id IS NULL OR p.id IS NOT NULL)
-         ORDER BY c.sched_start, c.id""", (list(show_ids),)).fetchall()
     out = []
-    for r in rows:
-        try:
-            mons = json.loads(r['stats_json'] or '[]')
-        except ValueError:
-            mons = []
-        try:
-            det = json.loads(r['detection_json']) if r['detection_json'] else None
-        except ValueError:
-            det = None
+    for r, mons, det in _captured_rows(db, show_ids):
         minutes = None
         try:
             a = datetime.fromisoformat(r['report_start'] or r['sched_start'])
@@ -791,29 +784,39 @@ def _show_levels_view(show_id):
                     'can_pull': not (session.get('is_readonly') or session.get('is_restricted'))})
 
 
-def _show_pull_view(show_id):
-    if not _d['can_access_show'](session['user_id'], show_id):
-        abort(403)
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
-    perf_key = str((request.get_json(silent=True) or {}).get('perf_key') or '')
+def _pull_item(show_id, perf_key):
+    """Shared "Pull now" lookup (show page + Settings → Spot): the planned
+    performance `perf_key` of the show, checked pullable. Returns
+    (item, cfg, None) or (None, cfg, error response)."""
     db = _d['get_db']()
     try:
         cfg = load_settings(db)
         items = [i for i in plan(db, cfg, show_id=show_id) if i['perf_key'] == perf_key]
     finally:
         db.close()
-    if not is_configured(cfg):
-        return jsonify({'success': False, 'error': 'Spot is not configured.'}), 409
     if not items:
-        return jsonify({'success': False, 'error': 'Performance not found.'}), 404
+        return None, cfg, (jsonify({'success': False, 'error': 'Performance not found.'}), 404)
     item = items[0]
     if item['problem']:
-        return jsonify({'success': False, 'error': item['problem']}), 409
+        return None, cfg, (jsonify({'success': False, 'error': item['problem']}), 409)
+    if datetime.now(_tz(cfg)) < item['end']:
+        return None, cfg, (jsonify({'success': False,
+                                    'error': "This performance hasn't ended yet."}), 409)
+    return item, cfg, None
+
+
+def _show_pull_view(show_id):
+    if not _d['can_access_show'](session['user_id'], show_id):
+        abort(403)
+    if session.get('is_readonly') or session.get('is_restricted'):
+        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    perf_key = str((request.get_json(silent=True) or {}).get('perf_key') or '')
+    item, cfg, err = _pull_item(show_id, perf_key)
+    if not is_configured(cfg):
+        return jsonify({'success': False, 'error': 'Spot is not configured.'}), 409
+    if err:
+        return err
     now = datetime.now(_tz(cfg))
-    if now < item['end']:
-        return jsonify({'success': False,
-                        'error': "This performance hasn't ended yet."}), 409
     c = item['capture']
     if c and c['captured_at'] and (now - c['captured_at']).total_seconds() < MANUAL_PULL_COOLDOWN:
         return jsonify({'success': False, 'error': 'Just pulled — wait a minute.'}), 429
@@ -1050,19 +1053,9 @@ def _admin_pull_view():
     except (TypeError, ValueError):
         return jsonify({'success': False, 'error': 'Bad show id.'}), 400
     perf_key = str(data.get('perf_key') or '')
-    db = _d['get_db']()
-    try:
-        cfg = load_settings(db)
-        items = [i for i in plan(db, cfg, show_id=show_id) if i['perf_key'] == perf_key]
-    finally:
-        db.close()
-    if not items:
-        return jsonify({'success': False, 'error': 'Performance not found.'}), 404
-    item = items[0]
-    if item['problem']:
-        return jsonify({'success': False, 'error': item['problem']}), 409
-    if datetime.now(_tz(cfg)) < item['end']:
-        return jsonify({'success': False, 'error': "This performance hasn't ended yet."}), 409
+    item, cfg, err = _pull_item(show_id, perf_key)
+    if err:
+        return err
     ok, msg = capture(item, cfg, by=session.get('username') or 'admin',
                       user_id=session.get('user_id'))
     if not ok:
