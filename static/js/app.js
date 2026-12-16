@@ -1585,6 +1585,8 @@ function sortSchedRowsByTime(dayKey) {
 }
 
 /* ── Drag-to-reorder schedule rows ─────────────────────────────── */
+let _dragSrc = null;   // the schedule row being dragged
+
 function _bindRowDrag(tr) {
   const handle = tr.querySelector('.row-drag-handle');
   if (!handle) return;
