@@ -37,6 +37,7 @@ Key naming scheme (single bucket):
 """
 import logging
 import os
+import threading
 import time
 
 import app_config
@@ -135,6 +136,8 @@ def clear_settings_cache():
     _settings_cache = {}
     _settings_ts = 0.0
     _preferred_idx = 0
+    with _clients_lock:
+        _clients.clear()
 
 
 def is_configured() -> bool:
@@ -143,20 +146,40 @@ def is_configured() -> bool:
     return bool(cfg.get('s3_endpoints') and cfg.get('s3_access_key') and cfg.get('s3_secret_key'))
 
 
+# One boto3 client per (endpoint, credentials), reused by every thread of the
+# worker: building a client per call (every upload / download / delete) cost
+# an endpoint resolver, event hooks and a fresh connection pool each time, and
+# boto3's default session is not thread-safe while creating clients. The
+# credentials are part of the key, so a settings change never reuses a stale
+# client; clear_settings_cache() empties it.
+_clients: dict = {}
+_clients_lock = threading.Lock()
+_CLIENTS_MAX = 16
+
+
 def get_client(endpoint: str = None):
     """Return a boto3 S3 client pointed at *endpoint* (default: primary)."""
-    import boto3
-    from botocore.config import Config
     cfg = read_s3_settings()
-    return boto3.client(
-        's3',
-        endpoint_url=endpoint or cfg['s3_endpoint'],
-        aws_access_key_id=cfg['s3_access_key'],
-        aws_secret_access_key=cfg['s3_secret_key'],
-        config=Config(signature_version='s3v4',
-                      connect_timeout=10, read_timeout=60,
-                      retries={'max_attempts': 1}),
-    )
+    key = (endpoint or cfg['s3_endpoint'], cfg['s3_access_key'], cfg['s3_secret_key'])
+    with _clients_lock:
+        client = _clients.get(key)
+        if client is not None:
+            return client
+        import boto3
+        from botocore.config import Config
+        client = boto3.session.Session().client(
+            's3',
+            endpoint_url=key[0],
+            aws_access_key_id=key[1],
+            aws_secret_access_key=key[2],
+            config=Config(signature_version='s3v4',
+                          connect_timeout=10, read_timeout=60,
+                          retries={'max_attempts': 1}),
+        )
+        if len(_clients) >= _CLIENTS_MAX:
+            _clients.clear()
+        _clients[key] = client
+        return client
 
 
 def _bucket() -> str:

@@ -14,7 +14,7 @@ Options:
     --force             Skip duplicate-data guard (required if categories already exist)
     --dry-run           Print what would be imported without writing anything
 
-Writes to the PostgreSQL database in db_config.ini, in ONE transaction: any
+Writes to the PostgreSQL database configured in .env (PG_*), in ONE transaction: any
 error rolls the whole import back.
 """
 
@@ -32,6 +32,7 @@ except ImportError:
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, SCRIPT_DIR)
+import app_config  # noqa: E402
 import db_adapter  # noqa: E402
 
 STATUS_MAP = {
@@ -86,6 +87,11 @@ def _float(v):
         return 0.0
 
 
+def _flag(v):
+    """An Excel boolean cell: True or the text 'TRUE' → 1, else 0."""
+    return 1 if (v is True or _str(v).upper() == 'TRUE') else 0
+
+
 def _date(v):
     """Convert a date/datetime value to ISO date string or None."""
     if v is None:
@@ -130,7 +136,8 @@ def main():
         conn = db_adapter.connect()
     except db_adapter.DatabaseUnavailable as e:
         print(f"ERROR: {e}")
-        print("Create db_config.ini and run 'python3 init_db.py' first.")
+        print(f"PostgreSQL is not configured: set PG_HOST / PG_DBNAME / PG_USER / PG_PASSWORD "
+              f"in {app_config.ENV_PATH} (see .env.example), then run 'python3 init_db.py'.")
         sys.exit(1)
 
     # Duplicate guard
@@ -147,8 +154,8 @@ def main():
     category_map = {}  # name → id
     for i, name in enumerate(inv_types):
         if not dry_run:
-            conn.execute('INSERT INTO asset_categories (name, sort_order) VALUES (%s,%s)', (name, i))
-            row = conn.execute('SELECT id FROM asset_categories WHERE name=%s', (name,)).fetchone()
+            row = conn.execute('INSERT INTO asset_categories (name, sort_order) VALUES (%s,%s) RETURNING id',
+                               (name, i)).fetchone()
             category_map[name] = row['id']
         else:
             category_map[name] = f'<cat:{name}>'
@@ -157,15 +164,11 @@ def main():
     # ── 2. PARENT TYPES (Category → asset_types, parent_type_id=NULL) ─────────
     # Build unique (InventoryType, Category) pairs
     cat_pairs = {}  # (inv_type, category) → id
-    seen_cats = set()
-    cat_sort = {}
     for r in inventory_rows:
         inv_type = _str(r.get('InventoryType'))
         category = _str(r.get('Category'))
         key = (inv_type, category)
-        if key not in seen_cats and inv_type and category:
-            seen_cats.add(key)
-            cat_sort[inv_type] = cat_sort.get(inv_type, 0)
+        if inv_type and category and key not in cat_pairs:
             cat_pairs[key] = None
 
     print(f"\nImporting {len(cat_pairs)} mid-tier categories (parent types)...")
@@ -175,14 +178,11 @@ def main():
         sort_counters[inv_type] = sort_counters.get(inv_type, 0) + 1
         so = sort_counters[inv_type]
         if not dry_run:
-            conn.execute("""
+            row = conn.execute("""
                 INSERT INTO asset_types (category_id, parent_type_id, name, sort_order)
                 VALUES (%s,NULL,%s,%s)
-            """, (cat_id, category, so))
-            row = conn.execute(
-                'SELECT id FROM asset_types WHERE category_id=%s AND name=%s AND parent_type_id IS NULL',
-                (cat_id, category)
-            ).fetchone()
+                RETURNING id
+            """, (cat_id, category, so)).fetchone()
             cat_pairs[(inv_type, category)] = row['id']
         else:
             cat_pairs[(inv_type, category)] = f'<parent:{category}>'
@@ -210,7 +210,7 @@ def main():
         rental_cost = _float(r.get('DailyRate'))
         weekly_rate = _float(r.get('WeeklyRate'))
         inactive = r.get('Inactive')
-        is_retired = 1 if (inactive is True or _str(inactive).upper() == 'TRUE') else 0
+        is_retired = _flag(inactive)
         is_consumable = 1 if inv_type == 'Consumable' else 0
         classification = _str(r.get('ClassificationDescription')).upper()
         is_system = 1 if classification == 'CONTAINER' else 0
@@ -281,7 +281,7 @@ def main():
         replacement_cost = float(replacement_cost_val) if replacement_cost_val and replacement_cost_val != 0 else None
 
         is_container_val = r.get('IsContainer')
-        is_container = 1 if (is_container_val is True or _str(is_container_val).upper() == 'TRUE') else 0
+        is_container = _flag(is_container_val)
 
         item_sort[asset_type_id] = item_sort.get(asset_type_id, 0) + 1
         so = item_sort[asset_type_id]
@@ -360,7 +360,7 @@ def main():
             continue
 
         inactive = r.get('Inactive')
-        is_retired_item = 1 if (inactive is True or _str(inactive).upper() == 'TRUE') else 0
+        is_retired_item = _flag(inactive)
         status = 'retired' if is_retired_item else 'available'
         name = _str(r.get('Description'))
 
@@ -404,7 +404,7 @@ def main():
                 VALUES (%s,%s)
                 ON CONFLICT DO NOTHING
             """, (sys_id, comp_id))
-        print(f"  Inserted into asset_type_system_members")
+        print("  Inserted into asset_type_system_members")
 
     # ── 5. ITEMS PASS 2 — set container relationships ─────────────────────────
     print("\nSetting container relationships (pass 2)...")

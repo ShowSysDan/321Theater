@@ -61,7 +61,6 @@ def strip_logo(html):
     return re.sub(r'<td[^>]*data-logo[^>]*>.*?</td>', '', html, flags=re.S)
 
 BLUE = '#1c5494'
-BLUE_DARK = '#163f6e'
 ORANGE = '#F57F20'
 ORANGE_TEXT = '#B85A12'
 INK = '#1d2026'

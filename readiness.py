@@ -34,7 +34,7 @@ in form order. A retired field (removed from the form, 3.87.0) stays `known`
 question and its ticks never count.
 """
 import math
-from datetime import date, timedelta
+from datetime import date
 
 # ── Knobs ────────────────────────────────────────────────────────────────
 # Stored in app_settings as readiness_<name>; a missing key = the default.
