@@ -345,20 +345,26 @@ def _iter_dump_lines(path):
     reading one member never loses data. A stream that ends before the member
     completes still raises EOFError (truncated / mid-write)."""
     dec = zlib.decompressobj(31)  # 31 = gzip header + max window
-    pending = b''
+    # A bytearray grown in place and searched only in the NEW bytes: a COPY
+    # line for a DB-stored file is one line of tens of MB, and re-copying /
+    # re-scanning an immutable buffer per 64 KB read was quadratic in it.
+    # No newline can sit before `start` (each pass removes everything up to
+    # the last newline).
+    buf = bytearray()
     with open(path, 'rb') as f:
         while not dec.eof:
             chunk = f.read(1 << 16)
             if not chunk:
                 raise EOFError('compressed stream ends mid-member')
-            pending += dec.decompress(chunk)
-            if b'\n' not in pending:
+            start = len(buf)
+            buf += dec.decompress(chunk)
+            nl = buf.rfind(b'\n', start)
+            if nl < 0:
                 continue
-            lines = pending.split(b'\n')
-            pending = lines.pop()
-            for ln in lines:
+            for ln in bytes(buf[:nl]).split(b'\n'):
                 yield ln.decode('utf-8', errors='replace')
-    for ln in pending.split(b'\n') if pending else ():
+            del buf[:nl + 1]
+    for ln in bytes(buf).split(b'\n') if buf else ():
         yield ln.decode('utf-8', errors='replace')
 
 
@@ -374,9 +380,11 @@ def _scan_pg_dump(path):
             cols = _split_cols(m.group(3))
             hide = _row_filter(table, cols)
             count = 0
+            size = 0
             for data_line in it:
                 if data_line == '\\.':
                     break
+                size += len(data_line)
                 if hide:
                     # Hidden rows (ROW_FILTERS) are not even counted: the
                     # table list shows this number next to the live count.
@@ -385,7 +393,8 @@ def _scan_pg_dump(path):
                             and _copy_unescape(fields[hide[0]]) in hide[1]):
                         continue
                 count += 1
-            tables[(schema, table)] = {'columns': cols, 'rows': count, 'pk': None}
+            tables[(schema, table)] = {'columns': cols, 'rows': count,
+                                       'bytes': size, 'pk': None}
             continue
         am = _ALTER_ONLY_RE.match(line)
         if am:
@@ -407,11 +416,13 @@ def _scan_pg_dump(path):
     return tables
 
 
-def _read_pg_dump_table(path, schema, table):
+def _read_pg_dump_table(path, schema, table, keep=None):
     """Stream the dump to one table's COPY block; return (columns, rows).
     Row values are Python strings or None — exactly the COPY text values.
     An UNLISTED table reads as absent and ROW_FILTERS rows are dropped here,
-    so no caller can ever hold them."""
+    so no caller can ever hold them. keep = (column, value_str): only rows
+    whose column equals it are decoded and returned (per-show restore — so
+    one show's restore never holds every show's file bytes)."""
     if _unlisted(table):
         return None, None
     it = _iter_dump_lines(path)
@@ -427,11 +438,16 @@ def _read_pg_dump_table(path, schema, table):
             continue
         cols = _split_cols(m.group(3))
         hide = _row_filter(table, cols)
+        kidx = cols.index(keep[0]) if keep and keep[0] in cols else None
         rows = []
         for data_line in it:
             if data_line == '\\.':
                 break
-            row = [_copy_unescape(f) for f in data_line.split('\t')]
+            fields = data_line.split('\t')
+            if kidx is not None and (kidx >= len(fields)
+                                     or _copy_unescape(fields[kidx]) != keep[1]):
+                continue
+            row = [_copy_unescape(f) for f in fields]
             if hide and len(row) > hide[0] and row[hide[0]] in hide[1]:
                 continue
             rows.append(row)
@@ -469,9 +485,9 @@ class Snapshot:
         _scan_cache[key] = tables
         return tables
 
-    def read_table(self, schema, table):
+    def read_table(self, schema, table, keep=None):
         try:
-            return _read_pg_dump_table(self.path, schema, table)
+            return _read_pg_dump_table(self.path, schema, table, keep)
         except _READ_ERRORS as e:
             raise SnapshotReadError(self._read_error_detail(e)) from e
 
@@ -742,7 +758,11 @@ def _plan_table(db, snap, schema, table, restore_keys=None, delete_keys=None,
     meta = None if _unlisted(table) else snap.scan().get((schema, table))
     if meta is None:
         return None, f'table {table} not present in snapshot'
-    snap_cols, snap_rows = snap.read_table(schema, table)
+    keep = None
+    if where_show_id is not None:
+        # Filter while streaming (the Python filter below stays as a backstop).
+        keep = ('id' if table == 'shows' else 'show_id', str(where_show_id))
+    snap_cols, snap_rows = snap.read_table(schema, table, keep)
     live_cols = _live_columns(db, schema, table)
     if not live_cols:
         return None, f'table {table} not present in live database'
@@ -824,6 +844,10 @@ def _build_plan(db, snap, payload):
         table = payload.get('table') or ''
         if not _SAFE_IDENT_RE.match(table) or not _SAFE_IDENT_RE.match(schema):
             return None, 'invalid table'
+        if schema not in _live_schemas(db):
+            # Same answer as an unknown table: the dump holds every schema
+            # in the database, this tool only acts on this app's.
+            return None, f'table {table} not present in snapshot'
         # (An UNLISTED table falls through to _plan_table's "not present in
         # snapshot" — saying "not restorable" would confirm that it exists.)
         if table in RESTORE_BLOCKED and not _unlisted(table):
@@ -846,16 +870,13 @@ def _build_plan(db, snap, payload):
         except (TypeError, ValueError):
             return None, 'invalid show_id'
         scan = snap.scan()
-        shows_key = next(((s, t) for (s, t) in scan if t == 'shows'), None)
+        shows_key = _snapshot_shows_key(scan)
         if shows_key is None:
             return None, 'snapshot contains no shows table'
         schema = shows_key[0]
         entry, err = _plan_table(db, snap, schema, 'shows', where_show_id=show_id)
         if err:
             return None, err
-        if not (entry['inserts'] or entry['updates']):
-            # Show row unchanged — still fine, children may differ.
-            pass
         # Refuse to plan against a show id that exists in neither place.
         snap_has = bool(entry['inserts'] or entry['updates']) or _snapshot_has_show(snap, schema, show_id)
         if not snap_has:
@@ -883,8 +904,18 @@ def _build_plan(db, snap, payload):
     return plan, None
 
 
+def _snapshot_shows_key(scan):
+    """(schema, 'shows') of THIS app's shows table in the dump, or None. The
+    dump holds every schema in the database (a sister app may have its own
+    'shows'), so never take the first one found."""
+    for schema in _live_schemas(None):
+        if (schema, 'shows') in scan:
+            return (schema, 'shows')
+    return None
+
+
 def _snapshot_has_show(snap, schema, show_id):
-    cols, rows = snap.read_table(schema, 'shows')
+    cols, rows = snap.read_table(schema, 'shows', ('id', str(show_id)))
     if not cols or 'id' not in cols:
         return False
     idx = cols.index('id')
@@ -975,13 +1006,19 @@ def _json_error(msg, status=400):
     return jsonify({'success': False, 'error': msg}), status
 
 
+def _json_obj():
+    """The JSON body as a dict, or {} (a list / string body must not 500)."""
+    d = request.get_json(silent=True)
+    return d if isinstance(d, dict) else {}
+
+
 def _snapshot_read_error(snap, e):
     return _json_error(f'Could not read {snap.kind}/{snap.name}: {e}.', 422)
 
 
 def _open_snapshot_or_error():
     if request.method == 'POST':
-        payload = request.get_json(silent=True) or {}
+        payload = _json_obj()
         kind, name = payload.get('kind'), payload.get('name')
     else:
         kind, name = request.args.get('kind'), request.args.get('name')
@@ -1042,6 +1079,11 @@ def _tables_view():
         db.close()
 
 
+# Snapshot-side COPY text a diff may load (a DB-stored file table holds every
+# show's files, hex-encoded at about 2x their size).
+_DIFF_MAX_SNAPSHOT_BYTES = 256 << 20
+
+
 def _diff_view():
     snap, err = _open_snapshot_or_error()
     if err:
@@ -1050,7 +1092,7 @@ def _diff_view():
     table = request.args.get('table') or ''
     if not _SAFE_IDENT_RE.match(schema) or not _SAFE_IDENT_RE.match(table):
         return _json_error('Invalid table.')
-    if _unlisted(table):
+    if _unlisted(table) or schema not in _live_schemas(None):
         # Word for word the answer for a table that isn't in the snapshot.
         return _json_error('Table not found in snapshot.', 404)
     if table in PRIVATE_TABLES:
@@ -1068,6 +1110,11 @@ def _diff_view():
             return _json_error('This table is too large to diff in memory '
                                f'({meta["rows"]:,} snapshot + {live_n:,} live '
                                'rows). Inspect it with SQL tooling instead.')
+        if (meta.get('bytes') or 0) > _DIFF_MAX_SNAPSHOT_BYTES:
+            return _json_error('This table is too large to diff in memory '
+                               f'({meta["bytes"] // (1 << 20):,} MB in the '
+                               'snapshot, mostly stored file data). Inspect it '
+                               'with SQL tooling instead.')
         snap_cols, snap_rows = snap.read_table(schema, table)
         live_cols = _live_columns(db, schema, table)
         if not live_cols:
@@ -1093,7 +1140,7 @@ def _shows_view():
         return err
     try:
         scan = snap.scan()
-        shows_key = next(((s, t) for (s, t) in scan if t == 'shows'), None)
+        shows_key = _snapshot_shows_key(scan)
         if shows_key is None:
             return _json_error('Snapshot contains no shows table.', 404)
         cols, rows = snap.read_table(*shows_key)
@@ -1158,7 +1205,7 @@ def _preview_summary(plan):
 
 
 def _preview_view():
-    payload = request.get_json(silent=True) or {}
+    payload = _json_obj()
     snap, err = _open_snapshot_or_error()
     if err:
         return err
@@ -1178,7 +1225,7 @@ def _preview_view():
 
 
 def _apply_view():
-    payload = request.get_json(silent=True) or {}
+    payload = _json_obj()
     expected_hash = payload.get('hash') or ''
     snap, err = _open_snapshot_or_error()
     if err:
@@ -1214,7 +1261,8 @@ def _apply_view():
         except Exception as e:
             db.rollback()
             _d['app'].logger.exception('snapshot restore failed')
-            return _json_error(f'Restore failed and was rolled back: {e}', 500)
+            return _json_error('Restore failed and was rolled back. See the server '
+                               'log for details.', 500)
         syslog = _d.get('syslog_logger')
         if syslog:
             syslog.info(f'SNAPSHOT_RESTORE mode={plan["mode"]} '

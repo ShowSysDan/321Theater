@@ -37079,7 +37079,6 @@ prism_module.register(
 security_module.register(
     app,
     get_db=get_db,
-    get_current_user=get_current_user,
     login_required=login_required,
     can_access_show=can_access_show,
     module_enabled=module_enabled,
