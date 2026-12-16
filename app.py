@@ -19237,8 +19237,7 @@ def save_ai_settings():
         _hidden = ('ai_system_prompt', 'ai_node_secret')
         before = {k: get_app_setting(k, '') for k in vals if k not in _hidden}
         for key, val in vals.items():
-            db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) '
-                       'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', (key, val))
+            _put_app_setting(db, key, val)
         # No prompt text and never the node secret in the audit row — only
         # that it changed.
         after = {k: v for k, v in vals.items() if k not in _hidden}
@@ -19384,8 +19383,7 @@ def save_smtp_settings():
         if key == 'smtp_pass' and not data.get(key):
             continue        # write-only field: blank keeps the saved password
         if key in data:
-            db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-                       (key, str(data[key])))
+            _put_app_setting(db, key, str(data[key]))
     log_audit(db, 'SETTINGS_CHANGE', 'setting', None,
               after={k: v for k, v in data.items() if 'pass' not in k},
               detail='smtp_settings')
@@ -19400,7 +19398,10 @@ def test_smtp_connection():
     import smtplib
     data = request.get_json(force=True) or {}
     host     = data.get('smtp_host', '')
-    port     = int(data.get('smtp_port') or 587)
+    try:
+        port = int(data.get('smtp_port') or 587)
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'message': 'Invalid SMTP port.'})
     user     = data.get('smtp_user', '')
     password = data.get('smtp_pass', '')
     if not password:
@@ -19418,12 +19419,11 @@ def test_smtp_connection():
     if _is_blocked_host(host):
         return jsonify({'success': False, 'message': 'Invalid SMTP host.'})
     # Validate email addresses to prevent header injection / open relay abuse
-    import re
-    _email_re = re.compile(r'^[^@\s\r\n]+@[^@\s\r\n]+\.[^@\s\r\n]+$')
-    if from_addr and not _email_re.match(from_addr):
+    if from_addr and not _EMAIL_ADDR_RE.match(from_addr):
         return jsonify({'success': False, 'message': 'Invalid from address.'})
-    if to_addr and not _email_re.match(to_addr):
+    if to_addr and not _EMAIL_ADDR_RE.match(to_addr):
         return jsonify({'success': False, 'message': 'Invalid test recipient address.'})
+    server = None
     try:
         if use_tls:
             server = smtplib.SMTP(host, port, timeout=10)
@@ -19448,6 +19448,12 @@ def test_smtp_connection():
     except Exception as e:
         app.logger.warning(f'SMTP test failed: {e}')
         return jsonify({'success': False, 'message': 'SMTP connection failed. Check host, port, and credentials.'})
+    finally:
+        if server is not None:
+            try:
+                server.close()
+            except Exception:
+                pass
 
 
 @app.route('/settings/email-provider', methods=['POST'])
@@ -19458,13 +19464,11 @@ def save_email_provider_settings():
     provider = data.get('email_provider', 'smtp')
     if provider not in ('smtp', 'direct'):
         provider = 'smtp'
-    db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-               ('email_provider', provider))
+    _put_app_setting(db, 'email_provider', provider)
     # Save direct send settings
     for key in ('smtp_from', 'direct_ehlo_hostname', 'direct_display_name'):
         if key in data:
-            db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-                       (key, str(data[key])))
+            _put_app_setting(db, key, str(data[key]))
     log_audit(db, 'SETTINGS_CHANGE', 'setting', None,
               after={'email_provider': provider}, detail='email_provider')
     db.commit(); db.close()
@@ -19804,9 +19808,7 @@ def email_retention_save():
         return jsonify({'error': 'Pick one of the listed periods.'}), 400
     db = get_db()
     old = get_app_setting('email_body_retention_days', '60')
-    db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) '
-               'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-               ('email_body_retention_days', str(days)))
+    _put_app_setting(db, 'email_body_retention_days', str(days))
     log_audit(db, 'EMAIL_RETENTION_CHANGED', 'setting', None, detail=f'{old}->{days} days')
     db.commit()
     db.close()
@@ -19935,8 +19937,7 @@ def save_pdf_email_settings():
             'no_labor_alert_days_2')
     for key in keys:
         if key in data:
-            db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-                       (key, str(data[key])))
+            _put_app_setting(db, key, str(data[key]))
     log_audit(db, 'SETTINGS_CHANGE', 'setting', None, after=data, detail='pdf_email_settings')
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE key=pdf_emails by={session.get('username')}")
@@ -20122,8 +20123,7 @@ def save_cluster_settings():
                 continue
         if key == 'cluster_heartbeat_enabled':
             val = '1' if val in ('1', 'true', 'on') else '0'
-        db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-                   (key, val))
+        _put_app_setting(db, key, val)
     log_audit(db, 'SETTINGS_CHANGE', 'setting', None, after=data, detail='cluster_settings')
     db.commit(); db.close()
     db_adapter.clear_settings_cache()
@@ -20136,25 +20136,6 @@ def save_cluster_settings():
     if get_app_setting('cluster_heartbeat_enabled', '1') in ('1', 'true'):
         start_cluster_heartbeat()
     syslog_logger.info(f"SETTINGS_CHANGE key=cluster by={session.get('username')}")
-    return jsonify({'success': True})
-
-
-@app.route('/settings/contacts/<int:cid>/recipient', methods=['POST'])
-@admin_required
-def toggle_contact_recipient(cid):
-    data = request.get_json(force=True) or {}
-    email_type = data.get('email_type', 'report')
-    val = 1 if data.get('recipient') else 0
-    allowed_cols = {'report': 'report_recipient', 'advance': 'advance_recipient',
-                    'production': 'production_recipient',
-                    'postnotes': 'postnotes_recipient'}
-    col = allowed_cols.get(email_type, 'report_recipient')
-    db = get_db()
-    db.execute(f'UPDATE contacts SET {col}=%s WHERE id=%s', (val, cid))
-    log_audit(db, 'CONTACT_RECIPIENT_TOGGLE', 'contact', cid,
-              detail=f"type={email_type} recipient={'yes' if val else 'no'}")
-    db.commit(); db.close()
-    syslog_logger.info(f"CONTACT_RECIPIENT_TOGGLE id={cid} type={email_type} recipient={'yes' if val else 'no'} by={session.get('username')}")
     return jsonify({'success': True})
 
 
@@ -20369,6 +20350,22 @@ def delete_position_category(cid):
     return jsonify({'success': True})
 
 
+def _job_override_rate(raw):
+    """(rate | None, error | None) for a job position's override_rate: blank
+    = no override; anything else must be a finite number."""
+    if raw in (None, ''):
+        return None, None
+    if isinstance(raw, bool):
+        return None, 'Invalid override rate.'
+    try:
+        rate = float(raw)
+    except (TypeError, ValueError):
+        return None, 'Invalid override rate.'
+    if not math.isfinite(rate):
+        return None, 'Invalid override rate.'
+    return rate, None
+
+
 @app.route('/settings/job-positions/add', methods=['POST'])
 @scheduler_required
 def add_job_position():
@@ -20379,10 +20376,11 @@ def add_job_position():
     category_id = data.get('category_id') or None
     venue = (data.get('venue') or '').strip() or None
     is_training = 1 if data.get('is_training') else 0
+    override_rate, rate_err = _job_override_rate(data.get('override_rate'))
+    if rate_err:
+        return jsonify({'success': False, 'error': rate_err}), 400
     db = get_db()
     max_order = db.execute('SELECT MAX(sort_order) FROM job_positions').fetchone()[0] or 0
-    override_rate = data.get('override_rate')
-    override_rate = float(override_rate) if override_rate not in (None, '') else None
     cur = db.execute(
         'INSERT INTO job_positions (category_id, name, venue, override_rate, sort_order, is_training) VALUES (%s, %s, %s, %s, %s, %s) RETURNING id',
         (category_id, name, venue, override_rate, max_order + 10, is_training)
@@ -20405,8 +20403,9 @@ def edit_job_position(pid):
         return jsonify({'success': False, 'error': 'Name is required.'}), 400
     category_id = data.get('category_id') or None
     venue = (data.get('venue') or '').strip() or None
-    override_rate = data.get('override_rate')
-    override_rate = float(override_rate) if override_rate not in (None, '') else None
+    override_rate, rate_err = _job_override_rate(data.get('override_rate'))
+    if rate_err:
+        return jsonify({'success': False, 'error': rate_err}), 400
     is_training = 1 if data.get('is_training') else 0
     db = get_db()
     before = _snapshot_row(db, 'job_positions', pid)
@@ -20437,19 +20436,6 @@ def delete_job_position(pid):
     return jsonify({'success': True})
 
 
-@app.route('/settings/job-positions/reorder', methods=['POST'])
-@scheduler_required
-def reorder_job_positions():
-    data = request.get_json(force=True) or {}
-    position_ids = data.get('position_ids', [])
-    db = get_db()
-    for i, pid in enumerate(position_ids):
-        db.execute('UPDATE job_positions SET sort_order=%s WHERE id=%s', (i * 10, pid))
-    db.commit()
-    db.close()
-    return jsonify({'success': True})
-
-
 # ─── Labor Requests (per show) ────────────────────────────────────────────────
 
 @app.route('/shows/<int:show_id>/labor-requests', methods=['GET'])
@@ -20477,10 +20463,9 @@ def save_show_labor_notes(show_id):
     """Save show-level notes that travel with every labor request — used by
     requesters and schedulers to share split-shift instructions, task lists,
     and other nuance across the staffing flow."""
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_restricted') or session.get('is_readonly'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    r = _show_write_refusal(show_id)
+    if r:
+        return r
     data = request.get_json(force=True) or {}
     notes = (data.get('labor_notes') or '').strip()
     db = get_db()
@@ -20497,19 +20482,29 @@ def save_show_labor_notes(show_id):
 # day-specific notes — both surface on the Labor Overview, the Labor Scheduler,
 # and the show's staffing tab.
 
-def _get_show_labor_days(db, show_id):
-    """Per-day labor info for a show as {iso_date: {cover_pm, day_notes}}."""
-    rows = db.execute(
-        'SELECT work_date, cover_pm, day_notes FROM show_labor_days '
-        'WHERE show_id=%s', (show_id,)).fetchall()
+def _get_show_labor_days_many(db, show_ids):
+    """Per-day labor info for many shows as
+    {show_id: {iso_date: {cover_pm, day_notes}}} (shows with no rows absent)."""
+    ids = [int(x) for x in show_ids]
     out = {}
+    if not ids:
+        return out
+    rows = db.execute(
+        'SELECT show_id, work_date, cover_pm, day_notes FROM show_labor_days '
+        'WHERE show_id = ANY(%s)', (ids,)).fetchall()
     for r in rows:
         dv = _as_date(r['work_date'])
         if not dv:
             continue
-        out[dv.isoformat()] = {'cover_pm': r['cover_pm'] or '',
-                               'day_notes': r['day_notes'] or ''}
+        out.setdefault(r['show_id'], {})[dv.isoformat()] = {
+            'cover_pm': r['cover_pm'] or '',
+            'day_notes': r['day_notes'] or ''}
     return out
+
+
+def _get_show_labor_days(db, show_id):
+    """Per-day labor info for a show as {iso_date: {cover_pm, day_notes}}."""
+    return _get_show_labor_days_many(db, [show_id]).get(int(show_id), {})
 
 
 # ─── PM contact cards (3.35.0) ───────────────────────────────────────────────
@@ -20627,15 +20622,6 @@ def _pm_contacts_for_show(db, show_id, dates=None):
             or {'show_pm': None, 'days': {}})
 
 
-def _pm_contact_for_day(db, show_id, day):
-    """The PM card on duty for one show on one day (cover PM, else show PM)."""
-    dv = _as_date(day)
-    if not dv:
-        return _pm_contacts_for_show(db, show_id)['show_pm']
-    iso = dv.isoformat()
-    return _pm_contacts_for_show(db, show_id, [iso])['days'].get(iso)
-
-
 @app.route('/shows/<int:show_id>/labor-days', methods=['GET'])
 @login_required
 def get_show_labor_days(show_id):
@@ -20658,10 +20644,9 @@ def save_show_labor_day(show_id):
     deleted (no cruft rows). The show row is locked first, so two editors
     saving the same day (the Labor tab's PM vs notes, the schedule's Day PM
     bar) can't put back each other's stale column."""
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_restricted') or session.get('is_readonly'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    r = _show_write_refusal(show_id)
+    if r:
+        return r
     data = request.get_json(force=True, silent=True)
     if not isinstance(data, dict) or any(
             k in data and data[k] is not None and not isinstance(data[k], str)
@@ -20750,24 +20735,10 @@ def api_production_managers():
                                   'email': c['email'] or ''} for nm, c in zip(names, pool)]})
 
 
-@app.route('/shows/<int:show_id>/labor-requests', methods=['POST'])
-@login_required
-def add_labor_request(show_id):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
-    data = request.get_json(force=True, silent=True)
-    if not isinstance(data, dict):
-        return jsonify({'success': False, 'error': 'Invalid request.'}), 400
-    times, err = _labor_times(data, require_all=True)
-    if err:
-        return jsonify({'success': False, 'error': err}), 400
-    try:
-        work_date = _labor_work_date(data.get('work_date'))
-    except ValueError:
-        return jsonify({'success': False, 'error': 'Invalid work date.'}), 400
-    db = get_db()
+def _insert_labor_request(db, show_id, data, times, work_date, notes=''):
+    """Append one labor request to a show (sort_order after the last one) and
+    return its id — shared by the show page and the Labor Scheduler. `times`
+    and `work_date` are already validated (_labor_times / _labor_work_date)."""
     max_order = db.execute(
         'SELECT MAX(sort_order) FROM labor_requests WHERE show_id=%s', (show_id,)
     ).fetchone()[0] or 0
@@ -20783,9 +20754,30 @@ def add_labor_request(show_id):
           times['break_start'], times['break_end'],
           times['break2_start'], times['break2_end'],
           data.get('requested_name', ''),
-          (data.get('notes') or '').strip(),
+          notes,
           max_order + 10))
-    rid = cur.fetchone()['id']
+    return cur.fetchone()['id']
+
+
+@app.route('/shows/<int:show_id>/labor-requests', methods=['POST'])
+@login_required
+def add_labor_request(show_id):
+    r = _show_write_refusal(show_id)
+    if r:
+        return r
+    data = request.get_json(force=True, silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'success': False, 'error': 'Invalid request.'}), 400
+    times, err = _labor_times(data, require_all=True)
+    if err:
+        return jsonify({'success': False, 'error': err}), 400
+    try:
+        work_date = _labor_work_date(data.get('work_date'))
+    except ValueError:
+        return jsonify({'success': False, 'error': 'Invalid work date.'}), 400
+    db = get_db()
+    rid = _insert_labor_request(db, show_id, data, times, work_date,
+                                notes=(data.get('notes') or '').strip())
     log_audit(db, 'LABOR_REQUEST_ADD', 'labor_request', rid, show_id=show_id,
               detail=data.get('requested_name', '') or f'position_id={data.get("position_id")}')
     db.commit()
@@ -20797,10 +20789,9 @@ def add_labor_request(show_id):
 @app.route('/shows/<int:show_id>/labor-requests/<int:rid>', methods=['PUT'])
 @login_required
 def update_labor_request(show_id, rid):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    r = _show_write_refusal(show_id)
+    if r:
+        return r
     data = request.get_json(force=True, silent=True)
     if not isinstance(data, dict):
         return jsonify({'success': False, 'error': 'Invalid request.'}), 400
@@ -20844,10 +20835,9 @@ def update_labor_request(show_id, rid):
 @app.route('/shows/<int:show_id>/labor-requests/<int:rid>', methods=['DELETE'])
 @login_required
 def delete_labor_request(show_id, rid):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    r = _show_write_refusal(show_id)
+    if r:
+        return r
     db = get_db()
     db.execute('DELETE FROM labor_requests WHERE id=%s AND show_id=%s', (rid, show_id))
     log_audit(db, 'LABOR_REQUEST_DELETE', 'labor_request', rid, show_id=show_id)
@@ -20871,10 +20861,9 @@ def reorder_labor_requests(show_id):
     the server has, never what a stale tab had. The ids must be exactly the
     day's rows ('' = Unscheduled): a row someone else added, removed or
     re-dated → 409, and the page reloads instead of half-applying."""
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    r = _show_write_refusal(show_id)
+    if r:
+        return r
     data = request.get_json(force=True, silent=True)
     ids = data.get('request_ids') if isinstance(data, dict) else None
     if (not isinstance(ids, list) or len(ids) > _LABOR_REORDER_MAX
@@ -21299,10 +21288,9 @@ def _calc_hours(in_time, out_time, break_start=None, break_end=None,
     if not in_time or not out_time:
         return 0.0
     try:
-        from datetime import datetime as _dt
         fmt = '%H:%M'
-        t_in  = _dt.strptime(in_time[:5],  fmt)
-        t_out = _dt.strptime(out_time[:5], fmt)
+        t_in  = datetime.strptime(in_time[:5],  fmt)
+        t_out = datetime.strptime(out_time[:5], fmt)
         if t_out <= t_in:
             t_out = t_out.replace(day=t_out.day + 1)
         hours = (t_out - t_in).total_seconds() / 3600
@@ -21313,8 +21301,8 @@ def _calc_hours(in_time, out_time, break_start=None, break_end=None,
             bs = _normalize_perf_time(bs_raw)
             be = _normalize_perf_time(be_raw)
             if bs and be:
-                t_bs = _dt.strptime(bs[:5], fmt)
-                t_be = _dt.strptime(be[:5], fmt)
+                t_bs = datetime.strptime(bs[:5], fmt)
+                t_be = datetime.strptime(be[:5], fmt)
                 if t_be > t_bs:
                     hours -= (t_be - t_bs).total_seconds() / 3600
         return max(0.0, hours)
@@ -21360,10 +21348,9 @@ def get_show_billable_items(show_id):
 @login_required
 def set_show_billable_items(show_id):
     """Replace the show's billable item selection with the provided ids."""
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    r = _show_write_refusal(show_id)
+    if r:
+        return r
     data = request.get_json(force=True) or {}
     raw_ids = data.get('billable_item_ids') or []
     ids = []
@@ -21817,6 +21804,44 @@ def _pull_and_mark_settled(db, show_id, user_id):
     return added, refreshed, newly
 
 
+def _settle_or_pull(show_id, kind):
+    """Settle Now ('settle') / Re-sync from Schedule ('pull'): the shared
+    body of both routes. They differ only in the audit row (settle writes one
+    only when the show became settled now; pull always), the syslog line and
+    settle's `already_settled` key."""
+    r = _show_write_refusal(show_id)
+    if r:
+        return r
+    db = get_db()
+    res = _pull_and_mark_settled(db, show_id, session['user_id'])
+    if res is None:
+        db.close()
+        return jsonify({'success': False, 'error': 'Show not found.'}), 404
+    added, refreshed, newly = res
+    if kind == 'settle':
+        if newly:
+            log_audit(db, 'POST_SHOW_LABOR_SETTLE', 'show', show_id, show_id=show_id,
+                      detail=f'added={added}')
+    else:
+        log_audit(db, 'POST_SHOW_LABOR_PULL', 'show', show_id, show_id=show_id,
+                  detail=f'added={added}; refreshed={refreshed}' + ('; settled' if newly else ''))
+    db.commit()
+    rows = _post_show_labor_rows(db, show_id)
+    settlement = _post_show_settlement(db, show_id)
+    db.close()
+    out = {'success': True, 'added': added, 'refreshed': refreshed}
+    if kind == 'settle':
+        syslog_logger.info(
+            f"POST_SHOW_LABOR_SETTLE show_id={show_id} added={added} "
+            f"{'first' if newly else 'already_settled'} by={session.get('username')}")
+        out['already_settled'] = not newly
+    else:
+        syslog_logger.info(f"POST_SHOW_LABOR_PULL show_id={show_id} added={added} refreshed={refreshed} by={session.get('username')}")
+    out['settlement'] = settlement
+    out['rows'] = rows
+    return jsonify(out)
+
+
 @app.route('/shows/<int:show_id>/post-show-labor/settle', methods=['POST'])
 @login_required
 def settle_post_show_labor(show_id):
@@ -21824,29 +21849,7 @@ def settle_post_show_labor(show_id):
     and times as the labor schedule has them right now — into the settlement
     as the starting point for actuals, and mark the show settled. After that
     the button is Re-sync from Schedule (newly scheduled lines only)."""
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_restricted') or session.get('is_readonly'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
-    db = get_db()
-    res = _pull_and_mark_settled(db, show_id, session['user_id'])
-    if res is None:
-        db.close()
-        return jsonify({'success': False, 'error': 'Show not found.'}), 404
-    added, refreshed, newly = res
-    if newly:
-        log_audit(db, 'POST_SHOW_LABOR_SETTLE', 'show', show_id, show_id=show_id,
-                  detail=f'added={added}')
-    db.commit()
-    rows = _post_show_labor_rows(db, show_id)
-    settlement = _post_show_settlement(db, show_id)
-    db.close()
-    syslog_logger.info(
-        f"POST_SHOW_LABOR_SETTLE show_id={show_id} added={added} "
-        f"{'first' if newly else 'already_settled'} by={session.get('username')}")
-    return jsonify({'success': True, 'added': added, 'refreshed': refreshed,
-                    'already_settled': not newly, 'settlement': settlement,
-                    'rows': rows})
+    return _settle_or_pull(show_id, 'settle')
 
 
 @app.route('/shows/<int:show_id>/post-show-labor/pull', methods=['POST'])
@@ -21857,25 +21860,7 @@ def pull_post_show_labor(show_id):
     source_request_id) — never clobbers the PM's edits or PM-added lines, and
     never touches the labor scheduler. An explicit pull, so it also settles a
     show that wasn't yet (same as Settle Now)."""
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_restricted') or session.get('is_readonly'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
-    db = get_db()
-    res = _pull_and_mark_settled(db, show_id, session['user_id'])
-    if res is None:
-        db.close()
-        return jsonify({'success': False, 'error': 'Show not found.'}), 404
-    added, refreshed, newly = res
-    log_audit(db, 'POST_SHOW_LABOR_PULL', 'show', show_id, show_id=show_id,
-              detail=f'added={added}; refreshed={refreshed}' + ('; settled' if newly else ''))
-    db.commit()
-    rows = _post_show_labor_rows(db, show_id)
-    settlement = _post_show_settlement(db, show_id)
-    db.close()
-    syslog_logger.info(f"POST_SHOW_LABOR_PULL show_id={show_id} added={added} refreshed={refreshed} by={session.get('username')}")
-    return jsonify({'success': True, 'added': added, 'refreshed': refreshed,
-                    'settlement': settlement, 'rows': rows})
+    return _settle_or_pull(show_id, 'pull')
 
 
 @app.route('/shows/<int:show_id>/post-show-labor/hide-billable', methods=['POST'])
@@ -21884,10 +21869,9 @@ def set_post_show_hide_billable(show_id):
     """Toggle whether per-crew billable charges are folded into the hourly rate
     (hidden math) instead of shown as separate lines on the Final Invoice.
     Per-show, stored in post_show_notes; defaults off."""
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_restricted') or session.get('is_readonly'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    r = _show_write_refusal(show_id)
+    if r:
+        return r
     data = request.get_json(force=True) or {}
     val = '1' if data.get('hide') else '0'
     db = get_db()
@@ -21914,11 +21898,19 @@ def add_post_show_labor(show_id):
         weeks before load-in) — technician + position (so the rate resolves),
         a direct hours figure, and a REQUIRED justification (stored in notes).
         These bill at straight time and never touch the overtime accumulator."""
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_restricted') or session.get('is_readonly'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
-    data = request.get_json(force=True) or {}
+    r = _show_write_refusal(show_id)
+    if r:
+        return r
+    data = _json_obj()
+    # Times must read as HH:MM (or blank) and work_date as a date — free text
+    # stored here billed 0 hours, a bad date was a PG 500.
+    times, err = _labor_times(data, require_all=True)
+    if err:
+        return jsonify({'success': False, 'error': err}), 400
+    try:
+        work_date = _labor_work_date(data.get('work_date'))
+    except ValueError:
+        return jsonify({'success': False, 'error': 'Invalid work date.'}), 400
     db = get_db()
     position_id = data.get('position_id') or None
     if position_id:
@@ -21964,13 +21956,10 @@ def add_post_show_labor(show_id):
              pay_rate_snapshot, notes, is_added_hours, manual_hours,
              crew_member_id, sort_order)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
-    """, (show_id, position_id, data.get('work_date') or None,
-          _normalize_perf_time(data.get('in_time', '')),
-          _normalize_perf_time(data.get('out_time', '')),
-          _normalize_perf_time(data.get('break_start', '')),
-          _normalize_perf_time(data.get('break_end', '')),
-          _normalize_perf_time(data.get('break2_start', '')),
-          _normalize_perf_time(data.get('break2_end', '')),
+    """, (show_id, position_id, work_date,
+          times['in_time'], times['out_time'],
+          times['break_start'], times['break_end'],
+          times['break2_start'], times['break2_end'],
           rate, notes, is_added, manual_hours, crew_member_id, order))
     pid = cur.fetchone()['id']
     log_audit(db, 'POST_SHOW_LABOR_ADD', 'post_show_labor', pid, show_id=show_id,
@@ -21991,11 +21980,24 @@ def add_post_show_labor(show_id):
 @app.route('/shows/<int:show_id>/post-show-labor/<int:pid>', methods=['PUT'])
 @login_required
 def update_post_show_labor(show_id, pid):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_restricted') or session.get('is_readonly'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
-    data = request.get_json(force=True) or {}
+    r = _show_write_refusal(show_id)
+    if r:
+        return r
+    data = _json_obj()
+    # Validate before anything is read: HH:MM times, an ISO work_date.
+    psl_times = {}
+    for f in _PSL_TIME_FIELDS:
+        if f in data:
+            v = _labor_time(data.get(f))
+            if v is None:
+                return jsonify({'success': False,
+                                'error': f'"{_LABOR_TIME_LABELS[f]}" is not a time — use HH:MM (24-hour).'}), 400
+            psl_times[f] = v
+    if 'work_date' in data:
+        try:
+            psl_work_date = _labor_work_date(data.get('work_date'))
+        except ValueError:
+            return jsonify({'success': False, 'error': 'Invalid work date.'}), 400
     db = get_db()
     existing = db.execute(
         'SELECT id, is_added_hours, position_id, crew_member_id '
@@ -22027,11 +22029,10 @@ def update_post_show_labor(show_id, pid):
         except (TypeError, ValueError):
             mh = None
         updates.append('manual_hours=%s'); params.append(mh)
-    for f in _PSL_TIME_FIELDS:
-        if f in data:
-            updates.append(f'{f}=%s'); params.append(_normalize_perf_time(data.get(f, '')))
+    for f, v in psl_times.items():
+        updates.append(f'{f}=%s'); params.append(v)
     if 'work_date' in data:
-        updates.append('work_date=%s'); params.append(data.get('work_date') or None)
+        updates.append('work_date=%s'); params.append(psl_work_date)
     if 'notes' in data:
         updates.append('notes=%s'); params.append((data.get('notes') or '').strip())
     if 'pay_rate_snapshot' in data:
@@ -22066,10 +22067,9 @@ def update_post_show_labor(show_id, pid):
 @app.route('/shows/<int:show_id>/post-show-labor/<int:pid>', methods=['DELETE'])
 @login_required
 def delete_post_show_labor(show_id, pid):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_restricted') or session.get('is_readonly'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    r = _show_write_refusal(show_id)
+    if r:
+        return r
     db = get_db()
     db.execute('DELETE FROM post_show_labor WHERE id=%s AND show_id=%s', (pid, show_id))
     log_audit(db, 'POST_SHOW_LABOR_DELETE', 'post_show_labor', pid, show_id=show_id)
@@ -22162,7 +22162,6 @@ def _labor_active_day(db, now):
     yesterday runs past midnight and hasn't ended yet (out ≤ in = overnight,
     same rule as _calc_hours) — then yesterday, until that last shift is over.
     `now` is the Python local clock, the same clock date.today() uses."""
-    from datetime import timedelta
     today = now.date()
     yesterday = today - timedelta(days=1)
     rows = db.execute("""
@@ -22194,7 +22193,6 @@ def labor_overview():
     """Read-only week-at-a-time view of every scheduled labor line — both
     show labor and overhead/project crew. Anyone logged in can view; nothing
     here is editable."""
-    from datetime import date, datetime, timedelta
 
     # Two views:
     #   ?start=<date> → the Monday–Sunday week holding that date (Jump to).
@@ -22531,20 +22529,9 @@ def api_labor_scheduler_list():
 
     # ── Per-day labor info (covering PM + day notes) per show ────────────────
     if shows:
-        ph = ','.join(['%s'] * len(shows))
-        sld_rows = db.execute(
-            f'SELECT show_id, work_date, cover_pm, day_notes '
-            f'FROM show_labor_days WHERE show_id IN ({ph})',
-            list(shows.keys())).fetchall()
-        for s in shows.values():
-            s['labor_days'] = {}
-        for r in sld_rows:
-            dv = _as_date(r['work_date'])
-            if dv and r['show_id'] in shows:
-                shows[r['show_id']]['labor_days'][dv.isoformat()] = {
-                    'cover_pm': r['cover_pm'] or '',
-                    'day_notes': r['day_notes'] or '',
-                }
+        sld = _get_show_labor_days_many(db, list(shows.keys()))
+        for sid, s in shows.items():
+            s['labor_days'] = sld.get(sid, {})
 
     # ── Overhead & Project Crew labor (not tied to any show) ─────────────────
     # Pulled in here so the labor scheduler sees a single unified to-do list.
@@ -22602,6 +22589,20 @@ def api_labor_scheduler_list():
     })
 
 
+def _strict_int_or_none(v):
+    """An optional integer id from a JSON body: falsy → None, else int(v).
+    Raises ValueError (never TypeError) for anything that isn't a number, so
+    a route can answer its own 400 instead of a 500."""
+    if not v:
+        return None
+    if isinstance(v, bool):
+        raise ValueError('not an id')
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        raise ValueError('not an id')
+
+
 @app.route('/api/labor-scheduler/<int:rid>', methods=['PUT'])
 @scheduler_required
 def api_labor_scheduler_update(rid):
@@ -22632,8 +22633,11 @@ def api_labor_scheduler_update(rid):
     params = []
     detail_parts = []
     if 'position_id' in data:
-        pid = data.get('position_id')
-        pid = int(pid) if pid else None
+        try:
+            pid = _strict_int_or_none(data.get('position_id'))
+        except ValueError:
+            db.close()
+            return jsonify({'success': False, 'error': 'Invalid position.'}), 400
         updates.append('position_id=%s')
         params.append(pid)
         detail_parts.append(f"position_id={pid}")
@@ -22646,8 +22650,11 @@ def api_labor_scheduler_update(rid):
         params.append(1 if data.get('is_training_shift') else 0)
         detail_parts.append(f"is_training_shift={1 if data.get('is_training_shift') else 0}")
     if 'scheduled_crew_member_id' in data:
-        cmid = data.get('scheduled_crew_member_id')
-        cmid = int(cmid) if cmid else None
+        try:
+            cmid = _strict_int_or_none(data.get('scheduled_crew_member_id'))
+        except ValueError:
+            db.close()
+            return jsonify({'success': False, 'error': 'Invalid technician.'}), 400
         refusal = _archived_crew_refusal(db, cmid, row['scheduled_crew_member_id'])
         if refusal:
             db.close()
@@ -22758,22 +22765,7 @@ def api_labor_scheduler_add():
     except ValueError:
         return jsonify({'success': False, 'error': 'Invalid work date.'}), 400
     db = get_db()
-    max_order = db.execute(
-        'SELECT MAX(sort_order) FROM labor_requests WHERE show_id=%s', (show_id,)
-    ).fetchone()[0] or 0
-    cur = db.execute("""
-        INSERT INTO labor_requests (show_id, position_id, work_date, in_time, out_time,
-                                    break_start, break_end, break2_start, break2_end,
-                                    requested_name, sort_order)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
-    """, (show_id,
-          data.get('position_id') or None,
-          work_date,
-          times['in_time'], times['out_time'],
-          times['break_start'], times['break_end'],
-          times['break2_start'], times['break2_end'],
-          data.get('requested_name', ''), max_order + 10))
-    rid = cur.fetchone()['id']
+    rid = _insert_labor_request(db, show_id, data, times, work_date)
     log_audit(db, 'LABOR_REQUEST_ADD', 'labor_request', rid, show_id=show_id, detail='via scheduler')
     db.commit()
     row = db.execute("""
@@ -22807,7 +22799,10 @@ def api_labor_scheduler_create_show():
         return jsonify({'success': False, 'error': 'Show name is required.'}), 400
     if len(name) > 200:
         return jsonify({'success': False, 'error': 'Show name is too long.'}), 400
-    show_date = (data.get('show_date') or '').strip() or None
+    try:
+        show_date = _labor_work_date(data.get('show_date'))   # ISO date or None
+    except ValueError:
+        return jsonify({'success': False, 'error': 'Invalid show date.'}), 400
     show_time = _normalize_perf_time(data.get('show_time', ''))
     venue     = (data.get('venue') or '').strip() or "Judson's Live"
     if len(venue) > 120:
@@ -22915,12 +22910,7 @@ def _overhead_write_check():
 
 def _parse_iso_date(s):
     """Parse 'YYYY-MM-DD' (or empty) → datetime.date or None. Never raises."""
-    if not s:
-        return None
-    try:
-        return datetime.strptime(str(s)[:10], '%Y-%m-%d').date()
-    except Exception:
-        return None
+    return _as_date(s) if s else None
 
 
 # ── Shared overhead helpers ──────────────────────────────────────────────────
@@ -23223,6 +23213,25 @@ def _project_payload(data):
     }
 
 
+def _insert_overhead_project(db, payload):
+    """INSERT one overhead_projects row from a _project_payload() dict (last in
+    sort order, created by this session's user); returns the new id."""
+    cur = db.execute("""
+        INSERT INTO overhead_projects
+            (name, description, client_name, billing_code,
+             contact_name, contact_email, contact_phone, project_notes, color,
+             archived, sort_order, created_by)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
+    """, (
+        payload['name'], payload['description'], payload['client_name'],
+        payload['billing_code'], payload['contact_name'], payload['contact_email'],
+        payload['contact_phone'], payload['project_notes'], payload['color'],
+        payload['archived'], _max_sort_order(db, 'overhead_projects'),
+        session.get('user_id'),
+    ))
+    return cur.fetchone()['id']
+
+
 def _find_or_create_project(db, name, *, defaults=None):
     """Look up a project by name (case-insensitive). If missing, create it with
     optional default contact / notes. Returns the project id."""
@@ -23235,27 +23244,8 @@ def _find_or_create_project(db, name, *, defaults=None):
     ).fetchone()
     if row:
         return row['id']
-    d = defaults or {}
-    cur = db.execute("""
-        INSERT INTO overhead_projects
-            (name, description, client_name, billing_code,
-             contact_name, contact_email, contact_phone, project_notes, color,
-             archived, sort_order, created_by)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,0,%s,%s) RETURNING id
-    """, (
-        name,
-        (d.get('description') or '').strip(),
-        (d.get('client_name') or '').strip(),
-        (d.get('billing_code') or '').strip(),
-        (d.get('contact_name') or '').strip(),
-        (d.get('contact_email') or '').strip(),
-        (d.get('contact_phone') or '').strip(),
-        d.get('project_notes') or '',
-        (d.get('color') or '').strip(),
-        _max_sort_order(db, 'overhead_projects'),
-        session.get('user_id'),
-    ))
-    pid = cur.fetchone()['id']
+    pid = _insert_overhead_project(
+        db, _project_payload({**(defaults or {}), 'name': name, 'archived': 0}))
     log_audit(db, 'OVERHEAD_PROJECT_ADD', 'overhead_project', pid,
               detail=f'auto-created via group: {name}')
     _overhead_log('OVERHEAD_PROJECT_ADD', id=pid, name=name, source='auto')
@@ -23278,20 +23268,7 @@ def api_overhead_projects_add():
     if existing:
         db.close()
         return jsonify({'success': False, 'error': 'A project with that name already exists.'}), 409
-    cur = db.execute("""
-        INSERT INTO overhead_projects
-            (name, description, client_name, billing_code,
-             contact_name, contact_email, contact_phone, project_notes, color,
-             archived, sort_order, created_by)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
-    """, (
-        payload['name'], payload['description'], payload['client_name'],
-        payload['billing_code'], payload['contact_name'], payload['contact_email'],
-        payload['contact_phone'], payload['project_notes'], payload['color'],
-        payload['archived'], _max_sort_order(db, 'overhead_projects'),
-        session.get('user_id'),
-    ))
-    pid = cur.fetchone()['id']
+    pid = _insert_overhead_project(db, payload)
     log_audit(db, 'OVERHEAD_PROJECT_ADD', 'overhead_project', pid, detail=payload['name'])
     db.commit()
     row = db.execute('SELECT * FROM overhead_projects WHERE id=%s', (pid,)).fetchone()
@@ -23751,8 +23728,11 @@ def api_overhead_request_update(rid):
 
     updates, params, detail_parts = [], [], []
     if 'position_id' in data:
-        pid = data.get('position_id')
-        pid = int(pid) if pid else None
+        try:
+            pid = _strict_int_or_none(data.get('position_id'))
+        except ValueError:
+            db.close()
+            return jsonify({'success': False, 'error': 'Invalid position.'}), 400
         updates.append('position_id=%s'); params.append(pid)
         detail_parts.append(f'pos={pid}')
     for f in ('in_time', 'out_time',
@@ -23776,8 +23756,11 @@ def api_overhead_request_update(rid):
         updates.append('is_training_shift=%s'); params.append(1 if data.get('is_training_shift') else 0)
         detail_parts.append(f"training_shift={1 if data.get('is_training_shift') else 0}")
     if 'scheduled_crew_member_id' in data:
-        cmid = data.get('scheduled_crew_member_id')
-        cmid = int(cmid) if cmid else None
+        try:
+            cmid = _strict_int_or_none(data.get('scheduled_crew_member_id'))
+        except ValueError:
+            db.close()
+            return jsonify({'success': False, 'error': 'Invalid technician.'}), 400
         refusal = _archived_crew_refusal(db, cmid, row['scheduled_crew_member_id'])
         if refusal:
             db.close()
@@ -23939,7 +23922,26 @@ def _prune_template_requests(db, tid, *, today=None):
 
 def _template_payload_from_request(data):
     """Normalize an inbound payload into the column tuple/values we INSERT/UPDATE.
-    Returns (col_assignments_dict)."""
+    Returns (col_assignments_dict). Raises ValueError(<message for a 400>)
+    for an id, quantity or date that can't be read."""
+    try:
+        position_id = _strict_int_or_none(data.get('position_id'))
+    except ValueError:
+        raise ValueError('Invalid position.')
+    try:
+        quantity = max(1, _strict_int_or_none(data.get('quantity')) or 1)
+    except ValueError:
+        raise ValueError('Invalid quantity.')
+    dates = {}
+    for key, label in (('start_date', 'start'), ('end_date', 'end')):
+        raw = data.get(key)
+        if raw:
+            dv = _parse_iso_date(raw)
+            if dv is None:
+                raise ValueError(f'Invalid {label} date.')
+            dates[key] = dv.isoformat()
+        else:
+            dates[key] = None
     days = data.get('days_of_week')
     if isinstance(days, list):
         # Same validation as _parse_dow_csv: keep only 0..6
@@ -23948,11 +23950,11 @@ def _template_payload_from_request(data):
         days_csv = ','.join(str(n) for n in sorted(_parse_dow_csv(data.get('days_of_week') or '')))
     return {
         'name':                   (data.get('name') or '').strip(),
-        'position_id':            (int(data['position_id']) if data.get('position_id') else None),
-        'quantity':               max(1, int(data.get('quantity') or 1)),
+        'position_id':            position_id,
+        'quantity':               quantity,
         'days_of_week':           days_csv,
-        'start_date':             (_parse_iso_date(data.get('start_date')).isoformat() if data.get('start_date') else None),
-        'end_date':               (_parse_iso_date(data.get('end_date')).isoformat() if data.get('end_date') else None),
+        'start_date':             dates['start_date'],
+        'end_date':               dates['end_date'],
         'in_time':                _normalize_perf_time((data.get('in_time') or '').strip()),
         'out_time':               _normalize_perf_time((data.get('out_time') or '').strip()),
         'break_start':            _normalize_perf_time((data.get('break_start') or '').strip()),
@@ -23974,7 +23976,10 @@ def api_overhead_templates_add():
     block = _overhead_write_check()
     if block: return block
     data = request.get_json(force=True) or {}
-    payload = _template_payload_from_request(data)
+    try:
+        payload = _template_payload_from_request(data)
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
     if not payload['name']:
         return jsonify({'success': False, 'error': 'Template name is required.'}), 400
     db = get_db()
@@ -24001,7 +24006,10 @@ def api_overhead_templates_update(tid):
     block = _overhead_write_check()
     if block: return block
     data = request.get_json(force=True) or {}
-    payload = _template_payload_from_request(data)
+    try:
+        payload = _template_payload_from_request(data)
+    except ValueError as e:
+        return jsonify({'success': False, 'error': str(e)}), 400
     if not payload['name']:
         return jsonify({'success': False, 'error': 'Template name is required.'}), 400
     db = get_db()
