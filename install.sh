@@ -13,16 +13,8 @@ ENV_FILE="${APP_DIR}/.env"
 # Read app_port from app_settings in PostgreSQL (falls back to 5400 if the DB
 # isn't reachable yet or the setting is absent)
 _read_port() {
-    (cd "${APP_DIR}" && "${VENV}/bin/python" -c "
-import db_adapter
-try:
-    db = db_adapter.connect()
-    r = db.execute(\"SELECT value FROM app_settings WHERE key='app_port'\").fetchone()
-    db.close()
-    print(r['value'] if r and r['value'] else '5400')
-except Exception:
-    print('5400')
-" 2>/dev/null) || echo "5400"
+    (cd "${APP_DIR}" && "${VENV}/bin/python" -c \
+        'import db_adapter; print(db_adapter.read_app_port())' 2>/dev/null) || echo "5400"
 }
 PORT=5400  # will be updated after DB is ready
 

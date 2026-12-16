@@ -247,6 +247,18 @@ class UplinkDown(Exception):
     dropped connection, a garbled body) stays generic, as before."""
 
 
+def _authed(method, url, path, read_timeout=INTERNAL_TIMEOUT, **kw):
+    """The ONE authenticated call to a 321T server: a _tunnel() session (no
+    env proxy / netrc), the X-Gateway-Secret header, (connect, read)
+    timeouts and never a redirect. The caller picks `url` (the primary only)
+    and keeps its own exception handling."""
+    with _tunnel() as s:
+        return s.request(method, url + path,
+                         headers={'X-Gateway-Secret': GATE_SHARED_SECRET},
+                         timeout=(CONNECT_TIMEOUT, read_timeout),
+                         allow_redirects=False, **kw)
+
+
 def _call_internal(path, payload):
     """POST a visitor's request to the ONE current app instance. Returns the
     parsed JSON dict, or None when that instance answered but not usefully
@@ -259,11 +271,7 @@ def _call_internal(path, payload):
     while url and url not in tried:
         tried.add(url)
         try:
-            with _tunnel() as s:
-                r = s.post(url + path, json=payload,
-                           headers={'X-Gateway-Secret': GATE_SHARED_SECRET},
-                           timeout=(CONNECT_TIMEOUT, INTERNAL_TIMEOUT),
-                           allow_redirects=False)
+            r = _authed('POST', url, path, json=payload)
         except Exception as e:
             _forget_upstream()
             if _never_delivered(e):
@@ -356,11 +364,8 @@ def _probe_uplink():
         if url is None:
             return False, 'no-primary ' + summary
     try:
-        with _tunnel() as s:
-            r = s.get(url + '/internal/gateway/health',
-                      headers={'X-Gateway-Secret': GATE_SHARED_SECRET},
-                      timeout=(CONNECT_TIMEOUT, UPLINK_READ_TIMEOUT),
-                      allow_redirects=False)
+        r = _authed('GET', url, '/internal/gateway/health',
+                    read_timeout=UPLINK_READ_TIMEOUT)
     except Exception as e:
         return False, f'{url}={_failure_label(e)}'
     if r.status_code != 200:
@@ -490,11 +495,8 @@ def _relay_deliver(events):
     if not url:
         return False
     try:
-        with _tunnel() as s:
-            r = s.post(url + '/internal/gateway/log', json={'events': events},
-                       headers={'X-Gateway-Secret': GATE_SHARED_SECRET},
-                       timeout=(CONNECT_TIMEOUT, INTERNAL_TIMEOUT),
-                       allow_redirects=False)
+        r = _authed('POST', url, '/internal/gateway/log',
+                    json={'events': events})
     except Exception as e:
         if _never_delivered(e):
             _forget_upstream()

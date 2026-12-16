@@ -579,6 +579,24 @@ def _connect_or_unavailable(settings, **extra):
         raise DatabaseUnavailable(f'PostgreSQL connection failed: {e}') from e
 
 
+def read_app_port(default=5400):
+    """The port configured in Settings (app_settings 'app_port') as an int,
+    else `default` -- when PG is unconfigured / unreachable, the setting is
+    absent or it isn't a number. Shared by start.sh, install.sh and app.py's
+    __main__; never raises."""
+    try:
+        db = connect()
+        try:
+            r = db.execute(
+                "SELECT value FROM app_settings WHERE key='app_port'"
+            ).fetchone()
+        finally:
+            db.close()
+        return int(str(r['value']).strip()) if r and r['value'] else default
+    except Exception:
+        return default
+
+
 def test_postgres_connection(host, port, dbname, user, password,
                              schema=None, app_schema=None, shared_schema=None):
     """Test a PostgreSQL connection. Returns (True, None) or (False, error_message).
