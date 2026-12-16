@@ -2309,8 +2309,8 @@ in full. Module key `projects`, default OFF.
   `.sched-meta`, and `bindScheduleForm` routes its events away from
   `scheduleSave`. `_schedDayPmToLabor` / `window.schedDayPmExternal` keep the
   two tabs in step.
-- PM resolution is ONLY `_pm_contacts_many` / `_pm_contacts_for_show` /
-  `_pm_contact_for_day` (cover PM for the day, else the advance
+- PM resolution is ONLY `_pm_contacts_many` / `_pm_contacts_for_show`
+  (cover PM for the day, else the advance
   `production_manager`; '' / '-' = none). Names match contacts by
   `_name_key`; in SQL use `init_db.pg_name_key(expr)` (Python's whitespace
   set spelled out — `[[:space:]]` misses NBSP), which `idx_contacts_name_key`
