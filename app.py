@@ -8549,6 +8549,17 @@ _SHOW_TABS = frozenset(('advance', 'schedule', 'staffing', 'security', 'assets',
                         'postnotes', 'comments', 'export'))
 
 
+# The per-show key/value tables (fixed list: the name is interpolated).
+_SHOW_KV_TABLES = frozenset({'advance_data', 'schedule_meta', 'post_show_notes'})
+
+
+def _show_kv(db, table, show_id):
+    """{field_key: field_value} of one show's rows in a key/value table."""
+    assert table in _SHOW_KV_TABLES
+    return {r['field_key']: r['field_value'] for r in db.execute(
+        f'SELECT field_key, field_value FROM {table} WHERE show_id=%s', (show_id,)).fetchall()}
+
+
 @app.route('/shows/<int:show_id>')
 @login_required
 def show_page(show_id):
@@ -8587,26 +8598,17 @@ def show_page(show_id):
             last_saved_at = None
 
     # Advance data
-    adv_rows = db.execute(
-        'SELECT field_key, field_value FROM advance_data WHERE show_id = %s', (show_id,)
-    ).fetchall()
-    advance_data = {r['field_key']: r['field_value'] for r in adv_rows}
+    advance_data = _show_kv(db, 'advance_data', show_id)
 
     # Production schedule
     sched_rows = db.execute("""
         SELECT * FROM schedule_rows WHERE show_id = %s
         ORDER BY sort_order, id
     """, (show_id,)).fetchall()
-    meta_rows = db.execute(
-        'SELECT field_key, field_value FROM schedule_meta WHERE show_id = %s', (show_id,)
-    ).fetchall()
-    schedule_meta = {r['field_key']: r['field_value'] for r in meta_rows}
+    schedule_meta = _show_kv(db, 'schedule_meta', show_id)
 
     # Post-show notes
-    note_rows = db.execute(
-        'SELECT field_key, field_value FROM post_show_notes WHERE show_id = %s', (show_id,)
-    ).fetchall()
-    notes_data = {r['field_key']: r['field_value'] for r in note_rows}
+    notes_data = _show_kv(db, 'post_show_notes', show_id)
 
     # Performances and per-day groupings (one entry per calendar date covered
     # by either a performance or the load-in → load-out window).
@@ -9780,14 +9782,20 @@ def save_postnotes(show_id):
         return jsonify({'success': False, 'error': 'Read-only access.'}), 403
 
     get_show_or_404(show_id)
-    data = request.get_json(force=True) or {}
+    data = _json_obj()
+    if any(isinstance(v, (dict, list)) for v in data.values()):
+        return jsonify({'success': False, 'error': 'Invalid value.'}), 400
     db = get_db()
     for key, val in data.items():
+        # The internal rows (billing toggle, settlement marker) have their
+        # own audited routes: a form save never writes them.
+        if not isinstance(key, str) or key in _POSTNOTES_INTERNAL_KEYS:
+            continue
         db.execute("""
             INSERT INTO post_show_notes (show_id, field_key, field_value)
             VALUES (%s, %s, %s)
             ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
-        """, (show_id, key, val or ''))
+        """, (show_id, key, str(val or '')))
 
     # Mirror the two numeric counts to typed columns on shows so future
     # report queries don't have to CAST out of the EAV post_show_notes
@@ -9983,8 +9991,7 @@ def _current_form_state(db, show_id, form_type):
     if form_type == 'schedule':
         return _schedule_state_snapshot(db, show_id)
     if form_type == 'advance':
-        return {'advance_data': {r['field_key']: r['field_value'] for r in db.execute(
-            'SELECT field_key, field_value FROM advance_data WHERE show_id=%s', (show_id,)).fetchall()}}
+        return {'advance_data': _show_kv(db, 'advance_data', show_id)}
     return {'notes_data': {r['field_key']: r['field_value'] for r in db.execute(
         'SELECT field_key, field_value FROM post_show_notes WHERE show_id=%s', (show_id,)).fetchall()
         if r['field_key'] not in _POSTNOTES_INTERNAL_KEYS}}
@@ -9993,7 +10000,6 @@ def _current_form_state(db, show_id, form_type):
 def _form_state_token(state):
     """Short digest of a form's live state — what a restore preview was
     computed against, echoed back on the restore (3.32.2)."""
-    import hashlib
     return hashlib.md5(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
@@ -10285,6 +10291,11 @@ def restore_history(show_id, hist_id):
 
 # ─── Comments ─────────────────────────────────────────────────────────────────
 
+def _initials(name):
+    """Up to two initials of a display name ('' for none)."""
+    return ''.join(w[0].upper() for w in (name or '').split()[:2])
+
+
 @app.route('/shows/<int:show_id>/comments', methods=['GET'])
 @login_required
 def get_comments(show_id):
@@ -10322,7 +10333,7 @@ def get_comments(show_id):
             'deleted_at':  _ts_out(r['deleted_at']),
             'author':      author,
             'author_id':   r['uid'],
-            'initials':    ''.join(w[0].upper() for w in author.split()[:2]),
+            'initials':    _initials(author),
             'is_own':      r['uid'] is not None and r['uid'] == session['user_id'],
         }
         if r['chat_thread_id']:
@@ -10361,7 +10372,7 @@ def post_comment(show_id):
     _notify_comment_mentions(db, show_id, body, session['user_id'], comment_id=cid)
     db.commit()
     row = db.execute("""
-        SELECT sc.id, sc.body, sc.created_at,
+        SELECT sc.id, sc.body, sc.created_at::timestamptz AS created_at,
                u.display_name, u.username, u.id as uid
         FROM show_comments sc JOIN users u ON sc.user_id = u.id
         WHERE sc.id = %s
@@ -10373,10 +10384,10 @@ def post_comment(show_id):
         'comment': {
             'id':        row['id'],
             'body':      row['body'],
-            'created_at': row['created_at'],
+            'created_at': _ts_out(row['created_at']),
             'author':    row['display_name'] or row['username'],
             'author_id': row['uid'],
-            'initials':  ''.join(w[0].upper() for w in (row['display_name'] or row['username']).split()[:2]),
+            'initials':  _initials(row['display_name'] or row['username']),
             'is_own':    True,
         }
     })
@@ -10387,6 +10398,8 @@ def post_comment(show_id):
 def delete_comment(show_id, cid):
     if not can_access_show(session['user_id'], show_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
+    if session.get('is_readonly') or session.get('is_restricted'):
+        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
     db = get_db()
     comment = db.execute(
         'SELECT * FROM show_comments WHERE id=%s AND show_id=%s AND deleted_at IS NULL',
@@ -10485,7 +10498,7 @@ def restore_comment(show_id, cid):
 def comment_versions_list(show_id, cid):
     db = get_db()
     rows = db.execute("""
-        SELECT cv.id, cv.body, cv.edited_at,
+        SELECT cv.id, cv.body, cv.edited_at::timestamptz AS edited_at,
                u.display_name, u.username
         FROM comment_versions cv
         LEFT JOIN users u ON cv.edited_by = u.id
@@ -10496,7 +10509,7 @@ def comment_versions_list(show_id, cid):
     return jsonify([{
         'id':        r['id'],
         'body':      r['body'],
-        'edited_at': r['edited_at'],
+        'edited_at': _ts_out(r['edited_at']),
         'edited_by': r['display_name'] or r['username'] or 'Unknown',
     } for r in rows])
 
@@ -10545,33 +10558,28 @@ def get_attachments(show_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     db = get_db()
     field_key = request.args.get('field_key')
+    where = 'sa.show_id = %s AND sa.deleted_at IS NULL'
+    params = [show_id]
     if field_key:
-        rows = db.execute("""
-            SELECT sa.id, sa.filename, sa.mime_type, sa.file_size, sa.created_at,
-                   sa.field_key, sa.description,
-                   u.display_name, u.username
-            FROM show_attachments sa
-            LEFT JOIN users u ON sa.uploaded_by = u.id
-            WHERE sa.show_id = %s AND sa.field_key = %s AND sa.deleted_at IS NULL
-            ORDER BY sa.created_at ASC
-        """, (show_id, field_key)).fetchall()
-    else:
-        rows = db.execute("""
-            SELECT sa.id, sa.filename, sa.mime_type, sa.file_size, sa.created_at,
-                   sa.field_key, sa.description,
-                   u.display_name, u.username
-            FROM show_attachments sa
-            LEFT JOIN users u ON sa.uploaded_by = u.id
-            WHERE sa.show_id = %s AND sa.deleted_at IS NULL
-            ORDER BY sa.created_at ASC
-        """, (show_id,)).fetchall()
+        where += ' AND sa.field_key = %s'
+        params.append(field_key)
+    rows = db.execute(f"""
+        SELECT sa.id, sa.filename, sa.mime_type, sa.file_size,
+               sa.created_at::timestamptz AS created_at,
+               sa.field_key, sa.description,
+               u.display_name, u.username
+        FROM show_attachments sa
+        LEFT JOIN users u ON sa.uploaded_by = u.id
+        WHERE {where}
+        ORDER BY sa.created_at ASC
+    """, tuple(params)).fetchall()
     db.close()
     return jsonify([{
         'id':         r['id'],
         'filename':   r['filename'],
         'mime_type':  r['mime_type'],
         'file_size':  r['file_size'],
-        'created_at': r['created_at'],
+        'created_at': _ts_out(r['created_at']),
         'field_key':  r['field_key'],
         'description': r['description'] or '',
         'uploader':   r['display_name'] or r['username'] or 'Unknown',
@@ -10655,7 +10663,8 @@ def upload_attachment(show_id):
     log_audit(db, 'FILE_UPLOAD', 'attachment', aid, show_id=show_id, detail=filename)
     db.commit()
     row = db.execute("""
-        SELECT sa.id, sa.filename, sa.mime_type, sa.file_size, sa.created_at,
+        SELECT sa.id, sa.filename, sa.mime_type, sa.file_size,
+               sa.created_at::timestamptz AS created_at,
                u.display_name, u.username
         FROM show_attachments sa LEFT JOIN users u ON sa.uploaded_by = u.id
         WHERE sa.id = %s
@@ -10669,7 +10678,7 @@ def upload_attachment(show_id):
             'filename':   row['filename'],
             'mime_type':  row['mime_type'],
             'file_size':  row['file_size'],
-            'created_at': row['created_at'],
+            'created_at': _ts_out(row['created_at']),
             'field_key':  field_key,
             'description': description,
             'uploader':   row['display_name'] or row['username'] or 'Unknown',
@@ -10837,7 +10846,7 @@ def get_advance_reads(show_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     db = get_db()
     rows = db.execute("""
-        SELECT ar.version_read, ar.read_at,
+        SELECT ar.version_read, ar.read_at::timestamptz AS read_at,
                u.display_name, u.username, u.id as uid
         FROM advance_reads ar
         JOIN users u ON ar.user_id = u.id
@@ -10847,9 +10856,9 @@ def get_advance_reads(show_id):
     db.close()
     return jsonify([{
         'version_read':     r['version_read'],
-        'read_at':          r['read_at'],
+        'read_at':          _ts_out(r['read_at']),
         'author':           r['display_name'] or r['username'],
-        'initials':         ''.join(w[0].upper() for w in (r['display_name'] or r['username']).split()[:2]),
+        'initials':         _initials(r['display_name'] or r['username']),
         'is_current_user':  r['uid'] == session['user_id'],
     } for r in rows])
 
@@ -10900,7 +10909,7 @@ def _get_other_active_users(db, user_id, show_id):
     """, (show_id, user_id)).fetchall()
     return [{
         'name':          r['display_name'] or r['username'],
-        'initials':      ''.join(w[0].upper() for w in (r['display_name'] or r['username']).split()[:2]),
+        'initials':      _initials(r['display_name'] or r['username']),
         'tab':           r['tab'],
         'focused_field': r['focused_field'],
     } for r in rows]
@@ -11398,6 +11407,56 @@ def _advance_attachments_fingerprint(db, show_id):
     )
 
 
+def _export_caller(exported_by_id, base_url):
+    """(exported_by_id, base_url) for a PDF builder. Only consult the Flask
+    session when there's a request to read it from. Background callers
+    (scheduled emails run in an APScheduler thread with an app context but NO
+    request context) pass exported_by_id explicitly, or leave it None so
+    export_log.exported_by is logged NULL. Touching session without a request
+    context raises "Working outside of request context", which previously
+    made every scheduled PDF email fail silently."""
+    if exported_by_id is None and has_request_context():
+        exported_by_id = session.get('user_id')
+    if base_url is None:
+        base_url = request.url_root
+    return exported_by_id, base_url
+
+
+# export_type -> its shows.<col> version counter (fixed map: the column name
+# is interpolated into SQL).
+_EXPORT_VERSION_COLS = {'advance': 'advance_version',
+                        'schedule': 'schedule_version',
+                        'postnotes': 'postnotes_version'}
+
+
+def _issue_export_version(db, show_id, export_type, content_hash, exported_by_id):
+    """The versioning tail every PDF builder shares. Reuses the latest export
+    when its content hash matches (syslog PDF_EXPORT_REUSED); otherwise bumps
+    the show's version counter ATOMICALLY (two exports at once — two users,
+    or a click + a scheduled e-mail — must never both write the same version
+    number and push to the same S3 key), logs the export_log row and commits.
+    Always closes db. Returns (cached_row, cached_bytes, new_v, log_id):
+    cached_row set = reuse it; else new_v / log_id are the new version."""
+    col = _EXPORT_VERSION_COLS[export_type]
+    cached_row, cached_bytes = _find_reusable_export(db, show_id, export_type, content_hash)
+    if cached_row:
+        db.close()
+        syslog_logger.info(
+            f"PDF_EXPORT_REUSED show_id={show_id} type={export_type} "
+            f"v={cached_row['version']} by={exported_by_id}")
+        return cached_row, cached_bytes, None, None
+    new_v = db.execute(
+        f'UPDATE shows SET {col} = COALESCE({col}, 0) + 1 '
+        f'WHERE id=%s RETURNING {col}', (show_id,)).fetchone()[col]
+    log_id = db.execute(
+        "INSERT INTO export_log (show_id, export_type, version, exported_by, content_hash) "
+        "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+        (show_id, export_type, new_v, exported_by_id, content_hash)).fetchone()['id']
+    db.commit()
+    db.close()
+    return None, None, new_v, log_id
+
+
 def _build_advance_pdf(show_id, exported_by_id=None, base_url=None, preview=False):
     """
     Build the advance PDF.  Works both in a request context (base_url=None reads
@@ -11407,23 +11466,11 @@ def _build_advance_pdf(show_id, exported_by_id=None, base_url=None, preview=Fals
     no export_log row, no version bump, no reuse of a stored export — returns
     (html, current_version, show, pdf_bytes, None, False).
     """
-    # Only consult the Flask session when there's a request to read it from.
-    # Background callers (scheduled emails run in an APScheduler thread with an
-    # app context but NO request context) pass exported_by_id explicitly, or
-    # leave it None so export_log.exported_by is logged NULL. Touching session
-    # here without a request context raises "Working outside of request
-    # context", which previously made every scheduled PDF email fail silently.
-    if exported_by_id is None and has_request_context():
-        exported_by_id = session.get('user_id')
-    if base_url is None:
-        base_url = request.url_root
+    exported_by_id, base_url = _export_caller(exported_by_id, base_url)
 
     db = get_db()
     show = db.execute('SELECT * FROM shows WHERE id = %s', (show_id,)).fetchone()
-    adv_rows = db.execute(
-        'SELECT field_key, field_value FROM advance_data WHERE show_id = %s', (show_id,)
-    ).fetchall()
-    advance_data = {r['field_key']: r['field_value'] for r in adv_rows}
+    advance_data = _show_kv(db, 'advance_data', show_id)
     contacts = db.execute('SELECT * FROM contacts ORDER BY name').fetchall()
     contact_map = {c['id']: dict(c) for c in contacts}
     # Every performance date, for the header's spelled-out date line.
@@ -11525,23 +11572,10 @@ def _build_advance_pdf(show_id, exported_by_id=None, base_url=None, preview=Fals
         # document has changed, so repeat clicks don't spawn redundant versions.
         content_hash = _pdf_content_hash(
             _render(_HASH_VERSION_SENTINEL, _HASH_DATE_SENTINEL), extra=attach_fp)
-        db = get_db()
-        cached_row, cached_bytes = _find_reusable_export(db, show_id, 'advance', content_hash)
+        cached_row, cached_bytes, new_v, log_id = _issue_export_version(
+            get_db(), show_id, 'advance', content_hash, exported_by_id)
         if cached_row:
-            db.close()
-            syslog_logger.info(
-                f"PDF_EXPORT_REUSED show_id={show_id} type=advance v={cached_row['version']} by={exported_by_id}"
-            )
             return None, cached_row['version'], dict(show), cached_bytes, cached_row['id'], False
-
-        new_v = (show['advance_version'] or 0) + 1
-        db.execute('UPDATE shows SET advance_version=%s WHERE id=%s', (new_v, show_id))
-        log_cur = db.execute(
-            "INSERT INTO export_log (show_id, export_type, version, exported_by, content_hash) "
-            "VALUES (%s, 'advance', %s, %s, %s) RETURNING id", (show_id, new_v, exported_by_id, content_hash))
-        log_id = log_cur.fetchone()['id']
-        db.commit()
-        db.close()
 
     html = _render(new_v, datetime.now().strftime('%B %d, %Y at %I:%M %p'))
 
@@ -11819,7 +11853,7 @@ def _libreoffice_convert_to_pdf(data, filename):
         safe in threaded workers);
       - at most _LO_SLOTS conversions at once per worker.
     Returns PDF bytes or None."""
-    import subprocess, tempfile, os, signal
+    import signal
     data = _lo_prepare(data)
     if data is None:
         app.logger.warning(f"LibreOffice convert skipped for {filename}: not an Office file")
@@ -11831,8 +11865,7 @@ def _libreoffice_convert_to_pdf(data, filename):
         return None
     proc = None
     try:
-        from werkzeug.utils import secure_filename as _sf
-        safe = _sf(filename or '') or 'document'
+        safe = secure_filename(filename or '') or 'document'
         ext = _file_ext(filename or '')
         if ext and not safe.lower().endswith('.' + ext):
             safe = f'{safe}.{ext}'
@@ -11895,6 +11928,25 @@ def _libreoffice_convert_to_pdf(data, filename):
 _libreoffice_convert_to_pdf.was_busy = lambda: getattr(_LO_LAST, 'busy', False)
 
 
+def _wp_data_only_fetcher():
+    """WeasyPrint URL fetcher for PDFs built around UPLOADED content: inline
+    data: URLs and NOTHING else, so an uploaded SVG (or any other file) can
+    never make the server fetch an address or read a local file. Newer
+    WeasyPrint takes a URLFetcher object (and refuses a plain function);
+    older ones take a function. Same as projects_docs_module's."""
+    try:
+        from weasyprint.urls import URLFetcher
+    except ImportError:
+        from weasyprint import default_url_fetcher
+
+        def data_only(url, *args, **kwargs):
+            if str(url)[:5].lower() == 'data:':
+                return default_url_fetcher(url, *args, **kwargs)
+            raise ValueError('external resources are not loaded')
+        return data_only
+    return URLFetcher(allowed_protocols=('data',), allow_redirects=False)
+
+
 def _render_omitted_files_index_pdf(omitted, base_url):
     """Build a single trailing index page listing attachments that couldn't be
     embedded (video, audio, archives, unknown). Returns PDF bytes or None."""
@@ -11950,7 +12002,8 @@ def _render_omitted_files_index_pdf(omitted, base_url):
             </table>
         </body></html>"""
         from weasyprint import HTML as WP_HTML
-        return WP_HTML(string=html, base_url=base_url).write_pdf(font_config=_wp_font_config())
+        return WP_HTML(string=html, url_fetcher=_wp_data_only_fetcher()).write_pdf(
+            font_config=_wp_font_config())
     except Exception as e:
         app.logger.warning(f"Omitted-files index render failed: {e}")
         return None
@@ -11985,7 +12038,7 @@ def _render_attachment_wrapper_pdf(data, mime, filename, section_label,
         if mime.startswith('image/') or ext in _IMAGE_EXTS:
             img_mime = mime if mime.startswith('image/') else f'image/{ext if ext != "jpg" else "jpeg"}'
             b64 = base64.b64encode(data).decode('ascii')
-            body_html = f'<img src="data:{img_mime};base64,{b64}" style="max-width:100%;max-height:9in;display:block;margin:0 auto">'
+            body_html = f'<img src="data:{_e(img_mime)};base64,{b64}" style="max-width:100%;max-height:9in;display:block;margin:0 auto">'
         elif mime.startswith('text/') or ext in _TEXT_EXTS:
             try:
                 text = data.decode('utf-8', errors='replace').strip()
@@ -12036,7 +12089,8 @@ def _render_attachment_wrapper_pdf(data, mime, filename, section_label,
         </body></html>"""
 
         from weasyprint import HTML as WP_HTML
-        return WP_HTML(string=html, base_url=base_url).write_pdf(font_config=_wp_font_config())
+        return WP_HTML(string=html, url_fetcher=_wp_data_only_fetcher()).write_pdf(
+            font_config=_wp_font_config())
     except Exception as e:
         app.logger.warning(f"Wrapper PDF render failed for {filename}: {e}")
         return None
@@ -12057,30 +12111,15 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
     """
     if draft:
         preview = True
-    # Only consult the Flask session when there's a request to read it from.
-    # Background callers (scheduled emails run in an APScheduler thread with an
-    # app context but NO request context) pass exported_by_id explicitly, or
-    # leave it None so export_log.exported_by is logged NULL. Touching session
-    # here without a request context raises "Working outside of request
-    # context", which previously made every scheduled PDF email fail silently.
-    if exported_by_id is None and has_request_context():
-        exported_by_id = session.get('user_id')
-    if base_url is None:
-        base_url = request.url_root
+    exported_by_id, base_url = _export_caller(exported_by_id, base_url)
 
     db = get_db()
     show = db.execute('SELECT * FROM shows WHERE id = %s', (show_id,)).fetchone()
     all_sched_rows = db.execute(
         'SELECT * FROM schedule_rows WHERE show_id=%s ORDER BY sort_order,id', (show_id,)
     ).fetchall()
-    meta_rows = db.execute(
-        'SELECT field_key, field_value FROM schedule_meta WHERE show_id=%s', (show_id,)
-    ).fetchall()
-    schedule_meta = {r['field_key']: r['field_value'] for r in meta_rows}
-    adv_rows = db.execute(
-        'SELECT field_key, field_value FROM advance_data WHERE show_id=%s', (show_id,)
-    ).fetchall()
-    advance_data = {r['field_key']: r['field_value'] for r in adv_rows}
+    schedule_meta = _show_kv(db, 'schedule_meta', show_id)
+    advance_data = _show_kv(db, 'advance_data', show_id)
     performances = [dict(p) for p in db.execute(
         'SELECT * FROM show_performances WHERE show_id=%s ORDER BY sort_order, perf_date, perf_time, id', (show_id,)
     ).fetchall()]
@@ -12249,25 +12288,12 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
         log_id = None
     else:
         content_hash = _pdf_content_hash(_render(_HASH_VERSION_SENTINEL, _HASH_DATE_SENTINEL))
-        cached_row, cached_bytes = _find_reusable_export(db, show_id, 'schedule', content_hash)
+        # Atomic bump inside (3.81.0): two issues at once (a click + the
+        # auto-issue job) must never both write the same version number.
+        cached_row, cached_bytes, new_v, log_id = _issue_export_version(
+            db, show_id, 'schedule', content_hash, exported_by_id)
         if cached_row:
-            db.close()
-            syslog_logger.info(
-                f"PDF_EXPORT_REUSED show_id={show_id} type=schedule v={cached_row['version']} by={exported_by_id}"
-            )
             return None, cached_row['version'], dict(show), cached_bytes, cached_row['id'], False
-
-        # Atomic bump (3.81.0): two issues at once (a click + the auto-issue
-        # job) must never both write the same version number.
-        new_v = db.execute(
-            'UPDATE shows SET schedule_version = COALESCE(schedule_version, 0) + 1 '
-            'WHERE id=%s RETURNING schedule_version', (show_id,)).fetchone()['schedule_version']
-        log_cur = db.execute(
-            "INSERT INTO export_log (show_id, export_type, version, exported_by, content_hash) "
-            "VALUES (%s, 'schedule', %s, %s, %s) RETURNING id", (show_id, new_v, exported_by_id, content_hash))
-        log_id = log_cur.fetchone()['id']
-        db.commit()
-        db.close()
 
     _export_date = datetime.now().strftime('%B %d, %Y at %I:%M %p')
     html = _render(new_v, _export_date)
@@ -12457,19 +12483,9 @@ def export_advance(show_id):
         resp.headers['Content-Disposition'] = _safe_content_disposition(filename)
         # Push to S3 in background for archival (public links, export history).
         # Only for freshly built versions — a reused version is already archived.
-        if is_new and s3_storage.is_configured():
-            _s3_key = f"exports/{show_id}/advance/v{version}.pdf"
-            _pdf = pdf_bytes
-            _lid = log_id
-            def _push_advance():
-                try:
-                    s3_storage.upload_file(_s3_key, _pdf, 'application/pdf')
-                    with app.app_context():
-                        _mark_export_in_s3(_lid, _s3_key)
-                except Exception as e:
-                    app.logger.error(f"S3 push failed for advance PDF log_id={_lid}: {e}")
-                    syslog_logger.error(f"S3_PUSH_FAILED context=advance_export show_id={show_id} log_id={_lid} error={e}")
-            threading.Thread(target=_push_advance, daemon=True).start()
+        if is_new:
+            _push_export_to_s3_async(show_id, 'advance', version, pdf_bytes,
+                                     log_id, 'advance_export')
         return resp
     # Fallback to HTML if weasyprint failed
     try:
@@ -12766,33 +12782,17 @@ def _build_postnotes_pdf(show_id, exported_by_id=None, base_url=None, preview=Fa
     pdf_bytes, log_id).
     preview=True (PDF Designer): render without versioning (no export_log row,
     no version bump, no stored-export reuse); returns log_id None, is_new False."""
-    # Only consult the Flask session when there's a request to read it from.
-    # Background callers (scheduled emails run in an APScheduler thread with an
-    # app context but NO request context) pass exported_by_id explicitly, or
-    # leave it None so export_log.exported_by is logged NULL. Touching session
-    # here without a request context raises "Working outside of request
-    # context", which previously made every scheduled PDF email fail silently.
-    if exported_by_id is None and has_request_context():
-        exported_by_id = session.get('user_id')
-    if base_url is None:
-        base_url = request.url_root
+    exported_by_id, base_url = _export_caller(exported_by_id, base_url)
 
     db = get_db()
     show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
-    note_rows = db.execute(
-        'SELECT field_key, field_value FROM post_show_notes WHERE show_id=%s', (show_id,)
-    ).fetchall()
-    notes_data = {r['field_key']: r['field_value'] for r in note_rows}
-    adv_rows = db.execute(
-        'SELECT field_key, field_value FROM advance_data WHERE show_id=%s', (show_id,)
-    ).fetchall()
-    advance_data = {r['field_key']: r['field_value'] for r in adv_rows}
+    notes_data = _show_kv(db, 'post_show_notes', show_id)
+    advance_data = _show_kv(db, 'advance_data', show_id)
     sched_rows = db.execute(
         'SELECT * FROM schedule_rows WHERE show_id=%s ORDER BY sort_order,id', (show_id,)
     ).fetchall()
     # Print the days the schedule PDF prints: no dark days, no off-date rows.
-    _smeta = {r['field_key']: r['field_value'] for r in db.execute(
-        'SELECT field_key, field_value FROM schedule_meta WHERE show_id=%s', (show_id,)).fetchall()}
+    _smeta = _show_kv(db, 'schedule_meta', show_id)
     _dark = _dark_day_dates(_smeta)
     _days = {d['date_key'] for d in _build_schedule_days(db, show_id, show)[1]}
     sched_rows = [r for r in sched_rows
@@ -12828,22 +12828,10 @@ def _build_postnotes_pdf(show_id, exported_by_id=None, base_url=None, preview=Fa
         log_id = None
     else:
         content_hash = _pdf_content_hash(_render(_HASH_VERSION_SENTINEL, _HASH_DATE_SENTINEL))
-        cached_row, cached_bytes = _find_reusable_export(db, show_id, 'postnotes', content_hash)
+        cached_row, cached_bytes, new_v, log_id = _issue_export_version(
+            db, show_id, 'postnotes', content_hash, exported_by_id)
         if cached_row:
-            db.close()
-            syslog_logger.info(
-                f"PDF_EXPORT_REUSED show_id={show_id} type=postnotes v={cached_row['version']} by={exported_by_id}"
-            )
             return None, cached_row['version'], dict(show), cached_bytes, cached_row['id'], False
-
-        new_v = (show['postnotes_version'] or 0) + 1
-        db.execute('UPDATE shows SET postnotes_version=%s WHERE id=%s', (new_v, show_id))
-        log_cur = db.execute(
-            "INSERT INTO export_log (show_id, export_type, version, exported_by, content_hash) "
-            "VALUES (%s, 'postnotes', %s, %s, %s) RETURNING id", (show_id, new_v, exported_by_id, content_hash))
-        log_id = log_cur.fetchone()['id']
-        db.commit()
-        db.close()
 
     html = _render(new_v, datetime.now().strftime('%B %d, %Y at %I:%M %p'))
     try:
@@ -12870,13 +12858,17 @@ def export_postnotes(show_id):
     if not can_access_show(session['user_id'], show_id):
         abort(403)
     get_show_or_404(show_id)
-    html, version, show_dict, pdf_bytes, _log_id, _is_new = _build_postnotes_pdf(show_id)
+    html, version, show_dict, pdf_bytes, log_id, is_new = _build_postnotes_pdf(show_id)
     safe_name = show_dict['name'].replace(' ', '_').replace('/', '-')
     filename = f"PostNotes_{safe_name}_{show_dict.get('show_date') or 'nodate'}_v{version}.pdf"
     if pdf_bytes:
         resp = make_response(pdf_bytes)
         resp.headers['Content-Type'] = 'application/pdf'
         resp.headers['Content-Disposition'] = _safe_content_disposition(filename)
+        # Archive freshly built versions in S3 like the advance export does.
+        if is_new:
+            _push_export_to_s3_async(show_id, 'postnotes', version, pdf_bytes,
+                                     log_id, 'postnotes_export')
         return resp
     app.logger.error(f"PDF_FALLBACK_FAILED show_id={show_id} type=postnotes")
     resp = make_response(html)
@@ -12894,7 +12886,7 @@ def viewer_home():
     if not session.get('is_document_viewer'):
         return redirect(url_for('index'))
     user_id = session['user_id']
-    is_viewer, venues_allow, doc_types_allow = get_document_viewer_settings(user_id)
+    _, venues_allow, doc_types_allow = get_document_viewer_settings(user_id)
     accessible = viewer_accessible_shows(user_id)
     db = get_db()
     if not accessible:
@@ -13012,7 +13004,7 @@ def viewer_calendar():
         return redirect(url_for('index'))
     if not session.get('viewer_show_calendar'):
         return redirect(url_for('viewer_home'))
-    is_viewer, venues_allow, _ = get_document_viewer_settings(session['user_id'])
+    _, venues_allow, _ = get_document_viewer_settings(session['user_id'])
     return render_template(
         'viewer_calendar.html',
         user=get_current_user(),
@@ -13161,30 +13153,41 @@ def manage_shows():
                            user=get_current_user())
 
 
+def _save_days_setting(key, max_days):
+    """Shared body of the Settings → Shows "N days" saves: parse a whole
+    number from the JSON body, range-check 0..max_days, store it, audit
+    SETTINGS_CHANGE, commit, syslog. Returns (days, None) or
+    (None, error_response)."""
+    data = _json_obj()
+    try:
+        days = int(data.get('days'))
+    except (TypeError, ValueError):
+        return None, (jsonify({'success': False, 'error': 'Enter a whole number of days.'}), 400)
+    if not 0 <= days <= max_days:
+        return None, (jsonify({'success': False,
+                               'error': f'Days must be between 0 and {max_days}.'}), 400)
+    db = get_db()
+    db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) '
+               'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
+               (key, str(days)))
+    log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail=f'{key}={days}')
+    db.commit(); db.close()
+    syslog_logger.info(f"SETTINGS_CHANGE detail={key}={days} by={session.get('username')}")
+    return days, None
+
+
 @app.route('/settings/auto-archive', methods=['POST'])
 @admin_required
 def save_auto_archive_days():
     """Settings → Shows: how many days after a show's last date (latest of
     performances / load-out / show date) it stays on the dashboard, marked
     PAST, before archiving itself. 0 = the day after its last date."""
-    data = request.get_json(force=True) or {}
-    try:
-        days = int(data.get('days'))
-    except (TypeError, ValueError):
-        return jsonify({'success': False, 'error': 'Enter a whole number of days.'}), 400
-    if not 0 <= days <= AUTO_ARCHIVE_DAYS_MAX:
-        return jsonify({'success': False,
-                        'error': f'Days must be between 0 and {AUTO_ARCHIVE_DAYS_MAX}.'}), 400
-    db = get_db()
-    db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) '
-               'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-               ('auto_archive_days', str(days)))
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail=f'auto_archive_days={days}')
-    db.commit(); db.close()
+    days, err = _save_days_setting('auto_archive_days', AUTO_ARCHIVE_DAYS_MAX)
+    if err:
+        return err
     # Apply at once on this worker (others re-check within a minute).
     global _auto_archive_at
     _auto_archive_at = 0.0
-    syslog_logger.info(f"SETTINGS_CHANGE detail=auto_archive_days={days} by={session.get('username')}")
     return jsonify({'success': True, 'days': days})
 
 
@@ -13193,21 +13196,9 @@ def save_auto_archive_days():
 def save_schedule_auto_issue_days():
     """Settings → Shows: issue each show's production schedule automatically
     N days before its first show date (3.81.0). 0 = off."""
-    data = request.get_json(force=True) or {}
-    try:
-        days = int(data.get('days'))
-    except (TypeError, ValueError):
-        return jsonify({'success': False, 'error': 'Enter a whole number of days.'}), 400
-    if not 0 <= days <= SCHEDULE_AUTO_ISSUE_MAX:
-        return jsonify({'success': False,
-                        'error': f'Days must be between 0 and {SCHEDULE_AUTO_ISSUE_MAX}.'}), 400
-    db = get_db()
-    db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) '
-               'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-               ('schedule_auto_issue_days', str(days)))
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail=f'schedule_auto_issue_days={days}')
-    db.commit(); db.close()
-    syslog_logger.info(f"SETTINGS_CHANGE detail=schedule_auto_issue_days={days} by={session.get('username')}")
+    days, err = _save_days_setting('schedule_auto_issue_days', SCHEDULE_AUTO_ISSUE_MAX)
+    if err:
+        return err
     return jsonify({'success': True, 'days': days})
 
 
@@ -13894,21 +13885,11 @@ def bulk_delete_shows():
     for r in rows:
         log_audit(db, 'SHOW_DELETE', 'show', r['id'], show_id=r['id'],
                   detail=f'bulk: {r["name"]}')
-    # Cascade is handled by foreign keys; the shows row drop fires the rest.
-    if deleted_ids:
-        # Notifications use ON DELETE SET NULL on show_id (they're per-user
-        # records, not per-show) — but their body text still mentions the
-        # deleted show. Scrub them explicitly so the values aren't preserved
-        # in the bell forever.
-        del_ph = ','.join('%s' for _ in deleted_ids)
-        db.execute(
-            f"DELETE FROM notifications WHERE show_id IN ({del_ph})",
-            tuple(deleted_ids)
-        )
-        db.execute(
-            f"DELETE FROM shows WHERE id IN ({del_ph})",
-            tuple(deleted_ids)
-        )
+    # Same path as a single delete: _purge_show takes the chat / project
+    # locks in order, drops stored AI output, export_log rows and the other
+    # non-cascading children (notifications included); FKs cascade the rest.
+    for sid in sorted(deleted_ids):
+        _purge_show(db, sid)
     db.commit(); db.close()
     syslog_logger.info(f"SHOW_BULK_DELETE count={len(deleted_ids)} "
                        f"by={session.get('username')}")
@@ -14364,8 +14345,9 @@ def merge_shows(keeper_id):
         try: db.rollback()
         except Exception: pass
         db.close()
-        app.logger.error(f'merge_shows keeper={keeper_id} source={source_id} failed: {e}')
-        return jsonify({'success': False, 'error': f'Merge failed: {e}'}), 500
+        app.logger.error(f'merge_shows keeper={keeper_id} source={source_id} failed: '
+                         f'{type(e).__name__}: {e}')
+        return jsonify({'success': False, 'error': 'Merge failed: ' + _client_error_text(e)}), 500
     db.close()
     syslog_logger.info(f"SHOW_MERGE keeper={keeper_id} source={source_id} "
                        f"by={session.get('username')}")
