@@ -1110,33 +1110,11 @@
     else showSaveToast(`✓ All ${ok} rows saved`);
   }
 
-  /* Normalise "1300" / "13:00" / "7" / "" to canonical "HH:MM" or '' */
-  function normalizeTime(raw) {
-    const s = String(raw || '').trim();
-    if (!s) return '';
-    let h, m;
-    if (s.includes(':')) {
-      const parts = s.split(':', 2);
-      h = parseInt(parts[0], 10);
-      m = parseInt(parts[1], 10);
-    } else if (/^\d{3,4}$/.test(s)) {
-      h = parseInt(s.slice(0, -2), 10);
-      m = parseInt(s.slice(-2), 10);
-    } else if (/^\d{1,2}$/.test(s)) {
-      h = parseInt(s, 10);
-      m = 0;
-    } else {
-      return s;
-    }
-    if (Number.isNaN(h) || Number.isNaN(m) || h < 0 || h > 23 || m < 0 || m > 59) return s;
-    return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
-  }
-
   /* Auto-format any .sched-time-input on blur: "1300" -> "13:00" */
   document.addEventListener('blur', e => {
     if (e.target && e.target.classList && e.target.classList.contains('sched-time-input')
         && !e.target.readOnly) {
-      const formatted = normalizeTime(e.target.value);
+      const formatted = laborTimeNormalize(e.target.value);
       if (formatted !== e.target.value) e.target.value = formatted;
     }
   }, true);

@@ -725,7 +725,11 @@ function _refreshCount() {
       if (tr.style.display !== 'none') visibleMembers++;
     });
     const posName = skillSel.selectedOptions[0]?.text || '';
-    countEl.innerHTML = `${visibleMembers} of ${TOTAL_MEMBERS} technicians qualified for <strong>${posName}</strong> &nbsp;·&nbsp; ${visiblePos} positions`;
+    // posName is the option's DECODED text (a job position name): never innerHTML.
+    countEl.textContent = `${visibleMembers} of ${TOTAL_MEMBERS} technicians qualified for `;
+    const b = document.createElement('strong');
+    b.textContent = posName;
+    countEl.append(b, ` \u00a0\u00b7\u00a0 ${visiblePos} positions`);
   } else {
     countEl.innerHTML = `${TOTAL_MEMBERS} technicians &nbsp;·&nbsp; ${visiblePos} positions`;
   }

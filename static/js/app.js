@@ -5710,6 +5710,14 @@ function laborTimeHHMM(raw) {
   return /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : null;
 }
 
+/* Blur normaliser for labor time inputs (Labor Scheduler, Overhead & Project
+   Crew): canonical 'HH:MM' via laborTimeHHMM, or the trimmed text left as
+   typed when it isn't a time (the server then names the bad column). */
+function laborTimeNormalize(raw) {
+  const v = laborTimeHHMM(raw);
+  return v === null ? String(raw == null ? '' : raw).trim() : v;
+}
+
 /* Schedule time cell → canonical text. Next-day items of a long show day
    (3.30.0) are written "1+00:30": "+0030", "1+30" style input and "24:30"
    become that; the PDF prints them with the next date ("3/2 00:30"). */
