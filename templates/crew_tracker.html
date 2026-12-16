@@ -339,7 +339,8 @@
 {% endblock %}
 
 {% block content %}
-{# can_edit (route: admin / scheduler / content admin) also needs an account
+{# can_edit (route: _can_schedule_labor — admin / staff / scheduler / content
+   admin) also needs an account
    that may write: a read-only one (readonly_view) opens the same dialog
    read-only instead (qualifications + training notes, nothing clickable). #}
 {% set can_view_quals = can_edit %}
