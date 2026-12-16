@@ -14096,8 +14096,7 @@ def _confirm_tentative_show(db, show_id, override):
     if clashes:
         return False, {'success': False, 'error': ' '.join(clashes) +
                        ' Pick another unit on the Assets tab first.'}, 409
-    can_override = bool(session.get('user_role') == 'admin' or session.get('is_content_admin')
-                        or session.get('is_asset_manager'))
+    can_override = _is_asset_authority()
     if shortages and not (override and can_override):
         return False, {'success': False, 'needs_override': can_override, 'shortages': shortages,
                        'error': 'Not enough gear on this show\'s dates: ' + ' '.join(shortages)
@@ -24294,12 +24293,8 @@ def crew_tracker():
         member_rows.append(m_dict)
 
     db.close()
-    can_edit = (
-        session.get('user_role') == 'admin'
-        or session.get('is_scheduler')
-        or session.get('is_labor_scheduler')
-        or session.get('is_content_admin')
-    )
+    # The write routes this page drives are @scheduler_required.
+    can_edit = _can_schedule_labor()
     return render_template('crew_tracker.html',
                            categories=cats_with_positions,
                            uncategorized_positions=uncategorized,
@@ -24309,21 +24304,17 @@ def crew_tracker():
                            user=get_current_user())
 
 
-@app.route('/api/pay-rate-levels')
-@login_required
-def api_pay_rate_levels():
-    db = get_db()
-    levels = db.execute('SELECT * FROM pay_rate_levels ORDER BY sort_order, name').fetchall()
-    db.close()
-    return jsonify([dict(l) for l in levels])
-
-
 @app.route('/settings/pay-rate-levels/add', methods=['POST'])
 @admin_required
 def add_pay_rate_level():
     data = request.get_json(force=True) or {}
     name = data.get('name', '').strip()
-    rate = float(data.get('hourly_rate') or 0)
+    try:
+        rate = float(data.get('hourly_rate') or 0)
+    except (TypeError, ValueError):
+        rate = None
+    if rate is None or not math.isfinite(rate):
+        return jsonify({'success': False, 'error': 'Invalid hourly rate.'}), 400
     if not name:
         return jsonify({'success': False, 'error': 'Name is required.'}), 400
     include_est = 0 if data.get('include_in_estimate') is False else 1
@@ -24347,7 +24338,12 @@ def add_pay_rate_level():
 def edit_pay_rate_level(lid):
     data = request.get_json(force=True) or {}
     name = data.get('name', '').strip()
-    rate = float(data.get('hourly_rate') or 0)
+    try:
+        rate = float(data.get('hourly_rate') or 0)
+    except (TypeError, ValueError):
+        rate = None
+    if rate is None or not math.isfinite(rate):
+        return jsonify({'success': False, 'error': 'Invalid hourly rate.'}), 400
     if not name:
         return jsonify({'success': False, 'error': 'Name is required.'}), 400
     db = get_db()
@@ -24618,51 +24614,31 @@ def delete_crew_member(mid):
     return jsonify({'success': True})
 
 
-@app.route('/settings/crew-members/reorder', methods=['POST'])
-@scheduler_required
-def reorder_crew_members():
-    data = request.get_json(force=True) or {}
-    member_ids = data.get('member_ids', [])
-    db = get_db()
-    for i, mid in enumerate(member_ids):
-        db.execute('UPDATE crew_members SET sort_order=%s WHERE id=%s', (i * 10, mid))
-    db.commit()
-    db.close()
-    return jsonify({'success': True})
-
-
 @app.route('/api/crew-qualifications/toggle', methods=['POST'])
 @scheduler_required
 def toggle_crew_qualification():
     """Set or clear a crew_qualifications row.
 
-    Body accepts either:
-      - {crew_member_id, position_id, status}  status: 0 (clear), 1 (in_progress), 2 (qualified)
-      - {crew_member_id, position_id}          legacy 2-state toggle (kept for backwards compat)
+    Body: {crew_member_id, position_id, status}  status: 0 (clear),
+    1 (in_progress), 2 (qualified).
     """
     data = request.get_json(force=True) or {}
     crew_member_id = data.get('crew_member_id')
     position_id = data.get('position_id')
     if not crew_member_id or not position_id:
         return jsonify({'success': False, 'error': 'crew_member_id and position_id required.'}), 400
-    raw_status = data.get('status')
-    explicit = raw_status is not None
-    if explicit:
-        try:
-            status = int(raw_status)
-        except (TypeError, ValueError):
-            return jsonify({'success': False, 'error': 'status must be 0, 1, or 2.'}), 400
-        if status not in (0, 1, 2):
-            return jsonify({'success': False, 'error': 'status must be 0, 1, or 2.'}), 400
+    try:
+        status = int(data.get('status'))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'error': 'status must be 0, 1, or 2.'}), 400
+    if status not in (0, 1, 2):
+        return jsonify({'success': False, 'error': 'status must be 0, 1, or 2.'}), 400
     db = get_db()
     # Any position can be marked in-training (status 1) now — no coercion.
     existing = db.execute(
         'SELECT COALESCE(status, 2) AS status FROM crew_qualifications WHERE crew_member_id=%s AND position_id=%s',
         (crew_member_id, position_id)
     ).fetchone()
-    if not explicit:
-        # Legacy toggle: flip presence
-        status = 0 if existing else 2
     if status == 0:
         db.execute(
             'DELETE FROM crew_qualifications WHERE crew_member_id=%s AND position_id=%s',
@@ -24720,7 +24696,12 @@ def save_crew_training_notes(mid):
 def add_labor_billable_item():
     data = request.get_json(force=True) or {}
     name = data.get('name', '').strip()
-    cost = float(data.get('cost_per_crew') or 0)
+    try:
+        cost = float(data.get('cost_per_crew') or 0)
+    except (TypeError, ValueError):
+        cost = None
+    if cost is None or not math.isfinite(cost):
+        return jsonify({'success': False, 'error': 'Invalid cost per crew.'}), 400
     if not name:
         return jsonify({'success': False, 'error': 'Name is required.'}), 400
     db = get_db()
@@ -24742,7 +24723,12 @@ def add_labor_billable_item():
 def edit_labor_billable_item(bid):
     data = request.get_json(force=True) or {}
     name = data.get('name', '').strip()
-    cost = float(data.get('cost_per_crew') or 0)
+    try:
+        cost = float(data.get('cost_per_crew') or 0)
+    except (TypeError, ValueError):
+        cost = None
+    if cost is None or not math.isfinite(cost):
+        return jsonify({'success': False, 'error': 'Invalid cost per crew.'}), 400
     if not name:
         return jsonify({'success': False, 'error': 'Name is required.'}), 400
     db = get_db()
@@ -24957,11 +24943,7 @@ def asset_types_api():
     contact, S3 keys or hashes — this is the PM-facing catalog).
     """
     include_hidden = request.args.get('include_hidden') == '1'
-    is_manager = (
-        session.get('user_role') == 'admin'
-        or session.get('is_content_admin')
-        or session.get('is_asset_manager')
-    )
+    is_manager = _is_asset_authority()
     db = get_db()
     if include_hidden and is_manager:
         cols = _cols_except(db, 'asset_types', 'photo', 'at')
@@ -25013,6 +24995,20 @@ def asset_types_admin_list():
     return jsonify([dict(r) for r in rows])
 
 
+def _asset_type_numbers(data):
+    """(rental_cost, weekly_rate, reserve_count) from an asset-type form
+    body; ValueError on junk / non-finite input (the route's own 400)."""
+    try:
+        rc = float(data.get('rental_cost') or 0)
+        wr = float(data.get('weekly_rate') or 0)
+        res = int(data.get('reserve_count') or 0)
+    except (TypeError, ValueError):
+        raise ValueError('Invalid rate or reserve count')
+    if not (math.isfinite(rc) and math.isfinite(wr)):
+        raise ValueError('Invalid rate or reserve count')
+    return rc, wr, res
+
+
 @app.route('/settings/asset-types', methods=['POST'])
 @asset_manager_required
 def asset_type_add():
@@ -25021,6 +25017,10 @@ def asset_type_add():
     category_id = data.get('category_id')
     if not name or not category_id:
         return jsonify({'error': 'Name and category required'}), 400
+    try:
+        rental_cost, weekly_rate, reserve_count = _asset_type_numbers(data)
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
     db = get_db()
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM asset_types WHERE category_id=%s',
                            (category_id,)).fetchone()[0]
@@ -25038,9 +25038,9 @@ def asset_type_add():
         (data.get('manufacturer') or '').strip(),
         (data.get('model') or '').strip(),
         (data.get('storage_location') or '').strip(),
-        float(data.get('rental_cost') or 0),
-        float(data.get('weekly_rate') or 0),
-        int(data.get('reserve_count') or 0),
+        rental_cost,
+        weekly_rate,
+        reserve_count,
         1 if data.get('is_consumable') else 0,
         1 if data.get('track_quantity', True) else 0,
         (data.get('supplier_name') or '').strip(),
@@ -25075,7 +25075,22 @@ def asset_type_edit(type_id):
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'Name required'}), 400
+    try:
+        rental_cost, weekly_rate, reserve_count = _asset_type_numbers(data)
+    except ValueError as e:
+        return jsonify({'error': str(e)}), 400
+    raw_pid = data.get('parent_type_id')
+    try:
+        pid = int(raw_pid) if raw_pid not in (None, '', 'null', 0) else None
+        cid = int(data.get('category_id')) if data.get('category_id') not in (None, '') else None
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Invalid category or group'}), 400
+    if cid is None:
+        return jsonify({'error': 'Category required'}), 400
     db = get_db()
+    if pid is not None and (pid == type_id or _dbt_parent_cycle(db, type_id, pid)):
+        db.close()
+        return jsonify({'error': 'That group would create a cycle.'}), 400
     db.execute("""
         UPDATE asset_types SET
           name=%s, manufacturer=%s, model=%s, storage_location=%s,
@@ -25089,15 +25104,15 @@ def asset_type_edit(type_id):
         (data.get('manufacturer') or '').strip(),
         (data.get('model') or '').strip(),
         (data.get('storage_location') or '').strip(),
-        float(data.get('rental_cost') or 0),
-        float(data.get('weekly_rate') or 0),
-        int(data.get('reserve_count') or 0),
+        rental_cost,
+        weekly_rate,
+        reserve_count,
         1 if data.get('is_consumable') else 0,
         1 if data.get('track_quantity', True) else 0,
         (data.get('supplier_name') or '').strip(),
         (data.get('supplier_contact') or '').strip(),
-        data.get('category_id'),
-        data.get('parent_type_id') or None,
+        cid,
+        pid,
         1 if data.get('is_system') else 0,
         1 if data.get('is_package') else 0,
         1 if data.get('hide_from_pm') else 0,
@@ -25146,7 +25161,7 @@ def _month_last_day(d):
 def _rate_period_label(start, end):
     """'Jul 2026 – Jun 2027' / 'Dec 2026' / 'from Jul 2026' / 'through
     Jun 2027' / ''. English month names (not locale-bound %b)."""
-    f = lambda d: f"{('Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec')[d.month - 1]} {d.year}"
+    f = lambda d: f"{_SYSLOG_MONTHS[d.month - 1]} {d.year}"
     if start and end:
         return f(start) if (start.year, start.month) == (end.year, end.month) else f'{f(start)} – {f(end)}'
     if start:
@@ -25174,6 +25189,8 @@ def _save_company_rates(db, type_id, rates):
             daily = float(r.get('rental_cost') or 0)
             weekly = float(r.get('weekly_rate') or 0)
         except (TypeError, ValueError):
+            return f'Invalid rate for "{company}".'
+        if not (math.isfinite(daily) and math.isfinite(weekly)):
             return f'Invalid rate for "{company}".'
         if daily < 0 or weekly < 0:
             return f'Rates for "{company}" can\'t be negative.'
@@ -25387,6 +25404,47 @@ def asset_type_delete(type_id):
     return jsonify({'success': True})
 
 
+# Fixed (bytes column, S3 key column, allowed extra columns) per table for
+# _store_file_bytes — table / column names only ever come from here.
+_FILE_BYTES_COLS = {
+    'asset_types': ('photo', 'photo_s3_key', ('photo_mime',)),
+    'show_external_rentals': ('pdf_data', 's3_key', ('pdf_filename',)),
+}
+
+
+def _store_file_bytes(db, table, row_id, data, mime, s3_key, extra_set=None,
+                      log_ctx=''):
+    """Store one file's bytes on its row (file_store rules): upload to S3
+    when configured and write the key (+ the DB copy only while
+    keep_db_copy()), else / on upload failure keep the bytes in the DB with
+    the key NULL. Always stamps content_sha256 and writes `extra_set`
+    ({column: value}, whitelisted per table). Caller commits. Returns the
+    S3 key now stored, or None."""
+    bytes_col, key_col, extra_ok = _FILE_BYTES_COLS[table]
+    extra = dict(extra_set or {})
+    for c in extra:
+        if c not in extra_ok:
+            raise ValueError(f'_store_file_bytes: column {c!r} not allowed on {table}')
+    sha = file_store.sha256_hex(data)
+
+    def _write(blob, key):
+        cols = [bytes_col, key_col, 'content_sha256'] + list(extra)
+        vals = [blob, key, sha] + list(extra.values())
+        db.execute(f'UPDATE {table} SET ' + ', '.join(f'{c}=%s' for c in cols)
+                   + ' WHERE id=%s', tuple(vals) + (row_id,))
+
+    if s3_storage.is_configured():
+        try:
+            s3_storage.upload_file(s3_key, data, mime)
+            _write(data if file_store.keep_db_copy() else None, s3_key)
+            return s3_key
+        except Exception as e:
+            app.logger.warning(f"S3 upload failed for {table} id={row_id}, falling back to DB: {e}")
+            syslog_logger.warning(f"S3_UPLOAD_FAILED table={table} id={row_id}{log_ctx} error={e}")
+    _write(data, None)
+    return None
+
+
 @app.route('/settings/asset-types/<int:type_id>/photo', methods=['POST'])
 @asset_manager_required
 def asset_type_photo_upload(type_id):
@@ -25397,22 +25455,9 @@ def asset_type_photo_upload(type_id):
     if mime not in _IMAGE_SAFE_TYPES:
         return jsonify({'error': 'Photo must be a PNG, JPEG, GIF, WebP or BMP image'}), 400
     data = f.read()
-    sha = file_store.sha256_hex(data)
     db = get_db()
-    if s3_storage.is_configured():
-        try:
-            s3_key = f"asset-photos/{type_id}"
-            s3_storage.upload_file(s3_key, data, mime)
-            db.execute('UPDATE asset_types SET photo=%s, photo_s3_key=%s, photo_mime=%s, content_sha256=%s WHERE id=%s',
-                       (data if file_store.keep_db_copy() else None, s3_key, mime, sha, type_id))
-        except Exception as e:
-            app.logger.warning(f"S3 upload failed for asset photo type_id={type_id}, falling back to DB: {e}")
-            syslog_logger.warning(f"S3_UPLOAD_FAILED table=asset_types id={type_id} error={e}")
-            db.execute('UPDATE asset_types SET photo=%s, photo_s3_key=NULL, photo_mime=%s, content_sha256=%s WHERE id=%s',
-                       (data, mime, sha, type_id))
-    else:
-        db.execute('UPDATE asset_types SET photo=%s, photo_s3_key=NULL, photo_mime=%s, content_sha256=%s WHERE id=%s',
-                   (data, mime, sha, type_id))
+    _store_file_bytes(db, 'asset_types', type_id, data, mime, f"asset-photos/{type_id}",
+                      extra_set={'photo_mime': mime})
     db.commit()
     log_audit(db, 'ASSET_TYPE_PHOTO', 'asset_type', type_id)
     db.commit()
@@ -25475,11 +25520,7 @@ def asset_type_used_in(type_id):
     page's Add Asset browser calls this for every item — gets only kits the
     picker shows: retired and hide_from_pm kits are left out, the same
     visibility /api/asset-types and /api/asset-types/<id>/components apply."""
-    is_manager = (
-        session.get('user_role') == 'admin'
-        or session.get('is_content_admin')
-        or session.get('is_asset_manager')
-    )
+    is_manager = _is_asset_authority()
     visible = '' if is_manager else \
         'AND at.is_retired = 0 AND COALESCE(at.hide_from_pm, 0) = 0'
     db = get_db()
@@ -25500,34 +25541,20 @@ def asset_type_used_in(type_id):
 @asset_manager_required
 def asset_type_members_list(type_id):
     db = get_db()
-    try:
-        # Per-system count (requires system_type_id column — added in migration)
-        rows = db.execute("""
-            SELECT at.id, at.name, at.manufacturer, at.model, at.is_system, at.is_package,
-                   ac.name as category_name, m.quantity,
-                   (SELECT COUNT(*) FROM asset_items ai
-                    WHERE ai.asset_type_id = at.id
-                      AND ai.system_type_id = m.system_type_id
-                      AND ai.status != 'retired') as unit_count
-            FROM asset_type_system_members m
-            JOIN asset_types at ON at.id = m.component_type_id
-            JOIN asset_categories ac ON ac.id = at.category_id
-            WHERE m.system_type_id = %s
-            ORDER BY m.sort_order, at.name
-        """, (type_id,)).fetchall()
-    except Exception:
-        # Fallback: column not yet migrated — show total unit count
-        rows = db.execute("""
-            SELECT at.id, at.name, at.manufacturer, at.model, at.is_system, at.is_package,
-                   ac.name as category_name, m.quantity,
-                   (SELECT COUNT(*) FROM asset_items ai
-                    WHERE ai.asset_type_id = at.id AND ai.status != 'retired') as unit_count
-            FROM asset_type_system_members m
-            JOIN asset_types at ON at.id = m.component_type_id
-            JOIN asset_categories ac ON ac.id = at.category_id
-            WHERE m.system_type_id = %s
-            ORDER BY m.sort_order, at.name
-        """, (type_id,)).fetchall()
+    # Per-system unit count (units assigned to this system).
+    rows = db.execute("""
+        SELECT at.id, at.name, at.manufacturer, at.model, at.is_system, at.is_package,
+               ac.name as category_name, m.quantity,
+               (SELECT COUNT(*) FROM asset_items ai
+                WHERE ai.asset_type_id = at.id
+                  AND ai.system_type_id = m.system_type_id
+                  AND ai.status != 'retired') as unit_count
+        FROM asset_type_system_members m
+        JOIN asset_types at ON at.id = m.component_type_id
+        JOIN asset_categories ac ON ac.id = at.category_id
+        WHERE m.system_type_id = %s
+        ORDER BY m.sort_order, at.name
+    """, (type_id,)).fetchall()
     db.close()
     return jsonify([dict(r) for r in rows])
 
@@ -25543,9 +25570,16 @@ def asset_type_member_add(type_id):
         quantity = max(1, int(data.get('quantity') or 1))
     except (TypeError, ValueError):
         return jsonify({'error': 'Invalid quantity'}), 400
-    if int(component_id) == type_id:
+    try:
+        component_id = int(component_id)
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Invalid component_type_id'}), 400
+    if component_id == type_id:
         return jsonify({'error': 'A system cannot contain itself.'}), 400
     db = get_db()
+    if not db.execute('SELECT 1 FROM asset_types WHERE id=%s', (type_id,)).fetchone():
+        db.close()
+        return jsonify({'error': 'Type not found.'}), 404
     # Components must be plain trackable types. Blocking systems/packages keeps
     # inventory deduction to a SINGLE level of expansion (no nesting), which is
     # what _component_demand / _system_component_shortages assume.
@@ -25566,8 +25600,9 @@ def asset_type_member_add(type_id):
         """, (type_id, component_id, quantity))
         db.commit()
     except Exception as e:
+        app.logger.warning(f'asset_type_member_add type_id={type_id} component={component_id}: {e}')
         db.close()
-        return jsonify({'error': str(e)}), 400
+        return jsonify({'error': 'Could not add that component.'}), 400
     log_audit(db, 'ASSET_MEMBER_ADD', 'asset_type', type_id,
               detail=f'component={component_id} qty={quantity}')
     db.commit()
@@ -25647,7 +25682,12 @@ def asset_items_list(type_id):
 @asset_manager_required
 def asset_item_add(type_id):
     data = request.get_json() or {}
-    count = int(data.get('count') or 1)
+    try:
+        count = int(data.get('count') or 1)
+    except (TypeError, ValueError):
+        return jsonify({'error': 'count must be a number'}), 400
+    if not 1 <= count <= 500:
+        return jsonify({'error': 'count must be 1–500'}), 400
     barcode = (data.get('barcode') or '').strip()
     db = get_db()
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM asset_items WHERE asset_type_id=%s',
@@ -25657,9 +25697,7 @@ def asset_item_add(type_id):
         bc = barcode if count == 1 else ''
         _new_id = db.execute('INSERT INTO asset_items (asset_type_id, barcode, status, sort_order) VALUES (%s,%s,%s,%s) RETURNING id',
                    (type_id, bc, 'available', max_order + i + 1)).fetchone()['id']
-        db.commit()
-        row = db.execute('SELECT * FROM asset_items WHERE id=%s', (_new_id,)).fetchone()
-        added_ids.append(row['id'])
+        added_ids.append(_new_id)
     log_audit(db, 'ASSET_ITEM_ADD', 'asset_item', type_id, detail=f'count={count}')
     db.commit()
     syslog_logger.info(f"ASSET_ITEM_ADD type_id={type_id} count={count} by={session.get('username')}")
@@ -25710,42 +25748,6 @@ def asset_item_edit(item_id):
     return jsonify({'success': True})
 
 
-@app.route('/settings/asset-items/<int:item_id>/contents', methods=['GET'])
-@asset_manager_required
-def asset_item_contents(item_id):
-    """List items contained within a container item."""
-    db = get_db()
-    rows = db.execute("""
-        SELECT ai.*, at.name as type_name
-        FROM asset_items ai
-        JOIN asset_types at ON at.id = ai.asset_type_id
-        WHERE ai.container_item_id = %s
-        ORDER BY at.name, ai.barcode
-    """, (item_id,)).fetchall()
-    db.close()
-    return jsonify([dict(r) for r in rows])
-
-
-@app.route('/settings/asset-items/<int:item_id>/set-container', methods=['POST'])
-@asset_manager_required
-def asset_item_set_container(item_id):
-    """Assign an item to a container (or clear its container)."""
-    data = request.get_json() or {}
-    container_item_id = data.get('container_item_id') or None
-    db = get_db()
-    # Prevent an item from being its own container
-    if container_item_id and int(container_item_id) == item_id:
-        db.close()
-        return jsonify({'error': 'An item cannot contain itself'}), 400
-    db.execute('UPDATE asset_items SET container_item_id=%s WHERE id=%s', (container_item_id, item_id))
-    db.commit()
-    log_audit(db, 'ASSET_ITEM_CONTAINER', 'asset_item', item_id,
-              detail=f'container_item_id={container_item_id}')
-    db.commit()
-    db.close()
-    return jsonify({'success': True})
-
-
 @app.route('/settings/asset-items/<int:item_id>/logs', methods=['GET'])
 @asset_manager_required
 def asset_item_logs_list(item_id):
@@ -25771,12 +25773,10 @@ def asset_item_log_add(item_id):
     log_type = data.get('log_type', 'note')
     if log_type not in ('note', 'damage', 'service', 'usage'):
         log_type = 'note'
-    import re as _re
-    from datetime import date as _date
     log_date = (data.get('log_date') or '').strip()
     if not log_date:
-        log_date = _date.today().isoformat()
-    elif not _re.match(r'^\d{4}-\d{2}-\d{2}$', log_date):
+        log_date = date.today().isoformat()
+    elif not re.match(r'^\d{4}-\d{2}-\d{2}$', log_date):
         return jsonify({'error': 'Invalid log_date format; use YYYY-MM-DD'}), 400
     db = get_db()
     new_log_id = db.execute("""
@@ -26490,11 +26490,7 @@ def asset_type_components(type_id):
     many of the kit those components cover — the arithmetic
     _system_component_shortages() blocks an add on. A non-kit type returns
     an empty list."""
-    is_manager = (
-        session.get('user_role') == 'admin'
-        or session.get('is_content_admin')
-        or session.get('is_asset_manager')
-    )
+    is_manager = _is_asset_authority()
 
     def _iso_arg(name):
         v = (request.args.get(name) or '').strip()[:10]
@@ -26633,9 +26629,10 @@ def assets_availability_bulk():
 def _get_asset_notification_recipients(db, exclude_user_id=None):
     """Return [(display_name, email)] for users who can manage assets.
 
-    Mirrors the access rules of asset_manager_required: admins, staff,
-    and users with the is_asset_manager flag. Skips users without an email
-    and the optional
+    Mirrors the access rules of asset_manager_required: admins, content
+    admins (role admin / staff — is_content_admin()), asset managers;
+    unlocked, approved accounts only. Skips users
+    without an email and the optional
     exclude_user_id (typically the actor that triggered the event, so they
     don't receive an email about their own action).
     """
@@ -26643,7 +26640,10 @@ def _get_asset_notification_recipients(db, exclude_user_id=None):
         SELECT DISTINCT u.id, u.username, u.display_name, u.email
         FROM users u
         WHERE u.email IS NOT NULL AND u.email != ''
-          AND (u.role IN ('admin', 'staff') OR u.is_asset_manager = 1)
+          AND COALESCE(u.is_locked, 0) = 0
+          AND COALESCE(u.pending_approval, 0) = 0
+          AND (u.role IN ('admin', 'staff')
+               OR COALESCE(u.is_asset_manager, 0) = 1)
     """).fetchall()
     out = []
     seen = set()
@@ -27150,6 +27150,21 @@ def show_assets_list(show_id):
     })
 
 
+def _unit_clash(db, item_id, start, end, exclude_sa_id=None):
+    """The first line on a non-tentative show that holds pinned unit
+    `item_id` over [start, end] (sa.id != exclude_sa_id), or None.
+    Row: id, show_name, rental_start, rental_end."""
+    return db.execute(f"""
+        SELECT sa.id, s.name as show_name, sa.rental_start, sa.rental_end
+        FROM show_assets sa
+        JOIN shows s ON s.id = sa.show_id
+        WHERE sa.asset_item_id=%s AND COALESCE(s.is_tentative, 0) = 0
+          {'AND sa.id != %s' if exclude_sa_id is not None else ''}
+          AND sa.rental_end >= %s AND sa.rental_start <= %s
+    """, (item_id,) + ((exclude_sa_id,) if exclude_sa_id is not None else ())
+         + (start, end)).fetchone()
+
+
 @app.route('/shows/<int:show_id>/assets', methods=['POST'])
 @show_advance_editor_required
 def show_asset_add(show_id):
@@ -27161,7 +27176,10 @@ def show_asset_add(show_id):
         asset_type_id = int(data.get('asset_type_id') or 0) or None
     except (TypeError, ValueError):
         asset_type_id = None
-    quantity = int(data.get('quantity') or 1)
+    try:
+        quantity = int(data.get('quantity') or 1)
+    except (TypeError, ValueError):
+        quantity = 0   # → the 400 below
     asset_item_id_raw = data.get('asset_item_id')
     try:
         asset_item_id = int(asset_item_id_raw) if asset_item_id_raw not in (None, '', 'null') else None
@@ -27172,14 +27190,9 @@ def show_asset_add(show_id):
 
     db = get_db()
 
-    # Get show dates for rental period defaults
-    show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
-    perfs = db.execute(
-        'SELECT perf_date FROM show_performances WHERE show_id=%s ORDER BY perf_date', (show_id,)
-    ).fetchall()
-    # Prefer load-in/out dates over first/last performance dates
-    default_start = show['load_in_date'] or (perfs[0]['perf_date'] if perfs else show['show_date'])
-    default_end   = show['load_out_date'] or (perfs[-1]['perf_date'] if perfs else show['show_date'])
+    # Rental period defaults: the show's production window (load-in/out,
+    # else first/last DATED performance, else the show date).
+    default_start, default_end = _show_rental_window(db, show_id)
     rental_start = data.get('rental_start') or default_start
     rental_end   = data.get('rental_end')   or default_end
     # Date-only, valid range, inside the show's load-in → load-out window.
@@ -27211,13 +27224,7 @@ def show_asset_add(show_id):
         if item_row['status'] == 'maintenance':
             db.close()
             return jsonify({'error': 'Selected unit is in maintenance and cannot be booked.'}), 400
-        conflict = db.execute("""
-            SELECT sa.id, s.name as show_name, sa.rental_start, sa.rental_end
-            FROM show_assets sa
-            JOIN shows s ON s.id = sa.show_id
-            WHERE sa.asset_item_id=%s AND COALESCE(s.is_tentative, 0) = 0
-              AND sa.rental_end >= %s AND sa.rental_start <= %s
-        """, (asset_item_id, rental_start, rental_end)).fetchone()
+        conflict = _unit_clash(db, asset_item_id, rental_start, rental_end)
         if conflict:
             unit_label = item_row['barcode'] or f'#{asset_item_id}'
             db.close()
@@ -27229,11 +27236,7 @@ def show_asset_add(show_id):
     # Price override is only honoured for asset managers (the approval portal).
     # Regular users adding from the show page always get the rate-card price —
     # the approver is the only role allowed to manipulate prices.
-    is_price_authority = (
-        session.get('user_role') == 'admin'
-        or session.get('is_content_admin')
-        or session.get('is_asset_manager')
-    )
+    is_price_authority = _is_asset_authority()
     # Performance Company special rates (3.8.0): the rate-card price is the
     # company's rate when this type has one. An approver's typed price is an
     # override only when it differs from the STANDARD price — a client that
@@ -27252,6 +27255,8 @@ def show_asset_add(show_id):
         try:
             typed = float(data['locked_price'])
         except (TypeError, ValueError):
+            typed = None
+        if typed is not None and (not math.isfinite(typed) or typed < 0):
             typed = None
         if typed is not None and round(typed, 2) != round(locked_price, 2) and (
                 rate_company is None or round(typed, 2) != round(standard_price, 2)):
@@ -27396,6 +27401,20 @@ def show_asset_add(show_id):
     return jsonify(dict(row)), 201
 
 
+def _restore_show_asset_line(db, existing, sa_id, show_id):
+    """Put a show_assets line back to its pre-edit row `existing` (the
+    edit route's post-commit rollback). Caller commits."""
+    db.execute("""
+        UPDATE show_assets SET quantity=%s, rental_start=%s, rental_end=%s,
+               is_hidden=%s, notes=%s, locked_price=%s, original_locked_price=%s,
+               rate_company=%s
+        WHERE id=%s AND show_id=%s
+    """, (existing['quantity'], existing['rental_start'], existing['rental_end'],
+          existing['is_hidden'], existing['notes'],
+          existing['locked_price'], existing['original_locked_price'],
+          existing.get('rate_company'), sa_id, show_id))
+
+
 @app.route('/shows/<int:show_id>/assets/<int:sa_id>', methods=['PUT'])
 @show_advance_editor_required
 def show_asset_edit(show_id, sa_id):
@@ -27463,13 +27482,8 @@ def show_asset_edit(show_id, sa_id):
     # collide with another show that has booked this specific unit.
     if existing['asset_item_id']:
         quantity = 1
-        conflict = db.execute("""
-            SELECT sa.id, s.name as show_name, sa.rental_start, sa.rental_end
-            FROM show_assets sa
-            JOIN shows s ON s.id = sa.show_id
-            WHERE sa.asset_item_id=%s AND sa.id != %s AND COALESCE(s.is_tentative, 0) = 0
-              AND sa.rental_end >= %s AND sa.rental_start <= %s
-        """, (existing['asset_item_id'], sa_id, rental_start, rental_end)).fetchone()
+        conflict = _unit_clash(db, existing['asset_item_id'], rental_start, rental_end,
+                               exclude_sa_id=sa_id)
         if conflict:
             unit_label = db.execute(
                 'SELECT barcode FROM asset_items WHERE id=%s', (existing['asset_item_id'],)
@@ -27485,6 +27499,16 @@ def show_asset_edit(show_id, sa_id):
     # Server-side availability enforcement. _get_asset_availability sums the
     # CURRENT show_assets rows (which include this one) — back out this row's
     # existing quantity so we measure the post-update delta cleanly.
+    # Only subtract our own current quantity if the existing row's date
+    # range actually overlaps the new range (and thus was counted).
+    own_overlaps = (
+        existing['rental_start'] and existing['rental_end']
+        and rental_start and rental_end
+        # _as_date both sides: the row holds PG date objects, the
+        # request's new window is ISO strings (date >= str raised).
+        and _as_date(existing['rental_end']) >= _as_date(rental_start)
+        and _as_date(existing['rental_start']) <= _as_date(rental_end)
+    )
     # A tentative (draft) show books nothing (3.79.0): no count checks.
     draft = _is_tentative(db, show_id)
     pre_avail = (None if draft else
@@ -27492,16 +27516,6 @@ def show_asset_edit(show_id, sa_id):
     if pre_avail and not pre_avail.get('unlimited'):
         remaining = pre_avail.get('available')
         if remaining is not None:
-            # Only subtract our own current quantity if the existing row's date
-            # range actually overlaps the new range (and thus was counted).
-            own_overlaps = (
-                existing['rental_start'] and existing['rental_end']
-                and rental_start and rental_end
-                # _as_date both sides: the row holds PG date objects, the
-                # request's new window is ISO strings (date >= str raised).
-                and _as_date(existing['rental_end']) >= _as_date(rental_start)
-                and _as_date(existing['rental_start']) <= _as_date(rental_end)
-            )
             remaining_excl_self = remaining + (existing['quantity'] if own_overlaps else 0)
             if remaining_excl_self - quantity < 0:
                 type_name_row = db.execute(
@@ -27526,12 +27540,6 @@ def show_asset_edit(show_id, sa_id):
         (existing['asset_type_id'],)
     ).fetchone()
     if edit_type and (edit_type['is_system'] or edit_type['is_package']) and not draft:
-        own_overlaps = (
-            existing['rental_start'] and existing['rental_end']
-            and rental_start and rental_end
-            and _as_date(existing['rental_end']) >= _as_date(rental_start)
-            and _as_date(existing['rental_start']) <= _as_date(rental_end)
-        )
         shortages = _system_component_shortages(
             db, existing['asset_type_id'], quantity, rental_start, rental_end,
             back_out_system_qty=(existing['quantity'] if own_overlaps else 0)
@@ -27566,15 +27574,7 @@ def show_asset_edit(show_id, sa_id):
     if (post_avail and not post_avail.get('unlimited')
             and post_avail.get('available') is not None
             and post_avail['available'] < 0):
-        db.execute("""
-            UPDATE show_assets SET quantity=%s, rental_start=%s, rental_end=%s,
-                   is_hidden=%s, notes=%s, locked_price=%s, original_locked_price=%s,
-                   rate_company=%s
-            WHERE id=%s AND show_id=%s
-        """, (existing['quantity'], existing['rental_start'], existing['rental_end'],
-              existing['is_hidden'], existing['notes'],
-              existing['locked_price'], existing['original_locked_price'],
-              existing.get('rate_company'), sa_id, show_id))
+        _restore_show_asset_line(db, existing, sa_id, show_id)
         db.commit()
         type_name_row = db.execute(
             'SELECT name FROM asset_types WHERE id=%s', (existing['asset_type_id'],)
@@ -27601,15 +27601,7 @@ def show_asset_edit(show_id, sa_id):
             back_out_system_qty=quantity
         )
         if post_shortages:
-            db.execute("""
-                UPDATE show_assets SET quantity=%s, rental_start=%s, rental_end=%s,
-                       is_hidden=%s, notes=%s, locked_price=%s, original_locked_price=%s,
-                       rate_company=%s
-                WHERE id=%s AND show_id=%s
-            """, (existing['quantity'], existing['rental_start'], existing['rental_end'],
-                  existing['is_hidden'], existing['notes'],
-                  existing['locked_price'], existing['original_locked_price'],
-                  existing.get('rate_company'), sa_id, show_id))
+            _restore_show_asset_line(db, existing, sa_id, show_id)
             db.commit()
             sys_name = edit_type['name'] or f"System #{existing['asset_type_id']}"
             syslog_logger.warning(
@@ -27812,21 +27804,9 @@ def external_rental_add(show_id):
     er_id = row['id']
     # Upload PDF to S3 if provided
     if pdf_bytes:
-        sha = file_store.sha256_hex(pdf_bytes)
-        if s3_storage.is_configured():
-            try:
-                s3_key = f"external-rentals/{er_id}/{pdf_filename}"
-                s3_storage.upload_file(s3_key, pdf_bytes, 'application/pdf')
-                db.execute('UPDATE show_external_rentals SET s3_key=%s, pdf_data=%s, content_sha256=%s WHERE id=%s',
-                           (s3_key, pdf_bytes if file_store.keep_db_copy() else None, sha, er_id))
-            except Exception as e:
-                app.logger.warning(f"S3 upload failed for external rental {er_id}, falling back to DB: {e}")
-                syslog_logger.warning(f"S3_UPLOAD_FAILED table=show_external_rentals id={er_id} show_id={show_id} error={e}")
-                db.execute('UPDATE show_external_rentals SET pdf_data=%s, content_sha256=%s WHERE id=%s',
-                           (pdf_bytes, sha, er_id))
-        else:
-            db.execute('UPDATE show_external_rentals SET pdf_data=%s, content_sha256=%s WHERE id=%s',
-                       (pdf_bytes, sha, er_id))
+        _store_file_bytes(db, 'show_external_rentals', er_id, pdf_bytes, 'application/pdf',
+                          f"external-rentals/{er_id}/{pdf_filename}",
+                          log_ctx=f' show_id={show_id}')
         db.commit()
         row = db.execute(
             f"SELECT {_cols_except(db, 'show_external_rentals', ('pdf_data', 's3_key'))} "
@@ -27872,41 +27852,31 @@ def external_rental_update(show_id, er_id):
         (description, cost, er_id),
     )
 
+    # The old S3 object is deleted only AFTER the commit: a rollback must
+    # leave the row pointing at a file that still exists.
+    stale_s3_key = None
     f = request.files.get('pdf')
     if f and f.filename:
         new_bytes = f.read()
         new_filename = secure_filename(f.filename)
         old_s3_key = row['s3_key']
-        if old_s3_key:
-            try:
-                s3_storage.delete_file(old_s3_key)
-            except Exception as e:
-                app.logger.warning(f"S3 delete failed for old external rental PDF {er_id}: {e}")
-        new_sha = file_store.sha256_hex(new_bytes)
-        if s3_storage.is_configured():
-            try:
-                s3_key = f"external-rentals/{er_id}/{new_filename}"
-                s3_storage.upload_file(s3_key, new_bytes, 'application/pdf')
-                db.execute(
-                    'UPDATE show_external_rentals SET s3_key=%s, pdf_filename=%s, pdf_data=%s, content_sha256=%s WHERE id=%s',
-                    (s3_key, new_filename, new_bytes if file_store.keep_db_copy() else None, new_sha, er_id),
-                )
-            except Exception as e:
-                app.logger.warning(f"S3 upload failed for external rental {er_id}, falling back to DB: {e}")
-                db.execute(
-                    'UPDATE show_external_rentals SET pdf_data=%s, pdf_filename=%s, s3_key=NULL, content_sha256=%s WHERE id=%s',
-                    (new_bytes, new_filename, new_sha, er_id),
-                )
-        else:
-            db.execute(
-                'UPDATE show_external_rentals SET pdf_data=%s, pdf_filename=%s, s3_key=NULL, content_sha256=%s WHERE id=%s',
-                (new_bytes, new_filename, new_sha, er_id),
-            )
+        stored_key = _store_file_bytes(
+            db, 'show_external_rentals', er_id, new_bytes, 'application/pdf',
+            f"external-rentals/{er_id}/{new_filename}",
+            extra_set={'pdf_filename': new_filename}, log_ctx=f' show_id={show_id}')
+        if old_s3_key and old_s3_key != stored_key:
+            stale_s3_key = old_s3_key
 
     log_audit(db, 'EXTERNAL_RENTAL_UPDATE', 'show_external_rental', er_id, show_id=show_id,
               detail=description)
     _reset_asset_approval(db, show_id, 'external_rental_updated')
     db.commit()
+    if stale_s3_key:
+        try:
+            s3_storage.delete_file(stale_s3_key)
+        except Exception as e:
+            app.logger.warning(f"S3 delete failed for old external rental PDF {er_id}: {e}")
+            syslog_logger.error(f"S3_DELETE_FAILED table=show_external_rentals id={er_id} show_id={show_id} error={e}")
     updated = db.execute(
         f"SELECT {_cols_except(db, 'show_external_rentals', ('pdf_data', 's3_key'))} "
         "FROM show_external_rentals WHERE id=%s", (er_id,)).fetchone()
@@ -27929,18 +27899,18 @@ def external_rental_delete(show_id, er_id):
     if row and row['piano_tuning_id'] and module_enabled('piano_tuning'):
         db.close()
         return jsonify({'error': _PIANO_ER_LOCKED}), 409
+    db.execute('DELETE FROM show_external_rentals WHERE id=%s AND show_id=%s', (er_id, show_id))
+    log_audit(db, 'EXTERNAL_RENTAL_DELETE', 'show_external_rental', er_id, show_id=show_id)
+    _reset_asset_approval(db, show_id, 'external_rental_removed')
+    db.commit()
+    db.close()
+    # S3 object removed only after the DELETE committed.
     if row and row['s3_key']:
         try:
             s3_storage.delete_file(row['s3_key'])
         except Exception as e:
             app.logger.error(f"S3 delete failed for external rental {er_id}: {e}")
             syslog_logger.error(f"S3_DELETE_FAILED table=show_external_rentals id={er_id} show_id={show_id} error={e}")
-    db.execute('DELETE FROM show_external_rentals WHERE id=%s AND show_id=%s', (er_id, show_id))
-    db.commit()
-    log_audit(db, 'EXTERNAL_RENTAL_DELETE', 'show_external_rental', er_id, show_id=show_id)
-    _reset_asset_approval(db, show_id, 'external_rental_removed')
-    db.commit()
-    db.close()
     syslog_logger.info(f"EXTERNAL_RENTAL_DELETE show_id={show_id} er_id={er_id} by={session.get('username')}")
     return jsonify({'success': True})
 
@@ -27974,16 +27944,23 @@ def external_rental_pdf(show_id, er_id):
 
 # ─── Asset Manager — Approvals ────────────────────────────────────────────────
 
+# The Approvals queue's window rule, shared by the page and its nav badge:
+# a show's effective date is load-in → show date → first performance.
+_APPROVALS_WINDOW_DAYS = 42   # 6 weeks
+_APPROVALS_EFFECTIVE_DATE_SQL = (
+    "COALESCE(s.load_in_date, s.show_date, "
+    "(SELECT MIN(perf_date) FROM show_performances sp WHERE sp.show_id = s.id))")
+
+
 @app.route('/assets/approvals')
 @asset_manager_required
 def asset_approvals():
     """Rental approval sub-page: shows whose load-in falls in a rolling
     (or custom) window, with their requested assets and approval state."""
-    from datetime import date, timedelta
-    # Default lookahead window — kept in sync with the pending-count badge
-    # at /api/asset-approvals/pending-count so the queue you see matches the
+    # Default lookahead window — shared with the pending-count badge at
+    # /api/asset-approvals/pending-count so the queue you see matches the
     # number on the Approvals nav link.
-    DEFAULT_WINDOW_DAYS = 42  # 6 weeks
+    DEFAULT_WINDOW_DAYS = _APPROVALS_WINDOW_DAYS
     try:
         start_str = (request.args.get('start') or '').strip()
         end_str   = (request.args.get('end')   or '').strip()
@@ -28008,9 +27985,7 @@ def asset_approvals():
                s.load_in_date, s.load_in_time, s.load_out_date, s.load_out_time,
                s.assets_approved, s.assets_approved_at,
                u.display_name AS approver_name, u.username AS approver_username,
-               COALESCE(s.load_in_date, s.show_date,
-                        (SELECT MIN(perf_date) FROM show_performances sp
-                          WHERE sp.show_id = s.id)) AS effective_date
+               {_APPROVALS_EFFECTIVE_DATE_SQL} AS effective_date
         FROM shows s
         LEFT JOIN users u ON u.id = s.assets_approved_by
         WHERE COALESCE(s.status, 'active') {status_filter}
@@ -28099,19 +28074,16 @@ def asset_approvals_pending_count():
     Gated by @asset_manager_required so non-asset users can't see or query
     the queue size at all (admins, content admins, asset managers only).
     """
-    from datetime import date, timedelta
-    WINDOW_DAYS = 42
+    WINDOW_DAYS = _APPROVALS_WINDOW_DAYS
     URGENT_DAYS = 7
     today = date.today()
     end = today + timedelta(days=WINDOW_DAYS)
     urgent_end = today + timedelta(days=URGENT_DAYS)
 
     db = get_db()
-    rows = db.execute("""
+    rows = db.execute(f"""
         SELECT s.id, s.assets_approved,
-               COALESCE(s.load_in_date, s.show_date,
-                        (SELECT MIN(perf_date) FROM show_performances sp
-                          WHERE sp.show_id = s.id)) AS effective_date,
+               {_APPROVALS_EFFECTIVE_DATE_SQL} AS effective_date,
                (SELECT COUNT(*) FROM show_assets sa
                  WHERE sa.show_id = s.id AND sa.is_hidden = 0) AS asset_count,
                (SELECT COUNT(*) FROM show_external_rentals er
@@ -28242,6 +28214,8 @@ def show_asset_price_override(show_id, sa_id):
         new_price = float(data.get('locked_price'))
     except (TypeError, ValueError):
         return jsonify({'error': 'locked_price required'}), 400
+    if not math.isfinite(new_price) or new_price < 0:
+        return jsonify({'error': 'Invalid price'}), 400
     db = get_db()
     row = db.execute('SELECT locked_price FROM show_assets WHERE id=%s AND show_id=%s',
                      (sa_id, show_id)).fetchone()
