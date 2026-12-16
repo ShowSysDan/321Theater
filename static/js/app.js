@@ -1087,7 +1087,18 @@ function showMsg(el, text, type) {
 
 function fmtDate(s) {
   if (!s) return '—';
-  return String(s).substring(0, 16).replace('T', ' ');
+  const str = String(s);
+  // ISO WITH an offset (the server's _ts_out): show it in this browser's
+  // local time. Anything else keeps the old first-16-characters display.
+  if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?([+-]\d{2}:?\d{2}|Z)$/i.test(str)) {
+    const d = parseServerTime(str);
+    if (d) {
+      const p2 = n => String(n).padStart(2, '0');
+      return `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())} `
+           + `${p2(d.getHours())}:${p2(d.getMinutes())}`;
+    }
+  }
+  return str.substring(0, 16).replace('T', ' ');
 }
 
 function saveActive() {
