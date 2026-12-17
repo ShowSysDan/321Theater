@@ -871,8 +871,30 @@ CREATE TABLE IF NOT EXISTS active_sessions (
     tab           TEXT NOT NULL DEFAULT 'advance',
     focused_field TEXT,
     last_seen     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    activity      TEXT,
+    idle_secs     INTEGER,
     PRIMARY KEY (user_id, show_id)
 );
+
+-- Who's Online, every page (3.89.0): one row per open page load, pinged by
+-- app.js every 30 s (60 s in a background tab) and marked left when the
+-- page closes. A STATE only (activity / idle seconds), never input.
+CREATE TABLE IF NOT EXISTS user_presence (
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    page_key    TEXT NOT NULL,
+    path        TEXT DEFAULT '',
+    title       TEXT DEFAULT '',
+    activity    TEXT,
+    idle_secs   INTEGER,
+    server      TEXT DEFAULT '',
+    conn        TEXT DEFAULT '',
+    ip          TEXT DEFAULT '',
+    started_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    last_seen   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    left_at     TIMESTAMP,
+    PRIMARY KEY (user_id, page_key)
+);
+CREATE INDEX IF NOT EXISTS idx_user_presence_seen ON user_presence(last_seen);
 
 CREATE TABLE IF NOT EXISTS show_comments (
     id         SERIAL PRIMARY KEY,
@@ -2888,6 +2910,10 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
     """ALTER TABLE … ADD COLUMN IF NOT EXISTS (and friends) for columns added
     after a table first shipped. Fully idempotent. Returns the count applied."""
     app_alters = [
+        # Who's Online activity state (3.88.0): typing / active / idle / away
+        # + seconds since the last input — a state, never what was typed.
+        f'ALTER TABLE "{app_schema}".active_sessions ADD COLUMN IF NOT EXISTS activity TEXT',
+        f'ALTER TABLE "{app_schema}".active_sessions ADD COLUMN IF NOT EXISTS idle_secs INTEGER',
         # Projects (3.64.0). pm_ tables shipped whole until now, so these are
         # the module's first column migrations; a 3.63.x database needs them.
         f'ALTER TABLE "{app_schema}".pm_comments ADD COLUMN IF NOT EXISTS file_id INTEGER',

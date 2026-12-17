@@ -29,10 +29,10 @@
 
 {# ── Overbooked Assets Modal ── #}
 <div id="overbooked-modal" class="modal-overlay" style="display:none" onclick="if(event.target===this)closeOverbookedModal()">
-  <div class="modal" style="max-width:760px;width:90%">
-    <div class="modal-hdr">
-      <h2 style="margin:0;font-size:16px">⚠ Overbooked Assets</h2>
-      <button class="btn btn-ghost btn-sm" onclick="closeOverbookedModal()">✕</button>
+  <div class="modal-card" role="dialog" aria-modal="true" style="width:760px;max-width:94vw;max-height:90vh;display:flex;flex-direction:column">
+    <div class="modal-header">
+      <span>⚠ Overbooked Assets</span>
+      <button type="button" class="modal-close" onclick="closeOverbookedModal()" aria-label="Close">×</button>
     </div>
     <div class="modal-body" style="max-height:60vh;overflow:auto">
       <p style="color:var(--text-dim);font-size:12px;margin:0 0 12px">

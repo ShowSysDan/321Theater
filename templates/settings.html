@@ -997,6 +997,8 @@
       </table>
       <p class="text-dim" style="padding:10px 14px;font-size:11px;margin:0">
         Backups run on <strong>every</strong> instance; scheduled emails only on the leader.
+        The <strong>AI node</strong> (if you use one) is listed from what the servers report about it — it has no database access of its own.
+        The VPS gateway is not listed: it only forwards sign-ins and pages, it does no processing.
       </p>
     </div>
   </div>
@@ -1048,8 +1050,37 @@
 <div id="stab-godmode" class="stab-pane" style="display:none">
   <div class="form-section" style="margin-bottom:16px">
     <div class="form-section-header">
-      <span class="section-icon">◈</span> ACTIVE SESSIONS
+      <span class="section-icon">◈</span> PEOPLE ONLINE · EVERY PAGE
       <button class="btn btn-sm btn-ghost ml-auto" onclick="loadGodMode()">Refresh</button>
+    </div>
+    <div class="form-section-body no-pad">
+      <div id="god-online-summary" class="god-online-summary"></div>
+      <div id="god-pages-list" style="overflow-x:auto">
+        <p class="text-dim" style="padding:16px;font-size:12px">Loading...</p>
+      </div>
+    </div>
+  </div>
+  <style>
+    .god-online-summary { padding:12px 16px; font-size:12.5px; border-bottom:1px solid var(--border) }
+    .god-online-summary:empty { display:none }
+    .god-srv-row { margin-top:6px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-size:11.5px; color:var(--text-dim) }
+    .god-srv { padding:2px 8px; border-radius:9px; background:var(--surface); border:1px solid var(--border); color:var(--text) }
+    .god-srv-self { border-color:rgba(245,127,32,.55) }
+    .god-conn { display:inline-block; padding:0 5px; border-radius:4px; font-size:9.5px; font-weight:600;
+                background:rgba(60,180,110,.16); color:#5FB574 }
+    .god-conn-gw { background:rgba(245,127,32,.18); color:#F0A050 }
+    .god-row-gone td { opacity:.55 }
+    .god-pages-table { min-width:720px }
+    .god-page-cell { max-width:360px; overflow-wrap:anywhere }
+    .update-online { margin:0 0 14px; padding:10px 12px; border-radius:6px; font-size:12.5px; line-height:1.55;
+                     border:1px solid var(--border); background:var(--surface) }
+    .update-online.uo-some { border-color:rgba(201,138,0,.5) }
+    .update-online.uo-busy { border-color:rgba(220,53,69,.6); background:rgba(220,53,69,.08) }
+    .update-online.uo-none { border-color:rgba(60,180,110,.45) }
+  </style>
+  <div class="form-section" style="margin-bottom:16px">
+    <div class="form-section-header">
+      <span class="section-icon">◈</span> ON SHOW PAGES · TAB &amp; FIELD
     </div>
     <div class="form-section-body no-pad">
       <div id="god-sessions-list">
@@ -1453,6 +1484,7 @@
     <div class="form-section-header"><span class="section-icon">◈</span> IN-APP UPDATES</div>
     <div class="form-section-body" style="max-width:720px">
       <p class="field-hint">Pull the latest version from git and restart. Changed files are archived first for manual rollback.</p>
+      <div id="update-online" class="update-online" style="display:none"></div>
 
       <div style="display:flex;gap:8px;align-items:flex-end;margin-bottom:16px">
         <div class="field-group" style="margin:0;flex:1">
@@ -3079,14 +3111,14 @@ function switchSettingsTab(name) {
     document.title = link.firstChild.textContent.trim() + ' — Settings — 3·2·1→Theater';
   }
   history.replaceState({}, '', '#' + name);
-  if (name === 'godmode')       loadGodMode();
+  if (name === 'godmode')       startGodModePolling(); else stopGodModePolling();
   if (name === 'modules')       loadModules();
   if (name === 'files')         loadFileManager();
   if (name === 'backups')       loadBackupStatus();
   if (name === 'registrations') loadPendingRegs();
   if (name === 'dashboards')    loadAdminDashboards();
   if (name === 'messages')      { loadMessages(); loadMaintNotices(); }
-  if (name === 'update')        detectService();
+  if (name === 'update')        { detectService(); loadUpdateOnline(); }
   if (name === 'branding')      loadVenueBranding();
   if (name === 'ai')            loadAiHistory();
   if (name === 'cluster')       startClusterPolling(); else stopClusterPolling();
@@ -4345,25 +4377,119 @@ function godConnCell(u) {
        + `background:${bg};color:${fg};font-size:10px;font-weight:600">${label}</span>${ip}${when}`;
 }
 
+// Who's Online refreshes itself every 10 s while the pane is open and the
+// browser tab is visible (3.88.0) — one cheap admin GET, stopped on leaving.
+let _godPollHandle = null;
+function startGodModePolling() {
+  loadGodMode();
+  if (_godPollHandle) clearInterval(_godPollHandle);
+  _godPollHandle = setInterval(() => { if (!document.hidden) loadGodMode(); }, 10000);
+}
+function stopGodModePolling() {
+  if (_godPollHandle) { clearInterval(_godPollHandle); _godPollHandle = null; }
+}
+
+function _godGone(s, visibleGoneAfter) {
+  return s.seen_ago != null && s.seen_ago > (s.activity === 'away' ? 150 : (visibleGoneAfter || 45));
+}
+function _godDur(secs) {
+  secs = Math.max(0, secs | 0);
+  if (secs < 60) return secs + 's';
+  if (secs < 3600) return Math.floor(secs / 60) + 'm';
+  return Math.floor(secs / 3600) + 'h ' + Math.floor((secs % 3600) / 60) + 'm';
+}
+// Activity chip: what the page last reported (a state, never input), or
+// "gone" when its polls stopped (tab closed / laptop asleep).
+function _godActivity(s, visibleGoneAfter) {
+  // A background tab checks in only ~once a minute (browser throttling), so
+  // an 'away' page counts as gone only after 150 s. Show-page polls run every
+  // 2–15 s (gone after 45 s); the every-page ping every 30 s (gone after 75 s).
+  const gone = _godGone(s, visibleGoneAfter);
+  const C = {typing: ['#30a46c', 'Typing', 'Editing a field right now'],
+             active: ['#3b82f6', 'Active', 'Moving the mouse, scrolling or typing within the last minute'],
+             idle:   ['#c98a00', 'Idle', 'Page open and in front, but no input'],
+             away:   ['#8b8fa3', 'Other tab', 'Page open in a background tab or behind another window'],
+             gone:   ['#6b7280', 'Gone', 'The page stopped checking in (closed, or the computer is asleep)'],
+             old:    ['#6b7280', '—', 'A page loaded before this feature: no activity reported']};
+  const k = gone ? 'gone' : (C[s.activity] ? s.activity : 'old');
+  const [col, label, tip] = C[k];
+  let extra = '';
+  if (k === 'idle' || k === 'away') extra = s.idle_secs != null ? ' · ' + _godDur(s.idle_secs) : '';
+  if (k === 'gone') extra = ' · ' + _godDur(s.seen_ago) + ' ago';
+  return `<span title="${_esc(tip)}" style="display:inline-block;padding:1px 7px;border-radius:9px;font-size:10.5px;font-weight:600;` +
+         `background:${col}22;color:${col};white-space:nowrap">${_esc(label)}${_esc(extra)}</span>`;
+}
+
+// Every signed-in page (3.89.0): who is where, on which server — the
+// "is anyone working?" check before pushing an update.
+function _godRenderPages(data) {
+  const listEl = document.getElementById('god-pages-list');
+  const sumEl = document.getElementById('god-online-summary');
+  if (!listEl) return;
+  const pages = (data.pages || []).slice();
+  const live = pages.filter(p => !_godGone(p, 75));
+  const people = new Set(live.map(p => p.user_id));
+  const working = new Set(live.filter(p => p.activity === 'typing' || p.activity === 'active').map(p => p.user_id));
+  const byServer = {};
+  live.forEach(p => {
+    const k = p.server || '?';
+    (byServer[k] = byServer[k] || new Set()).add(p.user_id);
+  });
+  if (sumEl) {
+    const servers = Object.keys(byServer).sort().map(k =>
+      `<span class="god-srv${k === data.self_server ? ' god-srv-self' : ''}" title="${k === data.self_server ? 'The server answering this page' : 'Another app server'}">` +
+      `${_esc(k)}${k === data.self_server ? ' (this server)' : ''}: <strong>${byServer[k].size}</strong></span>`).join('');
+    sumEl.innerHTML = live.length
+      ? `<strong>${people.size}</strong> ${people.size === 1 ? 'person' : 'people'} on <strong>${live.length}</strong> open page${live.length === 1 ? '' : 's'}` +
+        ` · <strong>${working.size}</strong> active or typing right now` +
+        (servers ? `<div class="god-srv-row">By server: ${servers}</div>` : '')
+      : 'Nobody has a page open right now (last 5 minutes).';
+  }
+  if (!pages.length) { listEl.innerHTML = ''; return; }
+  pages.sort((a, b) => (String(a.user).localeCompare(String(b.user))) || ((a.seen_ago || 0) - (b.seen_ago || 0)));
+  listEl.innerHTML = `<table class="data-table god-pages-table"><thead><tr><th>USER</th><th>PAGE</th><th>ACTIVITY</th><th>SERVER</th><th>ON PAGE</th><th>LAST SEEN</th></tr></thead><tbody>` +
+    pages.map(p => {
+      const label = p.title ? p.title.replace(/\s*[—–|·-]\s*3·2·1→Theater\s*$/, '') : p.path;
+      const link = /^\/(?![\/\\])/.test(p.path || '') ? `<a href="${_esc(p.path)}" class="no-prefetch" style="color:var(--accent)" title="${_esc(p.path)}">${_esc(label || p.path)}</a>` : _esc(label || '—');
+      const conn = p.conn === 'gateway'
+        ? '<span class="god-conn god-conn-gw" title="Came in through the public gateway">GATEWAY</span>'
+        : (p.conn ? '<span class="god-conn" title="LAN / direct">INTERNAL</span>' : '');
+      return `<tr${_godGone(p, 75) ? ' class="god-row-gone"' : ''}>
+        <td>${_esc(p.user)}</td>
+        <td class="god-page-cell">${link}<div class="text-dim mono" style="font-size:10.5px">${_esc(p.path)}</div></td>
+        <td>${_godActivity(p, 75)}</td>
+        <td style="font-size:11px"><span class="mono">${_esc(p.server || '—')}</span>${p.server === data.self_server ? ' <span class="text-dim">(this)</span>' : ''}<div>${conn} <span class="mono text-dim" style="font-size:10.5px">${_esc(p.ip)}</span></div></td>
+        <td class="text-dim" style="font-size:11px">${p.open_secs != null ? _esc(_godDur(p.open_secs)) : '—'}</td>
+        <td class="text-dim" style="font-size:11px">${fmtDate(p.last_seen)}</td>
+      </tr>`;
+    }).join('') + '</tbody></table>' +
+    '<p class="text-dim" style="padding:8px 14px;font-size:11px;margin:0">Every signed-in page checks in every 30 s (once a minute in a background tab) and says goodbye when it closes. One row per open page — someone with three tabs shows three rows. Pages loaded before this version only appear once reloaded. No keystrokes, field contents or search text are recorded.</p>';
+}
+
 async function loadGodMode() {
   try {
     const resp = await fetch('/api/admin/god-mode');
     const data = await resp.json();
 
+    _godRenderPages(data);
+
     // Sessions
     const sessEl = document.getElementById('god-sessions-list');
     if (sessEl) {
       if (!data.sessions.length) {
-        sessEl.innerHTML = '<p class="text-dim" style="padding:16px;font-size:12px">No active sessions in the last 5 minutes.</p>';
+        sessEl.innerHTML = '<p class="text-dim" style="padding:16px;font-size:12px">Nobody on a show page in the last 5 minutes.</p>';
       } else {
-        sessEl.innerHTML = `<table class="data-table"><thead><tr><th>USER</th><th>SHOW</th><th>TAB</th><th>LAST SEEN</th></tr></thead><tbody>` +
+        sessEl.innerHTML = `<table class="data-table"><thead><tr><th>USER</th><th>SHOW</th><th>TAB</th><th>ACTIVITY</th><th>FIELD</th><th>LAST SEEN</th></tr></thead><tbody>` +
           data.sessions.map(s => `<tr>
             <td>${_esc(s.user)}</td>
             <td><a href="/shows/${encodeURIComponent(s.show_id)}" style="color:var(--accent)">${_esc(s.show)}</a></td>
             <td><span class="field-type-badge">${_esc(s.tab)}</span></td>
+            <td>${_godActivity(s)}</td>
+            <td class="text-dim" style="font-size:11px">${_esc(s.field || '—')}</td>
             <td class="text-dim" style="font-size:11px">${fmtDate(s.last_seen)}</td>
           </tr>`).join('') +
-          '</tbody></table>';
+          '</tbody></table>' +
+          '<p class="text-dim" style="padding:8px 14px;font-size:11px;margin:0">Show pages: which tab and field. Activity is a state the page reports with its normal check-in (every 2 s on the Advance tab, 15 s on other tabs; background tabs check in less often) — no keystrokes or field contents are recorded. Refreshes every 10 s.</p>';
       }
     }
 
@@ -4407,6 +4533,8 @@ async function loadClusterStatus() {
 
     // Self panel
     const selfEl = document.getElementById('cluster-self');
+    const selfPeer = (d.peers || []).find(p => p.is_self);
+    const selfWorkers = selfPeer ? (selfPeer.worker_count || 1) : 0;
     if (selfEl) {
       const serverIsLeader = !!d.is_self_server_leader;
       const leaderBadge = d.test_mode
@@ -4423,12 +4551,13 @@ async function loadClusterStatus() {
       selfEl.innerHTML =
         `<strong>IP:</strong> <code>${d.self_ip}</code> &nbsp; ` +
         `<strong>Hostname:</strong> <code>${d.self_hostname}</code> &nbsp; ${leaderBadge}<br>` +
-        `<strong>Worker ID:</strong> <code>${(d.self_id||'').slice(0,12)}…</code> &nbsp; ` +
-        `<strong>This worker started:</strong> <span class="text-dim">${_fmtRelTime(d.self_started_at)}</span><br>` +
+        `<strong>Answered by worker:</strong> <code title="Each refresh is answered by whichever of this server's workers is free, so this ID changes between refreshes. That is normal: it is not tied to you or your session.">${_esc((d.self_id||'').slice(0,12))}…</code>` +
+        (selfWorkers > 1 ? ` <span class="text-dim" style="font-size:11px">(one of ${selfWorkers} on this server)</span>` : '') + ` &nbsp; ` +
+        `<strong>That worker started:</strong> <span class="text-dim">${_fmtRelTime(d.self_started_at)}</span><br>` +
         `<strong>Current leader:</strong> <code>${d.leader_ip || '—'}</code>` +
         (serverIsLeader ? ' (this server)' : ' (remote)') +
         forceLine + enabledLine +
-        '<br><span class="text-dim" style="font-size:11px">The table below groups workers by server. Only the leader sends scheduled emails.</span>';
+        '<br><span class="text-dim" style="font-size:11px">Each server runs several workers (separate processes that share the load), and every refresh is answered by whichever one is free — so the worker ID above changes from refresh to refresh. That is expected; it is not tied to a person or a session. The table below groups workers by server. Only the leader sends scheduled emails.</span>';
     }
 
     // Peers table
@@ -4444,23 +4573,68 @@ async function loadClusterStatus() {
             : '<span class="text-dim">follower</span>';
           const selfMark = p.is_self ? ' <span class="text-dim" style="font-size:10px">(this)</span>' : '';
           return `<tr>
-            <td><code>${p.ip}</code>${selfMark}</td>
-            <td>${p.hostname || '—'}</td>
-            <td>${p.worker_count || 1}</td>
-            <td>${p.port || '—'}</td>
+            <td><code>${_esc(p.ip)}</code>${selfMark}</td>
+            <td>${_esc(p.hostname || '—')}</td>
+            <td>${_esc(p.worker_count || 1)}</td>
+            <td>${_esc(p.port || '—')}</td>
             <td class="text-dim" style="font-size:11px">${_fmtRelTime(p.started_at)}</td>
             <td class="text-dim" style="font-size:11px">${_fmtRelTime(p.last_seen)}</td>
-            <td class="text-dim" style="font-size:11px">${p.app_version || '—'}</td>
+            <td class="text-dim" style="font-size:11px">${_esc(p.app_version || '—')}</td>
             <td style="font-size:11px">${_clusterAiLabel(p.ai)}</td>
             <td>${role}</td>
           </tr>`;
         }).join('');
       }
+      if (!d.test_mode) tbody.insertAdjacentHTML('beforeend', _clusterNodeRows(d));
     }
   } catch(e) {
     const selfEl = document.getElementById('cluster-self');
     if (selfEl) selfEl.innerHTML = '<p class="text-dim text-sm" style="color:#dc3545">Failed to load cluster status: ' + (e.message || e) + '</p>';
   }
+}
+
+// The AI node as a cluster member (3.88.0). It has no database access, so it
+// never heartbeats itself: its row is built from what the app servers report
+// about it (each server probes its node every minute). The VPS gateway is not
+// listed — it does no processing, it only forwards.
+function _clusterNodeRows(d) {
+  const nodes = d.ai_nodes || [];
+  const roleBadge = '<span class="role-badge" style="background:#7c3aed" title="GPU box that runs the AI models. It has no database access; the servers above send it AI requests.">AI NODE</span>';
+  if (!nodes.length) {
+    const c = d.ai_node_configured;
+    if (!c) return '';
+    const why = c.ai_enabled ? 'not probed yet (servers check it every minute)'
+                             : 'AI is off in Settings → AI, so no server is checking it';
+    return `<tr>
+      <td><code>${_esc(c.host)}</code></td><td class="text-dim">—</td><td class="text-dim">—</td><td class="text-dim">—</td>
+      <td class="text-dim">—</td><td class="text-dim">—</td><td class="text-dim">—</td>
+      <td style="font-size:11px" class="text-dim">${_esc(why)}</td><td>${roleBadge}</td></tr>`;
+  }
+  return nodes.map(n => {
+    const reach = (n.servers || []).map(s =>
+      (s.up ? '✓ ' : '✗ ') + (s.hostname || s.ip) + (s.up ? '' : (s.err ? ' (' + s.err + ')' : ' (no answer)'))).join('\n');
+    const up = (n.servers || []).filter(s => s.up).length, all = (n.servers || []).length;
+    let ai;
+    if (!n.running) ai = '<span style="color:#e5484d" title="No server can reach the AI node">Not answering</span>';
+    else if (n.not_allowed) ai = '<span style="color:#c98a00" title="The node refuses this model (not in its NODE_MODELS)">Model not allowed</span>';
+    else if (n.has_model) ai = '<span style="color:#30a46c" title="The node answers and has the model">Ready</span>' +
+                               (n.loaded ? ' <span class="text-dim" title="The model is loaded in GPU memory right now">· loaded</span>' : '');
+    else ai = '<span style="color:#c98a00" title="The node answers, model missing">No model</span>';
+    const ver = [n.node_version ? 'node v' + n.node_version : '', n.ollama_version ? 'Ollama ' + n.ollama_version : '']
+      .filter(Boolean).join(' · ') || '—';
+    const models = (n.models || []).join(', ');
+    return `<tr>
+      <td class="text-dim" title="Reached by:\n${_esc(reach)}">${up}/${all} servers reach it</td>
+      <td title="${_esc(n.address ? 'Configured address: ' + n.address : '')}">${_esc(n.host || n.address || '(unknown host)')}</td>
+      <td class="text-dim">—</td>
+      <td class="text-dim">—</td>
+      <td class="text-dim" style="font-size:11px">—</td>
+      <td class="text-dim" style="font-size:11px" title="When a server last checked the node">${_fmtRelTime(n.checked_at)}${n.ms != null ? ' · ' + _esc(n.ms) + ' ms' : ''}</td>
+      <td class="text-dim" style="font-size:11px">${_esc(ver)}</td>
+      <td style="font-size:11px" title="${_esc(models ? 'Model: ' + models : '')}">${ai}</td>
+      <td>${roleBadge}</td>
+    </tr>`;
+  }).join('');
 }
 
 // AI column: fixed labels only (the published state is a few flags).
@@ -6406,8 +6580,40 @@ async function checkUpdates() {
 
 let _updatePollTimer = null;
 
+// Who is online right now (3.89.0): a restart reloads every page this
+// server is serving, so say who would notice before anyone presses Apply.
+// Returns the live pages on THIS server (the one the update restarts).
+const _UO_ME = {{ user.id | tojson }};
+async function loadUpdateOnline() {
+  const el = document.getElementById('update-online');
+  if (!el) return [];
+  try {
+    const r = await fetch('/api/admin/god-mode');
+    if (!r.ok) throw new Error();
+    const d = await r.json();
+    // Your own pages (this one included) are not counted.
+    const live = (d.pages || []).filter(p => !_godGone(p, 75) && p.user_id !== _UO_ME);
+    const here = live.filter(p => p.server === d.self_server);
+    const names = s => [...new Set(s.map(p => p.user))].sort();
+    const busy = names(here.filter(p => p.activity === 'typing' || p.activity === 'active'));
+    const hereNames = names(here), elsewhere = names(live.filter(p => p.server !== d.self_server));
+    el.className = 'update-online ' + (busy.length ? 'uo-busy' : hereNames.length ? 'uo-some' : 'uo-none');
+    el.innerHTML = hereNames.length
+      ? `<strong>${hereNames.length} ${hereNames.length === 1 ? 'person has' : 'people have'} a page open on this server (${_esc(d.self_server)}) besides you</strong>: ${_esc(hereNames.join(', '))}.` +
+        (busy.length ? `<br>Active or typing right now: <strong>${_esc(busy.join(', '))}</strong> — an unsaved edit could be lost when the service restarts.` : '<br>Nobody is typing or moving the mouse right now.')
+      : `Nobody else has a page open on this server (${_esc(d.self_server)}).`;
+    if (elsewhere.length) el.innerHTML += `<br><span class="text-dim">On other servers (not restarted by this update): ${_esc(elsewhere.join(', '))}.</span>`;
+    el.innerHTML += ` <a href="#godmode" onclick="switchSettingsTab('godmode');return false" style="color:var(--accent)">Who's Online →</a>`;
+    el.style.display = '';
+    return here;
+  } catch (e) { el.style.display = 'none'; return []; }
+}
+
 async function applyUpdate() {
-  if (!confirm('Pull the latest version from git and restart the service? Changed files are backed up first.')) return;
+  const here = await loadUpdateOnline();
+  const others = [...new Set(here.map(p => p.user))].length;
+  const warn = others ? `\n\n${others} ${others === 1 ? 'other person has' : 'other people have'} a page open on this server right now.` : '';
+  if (!confirm('Pull the latest version from git and restart the service? Changed files are backed up first.' + warn)) return;
   const service = document.getElementById('update-service').value.trim();
   document.getElementById('update-apply-btn').disabled = true;
   const resp = await fetch('/settings/update/apply', {

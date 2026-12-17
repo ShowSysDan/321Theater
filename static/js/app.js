@@ -141,15 +141,46 @@ function _schedMetaValue(el) {
  * Merges incoming values into any field the current user is NOT focused on.
  * Also sends which field the current user has focused (for others' indicators).
  */
+// Who's Online activity (3.88.0). The show page tells the admin pane whether
+// this tab is typing / active / idle / away, riding on the presence polls it
+// already sends (no extra request). Only TIMESTAMPS are kept — when was the
+// last input, when was the last edit — never which keys or what was typed.
+let _lastInputAt = Date.now(), _lastEditAt = 0, _activityBound = false;
+function _bindActivityTracking() {
+  if (_activityBound) return;
+  _activityBound = true;
+  const seen = () => { _lastInputAt = Date.now(); };
+  for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) {
+    document.addEventListener(ev, seen, {passive: true, capture: true});
+  }
+  document.addEventListener('scroll', seen, {passive: true, capture: true});
+  // An edit in any field (the event only — its value is never read here).
+  document.addEventListener('input', () => { _lastEditAt = _lastInputAt = Date.now(); },
+                            {passive: true, capture: true});
+}
+function _presenceActivity() {
+  const now = Date.now();
+  const idle = Math.max(0, Math.min(86400, Math.floor((now - _lastInputAt) / 1000)));
+  let act;
+  if (document.hidden || !document.hasFocus()) act = 'away';
+  else if (now - _lastEditAt < 10000) act = 'typing';
+  else if (idle < 60) act = 'active';
+  else act = 'idle';
+  return {act, idle};
+}
+
 async function _pollAdvanceSync() {
   if (!SHOW_ID || _syncInFlight) return;
   _syncInFlight = true;
   const seqAtSend = _advSaveSeq;
   try {
+    const pa = _presenceActivity();
     const params = new URLSearchParams({
       since: _syncSince,
       tab:   activeTab,
       field: _focusedField || '',
+      act:   pa.act,
+      idle:  pa.idle,
     });
     const resp = await fetch(`/shows/${SHOW_ID}/sync/advance?${params}`);
     if (!resp.ok) return;
@@ -236,7 +267,8 @@ async function _pollHeartbeat() {
     const resp = await fetch(`/shows/${SHOW_ID}/heartbeat`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ tab: activeTab, focused_field: _focusedField }),
+      body: JSON.stringify(Object.assign({ tab: activeTab, focused_field: _focusedField },
+                                         _presenceActivity())),
     });
     if (!resp.ok) return;
     const d = await resp.json();
@@ -495,6 +527,7 @@ function initShow(showId, initialTab, myUserId) {
   }, 30000);
 
   // Start real-time sync polling
+  _bindActivityTracking();
   _startSync();
 
   // Warn before leaving page with unsaved changes or an active upload
@@ -7162,3 +7195,58 @@ window.embedFlush = function () {
   if (!_isDirty) return Promise.resolve(true);
   return Promise.resolve(saveActive()).then(() => !_isDirty, () => false);
 };
+
+/* Who's Online, every page (3.89.0). Every signed-in page checks in so an
+   admin can see who is where before pushing an update: on load, every 30 s
+   while visible (60 s in a background tab), on a visibility change (at most
+   every 10 s), and a close beacon on pagehide. Sends the path, the page
+   title and the coarse activity STATE from _presenceActivity — no keys, no
+   field contents, no query string (the server keeps only a show's ?tab=).
+   The ping never slides the session (server side). Not in embedded frames:
+   the page around them already checks in. */
+(function _initPresence() {
+  if (!document.querySelector('.app-layout')) return;
+  if (document.documentElement.classList.contains('embed-view')) return;
+  const newKey = () => {
+    const a = new Uint8Array(12);
+    crypto.getRandomValues(a);
+    return Array.from(a, b => (b % 36).toString(36)).join('');
+  };
+  let key = '';
+  try { key = newKey(); } catch (e) { return; }
+  _bindActivityTracking();
+  const HDRS = {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'};
+  let lastSent = 0, timer = null, stopped = false;
+  function send() {
+    if (stopped) return;
+    lastSent = Date.now();
+    const st = _presenceActivity();
+    fetch('/api/presence', {
+      method: 'POST', headers: HDRS, credentials: 'same-origin',
+      body: JSON.stringify({key, path: location.pathname + location.search,
+                            title: document.title || '', act: st.act, idle: st.idle}),
+    }).then(r => { if (r.status === 401 || r.status === 403) stopped = true; })
+      .catch(() => {});
+    schedule();
+  }
+  function schedule() {
+    clearTimeout(timer);
+    timer = setTimeout(send, document.hidden ? 60000 : 30000);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (Date.now() - lastSent >= 10000) send(); else schedule();
+  });
+  window.addEventListener('pagehide', () => {
+    clearTimeout(timer);
+    try {
+      fetch('/api/presence/leave', {method: 'POST', headers: HDRS, keepalive: true,
+                                    credentials: 'same-origin', body: JSON.stringify({key})});
+    } catch (e) {}
+  });
+  // A page restored from the back/forward cache is open again — under a new
+  // key, since the old one was marked left.
+  window.addEventListener('pageshow', ev => {
+    if (ev.persisted) { try { key = newKey(); } catch (e) { return; } send(); }
+  });
+  send();
+})();

@@ -55,94 +55,120 @@
     <button class="btn btn-xs btn-ghost" onclick="pageMove(-1)" id="dbt-prev" disabled>‹ Prev</button>
     <button class="btn btn-xs btn-ghost" onclick="pageMove(1)" id="dbt-next" disabled>Next ›</button>
   </div>
+  <p id="dbt-table-help" class="dbt-help"></p>
   <div id="dbt-table-wrap" style="overflow-x:auto;padding-bottom:4px">
     <p style="color:var(--text-dim);font-size:12px;padding:8px 12px">Loading…</p>
   </div>
 </div>
 
 {# ── Edit modal ── #}
-<div id="dbt-edit-modal" class="modal-overlay" style="display:none" onclick="if(event.target===this)closeEditModal()">
-  <div class="modal" style="max-width:640px;width:92%">
-    <div class="modal-hdr">
-      <h2 id="dbt-edit-title" style="margin:0;font-size:15px">Edit row</h2>
-      <button class="btn btn-ghost btn-sm" onclick="closeEditModal()">✕</button>
+<div id="dbt-edit-modal" class="modal-overlay dbt-modal" style="display:none" onclick="if(event.target===this)closeEditModal()">
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="dbt-edit-title" style="width:680px;max-width:94vw;max-height:90vh;display:flex;flex-direction:column">
+    <div class="modal-header">
+      <span id="dbt-edit-title">Edit row</span>
+      <button type="button" class="modal-close" onclick="closeEditModal()" aria-label="Close">×</button>
     </div>
-    <div class="modal-body" style="max-height:70vh;overflow:auto">
-      <div id="dbt-edit-fields" style="display:grid;grid-template-columns:1fr 1fr;gap:10px 14px"></div>
-      <div id="dbt-edit-error" style="display:none;color:#e53e3e;font-size:12px;border:1px solid rgba(229,62,62,.4);background:rgba(229,62,62,.08);border-radius:4px;padding:8px 10px"></div>
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-        <span id="dbt-edit-extra" style="display:flex;gap:8px"></span>
-        <span style="flex:1"></span>
-        <button class="btn btn-ghost btn-sm" onclick="closeEditModal()">Cancel</button>
-        <button class="btn btn-primary btn-sm" onclick="saveEdit()">Save Changes</button>
-      </div>
+    <div class="modal-body">
+      <div id="dbt-edit-context" class="dbt-context"></div>
+      <div id="dbt-edit-fields" class="dbt-edit-grid"></div>
+      <div id="dbt-edit-error" class="dbt-error" style="display:none"></div>
+    </div>
+    <div class="modal-footer">
+      <span id="dbt-edit-changes" class="dbt-changes">No changes yet</span>
+      <span style="flex:1"></span>
+      <button class="btn btn-ghost btn-sm" onclick="closeEditModal()">Cancel</button>
+      <button id="dbt-edit-save" class="btn btn-primary btn-sm" onclick="saveEdit()" disabled>Save Changes</button>
     </div>
   </div>
 </div>
 
 {# ── Delete modal ── #}
-<div id="dbt-del-modal" class="modal-overlay" style="display:none" onclick="if(event.target===this)closeDelModal()">
-  <div class="modal" style="max-width:520px;width:92%">
-    <div class="modal-hdr">
-      <h2 style="margin:0;font-size:15px;color:#e53e3e">Hard-delete row</h2>
-      <button class="btn btn-ghost btn-sm" onclick="closeDelModal()">✕</button>
+<div id="dbt-del-modal" class="modal-overlay dbt-modal" style="display:none" onclick="if(event.target===this)closeDelModal()">
+  <div class="modal-card" role="dialog" aria-modal="true" style="width:540px;max-width:94vw">
+    <div class="modal-header">
+      <span style="color:#e53e3e">Delete row permanently</span>
+      <button type="button" class="modal-close" onclick="closeDelModal()" aria-label="Close">×</button>
     </div>
     <div class="modal-body">
-      <div id="dbt-del-summary" style="font-size:13px"></div>
-      <div id="dbt-del-info" style="font-size:12px;color:var(--text-dim)"></div>
-      <div style="display:flex;gap:8px;justify-content:flex-end">
-        <button class="btn btn-ghost btn-sm" onclick="closeDelModal()">Cancel</button>
-        <button id="dbt-del-btn" class="btn btn-sm" style="background:#e53e3e;color:#fff" onclick="confirmDelete(false)">Delete</button>
-        <button id="dbt-del-force-btn" class="btn btn-sm" style="display:none;background:#9b2c2c;color:#fff" onclick="confirmDelete(true)">Force Delete</button>
-      </div>
+      <div id="dbt-del-summary" style="font-size:13px;line-height:1.5"></div>
+      <div id="dbt-del-info" style="font-size:12px;line-height:1.6"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost btn-sm" onclick="closeDelModal()">Cancel</button>
+      <button id="dbt-del-btn" class="btn btn-sm" style="background:#e53e3e;color:#fff" onclick="confirmDelete(false)">Delete</button>
+      <button id="dbt-del-force-btn" class="btn btn-sm" style="display:none;background:#9b2c2c;color:#fff" onclick="confirmDelete(true)">Delete anyway</button>
     </div>
   </div>
 </div>
 
 {# ── Merge modal ── #}
-<div id="dbt-merge-modal" class="modal-overlay" style="display:none" onclick="if(event.target===this)closeMergeModal()">
-  <div class="modal" style="max-width:560px;width:92%">
-    <div class="modal-hdr">
-      <h2 style="margin:0;font-size:15px">Merge type into another</h2>
-      <button class="btn btn-ghost btn-sm" onclick="closeMergeModal()">✕</button>
+<div id="dbt-merge-modal" class="modal-overlay dbt-modal" style="display:none" onclick="if(event.target===this)closeMergeModal()">
+  <div class="modal-card" role="dialog" aria-modal="true" style="width:580px;max-width:94vw">
+    <div class="modal-header">
+      <span>Merge a duplicate type into another</span>
+      <button type="button" class="modal-close" onclick="closeMergeModal()" aria-label="Close">×</button>
     </div>
     <div class="modal-body">
       <div id="dbt-merge-src" style="font-size:13px"></div>
-      <p style="font-size:12px;color:var(--text-dim);margin:0">
-        Moves everything onto the target type, then deletes the source row.
+      <p class="dbt-help" style="margin:0;padding:0">
+        Every unit, show line and kit membership of this type moves onto the type you pick, then this (duplicate) type is deleted.
       </p>
-      <label style="font-size:12px">Merge into
-        <select id="dbt-merge-target" class="field-input" style="width:100%;margin-top:4px"></select>
+      <label style="font-size:12px;font-weight:600">Merge into
+        <input type="text" id="dbt-merge-filter" class="field-input" placeholder="Type to filter the list…" style="width:100%;margin:4px 0" oninput="renderMergeTargets(this.value)">
+        <select id="dbt-merge-target" class="field-input" style="width:100%"></select>
       </label>
-      <div id="dbt-merge-error" style="display:none;color:#e53e3e;font-size:12px"></div>
-      <div style="display:flex;gap:8px;justify-content:flex-end">
-        <button class="btn btn-ghost btn-sm" onclick="closeMergeModal()">Cancel</button>
-        <button class="btn btn-primary btn-sm" onclick="confirmMerge()">Merge</button>
-      </div>
+      <div id="dbt-merge-error" class="dbt-error" style="display:none"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost btn-sm" onclick="closeMergeModal()">Cancel</button>
+      <button class="btn btn-primary btn-sm" onclick="confirmMerge()">Merge</button>
     </div>
   </div>
 </div>
 
 {# ── Move-children modal ── #}
-<div id="dbt-children-modal" class="modal-overlay" style="display:none" onclick="if(event.target===this)closeChildrenModal()">
-  <div class="modal" style="max-width:560px;width:92%">
-    <div class="modal-hdr">
-      <h2 style="margin:0;font-size:15px">Move children to another group</h2>
-      <button class="btn btn-ghost btn-sm" onclick="closeChildrenModal()">✕</button>
+<div id="dbt-children-modal" class="modal-overlay dbt-modal" style="display:none" onclick="if(event.target===this)closeChildrenModal()">
+  <div class="modal-card" role="dialog" aria-modal="true" style="width:580px;max-width:94vw">
+    <div class="modal-header">
+      <span>Move child types to another group</span>
+      <button type="button" class="modal-close" onclick="closeChildrenModal()" aria-label="Close">×</button>
     </div>
     <div class="modal-body">
       <div id="dbt-children-src" style="font-size:13px"></div>
-      <label style="font-size:12px">New group
+      <label style="font-size:12px;font-weight:600">New group
         <select id="dbt-children-target" class="field-input" style="width:100%;margin-top:4px"></select>
       </label>
-      <div id="dbt-children-error" style="display:none;color:#e53e3e;font-size:12px"></div>
-      <div style="display:flex;gap:8px;justify-content:flex-end">
-        <button class="btn btn-ghost btn-sm" onclick="closeChildrenModal()">Cancel</button>
-        <button class="btn btn-primary btn-sm" onclick="confirmChildrenMove()">Move Children</button>
-      </div>
+      <div id="dbt-children-error" class="dbt-error" style="display:none"></div>
+    </div>
+    <div class="modal-footer">
+      <button class="btn btn-ghost btn-sm" onclick="closeChildrenModal()">Cancel</button>
+      <button class="btn btn-primary btn-sm" onclick="confirmChildrenMove()">Move Children</button>
     </div>
   </div>
 </div>
+
+<style>
+/* Asset DB Tools (3.88.0): readable dialogs + plain-language help */
+.dbt-help { font-size: 12px; color: var(--text-dim); margin: 0; padding: 6px 12px 8px; line-height: 1.5; }
+.dbt-context { font-size: 12px; color: var(--text-dim); line-height: 1.5; }
+.dbt-edit-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+.dbt-field { display: flex; flex-direction: column; gap: 3px; padding: 6px 8px; border-radius: 6px;
+             border: 1px solid transparent; }
+.dbt-field.changed { border-color: var(--accent); background: rgba(245,127,32,.06); }
+.dbt-field-label { font-size: 12px; font-weight: 600; color: var(--text); }
+.dbt-field-col { font-family: var(--font-mono, monospace); font-size: 10px; color: var(--text-dim); font-weight: 400; margin-left: 6px; }
+.dbt-field-help { font-size: 11px; color: var(--text-dim); line-height: 1.4; }
+.dbt-field-was { font-size: 10.5px; color: var(--accent); display: none; }
+.dbt-field.changed .dbt-field-was { display: block; }
+.dbt-changes { font-size: 12px; color: var(--text-dim); }
+.dbt-changes.has { color: var(--accent); font-weight: 600; }
+.dbt-error { color: #e53e3e; font-size: 12px; border: 1px solid rgba(229,62,62,.4); background: rgba(229,62,62,.08);
+             border-radius: 4px; padding: 8px 10px; }
+.dbt-ref { color: var(--text-dim); text-decoration: underline dotted; cursor: pointer; }
+.dbt-ref:hover { color: var(--accent); }
+#dbt-table-wrap tbody tr:hover { background: rgba(127,127,127,.07); }
+@media (max-width: 640px) { .dbt-edit-grid { grid-template-columns: 1fr; } }
+</style>
 
 <div id="dbt-toast" style="display:none;position:fixed;bottom:24px;right:24px;background:var(--accent);color:#fff;padding:10px 16px;border-radius:6px;font-size:13px;z-index:2000;box-shadow:0 4px 16px rgba(0,0,0,.4)"></div>
 
@@ -187,6 +213,14 @@ function typeRole(r) {
   if (!r.parent_type_id) return badge('STANDALONE', '#64748b');
   return badge('LEAF', '#10b981');
 }
+// A clickable "#id" that opens that row in its own table (3.88.0) — the
+// lookup-by-number step, done in one click.
+function ref(table, id) {
+  if (id == null || id === '') return '—';
+  return '<a class="dbt-ref" href="?table=' + encodeURIComponent(table) + '&q=' + encodeURIComponent(id) +
+         '" title="Open #' + esc(id) + ' in ' + esc((TABLE_INFO[table] || {}).name || table) +
+         '" onclick="jumpTo(\'' + table + '\',' + Number(id) + ');return false">#' + esc(id) + '</a>';
+}
 function retiredBadge(r) { return r.is_retired ? ' ' + badge('RETIRED', '#e53e3e') : ''; }
 function refPill(label, n, color) {
   if (!n) return '';
@@ -201,10 +235,10 @@ const COLS = {
     {l: 'Role', f: r => typeRole(r) + retiredBadge(r)},
     {l: 'Name', f: r => '<strong>' + esc(r.name) + '</strong>'},
     {l: 'Mfr / Model', f: r => esc([r.manufacturer, r.model].filter(Boolean).join(' · ')) || '—'},
-    {l: 'Category', f: r => r.category_name ? esc(r.category_name) + ' <span style="color:var(--text-dim)">#' + r.category_id + '</span>'
+    {l: 'Category', f: r => r.category_name ? esc(r.category_name) + ' ' + ref('asset_categories', r.category_id)
                                             : badge('MISSING #' + r.category_id, '#e53e3e')},
     {l: 'Group (parent)', f: r => r.parent_type_id
-        ? (r.parent_name ? esc(r.parent_name) : badge('MISSING', '#e53e3e')) + ' <span style="color:var(--text-dim)">#' + r.parent_type_id + '</span>'
+        ? (r.parent_name ? esc(r.parent_name) : badge('MISSING', '#e53e3e')) + ' ' + ref('asset_types', r.parent_type_id)
         : '—'},
     {l: '$/day', f: r => money(r.rental_cost)},
     {l: '$/wk', f: r => money(r.weekly_rate)},
@@ -216,14 +250,14 @@ const COLS = {
   asset_items: [
     {l: 'ID', f: r => r.id},
     {l: 'Type', f: r => (r.type_name ? esc(r.type_name) : badge('MISSING', '#e53e3e')) +
-                        ' <span style="color:var(--text-dim)">#' + r.asset_type_id + '</span>' +
+                        ' ' + ref('asset_types', r.asset_type_id) +
                         (r.type_is_retired ? ' ' + badge('TYPE RETIRED', '#e53e3e') : '')},
     {l: 'Barcode', f: r => esc(r.barcode) || '—'},
     {l: 'Status', f: r => esc(r.status)},
     {l: 'Condition', f: r => esc(r.condition)},
     {l: 'Container', f: r => (r.is_container ? badge('CONTAINER', '#0ea5e9') + ' ' : '') +
-                             (r.container_item_id ? 'in #' + r.container_item_id : '—')},
-    {l: 'System unit', f: r => r.system_type_id ? '#' + r.system_type_id : '—'},
+                             (r.container_item_id ? 'in ' + ref('asset_items', r.container_item_id) : '—')},
+    {l: 'System unit', f: r => r.system_type_id ? ref('asset_types', r.system_type_id) : '—'},
     {l: 'References', f: r => refPill('show pins', r.ref_show_pins, 'rgba(245,127,32,.25)') +
                               refPill('logs', r.ref_logs) + refPill('maint', r.ref_maint) +
                               refPill('contained', r.ref_contained) || '—'},
@@ -231,11 +265,12 @@ const COLS = {
   ],
   show_assets: [
     {l: 'ID', f: r => r.id},
-    {l: 'Show', f: r => (r.show_name ? esc(r.show_name) : badge('MISSING SHOW', '#e53e3e')) +
-                        ' <span style="color:var(--text-dim)">#' + r.show_id + (r.show_date ? ' · ' + esc(String(r.show_date).slice(0,10)) : '') + '</span>'},
+    {l: 'Show', f: r => (r.show_name ? '<a href="/shows/' + Number(r.show_id) + '?tab=assets" class="no-prefetch" style="color:var(--text)">' + esc(r.show_name) + '</a>'
+                                     : badge('MISSING SHOW', '#e53e3e')) +
+                        ' <span style="color:var(--text-dim)">#' + esc(r.show_id) + (r.show_date ? ' · ' + esc(String(r.show_date).slice(0,10)) : '') + '</span>'},
     {l: 'Type', f: r => (r.type_name ? esc(r.type_name) : badge('MISSING TYPE', '#e53e3e')) +
-                        ' <span style="color:var(--text-dim)">#' + r.asset_type_id + '</span>'},
-    {l: 'Unit pin', f: r => r.asset_item_id ? '#' + r.asset_item_id : '—'},
+                        ' ' + ref('asset_types', r.asset_type_id)},
+    {l: 'Unit pin', f: r => r.asset_item_id ? ref('asset_items', r.asset_item_id) : '—'},
     {l: 'Qty', f: r => r.quantity},
     {l: 'Rental window', f: r => esc(r.rental_start || '—') + ' → ' + esc(r.rental_end || '—')},
     {l: 'Locked $', f: r => money(r.locked_price)},
@@ -257,7 +292,7 @@ const COLS = {
   ],
   asset_logs: [
     {l: 'ID', f: r => r.id},
-    {l: 'Unit', f: r => esc(r.type_name || '') + ' #' + r.asset_item_id + (r.barcode ? ' · ' + esc(r.barcode) : '')},
+    {l: 'Unit', f: r => esc(r.type_name || '') + ' ' + ref('asset_items', r.asset_item_id) + (r.barcode ? ' · ' + esc(r.barcode) : '')},
     {l: 'Date', f: r => esc(String(r.log_date || '').slice(0,10))},
     {l: 'Kind', f: r => esc(r.log_type)},
     {l: 'Body', f: r => trunc(r.body, 60)},
@@ -265,7 +300,7 @@ const COLS = {
   ],
   asset_maintenance: [
     {l: 'ID', f: r => r.id},
-    {l: 'Unit', f: r => esc(r.type_name || '') + ' #' + r.asset_item_id + (r.barcode ? ' · ' + esc(r.barcode) : '')},
+    {l: 'Unit', f: r => esc(r.type_name || '') + ' ' + ref('asset_items', r.asset_item_id) + (r.barcode ? ' · ' + esc(r.barcode) : '')},
     {l: 'Status', f: r => r.status === 'in_progress' ? badge('IN PROGRESS', '#f59e0b') : esc(r.status)},
     {l: 'Reason', f: r => trunc(r.reason, 40) || '—'},
     {l: 'Notes', f: r => trunc(r.notes, 40) || '—'},
@@ -274,14 +309,54 @@ const COLS = {
   ],
   asset_type_system_members: [
     {l: 'System', f: r => (r.system_name ? esc(r.system_name) : badge('MISSING', '#e53e3e')) +
-                          ' <span style="color:var(--text-dim)">#' + r.system_type_id + '</span>' +
+                          ' ' + ref('asset_types', r.system_type_id) +
                           (r.system_retired ? ' ' + badge('RETIRED', '#e53e3e') : '')},
     {l: 'Component', f: r => (r.component_name ? esc(r.component_name) : badge('MISSING', '#e53e3e')) +
-                             ' <span style="color:var(--text-dim)">#' + r.component_type_id + '</span>' +
+                             ' ' + ref('asset_types', r.component_type_id) +
                              (r.component_retired ? ' ' + badge('RETIRED', '#e53e3e') : '')},
     {l: 'Sort', f: r => r.sort_order},
   ],
 };
+
+// What each table is, in plain words, and what the search box matches (3.88.0).
+const TABLE_INFO = {
+  asset_types:      {name: 'Asset types', help: 'One row per kind of gear (a model, a group heading, a system or a package). Rates, category and group live here.',
+                     search: 'Search by name, manufacturer or model… or type an exact ID number'},
+  asset_items:      {name: 'Units', help: 'One row per physical unit of a type — its barcode / serial number, status and condition.',
+                     search: 'Search by barcode / serial or type name… or an exact unit ID'},
+  show_assets:      {name: 'Show gear lines', help: 'Each line of gear booked on a show: type, quantity, rental dates and the locked price.',
+                     search: 'Search by show or type name… or an exact line ID'},
+  asset_categories: {name: 'Categories', help: 'The top-level categories (left column of the Asset Manager).',
+                     search: 'Search by name… or an exact ID'},
+  warehouse_locations: {name: 'Warehouse locations', help: 'Where gear is stored.',
+                     search: 'Search by name… or an exact ID'},
+  asset_logs:       {name: 'Unit logs', help: 'Notes and service entries written against a unit.',
+                     search: 'Search by text, type name or barcode… or an exact ID'},
+  asset_maintenance:{name: 'Maintenance', help: 'Units taken out of service for repair, and when they came back.',
+                     search: 'Search by reason or notes… or an exact ID'},
+  asset_type_system_members: {name: 'System / package contents', help: 'Which component types make up each system or package.',
+                     search: 'Search by system or component name… or an exact system ID'},
+};
+
+// Friendly labels for the edit dialog; the real column name is shown small
+// beside each one (fallback: the column name).
+const FIELD_LABELS = {
+  name: 'Name', manufacturer: 'Manufacturer', model: 'Model', category_id: 'Category',
+  parent_type_id: 'Group (parent type)', rental_cost: 'Day rate ($)', weekly_rate: 'Week rate ($)',
+  reserve_count: 'Spare units held back', hide_from_pm: 'Hidden from PMs', is_retired: 'Retired',
+  is_consumable: 'Consumable', track_quantity: 'Track units', storage_location: 'Storage location',
+  barcode: 'Barcode / serial', status: 'Status', condition: 'Condition', is_container: 'Is a case / container',
+  container_item_id: 'Inside container (unit ID)', system_type_id: 'Allocated to system',
+  asset_type_id: 'Asset type', asset_item_id: 'Pinned unit (unit ID)', quantity: 'Quantity',
+  rental_start: 'Rental start', rental_end: 'Rental end', locked_price: 'Locked price ($)',
+  is_hidden: 'Hidden line', notes: 'Notes', sort_order: 'Sort order', log_date: 'Date', log_type: 'Kind',
+  body: 'Text', reason: 'Reason', resolved_at: 'Resolved', year_purchased: 'Year purchased',
+  purchase_value: 'Purchase value ($)', replacement_cost: 'Replacement cost ($)',
+  supplier_name: 'Supplier', supplier_contact: 'Supplier contact',
+  is_system: 'System (a kit of components)', is_package: 'Package (a bundle of types)',
+  allow_unit_selection: 'PMs pick a specific unit', is_kit: 'Kit',
+};
+function fieldLabel(col) { return FIELD_LABELS[col] || col.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()); }
 
 // Field labels/help for the edit modal (fallback: column name)
 const FIELD_HELP = {
@@ -304,7 +379,12 @@ async function init() {
   sel.innerHTML = Object.keys(COLS).map(t =>
     '<option value="' + t + '">' + esc(_meta[t] ? _meta[t].label : t) +
     (_meta[t] && _meta[t].count != null ? ' (' + _meta[t].count + ')' : '') + '</option>').join('');
+  // ?table=…&q=… opens a table already searched (the Audit Log links here).
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('table') && COLS[qs.get('table')]) _table = qs.get('table');
+  if (qs.get('q')) { _q = qs.get('q').slice(0, 100); document.getElementById('dbt-search').value = _q; }
   sel.value = _table;
+  applyTableInfo();
   await loadCaches();
   await Promise.all([loadRows(), runIntegrity()]);
 }
@@ -324,16 +404,59 @@ window.switchTable = function(t, q) {
   _table = t; _offset = 0;
   document.getElementById('dbt-table').value = t;
   if (q !== undefined) {
-    _q = q; document.getElementById('dbt-search').value = q;
+    _q = String(q); document.getElementById('dbt-search').value = _q;
   }
+  applyTableInfo();
   loadRows();
 };
+window.jumpTo = function(t, id) {
+  switchTable(t, String(id));
+  document.getElementById('dbt-table').scrollIntoView({behavior: 'smooth', block: 'center'});
+};
+
+function applyTableInfo() {
+  const info = TABLE_INFO[_table] || {};
+  document.getElementById('dbt-table-help').textContent = info.help || '';
+  document.getElementById('dbt-search').placeholder = info.search || 'Search… or an exact ID';
+  // Keep the address shareable / reload-safe (no history entries).
+  try {
+    const u = new URL(location.href);
+    u.searchParams.set('table', _table);
+    if (_q) u.searchParams.set('q', _q); else u.searchParams.delete('q');
+    history.replaceState(null, '', u);
+  } catch (_) {}
+}
+
+// The merge target list, narrowed to types whose label contains the typed
+// text. Rebuilt (not hidden: iOS ignores hidden options), and a type that no
+// longer matches is never left selected — the list starts at "pick one".
+window.renderMergeTargets = function(text) {
+  if (!_mergeSrc) return;
+  const sel = document.getElementById('dbt-merge-target');
+  const keep = sel.value;
+  const t = String(text || '').toLowerCase();
+  const list = _types.filter(x => x.id !== _mergeSrc.id &&
+    (!t || ('#' + x.id + ' ' + (x.category_name || '') + ' ' + x.name + ' ' + (x.model || '')).toLowerCase().includes(t)));
+  sel.innerHTML = '<option value="">— pick the type to keep (' + list.length + ') —</option>' +
+    list.map(x => _typeOption(x, null)).join('');
+  if (keep && list.some(x => String(x.id) === keep)) sel.value = keep;
+};
+
+// Esc closes the open dialog.
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape') return;
+  const open = [...document.querySelectorAll('.dbt-modal')].find(m => m.style.display !== 'none');
+  if (!open) return;
+  ({'dbt-edit-modal': closeEditModal, 'dbt-del-modal': closeDelModal,
+    'dbt-merge-modal': closeMergeModal, 'dbt-children-modal': closeChildrenModal})[open.id]();
+});
 
 window.onSearchInput = function() {
   clearTimeout(_searchTimer);
   _searchTimer = setTimeout(() => {
     _q = document.getElementById('dbt-search').value.trim();
     _offset = 0;
+    applyTableInfo();
     loadRows();
   }, 250);
 };
@@ -369,7 +492,8 @@ function renderRows() {
   document.getElementById('dbt-next').disabled = _offset + _limit >= _total;
 
   if (!_rows.length) {
-    wrap.innerHTML = '<p style="color:var(--text-dim);font-size:12px;padding:8px 12px">No rows.</p>';
+    wrap.innerHTML = '<p style="color:var(--text-dim);font-size:12px;padding:8px 12px">' +
+      (_q ? 'Nothing matches “' + esc(_q) + '”. Try part of a name, or an exact ID number.' : 'No rows.') + '</p>';
     return;
   }
   let html = '<table style="width:100%;border-collapse:collapse;font-size:12px;min-width:900px"><thead><tr>' +
@@ -406,8 +530,8 @@ function _typeOption(t, selectedId) {
 }
 
 function fieldControl(col, kind, val) {
-  const help = FIELD_HELP[col] ? '<div style="font-size:10px;color:var(--text-dim);margin-top:2px">' + esc(FIELD_HELP[col]) + '</div>' : '';
-  const lbl = '<label style="font-size:11px;font-weight:600;letter-spacing:.03em">' + esc(col) + '</label>';
+  const help = FIELD_HELP[col] ? '<div class="dbt-field-help">' + esc(FIELD_HELP[col]) + '</div>' : '';
+  const lbl = '<label class="dbt-field-label">' + esc(fieldLabel(col)) + '<span class="dbt-field-col">' + esc(col) + '</span></label>';
   let input = '';
   const v = val == null ? '' : val;
   if (kind === 'bool') {
@@ -438,40 +562,67 @@ function fieldControl(col, kind, val) {
   } else {
     input = '<input type="text" class="field-input" data-col="' + col + '" value="' + esc(v) + '" style="width:100%">';
   }
-  return '<div>' + lbl + input + help + '</div>';
+  const was = kind === 'bool' ? (val ? 'yes' : 'no') : (v === '' ? '(empty)' : String(v).slice(0, 80));
+  return '<div class="dbt-field" data-field="' + col + '">' + lbl + input +
+         '<div class="dbt-field-was">Was: ' + esc(was) + '</div>' + help + '</div>';
+}
+
+// The edits in the open dialog: {col: newValue} for every field that differs
+// from the row as loaded (dates compared by day). Shared by Save and the
+// live "N changes" note.
+function pendingEdits() {
+  const editable = _meta[_table].editable;
+  const updates = {};
+  document.querySelectorAll('#dbt-edit-fields [data-col]').forEach(el => {
+    const col = el.dataset.col, kind = editable[col];
+    const val = kind === 'bool' ? el.checked : el.value;
+    const orig = _editRow[col];
+    const origNorm = kind === 'bool' ? !!orig : (orig == null ? '' : String(orig));
+    const valNorm = kind === 'bool' ? !!val : String(val);
+    let same;
+    if ((kind === 'date_null' || kind === 'date_req') && origNorm) same = origNorm.slice(0, 10) === valNorm;
+    else same = valNorm === origNorm;
+    const box = el.closest('.dbt-field');
+    if (box) box.classList.toggle('changed', !same);
+    if (!same) updates[col] = val;
+  });
+  return updates;
+}
+function refreshEditChanges() {
+  if (!_editRow) return;
+  const n = Object.keys(pendingEdits()).length;
+  const el = document.getElementById('dbt-edit-changes');
+  el.textContent = n ? n + ' change' + (n > 1 ? 's' : '') + ' — every save is in the Audit Log and can be undone'
+                     : 'No changes yet';
+  el.classList.toggle('has', n > 0);
+  document.getElementById('dbt-edit-save').disabled = n === 0;
 }
 
 window.openEdit = function(i) {
   if (RO) return;
   _editRow = _rows[i];
   const editable = _meta[_table].editable;
+  const info = TABLE_INFO[_table] || {};
+  const what = _editRow.name || _editRow.barcode || _editRow.type_name || '';
   document.getElementById('dbt-edit-title').textContent =
-    'Edit ' + _table + ' #' + _editRow.id + (_editRow.name ? ' — ' + _editRow.name : '');
-  document.getElementById('dbt-edit-fields').innerHTML =
+    'Edit ' + (info.name || _table).replace(/s$/, '').toLowerCase() + ' #' + _editRow.id + (what ? ' — ' + what : '');
+  document.getElementById('dbt-edit-context').textContent = info.help || '';
+  const fields = document.getElementById('dbt-edit-fields');
+  fields.innerHTML =
     Object.entries(editable).map(([col, kind]) => fieldControl(col, kind, _editRow[col])).join('');
+  fields.oninput = fields.onchange = refreshEditChanges;
   document.getElementById('dbt-edit-error').style.display = 'none';
   document.getElementById('dbt-edit-modal').style.display = '';
+  refreshEditChanges();
+  const first = fields.querySelector('input,select');
+  if (first) first.focus();
 };
 
 window.closeEditModal = function() { document.getElementById('dbt-edit-modal').style.display = 'none'; _editRow = null; };
 
 window.saveEdit = async function() {
   if (RO || !_editRow) return;
-  const editable = _meta[_table].editable;
-  const updates = {};
-  document.querySelectorAll('#dbt-edit-fields [data-col]').forEach(el => {
-    const col = el.dataset.col, kind = editable[col];
-    let val;
-    if (kind === 'bool') val = el.checked;
-    else val = el.value;
-    const orig = _editRow[col];
-    const origNorm = kind === 'bool' ? !!orig : (orig == null ? '' : String(orig));
-    const valNorm = kind === 'bool' ? !!val : String(val);
-    if ((kind === 'date_null' || kind === 'date_req') && origNorm) {
-      if (String(origNorm).slice(0,10) === valNorm) return;
-    } else if (valNorm === origNorm) return;
-    updates[col] = val;
-  });
+  const updates = pendingEdits();
   if (!Object.keys(updates).length) { closeEditModal(); return; }
   const r = await fetch('/assets/db-tools/api/rows/' + _table + '/' + _editRow.id, {
     method: 'PUT', headers: JSON_HDRS, body: JSON.stringify({updates}),
@@ -493,10 +644,11 @@ window.saveEdit = async function() {
 window.openDelete = function(i) {
   if (RO) return;
   _delRow = _rows[i];
-  const label = _delRow.name || _delRow.barcode || ('row #' + _delRow.id);
+  const label = _delRow.name || _delRow.barcode || _delRow.type_name || ('row #' + _delRow.id);
+  const info = TABLE_INFO[_table] || {};
   document.getElementById('dbt-del-summary').innerHTML =
-    'Permanently delete <strong>' + esc(label) + '</strong> (#' + _delRow.id + ') from <code>' + _table + '</code>.' +
-    '<div style="font-size:11px;color:var(--text-dim);margin-top:4px">An admin can restore the row from the Audit Log, but use Retire or Edit when history matters.</div>';
+    'Permanently delete <strong>' + esc(label) + '</strong> (#' + esc(_delRow.id) + ') from ' + esc(info.name || _table) + '.' +
+    '<div style="font-size:12px;color:var(--text-dim);margin-top:6px">An admin can restore it from the Audit Log, but when the history matters, <strong>Retire</strong> or <strong>Edit</strong> it instead.</div>';
   document.getElementById('dbt-del-info').innerHTML = '';
   document.getElementById('dbt-del-btn').style.display = '';
   document.getElementById('dbt-del-force-btn').style.display = 'none';
@@ -553,8 +705,9 @@ window.openMerge = function(i) {
     '<div style="font-size:11px;color:var(--text-dim);margin-top:2px">' +
     refPill('units', _mergeSrc.ref_items) + refPill('show lines', _mergeSrc.ref_show_lines, 'rgba(245,127,32,.25)') +
     refPill('memberships', _mergeSrc.ref_members) + '</div>';
-  document.getElementById('dbt-merge-target').innerHTML =
-    _types.filter(t => t.id !== _mergeSrc.id).map(t => _typeOption(t, null)).join('');
+  document.getElementById('dbt-merge-filter').value = '';
+  document.getElementById('dbt-merge-target').innerHTML = '';
+  renderMergeTargets('');
   document.getElementById('dbt-merge-error').style.display = 'none';
   document.getElementById('dbt-merge-modal').style.display = '';
 };
@@ -563,6 +716,11 @@ window.closeMergeModal = function() { document.getElementById('dbt-merge-modal')
 window.confirmMerge = async function() {
   if (RO || !_mergeSrc) return;
   const targetId = parseInt(document.getElementById('dbt-merge-target').value, 10);
+  if (!targetId) {
+    const err = document.getElementById('dbt-merge-error');
+    err.textContent = 'Pick the type to merge into first.'; err.style.display = '';
+    return;
+  }
   const r = await fetch('/assets/db-tools/api/asset-types/' + _mergeSrc.id + '/merge', {
     method: 'POST', headers: JSON_HDRS, body: JSON.stringify({target_id: targetId}),
   });

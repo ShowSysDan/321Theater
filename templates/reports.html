@@ -116,6 +116,7 @@
 <div class="rpt-tabs" role="tablist">
   <button type="button" class="rpt-tab" data-tab="overview">Overview</button>
   <button type="button" class="rpt-tab" data-tab="advance">Advance Fields</button>
+  <button type="button" class="rpt-tab" data-tab="missing" title="Shows and events with no show date, show time, length, production schedule or PM">Missing Info</button>
   {% if can_assets %}
   <button type="button" class="rpt-tab" data-tab="groups">Arts Groups</button>
   <button type="button" class="rpt-tab" data-tab="assets">Assets</button>
@@ -225,6 +226,37 @@
     <div class="field-group" style="min-width:170px">
       <label class="field-label" for="rg-sentiment">SENTIMENT</label>
       <select id="rg-sentiment" class="field-input" onchange="rptGuestApply()"><option value="">Any</option></select>
+    </div>
+  </div>
+</template>
+
+{# Missing Info (3.89.0): shows / events that look like they never happened. #}
+<template id="rpt-missing-filters">
+  <div class="rpt-subfilters">
+    <div class="field-group">
+      <label class="field-label">LIST</label>
+      <select id="rm-missing" class="field-input">
+        <option value="any">Missing anything</option>
+        <option value="date">No show date</option>
+        <option value="time">No show time</option>
+        <option value="length">No show length</option>
+        <option value="schedule">No production schedule</option>
+        <option value="pm">No PM</option>
+        <option value="none">Complete (nothing missing)</option>
+        <option value="all">Every show</option>
+      </select>
+    </div>
+    <div class="field-group">
+      <label class="field-label">WHEN</label>
+      <select id="rm-when" class="field-input">
+        <option value="all">Past and upcoming</option>
+        <option value="past">Already happened</option>
+        <option value="upcoming">Today and later</option>
+      </select>
+    </div>
+    <div class="field-group" style="align-self:flex-end">
+      <label class="checkbox-label" style="font-size:12px" title="A show with no date at all can't be placed in the From / To range; tick to list it anyway">
+        <input type="checkbox" id="rm-undated"> Include shows with no date at all</label>
     </div>
   </div>
 </template>
@@ -780,6 +812,27 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       history.replaceState(null, '', u);
     } catch (e) {}
   }
+  // Missing Info selection (3.89.0) — in the URL like the Advance tab's.
+  const _miss = {missing: _q0.get('missing') || 'any', when: _q0.get('when') || 'all',
+                 undated: _q0.get('undated') !== '0'};
+  const _missParams = () => ({missing: _miss.missing === 'any' ? '' : _miss.missing,
+                              when: _miss.when === 'all' ? '' : _miss.when,
+                              undated: _miss.undated ? '' : '0'});
+  function _missUrl() {
+    try {
+      const u = new URL(location.href);
+      const p = _missParams();
+      Object.keys(p).forEach(k => { if (p[k]) u.searchParams.set(k, p[k]); else u.searchParams.delete(k); });
+      history.replaceState(null, '', u);
+    } catch (e) {}
+  }
+  window.rptMissApply = function() {
+    _miss.missing = _val('rm-missing') || 'any';
+    _miss.when = _val('rm-when') || 'all';
+    const u = document.getElementById('rm-undated');
+    _miss.undated = !u || u.checked;
+    rptLoad();
+  };
   const _advParams = () => ({field: _adv.field, answer: _adv.answer, q: _adv.q,
                              include: _adv.include === 'answered' ? '' : _adv.include});
   window.rptAdvApply = function() {
@@ -789,7 +842,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     _adv.field = f; _adv.q = _val('ra-q').trim(); _adv.include = _val('ra-include') || 'answered';
     rptLoad();
   };
-  const PDF_KEY = {advance: 'advance', items: 'items', overview: 'overview', groups: 'groups', assets: 'assets', rentals: 'rentals',
+  const PDF_KEY = {missing: 'missing', advance: 'advance', items: 'items', overview: 'overview', groups: 'groups', assets: 'assets', rentals: 'rentals',
                    labor: 'labor', lines: 'lines', breaks: 'breaks', variance: 'variance', piano: 'piano',
                    sound: 'sound', guest: 'guest'};
   function openPdf(report, extra) {
@@ -804,6 +857,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     }
     if (_tab === 'breaks') extra.min_diff = _brk.min;
     if (_tab === 'advance') Object.assign(extra, _advParams());
+    if (_tab === 'missing') Object.assign(extra, _missParams());
     if (_tab === 'items') Object.assign(extra, _itemParams());
     if (_tab === 'assets') Object.assign(extra, _assetParams());
     if (_tab === 'sound') Object.assign(extra, _soundParams());
@@ -1216,6 +1270,55 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       ]) + table('t-types', 'Asset usage by item', cols, d.types, {sortKey: 'lines', onRow: assetUnits,
         rowClass: r => r.lines ? '' : 'rpt-idle',
         note: (_assetSel.ids.length ? (_assetSel.mode === 'exclude' ? 'Leaving out the items picked above. ' : 'Only the items picked above. ') : '') + 'Click an item for its individual units. ' + (d.range_days ? `Utilization = unit-days booked ÷ (units owned × ${d.range_days} days in range).` : 'Pick a From and To date to see utilization.') + ' Dimmed rows were never rented in the range.'});
+    },
+    async missing() {
+      const head = document.getElementById('rpt-missing-filters').innerHTML;
+      _missUrl();
+      const d = await get('/api/reports/missing-info?' + params(_missParams()));
+      // Wire the controls once this loader's HTML is in #rpt-body.
+      setTimeout(() => {
+        const m = document.getElementById('rm-missing'); if (!m) return;
+        m.value = _miss.missing; m.onchange = () => rptMissApply();
+        const w = document.getElementById('rm-when'); w.value = _miss.when; w.onchange = () => rptMissApply();
+        const u = document.getElementById('rm-undated'); u.checked = _miss.undated; u.onchange = () => rptMissApply();
+      });
+      const t = d.totals;
+      const LIST = {any: 'Shows missing at least one thing', none: 'Complete shows', all: 'Every show',
+                    date: 'Shows with no show date', time: 'Shows with no show time',
+                    length: 'Shows with no show length', schedule: 'Shows with no production schedule',
+                    pm: 'Shows with no PM'};
+      const no = v => v ? '<span style="color:#e5484d;font-weight:600">✗</span>' : '<span class="sub">✓</span>';
+      const pct = t.shows ? Math.round(100 * t.complete / t.shows) : 0;
+      return head + cards([
+        [num(t.shows), 'Shows in filter'], [num(t.complete) + ` <span style="font-size:.6em;opacity:.7">(${pct}%)</span>`, 'Complete'],
+        [num(t.no_date), 'No show date'], [num(t.no_time), 'No show time'],
+        [num(t.no_length), 'No show length'], [num(t.no_schedule), 'No schedule'], [num(t.no_pm), 'No PM'],
+      ]) + table('t-miss-check', 'What is missing', [
+        {key: 'label', label: 'Missing'}, {key: 'shows', label: 'Shows', num: true},
+        {key: 'pct', label: 'Of shows', num: true, fmt: v => `${v}%`},
+      ], d.by_check, {sortKey: 'shows',
+        onRow: r => { _miss.missing = r.key; rptLoad(); },
+        note: 'Click a row to list just those shows.'})
+      + table('t-miss', LIST[_miss.missing] || 'Shows', [
+        {key: 'date', label: 'Date', fmt: v => v ? esc(v) : '<span style="color:#e5484d">none</span>'},
+        {key: 'name', label: 'Show', fmt: (v, r) => showLink(v, r.id)},
+        {key: 'kind', label: 'Kind'},
+        {key: 'venue', label: 'Venue'},
+        {key: 'times', label: 'Show time(s)', fmt: v => v ? esc(v) : '—'},
+        {key: 'pm', label: 'PM', fmt: v => v ? esc(v) : '—'},
+        {key: 'no_date', label: 'Date', fmt: no, csv: r => r.no_date ? 'missing' : 'ok'},
+        {key: 'no_time', label: 'Time', fmt: no, csv: r => r.no_time ? 'missing' : 'ok'},
+        {key: 'no_length', label: 'Length', fmt: no, csv: r => r.no_length ? 'missing' : 'ok'},
+        {key: 'no_schedule', label: 'Schedule', fmt: no, csv: r => r.no_schedule ? 'missing' : 'ok'},
+        {key: 'no_pm', label: 'PM ', fmt: no, csv: r => r.no_pm ? 'missing' : 'ok'},
+        {key: 'missing_count', label: 'Gaps', num: true},
+      ], d.rows, {sortKey: 'missing_count',
+        note: 'All filters above apply (test, cancelled and tentative shows are never counted). ' +
+              '<b>Show date</b> = a show date or a dated performance (load-in alone doesn\'t count). ' +
+              '<b>Show time</b> = a performance with an HH:MM start. ' +
+              '<b>Show length</b> = for each timed performance, a production-schedule row on that day starting at the show time with an end time (the same rule sound-level capture uses to find when a show ended). ' +
+              '<b>Schedule</b> = any production-schedule row (piano tunings don\'t count). ' +
+              '<b>PM</b> = a Production Manager on the advance, or a Day PM.'});
     },
     async advance() {
       const head = document.getElementById('rpt-advance-filters').innerHTML;
@@ -1743,7 +1846,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
   const RS = {list: [], dashboards: [], people: {}, active: null, loaded: false};
   const TAB_LABEL = {};
   document.querySelectorAll('.rpt-tab').forEach(b => { TAB_LABEL[b.dataset.tab] = b.textContent.trim(); });
-  const ALL_TAB_LABEL = {overview: 'Overview', advance: 'Advance Fields', groups: 'Arts Groups', assets: 'Assets',
+  const ALL_TAB_LABEL = {overview: 'Overview', advance: 'Advance Fields', missing: 'Missing Info', groups: 'Arts Groups', assets: 'Assets',
     items: 'Item History', rentals: 'Rental Lines', labor: 'Labor & Techs', lines: 'Labor Lines',
     breaks: 'Break Exceptions', variance: 'Estimate vs Settlement', piano: 'Piano Tuning', sound: 'Sound Levels',
     guest: 'Guest Comments'};
@@ -1843,6 +1946,12 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     // Tab state: only the saved tab's own filters are touched.
     if (v.tab === 'items') { _item.types = keepItems(_idList(p.type_ids)); _item.units = _idList(p.unit_ids); }
     if (v.tab === 'assets') { _assetSel.ids = keepItems(_idList(p.types)); _assetSel.mode = p.types_mode === 'exclude' ? 'exclude' : 'only'; }
+    if (v.tab === 'missing') {
+      const okM = ['any', 'date', 'time', 'length', 'schedule', 'pm', 'none', 'all'];
+      _miss.missing = okM.includes(p.missing) ? p.missing : 'any';
+      _miss.when = ['past', 'upcoming'].includes(p.when) ? p.when : 'all';
+      _miss.undated = p.undated !== '0';
+    }
     if (v.tab === 'advance') { _adv.field = p.field || ''; _adv.answer = p.answer || ''; _adv.q = p.q || ''; _adv.include = p.include || 'answered'; }
     if (v.tab === 'sound') { _sound.group = p.group || 'sensor'; _sound.monitors = _idList(p.monitors); _sound.limit = p.limit || ''; _sound.peak = p.peak_limit || ''; }
     if (v.tab === 'rentals') { _rent.cat = p.asset_category_id || ''; _rent.type = p.asset_type_id || ''; }

@@ -54,7 +54,7 @@ Any change that adds, removes, renames or changes the meaning of a table or colu
 
 ## Contents
 
-- [Accounts, sessions, settings & system](#accounts-sessions-settings--system) (22 tables): [`active_sessions`](#active_sessions), [`app_sessions`](#app_sessions), [`app_settings`](#app_settings), [`audit_log`](#audit_log), [`cluster_instances`](#cluster_instances), [`gateway_otp_codes`](#gateway_otp_codes), [`maintenance_notices`](#maintenance_notices), [`notifications`](#notifications), [`password_reset_tokens`](#password_reset_tokens), [`perf_hourly_stats`](#perf_hourly_stats), [`perf_page_stats`](#perf_page_stats), [`perf_request_log`](#perf_request_log), [`perf_slow_queries`](#perf_slow_queries), [`saved_reports`](#saved_reports), [`session_handoffs`](#session_handoffs), [`site_message_dismissals`](#site_message_dismissals), [`site_message_views`](#site_message_views), [`site_messages`](#site_messages), [`user_clients`](#user_clients), [`user_notify_prefs`](#user_notify_prefs), [`user_pending_registration`](#user_pending_registration), [`users`](#users)
+- [Accounts, sessions, settings & system](#accounts-sessions-settings--system) (23 tables): [`active_sessions`](#active_sessions), [`app_sessions`](#app_sessions), [`app_settings`](#app_settings), [`audit_log`](#audit_log), [`cluster_instances`](#cluster_instances), [`gateway_otp_codes`](#gateway_otp_codes), [`maintenance_notices`](#maintenance_notices), [`notifications`](#notifications), [`password_reset_tokens`](#password_reset_tokens), [`perf_hourly_stats`](#perf_hourly_stats), [`perf_page_stats`](#perf_page_stats), [`perf_request_log`](#perf_request_log), [`perf_slow_queries`](#perf_slow_queries), [`saved_reports`](#saved_reports), [`session_handoffs`](#session_handoffs), [`site_message_dismissals`](#site_message_dismissals), [`site_message_views`](#site_message_views), [`site_messages`](#site_messages), [`user_clients`](#user_clients), [`user_notify_prefs`](#user_notify_prefs), [`user_pending_registration`](#user_pending_registration), [`user_presence`](#user_presence), [`users`](#users)
 - [Shows, advance forms, schedules & paperwork](#shows-advance-forms-schedules--paperwork) (26 tables): [`advance_data`](#advance_data), [`advance_reads`](#advance_reads), [`arts_group_contacts`](#arts_group_contacts), [`arts_groups`](#arts_groups), [`comment_versions`](#comment_versions), [`contacts`](#contacts), [`export_log`](#export_log), [`field_alert_state`](#field_alert_state), [`form_fields`](#form_fields), [`form_history`](#form_history), [`form_sections`](#form_sections), [`pdf_submissions`](#pdf_submissions), [`pdf_templates`](#pdf_templates), [`post_show_notes`](#post_show_notes), [`schedule_meta`](#schedule_meta), [`schedule_meta_fields`](#schedule_meta_fields), [`schedule_rows`](#schedule_rows), [`schedule_template_rows`](#schedule_template_rows), [`schedule_templates`](#schedule_templates), [`security_signin_names`](#security_signin_names), [`show_attachments`](#show_attachments), [`show_comments`](#show_comments), [`show_performances`](#show_performances), [`shows`](#shows), [`venue_colors`](#venue_colors), [`venue_logos`](#venue_logos)
 - [Labor: technicians, positions, requests & settlement](#labor-technicians-positions-requests--settlement) (16 tables): [`crew_members`](#crew_members), [`crew_qualifications`](#crew_qualifications), [`job_positions`](#job_positions), [`labor_billable_items`](#labor_billable_items), [`labor_preset_rows`](#labor_preset_rows), [`labor_presets`](#labor_presets), [`labor_requests`](#labor_requests), [`overhead_labor_groups`](#overhead_labor_groups), [`overhead_labor_requests`](#overhead_labor_requests), [`overhead_labor_templates`](#overhead_labor_templates), [`overhead_projects`](#overhead_projects), [`pay_rate_levels`](#pay_rate_levels), [`position_categories`](#position_categories), [`post_show_labor`](#post_show_labor), [`show_labor_billable_items`](#show_labor_billable_items), [`show_labor_days`](#show_labor_days)
 - [Assets (gear) & piano tuning](#assets-gear--piano-tuning) (13 tables): [`asset_categories`](#asset_categories), [`asset_company_rates`](#asset_company_rates), [`asset_dashboards`](#asset_dashboards), [`asset_items`](#asset_items), [`asset_logs`](#asset_logs), [`asset_maintenance`](#asset_maintenance), [`asset_type_system_members`](#asset_type_system_members), [`asset_types`](#asset_types), [`piano_tunings`](#piano_tunings), [`piano_vendors`](#piano_vendors), [`show_assets`](#show_assets), [`show_external_rentals`](#show_external_rentals), [`warehouse_locations`](#warehouse_locations)
@@ -69,7 +69,7 @@ Users and login state (mostly the SHARED schema), app settings, site messages, n
 
 *Schema:* app
 
-Live presence on show pages: one row per user per show, upserted by the 2 s advance sync poll and the 15 s heartbeat via `_upsert_active_session()`. Drives the 'who's here' chips and per-field typing indicators. Rows idle over 60 s are pruned (readers show the last 45 s).
+Live presence on show pages: one row per user per show, upserted by the 2 s advance sync poll and the 15 s heartbeat via `_upsert_active_session()`. Drives the 'who's here' chips and per-field typing indicators. Rows idle over 3 minutes are pruned (3.88.0, was 60 s; readers show the last 45 s, Who's Online up to 5 min).
 
 | Column | Type | Notes |
 |---|---|---|
@@ -78,6 +78,8 @@ Live presence on show pages: one row per user per show, upserted by the 2 s adva
 | `tab` | TEXT, NOT NULL, default `'advance'` | Show tab the user is on (e.g. 'advance', 'schedule'); clamped to 40 chars. |
 | `focused_field` | TEXT | Advance field key the user has focused; NULL = none. Clamped to 80 chars. |
 | `last_seen` | TIMESTAMP, default `CURRENT_TIMESTAMP` | Last poll/heartbeat (DB clock). |
+| `activity` | TEXT | (3.88.0) What the browser reported with that poll, for Settings → Who's Online: `typing` (a key / edit in a field within ~10 s), `active` (mouse / key / scroll / touch within 60 s, window focused), `idle` (window focused, no input for 60 s+), `away` (tab hidden or another window focused). NULL = a page loaded before 3.88.0. A state only — never key presses or field contents. |
+| `idle_secs` | INTEGER | (3.88.0) Seconds since the last input in that tab, clamped 0–86400; NULL = not reported. |
 
 *Keys / constraints:* `PRIMARY KEY (user_id, show_id)`
 
@@ -478,6 +480,29 @@ A self-registration awaiting email confirmation and admin approval. Admin approv
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When the registration was submitted (DB clock). |
 
 *Keys / constraints:* `UNIQUE (confirm_token)`; `UNIQUE (username)`
+
+### `user_presence`
+
+*Schema:* app
+
+(3.89.0) Who's Online on EVERY signed-in page: one row per open page load, written only by `POST /api/presence` (app.js `_initPresence`: on load, every 30 s while visible, 60 s in a background tab, and on a visibility change) and marked left by the page's close beacon (`POST /api/presence/leave`). Rows not seen for 10 minutes are pruned (at most once a minute per worker). Read only by Settings → Who's Online and the Update pane's "people online" warning. The ping never slides the sign-in session. A state only — never key presses, field contents or query strings.
+
+| Column | Type | Notes |
+|---|---|---|
+| `user_id` | INTEGER PK, → users.id (CASCADE) | Signed-in user the page belongs to. |
+| `page_key` | TEXT PK, NOT NULL | Random id the browser picks for this page load (8–32 letters / digits); a reload or navigation is a new key. |
+| `path` | TEXT, default `''` | URL path of the page (plus only the show page's `?tab=`), clamped to 200 chars. |
+| `title` | TEXT, default `''` | The page's document title, clamped to 120 chars. |
+| `activity` | TEXT | `typing` / `active` / `idle` / `away`, the same states as `active_sessions.activity`; NULL = not reported. |
+| `idle_secs` | INTEGER | Seconds since the last input on that page, clamped 0–86400; NULL = not reported. |
+| `server` | TEXT, default `''` | Hostname of the app server that answered the last ping (which server an update / restart would affect). |
+| `conn` | TEXT, default `''` | How the ping arrived: `gateway` (public VPS gateway) or `internal` (LAN / direct). |
+| `ip` | TEXT, default `''` | Client IP of the last ping, clamped to 64 chars. |
+| `started_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When this page load first checked in (DB clock). |
+| `last_seen` | TIMESTAMP, default `CURRENT_TIMESTAMP` | Last ping (DB clock). |
+| `left_at` | TIMESTAMP | When the page's close beacon arrived (DB clock); NULL = still open. A tombstone: a late ping never updates a left row, and readers skip it. |
+
+*Keys / constraints:* `PRIMARY KEY (user_id, page_key)`; index `idx_user_presence_seen (last_seen)`
 
 ### `users`
 

@@ -72,7 +72,7 @@
         <th style="width:160px">TIMESTAMP</th>
         <th style="width:130px">USER</th>
         <th style="width:160px">ACTION</th>
-        <th style="width:90px">ENTITY</th>
+        <th style="width:180px">ENTITY</th>
         <th>SHOW / DETAIL</th>
         <th style="width:110px">IP</th>
         <th style="width:90px"></th>
@@ -87,7 +87,15 @@
         <td>
           <span class="action-badge action-{{ e.action.split('_')[0].lower() }}">{{ e.action }}</span>
         </td>
-        <td class="text-dim">{{ e.entity_type }}{% if e.entity_id %} #{{ e.entity_id }}{% endif %}</td>
+        <td class="text-dim audit-ent"{% if e.ent_title %} title="{{ e.ent_title }}"{% endif %}>
+          {{ e.entity_type }}{% if e.entity_id %} #{{ e.entity_id }}{% endif %}
+          {%- if e.ent_label %}
+          <div class="audit-ent-name">
+            {%- if e.ent_href %}<a href="{{ e.ent_href }}" class="no-prefetch">{{ e.ent_label }}</a>
+            {%- else %}{{ e.ent_label }}{% endif -%}
+          </div>
+          {%- endif %}
+        </td>
         <td>
           {% if e.show_name %}<span class="text-dim">{{ e.show_name }} — </span>{% endif %}
           {{ e.detail or '' }}
@@ -155,6 +163,13 @@
 {% endif %}
 
 <style>
+/* 3.88.0: what an entity id is — name under the id, full detail on hover */
+.audit-ent { cursor: default; }
+.audit-ent[title] { cursor: help; }
+.audit-ent-name { color: var(--text); font-size: .8rem; max-width: 220px; overflow: hidden;
+                  text-overflow: ellipsis; white-space: nowrap; }
+.audit-ent-name a { color: var(--text); text-decoration: underline dotted; }
+.audit-ent-name a:hover { color: var(--accent); }
 .action-badge {
   display: inline-block;
   padding: 2px 7px;
