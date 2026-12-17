@@ -4463,7 +4463,7 @@ function _godRenderPages(data) {
         <td class="text-dim" style="font-size:11px">${fmtDate(p.last_seen)}</td>
       </tr>`;
     }).join('') + '</tbody></table>' +
-    '<p class="text-dim" style="padding:8px 14px;font-size:11px;margin:0">Every signed-in page checks in every 30 s (once a minute in a background tab) and says goodbye when it closes. One row per open page — someone with three tabs shows three rows. Pages loaded before this version only appear once reloaded. No keystrokes, field contents or search text are recorded.</p>';
+    '<p class="text-dim" style="padding:8px 14px;font-size:11px;margin:0">Every signed-in page checks in every 30 s (once a minute in a background tab) and says goodbye when it closes. One row per open page — someone with three tabs shows three rows. Pages loaded before this version only appear once reloaded.</p>';
 }
 
 async function loadGodMode() {
@@ -4489,7 +4489,7 @@ async function loadGodMode() {
             <td class="text-dim" style="font-size:11px">${fmtDate(s.last_seen)}</td>
           </tr>`).join('') +
           '</tbody></table>' +
-          '<p class="text-dim" style="padding:8px 14px;font-size:11px;margin:0">Show pages: which tab and field. Activity is a state the page reports with its normal check-in (every 2 s on the Advance tab, 15 s on other tabs; background tabs check in less often) — no keystrokes or field contents are recorded. Refreshes every 10 s.</p>';
+          '<p class="text-dim" style="padding:8px 14px;font-size:11px;margin:0">Show pages: which tab and field. Activity is a state the page reports with its normal check-in (every 2 s on the Advance tab, 15 s on other tabs; background tabs check in less often). Refreshes every 10 s.</p>';
       }
     }
 
