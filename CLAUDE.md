@@ -1930,6 +1930,14 @@ in full. Module key `projects`, default OFF.
   `/api/reports/assets` is the Rental Lines tab.
 - Every tab shares `_report_shows()` (effective date = show date → load-in →
   first performance; venue; company via `_company_key`; `is_test` excluded).
+  **Date range = overlap (3.90.0):** a show is in when any day of its run
+  (load-in / load-out / show date / performances, first to last) is in
+  From–To — the weekly summary's `weekly_shows` rule; keep the two in step.
+  Figures stay whole-show; shows with `extends` (run outside the range) are
+  listed by `/api/reports/range-note` above every tab except guest / weekly
+  (`_RPT_NO_RANGE_NOTE`), and in report PDFs (`range_note`). The weekly PDF
+  marks them (`runs_past`, facts `span`; `_fill_spans` reads it for older
+  stored runs).
   Each `/api/reports/*` endpoint gates itself: assets/arts-groups/rentals →
   `_can_report_assets`, labor → `_can_report_labor`, piano →
   `_can_report_piano`. Add a tab = add an endpoint with its own gate.

@@ -389,6 +389,11 @@ html.has-inbox:not(.mobile-view) #rpt-body { padding-bottom: 72px; }
 .rpt-scroll { overflow-x: auto; }
 .rpt-loading { padding: 30px; text-align: center; }
 .rpt-note { font-size: 11px; color: var(--text-dim); margin: 6px 0 0; line-height: 1.45; }
+.rpt-range-note { font-size: 12px; line-height: 1.45; margin: 0 0 12px; padding: 8px 12px; border-radius: 8px;
+  border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--accent) 9%, transparent); }
+.rpt-range-note ul { margin: 4px 0 0; padding-left: 18px; }
+.rpt-range-note summary { cursor: pointer; margin-top: 4px; }
+.rpt-ext { color: var(--orange-text); }
 .rpt-subfilters { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; margin-bottom: 12px; }
 .rpt-subfilters .field-group { margin: 0; min-width: 160px; }
 /* Guest Comments (3.62.0): the week's e-mail exactly as it will be pasted.
@@ -1170,9 +1175,9 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     Object.keys(_tables).forEach(k => delete _tables[k]);
     body.innerHTML = '<div class="rpt-loading text-dim">Loading…</div>';
     try {
-      const html = await LOADERS[_tab]();
+      const [html, note] = await Promise.all([LOADERS[_tab](), rangeNote()]);
       if (seq !== _seq) return;
-      body.innerHTML = html;
+      body.innerHTML = note + html;
       if (_tab === 'rentals') rptRentalTypes(true);
       if (_tab === 'weekly') rptWeeklyInit();
       drawAll();
@@ -1185,6 +1190,34 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       setTimeout(rptSavedLoaded, 60);
     }
   };
+
+  // Shows that also run outside From–To (3.90.0): a show is on a report
+  // when any of its days is in the range, so a whole-show figure (gear,
+  // external rentals, settled labor) can include days outside it. Not for
+  // the tabs with their own date rule.
+  const _MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function spanText(a, b) {
+    const p = v => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v || ''); return m ? {y: +m[1], m: +m[2], d: +m[3]} : null; };
+    let x = p(a), y = p(b);
+    if (!x && !y) return 'no dates';
+    x = x || y; y = y || x;
+    const md = q => `${_MON[q.m - 1]} ${q.d}`;
+    if (x.y === y.y && x.m === y.m && x.d === y.d) return `${md(x)}, ${x.y}`;
+    return x.y === y.y ? `${md(x)} – ${md(y)}, ${y.y}` : `${md(x)}, ${x.y} – ${md(y)}, ${y.y}`;
+  }
+  async function rangeNote() {
+    if (_tab === 'guest' || _tab === 'weekly' || (!_val('rf-from') && !_val('rf-to'))) return '';
+    let d;
+    try { d = await get('/api/reports/range-note?' + params()); } catch (e) { return ''; }
+    const list = (d && d.shows) || [];
+    if (!list.length) return '';
+    const item = x => `<li>${showLink(x.name, x.id)} <span class="text-dim">${esc(spanText(x.start, x.end))}</span></li>`;
+    const n = list.length;
+    return `<div class="rpt-range-note" role="note"><strong>${n} show${n === 1 ? '' : 's'} also run${n === 1 ? 's' : ''} outside these dates.</strong>
+      Figures that cover a whole show (gear, external rentals, settled labor) include those days.
+      ${n <= 6 ? `<ul>${list.map(item).join('')}</ul>`
+        : `<details><summary>Show the ${n} shows</summary><ul>${list.map(item).join('')}</ul></details>`}</div>`;
+  }
 
   const LOADERS = {
     async overview() {
@@ -1581,9 +1614,13 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       const keep = {cat: extra.asset_category_id, type: extra.asset_type_id};
       const d = await get('/api/reports/assets?' + params(extra));
       const rows = d.rows || [];
+      rows.forEach(r => { r.show_runs = spanText(r.show_start, r.show_end); });
       const cols = [
-        {key: 'show_name', label: 'Show', fmt: (v, r) => showLink(v, r.show_id)},
+        {key: 'show_name', label: 'Show', fmt: (v, r) => showLink(v, r.show_id),
+         sub: r => r.extends ? `<span class="rpt-ext">Runs past these dates</span>` : ''},
         {key: 'show_date', label: 'Date'},
+        {key: 'show_runs', label: 'Show runs', wrap: false,
+         csv: r => r.show_runs + (r.extends ? ' (outside range)' : '')},
         {key: 'venue', label: 'Venue'},
         {key: 'performance_company', label: 'Arts Group'},
         {key: 'category_name', label: 'Category'},

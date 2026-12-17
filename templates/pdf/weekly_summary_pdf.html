@@ -83,6 +83,8 @@
   .issue-line { display: block; }
   table.shows-t { table-layout: fixed; } table.shows-t td, table.shows-t th { padding-left: 5px; padding-right: 5px; } table.shows-t td.num { padding-right: 8px; } td.c-venue { font-size: 95%; } td.c-how, td.c-iss { word-wrap: break-word; }
   .unsettled { color: #a05a00; font-style: italic; }
+  .runs-past { color: #a05a00; font-size: 0.9em; font-style: italic; }
+  .kg-note { color: #a05a00; font-size: 0.82em; font-style: italic; margin-top: 3px; }
   table.uns-t { width: auto; font-size: inherit; } table.uns-t td { border: 0; padding: 0 6px 1px 0; }
   table.uns-t td.c { text-align: right; font-weight: 700; color: {{ C1 }}; } table.uns-t td.v { font-weight: 700; white-space: nowrap; color: #333; }
   tbody.show-b { break-inside: avoid; }
@@ -168,6 +170,7 @@
         {% endif %}
         <div class="ks tot"><div class="v">{{ billed_total }}</div><div class="l">Billed total</div></div>
       </div>
+      {% if runs_past_billed %}<div class="kg-note">Includes the full run of {{ runs_past_billed }} show{{ '' if runs_past_billed == 1 else 's' }} that run{{ 's' if runs_past_billed == 1 else '' }} past this week (marked in the table).</div>{% endif %}
     </div>
     {% endif %}
   </div>
@@ -226,7 +229,7 @@
       <tr{% if r.pm_notes or r.guest_notes %} class="has-pmn"{% endif %}>
         <td class="c-show"><strong>{{ r.name }}</strong>{% if r.pm %}<div class="muted">PM {{ r.pm }}</div>{% endif %}</td>
         <td class="c-venue">{{ r.venue or '—' }}</td>
-        <td>{{ r.dates }}</td>
+        <td>{{ r.dates }}{% if r.runs_past %}<div class="runs-past">Runs past this week</div>{% endif %}</td>
         <td class="num">{{ r.perfs }}</td>
         {% if show_money %}<td class="num nowrap"><strong>{{ r.billed }}</strong>{% for p in r.billed_parts %}<div class="muted">{{ p }}</div>{% endfor %}{% if r.labor_unsettled %}<div class="unsettled">Labor not settled</div>{% endif %}</td>{% endif %}
         {% if show_guest %}<td class="nowrap">{% if r.guest %}{{ r.guest }}{% else %}<span class="muted">—</span>{% endif %}</td>{% endif %}
