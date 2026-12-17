@@ -751,7 +751,7 @@ const _HELP_PAGES = {
         <li><strong>Schedule</strong> blocks are the show's production schedule for the day, in the lane's colour; the row that starts at a performance / event time is filled in (▶). <strong>Crew</strong> bars are its labor lines (position · technician, in → out, lunches hatched). Items that overlap sit side by side. Dashed = not confirmed (no end time on a schedule row; a crew line not yet scheduled or unfilled). Click a block to open that schedule row, a crew bar to open the show's labor.</li>
         <li>Anything still running after midnight from the day before shows at the top, marked <em>from the previous day</em>; times on another day carry their date (e.g. <code>11/2 01:30</code>). Schedule rows and crew lines without a usable time (TBD…) are listed under <em>N without a time</em> in the lane header.</li>
         <li><strong>Overhead &amp; Project Crew</strong> lines for the day get a lane of their own (hidden while a venue filter is on); its blocks open the Overhead &amp; Project Crew page.</li>
-        <li>The red <strong>NOW</strong> line follows your device's clock while you look at today (it moves every 30 s); finished items fade. The page refreshes itself every minute while it's open, and a page left on today rolls over to the next day at 06:00.</li>
+        <li>The red <strong>NOW</strong> line marks the current time while you look at today; finished items fade. The page keeps itself up to date while it's open, and a page left on today rolls over to the next day at 06:00.</li>
         <li><strong>‹ Today ›</strong> and the date picker change the day (the link keeps <code>?date=</code>, so you can bookmark or share a day).</li>
         <li><strong>Venue</strong> chips (shown when two or more venues have something that day) work like the Shows board's venue pills. Test / demo shows are left off. <strong>− / +</strong> zooms (less or more height per hour). Both are remembered on this device.</li>
         <li>Hover or tab to a block for its full details. A day with nothing on it says so, with a link to <strong>Shows</strong> (the full show list). On a phone the Timeline header scrolls away so the timeline gets the whole screen.</li>
@@ -785,7 +785,7 @@ const _HELP_PAGES = {
   show_advance: {
     title: 'Show — Advance Sheet',
     html: `
-      <p>All pre-show information in one place. <strong>Edits auto-save</strong> about 1.5 s after you stop typing (<strong>Save</strong>, Ctrl+S / Cmd+S or 💾 <em>Save Advance</em> at the bottom of the Sections rail save at once). Other people's edits merge in live and the field flashes; a name chip with typing dots marks the field someone else is in, and the header shows who else has the show open (and <em>Last saved by</em>).</p>
+      <p>All pre-show information in one place. <strong>Edits auto-save</strong> a moment after you stop typing (<strong>Save</strong>, Ctrl+S / Cmd+S or 💾 <em>Save Advance</em> at the bottom of the Sections rail save at once). Other people's edits merge in live and the field flashes; a name chip with typing dots marks the field someone else is in, and the header shows who else has the show open (and <em>Last saved by</em>).</p>
       <ul style="${_HELP_UL}">
         <li><strong>Header buttons</strong> (on every tab):
           <ul style="${_HELP_UL}">
@@ -1206,7 +1206,7 @@ const _HELP_PAGES = {
       <p style="margin:10px 0 0"><strong>Activity</strong> (admin)</p>
       <ul style="${_HELP_UL}">
         <li><strong>Audit Log</strong> — every change and who made it, with undo (own page).</li>
-        <li><strong>Who's Online</strong> — who is on a show page right now (show, tab, last seen; <strong>Refresh</strong>), and every user's last login and last connection.</li>
+        <li><strong>Who's Online</strong> — who is online right now and which page each person has open (<strong>Refresh</strong>), and every user's last login and last connection.</li>
         <li><strong>Performance</strong> — page and database timing (own page).</li>
       </ul>
       <p style="margin:10px 0 0"><strong>Server</strong> (admin)</p>
@@ -1256,7 +1256,7 @@ const _HELP_PAGES = {
         <li>Drag a row, or use <strong>↑ ↓</strong>, to reorder.</li>
         <li>Type in a row's box to <strong>rename</strong> it (blank = the default name); <strong>Indent</strong> shows it as a sub-item of the row above; <strong>Hide</strong> takes it out of the sidebar.</li>
         <li><strong>+ Add Section</strong> adds a section label (a group heading; ✕ removes it). A label only shows when a visible item follows it, so people who can't see any item under it never see it.</li>
-        <li><strong>Visible to</strong> on each row says who can see that item. It's fixed in code: hiding is cosmetic, never changes who can open a page, and nothing here can widen access. Settings can be moved but never hidden.</li>
+        <li><strong>Visible to</strong> on each row says who can see that item. Hiding an item only takes it out of the sidebar; it doesn't change who can open the page. Settings can be moved but not hidden.</li>
         <li><strong>Spacing</strong> — Compact or Comfortable link spacing.</li>
         <li><strong>Save</strong> applies the layout for everyone; <strong>Reset to Default</strong> restores the built-in layout right away (asks first).</li>
       </ul>

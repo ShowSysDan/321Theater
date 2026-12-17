@@ -51,7 +51,7 @@
   ]),
   ('Activity', [
     ('audit', 'Audit Log', url_for('audit_log_view'), false, admin, 'Every change and who made it, with undo.', 'history undo changes'),
-    ('godmode', "Who's Online", S ~ '#godmode', true, admin, 'Who is signed in and what they are looking at.', 'god mode sessions online active'),
+    ('godmode', "Who's Online", S ~ '#godmode', true, admin, 'Who is signed in and which pages they have open.', 'god mode sessions online active'),
     ('performance', 'Performance', url_for('performance_view'), false, admin, 'Page and database timing.', 'speed slow queries timing'),
   ]),
   ('Server', [

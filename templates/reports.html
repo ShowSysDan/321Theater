@@ -1316,7 +1316,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         note: 'All filters above apply (test, cancelled and tentative shows are never counted). ' +
               '<b>Show date</b> = a show date or a dated performance (load-in alone doesn\'t count). ' +
               '<b>Show time</b> = a performance with an HH:MM start. ' +
-              '<b>Show length</b> = for each timed performance, a production-schedule row on that day starting at the show time with an end time (the same rule sound-level capture uses to find when a show ended). ' +
+              '<b>Show length</b> = for each timed performance, a production-schedule row on that day starting at the show time with an end time. ' +
               '<b>Schedule</b> = any production-schedule row (piano tunings don\'t count). ' +
               '<b>PM</b> = a Production Manager on the advance, or a Day PM.'});
     },
@@ -1565,7 +1565,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
           {key: 'keywords', label: 'Keywords', wrap: true},
           {key: 'text', label: 'Comment', wrap: true},
         ], rows, {sortKey: 'date',
-          note: 'The guest’s own words as the survey recorded them — contact details are masked on the way in, and no respondent name, e-mail or address is ever stored. A comment with no show link could not be matched to one (Settings → Guest Comments can assign it by hand).'})
+          note: 'The guest’s own words as the survey recorded them, with contact details masked. A comment with no show link could not be matched to one (Settings → Guest Comments can assign it by hand).'})
         + `<div class="form-section rpt-section">
       <div class="form-section-header"><span class="section-icon">◈</span> Weekly e-mail
         <span style="margin-left:auto"></span>
@@ -1753,7 +1753,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       return `<div class="form-section rpt-section" id="ws-box">
         <div class="form-section-header"><span class="section-icon">◈</span> Weekly post-show summary</div>
         <div class="form-section-body">
-          <p class="rpt-note" style="margin-top:0">A one-page summary of the post-show notes and comments for every show in the 7 days ending on the chosen date (test and cancelled shows left out). It is an AI-written draft from the theater's own server — check anything important against the show's Post-Show tab. The filters above don't apply.</p>
+          <p class="rpt-note" style="margin-top:0">A one-page summary of the post-show notes and comments for every show in the 7 days ending on the chosen date (test and cancelled shows left out). It is an AI-written draft — check anything important against the show's Post-Show tab. The filters above don't apply.</p>
           <div class="rpt-filter-row" style="align-items:flex-end">
             <div class="field-group"><label class="field-label" for="ws-end">WEEK ENDING</label><input type="date" id="ws-end" class="field-input"></div>
             <div class="rpt-filter-actions">

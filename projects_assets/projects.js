@@ -871,7 +871,7 @@
       if (fsec) box.appendChild(fsec);
       if (!live.length) {
         const e = h('div', {class: 'pm-empty'}, arch.length ? 'No active projects.' : 'No projects yet.',
-                    h('span', {class: 'pm-empty-sub', text: 'A project is private to the people its owner adds to it.'}));
+                    h('span', {class: 'pm-empty-sub', text: 'A project is private to the people its owner adds to it, and to administrators for support.'}));
         if (canCreate) e.appendChild(h('button', {type: 'button', class: 'btn btn-primary', text: 'New project', onclick: newProject}));
         box.appendChild(e);
       } else {
@@ -912,7 +912,7 @@
         field('Description', desc),
         h('div', {class: 'form-row cols-2'}, field('Starts', start), field('Ends', end)),
         h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Colour'}), col.el),
-        h('p', {class: 'pm-note', text: 'Only you can see a new project until you add people to it in its Settings.'}));
+        h('p', {class: 'pm-note', text: 'Only you (and administrators, for support) can see a new project until you add people to it in its Settings.'}));
       const save = h('button', {type: 'button', class: 'btn btn-primary', text: 'Create project'});
       let saving = false;              // Enter twice must not create two
       const go = () => {
@@ -2573,7 +2573,7 @@
         embedBox.append(
           h('div', {class: 'pm-show-embed-head'},
             h('span', {class: 'pm-section-label', text: kind === 'advance' ? 'Advance' : 'Production schedule'}),
-            h('span', {class: 'pm-note', text: 'The show’s own editor — it saves as you type and is the same on the show page.'}),
+            h('span', {class: 'pm-note', text: 'This is the show’s own editor. Changes save as you type.'}),
             h('a', {class: 'btn btn-xs btn-ghost no-prefetch', href: '/shows/' + s.id + '?tab=' + (kind === 'advance' ? 'advance' : 'schedule'),
                     target: '_blank', rel: 'noopener', text: 'Open on the show page ↗'})),
           frame);
@@ -2626,7 +2626,7 @@
           if (s && s.follows) {
             const p = linked.find(x => x.id === s.follows);
             showRow.appendChild(h('p', {class: 'pm-note', text: 'Its schedule follows ' + (p ? p.name : 'another show') +
-              ' (' + (s.follow_offset >= 0 ? '+' : '') + s.follow_offset + ' days) — read-only there.'}));
+              ' (' + (s.follow_offset >= 0 ? '+' : '') + s.follow_offset + ' days), so its schedule can’t be edited directly.'}));
           }
           if (editable) {
             const others = linked.filter(x => x.id !== t.show_id);
@@ -4854,7 +4854,7 @@
         return h('div', {class: 'form-section'},
           h('div', {class: 'form-section-header'}, h('span', {text: 'Set up crew requests'})),
           h('div', {class: 'form-section-body pm-crew-setup'},
-            h('p', {class: 'pm-desc', text: 'Crew for this project is requested from the scheduling team. Requests go to Overhead & Project Crew and the Labor Scheduler under one overhead project — the crew bucket — tagged with this project. Who gets scheduled, and their hours, show up here.'}),
+            h('p', {class: 'pm-desc', text: 'Crew for this project is requested from the scheduling team. Requests appear in Overhead & Project Crew and the Labor Scheduler, tagged with this project. Who gets scheduled, and their hours, show up here.'}),
             h('div', {class: 'pm-crew-opt'},
               h('label', {class: 'pm-section-label', htmlFor: name.id, text: 'Create a crew bucket'}),
               h('div', {class: 'pm-crew-optrow'}, name, create),

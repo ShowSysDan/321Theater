@@ -109,7 +109,7 @@
              min="0" max="{{ schedule_auto_issue_max }}" step="1" value="{{ schedule_auto_issue_days }}"
              {% if user.role != 'admin' %}disabled title="Only an admin can change this"{% endif %}>
       <span>days before the first show date</span>
-      <span class="text-dim">(15 = two weeks + one day; 0 = off)</span>
+      <span class="text-dim">(0 = off)</span>
       {% if user.role == 'admin' %}
       <button type="button" class="btn btn-xs btn-primary" onclick="saveScheduleAutoIssueDays(this)">Save</button>
       {% endif %}
