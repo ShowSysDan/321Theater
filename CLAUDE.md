@@ -1938,6 +1938,12 @@ in full. Module key `projects`, default OFF.
   (`_RPT_NO_RANGE_NOTE`), and in report PDFs (`range_note`). The weekly PDF
   marks them (`runs_past`, facts `span`; `_fill_spans` reads it for older
   stored runs).
+  **Weekly PDF money = the week's share first (3.91.0):** facts `*_wk`
+  from `_report_rental_totals_period` / `_report_labor_cost_period`
+  (partial-invoice rules; `_report_period` puts undated charges only in the
+  period holding the show's first day — back-to-back weeks sum to the full
+  run); whole-run figures print small as "Full run(s)". Runs without `*_wk`
+  facts render the old whole-run layout (`has_wk`).
   Each `/api/reports/*` endpoint gates itself: assets/arts-groups/rentals →
   `_can_report_assets`, labor → `_can_report_labor`, piano →
   `_can_report_piano`. Add a tab = add an endpoint with its own gate.
