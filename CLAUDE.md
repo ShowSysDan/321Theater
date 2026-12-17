@@ -1183,7 +1183,7 @@ app.py by ONE `prism_module.register(app, …)` call near the bottom plus the
   heartbeat` every 15 s (presence + "someone saved" banner only).
 - **2 s is the floor, not a dial**: saves are debounced 1.5 s so faster
   polling can't deliver edits sooner, and every poll WRITES (presence upsert
-  into `active_sessions`; the 60 s prune runs at most every 30 s per
+  into `active_sessions`; the 3-minute prune (60 s before 3.88.0) runs at most every 30 s per
   worker). Don't lower it; don't remove the `_syncInFlight` overlap guard.
 - Each poll reads all its state in ONE `FROM shows s` statement (changed
   fields as `json_object_agg`, the cursor's MAX(updated_at), last-saved,
@@ -1201,7 +1201,7 @@ app.py by ONE `prism_module.register(app, …)` call near the bottom plus the
   chips leaks empty rows), and keep `CSS.escape()` on the incoming field
   key. Server side, `_upsert_active_session()` clamps client-supplied
   tab/focused_field — it's the single choke point for both callers; keep it.
-- Presence visibility window is 45 s (prune at 60 s): someone closing their
+- Presence visibility window is 45 s (prune at 3 min since 3.88.0): someone closing their
   tab mid-focus leaves a chip for up to ~45 s. Known/accepted.
 - Conflict model is still last-write-wins with NO per-field versioning; the
   "don't echo my own writes" filter is per-show (`shows.last_saved_by`),

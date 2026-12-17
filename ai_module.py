@@ -582,8 +582,100 @@ def heartbeat_state():
                    nna=1 if nd.get('not_allowed') else 0,
                    nmodel=(nd.get('model') or '')[:200],
                    nld=1 if nd.get('loaded') else 0,
-                   nver=(nd.get('version') or '')[:40], nerr=(nd.get('err') or '')[:40])
+                   nver=(nd.get('version') or '')[:40], nerr=(nd.get('err') or '')[:40],
+                   # Settings → Cluster lists the node as a member (3.88.0):
+                   # its host name, node-script version, probe time, and
+                   # where this server's node setting comes from.
+                   nhost=re.sub(r'[^A-Za-z0-9._-]', '', nd.get('node_host') or '')[:64],
+                   nnv=(nd.get('node_version') or '')[:16],
+                   nms=nd.get('ms') if isinstance(nd.get('ms'), int) else None,
+                   nsrc=(st.get('node_source') or '')[:10],
+                   # the configured address's host — so a server that can't
+                   # reach the node is still listed against that node
+                   ncfg=node_configured()[1][:110])
     return json.dumps(doc, separators=(',', ':')), datetime.utcfromtimestamp(st['checked'])
+
+
+def cluster_nodes(peers):
+    """The AI node(s) the cluster's servers reach, for Settings → Cluster
+    (3.88.0). The node itself writes nothing to the database (it has no DB
+    access by design), so it is listed from what the app servers publish in
+    their heartbeat: each server's freshest probe of its node. `peers` =
+    cluster_instances rows (dicts with ip, hostname, ai_state,
+    ai_checked_at). One entry per node host; never raises; no URL, secret
+    or error text beyond a code."""
+    nodes = {}
+    try:
+        best = {}                   # (ip, hostname) -> (checked_at, doc)
+        for p in peers or []:
+            raw = p.get('ai_state')
+            if not raw:
+                continue
+            try:
+                doc = json.loads(raw)
+            except (TypeError, ValueError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            key = (p.get('ip') or '', p.get('hostname') or '')
+            at = p.get('ai_checked_at')
+            cur = best.get(key)
+            if cur is None or (at and (cur[0] is None or at > cur[0])):
+                best[key] = (at, doc)
+        for (ip, hostname), (at, doc) in best.items():
+            if not doc.get('en') or 'nrun' not in doc:
+                continue            # AI off, or this server has no node
+            host = str(doc.get('nhost') or '')[:64]
+            cfg = str(doc.get('ncfg') or '')[:110]
+            key = cfg or host or '?'
+            n = nodes.setdefault(key, {
+                'host': host, 'address': cfg, 'running': False, 'has_model': False,
+                'not_allowed': False, 'loaded': False, 'models': set(),
+                'ollama_version': '', 'node_version': '', 'checked_at': None,
+                'ms': None, 'servers': []})
+            up = bool(doc.get('nrun'))
+            n['servers'].append({'ip': ip, 'hostname': hostname, 'up': up,
+                                 'err': str(doc.get('nerr') or '')[:40],
+                                 'source': str(doc.get('nsrc') or '')[:10]})
+            if up:
+                n['running'] = True
+                n['has_model'] = n['has_model'] or bool(doc.get('nhas'))
+                n['loaded'] = n['loaded'] or bool(doc.get('nld'))
+                n['ollama_version'] = n['ollama_version'] or str(doc.get('nver') or '')[:40]
+                n['node_version'] = n['node_version'] or str(doc.get('nnv') or '')[:16]
+                if isinstance(doc.get('nms'), int):
+                    n['ms'] = doc['nms'] if n['ms'] is None else min(n['ms'], doc['nms'])
+            n['host'] = n['host'] or host
+            n['not_allowed'] = n['not_allowed'] or bool(doc.get('nna'))
+            if doc.get('nmodel'):
+                n['models'].add(str(doc['nmodel'])[:200])
+            if at and (n['checked_at'] is None or at > n['checked_at']):
+                n['checked_at'] = at
+    except Exception:
+        return []
+    out = []
+    for n in nodes.values():
+        n['models'] = sorted(n['models'])
+        n['servers'].sort(key=lambda x: (x['hostname'], x['ip']))
+        at = n['checked_at']
+        n['checked_at'] = at.isoformat() if hasattr(at, 'isoformat') else None
+        out.append(n)
+    out.sort(key=lambda n: (n['host'], n['address']))
+    return out
+
+
+def node_configured():
+    """(source, 'host[:port]') of THIS server's AI node setting, for the
+    Cluster page when no server has probed it yet (AI off, or just started).
+    Never the secret or fingerprint."""
+    try:
+        src, url, _secret, _fp = node_settings()
+        if src in ('none', 'env-off') or not url:
+            return src, ''
+        u = urlparse(url)
+        return src, (u.hostname or '')[:100] + (f':{u.port}' if u.port else '')
+    except Exception:
+        return 'none', ''
 
 
 def _peer_timeout():

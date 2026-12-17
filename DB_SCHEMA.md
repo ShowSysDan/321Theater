@@ -69,7 +69,7 @@ Users and login state (mostly the SHARED schema), app settings, site messages, n
 
 *Schema:* app
 
-Live presence on show pages: one row per user per show, upserted by the 2 s advance sync poll and the 15 s heartbeat via `_upsert_active_session()`. Drives the 'who's here' chips and per-field typing indicators. Rows idle over 60 s are pruned (readers show the last 45 s).
+Live presence on show pages: one row per user per show, upserted by the 2 s advance sync poll and the 15 s heartbeat via `_upsert_active_session()`. Drives the 'who's here' chips and per-field typing indicators. Rows idle over 3 minutes are pruned (3.88.0, was 60 s; readers show the last 45 s, Who's Online up to 5 min).
 
 | Column | Type | Notes |
 |---|---|---|
@@ -78,6 +78,8 @@ Live presence on show pages: one row per user per show, upserted by the 2 s adva
 | `tab` | TEXT, NOT NULL, default `'advance'` | Show tab the user is on (e.g. 'advance', 'schedule'); clamped to 40 chars. |
 | `focused_field` | TEXT | Advance field key the user has focused; NULL = none. Clamped to 80 chars. |
 | `last_seen` | TIMESTAMP, default `CURRENT_TIMESTAMP` | Last poll/heartbeat (DB clock). |
+| `activity` | TEXT | (3.88.0) What the browser reported with that poll, for Settings → Who's Online: `typing` (a key / edit in a field within ~10 s), `active` (mouse / key / scroll / touch within 60 s, window focused), `idle` (window focused, no input for 60 s+), `away` (tab hidden or another window focused). NULL = a page loaded before 3.88.0. A state only — never key presses or field contents. |
+| `idle_secs` | INTEGER | (3.88.0) Seconds since the last input in that tab, clamped 0–86400; NULL = not reported. |
 
 *Keys / constraints:* `PRIMARY KEY (user_id, show_id)`
 

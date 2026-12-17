@@ -141,15 +141,46 @@ function _schedMetaValue(el) {
  * Merges incoming values into any field the current user is NOT focused on.
  * Also sends which field the current user has focused (for others' indicators).
  */
+// Who's Online activity (3.88.0). The show page tells the admin pane whether
+// this tab is typing / active / idle / away, riding on the presence polls it
+// already sends (no extra request). Only TIMESTAMPS are kept — when was the
+// last input, when was the last edit — never which keys or what was typed.
+let _lastInputAt = Date.now(), _lastEditAt = 0, _activityBound = false;
+function _bindActivityTracking() {
+  if (_activityBound) return;
+  _activityBound = true;
+  const seen = () => { _lastInputAt = Date.now(); };
+  for (const ev of ['pointerdown', 'pointermove', 'keydown', 'wheel', 'touchstart']) {
+    document.addEventListener(ev, seen, {passive: true, capture: true});
+  }
+  document.addEventListener('scroll', seen, {passive: true, capture: true});
+  // An edit in any field (the event only — its value is never read here).
+  document.addEventListener('input', () => { _lastEditAt = _lastInputAt = Date.now(); },
+                            {passive: true, capture: true});
+}
+function _presenceActivity() {
+  const now = Date.now();
+  const idle = Math.max(0, Math.min(86400, Math.floor((now - _lastInputAt) / 1000)));
+  let act;
+  if (document.hidden || !document.hasFocus()) act = 'away';
+  else if (now - _lastEditAt < 10000) act = 'typing';
+  else if (idle < 60) act = 'active';
+  else act = 'idle';
+  return {act, idle};
+}
+
 async function _pollAdvanceSync() {
   if (!SHOW_ID || _syncInFlight) return;
   _syncInFlight = true;
   const seqAtSend = _advSaveSeq;
   try {
+    const pa = _presenceActivity();
     const params = new URLSearchParams({
       since: _syncSince,
       tab:   activeTab,
       field: _focusedField || '',
+      act:   pa.act,
+      idle:  pa.idle,
     });
     const resp = await fetch(`/shows/${SHOW_ID}/sync/advance?${params}`);
     if (!resp.ok) return;
@@ -236,7 +267,8 @@ async function _pollHeartbeat() {
     const resp = await fetch(`/shows/${SHOW_ID}/heartbeat`, {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ tab: activeTab, focused_field: _focusedField }),
+      body: JSON.stringify(Object.assign({ tab: activeTab, focused_field: _focusedField },
+                                         _presenceActivity())),
     });
     if (!resp.ok) return;
     const d = await resp.json();
@@ -495,6 +527,7 @@ function initShow(showId, initialTab, myUserId) {
   }, 30000);
 
   // Start real-time sync polling
+  _bindActivityTracking();
   _startSync();
 
   // Warn before leaving page with unsaved changes or an active upload

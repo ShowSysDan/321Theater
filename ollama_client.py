@@ -411,6 +411,11 @@ def tags(base, timeout=4.0, node=None, meta=None):
         meta['host'] = re.sub(r'[^A-Za-z0-9._-]', '', h)[:64] if isinstance(h, str) else ''
         mc = nb.get('max_ctx')
         meta['max_ctx'] = mc if isinstance(mc, int) and not isinstance(mc, bool) and mc > 0 else None
+        nv = nb.get('version')
+        # the node script's own protocol version (ai_node.VERSION) — shown on
+        # Settings → Cluster beside the node's host
+        meta['node_version'] = re.sub(r'[^A-Za-z0-9._-]', '', str(nv))[:16] \
+            if isinstance(nv, (str, int)) and not isinstance(nv, bool) else ''
     out = []
     for m in (body.get('models') if isinstance(body, dict) else None) or []:
         n = m.get('name') if isinstance(m, dict) else None
@@ -512,6 +517,7 @@ def probe(base, model, node=None):
         if node or is_node(base):
             st['allowed'] = meta.get('allowed')     # None = unknown; [] = any model (no pulls)
             st['node_host'] = meta.get('host') or ''
+            st['node_version'] = meta.get('node_version') or ''
         st['running'] = True
         st['models'] = names[:50]
         st['has_model'] = model_matches(model, names)
