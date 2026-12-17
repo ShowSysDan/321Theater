@@ -1067,7 +1067,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.89.2'
+APP_VERSION = '3.90.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -34889,18 +34889,26 @@ def _report_shows(db, keep_undated=False):
     """{show_id: {...}} for the shows the current filters select, with each
     show's effective date (show date → load-in → first performance), venue,
     Performance Company (raw + comparison key) and settled flag.
+    Date range (3.90.0): a show is in when ANY of its days falls in From–To —
+    its span is load-in / load-out / show date / performances, first to last
+    (the weekly summary's rule) — not only when its effective date does.
+    `start` / `end` carry the span and `extends` marks a show that also runs
+    outside the range (the page notes those: whole-show figures include
+    days outside it).
     keep_undated (3.89.0, Missing Info): a show with NO date at all stays in
     even when a From / To range is set — it can't be placed in the range,
     and having no date is exactly what that report looks for."""
     d_from, d_to, venue, company = _report_filters()
     rows = db.execute("""
         SELECT s.id, s.name, s.venue, s.status, s.labor_settled_at,
-               COALESCE(s.show_date, s.load_in_date,
-                        (SELECT MIN(p.perf_date) FROM show_performances p
-                          WHERE p.show_id = s.id)) AS eff_date,
+               COALESCE(s.show_date, s.load_in_date, pf.first_perf) AS eff_date,
+               LEAST(s.show_date, s.load_in_date, s.load_out_date, pf.first_perf) AS span_start,
+               GREATEST(s.show_date, s.load_in_date, s.load_out_date, pf.last_perf) AS span_end,
                COALESCE(NULLIF(TRIM(ad.field_value), ''),
                         NULLIF(TRIM(s.performance_company), ''), '') AS company
         FROM shows s
+        LEFT JOIN (SELECT show_id, MIN(perf_date) AS first_perf, MAX(perf_date) AS last_perf
+                     FROM show_performances GROUP BY show_id) pf ON pf.show_id = s.id
         LEFT JOIN advance_data ad ON ad.show_id = s.id AND ad.field_key = 'performance_company'
         WHERE COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_cancelled, 0) = 0
           AND COALESCE(s.is_tentative, 0) = 0
@@ -34908,11 +34916,16 @@ def _report_shows(db, keep_undated=False):
     out = {}
     for r in rows:
         eff = _as_date(r['eff_date'])
-        if not (keep_undated and not eff):
-            if d_from and (not eff or eff < d_from):
+        a, b = _as_date(r['span_start']) or eff, _as_date(r['span_end']) or eff
+        if a and b and b < a:
+            a, b = b, a
+        extends = False
+        if not (keep_undated and not a):
+            if d_from and (not b or b < d_from):
                 continue
-            if d_to and (not eff or eff > d_to):
+            if d_to and (not a or a > d_to):
                 continue
+            extends = bool((d_from and a < d_from) or (d_to and b > d_to))
         if venue and (r['venue'] or '').strip() != venue:
             continue
         key = _company_key(r['company'])
@@ -34920,6 +34933,8 @@ def _report_shows(db, keep_undated=False):
             continue
         out[r['id']] = {'id': r['id'], 'name': r['name'], 'venue': (r['venue'] or '').strip(),
                         'status': r['status'], 'date': eff.isoformat() if eff else None,
+                        'start': a.isoformat() if a else None, 'end': b.isoformat() if b else None,
+                        'extends': extends,
                         'company': (r['company'] or '').strip(), 'company_key': key,
                         'settled': bool(r['labor_settled_at'])}
     if out:
@@ -35091,6 +35106,36 @@ def reports_page():
                            can_guest=module_enabled('guest_comments'),
                            can_weekly=ai_module.enabled(),
                            user=get_current_user())
+
+
+@app.route('/api/reports/range-note')
+@reports_required
+def report_range_note():
+    """The shows the current filters select that also run OUTSIDE the
+    From–To range (3.90.0). The page prints them above any tab built on
+    _report_shows(), since a whole-show figure (gear, external rentals,
+    settled labor) includes their days outside the range."""
+    db = get_db()
+    try:
+        return jsonify({'shows': _report_range_extends(db)})
+    finally:
+        db.close()
+
+
+# Report tabs NOT built on _report_shows() (their own date rule): no range note.
+_RPT_NO_RANGE_NOTE = {'guest'}
+
+
+def _report_range_extends(db):
+    """[{id, name, start, end}] — shows of the current filters that also run
+    outside From–To ([] with no range set). Shared by the page's note and
+    the report PDF."""
+    d_from, d_to, _v, _c = _report_filters()
+    if not d_from and not d_to:
+        return []
+    return sorted(({'id': s['id'], 'name': s['name'], 'start': s['start'], 'end': s['end']}
+                   for s in _report_shows(db).values() if s['extends']),
+                  key=lambda x: (x['start'] or '', (x['name'] or '').lower()))
 
 
 @app.route('/api/reports/overview')
@@ -36963,9 +37008,31 @@ def _rpt_assemble(key, row_cap):
     db = get_db()
     try:
         filters = _rpt_filter_summary(db)
+        extends = [] if key in _RPT_NO_RANGE_NOTE else _report_range_extends(db)
     finally:
         db.close()
-    return None, {'title': title, 'cards': cards, 'tables': tables, 'filters': filters}
+    range_note = [f"{x['name']} ({_rpt_span_text(x['start'], x['end'])})" for x in extends]
+    return None, {'title': title, 'cards': cards, 'tables': tables, 'filters': filters,
+                  'range_note': range_note}
+
+
+_MONTH_ABBR = ('Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+               'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec')    # never %b (locale-bound)
+
+
+def _rpt_span_text(a, b):
+    """'Nov 23 – Dec 28, 2026' for two ISO dates (either may be None)."""
+    a, b = _as_date(a), _as_date(b)
+    if not a and not b:
+        return 'no dates'
+    a, b = a or b, b or a
+    def _md(d):
+        return f"{_MONTH_ABBR[d.month - 1]} {d.day}"
+    if a == b:
+        return f"{_md(a)}, {a.year}"
+    if a.year == b.year:
+        return f"{_md(a)} – {_md(b)}, {b.year}"
+    return f"{_md(a)}, {a.year} – {_md(b)}, {b.year}"
 
 
 @app.route('/reports/pdf')
@@ -36978,10 +37045,11 @@ def report_pdf():
     if refusal is not None:
         return refusal
     title, cards, tables, filters = r['title'], r['cards'], r['tables'], r['filters']
+    range_note = r.get('range_note') or []
     logo = get_app_setting('logo_data', '')
     me = get_current_user()
     html = render_template('pdf/report_pdf.html', title=title, cards=cards, tables=tables,
-                           filters=filters, row_cap=_RPT_PDF_ROW_CAP, logo=logo,
+                           filters=filters, range_note=range_note, row_cap=_RPT_PDF_ROW_CAP, logo=logo,
                            generated=datetime.now().strftime('%Y-%m-%d %H:%M'),
                            generated_by=(me or {}).get('display_name') or session.get('username'),
                            landscape=any(len(t['cols']) > 7 for t in tables))
@@ -37577,7 +37645,8 @@ def _asset_reports_rows(db, asset_type_id, asset_category_id):
     # Company / venue / dates / drill filters: the same show set every other
     # report tab uses (effective date, trimmed venue, _company_key match).
     where.append("s.id = ANY(%s)")
-    params.append(list(_report_shows(db)) or [0])
+    shows = _report_shows(db)
+    params.append(list(shows) or [0])
 
     where_sql = ('WHERE ' + ' AND '.join(where)) if where else ''
 
@@ -37602,8 +37671,15 @@ def _asset_reports_rows(db, asset_type_id, asset_category_id):
     total_revenue = sum(r['line_total'] or 0 for r in rows)
     return jsonify({
         # ISO dates for the table and the CSV export (was HTTP-date text).
+        # show_start / show_end / extends (3.90.0): the show's whole run, and
+        # whether it also runs outside the From–To range (its lines are the
+        # whole show's, not only the days inside it).
         'rows': [_normalize_row_dates({**dict(r), 'unit': (r['unit_barcode'] or f"#{r['asset_item_id']}")
-                                       if r['asset_item_id'] else ''}) for r in rows],
+                                       if r['asset_item_id'] else '',
+                                       'show_start': shows.get(r['show_id'], {}).get('start'),
+                                       'show_end': shows.get(r['show_id'], {}).get('end'),
+                                       'extends': shows.get(r['show_id'], {}).get('extends', False)})
+                 for r in rows],
         'total_revenue': total_revenue,
         'count': len(rows),
     })

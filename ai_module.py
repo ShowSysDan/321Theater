@@ -1982,6 +1982,10 @@ def build_inputs(db, start, end, with_labor, access=None):
         settled = sid not in unsettled
         f = {'id': sid, 'name': s['name'] or f'Show #{sid}', 'venue': s['venue'] or '',
              'dates': fmt_range(min(dates), max(dates)) if dates else '',
+             # The show's whole run (3.90.0), ISO — the PDF marks a show that
+             # runs past the week (its billed figures cover the whole run).
+             # Facts only: never part of what the model is given.
+             'span': [min(dates).isoformat(), max(dates).isoformat()] if dates else None,
              'perfs': perfs.get(sid, []), 'pm': pm,
              'crew_called': (n.get('crew_called') or '')[:20],
              'cast_count': (n.get('cast_count') or '')[:10],
@@ -3127,6 +3131,17 @@ def _pdf_context(res, show_assets=False):
     # Rental $ only where the stored facts carry it (runs from 3.58.0 on).
     show_assets = bool(show_assets) and any('assets_in' in (facts.get(k) or {}) for k in order)
     gear_total, ext_total, billed_total = 0.0, 0.0, 0.0
+    sd, ed = as_date(res.get('start')), as_date(res.get('end'))
+
+    def runs_past(f):
+        """True when the show's run (facts 'span', 3.90.0) starts before or
+        ends after the report's week. Older stored runs without a span:
+        build_pdf fills it in from the shows table."""
+        sp = f.get('span')
+        if not (isinstance(sp, (list, tuple)) and len(sp) == 2 and sd and ed):
+            return False
+        a, b = as_date(sp[0]), as_date(sp[1])
+        return bool(a and b and (a < sd or b > ed))
 
     def money(v):
         return f'${v:,.2f}'
@@ -3179,6 +3194,7 @@ def _pdf_context(res, show_assets=False):
             elif lab is None and not f.get('settled'):
                 unsettled_part = True
         rows.append({'billed': money(billed), 'billed_parts': parts, 'labor_unsettled': unsettled_part,
+                     'runs_past': runs_past(f),
                      'name': f.get('name', ''), 'venue': f.get('venue', ''),
                      'dates': _short_dates(f.get('dates', ''), res.get('end')),
                      'perfs': len(f.get('perfs') or []), 'pm': f.get('pm', ''),
@@ -3200,7 +3216,7 @@ def _pdf_context(res, show_assets=False):
                      'sound': sound_cell(f),
                      'guest': guest_cell(f)})
     counts = res.get('counts') or {}
-    sd, ed = as_date(res.get('start')), as_date(res.get('end'))
+    past_billed = [r for r in rows if r['runs_past'] and r['billed'] != money(0)]
     return {
         'title': 'Post-Show Executive Summary', 'period': fmt_range(sd, ed),
         'generated': res.get('generated_at', '').replace('T', ' '), 'model': res.get('model', ''),
@@ -3209,6 +3225,9 @@ def _pdf_context(res, show_assets=False):
         'labor_total': f'${labor_total:,.2f}', 'labor_hours': f'{labor_hours:,.1f}',
         'show_assets': show_assets, 'show_money': show_assets or wl,
         'gear_total': money(gear_total), 'ext_total': money(ext_total), 'billed_total': money(billed_total),
+        # 3.90.0: billed shows whose run reaches outside the week — their
+        # whole-run figures are in the totals above (the Billing note).
+        'runs_past_billed': len(past_billed),
         'unsettled': [r['name'] for r in rows if not r['settled']],
         'unsettled_groups': _unsettled_groups(rows),
         'issues': items('issues'),
@@ -3271,16 +3290,39 @@ def _src_tag(item, lead=False):
     return f'{lbl} · ' if lead else f' · {lbl}'
 
 
+def _fill_spans(db, res):
+    """Runs stored before 3.90.0 carry no facts 'span': read each show's run
+    (load-in / load-out / show date / performances) from the shows table so
+    their PDF can still mark shows that run past the week. Read-only; the
+    stored result is not changed. A show that no longer exists is skipped."""
+    facts = res.get('facts') or {}
+    need = [int(k) for k, f in facts.items()
+            if isinstance(f, dict) and 'span' not in f and str(k).isdigit()]
+    if not need:
+        return
+    for r in db.execute("""
+        SELECT s.id,
+               LEAST(s.show_date, s.load_in_date, s.load_out_date, MIN(p.perf_date)) AS a,
+               GREATEST(s.show_date, s.load_in_date, s.load_out_date, MAX(p.perf_date)) AS b
+          FROM shows s LEFT JOIN show_performances p ON p.show_id = s.id
+         WHERE s.id = ANY(%s) GROUP BY s.id""", (need,)).fetchall():
+        a, b = _d['as_date'](r['a']), _d['as_date'](r['b'])
+        f = facts.get(str(r['id'])) or facts.get(r['id'])
+        if isinstance(f, dict) and a and b:
+            f['span'] = [min(a, b).isoformat(), max(a, b).isoformat()]
+
+
 def build_pdf(res, show_assets=False):
     """One-page Letter PDF from a stored result (no model call, nothing
     written). Condenses in up to three steps, then lets the show table
     continue on page 2 — never drops anything. show_assets: print rental $
     (the viewer may see asset $; never for the weekly e-mail)."""
     from weasyprint import HTML
-    ctx = _pdf_context(res, show_assets)
-    venue = ctx['venues'][0] if len(ctx['venues']) == 1 else ''
     db = _d['get_db']()
     try:
+        _fill_spans(db, res)
+        ctx = _pdf_context(res, show_assets)
+        venue = ctx['venues'][0] if len(ctx['venues']) == 1 else ''
         ctx['logo'] = _d['get_logo_for_venue'](db, venue)
         ctx['vc'] = _d['get_venue_pdf_colors'](db, venue) if venue else None
     finally:

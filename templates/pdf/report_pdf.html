@@ -28,6 +28,7 @@
   .doc-title .meta { font-size: 8.5px; color: #555; }
   .filters { background: #f5f5f5; border-left: 3px solid #B8840A; padding: 7px 12px; margin-bottom: 12px; font-size: 9px; color: #444; }
   .filters span { display: inline-block; margin-right: 16px; }
+  .range-note { background: #fff7e6; border-left: 3px solid #a05a00; padding: 6px 12px; margin: -6px 0 12px; font-size: 9px; color: #5a3a00; line-height: 1.4; }
   .cards { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
   .card { border: 1px solid #dde3ea; border-radius: 4px; padding: 6px 10px; min-width: 110px; }
   .card .v { font-size: 14px; font-weight: 700; color: #1a4a7a; }
@@ -61,6 +62,7 @@
   </div>
 
   <div class="filters">{% for f in filters %}<span>{{ f }}</span>{% endfor %}<span>Test/demo shows excluded</span></div>
+  {% if range_note %}<div class="range-note"><strong>{{ range_note|length }} show{{ '' if range_note|length == 1 else 's' }} also run{{ 's' if range_note|length == 1 else '' }} outside these dates</strong> — figures that cover a whole show (gear, external rentals, settled labor) include those days: {{ range_note|join('; ') }}.</div>{% endif %}
 
   {% if cards %}
   <div class="cards">
