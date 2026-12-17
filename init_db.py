@@ -876,6 +876,26 @@ CREATE TABLE IF NOT EXISTS active_sessions (
     PRIMARY KEY (user_id, show_id)
 );
 
+-- Who's Online, every page (3.89.0): one row per open page load, pinged by
+-- app.js every 30 s (60 s in a background tab) and marked left when the
+-- page closes. A STATE only (activity / idle seconds), never input.
+CREATE TABLE IF NOT EXISTS user_presence (
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    page_key    TEXT NOT NULL,
+    path        TEXT DEFAULT '',
+    title       TEXT DEFAULT '',
+    activity    TEXT,
+    idle_secs   INTEGER,
+    server      TEXT DEFAULT '',
+    conn        TEXT DEFAULT '',
+    ip          TEXT DEFAULT '',
+    started_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    last_seen   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    left_at     TIMESTAMP,
+    PRIMARY KEY (user_id, page_key)
+);
+CREATE INDEX IF NOT EXISTS idx_user_presence_seen ON user_presence(last_seen);
+
 CREATE TABLE IF NOT EXISTS show_comments (
     id         SERIAL PRIMARY KEY,
     show_id    INTEGER NOT NULL REFERENCES shows(id) ON DELETE CASCADE,

@@ -1067,7 +1067,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.88.0'
+APP_VERSION = '3.89.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -1515,7 +1515,8 @@ _PERF_LIVE_CHECK = 5.0
 _PERF_LIVE_FLUSH = 2.0
 _PERF_LIVE_BUFFER_MAX = 500
 _PERF_LIVE_TTL = 600             # seconds a Live-view renewal keeps capture on
-_PERF_LIVE_SKIP = frozenset(('static', 'performance_live_feed', 'performance_live_control'))
+_PERF_LIVE_SKIP = frozenset(('static', 'performance_live_feed', 'performance_live_control',
+                             'api_presence', 'api_presence_leave'))
 # Endpoints with this prefix belong to a module that is private to the
 # people given access, and every admin can open the Performance pages. So
 # their requests are not recorded at all — not in the Live request log
@@ -2526,7 +2527,10 @@ def _refresh_session_roles():
     # it is the only poll). There, only END a deleted/locked account's
     # session (the endpoint then answers authenticated=false); a live one is
     # left for the next real request to refresh.
-    status_poll = request.endpoint == 'api_session_status'
+    # Who's Online pings (3.89.0) are background polls too: an idle open tab
+    # must not keep its session alive by checking in.
+    status_poll = request.endpoint in ('api_session_status', 'api_presence',
+                                       'api_presence_leave')
     try:
         db = get_db()
         try:
@@ -2803,6 +2807,8 @@ _VIEWER_ALLOWED_ENDPOINTS = frozenset({
     'viewer_home', 'viewer_show', 'viewer_export',
     'login', 'logout', 'static',
     'api_client_info',   # browser/screen record (3.33.0) — viewers too
+    # Who's Online page pings (3.89.0): path + title + activity state only.
+    'api_presence', 'api_presence_leave',
     'force_change_password',
     # Theme + password change so the user can still toggle dark/light + reset
     'set_theme', 'change_own_password',
@@ -11288,6 +11294,93 @@ def api_client_info():
     return jsonify({'success': True})
 
 
+# ─── Who's Online, every page (3.89.0) ───────────────────────────────────────
+# app.js `_initPresence` pings from every signed-in page so an admin can see
+# who is where before pushing an update. One row per open page load
+# (`user_presence`); a STATE only (activity + idle seconds), the URL path
+# (show page `?tab=` only — never a query string, which can carry search
+# text) and the page title. A closed page is a tombstone (left_at). Never slides the session (see
+# _refresh_session_roles) and never read by anything but Who's Online.
+_PRESENCE_KEY_RE = re.compile(r'^[A-Za-z0-9]{8,32}$')
+_PRESENCE_PRUNE_EVERY_S = 60
+_presence_prune_at = 0.0
+_PRESENCE_SERVER = socket.gethostname()[:80]
+
+
+def _presence_path(raw):
+    path, _, query = str(raw or '')[:400].partition('?')
+    # Filter first, then check: browsers drop tab / CR / LF, so '/\t/x'
+    # would become '//x' (an off-site link in the admin's table).
+    path = ''.join(c for c in path if c.isprintable())[:200]
+    if not path.startswith('/') or path.startswith('//') or '\\' in path:
+        return ''
+    m = re.match(r'^/shows/\d+$', path)
+    if m and query:
+        tab = re.search(r'(?:^|&)tab=([a-z_]{1,20})(?:&|$)', query)
+        if tab:
+            path += '?tab=' + tab.group(1)
+    return path
+
+
+@app.route('/api/presence', methods=['POST'])
+@login_required
+def api_presence():
+    data = _json_obj()
+    key = str(data.get('key') or '')
+    if not _PRESENCE_KEY_RE.match(key):
+        return jsonify({'success': False, 'error': 'bad key'}), 400
+    act, idle = _presence_activity(data.get('act'), data.get('idle'))
+    path = _presence_path(data.get('path'))
+    # A project page's title names the project: keep only its ids (path).
+    title = '' if path.startswith('/projects') else \
+        ''.join(c for c in str(data.get('title') or '') if c.isprintable())[:120]
+    db = get_db()
+    try:
+        db.execute("""
+            INSERT INTO user_presence (user_id, page_key, path, title, activity, idle_secs,
+                                       server, conn, ip)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            ON CONFLICT (user_id, page_key) DO UPDATE SET
+                path = EXCLUDED.path, title = EXCLUDED.title,
+                activity = EXCLUDED.activity, idle_secs = EXCLUDED.idle_secs,
+                server = EXCLUDED.server, conn = EXCLUDED.conn, ip = EXCLUDED.ip,
+                last_seen = CURRENT_TIMESTAMP
+            WHERE user_presence.left_at IS NULL
+        """, (session['user_id'], key, path, title, act, idle, _PRESENCE_SERVER,
+              _connection_path(), (request.remote_addr or '')[:64]))
+        global _presence_prune_at
+        now = time.monotonic()
+        if now - _presence_prune_at >= _PRESENCE_PRUNE_EVERY_S:
+            _presence_prune_at = now
+            db.execute("DELETE FROM user_presence WHERE last_seen < NOW() - INTERVAL '10 minutes'")
+        db.commit()
+    finally:
+        db.close()
+    return jsonify({'success': True})
+
+
+@app.route('/api/presence/leave', methods=['POST'])
+@login_required
+def api_presence_leave():
+    """The page is closing (pagehide beacon): mark its row left now instead
+    of letting it read as "gone" for minutes. A tombstone, not a DELETE: a
+    ping still in flight (another worker) can't bring the page back, since
+    the upsert skips a left row; the 10-minute prune removes it."""
+    key = str(_json_obj().get('key') or '')
+    if not _PRESENCE_KEY_RE.match(key):
+        return jsonify({'success': False}), 400
+    db = get_db()
+    try:
+        db.execute("""
+            INSERT INTO user_presence (user_id, page_key, left_at) VALUES (%s, %s, CURRENT_TIMESTAMP)
+            ON CONFLICT (user_id, page_key) DO UPDATE SET left_at = CURRENT_TIMESTAMP""",
+                   (session['user_id'], key))
+        db.commit()
+    finally:
+        db.close()
+    return jsonify({'success': True})
+
+
 @app.route('/settings/users/<int:uid>/clients')
 @admin_required
 def user_clients_list(uid):
@@ -18151,6 +18244,18 @@ def api_god_mode():
         WHERE acs.last_seen > (NOW() - INTERVAL '5 minutes')
         ORDER BY acs.last_seen DESC
     """).fetchall()
+    # 3.89.0: every signed-in page (user_presence), not just show pages.
+    pages = db.execute("""
+        SELECT u.id AS user_id, u.display_name, u.username, u.role, up.path, up.title,
+               up.activity, up.idle_secs, up.server, up.conn, up.ip,
+               up.started_at::timestamptz AS started_at, up.last_seen::timestamptz AS last_seen,
+               EXTRACT(EPOCH FROM (NOW() - up.started_at))::int AS open_secs,
+               EXTRACT(EPOCH FROM (NOW() - up.last_seen))::int AS seen_ago
+          FROM user_presence up JOIN users u ON u.id = up.user_id
+         WHERE up.last_seen > NOW() - INTERVAL '5 minutes' AND up.left_at IS NULL
+         ORDER BY up.last_seen DESC
+         LIMIT 500
+    """).fetchall()
     users = db.execute("""
         SELECT id, display_name, username, role, last_login::timestamptz AS last_login,
                last_conn_path, last_conn_ip, last_conn_at::timestamptz AS last_conn_at
@@ -18169,6 +18274,23 @@ def api_god_mode():
             'idle_secs': r['idle_secs'],
             'field': (r['field_label'] or r['focused_field'] or '') if r['focused_field'] else '',
         } for r in sessions],
+        'pages': [{
+            'user_id': r['user_id'],
+            'user': r['display_name'] or r['username'],
+            'role': r['role'],
+            'path': r['path'] or '',
+            'title': r['title'] or '',
+            'activity': r['activity'],
+            'idle_secs': r['idle_secs'],
+            'server': r['server'] or '',
+            'conn': r['conn'] or '',
+            'ip': r['ip'] or '',
+            'started_at': _ts_out(r['started_at']),
+            'open_secs': r['open_secs'],
+            'last_seen': _ts_out(r['last_seen']),
+            'seen_ago': r['seen_ago'],
+        } for r in pages],
+        'self_server': _PRESENCE_SERVER,
         'users': [{
             'id': u['id'],
             'name': u['display_name'] or u['username'],
@@ -34763,10 +34885,13 @@ def _report_filters():
             _company_key(request.args.get('company') or ''))
 
 
-def _report_shows(db):
+def _report_shows(db, keep_undated=False):
     """{show_id: {...}} for the shows the current filters select, with each
     show's effective date (show date → load-in → first performance), venue,
-    Performance Company (raw + comparison key) and settled flag."""
+    Performance Company (raw + comparison key) and settled flag.
+    keep_undated (3.89.0, Missing Info): a show with NO date at all stays in
+    even when a From / To range is set — it can't be placed in the range,
+    and having no date is exactly what that report looks for."""
     d_from, d_to, venue, company = _report_filters()
     rows = db.execute("""
         SELECT s.id, s.name, s.venue, s.status, s.labor_settled_at,
@@ -34783,10 +34908,11 @@ def _report_shows(db):
     out = {}
     for r in rows:
         eff = _as_date(r['eff_date'])
-        if d_from and (not eff or eff < d_from):
-            continue
-        if d_to and (not eff or eff > d_to):
-            continue
+        if not (keep_undated and not eff):
+            if d_from and (not eff or eff < d_from):
+                continue
+            if d_to and (not eff or eff > d_to):
+                continue
         if venue and (r['venue'] or '').strip() != venue:
             continue
         key = _company_key(r['company'])
@@ -35770,6 +35896,168 @@ def report_advance_field():
         'rows': rows})
 
 
+# ─── Missing Info (3.89.0) ────────────────────────────────────────────────────
+# Shows / events that look like they never happened because a basic fact is
+# missing. Per show (every _report_shows() filter + drill applies):
+#   date     — no show date and no dated performance (load dates don't count:
+#              a load-in is not a performance)
+#   time     — no performance with a readable HH:MM start (show_time when the
+#              show has no performance rows)
+#   length   — a timed performance with no production-schedule row on its
+#              day starting at that time WITH an end time — the same rule Spot
+#              uses to find a performance's end (spot_module._schedule_end)
+#   schedule — no production-schedule rows (piano tuning rows don't count)
+#   pm       — no Production Manager on the advance and no day PM
+# Read-only; one query per fact for every show at once.
+_MISSING_KEYS = ('date', 'time', 'length', 'schedule', 'pm')
+_MISSING_LABELS = {'date': 'No show date', 'time': 'No show time', 'length': 'No show length',
+                   'schedule': 'No production schedule', 'pm': 'No PM'}
+
+
+def _report_missing_info(db, shows):
+    """{show_id: {...facts, 'missing': [keys]}} for `shows` (_report_shows)."""
+    ids = list(shows)
+    if not ids:
+        return {}
+    base = {r['id']: r for r in db.execute(
+        "SELECT id, show_date, show_time, COALESCE(show_mode, 'show') AS mode, "
+        "load_in_date FROM shows WHERE id = ANY(%s)", (ids,)).fetchall()}
+    perfs = {}
+    for r in db.execute('SELECT id, show_id, perf_date, perf_time FROM show_performances '
+                        'WHERE show_id = ANY(%s) ORDER BY perf_date, perf_time', (ids,)).fetchall():
+        perfs.setdefault(r['show_id'], []).append(r)
+    sched = {}
+    for r in db.execute("""
+            SELECT show_id, perf_id, day_date, start_time, end_time FROM schedule_rows
+             WHERE show_id = ANY(%s) AND piano_tuning_id IS NULL
+               AND (TRIM(COALESCE(description, '')) <> ''
+                    OR TRIM(COALESCE(start_time, '')) <> '')""", (ids,)).fetchall():
+        sched.setdefault(r['show_id'], []).append(r)
+    covers = {r['show_id'] for r in db.execute(
+        "SELECT DISTINCT show_id FROM show_labor_days WHERE show_id = ANY(%s) "
+        "AND TRIM(COALESCE(cover_pm, '')) NOT IN ('', '-')", (ids,)).fetchall()}
+    pm_raw = {r['show_id']: (r['field_value'] or '').strip() for r in db.execute(
+        "SELECT show_id, field_value FROM advance_data WHERE field_key = 'production_manager' "
+        "AND show_id = ANY(%s)", (ids,)).fetchall()}
+
+    out = {}
+    for sid in ids:
+        b = base.get(sid)
+        if not b:
+            continue
+        rows = perfs.get(sid) or []
+        # The performances to check: real rows, else the show's own date/time.
+        slots = ([(p['id'], _as_date(p['perf_date']), p['perf_time']) for p in rows] if rows
+                 else [(None, _as_date(b['show_date']), b['show_time'])])
+        dated = [x for x in slots if x[1]]
+        timed = [x for x in slots if _parse_24h_time(x[2] or '')]
+        no_len = 0
+        for pid, d, t in timed:
+            st = _parse_24h_time(t)
+            ds = d.isoformat() if d else ''
+            ok = False
+            for r in sched.get(sid, []):
+                on_day = (pid is not None and r['perf_id'] == pid) or \
+                    (ds and (r['day_date'] or '')[:10] == ds) or \
+                    (not rows and not r['day_date'] and r['perf_id'] is None)
+                # ^ a show with no performance rows: its schedule day floats
+                #   (date-only show), so the editor saves rows with no day.
+                if on_day and _parse_24h_time(r['start_time'] or '') == st \
+                        and _parse_24h_time(r['end_time'] or '') is not None:
+                    ok = True
+                    break
+            if not ok:
+                no_len += 1
+        pm_val = pm_raw.get(sid, '')
+        has_pm = (pm_val not in ('', '-')) or sid in covers
+        miss = []
+        if not dated:
+            miss.append('date')
+        if not timed:
+            miss.append('time')
+        elif no_len:
+            miss.append('length')
+        if not sched.get(sid):
+            miss.append('schedule')
+        if not has_pm:
+            miss.append('pm')
+        out[sid] = {
+            'kind': 'Event' if (b['mode'] or '') == 'event' else 'Show',
+            'performances': len(rows), 'timed': len(timed), 'no_length': no_len,
+            'times': ', '.join(sorted({f"{_parse_24h_time(t)[0]:02d}:{_parse_24h_time(t)[1]:02d}"
+                                       for _p, _d, t in timed}))[:120],
+            'schedule_rows': len(sched.get(sid, [])),
+            'pm': pm_val if pm_val not in ('', '-') else ('(day PM only)' if sid in covers else ''),
+            'missing': miss,
+        }
+    return out
+
+
+@app.route('/api/reports/missing-info')
+@reports_required
+def report_missing_info():
+    """Missing Info (3.89.0): shows / events with no show date, show time,
+    show length (a schedule row with an end at the performance time), no
+    production schedule or no PM. `missing` = any (default) | date | time |
+    length | schedule | pm | none (complete shows) | all; `when` = all |
+    past | upcoming (by the show's date; undated shows count as past);
+    `undated` = 0 leaves out shows with no date at all (default: kept, even
+    with a From / To range)."""
+    want = request.args.get('missing') or 'any'
+    if want not in _MISSING_KEYS + ('any', 'none', 'all'):
+        want = 'any'
+    when = request.args.get('when') or 'all'
+    if when not in ('all', 'past', 'upcoming'):
+        when = 'all'
+    keep_undated = request.args.get('undated') != '0'
+    today = date.today()
+    db = get_db()
+    try:
+        shows = _report_shows(db, keep_undated=keep_undated)
+        if not keep_undated:
+            # With no From / To, _report_shows keeps undated shows anyway.
+            shows = {sid: s for sid, s in shows.items() if s['date']}
+        if when != 'all':
+            shows = {sid: s for sid, s in shows.items()
+                     if (when == 'past') == (not s['date'] or s['date'] < today.isoformat())}
+        info = _report_missing_info(db, shows)
+    finally:
+        db.close()
+    counts = {k: 0 for k in _MISSING_KEYS}
+    complete = 0
+    rows = []
+    for sid, s in shows.items():
+        i = info.get(sid)
+        if not i:
+            continue
+        for k in i['missing']:
+            counts[k] += 1
+        if not i['missing']:
+            complete += 1
+        if want == 'any' and not i['missing']:
+            continue
+        if want == 'none' and i['missing']:
+            continue
+        if want in _MISSING_KEYS and want not in i['missing']:
+            continue
+        rows.append({'id': sid, 'name': s['name'], 'date': s['date'], 'venue': s['venue'],
+                     'company': s['company'], 'status': s['status'] or 'active',
+                     'kind': i['kind'], 'times': i['times'], 'performances': i['performances'],
+                     'schedule_rows': i['schedule_rows'], 'pm': i['pm'],
+                     'missing': ', '.join(_MISSING_LABELS[k] for k in i['missing']),
+                     'missing_keys': i['missing'], 'missing_count': len(i['missing']),
+                     **{f'no_{k}': k in i['missing'] for k in _MISSING_KEYS}})
+    rows.sort(key=lambda x: (x['date'] or '0000', x['name'] or ''))
+    total = len(info)
+    return jsonify({
+        'totals': {'shows': total, 'complete': complete, 'incomplete': total - complete,
+                   'matching': len(rows), **{f'no_{k}': counts[k] for k in _MISSING_KEYS}},
+        'by_check': [{'key': k, 'label': _MISSING_LABELS[k], 'shows': counts[k],
+                      'pct': round(100.0 * counts[k] / total, 1) if total else 0.0}
+                     for k in _MISSING_KEYS],
+        'rows': rows})
+
+
 _RPT_SOUND_GROUPS = (('sensor', 'Sensor'), ('venue', 'Venue'), ('company', 'Arts Group'),
                      ('show', 'Show'), ('month', 'Month'), ('weekday', 'Day of week'),
                      ('hour', 'Start hour'))
@@ -36540,6 +36828,16 @@ _RPT_PDF = {
                               ('diff_pct', 'Diff %', 'p'), ('est_hours', 'Est. hrs', 'h'),
                               ('act_hours', 'Worked hrs', 'h'), ('hours_diff', 'Hrs diff', 'h'),
                               ('added_lines', 'Added lines', 'i')])]),
+    'missing': ('Missing info', 'report_missing_info', [
+        ('Shows in filter', 'totals.shows', 'i'), ('Complete', 'totals.complete', 'i'),
+        ('Missing something', 'totals.incomplete', 'i'), ('No show date', 'totals.no_date', 'i'),
+        ('No show time', 'totals.no_time', 'i'), ('No show length', 'totals.no_length', 'i'),
+        ('No schedule', 'totals.no_schedule', 'i'), ('No PM', 'totals.no_pm', 'i')], [
+        ('By check', 'by_check', [('label', 'Missing', 't'), ('shows', 'Shows', 'i'),
+                                  ('pct', 'Of shows', 'p')]),
+        ('Shows', 'rows', [('date', 'Date', 't'), ('name', 'Show', 't'), ('kind', 'Kind', 't'),
+                           ('venue', 'Venue', 't'), ('times', 'Show time(s)', 't'),
+                           ('pm', 'PM', 't'), ('missing', 'Missing', 't')])]),
     'advance': ('Advance field', 'report_advance_field', [
         ('Shows in filter', 'totals.shows', 'i'), ('Answered', 'totals.answered', 'i'),
         ('Not answered', 'totals.blank', 'i'), ('Listed', 'totals.matching', 'i')], [
@@ -36730,7 +37028,7 @@ def report_render():
 # send a copy to other users and pin it to one of their own dashboards.
 # A view is DATA about which filters to apply — opening it runs the normal
 # report endpoints under the OPENER's own permissions, never the saver's.
-_SAVED_RPT_TABS = ('overview', 'advance', 'groups', 'assets', 'items', 'rentals', 'labor',
+_SAVED_RPT_TABS = ('overview', 'advance', 'missing', 'groups', 'assets', 'items', 'rentals', 'labor',
                    'lines', 'breaks', 'variance', 'piano', 'sound',
                    'guest')                                            # each is an _RPT_PDF key
 _SAVED_RPT_PRESETS = ('month', 'year', '12m', 'next12', 'all')
@@ -36739,7 +37037,7 @@ _SAVED_RPT_PARAMS = ('from', 'to', 'venue', 'company', 'show', 'has_type', 'has_
                      'position', 'tech', 'type_ids', 'unit_ids', 'types', 'types_mode',
                      'field', 'answer', 'q', 'include', 'asset_category_id', 'asset_type_id',
                      'min_diff', 'group', 'monitors', 'limit', 'peak_limit',
-                     'scope', 'area', 'sentiment')
+                     'scope', 'area', 'sentiment', 'missing', 'when', 'undated')
 _SAVED_RPT_MAX_PER_USER = 100
 _SAVED_RPT_NAME_MAX = 80
 _SAVED_RPT_VALUE_MAX = 600

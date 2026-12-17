@@ -1050,8 +1050,37 @@
 <div id="stab-godmode" class="stab-pane" style="display:none">
   <div class="form-section" style="margin-bottom:16px">
     <div class="form-section-header">
-      <span class="section-icon">◈</span> ACTIVE SESSIONS
+      <span class="section-icon">◈</span> PEOPLE ONLINE · EVERY PAGE
       <button class="btn btn-sm btn-ghost ml-auto" onclick="loadGodMode()">Refresh</button>
+    </div>
+    <div class="form-section-body no-pad">
+      <div id="god-online-summary" class="god-online-summary"></div>
+      <div id="god-pages-list" style="overflow-x:auto">
+        <p class="text-dim" style="padding:16px;font-size:12px">Loading...</p>
+      </div>
+    </div>
+  </div>
+  <style>
+    .god-online-summary { padding:12px 16px; font-size:12.5px; border-bottom:1px solid var(--border) }
+    .god-online-summary:empty { display:none }
+    .god-srv-row { margin-top:6px; display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-size:11.5px; color:var(--text-dim) }
+    .god-srv { padding:2px 8px; border-radius:9px; background:var(--surface); border:1px solid var(--border); color:var(--text) }
+    .god-srv-self { border-color:rgba(245,127,32,.55) }
+    .god-conn { display:inline-block; padding:0 5px; border-radius:4px; font-size:9.5px; font-weight:600;
+                background:rgba(60,180,110,.16); color:#5FB574 }
+    .god-conn-gw { background:rgba(245,127,32,.18); color:#F0A050 }
+    .god-row-gone td { opacity:.55 }
+    .god-pages-table { min-width:720px }
+    .god-page-cell { max-width:360px; overflow-wrap:anywhere }
+    .update-online { margin:0 0 14px; padding:10px 12px; border-radius:6px; font-size:12.5px; line-height:1.55;
+                     border:1px solid var(--border); background:var(--surface) }
+    .update-online.uo-some { border-color:rgba(201,138,0,.5) }
+    .update-online.uo-busy { border-color:rgba(220,53,69,.6); background:rgba(220,53,69,.08) }
+    .update-online.uo-none { border-color:rgba(60,180,110,.45) }
+  </style>
+  <div class="form-section" style="margin-bottom:16px">
+    <div class="form-section-header">
+      <span class="section-icon">◈</span> ON SHOW PAGES · TAB &amp; FIELD
     </div>
     <div class="form-section-body no-pad">
       <div id="god-sessions-list">
@@ -1455,6 +1484,7 @@
     <div class="form-section-header"><span class="section-icon">◈</span> IN-APP UPDATES</div>
     <div class="form-section-body" style="max-width:720px">
       <p class="field-hint">Pull the latest version from git and restart. Changed files are archived first for manual rollback.</p>
+      <div id="update-online" class="update-online" style="display:none"></div>
 
       <div style="display:flex;gap:8px;align-items:flex-end;margin-bottom:16px">
         <div class="field-group" style="margin:0;flex:1">
@@ -3088,7 +3118,7 @@ function switchSettingsTab(name) {
   if (name === 'registrations') loadPendingRegs();
   if (name === 'dashboards')    loadAdminDashboards();
   if (name === 'messages')      { loadMessages(); loadMaintNotices(); }
-  if (name === 'update')        detectService();
+  if (name === 'update')        { detectService(); loadUpdateOnline(); }
   if (name === 'branding')      loadVenueBranding();
   if (name === 'ai')            loadAiHistory();
   if (name === 'cluster')       startClusterPolling(); else stopClusterPolling();
@@ -4359,6 +4389,9 @@ function stopGodModePolling() {
   if (_godPollHandle) { clearInterval(_godPollHandle); _godPollHandle = null; }
 }
 
+function _godGone(s, visibleGoneAfter) {
+  return s.seen_ago != null && s.seen_ago > (s.activity === 'away' ? 150 : (visibleGoneAfter || 45));
+}
 function _godDur(secs) {
   secs = Math.max(0, secs | 0);
   if (secs < 60) return secs + 's';
@@ -4367,10 +4400,11 @@ function _godDur(secs) {
 }
 // Activity chip: what the page last reported (a state, never input), or
 // "gone" when its polls stopped (tab closed / laptop asleep).
-function _godActivity(s) {
+function _godActivity(s, visibleGoneAfter) {
   // A background tab checks in only ~once a minute (browser throttling), so
-  // an 'away' page counts as gone only after 150 s.
-  const gone = s.seen_ago != null && s.seen_ago > (s.activity === 'away' ? 150 : 45);
+  // an 'away' page counts as gone only after 150 s. Show-page polls run every
+  // 2–15 s (gone after 45 s); the every-page ping every 30 s (gone after 75 s).
+  const gone = _godGone(s, visibleGoneAfter);
   const C = {typing: ['#30a46c', 'Typing', 'Editing a field right now'],
              active: ['#3b82f6', 'Active', 'Moving the mouse, scrolling or typing within the last minute'],
              idle:   ['#c98a00', 'Idle', 'Page open and in front, but no input'],
@@ -4386,16 +4420,64 @@ function _godActivity(s) {
          `background:${col}22;color:${col};white-space:nowrap">${_esc(label)}${_esc(extra)}</span>`;
 }
 
+// Every signed-in page (3.89.0): who is where, on which server — the
+// "is anyone working?" check before pushing an update.
+function _godRenderPages(data) {
+  const listEl = document.getElementById('god-pages-list');
+  const sumEl = document.getElementById('god-online-summary');
+  if (!listEl) return;
+  const pages = (data.pages || []).slice();
+  const live = pages.filter(p => !_godGone(p, 75));
+  const people = new Set(live.map(p => p.user_id));
+  const working = new Set(live.filter(p => p.activity === 'typing' || p.activity === 'active').map(p => p.user_id));
+  const byServer = {};
+  live.forEach(p => {
+    const k = p.server || '?';
+    (byServer[k] = byServer[k] || new Set()).add(p.user_id);
+  });
+  if (sumEl) {
+    const servers = Object.keys(byServer).sort().map(k =>
+      `<span class="god-srv${k === data.self_server ? ' god-srv-self' : ''}" title="${k === data.self_server ? 'The server answering this page' : 'Another app server'}">` +
+      `${_esc(k)}${k === data.self_server ? ' (this server)' : ''}: <strong>${byServer[k].size}</strong></span>`).join('');
+    sumEl.innerHTML = live.length
+      ? `<strong>${people.size}</strong> ${people.size === 1 ? 'person' : 'people'} on <strong>${live.length}</strong> open page${live.length === 1 ? '' : 's'}` +
+        ` · <strong>${working.size}</strong> active or typing right now` +
+        (servers ? `<div class="god-srv-row">By server: ${servers}</div>` : '')
+      : 'Nobody has a page open right now (last 5 minutes).';
+  }
+  if (!pages.length) { listEl.innerHTML = ''; return; }
+  pages.sort((a, b) => (String(a.user).localeCompare(String(b.user))) || ((a.seen_ago || 0) - (b.seen_ago || 0)));
+  listEl.innerHTML = `<table class="data-table god-pages-table"><thead><tr><th>USER</th><th>PAGE</th><th>ACTIVITY</th><th>SERVER</th><th>ON PAGE</th><th>LAST SEEN</th></tr></thead><tbody>` +
+    pages.map(p => {
+      const label = p.title ? p.title.replace(/\s*[—–|·-]\s*3·2·1→Theater\s*$/, '') : p.path;
+      const link = /^\/(?![\/\\])/.test(p.path || '') ? `<a href="${_esc(p.path)}" class="no-prefetch" style="color:var(--accent)" title="${_esc(p.path)}">${_esc(label || p.path)}</a>` : _esc(label || '—');
+      const conn = p.conn === 'gateway'
+        ? '<span class="god-conn god-conn-gw" title="Came in through the public gateway">GATEWAY</span>'
+        : (p.conn ? '<span class="god-conn" title="LAN / direct">INTERNAL</span>' : '');
+      return `<tr${_godGone(p, 75) ? ' class="god-row-gone"' : ''}>
+        <td>${_esc(p.user)}</td>
+        <td class="god-page-cell">${link}<div class="text-dim mono" style="font-size:10.5px">${_esc(p.path)}</div></td>
+        <td>${_godActivity(p, 75)}</td>
+        <td style="font-size:11px"><span class="mono">${_esc(p.server || '—')}</span>${p.server === data.self_server ? ' <span class="text-dim">(this)</span>' : ''}<div>${conn} <span class="mono text-dim" style="font-size:10.5px">${_esc(p.ip)}</span></div></td>
+        <td class="text-dim" style="font-size:11px">${p.open_secs != null ? _esc(_godDur(p.open_secs)) : '—'}</td>
+        <td class="text-dim" style="font-size:11px">${fmtDate(p.last_seen)}</td>
+      </tr>`;
+    }).join('') + '</tbody></table>' +
+    '<p class="text-dim" style="padding:8px 14px;font-size:11px;margin:0">Every signed-in page checks in every 30 s (once a minute in a background tab) and says goodbye when it closes. One row per open page — someone with three tabs shows three rows. Pages loaded before this version only appear once reloaded. No keystrokes, field contents or search text are recorded.</p>';
+}
+
 async function loadGodMode() {
   try {
     const resp = await fetch('/api/admin/god-mode');
     const data = await resp.json();
 
+    _godRenderPages(data);
+
     // Sessions
     const sessEl = document.getElementById('god-sessions-list');
     if (sessEl) {
       if (!data.sessions.length) {
-        sessEl.innerHTML = '<p class="text-dim" style="padding:16px;font-size:12px">No active sessions in the last 5 minutes.</p>';
+        sessEl.innerHTML = '<p class="text-dim" style="padding:16px;font-size:12px">Nobody on a show page in the last 5 minutes.</p>';
       } else {
         sessEl.innerHTML = `<table class="data-table"><thead><tr><th>USER</th><th>SHOW</th><th>TAB</th><th>ACTIVITY</th><th>FIELD</th><th>LAST SEEN</th></tr></thead><tbody>` +
           data.sessions.map(s => `<tr>
@@ -4407,7 +4489,7 @@ async function loadGodMode() {
             <td class="text-dim" style="font-size:11px">${fmtDate(s.last_seen)}</td>
           </tr>`).join('') +
           '</tbody></table>' +
-          '<p class="text-dim" style="padding:8px 14px;font-size:11px;margin:0">Show pages only. Activity is a state the page reports with its normal check-in (every 2 s on the Advance tab, 15 s on other tabs; background tabs check in less often) — no keystrokes or field contents are recorded. Refreshes every 10 s.</p>';
+          '<p class="text-dim" style="padding:8px 14px;font-size:11px;margin:0">Show pages: which tab and field. Activity is a state the page reports with its normal check-in (every 2 s on the Advance tab, 15 s on other tabs; background tabs check in less often) — no keystrokes or field contents are recorded. Refreshes every 10 s.</p>';
       }
     }
 
@@ -6498,8 +6580,40 @@ async function checkUpdates() {
 
 let _updatePollTimer = null;
 
+// Who is online right now (3.89.0): a restart reloads every page this
+// server is serving, so say who would notice before anyone presses Apply.
+// Returns the live pages on THIS server (the one the update restarts).
+const _UO_ME = {{ user.id | tojson }};
+async function loadUpdateOnline() {
+  const el = document.getElementById('update-online');
+  if (!el) return [];
+  try {
+    const r = await fetch('/api/admin/god-mode');
+    if (!r.ok) throw new Error();
+    const d = await r.json();
+    // Your own pages (this one included) are not counted.
+    const live = (d.pages || []).filter(p => !_godGone(p, 75) && p.user_id !== _UO_ME);
+    const here = live.filter(p => p.server === d.self_server);
+    const names = s => [...new Set(s.map(p => p.user))].sort();
+    const busy = names(here.filter(p => p.activity === 'typing' || p.activity === 'active'));
+    const hereNames = names(here), elsewhere = names(live.filter(p => p.server !== d.self_server));
+    el.className = 'update-online ' + (busy.length ? 'uo-busy' : hereNames.length ? 'uo-some' : 'uo-none');
+    el.innerHTML = hereNames.length
+      ? `<strong>${hereNames.length} ${hereNames.length === 1 ? 'person has' : 'people have'} a page open on this server (${_esc(d.self_server)}) besides you</strong>: ${_esc(hereNames.join(', '))}.` +
+        (busy.length ? `<br>Active or typing right now: <strong>${_esc(busy.join(', '))}</strong> — an unsaved edit could be lost when the service restarts.` : '<br>Nobody is typing or moving the mouse right now.')
+      : `Nobody else has a page open on this server (${_esc(d.self_server)}).`;
+    if (elsewhere.length) el.innerHTML += `<br><span class="text-dim">On other servers (not restarted by this update): ${_esc(elsewhere.join(', '))}.</span>`;
+    el.innerHTML += ` <a href="#godmode" onclick="switchSettingsTab('godmode');return false" style="color:var(--accent)">Who's Online →</a>`;
+    el.style.display = '';
+    return here;
+  } catch (e) { el.style.display = 'none'; return []; }
+}
+
 async function applyUpdate() {
-  if (!confirm('Pull the latest version from git and restart the service? Changed files are backed up first.')) return;
+  const here = await loadUpdateOnline();
+  const others = [...new Set(here.map(p => p.user))].length;
+  const warn = others ? `\n\n${others} ${others === 1 ? 'other person has' : 'other people have'} a page open on this server right now.` : '';
+  if (!confirm('Pull the latest version from git and restart the service? Changed files are backed up first.' + warn)) return;
   const service = document.getElementById('update-service').value.trim();
   document.getElementById('update-apply-btn').disabled = true;
   const resp = await fetch('/settings/update/apply', {

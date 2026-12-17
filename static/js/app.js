@@ -7195,3 +7195,58 @@ window.embedFlush = function () {
   if (!_isDirty) return Promise.resolve(true);
   return Promise.resolve(saveActive()).then(() => !_isDirty, () => false);
 };
+
+/* Who's Online, every page (3.89.0). Every signed-in page checks in so an
+   admin can see who is where before pushing an update: on load, every 30 s
+   while visible (60 s in a background tab), on a visibility change (at most
+   every 10 s), and a close beacon on pagehide. Sends the path, the page
+   title and the coarse activity STATE from _presenceActivity — no keys, no
+   field contents, no query string (the server keeps only a show's ?tab=).
+   The ping never slides the session (server side). Not in embedded frames:
+   the page around them already checks in. */
+(function _initPresence() {
+  if (!document.querySelector('.app-layout')) return;
+  if (document.documentElement.classList.contains('embed-view')) return;
+  const newKey = () => {
+    const a = new Uint8Array(12);
+    crypto.getRandomValues(a);
+    return Array.from(a, b => (b % 36).toString(36)).join('');
+  };
+  let key = '';
+  try { key = newKey(); } catch (e) { return; }
+  _bindActivityTracking();
+  const HDRS = {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'};
+  let lastSent = 0, timer = null, stopped = false;
+  function send() {
+    if (stopped) return;
+    lastSent = Date.now();
+    const st = _presenceActivity();
+    fetch('/api/presence', {
+      method: 'POST', headers: HDRS, credentials: 'same-origin',
+      body: JSON.stringify({key, path: location.pathname + location.search,
+                            title: document.title || '', act: st.act, idle: st.idle}),
+    }).then(r => { if (r.status === 401 || r.status === 403) stopped = true; })
+      .catch(() => {});
+    schedule();
+  }
+  function schedule() {
+    clearTimeout(timer);
+    timer = setTimeout(send, document.hidden ? 60000 : 30000);
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (Date.now() - lastSent >= 10000) send(); else schedule();
+  });
+  window.addEventListener('pagehide', () => {
+    clearTimeout(timer);
+    try {
+      fetch('/api/presence/leave', {method: 'POST', headers: HDRS, keepalive: true,
+                                    credentials: 'same-origin', body: JSON.stringify({key})});
+    } catch (e) {}
+  });
+  // A page restored from the back/forward cache is open again — under a new
+  // key, since the old one was marked left.
+  window.addEventListener('pageshow', ev => {
+    if (ev.persisted) { try { key = newKey(); } catch (e) { return; } send(); }
+  });
+  send();
+})();

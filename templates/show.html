@@ -532,11 +532,12 @@
           </div>
           <div class="field-group">
             <label class="field-label">TIME</label>
-            <input type="text" id="perf-time-input" class="field-input" placeholder="19:00" pattern="[0-2][0-9]:[0-5][0-9]" maxlength="5">
+            <input type="text" id="perf-time-input" class="field-input" placeholder="HH:MM" maxlength="8" autocomplete="off"
+                   title="The performance start time: 24-hour HH:MM, or e.g. 7:30pm / 1930">
           </div>
         </div>
         <p class="field-note" style="margin:0 0 8px;font-size:11px;color:var(--text-muted)">
-          24-hour times. One row per performance.
+          Start time as 24-hour HH:MM (7:30pm, 1930 or 19:30 all work). One row per performance.
         </p>
         <div class="action-btns">
           <button type="button" class="btn btn-primary btn-sm" onclick="savePerf()">Save</button>
@@ -4365,7 +4366,11 @@ window._psSettlement = {{ post_show_settlement | tojson }};
   syncAdvanceSectionVisibility();
 
   /* ── Performances (multiple dates/times) ────────────────────── */
+  // The time a performance was opened with: an older stored value the
+  // parser can't read (e.g. "TBA") is saved back unchanged, not refused.
+  let _perfOrigTime = '';
   function openPerfForm() {
+    _perfOrigTime = '';
     document.getElementById('perf-edit-id').value = '';
     document.getElementById('perf-date-input').value = '';
     document.getElementById('perf-time-input').value = '';
@@ -4376,6 +4381,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
     document.getElementById('perf-edit-id').value = id;
     document.getElementById('perf-date-input').value = date || '';
     document.getElementById('perf-time-input').value = time || '';
+    _perfOrigTime = time || '';
     document.getElementById('perf-form').style.display = '';
     document.getElementById('perf-date-input').focus();
   }
@@ -4385,7 +4391,16 @@ window._psSettlement = {{ post_show_settlement | tojson }};
   async function savePerf() {
     const id = document.getElementById('perf-edit-id').value;
     const perf_date = document.getElementById('perf-date-input').value || null;
-    const perf_time = document.getElementById('perf-time-input').value || '';
+    // HH:MM through the app's one time parser ("7:30pm" → 19:30); text it
+    // can't read is refused here rather than stored as a non-time.
+    const rawTime = document.getElementById('perf-time-input').value || '';
+    let perf_time = laborTimeHHMM(rawTime);
+    if (perf_time === null && id && rawTime === _perfOrigTime) perf_time = rawTime;
+    if (perf_time === null) {
+      alert('Show time "' + rawTime.trim() + '" isn\'t a time. Use 24-hour HH:MM, e.g. 19:30 (or 7:30pm).');
+      document.getElementById('perf-time-input').focus();
+      return;
+    }
     const url = id
       ? `/shows/{{ show.id }}/performances/${id}`
       : `/shows/{{ show.id }}/performances`;

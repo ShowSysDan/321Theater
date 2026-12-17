@@ -1176,6 +1176,21 @@ app.py by ONE `prism_module.register(app, …)` call near the bottom plus the
   are in `_VIEWER_ALLOWED_ENDPOINTS`; the redeem is allowed past the
   forced-password-change gate.
 
+## Who's Online, every page (3.89.0)
+- `user_presence` (one row per open page LOAD, random `page_key`): written
+  only by `POST /api/presence` (app.js `_initPresence`, every `.app-layout`
+  page except `embed-view` frames: on load, 30 s visible / 60 s hidden, on
+  visibility change) and TOMBSTONED (`left_at`) by `/api/presence/leave`
+  (pagehide keepalive fetch; the upsert skips a left row, so a late ping
+  can't revive it; bfcache restore takes a new key). Pruned after 10 min. Read only by Settings → Who's Online
+  (`api_god_mode` `pages`) and the Update pane warning. Both endpoints are in
+  `_VIEWER_ALLOWED_ENDPOINTS`, `_PERF_LIVE_SKIP`, and the `status_poll` set of
+  `_refresh_session_roles` — a presence ping must never slide the session.
+- A STATE only: path (show `?tab=` at most — `_presence_path` drops every
+  query string, which can carry search text), title (blank under
+  `/projects`), activity / idle from `_presenceActivity`. Never keys, field
+  values or search text. In `snapshot_module.RESTORE_BLOCKED`.
+
 ## Advance sync & field presence (polling — no websockets anywhere)
 - The show page's multi-user behavior is ALL HTTP polling from app.js:
   advance tab → `GET /shows/<id>/sync/advance` every **2 s** (merges other
@@ -2001,6 +2016,12 @@ in full. Module key `projects`, default OFF.
   new `_RPT_PDF` entry (+ `PDF_KEY` in reports.html). Rows capped at
   `_RPT_PDF_ROW_CAP`; passes `font_config=_wp_font_config()`. `/reports/pdf`
   is covered by the `*/pdf` hover-prefetch exclusions.
+- **Missing Info (3.89.0)** `/api/reports/missing-info?missing=&when=&undated=`
+  (any Reports user, `missing` in `_RPT_PDF`): `_report_missing_info()` is the
+  one rule set (date / time / length / schedule / pm, per performance; length
+  = a schedule row that day starting at the show time WITH an end — Spot's
+  `plan()` rule). `_report_shows(keep_undated=True)` keeps dateless shows
+  inside a From / To range; `undated=0` drops them.
 - TEST_MODE: `html.test-mode` + `.test-mode-frame` (base.html, style.css;
   label hidden on mobile). Keep it `pointer-events: none`.
 
