@@ -831,7 +831,7 @@
       if (v === 0) return {text: 'On estimate', over: false};
       return v < 0 ? {text: 'Over by ' + PM.money(-v), over: true} : {text: PM.money(v) + ' under', over: false};
     }
-    const VAR_HINT = 'Estimate minus the larger of committed and paid, on lines that have both';
+    const VAR_HINT = 'Estimate minus the larger of committed and paid; — until there is an estimate and a committed or paid amount';
     // Every cell carries its column name (phones stack the cells) and an
     // explicit role (restyling a table must not cost it its semantics).
     function varianceCell(v) {
@@ -984,7 +984,7 @@
       const hrs = v => (v == null || !isFinite(+v)) ? '—'
         : (Math.round(+v * 100) / 100).toLocaleString('en-US', {maximumFractionDigits: 2}) + ' h';
       if (c.has_bucket === false) {
-        clear(crewBox).appendChild(h('p', {class: 'pm-note', text: 'No crew requested for this project. Crew is requested on the Crew tab; the scheduled technicians’ hours (and, for people with Reports access to labor, their cost) show here.'}));
+        clear(crewBox).appendChild(h('p', {class: 'pm-note', text: 'No crew requested yet. Request crew on the Crew tab; scheduled technicians’ hours show here, and their cost for people with labor report access.'}));
         return;
       }
       // can_dollars is the server's rule; an amount it did not send is never shown.

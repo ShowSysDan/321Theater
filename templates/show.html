@@ -100,7 +100,7 @@
         <button type="button" class="btn btn-sm btn-primary"
                 data-field-key="{{ field.field_key }}" data-field-label="{{ field.label }}"
                 onclick="openPdfFormFiller(this.dataset.fieldKey, this.dataset.fieldLabel)"
-                {% if not field.pdf_template_id %}disabled title="No PDF template bound — pick one in Settings → Form Fields"{% endif %}>
+                {% if not field.pdf_template_id %}disabled title="No PDF template chosen yet — pick one in Settings → Form Fields"{% endif %}>
           {% if _pf_status %}Edit form →{% else %}Fill out form →{% endif %}
         </button>
         {% if field.pdf_template_id and _pf_status %}
@@ -307,7 +307,7 @@
     {% if not restricted %}
     <button type="button" class="btn btn-sm show-mode-toggle" id="show-mode-btn"
             data-show-mode="{{ show.show_mode or 'show' }}"
-            title="Switch between Show and Event mode (changes the card color and email routing)"
+            title="Switch between Show and Event mode (changes the card color and which contacts get its emails)"
             onclick="toggleShowMode(this, {{ show.id }})">
       <span class="show-mode-dot"></span>
       <span class="show-mode-label">{{ 'Event Mode' if (show.show_mode == 'event') else 'Show Mode' }}</span>
@@ -537,7 +537,7 @@
           </div>
         </div>
         <p class="field-note" style="margin:0 0 8px;font-size:11px;color:var(--text-muted)">
-          Start time as 24-hour HH:MM (7:30pm, 1930 or 19:30 all work). One row per performance.
+          Start time: 7:30pm, 1930 or 19:30 all work. One row per performance.
         </p>
         <div class="action-btns">
           <button type="button" class="btn btn-primary btn-sm" onclick="savePerf()">Save</button>

@@ -94,7 +94,7 @@
       </div>
       <div class="contacts-table-wrap">
       <table class="data-table" id="contacts-table">
-        <thead><tr><th>NAME / EMAIL</th><th>DEPARTMENT</th><th>PHONE</th>{% if user.role == 'admin' %}<th style="width:72px;text-align:center" title="All email types (legacy)">ALL</th><th style="width:72px;text-align:center" title="Advance sheet emails">ADVANCE</th><th style="width:72px;text-align:center" title="Production/schedule emails">PROD</th><th style="width:72px;text-align:center" title="Post-show report emails">POST</th>{% endif %}{% if can_edit_contacts %}<th style="width:80px;white-space:nowrap">ACTIONS</th>{% endif %}</tr></thead>
+        <thead><tr><th>NAME / EMAIL</th><th>DEPARTMENT</th><th>PHONE</th>{% if user.role == 'admin' %}<th style="width:72px;text-align:center" title="All email types">ALL</th><th style="width:72px;text-align:center" title="Advance sheet emails">ADVANCE</th><th style="width:72px;text-align:center" title="Production/schedule emails">PROD</th><th style="width:72px;text-align:center" title="Post-show report emails">POST</th>{% endif %}{% if can_edit_contacts %}<th style="width:80px;white-space:nowrap">ACTIONS</th>{% endif %}</tr></thead>
         <tbody>
           {% for c in contacts %}
           {% set _vf_list = c.venue_filter | from_json %}
@@ -104,7 +104,7 @@
                 <span data-field="name">{{ c.name }}</span>
                 {% if c.user_id %}
                 <span style="font-size:9px;background:rgba(0,170,255,.15);color:#5db8ff;padding:1px 5px;border-radius:3px;letter-spacing:.05em;margin-left:4px;vertical-align:middle"
-                      title="Auto-synced from system user — name and email are kept in sync with the user account">USER</span>
+                      title="Linked to a user account: name and email follow the account">USER</span>
                 {% endif %}
               </div>
               {% if c.title %}<div class="text-dim" style="font-size:11px" data-field="title">{{ c.title }}</div>{% endif %}
@@ -420,7 +420,7 @@
           </table>
           {% endif %}
           {% if _rf.orphans %}
-          <p class="text-dim" style="font-size:12px;margin:12px 0 0"><strong>Values with no field.</strong> These were left behind by fields deleted before 3.87.0. The shows still hold the values, but nothing shows them. <strong>Recover</strong> recreates the field as a retired field in “Recovered fields”, so those shows show the value again. You can then restore or edit it like any other field.</p>
+          <p class="text-dim" style="font-size:12px;margin:12px 0 0"><strong>Values with no field.</strong> These were left behind by fields deleted in an older version of the app. The shows still hold the values, but nothing shows them. <strong>Recover</strong> recreates the field as a retired field in “Recovered fields”, so those shows show the value again. You can then restore or edit it like any other field.</p>
           <table class="field-editor-table">
             <thead><tr><th>FIELD KEY</th><th style="width:110px">SHOWS WITH DATA</th>{% if not readonly_view %}<th style="width:220px">ACTIONS</th>{% endif %}</tr></thead>
             <tbody>
@@ -512,7 +512,7 @@
               {% endfor %}
               {% for o in _rsx.orphans %}
               <tr>
-                <td class="text-dim"><em>No field</em> (deleted before 3.87.0)</td>
+                <td class="text-dim"><em>No field</em> (deleted in an older version)</td>
                 <td><code style="font-size:11px;font-family:var(--font-mono)">{{ o.key }}</code></td>
                 <td class="text-dim">{{ o.shows }}</td>
                 {% if not readonly_view %}
@@ -813,7 +813,6 @@
           SHOW_CREATE / ARCHIVE / DELETE / RESTORE ·
           FORM_SAVE (advance, schedule, postnotes) · PDF_EXPORT ·
           USER_CREATE / DELETE / PASSWORD_CHANGE ·
-          GROUP_ASSIGN / REMOVE · SHOW_ACCESS_ADD / REMOVE ·
           HISTORY_RESTORE · BACKUP_CREATED · SETTINGS_CHANGE
         </p>
       </div>
@@ -902,7 +901,7 @@
   </div>
 
 
-  <p class="text-dim text-sm" style="padding:12px 0">Venue list is managed in the <strong>Job Positions</strong> tab.</p>
+  <p class="text-dim text-sm" style="padding:12px 0">The venue list comes from the venues used on shows.</p>
 
 </div>
 
@@ -997,8 +996,8 @@
       </table>
       <p class="text-dim" style="padding:10px 14px;font-size:11px;margin:0">
         Backups run on <strong>every</strong> instance; scheduled emails only on the leader.
-        The <strong>AI node</strong> (if you use one) is listed from what the servers report about it — it has no database access of its own.
-        The VPS gateway is not listed: it only forwards sign-ins and pages, it does no processing.
+        The <strong>AI node</strong> (if you use one) is listed from what the servers report about it.
+        The VPS gateway is not listed.
       </p>
     </div>
   </div>
@@ -1310,7 +1309,7 @@
           <option value="{{ v }}"{% if (ai_num_ctx or 'auto') == v %} selected{% endif %}>{{ l }}</option>
           {% endfor %}
         </select>
-        <p class="field-hint">How much text the model reads at once. Bigger never cuts a prompt short but uses more GPU memory.
+        <p class="field-hint">How much text the model reads at once. A bigger window fits longer documents but uses more GPU memory.
           On the AI node it is capped by <code>NODE_MAX_CTX</code> in the node's <code>/etc/321ai-node/node.env</code> (raise it to use more);
           on a server's own Ollama it is capped at 32,768. The node status above shows the window in use.</p>
       </div>
@@ -4463,7 +4462,7 @@ function _godRenderPages(data) {
         <td class="text-dim" style="font-size:11px">${fmtDate(p.last_seen)}</td>
       </tr>`;
     }).join('') + '</tbody></table>' +
-    '<p class="text-dim" style="padding:8px 14px;font-size:11px;margin:0">Every signed-in page checks in every 30 s (once a minute in a background tab) and says goodbye when it closes. One row per open page — someone with three tabs shows three rows. Pages loaded before this version only appear once reloaded. No keystrokes, field contents or search text are recorded.</p>';
+    '<p class="text-dim" style="padding:8px 14px;font-size:11px;margin:0">One row per open page: someone with three tabs open shows three rows.</p>';
 }
 
 async function loadGodMode() {
@@ -4488,8 +4487,7 @@ async function loadGodMode() {
             <td class="text-dim" style="font-size:11px">${_esc(s.field || '—')}</td>
             <td class="text-dim" style="font-size:11px">${fmtDate(s.last_seen)}</td>
           </tr>`).join('') +
-          '</tbody></table>' +
-          '<p class="text-dim" style="padding:8px 14px;font-size:11px;margin:0">Show pages: which tab and field. Activity is a state the page reports with its normal check-in (every 2 s on the Advance tab, 15 s on other tabs; background tabs check in less often) — no keystrokes or field contents are recorded. Refreshes every 10 s.</p>';
+          '</tbody></table>';
       }
     }
 
@@ -4551,13 +4549,13 @@ async function loadClusterStatus() {
       selfEl.innerHTML =
         `<strong>IP:</strong> <code>${d.self_ip}</code> &nbsp; ` +
         `<strong>Hostname:</strong> <code>${d.self_hostname}</code> &nbsp; ${leaderBadge}<br>` +
-        `<strong>Answered by worker:</strong> <code title="Each refresh is answered by whichever of this server's workers is free, so this ID changes between refreshes. That is normal: it is not tied to you or your session.">${_esc((d.self_id||'').slice(0,12))}…</code>` +
+        `<strong>Answered by worker:</strong> <code title="Each refresh is answered by whichever of this server's workers is free, so this ID changes between refreshes. That is normal.">${_esc((d.self_id||'').slice(0,12))}…</code>` +
         (selfWorkers > 1 ? ` <span class="text-dim" style="font-size:11px">(one of ${selfWorkers} on this server)</span>` : '') + ` &nbsp; ` +
         `<strong>That worker started:</strong> <span class="text-dim">${_fmtRelTime(d.self_started_at)}</span><br>` +
         `<strong>Current leader:</strong> <code>${d.leader_ip || '—'}</code>` +
         (serverIsLeader ? ' (this server)' : ' (remote)') +
         forceLine + enabledLine +
-        '<br><span class="text-dim" style="font-size:11px">Each server runs several workers (separate processes that share the load), and every refresh is answered by whichever one is free — so the worker ID above changes from refresh to refresh. That is expected; it is not tied to a person or a session. The table below groups workers by server. Only the leader sends scheduled emails.</span>';
+        '<br><span class="text-dim" style="font-size:11px">The worker ID changes between refreshes because each server runs several workers that share the load. The table below groups workers by server. Only the leader sends scheduled emails.</span>';
     }
 
     // Peers table
@@ -6600,7 +6598,7 @@ async function loadUpdateOnline() {
     el.className = 'update-online ' + (busy.length ? 'uo-busy' : hereNames.length ? 'uo-some' : 'uo-none');
     el.innerHTML = hereNames.length
       ? `<strong>${hereNames.length} ${hereNames.length === 1 ? 'person has' : 'people have'} a page open on this server (${_esc(d.self_server)}) besides you</strong>: ${_esc(hereNames.join(', '))}.` +
-        (busy.length ? `<br>Active or typing right now: <strong>${_esc(busy.join(', '))}</strong> — an unsaved edit could be lost when the service restarts.` : '<br>Nobody is typing or moving the mouse right now.')
+        (busy.length ? `<br>Active or typing right now: <strong>${_esc(busy.join(', '))}</strong> — an unsaved edit could be lost when the service restarts.` : '<br>Nobody is active or typing right now.')
       : `Nobody else has a page open on this server (${_esc(d.self_server)}).`;
     if (elsewhere.length) el.innerHTML += `<br><span class="text-dim">On other servers (not restarted by this update): ${_esc(elsewhere.join(', '))}.</span>`;
     el.innerHTML += ` <a href="#godmode" onclick="switchSettingsTab('godmode');return false" style="color:var(--accent)">Who's Online →</a>`;

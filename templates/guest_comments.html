@@ -69,8 +69,7 @@
     <li><strong>Import</strong> the weekly Guest Experience CSV. Weeks overlap — a comment already stored is skipped,
       so uploading the same week twice changes nothing. Names, e-mails, IP addresses and locations are never read,
       and phone numbers or addresses typed into an answer are masked.</li>
-    <li><strong>The AI reads every comment</strong> (on the AI node, or this server's own model — never an outside
-      service). Comments that aren't about sound, lighting, video, sightlines or effects are
+    <li><strong>The AI reads every comment</strong> (on the AI node or this server's own model). Comments that aren't about sound, lighting, video, sightlines or effects are
       <strong>deleted</strong>; only technical ones are kept. It also places comments the name match couldn't.</li>
     <li><strong>Each comment is filed under its show</strong> — same venue, same date, same name. When two shows fit
       or none does, it waits under <em>Needs a show</em> for you. Nothing is guessed.</li>
@@ -1101,8 +1100,8 @@
   function aiUndoAllButton() {
     const b = el('button', 'btn btn-sm btn-ghost', 'Undo all AI');
     b.type = 'button';
-    b.title = 'Forget every AI verdict and unpick every show the AI chose. Nothing is lost: ' +
-              'the keyword answers were never overwritten.';
+    b.title = 'Forget every AI verdict and unpick every show the AI chose. The keyword answers come back; ' +
+              'comments the AI already deleted do not.';
     b.addEventListener('click', async () => {
       if (!confirm('Forget everything the AI decided?\n\n' +
                    'Every comment goes back to the keyword answer and the shows the AI picked are ' +

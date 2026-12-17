@@ -360,7 +360,7 @@
       h('div', {class: 'form-row cols-2'}, field('Room / location', loc), field('Show', show, {hint: (PM.state.shows || []).length ? '' : 'Link a show to the project to pick it here.'})),
       field('Teams / online meeting', online, {hint: ONLINE_HINT}),
       h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Attendees'}), att.el,
-        h('p', {class: 'pm-note', text: 'Members on the list get a notification. Nobody gets an e-mail or a calendar invite.'})),
+        h('p', {class: 'pm-note', text: 'Members on the list get a notification. No calendar invite is sent.'})),
       h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Standing task groups for the agenda'}), groups.el,
         h('p', {class: 'pm-note', text: '“Refresh from groups” on the agenda adds their open tasks.'})));
     if (rep) rep.sync();
