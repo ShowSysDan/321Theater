@@ -84,6 +84,7 @@
   table.shows-t { table-layout: fixed; } table.shows-t td, table.shows-t th { padding-left: 5px; padding-right: 5px; } table.shows-t td.num { padding-right: 8px; } td.c-venue { font-size: 95%; } td.c-how, td.c-iss { word-wrap: break-word; }
   .unsettled { color: #a05a00; font-style: italic; }
   .runs-past { color: #a05a00; font-size: 0.9em; font-style: italic; }
+  .full { color: #777; font-size: 0.78em; margin-top: 1px; white-space: nowrap; }
   .kg-note { color: #a05a00; font-size: 0.82em; font-style: italic; margin-top: 3px; }
   table.uns-t { width: auto; font-size: inherit; } table.uns-t td { border: 0; padding: 0 6px 1px 0; }
   table.uns-t td.c { text-align: right; font-weight: 700; color: {{ C1 }}; } table.uns-t td.v { font-weight: 700; white-space: nowrap; color: #333; }
@@ -151,26 +152,27 @@
   </div>
   <div class="kgrid">
     <div class="kg">
-      <div class="kg-h">Labor</div>
+      <div class="kg-h">Labor{% if has_wk and with_labor %} · this week{% endif %}</div>
       <div class="kg-row">
         <div class="ks"><div class="v">{{ counts.settled or 0 }}<span class="of"> / {{ counts.shows or 0 }}</span></div><div class="l">Shows settled</div></div>
         {% if with_labor %}
-        <div class="ks"><div class="v">{{ labor_total }}</div><div class="l">Settled labor</div></div>
-        <div class="ks"><div class="v">{{ labor_hours }}</div><div class="l">Settled hours</div></div>
+        <div class="ks"><div class="v">{{ labor_total }}</div><div class="l">Settled labor</div>{% if labor_total_full %}<div class="full">Full runs {{ labor_total_full }}</div>{% endif %}</div>
+        <div class="ks"><div class="v">{{ labor_hours }}</div><div class="l">Settled hours</div>{% if labor_hours_full %}<div class="full">Full runs {{ labor_hours_full }}</div>{% endif %}</div>
         {% endif %}
       </div>
     </div>
     {% if show_money %}
     <div class="kg">
-      <div class="kg-h">Billing</div>
+      <div class="kg-h">Billing{% if has_wk %} · this week{% endif %}</div>
       <div class="kg-row">
         {% if show_assets %}
-        <div class="ks"><div class="v">{{ gear_total }}</div><div class="l">In-house gear</div></div>
-        <div class="ks"><div class="v">{{ ext_total }}</div><div class="l">External rentals</div></div>
+        <div class="ks"><div class="v">{{ gear_total }}</div><div class="l">In-house gear</div>{% if gear_total_full %}<div class="full">Full runs {{ gear_total_full }}</div>{% endif %}</div>
+        <div class="ks"><div class="v">{{ ext_total }}</div><div class="l">External rentals</div>{% if ext_total_full %}<div class="full">Full runs {{ ext_total_full }}</div>{% endif %}</div>
         {% endif %}
-        <div class="ks tot"><div class="v">{{ billed_total }}</div><div class="l">Billed total</div></div>
+        <div class="ks tot"><div class="v">{{ billed_total }}</div><div class="l">Billed total</div>{% if billed_total_full %}<div class="full">Full runs {{ billed_total_full }}</div>{% endif %}</div>
       </div>
-      {% if runs_past_billed %}<div class="kg-note">Includes the full run of {{ runs_past_billed }} show{{ '' if runs_past_billed == 1 else 's' }} that run{{ 's' if runs_past_billed == 1 else '' }} past this week (marked in the table).</div>{% endif %}
+      {% if has_wk %}{% if runs_past_billed %}<div class="kg-note">This week’s share of {{ runs_past_billed }} show{{ '' if runs_past_billed == 1 else 's' }} that run{{ 's' if runs_past_billed == 1 else '' }} past it: gear by rental day, labor by day worked, external rentals in a run’s first week. “Full runs” = whole shows.</div>{% endif %}
+      {% elif runs_past_billed %}<div class="kg-note">Includes the full run of {{ runs_past_billed }} show{{ '' if runs_past_billed == 1 else 's' }} that run{{ 's' if runs_past_billed == 1 else '' }} past this week (marked in the table).</div>{% endif %}
     </div>
     {% endif %}
   </div>
@@ -231,7 +233,7 @@
         <td class="c-venue">{{ r.venue or '—' }}</td>
         <td>{{ r.dates }}{% if r.runs_past %}<div class="runs-past">Runs past this week</div>{% endif %}</td>
         <td class="num">{{ r.perfs }}</td>
-        {% if show_money %}<td class="num nowrap"><strong>{{ r.billed }}</strong>{% for p in r.billed_parts %}<div class="muted">{{ p }}</div>{% endfor %}{% if r.labor_unsettled %}<div class="unsettled">Labor not settled</div>{% endif %}</td>{% endif %}
+        {% if show_money %}<td class="num nowrap"><strong>{{ r.billed }}</strong>{% for p in r.billed_parts %}<div class="muted">{{ p }}</div>{% endfor %}{% if r.labor_unsettled %}<div class="unsettled">Labor not settled</div>{% endif %}{% if r.billed_full %}<div class="full">Full run {{ r.billed_full }}</div>{% endif %}</td>{% endif %}
         {% if show_guest %}<td class="nowrap">{% if r.guest %}{{ r.guest }}{% else %}<span class="muted">—</span>{% endif %}</td>{% endif %}
         {% if show_sound %}<td>{% if r.sound %}<span class="db">{{ r.sound.leq }} <small>{{ r.sound.unit }} Leq</small></span>{% if r.sound.max %}<div class="db-max">max {{ r.sound.max }}</div>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>{% endif %}
         <td class="c-how">{% if r.no_notes %}<span class="muted">—</span>{% elif r.ai_failed %}<span class="muted">{{ r.one_liner or '—' }}</span>{% else %}{{ r.one_liner }}{% endif %}</td>

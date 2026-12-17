@@ -1067,7 +1067,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.90.0'
+APP_VERSION = '3.91.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -35054,6 +35054,55 @@ def _report_rental_totals(db, show_ids):
     return {k: (v[0], v[1]) for k, v in out.items()}
 
 
+def _report_rental_totals_period(db, show_ids, start, end):
+    """{show_id: (in-house gear $, external rentals $)} billed INSIDE
+    [start, end] (3.91.0) — the partial-invoice rules (3.83.0) applied to the
+    lines _report_rental_totals reads: gear prorated by rental day
+    (_asset_line_period_bill, consumables on their start date), external
+    rentals (no dates) only in the period that holds the show's first day
+    (_report_period). Back-to-back periods add up to the
+    _report_rental_totals figure. Used by the weekly AI summary."""
+    ids = sorted({int(i) for i in show_ids or []})
+    if not ids or not start or not end:
+        return {}
+    windows = _show_rental_windows(db, ids)
+    periods = {sid: _report_period(start, end, windows.get(sid)) for sid in ids}
+    out = {sid: [0.0, 0.0] for sid in ids}
+    for r in db.execute("""
+        SELECT sa.show_id, sa.quantity, sa.locked_price, sa.rental_start, sa.rental_end,
+               COALESCE(at.is_consumable, 0) AS is_consumable
+        FROM show_assets sa JOIN asset_types at ON at.id = sa.asset_type_id
+        WHERE sa.show_id = ANY(%s) AND sa.is_hidden = 0
+    """, (ids,)).fetchall():
+        sid = r['show_id']
+        b = _asset_line_period_bill(dict(r), periods[sid], windows.get(sid))
+        if b is not None:
+            out[sid][0] += float(b['billed_total'] or 0)
+    for sid, (e, _p) in _report_externals(db, ids).items():
+        if periods.get(sid) and periods[sid].undated:
+            out[sid][1] += e
+    return {k: (round(v[0], 2), round(v[1], 2)) for k, v in out.items()}
+
+
+def _report_labor_cost_period(db, show_id, start, end):
+    """Settlement labor billed inside [start, end] (3.91.0): the settlement
+    engine with a partial-invoice period (lines by work date, overtime
+    allocated over the whole show first) — (lines, total) like
+    _calc_post_show_labor_cost. Used by the weekly AI summary."""
+    return _calc_post_show_labor_cost(
+        db, show_id, period=_report_period(start, end, _show_rental_window(db, show_id)))
+
+
+def _report_period(start, end, window):
+    """The InvoicePeriod for a report window: undated charges (external
+    rentals, undated labor lines) belong to the period that HOLDS the show's
+    first day — not every period that starts before it, as a run of partial
+    invoices from the show's start may assume — so any set of back-to-back
+    report periods bills them exactly once."""
+    first = window[0] if window else None
+    return InvoicePeriod(start, end, first is None or start <= first <= end)
+
+
 def _report_labor_billed(db, shows):
     """{show_id: billed labor $} for SETTLED shows (settlement engine)."""
     out = {}
@@ -37801,6 +37850,8 @@ ai_module.register(
     can_report_labor=_can_report_labor,
     can_report_assets=_can_report_assets,
     asset_totals=_report_rental_totals,
+    asset_totals_period=_report_rental_totals_period,
+    labor_cost_period=_report_labor_cost_period,
     get_accessible_shows=get_accessible_shows,
     calc_post_show_labor_cost=_calc_post_show_labor_cost,
     unsettled_show_ids=_unsettled_show_ids,

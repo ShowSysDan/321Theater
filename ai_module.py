@@ -1958,6 +1958,15 @@ def build_inputs(db, start, end, with_labor, access=None):
     except Exception as e:
         gear = {}
         _log().warning(f'AI_SUMMARY_ASSETS_FAILED err={type(e).__name__}')
+    # 3.91.0: the same money billed INSIDE the week (partial-invoice rules:
+    # gear by rental day, external rentals in the run's first period). The
+    # PDF leads with these and shows the full-run figures beside them.
+    gear_wk = None
+    if 'asset_totals_period' in _d:
+        try:
+            gear_wk = _d['asset_totals_period'](db, ids, start, end)
+        except Exception as e:
+            _log().warning(f'AI_SUMMARY_ASSETS_FAILED err={type(e).__name__} part=week')
     pms = _d['pm_contacts_many'](db, ids)
     spot_on = _d['module_enabled']('spot')
     # Guest survey comments (3.62.0): ONE read for the window, through the
@@ -2009,11 +2018,26 @@ def build_inputs(db, start, end, with_labor, access=None):
                                              and not l.get('is_day_subtotal')), 2)
             except Exception as e:
                 _log().warning(f'AI_SUMMARY_LABOR_FAILED show_id={sid} err={type(e).__name__}')
+            # 3.91.0: lines worked inside the week (overtime still allocated
+            # over the whole settlement — the partial-invoice engine).
+            if 'labor_total' in f and 'labor_cost_period' in _d:
+                try:
+                    lines, total = _d['labor_cost_period'](db, sid, start, end)
+                    f['labor_total_wk'] = round(float(total or 0), 2)
+                    f['labor_hours_wk'] = round(sum(float(l.get('hours') or 0) for l in lines
+                                                    if not l.get('is_billable_extra')
+                                                    and not l.get('is_day_subtotal')), 2)
+                except Exception as e:
+                    _log().warning(f'AI_SUMMARY_LABOR_FAILED show_id={sid} '
+                                   f'err={type(e).__name__} part=week')
         # Rental $ (3.58.0): billed in-house gear and external rentals, from
         # the same reader the Reports use. Facts only, never sent to the
         # model; the PDF prints them only for viewers who can see asset $.
         a_in, a_ext = gear.get(sid, (0.0, 0.0))
         f['assets_in'], f['assets_ext'] = round(a_in, 2), round(a_ext, 2)
+        if gear_wk is not None:
+            w_in, w_ext = gear_wk.get(sid, (0.0, 0.0))
+            f['assets_in_wk'], f['assets_ext_wk'] = round(w_in, 2), round(w_ext, 2)
         if spot_on:
             try:
                 import spot_module
@@ -3131,6 +3155,11 @@ def _pdf_context(res, show_assets=False):
     # Rental $ only where the stored facts carry it (runs from 3.58.0 on).
     show_assets = bool(show_assets) and any('assets_in' in (facts.get(k) or {}) for k in order)
     gear_total, ext_total, billed_total = 0.0, 0.0, 0.0
+    gear_total_full, ext_total_full, billed_total_full = 0.0, 0.0, 0.0
+    labor_total_full, labor_hours_full = 0.0, 0.0
+    # Week-share facts exist (runs from 3.91.0 on).
+    has_wk = any('assets_in_wk' in (facts.get(k) or {}) or 'labor_total_wk' in (facts.get(k) or {})
+                 for k in order)
     sd, ed = as_date(res.get('start')), as_date(res.get('end'))
 
     def runs_past(f):
@@ -3171,16 +3200,34 @@ def _pdf_context(res, show_assets=False):
         f, s = facts.get(sid) or {}, shows.get(sid) or {}
         for it in s.get('issues', []):
             sev[it.get('severity', 'low')] = sev.get(it.get('severity', 'low'), 0) + 1
-        if wl and f.get('settled') and f.get('labor_total') is not None:
-            labor_total += float(f['labor_total'])
-            labor_hours += float(f.get('labor_hours') or 0)
-        lab = float(f['labor_total']) if (wl and f.get('labor_total') is not None) else None
-        gin, gext = float(f.get('assets_in') or 0), float(f.get('assets_ext') or 0)
+        # 3.91.0: lead with what was billed INSIDE the week (`*_wk` facts —
+        # gear by rental day, labor by work date, external rentals in a
+        # run's first period) and keep the whole-run figure beside it. Runs
+        # stored before 3.91.0 have no week facts: whole-run figures only.
+        lab_full = float(f['labor_total']) if (wl and f.get('labor_total') is not None) else None
+        lab = lab_full
+        hrs_full = float(f.get('labor_hours') or 0)
+        hrs = hrs_full
+        if has_wk and lab_full is not None and f.get('labor_total_wk') is not None:
+            lab, hrs = float(f['labor_total_wk']), float(f.get('labor_hours_wk') or 0)
+        if wl and f.get('settled') and lab is not None:
+            labor_total += lab
+            labor_hours += hrs
+            labor_total_full += lab_full
+            labor_hours_full += hrs_full
+        gin_full, gext_full = float(f.get('assets_in') or 0), float(f.get('assets_ext') or 0)
+        gin, gext = gin_full, gext_full
+        if has_wk and 'assets_in_wk' in f:
+            gin, gext = float(f.get('assets_in_wk') or 0), float(f.get('assets_ext_wk') or 0)
         billed = (gin + gext if show_assets else 0.0) + (lab or 0.0)
+        billed_full = (gin_full + gext_full if show_assets else 0.0) + (lab_full or 0.0)
         if show_assets:
             gear_total += gin
             ext_total += gext
+            gear_total_full += gin_full
+            ext_total_full += gext_full
         billed_total += billed
+        billed_total_full += billed_full
         # 3.86.0: only the parts that carry money; "Labor not settled" stays
         # (it is what the reader needs to know about a $0 line).
         parts, unsettled_part = [], False
@@ -3195,6 +3242,10 @@ def _pdf_context(res, show_assets=False):
                 unsettled_part = True
         rows.append({'billed': money(billed), 'billed_parts': parts, 'labor_unsettled': unsettled_part,
                      'runs_past': runs_past(f),
+                     # The whole run's billing, printed small under the
+                     # week's figure when the two differ (3.91.0).
+                     'billed_full': (money(billed_full)
+                                     if has_wk and round(billed_full, 2) != round(billed, 2) else ''),
                      'name': f.get('name', ''), 'venue': f.get('venue', ''),
                      'dates': _short_dates(f.get('dates', ''), res.get('end')),
                      'perfs': len(f.get('perfs') or []), 'pm': f.get('pm', ''),
@@ -3216,7 +3267,11 @@ def _pdf_context(res, show_assets=False):
                      'sound': sound_cell(f),
                      'guest': guest_cell(f)})
     counts = res.get('counts') or {}
-    past_billed = [r for r in rows if r['runs_past'] and r['billed'] != money(0)]
+    past_billed = [r for r in rows if r['runs_past'] and (r['billed'] != money(0) or r['billed_full'])]
+
+    def full(week_v, full_v, fmt=money):
+        """The whole-run figure for a tile, '' when it equals the week's."""
+        return fmt(full_v) if has_wk and round(full_v, 2) != round(week_v, 2) else ''
     return {
         'title': 'Post-Show Executive Summary', 'period': fmt_range(sd, ed),
         'generated': res.get('generated_at', '').replace('T', ' '), 'model': res.get('model', ''),
@@ -3225,6 +3280,12 @@ def _pdf_context(res, show_assets=False):
         'labor_total': f'${labor_total:,.2f}', 'labor_hours': f'{labor_hours:,.1f}',
         'show_assets': show_assets, 'show_money': show_assets or wl,
         'gear_total': money(gear_total), 'ext_total': money(ext_total), 'billed_total': money(billed_total),
+        'has_wk': has_wk,
+        'gear_total_full': full(gear_total, gear_total_full),
+        'ext_total_full': full(ext_total, ext_total_full),
+        'billed_total_full': full(billed_total, billed_total_full),
+        'labor_total_full': full(labor_total, labor_total_full),
+        'labor_hours_full': full(labor_hours, labor_hours_full, lambda v: f'{v:,.1f}'),
         # 3.90.0: billed shows whose run reaches outside the week — their
         # whole-run figures are in the totals above (the Billing note).
         'runs_past_billed': len(past_billed),
@@ -4119,7 +4180,7 @@ def register(app, **deps):
     """deps: get_db, get_app_setting, syslog_logger,
     login_required, admin_required, test_mode, am_i_leader, json_obj, ts_out,
     as_date, can_view_reports, can_report_labor, can_report_assets, asset_totals,
-    get_accessible_shows,
+    asset_totals_period, labor_cost_period, get_accessible_shows,
     calc_post_show_labor_cost, unsettled_show_ids, pm_contacts_many,
     module_enabled, wp_font_config, get_logo_for_venue, get_venue_pdf_colors,
     mail, mail_url, send_email, recipient_sql, postnotes_internal_keys,
