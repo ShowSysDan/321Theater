@@ -3,18 +3,19 @@
   © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
   MIT Licensed — see LICENSE for details.
 
-  Estimates (3.92.0, estimates_module.py): every show estimate this person
-  can see (a tentative show's only for its owner / project / admins — the
-  server filters). Data from GET /api/estimates; textContent only.
+  Estimates & Budgets (3.92.0, estimates_module.py): every show with an
+  estimate or a budget this person can see (a tentative show's only for its
+  owner / project / admins — the server filters). Data from GET
+  /api/estimates (budget progress computed there); textContent only.
 #}
 {% extends "base.html" %}
-{% block title %}Estimates — 3·2·1→Theater{% endblock %}
+{% block title %}Estimates &amp; Budgets — 3·2·1→Theater{% endblock %}
 
 {% block content %}
 <div class="page-header">
   <div>
-    <h1 class="page-title">Estimates{% if readonly_view %}<span class="rv-badge">VIEW ONLY</span>{% endif %}</h1>
-    <p class="page-sub">Rough show cost estimates — built from labor blocks, rental packages and catalog gear, before a show has dates or a venue. Going live locks the numbers as quoted.</p>
+    <h1 class="page-title">Estimates &amp; Budgets{% if readonly_view %}<span class="rv-badge">VIEW ONLY</span>{% endif %}</h1>
+    <p class="page-sub">Rough show cost estimates — built from labor blocks, rental packages and catalog gear, before a show has dates or a venue. Going live locks the numbers as quoted. A show's production budget — typed in, or taken from its estimate — shows how the show is tracking against it.</p>
   </div>
   <div class="header-actions">
     {% if can_create %}
@@ -28,6 +29,7 @@
     <button type="button" class="btn btn-sm btn-primary" data-status="all">All</button>
     <button type="button" class="btn btn-sm btn-ghost" data-status="draft">Drafts</button>
     <button type="button" class="btn btn-sm btn-ghost" data-status="locked">Locked</button>
+    <button type="button" class="btn btn-sm btn-ghost" data-status="budget">With a budget</button>
   </div>
   <input type="search" id="est-search" class="field-input field-input-sm" placeholder="Search show or venue…" autocomplete="off">
 </div>
@@ -43,18 +45,23 @@
           <th class="num">Gear</th>
           <th class="num">Rentals</th>
           <th class="num">Total</th>
+          <th class="num">Budget</th>
+          <th>Progress</th>
           <th>Updated</th>
         </tr>
       </thead>
-      <tbody id="est-list-body"><tr><td colspan="7" class="text-dim">Loading…</td></tr></tbody>
+      <tbody id="est-list-body"><tr><td colspan="9" class="text-dim">Loading…</td></tr></tbody>
     </table>
   </div>
 </div>
+<p class="text-dim est-list-caption" id="est-list-caption"></p>
 
 <script>
 (function () {
   const body = document.getElementById('est-list-body');
   let rows = [], status = 'all';
+  const COLS = 9;
+  let limits = {progress: 200, labor: 50};
   const money = v => '$' + Number(v || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
   function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
   function when(iso) {
@@ -64,12 +71,12 @@
   }
   function render() {
     const q = (document.getElementById('est-search').value || '').trim().toLowerCase();
-    const list = rows.filter(r => (status === 'all' || r.status === status) &&
+    const list = rows.filter(r => (status === 'all' || r.status === status || (status === 'budget' && r.budget)) &&
       (!q || (r.name + ' ' + r.venue).toLowerCase().includes(q)));
     body.textContent = '';
     if (!list.length) {
-      const tr = el('tr'); const td = el('td', 'text-dim', rows.length ? 'No estimates match.' : 'No estimates yet.');
-      td.colSpan = 7; tr.appendChild(td); body.appendChild(tr); return;
+      const tr = el('tr'); const td = el('td', 'text-dim', rows.length ? 'Nothing matches.' : 'No estimates or budgets yet.');
+      td.colSpan = COLS; tr.appendChild(td); body.appendChild(tr); return;
     }
     for (const r of list) {
       const tr = el('tr');
@@ -79,19 +86,58 @@
       if (r.tentative) t1.appendChild(el('span', 'tentative-badge est-tag', 'TENTATIVE'));
       if (r.is_test) t1.appendChild(el('span', 'est-tag text-dim', 'test'));
       const meta = [r.venue || 'No venue yet', r.show_date ? r.show_date : 'no date yet', r.show_status === 'archived' ? 'archived' : ''].filter(Boolean).join(' · ');
-      t1.appendChild(el('div', 'text-dim est-sub', meta + ` · ${r.lines} line${r.lines === 1 ? '' : 's'}`));
+      t1.appendChild(el('div', 'text-dim est-sub', meta + (r.has_estimate ? ` · ${r.lines} line${r.lines === 1 ? '' : 's'}` : '')));
       tr.appendChild(t1);
       const st = el('td');
-      st.appendChild(el('span', 'est-badge ' + (r.status === 'locked' ? 'est-badge-locked' : 'est-badge-draft'), r.status === 'locked' ? 'LOCKED' : 'DRAFT'));
-      if (r.locked_at) st.appendChild(el('div', 'text-dim est-sub', when(r.locked_at)));
+      if (r.has_estimate) {
+        st.appendChild(el('span', 'est-badge ' + (r.status === 'locked' ? 'est-badge-locked' : 'est-badge-draft'), r.status === 'locked' ? 'LOCKED' : 'DRAFT'));
+        if (r.locked_at) st.appendChild(el('div', 'text-dim est-sub', when(r.locked_at)));
+      } else {
+        st.appendChild(el('span', 'text-dim est-sub', 'Budget only'));
+      }
       tr.appendChild(st);
-      tr.appendChild(el('td', 'num', money(r.labor)));
-      tr.appendChild(el('td', 'num', money(r.gear + r.other)));
-      tr.appendChild(el('td', 'num', money(r.rental)));
-      tr.appendChild(el('td', 'num est-amt', money(r.status === 'locked' && r.locked_total != null ? r.locked_total : r.total)));
+      if (r.has_estimate) {
+        tr.appendChild(el('td', 'num', money(r.labor)));
+        tr.appendChild(el('td', 'num', money(r.gear + r.other)));
+        tr.appendChild(el('td', 'num', money(r.rental)));
+        tr.appendChild(el('td', 'num est-amt', money(r.status === 'locked' && r.locked_total != null ? r.locked_total : r.total)));
+      } else {
+        for (let i = 0; i < 4; i++) tr.appendChild(el('td', 'num text-dim', '—'));
+      }
+      const b = r.budget;
+      const bc = el('td', 'num');
+      if (b && b.overall != null) {
+        bc.appendChild(document.createTextNode(money(b.overall)));
+        if (b.source === 'estimate') bc.appendChild(el('div', 'text-dim est-sub', 'from the estimate'));
+      } else bc.appendChild(el('span', 'text-dim', b ? 'not set' : '—'));
+      tr.appendChild(bc);
+      tr.appendChild(progressCell(r));
       tr.appendChild(el('td', 'text-dim', when(r.updated_at)));
       body.appendChild(tr);
     }
+  }
+  function progressCell(r) {
+    const td = el('td');
+    const b = r.budget, p = r.progress;
+    if (!b || b.overall == null) { td.appendChild(el('span', 'text-dim', '—')); return td; }
+    if (!p) { td.appendChild(el('span', 'text-dim est-sub', 'not worked out (older budget)')); return td; }
+    const o = p.overall;
+    if (o.actual == null) {
+      const a = r.actual || {};
+      td.appendChild(el('div', 'est-sub', `${money((a.gear || 0) + (a.rental || 0))} gear + rentals`));
+      td.appendChild(el('div', 'text-dim est-sub', 'labor not included'));
+      return td;
+    }
+    const line = el('div', 'est-sub' + (o.status === 'over' ? ' est-over' : ''),
+      `${money(o.actual)}` + (o.pct != null ? ` · ${o.pct}%` : '') + (o.status === 'over' ? ' · OVER' : ''));
+    td.appendChild(line);
+    const bar = el('div', 'est-pbar' + (o.status ? ' ' + o.status : ''));
+    const fill = el('span');
+    fill.style.width = (o.pct == null ? (o.status === 'over' ? 100 : 0) : Math.max(0, Math.min(100, o.pct))) + '%';
+    bar.appendChild(fill);
+    td.appendChild(bar);
+    if (r.labor_basis) td.appendChild(el('div', 'text-dim est-sub', r.labor_basis === 'settled' ? 'labor settled' : 'labor scheduled'));
+    return td;
   }
   document.querySelectorAll('.est-filter [data-status]').forEach(b => b.addEventListener('click', () => {
     status = b.dataset.status;
@@ -103,8 +149,16 @@
   document.getElementById('est-search').addEventListener('input', render);
   fetch('/api/estimates', {headers: {'X-Requested-With': 'XMLHttpRequest'}})
     .then(r => r.ok ? r.json() : Promise.reject())
-    .then(d => { rows = d.estimates || []; render(); })
-    .catch(() => { body.textContent = ''; const tr = el('tr'); const td = el('td', 'text-dim', "Couldn't load the estimates."); td.colSpan = 7; tr.appendChild(td); body.appendChild(tr); });
+    .then(d => {
+      rows = d.estimates || []; limits = d.limits || limits;
+      document.getElementById('est-list-caption').textContent =
+        'Progress = actual to date against the overall budget: labor (settled actuals once the labor is settled, ' +
+        'else the scheduled crew estimate) + billed in-house gear + external rentals (piano lines apart); Other has no actual. ' +
+        `Worked out for the ${limits.progress} most recently updated budgets, labor for the newest ${limits.labor} of them — ` +
+        'older rows show gear + rentals only; open the show for the full figures.';
+      render();
+    })
+    .catch(() => { body.textContent = ''; const tr = el('tr'); const td = el('td', 'text-dim', "Couldn't load the list."); td.colSpan = COLS; tr.appendChild(td); body.appendChild(tr); });
 })();
 </script>
 {% endblock %}

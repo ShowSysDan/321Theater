@@ -55,6 +55,33 @@ The model
   keeper's estimate and moves the duplicate's only when the keeper has none
   (`on_show_merge`); a delete cascades. Clone never copies an estimate.
 * Logging: audit SHOW_ESTIMATE_* (show-level actions), syslog verbs + ids.
+
+Show budgets
+------------
+* ONE optional `show_budgets` row per show — a production budget that may
+  come from elsewhere ("$40k total production", "$8k rentals / $15k
+  labor"). Parts labor / gear / rental / other, each NULL = no budget for
+  it; `total` NULL = not set. Overall = total when set, else the sum of the
+  set parts (`overall()`). A show needs no estimate to have a budget.
+* Same rights as the estimate (view: can open the show, not a document
+  viewer; write: `_can_write()`), same rev / 409 model (`_budget_rev_check`;
+  rev None = "the page saw no budget"). PUT is partial and creates the row;
+  changing an amount makes `source` 'manual'. "From the estimate" copies the
+  estimate's kind totals (contingency folded into other, total = its grand
+  total — `budget_from_totals`), replacing an existing budget only with
+  {replace: true}.
+* `lock()` (go-live or "Lock estimate") seeds the budget from the estimate
+  when the show has none and the estimate has lines, and returns what it did
+  so `unlock_rollback()` can remove a budget a rolled-back confirm seeded.
+* Progress (`progress()`, pure): actual to date = `current_figures` (labor
+  from the settlement engine once the labor is settled, else the labor
+  estimate engine; billed gear; external rentals, piano apart). Other has no
+  actual. Status under / near (>= NEAR_PCT %) / over (> 100 %). The list page
+  bounds the work (LIST_PROGRESS_MAX / LIST_LABOR_MAX).
+* Audit SHOW_BUDGET_SET / SHOW_BUDGET_DELETE / SHOW_BUDGET_FROM_ESTIMATE
+  (amounts in the detail — show data), syslog verbs + ids. Merge: the
+  duplicate's budget moves only when the keeper has none. Clone never copies
+  it; delete cascades.
 """
 
 import json
@@ -169,7 +196,101 @@ def totals(lines, contingency_pct):
     return out
 
 
+BUDGET_PARTS = ('labor', 'gear', 'rental', 'other')
+BUDGET_LABELS = {'total': 'Total production', 'labor': 'Labor', 'gear': 'In-house gear',
+                 'rental': 'External rentals', 'other': 'Other'}
+BUDGET_MAX = 100_000_000
+BUDGET_NOTES_MAX = 4000
+NEAR_PCT = 90.0
+BUDGET_SOURCES = ('manual', 'estimate')
+
+
+def overall(budget):
+    """The overall budget: `total` when set, else the sum of the parts that
+    are set; None when nothing is set (or no budget)."""
+    if not budget:
+        return None
+    if budget.get('total') is not None:
+        return round(float(budget['total']), 2)
+    parts = [float(budget[k]) for k in BUDGET_PARTS if budget.get(k) is not None]
+    return round(sum(parts), 2) if parts else None
+
+
+def _one_progress(budget, actual):
+    """{budget, actual, remaining, pct, status} — status under / near
+    (>= NEAR_PCT %) / over (> 100 %); None pieces where unknown."""
+    out = {'budget': budget, 'actual': actual, 'remaining': None, 'pct': None, 'status': None}
+    if budget is None or actual is None:
+        return out
+    b, a = float(budget), float(actual)
+    out['remaining'] = round(b - a, 2)
+    if b > 0:
+        out['pct'] = round(a / b * 100.0, 1)
+    if a > b + 0.005:
+        out['status'] = 'over'
+    elif b > 0 and a / b * 100.0 >= NEAR_PCT:
+        out['status'] = 'near'
+    else:
+        out['status'] = 'under'
+    return out
+
+
+def progress(budget, actual):
+    """Progress toward a budget. `budget` = the show_budgets values (or None),
+    `actual` = {labor, gear, rental} to date (labor may be None; or None).
+    Returns {parts: {k: …}, overall: …} or None without a budget. 'other' has
+    no actual; the overall actual = labor + gear + rental (None when any is
+    unknown)."""
+    if not budget:
+        return None
+    actual = actual or {}
+    parts = {}
+    for k in BUDGET_PARTS:
+        b = budget.get(k)
+        a = None if k == 'other' else actual.get(k)
+        parts[k] = _one_progress(None if b is None else round(float(b), 2),
+                                 None if a is None else round(float(a), 2))
+    known = [actual.get(k) for k in ('labor', 'gear', 'rental')]
+    tot_a = None if (not actual or any(v is None for v in known)) else round(sum(map(float, known)), 2)
+    return {'parts': parts, 'overall': _one_progress(overall(budget), tot_a)}
+
+
+def budget_from_totals(t, total=None):
+    """The budget an estimate's totals give: its kind totals, contingency
+    folded into other, total = the estimate's grand total."""
+    other = round(float(t.get('other') or 0) + float(t.get('contingency') or 0), 2)
+    return {'labor': round(float(t.get('labor') or 0), 2),
+            'gear': round(float(t.get('gear') or 0), 2),
+            'rental': round(float(t.get('rental') or 0), 2), 'other': other,
+            'total': round(float(t['total'] if total is None else total), 2)}
+
+
 def _selftest():
+    assert overall(None) is None
+    assert overall({'total': None, 'labor': None, 'gear': None, 'rental': None, 'other': None}) is None
+    assert overall({'total': None, 'labor': 100, 'rental': 50.5}) == 150.5
+    assert overall({'total': 1000, 'labor': 100}) == 1000
+    assert overall({'total': 0, 'labor': 100}) == 0
+    p = progress({'labor': 1000, 'gear': None, 'rental': 100, 'other': 50, 'total': None},
+                 {'labor': 950, 'gear': 10, 'rental': 120})
+    assert p['parts']['labor']['status'] == 'near' and p['parts']['labor']['pct'] == 95.0, p
+    assert p['parts']['labor']['remaining'] == 50
+    assert p['parts']['rental']['status'] == 'over'
+    assert p['parts']['gear']['status'] is None and p['parts']['gear']['actual'] == 10
+    assert p['parts']['other']['actual'] is None and p['parts']['other']['status'] is None
+    assert p['overall']['budget'] == 1150 and p['overall']['actual'] == 1080
+    assert p['overall']['status'] == 'near', p['overall']
+    p = progress({'total': 5000}, {'labor': None, 'gear': 1, 'rental': 1})
+    assert p['overall']['actual'] is None and p['overall']['budget'] == 5000
+    p = progress({'total': 0}, {'labor': 0, 'gear': 0, 'rental': 0})
+    assert p['overall']['status'] == 'under' and p['overall']['pct'] is None
+    p = progress({'gear': 0}, {'labor': 0, 'gear': 5, 'rental': 0})
+    assert p['parts']['gear']['status'] == 'over'
+    assert progress({'total': 100}, {'labor': 10, 'gear': 10, 'rental': 10})['overall']['status'] == 'under'
+    assert progress(None, {}) is None
+    b = budget_from_totals({'labor': 100, 'gear': 0, 'rental': 50, 'other': 5, 'contingency': 15.5,
+                            'total': 170.5})
+    assert b == {'labor': 100, 'gear': 0, 'rental': 50, 'other': 20.5, 'total': 170.5}, b
     assert ot_hours(10, 4, 40) == 0
     assert ot_hours(10, 5, 40) == 10
     assert ot_hours(12, 8, 40) == 7 * 12 - 40 + 0      # 1 extra day: 12 h, no OT
@@ -320,7 +441,96 @@ def _state(db, show_id):
         out['totals'] = totals(lines, est['contingency_pct'])
         if est['status'] == 'locked' or s['has_dates']:
             out['current'] = _d['current_figures'](db, show_id)
+    out.update(_budget_state(db, show_id, out.get('current')))
     return out
+
+
+# ── Show budget (a production budget on a show) ─────────────────────────────
+
+def _budget_row(db, show_id, lock=False):
+    return db.execute(
+        'SELECT * FROM show_budgets WHERE show_id = %s' + (' FOR UPDATE' if lock else ''),
+        (show_id,)).fetchone()
+
+
+def _budget_out(db, b):
+    who = None
+    if b['updated_by']:
+        u = db.execute("SELECT COALESCE(NULLIF(TRIM(display_name), ''), username) AS n "
+                       "FROM users WHERE id = %s", (b['updated_by'],)).fetchone()
+        who = u['n'] if u else None
+    out = {k: (round(float(b[k]), 2) if b[k] is not None else None)
+           for k in ('total',) + BUDGET_PARTS}
+    out.update(id=b['id'], notes=b['notes'] or '',
+               source=b['source'] if b['source'] in BUDGET_SOURCES else 'manual',
+               rev=b['rev'] or 0, updated_at=_ts(b['updated_at']), updated_by=who)
+    out['overall'] = overall(out)
+    return out
+
+
+def _budget_state(db, show_id, current=None):
+    """{budget, progress, actual} for one show (read-only). `current` =
+    current_figures already computed by the caller, else computed here only
+    when the show has a budget."""
+    b = _budget_row(db, show_id)
+    if not b:
+        return {'budget': None, 'progress': None, 'actual': None}
+    bud = _budget_out(db, b)
+    if current is None:
+        current = _d['current_figures'](db, show_id)
+    return {'budget': bud, 'progress': progress(bud, current), 'actual': current}
+
+
+def _budget_amount(v, what):
+    """A budget amount: blank → None (no budget for that part)."""
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return None
+    return round(num(v, 0, BUDGET_MAX, what), 2)
+
+
+def _budget_rev_check(b, data):
+    """The rev the page saw vs the row (None = the page saw no budget)."""
+    if 'rev' not in data:
+        return
+    seen = data.get('rev')
+    if seen is None:
+        if b is not None:
+            raise Refuse('Someone else set a budget for this show — it has been reloaded.', 409)
+        return
+    try:
+        seen = int(seen)
+    except (TypeError, ValueError):
+        seen = -1
+    if b is None:
+        raise Refuse('This budget was removed — the tab has been reloaded.', 409)
+    if seen != (b['rev'] or 0):
+        raise Refuse('Someone else changed this budget — it has been reloaded.', 409)
+
+
+def _budget_insert(db, show_id, vals, source, user_id):
+    """INSERT a budget row (no conflict: None when one exists)."""
+    return db.execute(
+        'INSERT INTO show_budgets (show_id, total, labor, gear, rental, other, notes, source, '
+        'created_by, updated_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) '
+        'ON CONFLICT (show_id) DO NOTHING RETURNING id, rev',
+        (show_id, vals.get('total'), vals.get('labor'), vals.get('gear'), vals.get('rental'),
+         vals.get('other'), vals.get('notes') or '', source, user_id, user_id)).fetchone()
+
+
+def _money_detail(vals):
+    return ' '.join(f'{k}=' + ('-' if vals[k] is None else f'{vals[k]:.2f}')
+                    for k in ('total',) + BUDGET_PARTS if k in vals)
+
+
+def _estimate_budget_values(db, show_id, est=None):
+    """The budget the show's estimate gives, or None without an estimate."""
+    est = est or _est_row(db, show_id)
+    if not est:
+        return None
+    t = totals(_lines(db, show_id), est['contingency_pct'])
+    total = (est['locked_total'] if est['status'] == 'locked' and est['locked_total'] is not None
+             else None)
+    return budget_from_totals(t, total)
 
 
 def _refuse(e):
@@ -379,26 +589,47 @@ def _conflict(db, show_id, e):
 
 def lock(db, show_id, user_id, reason='confirmed'):
     """Lock a DRAFT estimate inside the caller's transaction (a tentative
-    show's confirm). True when this call locked it."""
-    est = db.execute("SELECT id, contingency_pct FROM show_estimates "
+    show's confirm, or "Lock estimate"). When the show has no budget yet and
+    the estimate has lines, a budget is seeded from it (source 'estimate').
+    Returns {'locked': bool, 'budget_id': id this call created or None,
+    'budget_rev': its rev} — hand it to unlock_rollback() to undo."""
+    info = {'locked': False, 'budget_id': None, 'budget_rev': None}
+    est = db.execute("SELECT * FROM show_estimates "
                      "WHERE show_id = %s AND status = 'draft' FOR UPDATE", (show_id,)).fetchone()
     if not est:
-        return False
-    tot = totals(_lines(db, show_id), est['contingency_pct'])['total']
+        return info
+    lines = _lines(db, show_id)
+    t = totals(lines, est['contingency_pct'])
+    tot = t['total']
     db.execute("UPDATE show_estimates SET status = 'locked', locked_at = CURRENT_TIMESTAMP, "
                "locked_by = %s, locked_total = %s, rev = COALESCE(rev, 0) + 1, "
                "updated_at = CURRENT_TIMESTAMP WHERE id = %s", (user_id, tot, est['id']))
     _d['log_audit'](db, 'SHOW_ESTIMATE_LOCK', 'show_estimate', est['id'], show_id=show_id,
                     detail=f'reason={reason} total={tot:.2f}')
-    return True
+    info['locked'] = True
+    if lines:
+        vals = budget_from_totals(t, tot)
+        row = _budget_insert(db, show_id, vals, 'estimate', user_id)
+        if row:
+            info['budget_id'], info['budget_rev'] = row['id'], row['rev'] or 0
+            _d['log_audit'](db, 'SHOW_BUDGET_FROM_ESTIMATE', 'show_budget', row['id'],
+                            show_id=show_id, detail=f'reason={reason} ' + _money_detail(vals))
+    return info
 
 
-def unlock_rollback(db, show_id):
+def unlock_rollback(db, show_id, info=None):
     """A confirm that locked the estimate was rolled back (gear post-check):
-    the show is tentative again, so is its estimate a draft again."""
-    db.execute("UPDATE show_estimates SET status = 'draft', locked_at = NULL, locked_by = NULL, "
-               "locked_total = NULL, rev = COALESCE(rev, 0) + 1 "
-               "WHERE show_id = %s AND status = 'locked'", (show_id,))
+    the show is tentative again, so is its estimate a draft again, and a
+    budget that lock() itself seeded goes (unless someone edited it since).
+    `info` = what lock() returned (None = the pre-budget call: unlock only)."""
+    if info is None or info.get('locked'):
+        db.execute("UPDATE show_estimates SET status = 'draft', locked_at = NULL, "
+                   "locked_by = NULL, locked_total = NULL, rev = COALESCE(rev, 0) + 1 "
+                   "WHERE show_id = %s AND status = 'locked'", (show_id,))
+    if info and info.get('budget_id'):
+        db.execute("DELETE FROM show_budgets WHERE id = %s AND show_id = %s "
+                   "AND COALESCE(rev, 0) = %s AND source = 'estimate'",
+                   (info['budget_id'], show_id, info.get('budget_rev') or 0))
 
 
 def create_for_new_show(db, show_id, user_id):
@@ -408,13 +639,16 @@ def create_for_new_show(db, show_id, user_id):
 
 
 def on_show_merge(db, keeper_id, source_id):
-    """A merge keeps the keeper's estimate; the duplicate's moves over only
-    when the keeper has none (else it goes with the duplicate)."""
-    if db.execute('SELECT 1 FROM show_estimates WHERE show_id = %s', (keeper_id,)).fetchone():
-        return
-    db.execute('UPDATE show_estimates SET show_id = %s WHERE show_id = %s', (keeper_id, source_id))
-    db.execute('UPDATE show_estimate_lines SET show_id = %s WHERE show_id = %s',
-               (keeper_id, source_id))
+    """A merge keeps the keeper's estimate and budget; the duplicate's move
+    over only when the keeper has none (else they go with the duplicate)."""
+    if not db.execute('SELECT 1 FROM show_estimates WHERE show_id = %s', (keeper_id,)).fetchone():
+        db.execute('UPDATE show_estimates SET show_id = %s WHERE show_id = %s',
+                   (keeper_id, source_id))
+        db.execute('UPDATE show_estimate_lines SET show_id = %s WHERE show_id = %s',
+                   (keeper_id, source_id))
+    if not db.execute('SELECT 1 FROM show_budgets WHERE show_id = %s', (keeper_id,)).fetchone():
+        db.execute('UPDATE show_budgets SET show_id = %s WHERE show_id = %s',
+                   (keeper_id, source_id))
 
 
 # ── Show estimate routes ─────────────────────────────────────────────────────
@@ -738,11 +972,14 @@ def _estimate_lock(show_id):
             show = _show_row(db, show_id)
             if show['is_tentative']:
                 raise Refuse('Pull the show live (confirm it) to lock its estimate.', 409)
-            lock(db, show_id, session['user_id'], reason='manual')
+            info = lock(db, show_id, session['user_id'], reason='manual')
         except Refuse as e:
             return _conflict(db, show_id, e)
         db.commit()
         _log(f'SHOW_ESTIMATE_LOCK show_id={show_id} reason=manual by={_user()}')
+        if info['budget_id']:
+            _log(f'SHOW_BUDGET_FROM_ESTIMATE show_id={show_id} id={info["budget_id"]} '
+                 f'reason=manual by={_user()}')
         return _respond_state(db, show_id)
     finally:
         db.close()
@@ -850,6 +1087,163 @@ def _estimate_pdf(show_id):
     return resp
 
 
+
+# ── Show budget routes ───────────────────────────────────────────────────────
+
+def _budget_guard(show_id, write=False):
+    if session.get('is_document_viewer'):
+        return jsonify({'success': False, 'error': 'Access denied.'}), 403
+    return _show_guard(show_id, write)
+
+
+def _budget_get(show_id):
+    g = _budget_guard(show_id)
+    if g:
+        return g
+    db = _db()
+    try:
+        if not _show_row(db, show_id):
+            abort(404)
+        out = _budget_state(db, show_id)
+        out['can_edit'] = _can_write()
+        out['labels'] = BUDGET_LABELS
+        return jsonify(out)
+    finally:
+        db.close()
+
+
+def _budget_put(show_id):
+    """Partial: only the keys present (amounts: blank = clear). Creates the
+    row when the show has none. Changing an amount makes the source 'manual'."""
+    g = _budget_guard(show_id, write=True)
+    if g:
+        return g
+    data = _json_body()
+    db = _db()
+    try:
+        try:
+            if not _show_row(db, show_id):
+                raise Refuse('Show not found.', 404)
+            b = _budget_row(db, show_id, lock=True)
+            _budget_rev_check(b, data)
+            vals = {}
+            for k in ('total',) + BUDGET_PARTS:
+                if k in data:
+                    vals[k] = _budget_amount(data[k], BUDGET_LABELS[k])
+            notes = None
+            if 'notes' in data:
+                notes = text(data['notes'], BUDGET_NOTES_MAX, 'Notes')
+            uid = session['user_id']
+            if b is None:
+                row = _budget_insert(db, show_id, dict(vals, notes=notes or ''), 'manual', uid)
+                if not row:
+                    raise Refuse('Someone else set a budget for this show — it has been reloaded.',
+                                 409)
+                bid, changed = row['id'], vals
+                verb = 'created'
+            else:
+                bid = b['id']
+                changed = {k: v for k, v in vals.items()
+                           if (None if b[k] is None else round(float(b[k]), 2)) != v}
+                sets, params = [], []
+                for k, v in changed.items():
+                    sets.append(f'{k} = %s')
+                    params.append(v)
+                if changed:
+                    sets.append("source = 'manual'")
+                if notes is not None and notes != (b['notes'] or ''):
+                    sets.append('notes = %s')
+                    params.append(notes)
+                if not sets:
+                    db.rollback()
+                    return _respond_state(db, show_id, {'unchanged': True})
+                db.execute(f"UPDATE show_budgets SET {', '.join(sets)}, rev = COALESCE(rev, 0) + 1, "
+                           "updated_by = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
+                           params + [uid, bid])
+                verb = 'edited'
+            detail = verb + (' ' + _money_detail(changed) if changed else '') + \
+                (' notes' if notes is not None and (b is None or notes != (b['notes'] or '')) else '')
+            _d['log_audit'](db, 'SHOW_BUDGET_SET', 'show_budget', bid, show_id=show_id,
+                            detail=detail.strip())
+        except Refuse as e:
+            return _conflict(db, show_id, e)
+        db.commit()
+        _log(f'SHOW_BUDGET_SET show_id={show_id} id={bid} by={_user()}')
+        return _respond_state(db, show_id)
+    finally:
+        db.close()
+
+
+def _budget_delete(show_id):
+    g = _budget_guard(show_id, write=True)
+    if g:
+        return g
+    data = _json_body()
+    db = _db()
+    try:
+        try:
+            b = _budget_row(db, show_id, lock=True)
+            if b is None:
+                raise Refuse('This show has no budget — the tab has been reloaded.', 409)
+            _budget_rev_check(b, data)
+        except Refuse as e:
+            return _conflict(db, show_id, e)
+        db.execute('DELETE FROM show_budgets WHERE id = %s', (b['id'],))
+        _d['log_audit'](db, 'SHOW_BUDGET_DELETE', 'show_budget', b['id'], show_id=show_id,
+                        detail=_money_detail({k: (None if b[k] is None else float(b[k]))
+                                              for k in ('total',) + BUDGET_PARTS}))
+        db.commit()
+        _log(f'SHOW_BUDGET_DELETE show_id={show_id} id={b["id"]} by={_user()}')
+        return _respond_state(db, show_id)
+    finally:
+        db.close()
+
+
+def _budget_from_estimate(show_id):
+    """Copy the estimate's current kind totals into the budget (contingency
+    folded into Other, total = the estimate's grand total). An existing
+    budget is replaced only with {replace: true}."""
+    g = _budget_guard(show_id, write=True)
+    if g:
+        return g
+    data = _json_body()
+    db = _db()
+    try:
+        try:
+            if not _show_row(db, show_id):
+                raise Refuse('Show not found.', 404)
+            b = _budget_row(db, show_id, lock=True)
+            _budget_rev_check(b, data)
+            if b is not None and data.get('replace') is not True:
+                raise Refuse('This show already has a budget.', 409)
+            vals = _estimate_budget_values(db, show_id)
+            if vals is None:
+                raise Refuse('This show has no estimate to copy from.', 409)
+            uid = session['user_id']
+            if b is None:
+                row = _budget_insert(db, show_id, vals, 'estimate', uid)
+                if not row:
+                    raise Refuse('Someone else set a budget for this show — it has been reloaded.',
+                                 409)
+                bid = row['id']
+            else:
+                bid = b['id']
+                db.execute("UPDATE show_budgets SET total = %s, labor = %s, gear = %s, rental = %s, "
+                           "other = %s, source = 'estimate', rev = COALESCE(rev, 0) + 1, "
+                           "updated_by = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
+                           (vals['total'], vals['labor'], vals['gear'], vals['rental'],
+                            vals['other'], uid, bid))
+            _d['log_audit'](db, 'SHOW_BUDGET_FROM_ESTIMATE', 'show_budget', bid, show_id=show_id,
+                            detail=('replaced ' if b is not None else '') + _money_detail(vals))
+        except Refuse as e:
+            return _conflict(db, show_id, e)
+        db.commit()
+        _log(f'SHOW_BUDGET_FROM_ESTIMATE show_id={show_id} id={bid} by={_user()}')
+        return _respond_state(db, show_id)
+    finally:
+        db.close()
+
+
 # ── Estimates list page ──────────────────────────────────────────────────────
 
 def _list_page():
@@ -859,31 +1253,45 @@ def _list_page():
                            can_create=_can_write())
 
 
+LIST_PROGRESS_MAX = 200     # budgets whose actual-to-date the list computes
+LIST_LABOR_MAX = 50         # … of which the labor engine runs for the newest
+
+
 def _list_api():
+    """Every show with an estimate OR a budget this person can see (newest
+    first). Progress toward the budget: gear + rentals from one batched query
+    for the LIST_PROGRESS_MAX most recently updated budgets, labor from the
+    engines (current_figures) only for the newest LIST_LABOR_MAX of them —
+    older rows show gear + rentals only (`labor_known` False)."""
     if session.get('is_document_viewer'):
         abort(403)
     status = request.args.get('status', 'all')
     db = _db()
     try:
         rows = db.execute("""
-            SELECT e.show_id, e.status, e.contingency_pct, e.locked_total, e.updated_at::timestamptz AS updated_at,
-                   e.locked_at::timestamptz AS locked_at,
+            SELECT s.id AS show_id, e.id AS est_id, e.status, e.contingency_pct, e.locked_total,
+                   e.updated_at::timestamptz AS updated_at, e.locked_at::timestamptz AS locked_at,
+                   b.id AS budget_id, b.total AS b_total, b.labor AS b_labor, b.gear AS b_gear,
+                   b.rental AS b_rental, b.other AS b_other, b.source AS b_source,
+                   b.updated_at::timestamptz AS b_updated_at,
                    s.name, s.venue, s.show_date, s.status AS show_status,
                    COALESCE(s.is_tentative, 0) AS is_tentative, s.tentative_owner_id,
                    s.tentative_project_id, COALESCE(s.is_test, 0) AS is_test,
                    COALESCE(l.labor, 0) AS labor, COALESCE(l.gear, 0) AS gear,
                    COALESCE(l.rental, 0) AS rental, COALESCE(l.other, 0) AS other,
                    COALESCE(l.n, 0) AS n
-              FROM show_estimates e
-              JOIN shows s ON s.id = e.show_id
+              FROM shows s
+              LEFT JOIN show_estimates e ON e.show_id = s.id
+              LEFT JOIN show_budgets b ON b.show_id = s.id
               LEFT JOIN (SELECT show_id,
                                 SUM(amount) FILTER (WHERE kind = 'labor') AS labor,
                                 SUM(amount) FILTER (WHERE kind = 'gear') AS gear,
                                 SUM(amount) FILTER (WHERE kind = 'rental') AS rental,
                                 SUM(amount) FILTER (WHERE kind NOT IN ('labor', 'gear', 'rental')) AS other,
                                 COUNT(*) AS n
-                           FROM show_estimate_lines GROUP BY show_id) l ON l.show_id = e.show_id
-             ORDER BY e.updated_at DESC, e.id DESC
+                           FROM show_estimate_lines GROUP BY show_id) l ON l.show_id = s.id
+             WHERE e.id IS NOT NULL OR b.id IS NOT NULL
+             ORDER BY GREATEST(e.updated_at, b.updated_at) DESC NULLS LAST, s.id DESC
              LIMIT 1000""").fetchall()
         uid = session['user_id']
         out = []
@@ -892,22 +1300,50 @@ def _list_api():
                 continue
             if status in STATUSES and r['status'] != status:
                 continue
+            if status == 'budget' and r['budget_id'] is None:
+                continue
             sub = float(r['labor']) + float(r['gear']) + float(r['rental']) + float(r['other'])
             tot = round(sub * (1 + float(r['contingency_pct'] or 0) / 100.0), 2)
             sd = r['show_date']
+            bud = None
+            if r['budget_id'] is not None:
+                bud = {k: (round(float(r['b_' + k]), 2) if r['b_' + k] is not None else None)
+                       for k in ('total',) + BUDGET_PARTS}
+                bud['overall'] = overall(bud)
+                bud['source'] = r['b_source'] or 'manual'
+            has_est = r['est_id'] is not None
             out.append({'show_id': r['show_id'], 'name': r['name'], 'venue': r['venue'] or '',
                         'show_date': sd.isoformat() if hasattr(sd, 'isoformat') else None,
                         'show_status': r['show_status'], 'tentative': bool(r['is_tentative']),
-                        'is_test': bool(r['is_test']), 'status': r['status'], 'lines': int(r['n']),
+                        'is_test': bool(r['is_test']), 'has_estimate': has_est,
+                        'status': r['status'] if has_est else None, 'lines': int(r['n']),
                         'labor': round(float(r['labor']), 2), 'gear': round(float(r['gear']), 2),
                         'rental': round(float(r['rental']), 2), 'other': round(float(r['other']), 2),
-                        'total': tot,
+                        'total': tot if has_est else None,
                         'locked_total': (float(r['locked_total']) if r['locked_total'] is not None
                                          else None),
-                        'updated_at': _ts(r['updated_at']), 'locked_at': _ts(r['locked_at'])})
+                        'budget': bud, 'progress': None, 'labor_known': False,
+                        'updated_at': _ts(max((t for t in (r['updated_at'], r['b_updated_at'])
+                                               if t is not None), default=None)),
+                        'locked_at': _ts(r['locked_at'])})
+        # Actual-to-date for the newest budgets only (bounded work).
+        with_b = [o for o in out if o['budget']][:LIST_PROGRESS_MAX]   # already newest first
+        ids = [o['show_id'] for o in with_b]
+        rt = _d['rental_totals'](db, ids) if ids else {}
+        for i, o in enumerate(with_b):
+            if i < LIST_LABOR_MAX:
+                cur = _d['current_figures'](db, o['show_id'])
+                o['labor_known'] = cur.get('labor') is not None
+                o['labor_basis'] = cur.get('labor_basis')
+            else:
+                g, x = rt.get(o['show_id'], (0.0, 0.0))
+                cur = {'labor': None, 'gear': round(g, 2), 'rental': round(x, 2)}
+            o['actual'] = {k: cur.get(k) for k in ('labor', 'gear', 'rental')}
+            o['progress'] = progress(o['budget'], cur)
     finally:
         db.close()
-    return jsonify({'estimates': out})
+    return jsonify({'estimates': out, 'limits': {'progress': LIST_PROGRESS_MAX,
+                                                 'labor': LIST_LABOR_MAX}})
 
 
 # ── Templates (Settings → Estimate Templates) ────────────────────────────────
@@ -1134,7 +1570,8 @@ def register(app, **deps):
     module_enabled, log_audit, syslog_logger, get_current_user, ts_out,
     position_rates (db → {position_id: bill rate}), compute_locked_price,
     ot_threshold, ot_multiplier, current_figures (db, show_id → {labor, gear,
-    rental}), tentative_can_manage (db, show row), tentative_visible (db,
+    rental, labor_settled, labor_basis}), rental_totals (db, show_ids →
+    {show_id: (gear, rental)}), tentative_can_manage (db, show row), tentative_visible (db,
     uid, row), is_asset_authority, can_schedule_labor, reset_asset_approval,
     get_logo_for_venue, get_venue_pdf_colors, pdf_font_config,
     safe_content_disposition."""
@@ -1171,6 +1608,11 @@ def register(app, **deps):
     rule('/shows/<int:show_id>/estimate/copy-rentals', 'estimate_copy_rentals', _copy_rentals,
          ('POST',))
     rule('/shows/<int:show_id>/estimate.pdf', 'estimate_pdf', _estimate_pdf)
+    rule('/shows/<int:show_id>/budget', 'show_budget_get', _budget_get)
+    rule('/shows/<int:show_id>/budget', 'show_budget_put', _budget_put, ('PUT',))
+    rule('/shows/<int:show_id>/budget', 'show_budget_delete', _budget_delete, ('DELETE',))
+    rule('/shows/<int:show_id>/budget/from-estimate', 'show_budget_from_estimate',
+         _budget_from_estimate, ('POST',))
     rule('/settings/estimate-templates', 'estimate_templates_page', _templates_page)
     rule('/settings/estimate-templates/blocks', 'estimate_block_add', lambda: _block_save(None),
          ('POST',))

@@ -2862,6 +2862,28 @@ CREATE TABLE IF NOT EXISTS show_estimate_lines (
 );
 CREATE INDEX IF NOT EXISTS idx_show_estimate_lines_show ON show_estimate_lines(show_id);
 CREATE INDEX IF NOT EXISTS idx_show_estimate_lines_estimate ON show_estimate_lines(estimate_id);
+
+-- A show's production budget (estimates_module). One per show. Each part
+-- (labor / gear / rental / other) NULL = no budget for that part. The
+-- overall budget = total when set, else the sum of the parts that are set.
+-- source manual (typed) | estimate (copied from the show estimate).
+-- rev = optimistic-concurrency counter, bumped by every write.
+CREATE TABLE IF NOT EXISTS show_budgets (
+    id          SERIAL PRIMARY KEY,
+    show_id     INTEGER NOT NULL UNIQUE REFERENCES shows(id) ON DELETE CASCADE,
+    total       DOUBLE PRECISION,
+    labor       DOUBLE PRECISION,
+    gear        DOUBLE PRECISION,
+    rental      DOUBLE PRECISION,
+    other       DOUBLE PRECISION,
+    notes       TEXT DEFAULT '',
+    source      TEXT DEFAULT 'manual',
+    rev         INTEGER DEFAULT 0,
+    created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 

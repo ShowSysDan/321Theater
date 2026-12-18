@@ -3793,3 +3793,32 @@ html.embed-view body { padding: 0 !important; }
 .est-filter { display: flex; gap: 6px; flex-wrap: wrap; }
 .est-list-toolbar #est-search { flex: 1 1 220px; max-width: 360px; }
 .est-list .num { text-align: right; }
+.est-budget { display: flex; flex-direction: column; gap: 10px; }
+.est-budget-head { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; }
+.est-budget-title { display: flex; gap: 8px; align-items: center; }
+.est-chip { font-size: 10px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-dim); }
+.est-chip-est { border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--orange-text, var(--accent)); }
+.est-budget-body { display: flex; flex-direction: column; gap: 8px; }
+.est-budget-figs { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: flex-end; }
+.est-budget-figs .est-bin { width: 140px; }
+.est-bf-total .est-f-l { color: var(--text); font-weight: 600; }
+.est-bval { font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.est-progress { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--border); padding-top: 10px; }
+.est-progress:empty { display: none; }
+.est-prog { --prog: var(--event); display: flex; flex-direction: column; gap: 4px; max-width: 720px; }
+.est-prog-near { --prog: var(--yellow); }
+.est-prog-over { --prog: var(--red); }
+.est-prog-top { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; }
+.est-prog-l { font-weight: 600; }
+.est-prog-n { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.est-prog-track { height: 8px; border-radius: 999px; background: color-mix(in srgb, var(--text-dim) 18%, transparent); overflow: hidden; }
+.est-prog-fill { height: 100%; border-radius: inherit; background: var(--prog); }
+.est-prog-overall .est-prog-track { height: 12px; }
+.est-prog-meta { display: flex; justify-content: space-between; gap: 10px; font-size: 11px; color: var(--text-dim); font-variant-numeric: tabular-nums; }
+.est-prog-st { color: var(--prog); font-weight: 600; }
+.est-list .est-pbar { height: 5px; border-radius: 999px; margin-top: 4px; min-width: 80px;
+  background: color-mix(in srgb, var(--text-dim) 18%, transparent); overflow: hidden; }
+.est-list .est-pbar > span { display: block; height: 100%; background: var(--event); }
+.est-list .est-pbar.near > span { background: var(--yellow); }
+.est-list .est-pbar.over > span { background: var(--red); }
+.est-list-caption { font-size: 12px; margin: 8px 2px 0; }
