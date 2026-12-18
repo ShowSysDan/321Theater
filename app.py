@@ -4838,6 +4838,200 @@ def run_schedule_auto_issue():
                 pass
 
 
+# ─── Stale tentative (draft) shows (3.93.0) ─────────────────────────────────
+# A draft that sits unconfirmed and untouched for stale_tentative_days
+# (app_settings, default 365, 0 = off) is reported to the admins once:
+# a bell item each (kind 'tentative_stale', coalesced per show) and, when
+# stale_tentative_email = '1', ONE digest e-mail per run. The admins then
+# Archive it from Settings → Shows → Tentative shows (never a delete: the
+# draft keeps its estimate, labor, gear, files and history and can be
+# restored from the Archived drafts view).
+#
+# LAST ACTIVITY of a draft = the newest of: created_at, updated_at,
+# last_saved_at (advance / schedule / post-show saves), restored_on, and the
+# newest advance_data.updated_at, show_estimates.updated_at,
+# show_estimate_lines / labor_requests / show_assets / show_attachments
+# created_at and show_comments created / edited time. All are DB-clock
+# timestamps, compared with NOW(). Stale = an ACTIVE (status 'active'),
+# non-test draft whose last activity is older than N days.
+# DEDUPE: shows.tentative_stale_alerted_at (DB clock) is stamped when the
+# admins are told; a draft is reported again only when it was touched after
+# that stamp AND has gone stale again — once per idle period.
+STALE_TENTATIVE_DAYS_DEFAULT = 365
+STALE_TENTATIVE_DAYS_MAX = 3650
+_STALE_TENTATIVE_LINK = '/settings/shows?tentative=stale#tentative-shows'
+
+_TENTATIVE_LAST_ACTIVITY_SQL = '''GREATEST(s.created_at, s.updated_at, s.last_saved_at,
+        s.restored_on::timestamp,
+        (SELECT MAX(x.updated_at) FROM advance_data x WHERE x.show_id = s.id),
+        (SELECT MAX(x.updated_at) FROM show_estimates x WHERE x.show_id = s.id),
+        (SELECT MAX(x.created_at) FROM show_estimate_lines x WHERE x.show_id = s.id),
+        (SELECT MAX(x.created_at) FROM labor_requests x WHERE x.show_id = s.id),
+        (SELECT MAX(x.created_at) FROM show_assets x WHERE x.show_id = s.id),
+        (SELECT MAX(x.created_at) FROM show_attachments x WHERE x.show_id = s.id),
+        (SELECT MAX(COALESCE(x.edited_at, x.created_at)) FROM show_comments x
+          WHERE x.show_id = s.id))'''
+
+
+def _stale_tentative_days():
+    try:
+        n = int(get_app_setting('stale_tentative_days', str(STALE_TENTATIVE_DAYS_DEFAULT)))
+    except (TypeError, ValueError):
+        n = STALE_TENTATIVE_DAYS_DEFAULT
+    return max(0, min(n, STALE_TENTATIVE_DAYS_MAX))
+
+
+def _stale_tentative_email():
+    return get_app_setting('stale_tentative_email', '0') == '1'
+
+
+def _stale_tentative_rows(db, days, ids=None, unalerted=False, lock=False):
+    """Active, non-test tentative shows idle more than `days` days (DB clock).
+    `ids` narrows to those shows; `unalerted` keeps only drafts not yet
+    reported for their current idle period; `lock` takes the rows FOR UPDATE
+    (claim before notifying, so a doubled run reports nothing twice)."""
+    where, params = [], [days]
+    if ids is not None:
+        if not ids:
+            return []
+        where.append('id IN (' + ','.join(['%s'] * len(ids)) + ')')
+        params += list(ids)
+    if unalerted:
+        where.append('(alerted_at IS NULL OR alerted_at < last_activity)')
+    rows = db.execute(f"""
+        SELECT x.*, (NOW()::date - x.last_activity::date) AS idle_days FROM (
+            SELECT s.id, s.name, s.tentative_stale_alerted_at AS alerted_at,
+                   COALESCE(NULLIF(o.display_name, ''), o.username) AS owner,
+                   {_TENTATIVE_LAST_ACTIVITY_SQL} AS last_activity
+              FROM shows s LEFT JOIN users o ON o.id = s.tentative_owner_id
+             WHERE COALESCE(s.is_tentative, 0) = 1
+               AND COALESCE(s.status, 'active') = 'active'
+               AND COALESCE(s.is_test, 0) = 0) x
+         WHERE last_activity < NOW() - make_interval(days => %s)
+           {''.join(' AND ' + w for w in where)}
+         ORDER BY last_activity, id
+    """, tuple(params)).fetchall()
+    if lock and rows:
+        ph = ','.join(['%s'] * len(rows))
+        db.execute(f'SELECT id FROM shows WHERE id IN ({ph}) ORDER BY id FOR UPDATE',
+                   tuple(r['id'] for r in rows))
+    return [dict(r) for r in rows]
+
+
+def _stale_tentative_admin_ids(db):
+    """Admins for the stale-draft bell: role admin, unlocked, approved, not a
+    document viewer (the same people who can see every draft)."""
+    return [r['id'] for r in db.execute(
+        "SELECT id FROM users WHERE role = 'admin' AND COALESCE(is_locked, 0) = 0 "
+        "AND COALESCE(pending_approval, 0) = 0 AND COALESCE(is_document_viewer, 0) = 0"
+    ).fetchall()]
+
+
+def _stale_tentative_clear_bells(db, show_ids=None):
+    """Mark the unread stale-draft bell items read for drafts that are no
+    longer active drafts (confirmed, archived, deleted) — or, with show_ids,
+    for those shows. Caller commits; never raises."""
+    try:
+        with db.savepoint():
+            if show_ids:
+                ph = ','.join(['%s'] * len(show_ids))
+                db.execute(f"UPDATE notifications SET read_at = CURRENT_TIMESTAMP "
+                           f"WHERE kind = 'tentative_stale' AND read_at IS NULL "
+                           f"AND show_id IN ({ph})", tuple(show_ids))
+            else:
+                db.execute("""
+                    UPDATE notifications n SET read_at = CURRENT_TIMESTAMP
+                     WHERE n.kind = 'tentative_stale' AND n.read_at IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = n.show_id
+                                         AND COALESCE(s.is_tentative, 0) = 1
+                                         AND COALESCE(s.status, 'active') = 'active')""")
+    except Exception as e:
+        app.logger.warning(f'stale-draft bell clear failed: {type(e).__name__}')
+
+
+def _idle_label(days):
+    if days >= 365 and days % 365 < 31:
+        y = days // 365
+        return f'{y} year{"s" if y != 1 else ""}'
+    if days >= 60:
+        return f'{days // 30} months'
+    return f'{days} day{"s" if days != 1 else ""}'
+
+
+def run_stale_tentative_alerts():
+    """APScheduler job (daily, leader-gated): tell the admins about draft
+    (tentative) shows idle stale_tentative_days. Rows are claimed (locked +
+    stamped tentative_stale_alerted_at) in the same transaction as the bell
+    items; the optional digest e-mail goes out after the commit, with the
+    connection closed, through _send_email only (TEST_MODE chokepoint).
+    Returns the reported show ids (tests)."""
+    if not am_i_leader():
+        return []
+    days = _stale_tentative_days()
+    if days <= 0:
+        return []
+    try:
+        db = get_db()
+    except db_adapter.DatabaseUnavailable as e:
+        syslog_logger.error(f'TENTATIVE_STALE_SKIPPED reason=db_unavailable error={e}')
+        return []
+    try:
+        _stale_tentative_clear_bells(db)
+        rows = _stale_tentative_rows(db, days, unalerted=True, lock=True)
+        # Re-check after the lock: another run may have stamped them.
+        if rows:
+            rows = _stale_tentative_rows(db, days, ids=[r['id'] for r in rows], unalerted=True)
+        admins = _stale_tentative_admin_ids(db) if rows else []
+        for r in rows:
+            r['idle_days'] = int(r['idle_days'] or 0)
+            db.execute('UPDATE shows SET tentative_stale_alerted_at = NOW() WHERE id = %s',
+                       (r['id'],))
+            notify_users(db, admins,
+                         f'Draft show waiting {_idle_label(r["idle_days"])}: {r["name"]}',
+                         body=('Tentative, never confirmed and untouched since '
+                               f'{_as_dt(r["last_activity"]).date().isoformat()}. '
+                               'Confirm it, or archive it (nothing is deleted).'),
+                         link_url=_STALE_TENTATIVE_LINK, kind='tentative_stale',
+                         show_id=r['id'], coalesce_key='tentative_stale')
+        db.commit()
+        emails = (_audience_emails(db, ['admin'])
+                  if rows and _stale_tentative_email() else [])
+    except db_adapter.DatabaseUnavailable as e:
+        syslog_logger.error(f'TENTATIVE_STALE_SKIPPED reason=db_unavailable error={e}')
+        return []
+    finally:
+        db.close()
+    if not rows:
+        return []
+    sent = 0
+    if emails:
+        n = len(rows)
+        title = f"{n} draft show{'s' if n != 1 else ''} idle {days}+ days"
+        text, html = _mail(
+            title, eyebrow='Draft shows',
+            intro=(f"{'These tentative shows have' if n != 1 else 'This tentative show has'} "
+                   f"not been confirmed or touched in over {days} days. Confirm "
+                   f"{'them' if n != 1 else 'it'}, or archive {'them' if n != 1 else 'it'} "
+                   "from Settings → Shows — archiving deletes nothing and can be undone."),
+            blocks=[{'table': {'columns': ['Draft show', 'Owner', 'Last activity', 'Idle'],
+                               'rows': [[r['name'], r['owner'] or '—',
+                                         _as_dt(r['last_activity']).date().isoformat(),
+                                         _idle_label(r['idle_days'])] for r in rows]}}],
+            button=('Review draft shows', _mail_url(_STALE_TENTATIVE_LINK)))
+        try:
+            ok, _msg = _send_email(
+                f'[3·2·1→Theater] {title}', emails, body_text=text, body_html=html,
+                error_context={'pdf_type': 'tentative_stale', 'show_id': None,
+                               'triggered_by': 'stale_tentative_job',
+                               'purpose': 'tentative_stale'})
+            sent = len(emails) if ok else 0
+        except Exception as e:
+            app.logger.warning(f'stale-draft digest e-mail failed: {type(e).__name__}')
+    syslog_logger.info(f'TENTATIVE_STALE_ALERT count={len(rows)} days={days} '
+                       f'admins_notified={len(admins)} email_recipients={sent}')
+    return [r['id'] for r in rows]
+
+
 def run_no_labor_alerts():
     """APScheduler job (cron, top of every hour; leader-gated): warns schedulers
     about active shows approaching their date with NO labor requested, so they
@@ -5084,6 +5278,11 @@ def start_scheduler():
         # claimed with a conditional UPDATE.
         scheduler.add_job(run_piano_auto_complete, 'cron', minute=45,
                           id='piano_auto_complete', misfire_grace_time=3600,
+                          coalesce=True, max_instances=1)
+        # Stale draft shows (3.93.0): daily, leader-gated inside; each draft
+        # is claimed (tentative_stale_alerted_at) before admins are told.
+        scheduler.add_job(run_stale_tentative_alerts, 'cron', hour=7, minute=25,
+                          id='stale_tentative_alerts', misfire_grace_time=3600,
                           coalesce=True, max_instances=1)
         # AI (3.55.0). NOT leader-gated: every worker probes ITS OWN machine's
         # Ollama (published by the cluster heartbeat), and claims queued AI
@@ -13323,16 +13522,22 @@ def manage_shows():
     # Tentative shows (3.79.0): their own list, for admins only (staff reach
     # this page too, and a tentative show is private to its owner / project).
     tentative, owner_choices = [], []
+    stale_days = _stale_tentative_days()
     if session.get('user_role') == 'admin':
         tentative = [dict(r) for r in db.execute(f"""
             SELECT s.id, s.name, s.venue, s.tentative_project_id,
                    COALESCE(NULLIF(o.display_name, ''), o.username) AS owner,
                    s.tentative_owner_id, {eff_date} AS first_date, s.created_at::date AS created_on,
+                   COALESCE(s.status, 'active') AS status, COALESCE(s.is_test, 0) AS is_test,
+                   s.archived_on,
+                   ({_TENTATIVE_LAST_ACTIVITY_SQL})::date AS last_activity,
+                   NOW()::date - ({_TENTATIVE_LAST_ACTIVITY_SQL})::date AS idle_days,
+                   ({_TENTATIVE_LAST_ACTIVITY_SQL}) < NOW() - make_interval(days => %s) AS idle_past,
                    (SELECT COUNT(*) FROM labor_requests lr WHERE lr.show_id = s.id) AS labor_lines,
                    (SELECT COUNT(*) FROM show_assets sa WHERE sa.show_id = s.id) AS gear_lines
               FROM shows s LEFT JOIN users o ON o.id = s.tentative_owner_id
              WHERE COALESCE(s.is_tentative, 0) = 1
-             ORDER BY s.created_at DESC, s.id DESC""").fetchall()]
+             ORDER BY s.created_at DESC, s.id DESC""", (stale_days,)).fetchall()]
         pnames = {}
         if tentative:
             pids = sorted({t['tentative_project_id'] for t in tentative if t['tentative_project_id']})
@@ -13346,8 +13551,12 @@ def manage_shows():
                 "AND COALESCE(is_document_viewer, 0) = 0 ORDER BY LOWER(COALESCE(NULLIF(display_name, ''), username))"
             ).fetchall()]
         for t in tentative:
-            t['first_date'] = t['first_date'].isoformat() if hasattr(t['first_date'], 'isoformat') else t['first_date']
-            t['created_on'] = t['created_on'].isoformat() if hasattr(t['created_on'], 'isoformat') else t['created_on']
+            for k in ('first_date', 'created_on', 'last_activity', 'archived_on'):
+                t[k] = t[k].isoformat() if hasattr(t[k], 'isoformat') else t[k]
+            # Same rule as _stale_tentative_rows (active, not test, idle > N).
+            t['idle_days'] = int(t['idle_days'] or 0)
+            t['is_stale'] = bool(stale_days and t['status'] == 'active' and not t['is_test']
+                                 and t['idle_past'])
             pid = t['tentative_project_id']
             t['project'] = (pnames.get(pid) or 'a project') if pid else ''
     db.close()
@@ -13384,6 +13593,12 @@ def manage_shows():
                            schedule_auto_issue_days=_schedule_auto_issue_days(),
                            schedule_auto_issue_max=SCHEDULE_AUTO_ISSUE_MAX,
                            tentative=tentative, owner_choices=owner_choices,
+                           stale_tentative_days=stale_days,
+                           stale_tentative_days_max=STALE_TENTATIVE_DAYS_MAX,
+                           stale_tentative_email=_stale_tentative_email(),
+                           tentative_filter=(request.args.get('tentative')
+                                             if request.args.get('tentative') in ('stale', 'archived')
+                                             else 'active'),
                            can_tentative=(session.get('user_role') == 'admin'
                                           and not session.get('is_readonly')),
                            # Archive / Restore: staff_or_admin_required's
@@ -13444,6 +13659,81 @@ def save_schedule_auto_issue_days():
     if err:
         return err
     return jsonify({'success': True, 'days': days})
+
+
+@app.route('/settings/stale-tentative', methods=['POST'])
+@admin_required
+def save_stale_tentative_settings():
+    """Settings → Shows: remind the admins about draft (tentative) shows idle
+    N days (stale_tentative_days, 0 = off, default 365) and whether the
+    reminder also goes out as ONE digest e-mail (stale_tentative_email)."""
+    data = _json_obj()
+    try:
+        days = int(data.get('days'))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'error': 'Enter a whole number of days.'}), 400
+    if not 0 <= days <= STALE_TENTATIVE_DAYS_MAX:
+        return jsonify({'success': False,
+                        'error': f'Days must be between 0 and {STALE_TENTATIVE_DAYS_MAX}.'}), 400
+    email = '1' if data.get('email') in (True, 1, '1', 'true') else '0'
+    db = get_db()
+    _put_app_setting(db, 'stale_tentative_days', str(days))
+    _put_app_setting(db, 'stale_tentative_email', email)
+    detail = f'stale_tentative_days={days} stale_tentative_email={email}'
+    log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail=detail)
+    db.commit(); db.close()
+    syslog_logger.info(f"SETTINGS_CHANGE detail={detail} by={session.get('username')}")
+    return jsonify({'success': True, 'days': days, 'email': email == '1'})
+
+
+@app.route('/settings/shows/tentative/archive', methods=['POST'])
+@admin_required
+def archive_tentative_shows():
+    """Settings → Shows → Tentative shows: archive drafts — never delete them
+    (the user's call: they must stay findable). {show_ids: [...]} archives
+    those ACTIVE drafts; with {stale_only: true} only the ones still stale
+    now (the "Archive all stale" button sends the ids it listed). Same SET
+    list as a manual archive (_SHOW_ARCHIVE_SET_SQL); the show stays
+    tentative, so it stays private to its owner / project / admins, and
+    keeps its estimate, labor, gear, files and history. Restore = the
+    ordinary restore route (Archived drafts view)."""
+    if session.get('is_readonly'):
+        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    data = _json_obj()
+    raw = data.get('show_ids')
+    if not isinstance(raw, list):
+        return jsonify({'success': False, 'error': 'No shows given.'}), 400
+    ids = sorted({int(x) for x in raw
+                  if isinstance(x, (int, str)) and str(x).isdigit() and 0 < int(x) < 2**31})[:500]
+    if not ids:
+        return jsonify({'success': False, 'error': 'No shows given.'}), 400
+    db = get_db()
+    try:
+        if data.get('stale_only'):
+            days = _stale_tentative_days()
+            if days <= 0:
+                return jsonify({'success': False,
+                                'error': 'The idle-draft reminder is off (0 days).'}), 400
+            ids = [r['id'] for r in _stale_tentative_rows(db, days, ids=ids)]
+        archived = []
+        if ids:
+            ph = ','.join(['%s'] * len(ids))
+            archived = [dict(r) for r in db.execute(
+                f"UPDATE shows s SET {_SHOW_ARCHIVE_SET_SQL} "
+                f"WHERE s.id IN ({ph}) AND COALESCE(s.is_tentative, 0) = 1 "
+                f"AND COALESCE(s.status, 'active') = 'active' RETURNING s.id, s.name",
+                (date.today().isoformat(), *ids)).fetchall()]
+        for r in archived:
+            log_audit(db, 'SHOW_ARCHIVE', 'show', r['id'], show_id=r['id'],
+                      detail='tentative draft' + (' (idle)' if data.get('stale_only') else ''))
+        if archived:
+            _stale_tentative_clear_bells(db, [r['id'] for r in archived])
+        db.commit()
+    finally:
+        db.close()
+    syslog_logger.info(f"SHOW_ARCHIVE_TENTATIVE count={len(archived)} "
+                       f"stale_only={int(bool(data.get('stale_only')))} by={session.get('username')}")
+    return jsonify({'success': True, 'archived': [r['id'] for r in archived]})
 
 
 # A show's first date for the "archived before it happened = cancelled" rule:
@@ -20075,6 +20365,7 @@ _EMAIL_PURPOSE_LABELS = {
     'maintenance_notice': 'Maintenance notice', 'maintenance_complete': 'Maintenance complete',
     'inbox_digest': 'Inbox (messages / mentions / reminders)',
     'weekly_summary': 'Weekly post-show summary',
+    'tentative_stale': 'Idle draft shows',
 }
 
 

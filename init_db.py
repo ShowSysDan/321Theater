@@ -543,6 +543,11 @@ CREATE TABLE IF NOT EXISTS shows (
     -- re-copied after every save there. NULL = its own schedule.
     schedule_follows_show_id INTEGER REFERENCES shows(id) ON DELETE SET NULL,
     schedule_follow_offset INTEGER DEFAULT 0,
+    -- Stale-draft reminder (app.run_stale_tentative_alerts): DB-clock time
+    -- the admins were last told this tentative show had sat idle for
+    -- stale_tentative_days. NULL = never. A draft touched AFTER this time
+    -- may be reported again once it goes idle again.
+    tentative_stale_alerted_at TIMESTAMP DEFAULT NULL,
     -- When (and by whom) the post-show labor was settled with "Settle Now"
     -- (3.6.0). NULL = not settled yet: no labor snapshot is taken until a
     -- person presses the button, and the Final Invoice bills no labor.
@@ -3058,6 +3063,8 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS schedule_follows_show_id INTEGER '
         f'REFERENCES "{app_schema}".shows(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS schedule_follow_offset INTEGER DEFAULT 0',
+        # Stale-draft reminder stamp (tentative shows idle N days).
+        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS tentative_stale_alerted_at TIMESTAMP DEFAULT NULL',
         f'CREATE INDEX IF NOT EXISTS idx_shows_tentative ON "{app_schema}".shows(tentative_owner_id) '
         f'WHERE is_tentative = 1',
         f'CREATE INDEX IF NOT EXISTS idx_shows_follows ON "{app_schema}".shows(schedule_follows_show_id) '

@@ -216,7 +216,7 @@ In-app notifications (the bell / Inbox Notifications tab), one row per recipient
 |---|---|---|
 | `id` | SERIAL PK | Row id. |
 | `user_id` | INTEGER, NOT NULL | Recipient user id. |
-| `kind` | TEXT, NOT NULL, default `'system'` | Source, e.g. 'system' \| 'field_alert' \| 'no_labor_alert' \| 'asset_approval' \| 'piano_tuning' \| 'mention' \| 'report_shared' \| 'project'. |
+| `kind` | TEXT, NOT NULL, default `'system'` | Source, e.g. 'system' \| 'field_alert' \| 'no_labor_alert' \| 'asset_approval' \| 'piano_tuning' \| 'mention' \| 'report_shared' \| 'project' \| 'tentative_stale' (admins: a draft show idle `stale_tentative_days`; field_key 'tentative_stale'; marked read once the draft is no longer an active draft). |
 | `title` | TEXT, NOT NULL | Headline shown in the list. |
 | `body` | TEXT, default `''` | Detail text. |
 | `link_url` | TEXT | Relative app path the notification opens; NULL = no link. |
@@ -1069,6 +1069,7 @@ One row per show or event: its name, dates, venue and lifecycle flags. Created o
 | `tentative_project_id` | INTEGER | Projects-module project the draft belongs to (no FK); NULL = owner-only. |
 | `schedule_follows_show_id` | INTEGER, → shows.id (SET NULL) | Primary show whose schedule this show copies read-only (follower); NULL = own schedule. No chains. |
 | `schedule_follow_offset` | INTEGER, default `0` | Days added to the primary's dates when copying its schedule to this follower. |
+| `tentative_stale_alerted_at` | TIMESTAMP | When admins were last told this tentative draft had sat idle `stale_tentative_days` (app_setting, default 365; DB clock, set by `run_stale_tentative_alerts`). NULL = never. Re-alerted only when the draft's last activity is newer than this stamp and it has gone idle again. |
 | `labor_settled_at` | TIMESTAMP | When post-show labor was settled via Settle Now (DB clock); NULL = not settled, invoices bill no labor. |
 | `labor_settled_by` | INTEGER, → users.id (SET NULL) | User who pressed Settle Now. |
 | `created_by` | INTEGER, → users.id (SET NULL) | User who created the show. |
