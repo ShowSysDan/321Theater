@@ -60,8 +60,8 @@
       </div>
       <div class="field-group"><label class="field-label">NOTES</label><input type="text" id="etb-notes" class="field-input" maxlength="1000"></div>
       <label class="field-label" style="margin-top:8px">POSITIONS</label>
-      <table class="data-table"><thead><tr><th>Position</th><th class="num">Qty</th><th class="num">Rate/h</th><th></th></tr></thead>
-        <tbody id="etb-rows"></tbody></table>
+      <div class="est-scroll"><table class="data-table etb-table"><thead><tr><th>Position</th><th class="num">Qty</th><th class="num">Rate/h</th><th></th></tr></thead>
+        <tbody id="etb-rows"></tbody></table></div>
       <button type="button" class="btn btn-ghost btn-sm" style="margin-top:6px" onclick="etAddRow()">+ Position</button>
       <div id="etb-sum" class="text-dim est-sub" style="margin-top:8px"></div>
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">

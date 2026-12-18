@@ -1052,7 +1052,7 @@ function renderFinderCats() {
       ${bulkCb}
       <svg viewBox="0 0 16 16" fill="currentColor" width="13" height="13" style="flex-shrink:0;opacity:.5"><path d="M1.5 3A1.5 1.5 0 013 1.5h3.879a1.5 1.5 0 011.06.44l.622.621A1.5 1.5 0 009.621 3H13A1.5 1.5 0 0114.5 4.5v8A1.5 1.5 0 0113 14H3a1.5 1.5 0 01-1.5-1.5V3z"/></svg>
       <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(cat.name)}</span>
-      ${cat.is_external_rental ? '<span class="cat-ext-badge" title="External rentals — priced vendor items, not inventory">EXTERNAL</span>' : ''}
+      ${cat.is_external_rental ? '<span class="cat-ext-badge" title="External rentals — priced vendor items, not inventory">EXT</span>' : ''}
       <span style="font-size:10px;opacity:.5;flex-shrink:0">${cnt}</span>
       ${_RO ? '' : `<div class="cat-actions">
         <button class="btn btn-xs btn-ghost" style="padding:1px 5px" onclick="event.stopPropagation();openCategoryModal(${cat.id},'${escJsAttr(cat.name)}')">✎</button>

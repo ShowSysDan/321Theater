@@ -474,7 +474,8 @@ def _state(db, show_id):
          'status': show['status'], 'tentative': bool(show['is_tentative']),
          'has_dates': bool(show['show_date'] or show['load_in_date'] or show['load_out_date']
                            or show['has_perf'])}
-    s['can_confirm'] = bool(show['is_tentative'] and _d['tentative_can_manage'](db, show))
+    s['can_confirm'] = bool(show['is_tentative'] and (show['status'] or 'active') == 'active'
+                            and _d['tentative_can_manage'](db, show))
     out = {'show': s, 'estimate': None, 'lines': [], 'totals': totals([], 0),
            'can_edit': _can_write(), 'can_reopen': _is_admin() and _can_write(),
            'kinds': KIND_LABELS, 'bases': BASIS_LABELS,

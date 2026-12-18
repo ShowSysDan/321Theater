@@ -687,10 +687,11 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   writing S3 settings. The secret key is write-only in the UI (blank keeps).
 
 ## File redundancy S3 <-> PostgreSQL (file_store.py, 3.1.0)
-- A stored file = a row in one of six tables, each with a bytes column AND
+- A stored file = a row in one of seven tables, each with a bytes column AND
   an S3 key column (`file_store.KINDS`: show_attachments.file_data/s3_key,
   export_log.pdf_data/s3_key, asset_types.photo/photo_s3_key,
-  show_external_rentals.pdf_data/s3_key, pdf_templates.pdf_data/s3_key,
+  show_external_rentals.pdf_data/s3_key, show_external_labor.file_data/s3_key
+  — kind `labor_files`, 3.93.0, pdf_templates.pdf_data/s3_key,
   pm_file_versions.file_data/s3_key — kind `module_files`, 3.49.0) plus
   `content_sha256` (hash of the UNCOMPRESSED content). A row can have either
   copy or both. Don't add a central file table without being asked; the
@@ -2517,7 +2518,8 @@ in full. Module key `projects`, default OFF.
 
 ## Show estimates (estimates_module.py, 3.92.0) — sandboxed, module `estimates`
 - ONE `estimates_module.register(app, **deps)`; never imports app.py. Owns
-  `estimate_labor_blocks` / `_rows`, `estimate_packages` (templates,
+  `estimate_labor_blocks` / `_rows` (templates; `estimate_packages` was
+  retired in 3.93.0 — rental templates are the External Rentals catalog,
   Settings → Estimate Templates; edit = admin / content admin / asset
   manager / labor scheduler, read-only non-admins view) and
   `show_estimates` (one per show) / `show_estimate_lines`.
@@ -2551,6 +2553,85 @@ in full. Module key `projects`, default OFF.
   `_SHOW_TABS`; tab UI = `static/js/estimates.js` (textContent only),
   phone tables in `.est-scroll` (mobile.css). `estimate.pdf` passes
   font_config.
+
+## External Rentals catalog (3.93.0) — never inventory
+- `asset_categories.is_external_rental = 1` makes its `asset_types` rented-in
+  items (vendor, `ext_rate` + `ext_rate_basis` flat|day|week, notes) — NOT
+  inventory: no units, availability, kits / members, company rate cards,
+  show_assets lines. Every inventory reader / picker filters with
+  `_inv_cat_sql(alias)` / `_inv_type_sql(alias)`; every inventory WRITE path
+  refuses `_is_external_type(db, tid, lock=True)` (FOR SHARE on the category,
+  so it serializes with the category flip's FOR UPDATE). A NEW inventory
+  query or write path must do the same. A category / type may switch sides
+  only while `_type_inventory_use()` is empty — edit route, audit Undo and DB
+  Tools (cross-check + type merge) all enforce it.
+- Consumers: `/api/external-rental-catalog` (show page External rental
+  dialog + Approvals prefill via app.js `window.ExtRentalCatalog`), estimates
+  `rental_type_id` lines (dep `external_catalog`). Prefill is a COPY.
+- `asset_types.description` = **Notes** for EVERY type (`_asset_notes`, ≤
+  4000): Asset Manager, the Add Asset browser (PMs see it — escaped), copied
+  onto estimate gear lines. Partial edit: only written when the key is sent.
+
+## External / IATSE labor (3.93.0)
+- `show_external_labor` (description, vendor, optional `work_date`, cost,
+  paperwork in file_store kind `labor_files`: PDF / Excel / ODS / CSV, real
+  mime stored). Routes `/shows/<id>/external-labor[/<xid>[/download]]` +
+  `…/read-total` (child-process extraction via `project_docs.extract_isolated`,
+  ≤ `_XL_READ_SLOTS` (2) per worker, non-blocking → 503, ≤ 25 MB; a
+  SUGGESTION only, never saved).
+- Edit / delete carry `base` (`_ext_labor_base`: updated_at to the
+  microsecond) → 409 + current row on drift; the dialog keeps typed values.
+  S3 key per upload `_ext_labor_s3_key` (content hash in the key, old object
+  deleted after commit). Work dates outside the run are refused
+  (`_ext_labor_date_refusal`; only when the date changes on edit).
+- Billing: BOTH engines append `_external_labor_lines` (`xl-<id>`, hours 0,
+  after the day subtotals; period rule `_in_invoice_period`). Final /
+  Combined Invoice only once settled (the settlement gate). Paperwork:
+  `_billed_external_labor_files` reads with the DB open, `_external_labor_pdfs`
+  converts AFTER `db.close()` (per-worker SHA cache) and returns the names it
+  couldn't attach — the invoice prints them. Readiness + no-labor alert
+  count it as labor. Hard delete; not in find_module; clone never copies.
+
+## Show budgets (estimates_module.py, 3.93.0)
+- `show_budgets` (one per show; total / labor / gear / rental / other, NULL =
+  unset; notes; source manual | estimate; rev). Routes `/shows/<id>/budget`
+  GET / PUT / DELETE + `…/from-estimate`. PUTs are per-FIELD checked
+  (`_base_check` / `base_differs`: 409 only when a field the page sent
+  changed under it); the tab queues writes one at a time and keeps a refused
+  typed value (marked unsaved). Never compare a whole-row rev for a
+  one-field edit again.
+- `lock()` seeds a budget from the estimate (`budget_from_totals`: only the
+  kinds the estimate has, Other only with other lines / contingency) when
+  none exists, refreshes one still `source='estimate'` on re-lock, never
+  touches a hand-edited one; `unlock_rollback` removes only a budget that
+  confirm seeded and nobody changed. Lock runs only while the module is on.
+  Progress = dep `current_figures` (`_estimate_current_figures`: labor via
+  the estimate engine, the settlement engine once settled; rentals via
+  `_estimate_rental_totals` = `_report_rental_totals` + billed piano lines).
+
+## Arts groups: rename / merge / delete-with-reassign (3.93.0)
+- `_arts_group_reassign(db, old, new)` is THE rewrite: advance
+  arts_group_dropdown fields + performance_company, schedule_meta mirrors,
+  `shows.performance_company`, `field_alert_state`, `asset_company_rates`
+  (target card kept on overlap; asset_types rows locked FOR UPDATE in id
+  order first), `show_assets.rate_company` — matched by `_company_key`,
+  every UPDATE conditional on the OLD value (a concurrent save wins), history
+  versions only for rows really changed, advance `updated_at` =
+  `clock_timestamp()` so open editors' polls see it. Rename, merge, delete
+  `{anyway}`/reassign and audit Undo all go through it. Rename / merge refuse
+  read-only ADMINS too (it writes show data); Undo refuses a rename that
+  would create a `_company_key` twin. `_save_company_rates` refuses a
+  company that is neither a group / option nor already on that type.
+
+## Idle tentative drafts (3.93.0) — archive, never delete
+- app_settings `stale_tentative_days` (default 365, 0 = off) +
+  `stale_tentative_email`. Last activity = `_TENTATIVE_LAST_ACTIVITY_SQL`
+  (GREATEST over the show and every child table that can change — add a new
+  show child table there). `run_stale_tentative_alerts` (daily, leader-gated)
+  bells admins once per idle spell (`shows.tentative_stale_alerted_at`).
+  `/settings/shows/tentative/archive` archives via `_SHOW_ARCHIVE_SET_SQL`
+  (stays tentative = stays private); restore is the ordinary restore;
+  `_confirm_tentative_show` 409s an archived draft. Never add a bulk delete.
 
 ## Deployment targets — ALWAYS tell the user what to redeploy
 This project ships to **two** machines (three with an AI node), and a change often only affects one.

@@ -614,6 +614,7 @@ html.mobile-view .est-table td, html.mobile-view .est-table th { white-space: no
 html.mobile-view .est-table input[type=text].est-in { min-width: 150px; }
 html.mobile-view .est-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 html.mobile-view .est-scroll > .est-table { min-width: 640px; }
+html.mobile-view #etb-rows select { min-width: 9rem; }
 html.mobile-view .est-table input.est-num { min-width: 64px; }
 html.mobile-view .est-table select { min-width: 110px; }
 html.mobile-view .est-add-row .est-f { flex: 1 1 40%; }

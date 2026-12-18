@@ -1068,7 +1068,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.92.0'
+APP_VERSION = '3.93.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -9048,7 +9048,9 @@ def show_page(show_id):
                 'is_owner': show['tentative_owner_id'] == session['user_id'],
                 'project': pn.get(show['tentative_project_id']) or '',
                 'in_project': bool(show['tentative_project_id']),
-                'can_confirm': _tentative_can_manage(db3, show),
+                'can_confirm': ((show['status'] or 'active') == 'active'
+                                and _tentative_can_manage(db3, show)),
+                'archived': (show['status'] or 'active') != 'active',
             }
         follow_info = _schedule_follow_info(db3, show)
     finally:
@@ -13692,8 +13694,11 @@ def save_stale_tentative_settings():
     if not 0 <= days <= STALE_TENTATIVE_DAYS_MAX:
         return jsonify({'success': False,
                         'error': f'Days must be between 0 and {STALE_TENTATIVE_DAYS_MAX}.'}), 400
-    email = '1' if data.get('email') in (True, 1, '1', 'true') else '0'
     db = get_db()
+    if 'email' in data:   # partial: an absent key keeps the stored choice
+        email = '1' if data.get('email') in (True, 1, '1', 'true') else '0'
+    else:
+        email = '1' if get_app_setting('stale_tentative_email', '0') == '1' else '0'
     _put_app_setting(db, 'stale_tentative_days', str(days))
     _put_app_setting(db, 'stale_tentative_email', email)
     detail = f'stale_tentative_days={days} stale_tentative_email={email}'
@@ -13796,8 +13801,10 @@ def restore_show(show_id):
     db = get_db()
     # restored_on restarts the auto-archive grace period, so a past show that
     # is brought back isn't re-archived within the minute.
+    # A restored draft starts a new idle spell: clear its idle-reminder stamp
+    # (restored_on is a date, so it can read as older than that stamp).
     db.execute("UPDATE shows SET status='active', restored_on=%s, archived_on=NULL, "
-               "is_cancelled=0 WHERE id=%s",
+               "is_cancelled=0, tentative_stale_alerted_at=NULL WHERE id=%s",
                (date.today().isoformat(), show_id))
     log_audit(db, 'SHOW_RESTORE', 'show', show_id, show_id=show_id)
     db.commit(); db.close()

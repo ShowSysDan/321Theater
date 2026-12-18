@@ -120,6 +120,11 @@
   // Refused edits not posted yet, by data-fk: every redraw puts them back
   // (a later write's or the refresh's redraw must not wipe them either).
   const UNSAVED = new Map();
+  // Leaving the page with a refused edit still unposted, or a write still
+  // out, asks first (never drops a typed value silently).
+  window.addEventListener('beforeunload', e => {
+    if (UNSAVED.size || pending > 0) { e.preventDefault(); e.returnValue = ''; }
+  });
   function reapply(fk, value) {
     const n = root.querySelector(`[data-fk="${CSS.escape(fk)}"]`);
     if (!n || value == null || n.disabled || n.readOnly) { UNSAVED.delete(fk); return false; }

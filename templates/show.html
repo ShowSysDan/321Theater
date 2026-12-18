@@ -351,6 +351,7 @@
   {% if tentative_info.can_confirm %}
   <button type="button" class="btn btn-primary btn-sm" onclick="confirmTentativeShow({{ show.id }}, this)">Confirm show</button>
   {% endif %}
+  {% if tentative_info.archived %}<span class="text-dim" style="font-size:12px">Archived — restore it before confirming.</span>{% endif %}
 </div>
 {% endif %}
 

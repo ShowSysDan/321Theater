@@ -98,7 +98,7 @@
                     onclick="archiveDraft(this, {{ t.id }})">Archive</button>
             {% else %}
             <form method="post" action="{{ url_for('restore_show', show_id=t.id) }}" style="display:inline">
-              <input type="hidden" name="next" value="{{ url_for('manage_shows', tentative='archived') }}#tentative-shows">
+              <input type="hidden" name="next" value="{{ url_for('manage_shows') }}#tentative-shows">
               <button class="btn btn-xs btn-ghost" title="Back to the active drafts (still tentative)">Restore</button>
             </form>
             {% endif %}
