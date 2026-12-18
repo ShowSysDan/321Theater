@@ -276,6 +276,9 @@
   </tbody>
 </table>
 {% endif %}
+{% if sec.xl_unattached %}
+{% for d in sec.xl_unattached %}<p class="unsettled-note"><strong>Paperwork for “{{ d }}” could not be attached</strong> to this invoice.</p>{% endfor %}
+{% endif %}
 
 {% if sec.labor_settled and not sec.assets and not sec.external_rentals and not sec.labor_lines %}
 <p class="empty-note">Nothing billed for this show yet — no assets, external costs, or labor recorded.</p>

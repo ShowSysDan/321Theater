@@ -238,6 +238,9 @@
     </tbody>
   </table>
   {% endif %}
+  {% if xl_unattached %}
+  {% for d in xl_unattached %}<p class="unsettled-note"><strong>Paperwork for “{{ d }}” could not be attached</strong> to this invoice.</p>{% endfor %}
+  {% endif %}
 
   {% elif skey == 'total_bar' %}
   <div class="grand-total">
