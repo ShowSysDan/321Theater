@@ -1404,8 +1404,9 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
       </div>
       <div style="display:flex;gap:12px;flex-wrap:wrap">
         <div class="field-group" style="flex:1;min-width:150px">
-          <label class="field-label" for="xl-date">DATE (optional)</label>
-          <input type="date" id="xl-date" class="field-input" max="9999-12-31">
+          <label class="field-label" for="xl-date">WORK DATE (optional)</label>
+          <input type="date" id="xl-date" class="field-input" max="9999-12-31" title="The day the crew worked (within the show's run), not the invoice date. Blank = the whole run.">
+          <p class="field-hint" style="font-size:11px;color:var(--text-muted);margin-top:4px">The day the crew worked — not the invoice date. Blank = the whole run.</p>
         </div>
         <div class="field-group" style="flex:1;min-width:150px">
           <label class="field-label" for="xl-cost">COST ($)</label>
@@ -1448,6 +1449,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
   const CAN_EDIT = {{ 'true' if can_edit_advance else 'false' }};
   let _items = [];
   let _editingId = null;
+  let _editingBase = '';
   let _suggested = null;
   let _readSeq = 0;
   const $ = id => document.getElementById(id);
@@ -1540,6 +1542,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
   function openModal(x) {
     if (!CAN_EDIT || !$('ext-labor-modal')) return;
     _editingId = x ? x.id : null;
+    _editingBase = x ? (x.base || '') : '';
     $('xl-modal-title').textContent = x ? 'Edit External Labor' : 'Add External Labor';
     $('xl-submit-btn').textContent = x ? 'Save' : 'Add';
     $('xl-description').value = x ? (x.description || '') : '';
@@ -1566,6 +1569,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
 
   window.closeExternalLaborModal = function() {
     _editingId = null;
+    _editingBase = '';
     resetRead();
     const m = $('ext-labor-modal');
     if (m) m.style.display = 'none';
@@ -1629,6 +1633,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
     fd.append('cost', $('xl-cost').value || '0');
     if (file) fd.append('file', file);
     if (_editingId && !file && $('xl-remove-file').checked) fd.append('remove_file', '1');
+    if (_editingId) fd.append('base', _editingBase);
     const url = _editingId
       ? `/shows/${SHOW_ID}/external-labor/${encodeURIComponent(_editingId)}`
       : `/shows/${SHOW_ID}/external-labor`;
@@ -1656,6 +1661,28 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
         window.closeExternalLaborModal();
         window.loadExternalLabor();
         if (typeof loadLaborCost === 'function') loadLaborCost();
+      } else if (xhr.status === 409) {
+        // Someone else saved this line since the dialog opened. Keep what
+        // was typed here; show their version and let the person decide.
+        let d = {};
+        try { d = JSON.parse(xhr.responseText) || {}; } catch (_) {}
+        window.loadExternalLabor();
+        const cur = d.item;
+        if (!cur) {
+          alert('This line was removed by someone else. Your changes were not saved.');
+          window.closeExternalLaborModal();
+          return;
+        }
+        _editingBase = cur.base || '';
+        $('xl-file-current').textContent = cur.has_file
+          ? `Current file: ${cur.file_name || 'file'} — choose a new one to replace it.` : 'No file attached.';
+        $('xl-remove-wrap').style.display = cur.has_file ? 'flex' : 'none';
+        if (!cur.has_file) $('xl-remove-file').checked = false;
+        alert('Someone else changed this line since you opened it. It now reads:\n\n'
+              + `${cur.description || '—'}${cur.vendor ? ' · ' + cur.vendor : ''}\n`
+              + `Work date: ${cur.work_date || 'Undated'} · Cost: ${money(cur.cost)}\n`
+              + `Paperwork: ${cur.has_file ? (cur.file_name || 'file') : 'none'}\n\n`
+              + 'Your edits are still in the dialog. Save again to replace their version, or Cancel to keep it.');
       } else {
         let err = 'Could not save the external labor line.';
         try { err = JSON.parse(xhr.responseText).error || err; } catch (_) {}
@@ -1672,7 +1699,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
     if (!CAN_EDIT) return;
     if (!confirm(`Remove "${x.description || 'this line'}" and its paperwork?`)) return;
     try {
-      const r = await fetch(`/shows/${SHOW_ID}/external-labor/${encodeURIComponent(x.id)}`, {
+      const r = await fetch(`/shows/${SHOW_ID}/external-labor/${encodeURIComponent(x.id)}?base=${encodeURIComponent(x.base || '')}`, {
         method: 'DELETE', headers: {'X-Requested-With': 'XMLHttpRequest'}});
       if (!r.ok) {
         let err = 'Could not remove it.';

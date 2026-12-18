@@ -57,7 +57,7 @@ from datetime import datetime, date, timedelta
 from urllib.parse import urlencode
 from werkzeug.exceptions import HTTPException
 from functools import wraps
-from collections import namedtuple
+from collections import namedtuple, OrderedDict
 from io import BytesIO
 
 import app_config
@@ -29662,14 +29662,15 @@ _EXT_LABOR_VENDOR_MAX = 200
 _EXT_LABOR_COST_MAX = 100_000_000
 
 
-def _ext_labor_file_check(f):
+def _ext_labor_file_check(f, max_size=None):
     """(data, file_name, mime, None) for an accepted upload, or
     (None, None, None, (response, status)). The bytes decide the type
     (project_docs.sniff — pure, never parses the file); the client's MIME
-    type is never trusted."""
+    type is never trusted. max_size defaults to the upload limit."""
     import project_docs as _pd
-    data = f.read(_get_upload_max() + 1)
-    max_size = _get_upload_max()
+    if max_size is None:
+        max_size = _get_upload_max()
+    data = f.read(max_size + 1)
     if len(data) > max_size:
         return None, None, None, (jsonify({'success': False, 'error':
             f'File too large (max {max_size // (1024 * 1024)} MB).'}), 413)
@@ -29685,6 +29686,14 @@ def _ext_labor_file_check(f):
         return None, None, None, (jsonify({'success': False, 'error':
             f'That file type is not accepted. Upload {_EXT_LABOR_TYPES_TEXT}.'}), 400)
     return data, name, mime, None
+
+
+def _ext_labor_s3_key(xid, name, data):
+    """A key unique to this upload (content hash prefix): replacing a file
+    with a same-named one never overwrites the committed object before the
+    row commits — a rollback keeps the old file, and the post-commit
+    stale-key delete removes it once the new row is in."""
+    return f'external-labor/{xid}/{hashlib.sha256(data).hexdigest()[:12]}-{name}'
 
 
 def _ext_labor_fields():
@@ -29716,14 +29725,43 @@ def _ext_labor_fields():
             'cost': round(cost, 2)}, None
 
 
+def _ext_labor_date_refusal(db, show_id, work_date):
+    """A 400 response when work_date falls outside the show's run (first to
+    last day of _show_span_dates), else None. The date is the day the crew
+    WORKED: partial invoices and the weekly week-share bill a dated line by
+    it, so a vendor's invoice date after load-out would drop the line from
+    every partial invoice. A show with no dates accepts any date."""
+    if work_date is None:
+        return None
+    show = db.execute('SELECT id, load_in_date, load_out_date, show_date FROM shows '
+                      'WHERE id=%s', (show_id,)).fetchone()
+    span = [d for d in (_as_date(x) for x in (_show_span_dates(db, show) if show else []))
+            if d is not None]
+    if not span or min(span) <= work_date <= max(span):
+        return None
+    return jsonify({'success': False, 'error':
+        f'The work date must fall within the show\'s run ({min(span).isoformat()} to '
+        f'{max(span).isoformat()}) — the day the crew worked, not the invoice date. '
+        'Leave it blank if the bill covers the whole run.'}), 400
+
+
 _EXT_LABOR_LIST_COLS = ("id, show_id, description, vendor, work_date, cost, file_name, "
                         "mime_type, sort_order, created_at::timestamptz AS created_at, "
                         "updated_at::timestamptz AS updated_at, "
                         "(file_data IS NOT NULL OR s3_key IS NOT NULL) AS has_file")
 
 
+def _ext_labor_base(v):
+    """The row's version token: updated_at to the microsecond (_ts_out
+    rounds to seconds, which two quick saves can share). Sent back as
+    `base` by edit / delete; a mismatch is a 409."""
+    v = _as_dt(v) if not isinstance(v, datetime) else v
+    return v.isoformat() if isinstance(v, datetime) else ''
+
+
 def _ext_labor_out(r):
     d = dict(r)
+    d['base'] = _ext_labor_base(d.get('updated_at'))
     dv = _as_date(d.get('work_date'))
     d['work_date'] = dv.isoformat() if dv else ''
     d['cost'] = round(float(d.get('cost') or 0), 2)
@@ -29773,6 +29811,10 @@ def external_labor_add(show_id):
     if not db.execute('SELECT 1 FROM shows WHERE id=%s', (show_id,)).fetchone():
         db.close()
         return jsonify({'success': False, 'error': 'Show not found.'}), 404
+    refusal = _ext_labor_date_refusal(db, show_id, vals['work_date'])
+    if refusal:
+        db.close()
+        return refusal
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) AS m FROM show_external_labor '
                            'WHERE show_id=%s', (show_id,)).fetchone()['m']
     xid = db.execute("""
@@ -29783,7 +29825,7 @@ def external_labor_add(show_id):
           max_order + 1, session['user_id'])).fetchone()['id']
     if data is not None:
         _store_file_bytes(db, 'show_external_labor', xid, data, mime,
-                          f'external-labor/{xid}/{name}',
+                          _ext_labor_s3_key(xid, name, data),
                           extra_set={'file_name': name, 'mime_type': mime},
                           log_ctx=f' show_id={show_id}')
     log_audit(db, 'EXTERNAL_LABOR_ADD', 'show_external_labor', xid, show_id=show_id,
@@ -29809,13 +29851,27 @@ def external_labor_update(show_id, xid):
         if err:
             return err
     remove_file = (request.form.get('remove_file') or '') in ('1', 'true', 'on')
+    base = (request.form.get('base') or '').strip()
     db = get_db()
-    row = db.execute('SELECT id, s3_key, (file_data IS NOT NULL OR s3_key IS NOT NULL) AS has_file '
+    row = db.execute('SELECT id, s3_key, work_date, updated_at::timestamptz AS updated_at, '
+                     '(file_data IS NOT NULL OR s3_key IS NOT NULL) AS has_file '
                      'FROM show_external_labor WHERE id=%s AND show_id=%s FOR UPDATE',
                      (xid, show_id)).fetchone()
     if not row:
         db.close()
         return jsonify({'success': False, 'error': 'Not found.'}), 404
+    # The page saves only the version it opened (multi-user rule): someone
+    # else's newer edit is never silently overwritten.
+    if base != _ext_labor_base(row['updated_at']):
+        current = _ext_labor_row(db, show_id, xid)
+        db.close()
+        return jsonify({'success': False, 'conflict': True, 'item': current,
+                        'error': 'Someone else changed this line since you opened it.'}), 409
+    if vals['work_date'] != _as_date(row['work_date']):
+        refusal = _ext_labor_date_refusal(db, show_id, vals['work_date'])
+        if refusal:
+            db.close()
+            return refusal
     db.execute('UPDATE show_external_labor SET description=%s, vendor=%s, work_date=%s, '
                'cost=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s',
                (vals['description'], vals['vendor'], vals['work_date'], vals['cost'], xid))
@@ -29826,7 +29882,7 @@ def external_labor_update(show_id, xid):
     file_change = ''
     if data is not None:
         stored = _store_file_bytes(db, 'show_external_labor', xid, data, mime,
-                                   f'external-labor/{xid}/{name}',
+                                   _ext_labor_s3_key(xid, name, data),
                                    extra_set={'file_name': name, 'mime_type': mime},
                                    log_ctx=f' show_id={show_id}')
         if old_key and old_key != stored:
@@ -29857,12 +29913,21 @@ def external_labor_update(show_id, xid):
 @app.route('/shows/<int:show_id>/external-labor/<int:xid>', methods=['DELETE'])
 @show_advance_editor_required
 def external_labor_delete(show_id, xid):
+    base = (request.args.get('base') or '').strip()
     db = get_db()
-    row = db.execute('DELETE FROM show_external_labor WHERE id=%s AND show_id=%s '
-                     'RETURNING s3_key, description', (xid, show_id)).fetchone()
-    if not row:
+    cur = db.execute('SELECT updated_at::timestamptz AS updated_at FROM show_external_labor '
+                     'WHERE id=%s AND show_id=%s FOR UPDATE', (xid, show_id)).fetchone()
+    if not cur:
         db.close()
         return jsonify({'success': False, 'error': 'Not found.'}), 404
+    if base != _ext_labor_base(cur['updated_at']):
+        current = _ext_labor_row(db, show_id, xid)
+        db.close()
+        return jsonify({'success': False, 'conflict': True, 'item': current,
+                        'error': 'Someone else changed this line since you loaded it — '
+                                 'check it and remove it again if you still mean to.'}), 409
+    row = db.execute('DELETE FROM show_external_labor WHERE id=%s AND show_id=%s '
+                     'RETURNING s3_key, description', (xid, show_id)).fetchone()
     log_audit(db, 'EXTERNAL_LABOR_DELETE', 'show_external_labor', xid, show_id=show_id,
               detail=row['description'])
     db.commit()
@@ -29973,6 +30038,9 @@ def _ext_labor_find_total(text):
     return None, None
 
 
+_XL_READ_SLOTS = threading.BoundedSemaphore(2)
+
+
 @app.route('/shows/<int:show_id>/external-labor/read-total', methods=['POST'])
 @show_advance_editor_required
 def external_labor_read_total(show_id):
@@ -29984,10 +30052,19 @@ def external_labor_read_total(show_id):
     f = request.files.get('file')
     if not f or not f.filename:
         return jsonify({'success': False, 'error': 'No file provided.'}), 400
-    data, name, mime, err = _ext_labor_file_check(f)
+    # A suggestion only: capped like AI Extract, and at most
+    # _XL_READ_SLOTS reads per worker at once — a busy worker answers 503 at
+    # once rather than parking more request threads on the child process.
+    data, name, mime, err = _ext_labor_file_check(f, _AI_EXTRACT_MAX_BYTES)
     if err:
         return err
-    text, _info, ok = _pd.extract_isolated(data, name, mime, env=app_config.child_env())
+    if not _XL_READ_SLOTS.acquire(blocking=False):
+        return jsonify({'success': False,
+                        'error': 'Busy reading another file — try again shortly.'}), 503
+    try:
+        text, _info, ok = _pd.extract_isolated(data, name, mime, env=app_config.child_env())
+    finally:
+        _XL_READ_SLOTS.release()
     if not ok:
         syslog_logger.warning(f"EXTERNAL_LABOR_READ_FAILED show_id={show_id} by={session.get('username')}")
         return jsonify({'success': True, 'suggested_total': None,
@@ -31553,17 +31630,18 @@ def _billed_rental_pdfs(db, show_id, period):
             if period is None or period.undated else [])
 
 
-def _billed_external_labor_pdfs(db, show_id, period):
-    """PDF byte-strings of the paperwork on the show's external / IATSE
-    labor lines (show_external_labor, 3.92.0), to append to an invoice whose
-    labor section bills them. Same period rule as the lines themselves
-    (_external_labor_lines): dated rows by work date, undated ones only when
-    period.undated, no period = all. A PDF is appended as-is; an Excel / ODS
-    sheet goes through _libreoffice_convert_to_pdf (the one LibreOffice path)
-    and is skipped with a log line when that fails; CSV is never appended
-    (the cost line on the invoice already carries it)."""
+def _billed_external_labor_files(db, show_id, period):
+    """The stored paperwork of the show's external / IATSE labor lines
+    (show_external_labor, 3.92.0) that an invoice whose labor section bills
+    them appends: [{id, description, file_name, mime, data}]. Same period
+    rule as the lines themselves (_external_labor_lines): dated rows by work
+    date, undated ones only when period.undated, no period = all. CSV is
+    never appended (the cost line on the invoice already carries it).
+    Reads bytes only; the caller releases the DB connection and THEN calls
+    _external_labor_pdfs() — LibreOffice never runs with a connection
+    checked out."""
     rows = db.execute(
-        "SELECT id, s3_key, file_name, mime_type, work_date, "
+        "SELECT id, description, s3_key, file_name, mime_type, work_date, "
         f"{file_store.in_db_col('labor_files')} "
         "FROM show_external_labor WHERE show_id=%s "
         "AND (file_data IS NOT NULL OR s3_key IS NOT NULL) "
@@ -31575,24 +31653,69 @@ def _billed_external_labor_pdfs(db, show_id, period):
         mime = (row['mime_type'] or '').lower()
         if mime != 'application/pdf' and mime not in _EXT_LABOR_SHEET_MIMES:
             continue    # CSV (or anything else): nothing to append
+        item = {'id': row['id'], 'description': row['description'] or '',
+                'file_name': row['file_name'] or f'labor-{row["id"]}',
+                'mime': mime, 'data': None}
         try:
-            data = file_store.read_bytes('labor_files', row)
+            item['data'] = file_store.read_bytes('labor_files', row)
         except file_store.FileUnavailable as e:
             app.logger.error(f'PDF merge: download failed for external_labor id={row["id"]}: {e}')
-            continue
         except file_store.FileMissing:
             app.logger.warning(f'PDF merge: external_labor id={row["id"]} has no stored file')
-            continue
-        if mime != 'application/pdf':
-            data = _libreoffice_convert_to_pdf(data, row['file_name'] or f'labor-{row["id"]}')
+        out.append(item)
+    return out
+
+
+# Converted Excel / ODS labor paperwork, per worker, keyed by the SHA-256 of
+# the uploaded bytes, so re-downloading an invoice does not re-run
+# LibreOffice. Only successful conversions are kept; bounded by count + size.
+_XL_PDF_CACHE = OrderedDict()
+_XL_PDF_CACHE_LOCK = threading.Lock()
+_XL_PDF_CACHE_MAX = 16
+_XL_PDF_CACHE_BYTES = 64 * 1024 * 1024
+
+
+def _external_labor_sheet_pdf(data, file_name):
+    key = hashlib.sha256(data).hexdigest()
+    with _XL_PDF_CACHE_LOCK:
+        hit = _XL_PDF_CACHE.get(key)
+        if hit is not None:
+            _XL_PDF_CACHE.move_to_end(key)
+            return hit
+    pdf = _libreoffice_convert_to_pdf(data, file_name)
+    if pdf:
+        with _XL_PDF_CACHE_LOCK:
+            _XL_PDF_CACHE[key] = pdf
+            while (len(_XL_PDF_CACHE) > _XL_PDF_CACHE_MAX
+                   or sum(len(v) for v in _XL_PDF_CACHE.values()) > _XL_PDF_CACHE_BYTES):
+                _XL_PDF_CACHE.popitem(last=False)
+                if not _XL_PDF_CACHE:
+                    break
+    return pdf
+
+
+def _external_labor_pdfs(files, show_id):
+    """(pdf byte-strings, descriptions left off) for
+    _billed_external_labor_files() output. Call with NO DB connection
+    checked out. A PDF is appended as-is; an Excel / ODS sheet goes through
+    _libreoffice_convert_to_pdf (the one LibreOffice path, cached by
+    content). A file that cannot be read or converted is NAMED in the
+    second list so the invoice can say its paperwork is missing."""
+    pdfs, missing = [], []
+    for item in files or []:
+        data = item.get('data')
+        if data and item['mime'] != 'application/pdf':
+            data = _external_labor_sheet_pdf(data, item['file_name'])
             if not data:
-                app.logger.warning(f'PDF merge: external_labor id={row["id"]} sheet could not '
+                app.logger.warning(f'PDF merge: external_labor id={item["id"]} sheet could not '
                                    'be converted to PDF; left off the invoice')
                 syslog_logger.warning(f"EXTERNAL_LABOR_CONVERT_FAILED show_id={show_id} "
-                                      f"xl_id={row['id']}")
-                continue
-        out.append(data)
-    return out
+                                      f"xl_id={item['id']}")
+        if data:
+            pdfs.append(data)
+        else:
+            missing.append(item['description'] or 'External labor')
+    return pdfs, missing
 
 
 @app.route('/shows/<int:show_id>/assets/invoice.pdf')
@@ -31720,11 +31843,12 @@ def show_pre_show_estimate(show_id):
         labor_lines, labor_total = _calc_labor_cost_for_show(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
         er_pdfs = _billed_rental_pdfs(db, show_id, period)
-        xl_pdfs = _billed_external_labor_pdfs(db, show_id, period)
+        xl_files = _billed_external_labor_files(db, show_id, period)
         logo_data = _get_logo_for_venue(db, show['venue'] if show else '')
         pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
     finally:
         db.close()
+    xl_pdfs, xl_unattached = _external_labor_pdfs(xl_files, show_id)
 
     assets_total = assets_subtotal + external_subtotal
     grand_total = assets_total + labor_total
@@ -31744,6 +31868,7 @@ def show_pre_show_estimate(show_id):
         performance_company=performance_company,
         generated_date=date.today().isoformat(),
         logo_data=logo_data,
+        xl_unattached=xl_unattached,
         **_invoice_period_ctx(period),
     )
     pdf_bytes, err = _render_invoice_pdf(html_str, 'pre-show-estimate')
@@ -31793,15 +31918,16 @@ def show_post_invoice(show_id):
         if labor_settled:
             labor_lines, labor_total = _calc_post_show_labor_cost(db, show_id, period)
             # External labor paperwork bills with the labor: settled only.
-            xl_pdfs = _billed_external_labor_pdfs(db, show_id, period)
+            xl_files = _billed_external_labor_files(db, show_id, period)
         else:
             labor_lines, labor_total = [], 0.0
-            xl_pdfs = []
+            xl_files = []
         er_pdfs = _billed_rental_pdfs(db, show_id, period)
         logo_data = _get_logo_for_venue(db, show['venue'] if show else '')
         pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
     finally:
         db.close()
+    xl_pdfs, xl_unattached = _external_labor_pdfs(xl_files, show_id)
 
     grand_total = assets_subtotal + external_subtotal + labor_total
 
@@ -31821,6 +31947,7 @@ def show_post_invoice(show_id):
         layout=pdf_layouts.PdfLayout('post_show_invoice', get_app_setting),
         generated_date=date.today().isoformat(),
         logo_data=logo_data,
+        xl_unattached=xl_unattached,
         **_invoice_period_ctx(period),
     )
 
@@ -32005,13 +32132,15 @@ def combined_invoice_pdf():
             pdfs = (_fetch_external_rental_pdfs(db, sec['show']['id'])
                     if sec['bill_undated'] else [])
             if pdfs:
-                attachment_groups.append((f'3rd-party rental attachment — {name}', pdfs))
+                attachment_groups.append((f'3rd-party rental attachment — {name}', None, pdfs))
             # External / IATSE labor paperwork bills with the show's labor:
             # settled shows only, same period rule as its lines.
-            pdfs = (_billed_external_labor_pdfs(db, sec['show']['id'], sec['period'])
-                    if sec['labor_settled'] else [])
-            if pdfs:
-                attachment_groups.append((f'External labor paperwork — {name}', pdfs))
+            # The files are read here; converting waits until the DB
+            # connection is released (below).
+            files = (_billed_external_labor_files(db, sec['show']['id'], sec['period'])
+                     if sec['labor_settled'] else [])
+            if files:
+                attachment_groups.append((f'External labor paperwork — {name}', sec, files))
         # Venue colors apply only when every billed show shares one venue — a
         # mixed-venue combined invoice keeps the default theme.
         _venues = {(sec['show'].get('venue') or '').strip() for sec in sections}
@@ -32019,6 +32148,15 @@ def combined_invoice_pdf():
                       if len(_venues) == 1 and next(iter(_venues)) else None)
     finally:
         db.close()
+
+    # External labor sheets are converted with no connection checked out;
+    # paperwork that could not be attached is named on the show's section.
+    for i, (watermark, xl_sec, payload) in enumerate(attachment_groups):
+        if xl_sec is None:
+            continue
+        pdfs, missing = _external_labor_pdfs(payload, xl_sec['show']['id'])
+        xl_sec['xl_unattached'] = missing
+        attachment_groups[i] = (watermark, None, pdfs)
 
     combined_assets = round(sum(sec['assets_subtotal'] for sec in sections), 2)
     combined_external = round(sum(sec['external_subtotal'] for sec in sections), 2)
@@ -32057,8 +32195,9 @@ def combined_invoice_pdf():
     if err:
         return err
 
-    for watermark, pdfs in attachment_groups:
-        pdf_bytes = _merge_pdfs(pdf_bytes, pdfs, extras_watermark=watermark)
+    for watermark, _sec, pdfs in attachment_groups:
+        if pdfs:
+            pdf_bytes = _merge_pdfs(pdf_bytes, pdfs, extras_watermark=watermark)
 
     base = secure_filename(companies[0]) if len(companies) == 1 else ''
     if period_req is not None:
