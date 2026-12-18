@@ -516,6 +516,9 @@
     // Status untouched → let the server move an open request to Scheduled
     // when a tuning date is set.
     if (payload.status === document.getElementById('pt-status').dataset.orig) delete payload.status;
+    // A status change carries the status this dialog opened with: the server
+    // refuses (409) when the tuning moved on meanwhile (e.g. auto-completed).
+    else payload.base_status = document.getElementById('pt-status').dataset.orig;
     const cur = _rows.find(x => x.id == id);
     if (payload.status === 'cancelled' && cur && cur.paperwork_filename
         && !confirm('Cancelling also removes its charge and paperwork from the show. Continue?')) return;
@@ -588,7 +591,7 @@
     if (RO) return;
     const t = _rows.find(x => x.id === id);
     if (!confirm('Cancel this tuning? Its schedule row, charge' + (t && t.paperwork_filename ? ' and paperwork' : '') + ' are removed from the show.')) return;
-    if (await put(id, {status: 'cancelled'})) load();
+    if (await put(id, {status: 'cancelled', base_status: t ? t.status : ''})) load();
   };
   window.ptDeclineCancel = async function(id) {
     if (RO || !confirm("Decline the cancellation request? The tuning stays on and the requester is emailed.")) return;
