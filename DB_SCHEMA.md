@@ -605,7 +605,7 @@ Arts groups / performing companies list (Settings), feeding the arts_group_dropd
 | Column | Type | Notes |
 |---|---|---|
 | `id` | SERIAL PK | Group id. |
-| `name` | TEXT, NOT NULL | Unique group name. |
+| `name` | TEXT, NOT NULL | Unique group name (case-sensitive UNIQUE; a rename to a name equal to another group's under `_company_key` is refused — Merge instead). Referenced everywhere by NAME, so a rename / merge rewrites every live use via `_arts_group_reassign()`: arts_group_dropdown + `performance_company` advance values, mirroring schedule_meta values, `shows.performance_company`, field_alert_state values, `asset_company_rates.company`, `show_assets.rate_company`. History, exports, audit and saved-report filters keep the old name. |
 | `sort_order` | INTEGER, default `0` | Display order. |
 | `primary_contact_name` | TEXT, default `''` | Primary contact's name. |
 | `primary_contact_email` | TEXT, default `''` | Primary contact's e-mail. |
