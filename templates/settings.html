@@ -574,12 +574,20 @@
   {% if readonly_view %}
   <p class="rv-note"><span class="rv-badge">VIEW ONLY</span>Your account is read-only: you can look up arts groups and their contacts, but not change them.</p>
   {% endif %}
+  {# A rename / merge rewrites show data on every show using the name, which
+     refuses a read-only ADMIN too (the routes check session.is_readonly):
+     no Merge…, no Find duplicates, the name is fixed in Edit. #}
+  {% set ag_no_rename = session.get('is_readonly') and not readonly_view %}
+  {% if ag_no_rename %}
+  <p class="rv-note"><span class="rv-badge">READ-ONLY</span>Your account is read-only: you can add groups and edit contacts, but not rename or merge groups (that changes every show using the name).</p>
+  {% endif %}
+  <script>window.AG_NO_RENAME = {{ 'true' if session.get('is_readonly') else 'false' }};</script>
   <div class="form-section">
     <div class="form-section-header">
       <span class="section-icon">◈</span> ARTS GROUPS
       <span class="section-count ml-auto text-dim" id="arts-groups-count">{{ (arts_groups if arts_groups is defined else [])|length }} groups</span>
       {% if not readonly_view %}
-      <button class="btn btn-sm btn-ghost" onclick="openArtsGroupDuplicates()" style="margin-left:12px">Find duplicates</button>
+      {% if not ag_no_rename %}<button class="btn btn-sm btn-ghost" onclick="openArtsGroupDuplicates()" style="margin-left:12px">Find duplicates</button>{% endif %}
       <button class="btn btn-sm btn-primary" onclick="openArtsGroupAdd()" style="margin-left:8px">+ Add Group</button>
       {% endif %}
     </div>
@@ -611,7 +619,7 @@
                 <button class="btn btn-xs btn-ghost" onclick="openArtsGroupEdit({{ g.id }})">View</button>
                 {% else %}
                 <button class="btn btn-xs btn-ghost" onclick="openArtsGroupEdit({{ g.id }})">Edit</button>
-                <button class="btn btn-xs btn-ghost" onclick="openArtsGroupMerge({{ g.id }}, 'merge')" title="Combine this group into another one">Merge…</button>
+                {% if not ag_no_rename %}<button class="btn btn-xs btn-ghost" onclick="openArtsGroupMerge({{ g.id }}, 'merge')" title="Combine this group into another one">Merge…</button>{% endif %}
                 <button class="btn btn-xs btn-danger-ghost" onclick="deleteArtsGroup({{ g.id }}, this)" title="Delete">×</button>
                 {% endif %}
               </div>
@@ -3525,6 +3533,7 @@ function openArtsGroupAdd() {
   document.getElementById('ag-modal-title').textContent = 'Add Arts Group';
   document.getElementById('ag-modal-gid').value = '';
   document.getElementById('ag-modal-name').value = '';
+  document.getElementById('ag-modal-name').readOnly = false;
   document.getElementById('ag-modal-pc-name').value = '';
   document.getElementById('ag-modal-pc-email').value = '';
   document.getElementById('ag-modal-pc-phone').value = '';
@@ -3550,6 +3559,8 @@ async function openArtsGroupEdit(gid) {
   if (saveBtn) saveBtn.textContent = 'Save Changes';
   const modal = document.getElementById('arts-group-modal');
   if (ro) modal.querySelectorAll('input, textarea').forEach(i => { i.readOnly = true; i.placeholder = ''; });
+  // Read-only admin: everything but the name (a rename rewrites show data).
+  if (window.AG_NO_RENAME === true) document.getElementById('ag-modal-name').readOnly = true;
   modal.style.display = '';
   const resp = await fetch(`/settings/arts-groups/${gid}`);
   const d = await resp.json();
@@ -3562,7 +3573,7 @@ async function openArtsGroupEdit(gid) {
   document.getElementById('ag-modal-notes').value = g.notes || '';
   _agExtraContacts = d.contacts.map(c => ({...c}));
   _agRenderExtraContacts();
-  if (!ro) setTimeout(() => document.getElementById('ag-modal-name').focus(), 50);
+  if (!ro && window.AG_NO_RENAME !== true) setTimeout(() => document.getElementById('ag-modal-name').focus(), 50);
 }
 
 function closeArtsGroupModal() {
@@ -3775,8 +3786,11 @@ async function openArtsGroupMerge(gid, mode, usageResp, presetInto) {
   const fg = _agEl('div', null, 'display:flex;flex-direction:column;gap:4px;margin-top:4px');
   fg.className = 'field-group';
   fg.append(lab, sel);
-  body.appendChild(fg);
-  body.appendChild(_agEl('div',
+  // Read-only admin: moving the uses rewrites show data (refused server-side).
+  const noMove = window.AG_NO_RENAME === true;
+  if (noMove) body.appendChild(_agEl('div', 'Your account is read-only: its uses can\'t be moved to another group.', 'font-size:12px;color:var(--text-dim)'));
+  else body.appendChild(fg);
+  if (!noMove) body.appendChild(_agEl('div',
     'Every show, schedule header and rate card using this name switches to the picked group. ' +
     'Contacts move across (duplicates skipped), blank primary-contact fields are filled and notes ' +
     'are appended; then this group is deleted. If both groups have a rate for the same item in ' +
@@ -3819,7 +3833,7 @@ async function openArtsGroupMerge(gid, mode, usageResp, presetInto) {
     };
     foot.append(anyway);
   }
-  foot.append(go);
+  if (!noMove) foot.append(go);
 }
 
 function _agShowResult(title, d) {

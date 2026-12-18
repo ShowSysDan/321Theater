@@ -15769,11 +15769,22 @@ def audit_undo(log_id):
                 cols = [c for c in cols if c != 'retired_at']
             if not cols:
                 return _refuse(400, 'No matching columns to restore')
+            ag_rename = (table == 'arts_groups' and before.get('name')
+                         and before.get('name') != before_undo.get('name'))
+            if ag_rename:
+                # Same rules as the rename route: it rewrites show data
+                # (read-only admins refused), and never leaves two groups
+                # whose names compare equal (that is a Merge).
+                if session.get('is_readonly'):
+                    return _refuse(403, 'Read-only access.')
+                twin = _arts_group_same_key(db, before['name'], entity_id)
+                if twin:
+                    return _refuse(409, f"Can't undo: \"{twin['name']}\" already exists — "
+                                        f"use Merge into… in Settings → Arts Groups.")
             set_clause = ', '.join(f'"{c}" = %s' for c in cols)
             values = [before[c] for c in cols] + [entity_id]
             db.execute(f'UPDATE {table} SET {set_clause} WHERE id = %s', values)
-            if (table == 'arts_groups' and before.get('name')
-                    and before.get('name') != before_undo.get('name')):
+            if ag_rename:
                 # Undoing a rename renames every use back, like the rename did.
                 _arts_group_reassign(db, before_undo['name'], before['name'],
                                      note=f"Arts group rename undone: {before_undo['name']} → {before['name']}")
@@ -19315,17 +19326,24 @@ def _arts_group_reassign(db, old_name, new_name, note=None):
         return out
     adv_keys = _arts_group_adv_keys(db)
 
+    # Every rewrite below is conditional on the stored value still being
+    # the one read (the reads are unlocked): a value someone saved in the
+    # meantime — another company picked, a Re-price — is left alone.
+
     # 1. Advance values.
     changed = [r for r in _arts_group_matches(db, old_key, adv_keys)
                if r['field_value'] != new_name]
+    done = []
     if changed:
-        db.execute("""
-            UPDATE advance_data ad SET field_value = %s, updated_at = CURRENT_TIMESTAMP
-              FROM unnest(%s::int[], %s::text[]) AS t(sid, k)
-             WHERE ad.show_id = t.sid AND ad.field_key = t.k
-        """, (new_name, [r['show_id'] for r in changed], [r['field_key'] for r in changed]))
-    out['advance_values'] = len(changed)
-    show_ids = sorted({r['show_id'] for r in changed})
+        done = db.execute("""
+            UPDATE advance_data ad SET field_value = %s, updated_at = clock_timestamp()
+              FROM unnest(%s::int[], %s::text[], %s::text[]) AS t(sid, k, old)
+             WHERE ad.show_id = t.sid AND ad.field_key = t.k AND ad.field_value = t.old
+            RETURNING ad.show_id, ad.field_key
+        """, (new_name, [r['show_id'] for r in changed], [r['field_key'] for r in changed],
+              [r['field_value'] for r in changed])).fetchall()
+    out['advance_values'] = len(done)
+    show_ids = sorted({r['show_id'] for r in done})
 
     # 2. Schedule header fallback values of fields mirroring those keys.
     mirror_keys = _arts_group_mirror_keys(db, adv_keys)
@@ -19335,17 +19353,25 @@ def _arts_group_reassign(db, old_name, new_name, note=None):
             "AND COALESCE(field_value, '') <> ''", (mirror_keys,)).fetchall()
             if _company_key(r['field_value']) == old_key and r['field_value'] != new_name]
         if sm:
-            db.execute('UPDATE schedule_meta SET field_value=%s WHERE id = ANY(%s)',
-                       (new_name, [r['id'] for r in sm]))
+            sm = db.execute(
+                'UPDATE schedule_meta m SET field_value=%s '
+                'FROM unnest(%s::int[], %s::text[]) AS t(id, old) '
+                'WHERE m.id = t.id AND m.field_value = t.old RETURNING m.id',
+                (new_name, [r['id'] for r in sm], [r['field_value'] for r in sm])).fetchall()
         out['schedule_values'] = len(sm)
 
     # 3. Legacy shows column.
-    legacy = [r['id'] for r in db.execute(
+    legacy = [r for r in db.execute(
         "SELECT id, performance_company FROM shows WHERE COALESCE(performance_company, '') <> ''"
     ).fetchall() if _company_key(r['performance_company']) == old_key
         and r['performance_company'] != new_name]
     if legacy:
-        db.execute('UPDATE shows SET performance_company=%s WHERE id = ANY(%s)', (new_name, legacy))
+        legacy = [r['id'] for r in db.execute(
+            'UPDATE shows s SET performance_company=%s '
+            'FROM unnest(%s::int[], %s::text[]) AS t(id, old) '
+            'WHERE s.id = t.id AND s.performance_company = t.old RETURNING s.id',
+            (new_name, [r['id'] for r in legacy],
+             [r['performance_company'] for r in legacy])).fetchall()]
     out['legacy_show_column'] = len(legacy)
 
     # 4. Field-alert state: keep pending / last-alerted values in the new
@@ -19356,7 +19382,7 @@ def _arts_group_reassign(db, old_name, new_name, note=None):
     for r in db.execute(
             'SELECT id, last_alerted_value, pending_value, pending_prev_value '
             'FROM field_alert_state WHERE field_key = ANY(%s)', (adv_keys,)).fetchall():
-        sets, vals = [], []
+        sets, vals, conds = [], [], []
         for col, hcol in (('last_alerted_value', 'last_alerted_hash'),
                           ('pending_value', 'pending_hash'),
                           ('pending_prev_value', None)):
@@ -19364,20 +19390,32 @@ def _arts_group_reassign(db, old_name, new_name, note=None):
             if v and _company_key(v) == old_key and v.strip() != new_name:
                 sets.append(f'{col}=%s')
                 vals.append(new_name)
+                conds.append(f'{col}=%s')
                 if hcol:
                     sets.append(f'{hcol}=%s')
                     vals.append(new_hash)
         if sets:
-            db.execute(f'UPDATE field_alert_state SET {", ".join(sets)} WHERE id=%s',
-                       vals + [r['id']])
-            n_alert += 1
+            # Only while every rewritten column still holds what was read.
+            n_alert += db.execute(
+                f'UPDATE field_alert_state SET {", ".join(sets)} WHERE id=%s AND '
+                + ' AND '.join(conds),
+                vals + [r['id']] + [r[c.split('=')[0]] for c in conds]).rowcount
     if n_alert:
         db.execute(f'UPDATE field_alert_state SET {_FIELD_ALERT_CLEAR_PENDING} '
                    'WHERE field_key = ANY(%s) AND pending_hash IS NOT NULL '
                    'AND pending_hash = last_alerted_hash', (adv_keys,))
     out['alert_states'] = n_alert
 
-    # 5. Company rate cards.
+    # 5. Company rate cards. Lock the asset types holding cards of either
+    # name first (id order, as asset_type_edit locks its type before
+    # _save_company_rates replaces the cards), so a concurrent type save
+    # either lands before this read or waits and then sees the new name.
+    tids = sorted({r['asset_type_id'] for r in db.execute(
+        'SELECT asset_type_id, company FROM asset_company_rates').fetchall()
+        if _company_key(r['company']) in (old_key, new_key)})
+    if tids:
+        db.execute('SELECT id FROM asset_types WHERE id = ANY(%s) ORDER BY id FOR UPDATE',
+                   (tids,)).fetchall()
     cards = db.execute(
         'SELECT cr.id, cr.asset_type_id, cr.company, cr.start_month, cr.end_month, '
         'at.name AS type_name FROM asset_company_rates cr '
@@ -19402,26 +19440,46 @@ def _arts_group_reassign(db, old_name, new_name, note=None):
                     'period': _rate_period_label(_as_date(c['start_month']),
                                                  _as_date(c['end_month']))
                     if (c['start_month'] or c['end_month']) else 'any time'})
+    old_co = {c['id']: c['company'] for c in src}
     if move:
-        db.execute('UPDATE asset_company_rates SET company=%s, updated_by=%s, '
-                   'updated_at=CURRENT_TIMESTAMP WHERE id = ANY(%s)',
-                   (new_name, session.get('user_id') if has_request_context() else None, move))
+        move = db.execute(
+            'UPDATE asset_company_rates cr SET company=%s, updated_by=%s, '
+            'updated_at=CURRENT_TIMESTAMP FROM unnest(%s::int[], %s::text[]) AS t(id, old) '
+            'WHERE cr.id = t.id AND cr.company = t.old RETURNING cr.id',
+            (new_name, session.get('user_id') if has_request_context() else None,
+             move, [old_co[i] for i in move])).fetchall()
     if drop:
-        db.execute('DELETE FROM asset_company_rates WHERE id = ANY(%s)', (drop,))
+        db.execute('DELETE FROM asset_company_rates cr USING unnest(%s::int[], %s::text[]) '
+                   'AS t(id, old) WHERE cr.id = t.id AND cr.company = t.old',
+                   (drop, [old_co[i] for i in drop]))
     out['rate_cards_moved'] = len(move)
 
     # 6. The card each line was priced from.
-    lines = [r['id'] for r in db.execute(
+    lines = [r for r in db.execute(
         'SELECT id, rate_company FROM show_assets WHERE rate_company IS NOT NULL').fetchall()
         if _company_key(r['rate_company']) == old_key and r['rate_company'] != new_name]
     if lines:
-        db.execute('UPDATE show_assets SET rate_company=%s WHERE id = ANY(%s)', (new_name, lines))
+        lines = db.execute(
+            'UPDATE show_assets sa SET rate_company=%s '
+            'FROM unnest(%s::int[], %s::text[]) AS t(id, old) '
+            'WHERE sa.id = t.id AND sa.rate_company = t.old RETURNING sa.id',
+            (new_name, [r['id'] for r in lines], [r['rate_company'] for r in lines])).fetchall()
     out['priced_lines'] = len(lines)
 
     # History: one advance version per changed show, built from the DB.
     for sid in show_ids:
         _snapshot_form_history(db, sid, 'advance', _current_form_state(db, sid, 'advance'),
                                note=note or f'Arts group renamed to {new_name}')
+    if done:
+        # Re-stamp the rewritten values now, at the end: the snapshots above
+        # can take a while, and an open editor whose /sync/advance cursor
+        # moved past the first stamp (someone else saved meanwhile) would
+        # never receive the new name.
+        db.execute("""
+            UPDATE advance_data ad SET updated_at = clock_timestamp()
+              FROM unnest(%s::int[], %s::text[]) AS t(sid, k)
+             WHERE ad.show_id = t.sid AND ad.field_key = t.k AND ad.field_value = %s
+        """, ([r['show_id'] for r in done], [r['field_key'] for r in done], new_name))
     out['shows'] = len(set(show_ids) | set(legacy))
     return out
 
@@ -19543,6 +19601,11 @@ def arts_groups_edit(gid):
             return jsonify({'success': False, 'error': 'Not found.'}), 404
         old_name = cur_row['name']
         renamed = name != old_name
+        if renamed and session.get('is_readonly'):
+            # A rename rewrites show data on every show using the name
+            # (_arts_group_reassign): a write of SHOW DATA refuses a read-only
+            # admin too (contact / notes edits stay on _readonly_guard).
+            return jsonify({'success': False, 'error': 'Read-only access.'}), 403
         if renamed:
             twin = _arts_group_same_key(db, name, gid)
             if twin:
@@ -19655,6 +19718,9 @@ def arts_groups_merge(gid):
     fields fill from the source, the source's notes are appended, every use
     of the source name becomes the target name (_arts_group_reassign), and
     the source is deleted. Not undoable from the Audit Log (multi-table)."""
+    if session.get('is_readonly'):
+        # Rewrites show data (see arts_groups_edit): read-only admins too.
+        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
     data = _json_obj()
     try:
         into = int(data.get('into'))
@@ -26814,6 +26880,15 @@ def _save_company_rates(db, type_id, rates):
                                          (type_id,)).fetchall()), key=key)
     if before == sorted(clean, key=key):
         return None
+    # A company must still be an arts group / dropdown option, or already
+    # hold a card on this type: a page loaded before an arts-group rename /
+    # merge must not bring cards back under the name that went away.
+    known = {_company_key(c) for c in _performance_company_options(db, include_rates=False)}
+    known |= {_company_key(b[0]) for b in before}
+    for c in clean:
+        if _company_key(c[0]) not in known:
+            return (f'"{c[0]}" is no longer a Performance Company (renamed or merged in '
+                    f'Arts Groups?) — reload the page and pick it again.')
     db.execute('DELETE FROM asset_company_rates WHERE asset_type_id=%s', (type_id,))
     for company, daily, weekly, start, end in clean:
         db.execute('INSERT INTO asset_company_rates '
@@ -27855,7 +27930,7 @@ def _company_key(name):
     return ' '.join(str(name or '').split()).lower()
 
 
-def _performance_company_options(db):
+def _performance_company_options(db, include_rates=True):
     """Companies an asset manager can attach special rates to: the Arts
     Groups list (what the arts_group_dropdown Performance Company field picks
     from), any plain-dropdown options of that field (strings or {'value': …}
@@ -27882,9 +27957,10 @@ def _performance_company_options(db):
                 _add(o.get('value') if isinstance(o, dict) else o)
         except (ValueError, TypeError, AttributeError):
             pass
-    for r in db.execute('SELECT DISTINCT company FROM asset_company_rates '
-                        'ORDER BY company').fetchall():
-        _add(r['company'])
+    if include_rates:
+        for r in db.execute('SELECT DISTINCT company FROM asset_company_rates '
+                            'ORDER BY company').fetchall():
+            _add(r['company'])
     return out
 
 
