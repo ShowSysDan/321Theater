@@ -4714,7 +4714,7 @@ async function loadFileManager() {
       el.innerHTML = '<p class="text-dim" style="padding:16px;font-size:12px">No files found.</p>';
       return;
     }
-    const typeLabel = { attachment: 'Attachment', export: 'PDF Export', rental: 'Rental PDF' };
+    const typeLabel = { attachment: 'Attachment', export: 'PDF Export', rental: 'Rental PDF', labor: 'Labor paperwork' };
     // Archived files sort first (server-side) — they're the first candidates
     // for deletion when freeing up space.
     el.innerHTML = `<table class="data-table"><thead><tr><th>SHOW</th><th>TYPE</th><th>FILE</th><th>SIZE</th><th>STORED IN</th><th>UPLOADED BY</th><th>DATE</th><th></th></tr></thead><tbody>` +

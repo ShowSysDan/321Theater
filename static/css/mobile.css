@@ -617,3 +617,8 @@ html.mobile-view .est-scroll > .est-table { min-width: 640px; }
 html.mobile-view .est-table input.est-num { min-width: 64px; }
 html.mobile-view .est-table select { min-width: 110px; }
 html.mobile-view .est-add-row .est-f { flex: 1 1 40%; }
+
+/* External / IATSE labor table on the Labor Requests tab (3.92.0): keep the
+   date and cost on one line; the table scrolls sideways in its box. */
+html.mobile-view #ext-labor-table td:nth-child(3),
+html.mobile-view #ext-labor-table td:nth-child(4) { white-space: nowrap; }

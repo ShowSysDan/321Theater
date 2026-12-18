@@ -1301,6 +1301,48 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
     </div>
   </div>
 
+  {# External / IATSE labor (3.92.0): a vendor's labor bill + paperwork,
+     counted as labor by both billing engines (it appears in the cost summary
+     below and on the labor PDFs / invoices). Rows built in JS with escaping. #}
+  <div class="form-section" id="ext-labor-section"{% if not can_edit_advance %} style="display:none"{% endif %}>
+    <div class="form-section-header">
+      <span class="section-icon">◈</span> EXTERNAL / IATSE LABOR
+      <span class="text-dim" style="font-size:11px;font-weight:400;text-transform:none;letter-spacing:normal;margin-left:8px">Billed as labor</span>
+      {% if can_edit_advance %}
+      <div class="action-btns ml-auto">
+        <button type="button" class="btn btn-sm btn-primary" onclick="openExternalLaborModal()">+ External Labor</button>
+      </div>
+      {% endif %}
+    </div>
+    <div class="form-section-body no-pad">
+      <div class="ext-labor-scroll" style="overflow-x:auto">
+        <table class="data-table" id="ext-labor-table" style="min-width:560px">
+          <thead>
+            <tr>
+              <th>Description</th>
+              <th>Vendor</th>
+              <th>Date</th>
+              <th style="text-align:right">Cost</th>
+              <th>Paperwork</th>
+              {% if can_edit_advance %}<th style="width:60px"></th>{% endif %}
+            </tr>
+          </thead>
+          <tbody id="ext-labor-tbody"></tbody>
+          <tfoot id="ext-labor-tfoot" style="display:none">
+            <tr style="font-weight:600;border-top:2px solid var(--border)">
+              <td colspan="3" style="text-align:right;padding:8px 10px">EXTERNAL LABOR TOTAL</td>
+              <td style="text-align:right;padding:8px 10px" class="mono" id="ext-labor-total">$0.00</td>
+              <td colspan="{{ 2 if can_edit_advance else 1 }}"></td>
+            </tr>
+          </tfoot>
+        </table>
+      </div>
+      <p class="text-dim" id="ext-labor-empty" style="padding:12px 14px;margin:0;font-size:12px;display:none">
+        No external labor. Use <strong>+ External Labor</strong> for a vendor's crew (an IATSE call, an outside company) billed by invoice — attach their PDF or spreadsheet.
+      </p>
+    </div>
+  </div>
+
   {# Labor cost summary — loaded when tab opens #}
   <div id="labor-cost-section" style="display:none">
     <div class="form-section">
@@ -1341,6 +1383,307 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
 {# Seed labor table with existing position_ids for JS to select #}
 <script>
 window._laborRequestsData = {{ labor_requests_data | tojson }};
+</script>
+
+{# ── External / IATSE Labor Modal (3.92.0) ─────────────────────────────────── #}
+{% if can_edit_advance %}
+<div id="ext-labor-modal" class="modal-overlay" style="display:none" onclick="if(event.target===this)closeExternalLaborModal()">
+  <div class="modal-card" style="max-width:500px">
+    <div class="modal-header">
+      <span id="xl-modal-title">Add External Labor</span>
+      <button type="button" onclick="closeExternalLaborModal()" class="modal-close">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="field-group">
+        <label class="field-label" for="xl-description">DESCRIPTION</label>
+        <input type="text" id="xl-description" class="field-input" maxlength="500" placeholder="e.g. IATSE Local 631 — load-in crew">
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="xl-vendor">VENDOR</label>
+        <input type="text" id="xl-vendor" class="field-input" maxlength="200" placeholder="e.g. IATSE Local 631">
+      </div>
+      <div style="display:flex;gap:12px;flex-wrap:wrap">
+        <div class="field-group" style="flex:1;min-width:150px">
+          <label class="field-label" for="xl-date">DATE (optional)</label>
+          <input type="date" id="xl-date" class="field-input" max="9999-12-31">
+        </div>
+        <div class="field-group" style="flex:1;min-width:150px">
+          <label class="field-label" for="xl-cost">COST ($)</label>
+          <input type="number" id="xl-cost" class="field-input" value="0" min="0" step="0.01">
+        </div>
+      </div>
+      <div class="field-group">
+        <label class="field-label" id="xl-file-label" for="xl-file">PAPERWORK (optional — PDF, Excel, ODS or CSV)</label>
+        <input type="file" id="xl-file" class="field-input" accept=".pdf,.xlsx,.xls,.ods,.csv">
+        <p id="xl-file-current" class="field-hint" style="font-size:11px;color:var(--text-muted);margin-top:4px;display:none"></p>
+        <label id="xl-remove-wrap" style="display:none;align-items:center;gap:6px;font-size:11px;margin-top:4px;cursor:pointer">
+          <input type="checkbox" id="xl-remove-file"> Remove the current file
+        </label>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:8px">
+          <button type="button" class="btn btn-sm btn-ghost" id="xl-read-total-btn" onclick="readExternalLaborTotal()" disabled
+                  title="Look for the total in the chosen file — you confirm before it is used">Read total from file</button>
+          <span id="xl-read-total-msg" class="text-dim" style="font-size:11px"></span>
+          <button type="button" class="btn btn-sm btn-primary" id="xl-use-total-btn" style="display:none" onclick="useExternalLaborTotal()">Use this amount</button>
+        </div>
+      </div>
+      <div id="xl-progress-wrap" style="display:none;margin-top:12px">
+        <div style="background:var(--bg-hover);border-radius:4px;height:6px;overflow:hidden">
+          <div id="xl-progress-bar" style="background:var(--accent);height:100%;width:0%;transition:width 0.2s"></div>
+        </div>
+        <span id="xl-progress-label" style="font-size:11px;color:var(--text-muted);margin-top:4px;display:block;text-align:center">Uploading…</span>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
+        <button type="button" class="btn btn-ghost" onclick="closeExternalLaborModal()">Cancel</button>
+        <button type="button" id="xl-submit-btn" class="btn btn-primary" onclick="submitExternalLabor()">Add</button>
+      </div>
+    </div>
+  </div>
+</div>
+{% endif %}
+
+<script>
+// ── External / IATSE labor (Labor Requests tab, 3.92.0) ──────────────────────
+(function() {
+  const SHOW_ID = {{ show.id }};
+  const CAN_EDIT = {{ 'true' if can_edit_advance else 'false' }};
+  let _items = [];
+  let _editingId = null;
+  let _suggested = null;
+  let _readSeq = 0;
+  const $ = id => document.getElementById(id);
+  const money = v => '$' + (parseFloat(v) || 0).toFixed(2);
+
+  function td(text, cls) {
+    const c = document.createElement('td');
+    if (cls) c.className = cls;
+    c.textContent = text;
+    return c;
+  }
+
+  function render() {
+    const section = $('ext-labor-section');
+    const tbody = $('ext-labor-tbody');
+    if (!section || !tbody) return;
+    tbody.textContent = '';
+    // View-only accounts see the section only when there is something in it.
+    section.style.display = (CAN_EDIT || _items.length) ? '' : 'none';
+    $('ext-labor-empty').style.display = _items.length ? 'none' : '';
+    $('ext-labor-table').style.display = _items.length ? '' : 'none';
+    $('ext-labor-tfoot').style.display = _items.length ? '' : 'none';
+    let total = 0;
+    _items.forEach(x => {
+      total += parseFloat(x.cost) || 0;
+      const tr = document.createElement('tr');
+      tr.append(td(x.description || '—'), td(x.vendor || '—', x.vendor ? '' : 'text-dim'),
+                td(x.work_date || 'Undated', 'text-dim text-sm'));
+      const c = td(money(x.cost), 'mono');
+      c.style.textAlign = 'right';
+      tr.appendChild(c);
+      const f = document.createElement('td');
+      if (x.has_file) {
+        const a = document.createElement('a');
+        a.className = 'no-prefetch';
+        a.href = `/shows/${SHOW_ID}/external-labor/${encodeURIComponent(x.id)}/download`;
+        a.target = '_blank';
+        a.rel = 'noopener';
+        a.style.fontSize = '12px';
+        a.textContent = x.mime_type === 'application/pdf' ? 'View PDF' : 'Download';
+        a.title = x.file_name || '';
+        f.appendChild(a);
+      } else {
+        f.className = 'text-dim';
+        f.textContent = '—';
+      }
+      tr.appendChild(f);
+      if (CAN_EDIT) {
+        const act = document.createElement('td');
+        act.style.whiteSpace = 'nowrap';
+        const e = document.createElement('button');
+        e.type = 'button';
+        e.className = 'btn btn-xs btn-ghost';
+        e.title = 'Edit';
+        e.textContent = '✎';
+        e.addEventListener('click', () => openModal(x));
+        const d = document.createElement('button');
+        d.type = 'button';
+        d.className = 'btn btn-xs btn-danger-ghost';
+        d.title = 'Remove';
+        d.textContent = '×';
+        d.addEventListener('click', () => removeItem(x));
+        act.append(e, d);
+        tr.appendChild(act);
+      }
+      tbody.appendChild(tr);
+    });
+    $('ext-labor-total').textContent = money(total);
+  }
+
+  window.loadExternalLabor = async function() {
+    try {
+      const r = await fetch(`/shows/${SHOW_ID}/external-labor`);
+      if (!r.ok) return;
+      const d = await r.json();
+      _items = Array.isArray(d.items) ? d.items : [];
+      render();
+    } catch (e) { /* keep what is shown */ }
+  };
+
+  function resetRead() {
+    _suggested = null;
+    _readSeq++;
+    if (!$('xl-read-total-btn')) return;
+    $('xl-read-total-msg').textContent = '';
+    $('xl-use-total-btn').style.display = 'none';
+    $('xl-read-total-btn').disabled = !($('xl-file').files && $('xl-file').files[0]);
+  }
+
+  function openModal(x) {
+    if (!CAN_EDIT || !$('ext-labor-modal')) return;
+    _editingId = x ? x.id : null;
+    $('xl-modal-title').textContent = x ? 'Edit External Labor' : 'Add External Labor';
+    $('xl-submit-btn').textContent = x ? 'Save' : 'Add';
+    $('xl-description').value = x ? (x.description || '') : '';
+    $('xl-vendor').value = x ? (x.vendor || '') : '';
+    $('xl-date').value = x ? (x.work_date || '') : '';
+    $('xl-cost').value = x ? (x.cost ?? 0) : '0';
+    $('xl-file').value = '';
+    $('xl-remove-file').checked = false;
+    const cur = $('xl-file-current');
+    if (x) {
+      cur.textContent = x.has_file ? `Current file: ${x.file_name || 'file'} — choose a new one to replace it.`
+                                   : 'No file attached.';
+      cur.style.display = '';
+      $('xl-remove-wrap').style.display = x.has_file ? 'flex' : 'none';
+    } else {
+      cur.style.display = 'none';
+      $('xl-remove-wrap').style.display = 'none';
+    }
+    resetRead();
+    $('ext-labor-modal').style.display = 'flex';
+    setTimeout(() => $('xl-description').focus(), 30);
+  }
+  window.openExternalLaborModal = () => openModal(null);
+
+  window.closeExternalLaborModal = function() {
+    _editingId = null;
+    resetRead();
+    const m = $('ext-labor-modal');
+    if (m) m.style.display = 'none';
+  };
+
+  document.addEventListener('DOMContentLoaded', () => {
+    const fi = $('xl-file');
+    if (fi) fi.addEventListener('change', resetRead);
+  });
+
+  window.readExternalLaborTotal = async function() {
+    const f = $('xl-file').files && $('xl-file').files[0];
+    if (!f) return;
+    const seq = ++_readSeq;
+    const msg = $('xl-read-total-msg');
+    const btn = $('xl-read-total-btn');
+    _suggested = null;
+    $('xl-use-total-btn').style.display = 'none';
+    msg.textContent = 'Reading the file…';
+    btn.disabled = true;
+    const fd = new FormData();
+    fd.append('file', f);
+    try {
+      const r = await fetch(`/shows/${SHOW_ID}/external-labor/read-total`, {
+        method: 'POST', headers: {'X-Requested-With': 'XMLHttpRequest'}, body: fd});
+      let d = {};
+      try { d = await r.json(); } catch (_) { d = {}; }
+      if (seq !== _readSeq) return;
+      if (!r.ok || d.success === false) {
+        msg.textContent = d.error || 'Could not read that file.';
+      } else if (d.suggested_total == null) {
+        msg.textContent = d.note || 'No total found — enter the cost by hand.';
+      } else {
+        _suggested = d.suggested_total;
+        msg.textContent = `Found ${money(d.suggested_total)}` + (d.found_on ? ` (${d.found_on})` : '') + ' — check it against the paperwork.';
+        $('xl-use-total-btn').style.display = '';
+      }
+    } catch (e) {
+      if (seq === _readSeq) msg.textContent = 'Network error while reading the file.';
+    } finally {
+      if (seq === _readSeq) btn.disabled = false;
+    }
+  };
+
+  window.useExternalLaborTotal = function() {
+    if (_suggested == null) return;
+    $('xl-cost').value = (parseFloat(_suggested) || 0).toFixed(2);
+    $('xl-use-total-btn').style.display = 'none';
+    $('xl-read-total-msg').textContent = `Cost set to ${money(_suggested)}.`;
+  };
+
+  window.submitExternalLabor = function() {
+    if (!CAN_EDIT) return;
+    const desc = $('xl-description').value.trim();
+    if (!desc) { alert('Enter a description.'); return; }
+    const file = $('xl-file').files && $('xl-file').files[0];
+    const fd = new FormData();
+    fd.append('description', desc);
+    fd.append('vendor', $('xl-vendor').value.trim());
+    fd.append('work_date', $('xl-date').value || '');
+    fd.append('cost', $('xl-cost').value || '0');
+    if (file) fd.append('file', file);
+    if (_editingId && !file && $('xl-remove-file').checked) fd.append('remove_file', '1');
+    const url = _editingId
+      ? `/shows/${SHOW_ID}/external-labor/${encodeURIComponent(_editingId)}`
+      : `/shows/${SHOW_ID}/external-labor`;
+    const wrap = $('xl-progress-wrap'), bar = $('xl-progress-bar'), label = $('xl-progress-label');
+    const btn = $('xl-submit-btn');
+    const xhr = new XMLHttpRequest();
+    btn.disabled = true;
+    if (file) {
+      _isUploading = true;
+      wrap.style.display = '';
+      bar.style.width = '0%';
+      label.textContent = '0%';
+      xhr.upload.addEventListener('progress', e => {
+        if (e.lengthComputable) {
+          const pct = Math.round(e.loaded / e.total * 100);
+          bar.style.width = pct + '%';
+          label.textContent = pct + '%';
+        }
+      });
+    }
+    const done = () => { _isUploading = false; wrap.style.display = 'none'; btn.disabled = false; };
+    xhr.addEventListener('load', () => {
+      done();
+      if (xhr.status >= 200 && xhr.status < 300) {
+        window.closeExternalLaborModal();
+        window.loadExternalLabor();
+        if (typeof loadLaborCost === 'function') loadLaborCost();
+      } else {
+        let err = 'Could not save the external labor line.';
+        try { err = JSON.parse(xhr.responseText).error || err; } catch (_) {}
+        alert(err);
+      }
+    });
+    xhr.addEventListener('error', () => { done(); alert('Network error while saving.'); });
+    xhr.open('POST', url);
+    xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');
+    xhr.send(fd);
+  };
+
+  async function removeItem(x) {
+    if (!CAN_EDIT) return;
+    if (!confirm(`Remove "${x.description || 'this line'}" and its paperwork?`)) return;
+    try {
+      const r = await fetch(`/shows/${SHOW_ID}/external-labor/${encodeURIComponent(x.id)}`, {
+        method: 'DELETE', headers: {'X-Requested-With': 'XMLHttpRequest'}});
+      if (!r.ok) {
+        let err = 'Could not remove it.';
+        try { err = (await r.json()).error || err; } catch (_) {}
+        alert(err);
+      }
+    } catch (e) { alert('Network error while removing.'); }
+    window.loadExternalLabor();
+    if (typeof loadLaborCost === 'function') loadLaborCost();
+  }
+})();
 </script>
 
 
@@ -3600,7 +3943,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
         <div>
           <strong>Labor hasn't been settled yet.</strong>
           After the show, press <strong>Settle Now</strong> to pull in the final labor schedule for billing.
-          Until then, the Final Invoice bills no labor.
+          Until then, the Final Invoice bills no labor (crew or external / IATSE labor).
         </div>
         {% if not restricted %}
         <button type="button" class="btn btn-sm btn-primary" onclick="settleNow(this)">Settle Now</button>
@@ -3829,7 +4172,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       <p class="export-card-desc">Final billing invoice: internal &amp; external assets, actual labor, and costs.</p>
       {% if not post_show_settlement %}
       <p class="ps-unsettled-hint" style="font-size:11px;color:#f59e0b;margin:0 0 10px">
-        ⚠ Labor isn't settled yet, so this invoice bills no labor. Press
+        ⚠ Labor isn't settled yet, so this invoice bills no labor (crew or external / IATSE labor). Press
         <a href="#" onclick="switchTab('postnotes');return false;" style="color:inherit;text-decoration:underline">Settle Now on the Post-Show tab</a>.
       </p>
       {% endif %}
@@ -3863,11 +4206,11 @@ window._psSettlement = {{ post_show_settlement | tojson }};
           </select></label>
         <label class="pi-check pi-wide">
           <input type="checkbox" id="pi-undated">
-          <span>Include external rentals &amp; undated charges <span class="text-dim">(bill these once — normally on the first invoice)</span></span></label>
+          <span>Include external rentals &amp; undated charges <span class="text-dim">(incl. undated external labor — bill these once, normally on the first invoice)</span></span></label>
       </div>
       {% if not post_show_settlement %}
       <p class="ps-unsettled-hint" style="font-size:11px;color:#f59e0b;margin:0 0 10px">
-        ⚠ Labor isn't settled yet, so a Partial Invoice bills no labor. Settle Now on the Post-Show tab first (you can settle early and Re-sync later as the run goes on).
+        ⚠ Labor isn't settled yet, so a Partial Invoice bills no labor (crew or external / IATSE labor). Settle Now on the Post-Show tab first (you can settle early and Re-sync later as the run goes on).
       </p>
       {% endif %}
       <p id="pi-error" class="pi-error" style="display:none"></p>
@@ -4165,6 +4508,16 @@ window._psSettlement = {{ post_show_settlement | tojson }};
   background: rgba(245, 127, 32, 0.14); color: var(--accent);
   border: 1px solid rgba(245, 127, 32, 0.4);
   vertical-align: middle; white-space: nowrap; margin-left: 4px;
+}
+/* External / IATSE labor line in the Estimated Labor Cost table (3.92.0). */
+.labor-ext-badge {
+  display: inline-block;
+  font-size: 9px; font-weight: 700; letter-spacing: .06em;
+  text-transform: uppercase;
+  padding: 1px 6px; border-radius: 999px;
+  background: rgba(45, 180, 170, 0.12); color: var(--text-dim);
+  border: 1px solid rgba(45, 180, 170, 0.4);
+  vertical-align: middle; white-space: nowrap;
 }
 /* Post-Show Actual Labor: the effective (folded) billed rate, made prominent
    so the inflation from folded per-crew charges is obvious. */
@@ -5715,6 +6068,21 @@ window._psSettlement = {{ post_show_settlement | tojson }};
               <td style="text-align:right" class="mono">$${parseFloat(l.line_total).toFixed(2)}</td>
             </tr>`;
         }
+        if (l.is_external_labor) {
+          // External / IATSE labor (3.92.0): a vendor's bill, no hours/rate.
+          const file = l.has_file
+            ? ` <a class="no-prefetch" target="_blank" rel="noopener" href="/shows/{{ show.id }}/external-labor/${encodeURIComponent(l.external_labor_id)}/download" style="font-size:11px">Paperwork</a>`
+            : '';
+          return `
+            <tr class="labor-ext-row">
+              <td class="text-dim text-sm">${_esc(l.work_date || 'Undated')}</td>
+              <td>${_esc(l.position_name || '—')}${l.vendor ? ` <span class="text-dim">· ${_esc(l.vendor)}</span>` : ''}</td>
+              <td><span class="labor-ext-badge">External labor</span>${file}</td>
+              <td style="text-align:right" class="text-dim">—</td>
+              <td style="text-align:right" class="text-dim">—</td>
+              <td style="text-align:right" class="mono">$${parseFloat(l.line_total).toFixed(2)}</td>
+            </tr>`;
+        }
         if (l.is_billable_extra) {
           const qty = parseInt(l.crew_count || l.hours || 0, 10);
           return `
@@ -5766,7 +6134,10 @@ window._psSettlement = {{ post_show_settlement | tojson }};
   }
 
   document.addEventListener('DOMContentLoaded', () => {
-    if (INITIAL_TAB === 'staffing') { window._laborTabInited = true; initLaborTab(); loadLaborCost(); }
+    if (INITIAL_TAB === 'staffing') {
+      window._laborTabInited = true; initLaborTab(); loadLaborCost();
+      if (window.loadExternalLabor) window.loadExternalLabor();
+    }
     // When the user changes load-in / load-out in the Advance tab, extend the
     // Labor tab with a day block for each newly-covered date and re-check
     // the show-within-range validation warning.
@@ -6223,6 +6594,8 @@ window._psSettlement = {{ post_show_settlement | tojson }};
     // _calc_post_show_labor_cost() does server-side.
     let total = 0;
     arr.forEach(r => { total += _psLineCost(r); });
+    // External / IATSE labor from the last server pass (it bills too).
+    total += window._psExtLaborTotal || 0;
     if (!window._psHideBillable) {
       const billed = _psBilledCount();
       if (billed > 0) {
@@ -6253,14 +6626,15 @@ window._psSettlement = {{ post_show_settlement | tojson }};
         const d = await r.json();
         const tbody = document.getElementById('ps-labor-tbody');
         if (!tbody) return;
-        tbody.querySelectorAll('.ps-ot-row, .ps-ot-header').forEach(el => el.remove());
+        tbody.querySelectorAll('.ps-ot-row, .ps-ot-header, .ps-ext-row, .ps-ext-header').forEach(el => el.remove());
         const lines = d.lines || [];
         const otLines = lines.filter(l => l.is_overtime);
+        const extLines = lines.filter(l => l.is_external_labor);
         // Reconcile each grid row with its straight-time portion, and each
         // day-subtotal row with the server's daily figure (which includes
         // that day's overtime dollars and any folded per-crew spread).
         lines.forEach(l => {
-          if (l.is_overtime || l.is_billable_extra) return;
+          if (l.is_overtime || l.is_billable_extra || l.is_external_labor) return;
           if (l.is_day_subtotal) {
             const str = tbody.querySelector(`tr.ps-day-subtotal[data-date="${l.date_key || ''}"]`);
             if (!str) return;
@@ -6298,6 +6672,53 @@ window._psSettlement = {{ post_show_settlement | tojson }};
               `<td class="num ps-cost" style="text-align:right">$${(parseFloat(l.line_total) || 0).toFixed(2)}</td>` +
               `<td></td>`;
             tbody.insertBefore(tr, anchor);
+          });
+        }
+        // External / IATSE labor (3.92.0): entered on the Labor Requests
+        // tab, billed with the settlement — shown read-only at the end.
+        window._psExtLaborTotal = extLines.reduce((s, l) => s + (parseFloat(l.line_total) || 0), 0);
+        if (extLines.length) {
+          const hr = document.createElement('tr');
+          hr.className = 'ps-day-header ps-ext-header';
+          const td = document.createElement('td');
+          td.colSpan = 11;
+          td.textContent = 'External / IATSE labor — from the Labor tab';
+          hr.appendChild(td);
+          tbody.appendChild(hr);
+          extLines.forEach(l => {
+            const tr = document.createElement('tr');
+            tr.className = 'ps-ext-row';
+            const name = document.createElement('td');
+            name.textContent = l.position_name || '—';
+            if (l.vendor) {
+              const v = document.createElement('span');
+              v.className = 'text-dim';
+              v.textContent = ' · ' + l.vendor;
+              name.appendChild(v);
+            }
+            const when = document.createElement('td');
+            when.colSpan = 6;
+            when.className = 'text-dim';
+            when.style.fontSize = '11px';
+            when.textContent = l.work_date || 'Undated';
+            if (l.has_file && l.external_labor_id) {
+              const a = document.createElement('a');
+              a.className = 'no-prefetch';
+              a.href = `/shows/${SHOW_ID}/external-labor/${encodeURIComponent(l.external_labor_id)}/download`;
+              a.target = '_blank';
+              a.rel = 'noopener';
+              a.style.marginLeft = '8px';
+              a.textContent = 'Paperwork';
+              when.appendChild(a);
+            }
+            const dash1 = document.createElement('td'); dash1.className = 'num text-dim'; dash1.style.textAlign = 'right'; dash1.textContent = '—';
+            const dash2 = document.createElement('td'); dash2.className = 'num text-dim'; dash2.style.textAlign = 'right'; dash2.textContent = '—';
+            const cost = document.createElement('td');
+            cost.className = 'num';
+            cost.style.textAlign = 'right';
+            cost.textContent = '$' + (parseFloat(l.line_total) || 0).toFixed(2);
+            tr.append(name, when, dash1, dash2, cost, document.createElement('td'));
+            tbody.appendChild(tr);
           });
         }
         const el = document.getElementById('ps-labor-total');
@@ -6476,6 +6897,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       window._laborTabInited = true;
       initLaborTab();
       loadLaborCost();
+      if (window.loadExternalLabor) window.loadExternalLabor();
     }
     if (name === 'postnotes' && !window._postShowLaborInited) {
       window._postShowLaborInited = true;
