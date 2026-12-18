@@ -579,19 +579,21 @@
       <span class="section-icon">◈</span> ARTS GROUPS
       <span class="section-count ml-auto text-dim" id="arts-groups-count">{{ (arts_groups if arts_groups is defined else [])|length }} groups</span>
       {% if not readonly_view %}
-      <button class="btn btn-sm btn-primary" onclick="openArtsGroupAdd()" style="margin-left:12px">+ Add Group</button>
+      <button class="btn btn-sm btn-ghost" onclick="openArtsGroupDuplicates()" style="margin-left:12px">Find duplicates</button>
+      <button class="btn btn-sm btn-primary" onclick="openArtsGroupAdd()" style="margin-left:8px">+ Add Group</button>
       {% endif %}
     </div>
     <div class="form-section-body">
       <p class="text-dim" style="font-size:12px;margin-bottom:12px">
         Touring companies, artists and arts organizations. Names typed into an advance form are added automatically.
+        {% if not readonly_view %}Renaming a group renames it on every show and rate card; <strong>Merge</strong> combines a duplicate into another group.{% endif %}
       </p>
       <table class="data-table" id="arts-groups-table">
         <thead><tr>
           <th>NAME</th>
           <th>PRIMARY CONTACT</th>
           <th style="width:180px">EMAIL / PHONE</th>
-          <th style="width:100px;text-align:right">ACTIONS</th>
+          <th style="width:150px;text-align:right">ACTIONS</th>
         </tr></thead>
         <tbody id="arts-groups-tbody">
           {% for g in (arts_groups if arts_groups is defined else []) %}
@@ -609,7 +611,8 @@
                 <button class="btn btn-xs btn-ghost" onclick="openArtsGroupEdit({{ g.id }})">View</button>
                 {% else %}
                 <button class="btn btn-xs btn-ghost" onclick="openArtsGroupEdit({{ g.id }})">Edit</button>
-                <button class="btn btn-xs btn-danger-ghost" onclick="deleteArtsGroup({{ g.id }}, this)">×</button>
+                <button class="btn btn-xs btn-ghost" onclick="openArtsGroupMerge({{ g.id }}, 'merge')" title="Combine this group into another one">Merge…</button>
+                <button class="btn btn-xs btn-danger-ghost" onclick="deleteArtsGroup({{ g.id }}, this)" title="Delete">×</button>
                 {% endif %}
               </div>
             </td>
@@ -688,6 +691,29 @@
       <button class="btn btn-primary" id="ag-modal-save-btn" onclick="saveArtsGroupModal()">Save</button>
       {% endif %}
     </div>
+  </div>
+</div>
+
+<!-- Arts Group Merge / Delete-and-reassign Modal (built with textContent) -->
+<div id="ag-merge-modal" class="modal-overlay" style="display:none" onclick="if(event.target===this)closeArtsGroupMerge()">
+  <div class="modal-card ag-merge-card" style="width:560px;max-width:95vw;max-height:90vh;overflow-y:auto">
+    <div class="modal-header" style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--border)">
+      <span class="modal-title" style="font-weight:700" id="ag-merge-title">Merge Arts Group</span>
+      <button class="btn btn-xs btn-ghost" onclick="closeArtsGroupMerge()">✕</button>
+    </div>
+    <div id="ag-merge-body" style="padding:20px;display:flex;flex-direction:column;gap:12px;font-size:13px"></div>
+    <div id="ag-merge-foot" style="padding:12px 20px;border-top:1px solid var(--border);display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"></div>
+  </div>
+</div>
+
+<!-- Arts Group duplicates finder -->
+<div id="ag-dupes-modal" class="modal-overlay" style="display:none" onclick="if(event.target===this)closeArtsGroupDuplicates()">
+  <div class="modal-card" style="width:640px;max-width:95vw;max-height:90vh;overflow-y:auto">
+    <div class="modal-header" style="display:flex;align-items:center;justify-content:space-between;padding:16px 20px;border-bottom:1px solid var(--border)">
+      <span class="modal-title" style="font-weight:700">Possible duplicate groups</span>
+      <button class="btn btn-xs btn-ghost" onclick="closeArtsGroupDuplicates()">✕</button>
+    </div>
+    <div id="ag-dupes-body" style="padding:16px 20px;display:flex;flex-direction:column;gap:8px;font-size:13px"></div>
   </div>
 </div>
 {% endif %}
@@ -3613,6 +3639,7 @@ async function saveArtsGroupModal() {
   const resp = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
   const d = await resp.json();
   if (!d.success) { errEl.textContent = d.error || 'Save failed.'; return; }
+  const renameNote = (gid && d.renamed && d.summary) ? `Renamed — updated on ${d.summary}.` : '';
 
   const resolvedGid = gid || d.id;
 
@@ -3636,22 +3663,221 @@ async function saveArtsGroupModal() {
   }
 
   closeArtsGroupModal();
+  if (renameNote) alert(renameNote);
   location.reload();
 }
 
+function _agRemoveRow(gid) {
+  const tr = document.querySelector(`#arts-groups-tbody tr[data-id="${Number(gid)}"]`);
+  if (tr) tr.remove();
+  const tbody = document.getElementById('arts-groups-tbody');
+  const countEl = document.getElementById('arts-groups-count');
+  if (countEl) {
+    const n = tbody ? tbody.querySelectorAll('tr').length : 0;
+    countEl.textContent = `${n} group${n===1?'':'s'}`;
+  }
+}
+
 async function deleteArtsGroup(gid, btn) {
-  if (!confirm('Delete this arts group? This cannot be undone.')) return;
-  const resp = await fetch(`/settings/arts-groups/${gid}/delete`, {method:'POST'});
+  // In use → the reassign dialog (move uses elsewhere, or delete anyway).
+  let u;
+  try {
+    const r = await fetch(`/settings/arts-groups/${gid}/usage`);
+    u = await r.json();
+  } catch (e) { u = null; }
+  if (!u || !u.success) { alert((u && u.error) || 'Could not check where this group is used.'); return; }
+  if (u.usage.in_use) { openArtsGroupMerge(gid, 'delete', u); return; }
+  if (!confirm(`Delete "${u.name}"? It isn't used on any show or rate card. This cannot be undone.`)) return;
+  const resp = await fetch(`/settings/arts-groups/${gid}/delete`, {method:'POST',
+    headers:{'Content-Type':'application/json'}, body: JSON.stringify({})});
   const d = await resp.json();
-  if (d.success) {
-    btn.closest('tr').remove();
-    const tbody = document.getElementById('arts-groups-tbody');
-    const countEl = document.getElementById('arts-groups-count');
-    if (countEl) {
-      const n = tbody ? tbody.querySelectorAll('tr').length : 0;
-      countEl.textContent = `${n} group${n===1?'':'s'}`;
-    }
-  } else alert(d.error || 'Delete failed.');
+  if (d.success) _agRemoveRow(gid);
+  else if (d.in_use) openArtsGroupMerge(gid, 'delete');
+  else alert(d.error || 'Delete failed.');
+}
+
+/* Merge / delete-and-reassign dialog. mode 'merge' = "Merge into…" from the
+   row; 'delete' = the × on a group still in use (adds Delete anyway). */
+function _agEl(tag, text, css) {
+  const el = document.createElement(tag);
+  if (text != null) el.textContent = text;
+  if (css) el.style.cssText = css;
+  return el;
+}
+
+function closeArtsGroupMerge() {
+  const m = document.getElementById('ag-merge-modal');
+  m.style.display = 'none';
+  if (m.dataset.reload === '1') location.reload();
+}
+
+async function openArtsGroupMerge(gid, mode, usageResp, presetInto) {
+  const m = document.getElementById('ag-merge-modal');
+  const body = document.getElementById('ag-merge-body');
+  const foot = document.getElementById('ag-merge-foot');
+  m.dataset.reload = '';
+  body.replaceChildren(_agEl('div', 'Loading…', 'color:var(--text-dim)'));
+  foot.replaceChildren();
+  document.getElementById('ag-merge-title').textContent =
+    mode === 'delete' ? 'Delete Arts Group' : 'Merge Arts Group';
+  m.style.display = '';
+  let u = usageResp, list;
+  try {
+    const [ur, lr] = await Promise.all([
+      u ? Promise.resolve(null) : fetch(`/settings/arts-groups/${gid}/usage`).then(r => r.json()),
+      fetch('/settings/arts-groups').then(r => r.json())]);
+    if (ur) u = ur;
+    list = (lr && lr.arts_groups) || [];
+  } catch (e) { u = null; }
+  if (!u || !u.success) { body.replaceChildren(_agEl('div', (u && u.error) || 'Could not load this group.', 'color:var(--danger)')); return; }
+  const g = u.usage;
+  body.replaceChildren();
+  const head = _agEl('div', null, 'font-weight:600');
+  head.textContent = `"${u.name}"`;
+  body.appendChild(head);
+
+  const facts = [];
+  if (g.show_count) facts.push(`used on ${g.show_count} show${g.show_count === 1 ? '' : 's'}` + (g.draft_count ? ` (${g.draft_count} tentative)` : ''));
+  if (g.rate_cards) facts.push(`${g.rate_cards} company rate card${g.rate_cards === 1 ? '' : 's'}`);
+  if (g.priced_lines) facts.push(`${g.priced_lines} gear line${g.priced_lines === 1 ? '' : 's'} priced from its rates`);
+  if (u.usage.contacts) facts.push(`${u.usage.contacts} additional contact${u.usage.contacts === 1 ? '' : 's'}`);
+  body.appendChild(_agEl('div', facts.length ? facts.join(' · ') : 'Not used on any show or rate card.', 'color:var(--text-dim)'));
+  if (g.shows && g.shows.length) {
+    const ul = _agEl('ul', null, 'margin:0;padding-left:18px;max-height:160px;overflow-y:auto;font-size:12px');
+    g.shows.forEach(s => {
+      const li = document.createElement('li');
+      const a = _agEl('a', s.name || `Show #${s.id}`);
+      a.href = `/shows/${Number(s.id)}`;
+      a.target = '_blank';
+      a.className = 'no-prefetch';
+      li.appendChild(a);
+      if (s.status && s.status !== 'active') li.appendChild(_agEl('span', ` (${s.status})`, 'color:var(--text-dim)'));
+      ul.appendChild(li);
+    });
+    body.appendChild(ul);
+    const named = g.shows.length + (g.draft_count || 0);
+    if (g.show_count > named) body.appendChild(_agEl('div', `…and ${g.show_count - named} more.`, 'font-size:12px;color:var(--text-dim)'));
+  }
+
+  const lab = _agEl('label', mode === 'delete' ? 'MOVE ITS USES TO' : 'MERGE INTO', '');
+  lab.className = 'field-label';
+  const sel = document.createElement('select');
+  sel.className = 'field-input';
+  sel.id = 'ag-merge-into';
+  sel.appendChild(_agEl('option', '— pick a group —'));
+  sel.options[0].value = '';
+  list.filter(x => Number(x.id) !== Number(gid)).forEach(x => {
+    const o = _agEl('option', x.name);
+    o.value = String(x.id);
+    sel.appendChild(o);
+  });
+  if (presetInto) sel.value = String(presetInto);
+  const fg = _agEl('div', null, 'display:flex;flex-direction:column;gap:4px;margin-top:4px');
+  fg.className = 'field-group';
+  fg.append(lab, sel);
+  body.appendChild(fg);
+  body.appendChild(_agEl('div',
+    'Every show, schedule header and rate card using this name switches to the picked group. ' +
+    'Contacts move across (duplicates skipped), blank primary-contact fields are filled and notes ' +
+    'are appended; then this group is deleted. If both groups have a rate for the same item in ' +
+    'overlapping months, the picked group\'s rate is kept. Gear prices are not changed.',
+    'font-size:12px;color:var(--text-dim)'));
+  const err = _agEl('div', '', 'color:var(--danger);font-size:12px');
+  body.appendChild(err);
+
+  const cancel = _agEl('button', 'Cancel'); cancel.className = 'btn btn-ghost';
+  cancel.onclick = closeArtsGroupMerge;
+  const go = _agEl('button', mode === 'delete' ? 'Move uses & delete' : 'Merge'); go.className = 'btn btn-primary';
+  go.onclick = async () => {
+    const into = sel.value;
+    if (!into) { err.textContent = 'Pick the group to move its uses to.'; return; }
+    const target = sel.options[sel.selectedIndex].textContent;
+    if (!confirm(`Merge "${u.name}" into "${target}"? "${u.name}" is deleted afterwards.`)) return;
+    go.disabled = true;
+    let d;
+    try {
+      const r = await fetch(`/settings/arts-groups/${gid}/merge`, {method:'POST',
+        headers:{'Content-Type':'application/json'}, body: JSON.stringify({into: Number(into)})});
+      d = await r.json();
+    } catch (e) { d = null; }
+    go.disabled = false;
+    if (!d || !d.success) { err.textContent = (d && d.error) || 'Merge failed.'; return; }
+    _agShowResult(`Merged "${u.name}" into "${target}".`, d);
+  };
+  foot.append(cancel);
+  if (mode === 'delete') {
+    const anyway = _agEl('button', 'Delete anyway'); anyway.className = 'btn btn-danger-ghost';
+    anyway.title = 'Shows keep the old name as plain text';
+    anyway.onclick = async () => {
+      if (!confirm(`Delete "${u.name}" anyway? Shows keep "${u.name}" as plain text and its rate cards stay under that name.`)) return;
+      const r = await fetch(`/settings/arts-groups/${gid}/delete`, {method:'POST',
+        headers:{'Content-Type':'application/json'}, body: JSON.stringify({anyway: true})});
+      const d = await r.json().catch(() => null);
+      if (!d || !d.success) { err.textContent = (d && d.error) || 'Delete failed.'; return; }
+      _agRemoveRow(gid);
+      closeArtsGroupMerge();
+    };
+    foot.append(anyway);
+  }
+  foot.append(go);
+}
+
+function _agShowResult(title, d) {
+  const m = document.getElementById('ag-merge-modal');
+  const body = document.getElementById('ag-merge-body');
+  const foot = document.getElementById('ag-merge-foot');
+  m.dataset.reload = '1';
+  body.replaceChildren(_agEl('div', title, 'font-weight:600'));
+  body.appendChild(_agEl('div', d.summary ? `Updated ${d.summary}.` : 'Nothing else used it.'));
+  if (d.contacts_moved || d.contacts_skipped)
+    body.appendChild(_agEl('div', `Contacts moved: ${d.contacts_moved || 0}` +
+      (d.contacts_skipped ? ` (${d.contacts_skipped} duplicate${d.contacts_skipped === 1 ? '' : 's'} skipped)` : ''),
+      'color:var(--text-dim)'));
+  const dropped = (d.counts && d.counts.rate_cards_dropped) || [];
+  if (dropped.length) {
+    body.appendChild(_agEl('div', 'Rate cards not moved (the target already has a rate for these months — kept that one):', 'margin-top:6px'));
+    const ul = _agEl('ul', null, 'margin:0;padding-left:18px;font-size:12px');
+    dropped.forEach(c => ul.appendChild(_agEl('li', `${c.type_name} — ${c.period}`)));
+    body.appendChild(ul);
+  }
+  const ok = _agEl('button', 'Done'); ok.className = 'btn btn-primary';
+  ok.onclick = closeArtsGroupMerge;
+  foot.replaceChildren(ok);
+}
+
+function closeArtsGroupDuplicates() {
+  document.getElementById('ag-dupes-modal').style.display = 'none';
+}
+
+async function openArtsGroupDuplicates() {
+  const m = document.getElementById('ag-dupes-modal');
+  const body = document.getElementById('ag-dupes-body');
+  body.replaceChildren(_agEl('div', 'Looking…', 'color:var(--text-dim)'));
+  m.style.display = '';
+  let d;
+  try { d = await (await fetch('/settings/arts-groups/duplicates')).json(); } catch (e) { d = null; }
+  if (!d || !d.success) { body.replaceChildren(_agEl('div', 'Could not check for duplicates.', 'color:var(--danger)')); return; }
+  body.replaceChildren();
+  if (!d.pairs.length) { body.appendChild(_agEl('div', 'No likely duplicates found.', 'color:var(--text-dim)')); return; }
+  body.appendChild(_agEl('div', 'Pick which name to keep: the other group is merged into it.', 'font-size:12px;color:var(--text-dim)'));
+  const shows = n => `${n} show${n === 1 ? '' : 's'}`;
+  d.pairs.forEach(p => {
+    const row = _agEl('div', null, 'display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 10px;background:var(--bg-hover);border-radius:6px');
+    row.className = 'ag-dupe-row';
+    const names = _agEl('div', null, 'flex:1 1 220px;min-width:0');
+    names.appendChild(_agEl('div', `${p.a.name}  ·  ${shows(p.a.shows)}`, 'font-weight:600;overflow-wrap:anywhere'));
+    names.appendChild(_agEl('div', `${p.b.name}  ·  ${shows(p.b.shows)}`, 'font-weight:600;overflow-wrap:anywhere'));
+    names.appendChild(_agEl('div', p.reason, 'font-size:11px;color:var(--text-dim)'));
+    const keepA = _agEl('button', `Keep "${p.a.name}"`); keepA.className = 'btn btn-xs btn-ghost';
+    keepA.onclick = () => { closeArtsGroupDuplicates(); openArtsGroupMerge(p.b.id, 'merge', null, p.a.id); };
+    const keepB = _agEl('button', `Keep "${p.b.name}"`); keepB.className = 'btn btn-xs btn-ghost';
+    keepB.onclick = () => { closeArtsGroupDuplicates(); openArtsGroupMerge(p.a.id, 'merge', null, p.b.id); };
+    [keepA, keepB].forEach(b => { b.style.whiteSpace = 'normal'; b.style.textAlign = 'left'; });
+    const btns = _agEl('div', null, 'display:flex;flex-direction:column;gap:4px;max-width:100%');
+    btns.append(keepA, keepB);
+    row.append(names, btns);
+    body.appendChild(row);
+  });
 }
 
 /* ── Venue / WiFi / Logo / Upload ──────────────────────────────── */
@@ -5461,6 +5687,7 @@ if (window.READONLY_VIEW) {
    'purgeSchedField', 'recoverField',
    'deleteSchedTemplate',
    'openArtsGroupAdd', 'saveArtsGroupModal', 'deleteArtsGroup', 'agShowExtraContacts',
+   'openArtsGroupMerge', 'openArtsGroupDuplicates',
    'agAddExtraContact', '_agDeleteExtraContact',
    'addPositionCategory', 'editCategory', 'deleteCategory', 'addPosition', 'editPosition',
    'deletePosition', 'addPayRateLevel', 'editPayRateLevel', 'toggleRateLevelEstimate',

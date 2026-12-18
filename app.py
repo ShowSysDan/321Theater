@@ -15482,6 +15482,11 @@ def audit_undo(log_id):
             set_clause = ', '.join(f'"{c}" = %s' for c in cols)
             values = [before[c] for c in cols] + [entity_id]
             db.execute(f'UPDATE {table} SET {set_clause} WHERE id = %s', values)
+            if (table == 'arts_groups' and before.get('name')
+                    and before.get('name') != before_undo.get('name')):
+                # Undoing a rename renames every use back, like the rename did.
+                _arts_group_reassign(db, before_undo['name'], before['name'],
+                                     note=f"Arts group rename undone: {before_undo['name']} → {before['name']}")
             # The restore routes' rule holds for undo too (3.87.1): the form
             # shows ONE Piano Tuning panel, so never end with two live ones.
             if table in ('form_fields', 'form_sections') and db.execute(
@@ -18918,6 +18923,249 @@ def venues_settings():
     return jsonify({'venues': venues})
 
 
+# ─── Arts groups: usage, rename / merge reassignment (3.x) ────────────────────
+# An arts group is referenced by NAME, never by id. Live places that hold the
+# name (matched with _company_key, the company-rate rule):
+#   advance_data      every arts_group_dropdown field (retired ones too: their
+#                     stored values are still the show's data) + the
+#                     performance_company key whatever its type (company rates
+#                     and Reports read it)
+#   schedule_meta     the fallback value of a schedule header field mirroring
+#                     one of those advance keys (advance_field_key)
+#   shows.performance_company  the legacy column Reports fall back to
+#   field_alert_state pending / last-alerted values of those keys, so a
+#                     rename never mails a "changed" alert or a stale name
+#   asset_company_rates.company + show_assets.rate_company  (rate cards and
+#                     the card a line was priced from)
+# Deliberately NOT rewritten: form_history (versions are history), exports /
+# issued PDFs, audit_log, saved_reports filters (user data; applyView says
+# when a saved company no longer exists), email logs.
+
+def _arts_group_adv_keys(db):
+    keys = {r['field_key'] for r in db.execute(
+        "SELECT field_key FROM form_fields WHERE field_type='arts_group_dropdown'").fetchall()}
+    keys.add('performance_company')
+    return sorted(keys)
+
+
+def _arts_group_mirror_keys(db, adv_keys):
+    return sorted(r['field_key'] for r in db.execute(
+        "SELECT field_key FROM schedule_meta_fields WHERE advance_field_key = ANY(%s)",
+        (list(adv_keys),)).fetchall())
+
+
+def _arts_group_matches(db, key, adv_keys):
+    """advance_data rows (show_id, field_key, field_value, show name, tentative)
+    whose value is the company `key` (_company_key form)."""
+    if not key:
+        return []
+    return [r for r in db.execute(
+        "SELECT ad.show_id, ad.field_key, ad.field_value, s.name AS show_name, "
+        "COALESCE(s.is_tentative, 0) AS is_tentative, s.status "
+        "FROM advance_data ad JOIN shows s ON s.id = ad.show_id "
+        "WHERE ad.field_key = ANY(%s) AND COALESCE(ad.field_value, '') <> '' "
+        "ORDER BY s.id", (list(adv_keys),)).fetchall()
+        if _company_key(r['field_value']) == key]
+
+
+def _arts_group_usage(db, name, show_limit=20):
+    """Where an arts-group name is in use (read-only; the delete / merge
+    preview). Tentative drafts are counted but never named."""
+    key = _company_key(name)
+    adv_keys = _arts_group_adv_keys(db)
+    rows = _arts_group_matches(db, key, adv_keys)
+    show_ids, shows, drafts = set(), [], set()
+    for r in rows:
+        if r['show_id'] in show_ids:
+            continue
+        show_ids.add(r['show_id'])
+        if r['is_tentative']:
+            drafts.add(r['show_id'])
+        elif len(shows) < show_limit:
+            shows.append({'id': r['show_id'], 'name': r['show_name'], 'status': r['status']})
+    legacy = [r['id'] for r in db.execute(
+        "SELECT id, performance_company FROM shows WHERE COALESCE(performance_company, '') <> ''"
+    ).fetchall() if _company_key(r['performance_company']) == key]
+    show_ids.update(legacy)
+    cards = [r for r in db.execute('SELECT company FROM asset_company_rates').fetchall()
+             if _company_key(r['company']) == key]
+    lines = [r for r in db.execute(
+        'SELECT rate_company FROM show_assets WHERE rate_company IS NOT NULL').fetchall()
+        if _company_key(r['rate_company']) == key]
+    return {'show_count': len(show_ids), 'draft_count': len(drafts),
+            'shows': shows, 'advance_values': len(rows),
+            'rate_cards': len(cards), 'priced_lines': len(lines),
+            'in_use': bool(show_ids or cards or lines)}
+
+
+def _rate_period(r):
+    lo = _as_date(r['start_month']) or date.min
+    end = _as_date(r['end_month'])
+    return lo, (_month_last_day(end) if end else date.max)
+
+
+def _arts_group_reassign(db, old_name, new_name, note=None):
+    """Rewrite every live use of arts-group name `old_name` to `new_name`
+    (case / space-insensitive match on the stored value, _company_key) inside
+    the caller's transaction; caller commits. Returns counts per place.
+
+    Advance values get a fresh updated_at (open show pages pick them up
+    through /sync/advance) and each changed show records an advance history
+    version with `note`. Rate cards are re-keyed; where the target name
+    already holds a card for the same asset type with an overlapping period,
+    the target's card is kept and the source card is dropped (listed in
+    `rate_cards_dropped`). Lines keep their price (company changes never
+    re-price — the Assets tab offers Re-price)."""
+    old_key, new_key = _company_key(old_name), _company_key(new_name)
+    new_name = ' '.join(str(new_name or '').split())
+    out = {'shows': 0, 'advance_values': 0, 'schedule_values': 0,
+           'legacy_show_column': 0, 'alert_states': 0, 'rate_cards_moved': 0,
+           'rate_cards_dropped': [], 'priced_lines': 0}
+    if not old_key or not new_name:
+        return out
+    adv_keys = _arts_group_adv_keys(db)
+
+    # 1. Advance values.
+    changed = [r for r in _arts_group_matches(db, old_key, adv_keys)
+               if r['field_value'] != new_name]
+    if changed:
+        db.execute("""
+            UPDATE advance_data ad SET field_value = %s, updated_at = CURRENT_TIMESTAMP
+              FROM unnest(%s::int[], %s::text[]) AS t(sid, k)
+             WHERE ad.show_id = t.sid AND ad.field_key = t.k
+        """, (new_name, [r['show_id'] for r in changed], [r['field_key'] for r in changed]))
+    out['advance_values'] = len(changed)
+    show_ids = sorted({r['show_id'] for r in changed})
+
+    # 2. Schedule header fallback values of fields mirroring those keys.
+    mirror_keys = _arts_group_mirror_keys(db, adv_keys)
+    if mirror_keys:
+        sm = [r for r in db.execute(
+            "SELECT id, field_value FROM schedule_meta WHERE field_key = ANY(%s) "
+            "AND COALESCE(field_value, '') <> ''", (mirror_keys,)).fetchall()
+            if _company_key(r['field_value']) == old_key and r['field_value'] != new_name]
+        if sm:
+            db.execute('UPDATE schedule_meta SET field_value=%s WHERE id = ANY(%s)',
+                       (new_name, [r['id'] for r in sm]))
+        out['schedule_values'] = len(sm)
+
+    # 3. Legacy shows column.
+    legacy = [r['id'] for r in db.execute(
+        "SELECT id, performance_company FROM shows WHERE COALESCE(performance_company, '') <> ''"
+    ).fetchall() if _company_key(r['performance_company']) == old_key
+        and r['performance_company'] != new_name]
+    if legacy:
+        db.execute('UPDATE shows SET performance_company=%s WHERE id = ANY(%s)', (new_name, legacy))
+    out['legacy_show_column'] = len(legacy)
+
+    # 4. Field-alert state: keep pending / last-alerted values in the new
+    # name so the alert job neither mails a rename as a change nor quotes the
+    # old name; a pending change that now equals what was alerted is dropped.
+    new_hash = _hash_field_value(new_name)
+    n_alert = 0
+    for r in db.execute(
+            'SELECT id, last_alerted_value, pending_value, pending_prev_value '
+            'FROM field_alert_state WHERE field_key = ANY(%s)', (adv_keys,)).fetchall():
+        sets, vals = [], []
+        for col, hcol in (('last_alerted_value', 'last_alerted_hash'),
+                          ('pending_value', 'pending_hash'),
+                          ('pending_prev_value', None)):
+            v = r[col]
+            if v and _company_key(v) == old_key and v.strip() != new_name:
+                sets.append(f'{col}=%s')
+                vals.append(new_name)
+                if hcol:
+                    sets.append(f'{hcol}=%s')
+                    vals.append(new_hash)
+        if sets:
+            db.execute(f'UPDATE field_alert_state SET {", ".join(sets)} WHERE id=%s',
+                       vals + [r['id']])
+            n_alert += 1
+    if n_alert:
+        db.execute(f'UPDATE field_alert_state SET {_FIELD_ALERT_CLEAR_PENDING} '
+                   'WHERE field_key = ANY(%s) AND pending_hash IS NOT NULL '
+                   'AND pending_hash = last_alerted_hash', (adv_keys,))
+    out['alert_states'] = n_alert
+
+    # 5. Company rate cards.
+    cards = db.execute(
+        'SELECT cr.id, cr.asset_type_id, cr.company, cr.start_month, cr.end_month, '
+        'at.name AS type_name FROM asset_company_rates cr '
+        'JOIN asset_types at ON at.id = cr.asset_type_id ORDER BY cr.id').fetchall()
+    src = [c for c in cards if _company_key(c['company']) == old_key]
+    if old_key == new_key:
+        move = [c['id'] for c in src if c['company'] != new_name]
+        drop = []
+    else:
+        tgt = [c for c in cards if _company_key(c['company']) == new_key]
+        move, drop = [], []
+        for c in src:
+            lo, hi = _rate_period(c)
+            clash = any(t['asset_type_id'] == c['asset_type_id']
+                        and lo <= _rate_period(t)[1] and _rate_period(t)[0] <= hi
+                        for t in tgt)
+            (drop if clash else move).append(c['id'])
+            if clash:
+                out['rate_cards_dropped'].append({
+                    'id': c['id'], 'asset_type_id': c['asset_type_id'],
+                    'type_name': c['type_name'],
+                    'period': _rate_period_label(_as_date(c['start_month']),
+                                                 _as_date(c['end_month']))
+                    if (c['start_month'] or c['end_month']) else 'any time'})
+    if move:
+        db.execute('UPDATE asset_company_rates SET company=%s, updated_by=%s, '
+                   'updated_at=CURRENT_TIMESTAMP WHERE id = ANY(%s)',
+                   (new_name, session.get('user_id') if has_request_context() else None, move))
+    if drop:
+        db.execute('DELETE FROM asset_company_rates WHERE id = ANY(%s)', (drop,))
+    out['rate_cards_moved'] = len(move)
+
+    # 6. The card each line was priced from.
+    lines = [r['id'] for r in db.execute(
+        'SELECT id, rate_company FROM show_assets WHERE rate_company IS NOT NULL').fetchall()
+        if _company_key(r['rate_company']) == old_key and r['rate_company'] != new_name]
+    if lines:
+        db.execute('UPDATE show_assets SET rate_company=%s WHERE id = ANY(%s)', (new_name, lines))
+    out['priced_lines'] = len(lines)
+
+    # History: one advance version per changed show, built from the DB.
+    for sid in show_ids:
+        _snapshot_form_history(db, sid, 'advance', _current_form_state(db, sid, 'advance'),
+                               note=note or f'Arts group renamed to {new_name}')
+    out['shows'] = len(set(show_ids) | set(legacy))
+    return out
+
+
+def _arts_group_counts_text(c):
+    """Short human summary of _arts_group_reassign counts."""
+    parts = []
+    if c.get('shows'):
+        parts.append(f"{c['shows']} show{'s' if c['shows'] != 1 else ''}")
+    if c.get('rate_cards_moved'):
+        parts.append(f"{c['rate_cards_moved']} rate card{'s' if c['rate_cards_moved'] != 1 else ''}")
+    if c.get('priced_lines'):
+        parts.append(f"{c['priced_lines']} priced gear line{'s' if c['priced_lines'] != 1 else ''}")
+    return ', '.join(parts)
+
+
+def _arts_group_lock(db, ids):
+    """Lock these arts_groups rows (id order) → {id: row}."""
+    return {r['id']: r for r in db.execute(
+        'SELECT id, name, primary_contact_name, primary_contact_email, primary_contact_phone, '
+        'notes FROM arts_groups WHERE id = ANY(%s) ORDER BY id FOR UPDATE',
+        (sorted(set(ids)),)).fetchall()}
+
+
+def _arts_group_same_key(db, name, exclude_id):
+    """Another arts group whose name compares equal to `name` (or None)."""
+    key = _company_key(name)
+    for r in db.execute('SELECT id, name FROM arts_groups WHERE id <> %s',
+                        (exclude_id,)).fetchall():
+        if _company_key(r['name']) == key:
+            return r
+    return None
+
+
 @app.route('/settings/arts-groups', methods=['GET'])
 @login_required
 def arts_groups_list():
@@ -18991,7 +19239,7 @@ def arts_groups_get(gid):
 @content_admin_required
 def arts_groups_edit(gid):
     data = _json_obj()
-    name = (data.get('name') or '').strip()
+    name = ' '.join(str(data.get('name') or '').split())
     if not name:
         return jsonify({'success': False, 'error': 'Name required.'}), 400
     pc_name  = (data.get('primary_contact_name')  or '').strip()
@@ -19000,20 +19248,235 @@ def arts_groups_edit(gid):
     notes    = (data.get('notes') or '').strip()
     db = get_db()
     try:
+        cur_row = _arts_group_lock(db, [gid]).get(gid)
+        if not cur_row:
+            return jsonify({'success': False, 'error': 'Not found.'}), 404
+        old_name = cur_row['name']
+        renamed = name != old_name
+        if renamed:
+            twin = _arts_group_same_key(db, name, gid)
+            if twin:
+                return jsonify({'success': False, 'error':
+                                f'"{twin["name"]}" already exists. Use Merge into… to '
+                                f'combine the two groups.'}), 409
         before = _snapshot_row(db, 'arts_groups', gid)
         db.execute(
             'UPDATE arts_groups SET name=%s, primary_contact_name=%s, '
             'primary_contact_email=%s, primary_contact_phone=%s, notes=%s WHERE id=%s',
             (name, pc_name, pc_email, pc_phone, notes, gid)
         )
+        counts = None
+        if renamed:
+            # Every show / rate card using the old name follows the rename.
+            counts = _arts_group_reassign(db, old_name, name,
+                                          note=f'Arts group renamed: {old_name} → {name}')
         after = _snapshot_row(db, 'arts_groups', gid)
-        log_audit(db, 'ARTS_GROUP_EDIT', 'arts_group', gid, detail=name,
+        detail = name
+        if counts:
+            summary = _arts_group_counts_text(counts)
+            detail = f'{old_name} → {name}' + (f' (updated {summary})' if summary else '')
+        log_audit(db, 'ARTS_GROUP_EDIT', 'arts_group', gid, detail=detail,
                   before=before, after=after)
         db.commit()
-        syslog_logger.info(f"ARTS_GROUP_EDIT id={gid} name={name!r} by={session.get('username')}")
-        return jsonify({'success': True})
+        syslog_logger.info(
+            f"ARTS_GROUP_EDIT id={gid} name={name!r} by={session.get('username')}"
+            + (f" renamed shows={counts['shows']} cards={counts['rate_cards_moved']} "
+               f"lines={counts['priced_lines']}" if counts else ''))
+        return jsonify({'success': True, 'renamed': renamed, 'counts': counts,
+                        'summary': _arts_group_counts_text(counts) if counts else ''})
     except DBIntegrityError:
-        return jsonify({'success': False, 'error': f'"{name}" already exists.'}), 400
+        return jsonify({'success': False, 'error': f'"{name}" already exists. Use Merge into… '
+                                                   f'to combine the two groups.'}), 400
+    finally:
+        db.close()
+
+
+@app.route('/settings/arts-groups/<int:gid>/usage', methods=['GET'])
+@content_admin_required
+def arts_groups_usage(gid):
+    """Where a group is used (delete / merge preview). Read-only."""
+    db = get_db()
+    try:
+        row = db.execute('SELECT id, name FROM arts_groups WHERE id=%s', (gid,)).fetchone()
+        if not row:
+            return jsonify({'success': False, 'error': 'Not found.'}), 404
+        usage = _arts_group_usage(db, row['name'])
+        usage['contacts'] = db.execute(
+            'SELECT COUNT(*) AS n FROM arts_group_contacts WHERE arts_group_id=%s',
+            (gid,)).fetchone()['n']
+        return jsonify({'success': True, 'id': gid, 'name': row['name'], 'usage': usage})
+    finally:
+        db.close()
+
+
+@app.route('/settings/arts-groups/duplicates', methods=['GET'])
+@content_admin_required
+def arts_groups_duplicates():
+    """Pairs of groups that look like the same company: same comparison
+    name, one name containing the other, or difflib ratio ≥ 0.85."""
+    import difflib
+    db = get_db()
+    try:
+        groups = [dict(r) for r in db.execute(
+            'SELECT id, name FROM arts_groups ORDER BY sort_order, name').fetchall()]
+        adv_keys = _arts_group_adv_keys(db)
+        uses = {}
+        for r in db.execute(
+                "SELECT DISTINCT show_id, field_value FROM advance_data "
+                "WHERE field_key = ANY(%s) AND COALESCE(field_value, '') <> ''",
+                (adv_keys,)).fetchall():
+            uses.setdefault(_company_key(r['field_value']), set()).add(r['show_id'])
+    finally:
+        db.close()
+    for g in groups:
+        g['key'] = _company_key(g['name'])
+        g['shows'] = len(uses.get(g['key'], ()))
+    pairs = []
+    for i, a in enumerate(groups[:2000]):
+        for b in groups[i + 1:2000]:
+            ka, kb = a['key'], b['key']
+            reason = None
+            if ka == kb:
+                reason = 'same name'
+            elif min(len(ka), len(kb)) >= 4 and (ka in kb or kb in ka):
+                reason = 'one name contains the other'
+            else:
+                sm = difflib.SequenceMatcher(None, ka, kb)
+                if sm.real_quick_ratio() >= 0.85 and sm.quick_ratio() >= 0.85:
+                    r = sm.ratio()
+                    if r >= 0.85:
+                        reason = f'{round(r * 100)}% similar'
+            if reason:
+                pairs.append({'a': {'id': a['id'], 'name': a['name'], 'shows': a['shows']},
+                              'b': {'id': b['id'], 'name': b['name'], 'shows': b['shows']},
+                              'reason': reason})
+                if len(pairs) >= 200:
+                    break
+        if len(pairs) >= 200:
+            break
+    return jsonify({'success': True, 'pairs': pairs})
+
+
+@app.route('/settings/arts-groups/<int:gid>/merge', methods=['POST'])
+@content_admin_required
+def arts_groups_merge(gid):
+    """Merge group `gid` INTO {into: <target id>}: contacts move (duplicates
+    by e-mail, or by name when no e-mail, are skipped), blank primary-contact
+    fields fill from the source, the source's notes are appended, every use
+    of the source name becomes the target name (_arts_group_reassign), and
+    the source is deleted. Not undoable from the Audit Log (multi-table)."""
+    data = _json_obj()
+    try:
+        into = int(data.get('into'))
+    except (TypeError, ValueError):
+        return jsonify({'success': False, 'error': 'Pick the group to merge into.'}), 400
+    if into == gid:
+        return jsonify({'success': False, 'error': "A group can't be merged into itself."}), 400
+    db = get_db()
+    try:
+        rows = _arts_group_lock(db, [gid, into])
+        src, tgt = rows.get(gid), rows.get(into)
+        if not src or not tgt:
+            return jsonify({'success': False, 'error': 'Group not found.'}), 404
+        src_before = _snapshot_row(db, 'arts_groups', gid)
+        tgt_before = _snapshot_row(db, 'arts_groups', into)
+        src_contacts = [dict(c) for c in db.execute(
+            'SELECT id, name, email, phone, sort_order FROM arts_group_contacts '
+            'WHERE arts_group_id=%s ORDER BY sort_order, id', (gid,)).fetchall()]
+        tgt_contacts = db.execute(
+            'SELECT name, email FROM arts_group_contacts WHERE arts_group_id=%s',
+            (into,)).fetchall()
+
+        def _ckey(name, email):
+            e = (email or '').strip().lower()
+            if e:
+                return 'e:' + e
+            n = _company_key(name)
+            return ('n:' + n) if n else None
+
+        seen = {_ckey(c['name'], c['email']) for c in tgt_contacts}
+        seen.add(_ckey(tgt['primary_contact_name'], tgt['primary_contact_email']))
+        seen.discard(None)
+
+        # Primary contact: take the source's when the target has none; fill
+        # blanks when both are the same person; otherwise it becomes one of
+        # the target's additional contacts.
+        sets = {}
+        extra = []
+        s_name, s_email, s_phone = (src['primary_contact_name'] or '', src['primary_contact_email'] or '',
+                                    src['primary_contact_phone'] or '')
+        t_name, t_email, t_phone = (tgt['primary_contact_name'] or '', tgt['primary_contact_email'] or '',
+                                    tgt['primary_contact_phone'] or '')
+        if s_name.strip() or s_email.strip() or s_phone.strip():
+            if not t_name.strip() and not t_email.strip() and not t_phone.strip():
+                sets = {'primary_contact_name': s_name, 'primary_contact_email': s_email,
+                        'primary_contact_phone': s_phone}
+            elif ((s_email.strip() and s_email.strip().lower() == t_email.strip().lower())
+                  or (s_name.strip() and _company_key(s_name) == _company_key(t_name))):
+                for col, sv, tv in (('primary_contact_name', s_name, t_name),
+                                    ('primary_contact_email', s_email, t_email),
+                                    ('primary_contact_phone', s_phone, t_phone)):
+                    if not tv.strip() and sv.strip():
+                        sets[col] = sv
+            else:
+                extra.append({'name': s_name, 'email': s_email, 'phone': s_phone})
+        merged_notes = None
+        s_notes = (src['notes'] or '').strip()
+        if s_notes and s_notes not in (tgt['notes'] or ''):
+            t_notes = (tgt['notes'] or '').strip()
+            merged_notes = (t_notes + '\n\n' if t_notes else '') + f'From {src["name"]}: {s_notes}'
+            sets['notes'] = merged_notes
+        if sets:
+            db.execute(f'UPDATE arts_groups SET {", ".join(f"{c}=%s" for c in sets)} WHERE id=%s',
+                       list(sets.values()) + [into])
+
+        max_order = db.execute('SELECT MAX(sort_order) FROM arts_group_contacts '
+                               'WHERE arts_group_id=%s', (into,)).fetchone()[0] or 0
+        moved = skipped = 0
+        for c in src_contacts:
+            k = _ckey(c['name'], c['email'])
+            if k is None and not (c['phone'] or '').strip():
+                skipped += 1      # an empty row — nothing to keep
+                continue
+            if k is not None and k in seen:
+                skipped += 1
+                continue
+            max_order += 10
+            db.execute('UPDATE arts_group_contacts SET arts_group_id=%s, sort_order=%s WHERE id=%s',
+                       (into, max_order, c['id']))
+            if k:
+                seen.add(k)
+            moved += 1
+        for c in extra:
+            k = _ckey(c['name'], c['email'])
+            if k is not None and k in seen:
+                continue
+            max_order += 10
+            db.execute('INSERT INTO arts_group_contacts (arts_group_id, name, email, phone, sort_order) '
+                       'VALUES (%s,%s,%s,%s,%s)', (into, c['name'], c['email'], c['phone'], max_order))
+            if k:
+                seen.add(k)
+            moved += 1
+
+        counts = _arts_group_reassign(db, src['name'], tgt['name'],
+                                      note=f'Arts group merged: {src["name"]} → {tgt["name"]}')
+        db.execute('DELETE FROM arts_groups WHERE id=%s', (gid,))
+        summary = _arts_group_counts_text(counts)
+        log_audit(db, 'ARTS_GROUP_MERGE', 'arts_group', into,
+                  detail=f'Merged "{src["name"]}" (#{gid}) into "{tgt["name"]}"'
+                         + (f' — updated {summary}' if summary else ''),
+                  before={'source': src_before, 'source_contacts': src_contacts,
+                          'target': tgt_before},
+                  after={'target': _snapshot_row(db, 'arts_groups', into),
+                         'contacts_moved': moved, 'contacts_skipped': skipped,
+                         'counts': counts})
+        db.commit()
+        syslog_logger.info(
+            f"ARTS_GROUP_MERGE id={gid} into={into} shows={counts['shows']} "
+            f"cards={counts['rate_cards_moved']} dropped={len(counts['rate_cards_dropped'])} "
+            f"lines={counts['priced_lines']} contacts={moved} by={session.get('username')}")
+        return jsonify({'success': True, 'into': into, 'counts': counts, 'summary': summary,
+                        'contacts_moved': moved, 'contacts_skipped': skipped})
     finally:
         db.close()
 
@@ -19090,8 +19553,21 @@ def arts_group_contact_delete(gid, cid):
 @app.route('/settings/arts-groups/<int:gid>/delete', methods=['POST'])
 @content_admin_required
 def arts_groups_delete(gid):
+    """Delete a group. While its name is still in use the delete is refused
+    (409 + usage) unless {anyway: true} — then shows keep the old name as
+    plain text. Moving the uses to another group is /merge."""
+    data = _json_obj()
     db = get_db()
     try:
+        row = _arts_group_lock(db, [gid]).get(gid)
+        if not row:
+            return jsonify({'success': False, 'error': 'Not found.'}), 404
+        if data.get('anyway') is not True:
+            usage = _arts_group_usage(db, row['name'])
+            if usage['in_use']:
+                return jsonify({'success': False, 'in_use': True, 'usage': usage,
+                                'error': 'This group is still in use — move its uses to '
+                                         'another group, or delete it anyway.'}), 409
         before = _snapshot_row(db, 'arts_groups', gid)
         log_audit(db, 'ARTS_GROUP_DELETE', 'arts_group', gid, before=before)
         db.execute('DELETE FROM arts_groups WHERE id=%s', (gid,))
