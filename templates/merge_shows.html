@@ -101,7 +101,7 @@ function renderPreview(d) {
     </th>`;
 
   // Counts (what moves)
-  const tbls = ['labor_requests','post_show_labor','show_assets','show_external_rentals','show_performances','show_comments','show_attachments'];
+  const tbls = ['labor_requests','post_show_labor','show_external_labor','show_assets','show_external_rentals','show_performances','show_comments','show_attachments'];
   const countRows = tbls.map(t => {
     const k = d.keeper.counts[t] || {label:t,count:0};
     const s = d.source.counts[t] || {label:t,count:0};

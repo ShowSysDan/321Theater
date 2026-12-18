@@ -1756,6 +1756,28 @@ CREATE TABLE IF NOT EXISTS show_external_rentals (
 CREATE INDEX IF NOT EXISTS idx_show_external_rentals_show ON show_external_rentals(show_id);
 CREATE INDEX IF NOT EXISTS idx_show_external_rentals_piano ON show_external_rentals(piano_tuning_id);
 
+-- External or IATSE labor billed to a show by an outside vendor (3.92.0).
+-- Counted as LABOR by both labor billing engines, never as a rental.
+-- The paperwork file (PDF, Excel, ODS or CSV) is file_store kind labor_files.
+CREATE TABLE IF NOT EXISTS show_external_labor (
+    id             SERIAL PRIMARY KEY,
+    show_id        INTEGER NOT NULL REFERENCES shows(id) ON DELETE CASCADE,
+    description    TEXT NOT NULL DEFAULT '',
+    vendor         TEXT DEFAULT '',
+    work_date      DATE,
+    cost           DOUBLE PRECISION DEFAULT 0,
+    file_data      BYTEA,
+    file_name      TEXT DEFAULT '',
+    mime_type      TEXT DEFAULT '',
+    s3_key         TEXT DEFAULT NULL,
+    content_sha256 TEXT DEFAULT NULL,
+    sort_order     INTEGER DEFAULT 0,
+    created_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_show_external_labor_show ON show_external_labor(show_id);
+
 CREATE TABLE IF NOT EXISTS asset_type_system_members (
     system_type_id    INTEGER NOT NULL REFERENCES asset_types(id) ON DELETE CASCADE,
     component_type_id INTEGER NOT NULL REFERENCES asset_types(id) ON DELETE CASCADE,
