@@ -4855,8 +4855,10 @@ def run_schedule_auto_issue():
 # LAST ACTIVITY of a draft = the newest of: created_at, updated_at,
 # last_saved_at (advance / schedule / post-show saves), restored_on, and the
 # newest advance_data.updated_at, show_estimates.updated_at,
-# show_estimate_lines / labor_requests / show_assets / show_attachments
-# created_at and show_comments created / edited time. All are DB-clock
+# show_estimate_lines / labor_requests / show_assets / show_attachments /
+# show_external_rentals / show_performances created_at, labor_requests
+# scheduled_at, show_budgets / show_external_labor / piano_tunings created /
+# updated time and show_comments created / edited time. All are DB-clock
 # timestamps, compared with NOW(). Stale = an ACTIVE (status 'active'),
 # non-test draft whose last activity is older than N days.
 # DEDUPE: shows.tentative_stale_alerted_at (DB clock) is stamped when the
@@ -4871,8 +4873,17 @@ _TENTATIVE_LAST_ACTIVITY_SQL = '''GREATEST(s.created_at, s.updated_at, s.last_sa
         (SELECT MAX(x.updated_at) FROM advance_data x WHERE x.show_id = s.id),
         (SELECT MAX(x.updated_at) FROM show_estimates x WHERE x.show_id = s.id),
         (SELECT MAX(x.created_at) FROM show_estimate_lines x WHERE x.show_id = s.id),
-        (SELECT MAX(x.created_at) FROM labor_requests x WHERE x.show_id = s.id),
+        (SELECT MAX(GREATEST(x.created_at, x.scheduled_at)) FROM labor_requests x
+          WHERE x.show_id = s.id),
         (SELECT MAX(x.created_at) FROM show_assets x WHERE x.show_id = s.id),
+        (SELECT MAX(GREATEST(x.created_at, x.updated_at)) FROM show_budgets x
+          WHERE x.show_id = s.id),
+        (SELECT MAX(GREATEST(x.created_at, x.updated_at)) FROM show_external_labor x
+          WHERE x.show_id = s.id),
+        (SELECT MAX(x.created_at) FROM show_external_rentals x WHERE x.show_id = s.id),
+        (SELECT MAX(x.created_at) FROM show_performances x WHERE x.show_id = s.id),
+        (SELECT MAX(GREATEST(x.created_at, x.updated_at)) FROM piano_tunings x
+          WHERE x.show_id = s.id),
         (SELECT MAX(x.created_at) FROM show_attachments x WHERE x.show_id = s.id),
         (SELECT MAX(COALESCE(x.edited_at, x.created_at)) FROM show_comments x
           WHERE x.show_id = s.id))'''
@@ -15769,6 +15780,23 @@ def audit_undo(log_id):
                 cols = [c for c in cols if c != 'retired_at']
             if not cols:
                 return _refuse(400, 'No matching columns to restore')
+            if table == 'asset_categories' and 'is_external_rental' in cols:
+                # The edit route's inventory / external boundary holds for
+                # undo too: a flip back is refused once the category's types
+                # were used as inventory (units, lines, links, rates).
+                cur_cat = db.execute(
+                    'SELECT COALESCE(is_external_rental, 0) AS x FROM asset_categories '
+                    'WHERE id = %s FOR UPDATE', (entity_id,)).fetchone()
+                if cur_cat and int(before.get('is_external_rental') or 0) != cur_cat['x']:
+                    tids = [r['id'] for r in db.execute(
+                        'SELECT id FROM asset_types WHERE category_id = %s',
+                        (entity_id,)).fetchall()]
+                    use = _type_inventory_use(db, tids)
+                    if any(use.values()):
+                        return _refuse(409, "Can't undo: " + _inventory_use_text(
+                            use, 'This category') + ' — it can only switch between '
+                            'inventory and external rentals while its items have '
+                            'none of these.')
             set_clause = ', '.join(f'"{c}" = %s' for c in cols)
             values = [before[c] for c in cols] + [entity_id]
             db.execute(f'UPDATE {table} SET {set_clause} WHERE id = %s', values)
@@ -26216,26 +26244,38 @@ def _inv_type_sql(type_alias='at'):
             f'{type_alias}.category_id AND xc_ext.is_external_rental = 1)')
 
 
-def _is_external_category(db, cat_id):
-    """True / False, or None when the category doesn't exist."""
+def _is_external_category(db, cat_id, lock=False):
+    """True / False, or None when the category doesn't exist.
+
+    lock=True (write paths that put a type into this category) reads it FOR
+    SHARE, so it waits for — and then sees — an inventory / external flip in
+    progress (asset_category_edit holds the row FOR UPDATE while it checks
+    the category's types)."""
     try:
         cat_id = int(cat_id)
     except (TypeError, ValueError):
         return None
     r = db.execute('SELECT COALESCE(is_external_rental, 0) AS x FROM asset_categories '
-                   'WHERE id = %s', (cat_id,)).fetchone()
+                   'WHERE id = %s' + (' FOR SHARE' if lock else ''), (cat_id,)).fetchone()
     return None if not r else r['x'] == 1
 
 
-def _is_external_type(db, type_id):
-    """Is this asset type an external-rental catalog item?"""
+def _is_external_type(db, type_id, lock=False):
+    """Is this asset type an external-rental catalog item?
+
+    lock=True (paths that add inventory use: units, show lines, system
+    links, company rates) takes the type AND its category FOR SHARE, so the
+    check serializes with a category flip (category FOR UPDATE) and a type
+    move (type FOR UPDATE) — both re-count inventory use after the lock."""
     try:
         type_id = int(type_id)
     except (TypeError, ValueError):
         return False
-    r = db.execute('SELECT 1 FROM asset_types t JOIN asset_categories c ON c.id = t.category_id '
-                   'WHERE t.id = %s AND c.is_external_rental = 1', (type_id,)).fetchone()
-    return bool(r)
+    r = db.execute('SELECT COALESCE(c.is_external_rental, 0) AS x FROM asset_types t '
+                   'JOIN asset_categories c ON c.id = t.category_id '
+                   'WHERE t.id = %s' + (' FOR SHARE OF t, c' if lock else ''),
+                   (type_id,)).fetchone()
+    return bool(r) and r['x'] == 1
 
 
 def _type_inventory_use(db, type_ids):
@@ -26571,7 +26611,7 @@ def asset_type_add():
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
     db = get_db()
-    ext = _is_external_category(db, category_id)
+    ext = _is_external_category(db, category_id, lock=True)
     if ext is None:
         db.close()
         return jsonify({'error': 'Pick a category'}), 400
@@ -26656,7 +26696,7 @@ def asset_type_edit(type_id):
     cur = db.execute('SELECT t.id, COALESCE(c.is_external_rental, 0) AS x FROM asset_types t '
                      'JOIN asset_categories c ON c.id = t.category_id '
                      'WHERE t.id = %s FOR UPDATE OF t', (type_id,)).fetchone()
-    ext = _is_external_category(db, cid)
+    ext = _is_external_category(db, cid, lock=True)
     if not cur or ext is None:
         db.close()
         return jsonify({'error': 'Item or category not found'}), 404
@@ -27179,7 +27219,8 @@ def asset_type_member_add(type_id):
     if not db.execute('SELECT 1 FROM asset_types WHERE id=%s', (type_id,)).fetchone():
         db.close()
         return jsonify({'error': 'Type not found.'}), 404
-    if _is_external_type(db, type_id) or _is_external_type(db, component_id):
+    if (_is_external_type(db, type_id, lock=True)
+            or _is_external_type(db, component_id, lock=True)):
         db.close()
         return jsonify({'error': 'External rentals are not inventory: they cannot be part of '
                                  'a system or package.'}), 400
@@ -27293,7 +27334,7 @@ def asset_item_add(type_id):
         return jsonify({'error': 'count must be 1–500'}), 400
     barcode = (data.get('barcode') or '').strip()
     db = get_db()
-    if _is_external_type(db, type_id):
+    if _is_external_type(db, type_id, lock=True):
         db.close()
         return jsonify({'error': 'External rentals have no units.'}), 400
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM asset_items WHERE asset_type_id=%s',
@@ -28809,7 +28850,7 @@ def show_asset_add(show_id):
         return jsonify({'error': 'asset_type_id and quantity required'}), 400
 
     db = get_db()
-    if _is_external_type(db, asset_type_id):
+    if _is_external_type(db, asset_type_id, lock=True):
         db.close()
         return jsonify({'error': _EXT_TYPE_REFUSAL}), 400
 
@@ -30555,7 +30596,7 @@ def _dbt_coerce(db, col, kind, val, row_id=None):
         tid = _as_int(val, f'{col} must be an asset_types id')
         if not db.execute('SELECT 1 FROM asset_types WHERE id=%s', (tid,)).fetchone():
             raise ValueError(f'asset_types id {tid} does not exist')
-        if kind != 'fk_parent_null' and _is_external_type(db, tid):
+        if kind != 'fk_parent_null' and _is_external_type(db, tid, lock=True):
             # units, show lines and system links are inventory only (3.93.0)
             raise ValueError(f'asset_types id {tid} is an external rental, not inventory')
         if kind == 'fk_parent_null':
@@ -30594,6 +30635,21 @@ def _dbt_cross_check(db, table, row_id, before, clean):
     elif table == 'asset_items':
         if merged.get('container_item_id') == row_id:
             raise ValueError('an item cannot contain itself')
+    elif table == 'asset_types' and 'category_id' in clean:
+        # The Asset Manager's move rule (asset_type_edit): a type crosses the
+        # inventory / external-rental boundary only while it has never been
+        # used as inventory. Same locks: the type FOR UPDATE, the target
+        # category FOR SHARE.
+        cur = db.execute('SELECT COALESCE(c.is_external_rental, 0) AS x FROM asset_types t '
+                         'JOIN asset_categories c ON c.id = t.category_id '
+                         'WHERE t.id = %s FOR UPDATE OF t', (row_id,)).fetchone()
+        ext = _is_external_category(db, clean['category_id'], lock=True)
+        if cur and ext is not None and ext != (cur['x'] == 1):
+            use = _type_inventory_use(db, [row_id])
+            if any(use.values()):
+                raise ValueError(_inventory_use_text(use, 'This item') +
+                                 ' — it can only move between inventory and external '
+                                 'rentals while it has none of these.')
 
 
 @app.route('/assets/db-tools')
@@ -30894,6 +30950,13 @@ def asset_dbt_merge_type(src_id):
         db.close()
         return jsonify({'error': f'Source still has {n_children} child type(s) — '
                                  'use "Move children" first'}), 409
+    # Units, show lines and system links never cross the inventory /
+    # external-rental boundary (the Asset Manager's move rule).
+    if (_is_external_type(db, src_id, lock=True)
+            != _is_external_type(db, target_id, lock=True)):
+        db.close()
+        return jsonify({'error': 'One of these is an external rental and the other is '
+                                 'inventory — they cannot be merged.'}), 409
 
     show_ids = [r['show_id'] for r in db.execute(
         'SELECT DISTINCT show_id FROM show_assets WHERE asset_type_id=%s', (src_id,)).fetchall()]
@@ -32951,6 +33014,20 @@ def piano_tuning_update(tid):
     if err:
         db.close()
         return jsonify({'error': err}), 400
+    if 'status' in data and data.get('base_status') not in (None, ''):
+        # The status the page showed when the change was made (3.93.0): a
+        # page opened before someone else — or the auto-complete job —
+        # moved the tuning on must not put it back (completed → scheduled
+        # removed the unit's service record). 'sent' reads as 'scheduled'.
+        _base = str(data.get('base_status'))
+        _base = 'scheduled' if _base == 'sent' else _base
+        _now = 'scheduled' if cur['status'] == 'sent' else cur['status']
+        if _base != _now:
+            db.close()
+            return jsonify({'error': 'This tuning was changed to "'
+                            + PIANO_STATUS_LABELS.get(_now, _now)
+                            + '" since you opened it. Reload the page and try again.',
+                            'current_status': _now}), 409
     status = data.get('status', cur['status'])
     if status == 'sent':
         status = 'scheduled'
@@ -33132,7 +33209,8 @@ def _piano_auto_complete_due(db, days, today=None):
     return [r['id'] for r in db.execute(f"""
         SELECT t.id FROM piano_tunings t LEFT JOIN shows s ON s.id = t.show_id
          WHERE t.status = 'scheduled'
-           AND (t.show_id IS NULL OR {_SHOW_REAL_SQL})
+           AND (t.show_id IS NULL OR ({_SHOW_REAL_SQL}
+                AND COALESCE(s.is_cancelled, 0) = 0 AND COALESCE(s.is_test, 0) = 0))
            AND {_PIANO_DONE_DATE_SQL} IS NOT NULL
            AND {_PIANO_DONE_DATE_SQL} <= %s
          ORDER BY t.id""", (cutoff,)).fetchall()]
