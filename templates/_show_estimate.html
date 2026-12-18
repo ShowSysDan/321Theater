@@ -1,0 +1,17 @@
+{#
+  3·2·1→Theater
+  © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
+  MIT Licensed — see LICENSE for details.
+
+  Show page → Estimate tab (3.92.0, estimates_module.py). A shell: everything
+  is drawn by static/js/estimates.js from GET /shows/<id>/estimate. Every
+  write is refused on the server for read-only accounts; `restricted` only
+  hides the controls.
+#}
+<div id="tab-estimate" class="tab-pane {% if tab == 'estimate' %}active{% endif %}"
+     data-show-id="{{ show.id }}"
+     data-can-edit="{{ '0' if restricted else '1' }}">
+  <div id="est-root" class="est-root">
+    <p class="text-dim" style="padding:18px 4px">Loading the estimate…</p>
+  </div>
+</div>

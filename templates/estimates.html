@@ -1,0 +1,110 @@
+{#
+  3·2·1→Theater
+  © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
+  MIT Licensed — see LICENSE for details.
+
+  Estimates (3.92.0, estimates_module.py): every show estimate this person
+  can see (a tentative show's only for its owner / project / admins — the
+  server filters). Data from GET /api/estimates; textContent only.
+#}
+{% extends "base.html" %}
+{% block title %}Estimates — 3·2·1→Theater{% endblock %}
+
+{% block content %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Estimates{% if readonly_view %}<span class="rv-badge">VIEW ONLY</span>{% endif %}</h1>
+    <p class="page-sub">Rough show cost estimates — built from labor blocks, rental packages and catalog gear, before a show has dates or a venue. Going live locks the numbers as quoted.</p>
+  </div>
+  <div class="header-actions">
+    {% if can_create %}
+    <a href="{{ url_for('new_show', tentative=1, estimate=1) }}" class="btn btn-primary btn-sm">+ New estimate</a>
+    {% endif %}
+  </div>
+</div>
+
+<div class="est-list-toolbar">
+  <div class="est-filter" role="group" aria-label="Filter by status">
+    <button type="button" class="btn btn-sm btn-primary" data-status="all">All</button>
+    <button type="button" class="btn btn-sm btn-ghost" data-status="draft">Drafts</button>
+    <button type="button" class="btn btn-sm btn-ghost" data-status="locked">Locked</button>
+  </div>
+  <input type="search" id="est-search" class="field-input field-input-sm" placeholder="Search show or venue…" autocomplete="off">
+</div>
+
+<div class="form-section">
+  <div class="form-section-body no-pad est-scroll">
+    <table class="data-table est-list">
+      <thead>
+        <tr>
+          <th>Show</th>
+          <th>Status</th>
+          <th class="num">Labor</th>
+          <th class="num">Gear</th>
+          <th class="num">Rentals</th>
+          <th class="num">Total</th>
+          <th>Updated</th>
+        </tr>
+      </thead>
+      <tbody id="est-list-body"><tr><td colspan="7" class="text-dim">Loading…</td></tr></tbody>
+    </table>
+  </div>
+</div>
+
+<script>
+(function () {
+  const body = document.getElementById('est-list-body');
+  let rows = [], status = 'all';
+  const money = v => '$' + Number(v || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
+  function when(iso) {
+    if (!iso) return '';
+    const d = (typeof parseServerTime === 'function') ? parseServerTime(iso) : new Date(iso);
+    return isNaN(d) ? '' : d.toLocaleDateString(undefined, {month: 'short', day: 'numeric', year: 'numeric'});
+  }
+  function render() {
+    const q = (document.getElementById('est-search').value || '').trim().toLowerCase();
+    const list = rows.filter(r => (status === 'all' || r.status === status) &&
+      (!q || (r.name + ' ' + r.venue).toLowerCase().includes(q)));
+    body.textContent = '';
+    if (!list.length) {
+      const tr = el('tr'); const td = el('td', 'text-dim', rows.length ? 'No estimates match.' : 'No estimates yet.');
+      td.colSpan = 7; tr.appendChild(td); body.appendChild(tr); return;
+    }
+    for (const r of list) {
+      const tr = el('tr');
+      const t1 = el('td');
+      const a = el('a', null, r.name); a.href = `/shows/${r.show_id}?tab=estimate`;
+      t1.appendChild(a);
+      if (r.tentative) t1.appendChild(el('span', 'tentative-badge est-tag', 'TENTATIVE'));
+      if (r.is_test) t1.appendChild(el('span', 'est-tag text-dim', 'test'));
+      const meta = [r.venue || 'No venue yet', r.show_date ? r.show_date : 'no date yet', r.show_status === 'archived' ? 'archived' : ''].filter(Boolean).join(' · ');
+      t1.appendChild(el('div', 'text-dim est-sub', meta + ` · ${r.lines} line${r.lines === 1 ? '' : 's'}`));
+      tr.appendChild(t1);
+      const st = el('td');
+      st.appendChild(el('span', 'est-badge ' + (r.status === 'locked' ? 'est-badge-locked' : 'est-badge-draft'), r.status === 'locked' ? 'LOCKED' : 'DRAFT'));
+      if (r.locked_at) st.appendChild(el('div', 'text-dim est-sub', when(r.locked_at)));
+      tr.appendChild(st);
+      tr.appendChild(el('td', 'num', money(r.labor)));
+      tr.appendChild(el('td', 'num', money(r.gear + r.other)));
+      tr.appendChild(el('td', 'num', money(r.rental)));
+      tr.appendChild(el('td', 'num est-amt', money(r.status === 'locked' && r.locked_total != null ? r.locked_total : r.total)));
+      tr.appendChild(el('td', 'text-dim', when(r.updated_at)));
+      body.appendChild(tr);
+    }
+  }
+  document.querySelectorAll('.est-filter [data-status]').forEach(b => b.addEventListener('click', () => {
+    status = b.dataset.status;
+    document.querySelectorAll('.est-filter [data-status]').forEach(x => {
+      x.classList.toggle('btn-primary', x === b); x.classList.toggle('btn-ghost', x !== b);
+    });
+    render();
+  }));
+  document.getElementById('est-search').addEventListener('input', render);
+  fetch('/api/estimates', {headers: {'X-Requested-With': 'XMLHttpRequest'}})
+    .then(r => r.ok ? r.json() : Promise.reject())
+    .then(d => { rows = d.estimates || []; render(); })
+    .catch(() => { body.textContent = ''; const tr = el('tr'); const td = el('td', 'text-dim', "Couldn't load the estimates."); td.colSpan = 7; tr.appendChild(td); body.appendChild(tr); });
+})();
+</script>
+{% endblock %}

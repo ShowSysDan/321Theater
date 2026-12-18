@@ -76,6 +76,7 @@ import chat_module  # Messages / inbox — wired up near the bottom
 import ai_module  # Local Ollama per server, AI job queue, weekly summary — wired up near the bottom
 import ollama_client  # The ONE (localhost-only) Ollama HTTP client
 import readiness  # show readiness % (pure scorer, Settings → Readiness)
+import estimates_module  # show estimates (3.92.0) — wired up near the bottom
 import guest_survey  # guest-survey parsing / classification (pure, self-testing)
 import projects_module  # optional, sandboxed — wired up near the bottom
 import file_store  # S3 <-> PostgreSQL file redundancy + migration — wired up near the bottom
@@ -1067,7 +1068,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.91.0'
+APP_VERSION = '3.92.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -1365,6 +1366,33 @@ APP_MODULES = [
         'default': '0',
         'settings_endpoint': 'pm_settings',
     },
+    {
+        # 3.92.0: the readiness score (Settings → Readiness, the Shows by
+        # Venue widget's readiness) can be switched off while it isn't ready.
+        # Off = its routes 404 and every surface hides; knobs are kept.
+        'key': 'readiness',
+        'name': 'Show Readiness (beta)',
+        'description': 'The "how ready is this show" score: Settings \u2192 '
+                       'Readiness and the readiness figures on the Shows by '
+                       'Venue dashboard widget (admins only). Off hides both; '
+                       'the scoring settings are kept.',
+        'default': '1',
+        'settings_endpoint': None,      # its page IS the feature (Settings menu)
+    },
+    {
+        # 3.92.0: show estimates — template-built cost estimates for a show
+        # with no dates / venue yet, locked when the show goes live.
+        'key': 'estimates',
+        'name': 'Show Estimates',
+        'description': 'Rough cost estimates built from labor blocks (e.g. '
+                       'IATSE 7 LX / Carp / 2 Fly \u00d7 hours \u00d7 days), '
+                       'rental packages and catalog gear — on any show, even one '
+                       'with no dates or venue yet (the Estimate tab and the '
+                       'Estimates page). Going live locks the numbers as quoted '
+                       'and compares them with the show as it is advanced.',
+        'default': '1',
+        'settings_endpoint': 'estimate_templates_page',
+    },
 ]
 
 # Integrations that show under Settings → Modules beside the switchable
@@ -1387,6 +1415,24 @@ def module_enabled(key):
         if m['key'] == key:
             return get_app_setting(f'module_{key}_enabled', m['default']) == '1'
     return False
+
+
+def module_required(key):
+    """Route decorator: a plain 404 while the optional module `key` is off
+    (checked per request, so a toggle applies at once on every instance).
+    Put it UNDER the auth decorator so signed-out users still get the login."""
+    def wrap(f):
+        @wraps(f)
+        def decorated(*args, **kwargs):
+            if not module_enabled(key):
+                abort(404)
+            return f(*args, **kwargs)
+        return decorated
+    return wrap
+
+
+# Templates read module switches directly ({% if module_enabled('x') %}).
+app.jinja_env.globals['module_enabled'] = module_enabled
 
 
 def _s3_gui_settings():
@@ -2897,6 +2943,8 @@ def _nav_audience_ok(audience):
         return _can_view_reports()
     if audience == 'piano_manager':
         return _is_piano_manager() and module_enabled('piano_tuning')
+    if audience == 'estimates':
+        return not session.get('is_document_viewer') and module_enabled('estimates')
     if audience == 'labor_scheduler':
         # Share the route guard's predicate (scheduler_required) so the nav
         # link and page access can never disagree — is_labor_scheduler alone
@@ -5030,6 +5078,12 @@ def start_scheduler():
         # clear of the top-of-hour jobs.
         scheduler.add_job(run_schedule_auto_issue, 'cron', minute=40,
                           id='schedule_auto_issue', misfire_grace_time=3600,
+                          coalesce=True, max_instances=1)
+        # Piano tuning auto-complete (3.92.0): leader-gated inside the job,
+        # off unless the piano manager chose Automatic; each tuning is
+        # claimed with a conditional UPDATE.
+        scheduler.add_job(run_piano_auto_complete, 'cron', minute=45,
+                          id='piano_auto_complete', misfire_grace_time=3600,
                           coalesce=True, max_instances=1)
         # AI (3.55.0). NOT leader-gated: every worker probes ITS OWN machine's
         # Ollama (published by the cluster heartbeat), and claims queued AI
@@ -8535,9 +8589,13 @@ def new_show():
 
         show_date = request.form.get('show_date') or None
         show_time = request.form.get('show_time', '')
-        venue     = request.form.get('venue', "Judson's Live")
         # Tentative (3.79.0): a private draft only its owner (and admins) see.
         tentative = request.form.get('tentative') == '1'
+        # A tentative show may have no venue yet (3.92.0: an estimate made
+        # before the show has a date, time or room); others keep the old
+        # default until the advance names one.
+        venue     = request.form.get('venue', '' if tentative else "Judson's Live")
+        with_estimate = request.form.get('estimate') == '1' and module_enabled('estimates')
 
         db = get_db()
         cur = db.execute("""
@@ -8567,21 +8625,26 @@ def new_show():
         # SHOW_CREATE row when it is confirmed (_confirm_tentative_show).
         log_audit(db, 'SHOW_CREATE_TENTATIVE' if tentative else 'SHOW_CREATE', 'show', show_id,
                   show_id=show_id, after={'name': name, 'show_date': show_date, 'venue': venue})
+        if with_estimate:
+            estimates_module.create_for_new_show(db, show_id, session['user_id'])
         db.commit()
         db.close()
         syslog_logger.info(f"{'SHOW_CREATE_TENTATIVE' if tentative else 'SHOW_CREATE'} "
                            f"show_id={show_id} name={name} by={session.get('username')}")
-        return redirect(url_for('show_page', show_id=show_id, tab='advance'))
+        return redirect(url_for('show_page', show_id=show_id,
+                                tab='estimate' if with_estimate else 'advance'))
 
     return render_template('new_show.html', user=get_current_user(),
-                           tentative_default=request.args.get('tentative') == '1')
+                           tentative_default=request.args.get('tentative') == '1',
+                           estimates_enabled=module_enabled('estimates'),
+                           estimate_default=request.args.get('estimate') == '1')
 
 
 # ─── Show Page (all tabs) ─────────────────────────────────────────────────────
 
 # The show page's tab panes (show.html `tab-<name>`).
 _SHOW_TABS = frozenset(('advance', 'schedule', 'staffing', 'security', 'assets',
-                        'postnotes', 'comments', 'export'))
+                        'postnotes', 'comments', 'export', 'estimate'))
 
 
 # The per-show key/value tables (fixed list: the name is interpolated).
@@ -8607,6 +8670,9 @@ def show_page(show_id):
     security_signin_enabled = module_enabled('security_signin')
     if tab == 'security' and not security_signin_enabled:
         tab = 'advance'   # module switched off — its tab/pane doesn't render
+    estimates_enabled = module_enabled('estimates')
+    if tab == 'estimate' and not estimates_enabled:
+        tab = 'advance'
     db = get_db()
     show = db.execute('SELECT * FROM shows WHERE id = %s', (show_id,)).fetchone()
     if not show:
@@ -8778,6 +8844,7 @@ def show_page(show_id):
                            embed=embed,
                            pdf_form_status=pdf_form_status,
                            security_signin_enabled=security_signin_enabled,
+                           estimates_enabled=estimates_enabled,
                            spot_enabled=module_enabled('spot'),
                            guest_comments_enabled=module_enabled('guest_comments'),
                            piano_tuning_enabled=module_enabled('piano_tuning'),
@@ -13556,6 +13623,8 @@ def toggle_show_mode(show_id):
 #     spot_captures, chat_threads, ai_sessions, prism_events, pm_* (projects),
 #     guest_comments (survey answers belong to the performances that
 #     actually happened, never to a copy of them).
+#     show_estimates / show_estimate_lines (3.92.0: an estimate is the quote
+#     of record for the show it was made for).
 #
 # Dates: the offset = new start − the source's first date (load-in, show date
 # or first performance, whichever is earliest). Each source DAY maps to day +
@@ -14248,9 +14317,14 @@ def _confirm_tentative_show(db, show_id, override):
               detail='confirmed tentative show' + (' availability_override=1' if shortages else ''))
     if db.execute('SELECT 1 FROM show_assets WHERE show_id = %s LIMIT 1', (show_id,)).fetchone():
         _reset_asset_approval(db, show_id, 'show_confirmed')
+    # Going live locks the show's cost estimate as quoted (3.92.0) — the
+    # numbers stay as they are; the PM adjusts the real show from here.
+    est_locked = estimates_module.lock(db, show_id, session.get('user_id'), reason='confirmed')
     return True, {'success': True, 'show_id': show_id,
                   'override': bool(shortages), 'overridden': bool(override and can_override),
-                  '_restore': (show['tentative_owner_id'], show['tentative_project_id'])}, 200
+                  'estimate_locked': est_locked,
+                  '_restore': (show['tentative_owner_id'], show['tentative_project_id'],
+                               est_locked)}, 200
 
 
 def _confirm_postcheck(show_id, payload):
@@ -14259,7 +14333,7 @@ def _confirm_postcheck(show_id, payload):
     confirmer did not override puts the show back to tentative (same owner /
     project) and returns (payload, 409); else None. Pinned-unit clashes are
     re-checked too, override or not."""
-    owner, proj = payload.pop('_restore', (None, None))
+    owner, proj, est_locked = payload.pop('_restore', (None, None, False))
     db = get_db()
     try:
         db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (show_id,))
@@ -14270,6 +14344,8 @@ def _confirm_postcheck(show_id, payload):
         db.execute('UPDATE shows SET is_tentative = 1, tentative_owner_id = %s, '
                    'tentative_project_id = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s',
                    (owner, proj, show_id))
+        if est_locked:      # tentative again → its estimate is a draft again
+            estimates_module.unlock_rollback(db, show_id)
         log_audit(db, 'SHOW_CONFIRM_ROLLBACK', 'show', show_id, show_id=show_id,
                   detail='gear became short while confirming; back to tentative')
         db.commit()
@@ -14477,6 +14553,9 @@ def merge_shows(keeper_id):
                        WHERE show_id = %s AND field_key NOT IN
                              (SELECT field_key FROM pdf_submissions WHERE show_id = %s)""",
                    (keeper_id, source_id, keeper_id))
+        # The cost estimate (3.92.0): the keeper's own wins; the duplicate's
+        # moves over only when the keeper has none.
+        estimates_module.on_show_merge(db, keeper_id, source_id)
         # 4. Advance fill-blanks — scalar columns on the shows row.
         sets, params = [], []
         for key, _label in _ADVANCE_SCALAR_FIELDS:
@@ -31429,6 +31508,154 @@ def piano_tunings_pending_count():
 PIANO_URGENT_DAYS = 7
 
 
+# ── Auto-complete (3.92.0) ───────────────────────────────────────────────────
+# The piano manager chooses how a tuning reaches Completed: 'manual' (Mark
+# completed / the Manage dialog — the only way before 3.92.0, still the
+# default) or 'auto': a SCHEDULED tuning completes on its own once its date
+# is N days past — for a show tuning the show's last day (latest performance,
+# load-out or show date; a tuning dated after the show waits for its own
+# date), for a house tuning its tuning date. A request that never reached the
+# vendor (requested / seen) never completes by itself. Manual completion
+# keeps working in both modes. app_settings piano_complete_mode /
+# piano_complete_days; the job is run_piano_auto_complete (hourly, leader).
+PIANO_COMPLETE_MODES = ('manual', 'auto')
+PIANO_COMPLETE_DAYS_DEFAULT = 1
+PIANO_COMPLETE_DAYS_MAX = 60
+
+
+def _piano_complete_settings():
+    """(mode, days) — a stored value out of range reads as the default."""
+    mode = get_app_setting('piano_complete_mode', 'manual')
+    if mode not in PIANO_COMPLETE_MODES:
+        mode = 'manual'
+    try:
+        days = int(get_app_setting('piano_complete_days', str(PIANO_COMPLETE_DAYS_DEFAULT)))
+    except (TypeError, ValueError):
+        days = PIANO_COMPLETE_DAYS_DEFAULT
+    if not 0 <= days <= PIANO_COMPLETE_DAYS_MAX:
+        days = PIANO_COMPLETE_DAYS_DEFAULT
+    return mode, days
+
+
+# The date a scheduled tuning is "done" from: the show's last day, or the
+# tuning's own date when that is later (GREATEST skips NULLs); house
+# tunings (no show) use the tuning date alone.
+_PIANO_DONE_DATE_SQL = """GREATEST(t.tuning_date,
+    (SELECT MAX(p.perf_date) FROM show_performances p WHERE p.show_id = t.show_id),
+    s.load_out_date, s.show_date)"""
+
+
+def _piano_auto_complete_due(db, days, today=None):
+    """Ids of the SCHEDULED tunings auto-complete would finish now."""
+    cutoff = (today or date.today()) - timedelta(days=days)
+    return [r['id'] for r in db.execute(f"""
+        SELECT t.id FROM piano_tunings t LEFT JOIN shows s ON s.id = t.show_id
+         WHERE t.status = 'scheduled'
+           AND (t.show_id IS NULL OR {_SHOW_REAL_SQL})
+           AND {_PIANO_DONE_DATE_SQL} IS NOT NULL
+           AND {_PIANO_DONE_DATE_SQL} <= %s
+         ORDER BY t.id""", (cutoff,)).fetchall()]
+
+
+def run_piano_auto_complete():
+    """APScheduler job (hourly, leader-gated): with piano_complete_mode
+    'auto', mark every due SCHEDULED tuning Completed — the same writes the
+    manager's own completion makes (completed_at, the unit's service record,
+    the managers' bell item read), audited as the system. Each tuning is
+    claimed with a conditional UPDATE, so a doubled fire completes nothing
+    twice. No e-mail and no requester bell: it's bookkeeping."""
+    if not am_i_leader() or not _piano_module_on():
+        return
+    mode, days = _piano_complete_settings()
+    if mode != 'auto':
+        return
+    try:
+        db = get_db()
+    except db_adapter.DatabaseUnavailable as e:
+        syslog_logger.error(f'PIANO_AUTO_COMPLETE_SKIPPED reason=db_unavailable error={e}')
+        return
+    done = []
+    try:
+        for tid in _piano_auto_complete_due(db, days):
+            row = db.execute(
+                "UPDATE piano_tunings SET status = 'completed', "
+                "completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP), "
+                "sent_at = COALESCE(sent_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP "
+                "WHERE id = %s AND status = 'scheduled' RETURNING id, show_id",
+                (tid,)).fetchone()
+            if not row:
+                continue
+            svc_action, svc_item = _sync_piano_service_log(db, tid, None)
+            _piano_bell_done(db, tid)
+            with db.savepoint():
+                db.execute(
+                    "INSERT INTO audit_log (user_id, username, action, entity_type, entity_id, "
+                    "show_id, detail) VALUES (NULL, 'system', 'PIANO_TUNING_EDIT', "
+                    "'piano_tuning', %s, %s, %s)",
+                    (str(tid), row['show_id'],
+                     f'status=scheduled->completed auto_complete=1 days={days}'))
+            db.commit()
+            done.append(tid)
+            syslog_logger.info(f'PIANO_AUTO_COMPLETE id={tid} show_id={row["show_id"]} days={days}')
+            if svc_action:
+                syslog_logger.info(f'PIANO_SERVICE_LOG id={tid} action={svc_action} '
+                                   f'item_id={svc_item} by=auto_complete')
+    except db_adapter.DatabaseUnavailable as e:
+        syslog_logger.error(f'PIANO_AUTO_COMPLETE_SKIPPED reason=db_unavailable error={e}')
+    finally:
+        db.close()
+    return done
+
+
+@app.route('/api/piano-tunings/settings', methods=['GET', 'POST'])
+@piano_manager_required
+def piano_tuning_settings():
+    """The piano manager's completion settings: {mode: manual|auto, days}.
+    GET also returns `due` — how many scheduled tunings auto mode would
+    complete now with the given (or saved) days (?days= previews)."""
+    if not _piano_module_on():
+        abort(404)
+    if request.method == 'POST':      # read-only: _readonly_guard (decorator)
+        data = _json_obj()
+        mode = data.get('mode')
+        if mode not in PIANO_COMPLETE_MODES:
+            return jsonify({'success': False, 'error': 'Pick Manual or Automatic.'}), 400
+        try:
+            days = int(data.get('days'))
+        except (TypeError, ValueError):
+            days = -1
+        if not 0 <= days <= PIANO_COMPLETE_DAYS_MAX:
+            return jsonify({'success': False, 'error':
+                            f'Days must be a whole number from 0 to {PIANO_COMPLETE_DAYS_MAX}.'}), 400
+        before = _piano_complete_settings()
+        db = get_db()
+        try:
+            _put_app_setting(db, 'piano_complete_mode', mode)
+            _put_app_setting(db, 'piano_complete_days', str(days))
+            if before != (mode, days):
+                log_audit(db, 'SETTINGS_CHANGE', 'app_settings', 'piano_complete',
+                          detail=f'piano_complete {before[0]}/{before[1]} -> {mode}/{days}')
+            db.commit()
+        finally:
+            db.close()
+        if before != (mode, days):
+            syslog_logger.info(f'PIANO_COMPLETE_SETTINGS mode={mode} days={days} '
+                               f'by={session.get("username")}')
+        return jsonify({'success': True, 'mode': mode, 'days': days})
+    mode, days = _piano_complete_settings()
+    try:
+        preview = int(request.args.get('days', days))
+    except (TypeError, ValueError):
+        preview = days
+    preview = min(max(preview, 0), PIANO_COMPLETE_DAYS_MAX)
+    db = get_db()
+    try:
+        due = len(_piano_auto_complete_due(db, preview))
+    finally:
+        db.close()
+    return jsonify({'mode': mode, 'days': days, 'due': due, 'max_days': PIANO_COMPLETE_DAYS_MAX})
+
+
 @app.route('/piano-tuning')
 @piano_manager_required
 def piano_tuning_page():
@@ -32722,6 +32949,7 @@ def _readiness_meta():
 
 @app.route('/settings/readiness')
 @admin_required
+@module_required('readiness')
 def readiness_page():
     """Settings → Readiness (beta): every upcoming show's readiness %, its
     breakdown, and the scoring knobs. Shell page; data from the JSON GETs."""
@@ -32730,6 +32958,7 @@ def readiness_page():
 
 @app.route('/settings/readiness/data')
 @admin_required
+@module_required('readiness')
 def readiness_data():
     """The panel's list with the SAVED knobs. Read-only."""
     db = get_db()
@@ -32745,6 +32974,7 @@ def readiness_data():
 
 @app.route('/settings/readiness/show/<int:show_id>')
 @admin_required
+@module_required('readiness')
 def readiness_show(show_id):
     """One show's readiness card data (any status — for testing). Read-only."""
     db = get_db()
@@ -32759,6 +32989,7 @@ def readiness_show(show_id):
 
 @app.route('/settings/readiness/preview', methods=['POST'])
 @admin_required
+@module_required('readiness')
 def readiness_preview():
     """The list recomputed with UNSAVED knobs from the form. Writes nothing."""
     data = _json_obj()
@@ -32779,6 +33010,7 @@ def readiness_preview():
 
 @app.route('/settings/readiness/config', methods=['POST'])
 @admin_required
+@module_required('readiness')
 def readiness_config_save():
     """Save the knobs (`{knobs: {...}}`) or put them back to the defaults
     (`{reset: true}` deletes every readiness_* key). Only a knob that differs
@@ -34262,7 +34494,8 @@ def api_dashboard_venue_overview():
                     (ids,)).fetchall():
                 perf_dates.setdefault(r['show_id'], []).append(r['perf_date'].isoformat())
         # Readiness (3.82.0): the admin-only beta score, so only admins see it here.
-        show_ready = full and session.get('user_role') == 'admin'
+        show_ready = (full and session.get('user_role') == 'admin'
+                      and module_enabled('readiness'))
         if full and ids:
             for r in db.execute(
                     'SELECT show_id, COUNT(*) AS n, COUNT(scheduled_crew_member_id) AS sched '
@@ -34351,7 +34584,8 @@ def api_dashboard_venue_overview():
         groups.setdefault(venue.lower(), {'venue': venue, 'shows': []})['shows'].append(s)
     venues = sorted(groups.values(), key=lambda g: (g['venue'] == '', g['venue'].lower()))
     return jsonify({'from': d_from.isoformat(), 'to': d_to.isoformat(), 'full': full,
-                    'readiness': bool(full and session.get('user_role') == 'admin'),
+                    'readiness': bool(full and session.get('user_role') == 'admin'
+                                      and module_enabled('readiness')),
                     'truncated': truncated, 'venues': venues})
 
 
@@ -37809,6 +38043,55 @@ prism_module.register(
 # the security_signin_names table and reads the PM on duty (3.35.0) only
 # through pm_contacts_for_show.
 
+# ─── Show estimates (sandboxed, 3.92.0) ───────────────────────────────────────
+# Template-built cost estimates on any show (even one with no dates / venue),
+# locked as quoted when the show goes live. Everything in estimates_module.py +
+# templates/estimates.html, estimate_templates.html, _show_estimate.html,
+# pdf/show_estimate_pdf.html and static/js/estimates.js behind this one call;
+# app.py only calls its hooks (lock on confirm, merge, new show).
+def _estimate_current_figures(db, show_id):
+    """The show as it stands, for the Estimate tab's "estimate vs now": the
+    labor estimate engine (what the Labor tab and labor estimate PDF show to
+    anyone who can open the show), billed gear and external rentals (the
+    Reports' rule, piano lines apart). Never re-derived here."""
+    try:
+        labor = float(_calc_labor_cost_for_show(db, show_id)[1] or 0)
+    except db_adapter.DatabaseUnavailable:
+        raise
+    except Exception as e:
+        app.logger.warning(f'estimate: labor figure failed for show {show_id}: {type(e).__name__}')
+        labor = None
+    gear, ext = _report_rental_totals(db, [show_id]).get(show_id, (0.0, 0.0))
+    return {'labor': labor, 'gear': round(gear, 2), 'rental': round(ext, 2)}
+
+
+estimates_module.register(
+    app,
+    get_db=get_db,
+    login_required=login_required,
+    can_access_show=can_access_show,
+    module_enabled=module_enabled,
+    log_audit=log_audit,
+    syslog_logger=syslog_logger,
+    get_current_user=get_current_user,
+    ts_out=_ts_out,
+    position_rates=lambda db: _pm_position_rates(db),   # defined further down
+    compute_locked_price=_compute_locked_price,
+    ot_threshold=OT_HOURS_THRESHOLD,
+    ot_multiplier=OT_RATE_MULTIPLIER,
+    current_figures=_estimate_current_figures,
+    tentative_can_manage=_tentative_can_manage,
+    tentative_visible=_tentative_visible,
+    is_asset_authority=_is_asset_authority,
+    can_schedule_labor=_can_schedule_labor,
+    reset_asset_approval=_reset_asset_approval,
+    get_logo_for_venue=_get_logo_for_venue,
+    get_venue_pdf_colors=_get_venue_pdf_colors,
+    pdf_font_config=_wp_font_config,
+    safe_content_disposition=_safe_content_disposition,
+)
+
+
 security_module.register(
     app,
     get_db=get_db,
@@ -38599,7 +38882,7 @@ projects_module.register(
     crew_delete=_pm_crew_delete,
     crew_figures=_pm_crew_figures,
     crew_positions=_pm_crew_positions,
-    position_rates=_pm_position_rates,
+    position_rates=lambda db: _pm_position_rates(db),   # defined further down
     crew_techs=_pm_crew_techs,
     crew_presets=_pm_crew_presets,
     can_report_labor=_can_report_labor,

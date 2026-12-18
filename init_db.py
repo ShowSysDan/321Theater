@@ -2773,6 +2773,95 @@ CREATE TABLE IF NOT EXISTS pm_meeting_agenda (
     created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_pm_meeting_agenda_meeting ON pm_meeting_agenda(meeting_id);
+
+-- ── Show estimates (3.92.0, estimates_module.py) ──────────────────────────
+-- Templates: a LABOR BLOCK is a named crew (job position x quantity rows)
+-- with default hours per day and days. A PACKAGE is a priced item: kind
+-- rental (external) / gear (in-house package) / other, rate per
+-- flat / day / week. Applying a template COPIES it into estimate lines, so
+-- editing or deleting a template never changes an estimate.
+CREATE TABLE IF NOT EXISTS estimate_labor_blocks (
+    id            SERIAL PRIMARY KEY,
+    name          TEXT NOT NULL,
+    notes         TEXT DEFAULT '',
+    default_hours DOUBLE PRECISION DEFAULT 10,
+    default_days  INTEGER DEFAULT 1,
+    sort_order    INTEGER DEFAULT 0,
+    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS estimate_labor_block_rows (
+    id          SERIAL PRIMARY KEY,
+    block_id    INTEGER NOT NULL REFERENCES estimate_labor_blocks(id) ON DELETE CASCADE,
+    position_id INTEGER REFERENCES job_positions(id) ON DELETE SET NULL,
+    quantity    INTEGER DEFAULT 1,
+    sort_order  INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_estimate_block_rows_block ON estimate_labor_block_rows(block_id);
+
+CREATE TABLE IF NOT EXISTS estimate_packages (
+    id          SERIAL PRIMARY KEY,
+    name        TEXT NOT NULL,
+    kind        TEXT NOT NULL DEFAULT 'rental',
+    vendor      TEXT DEFAULT '',
+    description TEXT DEFAULT '',
+    rate        DOUBLE PRECISION DEFAULT 0,
+    rate_basis  TEXT DEFAULT 'flat',
+    sort_order  INTEGER DEFAULT 0,
+    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- One estimate per show. status draft | locked (locked when the show goes
+-- live: its numbers stay as quoted, locked_total = the total then).
+-- rev = optimistic-concurrency counter, bumped by every write.
+CREATE TABLE IF NOT EXISTS show_estimates (
+    id                SERIAL PRIMARY KEY,
+    show_id           INTEGER NOT NULL UNIQUE REFERENCES shows(id) ON DELETE CASCADE,
+    status            TEXT NOT NULL DEFAULT 'draft',
+    days              INTEGER DEFAULT 1,
+    contingency_pct   DOUBLE PRECISION DEFAULT 0,
+    notes             TEXT DEFAULT '',
+    rev               INTEGER DEFAULT 0,
+    locked_at         TIMESTAMP,
+    locked_by         INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    locked_total      DOUBLE PRECISION,
+    rentals_copied_at TIMESTAMP,
+    created_by        INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at        TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by        INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_at        TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- An estimate's lines. kind labor | gear | rental | other. Every number is
+-- the line's own copy (position_id / asset_type_id / source_id are plain
+-- references, no FK: a line outlives its template / catalog item).
+-- amount is computed by the server (estimates_module.line_amount).
+CREATE TABLE IF NOT EXISTS show_estimate_lines (
+    id            SERIAL PRIMARY KEY,
+    show_id       INTEGER NOT NULL REFERENCES shows(id) ON DELETE CASCADE,
+    estimate_id   INTEGER NOT NULL REFERENCES show_estimates(id) ON DELETE CASCADE,
+    kind          TEXT NOT NULL DEFAULT 'other',
+    section       TEXT DEFAULT '',
+    label         TEXT DEFAULT '',
+    position_id   INTEGER,
+    asset_type_id INTEGER,
+    source_id     INTEGER,
+    vendor        TEXT DEFAULT '',
+    quantity      INTEGER DEFAULT 1,
+    hours         DOUBLE PRECISION,
+    days          INTEGER DEFAULT 1,
+    rate          DOUBLE PRECISION DEFAULT 0,
+    weekly_rate   DOUBLE PRECISION,
+    rate_basis    TEXT DEFAULT 'flat',
+    amount        DOUBLE PRECISION DEFAULT 0,
+    note          TEXT DEFAULT '',
+    sort_order    INTEGER DEFAULT 0,
+    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_show_estimate_lines_show ON show_estimate_lines(show_id);
+CREATE INDEX IF NOT EXISTS idx_show_estimate_lines_estimate ON show_estimate_lines(estimate_id);
 """
 
 
@@ -3649,6 +3738,29 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         _backfill('nav piano marker', f'''
             INSERT INTO "{shared_schema}".app_settings (key, value) VALUES (%s, '1')
             ON CONFLICT (key) DO NOTHING''', (_nav_marker,))
+
+    # 3.92.0: the new Estimates sidebar item goes under Piano Tuning /
+    # Dashboards in a SAVED layout too — ONCE (marker), so an admin's later
+    # arrangement sticks. Without a saved layout the default already has it.
+    _nav_est_marker = f'nav_estimates_added:{app_schema}'
+    cur.execute(f'SELECT 1 FROM "{shared_schema}".app_settings WHERE key = %s', (_nav_est_marker,))
+    if cur.fetchone() is None:
+        try:
+            import nav_layout as _nl
+            cur.execute(f'SELECT value FROM "{shared_schema}".app_settings WHERE key = %s',
+                        (_nl.NAV_SETTING_KEY,))
+            _row = cur.fetchone()
+            _new = (_nl.insert_item_after(_row[0], 'estimates', ('piano_tuning', 'dashboards'))
+                    if _row and _row[0] else None)
+            if _new:
+                _backfill('nav: estimates item', f'''
+                    UPDATE "{shared_schema}".app_settings SET value = %s WHERE key = %s''',
+                          (_new, _nl.NAV_SETTING_KEY))
+        except Exception as e:
+            print(f"[migrate_pg] nav estimates insert skipped: {e}")
+        _backfill('nav estimates marker', f'''
+            INSERT INTO "{shared_schema}".app_settings (key, value) VALUES (%s, '1')
+            ON CONFLICT (key) DO NOTHING''', (_nav_est_marker,))
 
     # original_locked_price for legacy show_assets rows that pre-date the
     # column (new rows always set it, so this is a no-op on current data).

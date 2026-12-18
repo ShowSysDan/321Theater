@@ -433,6 +433,9 @@
   {% endif %}
   <button class="tab-btn {% if tab == 'assets' %}active{% endif %}" onclick="switchTab('assets')">Assets</button>
   <button class="tab-btn {% if tab == 'postnotes' %}active{% endif %}" onclick="switchTab('postnotes')">Post Show</button>
+  {% if estimates_enabled %}
+  <button class="tab-btn {% if tab == 'estimate' %}active{% endif %}" onclick="switchTab('estimate')">Estimate</button>
+  {% endif %}
   <button class="tab-btn {% if tab == 'comments' %}active{% endif %}" onclick="switchTab('comments')">
     Comments
     <span id="comments-count-badge" class="tab-badge" hidden></span>
@@ -3724,6 +3727,13 @@ window._psSettlement = {{ post_show_settlement | tojson }};
 </div>{# end tab-comments #}
 
 
+{% if estimates_enabled %}
+{# ════════════════════════════════════════════════════════════════════════════ #}
+{#                           ESTIMATE TAB (3.92.0)                              #}
+{# ════════════════════════════════════════════════════════════════════════════ #}
+{% include "_show_estimate.html" %}
+{% endif %}
+
 {# ════════════════════════════════════════════════════════════════════════════ #}
 {#                           EXPORT TAB                                         #}
 {# ════════════════════════════════════════════════════════════════════════════ #}
@@ -4056,6 +4066,9 @@ window._psSettlement = {{ post_show_settlement | tojson }};
 {# save-toast is now in base.html #}
 
 {% block scripts %}
+{% if estimates_enabled %}
+<script src="{{ url_for('static', filename='js/estimates.js') }}?v={{ app_version }}" defer></script>
+{% endif %}
 <style>
 /* ── Actual Labor day headers ────────────────────── */
 #ps-labor-table tr.ps-day-header td {

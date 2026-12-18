@@ -55,9 +55,9 @@ Any change that adds, removes, renames or changes the meaning of a table or colu
 ## Contents
 
 - [Accounts, sessions, settings & system](#accounts-sessions-settings--system) (23 tables): [`active_sessions`](#active_sessions), [`app_sessions`](#app_sessions), [`app_settings`](#app_settings), [`audit_log`](#audit_log), [`cluster_instances`](#cluster_instances), [`gateway_otp_codes`](#gateway_otp_codes), [`maintenance_notices`](#maintenance_notices), [`notifications`](#notifications), [`password_reset_tokens`](#password_reset_tokens), [`perf_hourly_stats`](#perf_hourly_stats), [`perf_page_stats`](#perf_page_stats), [`perf_request_log`](#perf_request_log), [`perf_slow_queries`](#perf_slow_queries), [`saved_reports`](#saved_reports), [`session_handoffs`](#session_handoffs), [`site_message_dismissals`](#site_message_dismissals), [`site_message_views`](#site_message_views), [`site_messages`](#site_messages), [`user_clients`](#user_clients), [`user_notify_prefs`](#user_notify_prefs), [`user_pending_registration`](#user_pending_registration), [`user_presence`](#user_presence), [`users`](#users)
-- [Shows, advance forms, schedules & paperwork](#shows-advance-forms-schedules--paperwork) (26 tables): [`advance_data`](#advance_data), [`advance_reads`](#advance_reads), [`arts_group_contacts`](#arts_group_contacts), [`arts_groups`](#arts_groups), [`comment_versions`](#comment_versions), [`contacts`](#contacts), [`export_log`](#export_log), [`field_alert_state`](#field_alert_state), [`form_fields`](#form_fields), [`form_history`](#form_history), [`form_sections`](#form_sections), [`pdf_submissions`](#pdf_submissions), [`pdf_templates`](#pdf_templates), [`post_show_notes`](#post_show_notes), [`schedule_meta`](#schedule_meta), [`schedule_meta_fields`](#schedule_meta_fields), [`schedule_rows`](#schedule_rows), [`schedule_template_rows`](#schedule_template_rows), [`schedule_templates`](#schedule_templates), [`security_signin_names`](#security_signin_names), [`show_attachments`](#show_attachments), [`show_comments`](#show_comments), [`show_performances`](#show_performances), [`shows`](#shows), [`venue_colors`](#venue_colors), [`venue_logos`](#venue_logos)
-- [Labor: technicians, positions, requests & settlement](#labor-technicians-positions-requests--settlement) (16 tables): [`crew_members`](#crew_members), [`crew_qualifications`](#crew_qualifications), [`job_positions`](#job_positions), [`labor_billable_items`](#labor_billable_items), [`labor_preset_rows`](#labor_preset_rows), [`labor_presets`](#labor_presets), [`labor_requests`](#labor_requests), [`overhead_labor_groups`](#overhead_labor_groups), [`overhead_labor_requests`](#overhead_labor_requests), [`overhead_labor_templates`](#overhead_labor_templates), [`overhead_projects`](#overhead_projects), [`pay_rate_levels`](#pay_rate_levels), [`position_categories`](#position_categories), [`post_show_labor`](#post_show_labor), [`show_labor_billable_items`](#show_labor_billable_items), [`show_labor_days`](#show_labor_days)
-- [Assets (gear) & piano tuning](#assets-gear--piano-tuning) (13 tables): [`asset_categories`](#asset_categories), [`asset_company_rates`](#asset_company_rates), [`asset_dashboards`](#asset_dashboards), [`asset_items`](#asset_items), [`asset_logs`](#asset_logs), [`asset_maintenance`](#asset_maintenance), [`asset_type_system_members`](#asset_type_system_members), [`asset_types`](#asset_types), [`piano_tunings`](#piano_tunings), [`piano_vendors`](#piano_vendors), [`show_assets`](#show_assets), [`show_external_rentals`](#show_external_rentals), [`warehouse_locations`](#warehouse_locations)
+- [Shows, advance forms, schedules & paperwork](#shows-advance-forms-schedules--paperwork) (28 tables): [`advance_data`](#advance_data), [`advance_reads`](#advance_reads), [`arts_group_contacts`](#arts_group_contacts), [`arts_groups`](#arts_groups), [`comment_versions`](#comment_versions), [`contacts`](#contacts), [`export_log`](#export_log), [`field_alert_state`](#field_alert_state), [`form_fields`](#form_fields), [`form_history`](#form_history), [`form_sections`](#form_sections), [`pdf_submissions`](#pdf_submissions), [`pdf_templates`](#pdf_templates), [`post_show_notes`](#post_show_notes), [`schedule_meta`](#schedule_meta), [`schedule_meta_fields`](#schedule_meta_fields), [`schedule_rows`](#schedule_rows), [`schedule_template_rows`](#schedule_template_rows), [`schedule_templates`](#schedule_templates), [`security_signin_names`](#security_signin_names), [`show_attachments`](#show_attachments), [`show_comments`](#show_comments), [`show_estimate_lines`](#show_estimate_lines), [`show_estimates`](#show_estimates), [`show_performances`](#show_performances), [`shows`](#shows), [`venue_colors`](#venue_colors), [`venue_logos`](#venue_logos)
+- [Labor: technicians, positions, requests & settlement](#labor-technicians-positions-requests--settlement) (18 tables): [`crew_members`](#crew_members), [`crew_qualifications`](#crew_qualifications), [`estimate_labor_block_rows`](#estimate_labor_block_rows), [`estimate_labor_blocks`](#estimate_labor_blocks), [`job_positions`](#job_positions), [`labor_billable_items`](#labor_billable_items), [`labor_preset_rows`](#labor_preset_rows), [`labor_presets`](#labor_presets), [`labor_requests`](#labor_requests), [`overhead_labor_groups`](#overhead_labor_groups), [`overhead_labor_requests`](#overhead_labor_requests), [`overhead_labor_templates`](#overhead_labor_templates), [`overhead_projects`](#overhead_projects), [`pay_rate_levels`](#pay_rate_levels), [`position_categories`](#position_categories), [`post_show_labor`](#post_show_labor), [`show_labor_billable_items`](#show_labor_billable_items), [`show_labor_days`](#show_labor_days)
+- [Assets (gear) & piano tuning](#assets-gear--piano-tuning) (14 tables): [`asset_categories`](#asset_categories), [`asset_company_rates`](#asset_company_rates), [`asset_dashboards`](#asset_dashboards), [`asset_items`](#asset_items), [`asset_logs`](#asset_logs), [`asset_maintenance`](#asset_maintenance), [`asset_type_system_members`](#asset_type_system_members), [`asset_types`](#asset_types), [`estimate_packages`](#estimate_packages), [`piano_tunings`](#piano_tunings), [`piano_vendors`](#piano_vendors), [`show_assets`](#show_assets), [`show_external_rentals`](#show_external_rentals), [`warehouse_locations`](#warehouse_locations)
 - [E-mail, file storage, integrations, AI, guest comments & Inbox](#e-mail-file-storage-integrations-ai-guest-comments--inbox) (21 tables): [`ai_jobs`](#ai_jobs), [`ai_sessions`](#ai_sessions), [`ai_weekly_email_log`](#ai_weekly_email_log), [`chat_messages`](#chat_messages), [`chat_participants`](#chat_participants), [`chat_threads`](#chat_threads), [`email_message_attachments`](#email_message_attachments), [`email_messages`](#email_messages), [`email_outbox_log`](#email_outbox_log), [`email_send_errors`](#email_send_errors), [`email_send_log`](#email_send_log), [`file_migration_runs`](#file_migration_runs), [`guest_comment_discards`](#guest_comment_discards), [`guest_comments`](#guest_comments), [`guest_survey_imports`](#guest_survey_imports), [`guest_venue_map`](#guest_venue_map), [`prism_events`](#prism_events), [`prism_sync_log`](#prism_sync_log), [`prism_venues`](#prism_venues), [`spot_captures`](#spot_captures), [`spot_venue_monitors`](#spot_venue_monitors)
 - [Projects module (`pm_*`)](#projects-module-pm_) (29 tables): [`pm_access`](#pm_access), [`pm_activity`](#pm_activity), [`pm_budget_categories`](#pm_budget_categories), [`pm_budget_history`](#pm_budget_history), [`pm_budget_limit_history`](#pm_budget_limit_history), [`pm_budget_lines`](#pm_budget_lines), [`pm_budget_sources`](#pm_budget_sources), [`pm_budget_worksheet_rows`](#pm_budget_worksheet_rows), [`pm_comments`](#pm_comments), [`pm_contacts`](#pm_contacts), [`pm_file_versions`](#pm_file_versions), [`pm_files`](#pm_files), [`pm_markers`](#pm_markers), [`pm_meeting_agenda`](#pm_meeting_agenda), [`pm_meeting_attendees`](#pm_meeting_attendees), [`pm_meeting_series`](#pm_meeting_series), [`pm_meetings`](#pm_meetings), [`pm_members`](#pm_members), [`pm_note_versions`](#pm_note_versions), [`pm_notes`](#pm_notes), [`pm_projects`](#pm_projects), [`pm_shows`](#pm_shows), [`pm_task_alerts`](#pm_task_alerts), [`pm_task_assignees`](#pm_task_assignees), [`pm_task_deps`](#pm_task_deps), [`pm_task_groups`](#pm_task_groups), [`pm_tasks`](#pm_tasks), [`pm_team_members`](#pm_team_members), [`pm_teams`](#pm_teams)
 
@@ -965,6 +965,59 @@ Comments on a show's comment feed (with @mentions). Soft-deleted (deleted_at) an
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When posted (DB clock). |
 | `chat_thread_id` | INTEGER | Messages (chat_module) thread it was posted from when the thread posts to comments; NULL = posted directly. |
 
+### `show_estimate_lines`
+
+*Schema:* app
+
+One line of a show estimate (3.92.0). Every number is the line's OWN copy — template / catalog / position ids are plain references (no FK), so a line outlives what it came from and never re-prices by itself. `amount` is always computed by the server (`estimates_module.line_amount`). Cascades with the show and the estimate. Never copied by Clone show.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | SERIAL PK | Row id. |
+| `show_id` | INTEGER, NOT NULL, FK → shows(id) ON DELETE CASCADE | The show. |
+| `estimate_id` | INTEGER, NOT NULL, FK → show_estimates(id) ON DELETE CASCADE | The estimate. |
+| `kind` | TEXT, NOT NULL, default `'other'` | `labor` / `gear` / `rental` / `other`. |
+| `section` | TEXT, default `''` | Group label (the labor block name a line came from; removing a section removes its lines). |
+| `label` | TEXT, default `''` | Line text (position / item / package name, or typed). |
+| `position_id` | INTEGER | Job position (labor lines), no FK. |
+| `asset_type_id` | INTEGER | Catalog asset type (gear lines), no FK. |
+| `source_id` | INTEGER | The estimate_packages / estimate_labor_blocks row it came from, no FK; NULL = typed. |
+| `vendor` | TEXT, default `''` | Vendor (rental lines; copied to External Rentals). |
+| `quantity` | INTEGER, default `1` | Count. |
+| `hours` | DOUBLE PRECISION | Hours per day (labor); NULL on other kinds. |
+| `days` | INTEGER, default `1` | Days. |
+| `rate` | DOUBLE PRECISION, default `0` | Hourly rate (labor), daily rate (gear card), or price per basis unit. |
+| `weekly_rate` | DOUBLE PRECISION | Weekly rate of a gear card line; NULL otherwise. |
+| `rate_basis` | TEXT, default `'flat'` | `hour` (labor: qty × rate × hours × days, +0.5× for hours past 40 per 7-day block), `card` (gear rate card), `consumable`, `day`, `week`, `flat`. |
+| `amount` | DOUBLE PRECISION, default `0` | Computed line total. |
+| `note` | TEXT, default `''` | Free note. |
+| `sort_order` | INTEGER, default `0` | Display order. |
+| `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
+
+### `show_estimates`
+
+*Schema:* app
+
+The cost estimate of a show (3.92.0, show page Estimate tab; module `estimates`) — mainly for tentative shows that have no dates / venue yet. One per show. Locked automatically when a tentative show is confirmed ("pulled live") and by hand for an ordinary show: the quoted numbers stay as they were and the tab compares them with the show's real labor / gear / rental figures as the PM advances it. Cascades with the show; moved to the keeper on a show merge when the keeper has none.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | SERIAL PK | Row id. |
+| `show_id` | INTEGER, NOT NULL, UNIQUE, FK → shows(id) ON DELETE CASCADE | The show. |
+| `status` | TEXT, NOT NULL, default `'draft'` | `draft` (editable) or `locked` (read-only; an admin may reopen). |
+| `days` | INTEGER, default `1` | Engagement days the estimate assumes (default for new lines; "apply to all" rewrites lines). |
+| `contingency_pct` | DOUBLE PRECISION, default `0` | Contingency % added on top of the line subtotal (0–100). |
+| `notes` | TEXT, default `''` | Assumptions / notes. |
+| `rev` | INTEGER, default `0` | Bumped by every write; writes carry the rev they started from (409 on drift). |
+| `locked_at` | TIMESTAMP | When it was locked (DB clock); NULL while draft. |
+| `locked_by` | INTEGER, FK → users(id) ON DELETE SET NULL | Who locked it (the confirmer at go-live). |
+| `locked_total` | DOUBLE PRECISION | Grand total at lock; NULL while draft. |
+| `rentals_copied_at` | TIMESTAMP | When its rental lines were copied into show_external_rentals (once only); NULL = not copied. |
+| `created_by` | INTEGER, FK → users(id) ON DELETE SET NULL | Creator. |
+| `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
+| `updated_by` | INTEGER, FK → users(id) ON DELETE SET NULL | Last editor. |
+| `updated_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
+
 ### `show_performances`
 
 *Schema:* app
@@ -1090,6 +1143,37 @@ Which job positions a technician is qualified (or in training) for: one row per 
 | `status` | INTEGER, default `2` | 1 = in training, 2 = fully qualified (NULL read as 2). 'Not qualified' (0) is stored as no row. Skills coverage counts status 2 only. |
 
 *Keys / constraints:* `PRIMARY KEY (crew_member_id, position_id)`
+
+### `estimate_labor_block_rows`
+
+*Schema:* app
+
+One position call inside an estimate labor block (3.92.0): quantity × job position. Cascades with the block; a deleted position leaves the row with no position (skipped when the block is applied).
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | SERIAL PK | Row id. |
+| `block_id` | INTEGER, NOT NULL, FK → estimate_labor_blocks(id) ON DELETE CASCADE | The block. |
+| `position_id` | INTEGER, FK → job_positions(id) ON DELETE SET NULL | Position; its estimate rate (override_rate else the pay-level estimate) is read when the block is APPLIED, then copied onto the estimate line. |
+| `quantity` | INTEGER, default `1` | How many of that position. |
+| `sort_order` | INTEGER, default `0` | Display order within the block. |
+
+### `estimate_labor_blocks`
+
+*Schema:* app
+
+Labor template for show estimates (3.92.0, Settings → Estimate Templates; module `estimates`), e.g. "IATSE 7 LX / Carp / 2 Fly". Applying one to an estimate copies one labor line per row (with the rate at that moment) for the hours × days typed; later edits to the block never change an estimate.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | SERIAL PK | Row id. |
+| `name` | TEXT, NOT NULL | Block name. |
+| `notes` | TEXT, default `''` | Free notes shown with the block. |
+| `default_hours` | DOUBLE PRECISION, default `10` | Hours per day pre-filled when applying. |
+| `default_days` | INTEGER, default `1` | Days pre-filled when applying. |
+| `sort_order` | INTEGER, default `0` | Display order. |
+| `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
+| `updated_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock, stamped on edit. |
 
 ### `job_positions`
 
@@ -1554,6 +1638,25 @@ One row per rentable gear model (an 'item' in the catalog), a group heading (a t
 | `allow_unit_selection` | INTEGER, default `0` | 1 = a show line may pin a specific unit (asset_items row); enables per-unit availability. |
 | `sort_order` | INTEGER, default `0` | Display order within its category / group. |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When the row was created (DB clock). |
+
+### `estimate_packages`
+
+*Schema:* app
+
+Priced template for show estimates (3.92.0): an external rental package ("Small RF package", "20k projector + lenses") or another fixed cost. Applying copies name / vendor / rate / basis onto an estimate line; editing the package never changes an estimate.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | SERIAL PK | Row id. |
+| `name` | TEXT, NOT NULL | Package name. |
+| `kind` | TEXT, NOT NULL, default `'rental'` | `rental` (external rental; can be copied to the show's External Rentals at go-live) or `other`. |
+| `vendor` | TEXT, default `''` | Typical vendor. |
+| `description` | TEXT, default `''` | What is in the package. |
+| `rate` | DOUBLE PRECISION, default `0` | Price per basis unit. |
+| `rate_basis` | TEXT, default `'flat'` | `flat` (once), `day` (× days) or `week` (× ceil(days / 7)). |
+| `sort_order` | INTEGER, default `0` | Display order. |
+| `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
+| `updated_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock, stamped on edit. |
 
 ### `piano_tunings`
 

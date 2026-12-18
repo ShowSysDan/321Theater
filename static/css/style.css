@@ -3732,3 +3732,64 @@ html.embed-view body { padding: 0 !important; }
 .retired-list summary { cursor: pointer; font-weight: 600; color: var(--text-dim); }
 .retired-list table { width: 100%; margin-top: 8px; font-size: 12px; }
 .retired-list td, .retired-list th { padding: 4px 6px; text-align: left; vertical-align: top; }
+
+/* ── Show estimates (3.92.0) — Estimate tab, Estimates page, templates ─── */
+.est-root { display: flex; flex-direction: column; gap: 14px; }
+.est-empty { max-width: 640px; padding: 22px 4px; }
+.est-empty h3 { margin: 0 0 6px; font-size: 16px; }
+.est-empty p { margin: 0 0 14px; line-height: 1.5; }
+.est-head { display: flex; flex-wrap: wrap; gap: 14px 22px; align-items: center;
+  background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+.est-head-main { flex: 1 1 280px; min-width: 0; }
+.est-head-title { display: flex; gap: 8px; align-items: center; font-weight: 600; font-size: 15px; }
+.est-head-sub { font-size: 12px; margin-top: 4px; line-height: 1.45; }
+.est-head-total { text-align: right; }
+.est-total-label { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); }
+.est-total-amount { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.est-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.est-badge { display: inline-block; font-size: 9px; font-weight: 700; padding: 2px 7px; border-radius: 3px; letter-spacing: .06em; }
+.est-badge-draft { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--orange-text, var(--accent)); }
+.est-badge-locked { background: color-mix(in srgb, var(--green) 18%, transparent); color: var(--green); }
+.est-tag { margin-left: 6px; font-size: 9px; }
+.est-add { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px 12px; }
+.est-add-tabs { display: flex; gap: 4px; flex-wrap: wrap; margin-bottom: 10px; }
+.est-add-tab { background: none; border: 1px solid var(--border); color: var(--text-dim); border-radius: 999px;
+  padding: 4px 12px; font-size: 12px; cursor: pointer; }
+.est-add-tab.active { border-color: var(--accent); color: var(--text); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.est-add-row { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; }
+.est-add-info { flex-basis: 100%; font-size: 12px; }
+.est-f { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.est-f[hidden] { display: none; }
+.est-f-l { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim); }
+.est-lines { display: flex; flex-direction: column; gap: 12px; }
+.est-group { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.est-group-h { display: flex; justify-content: space-between; padding: 8px 14px; font-weight: 600; font-size: 12px;
+  letter-spacing: .05em; text-transform: uppercase; border-bottom: 1px solid var(--border); }
+.est-scroll { overflow-x: auto; }
+.est-table { width: 100%; }
+.est-table td { vertical-align: top; }
+.est-table .est-in { max-width: 100%; }
+.est-table input[type=text].est-in { min-width: 180px; width: 100%; }
+.est-table tr.est-sec td { background: var(--bg-surface); font-weight: 600; font-size: 12px; }
+.est-sub { font-size: 11px; }
+.est-ot { font-size: 11px; color: var(--orange-text, var(--accent)); margin-top: 2px; }
+.est-amt { font-weight: 600; white-space: nowrap; }
+.est-none { padding: 10px 4px; }
+.est-bottom { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.est-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
+  display: flex; flex-direction: column; gap: 8px; }
+.est-card-h { font-weight: 600; font-size: 12px; letter-spacing: .05em; text-transform: uppercase; }
+.est-notes { width: 100%; resize: vertical; }
+.est-notes-ro { white-space: pre-wrap; font-size: 13px; }
+.est-totals { width: 100%; border-collapse: collapse; font-size: 13px; }
+.est-totals td { padding: 4px 2px; }
+.est-totals .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.est-totals .est-tsub td { border-top: 1px solid var(--border); }
+.est-totals .est-tgrand td { border-top: 1px solid var(--border); font-weight: 700; font-size: 14px; }
+.est-totals .est-th td { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--text-dim); }
+.est-over { color: var(--red); }
+.est-under { color: var(--green); }
+.est-list-toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 14px; }
+.est-filter { display: flex; gap: 6px; flex-wrap: wrap; }
+.est-list-toolbar #est-search { flex: 1 1 220px; max-width: 360px; }
+.est-list .num { text-align: right; }

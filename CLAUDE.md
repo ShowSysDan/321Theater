@@ -1487,6 +1487,16 @@ reuse the hover's copy — don't widen that window or its conditions. Rules:
   manager cancels through the normal status change. Refusals syslog
   `PIANO_TUNING_DENIED reason=…`; every write route syslogs.
 
+- **Auto-complete (3.92.0):** app_settings `piano_complete_mode` manual
+  (default) | auto + `piano_complete_days` (0–60), edited by the piano
+  manager (`/api/piano-tunings/settings`). `run_piano_auto_complete`
+  (hourly :45, leader-gated, module on, mode auto) completes ONLY
+  'scheduled' tunings whose `_PIANO_DONE_DATE_SQL` (show's last day, house
+  tuning's own date) is N days past; each is claimed with a conditional
+  UPDATE, then `_sync_piano_service_log` + `_piano_bell_done`, audit
+  username 'system', syslog PIANO_AUTO_COMPLETE. Never auto-complete
+  requested / seen (nobody booked the tuner).
+
 ## Inbox: Messages, reminders, mentions (chat_module.py, 3.47.0) — SANDBOXED
 - `chat_module.py` never imports app.py: ONE `chat_module.register(app, …)`.
   Module key `messages` (default ON). It owns `chat_threads` /
@@ -2465,6 +2475,10 @@ in full. Module key `projects`, default OFF.
   DOM rebuilt on each open.
 
 ## Show readiness (readiness.py, 3.54.0) — admin-only beta, read-only
+- 3.92.0: APP_MODULES key `readiness` (default ON). Off = every readiness
+  route 404s (`@module_required('readiness')`), the Settings entry hides
+  and the venue-overview widget gets no `readiness`. Keep new readiness
+  surfaces behind `module_enabled('readiness')`.
 - `/settings/readiness` (`readiness_page`, `templates/readiness.html`) +
   `/data`, `/show/<id>` (GETs, side-effect free), `/preview` (POST, unsaved
   knobs, writes nothing), `/config` (POST save / `{reset:true}`; audit
@@ -2500,6 +2514,43 @@ in full. Module key `projects`, default OFF.
   `labor_grace_days` out; gear N/A only with no gear lines. Knobs live in
   app_settings `readiness_<name>`; a new knob = DEFAULTS + RANGES + the form
   (GROUPS in readiness.html).
+
+## Show estimates (estimates_module.py, 3.92.0) — sandboxed, module `estimates`
+- ONE `estimates_module.register(app, **deps)`; never imports app.py. Owns
+  `estimate_labor_blocks` / `_rows`, `estimate_packages` (templates,
+  Settings → Estimate Templates; edit = admin / content admin / asset
+  manager / labor scheduler, read-only non-admins view) and
+  `show_estimates` (one per show) / `show_estimate_lines`.
+- A line is a COPY: rate, hours, days, basis are stored on it; template /
+  position / asset ids are plain refs (no FK). Applying a template never
+  links back; editing a template never re-prices an estimate. `amount` is
+  computed ONLY by the server (`line_amount`: labor = qty × rate × (h × d +
+  0.5 × hours past `ot_threshold` per 7-day block) — a rough quote, NOT the
+  billing engines; gear card = app.py `_compute_locked_price` via the dep).
+  Never feed an estimate into invoices, reports or readiness.
+- Every write takes the estimate row FOR UPDATE and bumps rev; the tab
+  sends `rev` with each write (409 + current state on drift). A locked estimate refuses line /
+  header writes.
+- Go-live: `_confirm_tentative_show` calls `estimates_module.lock()`
+  (locked_total = total then) and `_confirm_postcheck` calls
+  `unlock_rollback()` when it puts the show back to tentative. Lock by hand
+  only for ordinary shows; reopen = admin. `copy-rentals` (locked, ONCE,
+  `rentals_copied_at`) inserts rental lines into `show_external_rentals` +
+  `_reset_asset_approval`; labor / gear are never copied (no dates).
+  `current` on the tab = dep `current_figures` (app.py
+  `_estimate_current_figures`: `_calc_labor_cost_for_show`, gear and
+  rental totals from `_report_rental_totals`) — never fork that math.
+- Merge: `on_show_merge` moves the duplicate's estimate when the keeper has
+  none. Clone never copies. Tables are in snapshot SHOW_CHILD_TABLES.
+  Tentative visibility comes from `can_access_show` (tentative-aware);
+  `/api/estimates` skips tentative shows the viewer can't see
+  (`tentative_visible`).
+- Sidebar item `estimates` (audience `estimates`); a saved nav layout got
+  it once via `nav_layout.insert_item_after` (marker
+  `nav_estimates_added:<app_schema>`). Show tab key `estimate` is in
+  `_SHOW_TABS`; tab UI = `static/js/estimates.js` (textContent only),
+  phone tables in `.est-scroll` (mobile.css). `estimate.pdf` passes
+  font_config.
 
 ## Deployment targets — ALWAYS tell the user what to redeploy
 This project ships to **two** machines (three with an AI node), and a change often only affects one.

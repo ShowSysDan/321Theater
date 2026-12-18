@@ -126,6 +126,9 @@
     {% endif %}
     <a href="{{ url_for('show_page', show_id=show.id, tab='assets') }}" class="{% if tab == 'assets' %}active{% endif %}">Assets</a>
     <a href="{{ url_for('show_page', show_id=show.id, tab='postnotes') }}" class="{% if tab == 'postnotes' %}active{% endif %}">Post Show</a>
+    {% if estimates_enabled %}
+    <a href="{{ url_for('show_page', show_id=show.id, tab='estimate') }}" class="{% if tab == 'estimate' %}active{% endif %}">Estimate</a>
+    {% endif %}
     <a href="{{ url_for('show_page', show_id=show.id, tab='comments') }}" class="{% if tab == 'comments' %}active{% endif %}">Comments</a>
     <a href="{{ url_for('show_page', show_id=show.id, tab='export') }}" class="{% if tab == 'export' %}active{% endif %}">Export</a>
   </nav>
