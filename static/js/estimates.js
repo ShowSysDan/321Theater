@@ -3,11 +3,13 @@
   © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
   MIT Licensed — see LICENSE for details.
 
-  Show page → Estimate tab (3.92.0). Draws GET /shows/<id>/estimate and
-  sends small writes (estimates_module.py); the server computes every
-  amount and total — nothing here does money math beyond formatting. Every
-  write carries the `rev` this page last saw; a 409 brings the current state
-  back and the tab redraws. DOM is built with textContent only.
+  Show page → Estimate & Budget tab (3.92.0). Draws GET /shows/<id>/estimate
+  (which also carries the show's budget + progress) and sends small writes
+  (estimates_module.py); the server computes every amount, total and
+  progress figure — nothing here does money math beyond formatting. Every
+  write carries the `rev` this page last saw (the estimate's, or the
+  budget's for /budget writes); a 409 brings the current state back and the
+  tab redraws. DOM is built with textContent only.
 */
 (function () {
   'use strict';
@@ -18,6 +20,7 @@
   const root = document.getElementById('est-root');
   const H = {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'};
   const BASE = `/shows/${SID}/estimate`;
+  const BBASE = `/shows/${SID}/budget`;
   let S = null;            // last state from the server
   let T = null;            // templates (blocks, external-rental catalog, positions)
   let CATALOG = null;      // asset types for the catalog picker
@@ -50,13 +53,14 @@
   }
 
   // ── server calls ───────────────────────────────────────────────────
-  async function call(method, path, body) {
+  async function call(method, path, body, budget) {
     if (busy && method !== 'GET') return null;
     if (method !== 'GET') busy = true;
     try {
       const opt = {method, headers: H};
-      if (body !== undefined) opt.body = JSON.stringify(Object.assign({rev: S && S.estimate ? S.estimate.rev : null}, body));
-      const r = await fetch(BASE + path, opt);
+      const rev = budget ? (S && S.budget ? S.budget.rev : null) : (S && S.estimate ? S.estimate.rev : null);
+      if (body !== undefined) opt.body = JSON.stringify(Object.assign({rev}, body));
+      const r = await fetch((budget ? BBASE : BASE) + path, opt);
       const d = await r.json().catch(() => ({}));
       if (!r.ok) {
         if (d.state) { S = d.state; render(); }
@@ -73,6 +77,14 @@
   }
   async function write(method, path, body) {
     const d = await call(method, path, body || {});
+    if (d && d.state) { S = d.state; render(); }
+    return d;
+  }
+  // Budget writes wait for a write in flight (autosave of one field right
+  // after another must not be dropped) and then send the fresh rev.
+  async function bwrite(method, path, body) {
+    for (let i = 0; busy && i < 200; i++) await new Promise(r => setTimeout(r, 50));
+    const d = await call(method, path, body || {}, true);
     if (d && d.state) { S = d.state; render(); }
     return d;
   }
@@ -101,16 +113,145 @@
   // ── render ─────────────────────────────────────────────────────────
   function render() {
     if (!S) return;
-    // Never rebuild under a field being typed in: the poll waits.
+    // A write's redraw keeps the field someone moved on to: same key, and
+    // anything typed there while the save was out.
+    const a = document.activeElement;
+    const keep = a && root.contains(a) && a.dataset && a.dataset.fk
+      ? {fk: a.dataset.fk, value: a.value, dirty: a.value !== a.dataset.orig} : null;
     root.textContent = '';
+    root.appendChild(renderBudget());
     const est = S.estimate;
-    if (!est) { root.appendChild(renderEmpty()); return; }
+    if (!est) { root.appendChild(renderEmpty()); restoreFocus(keep); return; }
     const draft = est.status === 'draft';
     const edit = CAN_EDIT && S.can_edit && draft;
     root.appendChild(renderHead(est, draft));
     if (edit) root.appendChild(renderAdd());
     root.appendChild(renderLines(edit));
     root.appendChild(renderBottom(est, edit));
+    restoreFocus(keep);
+  }
+
+  function restoreFocus(keep) {
+    if (!keep) return;
+    const n = root.querySelector(`[data-fk="${CSS.escape(keep.fk)}"]`);
+    if (!n) return;
+    if (keep.dirty) n.value = keep.value;
+    n.focus();
+  }
+
+  // ── budget ─────────────────────────────────────────────────────────
+  const BUDGET_KEYS = [['total', 'Total production'], ['labor', 'Labor'], ['gear', 'In-house gear'],
+                       ['rental', 'External rentals'], ['other', 'Other']];
+  const STATUS_TEXT = {under: 'On budget', near: 'Near budget', over: 'Over budget'};
+
+  function renderBudget() {
+    const B = S.budget, edit = CAN_EDIT && S.can_edit;
+    const card = el('div', {class: 'est-card est-budget'});
+    const acts = el('div', {class: 'est-actions'});
+    const head = el('div', {class: 'est-budget-head'},
+      el('div', {class: 'est-budget-title'}, el('span', {class: 'est-card-h', text: 'Production budget'}),
+        B ? el('span', {class: 'est-chip' + (B.source === 'estimate' ? ' est-chip-est' : ''),
+                        text: B.source === 'estimate' ? 'from the estimate' : 'entered'}) : null),
+      acts);
+    card.appendChild(head);
+    if (!B) {
+      card.appendChild(el('p', {class: 'text-dim est-sub', text:
+        'No budget yet. Put in the production budget — a total, or labor / gear / rentals / other — ' +
+        'even when the number came from elsewhere, and this tab shows the show\'s progress toward it as it gets advanced.'}));
+      if (edit) {
+        acts.appendChild(el('button', {class: 'btn btn-primary btn-sm', type: 'button',
+          onclick: () => bwrite('PUT', '', {})}, 'Set a budget'));
+        if (S.estimate) acts.appendChild(el('button', {class: 'btn btn-ghost btn-sm', type: 'button',
+          title: 'Copy the estimate\'s labor / gear / rentals / other (+ contingency) and its total',
+          onclick: () => bwrite('POST', '/from-estimate', {})}, 'From the estimate'));
+      }
+      return card;
+    }
+    if (edit) {
+      if (S.estimate) acts.appendChild(el('button', {class: 'btn btn-ghost btn-sm', type: 'button',
+        onclick: () => { if (confirm('Replace this budget with the estimate\'s current totals?')) bwrite('POST', '/from-estimate', {replace: true}); }},
+        'From the estimate'));
+      acts.appendChild(el('button', {class: 'btn btn-ghost btn-sm', type: 'button',
+        onclick: () => { if (confirm('Remove this show\'s budget?')) bwrite('DELETE', '', {}); }}, 'Remove'));
+    }
+    const body = el('div', {class: 'est-budget-body'});
+    // Figures: an editor, or the values.
+    const figs = el('div', {class: 'est-budget-figs'});
+    for (const [k, label] of BUDGET_KEYS) {
+      const v = B[k];
+      if (edit) {
+        const inp = el('input', {type: 'number', class: 'field-input field-input-sm est-bin', min: '0',
+          max: '100000000', step: '0.01', placeholder: k === 'total' ? 'sum of the parts' : '—',
+          value: v == null ? '' : String(v), 'data-fk': 'b:' + k, 'data-orig': v == null ? '' : String(v)});
+        inp.addEventListener('change', () => { const b = {}; b[k] = inp.value; bwrite('PUT', '', b); });
+        figs.appendChild(el('label', {class: 'est-f' + (k === 'total' ? ' est-bf-total' : '')},
+          el('span', {class: 'est-f-l', text: label}), inp));
+      } else if (v != null) {
+        figs.appendChild(el('div', {class: 'est-f' + (k === 'total' ? ' est-bf-total' : '')},
+          el('span', {class: 'est-f-l', text: label}), el('span', {class: 'est-bval', text: money(v)})));
+      }
+    }
+    body.appendChild(figs);
+    body.appendChild(el('div', {class: 'text-dim est-sub', text: B.overall == null
+      ? 'No amounts yet — fill in a total, or any of the parts.'
+      : `Overall budget ${money(B.overall)} — ${B.total != null ? 'the total production figure' : 'the sum of the parts set'}.` +
+        (B.updated_by ? ` Last changed by ${B.updated_by}${B.updated_at ? ' on ' + when(B.updated_at) : ''}.` : '')}));
+    if (edit) {
+      const notes = el('textarea', {class: 'field-input est-notes', rows: '2', maxlength: '4000',
+        placeholder: 'Where the number came from, what it covers…', 'data-fk': 'b:notes', 'data-orig': B.notes || ''});
+      notes.value = B.notes || '';
+      notes.addEventListener('change', () => bwrite('PUT', '', {notes: notes.value}));
+      body.appendChild(field('Notes', notes));
+    } else if (B.notes) {
+      body.appendChild(el('div', {class: 'est-notes-ro', text: B.notes}));
+    }
+    card.appendChild(body);
+    card.appendChild(renderProgress(B));
+    return card;
+  }
+
+  function progRow(label, p, cls) {
+    const row = el('div', {class: 'est-prog' + (p.status ? ' est-prog-' + p.status : '') + (cls ? ' ' + cls : '')});
+    const fig = p.actual == null
+      ? `${money(p.budget)} budget · no actual to date`
+      : `${money(p.actual)} of ${money(p.budget)}`;
+    row.appendChild(el('div', {class: 'est-prog-top'},
+      el('span', {class: 'est-prog-l', text: label}), el('span', {class: 'est-prog-n', text: fig})));
+    const track = el('div', {class: 'est-prog-track', role: 'img',
+      'aria-label': p.pct == null ? label : `${label}: ${p.pct}% of budget`});
+    if (p.actual != null) {
+      const w = p.pct == null ? (p.status === 'over' ? 100 : 0) : Math.max(0, Math.min(100, p.pct));
+      const fill = el('div', {class: 'est-prog-fill'});
+      fill.style.width = w + '%';
+      track.appendChild(fill);
+    }
+    row.appendChild(track);
+    if (p.actual != null) {
+      const rem = p.remaining;
+      row.appendChild(el('div', {class: 'est-prog-meta'},
+        el('span', {class: 'est-prog-st', text: STATUS_TEXT[p.status] || ''}),
+        el('span', {text: [p.pct == null ? null : `${p.pct}%`,
+                           rem == null ? null : (rem >= 0 ? `${money(rem)} left` : `${money(-rem)} over`)]
+                           .filter(Boolean).join(' · ')})));
+    }
+    return row;
+  }
+
+  function renderProgress(B) {
+    const P = S.progress, A = S.actual;
+    const box = el('div', {class: 'est-progress'});
+    if (!P || !A || B.overall == null) return box;
+    box.appendChild(el('div', {class: 'est-f-l', text: 'Progress to date'}));
+    box.appendChild(progRow('Overall', P.overall, 'est-prog-overall'));
+    for (const [k, label] of BUDGET_KEYS.slice(1)) {
+      if (B[k] == null) continue;
+      box.appendChild(progRow(label, P.parts[k]));
+    }
+    box.appendChild(el('p', {class: 'text-dim est-sub', text:
+      (A.labor_basis === 'settled' ? 'Labor: settled actuals.' : 'Labor: scheduled crew estimate (the Labor tab) until the labor is settled.') +
+      ' Gear and rentals: billed in-house gear and external rentals (piano lines apart). Other has no actual to date.' +
+      (A.labor == null ? ' The labor figure could not be worked out just now.' : '')}));
+    return box;
   }
 
   function renderEmpty() {
@@ -464,7 +605,8 @@
     const card = el('div', {class: 'est-card est-compare'},
       el('div', {class: 'est-card-h', text: est.status === 'locked' ? 'Estimate vs the show now' : 'The show so far'}),
       el('p', {class: 'text-dim est-sub', text:
-        'Now = the Labor tab\'s labor estimate, billed in-house gear and external rentals (piano lines apart), as the show is advanced.'}));
+        (c.labor_basis === 'settled' ? 'Now = the settled labor actuals' : 'Now = the Labor tab\'s labor estimate') +
+        ', billed in-house gear and external rentals (piano lines apart), as the show is advanced.'}));
     const tbl = el('table', {class: 'est-totals'},
       el('tr', {class: 'est-th'}, el('td'), el('td', {class: 'num', text: 'Estimate'}), el('td', {class: 'num', text: 'Now'}), el('td', {class: 'num', text: 'Difference'})));
     let e = 0, n = 0, nOk = true;
@@ -535,7 +677,8 @@
     const d = await r.json().catch(() => null);
     if (!d) return;
     const oldRev = S && S.estimate ? S.estimate.rev : null, newRev = d.estimate ? d.estimate.rev : null;
-    if (oldRev !== newRev || !!(S && S.estimate) !== !!d.estimate) {
+    const oldB = S && S.budget ? S.budget.rev : null, newB = d.budget ? d.budget.rev : null;
+    if (oldRev !== newRev || !!(S && S.estimate) !== !!d.estimate || oldB !== newB || !!(S && S.budget) !== !!d.budget) {
       if (pane.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
       S = d; render();
     }

@@ -622,3 +622,9 @@ html.mobile-view .est-add-row .est-f { flex: 1 1 40%; }
    date and cost on one line; the table scrolls sideways in its box. */
 html.mobile-view #ext-labor-table td:nth-child(3),
 html.mobile-view #ext-labor-table td:nth-child(4) { white-space: nowrap; }
+html.mobile-view .est-budget-figs { flex-direction: column; align-items: stretch; }
+html.mobile-view .est-budget-figs .est-f { width: 100%; }
+html.mobile-view .est-budget-figs .est-bin { width: 100%; }
+html.mobile-view .est-budget-head .est-actions { width: 100%; }
+html.mobile-view .est-prog { max-width: none; }
+html.mobile-view .est-prog-top { flex-wrap: wrap; }

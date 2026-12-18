@@ -38,7 +38,7 @@ AUDIENCE_LABELS = {
     'asset_manager':   'Admins, content admins & asset managers',
     'labor_scheduler': 'Labor schedulers (staff, admins & users with the Scheduler permission)',
     'piano_manager':   'Admins & piano tuning managers (when the Piano Tuning module is on)',
-    'estimates':       'Everyone but document viewers (when the Show Estimates module is on)',
+    'estimates':       'Everyone but document viewers (when the Show Estimates & Budgets module is on)',
     'reports':         'Anyone with a report: admins, content admins, asset managers, labor schedulers, piano tuning managers',
 }
 
@@ -88,8 +88,8 @@ NAV_CATALOG = [
     {'key': 'piano_tuning', 'label': 'Piano Tuning', 'endpoint': 'piano_tuning_page',
      'active': ('piano_tuning_page',), 'audience': 'piano_manager', 'badge': 'piano',
      'icon': '<path d="M3 5h18v14H3z"/><path d="M8 5v8"/><path d="M12 5v8"/><path d="M16 5v8"/><path d="M6.5 13h3"/><path d="M14.5 13h3"/><path d="M8 13v6"/><path d="M16 13v6"/><path d="M12 13v6"/>'},
-    # Show estimates (3.92.0, module `estimates`).
-    {'key': 'estimates', 'label': 'Estimates', 'endpoint': 'estimates_page',
+    # Show estimates + budgets (3.92.0, module `estimates`).
+    {'key': 'estimates', 'label': 'Estimates & Budgets', 'endpoint': 'estimates_page',
      'active': ('estimates_page',), 'audience': 'estimates',
      'icon': '<rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="10" x2="10" y2="10"/><line x1="14" y1="10" x2="16" y2="10"/><line x1="8" y1="14" x2="10" y2="14"/><line x1="14" y1="14" x2="16" y2="14"/><line x1="8" y1="18" x2="16" y2="18"/>'},
     {'key': 'settings', 'label': 'Settings', 'endpoint': 'settings',

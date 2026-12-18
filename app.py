@@ -1383,14 +1383,16 @@ APP_MODULES = [
         # 3.92.0: show estimates — template-built cost estimates for a show
         # with no dates / venue yet, locked when the show goes live.
         'key': 'estimates',
-        'name': 'Show Estimates',
+        'name': 'Show Estimates & Budgets',
         'description': 'Rough cost estimates built from labor blocks (e.g. '
                        'IATSE 7 LX / Carp / 2 Fly \u00d7 hours \u00d7 days), '
-                       'external rentals from the Asset Manager catalog and '
-                       'in-house catalog gear — on any show, even one '
-                       'with no dates or venue yet (the Estimate tab and the '
-                       'Estimates page). Going live locks the numbers as quoted '
-                       'and compares them with the show as it is advanced.',
+                       'external rentals from the Asset Manager catalog and in-house catalog gear — on any show, even one '
+                       'with no dates or venue yet — and a production budget per '
+                       'show (a total, or labor / gear / rentals / other) with '
+                       'progress toward it (the Estimate & Budget tab and the '
+                       'Estimates & Budgets page). Going live locks the numbers as '
+                       'quoted, seeds the budget from them and compares them with '
+                       'the show as it is advanced.',
         'default': '1',
         'settings_endpoint': 'estimate_templates_page',
     },
@@ -13630,7 +13632,8 @@ def toggle_show_mode(show_id):
 #     guest_comments (survey answers belong to the performances that
 #     actually happened, never to a copy of them).
 #     show_estimates / show_estimate_lines (3.92.0: an estimate is the quote
-#     of record for the show it was made for).
+#     of record for the show it was made for), show_budgets (a production
+#     budget belongs to the show it was set for).
 #     show_external_labor (3.92.0: a vendor's labor bill + its paperwork for
 #     the dates that were really worked, never a copy of them).
 #
@@ -14334,12 +14337,13 @@ def _confirm_tentative_show(db, show_id, override):
         _reset_asset_approval(db, show_id, 'show_confirmed')
     # Going live locks the show's cost estimate as quoted (3.92.0) — the
     # numbers stay as they are; the PM adjusts the real show from here.
-    est_locked = estimates_module.lock(db, show_id, session.get('user_id'), reason='confirmed')
+    # With no budget yet, the estimate also seeds the show's budget.
+    est = estimates_module.lock(db, show_id, session.get('user_id'), reason='confirmed')
     return True, {'success': True, 'show_id': show_id,
                   'override': bool(shortages), 'overridden': bool(override and can_override),
-                  'estimate_locked': est_locked,
+                  'estimate_locked': est['locked'], 'budget_seeded': bool(est['budget_id']),
                   '_restore': (show['tentative_owner_id'], show['tentative_project_id'],
-                               est_locked)}, 200
+                               est)}, 200
 
 
 def _confirm_postcheck(show_id, payload):
@@ -14348,7 +14352,7 @@ def _confirm_postcheck(show_id, payload):
     confirmer did not override puts the show back to tentative (same owner /
     project) and returns (payload, 409); else None. Pinned-unit clashes are
     re-checked too, override or not."""
-    owner, proj, est_locked = payload.pop('_restore', (None, None, False))
+    owner, proj, est = payload.pop('_restore', (None, None, None))
     db = get_db()
     try:
         db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (show_id,))
@@ -14359,8 +14363,10 @@ def _confirm_postcheck(show_id, payload):
         db.execute('UPDATE shows SET is_tentative = 1, tentative_owner_id = %s, '
                    'tentative_project_id = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s',
                    (owner, proj, show_id))
-        if est_locked:      # tentative again → its estimate is a draft again
-            estimates_module.unlock_rollback(db, show_id)
+        if est and (est['locked'] or est['budget_id']):
+            # tentative again → its estimate is a draft again, and a budget
+            # the confirm seeded from it goes.
+            estimates_module.unlock_rollback(db, show_id, est)
         log_audit(db, 'SHOW_CONFIRM_ROLLBACK', 'show', show_id, show_id=show_id,
                   detail='gear became short while confirming; back to tentative')
         db.commit()
@@ -38860,19 +38866,27 @@ prism_module.register(
 # pdf/show_estimate_pdf.html and static/js/estimates.js behind this one call;
 # app.py only calls its hooks (lock on confirm, merge, new show).
 def _estimate_current_figures(db, show_id):
-    """The show as it stands, for the Estimate tab's "estimate vs now": the
-    labor estimate engine (what the Labor tab and labor estimate PDF show to
-    anyone who can open the show), billed gear and external rentals (the
-    Reports' rule, piano lines apart). Never re-derived here."""
+    """The show as it stands, for the Estimate & Budget tab's "estimate vs
+    now" and budget progress: labor from the SETTLEMENT engine once the
+    show's labor is settled (what the Final Invoice bills), else the labor
+    estimate engine (what the Labor tab and labor estimate PDF show to anyone
+    who can open the show); billed gear and external rentals (the Reports'
+    rule, piano lines apart). Never re-derived here."""
+    settled = _post_show_settlement(db, show_id) is not None
     try:
-        labor = float(_calc_labor_cost_for_show(db, show_id)[1] or 0)
+        if settled:
+            labor = float(_calc_post_show_labor_cost(db, show_id)[1] or 0)
+        else:
+            labor = float(_calc_labor_cost_for_show(db, show_id)[1] or 0)
     except db_adapter.DatabaseUnavailable:
         raise
     except Exception as e:
         app.logger.warning(f'estimate: labor figure failed for show {show_id}: {type(e).__name__}')
         labor = None
     gear, ext = _report_rental_totals(db, [show_id]).get(show_id, (0.0, 0.0))
-    return {'labor': labor, 'gear': round(gear, 2), 'rental': round(ext, 2)}
+    return {'labor': None if labor is None else round(labor, 2), 'gear': round(gear, 2),
+            'rental': round(ext, 2), 'labor_settled': settled,
+            'labor_basis': 'settled' if settled else 'scheduled'}
 
 
 estimates_module.register(
@@ -38890,6 +38904,7 @@ estimates_module.register(
     ot_threshold=OT_HOURS_THRESHOLD,
     ot_multiplier=OT_RATE_MULTIPLIER,
     current_figures=_estimate_current_figures,
+    rental_totals=_report_rental_totals,
     tentative_can_manage=_tentative_can_manage,
     tentative_visible=_tentative_visible,
     is_asset_authority=_is_asset_authority,
