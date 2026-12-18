@@ -826,6 +826,7 @@ def _new_lines(db, data, est):
         if _d['is_external_type'](db, tid):
             raise Refuse('That is an external rental — add it as an External rental.')
         t = db.execute('SELECT id, name, rental_cost, weekly_rate, '
+                       "COALESCE(description, '') AS notes, "
                        'COALESCE(is_consumable, 0) AS consumable, '
                        'COALESCE(hide_from_pm, 0) AS hidden, COALESCE(is_retired, 0) AS retired '
                        'FROM asset_types WHERE id = %s', (tid,)).fetchone()
@@ -835,7 +836,8 @@ def _new_lines(db, data, est):
                  'quantity': num(data.get('quantity'), 0, QTY_MAX, 'Quantity', integer=True, blank=1),
                  'days': days, 'rate': float(t['rental_cost'] or 0),
                  'weekly_rate': float(t['weekly_rate'] or 0),
-                 'rate_basis': 'consumable' if t['consumable'] else 'card'}]
+                 'rate_basis': 'consumable' if t['consumable'] else 'card',
+                 'note': (t['notes'] or '')[:LIMITS['note']]}]
     kind = data.get('kind')
     if kind not in KINDS:
         raise Refuse('Pick what kind of line this is.')

@@ -1688,7 +1688,7 @@ One row per rentable gear model (an 'item' in the catalog), a group heading (a t
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When the row was created (DB clock). |
 | `ext_rate` | DOUBLE PRECISION, default `0` | External-rental items only (category `is_external_rental = 1`, 3.93.0): the vendor price per `ext_rate_basis` unit. Unused (0) on inventory types. |
 | `ext_rate_basis` | TEXT, default `'flat'` | External-rental items only: `flat` (once × qty), `day` (× days) or `week` (× ceil(days / 7)). |
-| `description` | TEXT, default `''` | External-rental items only: what the vendor item includes; copied as the estimate line's note. '' on inventory types. On an external item `supplier_name` is the VENDOR shown to PMs in the external-rental catalog (supplier_contact stays manager-only); the inventory flags are forced off (not a kit, no unit picking, track_quantity 0, reserve 0, no storage location). |
+| `description` | TEXT, default `''` | The item's **Notes** (3.93.0, every type, ≤ 4000): what it includes / what a price assumes. Shown in the Asset Manager details, the show's Add Asset browser (picker column) and the external-rental pickers, and copied as an estimate line's note (rental and catalog-gear lines). On an external item `supplier_name` is the VENDOR shown to PMs in the external-rental catalog (supplier_contact stays manager-only); the inventory flags are forced off (not a kit, no unit picking, track_quantity 0, reserve 0, no storage location). |
 
 ### `piano_tunings`
 

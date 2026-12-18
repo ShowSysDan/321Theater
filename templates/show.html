@@ -2890,6 +2890,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
           ${t.storage_location ? `<div><dt>Stored at</dt><dd>${esc(t.storage_location)}</dd></div>` : ''}
           ${on ? `<div><dt>On this show</dt><dd>${on} already booked</dd></div>` : ''}
         </dl>
+        ${t.description ? `<div class="ab-section"><div class="ab-sec-hdr">Notes</div><div class="ab-notes">${esc(t.description)}</div></div>` : ''}
         <div class="ab-section">
           <div class="ab-sec-hdr">Availability${winLbl ? ` · ${esc(winLbl)}` : ''}</div>
           <div id="ab-avail">${winLbl ? 'Checking…' : 'Loading…'}</div>

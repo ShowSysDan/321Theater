@@ -25909,7 +25909,7 @@ def warehouse_location_delete(loc_id):
 # reader (pickers, availability, dashboards, reports) filters them with the
 # helpers below — a NEW reader of asset_types as inventory must too.
 EXT_RATE_BASES = ('flat', 'day', 'week')
-_EXT_DESC_MAX = 2000
+_EXT_DESC_MAX = 4000   # asset_types.description = the item's Notes (every type, 3.93.0)
 _EXT_TYPE_REFUSAL = 'That is an external rental — add it under External Rentals.'
 
 
@@ -26139,7 +26139,7 @@ _ASSET_PICKER_COLS = (
     'id', 'category_id', 'parent_type_id', 'name', 'manufacturer', 'model',
     'storage_location', 'rental_cost', 'weekly_rate', 'reserve_count',
     'is_consumable', 'is_system', 'is_package', 'track_quantity',
-    'allow_unit_selection', 'hide_from_pm', 'sort_order',
+    'allow_unit_selection', 'hide_from_pm', 'sort_order', 'description',
 )
 
 
@@ -26255,7 +26255,16 @@ def _asset_type_flag_values(data, ext):
             'track_quantity': 1 if data.get('track_quantity', True) else 0,
             'is_consumable': 1 if data.get('is_consumable') else 0,
             'storage_location': (data.get('storage_location') or '').strip(),
-            'ext_rate': 0.0, 'ext_rate_basis': 'flat', 'description': ''}
+            'ext_rate': 0.0, 'ext_rate_basis': 'flat', 'description': _asset_notes(data)}
+
+
+def _asset_notes(data):
+    """An asset type's Notes (asset_types.description) from a form body —
+    every type has them (3.93.0); ValueError with a plain message."""
+    desc = str(data.get('description') or '').strip()
+    if len(desc) > _EXT_DESC_MAX:
+        raise ValueError(f'Notes are too long (at most {_EXT_DESC_MAX} characters).')
+    return desc
 
 
 @app.route('/settings/asset-types', methods=['POST'])
@@ -26412,6 +26421,11 @@ def asset_type_edit(type_id):
         db.execute('UPDATE asset_types SET ext_rate = %s, ext_rate_basis = %s, description = %s '
                    'WHERE id = %s',
                    (f['ext_rate'], f['ext_rate_basis'], f['description'], type_id))
+    elif 'description' in data:
+        # Notes on an in-house item (3.93.0). Partial: a body without the
+        # key (an older page) keeps the stored notes.
+        db.execute('UPDATE asset_types SET description = %s WHERE id = %s',
+                   (f['description'], type_id))
     if 'company_rates' in data and not ext:
         err = _save_company_rates(db, type_id, data.get('company_rates'))
         if err:

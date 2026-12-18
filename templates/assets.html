@@ -339,12 +339,19 @@
                   <option value="week">per week</option>
                 </select>
               </div>
-              <div class="field-group te-span">
-                <label class="field-label" for="type-ext-desc">Description <span class="te-opt">what the vendor item includes</span></label>
-                <textarea id="type-ext-desc" class="field-input" rows="3" maxlength="2000" placeholder="e.g. 4 handhelds, 2 IEM packs, antenna distro, cabling"></textarea>
-              </div>
             </div>
             <p class="te-help">Not inventory: no units, availability or company rates. The cost is qty × rate (× days, or × started weeks) on an estimate and in the External Rental dialog.</p>
+          </section>
+
+          {# Notes (3.93.0): every item — what it includes, what a price
+             assumes. Shown in the item details, the show's Add Asset browser
+             and copied onto estimate lines. #}
+          <section class="te-section">
+            <h3 class="te-title">Notes</h3>
+            <div class="field-group">
+              <label class="field-label" for="type-ext-desc">Notes <span class="te-opt te-ext-only">what the vendor item includes and what the price assumes</span><span class="te-opt te-inv-only">what it includes, how it's used — PMs see these when adding it</span></label>
+              <textarea id="type-ext-desc" class="field-input" rows="3" maxlength="4000" placeholder="e.g. Roughly 16:9 wall, 50' wide — allows for processing and a video wall tech"></textarea>
+            </div>
           </section>
 
           <section class="te-section te-inv-only">
@@ -1293,7 +1300,11 @@ window.selectType = async function(typeId, opts) {
       <div style="font-size:10px;font-weight:700;letter-spacing:.06em;color:var(--text-dim);margin-bottom:4px">EXTERNAL RENTAL</div>
       <div>Vendor: ${t.supplier_name ? esc(t.supplier_name) : '<span class="text-dim">—</span>'}</div>
       <div>Rate: ${esc(rateLabel)}</div>
-      ${t.description ? `<div style="margin-top:4px;white-space:pre-wrap;color:var(--text-dim)">${esc(t.description)}</div>` : ''}
+    </div>`;
+  const notesBox = !t.description ? '' : `
+    <div style="margin-top:12px;padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:12px">
+      <div style="font-size:10px;font-weight:700;letter-spacing:.06em;color:var(--text-dim);margin-bottom:4px">NOTES</div>
+      <div style="white-space:pre-wrap">${esc(t.description)}</div>
     </div>`;
   const stats = (isSystem || isExt) ? extInfo : `
     <div style="display:flex;gap:8px;margin-top:12px">
@@ -1371,7 +1382,7 @@ window.selectType = async function(typeId, opts) {
           ${t.storage_location ? `<div style="font-size:11px;color:var(--text-dim);margin-top:2px">📦 ${esc(t.storage_location)}</div>` : ''}
         </div>
       </div>
-      ${stats}
+      ${stats}${notesBox}
       <div style="display:flex;gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap">
         <button class="btn btn-sm btn-ghost" onclick="openTypeModal(${t.id})">${_RO ? 'View Details' : 'Edit Type'}</button>
         ${calBtn}
@@ -2483,8 +2494,8 @@ window.saveType = async function() {
   if (_ext) {
     payload.ext_rate = parseFloat(document.getElementById('type-ext-rate').value) || 0;
     payload.ext_rate_basis = document.getElementById('type-ext-basis').value;
-    payload.description = document.getElementById('type-ext-desc').value.trim();
   }
+  payload.description = document.getElementById('type-ext-desc').value.trim();
   // Only send company rates when they loaded — a failed load must never
   // be saved back as "no rates" (that would delete them). External rentals
   // have none.
