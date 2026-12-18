@@ -44,6 +44,10 @@ The model
 * Concurrency: every write locks the estimate row (FOR UPDATE) and carries
   the `rev` the page last saw — a different rev is a 409 with the current
   state (the page redraws), so two people never overwrite each other blind.
+  A one-field edit (header / line / budget PUT) carries `base` = the value
+  the page showed for that field instead, and is a 409 only when THAT field
+  changed (`_base_check`) — someone else's edit of another field never
+  throws a typed value away. The tab sends its writes one at a time.
 * GOING LIVE leaves the numbers as they are. A tentative show's confirm
   (app.py `_confirm_tentative_show`, both the show page's and a project's)
   calls `lock()`; an ordinary show is locked with "Lock estimate". Locked =
@@ -77,7 +81,10 @@ Show budgets
   {replace: true}.
 * `lock()` (go-live or "Lock estimate") seeds the budget from the estimate
   when the show has none and the estimate has lines, and returns what it did
-  so `unlock_rollback()` can remove a budget a rolled-back confirm seeded.
+  so `unlock_rollback()` can remove a budget a rolled-back confirm seeded. A
+  budget still at source 'estimate' (no amount edited since) is refreshed
+  to the new numbers when a reopened estimate is locked again. Kinds the
+  estimate has no line of get no budget part (None, never $0).
 * Progress (`progress()`, pure): actual to date = `current_figures` (labor
   from the settlement engine once the labor is settled, else the labor
   estimate engine; billed gear; external rentals, piano apart). Other has no
@@ -154,6 +161,35 @@ def text(v, limit, what, required=False):
     if len(s) > limit:
         raise Refuse(f'{what} is too long (at most {limit} characters).')
     return s
+
+
+def base_differs(cur, seen):
+    """Does the stored value `cur` differ from `seen` (what the page last
+    showed for that field, as text)? Numbers compare as numbers (cents),
+    text with whitespace folded; None == ''."""
+    a = '' if cur is None else str(cur)
+    b = '' if seen is None else str(seen)
+    try:
+        fa, fb = float(a.replace(',', '')), float(b.replace(',', ''))
+        if math.isfinite(fa) and math.isfinite(fb):
+            return abs(fa - fb) > 0.005
+    except ValueError:
+        pass
+    return ' '.join(a.split()) != ' '.join(b.split())
+
+
+def _base_check(row, data, keys, what):
+    """Per-field concurrency (instead of the whole-row rev): `base` = {key:
+    the value the page last saw}. A 409 only when one of THOSE fields
+    changed since — an edit of another field by someone else is no
+    conflict, so it never throws a typed value away."""
+    base = data.get('base')
+    if not isinstance(base, dict):
+        return False
+    for k, v in base.items():
+        if k in keys and k in data and base_differs(row[k], v):
+            raise Refuse(f'Someone else changed this {what} — it has been reloaded.', 409)
+    return True
 
 
 def ot_hours(hours, days, threshold):
@@ -259,14 +295,21 @@ def progress(budget, actual):
     return {'parts': parts, 'overall': _one_progress(overall(budget), tot_a)}
 
 
-def budget_from_totals(t, total=None):
+def budget_from_totals(t, total=None, kinds=None):
     """The budget an estimate's totals give: its kind totals, contingency
-    folded into other, total = the estimate's grand total."""
-    other = round(float(t.get('other') or 0) + float(t.get('contingency') or 0), 2)
-    return {'labor': round(float(t.get('labor') or 0), 2),
-            'gear': round(float(t.get('gear') or 0), 2),
-            'rental': round(float(t.get('rental') or 0), 2), 'other': other,
-            'total': round(float(t['total'] if total is None else total), 2)}
+    folded into other, total = the estimate's grand total. `kinds` = the
+    kinds the estimate has lines of (None = all): a kind it never priced
+    gets NO budget part (None), not $0 — a $0 part would read 'over' as
+    soon as anything of that kind is booked. Other is set only with other
+    lines or a contingency."""
+    has = (lambda k: True) if kinds is None else (lambda k: k in kinds)
+    out = {k: (round(float(t.get(k) or 0), 2) if has(k) else None)
+           for k in ('labor', 'gear', 'rental')}
+    cont = float(t.get('contingency') or 0)
+    out['other'] = (round(float(t.get('other') or 0) + cont, 2)
+                    if has('other') or cont > 0 else None)
+    out['total'] = round(float(t['total'] if total is None else total), 2)
+    return out
 
 
 def _selftest():
@@ -295,6 +338,15 @@ def _selftest():
     b = budget_from_totals({'labor': 100, 'gear': 0, 'rental': 50, 'other': 5, 'contingency': 15.5,
                             'total': 170.5})
     assert b == {'labor': 100, 'gear': 0, 'rental': 50, 'other': 20.5, 'total': 170.5}, b
+    b = budget_from_totals({'labor': 100, 'gear': 0, 'rental': 0, 'other': 0, 'contingency': 0,
+                            'total': 100}, kinds={'labor'})
+    assert b == {'labor': 100, 'gear': None, 'rental': None, 'other': None, 'total': 100}, b
+    b = budget_from_totals({'labor': 100, 'gear': 0, 'rental': 0, 'other': 0, 'contingency': 10,
+                            'total': 110}, kinds={'labor'})
+    assert b['other'] == 10 and b['gear'] is None, b
+    assert base_differs(50.0, '50') is False and base_differs(50.0, '50.5') is True
+    assert base_differs('Truss', 'Truss') is False and base_differs(None, '') is False
+    assert base_differs('a', 'b') is True and base_differs(3, '') is True
     assert ot_hours(10, 4, 40) == 0
     assert ot_hours(10, 5, 40) == 10
     assert ot_hours(12, 8, 40) == 7 * 12 - 40 + 0      # 1 extra day: 12 h, no OT
@@ -531,10 +583,11 @@ def _estimate_budget_values(db, show_id, est=None):
     est = est or _est_row(db, show_id)
     if not est:
         return None
-    t = totals(_lines(db, show_id), est['contingency_pct'])
+    lines = _lines(db, show_id)
+    t = totals(lines, est['contingency_pct'])
     total = (est['locked_total'] if est['status'] == 'locked' and est['locked_total'] is not None
              else None)
-    return budget_from_totals(t, total)
+    return budget_from_totals(t, total, {l['kind'] for l in lines})
 
 
 def _refuse(e):
@@ -555,12 +608,16 @@ def _touch(db, est_id):
                'updated_at = CURRENT_TIMESTAMP WHERE id = %s', (session.get('user_id'), est_id))
 
 
-def _write_start(db, show_id, data, need_draft=True):
-    """Lock the estimate row and check the page's rev. Returns the row."""
+def _write_start(db, show_id, data, need_draft=True, per_field=False):
+    """Lock the estimate row and check the page's rev (`per_field`: a
+    partial edit carrying `base` is checked field by field by the caller
+    instead). Returns the row."""
     est = _est_row(db, show_id, lock=True)
     if not est:
         raise Refuse('This show has no estimate yet.', 404)
-    if 'rev' in data and data.get('rev') is not None:
+    if per_field and isinstance(data.get('base'), dict):
+        pass
+    elif 'rev' in data and data.get('rev') is not None:
         try:
             seen = int(data.get('rev'))
         except (TypeError, ValueError):
@@ -612,12 +669,29 @@ def lock(db, show_id, user_id, reason='confirmed'):
                     detail=f'reason={reason} total={tot:.2f}')
     info['locked'] = True
     if lines:
-        vals = budget_from_totals(t, tot)
+        vals = budget_from_totals(t, tot, {l['kind'] for l in lines})
         row = _budget_insert(db, show_id, vals, 'estimate', user_id)
         if row:
             info['budget_id'], info['budget_rev'] = row['id'], row['rev'] or 0
             _d['log_audit'](db, 'SHOW_BUDGET_FROM_ESTIMATE', 'show_budget', row['id'],
                             show_id=show_id, detail=f'reason={reason} ' + _money_detail(vals))
+        else:
+            # A budget seeded by an earlier lock (reopened, edited, locked
+            # again) and never hand-edited since (an amount edit makes it
+            # 'manual') follows the estimate's new numbers.
+            b = _budget_row(db, show_id, lock=True)
+            if b is not None and b['source'] == 'estimate' and any(
+                    (None if b[k] is None else round(float(b[k]), 2)) != vals[k]
+                    for k in ('total',) + BUDGET_PARTS):
+                db.execute('UPDATE show_budgets SET total = %s, labor = %s, gear = %s, '
+                           'rental = %s, other = %s, rev = COALESCE(rev, 0) + 1, updated_by = %s, '
+                           'updated_at = CURRENT_TIMESTAMP WHERE id = %s',
+                           (vals['total'], vals['labor'], vals['gear'], vals['rental'],
+                            vals['other'], user_id, b['id']))
+                info['budget_refreshed'] = b['id']
+                _d['log_audit'](db, 'SHOW_BUDGET_FROM_ESTIMATE', 'show_budget', b['id'],
+                                show_id=show_id,
+                                detail=f'refreshed reason={reason} ' + _money_detail(vals))
     return info
 
 
@@ -706,7 +780,8 @@ def _estimate_update(show_id):
     db = _db()
     try:
         try:
-            est = _write_start(db, show_id, data)
+            est = _write_start(db, show_id, data, per_field=data.get('apply_days') is not True)
+            _base_check(est, data, ('days', 'contingency_pct', 'notes'), 'estimate')
             sets, params = [], []
             if 'days' in data:
                 sets.append('days = %s')
@@ -797,10 +872,20 @@ def _new_lines(db, data, est):
         if not rows:
             raise Refuse('That labor block has no positions yet.')
         pmap = _position_map(db)
+        # Each application is its own group: a block applied twice (load-in,
+        # load-out) gets "Name #2", so "✕ block" and its total cover one crew.
+        taken = {r['section'] for r in db.execute(
+            "SELECT DISTINCT section FROM show_estimate_lines WHERE show_id = %s "
+            "AND kind = 'labor'", (est['show_id'],)).fetchall()}
+        section, n = blk['name'], 1
+        while section in taken:
+            n += 1
+            suffix = f' #{n}'
+            section = blk['name'][:LIMITS['label'] - len(suffix)] + suffix
         out = []
         for r in rows:
             p = pmap.get(r['position_id'])
-            out.append({'kind': 'labor', 'section': blk['name'], 'source_id': bid,
+            out.append({'kind': 'labor', 'section': section, 'source_id': bid,
                         'label': p['name'] if p else 'Position (removed)',
                         'position_id': r['position_id'] if p else None,
                         'quantity': int(r['quantity'] or 1) * mult, 'hours': hours, 'days': days,
@@ -901,11 +986,13 @@ def _line_update(show_id, lid):
     db = _db()
     try:
         try:
-            est = _write_start(db, show_id, data)
+            est = _write_start(db, show_id, data, per_field=True)
             r = db.execute('SELECT * FROM show_estimate_lines WHERE id = %s AND show_id = %s',
                            (lid, show_id)).fetchone()
             if not r:
                 raise Refuse('That line was removed — the estimate has been reloaded.', 409)
+            _base_check(r, data, ('label', 'vendor', 'note', 'section', 'quantity', 'days',
+                                  'hours', 'rate', 'weekly_rate', 'rate_basis'), 'line')
             l = dict(r)
             if 'label' in data:
                 l['label'] = text(data['label'], LIMITS['label'], 'Description', required=True)
@@ -1047,19 +1134,33 @@ def _copy_rentals(show_id):
             return _conflict(db, show_id, e)
         start = db.execute('SELECT COALESCE(MAX(sort_order), 0) AS n FROM show_external_rentals '
                            'WHERE show_id = %s', (show_id,)).fetchone()['n']
-        for i, l in enumerate(rentals, 1):
-            desc = l['label'] + (f' — {l["vendor"]}' if l['vendor'] else '')
+        # Rentals already on the Assets tab (added by hand / from the
+        # catalog) under the same description are skipped, not doubled.
+        fold = lambda v: ' '.join(str(v or '').split()).lower()
+        have = {fold(r['description']) for r in db.execute(
+            'SELECT description FROM show_external_rentals '
+            'WHERE show_id = %s AND piano_tuning_id IS NULL', (show_id,)).fetchall()}
+        copied, skipped = 0, []
+        for l in rentals:
+            desc = (l['label'] + (f' — {l["vendor"]}' if l['vendor'] else ''))[:500]
+            if fold(desc) in have or fold(l['label']) in have:
+                skipped.append(desc)
+                continue
+            have.add(fold(desc))
+            copied += 1
             db.execute('INSERT INTO show_external_rentals (show_id, description, cost, sort_order) '
-                       'VALUES (%s, %s, %s, %s)', (show_id, desc[:500], l['amount'], start + i))
+                       'VALUES (%s, %s, %s, %s)', (show_id, desc, l['amount'], start + copied))
         db.execute('UPDATE show_estimates SET rentals_copied_at = CURRENT_TIMESTAMP WHERE id = %s',
                    (est['id'],))
         _touch(db, est['id'])
         _d['log_audit'](db, 'SHOW_ESTIMATE_RENTALS_COPY', 'show_estimate', est['id'],
-                        show_id=show_id, detail=f'count={len(rentals)}')
-        _d['reset_asset_approval'](db, show_id, 'estimate_rentals_copied')
+                        show_id=show_id, detail=f'count={copied} skipped={len(skipped)}')
+        if copied:
+            _d['reset_asset_approval'](db, show_id, 'estimate_rentals_copied')
         db.commit()
-        _log(f'SHOW_ESTIMATE_RENTALS_COPY show_id={show_id} count={len(rentals)} by={_user()}')
-        return _respond_state(db, show_id, {'copied': len(rentals)})
+        _log(f'SHOW_ESTIMATE_RENTALS_COPY show_id={show_id} count={copied} '
+             f'skipped={len(skipped)} by={_user()}')
+        return _respond_state(db, show_id, {'copied': copied, 'skipped': skipped})
     finally:
         db.close()
 
@@ -1137,7 +1238,10 @@ def _budget_put(show_id):
             if not _show_row(db, show_id):
                 raise Refuse('Show not found.', 404)
             b = _budget_row(db, show_id, lock=True)
-            _budget_rev_check(b, data)
+            if b is not None and isinstance(data.get('base'), dict):
+                _base_check(b, data, ('total', 'notes') + BUDGET_PARTS, 'budget')
+            else:
+                _budget_rev_check(b, data)
             vals = {}
             for k in ('total',) + BUDGET_PARTS:
                 if k in data:

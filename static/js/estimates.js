@@ -8,8 +8,13 @@
   (estimates_module.py); the server computes every amount, total and
   progress figure — nothing here does money math beyond formatting. Every
   write carries the `rev` this page last saw (the estimate's, or the
-  budget's for /budget writes); a 409 brings the current state back and the
-  tab redraws. DOM is built with textContent only.
+  budget's for /budget writes) — a one-field edit carries `base` (the value
+  this page showed, the field's data-orig) instead, so only a change of THAT
+  field is a conflict; a 409 brings the current state back and the tab
+  redraws. Writes go out one at a time (`send`'s queue) with the rev current
+  when each is sent — never dropped. Every editable control has a stable
+  data-fk + data-orig so a redraw keeps focus and anything typed (posted on
+  blur). DOM is built with textContent only.
 */
 (function () {
   'use strict';
@@ -24,7 +29,8 @@
   let S = null;            // last state from the server
   let T = null;            // templates (blocks, external-rental catalog, positions)
   let CATALOG = null;      // asset types for the catalog picker
-  let loaded = false, busy = false, seq = 0;
+  let loaded = false, pending = 0, seq = 0;
+  let queue = Promise.resolve();   // writes, one at a time
 
   // ── tiny DOM helpers ───────────────────────────────────────────────
   function el(tag, attrs, ...kids) {
@@ -54,8 +60,6 @@
 
   // ── server calls ───────────────────────────────────────────────────
   async function call(method, path, body, budget) {
-    if (busy && method !== 'GET') return null;
-    if (method !== 'GET') busy = true;
     try {
       const opt = {method, headers: H};
       const rev = budget ? (S && S.budget ? S.budget.rev : null) : (S && S.estimate ? S.estimate.rev : null);
@@ -64,35 +68,82 @@
       const d = await r.json().catch(() => ({}));
       if (!r.ok) {
         if (d.state) { S = d.state; render(); }
-        alert(d.error || 'Something went wrong — please try again.');
+        // A one-field edit that was refused (someone changed that field, or
+        // a check failed) goes back into its field over the fresh state,
+        // marked unsaved — leaving the field posts it against the new value.
+        // Never thrown away; if the field is gone, the alert quotes it.
+        const kept = body && body._fk ? reapply(body._fk, body[body._key]) : false;
+        if (kept === 'same') return null;     // the server already holds that value
+        const typed = body && body._key != null ? body[body._key] : null;
+        const mine = kept ? '\n\nYour entry is still in the field (marked) — check it, then leave the field to save it.'
+          : (typeof typed === 'string' && typed.trim() ? `\n\nYour entry was: ${typed.slice(0, 300)}` : '');
+        alert((d.error || 'Something went wrong — please try again.') + mine);
         return null;
       }
       return d;
     } catch (e) {
       alert('Could not reach the server.');
       return null;
-    } finally {
-      if (method !== 'GET') busy = false;
     }
   }
-  async function write(method, path, body) {
-    const d = await call(method, path, body || {});
-    if (d && d.state) { S = d.state; render(); }
-    return d;
+  // Every write waits for the one before it (an edit made while another is
+  // out is sent next, with the rev that write returned — never dropped).
+  // Starting a write also outdates a refresh already on its way (`seq`).
+  function send(method, path, body, budget) {
+    pending++; seq++;
+    const run = queue.then(() => call(method, path, body || {}, budget)).then(d => {
+      if (d && d.state) { S = d.state; render(); }
+      return d;
+    }).finally(() => { pending--; });
+    queue = run.catch(() => null);
+    return run;
   }
-  // Budget writes wait for a write in flight (autosave of one field right
-  // after another must not be dropped) and then send the fresh rev.
-  async function bwrite(method, path, body) {
-    for (let i = 0; busy && i < 200; i++) await new Promise(r => setTimeout(r, 50));
-    const d = await call(method, path, body || {}, true);
-    if (d && d.state) { S = d.state; render(); }
-    return d;
+  const write = (method, path, body) => send(method, path, body, false);
+  const bwrite = (method, path, body) => send(method, path, body, true);
+  // One field's edit: the value + `base` = what this page showed for it.
+  // `_fk` / `_key` are non-enumerable: never sent, used to put the value
+  // back into its field if the write is refused.
+  function fieldBody(key, inp, extra) {
+    const b = Object.assign({}, extra || {});
+    b[key] = inp.value;
+    b.base = {}; b.base[key] = inp.dataset.orig == null ? '' : inp.dataset.orig;
+    Object.defineProperty(b, '_fk', {value: inp.dataset.fk || null});
+    if (inp.dataset.fk) SENT.set(inp.dataset.fk, inp.value);
+    Object.defineProperty(b, '_key', {value: key});
+    return b;
+  }
+  // Put a refused edit back into its (redrawn) field as unsaved typing:
+  // its data-orig is now the server's value, so a blur / change posts it
+  // with that as its base. Returns whether the field was found.
+  // The last value each field posted (data-fk → value).
+  const SENT = new Map();
+  // Refused edits not posted yet, by data-fk: every redraw puts them back
+  // (a later write's or the refresh's redraw must not wipe them either).
+  const UNSAVED = new Map();
+  function reapply(fk, value) {
+    const n = root.querySelector(`[data-fk="${CSS.escape(fk)}"]`);
+    if (!n || value == null || n.disabled || n.readOnly) { UNSAVED.delete(fk); return false; }
+    if (String(value) === n.dataset.orig) { UNSAVED.delete(fk); return 'same'; }
+    n.value = String(value);
+    if (n.value !== String(value)) { UNSAVED.delete(fk); return false; }   // a select without that option
+    UNSAVED.set(fk, String(value));
+    n.classList.add('est-unsaved');
+    n.style.outline = '2px solid var(--orange, #E8822A)';
+    n.title = 'Not saved yet — someone else changed this. Leave the field to save your value.';
+    let fired = false;
+    n.addEventListener('change', () => { fired = true; UNSAVED.delete(fk); }, {once: true});
+    n.addEventListener('blur', () => {
+      if (!fired && n.value !== n.dataset.orig) n.dispatchEvent(new Event('change'));
+    }, {once: true});
+    return true;
   }
   async function load() {
     const my = ++seq;
     const r = await fetch(BASE, {headers: {'X-Requested-With': 'XMLHttpRequest'}});
     if (!r.ok || my !== seq) return;
-    S = await r.json();
+    const d = await r.json();
+    if (my !== seq) return;               // a write answered meanwhile (newer)
+    S = d;
     render();
   }
   async function loadTemplates() {
@@ -116,12 +167,15 @@
     // A write's redraw keeps the field someone moved on to: same key, and
     // anything typed there while the save was out.
     const a = document.activeElement;
-    const keep = a && root.contains(a) && a.dataset && a.dataset.fk
-      ? {fk: a.dataset.fk, value: a.value, dirty: a.value !== a.dataset.orig} : null;
+    let keep = null;
+    if (a && root.contains(a) && a.dataset && a.dataset.fk) {
+      keep = {fk: a.dataset.fk, value: a.value, orig: a.dataset.orig, dirty: a.value !== a.dataset.orig};
+      try { keep.sel = [a.selectionStart, a.selectionEnd]; } catch (e) { /* number inputs */ }
+    }
     root.textContent = '';
     root.appendChild(renderBudget());
     const est = S.estimate;
-    if (!est) { root.appendChild(renderEmpty()); restoreFocus(keep); return; }
+    if (!est) { root.appendChild(renderEmpty()); restoreFocus(keep); reapplyAll(keep); return; }
     const draft = est.status === 'draft';
     const edit = CAN_EDIT && S.can_edit && draft;
     root.appendChild(renderHead(est, draft));
@@ -129,14 +183,34 @@
     root.appendChild(renderLines(edit));
     root.appendChild(renderBottom(est, edit));
     restoreFocus(keep);
+    reapplyAll(keep);
+  }
+  function reapplyAll(keep) {
+    for (const [fk, v] of Array.from(UNSAVED)) if (!keep || keep.fk !== fk) reapply(fk, v);
   }
 
   function restoreFocus(keep) {
     if (!keep) return;
     const n = root.querySelector(`[data-fk="${CSS.escape(keep.fk)}"]`);
     if (!n) return;
-    if (keep.dirty) n.value = keep.value;
+    if (keep.dirty && keep.value !== n.dataset.orig) {
+      // Keep the typing AND the value it was typed over (its base: a
+      // change of that field by someone else is then still a conflict).
+      // The browser fires no 'change' for a value set here, so post it on
+      // blur when nothing else did — unless that very value is already on
+      // its way (Chrome fires 'change' on the old field as the redraw
+      // removes it).
+      n.value = keep.value;
+      n.dataset.orig = keep.orig == null ? '' : keep.orig;
+      const fk = keep.fk;
+      let fired = false;
+      n.addEventListener('change', () => { fired = true; }, {once: true});
+      n.addEventListener('blur', () => {
+        if (!fired && n.value !== n.dataset.orig && SENT.get(fk) !== n.value) n.dispatchEvent(new Event('change'));
+      }, {once: true});
+    }
     n.focus();
+    if (keep.sel && keep.sel[0] != null) { try { n.setSelectionRange(keep.sel[0], keep.sel[1]); } catch (e) { /* n/a */ } }
   }
 
   // ── budget ─────────────────────────────────────────────────────────
@@ -183,7 +257,7 @@
         const inp = el('input', {type: 'number', class: 'field-input field-input-sm est-bin', min: '0',
           max: '100000000', step: '0.01', placeholder: k === 'total' ? 'sum of the parts' : '—',
           value: v == null ? '' : String(v), 'data-fk': 'b:' + k, 'data-orig': v == null ? '' : String(v)});
-        inp.addEventListener('change', () => { const b = {}; b[k] = inp.value; bwrite('PUT', '', b); });
+        inp.addEventListener('change', () => bwrite('PUT', '', fieldBody(k, inp)));
         figs.appendChild(el('label', {class: 'est-f' + (k === 'total' ? ' est-bf-total' : '')},
           el('span', {class: 'est-f-l', text: label}), inp));
       } else if (v != null) {
@@ -200,7 +274,7 @@
       const notes = el('textarea', {class: 'field-input est-notes', rows: '2', maxlength: '4000',
         placeholder: 'Where the number came from, what it covers…', 'data-fk': 'b:notes', 'data-orig': B.notes || ''});
       notes.value = B.notes || '';
-      notes.addEventListener('change', () => bwrite('PUT', '', {notes: notes.value}));
+      notes.addEventListener('change', () => bwrite('PUT', '', fieldBody('notes', notes)));
       body.appendChild(field('Notes', notes));
     } else if (B.notes) {
       body.appendChild(el('div', {class: 'est-notes-ro', text: B.notes}));
@@ -249,7 +323,7 @@
     }
     box.appendChild(el('p', {class: 'text-dim est-sub', text:
       (A.labor_basis === 'settled' ? 'Labor: settled actuals.' : 'Labor: scheduled crew estimate (the Labor tab) until the labor is settled.') +
-      ' Gear and rentals: billed in-house gear and external rentals (piano lines apart). Other has no actual to date.' +
+      ' Gear and rentals: billed in-house gear and external rentals (incl. piano tunings billed on the invoice). Other has no actual to date.' +
       (A.labor == null ? ' The labor figure could not be worked out just now.' : '')}));
     return box;
   }
@@ -511,11 +585,10 @@
   }
 
   function cellInput(l, key, val, attrs) {
-    const inp = el('input', Object.assign({class: 'field-input field-input-sm est-in', value: val == null ? '' : String(val)}, attrs));
-    inp.addEventListener('change', () => {
-      const body = {}; body[key] = inp.value;
-      write('PUT', `/lines/${l.id}`, body);
-    });
+    const v = val == null ? '' : String(val);
+    const inp = el('input', Object.assign({class: 'field-input field-input-sm est-in', value: v,
+      'data-fk': `l:${l.id}:${key}`, 'data-orig': v}, attrs));
+    inp.addEventListener('change', () => write('PUT', `/lines/${l.id}`, fieldBody(key, inp)));
     return inp;
   }
 
@@ -534,10 +607,10 @@
     let basisCell;
     if (isLabor) basisCell = el('td', {class: 'num'}, n('hours', l.hours, {min: '0.25', max: '24', step: '0.25'}));
     else if (edit && ['flat', 'day', 'week'].includes(l.rate_basis)) {
-      const sel = el('select', {class: 'field-input field-input-sm est-in'},
+      const sel = el('select', {class: 'field-input field-input-sm est-in', 'data-fk': `l:${l.id}:rate_basis`, 'data-orig': l.rate_basis},
         el('option', {value: 'flat'}, 'flat'), el('option', {value: 'day'}, 'per day'), el('option', {value: 'week'}, 'per week'));
       sel.value = l.rate_basis;
-      sel.addEventListener('change', () => write('PUT', `/lines/${l.id}`, {rate_basis: sel.value}));
+      sel.addEventListener('change', () => write('PUT', `/lines/${l.id}`, fieldBody('rate_basis', sel)));
       basisCell = el('td', {}, sel);
     } else basisCell = el('td', {class: 'text-dim', text: basisLabel});
     let rateCell;
@@ -565,13 +638,16 @@
     // Settings / notes
     const set = el('div', {class: 'est-card'}, el('div', {class: 'est-card-h', text: 'Duration & notes'}));
     if (edit) {
-      const days = numInput(est.days, {min: '1', max: '366', step: '1', style: 'width:80px'});
-      const cont = numInput(est.contingency_pct, {min: '0', max: '100', step: '0.5', style: 'width:80px'});
-      days.addEventListener('change', () => write('PUT', '', {days: days.value}));
-      cont.addEventListener('change', () => write('PUT', '', {contingency_pct: cont.value}));
-      const notes = el('textarea', {class: 'field-input est-notes', rows: '3', maxlength: '5000', placeholder: 'Assumptions, scope, what is not included…'});
+      const days = numInput(est.days, {min: '1', max: '366', step: '1', style: 'width:80px',
+        'data-fk': 'e:days', 'data-orig': est.days == null ? '' : String(est.days)});
+      const cont = numInput(est.contingency_pct, {min: '0', max: '100', step: '0.5', style: 'width:80px',
+        'data-fk': 'e:contingency_pct', 'data-orig': est.contingency_pct == null ? '' : String(est.contingency_pct)});
+      days.addEventListener('change', () => write('PUT', '', fieldBody('days', days)));
+      cont.addEventListener('change', () => write('PUT', '', fieldBody('contingency_pct', cont)));
+      const notes = el('textarea', {class: 'field-input est-notes', rows: '3', maxlength: '5000', placeholder: 'Assumptions, scope, what is not included…',
+        'data-fk': 'e:notes', 'data-orig': est.notes || ''});
       notes.value = est.notes || '';
-      notes.addEventListener('change', () => write('PUT', '', {notes: notes.value}));
+      notes.addEventListener('change', () => write('PUT', '', fieldBody('notes', notes)));
       set.append(
         el('div', {class: 'est-add-row'},
           field('Default days', days),
@@ -606,7 +682,7 @@
       el('div', {class: 'est-card-h', text: est.status === 'locked' ? 'Estimate vs the show now' : 'The show so far'}),
       el('p', {class: 'text-dim est-sub', text:
         (c.labor_basis === 'settled' ? 'Now = the settled labor actuals' : 'Now = the Labor tab\'s labor estimate') +
-        ', billed in-house gear and external rentals (piano lines apart), as the show is advanced.'}));
+        ', billed in-house gear and external rentals (incl. piano tunings billed on the invoice), as the show is advanced.'}));
     const tbl = el('table', {class: 'est-totals'},
       el('tr', {class: 'est-th'}, el('td'), el('td', {class: 'num', text: 'Estimate'}), el('td', {class: 'num', text: 'Now'}), el('td', {class: 'num', text: 'Difference'})));
     let e = 0, n = 0, nOk = true;
@@ -619,12 +695,16 @@
         el('td', {class: 'num', text: money(nv)}),
         el('td', {class: 'num ' + (diff > 0.005 ? 'est-over' : diff < -0.005 ? 'est-under' : ''), text: diff == null ? '—' : money(diff)})));
     }
-    if (t.other) { e += t.other; tbl.appendChild(el('tr', {}, el('td', {text: 'Other'}), el('td', {class: 'num', text: money(t.other)}), el('td', {class: 'num text-dim', text: '—'}), el('td'))); }
-    if (t.contingency) { e += t.contingency; tbl.appendChild(el('tr', {}, el('td', {text: 'Contingency'}), el('td', {class: 'num', text: money(t.contingency)}), el('td', {class: 'num text-dim', text: '—'}), el('td'))); }
+    // Like for like: the difference covers only what has a "now" figure.
+    // Other and contingency have none — listed, never in the difference.
     const d = nOk ? n - e : null;
-    tbl.appendChild(el('tr', {class: 'est-tgrand'}, el('td', {text: 'Total'}), el('td', {class: 'num', text: money(e)}),
+    const untracked = !!(t.other || t.contingency);
+    tbl.appendChild(el('tr', {class: 'est-tgrand'}, el('td', {text: untracked ? 'Labor + gear + rentals' : 'Total'}), el('td', {class: 'num', text: money(e)}),
       el('td', {class: 'num', text: nOk ? money(n) : '—'}),
       el('td', {class: 'num ' + (d > 0.005 ? 'est-over' : d < -0.005 ? 'est-under' : ''), text: d == null ? '—' : money(d)})));
+    if (t.other) tbl.appendChild(el('tr', {}, el('td', {text: 'Other'}), el('td', {class: 'num', text: money(t.other)}), el('td', {class: 'num text-dim', text: 'not tracked'}), el('td')));
+    if (t.contingency) tbl.appendChild(el('tr', {}, el('td', {text: 'Contingency'}), el('td', {class: 'num', text: money(t.contingency)}), el('td', {class: 'num text-dim', text: 'not tracked'}), el('td')));
+    if (untracked) tbl.appendChild(el('tr', {class: 'est-tsub'}, el('td', {text: 'Estimate total'}), el('td', {class: 'num', text: money(t.total)}), el('td'), el('td')));
     card.appendChild(tbl);
     const rentals = S.lines.filter(l => l.kind === 'rental').length;
     if (est.status === 'locked' && rentals) {
@@ -633,9 +713,15 @@
       } else if (CAN_EDIT && S.can_edit) {
         card.appendChild(el('div', {class: 'est-add-row'},
           el('button', {type: 'button', class: 'btn btn-ghost btn-sm', onclick: async () => {
-            if (!confirm(`Copy the estimate's ${rentals} external rental line(s) to the Assets tab at the estimated cost? You can edit them there as the show gets advanced.`)) return;
+            if (!confirm(`Copy the estimate's ${rentals} external rental line(s) to the Assets tab at the estimated cost? ` +
+                         'A line already on the Assets tab under the same description is skipped. You can edit them there as the show gets advanced.')) return;
             const d2 = await write('POST', '/copy-rentals', {});
-            if (d2 && d2.copied) alert(`${d2.copied} external rental(s) added to the Assets tab.`);
+            if (d2) {
+              const sk = d2.skipped || [];
+              alert(`${d2.copied || 0} external rental(s) added to the Assets tab.` +
+                    (sk.length ? `\n\nAlready on the Assets tab, not copied again:\n• ${sk.slice(0, 20).join('\n• ')}` +
+                                 (sk.length > 20 ? `\n…and ${sk.length - 20} more` : '') : ''));
+            }
           }}, 'Copy rentals to the Assets tab')));
       }
     }
@@ -669,13 +755,16 @@
   // Light refresh while the tab is open: only when nothing in it has focus
   // (a redraw would drop what someone is typing) and the rev moved.
   setInterval(async () => {
-    if (!loaded || document.hidden || !pane.classList.contains('active') || busy) return;
+    if (!loaded || document.hidden || !pane.classList.contains('active') || pending) return;
     if (pane.contains(document.activeElement) && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) return;
     const my = ++seq;
     const r = await fetch(BASE, {headers: {'X-Requested-With': 'XMLHttpRequest'}}).catch(() => null);
     if (!r || !r.ok || my !== seq) return;
     const d = await r.json().catch(() => null);
-    if (!d) return;
+    if (!d || my !== seq || pending) return;
+    // Never step back: a reply older than what a write already returned.
+    const older = (x, y) => x && y && x.id === y.id && (y.rev || 0) < (x.rev || 0);
+    if (S && (older(S.estimate, d.estimate) || older(S.budget, d.budget))) return;
     const oldRev = S && S.estimate ? S.estimate.rev : null, newRev = d.estimate ? d.estimate.rev : null;
     const oldB = S && S.budget ? S.budget.rev : null, newB = d.budget ? d.budget.rev : null;
     if (oldRev !== newRev || !!(S && S.estimate) !== !!d.estimate || oldB !== newB || !!(S && S.budget) !== !!d.budget) {

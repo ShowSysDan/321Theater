@@ -14611,12 +14611,17 @@ def _confirm_tentative_show(db, show_id, override):
     # project row before anything it touches) and their rev moved.
     projects_module.on_show_confirmed(db, show_id)
     show = db.execute('SELECT id, name, show_date, venue, COALESCE(is_tentative, 0) AS t, '
-                      'tentative_owner_id, tentative_project_id '
+                      "tentative_owner_id, tentative_project_id, COALESCE(status, 'active') AS st "
                       'FROM shows WHERE id = %s FOR UPDATE', (show_id,)).fetchone()
     if not show:
         return False, {'success': False, 'error': 'Show not found.'}, 404
     if not show['t']:
         return False, {'success': False, 'error': 'This show is already confirmed.'}, 409
+    if show['st'] != 'active':
+        # An archived draft (e.g. the idle-draft archive) would go live
+        # archived / cancelled, off the board.
+        return False, {'success': False,
+                       'error': 'This draft is archived — restore it first.'}, 409
     db.execute('UPDATE shows SET is_tentative = 0, tentative_owner_id = NULL, '
                'tentative_project_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = %s', (show_id,))
     shortages, clashes = _show_gear_shortages(db, show_id)
@@ -14639,7 +14644,10 @@ def _confirm_tentative_show(db, show_id, override):
     # Going live locks the show's cost estimate as quoted (3.92.0) — the
     # numbers stay as they are; the PM adjusts the real show from here.
     # With no budget yet, the estimate also seeds the show's budget.
-    est = estimates_module.lock(db, show_id, session.get('user_id'), reason='confirmed')
+    # Module off: nothing is locked or seeded (nobody could see it).
+    est = (estimates_module.lock(db, show_id, session.get('user_id'), reason='confirmed')
+           if module_enabled('estimates')
+           else {'locked': False, 'budget_id': None, 'budget_rev': None})
     return True, {'success': True, 'show_id': show_id,
                   'override': bool(shortages), 'overridden': bool(override and can_override),
                   'estimate_locked': est['locked'], 'budget_seeded': bool(est['budget_id']),
@@ -39939,13 +39947,28 @@ prism_module.register(
 # templates/estimates.html, estimate_templates.html, _show_estimate.html,
 # pdf/show_estimate_pdf.html and static/js/estimates.js behind this one call;
 # app.py only calls its hooks (lock on confirm, merge, new show).
+def _estimate_rental_totals(db, show_ids):
+    """{show_id: (in-house gear $, external rentals $)} for estimates /
+    budgets: the Reports' totals (_report_rental_totals) PLUS the piano
+    tuning lines the invoices bill (_ER_BILLED_SQL), so a show's budget
+    progress matches what the Final Invoice bills."""
+    out = {k: list(v) for k, v in _report_rental_totals(db, show_ids).items()}
+    if show_ids:
+        for r in db.execute(
+                'SELECT er.show_id, SUM(er.cost) AS c FROM show_external_rentals er '
+                'WHERE er.show_id = ANY(%s) AND er.piano_tuning_id IS NOT NULL AND '
+                + _ER_BILLED_SQL + ' GROUP BY er.show_id', (list(show_ids),)).fetchall():
+            out.setdefault(r['show_id'], [0.0, 0.0])[1] += float(r['c'] or 0)
+    return {k: (v[0], v[1]) for k, v in out.items()}
+
+
 def _estimate_current_figures(db, show_id):
     """The show as it stands, for the Estimate & Budget tab's "estimate vs
     now" and budget progress: labor from the SETTLEMENT engine once the
     show's labor is settled (what the Final Invoice bills), else the labor
     estimate engine (what the Labor tab and labor estimate PDF show to anyone
     who can open the show); billed gear and external rentals (the Reports'
-    rule, piano lines apart). Never re-derived here."""
+    rule, plus the piano lines the invoices bill). Never re-derived here."""
     settled = _post_show_settlement(db, show_id) is not None
     try:
         if settled:
@@ -39957,7 +39980,7 @@ def _estimate_current_figures(db, show_id):
     except Exception as e:
         app.logger.warning(f'estimate: labor figure failed for show {show_id}: {type(e).__name__}')
         labor = None
-    gear, ext = _report_rental_totals(db, [show_id]).get(show_id, (0.0, 0.0))
+    gear, ext = _estimate_rental_totals(db, [show_id]).get(show_id, (0.0, 0.0))
     return {'labor': None if labor is None else round(labor, 2), 'gear': round(gear, 2),
             'rental': round(ext, 2), 'labor_settled': settled,
             'labor_basis': 'settled' if settled else 'scheduled'}
@@ -39978,7 +40001,7 @@ estimates_module.register(
     ot_threshold=OT_HOURS_THRESHOLD,
     ot_multiplier=OT_RATE_MULTIPLIER,
     current_figures=_estimate_current_figures,
-    rental_totals=_report_rental_totals,
+    rental_totals=_estimate_rental_totals,
     tentative_can_manage=_tentative_can_manage,
     tentative_visible=_tentative_visible,
     is_asset_authority=_is_asset_authority,
