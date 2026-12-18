@@ -4,9 +4,10 @@
   MIT Licensed — see LICENSE for details.
 
   Settings → Estimate Templates (3.92.0, estimates_module.py). Labor blocks
-  (a named crew: positions × quantity, default hours / days) and packages
-  (priced rental / gear / other items). Applying one to an estimate COPIES
-  it, so edits here never change an existing estimate. Admins, content
+  (a named crew: positions × quantity, default hours / days). External
+  rentals are not templates (3.93.0): they live in the Asset Manager's
+  external-rental catalog, linked from here. Applying a block to an estimate
+  COPIES it, so edits here never change an existing estimate. Admins, content
   admins, labor schedulers and asset managers edit; read-only accounts look.
   DOM via textContent only.
 #}
@@ -40,17 +41,9 @@
 </div>
 
 <div class="form-section">
-  <div class="form-section-header"><span class="section-icon">◈</span> PACKAGES
-    {% if can_edit %}<button type="button" class="btn btn-primary btn-sm" style="margin-left:auto" onclick="etEditPackage(null)">+ Package</button>{% endif %}
-  </div>
+  <div class="form-section-header"><span class="section-icon">◈</span> EXTERNAL RENTALS</div>
   <div class="form-section-body">
-    <p class="text-dim est-sub" style="margin:0 0 10px">Priced items — external rentals (Small RF package, Big video wall, 20k projector &amp; lenses…), in-house gear packages, or anything else. Rate per flat / day / week.</p>
-    <div class="est-scroll">
-      <table class="data-table">
-        <thead><tr><th>Package</th><th>Kind</th><th>Vendor</th><th class="num">Rate</th><th></th></tr></thead>
-        <tbody id="et-packages"><tr><td colspan="5" class="text-dim">Loading…</td></tr></tbody>
-      </table>
-    </div>
+    <p class="text-dim est-sub" style="margin:0">Priced vendor items (Small RF package, Big video wall, 20k projector &amp; lenses…) live in the <a href="{{ url_for('assets_admin') }}">Asset Manager</a>: make a category marked <strong>External rentals</strong> and add each item with its vendor, rate (flat / per day / per week) and description. They appear on the Estimate tab under <em>External rental</em> and as a pre-fill on the Assets tab's External Rental dialog.</p>
   </div>
 </div>
 
@@ -79,34 +72,12 @@
   </div>
 </div>
 
-{# Package dialog #}
-<div id="et-pkg-modal" class="modal-overlay" style="display:none" onclick="if(event.target===this)etClose('et-pkg-modal')">
-  <div class="modal-card" style="max-width:560px">
-    <div class="modal-header"><span id="et-pkg-title">Package</span>
-      <button type="button" class="modal-close" onclick="etClose('et-pkg-modal')">×</button></div>
-    <div class="modal-body">
-      <div class="form-grid" style="grid-template-columns:2fr 1fr;gap:10px">
-        <div class="field-group"><label class="field-label">NAME *</label><input type="text" id="etp-name" class="field-input" maxlength="200" placeholder="e.g. Big video wall"></div>
-        <div class="field-group"><label class="field-label">KIND</label><select id="etp-kind" class="field-input"></select></div>
-        <div class="field-group"><label class="field-label">VENDOR</label><input type="text" id="etp-vendor" class="field-input" maxlength="200"></div>
-        <div class="field-group"><label class="field-label">RATE ($) *</label>
-          <div style="display:flex;gap:6px"><input type="number" id="etp-rate" class="field-input" min="0" step="0.01"><select id="etp-basis" class="field-input" style="max-width:120px"></select></div></div>
-      </div>
-      <div class="field-group"><label class="field-label">DESCRIPTION</label><input type="text" id="etp-desc" class="field-input" maxlength="1000" placeholder="What's in it (lenses, cabling, labor included…)"></div>
-      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
-        <button type="button" class="btn btn-ghost btn-sm" onclick="etClose('et-pkg-modal')">Cancel</button>
-        <button type="button" class="btn btn-primary btn-sm" onclick="etSavePackage()">Save package</button>
-      </div>
-    </div>
-  </div>
-</div>
-
 <script>
 (function () {
   const EDIT = {{ 'true' if can_edit else 'false' }};
   const H = {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'};
-  let D = {blocks: [], packages: [], positions: [], package_kinds: {}, bases: {}};
-  let editBlock = null, editPkg = null;
+  let D = {blocks: [], positions: [], bases: {}};
+  let editBlock = null;
   const money = v => '$' + Number(v || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
   function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
   function btn(text, cls, fn) { const b = el('button', 'btn btn-xs ' + (cls || 'btn-ghost'), text); b.type = 'button'; b.addEventListener('click', fn); return b; }
@@ -127,21 +98,6 @@
       a.appendChild(btn(EDIT ? 'Edit' : 'View', 'btn-ghost', () => etEditBlock(b.id)));
       if (EDIT) a.appendChild(btn('Delete', 'btn-ghost', () => del('blocks', b)));
       tr.appendChild(a); tb.appendChild(tr);
-    }
-    const tp = document.getElementById('et-packages'); tp.textContent = '';
-    if (!D.packages.length) empty(tp, 5, 'No packages yet.');
-    for (const p of D.packages) {
-      const tr = el('tr');
-      const t = el('td'); t.appendChild(el('strong', null, p.name));
-      if (p.description) t.appendChild(el('div', 'text-dim est-sub', p.description));
-      tr.appendChild(t);
-      tr.appendChild(el('td', null, D.package_kinds[p.kind] || p.kind));
-      tr.appendChild(el('td', null, p.vendor || '—'));
-      tr.appendChild(el('td', 'num', `${money(p.rate)} ${D.bases[p.rate_basis] || p.rate_basis}`));
-      const a = el('td', 'num');
-      a.appendChild(btn(EDIT ? 'Edit' : 'View', 'btn-ghost', () => etEditPackage(p.id)));
-      if (EDIT) a.appendChild(btn('Delete', 'btn-ghost', () => del('packages', p)));
-      tr.appendChild(a); tp.appendChild(tr);
     }
   }
   async function load() {
@@ -214,27 +170,6 @@
     if (ok) etClose('et-block-modal');
   };
 
-  // ── package dialog ──
-  window.etEditPackage = id => {
-    const p = D.packages.find(x => x.id === id) || {name: '', kind: 'rental', vendor: '', description: '', rate: '', rate_basis: 'flat'};
-    editPkg = id;
-    document.getElementById('et-pkg-title').textContent = id ? (EDIT ? 'Edit package' : 'Package') : 'New package';
-    const kind = document.getElementById('etp-kind'); kind.textContent = '';
-    Object.entries(D.package_kinds).forEach(([k, l]) => kind.appendChild(new Option(l, k)));
-    const basis = document.getElementById('etp-basis'); basis.textContent = '';
-    Object.entries(D.bases).forEach(([k, l]) => basis.appendChild(new Option(l, k)));
-    for (const [k, v] of [['etp-name', p.name], ['etp-kind', p.kind], ['etp-vendor', p.vendor], ['etp-desc', p.description], ['etp-rate', p.rate], ['etp-basis', p.rate_basis]]) {
-      const i = document.getElementById(k); i.value = v; i.disabled = !EDIT;
-    }
-    document.getElementById('et-pkg-modal').style.display = 'flex';
-  };
-  window.etSavePackage = async () => {
-    const g = k => document.getElementById(k).value;
-    const body = {name: g('etp-name'), kind: g('etp-kind'), vendor: g('etp-vendor'), description: g('etp-desc'), rate: g('etp-rate'), rate_basis: g('etp-basis')};
-    const ok = editPkg ? await send('PUT', `/settings/estimate-templates/packages/${editPkg}`, body)
-                       : await send('POST', '/settings/estimate-templates/packages', body);
-    if (ok) etClose('et-pkg-modal');
-  };
   load();
 })();
 </script>

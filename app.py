@@ -1386,7 +1386,8 @@ APP_MODULES = [
         'name': 'Show Estimates',
         'description': 'Rough cost estimates built from labor blocks (e.g. '
                        'IATSE 7 LX / Carp / 2 Fly \u00d7 hours \u00d7 days), '
-                       'rental packages and catalog gear — on any show, even one '
+                       'external rentals from the Asset Manager catalog and '
+                       'in-house catalog gear — on any show, even one '
                        'with no dates or venue yet (the Estimate tab and the '
                        'Estimates page). Going live locks the numbers as quoted '
                        'and compares them with the show as it is advanced.',
@@ -8788,7 +8789,8 @@ def show_page(show_id):
     invoice_window = [d.isoformat() if d else '' for d in _iw]
 
     # Asset categories (for the Assets tab)
-    asset_cats = db2.execute('SELECT * FROM asset_categories ORDER BY sort_order, name').fetchall()
+    asset_cats = db2.execute(f"SELECT * FROM asset_categories ac WHERE {_inv_cat_sql('ac')} "
+                             'ORDER BY sort_order, name').fetchall()
     asset_categories_for_tab = [dict(c) for c in asset_cats]
 
     # PDF-form submission status per field_key (for the pdf_form button chip).
@@ -13606,7 +13608,9 @@ def toggle_show_mode(show_id):
 #                        clone's engagement; units UNPINNED; re-priced with
 #                        _price_asset_line at the CURRENT rates (only a line
 #                        whose price was overridden since add — locked !=
-#                        original — keeps its price); retired types skipped;
+#                        original — keeps its price); retired types and
+#                        external-rental catalog types (never a gear line,
+#                        3.93.0 — defence in depth) skipped;
 #                        approval starts over (_reset_asset_approval).
 #                        Over-booking is a 409 listing the shortages unless
 #                        the request carries override_availability (the
@@ -13953,14 +13957,20 @@ def clone_show(show_id):
             rates = _show_company_rates(db, new_id)[1]
             lines = db.execute("""
                 SELECT sa.*, at.name AS type_name, at.rental_cost, at.weekly_rate,
-                       at.is_consumable, at.is_system, at.is_package, at.is_retired
+                       at.is_consumable, at.is_system, at.is_package, at.is_retired,
+                       COALESCE(ac.is_external_rental, 0) AS is_external
                 FROM show_assets sa JOIN asset_types at ON at.id = sa.asset_type_id
+                LEFT JOIN asset_categories ac ON ac.id = at.category_id
                 WHERE sa.show_id=%s ORDER BY sa.id
             """, (show_id,)).fetchall()
             hand_kept = 0
             for r in lines:
                 if r['is_retired']:
                     warnings.append(f'Skipped "{r["type_name"]}": the item is retired.')
+                    continue
+                if r['is_external']:
+                    warnings.append(f'Skipped "{r["type_name"]}": it is an external rental, '
+                                    'not inventory.')
                     continue
                 rs = _as_date(r['rental_start'])
                 re_ = _as_date(r['rental_end'])
@@ -15578,7 +15588,8 @@ def settings():
     # Asset categories for the form-section editor (link a section to a category
     # so rented assets in that category appear under it in the advance PDF).
     asset_categories = [dict(c) for c in db3.execute(
-        'SELECT id, name FROM asset_categories ORDER BY sort_order, name'
+        f"SELECT id, name FROM asset_categories ac WHERE {_inv_cat_sql('ac')} "
+        'ORDER BY sort_order, name'
     ).fetchall()] if _is_ca else []
 
     # Arts groups (touring companies / artists) — global free-text dropdown
@@ -25324,6 +25335,136 @@ def warehouse_location_delete(loc_id):
     return jsonify({'success': True})
 
 
+# ─── External-rental catalog (3.93.0) ─────────────────────────────────────────
+# A category flagged `asset_categories.is_external_rental` holds PRICED VENDOR
+# ITEMS, not inventory: its types never get units, show_assets lines, system
+# membership or company rates; they feed the Estimate tab's "External rental"
+# lines and the Assets tab's External Rental pre-fill only. Every inventory
+# reader (pickers, availability, dashboards, reports) filters them with the
+# helpers below — a NEW reader of asset_types as inventory must too.
+EXT_RATE_BASES = ('flat', 'day', 'week')
+_EXT_DESC_MAX = 2000
+_EXT_TYPE_REFUSAL = 'That is an external rental — add it under External Rentals.'
+
+
+def _inv_cat_sql(cat_alias='ac'):
+    """SQL: the joined category (alias) is an INVENTORY category."""
+    return f'COALESCE({cat_alias}.is_external_rental, 0) = 0'
+
+
+def _inv_type_sql(type_alias='at'):
+    """SQL: the type (alias) sits in an inventory category — for queries
+    that don't join asset_categories."""
+    return (f'NOT EXISTS (SELECT 1 FROM asset_categories xc_ext WHERE xc_ext.id = '
+            f'{type_alias}.category_id AND xc_ext.is_external_rental = 1)')
+
+
+def _is_external_category(db, cat_id):
+    """True / False, or None when the category doesn't exist."""
+    try:
+        cat_id = int(cat_id)
+    except (TypeError, ValueError):
+        return None
+    r = db.execute('SELECT COALESCE(is_external_rental, 0) AS x FROM asset_categories '
+                   'WHERE id = %s', (cat_id,)).fetchone()
+    return None if not r else r['x'] == 1
+
+
+def _is_external_type(db, type_id):
+    """Is this asset type an external-rental catalog item?"""
+    try:
+        type_id = int(type_id)
+    except (TypeError, ValueError):
+        return False
+    r = db.execute('SELECT 1 FROM asset_types t JOIN asset_categories c ON c.id = t.category_id '
+                   'WHERE t.id = %s AND c.is_external_rental = 1', (type_id,)).fetchone()
+    return bool(r)
+
+
+def _type_inventory_use(db, type_ids):
+    """{units, lines, members, rates} counts over these types: what makes a
+    type inventory for good (an external flip / move is refused while any
+    is non-zero)."""
+    ids = [int(i) for i in type_ids]
+    if not ids:
+        return {'units': 0, 'lines': 0, 'members': 0, 'rates': 0}
+    r = db.execute('''
+        SELECT (SELECT COUNT(*) FROM asset_items WHERE asset_type_id = ANY(%s)) AS units,
+               (SELECT COUNT(*) FROM show_assets WHERE asset_type_id = ANY(%s)) AS lines,
+               (SELECT COUNT(*) FROM asset_type_system_members
+                 WHERE system_type_id = ANY(%s) OR component_type_id = ANY(%s)) AS members,
+               (SELECT COUNT(*) FROM asset_company_rates WHERE asset_type_id = ANY(%s)) AS rates
+    ''', (ids, ids, ids, ids, ids)).fetchone()
+    return {k: int(r[k] or 0) for k in ('units', 'lines', 'members', 'rates')}
+
+
+def _inventory_use_text(use, what):
+    parts = [f"{use['units']} unit(s)" if use['units'] else '',
+             f"{use['lines']} show line(s)" if use['lines'] else '',
+             f"{use['members']} system / package link(s)" if use['members'] else '',
+             f"{use['rates']} company rate(s)" if use['rates'] else '']
+    return f"{what} has {', '.join(p for p in parts if p)}"
+
+
+def _external_rental_catalog(db):
+    """The external-rental catalog the CURRENT viewer may pick from: live
+    (not retired) items, group headings left out, hide_from_pm honoured
+    unless the viewer is an asset authority. Picker-level fields only —
+    vendor = supplier_name, never supplier_contact."""
+    where = ['c.is_external_rental = 1', 't.is_retired = 0',
+             '''NOT (t.parent_type_id IS NULL
+                     AND EXISTS (SELECT 1 FROM asset_types ch WHERE ch.parent_type_id = t.id))''']
+    if not _is_asset_authority():
+        where.append('COALESCE(t.hide_from_pm, 0) = 0')
+    rows = db.execute(f'''
+        SELECT t.id, t.name, c.name AS category, COALESCE(p.name, '') AS grp,
+               COALESCE(t.supplier_name, '') AS vendor, COALESCE(t.description, '') AS description,
+               COALESCE(t.ext_rate, 0) AS rate, COALESCE(t.ext_rate_basis, 'flat') AS rate_basis
+          FROM asset_types t
+          JOIN asset_categories c ON c.id = t.category_id
+          LEFT JOIN asset_types p ON p.id = t.parent_type_id
+         WHERE {' AND '.join(where)}
+         ORDER BY c.sort_order, c.name, COALESCE(p.sort_order, t.sort_order),
+                  LOWER(COALESCE(p.name, '')), t.sort_order, LOWER(t.name), t.id''').fetchall()
+    return [{'id': r['id'], 'name': r['name'], 'category': r['category'], 'group': r['grp'],
+             'vendor': r['vendor'], 'description': r['description'],
+             'rate': float(r['rate'] or 0),
+             'rate_basis': r['rate_basis'] if r['rate_basis'] in EXT_RATE_BASES else 'flat'}
+            for r in rows]
+
+
+@app.route('/api/external-rental-catalog', methods=['GET'])
+@login_required
+def external_rental_catalog_api():
+    """The external-rental catalog for the Assets tab / Approvals pre-fill
+    and the Estimate tab (picker-level fields only)."""
+    if session.get('is_document_viewer'):
+        abort(403)
+    db = get_db()
+    try:
+        return jsonify(_external_rental_catalog(db))
+    finally:
+        db.close()
+
+
+def _ext_type_fields(data):
+    """(ext_rate, ext_rate_basis, description) from a type form body;
+    ValueError with a plain message on bad input."""
+    try:
+        rate = float(data.get('ext_rate') or 0)
+    except (TypeError, ValueError):
+        raise ValueError('Invalid rate')
+    if not math.isfinite(rate) or rate < 0 or rate > 10_000_000:
+        raise ValueError('Invalid rate')
+    basis = data.get('ext_rate_basis') or 'flat'
+    if basis not in EXT_RATE_BASES:
+        raise ValueError('Pick flat, per day or per week.')
+    desc = str(data.get('description') or '').strip()
+    if len(desc) > _EXT_DESC_MAX:
+        raise ValueError(f'Description is too long (at most {_EXT_DESC_MAX} characters).')
+    return rate, basis, desc
+
+
 # ─── Asset Manager — Categories ───────────────────────────────────────────────
 
 @app.route('/settings/asset-categories', methods=['GET'])
@@ -25342,15 +25483,17 @@ def asset_category_add():
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'Name required'}), 400
+    ext = 1 if data.get('is_external_rental') else 0
     db = get_db()
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM asset_categories').fetchone()[0]
-    _new_id = db.execute('INSERT INTO asset_categories (name, sort_order) VALUES (%s,%s) RETURNING id', (name, max_order + 1)).fetchone()['id']
+    _new_id = db.execute('INSERT INTO asset_categories (name, sort_order, is_external_rental) '
+                         'VALUES (%s,%s,%s) RETURNING id', (name, max_order + 1, ext)).fetchone()['id']
     db.commit()
     row = db.execute('SELECT * FROM asset_categories WHERE id=%s', (_new_id,)).fetchone()
     log_audit_change(db, 'ASSET_CATEGORY_ADD', 'asset_category', row['id'],
                      detail=name, table='asset_categories')
     db.commit()
-    syslog_logger.info(f"ASSET_CATEGORY_ADD name={name} by={session.get('username')}")
+    syslog_logger.info(f"ASSET_CATEGORY_ADD name={name} external={ext} by={session.get('username')}")
     result = dict(row)
     db.close()
     return jsonify(result), 201
@@ -25364,8 +25507,29 @@ def asset_category_edit(cat_id):
     if not name:
         return jsonify({'error': 'Name required'}), 400
     db = get_db()
+    cur = db.execute('SELECT COALESCE(is_external_rental, 0) AS x FROM asset_categories '
+                     'WHERE id = %s FOR UPDATE', (cat_id,)).fetchone()
+    if not cur:
+        db.close()
+        return jsonify({'error': 'Category not found'}), 404
+    ext = cur['x']
+    if 'is_external_rental' in data:
+        ext = 1 if data.get('is_external_rental') else 0
+        if ext != cur['x']:
+            # Flipping is only for a category whose types were never used as
+            # inventory (units, show lines, system links, company rates).
+            tids = [r['id'] for r in db.execute(
+                'SELECT id FROM asset_types WHERE category_id = %s', (cat_id,)).fetchall()]
+            use = _type_inventory_use(db, tids)
+            if any(use.values()):
+                db.rollback()
+                db.close()
+                return jsonify({'error': _inventory_use_text(use, 'This category') +
+                                ' — it can only switch between inventory and external '
+                                'rentals while its items have none of these.'}), 409
     before = _snapshot_row(db, 'asset_categories', cat_id)
-    db.execute('UPDATE asset_categories SET name=%s WHERE id=%s', (name, cat_id))
+    db.execute('UPDATE asset_categories SET name=%s, is_external_rental=%s WHERE id=%s',
+               (name, ext, cat_id))
     db.commit()
     after = _snapshot_row(db, 'asset_categories', cat_id)
     log_audit(db, 'ASSET_CATEGORY_EDIT', 'asset_category', cat_id,
@@ -25452,6 +25616,9 @@ def asset_types_api():
         )""")
     if not (include_hidden and is_manager):
         where.append('COALESCE(at.hide_from_pm, 0) = 0')
+    # External-rental catalog items are not inventory (3.93.0): never offered
+    # as gear — /api/external-rental-catalog serves them.
+    where.append(_inv_cat_sql('ac'))
     rows = db.execute(f"""
         SELECT {cols}, {_ASSET_HAS_PHOTO_SQL},
                ac.name as category_name,
@@ -25503,6 +25670,28 @@ def _asset_type_numbers(data):
     return rc, wr, res
 
 
+def _asset_type_flag_values(data, ext):
+    """The inventory flags + external fields one type save writes. An
+    external-rental type is never a kit, never tracked / reserved / stored
+    and has no unit picking; its rate / basis / description are validated
+    (ValueError). An inventory type keeps the ext fields at their defaults
+    on insert (an edit doesn't write them)."""
+    if ext:
+        rate, basis, desc = _ext_type_fields(data)
+        return {'is_system': 0, 'is_package': 0, 'allow_unit_selection': 0,
+                'reserve_count': 0, 'track_quantity': 0, 'is_consumable': 0,
+                'storage_location': '', 'ext_rate': rate, 'ext_rate_basis': basis,
+                'description': desc}
+    return {'is_system': 1 if data.get('is_system') else 0,
+            'is_package': 1 if data.get('is_package') else 0,
+            'allow_unit_selection': 1 if data.get('allow_unit_selection') else 0,
+            'reserve_count': None,
+            'track_quantity': 1 if data.get('track_quantity', True) else 0,
+            'is_consumable': 1 if data.get('is_consumable') else 0,
+            'storage_location': (data.get('storage_location') or '').strip(),
+            'ext_rate': 0.0, 'ext_rate_basis': 'flat', 'description': ''}
+
+
 @app.route('/settings/asset-types', methods=['POST'])
 @asset_manager_required
 def asset_type_add():
@@ -25516,6 +25705,18 @@ def asset_type_add():
     except ValueError as e:
         return jsonify({'error': str(e)}), 400
     db = get_db()
+    ext = _is_external_category(db, category_id)
+    if ext is None:
+        db.close()
+        return jsonify({'error': 'Pick a category'}), 400
+    try:
+        f = _asset_type_flag_values(data, ext)
+    except ValueError as e:
+        db.close()
+        return jsonify({'error': str(e)}), 400
+    if ext and data.get('company_rates'):
+        db.close()
+        return jsonify({'error': 'External rentals have no company rates.'}), 400
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM asset_types WHERE category_id=%s',
                            (category_id,)).fetchone()[0]
     _new_id = db.execute("""
@@ -25523,29 +25724,30 @@ def asset_type_add():
           (category_id, parent_type_id, name, manufacturer, model,
            storage_location, rental_cost, weekly_rate, reserve_count, is_consumable, track_quantity,
            supplier_name, supplier_contact, is_system, is_package, hide_from_pm,
-           allow_unit_selection, sort_order)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
+           allow_unit_selection, sort_order, ext_rate, ext_rate_basis, description)
+        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
     """, (
         category_id,
         data.get('parent_type_id') or None,
         name,
         (data.get('manufacturer') or '').strip(),
         (data.get('model') or '').strip(),
-        (data.get('storage_location') or '').strip(),
+        f['storage_location'],
         rental_cost,
         weekly_rate,
-        reserve_count,
-        1 if data.get('is_consumable') else 0,
-        1 if data.get('track_quantity', True) else 0,
+        f['reserve_count'] if ext else reserve_count,
+        f['is_consumable'],
+        f['track_quantity'],
         (data.get('supplier_name') or '').strip(),
         (data.get('supplier_contact') or '').strip(),
-        1 if data.get('is_system') else 0,
-        1 if data.get('is_package') else 0,
+        f['is_system'],
+        f['is_package'],
         1 if data.get('hide_from_pm') else 0,
-        1 if data.get('allow_unit_selection') else 0,
+        f['allow_unit_selection'],
         max_order + 1,
+        f['ext_rate'], f['ext_rate_basis'], f['description'],
     )).fetchone()['id']
-    if data.get('company_rates'):
+    if data.get('company_rates') and not ext:
         err = _save_company_rates(db, _new_id, data.get('company_rates'))
         if err:
             db.rollback()
@@ -25585,6 +25787,33 @@ def asset_type_edit(type_id):
     if pid is not None and (pid == type_id or _dbt_parent_cycle(db, type_id, pid)):
         db.close()
         return jsonify({'error': 'That group would create a cycle.'}), 400
+    cur = db.execute('SELECT t.id, COALESCE(c.is_external_rental, 0) AS x FROM asset_types t '
+                     'JOIN asset_categories c ON c.id = t.category_id '
+                     'WHERE t.id = %s FOR UPDATE OF t', (type_id,)).fetchone()
+    ext = _is_external_category(db, cid)
+    if not cur or ext is None:
+        db.close()
+        return jsonify({'error': 'Item or category not found'}), 404
+    if ext != (cur['x'] == 1):
+        # The move across the inventory / external boundary — refused once
+        # the type has been used as inventory (or carries company rates).
+        use = _type_inventory_use(db, [type_id])
+        if any(use.values()):
+            db.rollback()
+            db.close()
+            return jsonify({'error': _inventory_use_text(use, 'This item') +
+                            ' — it can only move between inventory and external rentals '
+                            'while it has none of these.'}), 409
+    if ext and data.get('company_rates'):
+        db.rollback()
+        db.close()
+        return jsonify({'error': 'External rentals have no company rates.'}), 400
+    try:
+        f = _asset_type_flag_values(data, ext)
+    except ValueError as e:
+        db.rollback()
+        db.close()
+        return jsonify({'error': str(e)}), 400
     db.execute("""
         UPDATE asset_types SET
           name=%s, manufacturer=%s, model=%s, storage_location=%s,
@@ -25597,23 +25826,27 @@ def asset_type_edit(type_id):
         name,
         (data.get('manufacturer') or '').strip(),
         (data.get('model') or '').strip(),
-        (data.get('storage_location') or '').strip(),
+        f['storage_location'],
         rental_cost,
         weekly_rate,
-        reserve_count,
-        1 if data.get('is_consumable') else 0,
-        1 if data.get('track_quantity', True) else 0,
+        f['reserve_count'] if ext else reserve_count,
+        f['is_consumable'],
+        f['track_quantity'],
         (data.get('supplier_name') or '').strip(),
         (data.get('supplier_contact') or '').strip(),
         cid,
         pid,
-        1 if data.get('is_system') else 0,
-        1 if data.get('is_package') else 0,
+        f['is_system'],
+        f['is_package'],
         1 if data.get('hide_from_pm') else 0,
-        1 if data.get('allow_unit_selection') else 0,
+        f['allow_unit_selection'],
         type_id,
     ))
-    if 'company_rates' in data:
+    if ext:
+        db.execute('UPDATE asset_types SET ext_rate = %s, ext_rate_basis = %s, description = %s '
+                   'WHERE id = %s',
+                   (f['ext_rate'], f['ext_rate_basis'], f['description'], type_id))
+    if 'company_rates' in data and not ext:
         err = _save_company_rates(db, type_id, data.get('company_rates'))
         if err:
             db.rollback()
@@ -26074,6 +26307,10 @@ def asset_type_member_add(type_id):
     if not db.execute('SELECT 1 FROM asset_types WHERE id=%s', (type_id,)).fetchone():
         db.close()
         return jsonify({'error': 'Type not found.'}), 404
+    if _is_external_type(db, type_id) or _is_external_type(db, component_id):
+        db.close()
+        return jsonify({'error': 'External rentals are not inventory: they cannot be part of '
+                                 'a system or package.'}), 400
     # Components must be plain trackable types. Blocking systems/packages keeps
     # inventory deduction to a SINGLE level of expansion (no nesting), which is
     # what _component_demand / _system_component_shortages assume.
@@ -26184,6 +26421,9 @@ def asset_item_add(type_id):
         return jsonify({'error': 'count must be 1–500'}), 400
     barcode = (data.get('barcode') or '').strip()
     db = get_db()
+    if _is_external_type(db, type_id):
+        db.close()
+        return jsonify({'error': 'External rentals have no units.'}), 400
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM asset_items WHERE asset_type_id=%s',
                            (type_id,)).fetchone()[0]
     added_ids = []
@@ -26321,6 +26561,10 @@ def asset_item_maintenance_start(item_id):
     reason = (data.get('reason') or '').strip()
     notes = (data.get('notes') or '').strip()
     db = get_db()
+    it = db.execute('SELECT asset_type_id FROM asset_items WHERE id = %s', (item_id,)).fetchone()
+    if it and _is_external_type(db, it['asset_type_id']):
+        db.close()
+        return jsonify({'error': 'External rentals have no units.'}), 400
     # Close any open maintenance records first
     db.execute("UPDATE asset_maintenance SET status='resolved', resolved_at=CURRENT_TIMESTAMP WHERE asset_item_id=%s AND status='in_progress'",
                (item_id,))
@@ -26517,8 +26761,11 @@ def _get_asset_availability_many(db, type_ids, start_date=None, end_date=None):
         return {}
     # Only the flags below, never asset_types.* (photo is a BYTEA).
     type_rows = {r['id']: r for r in db.execute(
-        'SELECT id, is_system, is_package, is_consumable, track_quantity, reserve_count, '
-        'allow_unit_selection FROM asset_types WHERE id = ANY(%s)', (ids,)).fetchall()}
+        'SELECT t.id, t.is_system, t.is_package, t.is_consumable, t.track_quantity, '
+        't.reserve_count, t.allow_unit_selection, '
+        'COALESCE(c.is_external_rental, 0) AS is_external '
+        'FROM asset_types t LEFT JOIN asset_categories c ON c.id = t.category_id '
+        'WHERE t.id = ANY(%s)', (ids,)).fetchall()}
     counts = {r['asset_type_id']: r for r in db.execute("""
         SELECT asset_type_id,
                COUNT(*) FILTER (WHERE status != 'retired')   AS total_items,
@@ -26529,7 +26776,7 @@ def _get_asset_availability_many(db, type_ids, start_date=None, end_date=None):
     # Types whose availability depends on bookings (not kits, not unlimited
     # consumables).
     tracked = [t for t, tr in type_rows.items()
-               if not (tr['is_system'] or tr['is_package'])
+               if not (tr['is_system'] or tr['is_package'] or tr['is_external'])
                and not (tr['is_consumable'] and not tr['track_quantity'])]
     demand = _component_demand_many(db, tracked, start_date, end_date) if tracked else {}
     unit_types = [t for t in tracked if type_rows[t]['allow_unit_selection']]
@@ -26545,6 +26792,10 @@ def _get_asset_availability_many(db, type_ids, start_date=None, end_date=None):
 
     out = {}
     for t, type_row in type_rows.items():
+        # External-rental catalog items are not inventory (3.93.0).
+        if type_row['is_external']:
+            out[t] = {'unlimited': True, 'external': True}
+            continue
         # System/package types have no individually tracked units — treat as always available
         if type_row['is_system'] or type_row['is_package']:
             out[t] = {'unlimited': True, 'kit': True}
@@ -26848,6 +27099,7 @@ def _find_overbooked_types(db):
                ac.name AS category_name
         FROM asset_types at
         LEFT JOIN asset_categories ac ON ac.id = at.category_id
+        WHERE COALESCE(ac.is_external_rental, 0) = 0
     """).fetchall()
 
     trackable = [t for t in type_rows
@@ -27045,7 +27297,9 @@ def assets_availability_bulk():
     date_from = request.args.get('from')
     date_to   = request.args.get('to')
     db = get_db()
-    type_ids = [r['id'] for r in db.execute('SELECT id FROM asset_types WHERE is_retired=0').fetchall()]
+    type_ids = [r['id'] for r in db.execute(
+        f'SELECT at.id FROM asset_types at WHERE at.is_retired=0 AND {_inv_type_sql("at")}'
+    ).fetchall()]
     avail = _get_asset_availability_many(db, type_ids, date_from, date_to)
     by_type = {}
     for tid in type_ids:
@@ -27683,6 +27937,9 @@ def show_asset_add(show_id):
         return jsonify({'error': 'asset_type_id and quantity required'}), 400
 
     db = get_db()
+    if _is_external_type(db, asset_type_id):
+        db.close()
+        return jsonify({'error': _EXT_TYPE_REFUSAL}), 400
 
     # Rental period defaults: the show's production window (load-in/out,
     # else first/last DATED performance, else the show date).
@@ -27921,6 +28178,9 @@ def show_asset_edit(show_id, sa_id):
     if not existing:
         db.close()
         return jsonify({'error': 'Not found'}), 404
+    if _is_external_type(db, existing['asset_type_id']):
+        db.close()
+        return jsonify({'error': _EXT_TYPE_REFUSAL}), 400
 
     if 'quantity' in data:
         try:
@@ -28815,6 +29075,8 @@ _ASSET_DBT_TABLES = {
                    t.is_consumable, t.is_system, t.is_package, t.track_quantity,
                    t.supplier_name, t.supplier_contact, t.is_retired, t.retired_at,
                    t.hide_from_pm, t.allow_unit_selection, t.sort_order, t.created_at,
+                   t.ext_rate, t.ext_rate_basis, t.description,
+                   COALESCE(ac.is_external_rental, 0) AS category_is_external,
                    ac.name AS category_name,
                    pt.name AS parent_name,
                    (SELECT COUNT(*) FROM asset_types ch WHERE ch.parent_type_id = t.id) AS ref_children,
@@ -29052,6 +29314,9 @@ def _dbt_coerce(db, col, kind, val, row_id=None):
         tid = _as_int(val, f'{col} must be an asset_types id')
         if not db.execute('SELECT 1 FROM asset_types WHERE id=%s', (tid,)).fetchone():
             raise ValueError(f'asset_types id {tid} does not exist')
+        if kind != 'fk_parent_null' and _is_external_type(db, tid):
+            # units, show lines and system links are inventory only (3.93.0)
+            raise ValueError(f'asset_types id {tid} is an external rental, not inventory')
         if kind == 'fk_parent_null':
             if tid == row_id:
                 raise ValueError('a type cannot be its own parent')
@@ -29470,6 +29735,27 @@ def asset_dbt_integrity():
                OR COALESCE(t.rental_cost, 0) > 0 OR COALESCE(t.weekly_rate, 0) > 0
                OR EXISTS (SELECT 1 FROM asset_items ai WHERE ai.asset_type_id = t.id)
                OR EXISTS (SELECT 1 FROM show_assets sa WHERE sa.asset_type_id = t.id))
+        ORDER BY t.id LIMIT 200""")
+
+    add('external_as_inventory', 'External rentals used as inventory', 'error',
+        'Types in an External Rentals category (priced vendor items, not inventory) that still '
+        'have units, show lines, system / package links or company rates — usually a type moved '
+        'there with the raw editor. Move it back to an inventory category, or clear those rows.',
+        'asset_types', """
+        SELECT t.id, t.name, ac.name AS category_name,
+               (SELECT COUNT(*) FROM asset_items ai WHERE ai.asset_type_id = t.id) AS ref_items,
+               (SELECT COUNT(*) FROM show_assets sa WHERE sa.asset_type_id = t.id) AS ref_show_lines,
+               (SELECT COUNT(*) FROM asset_type_system_members m
+                 WHERE m.system_type_id = t.id OR m.component_type_id = t.id) AS ref_members,
+               (SELECT COUNT(*) FROM asset_company_rates cr WHERE cr.asset_type_id = t.id) AS ref_rates
+        FROM asset_types t
+        JOIN asset_categories ac ON ac.id = t.category_id
+        WHERE ac.is_external_rental = 1
+          AND (EXISTS (SELECT 1 FROM asset_items ai WHERE ai.asset_type_id = t.id)
+               OR EXISTS (SELECT 1 FROM show_assets sa WHERE sa.asset_type_id = t.id)
+               OR EXISTS (SELECT 1 FROM asset_type_system_members m
+                           WHERE m.system_type_id = t.id OR m.component_type_id = t.id)
+               OR EXISTS (SELECT 1 FROM asset_company_rates cr WHERE cr.asset_type_id = t.id))
         ORDER BY t.id LIMIT 200""")
 
     add('dup_names', 'Duplicate type names within a category', 'warn',
@@ -30473,6 +30759,7 @@ def _piano_asset_types(db):
         JOIN asset_categories c ON c.id = t.category_id
         LEFT JOIN asset_types p ON p.id = t.parent_type_id
         WHERE (c.name ILIKE %s OR p.name ILIKE %s)
+          AND COALESCE(c.is_external_rental, 0) = 0
           AND COALESCE(t.is_retired, 0) = 0
           AND COALESCE(t.is_system, 0) = 0 AND COALESCE(t.is_package, 0) = 0
           AND NOT EXISTS (SELECT 1 FROM asset_types ch
@@ -34658,14 +34945,15 @@ def api_dashboard_asset_calendar():
     db = get_db()
     try:
         row = db.execute(
-            f"SELECT {_cols_except(db, 'asset_types', 'photo', 'at')}, ac.name AS category_name "
+            f"SELECT {_cols_except(db, 'asset_types', 'photo', 'at')}, ac.name AS category_name, "
+            'COALESCE(ac.is_external_rental, 0) AS is_external '
             'FROM asset_types at JOIN asset_categories ac ON ac.id = at.category_id WHERE at.id = %s',
             (type_id,)
         ).fetchone()
         if not row:
             return jsonify({'error': 'Not found'}), 404
 
-        unlimited = bool(row['is_system'] or row['is_package'] or
+        unlimited = bool(row['is_system'] or row['is_package'] or row['is_external'] or
                          (row['is_consumable'] and not row['track_quantity']))
         total = in_maint = reserve = 0
 
@@ -34837,12 +35125,16 @@ def _is_saved_report_widget(w, rid=None):
 
 def _dashboard_catalog(db):
     """(categories, asset types) the dashboard page draws its widgets from."""
+    # Inventory only: external-rental catalog items (3.93.0) have no
+    # availability to chart.
     cats = [dict(c) for c in db.execute(
-        'SELECT * FROM asset_categories ORDER BY sort_order, name').fetchall()]
+        f"SELECT * FROM asset_categories ac WHERE {_inv_cat_sql('ac')} "
+        'ORDER BY sort_order, name').fetchall()]
     types = [dict(t) for t in db.execute(f"""
         SELECT {_cols_except(db, 'asset_types', 'photo', 'at')}, ac.name as category_name
         FROM asset_types at
         JOIN asset_categories ac ON ac.id = at.category_id
+        WHERE {_inv_cat_sql('ac')}
         ORDER BY ac.sort_order, at.sort_order, at.name
     """).fetchall()]
     return cats, types
@@ -35358,10 +35650,11 @@ def reports_page():
         "WHERE COALESCE(TRIM(venue), '') <> '' ORDER BY 1").fetchall()]
     companies = _performance_company_options(db)
     asset_categories = [dict(r) for r in db.execute(
-        'SELECT id, name FROM asset_categories ORDER BY sort_order, name').fetchall()]
+        f"SELECT id, name FROM asset_categories ac WHERE {_inv_cat_sql('ac')} "
+        'ORDER BY sort_order, name').fetchall()]
     asset_types = [dict(r) for r in db.execute(
-        'SELECT id, name, category_id, parent_type_id FROM asset_types WHERE is_retired=0 '
-        'ORDER BY name').fetchall()]
+        'SELECT id, name, category_id, parent_type_id FROM asset_types at WHERE is_retired=0 '
+        f"AND {_inv_type_sql('at')} ORDER BY name").fetchall()]
     positions = [dict(r) for r in db.execute(
         'SELECT id, name FROM job_positions ORDER BY name').fetchall()] if _can_report_labor() else []
     techs = [dict(r) for r in db.execute(
@@ -35605,7 +35898,7 @@ def report_asset_types():
                    (SELECT COUNT(*) FROM asset_items ai WHERE ai.asset_type_id = at.id
                      AND ai.status <> 'retired') AS units
             FROM asset_types at JOIN asset_categories ac ON ac.id = at.category_id
-            WHERE at.is_retired = 0
+            WHERE at.is_retired = 0 AND COALESCE(ac.is_external_rental, 0) = 0
               AND NOT EXISTS (SELECT 1 FROM asset_types ch WHERE ch.parent_type_id = at.id)
         """).fetchall() if not pick or ((r['id'] in pick) != exclude)}
     for r in _report_asset_lines(db, list(shows)):
@@ -38089,6 +38382,8 @@ estimates_module.register(
     get_venue_pdf_colors=_get_venue_pdf_colors,
     pdf_font_config=_wp_font_config,
     safe_content_disposition=_safe_content_disposition,
+    external_catalog=lambda db: _external_rental_catalog(db),
+    is_external_type=lambda db, tid: _is_external_type(db, tid),
 )
 
 

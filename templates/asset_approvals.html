@@ -469,6 +469,8 @@
     <form id="ext-form" onsubmit="submitExt(event)">
       <div class="modal-body">
         <input type="hidden" id="ext-show-id" value="">
+        {# Optional pre-fill from the external-rental catalog (3.93.0). #}
+        <div id="ext-catalog" class="erc-host" hidden></div>
         <div class="field-group">
           <label class="field-label">DESCRIPTION</label>
           <input type="text" id="ext-desc" class="field-input" required placeholder="e.g. 4-way dimmer rental from Vendor Co.">
@@ -1076,6 +1078,8 @@ function openAddExternal(showId) {
   document.getElementById('ext-cost').value = '';
   document.getElementById('ext-pdf').value = '';
   document.getElementById('ext-modal').style.display = 'flex';
+  if (window.ExtRentalCatalog) ExtRentalCatalog.mount(document.getElementById('ext-catalog'),
+    document.getElementById('ext-desc'), document.getElementById('ext-cost'));
 }
 function closeExt() { document.getElementById('ext-modal').style.display = 'none'; }
 async function submitExt(ev) {

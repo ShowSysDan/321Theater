@@ -57,7 +57,7 @@ Any change that adds, removes, renames or changes the meaning of a table or colu
 - [Accounts, sessions, settings & system](#accounts-sessions-settings--system) (23 tables): [`active_sessions`](#active_sessions), [`app_sessions`](#app_sessions), [`app_settings`](#app_settings), [`audit_log`](#audit_log), [`cluster_instances`](#cluster_instances), [`gateway_otp_codes`](#gateway_otp_codes), [`maintenance_notices`](#maintenance_notices), [`notifications`](#notifications), [`password_reset_tokens`](#password_reset_tokens), [`perf_hourly_stats`](#perf_hourly_stats), [`perf_page_stats`](#perf_page_stats), [`perf_request_log`](#perf_request_log), [`perf_slow_queries`](#perf_slow_queries), [`saved_reports`](#saved_reports), [`session_handoffs`](#session_handoffs), [`site_message_dismissals`](#site_message_dismissals), [`site_message_views`](#site_message_views), [`site_messages`](#site_messages), [`user_clients`](#user_clients), [`user_notify_prefs`](#user_notify_prefs), [`user_pending_registration`](#user_pending_registration), [`user_presence`](#user_presence), [`users`](#users)
 - [Shows, advance forms, schedules & paperwork](#shows-advance-forms-schedules--paperwork) (28 tables): [`advance_data`](#advance_data), [`advance_reads`](#advance_reads), [`arts_group_contacts`](#arts_group_contacts), [`arts_groups`](#arts_groups), [`comment_versions`](#comment_versions), [`contacts`](#contacts), [`export_log`](#export_log), [`field_alert_state`](#field_alert_state), [`form_fields`](#form_fields), [`form_history`](#form_history), [`form_sections`](#form_sections), [`pdf_submissions`](#pdf_submissions), [`pdf_templates`](#pdf_templates), [`post_show_notes`](#post_show_notes), [`schedule_meta`](#schedule_meta), [`schedule_meta_fields`](#schedule_meta_fields), [`schedule_rows`](#schedule_rows), [`schedule_template_rows`](#schedule_template_rows), [`schedule_templates`](#schedule_templates), [`security_signin_names`](#security_signin_names), [`show_attachments`](#show_attachments), [`show_comments`](#show_comments), [`show_estimate_lines`](#show_estimate_lines), [`show_estimates`](#show_estimates), [`show_performances`](#show_performances), [`shows`](#shows), [`venue_colors`](#venue_colors), [`venue_logos`](#venue_logos)
 - [Labor: technicians, positions, requests & settlement](#labor-technicians-positions-requests--settlement) (18 tables): [`crew_members`](#crew_members), [`crew_qualifications`](#crew_qualifications), [`estimate_labor_block_rows`](#estimate_labor_block_rows), [`estimate_labor_blocks`](#estimate_labor_blocks), [`job_positions`](#job_positions), [`labor_billable_items`](#labor_billable_items), [`labor_preset_rows`](#labor_preset_rows), [`labor_presets`](#labor_presets), [`labor_requests`](#labor_requests), [`overhead_labor_groups`](#overhead_labor_groups), [`overhead_labor_requests`](#overhead_labor_requests), [`overhead_labor_templates`](#overhead_labor_templates), [`overhead_projects`](#overhead_projects), [`pay_rate_levels`](#pay_rate_levels), [`position_categories`](#position_categories), [`post_show_labor`](#post_show_labor), [`show_labor_billable_items`](#show_labor_billable_items), [`show_labor_days`](#show_labor_days)
-- [Assets (gear) & piano tuning](#assets-gear--piano-tuning) (14 tables): [`asset_categories`](#asset_categories), [`asset_company_rates`](#asset_company_rates), [`asset_dashboards`](#asset_dashboards), [`asset_items`](#asset_items), [`asset_logs`](#asset_logs), [`asset_maintenance`](#asset_maintenance), [`asset_type_system_members`](#asset_type_system_members), [`asset_types`](#asset_types), [`estimate_packages`](#estimate_packages), [`piano_tunings`](#piano_tunings), [`piano_vendors`](#piano_vendors), [`show_assets`](#show_assets), [`show_external_rentals`](#show_external_rentals), [`warehouse_locations`](#warehouse_locations)
+- [Assets (gear) & piano tuning](#assets-gear--piano-tuning) (13 tables): [`asset_categories`](#asset_categories), [`asset_company_rates`](#asset_company_rates), [`asset_dashboards`](#asset_dashboards), [`asset_items`](#asset_items), [`asset_logs`](#asset_logs), [`asset_maintenance`](#asset_maintenance), [`asset_type_system_members`](#asset_type_system_members), [`asset_types`](#asset_types), [`piano_tunings`](#piano_tunings), [`piano_vendors`](#piano_vendors), [`show_assets`](#show_assets), [`show_external_rentals`](#show_external_rentals), [`warehouse_locations`](#warehouse_locations)
 - [E-mail, file storage, integrations, AI, guest comments & Inbox](#e-mail-file-storage-integrations-ai-guest-comments--inbox) (21 tables): [`ai_jobs`](#ai_jobs), [`ai_sessions`](#ai_sessions), [`ai_weekly_email_log`](#ai_weekly_email_log), [`chat_messages`](#chat_messages), [`chat_participants`](#chat_participants), [`chat_threads`](#chat_threads), [`email_message_attachments`](#email_message_attachments), [`email_messages`](#email_messages), [`email_outbox_log`](#email_outbox_log), [`email_send_errors`](#email_send_errors), [`email_send_log`](#email_send_log), [`file_migration_runs`](#file_migration_runs), [`guest_comment_discards`](#guest_comment_discards), [`guest_comments`](#guest_comments), [`guest_survey_imports`](#guest_survey_imports), [`guest_venue_map`](#guest_venue_map), [`prism_events`](#prism_events), [`prism_sync_log`](#prism_sync_log), [`prism_venues`](#prism_venues), [`spot_captures`](#spot_captures), [`spot_venue_monitors`](#spot_venue_monitors)
 - [Projects module (`pm_*`)](#projects-module-pm_) (29 tables): [`pm_access`](#pm_access), [`pm_activity`](#pm_activity), [`pm_budget_categories`](#pm_budget_categories), [`pm_budget_history`](#pm_budget_history), [`pm_budget_limit_history`](#pm_budget_limit_history), [`pm_budget_lines`](#pm_budget_lines), [`pm_budget_sources`](#pm_budget_sources), [`pm_budget_worksheet_rows`](#pm_budget_worksheet_rows), [`pm_comments`](#pm_comments), [`pm_contacts`](#pm_contacts), [`pm_file_versions`](#pm_file_versions), [`pm_files`](#pm_files), [`pm_markers`](#pm_markers), [`pm_meeting_agenda`](#pm_meeting_agenda), [`pm_meeting_attendees`](#pm_meeting_attendees), [`pm_meeting_series`](#pm_meeting_series), [`pm_meetings`](#pm_meetings), [`pm_members`](#pm_members), [`pm_note_versions`](#pm_note_versions), [`pm_notes`](#pm_notes), [`pm_projects`](#pm_projects), [`pm_shows`](#pm_shows), [`pm_task_alerts`](#pm_task_alerts), [`pm_task_assignees`](#pm_task_assignees), [`pm_task_deps`](#pm_task_deps), [`pm_task_groups`](#pm_task_groups), [`pm_tasks`](#pm_tasks), [`pm_team_members`](#pm_team_members), [`pm_teams`](#pm_teams)
 
@@ -980,8 +980,8 @@ One line of a show estimate (3.92.0). Every number is the line's OWN copy — te
 | `section` | TEXT, default `''` | Group label (the labor block name a line came from; removing a section removes its lines). |
 | `label` | TEXT, default `''` | Line text (position / item / package name, or typed). |
 | `position_id` | INTEGER | Job position (labor lines), no FK. |
-| `asset_type_id` | INTEGER | Catalog asset type (gear lines), no FK. |
-| `source_id` | INTEGER | The estimate_packages / estimate_labor_blocks row it came from, no FK; NULL = typed. |
+| `asset_type_id` | INTEGER | The asset_types row the line was copied from, no FK: an inventory type on `gear` lines (Catalog gear), an external-rental catalog type (category with `is_external_rental = 1`) on `rental` lines (3.93.0); NULL = typed / labor. |
+| `source_id` | INTEGER | The estimate_labor_blocks row a labor line came from, no FK; NULL = not from a block. Rental lines made on the 3.92.0 branch may hold an id of the retired estimate_packages table (meaningless now, never read). |
 | `vendor` | TEXT, default `''` | Vendor (rental lines; copied to External Rentals). |
 | `quantity` | INTEGER, default `1` | Count. |
 | `hours` | DOUBLE PRECISION | Hours per day (labor); NULL on other kinds. |
@@ -1483,13 +1483,14 @@ Asset catalog (categories → types → units), show rental lines, external rent
 
 *Schema:* app
 
-Top level of the Asset Manager catalog (Categories → Groups → Items). Each asset type belongs to one category; deleting a category cascades to its types. A category named like 'Piano' also marks piano models for the Piano Tuning module.
+Top level of the Asset Manager catalog (Categories → Groups → Items). Each asset type belongs to one category; deleting a category cascades to its types. A category named like 'Piano' also marks piano models for the Piano Tuning module (inventory categories only).
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | SERIAL PK | Row id. |
 | `name` | TEXT, NOT NULL | Category name shown in the Asset Manager and Add Asset browser. |
 | `sort_order` | INTEGER, default `0` | Display order (ascending). |
+| `is_external_rental` | INTEGER, default `0` | 1 = an External Rentals category (3.93.0): its types are priced vendor items, NOT inventory — no units, show_assets lines, system / package links or company rates; left out of every inventory picker / availability / dashboard / report (app.py `_inv_cat_sql` / `_inv_type_sql`) and served by `/api/external-rental-catalog` to the Estimate tab and the External Rental pre-fill. 0 = inventory. Changing it is refused while any of its types has units, show lines, system links or company rates. Not editable in DB Tools. |
 
 ### `asset_company_rates`
 
@@ -1638,25 +1639,9 @@ One row per rentable gear model (an 'item' in the catalog), a group heading (a t
 | `allow_unit_selection` | INTEGER, default `0` | 1 = a show line may pin a specific unit (asset_items row); enables per-unit availability. |
 | `sort_order` | INTEGER, default `0` | Display order within its category / group. |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When the row was created (DB clock). |
-
-### `estimate_packages`
-
-*Schema:* app
-
-Priced template for show estimates (3.92.0): an external rental package ("Small RF package", "20k projector + lenses") or another fixed cost. Applying copies name / vendor / rate / basis onto an estimate line; editing the package never changes an estimate.
-
-| Column | Type | Notes |
-|---|---|---|
-| `id` | SERIAL PK | Row id. |
-| `name` | TEXT, NOT NULL | Package name. |
-| `kind` | TEXT, NOT NULL, default `'rental'` | `rental` (external rental; can be copied to the show's External Rentals at go-live) or `other`. |
-| `vendor` | TEXT, default `''` | Typical vendor. |
-| `description` | TEXT, default `''` | What is in the package. |
-| `rate` | DOUBLE PRECISION, default `0` | Price per basis unit. |
-| `rate_basis` | TEXT, default `'flat'` | `flat` (once), `day` (× days) or `week` (× ceil(days / 7)). |
-| `sort_order` | INTEGER, default `0` | Display order. |
-| `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
-| `updated_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock, stamped on edit. |
+| `ext_rate` | DOUBLE PRECISION, default `0` | External-rental items only (category `is_external_rental = 1`, 3.93.0): the vendor price per `ext_rate_basis` unit. Unused (0) on inventory types. |
+| `ext_rate_basis` | TEXT, default `'flat'` | External-rental items only: `flat` (once × qty), `day` (× days) or `week` (× ceil(days / 7)). |
+| `description` | TEXT, default `''` | External-rental items only: what the vendor item includes; copied as the estimate line's note. '' on inventory types. On an external item `supplier_name` is the VENDOR shown to PMs in the external-rental catalog (supplier_contact stays manager-only); the inventory flags are forced off (not a kit, no unit picking, track_quantity 0, reserve 0, no storage location). |
 
 ### `piano_tunings`
 

@@ -19,7 +19,7 @@
   const H = {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'};
   const BASE = `/shows/${SID}/estimate`;
   let S = null;            // last state from the server
-  let T = null;            // templates (blocks, packages, positions)
+  let T = null;            // templates (blocks, external-rental catalog, positions)
   let CATALOG = null;      // asset types for the catalog picker
   let loaded = false, busy = false, seq = 0;
 
@@ -86,7 +86,7 @@
   async function loadTemplates() {
     if (T) return T;
     const r = await fetch('/api/estimate-templates', {headers: {'X-Requested-With': 'XMLHttpRequest'}});
-    T = r.ok ? await r.json() : {blocks: [], packages: [], positions: [], package_kinds: {}, bases: {}};
+    T = r.ok ? await r.json() : {blocks: [], rentals: [], positions: [], bases: {}};
     return T;
   }
   async function loadCatalog() {
@@ -118,7 +118,7 @@
       el('h3', {text: 'No estimate yet'}),
       el('p', {class: 'text-dim', text:
         'Build a rough cost estimate from labor blocks (e.g. IATSE 7 LX / Carp / 2 Fly × hours × days), ' +
-        'rental packages and catalog gear — no dates, times or venue needed. When the show goes live the ' +
+        'external rentals and catalog gear — no dates, times or venue needed. When the show goes live the ' +
         'numbers are locked as quoted and compared with the show as it gets advanced.'}));
     if (CAN_EDIT && S.can_edit) {
       box.appendChild(el('button', {class: 'btn btn-primary', type: 'button',
@@ -173,7 +173,7 @@
     const est = S.estimate;
     const tabs = el('div', {class: 'est-add-tabs', role: 'tablist'});
     const body = el('div', {class: 'est-add-body'});
-    const modes = [['block', 'Labor block'], ['package', 'Package'], ['catalog', 'Catalog gear'], ['custom', 'Custom line']];
+    const modes = [['block', 'Labor block'], ['rental', 'External rental'], ['catalog', 'Catalog gear'], ['custom', 'Custom line']];
     let mode = sessionStorage.getItem('est.addMode') || 'block';
     function show(m) {
       mode = m;
@@ -181,7 +181,7 @@
       tabs.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.m === m));
       body.textContent = '';
       body.appendChild(el('span', {class: 'text-dim', text: 'Loading…'}));
-      const build = {block: addBlock, package: addPackage, catalog: addCatalog, custom: addCustom}[m];
+      const build = {block: addBlock, rental: addRental, catalog: addCatalog, custom: addCustom}[m];
       build(est).then(n => { body.textContent = ''; body.appendChild(n); });
     }
     for (const [m, label] of modes) {
@@ -221,24 +221,42 @@
       info);
   }
 
-  async function addPackage(est) {
+  // External rentals = the Asset Manager's external-rental catalog (3.93.0).
+  // The line COPIES name / vendor / rate / basis / description server-side.
+  async function addRental(est) {
     await loadTemplates();
-    if (!T.packages.length) return noTemplates('packages');
-    const sel = el('select', {class: 'field-input field-input-sm'});
-    const groups = {};
-    T.packages.forEach(p => (groups[p.kind] = groups[p.kind] || []).push(p));
-    for (const [k, list] of Object.entries(groups)) {
-      const og = el('optgroup', {label: (T.package_kinds || {})[k] || k});
-      list.forEach(p => og.appendChild(el('option', {value: String(p.id)},
+    const list = T.rentals || [];
+    if (!list.length) {
+      return el('div', {class: 'text-dim'}, 'No external rentals in the catalog yet. ',
+        el('a', {href: '/assets'}, 'Add them in the Asset Manager'),
+        ' (a category marked External rentals), or add a custom line.');
+    }
+    const sel = el('select', {class: 'field-input field-input-sm', style: 'max-width:100%'});
+    const groups = new Map();
+    list.forEach(p => {
+      const g = p.category + (p.group ? ' › ' + p.group : '');
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(p);
+    });
+    for (const [g, items] of groups) {
+      const og = el('optgroup', {label: g});
+      items.forEach(p => og.appendChild(el('option', {value: String(p.id)},
         `${p.name}${p.vendor ? ' (' + p.vendor + ')' : ''} — ${money(p.rate)} ${(T.bases || {})[p.rate_basis] || p.rate_basis}`)));
       sel.appendChild(og);
     }
     const qty = numInput(1, {min: '0', max: '999', step: '1', style: 'width:64px'});
     const days = numInput(est.days || 1, {min: '1', max: '366', step: '1', style: 'width:72px'});
+    const info = el('div', {class: 'est-add-info text-dim'});
+    const paint = () => {
+      const p = list.find(x => String(x.id) === sel.value);
+      info.textContent = p && p.description ? p.description : '';
+    };
+    sel.addEventListener('change', paint); paint();
     return el('div', {class: 'est-add-row'},
-      field('Package', sel), field('Qty', qty), field('Days', days),
+      field('External rental', sel), field('Qty', qty), field('Days', days),
       el('button', {class: 'btn btn-primary btn-sm', type: 'button', onclick: () =>
-        write('POST', '/lines', {package_id: +sel.value, quantity: qty.value, days: days.value})}, 'Add'));
+        write('POST', '/lines', {rental_type_id: +sel.value, quantity: qty.value, days: days.value})}, 'Add'),
+      info);
   }
 
   async function addCatalog(est) {
@@ -310,7 +328,7 @@
     const wrap = el('div', {class: 'est-lines'});
     if (!S.lines.length) {
       wrap.appendChild(el('p', {class: 'text-dim est-none', text: edit
-        ? 'No lines yet — add a labor block, a package, catalog gear or a custom line above.'
+        ? 'No lines yet — add a labor block, an external rental, catalog gear or a custom line above.'
         : 'This estimate has no lines.'}));
       return wrap;
     }

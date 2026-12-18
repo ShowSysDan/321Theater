@@ -212,6 +212,12 @@
         <label class="field-label">CATEGORY NAME</label>
         <input type="text" id="cat-name" class="field-input" placeholder="e.g. Video, Audio, Lighting">
       </div>
+      {# 3.93.0: an External Rentals category holds priced vendor items, not
+         inventory (no units / show lines / systems / company rates). #}
+      <label class="te-check" style="margin-top:10px">
+        <input type="checkbox" id="cat-external">
+        <span><strong>External rentals</strong><small>Priced vendor items, not inventory — they feed show estimates and the Assets tab's External Rental dialog.</small></span>
+      </label>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
         <button class="btn btn-ghost" onclick="closeCatModal()">Cancel</button>
         <button class="btn btn-primary" onclick="saveCat()">Save</button>
@@ -261,22 +267,22 @@
           </section>
 
           <section class="te-section">
-            <h3 class="te-title">Inventory &amp; supplier</h3>
+            <h3 class="te-title" id="type-inv-title">Inventory &amp; supplier</h3>
             <div class="te-grid">
-              <div class="field-group">
+              <div class="field-group te-inv-only">
                 <label class="field-label" for="type-location">Storage location</label>
                 <select id="type-location" class="field-input"><option value="">— None —</option></select>
               </div>
-              <div class="field-group">
+              <div class="field-group te-inv-only">
                 <label class="field-label" for="type-reserve">Reserve count <span class="te-opt">spares held back</span></label>
                 <input type="number" id="type-reserve" class="field-input" value="0" min="0">
               </div>
               <div class="field-group">
-                <label class="field-label" for="type-supplier-name">Supplier / vendor</label>
+                <label class="field-label" for="type-supplier-name" id="type-supplier-label">Supplier / vendor</label>
                 <input type="text" id="type-supplier-name" class="field-input" placeholder="e.g. B&amp;H Photo">
               </div>
               <div class="field-group">
-                <label class="field-label" for="type-supplier-contact">Supplier contact</label>
+                <label class="field-label" for="type-supplier-contact" id="type-supplier-contact-label">Supplier contact</label>
                 <input type="text" id="type-supplier-contact" class="field-input" placeholder="Phone, email, rep name…">
               </div>
             </div>
@@ -285,18 +291,18 @@
           <section class="te-section">
             <h3 class="te-title">Options</h3>
             <div class="te-checks">
-              <label class="te-check"><input type="checkbox" id="type-consumable" onchange="onConsumableChange()">
+              <label class="te-check te-inv-only"><input type="checkbox" id="type-consumable" onchange="onConsumableChange()">
                 <span><strong>Consumable</strong><small>Billed once per item (used up), not per day or week.</small></span></label>
-              <label class="te-check"><input type="checkbox" id="type-track-qty" checked>
+              <label class="te-check te-inv-only"><input type="checkbox" id="type-track-qty" checked>
                 <span><strong>Track by quantity</strong><small>Count units for availability and overbooking.</small></span></label>
-              <label class="te-check"><input type="checkbox" id="type-allow-unit-selection">
+              <label class="te-check te-inv-only"><input type="checkbox" id="type-allow-unit-selection">
                 <span><strong>Allow unit selection</strong><small>A PM can pin a specific unit (e.g. by serial number).</small></span></label>
-              <label class="te-check"><input type="checkbox" id="type-is-system" onchange="onTypeClassChange()">
+              <label class="te-check te-inv-only"><input type="checkbox" id="type-is-system" onchange="onTypeClassChange()">
                 <span><strong>System</strong><small>Contains component types.</small></span></label>
-              <label class="te-check"><input type="checkbox" id="type-is-package" onchange="onTypeClassChange()">
+              <label class="te-check te-inv-only"><input type="checkbox" id="type-is-package" onchange="onTypeClassChange()">
                 <span><strong>Package</strong><small>A bundle / quote line.</small></span></label>
               <label class="te-check"><input type="checkbox" id="type-hide-from-pm">
-                <span><strong>Hide from advance picker</strong><small>Only asset managers can add it to a show; once added the line is fully visible.</small></span></label>
+                <span><strong>Hide from advance picker</strong><small class="te-inv-only">Only asset managers can add it to a show; once added the line is fully visible.</small><small class="te-ext-only">Only asset managers see it in the external-rental pickers (estimates, External Rental dialog).</small></span></label>
             </div>
           </section>
 
@@ -316,7 +322,32 @@
         </div>
 
         <div class="te-col">
-          <section class="te-section">
+          {# External-rental pricing (3.93.0): shown instead of the rate card
+             and company rates when the category is an External Rentals one. #}
+          <section class="te-section te-ext-only">
+            <h3 class="te-title">External rental pricing</h3>
+            <div class="te-grid">
+              <div class="field-group">
+                <label class="field-label" for="type-ext-rate">Rate ($)</label>
+                <input type="number" id="type-ext-rate" class="field-input" value="0" min="0" step="0.01">
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="type-ext-basis">Basis</label>
+                <select id="type-ext-basis" class="field-input">
+                  <option value="flat">flat</option>
+                  <option value="day">per day</option>
+                  <option value="week">per week</option>
+                </select>
+              </div>
+              <div class="field-group te-span">
+                <label class="field-label" for="type-ext-desc">Description <span class="te-opt">what the vendor item includes</span></label>
+                <textarea id="type-ext-desc" class="field-input" rows="3" maxlength="2000" placeholder="e.g. 4 handhelds, 2 IEM packs, antenna distro, cabling"></textarea>
+              </div>
+            </div>
+            <p class="te-help">Not inventory: no units, availability or company rates. The cost is qty × rate (× days, or × started weeks) on an estimate and in the External Rental dialog.</p>
+          </section>
+
+          <section class="te-section te-inv-only">
             <h3 class="te-title">Standard pricing</h3>
             <div class="te-grid">
               <div class="field-group">
@@ -334,7 +365,7 @@
           {# Performance Company special rates (3.8.0) — a show whose advance
              "Performance Company" matches one of these is priced at that row's
              rates instead of the standard ones above. #}
-          <section class="te-section" id="type-company-rates-group">
+          <section class="te-section te-inv-only" id="type-company-rates-group">
             <div class="te-title-row">
               <h3 class="te-title">Company rates</h3>
               <button type="button" class="btn btn-sm btn-ghost rv-hide" onclick="addCompanyRateRow()">+ Add company rate</button>
@@ -435,6 +466,10 @@
 <style>
 /* ── Item type editor (3.19.1) ── */
 .te-card { width: 1060px; max-width: 96vw; max-height: 92vh; display: flex; flex-direction: column; }
+/* External-rental layout (3.93.0): the card carries .te-ext for an External
+   Rentals category. */
+.te-card.te-ext .te-inv-only, .te-card:not(.te-ext) .te-ext-only { display: none !important; }
+.cat-ext-badge { font-size: 9px; font-weight: 700; letter-spacing: .04em; color: var(--event); border: 1px solid currentColor; border-radius: 3px; padding: 0 4px; flex-shrink: 0; }
 .te-body { overflow-y: auto; flex: 1; min-height: 0; padding: 18px 22px; }
 .te-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); gap: 18px; align-items: start; }
 .te-col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
@@ -1010,6 +1045,7 @@ function renderFinderCats() {
       ${bulkCb}
       <svg viewBox="0 0 16 16" fill="currentColor" width="13" height="13" style="flex-shrink:0;opacity:.5"><path d="M1.5 3A1.5 1.5 0 013 1.5h3.879a1.5 1.5 0 011.06.44l.622.621A1.5 1.5 0 009.621 3H13A1.5 1.5 0 0114.5 4.5v8A1.5 1.5 0 0113 14H3a1.5 1.5 0 01-1.5-1.5V3z"/></svg>
       <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(cat.name)}</span>
+      ${cat.is_external_rental ? '<span class="cat-ext-badge" title="External rentals — priced vendor items, not inventory">EXTERNAL</span>' : ''}
       <span style="font-size:10px;opacity:.5;flex-shrink:0">${cnt}</span>
       ${_RO ? '' : `<div class="cat-actions">
         <button class="btn btn-xs btn-ghost" style="padding:1px 5px" onclick="event.stopPropagation();openCategoryModal(${cat.id},'${escJsAttr(cat.name)}')">✎</button>
@@ -1228,7 +1264,11 @@ window.selectType = async function(typeId, opts) {
   if (!t) return;
 
   const isSystem = !!t.is_system;
-  const rateLabel = t.is_consumable
+  const isExt = _isExtCat(t.category_id);
+  const _basisLbl = {flat: 'flat', day: 'per day', week: 'per week'};
+  const rateLabel = isExt
+    ? `$${Number(t.ext_rate||0).toFixed(2)} ${_basisLbl[t.ext_rate_basis] || 'flat'}`
+    : t.is_consumable
     ? `$${Number(t.rental_cost||0).toFixed(2)}/item`
     : (t.weekly_rate
         ? `$${Number(t.rental_cost||0).toFixed(2)}/day · $${Number(t.weekly_rate).toFixed(2)}/wk`
@@ -1248,7 +1288,14 @@ window.selectType = async function(typeId, opts) {
   const retiredBadge = t.is_retired ? `<span style="font-size:9px;color:#FC814A;font-weight:700;margin-left:5px">RETIRED</span>` : '';
   const brandModel = [t.manufacturer, t.model].filter(Boolean).join(' · ');
 
-  const stats = isSystem ? '' : `
+  const extInfo = !isExt ? '' : `
+    <div style="margin-top:12px;padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:12px">
+      <div style="font-size:10px;font-weight:700;letter-spacing:.06em;color:var(--text-dim);margin-bottom:4px">EXTERNAL RENTAL</div>
+      <div>Vendor: ${t.supplier_name ? esc(t.supplier_name) : '<span class="text-dim">—</span>'}</div>
+      <div>Rate: ${esc(rateLabel)}</div>
+      ${t.description ? `<div style="margin-top:4px;white-space:pre-wrap;color:var(--text-dim)">${esc(t.description)}</div>` : ''}
+    </div>`;
+  const stats = (isSystem || isExt) ? extInfo : `
     <div style="display:flex;gap:8px;margin-top:12px">
       <div style="flex:1;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:10px 12px;text-align:center">
         <div style="font-size:22px;font-weight:700;line-height:1">${t.item_count||0}</div>
@@ -1260,16 +1307,16 @@ window.selectType = async function(typeId, opts) {
       </div>
     </div>`;
 
-  const calBtn = isSystem ? '' :
+  const calBtn = (isSystem || isExt) ? '' :
     `<button class="btn btn-sm btn-ghost" onclick="openAvailabilityCalendar(${t.id})" title="View availability calendar" style="margin-left:auto">📅 Calendar</button>`;
 
-  const partOfSection = isSystem ? '' :
+  const partOfSection = (isSystem || isExt) ? '' :
     `<div id="type-part-of" style="display:none;margin-top:10px;padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:12px">
       <div style="font-size:10px;font-weight:700;letter-spacing:.06em;color:var(--text-dim);margin-bottom:5px">PART OF</div>
       <div id="type-part-of-list"></div>
     </div>`;
 
-  const unitsSection = isSystem ? `
+  const unitsSection = isExt ? '' : isSystem ? `
     <div style="flex-shrink:0">
       <div style="padding:8px 14px;border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px">
         <span style="font-size:10.5px;font-weight:700;letter-spacing:.06em;color:var(--text-dim);flex:1">COMPONENTS</span>
@@ -1328,14 +1375,17 @@ window.selectType = async function(typeId, opts) {
       <div style="display:flex;gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap">
         <button class="btn btn-sm btn-ghost" onclick="openTypeModal(${t.id})">${_RO ? 'View Details' : 'Edit Type'}</button>
         ${calBtn}
-        ${t.supplier_name ? `<span style="font-size:11px;color:var(--text-dim)">Supplier: ${esc(t.supplier_name)}</span>` : ''}
+        ${t.supplier_name && !isExt ? `<span style="font-size:11px;color:var(--text-dim)">Supplier: ${esc(t.supplier_name)}</span>` : ''}
       </div>
       ${partOfSection}
     </div>
     ${unitsSection}
   `;
 
-  if (isSystem) {
+  if (isExt) {
+    _currentTypeId = typeId;
+    _currentTypeName = t.name;
+  } else if (isSystem) {
     await loadAndRenderComponents(typeId);
   } else {
     _currentTypeId = typeId;
@@ -1483,6 +1533,7 @@ window.renderCompPickerList = function() {
   // Systems/packages are excluded so component demand expands a single level.
   let eligible = _allTypes.filter(t => {
     if (t.is_retired || t.is_system || t.is_package) return false;
+    if (_isExtCat(t.category_id)) return false;   // external rentals aren't inventory
     if (_compPickerExistingIds.has(t.id)) return false;
     return true;
   });
@@ -2155,6 +2206,8 @@ window.openCategoryModal = function(id, name) {
   if (_RO) return;
   document.getElementById('cat-edit-id').value = id || '';
   document.getElementById('cat-name').value = name || '';
+  const _c = id ? _categories.find(c => c.id == id) : null;
+  document.getElementById('cat-external').checked = !!(_c && _c.is_external_rental);
   document.getElementById('cat-modal-title').textContent = id ? 'Edit Category' : 'New Category';
   document.getElementById('cat-modal').style.display = 'flex';
   setTimeout(() => document.getElementById('cat-name').focus(), 80);
@@ -2164,18 +2217,23 @@ window.saveCat = async function() {
   if (_RO) return;
   const id = document.getElementById('cat-edit-id').value;
   const name = document.getElementById('cat-name').value.trim();
+  const ext = document.getElementById('cat-external').checked ? 1 : 0;
   if (!name) { alert('Name required'); return; }
   const r = await fetch(id ? `/settings/asset-categories/${id}` : '/settings/asset-categories', {
     method: id ? 'PUT' : 'POST',
     headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},
-    body: JSON.stringify({name})
+    body: JSON.stringify({name, is_external_rental: ext})
   });
   const data = await r.json();
   if (!r.ok) { alert(data.error || 'Error'); return; }
   if (!id) { _categories.push(data); }
-  else { const i = _categories.findIndex(c => c.id == id); if (i>=0) _categories[i].name = name; }
+  else {
+    const i = _categories.findIndex(c => c.id == id);
+    if (i >= 0) { _categories[i].name = name; _categories[i].is_external_rental = ext; }
+  }
   closeCatModal();
   renderFinderCats();
+  if (id && _selectedTypeId) selectType(_selectedTypeId, {inSystemContext: !!_viewingComponentOf});
 };
 window.deleteCategory = async function(id) {
   if (_RO || !confirm('Delete this category and all its types? This cannot be undone.')) return;
@@ -2209,7 +2267,8 @@ window.openTypeModal = async function(id, defaultCatId) {
 
   const catSel = document.getElementById('type-category');
   catSel.innerHTML = '<option value="">— Select —</option>' +
-    _categories.map(c => `<option value="${c.id}">${esc(c.name)}</option>`).join('');
+    _categories.map(c => `<option value="${c.id}">${esc(c.name)}${c.is_external_rental ? ' (external rentals)' : ''}</option>`).join('');
+  catSel.onchange = _syncTypeLayout;
 
   const parentSel = document.getElementById('type-parent');
   parentSel.innerHTML = '<option value="">— None —</option>' +
@@ -2239,6 +2298,9 @@ window.openTypeModal = async function(id, defaultCatId) {
       document.getElementById('type-is-package').checked = !!t.is_package;
       document.getElementById('type-hide-from-pm').checked = !!t.hide_from_pm;
       document.getElementById('type-allow-unit-selection').checked = !!t.allow_unit_selection;
+      document.getElementById('type-ext-rate').value = Number(t.ext_rate||0).toFixed(2);
+      document.getElementById('type-ext-basis').value = ['flat','day','week'].includes(t.ext_rate_basis) ? t.ext_rate_basis : 'flat';
+      document.getElementById('type-ext-desc').value = t.description || '';
       document.getElementById('type-photo-preview').innerHTML = t.has_photo
         ? `<img src="/asset-types/${t.id}/photo" style="height:60px;border-radius:4px;object-fit:cover">`
         : (_RO ? '<span class="te-nophoto">No photo</span>' : '');  // view only: no file picker to fill the box
@@ -2261,16 +2323,34 @@ window.openTypeModal = async function(id, defaultCatId) {
     document.getElementById('type-is-package').checked = false;
     document.getElementById('type-hide-from-pm').checked = false;
     document.getElementById('type-allow-unit-selection').checked = false;
+    document.getElementById('type-ext-rate').value = '0';
+    document.getElementById('type-ext-basis').value = 'flat';
+    document.getElementById('type-ext-desc').value = '';
     document.getElementById('type-photo-preview').innerHTML = '';
     document.getElementById('type-photo').value = '';
   }
   onConsumableChange();  // sync the cost-field label / weekly visibility
+  _syncTypeLayout();
   _roLockFields(document.getElementById('type-modal'));
   _loadCompanyRates(id);
   document.getElementById('type-modal').style.display = 'flex';
   if (!_RO) setTimeout(() => document.getElementById('type-name').focus(), 80);
 };
 window.closeTypeModal = function() { document.getElementById('type-modal').style.display = 'none'; };
+
+// External-rental layout (3.93.0): the chosen category decides which fields
+// the dialog shows. Display only — the server forces the inventory flags.
+function _isExtCat(catId) {
+  const c = _categories.find(x => String(x.id) === String(catId));
+  return !!(c && c.is_external_rental);
+}
+function _syncTypeLayout() {
+  const ext = _isExtCat(document.getElementById('type-category').value);
+  document.querySelector('#type-modal .te-card').classList.toggle('te-ext', ext);
+  document.getElementById('type-inv-title').textContent = ext ? 'Vendor' : 'Inventory & supplier';
+  document.getElementById('type-supplier-label').textContent = ext ? 'Vendor' : 'Supplier / vendor';
+  document.getElementById('type-supplier-contact-label').textContent = ext ? 'Vendor contact (managers only)' : 'Supplier contact';
+}
 
 // ── Performance Company special rates (3.8.0) ───────────────────────────────
 // Companies come from the advance form's Performance Company dropdown, so
@@ -2399,9 +2479,16 @@ window.saveType = async function() {
     hide_from_pm: document.getElementById('type-hide-from-pm').checked,
     allow_unit_selection: document.getElementById('type-allow-unit-selection').checked,
   };
+  const _ext = _isExtCat(payload.category_id);
+  if (_ext) {
+    payload.ext_rate = parseFloat(document.getElementById('type-ext-rate').value) || 0;
+    payload.ext_rate_basis = document.getElementById('type-ext-basis').value;
+    payload.description = document.getElementById('type-ext-desc').value.trim();
+  }
   // Only send company rates when they loaded — a failed load must never
-  // be saved back as "no rates" (that would delete them).
-  if (!document.getElementById('type-company-rates').dataset.loadFailed) {
+  // be saved back as "no rates" (that would delete them). External rentals
+  // have none.
+  if (!_ext && !document.getElementById('type-company-rates').dataset.loadFailed) {
     payload.company_rates = _collectCompanyRates();
   }
   if (!payload.name || !payload.category_id) { alert('Name and category required'); return; }

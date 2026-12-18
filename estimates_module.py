@@ -17,12 +17,17 @@ The model
     - LABOR BLOCKS  `estimate_labor_blocks` + `estimate_labor_block_rows` —
       a named crew (e.g. "IATSE 7 LX / Carp / 2 Fly": job position ×
       quantity rows) with default hours per day and days.
-    - PACKAGES      `estimate_packages` — a priced item: kind rental
-      (external, e.g. "Big video wall"), gear (an in-house package) or
-      other, with a rate per flat / day / week and an optional vendor.
+    - EXTERNAL RENTALS are not a template here (3.93.0): they are the
+      Asset Manager's external-rental catalog — asset types in a category
+      flagged `asset_categories.is_external_rental` (vendor = supplier_name,
+      `ext_rate` per flat / day / week = `ext_rate_basis`, `description`),
+      read only through the injected `external_catalog` dep (app.py's one
+      rule set: live, not a group heading, hide_from_pm honoured unless
+      asset authority). The 3.92.0 `estimate_packages` table is gone; its
+      rental rows were copied into that catalog once by init_db.
 * An estimate = ONE `show_estimates` row per show (draft | locked) and its
   `show_estimate_lines`. Applying a template COPIES it into lines (position
-  name, its rate, the package's rate…): editing or deleting a template never
+  name, its rate, the catalog item's vendor / rate / description…): editing or deleting a template never
   changes an estimate. Every line keeps its own numbers and its amount is
   recomputed on the server only (`line_amount`).
     - labor  qty × rate × (hours/day × days + OT premium): hours beyond
@@ -68,7 +73,6 @@ _d = {}
 KINDS = ('labor', 'gear', 'rental', 'other')
 KIND_LABELS = {'labor': 'Labor', 'gear': 'In-house gear', 'rental': 'External rentals',
                'other': 'Other'}
-PACKAGE_KINDS = ('rental', 'gear', 'other')
 BASES = ('flat', 'day', 'week')
 BASIS_LABELS = {'flat': 'flat', 'day': 'per day', 'week': 'per week', 'hour': 'per hour',
                 'card': 'rate card', 'consumable': 'each'}
@@ -543,8 +547,8 @@ def _insert_line(db, show_id, est_id, l):
 
 
 def _new_lines(db, data, est):
-    """The lines one add request makes: a labor block, a package, a catalog
-    item or one custom line."""
+    """The lines one add request makes: a labor block, an external rental
+    from the catalog, an in-house catalog item or one custom line."""
     days = num(data.get('days'), 1, DAYS_MAX, 'Days', integer=True, blank=est['days'] or 1)
     if data.get('block_id') is not None:
         bid = num(data['block_id'], 1, 2**31 - 1, 'Labor block', integer=True)
@@ -568,19 +572,25 @@ def _new_lines(db, data, est):
                         'quantity': int(r['quantity'] or 1) * mult, 'hours': hours, 'days': days,
                         'rate': p['rate'] if p else 0.0, 'rate_basis': 'hour'})
         return out
-    if data.get('package_id') is not None:
-        pid = num(data['package_id'], 1, 2**31 - 1, 'Package', integer=True)
-        pk = db.execute('SELECT * FROM estimate_packages WHERE id = %s', (pid,)).fetchone()
-        if not pk:
-            raise Refuse('That package no longer exists.', 404)
-        return [{'kind': pk['kind'] if pk['kind'] in PACKAGE_KINDS else 'other',
-                 'source_id': pid, 'label': pk['name'], 'vendor': pk['vendor'] or '',
+    if data.get('rental_type_id') is not None:
+        # An external rental from the Asset Manager's catalog: a COPY (name,
+        # vendor, rate, basis, description) — no FK, a later catalog edit
+        # never changes the estimate. The dep applies the catalog's rules
+        # (live, not a heading, hidden only for asset authority).
+        tid = num(data['rental_type_id'], 1, 2**31 - 1, 'External rental', integer=True)
+        t = next((x for x in _d['external_catalog'](db) if x['id'] == tid), None)
+        if not t:
+            raise Refuse('Pick the external rental from the catalog.', 404)
+        return [{'kind': 'rental', 'asset_type_id': tid, 'label': t['name'],
+                 'vendor': (t['vendor'] or '')[:LIMITS['vendor']],
                  'quantity': num(data.get('quantity'), 0, QTY_MAX, 'Quantity', integer=True, blank=1),
-                 'days': days, 'rate': float(pk['rate'] or 0),
-                 'rate_basis': pk['rate_basis'] if pk['rate_basis'] in BASES else 'flat',
-                 'note': pk['description'] or ''}]
+                 'days': days, 'rate': float(t['rate'] or 0),
+                 'rate_basis': t['rate_basis'] if t['rate_basis'] in BASES else 'flat',
+                 'note': (t['description'] or '')[:LIMITS['note']]}]
     if data.get('asset_type_id') is not None:
         tid = num(data['asset_type_id'], 1, 2**31 - 1, 'Item', integer=True)
+        if _d['is_external_type'](db, tid):
+            raise Refuse('That is an external rental — add it as an External rental.')
         t = db.execute('SELECT id, name, rental_cost, weekly_rate, '
                        'COALESCE(is_consumable, 0) AS consumable, '
                        'COALESCE(hide_from_pm, 0) AS hidden, COALESCE(is_retired, 0) AS retired '
@@ -930,15 +940,12 @@ def _templates_payload(db):
                        'default_days': int(b['default_days'] or 1), 'rows': rs,
                        'heads': sum(r['quantity'] for r in rs),
                        'hourly': round(sum(r['quantity'] * r['rate'] for r in rs), 2)})
-    packages = [{'id': p['id'], 'name': p['name'], 'kind': p['kind'], 'vendor': p['vendor'] or '',
-                 'description': p['description'] or '', 'rate': float(p['rate'] or 0),
-                 'rate_basis': p['rate_basis'] or 'flat'}
-                for p in db.execute('SELECT * FROM estimate_packages '
-                                    'ORDER BY kind, sort_order, LOWER(name), id').fetchall()]
+    rentals = [{k: r[k] for k in ('id', 'name', 'category', 'group', 'vendor', 'description',
+                                  'rate', 'rate_basis')}
+               for r in _d['external_catalog'](db)]
     positions = [{'id': pid, 'name': p['name'], 'rate': p['rate']}
                  for pid, p in sorted(pmap.items(), key=lambda kv: kv[1]['name'].lower())]
-    return {'blocks': blocks, 'packages': packages, 'positions': positions,
-            'package_kinds': {k: KIND_LABELS[k] for k in PACKAGE_KINDS},
+    return {'blocks': blocks, 'rentals': rentals, 'positions': positions,
             'bases': {k: BASIS_LABELS[k] for k in BASES}}
 
 
@@ -1055,78 +1062,6 @@ def _block_delete(bid):
         db.close()
 
 
-def _package_clean(data):
-    kind = data.get('kind')
-    if kind not in PACKAGE_KINDS:
-        raise Refuse('Pick External rental, In-house gear or Other.')
-    basis = data.get('rate_basis') or 'flat'
-    if basis not in BASES:
-        raise Refuse('Pick flat, per day or per week.')
-    return {'name': text(data.get('name'), LIMITS['name'], 'Name', required=True), 'kind': kind,
-            'vendor': text(data.get('vendor'), LIMITS['vendor'], 'Vendor'),
-            'description': text(data.get('description'), LIMITS['note'], 'Description'),
-            'rate': num(data.get('rate'), 0, RATE_MAX, 'Rate'), 'rate_basis': basis}
-
-
-def _package_save(pid=None):
-    g = _tpl_write_guard()
-    if g:
-        return g
-    data = _json_body()
-    db = _db()
-    try:
-        try:
-            v = _package_clean(data)
-            if pid is None:
-                n = db.execute('SELECT COUNT(*) AS n FROM estimate_packages').fetchone()['n']
-                if n >= LIMITS['templates']:
-                    raise Refuse('Too many packages.')
-                pid = db.execute(
-                    'INSERT INTO estimate_packages (name, kind, vendor, description, rate, '
-                    'rate_basis, sort_order) VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id',
-                    (v['name'], v['kind'], v['vendor'], v['description'], v['rate'],
-                     v['rate_basis'], n)).fetchone()['id']
-                verb = 'ADD'
-            else:
-                r = db.execute(
-                    'UPDATE estimate_packages SET name = %s, kind = %s, vendor = %s, '
-                    'description = %s, rate = %s, rate_basis = %s, updated_at = CURRENT_TIMESTAMP '
-                    'WHERE id = %s RETURNING id',
-                    (v['name'], v['kind'], v['vendor'], v['description'], v['rate'],
-                     v['rate_basis'], pid)).fetchone()
-                if not r:
-                    raise Refuse('That package no longer exists.', 404)
-                verb = 'EDIT'
-            _d['log_audit'](db, f'ESTIMATE_PACKAGE_{verb}', 'estimate_package', pid,
-                            detail=v['name'])
-        except Refuse as e:
-            db.rollback()
-            return _refuse(e)
-        db.commit()
-        _log(f'ESTIMATE_PACKAGE_{verb} id={pid} by={_user()}')
-        return jsonify({'success': True, 'id': pid, **_templates_payload(db)})
-    finally:
-        db.close()
-
-
-def _package_delete(pid):
-    g = _tpl_write_guard()
-    if g:
-        return g
-    db = _db()
-    try:
-        r = db.execute('DELETE FROM estimate_packages WHERE id = %s RETURNING name',
-                       (pid,)).fetchone()
-        if not r:
-            return jsonify({'success': False, 'error': 'Not found.'}), 404
-        _d['log_audit'](db, 'ESTIMATE_PACKAGE_DELETE', 'estimate_package', pid, detail=r['name'])
-        db.commit()
-        _log(f'ESTIMATE_PACKAGE_DELETE id={pid} by={_user()}')
-        return jsonify({'success': True, **_templates_payload(db)})
-    finally:
-        db.close()
-
-
 # ── Registration ─────────────────────────────────────────────────────────────
 
 def register(app, **deps):
@@ -1137,7 +1072,10 @@ def register(app, **deps):
     rental}), tentative_can_manage (db, show row), tentative_visible (db,
     uid, row), is_asset_authority, can_schedule_labor, reset_asset_approval,
     get_logo_for_venue, get_venue_pdf_colors, pdf_font_config,
-    safe_content_disposition."""
+    safe_content_disposition, external_catalog (db → the external-rental
+    catalog the CURRENT viewer may pick from: [{id, name, category, group,
+    vendor, description, rate, rate_basis}]), is_external_type (db, type id
+    → bool)."""
     _d.update(deps, app=app)
     login = deps['login_required']
     on = deps['module_enabled']
@@ -1178,12 +1116,6 @@ def register(app, **deps):
          lambda bid: _block_save(bid), ('PUT',))
     rule('/settings/estimate-templates/blocks/<int:bid>', 'estimate_block_delete', _block_delete,
          ('DELETE',))
-    rule('/settings/estimate-templates/packages', 'estimate_package_add',
-         lambda: _package_save(None), ('POST',))
-    rule('/settings/estimate-templates/packages/<int:pid>', 'estimate_package_edit',
-         lambda pid: _package_save(pid), ('PUT',))
-    rule('/settings/estimate-templates/packages/<int:pid>', 'estimate_package_delete',
-         _package_delete, ('DELETE',))
 
 
 if __name__ == '__main__':

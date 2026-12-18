@@ -3793,3 +3793,12 @@ html.embed-view body { padding: 0 !important; }
 .est-filter { display: flex; gap: 6px; flex-wrap: wrap; }
 .est-list-toolbar #est-search { flex: 1 1 220px; max-width: 360px; }
 .est-list .num { text-align: right; }
+
+/* External-rental catalog pre-fill in the Add External Rental dialogs (3.93.0, app.js ExtRentalCatalog). */
+.erc-host { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
+.erc-host[hidden] { display: none; }
+.erc-pick { width: 100%; }
+.erc-row { display: flex; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
+.erc-f { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--text-dim); }
+.erc-f .field-input { width: 90px; }
+.erc-hint { font-size: 11px; color: var(--text-muted); margin: 4px 0 0; }

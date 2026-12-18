@@ -1624,9 +1624,10 @@ CREATE TABLE IF NOT EXISTS warehouse_locations (
 );
 
 CREATE TABLE IF NOT EXISTS asset_categories (
-    id         SERIAL PRIMARY KEY,
-    name       TEXT NOT NULL,
-    sort_order INTEGER DEFAULT 0
+    id                 SERIAL PRIMARY KEY,
+    name               TEXT NOT NULL,
+    sort_order         INTEGER DEFAULT 0,
+    is_external_rental INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS asset_types (
@@ -1656,7 +1657,10 @@ CREATE TABLE IF NOT EXISTS asset_types (
     hide_from_pm     INTEGER DEFAULT 0,
     allow_unit_selection INTEGER DEFAULT 0,
     sort_order       INTEGER DEFAULT 0,
-    created_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    created_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    ext_rate         DOUBLE PRECISION DEFAULT 0,
+    ext_rate_basis   TEXT DEFAULT 'flat',
+    description      TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS asset_items (
@@ -2800,19 +2804,6 @@ CREATE TABLE IF NOT EXISTS estimate_labor_block_rows (
 );
 CREATE INDEX IF NOT EXISTS idx_estimate_block_rows_block ON estimate_labor_block_rows(block_id);
 
-CREATE TABLE IF NOT EXISTS estimate_packages (
-    id          SERIAL PRIMARY KEY,
-    name        TEXT NOT NULL,
-    kind        TEXT NOT NULL DEFAULT 'rental',
-    vendor      TEXT DEFAULT '',
-    description TEXT DEFAULT '',
-    rate        DOUBLE PRECISION DEFAULT 0,
-    rate_basis  TEXT DEFAULT 'flat',
-    sort_order  INTEGER DEFAULT 0,
-    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-);
-
 -- One estimate per show. status draft | locked (locked when the show goes
 -- live: its numbers stay as quoted, locked_total = the total then).
 -- rev = optimistic-concurrency counter, bumped by every write.
@@ -3003,6 +2994,12 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         # + seconds since the last input — a state, never what was typed.
         f'ALTER TABLE "{app_schema}".active_sessions ADD COLUMN IF NOT EXISTS activity TEXT',
         f'ALTER TABLE "{app_schema}".active_sessions ADD COLUMN IF NOT EXISTS idle_secs INTEGER',
+        # External-rental catalog in the Asset Manager (3.93.0): a category
+        # flag + the priced vendor-item fields on its types.
+        f'ALTER TABLE "{app_schema}".asset_categories ADD COLUMN IF NOT EXISTS is_external_rental INTEGER DEFAULT 0',
+        f'ALTER TABLE "{app_schema}".asset_types ADD COLUMN IF NOT EXISTS ext_rate DOUBLE PRECISION DEFAULT 0',
+        f"ALTER TABLE \"{app_schema}\".asset_types ADD COLUMN IF NOT EXISTS ext_rate_basis TEXT DEFAULT 'flat'",
+        f"ALTER TABLE \"{app_schema}\".asset_types ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''",
         # Projects (3.64.0). pm_ tables shipped whole until now, so these are
         # the module's first column migrations; a 3.63.x database needs them.
         f'ALTER TABLE "{app_schema}".pm_comments ADD COLUMN IF NOT EXISTS file_id INTEGER',
@@ -3483,6 +3480,14 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
     # so a fresh install (column already there) and later starts never re-run it.
     pm_assignees_is_new = ((app_schema, 'pm_task_deps') in cat['tables']
                            and (app_schema, 'pm_task_deps', 'overlap_days') not in cat['cols'])
+    # 3.93.0: the 3.92.0 branch's estimate_packages (rental kind) become
+    # External Rentals catalog types once, in the transaction that first adds
+    # asset_categories.is_external_rental. A fresh install has no
+    # estimate_packages table (it left PG_SCHEMA) and nothing is seeded.
+    ext_catalog_is_new = ((app_schema, 'asset_categories') in cat['tables']
+                          and (app_schema, 'estimate_packages') in cat['tables']
+                          and (app_schema, 'asset_categories', 'is_external_rental')
+                          not in cat['cols'])
     crew_archive_is_new = ((app_schema, 'crew_members') in cat['tables']
                            and (app_schema, 'crew_members', 'is_archived') not in cat['cols'])
     n = 0
@@ -3553,6 +3558,26 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
                    t.cost, '', 1000 + t.id, t.id
             FROM "{app_schema}".piano_tunings t
             WHERE t.status <> 'cancelled' AND t.cost IS NOT NULL''')
+    if ext_catalog_is_new:
+        # Only when there is something to copy: no empty category appears.
+        _backfill('external rental catalog', f'''
+            WITH src AS (
+                SELECT p.* FROM "{app_schema}".estimate_packages p
+                 WHERE COALESCE(p.kind, 'rental') = 'rental'),
+            cat AS (
+                INSERT INTO "{app_schema}".asset_categories (name, sort_order, is_external_rental)
+                SELECT 'External Rentals',
+                       COALESCE((SELECT MAX(sort_order) FROM "{app_schema}".asset_categories), 0) + 1, 1
+                 WHERE EXISTS (SELECT 1 FROM src)
+                RETURNING id)
+            INSERT INTO "{app_schema}".asset_types
+                (category_id, name, supplier_name, description, ext_rate, ext_rate_basis,
+                 track_quantity, sort_order)
+            SELECT cat.id, src.name, COALESCE(src.vendor, ''), COALESCE(src.description, ''),
+                   COALESCE(src.rate, 0),
+                   CASE WHEN src.rate_basis IN ('flat', 'day', 'week') THEN src.rate_basis ELSE 'flat' END,
+                   0, COALESCE(src.sort_order, 0)
+              FROM src CROSS JOIN cat''')
     # 3.19.0: asset_company_rates is keyed by id (one company may hold
     # several dated periods per type). Upgrades still carry the 3.8.0
     # (asset_type_id, company) primary key: swap it once. A catalog read
