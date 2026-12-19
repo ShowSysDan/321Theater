@@ -4774,6 +4774,24 @@ def _schedule_auto_issue_days():
     return max(0, min(n, SCHEDULE_AUTO_ISSUE_MAX))
 
 
+def _audit_schedule_issue(action, show_id, version, is_new, log_id, detail=''):
+    """SCHEDULE_ISSUE / SCHEDULE_AUTO_ISSUE audit row (3.94.0): which
+    version crews now get. Its own short transaction; never raises."""
+    try:
+        db = get_db()
+        try:
+            log_audit(db, action, 'export_log', log_id, show_id=show_id,
+                      after={'version': version, 'new_version': bool(is_new), 'export_log_id': log_id},
+                      detail=(f'issued schedule v{version}' + ('' if is_new else ' (unchanged, re-issued)')
+                              + (f'; {detail}' if detail else '')),
+                      as_system=(action == 'SCHEDULE_AUTO_ISSUE'))
+            db.commit()
+        finally:
+            db.close()
+    except Exception:
+        syslog_logger.error(f'AUDIT_WRITE_FAILED action={action}')
+
+
 def run_schedule_auto_issue():
     """APScheduler job (hourly, leader-gated): issue the production schedule
     of every active, real show whose first date is 0..N days away and that
@@ -4827,6 +4845,8 @@ def run_schedule_auto_issue():
                                          'schedule_auto_issue')
             syslog_logger.info(f'SCHEDULE_AUTO_ISSUE show_id={sid} v={version} '
                                f'new={int(bool(is_new))} days={days}')
+            _audit_schedule_issue('SCHEDULE_AUTO_ISSUE', sid, version, is_new, log_id,
+                                  f'{days} days before {_audit_norm(first)}')
         except db_adapter.DatabaseUnavailable as e:
             syslog_logger.error(f'SCHEDULE_AUTO_ISSUE_SKIPPED reason=db_unavailable error={e}')
             return
@@ -5388,7 +5408,7 @@ def auto_archive_past_shows():
     db = get_db()
     # GREATEST() skips NULLs (and is NULL only when every argument is), so a
     # show with no dates at all is left alone.
-    db.execute("""
+    done = db.execute("""
         UPDATE shows s SET status = 'archived', archived_on = CURRENT_DATE
         WHERE s.status = 'active' AND COALESCE(s.is_tentative, 0) = 0
           AND NOT EXISTS (SELECT 1 FROM show_performances p
@@ -5397,9 +5417,20 @@ def auto_archive_past_shows():
                          WHERE p.show_id = s.id),
                        s.load_out_date, s.show_date) < %s
           AND (s.restored_on IS NULL OR s.restored_on < %s)
-    """, (cutoff, cutoff))
+        RETURNING s.id, s.archived_on
+    """, (cutoff, cutoff)).fetchall()
+    # 3.94.0: one row per show, as 'system' — a page load only triggered it.
+    for r in done:
+        log_audit(db, 'SHOW_AUTO_ARCHIVE', 'show', r['id'], show_id=r['id'],
+                  before={'status': 'active', 'archived_on': None},
+                  after={'status': 'archived', 'archived_on': _audit_norm(r['archived_on'])},
+                  detail=f'auto-archived {_auto_archive_days()} days after its last date',
+                  as_system=True)
     db.commit()
     db.close()
+    if done:
+        syslog_logger.info(f"SHOW_AUTO_ARCHIVE count={len(done)} "
+                           f"ids={','.join(str(r['id']) for r in done[:50])}")
 
 
 def _schedule_span_dates(load_in, load_out, perf_dates):
@@ -6661,7 +6692,7 @@ def _audit_redact(v, _depth=0):
 
 
 def log_audit(db, action, entity_type, entity_id=None, show_id=None,
-              before=None, after=None, detail=None, no_change=False):
+              before=None, after=None, detail=None, no_change=False, as_system=False):
     """Write one row to audit_log. Never raises — audit failure must not block normal flow.
 
     Works outside a request too (scheduled jobs, worker threads): the row is
@@ -6673,9 +6704,13 @@ def log_audit(db, action, entity_type, entity_id=None, show_id=None,
     no_change=True marks a save that changed nothing (see log_audit_save);
     show_name is stamped from the show so the row stays readable after the
     show is deleted (audit_log.show_id has no FK since 3.94.0 — a deleted
-    show keeps its whole history)."""
+    show keeps its whole history).
+
+    as_system=True writes the row as user 'system' even inside a request:
+    for automatic actions a page load merely triggered (auto-archive), which
+    must not be attributed to whoever happened to load the page."""
     try:
-        if has_request_context():
+        if has_request_context() and not as_system:
             uid = session.get('user_id')
             uname = session.get('username', '') or ''
             ip = request.remote_addr
@@ -6776,6 +6811,182 @@ def log_audit_save(db, action, entity_type, entity_id=None, *, show_id=None,
     log_audit(db, action, entity_type, entity_id, show_id=show_id,
               before=old, after=new, detail=detail)
     return True
+
+
+# ─── Show-form audit capture (3.94.0) ────────────────────────────────────────
+# Advance / schedule / post-show note saves, version restores, merges and the
+# follower copy store WHAT changed (old → new) in the audit row, not just
+# "type=schedule". A save that changed nothing is still logged (no_change).
+
+_SCHED_AUDIT_COLS = ('day_date', 'perf_id', 'start_time', 'end_time', 'description', 'notes')
+
+
+def _schedule_audit_state(db, show_id):
+    """{'rows': {id: {col: value}}, 'order': {day_key: [id, …]}, 'meta':
+    {key: value}} of a show's PM schedule (piano rows excluded — the piano
+    sync re-derives them). Ids are strings (JSON keys)."""
+    rows, order = {}, {}
+    for r in db.execute(
+            'SELECT id, day_date, perf_id, start_time, end_time, description, notes '
+            'FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
+            'ORDER BY sort_order, id', (show_id,)).fetchall():
+        row = {c: _audit_norm(r[c]) for c in _SCHED_AUDIT_COLS}
+        for c in ('start_time', 'end_time', 'description', 'notes'):
+            row[c] = row[c] or ''
+        rid = str(r['id'])
+        rows[rid] = row
+        day = row['day_date'] or (f"perf:{row['perf_id']}" if row['perf_id'] else '')
+        order.setdefault(day, []).append(rid)
+    meta = {r['field_key']: r['field_value'] or '' for r in db.execute(
+        'SELECT field_key, field_value FROM schedule_meta WHERE show_id=%s', (show_id,)).fetchall()}
+    return {'rows': rows, 'order': order, 'meta': meta}
+
+
+def _schedule_audit_diff(before, after):
+    """(old, new) of two _schedule_audit_state()s, holding only what changed:
+    'rows' {id: changed cols} on both sides (a removed row only in old, an
+    added row only in new, both in full), 'meta' {key: value} and 'order'
+    {day: [ids]} when a day's order changed. A row deleted and re-inserted
+    with the same content (legacy whole-list saves, follower copies) counts
+    as unchanged. Empty dicts when nothing changed."""
+    b_rows, a_rows = before.get('rows', {}), after.get('rows', {})
+    old, new = {}, {}
+    o_rows, n_rows = {}, {}
+    for rid in b_rows.keys() & a_rows.keys():
+        x, y = audit_diff(b_rows[rid], a_rows[rid])
+        if x or y:
+            o_rows[rid], n_rows[rid] = x, y
+    removed = [rid for rid in b_rows if rid not in a_rows]
+    added = [rid for rid in a_rows if rid not in b_rows]
+
+    def sig(r):
+        return json.dumps([r.get(c) for c in _SCHED_AUDIT_COLS], default=str)
+    pool = {}
+    for rid in added:
+        pool.setdefault(sig(a_rows[rid]), []).append(rid)
+    same = {}                       # added id → the removed id it re-creates
+    for rid in removed:
+        ids = pool.get(sig(b_rows[rid]))
+        if ids:
+            same[ids.pop(0)] = rid
+    paired_old = set(same.values())
+    for rid in removed:
+        if rid not in paired_old:
+            o_rows[rid] = b_rows[rid]
+    for rid in added:
+        if rid not in same:
+            n_rows[rid] = a_rows[rid]
+    if o_rows:
+        old['rows'] = o_rows
+    if n_rows:
+        new['rows'] = n_rows
+    # Order: compare each day's sequence of rows present on that day both
+    # times (re-created rows by the id they replace).
+    o_ord, n_ord = {}, {}
+    b_ord, a_ord = before.get('order', {}), after.get('order', {})
+    for day in b_ord.keys() & a_ord.keys():
+        a_ids = [same.get(i, i) for i in a_ord[day]]
+        common = set(b_ord[day]) & set(a_ids)
+        if [i for i in b_ord[day] if i in common] != [i for i in a_ids if i in common]:
+            o_ord[day], n_ord[day] = b_ord[day], a_ord[day]
+    if o_ord:
+        old['order'], new['order'] = o_ord, n_ord
+    mo, mn = audit_diff(before.get('meta', {}), after.get('meta', {}))
+    if mo or mn:
+        old['meta'], new['meta'] = mo, mn
+    return old, new
+
+
+def _schedule_audit_summary(old, new):
+    """'2 rows changed, 1 added, 1 removed, 3 fields' (or 'no changes')."""
+    o, n = old.get('rows', {}), new.get('rows', {})
+    changed = len(o.keys() & n.keys())
+    parts = []
+    if changed:
+        parts.append(f'{changed} row{"s" if changed != 1 else ""} changed')
+    if len(n) - changed:
+        parts.append(f'{len(n) - changed} added')
+    if len(o) - changed:
+        parts.append(f'{len(o) - changed} removed')
+    if new.get('order'):
+        parts.append(f'order of {len(new["order"])} day{"s" if len(new["order"]) != 1 else ""}')
+    m = len(set(old.get('meta', {})) | set(new.get('meta', {})))
+    if m:
+        parts.append(f'{m} field{"s" if m != 1 else ""}')
+    return ', '.join(parts) or 'no changes'
+
+
+def _form_audit_state(db, show_id, form_type):
+    """What a form audit compares: advance = every advance key; postnotes =
+    the note keys (never the internal billing toggle / settlement marker) +
+    the cast / crew count columns; schedule = _schedule_audit_state."""
+    if form_type == 'schedule':
+        return _schedule_audit_state(db, show_id)
+    if form_type == 'advance':
+        return _show_kv(db, 'advance_data', show_id)
+    st = {r['field_key']: r['field_value'] for r in db.execute(
+        'SELECT field_key, field_value FROM post_show_notes WHERE show_id=%s', (show_id,)).fetchall()
+        if r['field_key'] not in _POSTNOTES_INTERNAL_KEYS}
+    c = db.execute('SELECT cast_count, crew_count FROM shows WHERE id=%s', (show_id,)).fetchone()
+    if c:
+        st['shows.cast_count'], st['shows.crew_count'] = c['cast_count'], c['crew_count']
+    return st
+
+
+def _form_audit_diff(form_type, before, after):
+    if form_type == 'schedule':
+        return _schedule_audit_diff(before, after)
+    return audit_diff(before, after)
+
+
+def _log_form_audit(db, action, entity_type, entity_id, show_id, form_type, before,
+                    detail_prefix='', log_no_change=True, as_system=False):
+    """Diff `before` (a _form_audit_state taken before the write, in the same
+    transaction) against the state now and write ONE audit row: only the
+    changed parts, old → new; a save that changed nothing → a no_change row
+    (unless log_no_change is False). Returns True when something changed."""
+    after = _form_audit_state(db, show_id, form_type)
+    old, new = _form_audit_diff(form_type, before, after)
+    if form_type == 'schedule':
+        summ = _schedule_audit_summary(old, new)
+    else:
+        n = len(set(old) | set(new))
+        summ = f'{n} field{"s" if n != 1 else ""}' if n else 'no changes'
+    detail = f'{detail_prefix}{form_type}: {summ}'
+    if not old and not new:
+        if log_no_change:
+            log_audit(db, action, entity_type, entity_id, show_id=show_id, detail=detail,
+                      no_change=True, as_system=as_system)
+        return False
+    log_audit(db, action, entity_type, entity_id, show_id=show_id, before=old, after=new,
+              detail=detail, as_system=as_system)
+    return True
+
+
+# The shows columns a lifecycle action (archive / restore / cancelled / mode /
+# test / tentative confirm / owner) changes — what those audit rows compare.
+_SHOW_LIFECYCLE_COLS = ('status', 'archived_on', 'restored_on', 'is_cancelled', 'show_mode',
+                        'is_test', 'is_tentative', 'tentative_owner_id', 'tentative_project_id',
+                        'tentative_stale_alerted_at')
+
+
+def _show_audit_cols(db, show_id, cols=_SHOW_LIFECYCLE_COLS):
+    """{col: value} of one show (None when it doesn't exist), for
+    log_audit_save before / after."""
+    r = db.execute(f"SELECT {', '.join(cols)} FROM shows WHERE id=%s", (show_id,)).fetchone()
+    return {c: _audit_norm(r[c]) for c in cols} if r else None
+
+
+def _attachment_audit_meta(db, aid):
+    """A show file's metadata for an audit row — never its bytes."""
+    r = db.execute("""
+        SELECT sa.id, sa.show_id, sa.filename, sa.mime_type, sa.file_size, sa.field_key,
+               sa.description, sa.content_sha256, sa.uploaded_by, sa.created_at,
+               sa.deleted_at, sa.s3_key,
+               COALESCE(NULLIF(u.display_name, ''), u.username) AS uploader
+          FROM show_attachments sa LEFT JOIN users u ON u.id = sa.uploaded_by
+         WHERE sa.id = %s""", (aid,)).fetchone()
+    return {k: _audit_norm(v) for k, v in dict(r).items()} if r else None
 
 
 # ─── Audit Undo Infrastructure ────────────────────────────────────────────────
@@ -8908,6 +9119,24 @@ def save_home_layout_prefs():
 
 # ─── New Show ─────────────────────────────────────────────────────────────────
 
+
+def _new_show_audit(db, show_id, tentative, estimate=False):
+    """SHOW_CREATE / SHOW_CREATE_TENTATIVE for a new show — ONE builder for
+    new_show and the Projects create (_pm_create_show), so the two rows stay
+    identical (nothing in it says where the show was made; the project id is
+    never in it). after = the row's core columns + the seeded performance."""
+    r = db.execute('SELECT name, show_date, show_time, venue, show_mode, '
+                   'COALESCE(is_tentative, 0) AS is_tentative, tentative_owner_id '
+                   'FROM shows WHERE id=%s', (show_id,)).fetchone()
+    after = {k: _audit_norm(r[k]) for k in r.keys()} if r else {}
+    p = db.execute('SELECT id FROM show_performances WHERE show_id=%s ORDER BY id LIMIT 1',
+                   (show_id,)).fetchone()
+    after['performance_id'] = p['id'] if p else None
+    if estimate:
+        after['estimate_created'] = True
+    log_audit(db, 'SHOW_CREATE_TENTATIVE' if tentative else 'SHOW_CREATE', 'show', show_id,
+              show_id=show_id, after=after)
+
 @app.route('/shows/new', methods=['GET', 'POST'])
 @login_required
 def new_show():
@@ -8954,12 +9183,11 @@ def new_show():
                 VALUES (%s, %s, %s, 0)
             """, (show_id, show_date, show_time))
 
-        # A tentative show is logged SHOW_CREATE_TENTATIVE; it gets its
-        # SHOW_CREATE row when it is confirmed (_confirm_tentative_show).
-        log_audit(db, 'SHOW_CREATE_TENTATIVE' if tentative else 'SHOW_CREATE', 'show', show_id,
-                  show_id=show_id, after={'name': name, 'show_date': show_date, 'venue': venue})
         if with_estimate:
             estimates_module.create_for_new_show(db, show_id, session['user_id'])
+        # A tentative show is logged SHOW_CREATE_TENTATIVE; it gets its
+        # SHOW_CREATE row when it is confirmed (_confirm_tentative_show).
+        _new_show_audit(db, show_id, tentative, estimate=with_estimate)
         db.commit()
         db.close()
         syslog_logger.info(f"{'SHOW_CREATE_TENTATIVE' if tentative else 'SHOW_CREATE'} "
@@ -9321,7 +9549,14 @@ def save_advance(show_id):
     # The editor posts only the fields it changed (3.32.0): the version is the
     # show's whole saved advance, read back after the write.
     _snapshot_form_history(db, show_id, 'advance', _current_form_state(db, show_id, 'advance'))
-    log_audit(db, 'FORM_SAVE', 'form', show_id, show_id=show_id, detail='type=advance')
+    # 3.94.0: the changed keys, old → new (a never-stored key reads as '');
+    # a save that changed nothing is a no_change row.
+    a_old = {k: stored.get(k) or '' for k in to_write}
+    n = len(audit_diff(a_old, to_write)[0])
+    log_audit_save(db, 'FORM_SAVE', 'form', show_id, show_id=show_id,
+                   before=a_old, after=dict(to_write),
+                   detail=f'type=advance: {n} field{"s" if n != 1 else ""}' if n
+                   else 'type=advance: no changes')
 
     # Return the new MAX(updated_at) so the client can bump its sync cursor
     # past its own writes and the next poll won't echo this user's edits back.
@@ -9435,6 +9670,21 @@ def _perf_inputs(data):
     return perf_date, perf_time, None
 
 
+def _show_primary_dt(db, show_id):
+    r = db.execute('SELECT show_date, show_time FROM shows WHERE id=%s', (show_id,)).fetchone()
+    return (_audit_norm(r['show_date']), r['show_time'] or '') if r else (None, '')
+
+
+def _perf_audit_detail(prefix, perf, prim_before, prim_after):
+    """'Performance 2026-05-03 19:30 …' + the show date / time the
+    performances moved (shows.show_date / show_time follow the first one)."""
+    d = f"{prefix} {_audit_norm(perf.get('perf_date')) or '(no date)'} {perf.get('perf_time') or ''}".rstrip()
+    if prim_before != prim_after:
+        d += (f'; show date/time {prim_before[0] or "—"} {prim_before[1]}'.rstrip()
+              + f' → {prim_after[0] or "—"} {prim_after[1]}'.rstrip())
+    return d
+
+
 @app.route('/shows/<int:show_id>/performances', methods=['POST'])
 @login_required
 def add_performance(show_id):
@@ -9447,6 +9697,7 @@ def add_performance(show_id):
     if bad:
         return jsonify({'success': False, 'error': bad}), 400
     db = get_db()
+    prim0 = _show_primary_dt(db, show_id)
     cur = db.execute("""
         INSERT INTO show_performances (show_id, perf_date, perf_time, sort_order)
         VALUES (%s, %s, %s,
@@ -9454,6 +9705,10 @@ def add_performance(show_id):
     """, (show_id, perf_date, perf_time, show_id))
     perf_id = cur.fetchone()['id']
     _sync_show_primary_date(db, show_id)
+    snap = _snapshot_row(db, 'show_performances', perf_id)
+    log_audit(db, 'PERFORMANCE_ADD', 'show_performance', perf_id, show_id=show_id, after=snap,
+              detail=_perf_audit_detail('Added performance', snap or {}, prim0,
+                                        _show_primary_dt(db, show_id)))
     db.commit()
     perf = db.execute('SELECT * FROM show_performances WHERE id=%s', (perf_id,)).fetchone()
     db.close()
@@ -9477,10 +9732,17 @@ def update_performance(show_id, perf_id):
     if bad:
         db.close()
         return jsonify({'success': False, 'error': bad}), 400
+    prim0 = _show_primary_dt(db, show_id)
+    before = _snapshot_row(db, 'show_performances', perf_id)
     db.execute("""
         UPDATE show_performances SET perf_date=%s, perf_time=%s WHERE id=%s
     """, (perf_date, perf_time, perf_id))
     _sync_show_primary_date(db, show_id)
+    after = _snapshot_row(db, 'show_performances', perf_id)
+    log_audit_save(db, 'PERFORMANCE_EDIT', 'show_performance', perf_id, show_id=show_id,
+                   before=before, after=after,
+                   detail=_perf_audit_detail('Performance', after or {}, prim0,
+                                             _show_primary_dt(db, show_id)))
     db.commit()
     perf = db.execute('SELECT * FROM show_performances WHERE id=%s', (perf_id,)).fetchone()
     db.close()
@@ -9500,8 +9762,13 @@ def delete_performance(show_id, perf_id):
     if not perf:
         db.close()
         return jsonify({'success': False, 'error': 'Not found.'}), 404
+    prim0 = _show_primary_dt(db, show_id)
+    before = _snapshot_row(db, 'show_performances', perf_id)
     db.execute('DELETE FROM show_performances WHERE id=%s', (perf_id,))
     _sync_show_primary_date(db, show_id)
+    log_audit(db, 'PERFORMANCE_DELETE', 'show_performance', perf_id, show_id=show_id,
+              before=before, detail=_perf_audit_detail('Deleted performance', before or {}, prim0,
+                                                       _show_primary_dt(db, show_id)))
     db.commit()
     db.close()
     return jsonify({'success': True})
@@ -9990,6 +10257,7 @@ def save_schedule(show_id):
     if refused:
         db.rollback(); db.close()
         return refused
+    audit_before = _schedule_audit_state(db, show_id)
     if isinstance(data.get('meta'), dict) and data['meta']:
         fields, dark_days = _schedule_meta_allowed(db, show_id)
         for key, val in data['meta'].items():
@@ -10037,8 +10305,9 @@ def save_schedule(show_id):
     _snapshot_form_history(db, show_id, 'schedule', _schedule_state_snapshot(db, show_id), note=note)
     rows_note = (f' rows={rows_after} was={rows_before}' if rows_before is not None
                  else ' rows=unchanged')
-    log_audit(db, 'FORM_SAVE', 'form', show_id, show_id=show_id,
-              detail='type=schedule' + rows_note)
+    # 3.94.0: which rows / cells / Venue & Tech fields changed, old → new.
+    _log_form_audit(db, 'FORM_SAVE', 'form', show_id, show_id, 'schedule', audit_before,
+                    detail_prefix=f'type=schedule{rows_note}; ')
     _sync_schedule_followers(db, show_id)
     rev_after = _schedule_rev(db, show_id)[0]
     db.commit()
@@ -10070,7 +10339,10 @@ def _copy_schedule_to_follower(db, primary_id, follower_id, offset):
     """Replace the follower's schedule (non-piano rows + all schedule meta)
     with the primary's, moved by `offset` days. Legacy rows (no day_date,
     tied to a performance) get the performance's date. Caller holds both show
-    locks and commits."""
+    locks and commits. Audited on the FOLLOWER (SCHEDULE_FOLLOW_COPY, what
+    the copy changed) — only when it changed something: a follower is never
+    saved by a person, so an identical copy is not a save to record."""
+    audit_before = _schedule_audit_state(db, follower_id)
     perf_dates = {r['id']: _as_date(r['perf_date']) for r in db.execute(
         'SELECT id, perf_date FROM show_performances WHERE show_id = %s', (primary_id,)).fetchall()}
     rows = db.execute(
@@ -10103,6 +10375,9 @@ def _copy_schedule_to_follower(db, primary_id, follower_id, offset):
                    (follower_id, key, m['field_value']))
     _sync_piano_schedule_rows(db, follower_id)
     db.execute('UPDATE shows SET updated_at = CURRENT_TIMESTAMP WHERE id = %s', (follower_id,))
+    _log_form_audit(db, 'SCHEDULE_FOLLOW_COPY', 'show', follower_id, follower_id, 'schedule',
+                    audit_before, log_no_change=False,
+                    detail_prefix=f'copied from show #{primary_id} ({int(offset or 0):+d} days); ')
 
 
 def _sync_schedule_followers(db, primary_id):
@@ -10177,8 +10452,14 @@ def _set_schedule_follow(db, follower_id, primary_id, offset=None):
         raise ValueError('The gap must be a whole number of days.')
     if abs(offset) > 3660:
         raise ValueError('The gap must be within ten years.')
+    prev = db.execute('SELECT schedule_follows_show_id, schedule_follow_offset FROM shows WHERE id = %s',
+                      (follower_id,)).fetchone()
     db.execute('UPDATE shows SET schedule_follows_show_id = %s, schedule_follow_offset = %s WHERE id = %s',
                (primary_id, offset, follower_id))
+    log_audit_save(db, 'SCHEDULE_FOLLOW_SET', 'show', follower_id, show_id=follower_id,
+                   before=dict(prev) if prev else None,
+                   after={'schedule_follows_show_id': primary_id, 'schedule_follow_offset': offset},
+                   detail=f'schedule follows show #{primary_id} ({offset:+d} days)')
     _copy_schedule_to_follower(db, primary_id, follower_id, offset)
     _snapshot_form_history(db, follower_id, 'schedule', _schedule_state_snapshot(db, follower_id),
                            note=f'Now follows the schedule of show #{primary_id} ({offset:+d} days)')
@@ -10186,10 +10467,19 @@ def _set_schedule_follow(db, follower_id, primary_id, offset=None):
 
 
 def _clear_schedule_follow(db, follower_id):
-    """Detach: the copy stays, edits are this show's own from now on."""
+    """Detach: the copy stays, edits are this show's own from now on.
+    Audits SCHEDULE_FOLLOW_DETACH (what it followed, old → new) when it
+    detached something."""
+    prev = db.execute('SELECT schedule_follows_show_id, schedule_follow_offset FROM shows '
+                      'WHERE id = %s', (follower_id,)).fetchone()
     r = db.execute('UPDATE shows SET schedule_follows_show_id = NULL, schedule_follow_offset = 0 '
                    'WHERE id = %s AND schedule_follows_show_id IS NOT NULL RETURNING id',
                    (follower_id,)).fetchone()
+    if r and prev:
+        log_audit(db, 'SCHEDULE_FOLLOW_DETACH', 'show', follower_id, show_id=follower_id,
+                  before=dict(prev),
+                  after={'schedule_follows_show_id': None, 'schedule_follow_offset': 0},
+                  detail=f"detached from show #{prev['schedule_follows_show_id']}")
     return bool(r)
 
 
@@ -10225,9 +10515,8 @@ def schedule_follow_detach(show_id):
     db = get_db()
     try:
         db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (show_id,))
-        if not _clear_schedule_follow(db, show_id):
+        if not _clear_schedule_follow(db, show_id):    # audits the detach
             return jsonify({'success': False, 'error': 'This schedule is already its own.'}), 409
-        log_audit(db, 'SCHEDULE_FOLLOW_DETACH', 'show', show_id, show_id=show_id)
         db.commit()
     finally:
         db.close()
@@ -10248,6 +10537,7 @@ def save_postnotes(show_id):
     if any(isinstance(v, (dict, list)) for v in data.values()):
         return jsonify({'success': False, 'error': 'Invalid value.'}), 400
     db = get_db()
+    audit_before = _form_audit_state(db, show_id, 'postnotes')
     for key, val in data.items():
         # The internal rows (billing toggle, settlement marker) have their
         # own audited routes: a form save never writes them.
@@ -10288,7 +10578,9 @@ def save_postnotes(show_id):
     """, (session['user_id'], show_id))
 
     _snapshot_form_history(db, show_id, 'postnotes', _current_form_state(db, show_id, 'postnotes'))
-    log_audit(db, 'FORM_SAVE', 'form', show_id, show_id=show_id, detail='type=postnotes')
+    # 3.94.0: the changed notes (and cast / crew counts), old → new.
+    _log_form_audit(db, 'FORM_SAVE', 'form', show_id, show_id, 'postnotes', audit_before,
+                    detail_prefix='type=')
 
     db.commit()
     db.close()
@@ -10609,6 +10901,7 @@ def restore_history(show_id, hist_id):
     # Lock first: a save committing between the state check and the write
     # would otherwise be overwritten without the 409.
     db.execute('SELECT 1 FROM shows WHERE id=%s FOR UPDATE', (show_id,))
+    audit_before = _form_audit_state(db, show_id, form_type)
     if form_type == 'schedule':
         refused = _follow_refusal(db, show_id)
         if refused:
@@ -10741,8 +11034,10 @@ def restore_history(show_id, hist_id):
     _snapshot_form_history(db, show_id, form_type, _current_form_state(db, show_id, form_type), note=note)
     if form_type == 'schedule':
         _sync_schedule_followers(db, show_id)
-    log_audit(db, 'HISTORY_RESTORE', 'form', hist_id, show_id=show_id,
-              detail=f'type={form_type}')
+    # 3.94.0: what the restore changed, old → new (no_change when the live
+    # state already matched the version).
+    _log_form_audit(db, 'HISTORY_RESTORE', 'form', hist_id, show_id, form_type, audit_before,
+                    detail_prefix=f'version #{hist_id}; ')
     db.commit()
     db.close()
     syslog_logger.info(
@@ -10829,9 +11124,9 @@ def post_comment(show_id):
         (show_id, body, session['user_id'])
     )
     cid = cur.fetchone()['id']
+    notified = _notify_comment_mentions(db, show_id, body, session['user_id'], comment_id=cid)
     log_audit(db, 'COMMENT_POST', 'comment', cid, show_id=show_id,
-              after={'body': body})
-    _notify_comment_mentions(db, show_id, body, session['user_id'], comment_id=cid)
+              after={'body': body, 'mentioned_user_ids': notified or []})
     db.commit()
     row = db.execute("""
         SELECT sc.id, sc.body, sc.created_at::timestamptz AS created_at,
@@ -10874,7 +11169,7 @@ def delete_comment(show_id, cid):
         db.close()
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     log_audit(db, 'COMMENT_DELETE', 'comment', cid, show_id=show_id,
-              before={'body': comment['body']})
+              before=_snapshot_row(db, 'show_comments', cid))
     db.execute(
         'UPDATE show_comments SET deleted_at=CURRENT_TIMESTAMP, deleted_by=%s WHERE id=%s',
         (session['user_id'], cid)
@@ -10912,6 +11207,14 @@ def edit_comment(show_id, cid):
         db.close()
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     old_body = comment['body']
+    if new_body == old_body:
+        # Nothing changed (3.94.0): no new version, no "edited" stamp, no
+        # notifications — just the record that it was saved unchanged.
+        log_audit(db, 'COMMENT_EDIT', 'comment', cid, show_id=show_id,
+                  detail='no changes', no_change=True)
+        db.commit()
+        db.close()
+        return jsonify({'success': True, 'body': new_body})
     # Save previous version
     db.execute(
         'INSERT INTO comment_versions (comment_id, body, edited_by) VALUES (%s,%s,%s)',
@@ -10948,7 +11251,10 @@ def restore_comment(show_id, cid):
     db.execute(
         'UPDATE show_comments SET deleted_at=NULL, deleted_by=NULL WHERE id=%s', (cid,)
     )
-    log_audit(db, 'COMMENT_RESTORE', 'comment', cid, show_id=show_id)
+    log_audit(db, 'COMMENT_RESTORE', 'comment', cid, show_id=show_id,
+              before={'deleted_at': _audit_norm(comment['deleted_at']),
+                      'deleted_by': comment['deleted_by']},
+              after={'deleted_at': None, 'deleted_by': None, 'body': comment['body']})
     db.commit()
     db.close()
     syslog_logger.info(f"COMMENT_RESTORE show_id={show_id} comment_id={cid} by={session.get('username')}")
@@ -10993,6 +11299,13 @@ def comment_version_restore(show_id, cid, vid):
         db.close()
         return jsonify({'success': False, 'error': 'Comment not found.'}), 404
     old_body = comment['body']
+    if old_body == version['body']:
+        # Already the live text (3.94.0): nothing to restore, no new version.
+        log_audit(db, 'COMMENT_VERSION_RESTORE', 'comment', cid, show_id=show_id,
+                  detail=f'version_id={vid}; no changes', no_change=True)
+        db.commit()
+        db.close()
+        return jsonify({'success': True, 'body': version['body']})
     # Save current as a version before restoring
     db.execute(
         'INSERT INTO comment_versions (comment_id, body, edited_by) VALUES (%s,%s,%s)',
@@ -11122,7 +11435,8 @@ def upload_attachment(show_id):
     db = get_db()
     aid = _store_show_attachment(db, show_id, filename, mime_type, data,
                                  description, session['user_id'], field_key=field_key)
-    log_audit(db, 'FILE_UPLOAD', 'attachment', aid, show_id=show_id, detail=filename)
+    log_audit(db, 'FILE_UPLOAD', 'attachment', aid, show_id=show_id,
+              after=_attachment_audit_meta(db, aid), detail=filename)
     db.commit()
     row = db.execute("""
         SELECT sa.id, sa.filename, sa.mime_type, sa.file_size,
@@ -11206,9 +11520,10 @@ def delete_attachment(show_id, aid):
     if row['deleted_at']:
         db.close()
         return jsonify({'success': True, 'archived': True})
+    meta = _attachment_audit_meta(db, aid)
     _archive_show_attachment(db, aid, session['user_id'])
     log_audit(db, 'FILE_ARCHIVE', 'attachment', aid, show_id=show_id,
-              detail=row['filename'])
+              before=meta, detail=row['filename'])
     db.commit()
     db.close()
     syslog_logger.info(f"FILE_ARCHIVE show_id={show_id} aid={aid} by={session.get('username')}")
@@ -11235,7 +11550,8 @@ def restore_attachment(show_id, aid):
                    (gzip.decompress(bytes(row['file_data'])), aid))
     db.execute('UPDATE show_attachments SET deleted_at=NULL, deleted_by=NULL WHERE id=%s', (aid,))
     log_audit(db, 'FILE_RESTORE', 'attachment', aid, show_id=show_id,
-              detail=row['filename'])
+              before={'deleted_at': _audit_norm(row['deleted_at']), 'deleted_by': row['deleted_by']},
+              after=_attachment_audit_meta(db, aid), detail=row['filename'])
     db.commit()
     db.close()
     syslog_logger.info(f"FILE_RESTORE show_id={show_id} aid={aid} by={session.get('username')}")
@@ -11268,7 +11584,7 @@ def purge_attachment(show_id, aid):
             app.logger.error(f"S3 delete failed for attachment {aid} key={row['s3_key']}: {e}")
             syslog_logger.error(f"S3_DELETE_FAILED table=show_attachments id={aid} show_id={show_id} error={e}")
     log_audit(db, 'FILE_PURGE', 'attachment', aid, show_id=show_id,
-              detail=row['filename'])
+              before=_attachment_audit_meta(db, aid), detail=row['filename'])
     db.execute('DELETE FROM show_attachments WHERE id=%s', (aid,))
     db.commit()
     db.close()
@@ -13213,6 +13529,7 @@ def issue_schedule(show_id):
         return jsonify({'success': False, 'error': 'The schedule PDF could not be generated.'}), 500
     if is_new:
         _push_export_to_s3_async(show_id, 'schedule', version, pdf_bytes, log_id, 'schedule_issue')
+    _audit_schedule_issue('SCHEDULE_ISSUE', show_id, version, is_new, log_id)
     syslog_logger.info(f"SCHEDULE_ISSUE show_id={show_id} v={version} new={int(bool(is_new))} "
                        f"by={session.get('username')}")
     return jsonify({'success': True, 'version': version, 'is_new': bool(is_new),
@@ -13858,14 +14175,23 @@ def archive_tentative_shows():
         archived = []
         if ids:
             ph = ','.join(['%s'] * len(ids))
+            befores = {r['id']: {'status': r['status'], 'archived_on': _audit_norm(r['archived_on']),
+                                 'is_cancelled': r['is_cancelled']}
+                       for r in db.execute(
+                           f'SELECT id, status, archived_on, is_cancelled FROM shows '
+                           f'WHERE id IN ({ph})', tuple(ids)).fetchall()}
             archived = [dict(r) for r in db.execute(
                 f"UPDATE shows s SET {_SHOW_ARCHIVE_SET_SQL} "
                 f"WHERE s.id IN ({ph}) AND COALESCE(s.is_tentative, 0) = 1 "
-                f"AND COALESCE(s.status, 'active') = 'active' RETURNING s.id, s.name",
+                f"AND COALESCE(s.status, 'active') = 'active' "
+                f"RETURNING s.id, s.name, s.status, s.archived_on, s.is_cancelled",
                 (date.today().isoformat(), *ids)).fetchall()]
         for r in archived:
-            log_audit(db, 'SHOW_ARCHIVE', 'show', r['id'], show_id=r['id'],
-                      detail='tentative draft' + (' (idle)' if data.get('stale_only') else ''))
+            log_audit_save(db, 'SHOW_ARCHIVE', 'show', r['id'], show_id=r['id'],
+                           before=befores.get(r['id']),
+                           after={'status': r['status'], 'archived_on': _audit_norm(r['archived_on']),
+                                  'is_cancelled': r['is_cancelled']},
+                           detail='tentative draft' + (' (idle)' if data.get('stale_only') else ''))
         if archived:
             _stale_tentative_clear_bells(db, [r['id'] for r in archived])
         db.commit()
@@ -13895,13 +14221,17 @@ def archive_show(show_id):
     if session.get('user_role') != 'admin' and not can_access_show(session['user_id'], show_id):
         abort(403)
     db = get_db()
+    before = _show_audit_cols(db, show_id)
     cur = db.execute(f"UPDATE shows s SET {_SHOW_ARCHIVE_SET_SQL} "
                      "WHERE s.id=%s AND COALESCE(s.status, 'active') != 'archived' "
                      "RETURNING s.is_cancelled",
                      (date.today().isoformat(), show_id)).fetchone()
     cancelled = bool(cur and cur['is_cancelled'])
-    log_audit(db, 'SHOW_ARCHIVE', 'show', show_id, show_id=show_id,
-              detail='cancelled (archived before the show date)' if cancelled else None)
+    if before is not None:   # already archived → a no_change row, never a fake archive
+        log_audit_save(db, 'SHOW_ARCHIVE', 'show', show_id, show_id=show_id,
+                       before=before, after=_show_audit_cols(db, show_id),
+                       detail=('cancelled (archived before the show date)' if cancelled
+                               else None if cur else 'already archived'))
     db.commit(); db.close()
     syslog_logger.info(f"SHOW_ARCHIVE show_id={show_id} cancelled={int(cancelled)} "
                        f"by={session.get('username')}")
@@ -13921,10 +14251,20 @@ def restore_show(show_id):
     # is brought back isn't re-archived within the minute.
     # A restored draft starts a new idle spell: clear its idle-reminder stamp
     # (restored_on is a date, so it can read as older than that stamp).
+    before = _show_audit_cols(db, show_id)
+    was_active = before is not None and (before['status'] or 'active') != 'archived'
     db.execute("UPDATE shows SET status='active', restored_on=%s, archived_on=NULL, "
                "is_cancelled=0, tentative_stale_alerted_at=NULL WHERE id=%s",
                (date.today().isoformat(), show_id))
-    log_audit(db, 'SHOW_RESTORE', 'show', show_id, show_id=show_id)
+    if before is not None:
+        if was_active:
+            # Not archived: nothing was restored (the write only re-stamped
+            # restored_on) → a no_change row.
+            log_audit(db, 'SHOW_RESTORE', 'show', show_id, show_id=show_id,
+                      detail='already active', no_change=True)
+        else:
+            log_audit_save(db, 'SHOW_RESTORE', 'show', show_id, show_id=show_id,
+                           before=before, after=_show_audit_cols(db, show_id))
     db.commit(); db.close()
     syslog_logger.info(f"SHOW_RESTORE show_id={show_id} by={session.get('username')}")
     flash('Show restored to active.', 'success')
@@ -13940,10 +14280,12 @@ def toggle_show_test_mode(show_id):
     data = request.get_json(force=True) or {}
     is_test = 1 if data.get('is_test') else 0
     db = get_db()
+    before = _show_audit_cols(db, show_id, ('is_test',))
     db.execute('UPDATE shows SET is_test=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s',
                (is_test, show_id))
-    log_audit(db, 'SHOW_TEST_FLAG', 'show', show_id, show_id=show_id,
-              detail=f'is_test={is_test}')
+    if before is not None:
+        log_audit_save(db, 'SHOW_TEST_FLAG', 'show', show_id, show_id=show_id,
+                       before=before, after={'is_test': is_test}, detail=f'is_test={is_test}')
     db.commit(); db.close()
     syslog_logger.info(f"SHOW_TEST_FLAG show_id={show_id} is_test={is_test} "
                        f"by={session.get('username')}")
@@ -13960,6 +14302,7 @@ def toggle_show_cancelled(show_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     val = 1 if _json_obj().get('is_cancelled') else 0
     db = get_db()
+    before = _show_audit_cols(db, show_id, ('is_cancelled',))
     row = db.execute("UPDATE shows SET is_cancelled=%s, updated_at=CURRENT_TIMESTAMP "
                      "WHERE id=%s AND status='archived' RETURNING id",
                      (val, show_id)).fetchone()
@@ -13971,8 +14314,8 @@ def toggle_show_cancelled(show_id):
         return jsonify({'success': False,
                         'error': 'Only an archived show can be marked cancelled. '
                                  'Archive it first.'}), 409
-    log_audit(db, 'SHOW_CANCELLED_FLAG', 'show', show_id, show_id=show_id,
-              detail=f'is_cancelled={val}')
+    log_audit_save(db, 'SHOW_CANCELLED_FLAG', 'show', show_id, show_id=show_id,
+                   before=before, after={'is_cancelled': val}, detail=f'is_cancelled={val}')
     db.commit(); db.close()
     syslog_logger.info(f"SHOW_CANCELLED_FLAG show_id={show_id} is_cancelled={val} "
                        f"by={session.get('username')}")
@@ -13992,10 +14335,12 @@ def toggle_show_mode(show_id):
     data = request.get_json(force=True) or {}
     mode = 'event' if data.get('show_mode') == 'event' else 'show'
     db = get_db()
+    before = _show_audit_cols(db, show_id, ('show_mode',))
     db.execute('UPDATE shows SET show_mode=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s',
                (mode, show_id))
-    log_audit(db, 'SHOW_MODE', 'show', show_id, show_id=show_id,
-              detail=f'show_mode={mode}')
+    if before is not None:
+        log_audit_save(db, 'SHOW_MODE', 'show', show_id, show_id=show_id,
+                       before=before, after={'show_mode': mode}, detail=f'show_mode={mode}')
     db.commit(); db.close()
     syslog_logger.info(f"SHOW_MODE show_id={show_id} show_mode={mode} "
                        f"by={session.get('username')}")
@@ -14466,12 +14811,26 @@ def clone_show(show_id):
             if copied['assets'] or copied['rentals']:
                 _reset_asset_approval(db, new_id, 'asset_added')
 
+        # 3.94.0: the ids of every row the clone created, so "Labor request
+        # #N" traces back to this clone; and a row on the SOURCE show too.
+        created_ids = {}
+        for tbl in ('show_performances', 'schedule_rows', 'labor_requests', 'show_assets',
+                    'show_external_rentals', 'show_labor_days'):
+            ids_ = [r['id'] for r in db.execute(
+                f'SELECT id FROM {tbl} WHERE show_id=%s ORDER BY id', (new_id,)).fetchall()]
+            if ids_:
+                created_ids[tbl] = ids_
         log_audit(db, 'SHOW_CLONE', 'show', new_id, show_id=new_id,
                   after={'name': name, 'source_show_id': show_id,
                          'start_date': start.isoformat() if start else None,
                          'offset_days': offset.days, 'copied': copied,
-                         'availability_override': 1 if short_lines else 0},
+                         'availability_override': 1 if short_lines else 0,
+                         'show': _snapshot_row(db, 'shows', new_id),
+                         'created_ids': created_ids},
                   detail=f"cloned from show {show_id} ('{src.get('name')}')")
+        log_audit(db, 'SHOW_CLONE', 'show', new_id, show_id=show_id,
+                  after={'new_show_id': new_id, 'name': name, 'copied': copied},
+                  detail=f"cloned to new show {new_id} ('{name}')")
         db.commit()
     except Exception as e:
         try: db.rollback()
@@ -14536,15 +14895,20 @@ def bulk_archive_shows():
     ).fetchall()
     archived = [r['id'] for r in rows]
     if archived:
-        db.execute(
+        _acols = ('status', 'archived_on', 'is_cancelled')
+        befores = {r['id']: {c: _audit_norm(r[c]) for c in _acols} for r in db.execute(
+            f"SELECT id, {', '.join(_acols)} FROM shows WHERE id = ANY(%s)", (archived,)).fetchall()}
+        afters = {r['id']: {c: _audit_norm(r[c]) for c in _acols} for r in db.execute(
             f"UPDATE shows s SET {_SHOW_ARCHIVE_SET_SQL}, "
             f"updated_at=CURRENT_TIMESTAMP "
-            f"WHERE s.id IN ({','.join('%s' for _ in archived)})",
+            f"WHERE s.id IN ({','.join('%s' for _ in archived)}) "
+            f"RETURNING s.id, s.status, s.archived_on, s.is_cancelled",
             (date.today().isoformat(),) + tuple(archived)
-        )
+        ).fetchall()}
         for r in rows:
-            log_audit(db, 'SHOW_ARCHIVE', 'show', r['id'], show_id=r['id'],
-                      detail=f'bulk: {r["name"]}')
+            log_audit_save(db, 'SHOW_ARCHIVE', 'show', r['id'], show_id=r['id'],
+                           before=befores.get(r['id']), after=afters.get(r['id']),
+                           detail=f'bulk: {r["name"]}')
     db.commit(); db.close()
     syslog_logger.info(f"SHOW_BULK_ARCHIVE count={len(archived)} "
                        f"by={session.get('username')}")
@@ -14572,8 +14936,7 @@ def bulk_delete_shows():
     ).fetchall()
     deleted_ids = [r['id'] for r in rows]
     for r in rows:
-        log_audit(db, 'SHOW_DELETE', 'show', r['id'], show_id=r['id'],
-                  detail=f'bulk: {r["name"]}')
+        _show_delete_audit(db, r['id'], f'bulk: {r["name"]}')
     # Same path as a single delete: _purge_show takes the chat / project
     # locks in order, drops stored AI output, export_log rows and the other
     # non-cascading children (notifications included); FKs cascade the rest.
@@ -14640,6 +15003,26 @@ def _purge_show(db, show_id):
     db.execute('DELETE FROM shows WHERE id=%s', (show_id,))
 
 
+def _show_delete_audit(db, show_id, detail):
+    """SHOW_DELETE audit row for a show about to be purged (3.94.0): the
+    show row + how many child rows go with it. Written BEFORE the delete so
+    show_name is stamped; show_id is kept (no FK), so the show's history
+    stays filterable. No row when the show doesn't exist."""
+    snap = _snapshot_row(db, 'shows', show_id)
+    if not snap:
+        return False
+    counts = {}
+    for tbl in _SHOW_PURGE_TABLES + _SHOW_MERGE_MOVE_TABLES:
+        if tbl in ('notifications', 'chat_threads'):
+            continue
+        n = db.execute(f'SELECT COUNT(*) AS c FROM {tbl} WHERE show_id=%s', (show_id,)).fetchone()['c']
+        if n:
+            counts[tbl] = n
+    snap['child_rows'] = counts
+    log_audit(db, 'SHOW_DELETE', 'show', show_id, show_id=show_id, before=snap, detail=detail)
+    return True
+
+
 def _show_child_counts(db, show_id):
     """Counts of the reassign-on-merge child rows for a show (merge preview)."""
     out = {}
@@ -14669,8 +15052,8 @@ def delete_show(show_id):
     db = get_db()
     show = db.execute('SELECT name FROM shows WHERE id=%s', (show_id,)).fetchone()
     show_name = show['name'] if show else str(show_id)
+    _show_delete_audit(db, show_id, show_name)   # before the purge; none if it didn't exist
     _purge_show(db, show_id)
-    log_audit(db, 'SHOW_DELETE', 'show', show_id, detail=show_name)
     db.commit(); db.close()
     syslog_logger.info(f"SHOW_DELETE show_id={show_id} by={session.get('username')}")
     flash('Show permanently deleted.', 'success')
@@ -14760,10 +15143,6 @@ def _confirm_tentative_show(db, show_id, override):
                        + ('' if can_override else ' Ask an asset manager to confirm it, or '
                           'change the gear first.')}, 409
     sd = _as_date(show['show_date'])
-    log_audit(db, 'SHOW_CREATE', 'show', show_id, show_id=show_id,
-              after={'name': show['name'], 'show_date': sd.isoformat() if sd else None,
-                     'venue': show['venue'] or ''},
-              detail='confirmed tentative show' + (' availability_override=1' if shortages else ''))
     if db.execute('SELECT 1 FROM show_assets WHERE show_id = %s LIMIT 1', (show_id,)).fetchone():
         _reset_asset_approval(db, show_id, 'show_confirmed')
     # Going live locks the show's cost estimate as quoted (3.92.0) — the
@@ -14773,6 +15152,15 @@ def _confirm_tentative_show(db, show_id, override):
     est = (estimates_module.lock(db, show_id, session.get('user_id'), reason='confirmed')
            if module_enabled('estimates')
            else {'locked': False, 'budget_id': None, 'budget_rev': None})
+    log_audit(db, 'SHOW_CREATE', 'show', show_id, show_id=show_id,
+              before={'is_tentative': 1, 'tentative_owner_id': show['tentative_owner_id'],
+                      'tentative_project_id': show['tentative_project_id']},
+              after={'name': show['name'], 'show_date': sd.isoformat() if sd else None,
+                     'venue': show['venue'] or '', 'is_tentative': 0,
+                     'tentative_owner_id': None, 'tentative_project_id': None,
+                     'estimate_locked': bool(est.get('locked')),
+                     'budget_seeded': bool(est.get('budget_id'))},
+              detail='confirmed tentative show' + (' availability_override=1' if shortages else ''))
     return True, {'success': True, 'show_id': show_id,
                   'override': bool(shortages), 'overridden': bool(override and can_override),
                   'estimate_locked': est['locked'], 'budget_seeded': bool(est['budget_id']),
@@ -14802,6 +15190,8 @@ def _confirm_postcheck(show_id, payload):
             # the confirm seeded from it goes.
             estimates_module.unlock_rollback(db, show_id, est)
         log_audit(db, 'SHOW_CONFIRM_ROLLBACK', 'show', show_id, show_id=show_id,
+                  before={'is_tentative': 0, 'tentative_owner_id': None, 'tentative_project_id': None},
+                  after={'is_tentative': 1, 'tentative_owner_id': owner, 'tentative_project_id': proj},
                   detail='gear became short while confirming; back to tentative')
         db.commit()
     finally:
@@ -14859,13 +15249,15 @@ def tentative_show_owner(show_id):
                        "AND COALESCE(is_document_viewer, 0) = 0", (uid,)).fetchone()
         if not u:
             return jsonify({'success': False, 'error': "That person can't own a show."}), 400
+        before = _show_audit_cols(db, show_id, ('tentative_owner_id',))
         row = db.execute('UPDATE shows SET tentative_owner_id = %s, updated_at = CURRENT_TIMESTAMP '
                          'WHERE id = %s AND COALESCE(is_tentative, 0) = 1 RETURNING id',
                          (uid, show_id)).fetchone()
         if not row:
             return jsonify({'success': False, 'error': 'Not a tentative show.'}), 404
-        log_audit(db, 'SHOW_TENTATIVE_OWNER', 'show', show_id, show_id=show_id,
-                  detail=f'owner_user_id={uid}')
+        log_audit_save(db, 'SHOW_TENTATIVE_OWNER', 'show', show_id, show_id=show_id,
+                       before=before, after={'tentative_owner_id': uid},
+                       detail=f'owner_user_id={uid} ({u["name"]})')
         db.commit()
     finally:
         db.close()
@@ -14984,6 +15376,7 @@ def merge_shows(keeper_id):
             'SELECT field_key, field_value FROM advance_data WHERE show_id=%s',
             (keeper_id,)).fetchall()}
         filled = 0
+        filled_adv = {}      # key → value the keeper took from the duplicate (audit)
         for r in db.execute(
             "SELECT field_key, field_value FROM advance_data "
             "WHERE show_id=%s AND COALESCE(field_value,'')<>''", (source_id,)).fetchall():
@@ -14992,6 +15385,8 @@ def merge_shows(keeper_id):
                     'INSERT INTO advance_data (show_id, field_key, field_value) '
                     'VALUES (%s, %s, %s) ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value', (keeper_id, r['field_key'], r['field_value']))
                 filled += 1
+                filled_adv[r['field_key']] = r['field_value']
+        k_meta_before = _show_kv(db, 'schedule_meta', keeper_id)
         # 3b. Schedule header values + filled PDF forms (3.87.1): the
         #     duplicate's would otherwise be deleted with it. Fill blanks only
         #     (the keeper's own values win); dark-day flags are per date and
@@ -15013,12 +15408,23 @@ def merge_shows(keeper_id):
         estimates_module.on_show_merge(db, keeper_id, source_id)
         # 4. Advance fill-blanks — scalar columns on the shows row.
         sets, params = [], []
+        filled_cols = {}
         for key, _label in _ADVANCE_SCALAR_FIELDS:
             if not str(keeper.get(key) or '').strip() and str(source.get(key) or '').strip():
                 sets.append(f'{key}=%s'); params.append(source.get(key))
+                filled_cols[key] = _audit_norm(source.get(key))
         if sets:
             params.append(keeper_id)
             db.execute(f"UPDATE shows SET {', '.join(sets)} WHERE id=%s", params)
+        filled_meta = audit_diff(k_meta_before, _show_kv(db, 'schedule_meta', keeper_id))[1]
+        # 3.94.0: what the keeper took over — logged on BOTH shows, the
+        # duplicate's row written before it is deleted (stamps its name).
+        merge_after = {'moved_rows': {t: n for t, n in moved.items() if n},
+                       'advance_filled': filled_adv, 'schedule_meta_filled': filled_meta,
+                       'show_columns_filled': filled_cols}
+        log_audit(db, 'SHOW_MERGE', 'show', source_id, show_id=source_id,
+                  before=_snapshot_row(db, 'shows', source_id), after=merge_after,
+                  detail=f"merged into show {keeper_id} ('{keeper.get('name')}') and deleted")
         # 5. Delete the now-emptied duplicate.
         # Shows that followed the duplicate's schedule follow the keeper now
         # (unless the keeper itself follows someone: no chains — detach).
@@ -15047,6 +15453,7 @@ def merge_shows(keeper_id):
         _sync_piano_schedule_rows(db, keeper_id)
         _sync_schedule_followers(db, keeper_id)
         log_audit(db, 'SHOW_MERGE', 'show', keeper_id, show_id=keeper_id,
+                  after=merge_after,
                   detail=f"absorbed show {source_id} ('{source.get('name')}'); "
                          f"labor={moved.get('labor_requests')}, files={moved.get('show_attachments')}, "
                          f"advance_filled={filled}")
@@ -15086,8 +15493,16 @@ def move_attachment(show_id, aid):
         return jsonify({'success': False, 'error': 'File or target show not found.'}), 404
     db.execute('UPDATE show_attachments SET show_id=%s WHERE id=%s AND show_id=%s',
                (target_id, aid, show_id))
+    # Logged on BOTH shows (3.94.0), with the file's metadata.
+    meta = _attachment_audit_meta(db, aid) or {}
+    src = db.execute('SELECT name FROM shows WHERE id=%s', (show_id,)).fetchone()
+    fname = meta.get('filename') or ''
     log_audit(db, 'ATTACHMENT_MOVE', 'show_attachment', aid, show_id=show_id,
-              detail=f"moved to show {target_id} ('{target['name']}')")
+              before={'show_id': show_id}, after=dict(meta, show_id=target_id),
+              detail=f"{fname} moved to show {target_id} ('{target['name']}')")
+    log_audit(db, 'ATTACHMENT_MOVE', 'show_attachment', aid, show_id=target_id,
+              before={'show_id': show_id}, after=dict(meta, show_id=target_id),
+              detail=f"{fname} moved here from show {show_id} ('{src['name'] if src else ''}')")
     db.commit(); db.close()
     syslog_logger.info(f"ATTACHMENT_MOVE aid={aid} from={show_id} to={target_id} "
                        f"by={session.get('username')}")
@@ -18270,7 +18685,8 @@ def pdf_form_save(show_id, field_key):
     # Snapshot template field config on first save so later template edits
     # don't break this submission.
     existing = db.execute(
-        'SELECT id, template_fields_snapshot FROM pdf_submissions WHERE show_id=%s AND field_key=%s',
+        'SELECT id, template_fields_snapshot, values_json FROM pdf_submissions '
+        'WHERE show_id=%s AND field_key=%s',
         (show_id, field_key)
     ).fetchone()
     if existing and existing['template_fields_snapshot']:
@@ -18282,7 +18698,14 @@ def pdf_form_save(show_id, field_key):
         snapshot = tmpl['fields_json'] if tmpl else '[]'
 
     values_json = json.dumps(values)
+    try:
+        old_values = json.loads(existing['values_json']) if existing and existing['values_json'] else {}
+        if not isinstance(old_values, dict):
+            old_values = {}
+    except (TypeError, ValueError):
+        old_values = {}
     if existing:
+        sub_id = existing['id']
         db.execute(
             """UPDATE pdf_submissions
                   SET values_json=%s, last_saved_by=%s, last_saved_at=CURRENT_TIMESTAMP,
@@ -18291,14 +18714,18 @@ def pdf_form_save(show_id, field_key):
             (values_json, session.get('user_id'), snapshot, existing['id'])
         )
     else:
-        db.execute(
+        sub_id = db.execute(
             """INSERT INTO pdf_submissions
                  (show_id, field_key, template_id, template_fields_snapshot,
                   values_json, status, last_saved_by, last_saved_at)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,CURRENT_TIMESTAMP)""",
+               VALUES (%s,%s,%s,%s,%s,%s,%s,CURRENT_TIMESTAMP) RETURNING id""",
             (show_id, field_key, template_id, snapshot, values_json,
              'draft', session.get('user_id'))
-        )
+        ).fetchone()['id']
+    # 3.94.0: which PDF-form boxes changed, old → new (no_change when none).
+    log_audit_save(db, 'PDF_FORM_SAVE', 'pdf_submission', sub_id, show_id=show_id,
+                   before=old_values, after=values,
+                   detail=f'{field_key}' + ('' if existing else ' (first save)'))
     # Mirror a marker into advance_data so anything that reads advance values
     # (search, history snapshots) can see the form was touched. We don't
     # store the full values there — just a non-empty string so existing
@@ -40886,8 +41313,7 @@ def _pm_create_show(db, name, show_date, venue, show_mode, user_id, tentative=Fa
             VALUES (%s, %s, %s, 0)
         """, (show_id, show_date, show_time))
 
-    log_audit(db, 'SHOW_CREATE_TENTATIVE' if tentative else 'SHOW_CREATE', 'show', show_id,
-              show_id=show_id, after={'name': name, 'show_date': show_date, 'venue': venue})
+    _new_show_audit(db, show_id, tentative)
     return show_id
 
 
