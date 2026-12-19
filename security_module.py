@@ -318,6 +318,11 @@ def _names_save_view(show_id):
                             show_id=show_id,
                             before={'names': before}, after={'names': names},
                             detail=f'{len(before)} → {len(names)} names')
+        else:
+            # Saved with no changes (3.94.0): still on record, flagged.
+            _d['log_audit'](db, 'SECURITY_SIGNIN_SAVE', 'security_signin', show_id,
+                            show_id=show_id, detail=f'{len(names)} names, no changes',
+                            no_change=True)
         db.commit()
     except Exception:
         try:
