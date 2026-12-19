@@ -49,6 +49,9 @@ and don't write "portable" SQLite/PG code or `if backend == …` branches.
   gateway OTP API fails closed via `_gateway_db()`. `get_app_setting()`
   returns the caller's default on an outage (logged), so a job can never act
   on stale settings; it only sees defaults and then fails at `get_db()`.
+  Inside a GET/HEAD request (only) values are memoized in `g` (3.94.0,
+  `_app_setting_memo`; module flags load in one query); `_put_app_setting`
+  clears it. Never memoize outside a request or on a failed read.
   History: the old silent SQLite fallback made the scheduled-email job read
   `advance_email_enabled='0'` from the bootstrap and send nothing. That class
   of bug is now impossible. Keep it that way: **never catch
@@ -1045,6 +1048,65 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   (`_undo_blocking_refs`, catalog-driven; only `_UNDO_INCIDENTAL_REFS` are
   ignored). `_snapshot_row()` omits BYTEA columns; restores write only real
   non-BYTEA columns. Syslog: AUDIT_UNDO / AUDIT_UNDO_REFUSED / AUDIT_UNDO_FAILED.
+
+## Audit capture: every change old → new, no-change saves too (3.94.0) — keep it
+The owner's need: "people say they did something and we need to look back to
+see what was actually updated or info entered." Every write path records it.
+- **Writers:** `log_audit` (never raises; works OUTSIDE a request — then user
+  'system', no IP; `as_system=True` for automatic work a page load merely
+  triggered, e.g. auto-archive; stamps `show_name`; returns the new id or
+  None), `log_audit_save` (EDITS: stores ONLY the changed fields, old in
+  before_json / new in after_json — exactly what an update-kind Undo puts
+  back; nothing changed → a row flagged `no_change=1`, before/after NULL),
+  `audit_diff` (values normalized by `_audit_norm`: dates ISO, Decimal →
+  float; `_AUDIT_DIFF_IGNORE` = updated_at & co.), `audit_settings_save`
+  (Settings saves: `_settings_values` read BEFORE the writes, `defaults=` so
+  a never-stored key equal to its default is no change; secrets read
+  "(changed)").
+- **Conventions for a NEW write path:** edit → read the row before the
+  write (after the route's lock) and after it, `log_audit_save`; create →
+  `log_audit(after=_snapshot_row(new id))` with RETURNING id, one row per
+  created record (bulk adds too, plus any summary row); delete →
+  `before=_snapshot_row` taken first, and no row when nothing was deleted;
+  always `show_id` for show data; the audit call runs BEFORE the commit, in
+  the same transaction. A route whose own "nothing changed" branch returns
+  early still logs the no_change row. Keep automatic / per-poll / blur
+  paths from writing rows: the client sends only real changes (Labor
+  Scheduler Save All compares each row with `tr._schedBase`; notes boxes
+  skip an unchanged blur).
+- **Never in audit (before / after / detail):** chat bodies of private
+  threads, Projects text (the `_pm_crew_*` deps log labor columns + ids
+  only), AI prompts / output, guest comment text, file bytes, secrets.
+  `_audit_redact` hides values of keys matching `_AUDIT_SECRET_RE` (flags
+  like `must_change_password` are exempt via `_AUDIT_FLAG_PREFIX_RE`).
+- **Schema:** `audit_log.show_id` has NO FK (a deleted / merged-away show
+  keeps its history; never add one back), `show_name`, `no_change`;
+  indexes (entity_type, entity_id) and (show_id, timestamp). Kept forever.
+- **Syslog:** each row becomes ONE `AUDIT id= action= entity=type:id show=
+  user= uid= ip= change=create|edit|delete|event|none [fields=a,b]` line,
+  sent via `db.after_commit` (db_adapter; dropped on rollback / a failed
+  savepoint block) — field NAMES only, never values or detail text.
+  `syslog_audit` app_setting ('1' default), refreshed with the syslog_*
+  settings each minute into `_SYSLOG_AUDIT`.
+- **Audit Log page** (`audit_log_view`): field-level change table (raw JSON
+  behind a toggle), No changes badge + Saves filter, entity type + # filter
+  (labor lines link here from the `#123` that app.js `laborReqNo` draws on
+  the Labor tab, Post-Show grid and Labor Scheduler), search over detail /
+  user / show name bounded to `_AUDIT_Q_DAYS` (90) without a From date and
+  with no COUNT (limit+1 paging), deleted shows listed by their stored
+  name, user "System". Admins see an "Audit log" button on the show page.
+- **Undo preview:** `_undo_plan` is shared by `GET /admin/audit/<id>/undo/
+  preview` (dry run, always rolled back) and the POST, which requires
+  `expected` = `_undo_token(plan)` (409 + fresh preview on drift). A
+  read-only session is refused for show-data / overhead tables
+  (`_UNDO_SHOW_DATA_TABLES`). Labor kinds: LABOR_REQUEST_EDIT / DELETE,
+  LABOR_SCHEDULED, POST_SHOW_LABOR_EDIT / DELETE, OVERHEAD_REQUEST_EDIT /
+  DELETE — a settlement line pulled again is never re-created twice, a
+  re-created labor request is re-linked to its settlement lines
+  (`settlement_lines` in the delete snapshot), a removed project-crew group
+  refuses. ACTION_UNDONE goes through `log_audit`. Refusals name things in
+  words (`_undo_ref_text`), never table names; errors via
+  `_client_error_text`.
 
 ## Per-page performance stats (admin Settings → Performance)
 - `db_adapter.query_timer_hook` stopwatches every `execute()`/`executemany()`;
@@ -2508,8 +2570,8 @@ in full. Module key `projects`, default OFF.
   `labor_cue_keys` is POSITIONAL (load-in, show call, load-out).
 - Config save stores only knobs that differ from the effective default
   (`_readiness_knobs` → defaults; labor_grace_days follows
-  `no_labor_alert_days_1` until set) and writes no audit / syslog when
-  nothing changed.
+  `no_labor_alert_days_1` until set); a save that changed nothing writes
+  a no_change audit row (3.94.0) and no READINESS_CONFIG syslog line.
 - No opt-out checkbox (the owner's requirement): labor is N/A only when the
   advance answers 'No' to every labor cue question, or before
   `labor_grace_days` out; gear N/A only with no gear lines. Knobs live in
