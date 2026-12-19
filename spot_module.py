@@ -890,12 +890,15 @@ def _settings_save_view():
         updates['spot_detect_min_step'] = f'{v:g}'
     db = _d['get_db']()
     try:
+        before = _d['settings_values'](db, list(updates))
         for k, v in updates.items():
             db.execute('INSERT INTO app_settings (key, value) VALUES (%s, %s) '
                        'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', (k, v))
         changed = ','.join(sorted(updates))
-        _d['log_audit'](db, 'SETTINGS_CHANGE', 'settings', None,
-                        detail=f'spot: {changed}')
+        # Old → new per key; the API key only as "(changed)", never a value.
+        _d['audit_settings_save'](db, before, entity_type='settings',
+                                  detail=f'spot: {changed}',
+                                  secret_keys=('spot_api_key',))
         db.commit()
     finally:
         db.close()
@@ -993,6 +996,11 @@ def _mapping_save_view():
         ref = None
     db = _d['get_db']()
     try:
+        _was = [r for r in db.execute(
+            'SELECT venue_name, monitor_id, is_detect_ref FROM spot_venue_monitors '
+            'ORDER BY monitor_id').fetchall() if _vkey(r['venue_name']) == _vkey(venue)]
+        before = {'monitors': [r['monitor_id'] for r in _was],
+                  'ref': next((r['monitor_id'] for r in _was if r['is_detect_ref']), None)}
         # Remove every spelling of this venue (case/space-insensitive), then insert.
         for r in db.execute('SELECT DISTINCT venue_name FROM spot_venue_monitors').fetchall():
             if _vkey(r['venue_name']) == _vkey(venue):
@@ -1003,8 +1011,9 @@ def _mapping_save_view():
                           (venue_name, monitor_id, monitor_name, unit, is_detect_ref)
                           VALUES (%s, %s, %s, %s, %s)""",
                        (venue, mid, name, unit, 1 if mid == ref else 0))
-        _d['log_audit'](db, 'SETTINGS_CHANGE', 'settings', None,
-                        detail=f'spot mapping: {venue} → {sorted(seen)} ref={ref}')
+        _d['log_audit_save'](db, 'SETTINGS_CHANGE', 'settings', None,
+                             before=before, after={'monitors': sorted(seen), 'ref': ref},
+                             detail=f'spot mapping: {venue} → {sorted(seen)} ref={ref}')
         db.commit()
     finally:
         db.close()
@@ -1072,6 +1081,7 @@ def _admin_pull_view():
 def register(app, **deps):
     """Wire the module in. deps: get_db, get_current_user, login_required,
     admin_required, can_access_show, module_enabled, am_i_leader, log_audit,
+    log_audit_save, settings_values, audit_settings_save,
     syslog_logger, db_adapter, parse_time, get_distinct_venues,
     store_show_attachment, archive_show_attachment, test_mode."""
     _d.update(deps, app=app)

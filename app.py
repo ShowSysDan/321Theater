@@ -6228,6 +6228,7 @@ def account_notify_prefs():
             if not isinstance(data, dict):
                 data = {}
             given = [(k, 1 if data[k] else 0) for k in keys if k in data]
+            _np_before = _notify_prefs(db, [uid])[uid]
             if given:
                 # Column names come from _NOTIFY_PREF_KEYS, never the request.
                 cols = [k for k, _v in given]
@@ -6238,7 +6239,11 @@ def account_notify_prefs():
                           {', '.join(f'{c} = EXCLUDED.{c}' for c in cols)},
                           updated_at = CURRENT_TIMESTAMP""",
                     [uid] + [v for _k, v in given])
-                db.commit()
+            log_audit_save(db, 'NOTIFY_PREFS', 'user', uid,
+                           before={k: _np_before[k] for k, _v in given},
+                           after={k: bool(v) for k, v in given},
+                           detail='Email notification switches')
+            db.commit()
         prefs = {k: v for k, v in _notify_prefs(db, [uid])[uid].items() if k in keys}
         me = db.execute('SELECT email FROM users WHERE id=%s', (uid,)).fetchone()
     finally:
@@ -6561,9 +6566,16 @@ def _sync_contact_for_user(db, user_id, *, display_name=None, email=None,
     name_val = (display_name or '').strip()
     email_val = (email or '').strip()
 
-    def _push(cid):
+    def _cstate(cid):
+        r = db.execute('SELECT name, email, user_id FROM contacts WHERE id=%s',
+                       (cid,)).fetchone()
+        return dict(r) if r else {}
+
+    def _push(cid, before=None):
         # Update name + email (but only if user has them). Keep existing
         # department / recipient flags / phone untouched.
+        if before is None:
+            before = _cstate(cid)
         sets, params = [], []
         if name_val:
             sets.append('name=%s'); params.append(name_val)
@@ -6572,6 +6584,13 @@ def _sync_contact_for_user(db, user_id, *, display_name=None, email=None,
         if sets:
             db.execute(f"UPDATE contacts SET {', '.join(sets)} WHERE id=%s",
                        tuple(params + [cid]))
+        # A user edit / approval renames or relinks the contact: on record
+        # only when something really moved (a name change can change which
+        # shows read this person as their PM).
+        old, new = audit_diff(before, _cstate(cid))
+        if old or new:
+            log_audit(db, 'CONTACT_EDIT', 'contact', cid, before=old, after=new,
+                      detail=f'synced from user account #{user_id}')
 
     linked = db.execute(
         'SELECT id FROM contacts WHERE user_id=%s ORDER BY id LIMIT 1', (user_id,)
@@ -6595,9 +6614,10 @@ def _sync_contact_for_user(db, user_id, *, display_name=None, email=None,
         ).fetchone()
 
     if match:
+        _before = _cstate(match['id'])
         db.execute('UPDATE contacts SET user_id=%s WHERE id=%s', (user_id, match['id']))
         # Also push name/email through so the contact reflects the user.
-        _push(match['id'])
+        _push(match['id'], _before)
         return
 
     # Fresh insert. The partial unique index on contacts(user_id) WHERE
@@ -6609,14 +6629,17 @@ def _sync_contact_for_user(db, user_id, *, display_name=None, email=None,
     # earlier uncommitted writes (e.g. earlier users in the backfill loop).
     try:
         with db.savepoint():
-            db.execute(
+            new_cid = db.execute(
                 """INSERT INTO contacts (name, title, department, phone, email,
                                          report_recipient, advance_recipient,
                                          production_recipient, postnotes_recipient,
                                          system_recipient, venue_filter, user_id)
-                    VALUES (%s,%s,%s,%s,%s,0,0,0,0,0,NULL,%s)""",
+                    VALUES (%s,%s,%s,%s,%s,0,0,0,0,0,NULL,%s) RETURNING id""",
                 (name_val or 'Unnamed user', '', '', '', email_val, user_id)
-            )
+            ).fetchone()['id']
+        log_audit(db, 'CONTACT_ADD', 'contact', new_cid,
+                  after=_snapshot_row(db, 'contacts', new_cid),
+                  detail=f'created for user account #{user_id}')
     except DBIntegrityError:
         pass  # concurrent worker beat us to it — exactly the case the index exists for
     except Exception as e:
@@ -6776,6 +6799,38 @@ def log_audit_save(db, action, entity_type, entity_id=None, *, show_id=None,
     log_audit(db, action, entity_type, entity_id, show_id=show_id,
               before=old, after=new, detail=detail)
     return True
+
+
+def _settings_values(db, keys):
+    """{key: stored value or None} for the given app_settings keys — ONE
+    query. Read it BEFORE a settings save and pass it to audit_settings_save."""
+    keys = list(dict.fromkeys(keys))
+    out = {k: None for k in keys}
+    if keys:
+        for r in db.execute('SELECT key, value FROM app_settings WHERE key = ANY(%s)',
+                            (keys,)).fetchall():
+            out[r['key']] = r['value']
+    return out
+
+
+def audit_settings_save(db, before, *, detail=None, action='SETTINGS_CHANGE',
+                        entity_type='setting', entity_id=None, secret_keys=()):
+    """Audit a Settings save: `before` = _settings_values(db, keys) read
+    before the writes; the same keys are re-read now (same transaction) and
+    only the ones that changed are logged old → new — or a no_change row
+    when the save changed nothing. A secret (key in `secret_keys` or matching
+    the core's secret pattern) is never logged: it reads "(changed)" when it
+    changed, and nothing otherwise. Returns True when something changed."""
+    after = _settings_values(db, list(before))
+    b, a = dict(before), dict(after)
+    for k in list(b):
+        if k in secret_keys or _AUDIT_SECRET_RE.search(k.lower()):
+            if (b.get(k) or '') != (a.get(k) or ''):
+                b[k], a[k] = '(previous)', '(changed)'
+            else:
+                b[k] = a[k] = None
+    return log_audit_save(db, action, entity_type, entity_id, before=b, after=a,
+                          detail=detail)
 
 
 # ─── Audit Undo Infrastructure ────────────────────────────────────────────────
@@ -8062,6 +8117,8 @@ def force_change_password():
         db.execute('UPDATE users SET password_hash=%s, must_change_password=0 WHERE id=%s',
                    (generate_password_hash(new_pw), session['user_id']))
         _end_other_sessions(db, session['user_id'])
+        log_audit(db, 'USER_PASSWORD_CHANGE', 'user', session['user_id'],
+                  detail='changed own password (required at sign-in)')
         db.commit()
         db.close()
         session.pop('must_change_password', None)
@@ -13752,10 +13809,11 @@ def _save_days_setting(key, max_days):
         return None, (jsonify({'success': False,
                                'error': f'Days must be between 0 and {max_days}.'}), 400)
     db = get_db()
+    before = _settings_values(db, [key])
     db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) '
                'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
                (key, str(days)))
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail=f'{key}={days}')
+    audit_settings_save(db, before, detail=f'{key}={days}')
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE detail={key}={days} by={session.get('username')}")
     return days, None
@@ -13806,10 +13864,11 @@ def save_stale_tentative_settings():
         email = '1' if data.get('email') in (True, 1, '1', 'true') else '0'
     else:
         email = '1' if get_app_setting('stale_tentative_email', '0') == '1' else '0'
+    before = _settings_values(db, ['stale_tentative_days', 'stale_tentative_email'])
     _put_app_setting(db, 'stale_tentative_days', str(days))
     _put_app_setting(db, 'stale_tentative_email', email)
     detail = f'stale_tentative_days={days} stale_tentative_email={email}'
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail=detail)
+    audit_settings_save(db, before, detail=detail)
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE detail={detail} by={session.get('username')}")
     return jsonify({'success': True, 'days': days, 'email': email == '1'})
@@ -15161,6 +15220,8 @@ def s3_settings_save():
         return jsonify({'success': False,
                         'error': 'GUI mode needs at least one endpoint URL.'}), 400
     db = get_db()
+    before = _settings_values(db, ['s3_config_source', 's3_endpoints', 's3_access_key',
+                                   's3_secret_key', 's3_bucket'])
     def _set(key, value):
         _put_app_setting(db, key, value)
     _set('s3_config_source', source)
@@ -15169,8 +15230,8 @@ def s3_settings_save():
     if secret_key:   # write-only: blank keeps the stored secret
         _set('s3_secret_key', secret_key)
     _set('s3_bucket', bucket)
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None,
-              detail=f's3_settings source={source} endpoints={len(cleaned)} bucket={bucket}')
+    audit_settings_save(db, before,
+                        detail=f's3_settings source={source} endpoints={len(cleaned)} bucket={bucket}')
     db.commit(); db.close()
     s3_storage.clear_settings_cache()
     syslog_logger.info(
@@ -16296,6 +16357,9 @@ def edit_contact(cid):
     data = _json_obj()
     db = get_db()
     before = _snapshot_row(db, 'contacts', cid)
+    if not before:
+        db.close()
+        return jsonify({'success': False, 'error': 'Contact not found.'}), 404
     # venue_filter is only updated when the key is present in the payload;
     # otherwise we preserve the existing value (no accidental clears).
     sets = ["name=%s", "title=%s", "department=%s", "phone=%s", "email=%s",
@@ -16320,8 +16384,8 @@ def edit_contact(cid):
     params.append(cid)
     db.execute(f"UPDATE contacts SET {', '.join(sets)} WHERE id=%s", params)
     after = _snapshot_row(db, 'contacts', cid)
-    log_audit(db, 'CONTACT_EDIT', 'contact', cid, detail=params[0],
-              before=before, after=after)
+    log_audit_save(db, 'CONTACT_EDIT', 'contact', cid, detail=params[0],
+                   before=before, after=after)
     db.commit(); db.close()
     syslog_logger.info(f"CONTACT_EDIT id={cid} name={params[0]!r} by={session.get('username')}")
     return jsonify({'success': True})
@@ -16339,7 +16403,10 @@ def delete_contact(cid):
             'error': 'This contact is linked to a user account. '
                      'Delete the user (or unlink the user) first.'
         }), 400
-    name = before['name'] if before else str(cid)
+    if not before:      # already gone: no fake delete on record
+        db.close()
+        return jsonify({'success': True})
+    name = before['name']
     log_audit(db, 'CONTACT_DELETE', 'contact', cid, detail=name, before=before)
     db.execute('DELETE FROM contacts WHERE id=%s', (cid,))
     db.commit(); db.close()
@@ -16371,6 +16438,29 @@ def _validate_password(pw):
     return None
 
 
+# The user-account columns an audit row records (3.94.0): who the account
+# is and what it may do — never the password hash, sessions or login trail.
+_USER_AUDIT_COLS = ('username', 'display_name', 'email', 'role', 'is_readonly',
+                    'is_scheduler', 'is_asset_manager', 'is_piano_manager',
+                    'is_document_viewer', 'viewer_venues', 'viewer_doc_types',
+                    'viewer_labor_overview', 'viewer_show_calendar',
+                    'is_app_user', 'is_app_admin', 'is_locked',
+                    'must_change_password', 'pending_approval', 'email_confirmed')
+
+
+def _user_audit_row(db, uid):
+    """The audited columns of one user (dict), or None. must_change_password
+    is reported as password_change_required: the audit core hides any key
+    ending in "_password" as a secret, and this is only a flag."""
+    row = db.execute(f"SELECT {', '.join(_USER_AUDIT_COLS)} FROM users WHERE id=%s",
+                     (uid,)).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    d['password_change_required'] = d.pop('must_change_password')
+    return d
+
+
 @app.route('/settings/users/add', methods=['POST'])
 @admin_required
 def add_user():
@@ -16393,7 +16483,8 @@ def add_user():
                       VALUES (%s, %s, %s, %s, %s, %s, 'auto') RETURNING id""",
                    (username, generate_password_hash(password), display, role, email, is_readonly))
         new_uid = cur.fetchone()['id']
-        log_audit(db, 'USER_CREATE', 'user', new_uid, detail=f'{username} role={role}')
+        log_audit(db, 'USER_CREATE', 'user', new_uid, detail=f'{username} role={role}',
+                  after=_user_audit_row(db, new_uid))
         # Auto-create / link a contact row so the new user shows up in
         # contact pickers without manual data entry.
         _sync_contact_for_user(db, new_uid, display_name=display, email=email)
@@ -16462,10 +16553,7 @@ def edit_user(uid):
                         'error': "You can't make your own account a document viewer — "
                                  "you'd be locked out of admin."}), 400
     db = get_db()
-    row = db.execute(
-        'SELECT username, role, is_readonly, is_scheduler, is_asset_manager, '
-        '       is_piano_manager, is_document_viewer FROM users WHERE id=%s', (uid,)
-    ).fetchone()
+    row = _user_audit_row(db, uid)
     if not row:
         db.close()
         return jsonify({'success': False, 'error': 'User not found'}), 404
@@ -16503,7 +16591,8 @@ def edit_user(uid):
                 db.execute('DELETE FROM app_sessions WHERE user_id=%s', (uid,))
             except Exception:
                 pass  # Table missing or DB-sessions disabled — fall through
-    log_audit(db, 'USER_EDIT', 'user', uid,
+    log_audit_save(db, 'USER_EDIT', 'user', uid,
+              before=row, after=_user_audit_row(db, uid),
               detail=(f'role={role} readonly={is_readonly} scheduler={is_scheduler} '
                       f'asset_mgr={is_asset_manager} piano_mgr={is_piano_manager} '
                       f'doc_viewer={is_document_viewer} '
@@ -16532,8 +16621,24 @@ def delete_user(uid):
     if uid == session['user_id']:
         return jsonify({'success': False, 'error': "You can't delete your own account."})
     db = get_db()
-    row = db.execute('SELECT username FROM users WHERE id=%s', (uid,)).fetchone()
-    log_audit(db, 'USER_DELETE', 'user', uid, detail=row['username'] if row else str(uid))
+    row = _user_audit_row(db, uid)
+    if not row:     # already gone: nothing to delete, no fake audit row
+        db.close()
+        return jsonify({'success': True})
+    # What the delete unlinks (kept rows, author reference dropped) — ids
+    # only, so the record says which shows / drafts lost this person.
+    _unlinked = {
+        'shows_created_by': [r['id'] for r in db.execute(
+            'SELECT id FROM shows WHERE created_by=%s ORDER BY id', (uid,)).fetchall()],
+        'tentative_drafts_owned': [r['id'] for r in db.execute(
+            'SELECT id FROM shows WHERE tentative_owner_id=%s ORDER BY id', (uid,)).fetchall()],
+        'contact_ids': [r['id'] for r in db.execute(
+            'SELECT id FROM contacts WHERE user_id=%s ORDER BY id', (uid,)).fetchall()],
+        'show_comments': db.execute('SELECT COUNT(*) AS n FROM show_comments WHERE user_id=%s',
+                                    (uid,)).fetchone()['n'],
+    }
+    log_audit(db, 'USER_DELETE', 'user', uid, detail=row['username'],
+              before=row, after={'unlinked': _unlinked})
     # Most tables that reference users(id) are declared ON DELETE SET NULL /
     # CASCADE, so they clear themselves. A few audit/history columns
     # (shows.created_by, shows.last_saved_by, export_log.exported_by) were
@@ -16592,8 +16697,9 @@ def toggle_user_lock(uid):
             db.execute('DELETE FROM app_sessions WHERE user_id=%s', (uid,))
         except Exception:
             pass  # Table missing or DB-sessions disabled — refresh still catches it
-    log_audit(db, 'USER_LOCK' if new_locked else 'USER_UNLOCK', 'user', uid,
-              detail=f"{row['username']} by={session.get('username')}")
+    log_audit_save(db, 'USER_LOCK' if new_locked else 'USER_UNLOCK', 'user', uid,
+                   before={'is_locked': row['is_locked'] or 0}, after={'is_locked': new_locked},
+                   detail=f"{row['username']} by={session.get('username')}")
     db.commit(); db.close()
     syslog_logger.info(
         f"{'USER_LOCK' if new_locked else 'USER_UNLOCK'} user_id={uid} "
@@ -16649,8 +16755,11 @@ def toggle_force_password_change(uid):
     else:
         new_val = 0 if row.get('must_change_password') else 1
     db.execute('UPDATE users SET must_change_password=%s WHERE id=%s', (new_val, uid))
-    log_audit(db, 'USER_FORCE_PW_CHANGE' if new_val else 'USER_FORCE_PW_CHANGE_CLEARED',
-              'user', uid, detail=f"{row['username']} by={session.get('username')}")
+    log_audit_save(db, 'USER_FORCE_PW_CHANGE' if new_val else 'USER_FORCE_PW_CHANGE_CLEARED',
+                   'user', uid,
+                   before={'password_change_required': row.get('must_change_password') or 0},
+                   after={'password_change_required': new_val},
+                   detail=f"{row['username']} by={session.get('username')}")
     db.commit(); db.close()
     syslog_logger.info(
         f"{'USER_FORCE_PW_CHANGE' if new_val else 'USER_FORCE_PW_CHANGE_CLEARED'} "
@@ -16718,6 +16827,9 @@ def change_own_password():
     db.execute('UPDATE users SET password_hash=%s, must_change_password=0 WHERE id=%s',
                (generate_password_hash(new_pw), session['user_id']))
     _end_other_sessions(db, session['user_id'])
+    # The event only — never a password or hash.
+    log_audit(db, 'USER_PASSWORD_CHANGE', 'user', session['user_id'],
+              detail='changed own password')
     db.commit(); db.close()
     session.pop('must_change_password', None)
     syslog_logger.info(f"PASSWORD_CHANGE user_id={session['user_id']} by={session.get('username')} (self)")
@@ -16906,7 +17018,7 @@ def edit_form_field(fid):
         + ', '.join(f'{c}=%s' for c in vals) + ' WHERE id=%s',
         (data.get('section_id'), data.get('label', '')) + tuple(vals.values()) + (fid,))
     after = _snapshot_row(db, 'form_fields', fid)
-    log_audit(db, 'FIELD_EDIT', 'form_field', fid, detail=data.get('label',''),
+    log_audit_save(db, 'FIELD_EDIT', 'form_field', fid, detail=data.get('label',''),
               before=before, after=after)
     db.commit(); db.close()
     syslog_logger.info(f"FIELD_EDIT id={fid} label={data.get('label','')!r} by={session.get('username')}")
@@ -17198,7 +17310,7 @@ def restore_form_field(fid):
                             'field — only one panel can show.'}), 409
         db.execute('UPDATE form_fields SET retired_at = NULL WHERE id=%s', (fid,))
         after = _snapshot_row(db, 'form_fields', fid)
-        log_audit(db, 'FIELD_RESTORE', 'form_field', fid,
+        log_audit_save(db, 'FIELD_RESTORE', 'form_field', fid,
                   detail=before.get('label') or before['field_key'], before=before, after=after)
         db.commit()
     finally:
@@ -17255,10 +17367,17 @@ def _reorder_rows(table, ids):
         return jsonify({'success': False, 'error': 'ids must be a list of ids.'}), 400
     db = get_db()
     try:
+        _ids = [int(x) for x in ids if x is not None]
+        _q = f'SELECT id, sort_order FROM {table} WHERE id = ANY(%s)'
+        _before = {str(r['id']): r['sort_order'] for r in db.execute(_q, (_ids,)).fetchall()}
         for i, x in enumerate(ids):
             if x is None:
                 continue
             db.execute(f'UPDATE {table} SET sort_order=%s WHERE id=%s', (i * 10, int(x)))
+        _after = {str(r['id']): r['sort_order'] for r in db.execute(_q, (_ids,)).fetchall()}
+        # Positions old → new of the rows that moved (id → sort_order).
+        log_audit_save(db, 'FORM_REORDER', table, None, before=_before, after=_after,
+                       detail=f'{table} order')
         db.commit()
     finally:
         db.close()
@@ -17463,12 +17582,22 @@ def save_pdf_template_fields(tid):
             'source_key': str(f.get('source_key') or '').strip() or None,
         })
     db = get_db()
+    _old = db.execute('SELECT fields_json FROM pdf_templates WHERE id=%s', (tid,)).fetchone()
+    try:
+        _old_fields = json.loads(_old['fields_json'] or '[]') if _old else None
+    except (TypeError, ValueError):
+        _old_fields = _old['fields_json'] if _old else None
     db.execute(
         'UPDATE pdf_templates SET fields_json=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s',
         (json.dumps(clean), tid)
     )
-    log_audit(db, 'PDF_TEMPLATE_FIELDS', 'pdf_template', tid,
-              detail=f'fields={len(clean)}')
+    # Positions / bindings by field name, old → new (only the ones that moved).
+    def _by_name(fl):
+        return ({str(f.get('name')): f for f in fl if isinstance(f, dict)}
+                if isinstance(fl, list) else {'(unreadable)': fl})
+    log_audit_save(db, 'PDF_TEMPLATE_FIELDS', 'pdf_template', tid,
+                   before=_by_name(_old_fields or []), after=_by_name(clean),
+                   detail=f'fields={len(clean)}')
     db.commit(); db.close()
     syslog_logger.info(
         f"PDF_TEMPLATE_FIELDS id={tid} count={len(clean)} "
@@ -17486,10 +17615,15 @@ def rename_pdf_template(tid):
     if not name:
         return jsonify({'success': False, 'error': 'Name required.'}), 400
     db = get_db()
+    _old = db.execute('SELECT name, description FROM pdf_templates WHERE id=%s',
+                      (tid,)).fetchone()
     db.execute(
         'UPDATE pdf_templates SET name=%s, description=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s',
         (name, description, tid)
     )
+    if _old:
+        log_audit_save(db, 'PDF_TEMPLATE_RENAME', 'pdf_template', tid, detail=name,
+                       before=dict(_old), after={'name': name, 'description': description})
     db.commit(); db.close()
     return jsonify({'success': True})
 
@@ -17990,6 +18124,9 @@ def edit_form_section(sid):
     data = _json_obj()
     db = get_db()
     before = _snapshot_row(db, 'form_sections', sid)
+    if not before:
+        db.close()
+        return jsonify({'success': False, 'error': 'Section not found.'}), 404
     asset_cat_raw = data.get('asset_category_id')
     asset_cat_id = int(asset_cat_raw) if str(asset_cat_raw or '').strip().isdigit() else None
     db.execute("""
@@ -18001,7 +18138,7 @@ def edit_form_section(sid):
           asset_cat_id,
           sid))
     after = _snapshot_row(db, 'form_sections', sid)
-    log_audit(db, 'SECTION_EDIT', 'form_section', sid, detail=data.get('label',''),
+    log_audit_save(db, 'SECTION_EDIT', 'form_section', sid, detail=data.get('label',''),
               before=before, after=after)
     db.commit(); db.close()
     syslog_logger.info(f"SECTION_EDIT id={sid} label={data.get('label','')!r} by={session.get('username')}")
@@ -18061,7 +18198,7 @@ def restore_form_section(sid):
                             'and the form already has one — remove one of them first.'}), 409
         db.execute('UPDATE form_sections SET retired_at = NULL WHERE id=%s', (sid,))
         after = _snapshot_row(db, 'form_sections', sid)
-        log_audit(db, 'SECTION_RESTORE', 'form_section', sid,
+        log_audit_save(db, 'SECTION_RESTORE', 'form_section', sid,
                   detail=before.get('label') or before.get('section_key'),
                   before=before, after=after)
         db.commit()
@@ -18213,8 +18350,8 @@ def pdf_designer_layout_save(pdf_type):
     db = get_db()
     new_value = json.dumps(cleaned)
     _put_app_setting(db, key, new_value)
-    log_audit_change(db, 'LAYOUT_EDIT', 'pdf_layout', None,
-                     detail=pdf_type, before=before_obj, after=cleaned)
+    log_audit_save(db, 'LAYOUT_EDIT', 'pdf_layout', None, detail=pdf_type,
+                   before={'layout': before_obj}, after={'layout': cleaned})
     db.commit(); db.close()
     return jsonify({'success': True, 'layout': cleaned})
 
@@ -18339,8 +18476,8 @@ def nav_editor_layout_save():
     before_obj = _app_setting_json(nav_layout.NAV_SETTING_KEY)
     db = get_db()
     _put_app_setting(db, nav_layout.NAV_SETTING_KEY, json.dumps(cleaned))
-    log_audit_change(db, 'LAYOUT_EDIT', 'nav_layout', None,
-                     detail='sidebar', before=before_obj, after=cleaned)
+    log_audit_save(db, 'LAYOUT_EDIT', 'nav_layout', None, detail='sidebar',
+                   before={'layout': before_obj}, after={'layout': cleaned})
     db.commit(); db.close()
     return jsonify({'success': True, 'layout': cleaned})
 
@@ -18393,7 +18530,10 @@ def add_sched_meta_field():
               data.get('width_hint', 'half'),
               1 if data.get('show_in_contacts') else 0))
         fid = cur.fetchone()['id']
+        log_audit(db, 'SCHED_FIELD_ADD', 'schedule_meta_field', fid, detail=label,
+                  after=_snapshot_row(db, 'schedule_meta_fields', fid))
         db.commit()
+        syslog_logger.info(f"SCHED_FIELD_ADD id={fid} key={field_key} by={session.get('username')}")
         return jsonify({'success': True, 'id': fid})
     except DBIntegrityError:
         return jsonify({'success': False, 'error': f'field_key "{field_key}" already exists '
@@ -18424,8 +18564,8 @@ def edit_sched_meta_field(fid):
           1 if data.get('show_in_contacts') else 0,
           fid))
     after = _snapshot_row(db, 'schedule_meta_fields', fid)
-    log_audit(db, 'SCHED_FIELD_EDIT', 'schedule_meta_field', fid,
-              detail=data.get('label', ''), before=before, after=after)
+    log_audit_save(db, 'SCHED_FIELD_EDIT', 'schedule_meta_field', fid,
+                   detail=data.get('label', ''), before=before, after=after)
     db.commit(); db.close()
     return jsonify({'success': True})
 
@@ -18467,8 +18607,9 @@ def restore_sched_meta_field(fid):
             return jsonify({'success': False, 'error': 'Field not found.'}), 404
         db.execute('UPDATE schedule_meta_fields SET retired_at = NULL WHERE id=%s', (fid,))
         after = _snapshot_row(db, 'schedule_meta_fields', fid)
-        log_audit(db, 'SCHED_FIELD_RESTORE', 'schedule_meta_field', fid,
-                  detail=before.get('label') or before['field_key'], before=before, after=after)
+        log_audit_save(db, 'SCHED_FIELD_RESTORE', 'schedule_meta_field', fid,
+                       detail=before.get('label') or before['field_key'], before=before,
+                       after=after)
         db.commit()
     finally:
         db.close()
@@ -18533,8 +18674,9 @@ def save_server_settings():
         return jsonify({'success': False, 'error': 'Invalid port number.'}), 400
 
     db = get_db()
+    before = _settings_values(db, ['app_port'])
     _put_app_setting(db, 'app_port', str(port_val))
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail=f'app_port={port_val}')
+    audit_settings_save(db, before, detail=f'app_port={port_val}')
     db.commit(); db.close()
     _last_port_change = now
     syslog_logger.info(f"SETTINGS_CHANGE key=app_port value={port_val} by={session.get('username')}")
@@ -18597,11 +18739,13 @@ def save_syslog_settings():
     if data.get('syslog_format') and data['syslog_format'] not in SYSLOG_FORMATS:
         return jsonify({'success': False, 'error': 'Invalid syslog message format.'}), 400
     db = get_db()
-    for key in ('syslog_host', 'syslog_port', 'syslog_facility', 'syslog_enabled',
-                'syslog_format'):
+    _sl_keys = ('syslog_host', 'syslog_port', 'syslog_facility', 'syslog_enabled',
+                'syslog_format')
+    before = _settings_values(db, [k for k in _sl_keys if k in data])
+    for key in _sl_keys:
         if key in data:
             _put_app_setting(db, key, str(data[key]))
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail='syslog')
+    audit_settings_save(db, before, detail='syslog')
     db.commit(); db.close()
     reload_syslog_handler()
     syslog_logger.info(f"SETTINGS_CHANGE key=syslog by={session.get('username')}")
@@ -19045,6 +19189,17 @@ def _insert_schedule_template_rows(db, tid, rows):
                     row.get('description',''), row.get('notes','')))
 
 
+def _schedule_template_state(db, tid):
+    """Audit form of a schedule template: name + its rows in order, or None."""
+    t = db.execute('SELECT name FROM schedule_templates WHERE id=%s', (tid,)).fetchone()
+    if not t:
+        return None
+    rows = db.execute('SELECT start_time, end_time, description, notes '
+                      'FROM schedule_template_rows WHERE template_id=%s '
+                      'ORDER BY sort_order, id', (tid,)).fetchall()
+    return {'name': t['name'], 'rows': [dict(r) for r in rows]}
+
+
 @app.route('/settings/schedule-templates/add', methods=['POST'])
 @content_admin_required
 def add_schedule_template():
@@ -19058,7 +19213,8 @@ def add_schedule_template():
                      (name, max_o + 10))
     tid = cur.fetchone()['id']
     _insert_schedule_template_rows(db, tid, data.get('rows', []))
-    log_audit(db, 'TEMPLATE_ADD', 'schedule_template', tid, detail=name)
+    log_audit(db, 'TEMPLATE_ADD', 'schedule_template', tid, detail=name,
+              after=_schedule_template_state(db, tid))
     db.commit(); db.close()
     syslog_logger.info(f"TEMPLATE_ADD id={tid} name={name!r} by={session.get('username')}")
     return jsonify({'success': True, 'id': tid})
@@ -19072,10 +19228,15 @@ def edit_schedule_template(tid):
     if not name:
         return jsonify({'success': False, 'error': 'Name required.'}), 400
     db = get_db()
+    before = _schedule_template_state(db, tid)
+    if before is None:
+        db.close()
+        return jsonify({'success': False, 'error': 'Template not found.'}), 404
     db.execute('UPDATE schedule_templates SET name=%s WHERE id=%s', (name, tid))
     db.execute('DELETE FROM schedule_template_rows WHERE template_id=%s', (tid,))
     _insert_schedule_template_rows(db, tid, data.get('rows', []))
-    log_audit(db, 'TEMPLATE_EDIT', 'schedule_template', tid, detail=name)
+    log_audit_save(db, 'TEMPLATE_EDIT', 'schedule_template', tid, detail=name,
+                   before=before, after=_schedule_template_state(db, tid))
     db.commit(); db.close()
     syslog_logger.info(f"TEMPLATE_EDIT id={tid} name={name!r} by={session.get('username')}")
     return jsonify({'success': True})
@@ -19085,9 +19246,12 @@ def edit_schedule_template(tid):
 @content_admin_required
 def delete_schedule_template(tid):
     db = get_db()
-    row = db.execute('SELECT name FROM schedule_templates WHERE id=%s', (tid,)).fetchone()
+    before = _schedule_template_state(db, tid)
+    if before is None:      # already gone: no fake delete on record
+        db.close()
+        return jsonify({'success': True})
     log_audit(db, 'TEMPLATE_DELETE', 'schedule_template', tid,
-              detail=row['name'] if row else str(tid))
+              detail=before['name'], before=before)
     db.execute('DELETE FROM schedule_templates WHERE id=%s', (tid,))
     db.commit(); db.close()
     syslog_logger.info(f"TEMPLATE_DELETE id={tid} by={session.get('username')}")
@@ -19304,10 +19468,11 @@ def apply_labor_preset(show_id, pid):
 def save_wifi_settings():
     data = _json_obj()
     db = get_db()
+    before = _settings_values(db, [k for k in ('wifi_network', 'wifi_password') if k in data])
     for key in ('wifi_network', 'wifi_password'):
         if key in data:
             _put_app_setting(db, key, data[key])
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail='wifi')
+    audit_settings_save(db, before, detail='wifi')
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE detail=wifi by={session.get('username')}")
     return jsonify({'success': True})
@@ -19322,9 +19487,9 @@ def save_paperwork_time_settings():
     data = _json_obj()
     enabled = '1' if data.get('paperwork_dual_time') else '0'
     db = get_db()
+    before = _settings_values(db, ['paperwork_dual_time'])
     _put_app_setting(db, 'paperwork_dual_time', enabled)
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None,
-              detail=f'paperwork_dual_time={enabled}')
+    audit_settings_save(db, before, detail=f'paperwork_dual_time={enabled}')
     db.commit(); db.close()
     syslog_logger.info(
         f"SETTINGS_CHANGE detail=paperwork_dual_time={enabled} by={session.get('username')}")
@@ -19494,20 +19659,35 @@ def _arts_group_reassign(db, old_name, new_name, note=None):
               [r['field_value'] for r in changed])).fetchall()
     out['advance_values'] = len(done)
     show_ids = sorted({r['show_id'] for r in done})
+    # Per-show record of what was rewritten (3.94.0): one audit row per show
+    # at the end, so each show's own history says its company name moved.
+    by_show = {}
+
+    def _bs(sid):
+        return by_show.setdefault(sid, {'advance': {}, 'schedule': {},
+                                        'show_column': None, 'priced_lines': []})
+    _adv_old = {(r['show_id'], r['field_key']): r['field_value'] for r in changed}
+    for r in done:
+        _bs(r['show_id'])['advance'][r['field_key']] = _adv_old.get(
+            (r['show_id'], r['field_key']))
 
     # 2. Schedule header fallback values of fields mirroring those keys.
     mirror_keys = _arts_group_mirror_keys(db, adv_keys)
     if mirror_keys:
         sm = [r for r in db.execute(
-            "SELECT id, field_value FROM schedule_meta WHERE field_key = ANY(%s) "
+            "SELECT id, show_id, field_key, field_value FROM schedule_meta WHERE field_key = ANY(%s) "
             "AND COALESCE(field_value, '') <> ''", (mirror_keys,)).fetchall()
             if _company_key(r['field_value']) == old_key and r['field_value'] != new_name]
         if sm:
+            _sm_old = {r['id']: r['field_value'] for r in sm}
             sm = db.execute(
                 'UPDATE schedule_meta m SET field_value=%s '
                 'FROM unnest(%s::int[], %s::text[]) AS t(id, old) '
-                'WHERE m.id = t.id AND m.field_value = t.old RETURNING m.id',
+                'WHERE m.id = t.id AND m.field_value = t.old '
+                'RETURNING m.id, m.show_id, m.field_key',
                 (new_name, [r['id'] for r in sm], [r['field_value'] for r in sm])).fetchall()
+            for r in sm:
+                _bs(r['show_id'])['schedule'][r['field_key']] = _sm_old.get(r['id'])
         out['schedule_values'] = len(sm)
 
     # 3. Legacy shows column.
@@ -19516,12 +19696,15 @@ def _arts_group_reassign(db, old_name, new_name, note=None):
     ).fetchall() if _company_key(r['performance_company']) == old_key
         and r['performance_company'] != new_name]
     if legacy:
+        _lg_old = {r['id']: r['performance_company'] for r in legacy}
         legacy = [r['id'] for r in db.execute(
             'UPDATE shows s SET performance_company=%s '
             'FROM unnest(%s::int[], %s::text[]) AS t(id, old) '
             'WHERE s.id = t.id AND s.performance_company = t.old RETURNING s.id',
             (new_name, [r['id'] for r in legacy],
              [r['performance_company'] for r in legacy])).fetchall()]
+        for sid in legacy:
+            _bs(sid)['show_column'] = _lg_old.get(sid)
     out['legacy_show_column'] = len(legacy)
 
     # 4. Field-alert state: keep pending / last-alerted values in the new
@@ -19609,11 +19792,14 @@ def _arts_group_reassign(db, old_name, new_name, note=None):
         'SELECT id, rate_company FROM show_assets WHERE rate_company IS NOT NULL').fetchall()
         if _company_key(r['rate_company']) == old_key and r['rate_company'] != new_name]
     if lines:
+        _ln_old = {r['id']: r['rate_company'] for r in lines}
         lines = db.execute(
             'UPDATE show_assets sa SET rate_company=%s '
             'FROM unnest(%s::int[], %s::text[]) AS t(id, old) '
-            'WHERE sa.id = t.id AND sa.rate_company = t.old RETURNING sa.id',
+            'WHERE sa.id = t.id AND sa.rate_company = t.old RETURNING sa.id, sa.show_id',
             (new_name, [r['id'] for r in lines], [r['rate_company'] for r in lines])).fetchall()
+        for r in lines:
+            _bs(r['show_id'])['priced_lines'].append((r['id'], _ln_old.get(r['id'])))
     out['priced_lines'] = len(lines)
 
     # History: one advance version per changed show, built from the DB.
@@ -19631,6 +19817,28 @@ def _arts_group_reassign(db, old_name, new_name, note=None):
              WHERE ad.show_id = t.sid AND ad.field_key = t.k AND ad.field_value = %s
         """, ([r['show_id'] for r in done], [r['field_key'] for r in done], new_name))
     out['shows'] = len(set(show_ids) | set(legacy))
+    # One ARTS_GROUP_REASSIGN row per affected show (show_id set, so the
+    # show's own audit view lists it): the fields rewritten, old → new.
+    out['by_show'] = []
+    for sid in sorted(by_show):
+        d = by_show[sid]
+        before, after = {}, {}
+        for k, v in d['advance'].items():
+            before[f'advance:{k}'], after[f'advance:{k}'] = v, new_name
+        for k, v in d['schedule'].items():
+            before[f'schedule:{k}'], after[f'schedule:{k}'] = v, new_name
+        if d['show_column'] is not None:
+            before['performance_company'], after['performance_company'] = d['show_column'], new_name
+        if d['priced_lines']:     # gear line id → the rate card it was priced from
+            before['rate_company'] = {str(i): v for i, v in sorted(d['priced_lines'])}
+            after['rate_company'] = {str(i): new_name for i, _v in sorted(d['priced_lines'])}
+        out['by_show'].append({'show_id': sid, 'fields': sorted(
+            [f'advance:{k}' for k in d['advance']] + [f'schedule:{k}' for k in d['schedule']]
+            + (['performance_company'] if d['show_column'] is not None else [])
+            + (['rate_company'] if d['priced_lines'] else []))})
+        log_audit(db, 'ARTS_GROUP_REASSIGN', 'show', sid, show_id=sid,
+                  before=before, after=after,
+                  detail=note or f'Arts group renamed to {new_name}')
     return out
 
 
@@ -19700,7 +19908,8 @@ def arts_groups_add():
             (name, max_order + 10, pc_name, pc_email, pc_phone, notes)
         )
         gid = cur.fetchone()['id']
-        log_audit(db, 'ARTS_GROUP_ADD', 'arts_group', gid, detail=name)
+        log_audit(db, 'ARTS_GROUP_ADD', 'arts_group', gid, detail=name,
+                  after=_snapshot_row(db, 'arts_groups', gid))
         db.commit()
         syslog_logger.info(f"ARTS_GROUP_ADD id={gid} name={name!r} by={session.get('username')}")
         return jsonify({'success': True, 'id': gid, 'name': name,
@@ -19778,8 +19987,11 @@ def arts_groups_edit(gid):
         if counts:
             summary = _arts_group_counts_text(counts)
             detail = f'{old_name} → {name}' + (f' (updated {summary})' if summary else '')
-        log_audit(db, 'ARTS_GROUP_EDIT', 'arts_group', gid, detail=detail,
-                  before=before, after=after)
+        if counts:     # which shows (and fields) the rename rewrote
+            after = dict(after or {}, affected_shows=counts.get('by_show', []),
+                         rate_cards_dropped=counts.get('rate_cards_dropped', []))
+        log_audit_save(db, 'ARTS_GROUP_EDIT', 'arts_group', gid, detail=detail,
+                       before=before, after=after)
         db.commit()
         syslog_logger.info(
             f"ARTS_GROUP_EDIT id={gid} name={name!r} by={session.get('username')}"
@@ -20008,7 +20220,8 @@ def arts_group_contact_add(gid):
              max_order + 10)
         )
         cid = cur.fetchone()['id']
-        log_audit(db, 'ARTS_GROUP_CONTACT_ADD', 'arts_group_contact', cid, detail=c_name)
+        log_audit(db, 'ARTS_GROUP_CONTACT_ADD', 'arts_group_contact', cid, detail=c_name,
+                  after=_snapshot_row(db, 'arts_group_contacts', cid))
         db.commit()
         syslog_logger.info(f"ARTS_GROUP_CONTACT_ADD id={cid} group={gid} name={c_name!r} by={session.get('username')}")
         return jsonify({'success': True, 'id': cid})
@@ -20024,6 +20237,8 @@ def arts_group_contact_edit(gid, cid):
     db = get_db()
     try:
         before = _snapshot_row(db, 'arts_group_contacts', cid)
+        if not before or before.get('arts_group_id') != gid:
+            return jsonify({'success': False, 'error': 'Contact not found.'}), 404
         db.execute(
             'UPDATE arts_group_contacts SET name=%s, email=%s, phone=%s WHERE id=%s AND arts_group_id=%s',
             (c_name,
@@ -20032,8 +20247,8 @@ def arts_group_contact_edit(gid, cid):
              cid, gid)
         )
         after = _snapshot_row(db, 'arts_group_contacts', cid)
-        log_audit(db, 'ARTS_GROUP_CONTACT_EDIT', 'arts_group_contact', cid, detail=c_name,
-                  before=before, after=after)
+        log_audit_save(db, 'ARTS_GROUP_CONTACT_EDIT', 'arts_group_contact', cid, detail=c_name,
+                       before=before, after=after)
         db.commit()
         syslog_logger.info(f"ARTS_GROUP_CONTACT_EDIT id={cid} group={gid} name={c_name!r} by={session.get('username')}")
         return jsonify({'success': True})
@@ -20047,6 +20262,8 @@ def arts_group_contact_delete(gid, cid):
     db = get_db()
     try:
         before = _snapshot_row(db, 'arts_group_contacts', cid)
+        if not before or before.get('arts_group_id') != gid:
+            return jsonify({'success': True})    # nothing to delete, nothing on record
         log_audit(db, 'ARTS_GROUP_CONTACT_DELETE', 'arts_group_contact', cid, before=before)
         db.execute('DELETE FROM arts_group_contacts WHERE id=%s AND arts_group_id=%s', (cid, gid))
         db.commit()
@@ -20075,7 +20292,12 @@ def arts_groups_delete(gid):
                                 'error': 'This group is still in use — move its uses to '
                                          'another group, or delete it anyway.'}), 409
         before = _snapshot_row(db, 'arts_groups', gid)
-        log_audit(db, 'ARTS_GROUP_DELETE', 'arts_group', gid, before=before)
+        _contacts = [dict(r) for r in db.execute(
+            'SELECT * FROM arts_group_contacts WHERE arts_group_id=%s ORDER BY id',
+            (gid,)).fetchall()]
+        log_audit(db, 'ARTS_GROUP_DELETE', 'arts_group', gid, before=before,
+                  after={'contacts_removed': _contacts,
+                         'deleted_while_in_use': data.get('anyway') is True})
         db.execute('DELETE FROM arts_groups WHERE id=%s', (gid,))
         db.commit()
         syslog_logger.info(f"ARTS_GROUP_DELETE id={gid} by={session.get('username')}")
@@ -20102,6 +20324,21 @@ def _logo_file_to_data_url(f):
     return f'data:{mime};base64,' + base64.b64encode(data).decode(), None
 
 
+def _logo_fingerprint(data_url):
+    """Audit-safe description of a data-URL logo: type, size and a short
+    SHA-256 — never the image itself. None when there is no logo."""
+    if not data_url:
+        return None
+    m = re.match(r'^data:([^;,]+)', data_url)
+    raw = data_url.split(',', 1)[1] if ',' in data_url else data_url
+    try:
+        nbytes = len(base64.b64decode(raw, validate=False))
+    except Exception:
+        nbytes = len(raw)
+    return (f"{m.group(1) if m else 'image'}, {nbytes:,} bytes, "
+            f"sha256 {hashlib.sha256(data_url.encode()).hexdigest()[:12]}")
+
+
 @app.route('/settings/logo', methods=['POST'])
 @admin_required
 def save_logo():
@@ -20122,8 +20359,11 @@ def save_logo():
         logo_data = data_uri
 
     db = get_db()
+    old_logo = _settings_values(db, ['logo_data'])['logo_data']
     _put_app_setting(db, 'logo_data', logo_data)
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail='logo_upload')
+    log_audit_save(db, 'SETTINGS_CHANGE', 'setting', None, detail='logo_upload',
+                   before={'logo': _logo_fingerprint(old_logo)},
+                   after={'logo': _logo_fingerprint(logo_data)})
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE detail=logo_upload by={session.get('username')}")
     return jsonify({'success': True})
@@ -20133,8 +20373,10 @@ def save_logo():
 @admin_required
 def delete_logo():
     db = get_db()
+    old_logo = _settings_values(db, ['logo_data'])['logo_data']
     _put_app_setting(db, 'logo_data', '')
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail='logo_delete')
+    log_audit_save(db, 'SETTINGS_CHANGE', 'setting', None, detail='logo_delete',
+                   before={'logo': _logo_fingerprint(old_logo)}, after={'logo': None})
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE detail=logo_delete by={session.get('username')}")
     return jsonify({'success': True})
@@ -20219,13 +20461,18 @@ def venue_logo_upload():
     if err:
         return err
     db = get_db()
+    _old = db.execute('SELECT logo_data FROM venue_logos WHERE venue_name=%s',
+                      (venue_name,)).fetchone()
     db.execute(
         "INSERT INTO venue_logos (venue_name, logo_data, updated_at) "
         "VALUES (%s, %s, CURRENT_TIMESTAMP) ON CONFLICT (venue_name) DO UPDATE SET logo_data = EXCLUDED.logo_data, updated_at = EXCLUDED.updated_at",
         (venue_name, logo_data)
     )
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None,
-              detail=f'venue_logo_upload venue={venue_name}')
+    log_audit_save(db, 'SETTINGS_CHANGE', 'setting', None,
+                   detail=f'venue_logo_upload venue={venue_name}',
+                   before={'venue': venue_name,
+                           'logo': _logo_fingerprint(_old['logo_data'] if _old else None)},
+                   after={'venue': venue_name, 'logo': _logo_fingerprint(logo_data)})
     db.commit(); db.close()
     syslog_logger.info(
         f"SETTINGS_CHANGE detail=venue_logo_upload venue={venue_name} by={session.get('username')}"
@@ -20241,9 +20488,13 @@ def venue_logo_delete():
     if not venue_name:
         return jsonify({'success': False, 'error': 'Venue name required.'}), 400
     db = get_db()
-    db.execute('DELETE FROM venue_logos WHERE venue_name=%s', (venue_name,))
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None,
-              detail=f'venue_logo_delete venue={venue_name}')
+    _old = db.execute('DELETE FROM venue_logos WHERE venue_name=%s RETURNING logo_data',
+                      (venue_name,)).fetchone()
+    log_audit_save(db, 'SETTINGS_CHANGE', 'setting', None,
+                   detail=f'venue_logo_delete venue={venue_name}',
+                   before={'venue': venue_name,
+                           'logo': _logo_fingerprint(_old['logo_data'] if _old else None)},
+                   after={'venue': venue_name, 'logo': None})
     db.commit(); db.close()
     syslog_logger.info(
         f"SETTINGS_CHANGE detail=venue_logo_delete venue={venue_name} by={session.get('username')}"
@@ -20421,6 +20672,10 @@ def venue_colors_save():
             return jsonify({'success': False,
                             'error': 'Colors must be #rrggbb hex values.'}), 400
     db = get_db()
+    _vc_cols = ('primary_color', 'secondary_color', 'banner_text_color')
+    _vc_old = db.execute('SELECT primary_color, secondary_color, banner_text_color '
+                         'FROM venue_colors WHERE venue_name=%s', (venue_name,)).fetchone()
+    _vc_before = {k: ((_vc_old[k] or '') if _vc_old else '') for k in _vc_cols}
     if not primary and not secondary:
         db.execute('DELETE FROM venue_colors WHERE venue_name=%s', (venue_name,))
         action = 'venue_colors_clear'
@@ -20432,7 +20687,10 @@ def venue_colors_save():
             "VALUES (%s, %s, %s, %s, CURRENT_TIMESTAMP) ON CONFLICT (venue_name) DO UPDATE SET primary_color = EXCLUDED.primary_color, secondary_color = EXCLUDED.secondary_color, banner_text_color = EXCLUDED.banner_text_color, updated_at = EXCLUDED.updated_at",
             (venue_name, primary, secondary, banner_text))
         action = 'venue_colors_set'
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None,
+    log_audit_save(db, 'SETTINGS_CHANGE', 'setting', None,
+              before=_vc_before,
+              after={'primary_color': primary, 'secondary_color': secondary,
+                     'banner_text_color': banner_text},
               detail=f'{action} venue={venue_name} primary={primary or "-"} '
                      f'secondary={secondary or "-"} banner_text={banner_text or "auto"}')
     db.commit(); db.close()
@@ -20499,18 +20757,25 @@ def modules_save():
     data = _json_obj()
     changed = []
     db = get_db()
+    _mod_old = _settings_values(db, [f"module_{m['key']}_enabled" for m in APP_MODULES
+                                     if m['key'] in data])
     for m in APP_MODULES:
         if m['key'] not in data:
             continue
         enabled = '1' if data[m['key']] else '0'
-        _put_app_setting(db, f"module_{m['key']}_enabled", enabled)
+        skey = f"module_{m['key']}_enabled"
+        was = _mod_old.get(skey)
+        if was is None:
+            was = m['default']
+        _put_app_setting(db, skey, enabled)
         changed.append((m['key'], enabled))
         if not m.get('unlisted'):
             # An unlisted module (none today) leaves no Audit Log row: every
             # admin reads that page, and the setting's name alone would give
             # it away. Its MODULE_TOGGLE syslog line below is the trail.
-            log_audit(db, 'SETTINGS_CHANGE', 'setting', None,
-                      detail=f"module_{m['key']}_enabled={enabled}")
+            log_audit_save(db, 'SETTINGS_CHANGE', 'setting', None,
+                           before={skey: was}, after={skey: enabled},
+                           detail=f"{skey}={enabled}")
     db.commit(); db.close()
     for key, enabled in changed:
         syslog_logger.info(
@@ -20532,8 +20797,9 @@ def save_upload_size():
     except (ValueError, TypeError):
         mb = 20
     db = get_db()
+    before = _settings_values(db, ['upload_max_mb'])
     _put_app_setting(db, 'upload_max_mb', str(mb))
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail=f'upload_max_mb={mb}')
+    audit_settings_save(db, before, detail=f'upload_max_mb={mb}')
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE detail=upload_max_mb={mb} by={session.get('username')}")
     return jsonify({'success': True, 'upload_max_mb': mb})
@@ -20765,16 +21031,14 @@ def save_ai_settings():
     db = get_db()
     try:
         _hidden = ('ai_system_prompt', 'ai_node_secret')
-        before = {k: get_app_setting(k, '') for k in vals if k not in _hidden}
+        before = _settings_values(db, list(vals))
         for key, val in vals.items():
             _put_app_setting(db, key, val)
         # No prompt text and never the node secret in the audit row — only
-        # that it changed.
-        after = {k: v for k, v in vals.items() if k not in _hidden}
-        for k in _hidden:
-            if k in vals:
-                after[k] = '(changed)'
-        log_audit(db, 'SETTINGS_CHANGE', 'app_settings', None, detail='ai', before=before, after=after)
+        # that it changed (old → new for everything else; a no_change row
+        # when the save changed nothing).
+        audit_settings_save(db, before, detail='ai', entity_type='app_settings',
+                            secret_keys=_hidden)
         db.commit()
     finally:
         db.close()
@@ -20908,15 +21172,15 @@ def test_ai_node():
 def save_smtp_settings():
     data = request.get_json(force=True) or {}
     db = get_db()
-    for key in ('smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass',
-                'smtp_from', 'smtp_tls'):
+    _smtp_keys = ('smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass',
+                  'smtp_from', 'smtp_tls')
+    before = _settings_values(db, [k for k in _smtp_keys if k in data])
+    for key in _smtp_keys:
         if key == 'smtp_pass' and not data.get(key):
             continue        # write-only field: blank keeps the saved password
         if key in data:
             _put_app_setting(db, key, str(data[key]))
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None,
-              after={k: v for k, v in data.items() if 'pass' not in k},
-              detail='smtp_settings')
+    audit_settings_save(db, before, detail='smtp_settings', secret_keys=('smtp_pass',))
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE key=smtp by={session.get('username')}")
     return jsonify({'success': True})
@@ -20994,13 +21258,14 @@ def save_email_provider_settings():
     provider = data.get('email_provider', 'smtp')
     if provider not in ('smtp', 'direct'):
         provider = 'smtp'
+    before = _settings_values(db, ['email_provider'] + [
+        k for k in ('smtp_from', 'direct_ehlo_hostname', 'direct_display_name') if k in data])
     _put_app_setting(db, 'email_provider', provider)
     # Save direct send settings
     for key in ('smtp_from', 'direct_ehlo_hostname', 'direct_display_name'):
         if key in data:
             _put_app_setting(db, key, str(data[key]))
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None,
-              after={'email_provider': provider}, detail='email_provider')
+    audit_settings_save(db, before, detail='email_provider')
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE key=email_provider value={provider} by={session.get('username')}")
     return jsonify({'success': True})
@@ -21338,9 +21603,11 @@ def email_retention_save():
     if days not in EMAIL_RETENTION_CHOICES:
         return jsonify({'error': 'Pick one of the listed periods.'}), 400
     db = get_db()
-    old = get_app_setting('email_body_retention_days', '60')
+    before = _settings_values(db, ['email_body_retention_days'])
+    old = before['email_body_retention_days'] or '60'
     _put_app_setting(db, 'email_body_retention_days', str(days))
-    log_audit(db, 'EMAIL_RETENTION_CHANGED', 'setting', None, detail=f'{old}->{days} days')
+    audit_settings_save(db, before, action='EMAIL_RETENTION_CHANGED',
+                        detail=f'{old}->{days} days')
     db.commit()
     db.close()
     syslog_logger.info(f"EMAIL_RETENTION_CHANGED days={days} by={session.get('username')}")
@@ -21396,12 +21663,31 @@ def email_errors_list():
     })
 
 
+def _email_errors_audit(db, action, rows, verb):
+    """One audit row for a bulk email-error change: count, the failures'
+    date range and their ids (capped) — never recipients or error text.
+    Nothing matched → a no_change row, so the click is still on record."""
+    if not rows:
+        log_audit(db, action, 'email_send_error', None, detail=f'0 errors {verb}',
+                  no_change=True)
+        return
+    when = sorted(r['sent_at'] for r in rows if r['sent_at'])
+    ids = sorted(r['id'] for r in rows)
+    log_audit(db, action, 'email_send_error', None,
+              after={'count': len(rows),
+                     'from': when[0] if when else None, 'to': when[-1] if when else None,
+                     'ids': ids[:500], 'ids_truncated': len(ids) > 500},
+              detail=f'{len(rows)} errors {verb}'
+                     + (f' ({when[0]:%Y-%m-%d} – {when[-1]:%Y-%m-%d})' if when else ''))
+
+
 @app.route('/settings/email-errors/<int:eid>/resolve', methods=['POST'])
 @admin_required
 def email_errors_resolve(eid):
     """Mark a single error as reviewed/handled."""
     db = get_db()
-    row = db.execute('SELECT id FROM email_send_errors WHERE id=%s', (eid,)).fetchone()
+    row = db.execute('SELECT id, resolved, show_id, pdf_type, sent_at '
+                     'FROM email_send_errors WHERE id=%s', (eid,)).fetchone()
     if not row:
         db.close()
         return jsonify({'success': False, 'error': 'Not found.'}), 404
@@ -21409,6 +21695,9 @@ def email_errors_resolve(eid):
         'UPDATE email_send_errors SET resolved=1, resolved_at=CURRENT_TIMESTAMP, resolved_by=%s WHERE id=%s',
         (session['user_id'], eid),
     )
+    log_audit_save(db, 'EMAIL_ERROR_RESOLVE', 'email_send_error', eid, show_id=row['show_id'],
+                   before={'resolved': row['resolved'] or 0}, after={'resolved': 1},
+                   detail=f"{row['pdf_type'] or 'email'} failure of {row['sent_at']}")
     db.commit()
     db.close()
     return jsonify({'success': True})
@@ -21419,12 +21708,13 @@ def email_errors_resolve(eid):
 def email_errors_resolve_all():
     """Mark every currently-unresolved error as reviewed in one click."""
     db = get_db()
-    cur = db.execute(
+    rows = db.execute(
         'UPDATE email_send_errors SET resolved=1, resolved_at=CURRENT_TIMESTAMP, resolved_by=%s '
-        'WHERE COALESCE(resolved,0)=0',
+        'WHERE COALESCE(resolved,0)=0 RETURNING id, sent_at',
         (session['user_id'],),
-    )
-    affected = cur.rowcount or 0
+    ).fetchall()
+    affected = len(rows)
+    _email_errors_audit(db, 'EMAIL_ERRORS_RESOLVE_ALL', rows, 'resolved')
     db.commit()
     db.close()
     syslog_logger.info(f'EMAIL_ERRORS_RESOLVE_ALL count={affected} by={session.get("username")}')
@@ -21444,10 +21734,12 @@ def email_errors_clear():
     scope = (data.get('scope') or 'resolved').lower()
     db = get_db()
     if scope == 'all':
-        cur = db.execute('DELETE FROM email_send_errors')
+        rows = db.execute('DELETE FROM email_send_errors RETURNING id, sent_at').fetchall()
     else:
-        cur = db.execute('DELETE FROM email_send_errors WHERE COALESCE(resolved,0)=1')
-    affected = cur.rowcount or 0
+        rows = db.execute('DELETE FROM email_send_errors WHERE COALESCE(resolved,0)=1 '
+                          'RETURNING id, sent_at').fetchall()
+    affected = len(rows)
+    _email_errors_audit(db, 'EMAIL_ERRORS_CLEAR', rows, f'deleted (scope {scope})')
     db.commit()
     db.close()
     syslog_logger.info(f'EMAIL_ERRORS_CLEAR scope={scope} count={affected} by={session.get("username")}')
@@ -21466,10 +21758,11 @@ def save_pdf_email_settings():
             'pdf_email_subject_template', 'pdf_email_body_template',
             'no_labor_alert_enabled', 'no_labor_alert_days_1',
             'no_labor_alert_days_2')
+    before = _settings_values(db, [k for k in keys if k in data])
     for key in keys:
         if key in data:
             _put_app_setting(db, key, str(data[key]))
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None, after=data, detail='pdf_email_settings')
+    audit_settings_save(db, before, detail='pdf_email_settings')
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE key=pdf_emails by={session.get('username')}")
     return jsonify({'success': True})
@@ -21640,6 +21933,7 @@ def save_cluster_settings():
             'cluster_peer_timeout_sec',
             'cluster_force_leader')
     db = get_db()
+    before = _settings_values(db, [k for k in keys if k in data])
     for key in keys:
         if key not in data:
             continue
@@ -21655,7 +21949,7 @@ def save_cluster_settings():
         if key == 'cluster_heartbeat_enabled':
             val = '1' if val in ('1', 'true', 'on') else '0'
         _put_app_setting(db, key, val)
-    log_audit(db, 'SETTINGS_CHANGE', 'setting', None, after=data, detail='cluster_settings')
+    audit_settings_save(db, before, detail='cluster_settings')
     db.commit(); db.close()
     db_adapter.clear_settings_cache()
     # Invalidate leader cache so changes take effect on next call
@@ -21857,7 +22151,7 @@ def edit_position_category(cid):
     before = _snapshot_row(db, 'position_categories', cid)
     db.execute('UPDATE position_categories SET name=%s WHERE id=%s', (name, cid))
     after = _snapshot_row(db, 'position_categories', cid)
-    log_audit(db, 'POSITION_CATEGORY_EDIT', 'position_category', cid, detail=name,
+    log_audit_save(db, 'POSITION_CATEGORY_EDIT', 'position_category', cid, detail=name,
               before=before, after=after)
     db.commit()
     db.close()
@@ -21871,10 +22165,16 @@ def delete_position_category(cid):
     db = get_db()
     # Null out category_id on positions in this category
     before = _snapshot_row(db, 'position_categories', cid)
-    db.execute('UPDATE job_positions SET category_id=NULL WHERE category_id=%s', (cid,))
+    if not before:      # already gone: no fake delete on record
+        db.close()
+        return jsonify({'success': True})
+    _unlinked = [r['id'] for r in db.execute(
+        'UPDATE job_positions SET category_id=NULL WHERE category_id=%s RETURNING id',
+        (cid,)).fetchall()]
     db.execute('DELETE FROM position_categories WHERE id=%s', (cid,))
     log_audit(db, 'POSITION_CATEGORY_DELETE', 'position_category', cid,
-              detail=before['name'] if before else str(cid), before=before)
+              detail=before['name'], before=before,
+              after={'positions_uncategorised': sorted(_unlinked)})
     db.commit()
     db.close()
     syslog_logger.info(f"POSITION_CATEGORY_DELETE id={cid} by={session.get('username')}")
@@ -21945,7 +22245,7 @@ def edit_job_position(pid):
         (name, category_id, venue, override_rate, is_training, pid)
     )
     after = _snapshot_row(db, 'job_positions', pid)
-    log_audit(db, 'JOB_POSITION_EDIT', 'job_position', pid, detail=name,
+    log_audit_save(db, 'JOB_POSITION_EDIT', 'job_position', pid, detail=name,
               before=before, after=after)
     db.commit()
     db.close()
@@ -21958,8 +22258,9 @@ def edit_job_position(pid):
 def delete_job_position(pid):
     db = get_db()
     before = _snapshot_row(db, 'job_positions', pid)
-    log_audit(db, 'JOB_POSITION_DELETE', 'job_position', pid,
-              detail=before['name'] if before else str(pid), before=before)
+    if before:      # a row that was already gone gets no fake delete
+        log_audit(db, 'JOB_POSITION_DELETE', 'job_position', pid,
+                  detail=before['name'], before=before)
     db.execute('DELETE FROM job_positions WHERE id=%s', (pid,))
     db.commit()
     db.close()
@@ -25928,7 +26229,7 @@ def edit_pay_rate_level(lid):
     before = _snapshot_row(db, 'pay_rate_levels', lid)
     db.execute('UPDATE pay_rate_levels SET name=%s, hourly_rate=%s WHERE id=%s', (name, rate, lid))
     after = _snapshot_row(db, 'pay_rate_levels', lid)
-    log_audit(db, 'PAY_LEVEL_EDIT', 'pay_rate_level', lid, detail=f'{name} ${rate}/hr',
+    log_audit_save(db, 'PAY_LEVEL_EDIT', 'pay_rate_level', lid, detail=f'{name} ${rate}/hr',
               before=before, after=after)
     db.commit(); db.close()
     syslog_logger.info(f"PAY_LEVEL_EDIT id={lid} name={name!r} rate={rate} by={session.get('username')}")
@@ -25941,7 +26242,8 @@ def delete_pay_rate_level(lid):
     db = get_db()
     before = _snapshot_row(db, 'pay_rate_levels', lid)
     db.execute('DELETE FROM pay_rate_levels WHERE id=%s', (lid,))
-    log_audit(db, 'PAY_LEVEL_DELETE', 'pay_rate_level', lid, before=before)
+    if before:
+        log_audit(db, 'PAY_LEVEL_DELETE', 'pay_rate_level', lid, before=before)
     db.commit(); db.close()
     syslog_logger.info(f"PAY_LEVEL_DELETE id={lid} by={session.get('username')}")
     return jsonify({'success': True})
@@ -25959,7 +26261,7 @@ def toggle_pay_rate_level_estimate(lid):
     before = _snapshot_row(db, 'pay_rate_levels', lid)
     db.execute('UPDATE pay_rate_levels SET include_in_estimate=%s WHERE id=%s', (include_est, lid))
     after = _snapshot_row(db, 'pay_rate_levels', lid)
-    log_audit(db, 'PAY_LEVEL_EDIT', 'pay_rate_level', lid,
+    log_audit_save(db, 'PAY_LEVEL_EDIT', 'pay_rate_level', lid,
               detail=f"include_in_estimate={include_est}", before=before, after=after)
     db.commit(); db.close()
     syslog_logger.info(f"PAY_LEVEL_ESTIMATE_TOGGLE id={lid} include_in_estimate={include_est} by={session.get('username')}")
@@ -26044,7 +26346,7 @@ def edit_crew_member(mid):
     before = _snapshot_row(db, 'crew_members', mid)
     db.execute('UPDATE crew_members SET name=%s, rate_level_id=%s WHERE id=%s', (name, rate_level_id, mid))
     after = _snapshot_row(db, 'crew_members', mid)
-    log_audit(db, 'CREW_MEMBER_EDIT', 'crew_member', mid, detail=name,
+    log_audit_save(db, 'CREW_MEMBER_EDIT', 'crew_member', mid, detail=name,
               before=before, after=after)
     db.commit()
     level_row = db.execute(
@@ -26155,8 +26457,8 @@ def archive_crew_member(mid):
         db.execute('UPDATE crew_members SET is_archived=1, archived_at=CURRENT_TIMESTAMP '
                    'WHERE id=%s', (mid,))
     action = 'CREW_MEMBER_RESTORE' if restore else 'CREW_MEMBER_ARCHIVE'
-    log_audit(db, action, 'crew_member', mid, detail=before['name'], before=before,
-              after=_snapshot_row(db, 'crew_members', mid))
+    log_audit_save(db, action, 'crew_member', mid, detail=before['name'], before=before,
+                   after=_snapshot_row(db, 'crew_members', mid))
     db.commit()
     db.close()
     syslog_logger.info(f"TECHNICIAN_{'RESTORE' if restore else 'ARCHIVE'} id={mid} "
@@ -26184,8 +26486,12 @@ def delete_crew_member(mid):
                         'error': f"{before['name']} is on {used} labor line(s), so they can't "
                                  "be deleted. Archive them instead: their skills and work "
                                  "history stay available."}), 409
+    _quals = [dict(r) for r in db.execute(
+        'SELECT position_id, status FROM crew_qualifications WHERE crew_member_id=%s '
+        'ORDER BY position_id', (mid,)).fetchall()]
     db.execute('DELETE FROM crew_members WHERE id=%s', (mid,))
-    log_audit(db, 'CREW_MEMBER_DELETE', 'crew_member', mid, before=before)
+    log_audit(db, 'CREW_MEMBER_DELETE', 'crew_member', mid, before=before,
+              after={'qualifications_removed': _quals})
     db.commit()
     db.close()
     syslog_logger.info(f"TECHNICIAN_DELETE id={mid} by={session.get('username')}")
@@ -26238,8 +26544,11 @@ def toggle_crew_qualification():
         action = 'QUAL_PROGRESS'
     else:
         action = 'QUAL_ADD'
-    log_audit(db, f'CREW_{action}', 'crew_qualification', crew_member_id,
-              detail=f'position_id={position_id} status={status}')
+    log_audit_save(db, f'CREW_{action}', 'crew_qualification', crew_member_id,
+                   before={'position_id': position_id,
+                           'status': existing['status'] if existing else 0},
+                   after={'position_id': position_id, 'status': status},
+                   detail=f'position_id={position_id} status={status}')
     db.commit()
     db.close()
     syslog_logger.info(f"TECHNICIAN_{action} crew_member_id={crew_member_id} position_id={position_id} status={status} by={session.get('username')}")
@@ -26254,13 +26563,15 @@ def save_crew_training_notes(mid):
     data = request.get_json(force=True) or {}
     notes = (data.get('training_notes') or '').strip()
     db = get_db()
-    exists = db.execute('SELECT 1 FROM crew_members WHERE id=%s', (mid,)).fetchone()
+    exists = db.execute('SELECT training_notes FROM crew_members WHERE id=%s',
+                        (mid,)).fetchone()
     if not exists:
         db.close()
         return jsonify({'success': False, 'error': 'Crew member not found.'}), 404
     db.execute('UPDATE crew_members SET training_notes=%s WHERE id=%s', (notes, mid))
-    log_audit(db, 'CREW_TRAINING_NOTES_EDIT', 'crew_member', mid,
-              detail=f'len={len(notes)}')
+    log_audit_save(db, 'CREW_TRAINING_NOTES_EDIT', 'crew_member', mid,
+                   before={'training_notes': exists['training_notes'] or ''},
+                   after={'training_notes': notes}, detail=f'len={len(notes)}')
     db.commit()
     db.close()
     syslog_logger.info(f"CREW_TRAINING_NOTES_EDIT crew_member_id={mid} len={len(notes)} by={session.get('username')}")
@@ -26314,7 +26625,7 @@ def edit_labor_billable_item(bid):
     db.execute('UPDATE labor_billable_items SET name=%s, cost_per_crew=%s WHERE id=%s',
                (name, cost, bid))
     after = _snapshot_row(db, 'labor_billable_items', bid)
-    log_audit(db, 'LABOR_BILLABLE_EDIT', 'labor_billable_item', bid,
+    log_audit_save(db, 'LABOR_BILLABLE_EDIT', 'labor_billable_item', bid,
               detail=f'{name} ${cost}/crew', before=before, after=after)
     db.commit(); db.close()
     syslog_logger.info(f"LABOR_BILLABLE_EDIT id={bid} name={name!r} cost={cost} by={session.get('username')}")
@@ -26327,7 +26638,8 @@ def delete_labor_billable_item(bid):
     db = get_db()
     before = _snapshot_row(db, 'labor_billable_items', bid)
     db.execute('DELETE FROM labor_billable_items WHERE id=%s', (bid,))
-    log_audit(db, 'LABOR_BILLABLE_DELETE', 'labor_billable_item', bid, before=before)
+    if before:
+        log_audit(db, 'LABOR_BILLABLE_DELETE', 'labor_billable_item', bid, before=before)
     db.commit(); db.close()
     syslog_logger.info(f"LABOR_BILLABLE_DELETE id={bid} by={session.get('username')}")
     return jsonify({'success': True})
@@ -26382,7 +26694,7 @@ def warehouse_location_edit(loc_id):
         db.execute('UPDATE warehouse_locations SET name=%s WHERE id=%s', (name, loc_id))
         db.commit()
         after = _snapshot_row(db, 'warehouse_locations', loc_id)
-        log_audit(db, 'WAREHOUSE_LOC_EDIT', 'warehouse_location', loc_id,
+        log_audit_save(db, 'WAREHOUSE_LOC_EDIT', 'warehouse_location', loc_id,
                   detail=name, before=before, after=after)
         db.commit()
         db.close()
@@ -26400,9 +26712,9 @@ def warehouse_location_delete(loc_id):
     row = db.execute('SELECT name FROM warehouse_locations WHERE id=%s', (loc_id,)).fetchone()
     db.execute('DELETE FROM warehouse_locations WHERE id=%s', (loc_id,))
     db.commit()
-    log_audit(db, 'WAREHOUSE_LOC_DELETE', 'warehouse_location', loc_id,
-              detail=row['name'] if row else str(loc_id),
-              before=before)
+    if before:
+        log_audit(db, 'WAREHOUSE_LOC_DELETE', 'warehouse_location', loc_id,
+                  detail=row['name'] if row else str(loc_id), before=before)
     db.commit()
     db.close()
     return jsonify({'success': True})
@@ -26617,7 +26929,7 @@ def asset_category_edit(cat_id):
                (name, ext, cat_id))
     db.commit()
     after = _snapshot_row(db, 'asset_categories', cat_id)
-    log_audit(db, 'ASSET_CATEGORY_EDIT', 'asset_category', cat_id,
+    log_audit_save(db, 'ASSET_CATEGORY_EDIT', 'asset_category', cat_id,
               detail=name, before=before, after=after)
     db.commit()
     db.close()
@@ -26639,9 +26951,9 @@ def asset_category_delete(cat_id):
     row = db.execute('SELECT name FROM asset_categories WHERE id=%s', (cat_id,)).fetchone()
     db.execute('DELETE FROM asset_categories WHERE id=%s', (cat_id,))
     db.commit()
-    log_audit(db, 'ASSET_CATEGORY_DELETE', 'asset_category', cat_id,
-              detail=row['name'] if row else str(cat_id),
-              before=before)
+    if before:
+        log_audit(db, 'ASSET_CATEGORY_DELETE', 'asset_category', cat_id,
+                  detail=row['name'] if row else str(cat_id), before=before)
     db.commit()
     db.close()
     return jsonify({'success': True})
@@ -33628,9 +33940,11 @@ def piano_tuning_settings():
         try:
             _put_app_setting(db, 'piano_complete_mode', mode)
             _put_app_setting(db, 'piano_complete_days', str(days))
-            if before != (mode, days):
-                log_audit(db, 'SETTINGS_CHANGE', 'app_settings', 'piano_complete',
-                          detail=f'piano_complete {before[0]}/{before[1]} -> {mode}/{days}')
+            log_audit_save(db, 'SETTINGS_CHANGE', 'app_settings', 'piano_complete',
+                           before={'piano_complete_mode': before[0],
+                                   'piano_complete_days': before[1]},
+                           after={'piano_complete_mode': mode, 'piano_complete_days': days},
+                           detail=f'piano_complete {before[0]}/{before[1]} -> {mode}/{days}')
             db.commit()
         finally:
             db.close()
@@ -35052,8 +35366,13 @@ def readiness_config_save():
         after = _readiness_knobs(db)[0]
         changed = sorted(k for k in after if not _readiness_same(after[k], before.get(k)))
         if changed:
-            log_audit(db, 'SETTINGS_CHANGE', 'setting', None, before=before, after=after,
+            old, new = audit_diff({k: before.get(k) for k in changed},
+                                  {k: after.get(k) for k in changed})
+            log_audit(db, 'SETTINGS_CHANGE', 'setting', None, before=old, after=new,
                       detail=detail)
+        else:
+            log_audit(db, 'SETTINGS_CHANGE', 'setting', None, detail=detail,
+                      no_change=True)
         db.commit()
     finally:
         db.close()
@@ -35301,7 +35620,8 @@ def approve_registration(reg_id):
         db.execute('DELETE FROM user_pending_registration WHERE id=%s', (reg_id,))
         db.commit()
         log_audit(db, 'USER_APPROVED', 'user', uid,
-                  detail=f'username={reg["username"]} role={role} approved_by={session.get("username")}')
+                  detail=f'username={reg["username"]} role={role} approved_by={session.get("username")}',
+                  after=_user_audit_row(db, uid))
         _sync_contact_for_user(
             db, uid,
             display_name=reg['display_name'] or reg['username'],
@@ -35334,6 +35654,10 @@ def deny_registration(reg_id):
     reg = db.execute('SELECT * FROM user_pending_registration WHERE id=%s', (reg_id,)).fetchone()
     if reg:
         db.execute('DELETE FROM user_pending_registration WHERE id=%s', (reg_id,))
+        log_audit(db, 'USER_DENIED', 'user_registration', reg_id,
+                  before={'username': reg['username'], 'display_name': reg['display_name'],
+                          'email': reg['email']},
+                  detail=f'username={reg["username"]} denied_by={session.get("username")}')
         db.commit()
         _send_simple_email_async(
             reg['email'],
@@ -35692,7 +36016,8 @@ def message_create():
     )).fetchone()['id']
     db.commit()
     row = db.execute('SELECT * FROM site_messages WHERE id=%s', (_new_id,)).fetchone()
-    log_audit(db, 'MESSAGE_CREATE', 'site_message', row['id'], detail=title)
+    log_audit(db, 'MESSAGE_CREATE', 'site_message', row['id'], detail=title,
+              after=_snapshot_row(db, 'site_messages', row['id']))
     db.commit()
     syslog_logger.info(f'MESSAGE_CREATE title="{title}" type={data.get("msg_type","motd")} by={session.get("username")}')
     result = dict(row)
@@ -35709,6 +36034,7 @@ def message_edit(msg_id):
         return jsonify({'error': aud_err}), 400
     show_on_login = 1 if (data.get('show_on_login') and audience is None) else 0
     db = get_db()
+    _before = _snapshot_row(db, 'site_messages', msg_id)
     db.execute("""
         UPDATE site_messages SET
           title=%s, body_html=%s, msg_type=%s, dismissible_by=%s,
@@ -35727,8 +36053,11 @@ def message_edit(msg_id):
         audience,
         msg_id,
     ))
+    if _before:     # a message that doesn't exist changed nothing: no row
+        log_audit_save(db, 'MESSAGE_EDIT', 'site_message', msg_id,
+                       detail=data.get('title', ''), before=_before,
+                       after=_snapshot_row(db, 'site_messages', msg_id))
     db.commit()
-    log_audit(db, 'MESSAGE_EDIT', 'site_message', msg_id, detail=data.get('title', ''))
     db.commit()
     db.close()
     return jsonify({'success': True})
@@ -35738,9 +36067,11 @@ def message_edit(msg_id):
 @admin_required
 def message_delete(msg_id):
     db = get_db()
+    _before = _snapshot_row(db, 'site_messages', msg_id)
     db.execute('DELETE FROM site_messages WHERE id=%s', (msg_id,))
-    db.commit()
-    log_audit(db, 'MESSAGE_DELETE', 'site_message', msg_id)
+    if _before:
+        log_audit(db, 'MESSAGE_DELETE', 'site_message', msg_id,
+                  detail=_before.get('title'), before=_before)
     db.commit()
     db.close()
     return jsonify({'success': True})
@@ -35751,9 +36082,13 @@ def message_delete(msg_id):
 def message_dismiss_all(msg_id):
     """Admin globally deactivates (removes) a message for everyone."""
     db = get_db()
+    _was = db.execute('SELECT title, is_active FROM site_messages WHERE id=%s',
+                      (msg_id,)).fetchone()
     db.execute('UPDATE site_messages SET is_active=0 WHERE id=%s', (msg_id,))
-    db.commit()
-    log_audit(db, 'MESSAGE_DISMISS_ALL', 'site_message', msg_id)
+    if _was:
+        log_audit_save(db, 'MESSAGE_DISMISS_ALL', 'site_message', msg_id,
+                       detail=_was['title'], before={'is_active': _was['is_active']},
+                       after={'is_active': 0})
     db.commit()
     db.close()
     return jsonify({'success': True})
@@ -36121,8 +36456,12 @@ def maintenance_notice_save(notice_id=None):
                        (message_id, notice_id))
         elif message_id:
             db.execute('UPDATE site_messages SET is_active=0 WHERE id=%s', (message_id,))
-    db.commit()
-    log_audit(db, action, 'maintenance_notice', notice_id, detail=title)
+    _after = _snapshot_row(db, 'maintenance_notices', notice_id)
+    if before is not None:
+        log_audit_save(db, action, 'maintenance_notice', notice_id, detail=title,
+                       before=dict(before), after=_after)
+    else:
+        log_audit(db, action, 'maintenance_notice', notice_id, detail=title, after=_after)
     db.commit()
     syslog_logger.info(f'{action} id={notice_id} title="{title}" banner={int(post_banner)} '
                        f'by={session.get("username")}')
@@ -40041,6 +40380,9 @@ prism_module.register(
     am_i_leader=am_i_leader,
     admin_required=admin_required,
     log_audit=log_audit,
+    log_audit_save=log_audit_save,
+    settings_values=_settings_values,
+    audit_settings_save=audit_settings_save,
     db_adapter=db_adapter,
     syslog_logger=syslog_logger,
 )
@@ -40961,6 +41303,9 @@ spot_module.register(
     module_enabled=module_enabled,
     am_i_leader=am_i_leader,
     log_audit=log_audit,
+    log_audit_save=log_audit_save,
+    settings_values=_settings_values,
+    audit_settings_save=audit_settings_save,
     syslog_logger=syslog_logger,
     db_adapter=db_adapter,
     parse_time=_parse_24h_time,
@@ -40992,6 +41337,7 @@ guest_comments_module.register(
     can_access_show=can_access_show,
     module_enabled=module_enabled,
     log_audit=log_audit,
+    log_audit_save=log_audit_save,
     syslog_logger=syslog_logger,
     db_adapter=db_adapter,
     get_distinct_venues=_get_distinct_venues,

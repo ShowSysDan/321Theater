@@ -1680,7 +1680,9 @@ def _assign_view():
         return jsonify({'success': False, 'error': 'Bad show id.'}), 400
     db = _d['get_db']()
     try:
-        if not db.execute('SELECT 1 FROM guest_comments WHERE id = %s', (cid,)).fetchone():
+        prev = db.execute('SELECT show_id, match_method FROM guest_comments WHERE id = %s',
+                          (cid,)).fetchone()
+        if not prev:
             abort(404)
         if show_id is not None and not db.execute(
                 'SELECT 1 FROM shows WHERE id = %s AND COALESCE(is_tentative, 0) = 0',
@@ -1689,8 +1691,18 @@ def _assign_view():
         note = ('assigned by hand' if show_id is not None else 'left unmatched by hand')
         db.execute("UPDATE guest_comments SET show_id = %s, match_method = 'manual', "
                    'match_note = %s WHERE id = %s', (show_id, note, cid))
-        _d['log_audit'](db, 'GUEST_COMMENT_ASSIGN', 'guest_comment', cid,
-                        show_id=show_id, detail=note)
+        # Old show + method → new (ids / method names only, never text).
+        # Logged on the show it now sits on; when it was taken OFF another
+        # show, that show gets its own row too, so its history shows it.
+        before = {'show_id': prev['show_id'], 'match_method': prev['match_method']}
+        after = {'show_id': show_id, 'match_method': 'manual'}
+        _d['log_audit_save'](db, 'GUEST_COMMENT_ASSIGN', 'guest_comment', cid,
+                             show_id=show_id if show_id is not None else prev['show_id'],
+                             before=before, after=after, detail=note)
+        if prev['show_id'] is not None and show_id is not None and prev['show_id'] != show_id:
+            _d['log_audit'](db, 'GUEST_COMMENT_UNASSIGN', 'guest_comment', cid,
+                            show_id=prev['show_id'], before=before, after=after,
+                            detail=f'moved to show #{show_id} by hand')
         db.commit()
     finally:
         db.close()
@@ -1955,6 +1967,8 @@ def _venue_map_view():
     drop = bool(data.get('delete')) or (not venue and not ignored)
     db = _d['get_db']()
     try:
+        _old = db.execute('SELECT venue_name, is_ignored FROM guest_venue_map '
+                          'WHERE survey_venue = %s', (key,)).fetchone()
         if drop:
             db.execute('DELETE FROM guest_venue_map WHERE survey_venue = %s', (key,))
         else:
@@ -1964,7 +1978,11 @@ def _venue_map_view():
                           DO UPDATE SET venue_name = EXCLUDED.venue_name,
                                         is_ignored = EXCLUDED.is_ignored""",
                        (key, '' if ignored else venue, ignored))
-        _d['log_audit'](db, 'SETTINGS_CHANGE', 'settings', None,
+        _d['log_audit_save'](db, 'SETTINGS_CHANGE', 'settings', None,
+                        before={'venue_name': _old['venue_name'] if _old else None,
+                                'is_ignored': _old['is_ignored'] if _old else None},
+                        after=(None if drop else {'venue_name': '' if ignored else venue,
+                                                  'is_ignored': ignored}),
                         detail=('guest venue map: %s %s' %
                                 (key, 'removed' if drop else
                                  ('ignored' if ignored else '→ ' + venue))))
@@ -2168,8 +2186,8 @@ def _show_view(show_id):
 
 def register(app, **deps):
     """Wire the module in. deps: get_db, get_current_user, login_required,
-    admin_required, can_access_show, module_enabled, log_audit, syslog_logger,
-    db_adapter, get_distinct_venues, notify_users, test_mode."""
+    admin_required, can_access_show, module_enabled, log_audit, log_audit_save,
+    syslog_logger, db_adapter, get_distinct_venues, notify_users, test_mode."""
     _d.update(deps, app=app)
     login, admin = deps['login_required'], deps['admin_required']
 
