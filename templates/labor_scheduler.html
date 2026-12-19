@@ -280,6 +280,7 @@
      server refuses them anyway). Locked text is readonly (still selectable /
      copyable); checkboxes, selects and buttons are disabled or not drawn. */
   const RO = {{ 'true' if sched_view_only else 'false' }};
+  const IS_ADMIN = {{ 'true' if session.get('user_role') == 'admin' else 'false' }};
   const _dis = RO ? 'disabled' : '';
   const _ro  = RO ? 'readonly' : '';
   let _crewMembers = null;
@@ -553,6 +554,9 @@
     // Build position select
     const posSel = tr.querySelector('.sched-pos');
     buildPositionSelect(posSel, lr.position_id);
+    // The line's number (3.94.0) — what the Audit Log calls it.
+    posSel.closest('td').appendChild(laborReqNo(lr.id, IS_ADMIN,
+      tr.dataset.endpointBase.indexOf('/api/overhead-crew/') === 0 ? 'overhead_labor_request' : 'labor_request'));
     posSel.addEventListener('change', () => {
       const newPid = parseInt(posSel.value) || null;
       const techSel = tr.querySelector('.sched-tech');

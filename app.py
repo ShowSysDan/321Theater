@@ -6813,6 +6813,7 @@ UNDO_TABLE_MAP = {
     'overhead_labor_group':   'overhead_labor_groups',
     'overhead_labor_request': 'overhead_labor_requests',
     'overhead_labor_template':'overhead_labor_templates',
+    'post_show_labor':        'post_show_labor',
 }
 
 # Audit actions the Undo button can reverse: action → (entity_type, kind).
@@ -6862,6 +6863,16 @@ _UNDO_ACTIONS = {
     'JOB_POSITION_EDIT':        ('job_position', 'update'),
     'JOB_POSITION_DELETE':      ('job_position', 'delete'),
     'LABOR_REQUEST_ADD':        ('labor_request', 'create'),
+    # 3.94.0: show labor edits / deletes carry field-level before_json
+    # (changed columns only) and full-row delete snapshots. Older rows of
+    # these actions have no before_json and stay non-undoable.
+    'LABOR_REQUEST_EDIT':       ('labor_request', 'update'),
+    'LABOR_REQUEST_DELETE':     ('labor_request', 'delete'),
+    'LABOR_SCHEDULED':          ('labor_request', 'update'),
+    'POST_SHOW_LABOR_EDIT':     ('post_show_labor', 'update'),
+    'POST_SHOW_LABOR_DELETE':   ('post_show_labor', 'delete'),
+    'OVERHEAD_REQUEST_EDIT':    ('overhead_labor_request', 'update'),
+    'OVERHEAD_REQUEST_DELETE':  ('overhead_labor_request', 'delete'),
     'PAY_LEVEL_ADD':            ('pay_rate_level', 'create'),
     'PAY_LEVEL_EDIT':           ('pay_rate_level', 'update'),
     'PAY_LEVEL_DELETE':         ('pay_rate_level', 'delete'),
@@ -15417,6 +15428,184 @@ def _audit_entity_labels(db, entries):
                 e['ent_title'] = 'This row no longer exists.'
 
 
+def _audit_rowset(v):
+    """A list of row dicts with ids, or a dict of row dicts → {id: row}; else None."""
+    if isinstance(v, list) and v and all(isinstance(x, dict) and 'id' in x for x in v):
+        return {str(x['id']): x for x in v}
+    if isinstance(v, dict) and v and all(isinstance(x, dict) for x in v.values()):
+        return {str(k): x for k, x in v.items()}
+    return None
+
+
+def _audit_row_summary(d):
+    parts = [f'{_audit_field_label(k)} {_audit_fmt(v, 80)}' for k, v in d.items()
+             if k != 'id' and k not in _AUDIT_DIFF_IGNORE and v not in (None, '', [], {})]
+    s = '; '.join(parts)
+    return s if len(s) <= 400 else s[:400] + '…'
+
+
+def _audit_row_name(rid, lower=False):
+    if str(rid).isdigit():
+        return f"{'row' if lower else 'Row'} #{rid}"
+    return _audit_field_label(rid)
+
+
+def _audit_group_lines(bv, av):
+    """Readable lines for one nested value (schedule rows, advance keys …):
+    [(tone, text)], tone add / del / chg."""
+    lines = []
+    rb, ra = _audit_rowset(bv), _audit_rowset(av)
+    if rb is not None or ra is not None:
+        rb = rb if rb is not None else {}
+        ra = ra if ra is not None else {}
+        for rid in list(rb) + [k for k in ra if k not in rb]:
+            if rid not in rb:
+                lines.append(('add', f'Added {_audit_row_name(rid, lower=True)}: '
+                                     + _audit_row_summary(ra[rid])))
+            elif rid not in ra:
+                lines.append(('del', f'Removed {_audit_row_name(rid, lower=True)}: '
+                                     + _audit_row_summary(rb[rid])))
+            else:
+                x, y = rb[rid], ra[rid]
+                ch = [f'{_audit_field_label(k)} {_audit_fmt(x.get(k), 80)} → {_audit_fmt(y.get(k), 80)}'
+                      for k in list(x) + [k for k in y if k not in x]
+                      if k not in _AUDIT_DIFF_IGNORE and _audit_norm(x.get(k)) != _audit_norm(y.get(k))]
+                if ch:
+                    lines.append(('chg', f'{_audit_row_name(rid)}: ' + '; '.join(ch)))
+    elif isinstance(bv, dict) or isinstance(av, dict):
+        x = bv if isinstance(bv, dict) else {}
+        y = av if isinstance(av, dict) else {}
+        for k in list(x) + [k for k in y if k not in x]:
+            if k not in y:
+                lines.append(('del', f'{_audit_field_label(k)}: {_audit_fmt(x[k], 200)} (removed)'))
+            elif k not in x:
+                lines.append(('add', f'{_audit_field_label(k)}: {_audit_fmt(y[k], 200)}'))
+            elif _audit_norm(x[k]) != _audit_norm(y[k]):
+                lines.append(('chg', f'{_audit_field_label(k)}: {_audit_fmt(x[k], 200)} → {_audit_fmt(y[k], 200)}'))
+    else:   # lists of plain values (names on a sign-in sheet …)
+        x = [_audit_norm(v) for v in (bv or [])]
+        y = [_audit_norm(v) for v in (av or [])]
+        for v in y:
+            if v not in x:
+                lines.append(('add', f'Added: {_audit_fmt(v, 200)}'))
+        for v in x:
+            if v not in y:
+                lines.append(('del', f'Removed: {_audit_fmt(v, 200)}'))
+    return lines[:200]
+
+
+def _audit_is_nested(v):
+    return isinstance(v, (dict, list)) and bool(v)
+
+
+def _audit_change_view(before_raw, after_raw):
+    """The Audit Log's field-level view of one entry: {'mode', 'items'} or
+    None (no JSON, or not a dict — the Raw JSON panel still shows it).
+    mode update = both sides (Field | Before | After), create = after only,
+    delete = before only. Items: {'key', 'field', 'before', 'after',
+    'changed', 'lines'} — `lines` for nested values (rows grouped)."""
+    def load(raw):
+        if not raw:
+            return None
+        try:
+            return json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+    b, a = load(before_raw), load(after_raw)
+    if not isinstance(b, dict):
+        b = None
+    if not isinstance(a, dict):
+        a = None
+    if b is None and a is None:
+        return None
+    mode = 'update' if (b is not None and a is not None) else ('create' if a is not None else 'delete')
+    keys = list(b or {}) + [k for k in (a or {}) if k not in (b or {})]
+    items = []
+    for k in keys[:300]:
+        bv = (b or {}).get(k)
+        av = (a or {}).get(k)
+        it = {'key': k, 'field': _audit_field_label(k), 'lines': None,
+              'before': None, 'after': None, 'braw': bv, 'araw': av}
+        if _audit_is_nested(bv) or _audit_is_nested(av):
+            if mode == 'update':
+                it['lines'] = _audit_group_lines(bv, av)
+            elif mode == 'create':
+                it['lines'] = _audit_group_lines(None, av)
+            else:
+                it['lines'] = _audit_group_lines(bv, None)
+            it['changed'] = bool(it['lines'])
+        else:
+            it['before'] = _audit_fmt(bv)
+            it['after'] = _audit_fmt(av)
+            it['changed'] = (mode != 'update' or _audit_norm(bv) != _audit_norm(av))
+            if mode == 'update' and k in _AUDIT_DIFF_IGNORE:
+                it['changed'] = False
+        items.append(it)
+    return {'mode': mode, 'items': items}
+
+
+def _audit_name_refs(db, entries):
+    """Name the id columns (position, technician, show) in every entry's
+    change view — one query per table for the whole page."""
+    pairs = []
+    for e in entries:
+        for it in (e.get('changes') or {}).get('items', ()):
+            if it['key'] in _AUDIT_REF_TABLES:
+                pairs += [(it['key'], it['braw']), (it['key'], it['araw'])]
+    refs = _audit_resolve_refs(db, pairs) if pairs else {}
+    for e in entries:
+        for it in (e.get('changes') or {}).get('items', ()):
+            if it['key'] in _AUDIT_REF_TABLES and it['lines'] is None:
+                it['before'] = _audit_fmt_ref(it['key'], it['braw'], refs)
+                it['after'] = _audit_fmt_ref(it['key'], it['araw'], refs)
+            it.pop('braw', None)
+            it.pop('araw', None)
+
+
+_AUDIT_ETYPES_CACHE = {'at': 0.0, 'types': [], 'deleted_shows': []}
+
+
+def _audit_filter_lists(db):
+    """Entity types and deleted shows present in audit_log, for the filter
+    selects. Loose index scans (idx_audit_log_entity / idx_audit_log_show_id:
+    one index probe per distinct value, not a scan of the log), cached a
+    minute per worker."""
+    c = _AUDIT_ETYPES_CACHE
+    if time.time() - c['at'] < 60:
+        return c['types'], c['deleted_shows']
+    types = [r['t'] for r in db.execute("""
+        WITH RECURSIVE t(t) AS (
+            (SELECT entity_type FROM audit_log WHERE entity_type IS NOT NULL
+              ORDER BY entity_type LIMIT 1)
+            UNION ALL
+            SELECT (SELECT entity_type FROM audit_log WHERE entity_type > t.t
+                     ORDER BY entity_type LIMIT 1) FROM t WHERE t.t IS NOT NULL)
+        SELECT t FROM t WHERE t IS NOT NULL LIMIT 500""").fetchall()]
+    gone = db.execute("""
+        WITH RECURSIVE s(id) AS (
+            (SELECT show_id FROM audit_log WHERE show_id IS NOT NULL ORDER BY show_id LIMIT 1)
+            UNION ALL
+            SELECT (SELECT show_id FROM audit_log WHERE show_id > s.id
+                     ORDER BY show_id LIMIT 1) FROM s WHERE s.id IS NOT NULL)
+        SELECT s.id,
+               (SELECT a.show_name FROM audit_log a WHERE a.show_id = s.id
+                  AND a.show_name IS NOT NULL ORDER BY a.id DESC LIMIT 1) AS name
+          FROM s
+         WHERE s.id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM shows x WHERE x.id = s.id)
+         ORDER BY 2 NULLS LAST, 1
+         LIMIT 2000""").fetchall()
+    c['types'] = types
+    c['deleted_shows'] = [{'id': r['id'], 'name': r['name'] or f"Show #{r['id']}"} for r in gone]
+    c['at'] = time.time()
+    return c['types'], c['deleted_shows']
+
+
+def _audit_like(v):
+    """An ILIKE pattern matching `v` literally anywhere (\\ % _ escaped)."""
+    v = str(v).replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
+    return f'%{v}%'
+
+
 @app.route('/admin/audit')
 @admin_required
 def audit_log_view():
@@ -15434,23 +15623,47 @@ def audit_log_view():
         except (TypeError, ValueError):
             return None
 
+    def _int_arg(name):
+        try:
+            v = int(str(request.args.get(name) or '').strip())
+            return v if 0 < v < 2**31 else None
+        except (TypeError, ValueError):
+            return None
+
     filters = []
     params = []
-    if request.args.get('user_id'):
-        try:
-            filters.append('al.user_id = %s')
-            params.append(int(request.args['user_id']))
-        except ValueError:
-            filters.pop()
-    if request.args.get('show_id'):
-        try:
-            filters.append('al.show_id = %s')
-            params.append(int(request.args['show_id']))
-        except ValueError:
-            filters.pop()
+    uid = _int_arg('user_id')
+    if uid:
+        filters.append('al.user_id = %s')
+        params.append(uid)
+    elif request.args.get('user_id') == 'system':
+        filters.append("al.user_id IS NULL AND al.username = 'system'")
+    show_f = _int_arg('show_id')
+    if show_f:
+        filters.append('al.show_id = %s')
+        params.append(show_f)
     if request.args.get('action'):
         filters.append('al.action LIKE %s')
-        params.append(f"%{request.args['action'].upper()}%")
+        params.append(f"%{request.args['action'].upper()[:60]}%")
+    etype = (request.args.get('entity_type') or '').strip()[:60]
+    if etype:
+        filters.append('al.entity_type = %s')
+        params.append(etype)
+    eid = (request.args.get('entity_id') or '').strip().lstrip('#')[:20]
+    if eid:
+        filters.append('al.entity_id = %s')
+        params.append(eid)
+    change = request.args.get('change') or ''
+    if change == 'changes':
+        filters.append('al.no_change = 0')
+    elif change == 'nochange':
+        filters.append('al.no_change = 1')
+    q = (request.args.get('q') or '').strip()[:200]
+    if q:
+        filters.append("(al.detail ILIKE %s ESCAPE '\\' OR al.username ILIKE %s ESCAPE '\\' "
+                       "OR al.show_name ILIKE %s ESCAPE '\\' "
+                       "OR u.display_name ILIKE %s ESCAPE '\\')")
+        params += [_audit_like(q)] * 4
     date_from = _iso_day(request.args.get('date_from'))
     if date_from:
         filters.append('al.timestamp >= %s')
@@ -15465,22 +15678,24 @@ def audit_log_view():
     db = get_db()
     try:
         total_row = db.execute(
-            f'SELECT COUNT(*) FROM audit_log al {where}', params
-        ).fetchone()
-        total = list(total_row.values())[0] if total_row else 0
+            'SELECT COUNT(*) AS n FROM audit_log al '
+            + ('LEFT JOIN users u ON al.user_id = u.id ' if q else '') + where,
+            params).fetchone()
+        total = total_row['n'] if total_row else 0
 
         rows = db.execute(f"""
-            SELECT al.id, al.timestamp, al.username, al.action, al.entity_type,
+            SELECT al.id, al.timestamp, al.username, al.user_id, al.action, al.entity_type,
                    al.entity_id, al.show_id, al.before_json, al.after_json,
-                   al.ip_address, al.detail,
+                   al.ip_address, al.detail, al.no_change,
                    al.undone_at, al.undone_by, al.undone_by_log_id,
-                   s.name as show_name,
+                   COALESCE(s.name, al.show_name) AS show_name,
+                   (al.show_id IS NOT NULL AND s.id IS NULL) AS show_deleted,
                    u.display_name as display_name
             FROM audit_log al
             LEFT JOIN shows s ON al.show_id = s.id
             LEFT JOIN users u ON al.user_id = u.id
             {where}
-            ORDER BY al.timestamp DESC
+            ORDER BY al.timestamp DESC, al.id DESC
             LIMIT %s OFFSET %s
         """, params + [per_page, offset]).fetchall()
 
@@ -15490,25 +15705,51 @@ def audit_log_view():
         shows = db.execute(
             'SELECT id, name FROM shows ORDER BY name'
         ).fetchall()
+        try:
+            with db.savepoint():
+                entity_types, deleted_shows = _audit_filter_lists(db)
+        except Exception as ex:
+            app.logger.warning(f'audit filter lists: {type(ex).__name__}')
+            entity_types, deleted_shows = [], []
 
         entries = []
         for r in rows:
             entry = dict(r)
-            entry['display_name'] = r['display_name'] or r['username']
+            if r['user_id'] is None and (r['username'] or '') == 'system':
+                entry['display_name'] = 'System'
+                entry['is_system'] = True
+            else:
+                entry['display_name'] = r['display_name'] or r['username'] or '—'
+                entry['is_system'] = False
             ok, _reason = _can_undo_audit_row(r)
             entry['undoable'] = ok
+            entry['ent_kind'] = _undo_entity_label(r['entity_type']) if r['entity_type'] else ''
+            try:
+                entry['changes'] = _audit_change_view(r['before_json'], r['after_json'])
+            except Exception as ex:     # display-only: the Raw JSON still shows it
+                app.logger.warning(f'audit change view: {type(ex).__name__}')
+                entry['changes'] = None
             entries.append(entry)
         try:
             _audit_entity_labels(db, entries)
         except Exception as ex:     # labels are display-only: never fail the page
             app.logger.warning(f'audit entity labels: {type(ex).__name__}')
+        try:
+            _audit_name_refs(db, entries)
+        except Exception as ex:
+            app.logger.warning(f'audit ref names: {type(ex).__name__}')
     finally:
         db.close()
 
+    show_ids = {s['id'] for s in shows} | {s['id'] for s in deleted_shows}
+    show_extra = show_f if (show_f and show_f not in show_ids) else None
     return render_template('audit_log.html',
         entries=entries,
         users=users,
         shows=shows,
+        deleted_shows=deleted_shows,
+        show_extra=show_extra,
+        entity_types=entity_types,
         total=total,
         page=page,
         per_page=per_page,
@@ -15516,6 +15757,7 @@ def audit_log_view():
         filters={k: v for k, v in request.args.items() if k != 'page'},
         user=get_current_user(),
     )
+
 
 
 def _perf_parse_date(v, default=None):
@@ -15802,220 +16044,581 @@ def performance_reset():
     return jsonify({'success': True, 'deleted': counts})
 
 
+# ─── Audit Undo: one planner for the preview and the undo (3.94.0) ───────────
+# The owner: "some actions have an undo, but we don't know what that will do.
+# We need a way to see the data." GET …/undo/preview and POST …/undo both go
+# through _undo_plan(); the preview then DRY-RUNS the exact writes
+# (_undo_execute) inside its transaction and rolls back, so whatever the undo
+# would refuse or fail on shows up in the preview. The plan's token is a hash
+# of the writes AND the current values they replace: the POST must carry the
+# token it was shown (`expected`), else 409 with a fresh preview — so the undo
+# that runs is exactly the one the admin looked at.
+
+_UNDO_ENTITY_LABELS = {
+    'labor_request': 'Labor request', 'post_show_labor': 'Settlement line',
+    'overhead_labor_request': 'Overhead labor line', 'show_asset': 'Gear line',
+    'show_external_rental': 'External rental', 'form_field': 'Advance field',
+    'form_section': 'Advance section', 'schedule_meta_field': 'Schedule field',
+}
+
+# Readable column names for the Audit Log's change view and the Undo preview.
+_AUDIT_FIELD_LABELS = {
+    'in_time': 'In', 'out_time': 'Out', 'break_start': 'Lunch 1 start',
+    'break_end': 'Lunch 1 end', 'break2_start': 'Lunch 2 start',
+    'break2_end': 'Lunch 2 end', 'work_date': 'Date', 'position_id': 'Position',
+    'requested_name': 'Requested name', 'scheduled_crew_member_id': 'Technician',
+    'crew_member_id': 'Worked by', 'is_scheduled': 'Scheduled',
+    'is_training_shift': 'Training shift', 'show_id': 'Show',
+    'sort_order': 'Order', 'start_time': 'Start', 'end_time': 'End',
+    'field_value': 'Value', 'sched_crew_name': 'Scheduled technician',
+}
+
+# Id columns the views name (one = ANY query per table for a whole page).
+_AUDIT_REF_TABLES = {
+    'position_id': 'job_positions', 'scheduled_crew_member_id': 'crew_members',
+    'crew_member_id': 'crew_members', 'show_id': 'shows',
+}
+
+_LABOR_LINE_TABLES = ('labor_requests', 'post_show_labor', 'overhead_labor_requests')
+
+
+def _undo_entity_label(etype):
+    return _UNDO_ENTITY_LABELS.get(etype) or (etype or 'row').replace('_', ' ').capitalize()
+
+
+def _audit_field_label(k):
+    k = str(k)
+    return _AUDIT_FIELD_LABELS.get(k) or k.replace('_', ' ').capitalize()
+
+
+def _audit_fmt(v, limit=500):
+    """Display text of one stored value."""
+    v = _audit_norm(v)
+    if v is None:
+        return '—'
+    if v == '':
+        return '(blank)'
+    if isinstance(v, bool):
+        return 'yes' if v else 'no'
+    if isinstance(v, (list, dict)):
+        s = json.dumps(v, default=str, ensure_ascii=False)
+    else:
+        s = str(v)
+    return s if len(s) <= limit else s[:limit] + '…'
+
+
+def _audit_resolve_refs(db, pairs):
+    """{(col, id): name} for id columns in _AUDIT_REF_TABLES — one query per
+    table. Never raises (a failed lookup leaves the bare id)."""
+    want = {}
+    for col, v in pairs:
+        tbl = _AUDIT_REF_TABLES.get(col)
+        try:
+            iv = int(v)
+        except (TypeError, ValueError):
+            continue
+        if tbl and 0 < iv < 2**31:
+            want.setdefault(tbl, set()).add(iv)
+    names = {}
+    for tbl, ids in want.items():
+        try:
+            with db.savepoint():
+                for r in db.execute(f'SELECT id, name FROM {tbl} WHERE id = ANY(%s)',
+                                    (sorted(ids),)).fetchall():
+                    names[(tbl, r['id'])] = str(r['name'] or '')[:80]
+        except Exception as ex:
+            app.logger.warning(f'audit ref lookup {tbl}: {type(ex).__name__}')
+    out = {}
+    for col, v in pairs:
+        tbl = _AUDIT_REF_TABLES.get(col)
+        try:
+            n = names.get((tbl, int(v)))
+        except (TypeError, ValueError):
+            n = None
+        if n:
+            out[(col, str(v))] = n
+    return out
+
+
+def _audit_fmt_ref(col, v, refs):
+    s = _audit_fmt(v)
+    n = refs.get((col, str(v))) if v not in (None, '') else None
+    return f'{n} (#{v})' if n else s
+
+
+def _undo_row_desc(db, table, r, refs=None):
+    """Short words for one row: "Audio 1 · 2026-05-03 · 08:00–17:00 · Jane"."""
+    if not isinstance(r, dict):
+        return ''
+    if table in _LABOR_LINE_TABLES:
+        if refs is None:
+            refs = _audit_resolve_refs(db, [(c, r.get(c)) for c in
+                                            ('position_id', 'scheduled_crew_member_id',
+                                             'crew_member_id') if r.get(c)])
+        parts = [refs.get(('position_id', str(r.get('position_id'))), '')
+                 or ('position #' + str(r['position_id']) if r.get('position_id') else ''),
+                 str(_audit_norm(r.get('work_date')) or '')[:10]]
+        t = '–'.join(x for x in (r.get('in_time') or '', r.get('out_time') or '') if x)
+        parts.append(t)
+        who = (refs.get(('scheduled_crew_member_id', str(r.get('scheduled_crew_member_id'))))
+               or refs.get(('crew_member_id', str(r.get('crew_member_id'))))
+               or r.get('requested_name') or r.get('sched_crew_name') or '')
+        parts.append(who)
+        return ', '.join(p for p in parts if p)
+    for k in _AUDIT_SNAPSHOT_NAME_KEYS:
+        v = r.get(k)
+        if isinstance(v, (str, int)) and str(v).strip():
+            return str(v).strip()[:120]
+    return ''
+
+
+def _undo_fk_check(db, table, values):
+    """Values Undo would write that point at a row which no longer exists.
+    → (refusal, nulled): a reference whose FK is ON DELETE SET NULL is left
+    empty (the column name goes in `nulled`, the caller writes NULL — what the
+    delete of that row did to every other reference); any other dangling
+    reference (the show, a group …) refuses the undo."""
+    fks = db.execute("""
+        SELECT a.attname AS col, c.confrelid::regclass::text AS parent,
+               pa.attname AS pcol, c.confdeltype AS on_delete
+          FROM pg_constraint c
+          JOIN pg_attribute a  ON a.attrelid = c.conrelid  AND a.attnum = c.conkey[1]
+          JOIN pg_attribute pa ON pa.attrelid = c.confrelid AND pa.attnum = c.confkey[1]
+         WHERE c.contype = 'f' AND c.conrelid = to_regclass(%s)
+           AND cardinality(c.conkey) = 1
+    """, (table,)).fetchall()
+    nulled = []
+    for fk in fks:
+        if fk['col'] not in values or values[fk['col']] in (None, ''):
+            continue
+        v = values[fk['col']]
+        hit = db.execute(f'SELECT 1 FROM {fk["parent"]} WHERE "{fk["pcol"]}" = %s',
+                         (v,)).fetchone()
+        if hit:
+            continue
+        if fk['on_delete'] == 'n':
+            nulled.append(fk['col'])
+            continue
+        if fk['col'] == 'show_id':
+            return f"Can't undo: the show it belongs to (#{v}) has been deleted.", nulled
+        return (f"Can't undo: the {_audit_field_label(fk['col']).lower()} it points to "
+                f"(#{v}) no longer exists.", nulled)
+    return None, nulled
+
+
+def _undo_apply_fk(db, plan, table, values):
+    """Run _undo_fk_check on `values` and fold the result into the plan."""
+    refusal, nulled = _undo_fk_check(db, table, values)
+    for c in nulled:
+        plan['effects'].append(f"{_audit_field_label(c)} #{values[c]} no longer exists, "
+                               f"so it is left empty.")
+        plan['set'][c] = None
+    return refusal
+
+
+class _UndoRefused(Exception):
+    def __init__(self, status, reason):
+        super().__init__(reason)
+        self.status, self.reason = status, reason
+
+
+def _audit_json_dict(raw):
+    if not raw:
+        return None
+    try:
+        v = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return v if isinstance(v, dict) else None
+
+
+def _undo_plan(db, row):
+    """What undoing audit row `row` would write, without writing it. Takes
+    the same row locks the undo takes (crew project rows, the target row).
+    Raises _UndoRefused when there is nothing to plan; a plan that can be
+    shown but not run carries `refusal` / `status`."""
+    ok, kind = _can_undo_audit_row(row)
+    if not ok:
+        raise _UndoRefused(400, kind)
+    etype = row['entity_type']
+    table = UNDO_TABLE_MAP[etype]
+    try:
+        eid = int(row['entity_id'])
+    except (TypeError, ValueError):
+        raise _UndoRefused(400, 'No usable entity id recorded — cannot target the row')
+    before = _audit_json_dict(row['before_json'])
+    after = _audit_json_dict(row['after_json'])
+    if kind in ('update', 'delete') and not before:
+        raise _UndoRefused(400, 'No before-state recorded — nothing to put back')
+    name = f'{_undo_entity_label(etype)} #{eid}'
+    plan = {'kind': kind, 'table': table, 'entity_type': etype, 'entity_id': eid,
+            'name': name, 'desc': '', 'fields': [], 'row': None, 'set': {},
+            'effects': [], 'warnings': [], 'refusal': None, 'status': 200,
+            'crew_pids': [], 'ag_rename': None, 'now': {}}
+
+    def refuse(status, reason):
+        if plan['refusal'] is None:
+            plan['refusal'], plan['status'] = reason, status
+
+    # Overhead rows can sit in a project's crew bucket: lock the project
+    # row(s) first, like every overhead write route (crew_lock).
+    b = before or {}
+    if etype == 'overhead_project':
+        plan['crew_pids'] = _oh_crew_lock(db, oh_project_ids=[eid])
+    elif etype == 'overhead_labor_group':
+        plan['crew_pids'] = _oh_crew_lock(db, group_ids=[eid], oh_project_ids=[b.get('project_id')])
+    elif etype == 'overhead_labor_request':
+        plan['crew_pids'] = _oh_crew_lock(db, request_ids=[eid], group_ids=[b.get('group_id')])
+
+    if kind in ('create', 'update'):
+        db.execute(f'SELECT id FROM {table} WHERE id = %s FOR UPDATE', (eid,))
+    cur = _snapshot_row(db, table, eid)
+
+    if kind == 'create':
+        if cur is None:
+            refuse(409, f'{name} no longer exists — nothing to undo')
+            return plan
+        plan['row'] = cur
+        plan['desc'] = _undo_row_desc(db, table, cur)
+        in_use = _undo_blocking_refs(db, table, eid)
+        # Form definitions have no FK from the values (advance_data /
+        # schedule_meta are keyed by field_key), so check by hand (3.87.0):
+        # never hard-delete a field shows hold data for, nor a section that
+        # still holds fields (the FK cascades).
+        if table == 'form_fields':
+            _n = _adv_key_data_counts(db, [cur['field_key']]).get(cur['field_key'], 0)
+            if _n:
+                in_use = list(in_use or []) + [('advance values', _n)]
+        elif table == 'schedule_meta_fields':
+            _n = _sched_key_data_counts(db, [cur['field_key']]).get(cur['field_key'], 0)
+            if _n:
+                in_use = list(in_use or []) + [('schedule values', _n)]
+        elif table == 'form_sections':
+            _n = db.execute('SELECT COUNT(*) AS n FROM form_fields WHERE section_id=%s',
+                            (eid,)).fetchone()['n']
+            if _n:
+                in_use = list(in_use or []) + [('form_fields', _n)]
+        if in_use:
+            used = ', '.join(f'{n} in {t}' for t, n in in_use)
+            refuse(409, f"Can't undo: {name} is in use ({used}). Deleting it would also "
+                        f"delete or unlink those records — remove them first.")
+
+    elif kind == 'update':
+        if cur is None:
+            refuse(409, f'{name} no longer exists')
+            return plan
+        plan['desc'] = _undo_row_desc(db, table, cur)
+        # Only columns that exist in both before_json and the current row (a
+        # snapshot never includes BYTEA file columns), never the bookkeeping
+        # columns every write moves.
+        cols = [c for c in before if c in cur and c != 'id' and c not in _AUDIT_DIFF_IGNORE]
+        # Undoing an EDIT never retires / un-retires (3.87.0): only the
+        # RETIRE / RESTORE entries move retired_at.
+        if not row['action'].endswith(('_RETIRE', '_RESTORE')):
+            cols = [c for c in cols if c != 'retired_at']
+        if not cols:
+            refuse(400, 'No matching columns to restore')
+            return plan
+        plan['set'] = {c: before[c] for c in cols}
+        refs = _audit_resolve_refs(db, [(c, v) for c in cols for v in (cur[c], before[c])])
+        for c in cols:
+            now, back = _audit_norm(cur[c]), _audit_norm(before[c])
+            plan['now'][c] = now
+            since = None
+            if after is not None and c in after:
+                since = _audit_norm(after[c]) != now
+            plan['fields'].append({'field': c, 'label': _audit_field_label(c),
+                                   'now': _audit_fmt_ref(c, cur[c], refs),
+                                   'after_undo': _audit_fmt_ref(c, before[c], refs),
+                                   'differs': now != back, 'changed_since': since})
+        later = [f['label'] for f in plan['fields'] if f['changed_since']]
+        if later:
+            plan['warnings'].append(
+                f"{', '.join(later)} {'was' if len(later) == 1 else 'were'} changed again after "
+                f"this entry — Undo overwrites that later change too.")
+        if table == 'arts_groups' and before.get('name') and before.get('name') != cur.get('name'):
+            # Same rules as the rename route: it rewrites show data
+            # (read-only admins refused), and never leaves two groups whose
+            # names compare equal (that is a Merge).
+            if session.get('is_readonly'):
+                refuse(403, 'Read-only access.')
+            twin = _arts_group_same_key(db, before['name'], eid)
+            if twin:
+                refuse(409, f"Can't undo: \"{twin['name']}\" already exists — use Merge "
+                            f"into… in Settings → Arts Groups.")
+            plan['ag_rename'] = (cur['name'], before['name'])
+            plan['effects'].append(
+                f"Every use of \"{cur['name']}\" on shows (advance answers, schedule "
+                f"fields, rate cards, priced gear lines) is renamed back to "
+                f"\"{before['name']}\", like the rename did.")
+        if table == 'asset_categories' and 'is_external_rental' in cols:
+            # The edit route's inventory / external boundary holds for undo
+            # too: a flip back is refused once the category's types were used
+            # as inventory (units, lines, links, rates).
+            cur_cat = db.execute(
+                'SELECT COALESCE(is_external_rental, 0) AS x FROM asset_categories '
+                'WHERE id = %s FOR UPDATE', (eid,)).fetchone()
+            if cur_cat and int(before.get('is_external_rental') or 0) != cur_cat['x']:
+                tids = [r['id'] for r in db.execute(
+                    'SELECT id FROM asset_types WHERE category_id = %s', (eid,)).fetchall()]
+                use = _type_inventory_use(db, tids)
+                if any(use.values()):
+                    refuse(409, "Can't undo: " + _inventory_use_text(use, 'This category')
+                           + ' — it can only switch between inventory and external rentals '
+                             'while its items have none of these.')
+        if table in ('labor_requests', 'overhead_labor_requests') and 'scheduled_crew_member_id' in cols:
+            r_ = _archived_crew_refusal(db, before['scheduled_crew_member_id'],
+                                        cur['scheduled_crew_member_id'])
+            if r_:
+                refuse(409, "Can't undo: " + r_)
+        r_ = _undo_apply_fk(db, plan, table, {c: before[c] for c in cols
+                                              if _audit_norm(before[c]) != plan['now'][c]})
+        if r_:
+            refuse(409, r_)
+
+    elif kind == 'delete':
+        if cur is not None:
+            refuse(409, f'{name} already exists again')
+        # Only real, non-BYTEA columns: older audit rows can carry a file
+        # column as the string "<memory at 0x…>", which must never be written
+        # back as the file.
+        live = {r['attname'] for r in db.execute(
+            "SELECT attname FROM pg_attribute WHERE attrelid = to_regclass(%s) "
+            "AND attnum > 0 AND NOT attisdropped AND atttypid <> 'bytea'::regtype",
+            (table,)).fetchall()}
+        values = {c: before[c] for c in before if c in live}
+        values['id'] = eid
+        plan['set'] = values
+        plan['row'] = values
+        plan['desc'] = _undo_row_desc(db, table, values)
+        if cur is None:
+            r_ = _undo_apply_fk(db, plan, table, values)
+            if r_:
+                refuse(409, r_)
+            if table in ('labor_requests', 'overhead_labor_requests'):
+                r_ = _archived_crew_refusal(db, values.get('scheduled_crew_member_id'))
+                if r_:
+                    refuse(409, "Can't undo: " + r_)
+    return plan
+
+
+def _undo_token(plan):
+    """Hash of the exact writes and the values they replace."""
+    body = {'k': plan['kind'], 't': plan['table'], 'id': plan['entity_id'],
+            'set': _audit_norm(plan['set']), 'row': _audit_norm(plan['row']),
+            'now': plan['now']}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, default=str)
+                          .encode('utf-8')).hexdigest()[:32]
+
+
+def _undo_execute(db, plan):
+    """Do the plan's writes in the caller's transaction (caller commits or,
+    for a preview, rolls back). → (effects [text], refusal or None,
+    undo_before, undo_after) — the last two are what ACTION_UNDONE stores."""
+    table, eid, kind = plan['table'], plan['entity_id'], plan['kind']
+    effects = []
+    if kind == 'create':
+        db.execute(f'DELETE FROM {table} WHERE id = %s', (eid,))
+        return effects, None, plan['row'], None
+    if kind == 'update':
+        cols = list(plan['set'])
+        cur = _snapshot_row(db, table, eid) or {}
+        db.execute(f'UPDATE {table} SET ' + ', '.join(f'"{c}" = %s' for c in cols)
+                   + ' WHERE id = %s', [plan['set'][c] for c in cols] + [eid])
+        if plan['ag_rename']:
+            old, new = plan['ag_rename']
+            c = _arts_group_reassign(db, old, new,
+                                     note=f'Arts group rename undone: {old} → {new}')
+            txt = _arts_group_counts_text(c)
+            effects.append(f'Renamed back on {txt}.' if txt else
+                           'No show uses the name, so nothing else changes.')
+        # The restore routes' rule holds for undo too (3.87.1): the form shows
+        # ONE Piano Tuning panel, so never end with two live ones.
+        if table in ('form_fields', 'form_sections') and db.execute(
+                "SELECT COUNT(*) AS n FROM form_fields WHERE field_type='piano_tuning' AND "
+                + _ff_live_sql()).fetchone()['n'] > 1:
+            return effects, ("Can't undo: the form would have two Piano Tuning fields — "
+                             "remove one of them first."), None, None
+        return effects, None, {c: cur.get(c) for c in cols}, dict(plan['set'])
+    if kind == 'delete':
+        vals = plan['set']
+        cols = list(vals)
+        db.execute(f'INSERT INTO {table} (' + ', '.join(f'"{c}"' for c in cols) + ') VALUES ('
+                   + ', '.join('%s' for _ in cols) + ')', [vals[c] for c in cols])
+        return effects, None, None, dict(vals)
+    raise ValueError(f'unknown undo kind {kind}')
+
+
+def _undo_sentence(plan):
+    name, desc = plan['name'], plan['desc']
+    what = f'{name} ({desc})' if desc else name
+    if plan['kind'] == 'create':
+        return f'Undo will delete {what}.'
+    if plan['kind'] == 'delete':
+        return f'Undo will re-create {what} with the values it had when it was deleted.'
+    n = sum(1 for f in plan['fields'] if f['differs'])
+    if not n:
+        return f'{what} already holds the values from before this change — Undo would change nothing.'
+    return f"Undo will put back {n} field{'s' if n != 1 else ''} on {what}."
+
+
+def _undo_public(plan, row):
+    out = {'log_id': row['id'], 'action': row['action'], 'kind': plan['kind'],
+           'entity_type': plan['entity_type'], 'entity_id': plan['entity_id'],
+           'name': plan['name'], 'desc': plan['desc'], 'sentence': _undo_sentence(plan),
+           'fields': plan['fields'], 'effects': plan['effects'],
+           'warnings': plan['warnings'], 'refusal': plan['refusal'],
+           'ok': plan['refusal'] is None,
+           'token': _undo_token(plan) if plan['refusal'] is None else None,
+           'row': None}
+    if plan['row']:
+        out['row'] = [{'field': k, 'label': _audit_field_label(k), 'value': v}
+                      for k, v in plan['row'].items()]
+    return out
+
+
+def _undo_audit_row(db, log_id, lock=False):
+    return db.execute("""
+        SELECT id, action, entity_type, entity_id, show_id,
+               before_json, after_json, undone_at
+        FROM audit_log WHERE id = %s""" + (' FOR UPDATE' if lock else ''),
+                      (log_id,)).fetchone()
+
+
+def _undo_preview_payload(db, log_id):
+    """The preview: the plan, dry-run in this transaction and rolled back.
+    None when the audit row does not exist."""
+    row = _undo_audit_row(db, log_id)
+    if not row:
+        return None
+    try:
+        plan = _undo_plan(db, row)
+    except _UndoRefused as r:
+        db.rollback()
+        return {'log_id': log_id, 'action': row['action'], 'ok': False,
+                'refusal': r.reason, 'sentence': '', 'fields': [], 'row': None,
+                'effects': [], 'warnings': [], 'token': None, 'kind': None}
+    if plan['refusal'] is None:
+        try:
+            effects, refusal, _b, _a = _undo_execute(db, plan)
+            plan['effects'] += effects
+            if refusal:
+                plan['refusal'] = refusal
+        except Exception as ex:
+            plan['refusal'] = f'Undo would fail: {str(ex)[:300]}'
+        finally:
+            db.rollback()
+    else:
+        db.rollback()
+    out = _undo_public(plan, row)
+    # Display: name the ids in the row table (position, technician, show).
+    if out['row']:
+        refs = _audit_resolve_refs(db, [(f['field'], f['value']) for f in out['row']])
+        for f in out['row']:
+            f['value'] = _audit_fmt_ref(f['field'], f['value'], refs)
+    return out
+
+
+@app.route('/admin/audit/<int:log_id>/undo/preview')
+@admin_required
+def audit_undo_preview(log_id):
+    """What Undo would do to this entry — read-only (its dry run is rolled
+    back). Same planner as the undo itself."""
+    db = get_db()
+    try:
+        out = _undo_preview_payload(db, log_id)
+    finally:
+        db.close()
+    if out is None:
+        return jsonify({'error': 'Audit entry not found'}), 404
+    return jsonify(out)
+
+
 @app.route('/admin/audit/<int:log_id>/undo', methods=['POST'])
 @admin_required
 def audit_undo(log_id):
-    """Reverse a single audit_log entry, if enough state was captured to do so.
+    """Reverse a single audit_log entry — exactly the plan the preview showed.
 
-    Supports three shapes of action:
       * create  — deletes the row whose id == audit.entity_id
-      * update  — restores columns from audit.before_json on that row
+      * update  — restores the columns in audit.before_json on that row
       * delete  — re-inserts audit.before_json, preserving the original id
-    Writes a new audit row (ACTION_UNDONE) and marks the original as undone.
-    """
+    Body: {"expected": <preview token>}; a plan that changed since the
+    preview is a 409 carrying the fresh preview. Writes ACTION_UNDONE and
+    marks the original row undone."""
+    expected = str(_json_obj().get('expected') or '')
     db = get_db()
-    row = db.execute("""
-        SELECT id, action, entity_type, entity_id, show_id,
-               before_json, after_json, undone_at
-        FROM audit_log WHERE id = %s
-    """, (log_id,)).fetchone()
-    if not row:
-        db.close()
-        return jsonify({'error': 'Audit entry not found'}), 404
+    row = None
 
-    def _refuse(status, reason):
-        db.close()
+    def _refuse(status, reason, **extra):
         syslog_logger.info(
-            f"AUDIT_UNDO_REFUSED log_id={log_id} action={row['action']} "
-            f"entity={row['entity_type']}#{row['entity_id']} reason={reason!r} "
-            f"by={session.get('username')}")
-        return jsonify({'error': reason}), status
-
-    ok, kind_or_reason = _can_undo_audit_row(row)
-    if not ok:
-        return _refuse(400, kind_or_reason)
-
-    kind = kind_or_reason  # 'create' | 'update' | 'delete'
-    table = UNDO_TABLE_MAP[row['entity_type']]
-    entity_id = row['entity_id']
-    before = json.loads(row['before_json']) if row['before_json'] else None
-    label = f"{row['entity_type'].replace('_', ' ')} #{entity_id}"
+            f"AUDIT_UNDO_REFUSED log_id={log_id} action={row['action'] if row else ''} "
+            f"entity={row['entity_type'] if row else ''}#{row['entity_id'] if row else ''} "
+            f"reason={reason!r} by={session.get('username')}")
+        return jsonify({'error': reason, **extra}), status
 
     try:
-        # Overhead rows can sit in a project's crew bucket: lock the project
-        # row(s) first, like every overhead write route (crew_lock).
-        crew_pids = []
-        b = before if isinstance(before, dict) else {}
-        if row['entity_type'] == 'overhead_project':
-            crew_pids = _oh_crew_lock(db, oh_project_ids=[entity_id])
-        elif row['entity_type'] == 'overhead_labor_group':
-            crew_pids = _oh_crew_lock(db, group_ids=[entity_id],
-                                      oh_project_ids=[b.get('project_id')])
-        elif row['entity_type'] == 'overhead_labor_request':
-            crew_pids = _oh_crew_lock(db, request_ids=[entity_id],
-                                      group_ids=[b.get('group_id')])
-
-        if kind == 'create':
-            # Snapshot the current row before deletion (so the undo is itself undoable)
-            before_undo = _snapshot_row(db, table, entity_id)
-            if before_undo is None:
-                return _refuse(409, f'{label} no longer exists — nothing to undo')
-            in_use = _undo_blocking_refs(db, table, entity_id)
-            # Form definitions have no FK from the values (advance_data /
-            # schedule_meta are keyed by field_key), so check by hand
-            # (3.87.0): never hard-delete a field shows hold data for, nor a
-            # section that still holds fields (the FK cascades).
-            if table == 'form_fields':
-                _n = _adv_key_data_counts(db, [before_undo['field_key']]).get(
-                    before_undo['field_key'], 0)
-                if _n:
-                    in_use = list(in_use or []) + [('advance values', _n)]
-            elif table == 'schedule_meta_fields':
-                _n = _sched_key_data_counts(db, [before_undo['field_key']]).get(
-                    before_undo['field_key'], 0)
-                if _n:
-                    in_use = list(in_use or []) + [('schedule values', _n)]
-            elif table == 'form_sections':
-                _n = db.execute('SELECT COUNT(*) AS n FROM form_fields WHERE section_id=%s',
-                                (entity_id,)).fetchone()['n']
-                if _n:
-                    in_use = list(in_use or []) + [('form_fields', _n)]
-            if in_use:
-                used = ', '.join(f'{n} in {t}' for t, n in in_use)
-                return _refuse(409, f"Can't undo: {label} is in use ({used}). Deleting it "
-                                    f"would also delete or unlink those records — remove "
-                                    f"them first.")
-            db.execute(f'DELETE FROM {table} WHERE id = %s', (entity_id,))
-            undo_before, undo_after = before_undo, None
-
-        elif kind == 'update':
-            # Capture current row, then restore columns from before_json
-            before_undo = _snapshot_row(db, table, entity_id)
-            if before_undo is None:
-                return _refuse(409, f'{label} no longer exists')
-            # Only restore columns that exist in both before_json and the
-            # current row (a snapshot never includes BYTEA file columns).
-            cols = [c for c in before.keys() if c in before_undo and c != 'id']
-            # Undoing an EDIT never retires / un-retires (3.87.0): only the
-            # RETIRE / RESTORE entries move retired_at.
-            if not row['action'].endswith(('_RETIRE', '_RESTORE')):
-                cols = [c for c in cols if c != 'retired_at']
-            if not cols:
-                return _refuse(400, 'No matching columns to restore')
-            ag_rename = (table == 'arts_groups' and before.get('name')
-                         and before.get('name') != before_undo.get('name'))
-            if ag_rename:
-                # Same rules as the rename route: it rewrites show data
-                # (read-only admins refused), and never leaves two groups
-                # whose names compare equal (that is a Merge).
-                if session.get('is_readonly'):
-                    return _refuse(403, 'Read-only access.')
-                twin = _arts_group_same_key(db, before['name'], entity_id)
-                if twin:
-                    return _refuse(409, f"Can't undo: \"{twin['name']}\" already exists — "
-                                        f"use Merge into… in Settings → Arts Groups.")
-            if table == 'asset_categories' and 'is_external_rental' in cols:
-                # The edit route's inventory / external boundary holds for
-                # undo too: a flip back is refused once the category's types
-                # were used as inventory (units, lines, links, rates).
-                cur_cat = db.execute(
-                    'SELECT COALESCE(is_external_rental, 0) AS x FROM asset_categories '
-                    'WHERE id = %s FOR UPDATE', (entity_id,)).fetchone()
-                if cur_cat and int(before.get('is_external_rental') or 0) != cur_cat['x']:
-                    tids = [r['id'] for r in db.execute(
-                        'SELECT id FROM asset_types WHERE category_id = %s',
-                        (entity_id,)).fetchall()]
-                    use = _type_inventory_use(db, tids)
-                    if any(use.values()):
-                        return _refuse(409, "Can't undo: " + _inventory_use_text(
-                            use, 'This category') + ' — it can only switch between '
-                            'inventory and external rentals while its items have '
-                            'none of these.')
-            set_clause = ', '.join(f'"{c}" = %s' for c in cols)
-            values = [before[c] for c in cols] + [entity_id]
-            db.execute(f'UPDATE {table} SET {set_clause} WHERE id = %s', values)
-            if ag_rename:
-                # Undoing a rename renames every use back, like the rename did.
-                _arts_group_reassign(db, before_undo['name'], before['name'],
-                                     note=f"Arts group rename undone: {before_undo['name']} → {before['name']}")
-            # The restore routes' rule holds for undo too (3.87.1): the form
-            # shows ONE Piano Tuning panel, so never end with two live ones.
-            if table in ('form_fields', 'form_sections') and db.execute(
-                    "SELECT COUNT(*) AS n FROM form_fields WHERE field_type='piano_tuning' AND "
-                    + _ff_live_sql()).fetchone()['n'] > 1:
-                return _refuse(409, "Can't undo: the form would have two Piano Tuning "
-                                    "fields — remove one of them first.")
-            undo_before, undo_after = before_undo, before
-
-        elif kind == 'delete':
-            # Re-insert the deleted row from before_json, preserving its id.
-            # Only real, non-BYTEA columns: older audit rows can carry a file
-            # column as the string "<memory at 0x…>", which must never be
-            # written back as the file.
-            if _snapshot_row(db, table, entity_id) is not None:
-                return _refuse(409, f'{label} already exists again')
-            live = {r['attname'] for r in db.execute(
-                "SELECT attname FROM pg_attribute WHERE attrelid = to_regclass(%s) "
-                "AND attnum > 0 AND NOT attisdropped AND atttypid <> 'bytea'::regtype",
-                (table,)).fetchall()}
-            cols = [c for c in before.keys() if c in live]
-            placeholders = ', '.join('%s' for _ in cols)
-            col_list = ', '.join(f'"{c}"' for c in cols)
-            values = [before[c] for c in cols]
-            db.execute(f'INSERT INTO {table} ({col_list}) VALUES ({placeholders})', values)
-            undo_before, undo_after = None, {c: before[c] for c in cols}
-
-        else:
-            db.close()
-            return jsonify({'error': f'Unknown undo kind: {kind}'}), 500
-
-        # Write the undo audit row
+        row = _undo_audit_row(db, log_id, lock=True)
+        if not row:
+            return jsonify({'error': 'Audit entry not found'}), 404
+        try:
+            plan = _undo_plan(db, row)
+        except _UndoRefused as r:
+            db.rollback()
+            return _refuse(r.status, r.reason)
+        if plan['refusal']:
+            db.rollback()
+            return _refuse(plan['status'], plan['refusal'])
+        if not expected or expected != _undo_token(plan):
+            db.rollback()
+            fresh = _undo_preview_payload(db, log_id)
+            return _refuse(409, 'What this undo would do has changed since the preview '
+                                'was opened — check it again before confirming.',
+                           stale=True, preview=fresh)
+        effects, refusal, undo_before, undo_after = _undo_execute(db, plan)
+        if refusal:
+            db.rollback()
+            return _refuse(409, refusal)
+        entity_id = plan['entity_id']
+        detail = f'Undid audit #{log_id} ({row["action"]})'
+        if effects:
+            detail += ' — ' + ' '.join(effects)
         undo_cur = db.execute("""
             INSERT INTO audit_log
               (user_id, username, action, entity_type, entity_id,
-               show_id, before_json, after_json, ip_address, detail)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+               show_id, show_name, before_json, after_json, ip_address, detail)
+            VALUES (%s,%s,%s,%s,%s,%s,(SELECT name FROM shows WHERE id = %s),%s,%s,%s,%s)
             RETURNING id
         """, (
-            session.get('user_id'),
-            session.get('username', ''),
-            'ACTION_UNDONE',
-            row['entity_type'],
-            entity_id,
-            row['show_id'],
-            # default=str: row snapshots carry datetime/date/Decimal values;
-            # without it every create/update undo raised here and rolled back.
-            json.dumps(undo_before, default=str) if undo_before is not None else None,
-            json.dumps(undo_after, default=str)  if undo_after  is not None else None,
-            request.remote_addr,
-            f'Undid audit #{log_id} ({row["action"]})',
+            session.get('user_id'), session.get('username', ''), 'ACTION_UNDONE',
+            row['entity_type'], str(entity_id), row['show_id'], row['show_id'],
+            # default=str: row snapshots carry datetime/date/Decimal values.
+            json.dumps(_audit_redact(undo_before), default=str) if undo_before is not None else None,
+            json.dumps(_audit_redact(undo_after), default=str) if undo_after is not None else None,
+            request.remote_addr, detail[:2000],
         ))
         new_log_id = undo_cur.fetchone()['id']
-
-        # Mark the original row as undone
         db.execute("""
             UPDATE audit_log
-               SET undone_at = CURRENT_TIMESTAMP,
-                   undone_by = %s,
-                   undone_by_log_id = %s
+               SET undone_at = CURRENT_TIMESTAMP, undone_by = %s, undone_by_log_id = %s
              WHERE id = %s
         """, (session.get('user_id'), new_log_id, log_id))
-
-        _oh_crew_changed(db, crew_pids)
+        _oh_crew_changed(db, plan['crew_pids'])
         db.commit()
-        db.close()
         syslog_logger.info(
-            f"AUDIT_UNDO log_id={log_id} action={row['action']} kind={kind} "
+            f"AUDIT_UNDO log_id={log_id} action={row['action']} kind={plan['kind']} "
             f"entity={row['entity_type']}#{entity_id} undo_log_id={new_log_id} "
             f"by={session.get('username')}")
         return jsonify({'success': True, 'undo_log_id': new_log_id})
-
     except Exception as e:
-        try: db.rollback()
-        except Exception: pass
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        syslog_logger.warning(f"AUDIT_UNDO_FAILED log_id={log_id} err={type(e).__name__}")
+        return jsonify({'error': f'Undo failed: {str(e)[:300]}'}), 500
+    finally:
         db.close()
-        syslog_logger.warning(f"AUDIT_UNDO_FAILED log_id={log_id} err={e}")
-        return jsonify({'error': f'Undo failed: {e}'}), 500
+
 
 
 # ─── Settings ─────────────────────────────────────────────────────────────────

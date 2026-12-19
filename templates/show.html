@@ -304,6 +304,10 @@
     <span id="presence-indicator" class="presence-indicator" hidden></span>
     <span class="save-status" id="save-status"></span>
     <button type="button" class="btn btn-ghost btn-sm" onclick="openHistory()" title="Version history">History</button>
+    {% if session.get('user_role') == 'admin' %}
+    <a href="{{ url_for('audit_log_view', show_id=show.id) }}" class="btn btn-ghost btn-sm no-prefetch"
+       title="Audit log for this show — every change, who made it, old → new">Audit log</a>
+    {% endif %}
     {% if not restricted %}
     <button type="button" class="btn btn-sm show-mode-toggle" id="show-mode-btn"
             data-show-mode="{{ show.show_mode or 'show' }}"
@@ -5323,6 +5327,9 @@ window._psSettlement = {{ post_show_settlement | tojson }};
     `;
     const schedTechCell = tr.querySelector('.labor-scheduled-tech');
     schedTechCell.textContent = scheduledTechText;
+    // The request number (3.94.0): what the Audit Log calls this line.
+    tr.querySelector('select[data-field="position_id"]').closest('td')
+      .appendChild(laborReqNo(lr.id, IS_ADMIN));
     if (lr.is_training_shift) {
       tr.classList.add('labor-training-row');
       const tbadge = document.createElement('span');
@@ -6480,6 +6487,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       ? 'Added hours — straight time, never counts toward overtime'
       : _psSchedRef(r);
     posTd.appendChild(ref);
+    posTd.appendChild(laborReqNo(r.id, IS_ADMIN, 'post_show_labor'));
     if (!r.is_added_hours) {
       // Who actually worked the line (3.6.0). Settle Now pre-fills the
       // scheduled technician; pre-3.6.0 lines show the schedule's link until
