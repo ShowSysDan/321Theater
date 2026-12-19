@@ -113,22 +113,24 @@ Key/value store of app-wide settings edited in Settings (SMTP, modules `module_<
 
 *Schema:* app
 
-Append-only audit trail of user actions (Settings → Audit Log), written by `log_audit()` / `log_audit_change()` which never raise. Snapshots enable Undo for actions listed in `_UNDO_ACTIONS`; an undo stamps the undone_* columns and writes its own row. Inspect-only in DB Snapshots (never restored); no project-module text is ever written here.
+Append-only audit trail of user actions (Settings → Audit Log), written by `log_audit()` / `log_audit_change()` / `log_audit_save()` (3.94.0: field-level old → new for edits) which never raise. Indexes on (entity_type, entity_id) — "Labor request #N" history — and (show_id, timestamp). Kept forever (no trim). Snapshots enable Undo for actions listed in `_UNDO_ACTIONS`; an undo stamps the undone_* columns and writes its own row. Inspect-only in DB Snapshots (never restored); no project-module text is ever written here.
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | SERIAL PK | Row id. |
 | `timestamp` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When the action happened (DB clock). |
 | `user_id` | INTEGER, → users.id (SET NULL) | Acting user; NULL for jobs or deleted users. |
-| `username` | TEXT, NOT NULL, default `''` | Acting username at the time (kept after user deletion). |
+| `username` | TEXT, NOT NULL, default `''` | Acting username at the time (kept after user deletion); `system` for a scheduled job / background thread (3.94.0 — such rows used to be dropped). |
 | `action` | TEXT, NOT NULL | Action code, e.g. SHOW_CREATE, FORM_SAVE, USER_APPROVED, ASSET_AVAILABILITY_OVERRIDE. |
 | `entity_type` | TEXT, NOT NULL | Kind of record affected (e.g. 'show', 'user', 'maintenance_notice'). |
 | `entity_id` | TEXT | Id of the affected record, as text. |
-| `show_id` | INTEGER, → shows.id (SET NULL) | Related show; NULL if none or deleted. |
-| `before_json` | TEXT | JSON snapshot before the change (BYTEA columns omitted); used by Undo. |
-| `after_json` | TEXT | JSON snapshot after the change. |
+| `show_id` | INTEGER (no FK since 3.94.0) | Related show; NULL if none. Kept after the show is deleted or merged away (the old ON DELETE SET NULL detached a deleted show's whole history). |
+| `show_name` | TEXT | (3.94.0) The show's name when the row was written (stamped by `log_audit`), so a deleted show's rows stay readable; NULL = no show. Backfilled once for rows linked to a show. |
+| `before_json` | TEXT | JSON before the change (BYTEA columns omitted); used by Undo. An edit logged by `log_audit_save` (3.94.0) holds ONLY the changed fields' old values, so an update Undo restores just those; creates hold nothing, deletes the whole row. |
+| `after_json` | TEXT | JSON after the change — for `log_audit_save` edits the changed fields' new values only. |
 | `ip_address` | TEXT | Client IP of the request. |
 | `detail` | TEXT | Free-text summary of the action. |
+| `no_change` | INTEGER, NOT NULL, default `0` | (3.94.0) 1 = a save that changed nothing (logged so "I saved it" can be checked); before/after are NULL then. 0 = an ordinary row. |
 | `undone_at` | TIMESTAMP | When this action was undone (DB clock); NULL = not undone. |
 | `undone_by` | INTEGER, → users.id (SET NULL) | User who undid it. |
 | `undone_by_log_id` | INTEGER, → audit_log.id (SET NULL) | Audit row recording the undo. |

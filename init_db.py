@@ -1311,11 +1311,13 @@ CREATE TABLE IF NOT EXISTS audit_log (
     action      TEXT NOT NULL,
     entity_type TEXT NOT NULL,
     entity_id   TEXT,
-    show_id     INTEGER REFERENCES shows(id) ON DELETE SET NULL,
+    show_id     INTEGER,
+    show_name   TEXT,
     before_json TEXT,
     after_json  TEXT,
     ip_address  TEXT,
     detail      TEXT,
+    no_change   INTEGER NOT NULL DEFAULT 0,
     undone_at   TIMESTAMP,
     undone_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
     undone_by_log_id INTEGER REFERENCES audit_log(id) ON DELETE SET NULL
@@ -1325,6 +1327,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_user_id ON audit_log(user_id);
 CREATE INDEX IF NOT EXISTS idx_audit_log_show_id ON audit_log(show_id);
 CREATE INDEX IF NOT EXISTS idx_audit_log_action  ON audit_log(action);
 CREATE INDEX IF NOT EXISTS idx_audit_log_ts      ON audit_log(timestamp);
+CREATE INDEX IF NOT EXISTS idx_audit_log_entity  ON audit_log(entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_audit_log_show_ts ON audit_log(show_id, timestamp);
 
 CREATE TABLE IF NOT EXISTS comment_versions (
     id         SERIAL PRIMARY KEY,
@@ -3329,6 +3333,10 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS undone_at TIMESTAMP',
         f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS undone_by INTEGER',
         f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS undone_by_log_id INTEGER',
+        # 3.94.0: field-level audit — show name stamped per row (survives a
+        # deleted show), and "saved with no changes" rows.
+        f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS show_name TEXT',
+        f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS no_change INTEGER NOT NULL DEFAULT 0',
         # ── Overhead & Project Crew ──────────────────────────────────────
         f'ALTER TABLE "{app_schema}".overhead_labor_groups ADD COLUMN IF NOT EXISTS project_id INTEGER',
         f'ALTER TABLE "{app_schema}".overhead_labor_groups ADD COLUMN IF NOT EXISTS created_by INTEGER',
@@ -3732,6 +3740,25 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
             ALTER TABLE "{app_schema}".show_comments DROP CONSTRAINT "{_fk}";
             ALTER TABLE "{app_schema}".show_comments ADD CONSTRAINT "{_fk}"
                 FOREIGN KEY (user_id) REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL''')
+
+    # 3.94.0: a deleted show keeps its audit history. audit_log.show_id was
+    # ON DELETE SET NULL, so deleting (or merging away) a show detached every
+    # audit row it ever had. Drop that FK (catalog read first — a normal
+    # start takes no lock), then stamp show_name on rows still linked.
+    cur.execute("""
+        SELECT c.conname FROM pg_constraint c
+          JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+         WHERE c.conrelid = to_regclass(%s) AND c.contype = 'f'
+           AND a.attname = 'show_id'""",
+                (f'"{app_schema}".audit_log',))
+    _audit_show_fks = [r[0] for r in cur.fetchall()]
+    for _fk in _audit_show_fks:
+        _backfill('audit show FK', f'ALTER TABLE "{app_schema}".audit_log DROP CONSTRAINT "{_fk}"')
+    if _audit_show_fks:
+        _backfill('audit show names', f"""
+            UPDATE "{app_schema}".audit_log a SET show_name = s.name
+              FROM "{app_schema}".shows s
+             WHERE s.id = a.show_id AND a.show_name IS NULL""")
 
     # 3.25.0: technicians deleted before archiving existed left their shifts
     # pointing at a missing id (blank name on past shows and reports). Bring

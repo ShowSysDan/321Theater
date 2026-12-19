@@ -54,6 +54,7 @@ import fcntl
 import tempfile
 import html as _html_mod
 from datetime import datetime, date, timedelta
+from decimal import Decimal
 from urllib.parse import urlencode
 from werkzeug.exceptions import HTTPException
 from functools import wraps
@@ -6642,9 +6643,26 @@ def _backfill_contacts_from_users():
 
 
 def log_audit(db, action, entity_type, entity_id=None, show_id=None,
-              before=None, after=None, detail=None):
-    """Write one row to audit_log. Never raises — audit failure must not block normal flow."""
+              before=None, after=None, detail=None, no_change=False):
+    """Write one row to audit_log. Never raises — audit failure must not block normal flow.
+
+    Works outside a request too (scheduled jobs, worker threads): the row is
+    then written as user 'system' with no IP. Before 3.94.0 the session /
+    request access raised there and the row was silently dropped, so every
+    audit row a background job wrote (Prism auto-import, Spot captures,
+    e-mailed PDFs) was lost.
+
+    no_change=True marks a save that changed nothing (see log_audit_save);
+    show_name is stamped from the show so the row stays readable after the
+    show is deleted (audit_log.show_id has no FK since 3.94.0 — a deleted
+    show keeps its whole history)."""
     try:
+        if has_request_context():
+            uid = session.get('user_id')
+            uname = session.get('username', '') or ''
+            ip = request.remote_addr
+        else:
+            uid, uname, ip = None, 'system', None
         with db.savepoint():    # a failed insert must not undo the caller's writes
             # default=str: on PostgreSQL, row snapshots contain datetime/date/
             # Decimal objects — without it json.dumps
@@ -6653,22 +6671,93 @@ def log_audit(db, action, entity_type, entity_id=None, show_id=None,
             db.execute("""
                 INSERT INTO audit_log
                   (user_id, username, action, entity_type, entity_id,
-                   show_id, before_json, after_json, ip_address, detail)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                   show_id, show_name, before_json, after_json, ip_address,
+                   detail, no_change)
+                VALUES (%s,%s,%s,%s,%s,%s,
+                        (SELECT name FROM shows WHERE id = %s),
+                        %s,%s,%s,%s,%s)
             """, (
-                session.get('user_id'),
-                session.get('username', ''),
+                uid,
+                uname,
                 action,
                 entity_type,
                 str(entity_id) if entity_id is not None else None,
                 show_id,
+                show_id,
                 json.dumps(before, default=str) if before is not None else None,
                 json.dumps(after, default=str)  if after  is not None else None,
-                request.remote_addr,
+                ip,
                 detail,
+                1 if no_change else 0,
             ))
     except Exception:
-        pass
+        try:
+            syslog_logger.error(f'AUDIT_WRITE_FAILED action={action}')
+        except Exception:
+            pass
+
+
+# ─── Field-level change capture (3.94.0) ─────────────────────────────────────
+# Columns that move on every write and say nothing about WHAT changed.
+_AUDIT_DIFF_IGNORE = frozenset(('updated_at', 'updated_by', 'last_updated',
+                                'edited_at', 'last_saved_by', 'rev'))
+
+
+def _audit_norm(v):
+    """Comparable, JSON-ready form of a value (dates → ISO text, Decimal →
+    float, tuples → lists), so a DB row and a request body compare equal
+    when they hold the same data."""
+    if isinstance(v, datetime):
+        return v.isoformat(sep=' ')
+    if isinstance(v, date):
+        return v.isoformat()
+    if isinstance(v, Decimal):
+        return float(v)
+    if isinstance(v, (list, tuple)):
+        return [_audit_norm(x) for x in v]
+    if isinstance(v, dict):
+        return {str(k): _audit_norm(x) for k, x in v.items()}
+    if isinstance(v, (bytes, bytearray, memoryview)):
+        return '<binary>'
+    return v
+
+
+def audit_diff(before, after, keys=None, ignore=_AUDIT_DIFF_IGNORE):
+    """(old, new): dicts holding ONLY the keys whose values differ between
+    `before` and `after` (a missing key reads as None). `keys` limits the
+    comparison (e.g. to the columns a PUT body carried)."""
+    b = before or {}
+    a = after or {}
+    ks = list(keys) if keys is not None else sorted(set(b) | set(a), key=str)
+    old, new = {}, {}
+    for k in ks:
+        if k in ignore:
+            continue
+        x, y = _audit_norm(b.get(k)), _audit_norm(a.get(k))
+        if x != y:
+            old[k], new[k] = x, y
+    return old, new
+
+
+def log_audit_save(db, action, entity_type, entity_id=None, *, show_id=None,
+                   before=None, after=None, detail=None, keys=None,
+                   ignore=_AUDIT_DIFF_IGNORE):
+    """Audit an EDIT: stores only the fields that changed, old → new (both
+    sides), like the Sign-In Sheet's before / after. A save that changed
+    nothing is still logged, flagged no_change (the Audit Log shows it as
+    "No changes") — so "I saved it" can be checked either way.
+
+    For an update-kind Undo this is exactly right: before_json holds only
+    the columns this edit changed, so Undo puts back just those.
+    Returns True when something changed."""
+    old, new = audit_diff(before, after, keys=keys, ignore=ignore)
+    if not old and not new:
+        log_audit(db, action, entity_type, entity_id, show_id=show_id,
+                  detail=detail, no_change=True)
+        return False
+    log_audit(db, action, entity_type, entity_id, show_id=show_id,
+              before=old, after=new, detail=detail)
+    return True
 
 
 # ─── Audit Undo Infrastructure ────────────────────────────────────────────────
