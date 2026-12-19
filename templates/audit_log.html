@@ -21,11 +21,17 @@
 {{ settings_nav_open('audit') }}
 
 {# ── Filters ──────────────────────────────────────────────────────────────── #}
-<form method="get" action="{{ url_for('audit_log_view') }}" class="form-row cols-5 align-end" style="margin-bottom:1.5rem">
+<form method="get" action="{{ url_for('audit_log_view') }}" class="aud-filters" style="margin-bottom:1.5rem">
+  <div class="field-group aud-f-wide">
+    <label class="field-label" for="aud-q">SEARCH</label>
+    <input type="search" id="aud-q" name="q" value="{{ filters.get('q', '') }}" maxlength="200"
+           placeholder="Detail, user or show name" class="field-input">
+  </div>
   <div class="field-group">
     <label class="field-label">USER</label>
     <select name="user_id" class="field-input">
       <option value="">All users</option>
+      <option value="system" {% if filters.get('user_id') == 'system' %}selected{% endif %}>System (scheduled jobs)</option>
       {% for u in users %}
       <option value="{{ u.id }}" {% if filters.get('user_id')|string == u.id|string %}selected{% endif %}>
         {{ u.display_name or u.username }}
@@ -37,17 +43,52 @@
     <label class="field-label">SHOW</label>
     <select name="show_id" class="field-input">
       <option value="">All shows</option>
+      {% if show_extra %}<option value="{{ show_extra }}" selected>Show #{{ show_extra }}</option>{% endif %}
       {% for s in shows %}
       <option value="{{ s.id }}" {% if filters.get('show_id')|string == s.id|string %}selected{% endif %}>
         {{ s.name }}
       </option>
       {% endfor %}
+      {% if deleted_shows %}
+      <optgroup label="Deleted shows">
+        {% for s in deleted_shows %}
+        <option value="{{ s.id }}" {% if filters.get('show_id')|string == s.id|string %}selected{% endif %}>
+          {{ s.name }} (deleted)
+        </option>
+        {% endfor %}
+      </optgroup>
+      {% endif %}
     </select>
   </div>
   <div class="field-group">
     <label class="field-label">ACTION</label>
     <input type="text" name="action" value="{{ filters.get('action', '') }}"
            placeholder="e.g. FORM_SAVE" class="field-input">
+  </div>
+  <div class="field-group">
+    <label class="field-label">ENTITY</label>
+    <select name="entity_type" class="field-input">
+      <option value="">Any kind</option>
+      {% for t in entity_types %}
+      <option value="{{ t }}" {% if filters.get('entity_type') == t %}selected{% endif %}>{{ t }}</option>
+      {% endfor %}
+      {% if filters.get('entity_type') and filters.get('entity_type') not in entity_types %}
+      <option value="{{ filters.get('entity_type') }}" selected>{{ filters.get('entity_type') }}</option>
+      {% endif %}
+    </select>
+  </div>
+  <div class="field-group">
+    <label class="field-label">ENTITY #</label>
+    <input type="text" name="entity_id" value="{{ filters.get('entity_id', '') }}" inputmode="numeric"
+           maxlength="20" placeholder="e.g. 123" class="field-input">
+  </div>
+  <div class="field-group">
+    <label class="field-label">SAVES</label>
+    <select name="change" class="field-input">
+      <option value="">All</option>
+      <option value="changes" {% if filters.get('change') == 'changes' %}selected{% endif %}>Changes only</option>
+      <option value="nochange" {% if filters.get('change') == 'nochange' %}selected{% endif %}>No-change saves only</option>
+    </select>
   </div>
   <div class="field-group">
     <label class="field-label">FROM DATE</label>
@@ -57,38 +98,43 @@
     <label class="field-label">TO DATE</label>
     <input type="date" name="date_to" value="{{ filters.get('date_to', '') }}" class="field-input">
   </div>
-  <div class="field-group" style="align-self:flex-end">
+  <div class="field-group aud-f-btns">
     <button type="submit" class="btn btn-primary">Filter</button>
-    <a href="{{ url_for('audit_log_view') }}" class="btn btn-secondary" style="margin-left:.5rem">Clear</a>
+    <a href="{{ url_for('audit_log_view') }}" class="btn btn-secondary">Clear</a>
   </div>
 </form>
 
 {# ── Table ────────────────────────────────────────────────────────────────── #}
 {% if entries %}
-<div class="form-section">
-  <table class="data-table" style="font-size:.85rem">
+<div class="form-section aud-scroll">
+  <table class="data-table aud-table" style="font-size:.85rem">
     <thead>
       <tr>
-        <th style="width:160px">TIMESTAMP</th>
-        <th style="width:130px">USER</th>
+        <th style="width:140px">TIMESTAMP</th>
+        <th style="width:110px">USER</th>
         <th style="width:160px">ACTION</th>
-        <th style="width:180px">ENTITY</th>
-        <th>SHOW / DETAIL</th>
-        <th style="width:110px">IP</th>
-        <th style="width:90px"></th>
+        <th style="width:170px">ENTITY</th>
+        <th style="min-width:180px">SHOW / DETAIL</th>
+        <th style="width:95px">IP</th>
+        <th style="width:70px"></th>
       </tr>
     </thead>
     <tbody>
       {% for e in entries %}
-      <tr class="audit-row {% if e.before_json or e.after_json %}has-diff{% endif %}"
+      {% set has_view = e.changes or e.before_json or e.after_json %}
+      <tr class="audit-row {% if has_view %}has-diff{% endif %}{% if e.no_change %} audit-row-nochange{% endif %}"
           data-id="{{ e.id }}">
         <td class="text-dim" style="white-space:nowrap">{{ (e.timestamp|string)[:19] if e.timestamp else '—' }}</td>
-        <td><strong>{{ e.display_name }}</strong></td>
+        <td>{% if e.is_system %}<span class="aud-system" title="Written by a scheduled job or background task — no person signed in">System</span>{% else %}<strong>{{ e.display_name }}</strong>{% endif %}</td>
         <td>
           <span class="action-badge action-{{ e.action.split('_')[0].lower() }}">{{ e.action }}</span>
+          {% if e.no_change %}<span class="audit-nochange" title="Saved, but nothing was different from what was already stored">No changes</span>{% endif %}
         </td>
         <td class="text-dim audit-ent"{% if e.ent_title %} title="{{ e.ent_title }}"{% endif %}>
-          {{ e.entity_type }}{% if e.entity_id %} #{{ e.entity_id }}{% endif %}
+          {%- if e.entity_type and e.entity_id %}
+          <a href="{{ url_for('audit_log_view', entity_type=e.entity_type, entity_id=e.entity_id) }}"
+             class="no-prefetch aud-ent-link" title="Every entry about {{ e.ent_kind }} #{{ e.entity_id }}">{{ e.ent_kind }} #{{ e.entity_id }}</a>
+          {%- elif e.entity_type %}{{ e.ent_kind }}{% endif %}
           {%- if e.ent_label %}
           <div class="audit-ent-name">
             {%- if e.ent_href %}<a href="{{ e.ent_href }}" class="no-prefetch">{{ e.ent_label }}</a>
@@ -97,7 +143,7 @@
           {%- endif %}
         </td>
         <td>
-          {% if e.show_name %}<span class="text-dim">{{ e.show_name }} — </span>{% endif %}
+          {% if e.show_name %}<span class="text-dim">{% if e.show_id %}<a href="{{ url_for('audit_log_view', show_id=e.show_id) }}" class="no-prefetch aud-show-link" title="Every entry for this show">{{ e.show_name }}</a>{% else %}{{ e.show_name }}{% endif %}{% if e.show_deleted %} (deleted){% endif %} — </span>{% endif %}
           {{ e.detail or '' }}
         </td>
         <td class="text-dim" style="font-size:.78rem">{{ e.ip_address or '—' }}</td>
@@ -105,16 +151,15 @@
           {% if e.undone_at %}
             <span class="audit-undone-badge" title="Undone at {{ e.undone_at }}">undone</span>
           {% elif e.undoable %}
-            <button class="btn-icon audit-undo-btn" title="Undo this action"
-                    onclick="undoAudit({{ e.id }}, '{{ e.action }}')">
+            <button type="button" class="btn-icon audit-undo-btn" title="Undo this action — shows what it will do first"
+                    data-undo="{{ e.id }}">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="14" height="14">
                 <path d="M3 7v6h6"/><path d="M21 17a9 9 0 00-15-6.7L3 13"/>
               </svg>
             </button>
           {% endif %}
-          {% if e.before_json or e.after_json %}
-          <button class="btn-icon" title="Show diff"
-                  onclick="toggleDiff({{ e.id }})">
+          {% if has_view %}
+          <button type="button" class="btn-icon" title="Show what changed" data-diff="{{ e.id }}">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="14" height="14">
               <polyline points="6 9 12 15 18 9"/>
             </svg>
@@ -122,18 +167,62 @@
           {% endif %}
         </td>
       </tr>
-      {% if e.before_json or e.after_json %}
-      <tr class="audit-diff-row" id="diff-{{ e.id }}" style="display:none">
+      {% if has_view %}
+      <tr class="audit-diff-row" id="diff-{{ e.id }}" hidden>
         <td colspan="7" style="padding:0">
-          <div class="audit-diff-container">
-            <div class="audit-diff-panel">
-              <div class="audit-diff-label">BEFORE</div>
-              <pre class="audit-diff-json">{{ e.before_json | pretty_json if e.before_json else '(none)' }}</pre>
+          <div class="aud-view">
+            {% set cv = e.changes %}
+            {% if cv %}
+            <div class="aud-view-head">
+              {% if cv.mode == 'create' %}Created with these values
+              {% elif cv.mode == 'delete' %}Removed — the values it held
+              {% else %}What changed{% endif %}
             </div>
-            <div class="audit-diff-panel">
-              <div class="audit-diff-label">AFTER</div>
-              <pre class="audit-diff-json">{{ e.after_json | pretty_json if e.after_json else '(none)' }}</pre>
+            <table class="aud-chg-table">
+              <thead><tr>
+                <th>Field</th>
+                {% if cv.mode == 'update' %}<th>Before</th><th>After</th>
+                {% elif cv.mode == 'create' %}<th>Value</th>
+                {% else %}<th>Value (removed)</th>{% endif %}
+              </tr></thead>
+              <tbody>
+              {% for it in cv['items'] %}
+                <tr class="{% if it.changed and cv.mode == 'update' %}aud-chg{% endif %}">
+                  <td class="aud-f" title="{{ it.key }}">{{ it.field }}</td>
+                  {% if it.lines is not none %}
+                  <td class="aud-grp" colspan="{{ 2 if cv.mode == 'update' else 1 }}">
+                    {% if it.lines %}
+                    <ul class="aud-lines">
+                      {% for tone, text in it.lines %}<li class="aud-l-{{ tone }}">{{ text }}</li>{% endfor %}
+                    </ul>
+                    {% else %}<span class="text-dim">No difference</span>{% endif %}
+                  </td>
+                  {% elif cv.mode == 'update' %}
+                  <td class="aud-before">{{ it.before }}</td>
+                  <td class="aud-after">{{ it.after }}</td>
+                  {% elif cv.mode == 'create' %}
+                  <td class="aud-after">{{ it.after }}</td>
+                  {% else %}
+                  <td class="aud-before">{{ it.before }}</td>
+                  {% endif %}
+                </tr>
+              {% endfor %}
+              </tbody>
+            </table>
+            {% endif %}
+            {% if e.before_json or e.after_json %}
+            <button type="button" class="btn btn-secondary btn-sm aud-raw-btn" data-raw="{{ e.id }}">Raw JSON</button>
+            <div class="audit-diff-container" id="raw-{{ e.id }}" {% if cv %}hidden{% endif %}>
+              <div class="audit-diff-panel">
+                <div class="audit-diff-label">BEFORE</div>
+                <pre class="audit-diff-json">{{ e.before_json | pretty_json if e.before_json else '(none)' }}</pre>
+              </div>
+              <div class="audit-diff-panel">
+                <div class="audit-diff-label">AFTER</div>
+                <pre class="audit-diff-json">{{ e.after_json | pretty_json if e.after_json else '(none)' }}</pre>
+              </div>
             </div>
+            {% endif %}
           </div>
         </td>
       </tr>
@@ -163,6 +252,53 @@
 {% endif %}
 
 <style>
+/* 3.94.0: filters, change view, no-change saves, undo preview */
+.aud-filters { display: grid; gap: 10px 12px; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); align-items: end; }
+.aud-f-wide { grid-column: span 2; }
+.aud-f-btns { display: flex; gap: .5rem; align-items: flex-end; }
+.aud-scroll { overflow-x: auto; }
+.aud-table { min-width: 900px; }
+.aud-system { display: inline-block; padding: 1px 7px; border-radius: 4px; font-size: .75rem;
+              background: rgba(148,163,184,.15); color: var(--text-dim); letter-spacing: .04em; }
+.audit-nochange { display: inline-block; margin-left: 4px; padding: 1px 7px; border-radius: 4px;
+                  font-size: .7rem; background: rgba(148,163,184,.14); color: var(--text-dim); white-space: nowrap; }
+.audit-row-nochange td { opacity: .78; }
+.aud-ent-link, .aud-show-link { color: inherit; text-decoration: underline dotted; }
+.aud-ent-link:hover, .aud-show-link:hover { color: var(--accent); }
+.aud-view { padding: .75rem 1rem; border-top: 1px solid var(--border); }
+.aud-view-head { font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; color: var(--text-dim); margin-bottom: .4rem; }
+.aud-chg-table { width: 100%; border-collapse: collapse; font-size: .8rem; margin-bottom: .6rem; }
+.aud-chg-table th { text-align: left; font-weight: 600; font-size: .7rem; letter-spacing: .06em;
+                    text-transform: uppercase; color: var(--text-dim); padding: 4px 8px; border-bottom: 1px solid var(--border); }
+.aud-chg-table td { padding: 4px 8px; vertical-align: top; border-bottom: 1px solid var(--border);
+                    white-space: pre-wrap; word-break: break-word; }
+.aud-chg-table td.aud-f { white-space: nowrap; color: var(--text-dim); width: 1%; }
+.aud-chg-table tr.aud-chg td { background: rgba(251,146,60,.08); }
+.aud-chg-table tr.aud-chg td.aud-before { color: #f87171; text-decoration: line-through; text-decoration-color: rgba(248,113,113,.5); }
+.aud-chg-table tr.aud-chg td.aud-after { color: #4ade80; }
+html[data-theme="light"] .aud-chg-table tr.aud-chg td.aud-before { color: #b91c1c; }
+html[data-theme="light"] .aud-chg-table tr.aud-chg td.aud-after { color: #15803d; }
+.aud-chg-table td.aud-grp { white-space: normal; }
+.aud-lines { margin: 0; padding-left: 1.1rem; }
+.aud-lines li { white-space: pre-wrap; }
+.aud-lines li { margin: 1px 0; }
+.aud-l-add { color: #4ade80; }
+.aud-l-del { color: #f87171; }
+html[data-theme="light"] .aud-l-add { color: #15803d; }
+html[data-theme="light"] .aud-l-del { color: #b91c1c; }
+.aud-raw-btn { margin-bottom: .4rem; }
+#aud-undo-modal[hidden], .audit-diff-container[hidden] { display: none; }
+#aud-undo-modal .modal-card { width: 680px; max-width: 95vw; max-height: 90vh; display: flex; flex-direction: column; }
+#aud-undo-modal .modal-body { overflow-y: auto; }
+.aud-u-sentence { font-size: .95rem; }
+.aud-u-warn { padding: 8px 10px; border-radius: 6px; background: rgba(251,191,36,.12); color: #fbbf24; font-size: .85rem; }
+.aud-u-refuse { padding: 8px 10px; border-radius: 6px; background: rgba(248,113,113,.12); color: #f87171; font-size: .85rem; }
+html[data-theme="light"] .aud-u-warn { color: #92400e; }
+html[data-theme="light"] .aud-u-refuse { color: #b91c1c; }
+.aud-u-effects { margin: 0; padding-left: 1.1rem; font-size: .85rem; }
+.aud-u-scroll { overflow-x: auto; }
+.aud-u-table td.aud-u-since { color: #fbbf24; font-size: .75rem; white-space: nowrap; }
+.aud-u-table tr.aud-u-same td { opacity: .6; }
 /* 3.88.0: what an entity id is — name under the id, full detail on hover */
 .audit-ent { cursor: default; }
 .audit-ent[title] { cursor: help; }
@@ -228,30 +364,155 @@
 }
 </style>
 
-<script>
-function toggleDiff(id) {
-  const row = document.getElementById('diff-' + id);
-  if (row) row.style.display = row.style.display === 'none' ? '' : 'none';
-}
+<div id="aud-undo-modal" class="modal-overlay" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="aud-u-title">
+    <div class="modal-header">
+      <span id="aud-u-title">Undo</span>
+      <button type="button" class="btn-icon" data-u-close aria-label="Close">✕</button>
+    </div>
+    <div class="modal-body" id="aud-u-body"></div>
+    <div class="modal-footer">
+      <button type="button" class="btn btn-secondary" data-u-close>Cancel</button>
+      <button type="button" class="btn btn-primary" id="aud-u-confirm" disabled>Undo</button>
+    </div>
+  </div>
+</div>
 
-async function undoAudit(id, action) {
-  if (!confirm(`Undo "${action}" (audit #${id})?\n\nThis reverses the action and logs a new audit entry.`)) return;
-  try {
-    const resp = await fetch(`/admin/audit/${id}/undo`, {
-      method: 'POST',
-      headers: { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json' },
-      body: '{}'
-    });
-    const data = await resp.json();
-    if (!resp.ok || data.error) {
-      alert('Undo failed: ' + (data.error || resp.statusText));
-      return;
-    }
-    window.location.reload();
-  } catch (err) {
-    alert('Undo failed: ' + err.message);
+<script>
+(function () {
+  function toggle(id, prefix) {
+    const el = document.getElementById(prefix + id);
+    if (el) el.hidden = !el.hidden;
   }
-}
+  document.addEventListener('click', function (ev) {
+    const d = ev.target.closest('[data-diff]');
+    if (d) { toggle(d.dataset.diff, 'diff-'); return; }
+    const r = ev.target.closest('[data-raw]');
+    if (r) { toggle(r.dataset.raw, 'raw-'); return; }
+    const u = ev.target.closest('[data-undo]');
+    if (u) { openUndo(u.dataset.undo); return; }
+    if (ev.target.closest('[data-u-close]') || ev.target === modal) closeUndo();
+  });
+
+  const modal = document.getElementById('aud-undo-modal');
+  const body = document.getElementById('aud-u-body');
+  const confirmBtn = document.getElementById('aud-u-confirm');
+  let cur = null;   // {id, token}
+  let seq = 0;
+
+  function el(tag, cls, text) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text != null) n.textContent = text;
+    return n;
+  }
+  function closeUndo() { modal.hidden = true; cur = null; seq++; }
+  document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape' && !modal.hidden) closeUndo();
+  });
+
+  function table(heads, rows) {
+    const wrap = el('div', 'aud-u-scroll');
+    const t = el('table', 'aud-chg-table aud-u-table');
+    const hr = el('tr');
+    heads.forEach(h => hr.appendChild(el('th', null, h)));
+    const th = el('thead'); th.appendChild(hr); t.appendChild(th);
+    const tb = el('tbody');
+    rows.forEach(r => tb.appendChild(r));
+    t.appendChild(tb); wrap.appendChild(t);
+    return wrap;
+  }
+
+  function render(p, note) {
+    body.replaceChildren();
+    if (note) body.appendChild(el('div', 'aud-u-warn', note));
+    document.getElementById('aud-u-title').textContent =
+      'Undo ' + (p.action || '') + ' (audit #' + p.log_id + ')';
+    if (p.sentence) body.appendChild(el('div', 'aud-u-sentence', p.sentence));
+    (p.warnings || []).forEach(w => body.appendChild(el('div', 'aud-u-warn', w)));
+    if (p.kind === 'update' && (p.fields || []).length) {
+      const rows = p.fields.map(f => {
+        const tr = el('tr', f.differs ? 'aud-chg' : 'aud-u-same');
+        tr.appendChild(el('td', 'aud-f', f.label));
+        tr.appendChild(el('td', 'aud-before', f.now));
+        tr.appendChild(el('td', 'aud-after', f.after_undo));
+        tr.appendChild(el('td', 'aud-u-since',
+          f.changed_since ? 'Changed again since — Undo overwrites it'
+                          : (f.differs ? '' : 'Already this value')));
+        return tr;
+      });
+      body.appendChild(table(['Field', 'Now', 'After undo', ''], rows));
+    }
+    if (p.row && p.row.length) {
+      body.appendChild(el('div', 'aud-view-head',
+        p.kind === 'create' ? 'The row Undo deletes' : 'The row Undo re-creates'));
+      const rows = p.row.map(f => {
+        const tr = el('tr');
+        tr.appendChild(el('td', 'aud-f', f.label));
+        tr.appendChild(el('td', p.kind === 'create' ? 'aud-before' : 'aud-after', f.value));
+        return tr;
+      });
+      body.appendChild(table(['Field', 'Value'], rows));
+    }
+    if ((p.effects || []).length) {
+      body.appendChild(el('div', 'aud-view-head', 'Also'));
+      const ul = el('ul', 'aud-u-effects');
+      p.effects.forEach(x => ul.appendChild(el('li', null, x)));
+      body.appendChild(ul);
+    }
+    if (p.refusal) body.appendChild(el('div', 'aud-u-refuse', p.refusal));
+    cur = (p.ok && p.token) ? {id: p.log_id, token: p.token} : null;
+    confirmBtn.disabled = !cur;
+  }
+
+  async function openUndo(id) {
+    const my = ++seq;
+    cur = null;
+    confirmBtn.disabled = true;
+    body.replaceChildren(el('div', 'text-dim', 'Working out what Undo would do…'));
+    modal.hidden = false;
+    try {
+      const resp = await fetch('/admin/audit/' + encodeURIComponent(id) + '/undo/preview',
+                               {headers: {'X-Requested-With': 'XMLHttpRequest'}});
+      const data = await resp.json().catch(() => ({}));
+      if (my !== seq) return;
+      if (!resp.ok) {
+        body.replaceChildren(el('div', 'aud-u-refuse', data.error || ('Could not load the preview (' + resp.status + ').')));
+        return;
+      }
+      render(data);
+    } catch (err) {
+      if (my !== seq) return;
+      body.replaceChildren(el('div', 'aud-u-refuse', 'Could not load the preview: ' + err.message));
+    }
+  }
+
+  confirmBtn.addEventListener('click', async function () {
+    if (!cur) return;
+    const go = cur;
+    const my = ++seq;
+    confirmBtn.disabled = true;
+    try {
+      const resp = await fetch('/admin/audit/' + encodeURIComponent(go.id) + '/undo', {
+        method: 'POST',
+        headers: {'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/json'},
+        body: JSON.stringify({expected: go.token})
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (my !== seq) return;
+      if (resp.ok && data.success) { window.location.reload(); return; }
+      if (resp.status === 409 && data.preview) {
+        render(data.preview, data.error || 'The preview changed — check it again.');
+        return;
+      }
+      body.appendChild(el('div', 'aud-u-refuse', 'Undo failed: ' + (data.error || resp.statusText)));
+      confirmBtn.disabled = true;
+    } catch (err) {
+      if (my !== seq) return;
+      body.appendChild(el('div', 'aud-u-refuse', 'Undo failed: ' + err.message));
+    }
+  });
+})();
 </script>
 {{ settings_nav_close() }}
 {% endblock %}

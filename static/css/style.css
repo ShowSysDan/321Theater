@@ -3834,3 +3834,10 @@ html.embed-view body { padding: 0 !important; }
 
 /* Asset notes in the Add Asset browser (3.93.0). */
 .ab-notes { white-space: pre-wrap; font-size: 12px; color: var(--text-dim); max-height: 140px; overflow: auto; }
+
+/* Labor line number (3.94.0): the id the Audit Log knows a line by. app.js
+   laborReqNo() — muted, small, under the position picker. */
+.labor-req-no { display: block; margin-top: 2px; font-family: var(--font-mono, monospace);
+                font-size: 10px; line-height: 1.1; color: var(--text-dim); text-decoration: none;
+                white-space: nowrap; }
+a.labor-req-no:hover, a.labor-req-no:focus-visible { color: var(--accent); text-decoration: underline; }

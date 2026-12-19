@@ -5735,6 +5735,35 @@ function parseTimeToHHMM(str) {
    (24-hour), '' when blank, or null when it isn't a time — the server's
    _labor_time() refuses anything else (billing reads HH:MM only).
    "7pm" → 19:00, "930" → 09:30, "8" → 08:00, "12:5" → 12:05. */
+/* A labor line's number, "#123" (3.94.0) — the id the Audit Log knows it
+   by ("Labor request #123"). `admin`: a link to every audit entry about the
+   line (opens a new tab, never hover-prefetched). `entity`: labor_request
+   (default) / overhead_labor_request / post_show_labor. */
+const _LABOR_NO_KINDS = {
+  labor_request: 'Labor request',
+  overhead_labor_request: 'Overhead labor line',
+  post_show_labor: 'Settlement line',
+};
+function laborReqNo(id, admin, entity) {
+  const n = parseInt(id, 10);
+  const kind = Object.prototype.hasOwnProperty.call(_LABOR_NO_KINDS, entity) ? entity : 'labor_request';
+  const ok = Number.isInteger(n) && n > 0;
+  const el = document.createElement(admin && ok ? 'a' : 'span');
+  el.className = 'labor-req-no';
+  if (!ok) return el;
+  el.textContent = '#' + n;
+  if (admin) {
+    el.href = '/admin/audit?entity_type=' + kind + '&entity_id=' + n;
+    el.classList.add('no-prefetch');
+    el.target = '_blank';
+    el.rel = 'noopener';
+    el.title = _LABOR_NO_KINDS[kind] + ' #' + n + ' — open its audit history';
+  } else {
+    el.title = _LABOR_NO_KINDS[kind] + ' #' + n;
+  }
+  return el;
+}
+
 function laborTimeHHMM(raw) {
   const s = String(raw == null ? '' : raw).trim();
   if (!s) return '';
