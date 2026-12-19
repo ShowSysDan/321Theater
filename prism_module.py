@@ -1110,9 +1110,15 @@ def _debug_fetch_view():
     return jsonify(out)
 
 
+_SETTINGS_FORM_KEYS = ('prism_enabled', 'prism_auto_sync_enabled', 'prism_auto_import_enabled',
+                       'prism_token', 'prism_sync_hour', 'prism_lookahead_days',
+                       'prism_node_timeout', 'prism_event_statuses', 'prism_bridge_dir')
+
+
 def _save_settings_view():
     db = _d['get_db']()
     try:
+        before = _d['settings_values'](db, _SETTINGS_FORM_KEYS)
         _save_setting(db, 'prism_enabled',
                       '1' if request.form.get('prism_enabled') else '0')
         _save_setting(db, 'prism_auto_sync_enabled',
@@ -1144,8 +1150,11 @@ def _save_settings_view():
         bridge_dir = request.form.get('prism_bridge_dir', '').strip()
         _save_setting(db, 'prism_bridge_dir', bridge_dir)
 
-        _d['log_audit'](db, 'SETTINGS_UPDATE', 'setting', 'prism',
-                        detail='Prism integration settings updated')
+        # Old → new of the keys that changed (no_change row otherwise); the
+        # API token only as "(changed)".
+        _d['audit_settings_save'](db, before, action='SETTINGS_UPDATE', entity_id='prism',
+                                  detail='Prism integration settings updated',
+                                  secret_keys=('prism_token',))
         db.commit()
     finally:
         db.close()
@@ -1189,7 +1198,8 @@ def _venue_visibility_view():
                     ignored_now += 1
 
         _save_setting(db, 'prism_hidden_stages', json.dumps(clean))
-        _d['log_audit'](db, 'SETTINGS_UPDATE', 'setting', 'prism_hidden_stages',
+        _d['log_audit_save'](db, 'SETTINGS_UPDATE', 'setting', 'prism_hidden_stages',
+                        before={'hidden': sorted(prev)}, after={'hidden': sorted(seen)},
                         detail=f'Prism venue visibility updated — {len(clean)} hidden, '
                                f'{ignored_now} staged event(s) auto-ignored')
         db.commit()
@@ -1208,11 +1218,18 @@ def _set_state_view():
     db = _d['get_db']()
     try:
         n = 0
+        changed = []
         for eid in ids:
             cur = db.execute(
                 "UPDATE prism_events SET import_state=%s "
-                "WHERE id=%s AND import_state != 'imported'", (state, eid))
-            n += cur.rowcount or 0
+                "WHERE id=%s AND import_state != 'imported' "
+                "RETURNING id", (state, eid))
+            changed += [r['id'] for r in cur.fetchall()]
+        n = len(changed)
+        # Staged-event ids only (sandbox table): which were ignored / restored.
+        _d['log_audit'](db, 'PRISM_EVENT_STATE', 'prism_event', None,
+                        after={'state': state, 'ids': changed[:500]},
+                        detail=f'{n} staged event(s) → {state}', no_change=not changed)
         db.commit()
         return jsonify({'ok': True, 'updated': n})
     finally:
@@ -1264,6 +1281,7 @@ def register(app, **deps):
     """
     Wire the module into the Flask app. `deps` must provide:
       get_db, get_current_user, am_i_leader, admin_required, log_audit,
+      log_audit_save, settings_values, audit_settings_save,
       db_adapter — and optionally syslog_logger.
     Called once from app.py; everything else in this file is self-contained.
     """
