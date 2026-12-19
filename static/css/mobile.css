@@ -606,3 +606,26 @@ html.mobile-view .vd-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 @media (max-width: 380px) {
   html.mobile-view .pi-grid { grid-template-columns: 1fr; }
 }
+
+/* Show estimates (3.92.0): the Estimate tab's line tables scroll sideways. */
+html.mobile-view .est-head { padding: 12px; }
+html.mobile-view .est-head-total { text-align: left; }
+html.mobile-view .est-table td, html.mobile-view .est-table th { white-space: nowrap; }
+html.mobile-view .est-table input[type=text].est-in { min-width: 150px; }
+html.mobile-view .est-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+html.mobile-view .est-scroll > .est-table { min-width: 640px; }
+html.mobile-view #etb-rows select { min-width: 9rem; }
+html.mobile-view .est-table input.est-num { min-width: 64px; }
+html.mobile-view .est-table select { min-width: 110px; }
+html.mobile-view .est-add-row .est-f { flex: 1 1 40%; }
+
+/* External / IATSE labor table on the Labor Requests tab (3.92.0): keep the
+   date and cost on one line; the table scrolls sideways in its box. */
+html.mobile-view #ext-labor-table td:nth-child(3),
+html.mobile-view #ext-labor-table td:nth-child(4) { white-space: nowrap; }
+html.mobile-view .est-budget-figs { flex-direction: column; align-items: stretch; }
+html.mobile-view .est-budget-figs .est-f { width: 100%; }
+html.mobile-view .est-budget-figs .est-bin { width: 100%; }
+html.mobile-view .est-budget-head .est-actions { width: 100%; }
+html.mobile-view .est-prog { max-width: none; }
+html.mobile-view .est-prog-top { flex-wrap: wrap; }

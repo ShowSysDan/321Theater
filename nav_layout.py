@@ -38,6 +38,7 @@ AUDIENCE_LABELS = {
     'asset_manager':   'Admins, content admins & asset managers',
     'labor_scheduler': 'Labor schedulers (staff, admins & users with the Scheduler permission)',
     'piano_manager':   'Admins & piano tuning managers (when the Piano Tuning module is on)',
+    'estimates':       'Everyone but document viewers (when the Show Estimates & Budgets module is on)',
     'reports':         'Anyone with a report: admins, content admins, asset managers, labor schedulers, piano tuning managers',
 }
 
@@ -87,6 +88,10 @@ NAV_CATALOG = [
     {'key': 'piano_tuning', 'label': 'Piano Tuning', 'endpoint': 'piano_tuning_page',
      'active': ('piano_tuning_page',), 'audience': 'piano_manager', 'badge': 'piano',
      'icon': '<path d="M3 5h18v14H3z"/><path d="M8 5v8"/><path d="M12 5v8"/><path d="M16 5v8"/><path d="M6.5 13h3"/><path d="M14.5 13h3"/><path d="M8 13v6"/><path d="M16 13v6"/><path d="M12 13v6"/>'},
+    # Show estimates + budgets (3.92.0, module `estimates`).
+    {'key': 'estimates', 'label': 'Estimates & Budgets', 'endpoint': 'estimates_page',
+     'active': ('estimates_page',), 'audience': 'estimates',
+     'icon': '<rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="10" x2="10" y2="10"/><line x1="14" y1="10" x2="16" y2="10"/><line x1="8" y1="14" x2="10" y2="14"/><line x1="14" y1="14" x2="16" y2="14"/><line x1="8" y1="18" x2="16" y2="18"/>'},
     {'key': 'settings', 'label': 'Settings', 'endpoint': 'settings',
      'active': ('settings',), 'audience': 'all', 'required': True,
      'icon': '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06A1.65 1.65 0 0019.4 9a1.65 1.65 0 001.51 1H21a2 2 0 010 4h-.09a1.65 1.65 0 00-1.51 1z"/>'},
@@ -102,6 +107,7 @@ DEFAULT_ENTRIES = [
     # Piano Tuning sits up top with Dashboards (3.18.1) — it's a working
     # page, not a setting.
     {'type': 'item', 'key': 'piano_tuning', 'label': '', 'indent': False, 'hidden': False},
+    {'type': 'item', 'key': 'estimates', 'label': '', 'indent': False, 'hidden': False},
     {'type': 'section', 'label': 'LABOR'},
     {'type': 'item', 'key': 'crew_tracker', 'label': '', 'indent': False, 'hidden': False},
     {'type': 'item', 'key': 'labor_overview', 'label': '', 'indent': False, 'hidden': False},
@@ -251,6 +257,29 @@ def resolve(layout, audience_ok, endpoint):
             'badge': item.get('badge') or None,
         })
     return out
+
+
+def insert_item_after(raw, key, after_keys):
+    """One-time layout fix-up for a NEW catalog item (3.92.0): put `key` into
+    a SAVED layout right after the first of `after_keys` it holds (else it is
+    left to the usual append-at-the-end). Returns the new JSON, or None when
+    nothing changed (unparseable, already present, no anchor)."""
+    try:
+        data = json.loads(raw)
+        entries = data['entries']
+    except Exception:
+        return None
+    keys = [e.get('key') for e in entries if isinstance(e, dict) and e.get('type') == 'item']
+    if key in keys or key not in _BY_KEY:
+        return None
+    for after in after_keys:
+        if after in keys:
+            tgt = next(i for i, e in enumerate(entries) if isinstance(e, dict)
+                       and e.get('type') == 'item' and e.get('key') == after)
+            entries.insert(tgt + 1, _default_entry_for(key))
+            data['entries'] = entries
+            return json.dumps(data)
+    return None
 
 
 def move_item_after(raw, key, after_key, drop_empty_sections=('SERVICES',)):

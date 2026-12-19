@@ -33,6 +33,19 @@
         </span>
       </label>
     </div>
+    {% if estimates_enabled %}
+    <div class="form-row">
+      <label class="tentative-opt">
+        <input type="checkbox" name="estimate" value="1" {% if estimate_default %}checked{% endif %}>
+        <span>
+          <strong>Start with a cost estimate</strong><br>
+          <span class="text-dim">Opens the show's Estimate tab: build a rough number from labor blocks, rental
+          packages and catalog gear — no dates, times or venue needed yet. Going live locks it as quoted.
+          (A tentative show starts with no venue.)</span>
+        </span>
+      </label>
+    </div>
+    {% endif %}
     <div class="form-actions">
       <a href="{{ url_for('dashboard') }}" class="btn btn-ghost">Cancel</a>
       <button type="submit" class="btn btn-primary">Create Show →</button>

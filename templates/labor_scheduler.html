@@ -280,6 +280,7 @@
      server refuses them anyway). Locked text is readonly (still selectable /
      copyable); checkboxes, selects and buttons are disabled or not drawn. */
   const RO = {{ 'true' if sched_view_only else 'false' }};
+  const IS_ADMIN = {{ 'true' if session.get('user_role') == 'admin' else 'false' }};
   const _dis = RO ? 'disabled' : '';
   const _ro  = RO ? 'readonly' : '';
   let _crewMembers = null;
@@ -553,6 +554,9 @@
     // Build position select
     const posSel = tr.querySelector('.sched-pos');
     buildPositionSelect(posSel, lr.position_id);
+    // The line's number (3.94.0) — what the Audit Log calls it.
+    posSel.closest('td').appendChild(laborReqNo(lr.id, IS_ADMIN,
+      tr.dataset.endpointBase.indexOf('/api/overhead-crew/') === 0 ? 'overhead_labor_request' : 'labor_request'));
     posSel.addEventListener('change', () => {
       const newPid = parseInt(posSel.value) || null;
       const techSel = tr.querySelector('.sched-tech');
@@ -561,7 +565,37 @@
     // Build technician select
     const techSel = tr.querySelector('.sched-tech');
     buildTechnicianSelect(techSel, lr.position_id, lr.scheduled_crew_member_id);
+    // What the server holds for this row (as the controls show it): Save All
+    // re-sends only rows that differ from it.
+    tr._schedBase = _rowVals(tr);
     return tr;
+  }
+
+  /* The row's savable values, exactly as Save All sends them. Times are
+     HH:MM where the cell reads as a time; anything else goes as typed — the
+     server keeps an unchanged old value and refuses new free text. */
+  function _rowVals(tr) {
+    const tv = cls => {
+      const raw = tr.querySelector('.' + cls)?.value.trim() || '';
+      const v = laborTimeHHMM(raw);
+      return v === null ? raw : v;
+    };
+    return {
+      is_scheduled: tr.querySelector('.sched-check')?.checked ? true : false,
+      scheduled_crew_member_id: tr.querySelector('.sched-tech')?.value || null,
+      position_id: parseInt(tr.querySelector('.sched-pos')?.value) || null,
+      in_time: tv('sched-in'),
+      break_start: tv('sched-bstart'), break_end: tv('sched-bend'),
+      break2_start: tv('sched-b2start'), break2_end: tv('sched-b2end'),
+      out_time: tv('sched-out'),
+    };
+  }
+
+  /* After a successful single-field save, the saved keys match the server. */
+  function _rowBaseAdopt(tr, keys) {
+    if (!tr || !tr._schedBase) return;
+    const now = _rowVals(tr);
+    for (const k of keys) if (k in now) tr._schedBase[k] = now[k];
   }
 
   /* "2026-07-01" → "WED, JUL 1" (matches the show staffing view's day labels). */
@@ -852,7 +886,9 @@
       return null;
     }
     showSaveToast('✓ Saved');
-    return await r.json();
+    const out = await r.json();
+    if (typeof rowOrId === 'object' && out && out.success) _rowBaseAdopt(rowOrId, Object.keys(payload));
+    return out;
   }
 
   async function onScheduledToggle(checkbox) {
@@ -1023,15 +1059,17 @@
 
   async function saveShowNotes(textarea) {
     const showId = textarea.dataset.showId;
-    if (!showId) return;
+    if (!showId || textarea.readOnly) return;
     const value = textarea.value.trim();
+    // A blur without an edit saves nothing (defaultValue = the saved text).
+    if (value === textarea.defaultValue.trim()) return;
     try {
       const r = await fetch(`/shows/${showId}/labor-notes`, {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({ labor_notes: value }),
       });
-      if (r.ok) showSaveToast('✓ Notes saved');
+      if (r.ok) { textarea.defaultValue = value; showSaveToast('✓ Notes saved'); }
       else showSaveToast('✗ Save failed', 'error');
     } catch(e) { showSaveToast('✗ Network error', 'error'); }
   }
@@ -1061,15 +1099,17 @@
 
   async function saveGroupNotes(textarea) {
     const groupId = textarea.dataset.groupId;
-    if (!groupId) return;
+    if (!groupId || textarea.readOnly) return;
     const value = textarea.value.trim();
+    // A blur without an edit saves nothing (defaultValue = the saved text).
+    if (value === textarea.defaultValue.trim()) return;
     try {
       const r = await fetch(`/api/overhead-crew/groups/${groupId}`, {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({ project_notes: value }),
       });
-      if (r.ok) showSaveToast('✓ Notes saved');
+      if (r.ok) { textarea.defaultValue = value; showSaveToast('✓ Notes saved'); }
       else showSaveToast('✗ Save failed', 'error');
     } catch(e) { showSaveToast('✗ Network error', 'error'); }
   }
@@ -1080,34 +1120,20 @@
     let ok = 0, fail = 0;
     for (const tr of rows) {
       const rid = tr.dataset.rid;
-      const isScheduled = tr.querySelector('.sched-check')?.checked ? true : false;
-      const crewId = tr.querySelector('.sched-tech')?.value || null;
-      const positionId = parseInt(tr.querySelector('.sched-pos')?.value) || null;
-      // HH:MM where the cell reads as a time; anything else goes as typed —
-      // the server keeps an unchanged old value and refuses new free text.
-      const tv = cls => {
-        const raw = tr.querySelector('.' + cls)?.value.trim() || '';
-        const v = laborTimeHHMM(raw);
-        return v === null ? raw : v;
-      };
-      const in_time     = tv('sched-in');
-      const break_start = tv('sched-bstart');
-      const break_end   = tv('sched-bend');
-      const break2_start= tv('sched-b2start');
-      const break2_end  = tv('sched-b2end');
-      const out_time    = tv('sched-out');
+      // Only rows that differ from what the server holds (an untouched row
+      // would only write a "no changes" audit entry).
+      const vals = _rowVals(tr);
+      if (tr._schedBase && JSON.stringify(vals) === JSON.stringify(tr._schedBase)) continue;
       const r = await fetch(`${_endpointFor(tr)}/${rid}`, {
         method: 'PUT',
         headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ is_scheduled: isScheduled, scheduled_crew_member_id: crewId,
-                               position_id: positionId, in_time,
-                               break_start, break_end, break2_start, break2_end,
-                               out_time }),
+        body: JSON.stringify(vals),
       });
-      if (r.ok) ok++; else fail++;
+      if (r.ok) { ok++; tr._schedBase = vals; } else fail++;
     }
     if (fail) showSaveToast(`✗ ${fail} failed, ${ok} saved`, 'error');
-    else showSaveToast(`✓ All ${ok} rows saved`);
+    else if (!ok) showSaveToast('✓ Everything is already saved');
+    else showSaveToast(`✓ ${ok} row${ok === 1 ? '' : 's'} saved`);
   }
 
   /* Auto-format any .sched-time-input on blur: "1300" -> "13:00" */

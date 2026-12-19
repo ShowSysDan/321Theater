@@ -543,6 +543,11 @@ CREATE TABLE IF NOT EXISTS shows (
     -- re-copied after every save there. NULL = its own schedule.
     schedule_follows_show_id INTEGER REFERENCES shows(id) ON DELETE SET NULL,
     schedule_follow_offset INTEGER DEFAULT 0,
+    -- Stale-draft reminder (app.run_stale_tentative_alerts): DB-clock time
+    -- the admins were last told this tentative show had sat idle for
+    -- stale_tentative_days. NULL = never. A draft touched AFTER this time
+    -- may be reported again once it goes idle again.
+    tentative_stale_alerted_at TIMESTAMP DEFAULT NULL,
     -- When (and by whom) the post-show labor was settled with "Settle Now"
     -- (3.6.0). NULL = not settled yet: no labor snapshot is taken until a
     -- person presses the button, and the Final Invoice bills no labor.
@@ -1306,11 +1311,13 @@ CREATE TABLE IF NOT EXISTS audit_log (
     action      TEXT NOT NULL,
     entity_type TEXT NOT NULL,
     entity_id   TEXT,
-    show_id     INTEGER REFERENCES shows(id) ON DELETE SET NULL,
+    show_id     INTEGER,
+    show_name   TEXT,
     before_json TEXT,
     after_json  TEXT,
     ip_address  TEXT,
     detail      TEXT,
+    no_change   INTEGER NOT NULL DEFAULT 0,
     undone_at   TIMESTAMP,
     undone_by   INTEGER REFERENCES users(id) ON DELETE SET NULL,
     undone_by_log_id INTEGER REFERENCES audit_log(id) ON DELETE SET NULL
@@ -1320,6 +1327,8 @@ CREATE INDEX IF NOT EXISTS idx_audit_log_user_id ON audit_log(user_id);
 CREATE INDEX IF NOT EXISTS idx_audit_log_show_id ON audit_log(show_id);
 CREATE INDEX IF NOT EXISTS idx_audit_log_action  ON audit_log(action);
 CREATE INDEX IF NOT EXISTS idx_audit_log_ts      ON audit_log(timestamp);
+CREATE INDEX IF NOT EXISTS idx_audit_log_entity  ON audit_log(entity_type, entity_id);
+CREATE INDEX IF NOT EXISTS idx_audit_log_show_ts ON audit_log(show_id, timestamp);
 
 CREATE TABLE IF NOT EXISTS comment_versions (
     id         SERIAL PRIMARY KEY,
@@ -1624,9 +1633,10 @@ CREATE TABLE IF NOT EXISTS warehouse_locations (
 );
 
 CREATE TABLE IF NOT EXISTS asset_categories (
-    id         SERIAL PRIMARY KEY,
-    name       TEXT NOT NULL,
-    sort_order INTEGER DEFAULT 0
+    id                 SERIAL PRIMARY KEY,
+    name               TEXT NOT NULL,
+    sort_order         INTEGER DEFAULT 0,
+    is_external_rental INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS asset_types (
@@ -1656,7 +1666,10 @@ CREATE TABLE IF NOT EXISTS asset_types (
     hide_from_pm     INTEGER DEFAULT 0,
     allow_unit_selection INTEGER DEFAULT 0,
     sort_order       INTEGER DEFAULT 0,
-    created_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    created_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    ext_rate         DOUBLE PRECISION DEFAULT 0,
+    ext_rate_basis   TEXT DEFAULT 'flat',
+    description      TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS asset_items (
@@ -1751,6 +1764,28 @@ CREATE TABLE IF NOT EXISTS show_external_rentals (
 );
 CREATE INDEX IF NOT EXISTS idx_show_external_rentals_show ON show_external_rentals(show_id);
 CREATE INDEX IF NOT EXISTS idx_show_external_rentals_piano ON show_external_rentals(piano_tuning_id);
+
+-- External or IATSE labor billed to a show by an outside vendor (3.92.0).
+-- Counted as LABOR by both labor billing engines, never as a rental.
+-- The paperwork file (PDF, Excel, ODS or CSV) is file_store kind labor_files.
+CREATE TABLE IF NOT EXISTS show_external_labor (
+    id             SERIAL PRIMARY KEY,
+    show_id        INTEGER NOT NULL REFERENCES shows(id) ON DELETE CASCADE,
+    description    TEXT NOT NULL DEFAULT '',
+    vendor         TEXT DEFAULT '',
+    work_date      DATE,
+    cost           DOUBLE PRECISION DEFAULT 0,
+    file_data      BYTEA,
+    file_name      TEXT DEFAULT '',
+    mime_type      TEXT DEFAULT '',
+    s3_key         TEXT DEFAULT NULL,
+    content_sha256 TEXT DEFAULT NULL,
+    sort_order     INTEGER DEFAULT 0,
+    created_by     INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_show_external_labor_show ON show_external_labor(show_id);
 
 CREATE TABLE IF NOT EXISTS asset_type_system_members (
     system_type_id    INTEGER NOT NULL REFERENCES asset_types(id) ON DELETE CASCADE,
@@ -2773,6 +2808,104 @@ CREATE TABLE IF NOT EXISTS pm_meeting_agenda (
     created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_pm_meeting_agenda_meeting ON pm_meeting_agenda(meeting_id);
+
+-- ── Show estimates (3.92.0, estimates_module.py) ──────────────────────────
+-- Templates: a LABOR BLOCK is a named crew (job position x quantity rows)
+-- with default hours per day and days. A PACKAGE is a priced item: kind
+-- rental (external) / gear (in-house package) / other, rate per
+-- flat / day / week. Applying a template COPIES it into estimate lines, so
+-- editing or deleting a template never changes an estimate.
+CREATE TABLE IF NOT EXISTS estimate_labor_blocks (
+    id            SERIAL PRIMARY KEY,
+    name          TEXT NOT NULL,
+    notes         TEXT DEFAULT '',
+    default_hours DOUBLE PRECISION DEFAULT 10,
+    default_days  INTEGER DEFAULT 1,
+    sort_order    INTEGER DEFAULT 0,
+    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS estimate_labor_block_rows (
+    id          SERIAL PRIMARY KEY,
+    block_id    INTEGER NOT NULL REFERENCES estimate_labor_blocks(id) ON DELETE CASCADE,
+    position_id INTEGER REFERENCES job_positions(id) ON DELETE SET NULL,
+    quantity    INTEGER DEFAULT 1,
+    sort_order  INTEGER DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_estimate_block_rows_block ON estimate_labor_block_rows(block_id);
+
+-- One estimate per show. status draft | locked (locked when the show goes
+-- live: its numbers stay as quoted, locked_total = the total then).
+-- rev = optimistic-concurrency counter, bumped by every write.
+CREATE TABLE IF NOT EXISTS show_estimates (
+    id                SERIAL PRIMARY KEY,
+    show_id           INTEGER NOT NULL UNIQUE REFERENCES shows(id) ON DELETE CASCADE,
+    status            TEXT NOT NULL DEFAULT 'draft',
+    days              INTEGER DEFAULT 1,
+    contingency_pct   DOUBLE PRECISION DEFAULT 0,
+    notes             TEXT DEFAULT '',
+    rev               INTEGER DEFAULT 0,
+    locked_at         TIMESTAMP,
+    locked_by         INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    locked_total      DOUBLE PRECISION,
+    rentals_copied_at TIMESTAMP,
+    created_by        INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at        TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by        INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_at        TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- An estimate's lines. kind labor | gear | rental | other. Every number is
+-- the line's own copy (position_id / asset_type_id / source_id are plain
+-- references, no FK: a line outlives its template / catalog item).
+-- amount is computed by the server (estimates_module.line_amount).
+CREATE TABLE IF NOT EXISTS show_estimate_lines (
+    id            SERIAL PRIMARY KEY,
+    show_id       INTEGER NOT NULL REFERENCES shows(id) ON DELETE CASCADE,
+    estimate_id   INTEGER NOT NULL REFERENCES show_estimates(id) ON DELETE CASCADE,
+    kind          TEXT NOT NULL DEFAULT 'other',
+    section       TEXT DEFAULT '',
+    label         TEXT DEFAULT '',
+    position_id   INTEGER,
+    asset_type_id INTEGER,
+    source_id     INTEGER,
+    vendor        TEXT DEFAULT '',
+    quantity      INTEGER DEFAULT 1,
+    hours         DOUBLE PRECISION,
+    days          INTEGER DEFAULT 1,
+    rate          DOUBLE PRECISION DEFAULT 0,
+    weekly_rate   DOUBLE PRECISION,
+    rate_basis    TEXT DEFAULT 'flat',
+    amount        DOUBLE PRECISION DEFAULT 0,
+    note          TEXT DEFAULT '',
+    sort_order    INTEGER DEFAULT 0,
+    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_show_estimate_lines_show ON show_estimate_lines(show_id);
+CREATE INDEX IF NOT EXISTS idx_show_estimate_lines_estimate ON show_estimate_lines(estimate_id);
+
+-- A show's production budget (estimates_module). One per show. Each part
+-- (labor / gear / rental / other) NULL = no budget for that part. The
+-- overall budget = total when set, else the sum of the parts that are set.
+-- source manual (typed) | estimate (copied from the show estimate).
+-- rev = optimistic-concurrency counter, bumped by every write.
+CREATE TABLE IF NOT EXISTS show_budgets (
+    id          SERIAL PRIMARY KEY,
+    show_id     INTEGER NOT NULL UNIQUE REFERENCES shows(id) ON DELETE CASCADE,
+    total       DOUBLE PRECISION,
+    labor       DOUBLE PRECISION,
+    gear        DOUBLE PRECISION,
+    rental      DOUBLE PRECISION,
+    other       DOUBLE PRECISION,
+    notes       TEXT DEFAULT '',
+    source      TEXT DEFAULT 'manual',
+    rev         INTEGER DEFAULT 0,
+    created_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_by  INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
 """
 
 
@@ -2914,6 +3047,12 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         # + seconds since the last input — a state, never what was typed.
         f'ALTER TABLE "{app_schema}".active_sessions ADD COLUMN IF NOT EXISTS activity TEXT',
         f'ALTER TABLE "{app_schema}".active_sessions ADD COLUMN IF NOT EXISTS idle_secs INTEGER',
+        # External-rental catalog in the Asset Manager (3.93.0): a category
+        # flag + the priced vendor-item fields on its types.
+        f'ALTER TABLE "{app_schema}".asset_categories ADD COLUMN IF NOT EXISTS is_external_rental INTEGER DEFAULT 0',
+        f'ALTER TABLE "{app_schema}".asset_types ADD COLUMN IF NOT EXISTS ext_rate DOUBLE PRECISION DEFAULT 0',
+        f"ALTER TABLE \"{app_schema}\".asset_types ADD COLUMN IF NOT EXISTS ext_rate_basis TEXT DEFAULT 'flat'",
+        f"ALTER TABLE \"{app_schema}\".asset_types ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''",
         # Projects (3.64.0). pm_ tables shipped whole until now, so these are
         # the module's first column migrations; a 3.63.x database needs them.
         f'ALTER TABLE "{app_schema}".pm_comments ADD COLUMN IF NOT EXISTS file_id INTEGER',
@@ -2969,6 +3108,8 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS schedule_follows_show_id INTEGER '
         f'REFERENCES "{app_schema}".shows(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS schedule_follow_offset INTEGER DEFAULT 0',
+        # Stale-draft reminder stamp (tentative shows idle N days).
+        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS tentative_stale_alerted_at TIMESTAMP DEFAULT NULL',
         f'CREATE INDEX IF NOT EXISTS idx_shows_tentative ON "{app_schema}".shows(tentative_owner_id) '
         f'WHERE is_tentative = 1',
         f'CREATE INDEX IF NOT EXISTS idx_shows_follows ON "{app_schema}".shows(schedule_follows_show_id) '
@@ -3192,6 +3333,10 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS undone_at TIMESTAMP',
         f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS undone_by INTEGER',
         f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS undone_by_log_id INTEGER',
+        # 3.94.0: field-level audit — show name stamped per row (survives a
+        # deleted show), and "saved with no changes" rows.
+        f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS show_name TEXT',
+        f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS no_change INTEGER NOT NULL DEFAULT 0',
         # ── Overhead & Project Crew ──────────────────────────────────────
         f'ALTER TABLE "{app_schema}".overhead_labor_groups ADD COLUMN IF NOT EXISTS project_id INTEGER',
         f'ALTER TABLE "{app_schema}".overhead_labor_groups ADD COLUMN IF NOT EXISTS created_by INTEGER',
@@ -3394,6 +3539,14 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
     # so a fresh install (column already there) and later starts never re-run it.
     pm_assignees_is_new = ((app_schema, 'pm_task_deps') in cat['tables']
                            and (app_schema, 'pm_task_deps', 'overlap_days') not in cat['cols'])
+    # 3.93.0: the 3.92.0 branch's estimate_packages (rental kind) become
+    # External Rentals catalog types once, in the transaction that first adds
+    # asset_categories.is_external_rental. A fresh install has no
+    # estimate_packages table (it left PG_SCHEMA) and nothing is seeded.
+    ext_catalog_is_new = ((app_schema, 'asset_categories') in cat['tables']
+                          and (app_schema, 'estimate_packages') in cat['tables']
+                          and (app_schema, 'asset_categories', 'is_external_rental')
+                          not in cat['cols'])
     crew_archive_is_new = ((app_schema, 'crew_members') in cat['tables']
                            and (app_schema, 'crew_members', 'is_archived') not in cat['cols'])
     n = 0
@@ -3464,6 +3617,26 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
                    t.cost, '', 1000 + t.id, t.id
             FROM "{app_schema}".piano_tunings t
             WHERE t.status <> 'cancelled' AND t.cost IS NOT NULL''')
+    if ext_catalog_is_new:
+        # Only when there is something to copy: no empty category appears.
+        _backfill('external rental catalog', f'''
+            WITH src AS (
+                SELECT p.* FROM "{app_schema}".estimate_packages p
+                 WHERE COALESCE(p.kind, 'rental') = 'rental'),
+            cat AS (
+                INSERT INTO "{app_schema}".asset_categories (name, sort_order, is_external_rental)
+                SELECT 'External Rentals',
+                       COALESCE((SELECT MAX(sort_order) FROM "{app_schema}".asset_categories), 0) + 1, 1
+                 WHERE EXISTS (SELECT 1 FROM src)
+                RETURNING id)
+            INSERT INTO "{app_schema}".asset_types
+                (category_id, name, supplier_name, description, ext_rate, ext_rate_basis,
+                 track_quantity, sort_order)
+            SELECT cat.id, src.name, COALESCE(src.vendor, ''), COALESCE(src.description, ''),
+                   COALESCE(src.rate, 0),
+                   CASE WHEN src.rate_basis IN ('flat', 'day', 'week') THEN src.rate_basis ELSE 'flat' END,
+                   0, COALESCE(src.sort_order, 0)
+              FROM src CROSS JOIN cat''')
     # 3.19.0: asset_company_rates is keyed by id (one company may hold
     # several dated periods per type). Upgrades still carry the 3.8.0
     # (asset_type_id, company) primary key: swap it once. A catalog read
@@ -3568,6 +3741,25 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
             ALTER TABLE "{app_schema}".show_comments ADD CONSTRAINT "{_fk}"
                 FOREIGN KEY (user_id) REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL''')
 
+    # 3.94.0: a deleted show keeps its audit history. audit_log.show_id was
+    # ON DELETE SET NULL, so deleting (or merging away) a show detached every
+    # audit row it ever had. Drop that FK (catalog read first — a normal
+    # start takes no lock), then stamp show_name on rows still linked.
+    cur.execute("""
+        SELECT c.conname FROM pg_constraint c
+          JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+         WHERE c.conrelid = to_regclass(%s) AND c.contype = 'f'
+           AND a.attname = 'show_id'""",
+                (f'"{app_schema}".audit_log',))
+    _audit_show_fks = [r[0] for r in cur.fetchall()]
+    for _fk in _audit_show_fks:
+        _backfill('audit show FK', f'ALTER TABLE "{app_schema}".audit_log DROP CONSTRAINT "{_fk}"')
+    if _audit_show_fks:
+        _backfill('audit show names', f"""
+            UPDATE "{app_schema}".audit_log a SET show_name = s.name
+              FROM "{app_schema}".shows s
+             WHERE s.id = a.show_id AND a.show_name IS NULL""")
+
     # 3.25.0: technicians deleted before archiving existed left their shifts
     # pointing at a missing id (blank name on past shows and reports). Bring
     # back each one still referenced by a labor line as an ARCHIVED
@@ -3649,6 +3841,29 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         _backfill('nav piano marker', f'''
             INSERT INTO "{shared_schema}".app_settings (key, value) VALUES (%s, '1')
             ON CONFLICT (key) DO NOTHING''', (_nav_marker,))
+
+    # 3.92.0: the new Estimates sidebar item goes under Piano Tuning /
+    # Dashboards in a SAVED layout too — ONCE (marker), so an admin's later
+    # arrangement sticks. Without a saved layout the default already has it.
+    _nav_est_marker = f'nav_estimates_added:{app_schema}'
+    cur.execute(f'SELECT 1 FROM "{shared_schema}".app_settings WHERE key = %s', (_nav_est_marker,))
+    if cur.fetchone() is None:
+        try:
+            import nav_layout as _nl
+            cur.execute(f'SELECT value FROM "{shared_schema}".app_settings WHERE key = %s',
+                        (_nl.NAV_SETTING_KEY,))
+            _row = cur.fetchone()
+            _new = (_nl.insert_item_after(_row[0], 'estimates', ('piano_tuning', 'dashboards'))
+                    if _row and _row[0] else None)
+            if _new:
+                _backfill('nav: estimates item', f'''
+                    UPDATE "{shared_schema}".app_settings SET value = %s WHERE key = %s''',
+                          (_new, _nl.NAV_SETTING_KEY))
+        except Exception as e:
+            print(f"[migrate_pg] nav estimates insert skipped: {e}")
+        _backfill('nav estimates marker', f'''
+            INSERT INTO "{shared_schema}".app_settings (key, value) VALUES (%s, '1')
+            ON CONFLICT (key) DO NOTHING''', (_nav_est_marker,))
 
     # original_locked_price for legacy show_assets rows that pre-date the
     # column (new rows always set it, so this is a no-op on current data).

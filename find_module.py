@@ -698,7 +698,8 @@ def _api_editors_view():
             WHERE COALESCE(u.is_locked, 0) = 0 AND COALESCE(u.pending_approval, 0) = 0
               AND (u.id IN (SELECT DISTINCT saved_by FROM form_history WHERE saved_by IS NOT NULL)
                    OR EXISTS (SELECT 1 FROM audit_log a WHERE a.user_id = u.id
-                              AND a.show_id IS NOT NULL AND a.action <> 'FORM_SAVE'))
+                              AND a.show_id IS NOT NULL AND a.action <> 'FORM_SAVE'
+                              AND COALESCE(a.no_change, 0) = 0))
             ORDER BY lower(COALESCE(NULLIF(TRIM(u.display_name), ''), u.username)), u.id
         """, [])
     finally:
@@ -810,6 +811,7 @@ def _api_search_view():
                 SELECT show_id, MAX(ts)::timestamptz AS last_edit, COUNT(*) AS n FROM (
                   SELECT show_id, "timestamp" AS ts FROM audit_log
                    WHERE user_id = %s AND show_id IS NOT NULL AND action <> 'FORM_SAVE'
+                     AND COALESCE(no_change, 0) = 0
                   UNION ALL
                   SELECT show_id, saved_at FROM form_history WHERE saved_by = %s
                 ) x WHERE show_id = ANY(%s) GROUP BY show_id

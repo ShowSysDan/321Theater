@@ -55,8 +55,8 @@ Any change that adds, removes, renames or changes the meaning of a table or colu
 ## Contents
 
 - [Accounts, sessions, settings & system](#accounts-sessions-settings--system) (23 tables): [`active_sessions`](#active_sessions), [`app_sessions`](#app_sessions), [`app_settings`](#app_settings), [`audit_log`](#audit_log), [`cluster_instances`](#cluster_instances), [`gateway_otp_codes`](#gateway_otp_codes), [`maintenance_notices`](#maintenance_notices), [`notifications`](#notifications), [`password_reset_tokens`](#password_reset_tokens), [`perf_hourly_stats`](#perf_hourly_stats), [`perf_page_stats`](#perf_page_stats), [`perf_request_log`](#perf_request_log), [`perf_slow_queries`](#perf_slow_queries), [`saved_reports`](#saved_reports), [`session_handoffs`](#session_handoffs), [`site_message_dismissals`](#site_message_dismissals), [`site_message_views`](#site_message_views), [`site_messages`](#site_messages), [`user_clients`](#user_clients), [`user_notify_prefs`](#user_notify_prefs), [`user_pending_registration`](#user_pending_registration), [`user_presence`](#user_presence), [`users`](#users)
-- [Shows, advance forms, schedules & paperwork](#shows-advance-forms-schedules--paperwork) (26 tables): [`advance_data`](#advance_data), [`advance_reads`](#advance_reads), [`arts_group_contacts`](#arts_group_contacts), [`arts_groups`](#arts_groups), [`comment_versions`](#comment_versions), [`contacts`](#contacts), [`export_log`](#export_log), [`field_alert_state`](#field_alert_state), [`form_fields`](#form_fields), [`form_history`](#form_history), [`form_sections`](#form_sections), [`pdf_submissions`](#pdf_submissions), [`pdf_templates`](#pdf_templates), [`post_show_notes`](#post_show_notes), [`schedule_meta`](#schedule_meta), [`schedule_meta_fields`](#schedule_meta_fields), [`schedule_rows`](#schedule_rows), [`schedule_template_rows`](#schedule_template_rows), [`schedule_templates`](#schedule_templates), [`security_signin_names`](#security_signin_names), [`show_attachments`](#show_attachments), [`show_comments`](#show_comments), [`show_performances`](#show_performances), [`shows`](#shows), [`venue_colors`](#venue_colors), [`venue_logos`](#venue_logos)
-- [Labor: technicians, positions, requests & settlement](#labor-technicians-positions-requests--settlement) (16 tables): [`crew_members`](#crew_members), [`crew_qualifications`](#crew_qualifications), [`job_positions`](#job_positions), [`labor_billable_items`](#labor_billable_items), [`labor_preset_rows`](#labor_preset_rows), [`labor_presets`](#labor_presets), [`labor_requests`](#labor_requests), [`overhead_labor_groups`](#overhead_labor_groups), [`overhead_labor_requests`](#overhead_labor_requests), [`overhead_labor_templates`](#overhead_labor_templates), [`overhead_projects`](#overhead_projects), [`pay_rate_levels`](#pay_rate_levels), [`position_categories`](#position_categories), [`post_show_labor`](#post_show_labor), [`show_labor_billable_items`](#show_labor_billable_items), [`show_labor_days`](#show_labor_days)
+- [Shows, advance forms, schedules & paperwork](#shows-advance-forms-schedules--paperwork) (29 tables): [`advance_data`](#advance_data), [`advance_reads`](#advance_reads), [`arts_group_contacts`](#arts_group_contacts), [`arts_groups`](#arts_groups), [`comment_versions`](#comment_versions), [`contacts`](#contacts), [`export_log`](#export_log), [`field_alert_state`](#field_alert_state), [`form_fields`](#form_fields), [`form_history`](#form_history), [`form_sections`](#form_sections), [`pdf_submissions`](#pdf_submissions), [`pdf_templates`](#pdf_templates), [`post_show_notes`](#post_show_notes), [`schedule_meta`](#schedule_meta), [`schedule_meta_fields`](#schedule_meta_fields), [`schedule_rows`](#schedule_rows), [`schedule_template_rows`](#schedule_template_rows), [`schedule_templates`](#schedule_templates), [`security_signin_names`](#security_signin_names), [`show_attachments`](#show_attachments), [`show_budgets`](#show_budgets), [`show_comments`](#show_comments), [`show_estimate_lines`](#show_estimate_lines), [`show_estimates`](#show_estimates), [`show_performances`](#show_performances), [`shows`](#shows), [`venue_colors`](#venue_colors), [`venue_logos`](#venue_logos)
+- [Labor: technicians, positions, requests & settlement](#labor-technicians-positions-requests--settlement) (19 tables): [`crew_members`](#crew_members), [`crew_qualifications`](#crew_qualifications), [`estimate_labor_block_rows`](#estimate_labor_block_rows), [`estimate_labor_blocks`](#estimate_labor_blocks), [`job_positions`](#job_positions), [`labor_billable_items`](#labor_billable_items), [`labor_preset_rows`](#labor_preset_rows), [`labor_presets`](#labor_presets), [`labor_requests`](#labor_requests), [`overhead_labor_groups`](#overhead_labor_groups), [`overhead_labor_requests`](#overhead_labor_requests), [`overhead_labor_templates`](#overhead_labor_templates), [`overhead_projects`](#overhead_projects), [`pay_rate_levels`](#pay_rate_levels), [`position_categories`](#position_categories), [`post_show_labor`](#post_show_labor), [`show_external_labor`](#show_external_labor), [`show_labor_billable_items`](#show_labor_billable_items), [`show_labor_days`](#show_labor_days)
 - [Assets (gear) & piano tuning](#assets-gear--piano-tuning) (13 tables): [`asset_categories`](#asset_categories), [`asset_company_rates`](#asset_company_rates), [`asset_dashboards`](#asset_dashboards), [`asset_items`](#asset_items), [`asset_logs`](#asset_logs), [`asset_maintenance`](#asset_maintenance), [`asset_type_system_members`](#asset_type_system_members), [`asset_types`](#asset_types), [`piano_tunings`](#piano_tunings), [`piano_vendors`](#piano_vendors), [`show_assets`](#show_assets), [`show_external_rentals`](#show_external_rentals), [`warehouse_locations`](#warehouse_locations)
 - [E-mail, file storage, integrations, AI, guest comments & Inbox](#e-mail-file-storage-integrations-ai-guest-comments--inbox) (21 tables): [`ai_jobs`](#ai_jobs), [`ai_sessions`](#ai_sessions), [`ai_weekly_email_log`](#ai_weekly_email_log), [`chat_messages`](#chat_messages), [`chat_participants`](#chat_participants), [`chat_threads`](#chat_threads), [`email_message_attachments`](#email_message_attachments), [`email_messages`](#email_messages), [`email_outbox_log`](#email_outbox_log), [`email_send_errors`](#email_send_errors), [`email_send_log`](#email_send_log), [`file_migration_runs`](#file_migration_runs), [`guest_comment_discards`](#guest_comment_discards), [`guest_comments`](#guest_comments), [`guest_survey_imports`](#guest_survey_imports), [`guest_venue_map`](#guest_venue_map), [`prism_events`](#prism_events), [`prism_sync_log`](#prism_sync_log), [`prism_venues`](#prism_venues), [`spot_captures`](#spot_captures), [`spot_venue_monitors`](#spot_venue_monitors)
 - [Projects module (`pm_*`)](#projects-module-pm_) (29 tables): [`pm_access`](#pm_access), [`pm_activity`](#pm_activity), [`pm_budget_categories`](#pm_budget_categories), [`pm_budget_history`](#pm_budget_history), [`pm_budget_limit_history`](#pm_budget_limit_history), [`pm_budget_lines`](#pm_budget_lines), [`pm_budget_sources`](#pm_budget_sources), [`pm_budget_worksheet_rows`](#pm_budget_worksheet_rows), [`pm_comments`](#pm_comments), [`pm_contacts`](#pm_contacts), [`pm_file_versions`](#pm_file_versions), [`pm_files`](#pm_files), [`pm_markers`](#pm_markers), [`pm_meeting_agenda`](#pm_meeting_agenda), [`pm_meeting_attendees`](#pm_meeting_attendees), [`pm_meeting_series`](#pm_meeting_series), [`pm_meetings`](#pm_meetings), [`pm_members`](#pm_members), [`pm_note_versions`](#pm_note_versions), [`pm_notes`](#pm_notes), [`pm_projects`](#pm_projects), [`pm_shows`](#pm_shows), [`pm_task_alerts`](#pm_task_alerts), [`pm_task_assignees`](#pm_task_assignees), [`pm_task_deps`](#pm_task_deps), [`pm_task_groups`](#pm_task_groups), [`pm_tasks`](#pm_tasks), [`pm_team_members`](#pm_team_members), [`pm_teams`](#pm_teams)
@@ -113,22 +113,24 @@ Key/value store of app-wide settings edited in Settings (SMTP, modules `module_<
 
 *Schema:* app
 
-Append-only audit trail of user actions (Settings → Audit Log), written by `log_audit()` / `log_audit_change()` which never raise. Snapshots enable Undo for actions listed in `_UNDO_ACTIONS`; an undo stamps the undone_* columns and writes its own row. Inspect-only in DB Snapshots (never restored); no project-module text is ever written here.
+Append-only audit trail of user actions (Settings → Audit Log), written by `log_audit()` / `log_audit_change()` / `log_audit_save()` (3.94.0: field-level old → new for edits) which never raise. Indexes on (entity_type, entity_id) — "Labor request #N" history — and (show_id, timestamp). Kept forever (no trim). Snapshots enable Undo for actions listed in `_UNDO_ACTIONS`; an undo stamps the undone_* columns and writes its own row. Inspect-only in DB Snapshots (never restored); no project-module text is ever written here.
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | SERIAL PK | Row id. |
 | `timestamp` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When the action happened (DB clock). |
 | `user_id` | INTEGER, → users.id (SET NULL) | Acting user; NULL for jobs or deleted users. |
-| `username` | TEXT, NOT NULL, default `''` | Acting username at the time (kept after user deletion). |
+| `username` | TEXT, NOT NULL, default `''` | Acting username at the time (kept after user deletion); `system` for a scheduled job / background thread (3.94.0 — such rows used to be dropped). |
 | `action` | TEXT, NOT NULL | Action code, e.g. SHOW_CREATE, FORM_SAVE, USER_APPROVED, ASSET_AVAILABILITY_OVERRIDE. |
 | `entity_type` | TEXT, NOT NULL | Kind of record affected (e.g. 'show', 'user', 'maintenance_notice'). |
 | `entity_id` | TEXT | Id of the affected record, as text. |
-| `show_id` | INTEGER, → shows.id (SET NULL) | Related show; NULL if none or deleted. |
-| `before_json` | TEXT | JSON snapshot before the change (BYTEA columns omitted); used by Undo. |
-| `after_json` | TEXT | JSON snapshot after the change. |
+| `show_id` | INTEGER (no FK since 3.94.0) | Related show; NULL if none. Kept after the show is deleted or merged away (the old ON DELETE SET NULL detached a deleted show's whole history). |
+| `show_name` | TEXT | (3.94.0) The show's name when the row was written (stamped by `log_audit`), so a deleted show's rows stay readable; NULL = no show. Backfilled once for rows linked to a show. |
+| `before_json` | TEXT | JSON before the change (BYTEA columns omitted); used by Undo. An edit logged by `log_audit_save` (3.94.0) holds ONLY the changed fields' old values, so an update Undo restores just those; creates hold nothing, deletes the whole row. |
+| `after_json` | TEXT | JSON after the change — for `log_audit_save` edits the changed fields' new values only. |
 | `ip_address` | TEXT | Client IP of the request. |
 | `detail` | TEXT | Free-text summary of the action. |
+| `no_change` | INTEGER, NOT NULL, default `0` | (3.94.0) 1 = a save that changed nothing (logged so "I saved it" can be checked); before/after are NULL then. 0 = an ordinary row. |
 | `undone_at` | TIMESTAMP | When this action was undone (DB clock); NULL = not undone. |
 | `undone_by` | INTEGER, → users.id (SET NULL) | User who undid it. |
 | `undone_by_log_id` | INTEGER, → audit_log.id (SET NULL) | Audit row recording the undo. |
@@ -216,7 +218,7 @@ In-app notifications (the bell / Inbox Notifications tab), one row per recipient
 |---|---|---|
 | `id` | SERIAL PK | Row id. |
 | `user_id` | INTEGER, NOT NULL | Recipient user id. |
-| `kind` | TEXT, NOT NULL, default `'system'` | Source, e.g. 'system' \| 'field_alert' \| 'no_labor_alert' \| 'asset_approval' \| 'piano_tuning' \| 'mention' \| 'report_shared' \| 'project'. |
+| `kind` | TEXT, NOT NULL, default `'system'` | Source, e.g. 'system' \| 'field_alert' \| 'no_labor_alert' \| 'asset_approval' \| 'piano_tuning' \| 'mention' \| 'report_shared' \| 'project' \| 'tentative_stale' (admins: a draft show idle `stale_tentative_days`; field_key 'tentative_stale'; marked read once the draft is no longer an active draft). |
 | `title` | TEXT, NOT NULL | Headline shown in the list. |
 | `body` | TEXT, default `''` | Detail text. |
 | `link_url` | TEXT | Relative app path the notification opens; NULL = no link. |
@@ -605,7 +607,7 @@ Arts groups / performing companies list (Settings), feeding the arts_group_dropd
 | Column | Type | Notes |
 |---|---|---|
 | `id` | SERIAL PK | Group id. |
-| `name` | TEXT, NOT NULL | Unique group name. |
+| `name` | TEXT, NOT NULL | Unique group name (case-sensitive UNIQUE; a rename to a name equal to another group's under `_company_key` is refused — Merge instead). Referenced everywhere by NAME, so a rename / merge rewrites every live use via `_arts_group_reassign()`: arts_group_dropdown + `performance_company` advance values, mirroring schedule_meta values, `shows.performance_company`, field_alert_state values, `asset_company_rates.company`, `show_assets.rate_company`. History, exports, audit and saved-report filters keep the old name. |
 | `sort_order` | INTEGER, default `0` | Display order. |
 | `primary_contact_name` | TEXT, default `''` | Primary contact's name. |
 | `primary_contact_email` | TEXT, default `''` | Primary contact's e-mail. |
@@ -946,6 +948,29 @@ Files uploaded to a show (general files or a file_upload field's attachments), a
 | `content_sha256` | TEXT | SHA-256 of the uncompressed content, for S3/DB copy verification. |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | Upload time (DB clock). |
 
+### `show_budgets`
+
+*Schema:* app
+
+A show's production budget (module `estimates`, show page **Estimate & Budget** tab, Estimates & Budgets page) — a figure that may come from elsewhere ("$40,000 total production", or "$8,000 rentals / $15,000 labor"), or copied from the show estimate. One per show, optional; a show needs no estimate to have one. The tab shows progress toward it: actual-to-date labor (settled actuals once the show's labor is settled, else the scheduled crew estimate), in-house gear and external rentals (the Reports' rule, piano lines apart); `other` has no actual. **Overall budget** = `total` when set, else the sum of the parts that are set (none set = no overall). Seeded from the estimate when the estimate is locked (manual lock or a tentative show going live) and the show has no budget yet, and only when the estimate has lines; a confirm the gear post-check rolls back removes a budget the confirm itself seeded. Cascades with the show; on a show merge the duplicate's moves to the keeper only when the keeper has none. Never copied by Clone show.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | SERIAL PK | Row id. |
+| `show_id` | INTEGER, NOT NULL, UNIQUE, FK → shows(id) ON DELETE CASCADE | The show. |
+| `total` | DOUBLE PRECISION | Total production budget; NULL = not set (the overall is then the sum of the set parts). 0–100,000,000. |
+| `labor` | DOUBLE PRECISION | Labor budget; NULL = no budget for labor. |
+| `gear` | DOUBLE PRECISION | In-house gear budget; NULL = none. |
+| `rental` | DOUBLE PRECISION | External rentals budget; NULL = none. |
+| `other` | DOUBLE PRECISION | Other costs budget (no actual-to-date is tracked for it); NULL = none. Copied from the estimate it is Other + contingency. |
+| `notes` | TEXT, default `''` | Where the number came from / what it covers (≤ 4000 characters). |
+| `source` | TEXT, default `'manual'` | `estimate` = copied from the show estimate (From the estimate, or seeded at lock); `manual` = typed. Changing any amount by hand sets it back to `manual`; a notes edit doesn't. |
+| `rev` | INTEGER, default `0` | Bumped by every write; writes carry the rev they started from (409 on drift). |
+| `created_by` | INTEGER, FK → users(id) ON DELETE SET NULL | Creator. |
+| `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
+| `updated_by` | INTEGER, FK → users(id) ON DELETE SET NULL | Last editor. |
+| `updated_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
+
 ### `show_comments`
 
 *Schema:* app
@@ -964,6 +989,59 @@ Comments on a show's comment feed (with @mentions). Soft-deleted (deleted_at) an
 | `edited_at` | TIMESTAMP | Last edit time; NULL = never edited. |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When posted (DB clock). |
 | `chat_thread_id` | INTEGER | Messages (chat_module) thread it was posted from when the thread posts to comments; NULL = posted directly. |
+
+### `show_estimate_lines`
+
+*Schema:* app
+
+One line of a show estimate (3.92.0). Every number is the line's OWN copy — template / catalog / position ids are plain references (no FK), so a line outlives what it came from and never re-prices by itself. `amount` is always computed by the server (`estimates_module.line_amount`). Cascades with the show and the estimate. Never copied by Clone show.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | SERIAL PK | Row id. |
+| `show_id` | INTEGER, NOT NULL, FK → shows(id) ON DELETE CASCADE | The show. |
+| `estimate_id` | INTEGER, NOT NULL, FK → show_estimates(id) ON DELETE CASCADE | The estimate. |
+| `kind` | TEXT, NOT NULL, default `'other'` | `labor` / `gear` / `rental` / `other`. |
+| `section` | TEXT, default `''` | Group label (the labor block name a line came from; removing a section removes its lines). |
+| `label` | TEXT, default `''` | Line text (position / item / package name, or typed). |
+| `position_id` | INTEGER | Job position (labor lines), no FK. |
+| `asset_type_id` | INTEGER | The asset_types row the line was copied from, no FK: an inventory type on `gear` lines (Catalog gear), an external-rental catalog type (category with `is_external_rental = 1`) on `rental` lines (3.93.0); NULL = typed / labor. |
+| `source_id` | INTEGER | The estimate_labor_blocks row a labor line came from, no FK; NULL = not from a block. Rental lines made on the 3.92.0 branch may hold an id of the retired estimate_packages table (meaningless now, never read). |
+| `vendor` | TEXT, default `''` | Vendor (rental lines; copied to External Rentals). |
+| `quantity` | INTEGER, default `1` | Count. |
+| `hours` | DOUBLE PRECISION | Hours per day (labor); NULL on other kinds. |
+| `days` | INTEGER, default `1` | Days. |
+| `rate` | DOUBLE PRECISION, default `0` | Hourly rate (labor), daily rate (gear card), or price per basis unit. |
+| `weekly_rate` | DOUBLE PRECISION | Weekly rate of a gear card line; NULL otherwise. |
+| `rate_basis` | TEXT, default `'flat'` | `hour` (labor: qty × rate × hours × days, +0.5× for hours past 40 per 7-day block), `card` (gear rate card), `consumable`, `day`, `week`, `flat`. |
+| `amount` | DOUBLE PRECISION, default `0` | Computed line total. |
+| `note` | TEXT, default `''` | Free note. |
+| `sort_order` | INTEGER, default `0` | Display order. |
+| `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
+
+### `show_estimates`
+
+*Schema:* app
+
+The cost estimate of a show (3.92.0, show page Estimate tab; module `estimates`) — mainly for tentative shows that have no dates / venue yet. One per show. Locked automatically when a tentative show is confirmed ("pulled live") and by hand for an ordinary show: the quoted numbers stay as they were and the tab compares them with the show's real labor / gear / rental figures as the PM advances it. Cascades with the show; moved to the keeper on a show merge when the keeper has none.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | SERIAL PK | Row id. |
+| `show_id` | INTEGER, NOT NULL, UNIQUE, FK → shows(id) ON DELETE CASCADE | The show. |
+| `status` | TEXT, NOT NULL, default `'draft'` | `draft` (editable) or `locked` (read-only; an admin may reopen). |
+| `days` | INTEGER, default `1` | Engagement days the estimate assumes (default for new lines; "apply to all" rewrites lines). |
+| `contingency_pct` | DOUBLE PRECISION, default `0` | Contingency % added on top of the line subtotal (0–100). |
+| `notes` | TEXT, default `''` | Assumptions / notes. |
+| `rev` | INTEGER, default `0` | Bumped by every write; writes carry the rev they started from (409 on drift). |
+| `locked_at` | TIMESTAMP | When it was locked (DB clock); NULL while draft. |
+| `locked_by` | INTEGER, FK → users(id) ON DELETE SET NULL | Who locked it (the confirmer at go-live). |
+| `locked_total` | DOUBLE PRECISION | Grand total at lock; NULL while draft. |
+| `rentals_copied_at` | TIMESTAMP | When its rental lines were copied into show_external_rentals (once only); NULL = not copied. |
+| `created_by` | INTEGER, FK → users(id) ON DELETE SET NULL | Creator. |
+| `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
+| `updated_by` | INTEGER, FK → users(id) ON DELETE SET NULL | Last editor. |
+| `updated_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
 
 ### `show_performances`
 
@@ -1016,6 +1094,7 @@ One row per show or event: its name, dates, venue and lifecycle flags. Created o
 | `tentative_project_id` | INTEGER | Projects-module project the draft belongs to (no FK); NULL = owner-only. |
 | `schedule_follows_show_id` | INTEGER, → shows.id (SET NULL) | Primary show whose schedule this show copies read-only (follower); NULL = own schedule. No chains. |
 | `schedule_follow_offset` | INTEGER, default `0` | Days added to the primary's dates when copying its schedule to this follower. |
+| `tentative_stale_alerted_at` | TIMESTAMP | When admins were last told this tentative draft had sat idle `stale_tentative_days` (app_setting, default 365; DB clock, set by `run_stale_tentative_alerts`). NULL = never. Re-alerted only when the draft's last activity is newer than this stamp and it has gone idle again. |
 | `labor_settled_at` | TIMESTAMP | When post-show labor was settled via Settle Now (DB clock); NULL = not settled, invoices bill no labor. |
 | `labor_settled_by` | INTEGER, → users.id (SET NULL) | User who pressed Settle Now. |
 | `created_by` | INTEGER, → users.id (SET NULL) | User who created the show. |
@@ -1090,6 +1169,37 @@ Which job positions a technician is qualified (or in training) for: one row per 
 | `status` | INTEGER, default `2` | 1 = in training, 2 = fully qualified (NULL read as 2). 'Not qualified' (0) is stored as no row. Skills coverage counts status 2 only. |
 
 *Keys / constraints:* `PRIMARY KEY (crew_member_id, position_id)`
+
+### `estimate_labor_block_rows`
+
+*Schema:* app
+
+One position call inside an estimate labor block (3.92.0): quantity × job position. Cascades with the block; a deleted position leaves the row with no position (skipped when the block is applied).
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | SERIAL PK | Row id. |
+| `block_id` | INTEGER, NOT NULL, FK → estimate_labor_blocks(id) ON DELETE CASCADE | The block. |
+| `position_id` | INTEGER, FK → job_positions(id) ON DELETE SET NULL | Position; its estimate rate (override_rate else the pay-level estimate) is read when the block is APPLIED, then copied onto the estimate line. |
+| `quantity` | INTEGER, default `1` | How many of that position. |
+| `sort_order` | INTEGER, default `0` | Display order within the block. |
+
+### `estimate_labor_blocks`
+
+*Schema:* app
+
+Labor template for show estimates (3.92.0, Settings → Estimate Templates; module `estimates`), e.g. "IATSE 7 LX / Carp / 2 Fly". Applying one to an estimate copies one labor line per row (with the rate at that moment) for the hours × days typed; later edits to the block never change an estimate.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | SERIAL PK | Row id. |
+| `name` | TEXT, NOT NULL | Block name. |
+| `notes` | TEXT, default `''` | Free notes shown with the block. |
+| `default_hours` | DOUBLE PRECISION, default `10` | Hours per day pre-filled when applying. |
+| `default_days` | INTEGER, default `1` | Days pre-filled when applying. |
+| `sort_order` | INTEGER, default `0` | Display order. |
+| `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
+| `updated_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock, stamped on edit. |
 
 ### `job_positions`
 
@@ -1360,6 +1470,30 @@ The labor settlement: billable ACTUAL lines for a show, copied from labor_reques
 | `sort_order` | INTEGER, default `0` | Display order. |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When the row was created (DB clock). |
 
+### `show_external_labor`
+
+*Schema:* app
+
+External / IATSE labor on a show (3.92.0): a vendor's labor bill (an IATSE call, an outside crew company) with an optional paperwork file, entered on the Labor Requests tab. Counted as LABOR, never as a rental: both billing engines (_calc_labor_cost_for_show and _calc_post_show_labor_cost) append these rows through _external_labor_lines, so they reach the Labor tab's cost summary, the labor estimate / pre-show estimate / Final / Combined invoices (Final and Combined only once the show's labor is settled), reports, variance, the weekly summary and Projects figures without being added anywhere else. Partial invoices bill a row by work_date (undated only with the undated charges). The paperwork (file_store kind `labor_files`) is appended to the pre-show estimate and settled Final / Combined invoices (PDF as-is, Excel / ODS converted by LibreOffice, CSV never). Writes never touch asset approval. Hard delete; cascades with the show; moves with a show merge; never copied by Clone show.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | SERIAL PK | Row id. |
+| `show_id` | INTEGER, NOT NULL, → shows.id (CASCADE) | Show the labor was billed to. |
+| `description` | TEXT, NOT NULL, default `''` | What the line is (e.g. "IATSE load-in crew"); required, ≤ 500 characters. |
+| `vendor` | TEXT, default `''` | Who billed it (union local, crew company); '' = not given. |
+| `work_date` | DATE | Day the labor was worked; NULL = undated (billed with a partial invoice's undated charges). |
+| `cost` | DOUBLE PRECISION, default `0` | Amount billed in dollars (≥ 0, rounded to cents). |
+| `file_data` | BYTEA | Paperwork bytes (DB copy); NULL when only in S3 or no file. Read only via file_store.read_bytes('labor_files', …). |
+| `file_name` | TEXT, default `''` | Stored (secure_filename) name of the paperwork; '' = no file. |
+| `mime_type` | TEXT, default `''` | Type decided from the file's bytes at upload (project_docs.sniff): application/pdf, an Excel / ODS spreadsheet type, or text/csv; '' = no file. |
+| `s3_key` | TEXT | S3 object key `external-labor/<id>/<name>`; NULL = no S3 copy. |
+| `content_sha256` | TEXT | SHA-256 of the file's content, for S3 <-> DB verification; NULL = no file. |
+| `sort_order` | INTEGER, default `0` | Order of entry on the show (lines list by work date, then this). |
+| `created_by` | INTEGER, → users.id (SET NULL) | Who added the line; NULL once that account is deleted. |
+| `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When the row was created (DB clock). |
+| `updated_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | Last edit (DB clock). |
+
 ### `show_labor_billable_items`
 
 *Schema:* app
@@ -1399,13 +1533,14 @@ Asset catalog (categories → types → units), show rental lines, external rent
 
 *Schema:* app
 
-Top level of the Asset Manager catalog (Categories → Groups → Items). Each asset type belongs to one category; deleting a category cascades to its types. A category named like 'Piano' also marks piano models for the Piano Tuning module.
+Top level of the Asset Manager catalog (Categories → Groups → Items). Each asset type belongs to one category; deleting a category cascades to its types. A category named like 'Piano' also marks piano models for the Piano Tuning module (inventory categories only).
 
 | Column | Type | Notes |
 |---|---|---|
 | `id` | SERIAL PK | Row id. |
 | `name` | TEXT, NOT NULL | Category name shown in the Asset Manager and Add Asset browser. |
 | `sort_order` | INTEGER, default `0` | Display order (ascending). |
+| `is_external_rental` | INTEGER, default `0` | 1 = an External Rentals category (3.93.0): its types are priced vendor items, NOT inventory — no units, show_assets lines, system / package links or company rates; left out of every inventory picker / availability / dashboard / report (app.py `_inv_cat_sql` / `_inv_type_sql`) and served by `/api/external-rental-catalog` to the Estimate tab and the External Rental pre-fill. 0 = inventory. Changing it is refused while any of its types has units, show lines, system links or company rates. Not editable in DB Tools. |
 
 ### `asset_company_rates`
 
@@ -1554,6 +1689,9 @@ One row per rentable gear model (an 'item' in the catalog), a group heading (a t
 | `allow_unit_selection` | INTEGER, default `0` | 1 = a show line may pin a specific unit (asset_items row); enables per-unit availability. |
 | `sort_order` | INTEGER, default `0` | Display order within its category / group. |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When the row was created (DB clock). |
+| `ext_rate` | DOUBLE PRECISION, default `0` | External-rental items only (category `is_external_rental = 1`, 3.93.0): the vendor price per `ext_rate_basis` unit. Unused (0) on inventory types. |
+| `ext_rate_basis` | TEXT, default `'flat'` | External-rental items only: `flat` (once × qty), `day` (× days) or `week` (× ceil(days / 7)). |
+| `description` | TEXT, default `''` | The item's **Notes** (3.93.0, every type, ≤ 4000): what it includes / what a price assumes. Shown in the Asset Manager details, the show's Add Asset browser (picker column) and the external-rental pickers, and copied as an estimate line's note (rental and catalog-gear lines). On an external item `supplier_name` is the VENDOR shown to PMs in the external-rental catalog (supplier_contact stays manager-only); the inventory flags are forced off (not a kit, no unit picking, track_quantity 0, reserve 0, no storage location). |
 
 ### `piano_tunings`
 

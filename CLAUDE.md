@@ -49,6 +49,9 @@ and don't write "portable" SQLite/PG code or `if backend == …` branches.
   gateway OTP API fails closed via `_gateway_db()`. `get_app_setting()`
   returns the caller's default on an outage (logged), so a job can never act
   on stale settings; it only sees defaults and then fails at `get_db()`.
+  Inside a GET/HEAD request (only) values are memoized in `g` (3.94.0,
+  `_app_setting_memo`; module flags load in one query); `_put_app_setting`
+  clears it. Never memoize outside a request or on a failed read.
   History: the old silent SQLite fallback made the scheduled-email job read
   `advance_email_enabled='0'` from the bootstrap and send nothing. That class
   of bug is now impossible. Keep it that way: **never catch
@@ -687,10 +690,11 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   writing S3 settings. The secret key is write-only in the UI (blank keeps).
 
 ## File redundancy S3 <-> PostgreSQL (file_store.py, 3.1.0)
-- A stored file = a row in one of six tables, each with a bytes column AND
+- A stored file = a row in one of seven tables, each with a bytes column AND
   an S3 key column (`file_store.KINDS`: show_attachments.file_data/s3_key,
   export_log.pdf_data/s3_key, asset_types.photo/photo_s3_key,
-  show_external_rentals.pdf_data/s3_key, pdf_templates.pdf_data/s3_key,
+  show_external_rentals.pdf_data/s3_key, show_external_labor.file_data/s3_key
+  — kind `labor_files`, 3.93.0, pdf_templates.pdf_data/s3_key,
   pm_file_versions.file_data/s3_key — kind `module_files`, 3.49.0) plus
   `content_sha256` (hash of the UNCOMPRESSED content). A row can have either
   copy or both. Don't add a central file table without being asked; the
@@ -1044,6 +1048,65 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   (`_undo_blocking_refs`, catalog-driven; only `_UNDO_INCIDENTAL_REFS` are
   ignored). `_snapshot_row()` omits BYTEA columns; restores write only real
   non-BYTEA columns. Syslog: AUDIT_UNDO / AUDIT_UNDO_REFUSED / AUDIT_UNDO_FAILED.
+
+## Audit capture: every change old → new, no-change saves too (3.94.0) — keep it
+The owner's need: "people say they did something and we need to look back to
+see what was actually updated or info entered." Every write path records it.
+- **Writers:** `log_audit` (never raises; works OUTSIDE a request — then user
+  'system', no IP; `as_system=True` for automatic work a page load merely
+  triggered, e.g. auto-archive; stamps `show_name`; returns the new id or
+  None), `log_audit_save` (EDITS: stores ONLY the changed fields, old in
+  before_json / new in after_json — exactly what an update-kind Undo puts
+  back; nothing changed → a row flagged `no_change=1`, before/after NULL),
+  `audit_diff` (values normalized by `_audit_norm`: dates ISO, Decimal →
+  float; `_AUDIT_DIFF_IGNORE` = updated_at & co.), `audit_settings_save`
+  (Settings saves: `_settings_values` read BEFORE the writes, `defaults=` so
+  a never-stored key equal to its default is no change; secrets read
+  "(changed)").
+- **Conventions for a NEW write path:** edit → read the row before the
+  write (after the route's lock) and after it, `log_audit_save`; create →
+  `log_audit(after=_snapshot_row(new id))` with RETURNING id, one row per
+  created record (bulk adds too, plus any summary row); delete →
+  `before=_snapshot_row` taken first, and no row when nothing was deleted;
+  always `show_id` for show data; the audit call runs BEFORE the commit, in
+  the same transaction. A route whose own "nothing changed" branch returns
+  early still logs the no_change row. Keep automatic / per-poll / blur
+  paths from writing rows: the client sends only real changes (Labor
+  Scheduler Save All compares each row with `tr._schedBase`; notes boxes
+  skip an unchanged blur).
+- **Never in audit (before / after / detail):** chat bodies of private
+  threads, Projects text (the `_pm_crew_*` deps log labor columns + ids
+  only), AI prompts / output, guest comment text, file bytes, secrets.
+  `_audit_redact` hides values of keys matching `_AUDIT_SECRET_RE` (flags
+  like `must_change_password` are exempt via `_AUDIT_FLAG_PREFIX_RE`).
+- **Schema:** `audit_log.show_id` has NO FK (a deleted / merged-away show
+  keeps its history; never add one back), `show_name`, `no_change`;
+  indexes (entity_type, entity_id) and (show_id, timestamp). Kept forever.
+- **Syslog:** each row becomes ONE `AUDIT id= action= entity=type:id show=
+  user= uid= ip= change=create|edit|delete|event|none [fields=a,b]` line,
+  sent via `db.after_commit` (db_adapter; dropped on rollback / a failed
+  savepoint block) — field NAMES only, never values or detail text.
+  `syslog_audit` app_setting ('1' default), refreshed with the syslog_*
+  settings each minute into `_SYSLOG_AUDIT`.
+- **Audit Log page** (`audit_log_view`): field-level change table (raw JSON
+  behind a toggle), No changes badge + Saves filter, entity type + # filter
+  (labor lines link here from the `#123` that app.js `laborReqNo` draws on
+  the Labor tab, Post-Show grid and Labor Scheduler), search over detail /
+  user / show name bounded to `_AUDIT_Q_DAYS` (90) without a From date and
+  with no COUNT (limit+1 paging), deleted shows listed by their stored
+  name, user "System". Admins see an "Audit log" button on the show page.
+- **Undo preview:** `_undo_plan` is shared by `GET /admin/audit/<id>/undo/
+  preview` (dry run, always rolled back) and the POST, which requires
+  `expected` = `_undo_token(plan)` (409 + fresh preview on drift). A
+  read-only session is refused for show-data / overhead tables
+  (`_UNDO_SHOW_DATA_TABLES`). Labor kinds: LABOR_REQUEST_EDIT / DELETE,
+  LABOR_SCHEDULED, POST_SHOW_LABOR_EDIT / DELETE, OVERHEAD_REQUEST_EDIT /
+  DELETE — a settlement line pulled again is never re-created twice, a
+  re-created labor request is re-linked to its settlement lines
+  (`settlement_lines` in the delete snapshot), a removed project-crew group
+  refuses. ACTION_UNDONE goes through `log_audit`. Refusals name things in
+  words (`_undo_ref_text`), never table names; errors via
+  `_client_error_text`.
 
 ## Per-page performance stats (admin Settings → Performance)
 - `db_adapter.query_timer_hook` stopwatches every `execute()`/`executemany()`;
@@ -1486,6 +1549,16 @@ reuse the hover's copy — don't widen that window or its conditions. Rules:
   decline) — `cancel_pending` = flag set and status in PIANO_OPEN_STATUSES. The
   manager cancels through the normal status change. Refusals syslog
   `PIANO_TUNING_DENIED reason=…`; every write route syslogs.
+
+- **Auto-complete (3.92.0):** app_settings `piano_complete_mode` manual
+  (default) | auto + `piano_complete_days` (0–60), edited by the piano
+  manager (`/api/piano-tunings/settings`). `run_piano_auto_complete`
+  (hourly :45, leader-gated, module on, mode auto) completes ONLY
+  'scheduled' tunings whose `_PIANO_DONE_DATE_SQL` (show's last day, house
+  tuning's own date) is N days past; each is claimed with a conditional
+  UPDATE, then `_sync_piano_service_log` + `_piano_bell_done`, audit
+  username 'system', syslog PIANO_AUTO_COMPLETE. Never auto-complete
+  requested / seen (nobody booked the tuner).
 
 ## Inbox: Messages, reminders, mentions (chat_module.py, 3.47.0) — SANDBOXED
 - `chat_module.py` never imports app.py: ONE `chat_module.register(app, …)`.
@@ -2465,6 +2538,10 @@ in full. Module key `projects`, default OFF.
   DOM rebuilt on each open.
 
 ## Show readiness (readiness.py, 3.54.0) — admin-only beta, read-only
+- 3.92.0: APP_MODULES key `readiness` (default ON). Off = every readiness
+  route 404s (`@module_required('readiness')`), the Settings entry hides
+  and the venue-overview widget gets no `readiness`. Keep new readiness
+  surfaces behind `module_enabled('readiness')`.
 - `/settings/readiness` (`readiness_page`, `templates/readiness.html`) +
   `/data`, `/show/<id>` (GETs, side-effect free), `/preview` (POST, unsaved
   knobs, writes nothing), `/config` (POST save / `{reset:true}`; audit
@@ -2493,13 +2570,130 @@ in full. Module key `projects`, default OFF.
   `labor_cue_keys` is POSITIONAL (load-in, show call, load-out).
 - Config save stores only knobs that differ from the effective default
   (`_readiness_knobs` → defaults; labor_grace_days follows
-  `no_labor_alert_days_1` until set) and writes no audit / syslog when
-  nothing changed.
+  `no_labor_alert_days_1` until set); a save that changed nothing writes
+  a no_change audit row (3.94.0) and no READINESS_CONFIG syslog line.
 - No opt-out checkbox (the owner's requirement): labor is N/A only when the
   advance answers 'No' to every labor cue question, or before
   `labor_grace_days` out; gear N/A only with no gear lines. Knobs live in
   app_settings `readiness_<name>`; a new knob = DEFAULTS + RANGES + the form
   (GROUPS in readiness.html).
+
+## Show estimates (estimates_module.py, 3.92.0) — sandboxed, module `estimates`
+- ONE `estimates_module.register(app, **deps)`; never imports app.py. Owns
+  `estimate_labor_blocks` / `_rows` (templates; `estimate_packages` was
+  retired in 3.93.0 — rental templates are the External Rentals catalog,
+  Settings → Estimate Templates; edit = admin / content admin / asset
+  manager / labor scheduler, read-only non-admins view) and
+  `show_estimates` (one per show) / `show_estimate_lines`.
+- A line is a COPY: rate, hours, days, basis are stored on it; template /
+  position / asset ids are plain refs (no FK). Applying a template never
+  links back; editing a template never re-prices an estimate. `amount` is
+  computed ONLY by the server (`line_amount`: labor = qty × rate × (h × d +
+  0.5 × hours past `ot_threshold` per 7-day block) — a rough quote, NOT the
+  billing engines; gear card = app.py `_compute_locked_price` via the dep).
+  Never feed an estimate into invoices, reports or readiness.
+- Every write takes the estimate row FOR UPDATE and bumps rev; the tab
+  sends `rev` with each write (409 + current state on drift). A locked estimate refuses line /
+  header writes.
+- Go-live: `_confirm_tentative_show` calls `estimates_module.lock()`
+  (locked_total = total then) and `_confirm_postcheck` calls
+  `unlock_rollback()` when it puts the show back to tentative. Lock by hand
+  only for ordinary shows; reopen = admin. `copy-rentals` (locked, ONCE,
+  `rentals_copied_at`) inserts rental lines into `show_external_rentals` +
+  `_reset_asset_approval`; labor / gear are never copied (no dates).
+  `current` on the tab = dep `current_figures` (app.py
+  `_estimate_current_figures`: `_calc_labor_cost_for_show`, gear and
+  rental totals from `_report_rental_totals`) — never fork that math.
+- Merge: `on_show_merge` moves the duplicate's estimate when the keeper has
+  none. Clone never copies. Tables are in snapshot SHOW_CHILD_TABLES.
+  Tentative visibility comes from `can_access_show` (tentative-aware);
+  `/api/estimates` skips tentative shows the viewer can't see
+  (`tentative_visible`).
+- Sidebar item `estimates` (audience `estimates`); a saved nav layout got
+  it once via `nav_layout.insert_item_after` (marker
+  `nav_estimates_added:<app_schema>`). Show tab key `estimate` is in
+  `_SHOW_TABS`; tab UI = `static/js/estimates.js` (textContent only),
+  phone tables in `.est-scroll` (mobile.css). `estimate.pdf` passes
+  font_config.
+
+## External Rentals catalog (3.93.0) — never inventory
+- `asset_categories.is_external_rental = 1` makes its `asset_types` rented-in
+  items (vendor, `ext_rate` + `ext_rate_basis` flat|day|week, notes) — NOT
+  inventory: no units, availability, kits / members, company rate cards,
+  show_assets lines. Every inventory reader / picker filters with
+  `_inv_cat_sql(alias)` / `_inv_type_sql(alias)`; every inventory WRITE path
+  refuses `_is_external_type(db, tid, lock=True)` (FOR SHARE on the category,
+  so it serializes with the category flip's FOR UPDATE). A NEW inventory
+  query or write path must do the same. A category / type may switch sides
+  only while `_type_inventory_use()` is empty — edit route, audit Undo and DB
+  Tools (cross-check + type merge) all enforce it.
+- Consumers: `/api/external-rental-catalog` (show page External rental
+  dialog + Approvals prefill via app.js `window.ExtRentalCatalog`), estimates
+  `rental_type_id` lines (dep `external_catalog`). Prefill is a COPY.
+- `asset_types.description` = **Notes** for EVERY type (`_asset_notes`, ≤
+  4000): Asset Manager, the Add Asset browser (PMs see it — escaped), copied
+  onto estimate gear lines. Partial edit: only written when the key is sent.
+
+## External / IATSE labor (3.93.0)
+- `show_external_labor` (description, vendor, optional `work_date`, cost,
+  paperwork in file_store kind `labor_files`: PDF / Excel / ODS / CSV, real
+  mime stored). Routes `/shows/<id>/external-labor[/<xid>[/download]]` +
+  `…/read-total` (child-process extraction via `project_docs.extract_isolated`,
+  ≤ `_XL_READ_SLOTS` (2) per worker, non-blocking → 503, ≤ 25 MB; a
+  SUGGESTION only, never saved).
+- Edit / delete carry `base` (`_ext_labor_base`: updated_at to the
+  microsecond) → 409 + current row on drift; the dialog keeps typed values.
+  S3 key per upload `_ext_labor_s3_key` (content hash in the key, old object
+  deleted after commit). Work dates outside the run are refused
+  (`_ext_labor_date_refusal`; only when the date changes on edit).
+- Billing: BOTH engines append `_external_labor_lines` (`xl-<id>`, hours 0,
+  after the day subtotals; period rule `_in_invoice_period`). Final /
+  Combined Invoice only once settled (the settlement gate). Paperwork:
+  `_billed_external_labor_files` reads with the DB open, `_external_labor_pdfs`
+  converts AFTER `db.close()` (per-worker SHA cache) and returns the names it
+  couldn't attach — the invoice prints them. Readiness + no-labor alert
+  count it as labor. Hard delete; not in find_module; clone never copies.
+
+## Show budgets (estimates_module.py, 3.93.0)
+- `show_budgets` (one per show; total / labor / gear / rental / other, NULL =
+  unset; notes; source manual | estimate; rev). Routes `/shows/<id>/budget`
+  GET / PUT / DELETE + `…/from-estimate`. PUTs are per-FIELD checked
+  (`_base_check` / `base_differs`: 409 only when a field the page sent
+  changed under it); the tab queues writes one at a time and keeps a refused
+  typed value (marked unsaved). Never compare a whole-row rev for a
+  one-field edit again.
+- `lock()` seeds a budget from the estimate (`budget_from_totals`: only the
+  kinds the estimate has, Other only with other lines / contingency) when
+  none exists, refreshes one still `source='estimate'` on re-lock, never
+  touches a hand-edited one; `unlock_rollback` removes only a budget that
+  confirm seeded and nobody changed. Lock runs only while the module is on.
+  Progress = dep `current_figures` (`_estimate_current_figures`: labor via
+  the estimate engine, the settlement engine once settled; rentals via
+  `_estimate_rental_totals` = `_report_rental_totals` + billed piano lines).
+
+## Arts groups: rename / merge / delete-with-reassign (3.93.0)
+- `_arts_group_reassign(db, old, new)` is THE rewrite: advance
+  arts_group_dropdown fields + performance_company, schedule_meta mirrors,
+  `shows.performance_company`, `field_alert_state`, `asset_company_rates`
+  (target card kept on overlap; asset_types rows locked FOR UPDATE in id
+  order first), `show_assets.rate_company` — matched by `_company_key`,
+  every UPDATE conditional on the OLD value (a concurrent save wins), history
+  versions only for rows really changed, advance `updated_at` =
+  `clock_timestamp()` so open editors' polls see it. Rename, merge, delete
+  `{anyway}`/reassign and audit Undo all go through it. Rename / merge refuse
+  read-only ADMINS too (it writes show data); Undo refuses a rename that
+  would create a `_company_key` twin. `_save_company_rates` refuses a
+  company that is neither a group / option nor already on that type.
+
+## Idle tentative drafts (3.93.0) — archive, never delete
+- app_settings `stale_tentative_days` (default 365, 0 = off) +
+  `stale_tentative_email`. Last activity = `_TENTATIVE_LAST_ACTIVITY_SQL`
+  (GREATEST over the show and every child table that can change — add a new
+  show child table there). `run_stale_tentative_alerts` (daily, leader-gated)
+  bells admins once per idle spell (`shows.tentative_stale_alerted_at`).
+  `/settings/shows/tentative/archive` archives via `_SHOW_ARCHIVE_SET_SQL`
+  (stays tentative = stays private); restore is the ordinary restore;
+  `_confirm_tentative_show` 409s an archived draft. Never add a bulk delete.
 
 ## Deployment targets — ALWAYS tell the user what to redeploy
 This project ships to **two** machines (three with an AI node), and a change often only affects one.

@@ -27,6 +27,10 @@ Facts contract (one dict per show; dates are ISO 'YYYY-MM-DD' strings):
                 them (piano rows and blank rows already left out)
   labor         [{date: iso|None, sched: bool, crew: bool, archived: bool,
                   named: bool, at: iso|None}] — training shifts left out
+  ext_labor     {lines: int, dates: [iso]} external / IATSE labor lines
+                (show_external_labor, 3.92.0) — labor is present when the
+                show has any; dated ones cover their days. Optional (missing
+                = none)
   gear          {lines: int, approved: bool, snapshot: bool, approved_at}
 and, shared by every show, `fields`: [{key, type, notes: bool, retired: bool}]
 in form order. A retired field (removed from the form, 3.87.0) stays `known`
@@ -467,6 +471,11 @@ def _score(f, k, today, fields):
     dated = [ln for ln in lab if _d(ln.get('date'))]
     undated = len(lab) - len(dated)
     ldays = {ln['date'][:10] for ln in dated}
+    # External / IATSE labor (a vendor's crew) is labor present: its dated
+    # lines cover their days; a show with only external labor is staffed.
+    ext = f.get('ext_labor') or {}
+    ext_n = int(ext.get('lines') or 0)
+    ext_days = {str(x)[:10] for x in (ext.get('dates') or []) if _d(x)}
     req_by_day, sched_by_day = {}, {}
     for ln in dated:
         x = ln['date'][:10]
@@ -484,18 +493,22 @@ def _score(f, k, today, fields):
             X.discard(load_out)
         if said_no('show_call'):
             X -= {x for x in perf_days if x not in (load_in, load_out)}
-        cov = (len(ldays & X) / len(X)) if X else 1.0
+        covered = (ldays | ext_days) & X
+        cov = (len(covered) / len(X)) if X else 1.0
         L = k['labor_day_floor'] + (1 - k['labor_day_floor']) * cov
         lines = [f'{len(lab)} shifts requested on {_plural(len(ldays & X), "day")} '
                  f'of {len(X)} expected']
-        missing = sorted(X - ldays)
+        if ext_n:
+            lines.append(f'{_plural(ext_n, "external labor line")}'
+                         + (f' covering {_plural(len(ext_days & X), "day")}' if ext_days & X else ''))
+        missing = sorted(X - ldays - ext_days)
         if missing and len(missing) <= 6:
             lines.append('No labor yet: ' + ', '.join(_label(x) for x in missing))
         elif missing:
             lines.append(f'No labor yet on {len(missing)} days')
         comp('labor', True, L, detail={'lines': len(lab), 'expected_days': len(X),
-                                      'covered_days': len(ldays & X), 'coverage': round(cov, 4),
-                                      'missing_days': missing}, lines=lines)
+                                      'covered_days': len(covered), 'coverage': round(cov, 4),
+                                      'missing_days': missing, 'ext_lines': ext_n}, lines=lines)
         off_l = sorted(x for x in ldays if x not in set(span))
         if off_l:
             issue('info', 'LABOR_OFF_SPAN',
@@ -513,6 +526,9 @@ def _score(f, k, today, fields):
         if undated:
             issue('warn', 'UNDATED_LINES', f'{_plural(undated, "labor line")} with no date.',
                   'staffing')
+    elif ext_n:
+        comp('labor', True, 1.0, detail={'lines': 0, 'ext_lines': ext_n},
+             lines=[f'Staffed by external labor ({_plural(ext_n, "line")})'])
     elif cue_yes:
         comp('labor', True, 0.0, lines=['No shifts requested yet'])
         names = ', '.join(x.replace('labor_', '').replace('_', ' ') for x in cue_yes)
@@ -707,11 +723,21 @@ def _selftest():
     # Advance cue 'Yes' with no lines → LABOR_EXPECTED_NONE even when far.
     r = score(dict(far, adv={'labor_load_in': (1, 'Yes')}), K, T, fields)
     assert any(i['code'] == 'LABOR_EXPECTED_NONE' for i in r['issues'])
+    # External / IATSE labor only: staffed — no NO_LABOR_SOON / LABOR_EXPECTED_NONE.
+    r = score(base(ext_labor={'lines': 1, 'dates': []}), K, T, fields)
+    assert r['components']['labor']['applies'] and r['components']['labor']['pct'] == 100
+    assert not any(i['code'] in ('NO_LABOR_SOON', 'LABOR_EXPECTED_NONE') for i in r['issues'])
+    r = score(dict(far, adv={'labor_load_in': (1, 'Yes')}, ext_labor={'lines': 2, 'dates': []}),
+              K, T, fields)
+    assert not any(i['code'] == 'LABOR_EXPECTED_NONE' for i in r['issues'])
 
     # Labor on 2 of 4 days, everything scheduled: L = 0.5 + 0.5·0.5 = 0.75.
     lab = [{'date': run[0], 'sched': True, 'crew': True}, {'date': run[1], 'sched': True, 'crew': True}]
     r = score(base(labor=lab), K, T, fields)
     assert r['components']['labor']['pct'] == 75, r['components']['labor']
+    # Dated external labor covers the other two days → 100.
+    r = score(base(labor=lab, ext_labor={'lines': 2, 'dates': [run[2], run[3]]}), K, T, fields)
+    assert r['components']['labor']['pct'] == 100, r['components']['labor']
     assert r['components']['crew']['pct'] == 100
     assert r['scheduler']['status'].startswith('All 2')
 

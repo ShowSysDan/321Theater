@@ -15,6 +15,7 @@
   <div class="header-actions">
     {% if user and user.role == 'admin' %}<a href="{{ url_for('settings') }}#modules" class="btn btn-ghost btn-sm">← Modules</a>{% endif %}
     <button type="button" class="btn btn-ghost btn-sm" onclick="pvOpen()">Vendors</button>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="pcOpen()" id="pc-btn" title="How tunings get marked Completed">Completion: <span id="pc-label">…</span></button>
     {# Read-only account (readonly_view): every write control on this page is
        hidden (.rv-hide) or read-only, and the JS write paths stand down (RO). #}
     <button type="button" class="btn btn-primary btn-sm rv-hide" onclick="ptOpenHouse()">+ Add House Tuning</button>
@@ -140,6 +141,30 @@
   </div>
 </div>
 
+{# Completion settings (3.92.0) #}
+<div id="pc-modal" class="modal-overlay" style="display:none" onclick="if(event.target===this)pcClose()">
+  <div class="modal-card" style="max-width:480px">
+    <div class="modal-header">
+      <span>Completing tunings</span>
+      <button type="button" onclick="pcClose()" class="modal-close">×</button>
+    </div>
+    <div class="modal-body">
+      <label class="pc-opt"><input type="radio" name="pc-mode" value="manual">
+        <span><strong>Manual</strong><br><span class="text-dim">A tuning stays Scheduled until you mark it Completed.</span></span></label>
+      <label class="pc-opt"><input type="radio" name="pc-mode" value="auto">
+        <span><strong>Automatic</strong><br><span class="text-dim">A <em>Scheduled</em> tuning is marked Completed by itself
+        <input type="number" id="pc-days" class="field-input field-input-sm" min="0" max="60" step="1" style="width:64px;display:inline-block"> day(s)
+        after the show's last day (a house tuning: after its tuning date; a tuning dated after the show waits for its own date).
+        Requests not yet sent to the vendor are never completed automatically. You can still mark one completed by hand.</span></span></label>
+      <p class="text-dim" id="pc-due" style="font-size:12px;margin:10px 0 0"></p>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
+        <button type="button" class="btn btn-ghost btn-sm" onclick="pcClose()">Close</button>
+        <button type="button" class="btn btn-primary btn-sm rv-hide" id="pc-save" onclick="pcSave()">Save</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 {# Vendors dialog #}
 <div id="pv-modal" class="modal-overlay" style="display:none" onclick="if(event.target===this)pvClose()">
   <div class="modal-card" style="max-width:720px;max-height:90vh;overflow-y:auto">
@@ -183,6 +208,8 @@
 .piano-count { font-size: 10px; opacity: .75; }
 .piano-table .sub { font-size: 11px; color: var(--text-dim); }
 .pv-archived td { opacity: .55; }
+.pc-opt { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 12px; font-size: 13px; line-height: 1.45; cursor: pointer; }
+.pc-opt input[type=radio] { margin-top: 3px; }
 .pv-form { border-top: 1px solid var(--border); margin-top: 10px; }
 .pt-svc { font-size: 12px; margin: -4px 0 10px; color: var(--text-dim); }
 .pt-svc.pt-svc-missing { color: #d97706; }
@@ -489,6 +516,9 @@
     // Status untouched → let the server move an open request to Scheduled
     // when a tuning date is set.
     if (payload.status === document.getElementById('pt-status').dataset.orig) delete payload.status;
+    // A status change carries the status this dialog opened with: the server
+    // refuses (409) when the tuning moved on meanwhile (e.g. auto-completed).
+    else payload.base_status = document.getElementById('pt-status').dataset.orig;
     const cur = _rows.find(x => x.id == id);
     if (payload.status === 'cancelled' && cur && cur.paperwork_filename
         && !confirm('Cancelling also removes its charge and paperwork from the show. Continue?')) return;
@@ -561,7 +591,7 @@
     if (RO) return;
     const t = _rows.find(x => x.id === id);
     if (!confirm('Cancel this tuning? Its schedule row, charge' + (t && t.paperwork_filename ? ' and paperwork' : '') + ' are removed from the show.')) return;
-    if (await put(id, {status: 'cancelled'})) load();
+    if (await put(id, {status: 'cancelled', base_status: t ? t.status : ''})) load();
   };
   window.ptDeclineCancel = async function(id) {
     if (RO || !confirm("Decline the cancellation request? The tuning stays on and the requester is emailed.")) return;
@@ -578,6 +608,53 @@
     if (!r.ok) { alert(d.error || 'Could not pin the unit.'); return; }
     load();
   };
+
+  // Completion settings (3.92.0): manual, or automatic N days after the show.
+  let _pc = null, _pcSeq = 0;
+  function pcPaint() {
+    const lbl = document.getElementById('pc-label');
+    if (lbl && _pc) lbl.textContent = _pc.mode === 'auto'
+      ? `Auto · ${_pc.days} day${_pc.days === 1 ? '' : 's'} after` : 'Manual';
+  }
+  async function pcLoad(days) {
+    const seq = ++_pcSeq;
+    const q = days == null ? '' : `?days=${encodeURIComponent(days)}`;
+    const r = await fetch('/api/piano-tunings/settings' + q, {headers: H});
+    if (!r.ok || seq !== _pcSeq) return null;
+    return r.json();
+  }
+  function pcDue(d) {
+    const el = document.getElementById('pc-due');
+    if (!el || !d) return;
+    el.textContent = d.due ? `${d.due} scheduled tuning${d.due === 1 ? ' is' : 's are'} already past that — automatic mode completes ${d.due === 1 ? 'it' : 'them'} within the hour.`
+                           : 'No scheduled tuning is past that yet.';
+  }
+  window.pcOpen = async function() {
+    const d = await pcLoad();
+    if (!d) return;
+    _pc = d; pcPaint();
+    document.querySelectorAll('input[name=pc-mode]').forEach(r => { r.checked = r.value === d.mode; r.disabled = RO; });
+    const days = document.getElementById('pc-days');
+    days.value = d.days; days.disabled = RO;
+    pcDue(d);
+    document.getElementById('pc-modal').style.display = 'flex';
+  };
+  window.pcClose = function() { document.getElementById('pc-modal').style.display = 'none'; };
+  document.getElementById('pc-days').addEventListener('input', async e => {
+    const v = parseInt(e.target.value, 10);
+    if (isNaN(v) || v < 0 || v > 60) return;
+    pcDue(await pcLoad(v));
+  });
+  window.pcSave = async function() {
+    if (RO) return;
+    const m = document.querySelector('input[name=pc-mode]:checked');
+    const body = {mode: m ? m.value : 'manual', days: parseInt(document.getElementById('pc-days').value, 10)};
+    const r = await fetch('/api/piano-tunings/settings', {method: 'POST', headers: H, body: JSON.stringify(body)});
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok) { alert(d.error || 'Could not save.'); return; }
+    _pc = {mode: d.mode, days: d.days}; pcPaint(); pcClose();
+  };
+  pcLoad().then(d => { if (d) { _pc = d; pcPaint(); } });
 
   window.ptQuick = async function(id, status) {
     if (await put(id, {status})) load();

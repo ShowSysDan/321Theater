@@ -238,6 +238,9 @@ def _leaves_session_state(sql):
     return 'advisory_lock' in sql or _SESSION_STATE_RE.match(sql) is not None
 
 
+_AFTER_COMMIT_MAX = 5000
+
+
 class DBConnection:
     """Thin wrapper over a psycopg2 connection.
 
@@ -266,6 +269,11 @@ class DBConnection:
         # committed. Cleared after the first statement succeeds.
         self._first_stmt_retry = reused
         self._sp_depth = 0         # open savepoint() blocks
+        # after_commit() callbacks: [(savepoint depth, fn)], run once by
+        # commit(), discarded by rollback / close / a failed savepoint block.
+        # Bounded by _AFTER_COMMIT_MAX so a long-running job that never
+        # commits can't grow it without limit.
+        self._after_commit = []
 
     @property
     def raw(self):
@@ -361,6 +369,10 @@ class DBConnection:
         name = f'sp_{self._sp_depth + 1}'
         self.execute(f'SAVEPOINT {name}')
         self._sp_depth += 1
+        # Callbacks registered from here on belong to this block. Marking by
+        # list position (not depth) keeps those of an earlier, already
+        # RELEASED sibling block at the same depth when this one fails.
+        mark = len(self._after_commit)
         try:
             yield self
             # Still counted as open here: a failed RELEASE (the block
@@ -369,6 +381,10 @@ class DBConnection:
             self.execute(f'RELEASE SAVEPOINT {name}')
         except BaseException:
             self._sp_depth -= 1
+            # Work done inside the failed block is gone: so are its
+            # after-commit callbacks (an audit row's syslog line).
+            if len(self._after_commit) > mark:
+                del self._after_commit[mark:]
             try:
                 if self._conn.closed:
                     raise psycopg2.InterfaceError('connection closed')
@@ -382,6 +398,7 @@ class DBConnection:
         """Roll back after a failed statement. Re-raises nothing on a dead
         connection, so the caller sees the ORIGINAL error rather than an
         InterfaceError from the rollback."""
+        self._after_commit = []
         if self._conn.closed:
             self._reusable = False
             return
@@ -390,13 +407,32 @@ class DBConnection:
         except Exception:
             self._reusable = False
 
+    def after_commit(self, fn):
+        """Run fn() once, right after the NEXT successful commit() of this
+        connection; dropped if the transaction (or the savepoint block it
+        was registered in) rolls back, or the connection is closed without
+        committing. fn must not raise (errors are swallowed) and must not
+        use this connection."""
+        if len(self._after_commit) < _AFTER_COMMIT_MAX:
+            self._after_commit.append((self._sp_depth, fn))
+
     def commit(self):
+        # Take the callbacks first: a COMMIT that raises has rolled the
+        # transaction back, so they must never fire on a later commit.
+        pending, self._after_commit = self._after_commit, []
         self._conn.commit()
+        for _depth, fn in pending:
+            try:
+                fn()
+            except Exception:
+                pass
 
     def rollback(self):
+        self._after_commit = []
         self._conn.rollback()
 
     def close(self):
+        self._after_commit = []
         conn, self._conn = self._conn, _CLOSED
         if conn is _CLOSED:
             return

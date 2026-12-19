@@ -12,6 +12,7 @@ which has BOTH an inline BYTEA column and an S3 key column:
   exports        export_log              pdf_data      s3_key
   asset_photos   asset_types             photo         photo_s3_key
   rentals        show_external_rentals   pdf_data      s3_key
+  labor_files    show_external_labor     file_data     s3_key
   pdf_templates  pdf_templates           pdf_data      s3_key
   module_files   pm_file_versions        file_data     s3_key
 
@@ -109,6 +110,17 @@ KINDS = OrderedDict([
         'meta': ("show_id, COALESCE(NULLIF(pdf_filename,''),'rental.pdf') AS name, "
                  "'application/pdf' AS mime, 0 AS is_compressed, FALSE AS archived"),
         's3_key_for': lambda r: f"external-rentals/{r['id']}/{r['name'] or 'rental.pdf'}",
+    }),
+    # External / IATSE labor paperwork (PDF, Excel, ODS or CSV): the real
+    # type is stored in mime_type, never assumed to be PDF.
+    ('labor_files', {
+        'label': 'External labor paperwork',
+        'table': 'show_external_labor', 'blob': 'file_data', 'key': 's3_key',
+        'compressible': False,
+        'meta': ("show_id, COALESCE(NULLIF(file_name,''),'labor-file') AS name, "
+                 "COALESCE(NULLIF(mime_type,''),'application/octet-stream') AS mime, "
+                 "0 AS is_compressed, FALSE AS archived"),
+        's3_key_for': lambda r: f"external-labor/{r['id']}/{r['name'] or 'labor-file'}",
     }),
     ('pdf_templates', {
         'label': 'PDF form templates',

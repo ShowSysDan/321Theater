@@ -115,7 +115,7 @@
       </tr>
     </thead>
     <tbody>
-      {% set ns = namespace(last='__init__', extras=false) %}
+      {% set ns = namespace(last='__init__', extras=false, ext=false) %}
       {% for l in labor_lines %}
       {% if l.is_billable_extra %}
       {% if not ns.extras %}{% set ns.extras = true %}
@@ -128,6 +128,14 @@
         <td class="num text-dim">—</td>
         <td class="num">× {{ l.crew_count }}</td>
         <td class="num">${{ '%.2f' | format(l.hourly_rate) }}/crew</td>
+        <td class="num">${{ '%.2f' | format(l.line_total) }}</td>
+      </tr>
+      {% elif l.is_external_labor %}
+      {% if not ns.ext %}{% set ns.ext = true %}
+      <tr class="labor-day-row"><td colspan="7">External / IATSE Labor</td></tr>
+      {% endif %}
+      <tr class="ext-labor-row">
+        <td colspan="6">{{ l.position_name or '—' }}{% if l.vendor %} <span class="text-dim">· {{ l.vendor }}</span>{% endif %}<span class="text-dim"> · {{ l.work_date or 'Undated' }}</span></td>
         <td class="num">${{ '%.2f' | format(l.line_total) }}</td>
       </tr>
       {% elif l.is_day_subtotal %}
