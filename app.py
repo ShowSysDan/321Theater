@@ -28227,7 +28227,8 @@ def asset_type_add():
             return jsonify({'error': err}), 400
     db.commit()
     row = db.execute('SELECT * FROM asset_types WHERE id=%s', (_new_id,)).fetchone()
-    log_audit(db, 'ASSET_TYPE_ADD', 'asset_type', row['id'], detail=name)
+    log_audit(db, 'ASSET_TYPE_ADD', 'asset_type', row['id'],
+              after=_asset_type_audit_snap(db, row['id']), detail=name)
     db.commit()
     syslog_logger.info(f"ASSET_TYPE_ADD name={name} category_id={category_id} by={session.get('username')}")
     result = dict(row)
@@ -28266,6 +28267,7 @@ def asset_type_edit(type_id):
     if not cur or ext is None:
         db.close()
         return jsonify({'error': 'Item or category not found'}), 404
+    audit_before = _asset_type_audit_snap(db, type_id)
     if ext != (cur['x'] == 1):
         # The move across the inventory / external boundary — refused once
         # the type has been used as inventory (or carries company rates).
@@ -28329,11 +28331,30 @@ def asset_type_edit(type_id):
             db.rollback()
             db.close()
             return jsonify({'error': err}), 400
-    db.commit()
-    log_audit(db, 'ASSET_TYPE_EDIT', 'asset_type', type_id, detail=name)
+    log_audit_save(db, 'ASSET_TYPE_EDIT', 'asset_type', type_id, before=audit_before,
+                   after=_asset_type_audit_snap(db, type_id), detail=name)
     db.commit()
     db.close()
     return jsonify({'success': True})
+
+
+def _asset_type_audit_snap(db, type_id):
+    """An asset type for the audit log (3.94.0): the row (no photo bytes)
+    plus its company rate cards as a list, so a rate / price / flag /
+    category / notes change reads old → new. company_rates is not a column:
+    an Undo would never write it."""
+    snap = _snapshot_row(db, 'asset_types', type_id)
+    if snap is None:
+        return None
+    snap['company_rates'] = [
+        {'company': r['company'], 'rental_cost': r['rental_cost'],
+         'weekly_rate': r['weekly_rate'], 'start_month': r['start_month'],
+         'end_month': r['end_month']}
+        for r in db.execute(
+            'SELECT company, rental_cost, weekly_rate, start_month, end_month '
+            'FROM asset_company_rates WHERE asset_type_id=%s '
+            'ORDER BY lower(company), start_month NULLS FIRST, id', (type_id,)).fetchall()]
+    return snap
 
 
 def _rate_month(v):
@@ -28942,6 +28963,7 @@ def asset_item_edit(item_id):
     condition = data.get('condition', 'good')
     if condition not in valid_conditions:
         condition = 'good'
+    audit_before = _snapshot_row(db, 'asset_items', item_id)
     db.execute("""
         UPDATE asset_items SET
           barcode=%s, condition=%s, year_purchased=%s, purchase_value=%s,
@@ -28963,8 +28985,10 @@ def asset_item_edit(item_id):
         (1 if data.get('is_container') else 0) if 'is_container' in data else None,
         item_id,
     ))
-    db.commit()
-    log_audit(db, 'ASSET_ITEM_EDIT', 'asset_item', item_id)
+    if audit_before is not None:
+        log_audit_save(db, 'ASSET_ITEM_EDIT', 'asset_item', item_id, before=audit_before,
+                       after=_snapshot_row(db, 'asset_items', item_id),
+                       detail=f"unit {audit_before.get('barcode') or '#' + str(item_id)}")
     db.commit()
     db.close()
     return jsonify({'success': True})
@@ -29006,6 +29030,9 @@ def asset_item_log_add(item_id):
         VALUES (%s,%s,%s,%s,%s)
         RETURNING id
     """, (item_id, session['user_id'], log_date, log_type, body)).fetchone()['id']
+    log_audit(db, 'ASSET_LOG_ADD', 'asset_log', new_log_id,
+              after=_snapshot_row(db, 'asset_logs', new_log_id),
+              detail=f'{log_type} entry on unit #{item_id}')
     db.commit()
     row = db.execute("""
         SELECT al.*, u.display_name as author_name
@@ -29021,7 +29048,12 @@ def asset_item_log_add(item_id):
 @asset_manager_required
 def asset_log_delete(log_id):
     db = get_db()
+    audit_before = _snapshot_row(db, 'asset_logs', log_id)
     db.execute('DELETE FROM asset_logs WHERE id=%s', (log_id,))
+    if audit_before:
+        log_audit(db, 'ASSET_LOG_DELETE', 'asset_log', log_id, before=audit_before,
+                  detail=f"{audit_before.get('log_type') or 'note'} entry on unit "
+                         f"#{audit_before.get('asset_item_id')}")
     db.commit()
     db.close()
     syslog_logger.info(f"ASSET_LOG_DELETE log_id={log_id} by={session.get('username')}")
@@ -29033,9 +29065,12 @@ def asset_log_delete(log_id):
 def asset_item_delete(item_id):
     """Retire an asset item (soft delete) — history is preserved."""
     db = get_db()
+    _prev = db.execute('SELECT status FROM asset_items WHERE id=%s', (item_id,)).fetchone()
     db.execute("UPDATE asset_items SET status='retired' WHERE id=%s", (item_id,))
     db.commit()
-    log_audit(db, 'ASSET_ITEM_RETIRE', 'asset_item', item_id)
+    log_audit(db, 'ASSET_ITEM_RETIRE', 'asset_item', item_id,
+              before={'status': _prev['status']} if _prev else None,
+              after={'status': 'retired'} if _prev else None)
     db.commit()
     syslog_logger.info(f"ASSET_ITEM_RETIRE item_id={item_id} by={session.get('username')}")
     db.close()
@@ -29062,7 +29097,9 @@ def asset_item_maintenance_start(item_id):
     """, (item_id, session['user_id'], reason, notes))
     db.execute("UPDATE asset_items SET status='maintenance' WHERE id=%s", (item_id,))
     db.commit()
-    log_audit(db, 'ASSET_MAINT_START', 'asset_item', item_id, detail=reason)
+    log_audit(db, 'ASSET_MAINT_START', 'asset_item', item_id,
+              after={'status': 'maintenance', 'reason': reason, 'notes': notes},
+              detail=reason)
     db.commit()
     syslog_logger.info(f"ASSET_MAINT_START item_id={item_id} reason={reason} by={session.get('username')}")
     db.close()
@@ -29075,6 +29112,9 @@ def asset_item_maintenance_resolve(item_id):
     data = request.get_json() or {}
     notes = (data.get('notes') or '').strip()
     db = get_db()
+    _open = db.execute(
+        "SELECT id, reason, notes FROM asset_maintenance WHERE asset_item_id=%s "
+        "AND status='in_progress' ORDER BY id", (item_id,)).fetchall()
     db.execute("""
         UPDATE asset_maintenance
         SET status='resolved', resolved_at=CURRENT_TIMESTAMP, notes=COALESCE(NULLIF(%s,''), notes)
@@ -29082,7 +29122,10 @@ def asset_item_maintenance_resolve(item_id):
     """, (notes, item_id))
     db.execute("UPDATE asset_items SET status='available' WHERE id=%s", (item_id,))
     db.commit()
-    log_audit(db, 'ASSET_MAINT_RESOLVE', 'asset_item', item_id)
+    log_audit(db, 'ASSET_MAINT_RESOLVE', 'asset_item', item_id,
+              before={'open_records': [dict(r) for r in _open]},
+              after={'status': 'available', 'resolution_notes': notes},
+              detail=None if _open else 'nothing was in maintenance')
     db.commit()
     syslog_logger.info(f"ASSET_MAINT_RESOLVE item_id={item_id} by={session.get('username')}")
     db.close()
@@ -30186,8 +30229,6 @@ def _reset_asset_approval(db, show_id, reason, pin_tunings=True):
     db.execute(
         'UPDATE shows SET assets_approved=0 WHERE id=%s', (show_id,),
     )
-    log_audit(db, 'ASSET_APPROVAL_RESET', 'show', show_id, show_id=show_id,
-              detail=f'reason={reason}')
     show_name = row['name'] or f'Show #{show_id}'
     actor = (session.get('display_name') or session.get('username') or 'Someone'
              ) if has_request_context() else 'System'
@@ -30200,8 +30241,16 @@ def _reset_asset_approval(db, show_id, reason, pin_tunings=True):
         approved = json.loads(row['assets_approval_lines']) if row['assets_approval_lines'] else None
     except (TypeError, ValueError):
         approved = None
+    added = removed = changed = None
     if approved is not None:
         added, removed, changed = _asset_state_diff(db, approved, _asset_approval_state(db, show_id))
+    # The audit row carries the same added / removed / changed lines the
+    # e-mail shows (3.94.0), so the log says WHAT knocked approval off.
+    log_audit(db, 'ASSET_APPROVAL_RESET', 'show', show_id, show_id=show_id,
+              after=({'added': added, 'removed': removed, 'changed': changed}
+                     if approved is not None else None),
+              detail=f'reason={reason}')
+    if approved is not None:
         if added:
             blocks.append({'heading': 'Added', 'items': added, 'tone': 'added'})
         if removed:
@@ -30632,13 +30681,40 @@ def show_asset_add(show_id):
         syslog_logger.warning(
             f"ASSET_AVAILABILITY_OVERRIDE show_id={show_id} type_id={asset_type_id} "
             f"qty={quantity} by={session.get('username')}")
+    _snap = _show_asset_audit_snap(db, row['id'])
     log_audit(db, 'ASSET_ADDED_TO_SHOW', 'show_asset', row['id'], show_id=show_id,
-              detail=audit_detail)
+              after=_snap, detail=f"{_show_asset_audit_label(_snap)} — {audit_detail}")
     _reset_asset_approval(db, show_id, 'asset_added')
     db.commit()
     syslog_logger.info(f"ASSET_ADDED_TO_SHOW show_id={show_id} type_id={asset_type_id} qty={quantity} by={session.get('username')}")
     db.close()
     return jsonify(dict(row)), 201
+
+
+def _show_asset_audit_snap(db, sa_id):
+    """A show_assets line for the audit log (3.94.0): the row (no BYTEA)
+    plus the readable item name and pinned unit, so an entry reads
+    "Shure SM58 · Unit 0042" without a lookup — and still does after the
+    item is renamed or the line deleted. The extra keys are not columns,
+    so an Undo never writes them back."""
+    snap = _snapshot_row(db, 'show_assets', sa_id)
+    if not snap:
+        return None
+    r = db.execute(
+        'SELECT at.name AS type_name, ai.barcode FROM show_assets sa '
+        'LEFT JOIN asset_types at ON at.id = sa.asset_type_id '
+        'LEFT JOIN asset_items ai ON ai.id = sa.asset_item_id WHERE sa.id = %s',
+        (sa_id,)).fetchone()
+    snap['type_name'] = (r['type_name'] if r else None) or f"Type #{snap.get('asset_type_id')}"
+    if snap.get('asset_item_id'):
+        snap['unit'] = (r['barcode'] if r and r['barcode'] else f"#{snap['asset_item_id']}")
+    return snap
+
+
+def _show_asset_audit_label(snap):
+    if not snap:
+        return ''
+    return snap.get('type_name', '') + (f" · Unit {snap['unit']}" if snap.get('unit') else '')
 
 
 def _restore_show_asset_line(db, existing, sa_id, show_id):
@@ -30670,6 +30746,7 @@ def show_asset_edit(show_id, sa_id):
     if _is_external_type(db, existing['asset_type_id']):
         db.close()
         return jsonify({'error': _EXT_TYPE_REFUSAL}), 400
+    audit_before = _show_asset_audit_snap(db, sa_id)
 
     if 'quantity' in data:
         try:
@@ -30863,8 +30940,9 @@ def show_asset_edit(show_id, sa_id):
     if window_changed:
         audit_detail += (f' dates={rental_start}→{rental_end}'
                          + (f' repriced={locked_price}' if repriced else ''))
-    log_audit(db, 'ASSET_SHOW_EDIT', 'show_asset', sa_id, show_id=show_id,
-              detail=audit_detail)
+    log_audit_save(db, 'ASSET_SHOW_EDIT', 'show_asset', sa_id, show_id=show_id,
+                   before=audit_before, after=_show_asset_audit_snap(db, sa_id),
+                   detail=f"{_show_asset_audit_label(audit_before)} — {audit_detail}")
     _reset_asset_approval(db, show_id, 'asset_edited')
     db.commit()
     db.close()
@@ -30883,10 +30961,13 @@ def show_asset_remove(show_id, sa_id):
     if not row:
         db.close()
         return jsonify({'error': 'Not found'}), 404
+    audit_before = _show_asset_audit_snap(db, sa_id)
     db.execute('DELETE FROM show_assets WHERE id=%s', (sa_id,))
     db.commit()
     log_audit(db, 'ASSET_REMOVED_FROM_SHOW', 'show_asset', sa_id, show_id=show_id,
-              detail=f'type_id={row["asset_type_id"]}')
+              before=audit_before,
+              detail=f'{_show_asset_audit_label(audit_before)} ×{row["quantity"]} '
+                     f'(type_id={row["asset_type_id"]})')
     _reset_asset_approval(db, show_id, 'asset_removed')
     db.commit()
     syslog_logger.info(f"ASSET_REMOVED_FROM_SHOW show_id={show_id} sa_id={sa_id} by={session.get('username')}")
@@ -30950,12 +31031,23 @@ def show_assets_apply_company_rates(show_id):
                                       r['rental_start'], r['rental_end'], rates)
         db.execute('UPDATE show_assets SET locked_price=%s, original_locked_price=%s, '
                    'rate_company=%s WHERE id=%s', (price, price, rc, r['id']))
-        log_audit(db, 'ASSET_COMPANY_REPRICE', 'show_asset', r['id'], show_id=show_id,
-                  detail=f"old={float(r['locked_price'] or 0):.2f} new={price:.2f} "
-                         f"rate={rc or 'standard'}")
+        log_audit_save(db, 'ASSET_COMPANY_REPRICE', 'show_asset', r['id'], show_id=show_id,
+                       before={'locked_price': r['locked_price'],
+                               'original_locked_price': r['original_locked_price'],
+                               'rate_company': r['rate_company']},
+                       after={'locked_price': price, 'original_locked_price': price,
+                              'rate_company': rc},
+                       detail=f"old={float(r['locked_price'] or 0):.2f} new={price:.2f} "
+                              f"rate={r['rate_company'] or 'standard'} → {rc or 'standard'}")
         changed += 1
     if changed:
         _reset_asset_approval(db, show_id, 'asset_company_repriced')
+    else:
+        # A run that re-priced nothing is still on record (3.94.0).
+        log_audit(db, 'ASSET_COMPANY_REPRICE', 'show', show_id, show_id=show_id,
+                  no_change=True,
+                  detail=f'nothing to re-price (company={company or "none"}, '
+                         f'hand-priced skipped={skipped_override})')
     db.commit()
     db.close()
     syslog_logger.info(f"ASSET_COMPANY_REPRICE show_id={show_id} company={company!r} "
@@ -30986,11 +31078,15 @@ def show_asset_reset_price(show_id, sa_id):
         return jsonify({'error': 'No original price recorded for this line.'}), 409
     new_price = float(original)
     if abs(new_price - old_price) < 0.005:
+        log_audit(db, 'ASSET_PRICE_RESET', 'show_asset', sa_id, show_id=show_id,
+                  no_change=True, detail=f'already at the original price {new_price:.2f}')
+        db.commit()
         db.close()
         return jsonify({'success': True, 'old_price': old_price, 'new_price': new_price, 'changed': False})
     db.execute('UPDATE show_assets SET locked_price=%s WHERE id=%s', (new_price, sa_id))
     db.commit()
     log_audit(db, 'ASSET_PRICE_RESET', 'show_asset', sa_id, show_id=show_id,
+              before={'locked_price': old_price}, after={'locked_price': new_price},
               detail=f'old={old_price:.2f} new={new_price:.2f} (restored to original)')
     _reset_asset_approval(db, show_id, 'asset_price_reset')
     db.commit()
@@ -31010,6 +31106,7 @@ def show_asset_toggle_hidden(show_id, sa_id):
     db.execute('UPDATE show_assets SET is_hidden=%s WHERE id=%s', (new_val, sa_id))
     db.commit()
     log_audit(db, 'ASSET_HIDE_TOGGLE', 'show_asset', sa_id, show_id=show_id,
+              before={'is_hidden': row['is_hidden']}, after={'is_hidden': new_val},
               detail=f'hidden={new_val}')
     _reset_asset_approval(db, show_id, 'asset_visibility_toggled')
     db.commit()
@@ -31055,7 +31152,9 @@ def external_rental_add(show_id):
             f"SELECT {_cols_except(db, 'show_external_rentals', ('pdf_data', 's3_key'))} "
             "FROM show_external_rentals WHERE id=%s", (er_id,)).fetchone()
     log_audit(db, 'EXTERNAL_RENTAL_ADD', 'show_external_rental', er_id, show_id=show_id,
-              detail=description)
+              after=_snapshot_row(db, 'show_external_rentals', er_id),
+              detail=f'{description} · ${cost:,.2f}'
+                     + (f' · file {pdf_filename}' if pdf_filename else ''))
     _reset_asset_approval(db, show_id, 'external_rental_added')
     db.commit()
     result = {k: v for k, v in dict(row).items() if k not in ('pdf_data', 's3_key')}
@@ -31089,6 +31188,7 @@ def external_rental_update(show_id, er_id):
     except (TypeError, ValueError):
         db.close()
         return jsonify({'error': 'Invalid cost'}), 400
+    audit_before = _snapshot_row(db, 'show_external_rentals', er_id)
 
     db.execute(
         'UPDATE show_external_rentals SET description=%s, cost=%s WHERE id=%s',
@@ -31110,8 +31210,10 @@ def external_rental_update(show_id, er_id):
         if old_s3_key and old_s3_key != stored_key:
             stale_s3_key = old_s3_key
 
-    log_audit(db, 'EXTERNAL_RENTAL_UPDATE', 'show_external_rental', er_id, show_id=show_id,
-              detail=description)
+    log_audit_save(db, 'EXTERNAL_RENTAL_UPDATE', 'show_external_rental', er_id,
+                   show_id=show_id, before=audit_before,
+                   after=_snapshot_row(db, 'show_external_rentals', er_id),
+                   detail=description)
     _reset_asset_approval(db, show_id, 'external_rental_updated')
     db.commit()
     if stale_s3_key:
@@ -31142,8 +31244,15 @@ def external_rental_delete(show_id, er_id):
     if row and row['piano_tuning_id'] and module_enabled('piano_tuning'):
         db.close()
         return jsonify({'error': _PIANO_ER_LOCKED}), 409
+    audit_before = _snapshot_row(db, 'show_external_rentals', er_id) if row else None
     db.execute('DELETE FROM show_external_rentals WHERE id=%s AND show_id=%s', (er_id, show_id))
-    log_audit(db, 'EXTERNAL_RENTAL_DELETE', 'show_external_rental', er_id, show_id=show_id)
+    if audit_before:
+        log_audit(db, 'EXTERNAL_RENTAL_DELETE', 'show_external_rental', er_id, show_id=show_id,
+                  before=audit_before,
+                  detail=f"{audit_before.get('description') or ''} · "
+                         f"${float(audit_before.get('cost') or 0):,.2f}"
+                         + (f" · file {audit_before['pdf_filename']}"
+                            if audit_before.get('pdf_filename') else ''))
     _reset_asset_approval(db, show_id, 'external_rental_removed')
     db.commit()
     db.close()
@@ -31370,7 +31479,9 @@ def external_labor_add(show_id):
                           extra_set={'file_name': name, 'mime_type': mime},
                           log_ctx=f' show_id={show_id}')
     log_audit(db, 'EXTERNAL_LABOR_ADD', 'show_external_labor', xid, show_id=show_id,
-              detail=vals['description'])
+              after=_snapshot_row(db, 'show_external_labor', xid),
+              detail=f"{vals['description']} · ${vals['cost']:,.2f}"
+                     + (f' · file {name}' if data is not None else ''))
     db.commit()
     out = _ext_labor_row(db, show_id, xid)
     db.close()
@@ -31413,6 +31524,7 @@ def external_labor_update(show_id, xid):
         if refusal:
             db.close()
             return refusal
+    audit_before = _snapshot_row(db, 'show_external_labor', xid)
     db.execute('UPDATE show_external_labor SET description=%s, vendor=%s, work_date=%s, '
                'cost=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s',
                (vals['description'], vals['vendor'], vals['work_date'], vals['cost'], xid))
@@ -31434,8 +31546,9 @@ def external_labor_update(show_id, xid):
                    "mime_type='', content_sha256=NULL WHERE id=%s", (xid,))
         stale_s3_key = old_key
         file_change = 'removed'
-    log_audit(db, 'EXTERNAL_LABOR_EDIT', 'show_external_labor', xid, show_id=show_id,
-              detail=vals['description'] + (f' (file {file_change})' if file_change else ''))
+    log_audit_save(db, 'EXTERNAL_LABOR_EDIT', 'show_external_labor', xid, show_id=show_id,
+                   before=audit_before, after=_snapshot_row(db, 'show_external_labor', xid),
+                   detail=vals['description'] + (f' (file {file_change})' if file_change else ''))
     db.commit()
     out = _ext_labor_row(db, show_id, xid)
     db.close()
@@ -31467,10 +31580,15 @@ def external_labor_delete(show_id, xid):
         return jsonify({'success': False, 'conflict': True, 'item': current,
                         'error': 'Someone else changed this line since you loaded it — '
                                  'check it and remove it again if you still mean to.'}), 409
+    audit_before = _snapshot_row(db, 'show_external_labor', xid)
     row = db.execute('DELETE FROM show_external_labor WHERE id=%s AND show_id=%s '
                      'RETURNING s3_key, description', (xid, show_id)).fetchone()
     log_audit(db, 'EXTERNAL_LABOR_DELETE', 'show_external_labor', xid, show_id=show_id,
-              detail=row['description'])
+              before=audit_before,
+              detail=f"{row['description']}"
+                     + (f" · ${float(audit_before.get('cost') or 0):,.2f}" if audit_before else '')
+                     + (f" · file {audit_before['file_name']}"
+                        if audit_before and audit_before.get('file_name') else ''))
     db.commit()
     db.close()
     if row['s3_key']:       # only after the DELETE committed
@@ -31831,7 +31949,12 @@ def show_assets_approve(show_id):
                assets_approval_snapshot=%s, assets_approval_lines=%s
          WHERE id=%s
     """, (session['user_id'], snapshot, json.dumps(approved_state, default=str), show_id))
-    log_audit(db, 'ASSET_APPROVAL_GRANTED', 'show', show_id, show_id=show_id)
+    # The approved list itself, readable (3.94.0): "what exactly was signed off".
+    log_audit(db, 'ASSET_APPROVAL_GRANTED', 'show', show_id, show_id=show_id,
+              before={'assets_approved': 1 if row['assets_approved'] else 0},
+              after={'assets_approved': 1,
+                     'lines': [l[2] for l in _asset_state_lines(db, approved_state)]},
+              detail='re-approved (was already approved)' if row['assets_approved'] else None)
     # The "waiting for approval" bell items are done — for every manager.
     db.execute("UPDATE notifications SET read_at=CURRENT_TIMESTAMP WHERE show_id=%s "
                "AND kind='asset_approval' AND read_at IS NULL", (show_id,))
@@ -31875,17 +31998,40 @@ def show_assets_approve(show_id):
 @asset_manager_required
 def show_assets_unapprove(show_id):
     db = get_db()
-    row = db.execute('SELECT assets_approved FROM shows WHERE id=%s', (show_id,)).fetchone()
+    row = db.execute(
+        'SELECT s.assets_approved, s.assets_approved_by, s.assets_approved_at, '
+        's.assets_approval_lines, '
+        "COALESCE(NULLIF(u.display_name, ''), u.username) AS approver "
+        'FROM shows s LEFT JOIN users u ON u.id = s.assets_approved_by '
+        'WHERE s.id=%s', (show_id,)).fetchone()
     if not row:
         db.close()
         return jsonify({'error': 'Show not found'}), 404
+    # What is being revoked (3.94.0): the previous approver, time and list.
+    try:
+        _prev_lines = (json.loads(row['assets_approval_lines'])
+                       if row['assets_approval_lines'] else None)
+    except (TypeError, ValueError):
+        _prev_lines = None
+    audit_before = {
+        'assets_approved': 1 if row['assets_approved'] else 0,
+        'assets_approved_by': row['assets_approved_by'],
+        'approver': row['approver'],
+        'assets_approved_at': row['assets_approved_at'],
+        'lines': ([l[2] for l in _asset_state_lines(db, _prev_lines)]
+                  if _prev_lines is not None else None),
+    }
     db.execute("""
         UPDATE shows SET assets_approved=0, assets_approved_by=NULL,
                assets_approved_at=NULL, assets_approval_snapshot=NULL,
                assets_approval_lines=NULL
          WHERE id=%s
     """, (show_id,))
-    log_audit(db, 'ASSET_APPROVAL_REVOKED', 'show', show_id, show_id=show_id)
+    log_audit(db, 'ASSET_APPROVAL_REVOKED', 'show', show_id, show_id=show_id,
+              before=audit_before,
+              after={'assets_approved': 0, 'assets_approved_by': None,
+                     'assets_approved_at': None},
+              detail=None if row['assets_approved'] else 'was not approved')
     db.commit()
     db.close()
     syslog_logger.info(f"ASSET_APPROVAL_REVOKED show_id={show_id} by={session.get('username')}")
@@ -31914,8 +32060,9 @@ def show_asset_price_override(show_id, sa_id):
     old_price = float(row['locked_price'] or 0)
     db.execute('UPDATE show_assets SET locked_price=%s WHERE id=%s',
                (new_price, sa_id))
-    log_audit(db, 'ASSET_PRICE_OVERRIDE', 'show_asset', sa_id, show_id=show_id,
-              detail=f'old={old_price:.2f} new={new_price:.2f}')
+    log_audit_save(db, 'ASSET_PRICE_OVERRIDE', 'show_asset', sa_id, show_id=show_id,
+                   before={'locked_price': old_price}, after={'locked_price': new_price},
+                   detail=f'old={old_price:.2f} new={new_price:.2f}')
     db.commit()
     db.close()
     syslog_logger.info(
@@ -33967,11 +34114,16 @@ def _piano_pin_unit(db, show_id, type_id, unit_id, near_date=None, reset=True):
         return None, 'unit_conflict'
     qty = int(line['quantity'] or 1)
     if qty <= 1:
+        _before = _show_asset_audit_snap(db, line['id'])
         db.execute('UPDATE show_assets SET asset_item_id=%s WHERE id=%s AND asset_item_id IS NULL',
                    (unit_id, line['id']))
         sa_id = line['id']
         detail = f'pinned_unit_id={unit_id} (piano tuning)'
+        log_audit_save(db, 'ASSET_SHOW_EDIT', 'show_asset', sa_id, show_id=show_id,
+                       before=_before, after=_show_asset_audit_snap(db, sa_id),
+                       detail=f'{_show_asset_audit_label(_before)} — {detail}')
     else:
+        _src_before = _show_asset_audit_snap(db, line['id'])
         sa_id = db.execute("""
             INSERT INTO show_assets (show_id, asset_type_id, asset_item_id, quantity,
                                      rental_start, rental_end, locked_price,
@@ -33983,7 +34135,15 @@ def _piano_pin_unit(db, show_id, type_id, unit_id, near_date=None, reset=True):
         db.execute('UPDATE show_assets SET quantity = quantity - 1 WHERE id=%s', (line['id'],))
         detail = (f'pinned_unit_id={unit_id} (piano tuning; split 1 of qty {qty} '
                   f"from line {line['id']})")
-    log_audit(db, 'ASSET_SHOW_EDIT', 'show_asset', sa_id, show_id=show_id, detail=detail)
+        # Both sides of the split (3.94.0): the source line's quantity
+        # change, and the new pinned line as a creation.
+        log_audit_save(db, 'ASSET_SHOW_EDIT', 'show_asset', line['id'], show_id=show_id,
+                       before=_src_before, after=_show_asset_audit_snap(db, line['id']),
+                       detail=f"{_show_asset_audit_label(_src_before)} — split 1 of qty {qty} "
+                              f"onto new line {sa_id} (piano tuning)")
+        _new = _show_asset_audit_snap(db, sa_id)
+        log_audit(db, 'ASSET_SHOW_EDIT', 'show_asset', sa_id, show_id=show_id,
+                  after=_new, detail=f'{_show_asset_audit_label(_new)} — {detail}')
     if reset:
         _reset_asset_approval(db, show_id, 'asset_edited')
     syslog_logger.info(f"PIANO_UNIT_PINNED show_id={show_id} sa_id={sa_id} unit_id={unit_id} "
@@ -34275,23 +34435,41 @@ def _sync_piano_external_rental(db, tid, s3_deletes):
     if not want and keep:
         extra = er
         keep = None
+    # Each effect on the charge line is its own audit row (3.94.0) — the
+    # billed line appearing / changing / going away. PIANO_ER_* codes, not
+    # EXTERNAL_RENTAL_*: Undo must never touch a line the tuning owns.
     for r in extra:
         if r['s3_key']:
             s3_deletes.append(r['s3_key'])
+        _gone = _snapshot_row(db, 'show_external_rentals', r['id'])
         db.execute('DELETE FROM show_external_rentals WHERE id=%s', (r['id'],))
+        if _gone:
+            log_audit(db, 'PIANO_ER_DELETE', 'show_external_rental', r['id'],
+                      show_id=_gone.get('show_id'), before=_gone,
+                      detail=f'piano tuning #{tid}: charge line removed')
     if not want:
         return None
     desc, cost = _piano_er_description(t), float(t['cost'] or 0)
     if keep:
+        _before = _snapshot_row(db, 'show_external_rentals', keep['id'])
         db.execute('UPDATE show_external_rentals SET show_id=%s, description=%s, cost=%s '
                    'WHERE id=%s', (t['show_id'], desc, cost, keep['id']))
+        old, new = audit_diff(_before, _snapshot_row(db, 'show_external_rentals', keep['id']))
+        if old or new:      # an unchanged line is not news here (the tuning row is)
+            log_audit(db, 'PIANO_ER_UPDATE', 'show_external_rental', keep['id'],
+                      show_id=t['show_id'], before=old, after=new,
+                      detail=f'piano tuning #{tid}: charge line changed')
         return keep['id']
     order = db.execute('SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM show_external_rentals '
                        'WHERE show_id=%s', (t['show_id'],)).fetchone()['n']
-    return db.execute(
+    new_id = db.execute(
         'INSERT INTO show_external_rentals (show_id, description, cost, pdf_filename, '
         'sort_order, piano_tuning_id) VALUES (%s, %s, %s, %s, %s, %s) RETURNING id',
         (t['show_id'], desc, cost, '', order, tid)).fetchone()['id']
+    log_audit(db, 'PIANO_ER_ADD', 'show_external_rental', new_id, show_id=t['show_id'],
+              after=_snapshot_row(db, 'show_external_rentals', new_id),
+              detail=f'piano tuning #{tid}: charge line added · ${cost:,.2f}')
+    return new_id
 
 
 def _piano_s3_cleanup(keys, tid):
@@ -34370,8 +34548,13 @@ def _sync_piano_service_log(db, tid, user_id):
     unit = None
     if t and t['status'] == 'completed':
         unit = _piano_service_unit(db, t, keep['asset_item_id'] if keep else None)
+    show_id = t['show_id'] if t else None
+    # Each effect on the service record is its own audit row (3.94.0).
     for r in (logs if unit is None else logs[1:]):
+        _gone = _snapshot_row(db, 'asset_logs', r['id'])
         db.execute('DELETE FROM asset_logs WHERE id=%s', (r['id'],))
+        log_audit(db, 'PIANO_SERVICE_LOG_DELETE', 'asset_log', r['id'], show_id=show_id,
+                  before=_gone, detail=f'piano tuning #{tid}: service entry removed')
     if unit is None:
         return ('removed', keep['asset_item_id']) if keep else (None, None)
     log_date = (_as_date(t['tuning_date']) or _as_date(t['completed_at'])
@@ -34380,12 +34563,20 @@ def _sync_piano_service_log(db, tid, user_id):
     if keep:
         if (keep['asset_item_id'], _as_date(keep['log_date']), keep['body']) == (unit, log_date, body):
             return None, unit
+        _before = _snapshot_row(db, 'asset_logs', keep['id'])
         db.execute('UPDATE asset_logs SET asset_item_id=%s, log_date=%s, body=%s WHERE id=%s',
                    (unit, log_date, body, keep['id']))
+        old, new = audit_diff(_before, _snapshot_row(db, 'asset_logs', keep['id']))
+        log_audit(db, 'PIANO_SERVICE_LOG_UPDATE', 'asset_log', keep['id'], show_id=show_id,
+                  before=old, after=new, detail=f'piano tuning #{tid}: service entry changed')
         return 'updated', unit
-    db.execute("INSERT INTO asset_logs (asset_item_id, user_id, log_date, log_type, body, "
-               "piano_tuning_id) VALUES (%s, %s, %s, 'service', %s, %s)",
-               (unit, user_id, log_date, body, tid))
+    new_id = db.execute(
+        "INSERT INTO asset_logs (asset_item_id, user_id, log_date, log_type, body, "
+        "piano_tuning_id) VALUES (%s, %s, %s, 'service', %s, %s) RETURNING id",
+        (unit, user_id, log_date, body, tid)).fetchone()['id']
+    log_audit(db, 'PIANO_SERVICE_LOG_ADD', 'asset_log', new_id, show_id=show_id,
+              after=_snapshot_row(db, 'asset_logs', new_id),
+              detail=f'piano tuning #{tid}: service entry added')
     return 'added', unit
 
 
@@ -34603,6 +34794,7 @@ def show_piano_tuning_create(show_id):
                                  _piano_booked(db, [show_id]), _piano_pinned(db, [show_id]),
                                  _piano_unpinnable(db, pid)) is False
     log_audit(db, 'PIANO_TUNING_REQUEST', 'piano_tuning', tid, show_id=show_id,
+              after=_snapshot_row(db, 'piano_tunings', tid),
               detail=f"date={vals.get('requested_date')} piano={vals.get('piano', '')!r}")
     recipients = _piano_manager_emails(db, exclude_user_id=session['user_id'])
     req_facts = _show_mail_facts(db, show_id)
@@ -34787,8 +34979,15 @@ def piano_tuning_update(tid):
         db.execute('UPDATE shows SET updated_at=CURRENT_TIMESTAMP WHERE id=%s', (show_id,))
     svc_action, svc_item = _sync_piano_service_log(db, tid, session['user_id'])
     changed = sorted(k for k in vals if str(vals[k] or '') != str(_piano_out(cur).get(k) or ''))
-    log_audit(db, 'PIANO_TUNING_EDIT', 'piano_tuning', tid, show_id=show_id,
-              detail=f"status={cur['status']}->{status} changed={','.join(changed) or '-'}")
+    # The tuning row old → new (3.94.0): status, dates, unit, vendor, cost,
+    # notes, manager notes, bill_on_invoice — only what changed; a save that
+    # changed nothing is logged as such. The charge line / service entry /
+    # unit pin effects are their own rows (PIANO_ER_*, PIANO_SERVICE_LOG_*,
+    # ASSET_SHOW_EDIT).
+    _t_before = {k: v for k, v in dict(cur).items() if k != 'show_name'}
+    log_audit_save(db, 'PIANO_TUNING_EDIT', 'piano_tuning', tid, show_id=show_id,
+                   before=_t_before, after=_snapshot_row(db, 'piano_tunings', tid),
+                   detail=f"status={cur['status']}->{status} changed={','.join(changed) or '-'}")
     # Tell the requester when it's scheduled, and again whenever the tuning
     # date/time is set or moved.
     old = _piano_out(cur)
@@ -34951,6 +35150,7 @@ def run_piano_auto_complete():
     done = []
     try:
         for tid in _piano_auto_complete_due(db, days):
+            _t_before = _snapshot_row(db, 'piano_tunings', tid)
             row = db.execute(
                 "UPDATE piano_tunings SET status = 'completed', "
                 "completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP), "
@@ -34959,15 +35159,14 @@ def run_piano_auto_complete():
                 (tid,)).fetchone()
             if not row:
                 continue
+            # log_audit writes a 'system' row outside a request (3.94.0); the
+            # service entry it adds is its own PIANO_SERVICE_LOG_ADD row.
+            log_audit_save(db, 'PIANO_TUNING_EDIT', 'piano_tuning', tid,
+                           show_id=row['show_id'], before=_t_before,
+                           after=_snapshot_row(db, 'piano_tunings', tid),
+                           detail=f'status=scheduled->completed auto_complete=1 days={days}')
             svc_action, svc_item = _sync_piano_service_log(db, tid, None)
             _piano_bell_done(db, tid)
-            with db.savepoint():
-                db.execute(
-                    "INSERT INTO audit_log (user_id, username, action, entity_type, entity_id, "
-                    "show_id, detail) VALUES (NULL, 'system', 'PIANO_TUNING_EDIT', "
-                    "'piano_tuning', %s, %s, %s)",
-                    (str(tid), row['show_id'],
-                     f'status=scheduled->completed auto_complete=1 days={days}'))
             db.commit()
             done.append(tid)
             syslog_logger.info(f'PIANO_AUTO_COMPLETE id={tid} show_id={row["show_id"]} days={days}')
@@ -35141,6 +35340,7 @@ def piano_tuning_house_create():
          vals.get('cost'), vals.get('notes', ''), vals.get('manager_notes', ''), me, me,
          status, status, me, status)).fetchone()['id']
     log_audit(db, 'PIANO_TUNING_HOUSE_ADD', 'piano_tuning', tid,
+              after=_snapshot_row(db, 'piano_tunings', tid),
               detail=f"purpose={vals['purpose']!r} piano={vals.get('piano', '')!r} "
                      f"date={vals['tuning_date']}")
     svc_action, svc_item = _sync_piano_service_log(db, tid, me)
@@ -35212,7 +35412,8 @@ def piano_vendor_create():
                      'VALUES (%s, %s, %s, %s) RETURNING id',
                      (vals['name'], vals['typical_price'], vals['contact'],
                       vals['notes'])).fetchone()['id']
-    log_audit(db, 'PIANO_VENDOR_ADD', 'piano_vendor', vid, detail=vals['name'])
+    log_audit(db, 'PIANO_VENDOR_ADD', 'piano_vendor', vid,
+              after=_snapshot_row(db, 'piano_vendors', vid), detail=vals['name'])
     db.commit()
     db.close()
     syslog_logger.info(f"PIANO_VENDOR_ADD id={vid} by={session.get('username')}")
@@ -35229,14 +35430,17 @@ def piano_vendor_update(vid):
         abort(404)
     data = request.get_json(force=True) or {}
     db = get_db()
-    if not db.execute('SELECT 1 FROM piano_vendors WHERE id=%s', (vid,)).fetchone():
+    audit_before = _snapshot_row(db, 'piano_vendors', vid)
+    if audit_before is None:
         db.close()
         return jsonify({'error': 'Not found'}), 404
     if set(data) == {'is_active'}:
         active = 1 if data.get('is_active') else 0
         db.execute('UPDATE piano_vendors SET is_active=%s WHERE id=%s', (active, vid))
         event = 'PIANO_VENDOR_ARCHIVE' if not active else 'PIANO_VENDOR_RESTORE'
-        log_audit(db, event, 'piano_vendor', vid)
+        log_audit_save(db, event, 'piano_vendor', vid, before=audit_before,
+                       after=_snapshot_row(db, 'piano_vendors', vid),
+                       detail=audit_before.get('name'))
     else:
         vals, err = _piano_vendor_clean(data)
         if err:
@@ -35250,7 +35454,8 @@ def piano_vendor_update(vid):
                    'WHERE id=%s', (vals['name'], vals['typical_price'], vals['contact'],
                                    vals['notes'], vid))
         event = 'PIANO_VENDOR_EDIT'
-        log_audit(db, event, 'piano_vendor', vid, detail=vals['name'])
+        log_audit_save(db, event, 'piano_vendor', vid, before=audit_before,
+                       after=_snapshot_row(db, 'piano_vendors', vid), detail=vals['name'])
     db.commit()
     db.close()
     syslog_logger.info(f"{event} id={vid} by={session.get('username')}")
@@ -35338,7 +35543,12 @@ def piano_tuning_cancel_request(tid):
                    'cancel_requested_by=%s, cancel_request_note=%s WHERE id=%s',
                    (session['user_id'], note, tid))
         log_audit(db, 'PIANO_TUNING_CANCEL_REQUEST', 'piano_tuning', tid,
-                  show_id=t['show_id'], detail=note[:200])
+                  show_id=t['show_id'],
+                  before={'cancel_requested_at': t['cancel_requested_at'],
+                          'cancel_request_note': t['cancel_request_note']},
+                  after={'cancel_requested_by': session['user_id'],
+                         'cancel_request_note': note},
+                  detail=note[:200])
         recipients = _piano_manager_emails(db, exclude_user_id=session['user_id'])
         _piano_bell(db, tid, t['show_id'], t['show_name'], 'Cancellation requested',
                     f"{t['piano'] or 'Piano'}" + (f' · {note[:140]}' if note else ''))
@@ -35370,7 +35580,12 @@ def piano_tuning_cancel_request(tid):
     db.execute('UPDATE piano_tunings SET cancel_requested_at=NULL, cancel_requested_by=NULL, '
                "cancel_request_note='' WHERE id=%s", (tid,))
     log_audit(db, 'PIANO_TUNING_CANCEL_DECLINED' if declined else 'PIANO_TUNING_CANCEL_WITHDRAWN',
-              'piano_tuning', tid, show_id=t['show_id'])
+              'piano_tuning', tid, show_id=t['show_id'],
+              before={'cancel_requested_at': t['cancel_requested_at'],
+                      'cancel_requested_by': asker,
+                      'cancel_request_note': t['cancel_request_note']},
+              after={'cancel_requested_at': None, 'cancel_requested_by': None,
+                     'cancel_request_note': ''})
     if declined:
         _piano_bell_done(db, tid)
         _piano_bell(db, tid, t['show_id'], t['show_name'], 'Cancellation declined',
@@ -35442,8 +35657,12 @@ def piano_tuning_paperwork_upload(tid):
         db.close()
         return jsonify({'error': "A house tuning has no show to attach paperwork to — "
                                  "note the invoice number in Manager notes."}), 409
-    er = db.execute('SELECT id, s3_key FROM show_external_rentals WHERE piano_tuning_id=%s '
-                    'ORDER BY id LIMIT 1', (tid,)).fetchone()
+    er = db.execute('SELECT id, s3_key, pdf_filename, content_sha256 FROM show_external_rentals '
+                    'WHERE piano_tuning_id=%s ORDER BY id LIMIT 1', (tid,)).fetchone()
+    # The file it replaces, if any (3.94.0): name + hash, never bytes.
+    paper_before = ({'pdf_filename': er['pdf_filename'] or '',
+                     'content_sha256': er['content_sha256']} if er else
+                    {'pdf_filename': '', 'content_sha256': None})
     if er:
         er_id, old_key = er['id'], er['s3_key']
     else:
@@ -35472,7 +35691,11 @@ def piano_tuning_paperwork_upload(tid):
     s3_deletes = [old_key] if old_key and old_key != s3_key else []
     _sync_piano_external_rental(db, tid, s3_deletes)
     log_audit(db, 'PIANO_TUNING_PAPERWORK', 'piano_tuning', tid, show_id=t['show_id'],
-              detail=f'file={filename}')
+              before=paper_before,
+              after={'pdf_filename': filename, 'content_sha256': sha, 'size': len(data),
+                     'external_rental_id': er_id, 'new_line': er is None},
+              detail=f'file={filename}' + (f" (replaced {paper_before['pdf_filename']})"
+                                           if paper_before['pdf_filename'] else ''))
     db.commit()
     db.close()
     _piano_s3_cleanup(s3_deletes, tid)  # only once the new copy is committed
@@ -35487,7 +35710,8 @@ def piano_tuning_paperwork_remove(tid):
     if not _piano_module_on():
         abort(404)
     db = get_db()
-    er = db.execute('SELECT er.id, er.s3_key, t.show_id FROM show_external_rentals er '
+    er = db.execute('SELECT er.id, er.s3_key, er.pdf_filename, er.content_sha256, er.cost, '
+                    't.show_id FROM show_external_rentals er '
                     'JOIN piano_tunings t ON t.id = er.piano_tuning_id '
                     'WHERE er.piano_tuning_id=%s ORDER BY er.id LIMIT 1', (tid,)).fetchone()
     if not er:
@@ -35497,7 +35721,12 @@ def piano_tuning_paperwork_remove(tid):
     db.execute("UPDATE show_external_rentals SET pdf_data=NULL, pdf_filename='', s3_key=NULL, "
                "content_sha256=NULL WHERE id=%s", (er['id'],))
     _sync_piano_external_rental(db, tid, s3_deletes)
-    log_audit(db, 'PIANO_TUNING_PAPERWORK_REMOVE', 'piano_tuning', tid, show_id=er['show_id'])
+    log_audit(db, 'PIANO_TUNING_PAPERWORK_REMOVE', 'piano_tuning', tid, show_id=er['show_id'],
+              before={'pdf_filename': er['pdf_filename'] or '',
+                      'content_sha256': er['content_sha256'], 'external_rental_id': er['id'],
+                      'cost': er['cost']},
+              after={'pdf_filename': ''},
+              detail=f"file={er['pdf_filename'] or '(none)'}")
     db.commit()
     db.close()
     _piano_s3_cleanup(s3_deletes, tid)
@@ -41485,6 +41714,8 @@ estimates_module.register(
     can_access_show=can_access_show,
     module_enabled=module_enabled,
     log_audit=log_audit,
+    log_audit_save=log_audit_save,
+    snapshot_row=_snapshot_row,
     syslog_logger=syslog_logger,
     get_current_user=get_current_user,
     ts_out=_ts_out,
