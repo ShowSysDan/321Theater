@@ -1069,7 +1069,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.94.1'
+APP_VERSION = '3.94.2'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -1441,7 +1441,7 @@ APP_MODULES = [
                        'progress toward it (the Budget & Estimate tab and the '
                        'Estimates & Budgets page). Going live locks the numbers as '
                        'quoted, seeds the budget from them and compares them with '
-                       'the show as it is advanced.',
+                       'the show as it is advanced. Admins only for now.',
         'default': '1',
         'settings_endpoint': 'estimate_templates_page',
     },
@@ -2990,6 +2990,16 @@ def _viewer_gate():
 # widen who sees an item, and nav visibility never substitutes for the
 # permission decorator on the route itself.
 
+
+def _estimates_access():
+    """Show Estimates & Budgets are ADMIN ONLY for now (3.94.2, the owner's
+    call): module on AND role admin AND not a document viewer. Read-only
+    admins may look (every write route still refuses them). The module's
+    routes apply the same rule (estimates_module._is_admin) — keep the two
+    equal. Going live still locks / seeds an estimate whoever confirms."""
+    return (module_enabled('estimates') and session.get('user_role') == 'admin'
+            and not session.get('is_document_viewer'))
+
 def _nav_audience_ok(audience):
     """Session-aware visibility predicate for nav_layout audiences. Mirrors
     the role checks the hardcoded sidebar used before it was data-driven."""
@@ -3008,7 +3018,7 @@ def _nav_audience_ok(audience):
     if audience == 'piano_manager':
         return _is_piano_manager() and module_enabled('piano_tuning')
     if audience == 'estimates':
-        return not session.get('is_document_viewer') and module_enabled('estimates')
+        return _estimates_access()
     if audience == 'labor_scheduler':
         # Share the route guard's predicate (scheduler_required) so the nav
         # link and page access can never disagree — is_labor_scheduler alone
@@ -9393,7 +9403,7 @@ def new_show():
         # before the show has a date, time or room); others keep the old
         # default until the advance names one.
         venue     = request.form.get('venue', '' if tentative else "Judson's Live")
-        with_estimate = request.form.get('estimate') == '1' and module_enabled('estimates')
+        with_estimate = request.form.get('estimate') == '1' and _estimates_access()
 
         db = get_db()
         cur = db.execute("""
@@ -9433,7 +9443,7 @@ def new_show():
 
     return render_template('new_show.html', user=get_current_user(),
                            tentative_default=request.args.get('tentative') == '1',
-                           estimates_enabled=module_enabled('estimates'),
+                           estimates_enabled=_estimates_access(),
                            estimate_default=request.args.get('estimate') == '1')
 
 
@@ -9467,7 +9477,7 @@ def show_page(show_id):
     security_signin_enabled = module_enabled('security_signin')
     if tab == 'security' and not security_signin_enabled:
         tab = 'advance'   # module switched off — its tab/pane doesn't render
-    estimates_enabled = module_enabled('estimates')
+    estimates_enabled = _estimates_access()
     if tab == 'estimate' and not estimates_enabled:
         tab = 'advance'
     db = get_db()

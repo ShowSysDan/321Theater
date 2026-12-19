@@ -27,7 +27,7 @@
         <input type="checkbox" name="tentative" value="1" {% if tentative_default %}checked{% endif %}>
         <span>
           <strong>Tentative</strong> <span class="tentative-badge">TENTATIVE</span><br>
-          <span class="text-dim">A private draft — a long advance or a production cost estimate before the
+          <span class="text-dim">A private draft — a long advance before the
           show is certain. Only you (and admins) see it: it stays off the Shows board, Home, reports and
           the Labor Scheduler, and its gear doesn't take inventory. Confirm it on the show page when it's real.</span>
         </span>
@@ -39,8 +39,8 @@
         <input type="checkbox" name="estimate" value="1" {% if estimate_default %}checked{% endif %}>
         <span>
           <strong>Start with a cost estimate</strong><br>
-          <span class="text-dim">Opens the show's Estimate tab: build a rough number from labor blocks, rental
-          packages and catalog gear — no dates, times or venue needed yet. Going live locks it as quoted.
+          <span class="text-dim">Opens the show's Budget &amp; Estimate tab: build a rough number from labor blocks, external rentals
+          and catalog gear — no dates, times or venue needed yet. Going live locks it as quoted.
           (A tentative show starts with no venue.)</span>
         </span>
       </label>

@@ -7,8 +7,8 @@
   (a named crew: positions × quantity, default hours / days). External
   rentals are not templates (3.93.0): they live in the Asset Manager's
   external-rental catalog, linked from here. Applying a block to an estimate
-  COPIES it, so edits here never change an existing estimate. Admins, content
-  admins, labor schedulers and asset managers edit; read-only accounts look.
+  COPIES it, so edits here never change an existing estimate. Admins only
+  (3.94.2); everyone else gets a 404.
   DOM via textContent only.
 #}
 {% extends "base.html" %}

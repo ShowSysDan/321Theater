@@ -34,7 +34,7 @@
     ('fields', 'Form Fields', S ~ '#fields', true, ca, 'Advance and schedule fields, day templates, PDF form templates.', 'advance schedule template pdf form'),
     ('arts-groups', 'Arts Groups', S ~ '#arts-groups', true, ca, 'The arts group / company list.', 'company companies'),
     ('positions', 'Job Positions', S ~ '#positions', true, crew, 'Labor positions, rates and labor day presets.', 'labor rates presets pay'),
-    ('estimate-templates', 'Estimate Templates', url_for('estimate_templates_page') if module_enabled('estimates') else '#', false, (ca or crew or admin or session.get('is_asset_manager')) and not session.get('is_document_viewer') and module_enabled('estimates'), 'Labor blocks and rental packages for show estimates.', 'estimate quote iatse crew package rental video wall projector'),
+    ('estimate-templates', 'Estimate Templates', url_for('estimate_templates_page') if module_enabled('estimates') else '#', false, admin and not session.get('is_document_viewer') and module_enabled('estimates'), 'Labor blocks for show estimates (admins only).', 'estimate quote iatse crew package rental video wall projector'),
     ('pdf', 'PDF Designer', url_for('pdf_designer_page'), false, ca, 'Layout of the advance, schedule and post-show PDFs.', 'paperwork layout sections'),
     ('branding', 'Branding & Paperwork', S ~ '#branding', true, admin, 'Logos, venue colors, WiFi defaults, PDF time format.', 'logo venue colors wifi time format'),
   ]),

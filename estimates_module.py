@@ -12,8 +12,12 @@ plain 404 and the show page has no Estimate tab. Data is always kept.
 
 The model
 ---------
-* Templates (Settings → Estimate Templates; admins, content admins, labor
-  schedulers and asset managers edit, a read-only account only looks):
+* ADMIN ONLY for now (3.94.2, the owner's call): every route here 404s for
+  anyone but role admin (not a document viewer; read-only admins view, their
+  writes are refused) — `_is_admin()` in the guard, kept EQUAL to app.py
+  `_estimates_access()` (tab, nav item, new-show option). Going live still
+  locks / seeds an estimate whoever confirms the show.
+* Templates (Settings → Estimate Templates; admins only):
     - LABOR BLOCKS  `estimate_labor_blocks` + `estimate_labor_block_rows` —
       a named crew (e.g. "IATSE 7 LX / Carp / 2 Fly": job position ×
       quantity rows) with default hours per day and days.
@@ -441,13 +445,10 @@ def _is_admin():
 
 def _templates_rights():
     """(can_view, can_edit) for Settings → Estimate Templates."""
-    role = session.get('user_role')
-    ok = bool(role == 'admin' or session.get('is_content_admin') or session.get('is_asset_manager')
-              or _d['can_schedule_labor']())
-    if session.get('is_document_viewer'):
-        ok = False
-    edit = ok and not (session.get('is_readonly') and role != 'admin')
-    return ok, edit
+    # Admins only (3.94.2); admins are exempt from read-only here, as on
+    # every other Settings page.
+    ok = _is_admin()
+    return ok, ok
 
 
 def _ts(v):
@@ -1746,7 +1747,10 @@ def register(app, **deps):
     def guard(view):
         @wraps(view)
         def wrapped(*a, **kw):
-            if not on('estimates'):
+            # Admins only for now (3.94.2, the owner's call): everyone else
+            # gets the same 404 as with the module off. Keep in step with
+            # app.py _estimates_access().
+            if not on('estimates') or not _is_admin():
                 abort(404)
             return view(*a, **kw)
         return login(wrapped)

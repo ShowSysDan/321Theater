@@ -2582,9 +2582,16 @@ in full. Module key `projects`, default OFF.
 - ONE `estimates_module.register(app, **deps)`; never imports app.py. Owns
   `estimate_labor_blocks` / `_rows` (templates; `estimate_packages` was
   retired in 3.93.0 — rental templates are the External Rentals catalog,
-  Settings → Estimate Templates; edit = admin / content admin / asset
-  manager / labor scheduler, read-only non-admins view) and
+  Settings → Estimate Templates) and
   `show_estimates` (one per show) / `show_estimate_lines`.
+- **ADMIN ONLY for now (3.94.2, the owner's call)** — estimates, budgets,
+  templates, the /estimates page, the Budget & Estimate tab, the nav item and
+  the new-show "Start with a cost estimate" option: role admin and not a
+  document viewer (read-only admins view only). app.py `_estimates_access()`
+  (UI / nav audience `estimates` / new show) and `estimates_module._is_admin`
+  (route guard → 404) must stay EQUAL; a new estimate / budget surface uses
+  one of them, never `module_enabled('estimates')` alone. Going live still
+  locks / seeds the estimate whoever confirms (no estimate UI involved).
 - A line is a COPY: rate, hours, days, basis are stored on it; template /
   position / asset ids are plain refs (no FK). Applying a template never
   links back; editing a template never re-prices an estimate. `amount` is

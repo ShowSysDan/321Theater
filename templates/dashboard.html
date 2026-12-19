@@ -37,7 +37,7 @@
     </a>
     {% elif my_shows and not restricted %}
     <a href="{{ url_for('new_show', tentative=1) }}" class="btn btn-ghost phead-cta phead-cta-draft"
-       title="A private draft — a long advance or a production cost estimate before the show is certain">
+       title="A private draft — a show still being worked out before it is certain">
       <span class="tentative-badge">TENTATIVE</span> <span class="phead-cta-label">New draft show</span>
     </a>
     {% endif %}
