@@ -3803,6 +3803,16 @@ html.embed-view body { padding: 0 !important; }
 .erc-f .field-input { width: 90px; }
 .erc-hint { font-size: 11px; color: var(--text-muted); margin: 4px 0 0; }
 .est-budget { display: flex; flex-direction: column; gap: 10px; }
+.est-zone-live { border-left: 4px solid var(--event); padding-left: 16px; }
+.est-zone-builder { display: flex; flex-direction: column; gap: 14px; margin-top: 10px;
+  border: 1px dashed color-mix(in srgb, var(--text-dim) 45%, transparent); border-radius: 12px; padding: 14px; }
+.est-zone-main { flex: 1 1 320px; min-width: 0; }
+.est-zone-title { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-weight: 600; font-size: 16px; }
+.est-zone-sub { font-size: 12px; line-height: 1.5; margin-top: 4px; max-width: 760px; }
+.est-zone-head { padding: 0 2px; }
+.est-badge-live { background: color-mix(in srgb, var(--event) 20%, transparent); color: var(--event); }
+.est-badge-tool { background: color-mix(in srgb, var(--text-dim) 20%, transparent); color: var(--text-dim); }
+.est-zone-builder .est-empty { padding: 4px 2px; }
 .est-budget-head { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; }
 .est-budget-title { display: flex; gap: 8px; align-items: center; }
 .est-chip { font-size: 10px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-dim); }

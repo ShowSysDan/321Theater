@@ -3,7 +3,8 @@
   © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
   MIT Licensed — see LICENSE for details.
 
-  Show page → Estimate & Budget tab (3.92.0). Draws GET /shows/<id>/estimate
+  Show page → Budget & Estimate tab (3.92.0; two zones since 3.94.1:
+  the live budget on top, the estimate builder below). Draws GET /shows/<id>/estimate
   (which also carries the show's budget + progress) and sends small writes
   (estimates_module.py); the server computes every amount, total and
   progress figure — nothing here does money math beyond formatting. Every
@@ -178,15 +179,20 @@
       try { keep.sel = [a.selectionStart, a.selectionEnd]; } catch (e) { /* number inputs */ }
     }
     root.textContent = '';
+    // Two zones, top to bottom: the LIVE budget the show is tracked
+    // against, then the estimate builder (a planning tool that only
+    // reaches the budget when locked / pulled live / "From the estimate").
     root.appendChild(renderBudget());
+    const zone = el('section', {class: 'est-zone est-zone-builder', 'aria-label': 'Estimate builder'}, renderBuilderIntro());
+    root.appendChild(zone);
     const est = S.estimate;
-    if (!est) { root.appendChild(renderEmpty()); restoreFocus(keep); reapplyAll(keep); return; }
+    if (!est) { zone.appendChild(renderEmpty()); restoreFocus(keep); reapplyAll(keep); return; }
     const draft = est.status === 'draft';
     const edit = CAN_EDIT && S.can_edit && draft;
-    root.appendChild(renderHead(est, draft));
-    if (edit) root.appendChild(renderAdd());
-    root.appendChild(renderLines(edit));
-    root.appendChild(renderBottom(est, edit));
+    zone.appendChild(renderHead(est, draft));
+    if (edit) zone.appendChild(renderAdd());
+    zone.appendChild(renderLines(edit));
+    zone.appendChild(renderBottom(est, edit));
     restoreFocus(keep);
     reapplyAll(keep);
   }
@@ -225,12 +231,17 @@
 
   function renderBudget() {
     const B = S.budget, edit = CAN_EDIT && S.can_edit;
-    const card = el('div', {class: 'est-card est-budget'});
+    const card = el('section', {class: 'est-card est-budget est-zone est-zone-live', 'aria-label': 'Live budget'});
     const acts = el('div', {class: 'est-actions'});
     const head = el('div', {class: 'est-budget-head'},
-      el('div', {class: 'est-budget-title'}, el('span', {class: 'est-card-h', text: 'Production budget'}),
-        B ? el('span', {class: 'est-chip' + (B.source === 'estimate' ? ' est-chip-est' : ''),
-                        text: B.source === 'estimate' ? 'from the estimate' : 'entered'}) : null),
+      el('div', {class: 'est-zone-main'},
+        el('div', {class: 'est-zone-title'},
+          el('span', {class: 'est-badge est-badge-live', text: 'LIVE'}),
+          el('span', {text: 'Show budget'}),
+          B ? el('span', {class: 'est-chip' + (B.source === 'estimate' ? ' est-chip-est' : ''),
+                          text: B.source === 'estimate' ? 'taken from the estimate' : 'entered by hand'}) : null),
+        el('div', {class: 'est-zone-sub text-dim', text:
+          'What this show is tracked against. Progress fills in on its own from the show\'s labor, gear and rentals as it gets advanced.'})),
       acts);
     card.appendChild(head);
     if (!B) {
@@ -333,6 +344,18 @@
     return box;
   }
 
+  function renderBuilderIntro() {
+    return el('div', {class: 'est-zone-head'},
+      el('div', {class: 'est-zone-title'},
+        el('span', {class: 'est-badge est-badge-tool', text: 'PLANNING'}),
+        el('span', {text: 'Estimate builder'})),
+      el('div', {class: 'est-zone-sub text-dim', text:
+        'Work out what the show should cost before it is advanced: labor blocks, external rentals and catalog gear, ' +
+        'priced roughly with no dates needed. Nothing here books crew or gear or reaches an invoice. ' +
+        'Its totals become the live budget above when the estimate is locked or the show is pulled live ' +
+        '(unless the budget was typed in by hand), or any time with “From the estimate”.'}));
+  }
+
   function renderEmpty() {
     const box = el('div', {class: 'est-empty'},
       el('h3', {text: 'No estimate yet'}),
@@ -379,7 +402,7 @@
     }
     return el('div', {class: 'est-head'},
       el('div', {class: 'est-head-main'},
-        el('div', {class: 'est-head-title'}, status, el('span', {text: 'Show estimate'})),
+        el('div', {class: 'est-head-title'}, status, el('span', {text: draft ? 'Working estimate' : 'Quoted estimate'})),
         el('div', {class: 'est-head-sub text-dim', text: sub})),
       el('div', {class: 'est-head-total'},
         el('div', {class: 'est-total-label', text: draft ? 'Estimated total' : 'Quoted total'}),

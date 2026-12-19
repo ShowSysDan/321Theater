@@ -1069,7 +1069,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.94.0'
+APP_VERSION = '3.94.1'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -1438,7 +1438,7 @@ APP_MODULES = [
                        'external rentals from the Asset Manager catalog and in-house catalog gear — on any show, even one '
                        'with no dates or venue yet — and a production budget per '
                        'show (a total, or labor / gear / rentals / other) with '
-                       'progress toward it (the Estimate & Budget tab and the '
+                       'progress toward it (the Budget & Estimate tab and the '
                        'Estimates & Budgets page). Going live locks the numbers as '
                        'quoted, seeds the budget from them and compares them with '
                        'the show as it is advanced.',
@@ -42420,7 +42420,7 @@ def _estimate_rental_totals(db, show_ids):
 
 
 def _estimate_current_figures(db, show_id):
-    """The show as it stands, for the Estimate & Budget tab's "estimate vs
+    """The show as it stands, for the Budget & Estimate tab's "estimate vs
     now" and budget progress: labor from the SETTLEMENT engine once the
     show's labor is settled (what the Final Invoice bills), else the labor
     estimate engine (what the Labor tab and labor estimate PDF show to anyone
