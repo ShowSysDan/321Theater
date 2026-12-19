@@ -6642,6 +6642,24 @@ def _backfill_contacts_from_users():
         app.logger.warning(f'_backfill_contacts_from_users failed: {e}')
 
 
+# Keys whose VALUES never go into audit JSON (a change is still shown, as
+# "(hidden)"): password hashes, secrets, tokens, API keys. Matched on the
+# lower-cased key name at any depth.
+_AUDIT_SECRET_RE = re.compile(r'(^|_)(pass|password|passwd|password_hash|passcode|secret|secret_key|access_key|token|api_?key|otp|otp_hash|totp|pin_hash|salt|code_hash)$')
+
+
+def _audit_redact(v, _depth=0):
+    if _depth > 6:
+        return v
+    if isinstance(v, dict):
+        return {k: ('(hidden)' if (isinstance(k, str) and _AUDIT_SECRET_RE.search(k.lower())
+                                   and v[k] not in (None, ''))
+                    else _audit_redact(v[k], _depth + 1)) for k in v}
+    if isinstance(v, list):
+        return [_audit_redact(x, _depth + 1) for x in v]
+    return v
+
+
 def log_audit(db, action, entity_type, entity_id=None, show_id=None,
               before=None, after=None, detail=None, no_change=False):
     """Write one row to audit_log. Never raises — audit failure must not block normal flow.
@@ -6684,8 +6702,8 @@ def log_audit(db, action, entity_type, entity_id=None, show_id=None,
                 str(entity_id) if entity_id is not None else None,
                 show_id,
                 show_id,
-                json.dumps(before, default=str) if before is not None else None,
-                json.dumps(after, default=str)  if after  is not None else None,
+                json.dumps(_audit_redact(before), default=str) if before is not None else None,
+                json.dumps(_audit_redact(after), default=str)  if after  is not None else None,
                 ip,
                 detail,
                 1 if no_change else 0,
