@@ -388,6 +388,30 @@ def _user():
     return session.get('username')
 
 
+# Audit capture (3.94.0): edits store only the fields that changed, old →
+# new (a save that changed nothing is still logged, flagged no-change);
+# creates carry the new row, deletes the full row as it was.
+def _audit(db, *a, **kw):
+    _d['log_audit'](db, *a, **kw)
+
+
+def _audit_save(db, *a, **kw):
+    fn = _d.get('log_audit_save')
+    if fn is not None:
+        return fn(db, *a, **kw)
+    _d['log_audit'](db, *a[:3], show_id=kw.get('show_id'), detail=kw.get('detail'))
+    return True
+
+
+def _snap(db, table, row_id):
+    fn = _d.get('snapshot_row')
+    return fn(db, table, row_id) if fn is not None else None
+
+
+def _line_label(l):
+    return f"{l.get('kind') or ''} line: {l.get('label') or ''}".strip()
+
+
 def _json_body():
     try:
         data = request.get_json(force=True, silent=True)
@@ -666,16 +690,19 @@ def lock(db, show_id, user_id, reason='confirmed'):
     db.execute("UPDATE show_estimates SET status = 'locked', locked_at = CURRENT_TIMESTAMP, "
                "locked_by = %s, locked_total = %s, rev = COALESCE(rev, 0) + 1, "
                "updated_at = CURRENT_TIMESTAMP WHERE id = %s", (user_id, tot, est['id']))
-    _d['log_audit'](db, 'SHOW_ESTIMATE_LOCK', 'show_estimate', est['id'], show_id=show_id,
-                    detail=f'reason={reason} total={tot:.2f}')
+    _audit(db, 'SHOW_ESTIMATE_LOCK', 'show_estimate', est['id'], show_id=show_id,
+           before={'status': est['status'], 'locked_total': est['locked_total']},
+           after={'status': 'locked', 'locked_total': tot, 'locked_by': user_id},
+           detail=f'reason={reason} total={tot:.2f}')
     info['locked'] = True
     if lines:
         vals = budget_from_totals(t, tot, {l['kind'] for l in lines})
         row = _budget_insert(db, show_id, vals, 'estimate', user_id)
         if row:
             info['budget_id'], info['budget_rev'] = row['id'], row['rev'] or 0
-            _d['log_audit'](db, 'SHOW_BUDGET_FROM_ESTIMATE', 'show_budget', row['id'],
-                            show_id=show_id, detail=f'reason={reason} ' + _money_detail(vals))
+            _audit(db, 'SHOW_BUDGET_FROM_ESTIMATE', 'show_budget', row['id'],
+                   show_id=show_id, after=_snap(db, 'show_budgets', row['id']),
+                   detail=f'reason={reason} ' + _money_detail(vals))
         else:
             # A budget seeded by an earlier lock (reopened, edited, locked
             # again) and never hand-edited since (an amount edit makes it
@@ -690,9 +717,10 @@ def lock(db, show_id, user_id, reason='confirmed'):
                            (vals['total'], vals['labor'], vals['gear'], vals['rental'],
                             vals['other'], user_id, b['id']))
                 info['budget_refreshed'] = b['id']
-                _d['log_audit'](db, 'SHOW_BUDGET_FROM_ESTIMATE', 'show_budget', b['id'],
-                                show_id=show_id,
-                                detail=f'refreshed reason={reason} ' + _money_detail(vals))
+                _audit_save(db, 'SHOW_BUDGET_FROM_ESTIMATE', 'show_budget', b['id'],
+                            show_id=show_id, before=dict(b),
+                            after=_snap(db, 'show_budgets', b['id']),
+                            detail=f'refreshed reason={reason} ' + _money_detail(vals))
     return info
 
 
@@ -702,13 +730,21 @@ def unlock_rollback(db, show_id, info=None):
     budget that lock() itself seeded goes (unless someone edited it since).
     `info` = what lock() returned (None = the pre-budget call: unlock only)."""
     if info is None or info.get('locked'):
-        db.execute("UPDATE show_estimates SET status = 'draft', locked_at = NULL, "
-                   "locked_by = NULL, locked_total = NULL, rev = COALESCE(rev, 0) + 1 "
-                   "WHERE show_id = %s AND status = 'locked'", (show_id,))
+        r = db.execute("UPDATE show_estimates SET status = 'draft', locked_at = NULL, "
+                       "locked_by = NULL, locked_total = NULL, rev = COALESCE(rev, 0) + 1 "
+                       "WHERE show_id = %s AND status = 'locked' RETURNING id", (show_id,)).fetchone()
+        if r:
+            _audit(db, 'SHOW_ESTIMATE_UNLOCK', 'show_estimate', r['id'], show_id=show_id,
+                   before={'status': 'locked'}, after={'status': 'draft', 'locked_total': None},
+                   detail='confirm rolled back: the show is tentative again')
     if info and info.get('budget_id'):
-        db.execute("DELETE FROM show_budgets WHERE id = %s AND show_id = %s "
-                   "AND COALESCE(rev, 0) = %s AND source = 'estimate'",
-                   (info['budget_id'], show_id, info.get('budget_rev') or 0))
+        gone = _snap(db, 'show_budgets', info['budget_id'])
+        r = db.execute("DELETE FROM show_budgets WHERE id = %s AND show_id = %s "
+                       "AND COALESCE(rev, 0) = %s AND source = 'estimate' RETURNING id",
+                       (info['budget_id'], show_id, info.get('budget_rev') or 0)).fetchone()
+        if r:
+            _audit(db, 'SHOW_BUDGET_DELETE', 'show_budget', r['id'], show_id=show_id,
+                   before=gone, detail='confirm rolled back: the budget it seeded is removed')
 
 
 def create_for_new_show(db, show_id, user_id):
@@ -764,7 +800,12 @@ def _estimate_create(show_id):
             'VALUES (%s, %s, %s, %s) ON CONFLICT (show_id) DO NOTHING RETURNING id',
             (show_id, days, session['user_id'], session['user_id'])).fetchone()
         if row:
-            _d['log_audit'](db, 'SHOW_ESTIMATE_CREATE', 'show_estimate', row['id'], show_id=show_id)
+            _audit(db, 'SHOW_ESTIMATE_CREATE', 'show_estimate', row['id'], show_id=show_id,
+                   after=_snap(db, 'show_estimates', row['id']))
+        else:
+            cur = _est_row(db, show_id)
+            _audit(db, 'SHOW_ESTIMATE_CREATE', 'show_estimate', cur['id'] if cur else None,
+                   show_id=show_id, no_change=True, detail='the show already had an estimate')
         db.commit()
         if row:
             _log(f'SHOW_ESTIMATE_CREATE show_id={show_id} id={row["id"]} by={_user()}')
@@ -783,6 +824,8 @@ def _estimate_update(show_id):
         try:
             est = _write_start(db, show_id, data, per_field=data.get('apply_days') is not True)
             _base_check(est, data, ('days', 'contingency_pct', 'notes'), 'estimate')
+            audit_before = {k: est[k] for k in ('days', 'contingency_pct', 'notes')}
+            line_days_old, line_days_new = {}, {}
             sets, params = [], []
             if 'days' in data:
                 sets.append('days = %s')
@@ -801,11 +844,22 @@ def _estimate_update(show_id):
             if data.get('apply_days') is True:
                 d = num(data.get('days', est['days']), 1, DAYS_MAX, 'Days', integer=True)
                 for l in _lines(db, show_id):
+                    if int(l['days'] or 1) != d:
+                        line_days_old[str(l['id'])] = l['days']
+                        line_days_new[str(l['id'])] = d
                     l['days'] = d
                     amt, _ot = _amount(l)
                     db.execute('UPDATE show_estimate_lines SET days = %s, amount = %s WHERE id = %s',
                                (d, amt, l['id']))
             _touch(db, est['id'])
+            now = _est_row(db, show_id)
+            # "Use these days on every line" lists each line whose days moved.
+            _audit_save(db, 'SHOW_ESTIMATE_EDIT', 'show_estimate', est['id'], show_id=show_id,
+                        before=dict(audit_before, line_days=line_days_old),
+                        after=dict({k: now[k] for k in ('days', 'contingency_pct', 'notes')},
+                                   line_days=line_days_new),
+                        detail=(f'days applied to {len(line_days_new)} line(s)'
+                                if data.get('apply_days') is True else None))
         except Refuse as e:
             return _conflict(db, show_id, e)
         db.commit()
@@ -826,8 +880,13 @@ def _estimate_delete(show_id):
             est = _write_start(db, show_id, data)
         except Refuse as e:
             return _conflict(db, show_id, e)
+        gone = _snap(db, 'show_estimates', est['id']) or {}
+        gone['lines'] = [dict(r) for r in db.execute(
+            'SELECT * FROM show_estimate_lines WHERE estimate_id = %s ORDER BY id',
+            (est['id'],)).fetchall()]
         db.execute('DELETE FROM show_estimates WHERE id = %s', (est['id'],))
-        _d['log_audit'](db, 'SHOW_ESTIMATE_DELETE', 'show_estimate', est['id'], show_id=show_id)
+        _audit(db, 'SHOW_ESTIMATE_DELETE', 'show_estimate', est['id'], show_id=show_id,
+               before=gone, detail=f"draft discarded with {len(gone['lines'])} line(s)")
         db.commit()
         _log(f'SHOW_ESTIMATE_DELETE show_id={show_id} id={est["id"]} by={_user()}')
         return _respond_state(db, show_id)
@@ -842,18 +901,19 @@ def _position_map(db):
 
 
 def _insert_line(db, show_id, est_id, l):
+    """INSERT one line; returns its id."""
     amt, _ot = _amount(l)
     pos = db.execute('SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM show_estimate_lines '
                      'WHERE show_id = %s', (show_id,)).fetchone()['n']
-    db.execute(
+    return db.execute(
         'INSERT INTO show_estimate_lines (show_id, estimate_id, kind, section, label, position_id, '
         'asset_type_id, source_id, vendor, quantity, hours, days, rate, weekly_rate, rate_basis, '
         'amount, note, sort_order) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '
-        '%s, %s, %s, %s, %s)',
+        '%s, %s, %s, %s, %s) RETURNING id',
         (show_id, est_id, l['kind'], l.get('section') or '', l['label'], l.get('position_id'),
          l.get('asset_type_id'), l.get('source_id'), l.get('vendor') or '', l['quantity'],
          l.get('hours'), l['days'], l['rate'], l.get('weekly_rate'), l['rate_basis'], amt,
-         l.get('note') or '', pos))
+         l.get('note') or '', pos)).fetchone()['id']
 
 
 def _new_lines(db, data, est):
@@ -968,7 +1028,10 @@ def _lines_add(show_id):
             if n + len(new) > LIMITS['lines']:
                 raise Refuse(f'An estimate holds at most {LIMITS["lines"]} lines.')
             for l in new:
-                _insert_line(db, show_id, est['id'], l)
+                new_id = _insert_line(db, show_id, est['id'], l)
+                _audit(db, 'SHOW_ESTIMATE_LINE_ADD', 'show_estimate_line', new_id,
+                       show_id=show_id, after=_snap(db, 'show_estimate_lines', new_id),
+                       detail=_line_label(l))
             _touch(db, est['id'])
         except Refuse as e:
             return _conflict(db, show_id, e)
@@ -1024,6 +1087,9 @@ def _line_update(show_id, lid):
                 'rate_basis = %s, amount = %s WHERE id = %s',
                 (l['label'], l['vendor'] or '', l['note'] or '', l['section'] or '', l['quantity'],
                  l['days'], l['hours'], l['rate'], l['weekly_rate'], l['rate_basis'], amt, lid))
+            _audit_save(db, 'SHOW_ESTIMATE_LINE_EDIT', 'show_estimate_line', lid, show_id=show_id,
+                        before=dict(r), after=_snap(db, 'show_estimate_lines', lid),
+                        detail=_line_label(dict(r)))
             _touch(db, est['id'])
         except Refuse as e:
             return _conflict(db, show_id, e)
@@ -1044,11 +1110,15 @@ def _line_delete(show_id, lid):
             est = _write_start(db, show_id, data)
             if data.get('section') is not None:     # a whole labor block
                 sec = text(data['section'], LIMITS['label'], 'Group')
-                db.execute("DELETE FROM show_estimate_lines WHERE show_id = %s AND kind = 'labor' "
-                           "AND section = %s", (show_id, sec))
+                gone = db.execute("DELETE FROM show_estimate_lines WHERE show_id = %s "
+                                  "AND kind = 'labor' AND section = %s RETURNING *",
+                                  (show_id, sec)).fetchall()
             else:
-                db.execute('DELETE FROM show_estimate_lines WHERE id = %s AND show_id = %s',
-                           (lid, show_id))
+                gone = db.execute('DELETE FROM show_estimate_lines WHERE id = %s AND show_id = %s '
+                                  'RETURNING *', (lid, show_id)).fetchall()
+            for r in gone:      # the full line as it was, one row each
+                _audit(db, 'SHOW_ESTIMATE_LINE_DELETE', 'show_estimate_line', r['id'],
+                       show_id=show_id, before=dict(r), detail=_line_label(dict(r)))
             _touch(db, est['id'])
         except Refuse as e:
             return _conflict(db, show_id, e)
@@ -1104,7 +1174,11 @@ def _estimate_reopen(show_id):
         db.execute("UPDATE show_estimates SET status = 'draft', locked_at = NULL, locked_by = NULL, "
                    "locked_total = NULL WHERE id = %s", (est['id'],))
         _touch(db, est['id'])
-        _d['log_audit'](db, 'SHOW_ESTIMATE_REOPEN', 'show_estimate', est['id'], show_id=show_id)
+        _audit(db, 'SHOW_ESTIMATE_REOPEN', 'show_estimate', est['id'], show_id=show_id,
+               before={'status': est['status'], 'locked_total': est['locked_total'],
+                       'locked_by': est['locked_by'], 'locked_at': est['locked_at']},
+               after={'status': 'draft', 'locked_total': None, 'locked_by': None,
+                      'locked_at': None})
         db.commit()
         _log(f'SHOW_ESTIMATE_REOPEN show_id={show_id} by={_user()}')
         return _respond_state(db, show_id)
@@ -1141,7 +1215,7 @@ def _copy_rentals(show_id):
         have = {fold(r['description']) for r in db.execute(
             'SELECT description FROM show_external_rentals '
             'WHERE show_id = %s AND piano_tuning_id IS NULL', (show_id,)).fetchall()}
-        copied, skipped = 0, []
+        copied, skipped, copied_ids = 0, [], []
         for l in rentals:
             desc = (l['label'] + (f' — {l["vendor"]}' if l['vendor'] else ''))[:500]
             if fold(desc) in have or fold(l['label']) in have:
@@ -1149,13 +1223,21 @@ def _copy_rentals(show_id):
                 continue
             have.add(fold(desc))
             copied += 1
-            db.execute('INSERT INTO show_external_rentals (show_id, description, cost, sort_order) '
-                       'VALUES (%s, %s, %s, %s)', (show_id, desc, l['amount'], start + copied))
+            er_id = db.execute(
+                'INSERT INTO show_external_rentals (show_id, description, cost, sort_order) '
+                'VALUES (%s, %s, %s, %s) RETURNING id',
+                (show_id, desc, l['amount'], start + copied)).fetchone()['id']
+            copied_ids.append(er_id)
+            # The same create row a hand-added rental gets (Undo-able).
+            _audit(db, 'EXTERNAL_RENTAL_ADD', 'show_external_rental', er_id, show_id=show_id,
+                   after=_snap(db, 'show_external_rentals', er_id),
+                   detail=f'{desc} · ${float(l["amount"] or 0):,.2f} (copied from the estimate)')
         db.execute('UPDATE show_estimates SET rentals_copied_at = CURRENT_TIMESTAMP WHERE id = %s',
                    (est['id'],))
         _touch(db, est['id'])
-        _d['log_audit'](db, 'SHOW_ESTIMATE_RENTALS_COPY', 'show_estimate', est['id'],
-                        show_id=show_id, detail=f'count={copied} skipped={len(skipped)}')
+        _audit(db, 'SHOW_ESTIMATE_RENTALS_COPY', 'show_estimate', est['id'],
+               show_id=show_id, after={'external_rental_ids': copied_ids, 'skipped': skipped},
+               detail=f'count={copied} skipped={len(skipped)}')
         if copied:
             _d['reset_asset_approval'](db, show_id, 'estimate_rentals_copied')
         db.commit()
@@ -1243,6 +1325,7 @@ def _budget_put(show_id):
                 _base_check(b, data, ('total', 'notes') + BUDGET_PARTS, 'budget')
             else:
                 _budget_rev_check(b, data)
+            _bkeys = ('total',) + BUDGET_PARTS + ('notes', 'source')
             vals = {}
             for k in ('total',) + BUDGET_PARTS:
                 if k in data:
@@ -1273,6 +1356,10 @@ def _budget_put(show_id):
                     params.append(notes)
                 if not sets:
                     db.rollback()
+                    # Nothing changed — still on record (3.94.0).
+                    _audit(db, 'SHOW_BUDGET_SET', 'show_budget', bid, show_id=show_id,
+                           no_change=True)
+                    db.commit()
                     return _respond_state(db, show_id, {'unchanged': True})
                 db.execute(f"UPDATE show_budgets SET {', '.join(sets)}, rev = COALESCE(rev, 0) + 1, "
                            "updated_by = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
@@ -1280,7 +1367,13 @@ def _budget_put(show_id):
                 verb = 'edited'
             detail = verb + (' ' + _money_detail(changed) if changed else '') + \
                 (' notes' if notes is not None and (b is None or notes != (b['notes'] or '')) else '')
-            _d['log_audit'](db, 'SHOW_BUDGET_SET', 'show_budget', bid, show_id=show_id,
+            if b is None:
+                _audit(db, 'SHOW_BUDGET_SET', 'show_budget', bid, show_id=show_id,
+                       after=_snap(db, 'show_budgets', bid), detail=detail.strip())
+            else:
+                _audit_save(db, 'SHOW_BUDGET_SET', 'show_budget', bid, show_id=show_id,
+                            before={k: b[k] for k in _bkeys},
+                            after=_snap(db, 'show_budgets', bid), keys=_bkeys,
                             detail=detail.strip())
         except Refuse as e:
             return _conflict(db, show_id, e)
@@ -1306,7 +1399,7 @@ def _budget_delete(show_id):
         except Refuse as e:
             return _conflict(db, show_id, e)
         db.execute('DELETE FROM show_budgets WHERE id = %s', (b['id'],))
-        _d['log_audit'](db, 'SHOW_BUDGET_DELETE', 'show_budget', b['id'], show_id=show_id,
+        _audit(db, 'SHOW_BUDGET_DELETE', 'show_budget', b['id'], show_id=show_id, before=dict(b),
                         detail=_money_detail({k: (None if b[k] is None else float(b[k]))
                                               for k in ('total',) + BUDGET_PARTS}))
         db.commit()
@@ -1350,8 +1443,15 @@ def _budget_from_estimate(show_id):
                            "updated_by = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
                            (vals['total'], vals['labor'], vals['gear'], vals['rental'],
                             vals['other'], uid, bid))
-            _d['log_audit'](db, 'SHOW_BUDGET_FROM_ESTIMATE', 'show_budget', bid, show_id=show_id,
-                            detail=('replaced ' if b is not None else '') + _money_detail(vals))
+            _bk = ('total',) + BUDGET_PARTS + ('notes', 'source')
+            if b is None:
+                _audit(db, 'SHOW_BUDGET_FROM_ESTIMATE', 'show_budget', bid, show_id=show_id,
+                       after=_snap(db, 'show_budgets', bid), detail=_money_detail(vals))
+            else:       # the amounts it overwrote, old → new
+                _audit_save(db, 'SHOW_BUDGET_FROM_ESTIMATE', 'show_budget', bid,
+                            show_id=show_id, before={k: b[k] for k in _bk},
+                            after=_snap(db, 'show_budgets', bid), keys=_bk,
+                            detail='replaced ' + _money_detail(vals))
         except Refuse as e:
             return _conflict(db, show_id, e)
         db.commit()
@@ -1543,6 +1643,17 @@ def _block_clean(db, data):
             'rows': rows}
 
 
+def _block_audit(db, bid):
+    """A labor block + its position rows, for the audit log."""
+    snap = _snap(db, 'estimate_labor_blocks', bid)
+    if snap is not None:
+        snap['rows'] = [{'position_id': r['position_id'], 'quantity': r['quantity']}
+                        for r in db.execute(
+                            'SELECT position_id, quantity FROM estimate_labor_block_rows '
+                            'WHERE block_id = %s ORDER BY sort_order, id', (bid,)).fetchall()]
+    return snap
+
+
 def _block_save(bid=None):
     g = _tpl_write_guard()
     if g:
@@ -1566,6 +1677,7 @@ def _block_save(bid=None):
                 if not db.execute('SELECT 1 FROM estimate_labor_blocks WHERE id = %s FOR UPDATE',
                                   (bid,)).fetchone():
                     raise Refuse('That block no longer exists.', 404)
+                blk_before = _block_audit(db, bid)
                 db.execute('UPDATE estimate_labor_blocks SET name = %s, notes = %s, '
                            'default_hours = %s, default_days = %s, updated_at = CURRENT_TIMESTAMP '
                            'WHERE id = %s',
@@ -1575,8 +1687,12 @@ def _block_save(bid=None):
             for i, (pid, q) in enumerate(v['rows']):
                 db.execute('INSERT INTO estimate_labor_block_rows (block_id, position_id, quantity, '
                            'sort_order) VALUES (%s, %s, %s, %s)', (bid, pid, q, i))
-            _d['log_audit'](db, f'ESTIMATE_BLOCK_{verb}', 'estimate_labor_block', bid,
-                            detail=v['name'])
+            if verb == 'ADD':
+                _audit(db, 'ESTIMATE_BLOCK_ADD', 'estimate_labor_block', bid,
+                       after=_block_audit(db, bid), detail=v['name'])
+            else:
+                _audit_save(db, 'ESTIMATE_BLOCK_EDIT', 'estimate_labor_block', bid,
+                            before=blk_before, after=_block_audit(db, bid), detail=v['name'])
         except Refuse as e:
             db.rollback()
             return _refuse(e)
@@ -1593,11 +1709,13 @@ def _block_delete(bid):
         return g
     db = _db()
     try:
+        gone = _block_audit(db, bid)
         r = db.execute('DELETE FROM estimate_labor_blocks WHERE id = %s RETURNING name',
                        (bid,)).fetchone()
         if not r:
             return jsonify({'success': False, 'error': 'Not found.'}), 404
-        _d['log_audit'](db, 'ESTIMATE_BLOCK_DELETE', 'estimate_labor_block', bid, detail=r['name'])
+        _audit(db, 'ESTIMATE_BLOCK_DELETE', 'estimate_labor_block', bid, before=gone,
+               detail=r['name'])
         db.commit()
         _log(f'ESTIMATE_BLOCK_DELETE id={bid} by={_user()}')
         return jsonify({'success': True, **_templates_payload(db)})
