@@ -796,7 +796,7 @@
     <div class="form-section-header"><span class="section-icon">◈</span> SYSLOG SETTINGS</div>
     <div class="form-section-body">
       <p class="text-dim" style="font-size:12px;margin-bottom:4px">
-        Send audit events to a remote syslog server over UDP. Changes reach every server within a minute.
+        Send the app's event lines (and, if switched on below, the Audit Log) to a remote syslog server over UDP. Changes reach every server within a minute.
       </p>
       <form onsubmit="event.preventDefault(); saveSyslogSettings(this)" style="max-width:440px">
         <div class="field-group">
@@ -806,6 +806,15 @@
                    style="margin-right:6px;accent-color:var(--accent)">
             ENABLE SYSLOG
           </label>
+        </div>
+        <div class="field-group">
+          <label class="field-label">
+            <input type="checkbox" name="syslog_audit"
+                   {% if syslog_settings.get('syslog_audit', '1') != '0' %}checked{% endif %}
+                   style="margin-right:6px;accent-color:var(--accent)">
+            SEND THE AUDIT LOG TOO
+          </label>
+          <p class="field-hint" style="font-size:11px">Every Audit Log entry also goes out as one <code>AUDIT</code> line once it is saved: entry #, action, record (e.g. <code>labor_request:123</code>), show #, user, IP and the <em>names</em> of the fields that changed, or <code>change=none</code> for a save that changed nothing. Values and record text are never sent — they stay in Settings → Audit Log.</p>
         </div>
         <div class="field-group">
           <label class="field-label">SYSLOG HOST</label>
@@ -843,11 +852,14 @@
       <div style="margin-top:24px">
         <h4 class="sub-section-label">EVENTS LOGGED</h4>
         <p class="text-dim" style="font-size:12px;margin-top:8px">
-          LOGIN / LOGOUT · SESSION_EXPIRED / EXTEND / HARVEST ·
-          SHOW_CREATE / ARCHIVE / DELETE / RESTORE ·
-          FORM_SAVE (advance, schedule, postnotes) · PDF_EXPORT ·
-          USER_CREATE / DELETE / PASSWORD_CHANGE ·
-          HISTORY_RESTORE · BACKUP_CREATED · SETTINGS_CHANGE
+          Sign-in and sessions (LOGIN, LOGIN_FAIL, LOGOUT, SESSION_EXPIRED / EXTEND / HARVEST),
+          background jobs (scheduled e-mails, auto-archive, schedule auto-issue, backups, Prism, Spot, AI),
+          file storage, e-mail delivery errors, cluster and startup checks, and Undo
+          (AUDIT_UNDO / AUDIT_UNDO_REFUSED). With <strong>Send the audit log too</strong> on,
+          every Audit Log entry — show creates and edits, advance / schedule / post-show saves,
+          labor lines, gear, comments, files, settings and user changes — is added as an
+          <code>AUDIT</code> line (field names only, never values). Lines are codes and ids;
+          document text, comments, messages and AI text are never sent.
         </p>
       </div>
     </div>

@@ -4387,6 +4387,7 @@ async function saveSyslogSettings(form) {
   const fd = new FormData(form);
   const data = Object.fromEntries(fd.entries());
   data.syslog_enabled = form.querySelector('[name="syslog_enabled"]')?.checked ? '1' : '0';
+  data.syslog_audit = form.querySelector('[name="syslog_audit"]')?.checked ? '1' : '0';
   const resp = await fetch('/settings/syslog', {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},

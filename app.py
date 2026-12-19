@@ -1220,6 +1220,8 @@ def reload_syslog_handler():
         except Exception:
             return
         settings = {r['key']: r['value'] for r in rows}
+        global _SYSLOG_AUDIT
+        _SYSLOG_AUDIT = settings.get('syslog_audit', '1') != '0'
         if settings == _syslog_applied:
             return
 
@@ -6702,16 +6704,63 @@ def _backfill_contacts_from_users():
 _AUDIT_SECRET_RE = re.compile(r'(^|_)(pass|password|passwd|password_hash|passcode|secret|secret_key|access_key|token|api_?key|otp|otp_hash|totp|pin_hash|salt|code_hash)$')
 
 
+# Flags NAMED after a secret are not secrets (must_change_password = 0/1).
+_AUDIT_FLAG_PREFIX_RE = re.compile(r'^(must|is|has|allow|require|requires|needs|force|show|use)_')
+
+
+def _audit_is_secret_key(k):
+    k = k.lower()
+    return bool(_AUDIT_SECRET_RE.search(k)) and not _AUDIT_FLAG_PREFIX_RE.match(k)
+
+
 def _audit_redact(v, _depth=0):
     if _depth > 6:
         return v
     if isinstance(v, dict):
-        return {k: ('(hidden)' if (isinstance(k, str) and _AUDIT_SECRET_RE.search(k.lower())
+        return {k: ('(hidden)' if (isinstance(k, str) and _audit_is_secret_key(k)
                                    and v[k] not in (None, ''))
                     else _audit_redact(v[k], _depth + 1)) for k in v}
     if isinstance(v, list):
         return [_audit_redact(x, _depth + 1) for x in v]
     return v
+
+
+# ─── Audit → syslog (3.94.0) ─────────────────────────────────────────────────
+# Every audit row is also sent as ONE syslog line once its transaction
+# commits: ids, codes and the NAMES of the fields that changed — never the
+# values, the detail text or any record text (syslog leaves the building;
+# the values stay in the Audit Log). Setting syslog_audit ('1' default,
+# '0' = off), re-read with the other syslog_* settings once a minute.
+_SYSLOG_AUDIT = True
+_AUDIT_SYSLOG_TOKEN_RE = re.compile(r'[^A-Za-z0-9_.:@\-]')
+_AUDIT_SYSLOG_MAX_FIELDS = 25
+
+
+def _audit_syslog_tok(v, cap=64):
+    return _AUDIT_SYSLOG_TOKEN_RE.sub('_', str(v))[:cap] if v not in (None, '') else '-'
+
+
+def _audit_syslog_line(log_id, action, entity_type, entity_id, show_id,
+                       uname, uid, ip, before, after, no_change):
+    parts = [f'AUDIT id={log_id}', f'action={_audit_syslog_tok(action)}',
+             f'entity={_audit_syslog_tok(entity_type)}:{_audit_syslog_tok(entity_id)}',
+             f'show={show_id if show_id is not None else "-"}',
+             f'user={_audit_syslog_tok(uname)}',
+             f'uid={uid if uid is not None else "-"}',
+             f'ip={_audit_syslog_tok(ip)}']
+    if no_change:
+        parts.append('change=none')
+    else:
+        b = before if isinstance(before, dict) else {}
+        a = after if isinstance(after, dict) else {}
+        kind = ('edit' if b and a else 'create' if a else 'delete' if b else 'event')
+        parts.append(f'change={kind}')
+        if kind == 'edit':
+            keys = sorted(set(b) | set(a), key=str)
+            shown = [_audit_syslog_tok(k, 40) for k in keys[:_AUDIT_SYSLOG_MAX_FIELDS]]
+            more = len(keys) - len(shown)
+            parts.append('fields=' + ','.join(shown) + (f',+{more}' if more > 0 else ''))
+    return ' '.join(parts)
 
 
 def log_audit(db, action, entity_type, entity_id=None, show_id=None,
@@ -6744,7 +6793,7 @@ def log_audit(db, action, entity_type, entity_id=None, show_id=None,
             # Decimal objects — without it json.dumps
             # raised and the silent except dropped every EDIT/DELETE audit row
             # that carried a before/after snapshot.
-            db.execute("""
+            cur = db.execute("""
                 INSERT INTO audit_log
                   (user_id, username, action, entity_type, entity_id,
                    show_id, show_name, before_json, after_json, ip_address,
@@ -6752,6 +6801,7 @@ def log_audit(db, action, entity_type, entity_id=None, show_id=None,
                 VALUES (%s,%s,%s,%s,%s,%s,
                         (SELECT name FROM shows WHERE id = %s),
                         %s,%s,%s,%s,%s)
+                RETURNING id
             """, (
                 uid,
                 uname,
@@ -6766,6 +6816,17 @@ def log_audit(db, action, entity_type, entity_id=None, show_id=None,
                 detail,
                 1 if no_change else 0,
             ))
+            log_id = cur.fetchone()['id']
+        if _SYSLOG_AUDIT:
+            line = _audit_syslog_line(log_id, action, entity_type, entity_id, show_id,
+                                      uname, uid, ip, before, after, no_change)
+            hook = getattr(db, 'after_commit', None)
+            if hook:
+                # Only once the caller COMMITS: a rolled-back save must not
+                # leave an AUDIT line claiming it happened.
+                hook(lambda: syslog_logger.info(line))
+            else:
+                syslog_logger.info(line)
     except Exception:
         try:
             syslog_logger.error(f'AUDIT_WRITE_FAILED action={action}')
@@ -7035,7 +7096,7 @@ def audit_settings_save(db, before, *, detail=None, action='SETTINGS_CHANGE',
     after = _settings_values(db, list(before))
     b, a = dict(before), dict(after)
     for k in list(b):
-        if k in secret_keys or _AUDIT_SECRET_RE.search(k.lower()):
+        if k in secret_keys or _audit_is_secret_key(k):
             if (b.get(k) or '') != (a.get(k) or ''):
                 b[k], a[k] = '(previous)', '(changed)'
             else:
@@ -19769,8 +19830,10 @@ def save_syslog_settings():
     if data.get('syslog_format') and data['syslog_format'] not in SYSLOG_FORMATS:
         return jsonify({'success': False, 'error': 'Invalid syslog message format.'}), 400
     db = get_db()
+    if 'syslog_audit' in data and str(data['syslog_audit']) not in ('0', '1'):
+        return jsonify({'success': False, 'error': 'Invalid audit forwarding value.'}), 400
     _sl_keys = ('syslog_host', 'syslog_port', 'syslog_facility', 'syslog_enabled',
-                'syslog_format')
+                'syslog_format', 'syslog_audit')
     before = _settings_values(db, [k for k in _sl_keys if k in data])
     for key in _sl_keys:
         if key in data:
