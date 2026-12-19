@@ -16286,7 +16286,12 @@ def audit_log_view():
         shows=shows,
         deleted_shows=deleted_shows,
         show_extra=show_extra,
-        entity_types=entity_types,
+        # (key, friendly label) — the same names the table shows.
+        entity_types=sorted(((t, _undo_entity_label(t)) for t in entity_types),
+                            key=lambda kv: (kv[1].lower(), kv[0])),
+        entity_type_keys=set(entity_types),
+        entity_type_label=(_undo_entity_label(request.args.get('entity_type'))
+                           if request.args.get('entity_type') else ''),
         total=total,
         page=page,
         per_page=per_page,
@@ -16619,6 +16624,43 @@ _AUDIT_REF_TABLES = {
 _LABOR_LINE_TABLES = ('labor_requests', 'post_show_labor', 'overhead_labor_requests')
 
 
+# Plain names for the records an Undo refusal lists ("3 labor lines"),
+# keyed by table: (one, many). Anything not listed falls back to the table
+# name with spaces.
+_UNDO_REF_NAMES = {
+    'labor_requests': ('labor line', 'labor lines'),
+    'post_show_labor': ('settlement line', 'settlement lines'),
+    'overhead_labor_requests': ('overhead labor line', 'overhead labor lines'),
+    'labor_preset_rows': ('labor preset row', 'labor preset rows'),
+    'labor_presets': ('labor preset', 'labor presets'),
+    'show_assets': ('gear line on a show', 'gear lines on shows'),
+    'asset_types': ('asset type', 'asset types'),
+    'asset_items': ('asset unit', 'asset units'),
+    'asset_logs': ('asset log entry', 'asset log entries'),
+    'asset_company_rates': ('company rate', 'company rates'),
+    'crew_qualifications': ('technician qualification', 'technician qualifications'),
+    'form_fields': ('form field', 'form fields'),
+    'show_performances': ('performance', 'performances'),
+    'show_external_rentals': ('external rental', 'external rentals'),
+    'show_external_labor': ('external labor line', 'external labor lines'),
+    'schedule_rows': ('schedule row', 'schedule rows'),
+    'piano_tunings': ('piano tuning', 'piano tunings'),
+    'contacts': ('contact', 'contacts'),
+    'shows': ('show', 'shows'),
+    'advance values': ('saved advance value', 'saved advance values'),
+    'schedule values': ('saved schedule value', 'saved schedule values'),
+}
+
+
+def _undo_ref_text(table, n):
+    """'3 labor lines' for an Undo refusal — never a raw table name."""
+    t = str(table or '').split('.')[-1].strip('"')
+    one, many = _UNDO_REF_NAMES.get(t) or (None, None)
+    if one is None:
+        one = many = t.replace('_', ' ')
+    return f'{n} {one if n == 1 else many}'
+
+
 def _undo_entity_label(etype):
     return _UNDO_ENTITY_LABELS.get(etype) or (etype or 'row').replace('_', ' ').capitalize()
 
@@ -16836,8 +16878,8 @@ def _undo_plan(db, row):
             if _n:
                 in_use = list(in_use or []) + [('form_fields', _n)]
         if in_use:
-            used = ', '.join(f'{n} in {t}' for t, n in in_use)
-            refuse(409, f"Can't undo: {name} is in use ({used}). Deleting it would also "
+            used = ', '.join(_undo_ref_text(t, n) for t, n in in_use)
+            refuse(409, f"Can't undo: {name} is still used by {used}. Deleting it would also "
                         f"delete or unlink those records — remove them first.")
 
     elif kind == 'update':
