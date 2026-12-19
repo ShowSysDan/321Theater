@@ -12,7 +12,7 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Audit Log</h1>
-    <p class="page-sub">History of user actions — {{ total }} entries</p>
+    <p class="page-sub">History of user actions — {% if total is none %}search results{% else %}{{ total }} entries{% endif %}</p>
   </div>
   <div style="display:flex;gap:8px;flex-wrap:wrap">
     <a href="{{ url_for('settings') }}#godmode" class="btn btn-secondary" title="Who is signed in and what they're viewing right now">Who's Online</a>
@@ -26,6 +26,9 @@
     <label class="field-label" for="aud-q">SEARCH</label>
     <input type="search" id="aud-q" name="q" value="{{ filters.get('q', '') }}" maxlength="200"
            placeholder="Detail, user or show name" class="field-input">
+    {% if q_bounded %}
+    <div class="text-dim aud-q-note">Searching the last {{ q_days }} days — set a From date to search further back.</div>
+    {% endif %}
   </div>
   <div class="field-group">
     <label class="field-label">USER</label>
@@ -238,7 +241,7 @@
   {% if page > 1 %}
   <a href="{{ url_for('audit_log_view', page=page-1, **filters) }}" class="btn btn-secondary btn-sm">← Prev</a>
   {% endif %}
-  <span class="text-dim">Page {{ page }} of {{ total_pages }}</span>
+  <span class="text-dim">Page {{ page }}{% if total is not none %} of {{ total_pages }}{% endif %}</span>
   {% if page < total_pages %}
   <a href="{{ url_for('audit_log_view', page=page+1, **filters) }}" class="btn btn-secondary btn-sm">Next →</a>
   {% endif %}
@@ -253,6 +256,7 @@
 
 <style>
 /* 3.94.0: filters, change view, no-change saves, undo preview */
+.aud-q-note { font-size: .75rem; margin-top: 4px; }
 .aud-filters { display: grid; gap: 10px 12px; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); align-items: end; }
 .aud-f-wide { grid-column: span 2; }
 .aud-f-btns { display: flex; gap: .5rem; align-items: flex-end; }

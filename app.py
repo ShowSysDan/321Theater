@@ -1271,21 +1271,65 @@ def get_app_setting(key, default=''):
 
     Returns `default` when the key is missing, or when PostgreSQL can't be
     reached (very early startup / an outage) — logged, never a stale copy.
+
+    Inside a GET / HEAD request the value read is remembered for the rest
+    of THAT request (`g._app_settings`; a page asked for the same module
+    flag up to 5 times, a round trip each), and the first module_* flag
+    loads them all in one query. Writes (other methods), background jobs
+    and outage defaults are never memoized; _put_app_setting drops the
+    memo anyway.
     """
+    memo = _app_setting_memo()
+    if memo is not None and key in memo:
+        v = memo[key]
+        return default if v is None else v
     try:
         db = get_db()
         try:
+            if memo is not None and key.startswith('module_') and not memo.get(_MODULE_FLAGS_LOADED):
+                rows = db.execute(
+                    "SELECT key, value FROM app_settings WHERE key = ANY(%s)",
+                    (_MODULE_FLAG_KEYS,)).fetchall()
+                found = {r['key']: r['value'] for r in rows}
+                for k in _MODULE_FLAG_KEYS:
+                    memo[k] = found.get(k)
+                memo[_MODULE_FLAGS_LOADED] = True
+                if key in memo:
+                    v = memo[key]
+                    return default if v is None else v
             row = db.execute(
                 'SELECT value FROM app_settings WHERE key=%s', (key,)
             ).fetchone()
         finally:
             db.close()
-        if row and row['value'] is not None:
-            return row['value']
+        value = row['value'] if row else None
+        if memo is not None:
+            memo[key] = value
+        if value is not None:
+            return value
         return default
     except Exception as e:
         app.logger.warning(f'get_app_setting({key!r}) failed, using default: {e}')
         return default
+
+
+_MODULE_FLAGS_LOADED = object()     # memo marker: every module_* flag read
+
+
+def _app_setting_memo():
+    """This request's app_settings memo, or None where nothing may be
+    remembered (no request, or a request that may write settings)."""
+    if not has_request_context() or request.method not in ('GET', 'HEAD'):
+        return None
+    m = g.get('_app_settings')
+    if m is None:
+        m = g._app_settings = {}
+    return m
+
+
+def _app_setting_memo_clear():
+    if has_request_context():
+        g.pop('_app_settings', None)
 
 
 def _put_app_setting(db, key, value):
@@ -1294,6 +1338,8 @@ def _put_app_setting(db, key, value):
     db.execute('INSERT INTO app_settings (key, value) VALUES (%s, %s) '
                'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
                (key, value))
+    _app_setting_memo_clear()
+    db.after_commit(_app_setting_memo_clear)
 
 
 # ─── Optional feature modules (Settings → Modules) ──────────────────
@@ -1412,6 +1458,9 @@ APP_INTEGRATIONS = [
         'settings_endpoint': 'prism_page',
     },
 ]
+
+
+_MODULE_FLAG_KEYS = [f"module_{m['key']}_enabled" for m in APP_MODULES]
 
 
 def module_enabled(key):
@@ -2677,6 +2726,11 @@ def can_access_show(user_id, show_id):
         sid = int(show_id)
     except (TypeError, ValueError):
         return True
+    if has_request_context():
+        # _tentative_guard already decided this (user, show) in this request
+        seen = g.get('_tent_visible')
+        if seen and seen[0] == (user_id, sid):
+            return seen[1]
     db = get_db()
     try:
         row = db.execute(_TENTATIVE_ROW_SQL, (sid,)).fetchone()
@@ -2753,8 +2807,12 @@ def _tentative_guard():
     db = get_db()
     try:
         row = db.execute(_TENTATIVE_ROW_SQL, (sid,)).fetchone()
-        if row and row['is_tentative'] and not _tentative_visible(db, session.get('user_id'), row):
+        uid = session.get('user_id')
+        if row and row['is_tentative'] and not _tentative_visible(db, uid, row):
             abort(404)
+        # Visible: can_access_show() in the route reuses this verdict
+        # instead of reading the same row again (2 s / 3 s show polls).
+        g._tent_visible = ((uid, sid), True)
     finally:
         db.close()
     return None
@@ -13739,11 +13797,27 @@ def _send_pdf_email_async(show_id, pdf_type, triggered_by, exported_by_id):
                 except Exception:
                     pass
 
-    threading.Thread(
-        target=_runner,
-        name=f'email-{pdf_type}-{show_id}',
-        daemon=True,
-    ).start()
+    _pdf_email_pool().submit(_runner)
+
+
+_PDF_EMAIL_POOL = None
+_PDF_EMAIL_POOL_LOCK = threading.Lock()
+
+
+def _pdf_email_pool():
+    """The per-process pool the manual Email PDF sends run on: 2 long-lived
+    threads, created on first use. NOT a new thread per send: WeasyPrint's
+    FontConfiguration is cached per THREAD (_wp_font_config), and a one-shot
+    thread built a fresh one each time whose native memory is never
+    returned (~250-330 KB per rendered PDF, for the worker's lifetime)."""
+    global _PDF_EMAIL_POOL
+    if _PDF_EMAIL_POOL is None:
+        with _PDF_EMAIL_POOL_LOCK:
+            if _PDF_EMAIL_POOL is None:
+                from concurrent.futures import ThreadPoolExecutor
+                _PDF_EMAIL_POOL = ThreadPoolExecutor(max_workers=2,
+                                                     thread_name_prefix='pdf-email')
+    return _PDF_EMAIL_POOL
 
 
 @app.route('/shows/<int:show_id>/email/<pdf_type>', methods=['POST'])
@@ -16106,7 +16180,10 @@ def _audit_filter_lists(db):
     """Entity types and deleted shows present in audit_log, for the filter
     selects. Loose index scans (idx_audit_log_entity / idx_audit_log_show_id:
     one index probe per distinct value, not a scan of the log), cached a
-    minute per worker."""
+    minute per worker. A deleted show's name = its newest named row, read
+    by ONE backward probe of idx_audit_log_show_ts (show_id, timestamp) —
+    ORDER BY must stay timestamp-first: `ORDER BY a.id` walked the primary
+    key backward over the whole log for every long-deleted show."""
     c = _AUDIT_ETYPES_CACHE
     if time.time() - c['at'] < 60:
         return c['types'], c['deleted_shows']
@@ -16126,7 +16203,8 @@ def _audit_filter_lists(db):
                      ORDER BY show_id LIMIT 1) FROM s WHERE s.id IS NOT NULL)
         SELECT s.id,
                (SELECT a.show_name FROM audit_log a WHERE a.show_id = s.id
-                  AND a.show_name IS NOT NULL ORDER BY a.id DESC LIMIT 1) AS name
+                  AND a.show_name IS NOT NULL
+                ORDER BY a.timestamp DESC, a.id DESC LIMIT 1) AS name
           FROM s
          WHERE s.id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM shows x WHERE x.id = s.id)
          ORDER BY 2 NULLS LAST, 1
@@ -16141,6 +16219,9 @@ def _audit_like(v):
     """An ILIKE pattern matching `v` literally anywhere (\\ % _ escaped)."""
     v = str(v).replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
     return f'%{v}%'
+
+
+_AUDIT_Q_DAYS = 90     # default reach of an Audit Log text search (no From date)
 
 
 @app.route('/admin/audit')
@@ -16196,12 +16277,14 @@ def audit_log_view():
     elif change == 'nochange':
         filters.append('al.no_change = 1')
     q = (request.args.get('q') or '').strip()[:200]
-    if q:
-        filters.append("(al.detail ILIKE %s ESCAPE '\\' OR al.username ILIKE %s ESCAPE '\\' "
-                       "OR al.show_name ILIKE %s ESCAPE '\\' "
-                       "OR u.display_name ILIKE %s ESCAPE '\\')")
-        params += [_audit_like(q)] * 4
     date_from = _iso_day(request.args.get('date_from'))
+    # Text search has no index (no pg_trgm): bound it. Without a From date
+    # it covers the last _AUDIT_Q_DAYS days (DB clock, like the column) and
+    # the page says so; the page query reads per_page + 1 rows instead of a
+    # COUNT(*) re-scan per page click.
+    q_bounded = bool(q) and not date_from
+    if q_bounded:
+        filters.append(f"al.timestamp >= CURRENT_DATE - INTERVAL '{_AUDIT_Q_DAYS} days'")
     if date_from:
         filters.append('al.timestamp >= %s')
         params.append(date_from)
@@ -16210,15 +16293,28 @@ def audit_log_view():
         filters.append('al.timestamp <= %s')
         params.append(date_to + ' 23:59:59')
 
-    where = ('WHERE ' + ' AND '.join(filters)) if filters else ''
-
     db = get_db()
     try:
-        total_row = db.execute(
-            'SELECT COUNT(*) AS n FROM audit_log al '
-            + ('LEFT JOIN users u ON al.user_id = u.id ' if q else '') + where,
-            params).fetchone()
-        total = total_row['n'] if total_row else 0
+        if q:
+            # Display-name matches become user ids first, so the search
+            # predicate stays on audit_log alone (an OR across the users
+            # join can't use anything and probed users once per row).
+            pat = _audit_like(q)
+            name_ids = [r['id'] for r in db.execute(
+                "SELECT id FROM users WHERE display_name ILIKE %s ESCAPE '\\' LIMIT 500",
+                (pat,)).fetchall()]
+            filters.append("(al.detail ILIKE %s ESCAPE '\\' OR al.username ILIKE %s ESCAPE '\\' "
+                           "OR al.show_name ILIKE %s ESCAPE '\\' "
+                           "OR al.user_id = ANY(%s::int[]))")
+            params += [pat, pat, pat, name_ids]
+        where = ('WHERE ' + ' AND '.join(filters)) if filters else ''
+
+        if q:
+            total = None            # no COUNT for a text search (see above)
+        else:
+            total_row = db.execute(
+                'SELECT COUNT(*) AS n FROM audit_log al ' + where, params).fetchone()
+            total = total_row['n'] if total_row else 0
 
         rows = db.execute(f"""
             SELECT al.id, al.timestamp, al.username, al.user_id, al.action, al.entity_type,
@@ -16234,7 +16330,9 @@ def audit_log_view():
             {where}
             ORDER BY al.timestamp DESC, al.id DESC
             LIMIT %s OFFSET %s
-        """, params + [per_page, offset]).fetchall()
+        """, params + [per_page + 1, offset]).fetchall()
+        has_more = len(rows) > per_page
+        rows = rows[:per_page]
 
         users = db.execute(
             'SELECT id, username, display_name FROM users ORDER BY username'
@@ -16290,7 +16388,11 @@ def audit_log_view():
         total=total,
         page=page,
         per_page=per_page,
-        total_pages=max(1, (total + per_page - 1) // per_page),
+        total_pages=(max(1, (total + per_page - 1) // per_page) if total is not None
+                     else page + (1 if has_more else 0)),
+        has_more=has_more,
+        q_bounded=q_bounded,
+        q_days=_AUDIT_Q_DAYS,
         filters={k: v for k, v in request.args.items() if k != 'page'},
         user=get_current_user(),
     )
