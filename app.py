@@ -6780,7 +6780,11 @@ def log_audit(db, action, entity_type, entity_id=None, show_id=None,
 
     as_system=True writes the row as user 'system' even inside a request:
     for automatic actions a page load merely triggered (auto-archive), which
-    must not be attributed to whoever happened to load the page."""
+    must not be attributed to whoever happened to load the page.
+
+    Returns the new audit_log id, or None when the row could not be written
+    (callers that don't need it ignore it)."""
+    log_id = None
     try:
         if has_request_context() and not as_system:
             uid = session.get('user_id')
@@ -6832,6 +6836,7 @@ def log_audit(db, action, entity_type, entity_id=None, show_id=None,
             syslog_logger.error(f'AUDIT_WRITE_FAILED action={action}')
         except Exception:
             pass
+    return log_id
 
 
 # ─── Field-level change capture (3.94.0) ─────────────────────────────────────
@@ -16608,6 +16613,7 @@ _AUDIT_FIELD_LABELS = {
     'is_training_shift': 'Training shift', 'show_id': 'Show',
     'sort_order': 'Order', 'start_time': 'Start', 'end_time': 'End',
     'field_value': 'Value', 'sched_crew_name': 'Scheduled technician',
+    'settlement_lines': 'Settlement lines',
 }
 
 # Id columns the views name (one = ANY query per table for a whole page).
@@ -16769,6 +16775,16 @@ def _audit_json_dict(raw):
     return v if isinstance(v, dict) else None
 
 
+# Tables whose undo writes SHOW DATA (or overhead labor): the routes that
+# write them refuse a read-only account, admins included (_show_write_refusal
+# / _overhead_write_check), so Undo does too. Settings configuration tables
+# keep the _readonly_guard rule (read-only admins exempt).
+_UNDO_SHOW_DATA_TABLES = frozenset((
+    'labor_requests', 'post_show_labor', 'show_assets', 'show_external_rentals',
+    'overhead_projects', 'overhead_labor_groups', 'overhead_labor_requests',
+    'overhead_labor_templates'))
+
+
 def _undo_plan(db, row):
     """What undoing audit row `row` would write, without writing it. Takes
     the same row locks the undo takes (crew project rows, the target row).
@@ -16779,6 +16795,9 @@ def _undo_plan(db, row):
         raise _UndoRefused(400, kind)
     etype = row['entity_type']
     table = UNDO_TABLE_MAP[etype]
+    if table in _UNDO_SHOW_DATA_TABLES and session.get('is_readonly'):
+        # Before any lock: the preview shows it and no token is issued.
+        raise _UndoRefused(403, 'Read-only access.')
     try:
         eid = int(row['entity_id'])
     except (TypeError, ValueError):
@@ -16791,7 +16810,8 @@ def _undo_plan(db, row):
     plan = {'kind': kind, 'table': table, 'entity_type': etype, 'entity_id': eid,
             'name': name, 'desc': '', 'fields': [], 'row': None, 'set': {},
             'effects': [], 'warnings': [], 'refusal': None, 'status': 200,
-            'crew_pids': [], 'ag_rename': None, 'now': {}}
+            'crew_pids': [], 'ag_rename': None, 'now': {}, 'relink_psl': [],
+            'drop_group': None}
 
     def refuse(status, reason):
         if plan['refusal'] is None:
@@ -16806,6 +16826,12 @@ def _undo_plan(db, row):
         plan['crew_pids'] = _oh_crew_lock(db, group_ids=[eid], oh_project_ids=[b.get('project_id')])
     elif etype == 'overhead_labor_request':
         plan['crew_pids'] = _oh_crew_lock(db, request_ids=[eid], group_ids=[b.get('group_id')])
+    if table in ('labor_requests', 'post_show_labor'):
+        # The show row first — the lock Settle Now / Re-sync take
+        # (_pull_and_mark_settled), so an undo and a pull never interleave.
+        _sid = b.get('show_id') or row['show_id']
+        if _sid:
+            db.execute('SELECT id FROM shows WHERE id = %s FOR UPDATE', (_sid,))
 
     if kind in ('create', 'update'):
         db.execute(f'SELECT id FROM {table} WHERE id = %s FOR UPDATE', (eid,))
@@ -16908,6 +16934,14 @@ def _undo_plan(db, row):
                                         cur['scheduled_crew_member_id'])
             if r_:
                 refuse(409, "Can't undo: " + r_)
+        if table == 'overhead_labor_requests' and 'group_id' in cols:
+            r_ = _undo_oh_group_gone(db, before['group_id'])
+            if r_:
+                refuse(409, r_)
+            elif _audit_norm(before['group_id']) != plan['now']['group_id']:
+                # The project side moves a line between its crew groups and
+                # drops the one it emptied; moving it back does the same.
+                plan['drop_group'] = _undo_crew_group_id(db, cur['group_id'])
         r_ = _undo_apply_fk(db, plan, table, {c: before[c] for c in cols
                                               if _audit_norm(before[c]) != plan['now'][c]})
         if r_:
@@ -16929,6 +16963,10 @@ def _undo_plan(db, row):
         plan['row'] = values
         plan['desc'] = _undo_row_desc(db, table, values)
         if cur is None:
+            if table == 'overhead_labor_requests':
+                r_ = _undo_oh_group_gone(db, values.get('group_id'))
+                if r_:
+                    refuse(409, r_)
             r_ = _undo_apply_fk(db, plan, table, values)
             if r_:
                 refuse(409, r_)
@@ -16936,14 +16974,79 @@ def _undo_plan(db, row):
                 r_ = _archived_crew_refusal(db, values.get('scheduled_crew_member_id'))
                 if r_:
                     refuse(409, "Can't undo: " + r_)
+            if table == 'post_show_labor' and values.get('source_request_id'):
+                # Re-sync / Settle Now pull a request whose line is gone as a
+                # NEW line: putting the old one back too would bill the shift
+                # twice.
+                twin = db.execute(
+                    'SELECT id FROM post_show_labor WHERE show_id = %s AND '
+                    'source_request_id = %s AND id <> %s ORDER BY id LIMIT 1 FOR UPDATE',
+                    (values.get('show_id'), values['source_request_id'], eid)).fetchone()
+                if twin:
+                    refuse(409, f"Can't undo: labor request #{values['source_request_id']} "
+                                f"has been pulled into the settlement again (line "
+                                f"#{twin['id']}) — delete that line first, or keep it.")
+            if table == 'labor_requests':
+                _undo_plan_relink(db, plan, before, values)
     return plan
+
+
+def _undo_oh_group_gone(db, gid):
+    """Refusal text when an overhead line's group no longer exists (the
+    project side drops the crew group it emptied), else None."""
+    if gid in (None, '') or db.execute(
+            'SELECT 1 FROM overhead_labor_groups WHERE id = %s', (gid,)).fetchone():
+        return None
+    return (f"Can't undo: the day group the line was in (#{gid}) was removed — a "
+            f"project's crew group goes when its last line does. Add the line again "
+            f"instead.")
+
+
+def _undo_crew_group_id(db, gid):
+    """gid when it is a group of a project's crew bucket, else None."""
+    if not gid:
+        return None
+    r = db.execute("""
+        SELECT g.id FROM overhead_labor_groups g
+          JOIN overhead_projects p ON p.id = g.project_id
+         WHERE g.id = %s AND p.pm_project_id IS NOT NULL""", (gid,)).fetchone()
+    return r['id'] if r else None
+
+
+def _undo_plan_relink(db, plan, before, values):
+    """Undoing a labor-request delete: the delete unlinked its settlement
+    lines (FK ON DELETE SET NULL). Link back the ones the delete recorded,
+    so the next Re-sync doesn't pull the request as a second line."""
+    sid = values.get('show_id')
+    if 'settlement_lines' not in before:
+        # Recorded before the delete routes kept settlement_lines: can't tell.
+        if sid and _post_show_settlement(db, sid):
+            plan['warnings'].append(
+                "This show's labor is settled. If this request was in the settlement, its "
+                "line was unlinked when it was deleted — a Re-sync would then add it a "
+                "second time. Check the Post-Show tab after undoing.")
+        return
+    ids = [int(i) for i in (before.get('settlement_lines') or [])
+           if isinstance(i, int) or str(i).isdigit()]
+    if not ids or not sid:
+        return
+    rows = db.execute(
+        'SELECT id FROM post_show_labor WHERE id = ANY(%s) AND show_id = %s '
+        'AND source_request_id IS NULL ORDER BY id FOR UPDATE', (ids, sid)).fetchall()
+    plan['relink_psl'] = [r['id'] for r in rows]
+    if plan['relink_psl']:
+        n = len(plan['relink_psl'])
+        plan['effects'].append(
+            f"Its settlement line{'s' if n != 1 else ''} "
+            f"({', '.join('#' + str(i) for i in plan['relink_psl'])}) "
+            f"{'are' if n != 1 else 'is'} linked back to it, so a Re-sync won't add it again.")
 
 
 def _undo_token(plan):
     """Hash of the exact writes and the values they replace."""
     body = {'k': plan['kind'], 't': plan['table'], 'id': plan['entity_id'],
             'set': _audit_norm(plan['set']), 'row': _audit_norm(plan['row']),
-            'now': plan['now']}
+            'now': plan['now'], 'relink': plan['relink_psl'], 'drop': plan['drop_group']}
     return hashlib.sha256(json.dumps(body, sort_keys=True, default=str)
                           .encode('utf-8')).hexdigest()[:32]
 
@@ -16976,12 +17079,18 @@ def _undo_execute(db, plan):
                 + _ff_live_sql()).fetchone()['n'] > 1:
             return effects, ("Can't undo: the form would have two Piano Tuning fields — "
                              "remove one of them first."), None, None
+        if plan['drop_group']:
+            _pm_crew_drop_empty_group(db, plan['drop_group'])
         return effects, None, {c: cur.get(c) for c in cols}, dict(plan['set'])
     if kind == 'delete':
         vals = plan['set']
         cols = list(vals)
         db.execute(f'INSERT INTO {table} (' + ', '.join(f'"{c}"' for c in cols) + ') VALUES ('
                    + ', '.join('%s' for _ in cols) + ')', [vals[c] for c in cols])
+        if plan['relink_psl']:
+            db.execute('UPDATE post_show_labor SET source_request_id = %s '
+                       'WHERE id = ANY(%s) AND source_request_id IS NULL',
+                       (eid, plan['relink_psl']))
         return effects, None, None, dict(vals)
     raise ValueError(f'unknown undo kind {kind}')
 
@@ -17042,7 +17151,9 @@ def _undo_preview_payload(db, log_id):
             if refusal:
                 plan['refusal'] = refusal
         except Exception as ex:
-            plan['refusal'] = f'Undo would fail: {str(ex)[:300]}'
+            syslog_logger.warning(f"AUDIT_UNDO_PREVIEW_FAILED log_id={log_id} "
+                                  f"err={type(ex).__name__}")
+            plan['refusal'] = f'Undo would fail: {_client_error_text(ex)[:300]}'
         finally:
             db.rollback()
     else:
@@ -17119,27 +17230,29 @@ def audit_undo(log_id):
         detail = f'Undid audit #{log_id} ({row["action"]})'
         if effects:
             detail += ' — ' + ' '.join(effects)
-        undo_cur = db.execute("""
-            INSERT INTO audit_log
-              (user_id, username, action, entity_type, entity_id,
-               show_id, show_name, before_json, after_json, ip_address, detail)
-            VALUES (%s,%s,%s,%s,%s,%s,(SELECT name FROM shows WHERE id = %s),%s,%s,%s,%s)
-            RETURNING id
-        """, (
-            session.get('user_id'), session.get('username', ''), 'ACTION_UNDONE',
-            row['entity_type'], str(entity_id), row['show_id'], row['show_id'],
-            # default=str: row snapshots carry datetime/date/Decimal values.
-            json.dumps(_audit_redact(undo_before), default=str) if undo_before is not None else None,
-            json.dumps(_audit_redact(undo_after), default=str) if undo_after is not None else None,
-            request.remote_addr, detail[:2000],
-        ))
-        new_log_id = undo_cur.fetchone()['id']
+        # Through log_audit like every other entry (show_name stamp, the
+        # after-commit AUDIT syslog line). Its id links the original row; an
+        # undo whose record can't be written is not done at all.
+        new_log_id = log_audit(db, 'ACTION_UNDONE', row['entity_type'], entity_id,
+                               show_id=row['show_id'], before=undo_before,
+                               after=undo_after, detail=detail[:2000])
+        if new_log_id is None:
+            raise RuntimeError('the ACTION_UNDONE audit row could not be written')
         db.execute("""
             UPDATE audit_log
                SET undone_at = CURRENT_TIMESTAMP, undone_by = %s, undone_by_log_id = %s
              WHERE id = %s
         """, (session.get('user_id'), new_log_id, log_id))
-        _oh_crew_changed(db, plan['crew_pids'])
+        sched_changed = False
+        if plan['table'] == 'overhead_labor_requests' and plan['kind'] == 'update':
+            # Same notice the overhead edit route sends the line's creator.
+            sched_changed = any(
+                c in plan['set'] and _audit_norm(plan['set'][c]) != plan['now'].get(c)
+                for c in ('is_scheduled', 'scheduled_crew_member_id'))
+        _oh_crew_changed(db, plan['crew_pids'],
+                         line_id=(entity_id if plan['table'] == 'overhead_labor_requests'
+                                  and plan['kind'] != 'create' else None),
+                         scheduled_changed=sched_changed)
         db.commit()
         syslog_logger.info(
             f"AUDIT_UNDO log_id={log_id} action={row['action']} kind={plan['kind']} "
@@ -17152,7 +17265,7 @@ def audit_undo(log_id):
         except Exception:
             pass
         syslog_logger.warning(f"AUDIT_UNDO_FAILED log_id={log_id} err={type(e).__name__}")
-        return jsonify({'error': f'Undo failed: {str(e)[:300]}'}), 500
+        return jsonify({'error': f'Undo failed: {_client_error_text(e)[:300]}'}), 500
     finally:
         db.close()
 
@@ -23960,6 +24073,8 @@ def delete_labor_request(show_id, rid):
     before = _snapshot_row(db, 'labor_requests', rid)
     if before and before.get('show_id') != show_id:
         before = None
+    if before:
+        before['settlement_lines'] = _labor_request_settlement_lines(db, rid)
     cur = db.execute('DELETE FROM labor_requests WHERE id=%s AND show_id=%s', (rid, show_id))
     if before and cur.rowcount:
         log_audit(db, 'LABOR_REQUEST_DELETE', 'labor_request', rid, show_id=show_id,
@@ -23971,6 +24086,15 @@ def delete_labor_request(show_id, rid):
 
 
 _LABOR_REORDER_MAX = 2000
+
+
+def _labor_request_settlement_lines(db, rid):
+    """Ids of the settlement lines pulled from this labor request. Kept in
+    the delete's audit snapshot: the delete unlinks them (FK ON DELETE SET
+    NULL), and an Undo links them back so a Re-sync can't bill it twice."""
+    return [r['id'] for r in db.execute(
+        'SELECT id FROM post_show_labor WHERE source_request_id = %s ORDER BY id',
+        (rid,)).fetchall()]
 
 
 @app.route('/shows/<int:show_id>/labor-requests/reorder', methods=['POST'])
@@ -25987,6 +26111,8 @@ def api_labor_scheduler_delete(rid):
         db.close()
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     before = _snapshot_row(db, 'labor_requests', rid)
+    if before:
+        before['settlement_lines'] = _labor_request_settlement_lines(db, rid)
     cur = db.execute('DELETE FROM labor_requests WHERE id=%s', (rid,))
     if before and cur.rowcount:
         log_audit(db, 'LABOR_REQUEST_DELETE', 'labor_request', rid, show_id=row['show_id'],
