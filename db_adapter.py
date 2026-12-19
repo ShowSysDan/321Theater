@@ -369,6 +369,10 @@ class DBConnection:
         name = f'sp_{self._sp_depth + 1}'
         self.execute(f'SAVEPOINT {name}')
         self._sp_depth += 1
+        # Callbacks registered from here on belong to this block. Marking by
+        # list position (not depth) keeps those of an earlier, already
+        # RELEASED sibling block at the same depth when this one fails.
+        mark = len(self._after_commit)
         try:
             yield self
             # Still counted as open here: a failed RELEASE (the block
@@ -379,9 +383,8 @@ class DBConnection:
             self._sp_depth -= 1
             # Work done inside the failed block is gone: so are its
             # after-commit callbacks (an audit row's syslog line).
-            if self._after_commit:
-                self._after_commit = [e for e in self._after_commit
-                                      if e[0] <= self._sp_depth]
+            if len(self._after_commit) > mark:
+                del self._after_commit[mark:]
             try:
                 if self._conn.closed:
                     raise psycopg2.InterfaceError('connection closed')
@@ -414,8 +417,10 @@ class DBConnection:
             self._after_commit.append((self._sp_depth, fn))
 
     def commit(self):
-        self._conn.commit()
+        # Take the callbacks first: a COMMIT that raises has rolled the
+        # transaction back, so they must never fire on a later commit.
         pending, self._after_commit = self._after_commit, []
+        self._conn.commit()
         for _depth, fn in pending:
             try:
                 fn()

@@ -5914,6 +5914,19 @@ def _schedule_state_snapshot(db, show_id):
     return {'meta': meta, 'rows': rows}
 
 
+def _schedule_snapshot_from_audit(state):
+    """_schedule_state_snapshot()'s value built from a _schedule_audit_state()
+    read in the same transaction (same rows, same order, same values), so a
+    save that already read the post-write state for its audit row doesn't
+    read the whole schedule again for its history version."""
+    meta = {k: state['meta'][k] for k in sorted(state['meta'])}
+    rows = [{'perf_id': r['perf_id'], 'day_date': r['day_date'] or None,
+             'start_time': r['start_time'] or '', 'end_time': r['end_time'] or '',
+             'description': r['description'] or '', 'notes': r['notes'] or ''}
+            for r in state['rows'].values()]
+    return {'meta': meta, 'rows': rows}
+
+
 # ─── Field-Change Alert / Notification Helpers ────────────────────────────────
 
 def _hash_field_value(v):
@@ -6599,8 +6612,9 @@ def _sync_contact_for_user(db, user_id, *, display_name=None, email=None,
     name_val = (display_name or '').strip()
     email_val = (email or '').strip()
 
-    def _cstate(cid):
-        r = db.execute('SELECT name, email, user_id FROM contacts WHERE id=%s',
+    def _cstate(cid, lock=False):
+        r = db.execute('SELECT name, email, user_id FROM contacts WHERE id=%s'
+                       + (' FOR UPDATE' if lock else ''),
                        (cid,)).fetchone()
         return dict(r) if r else {}
 
@@ -6608,15 +6622,21 @@ def _sync_contact_for_user(db, user_id, *, display_name=None, email=None,
         # Update name + email (but only if user has them). Keep existing
         # department / recipient flags / phone untouched.
         if before is None:
-            before = _cstate(cid)
-        sets, params = [], []
+            # Locked read: every worker runs the startup backfill, and a
+            # second one must see the first one's committed values (so it
+            # changes, and logs, nothing) rather than a stale 'before'.
+            before = _cstate(cid, lock=True)
+        sets, params, diff = [], [], []
         if name_val:
             sets.append('name=%s'); params.append(name_val)
+            diff.append('name IS DISTINCT FROM %s')
         if email_val:
             sets.append('email=%s'); params.append(email_val)
+            diff.append('email IS DISTINCT FROM %s')
         if sets:
-            db.execute(f"UPDATE contacts SET {', '.join(sets)} WHERE id=%s",
-                       tuple(params + [cid]))
+            db.execute(f"UPDATE contacts SET {', '.join(sets)} WHERE id=%s "
+                       f"AND ({' OR '.join(diff)})",
+                       tuple(params + [cid] + params))
         # A user edit / approval renames or relinks the contact: on record
         # only when something really moved (a name change can change which
         # shows read this person as their PM).
@@ -6647,7 +6667,12 @@ def _sync_contact_for_user(db, user_id, *, display_name=None, email=None,
         ).fetchone()
 
     if match:
-        _before = _cstate(match['id'])
+        _before = _cstate(match['id'], lock=True)
+        if _before.get('user_id') is not None:
+            # Another worker linked it between our SELECT and the lock.
+            if _before['user_id'] == user_id:
+                _push(match['id'], _before)
+            return
         db.execute('UPDATE contacts SET user_id=%s WHERE id=%s', (user_id, match['id']))
         # Also push name/email through so the contact reflects the user.
         _push(match['id'], _before)
@@ -7024,12 +7049,15 @@ def _form_audit_diff(form_type, before, after):
 
 
 def _log_form_audit(db, action, entity_type, entity_id, show_id, form_type, before,
-                    detail_prefix='', log_no_change=True, as_system=False):
+                    detail_prefix='', log_no_change=True, as_system=False, after=None):
     """Diff `before` (a _form_audit_state taken before the write, in the same
     transaction) against the state now and write ONE audit row: only the
     changed parts, old → new; a save that changed nothing → a no_change row
-    (unless log_no_change is False). Returns True when something changed."""
-    after = _form_audit_state(db, show_id, form_type)
+    (unless log_no_change is False). Returns True when something changed.
+    `after`: the post-write _form_audit_state when the caller already read
+    it (same transaction, after the last write), else it is read here."""
+    if after is None:
+        after = _form_audit_state(db, show_id, form_type)
     old, new = _form_audit_diff(form_type, before, after)
     if form_type == 'schedule':
         summ = _schedule_audit_summary(old, new)
@@ -7085,16 +7113,43 @@ def _settings_values(db, keys):
     return out
 
 
+# Effective defaults of settings whose save is audited with
+# audit_settings_save(defaults=…) — the values the readers fall back to.
+_SYSLOG_SETTING_DEFAULTS = {'syslog_host': '', 'syslog_port': '514',
+                            'syslog_facility': 'LOG_LOCAL0', 'syslog_enabled': '0',
+                            'syslog_format': 'rfc3164', 'syslog_audit': '1'}
+_PDF_EMAIL_SETTING_DEFAULTS = {
+    'pdf_email_send_hour': '6', 'advance_email_enabled': '0',
+    'advance_email_days_before': '7', 'schedule_email_enabled_1': '0',
+    'schedule_email_days_1': '10', 'schedule_email_enabled_2': '0',
+    'schedule_email_days_2': '1', 'no_labor_alert_enabled': '0',
+    'no_labor_alert_days_1': '14', 'no_labor_alert_days_2': '7'}
+_CLUSTER_SETTING_DEFAULTS = {
+    'cluster_heartbeat_enabled': '1', 'cluster_heartbeat_interval_sec': '10',
+    'cluster_peer_timeout_sec': '30', 'cluster_force_leader': 'auto'}
+
+
 def audit_settings_save(db, before, *, detail=None, action='SETTINGS_CHANGE',
-                        entity_type='setting', entity_id=None, secret_keys=()):
+                        entity_type='setting', entity_id=None, secret_keys=(),
+                        defaults=None):
     """Audit a Settings save: `before` = _settings_values(db, keys) read
     before the writes; the same keys are re-read now (same transaction) and
     only the ones that changed are logged old → new — or a no_change row
     when the save changed nothing. A secret (key in `secret_keys` or matching
     the core's secret pattern) is never logged: it reads "(changed)" when it
-    changed, and nothing otherwise. Returns True when something changed."""
+    changed, and nothing otherwise. Returns True when something changed.
+    `defaults` = {key: effective default}: a key never stored before reads
+    as its default (as modules_save does), so a first save that leaves a
+    setting at its default is not logged as '(empty) → default'."""
     after = _settings_values(db, list(before))
     b, a = dict(before), dict(after)
+    for k, dv in (defaults or {}).items():
+        if k in b and b[k] is None:
+            b[k] = dv
+    for k in b:
+        # Never stored, now stored blank: the effective value is still blank.
+        if b[k] is None and a.get(k) == '':
+            b[k] = ''
     for k in list(b):
         if k in secret_keys or _audit_is_secret_key(k):
             if (b.get(k) or '') != (a.get(k) or ''):
@@ -10420,12 +10475,15 @@ def save_schedule(show_id):
     db.execute("""
         UPDATE shows SET updated_at=CURRENT_TIMESTAMP, last_saved_by=%s, last_saved_at=CURRENT_TIMESTAMP
         WHERE id=%s""", (session['user_id'], show_id))
-    _snapshot_form_history(db, show_id, 'schedule', _schedule_state_snapshot(db, show_id), note=note)
+    # ONE read of the saved state serves the history version and the audit.
+    audit_after = _schedule_audit_state(db, show_id)
+    _snapshot_form_history(db, show_id, 'schedule', _schedule_snapshot_from_audit(audit_after),
+                           note=note)
     rows_note = (f' rows={rows_after} was={rows_before}' if rows_before is not None
                  else ' rows=unchanged')
     # 3.94.0: which rows / cells / Venue & Tech fields changed, old → new.
     _log_form_audit(db, 'FORM_SAVE', 'form', show_id, show_id, 'schedule', audit_before,
-                    detail_prefix=f'type=schedule{rows_note}; ')
+                    detail_prefix=f'type=schedule{rows_note}; ', after=audit_after)
     _sync_schedule_followers(db, show_id)
     rev_after = _schedule_rev(db, show_id)[0]
     db.commit()
@@ -10459,7 +10517,9 @@ def _copy_schedule_to_follower(db, primary_id, follower_id, offset):
     tied to a performance) get the performance's date. Caller holds both show
     locks and commits. Audited on the FOLLOWER (SCHEDULE_FOLLOW_COPY, what
     the copy changed) — only when it changed something: a follower is never
-    saved by a person, so an identical copy is not a save to record."""
+    saved by a person, so an identical copy is not a save to record.
+    Returns the follower's schedule state after the copy
+    (_schedule_audit_state)."""
     audit_before = _schedule_audit_state(db, follower_id)
     perf_dates = {r['id']: _as_date(r['perf_date']) for r in db.execute(
         'SELECT id, perf_date FROM show_performances WHERE show_id = %s', (primary_id,)).fetchall()}
@@ -10493,9 +10553,11 @@ def _copy_schedule_to_follower(db, primary_id, follower_id, offset):
                    (follower_id, key, m['field_value']))
     _sync_piano_schedule_rows(db, follower_id)
     db.execute('UPDATE shows SET updated_at = CURRENT_TIMESTAMP WHERE id = %s', (follower_id,))
+    audit_after = _schedule_audit_state(db, follower_id)
     _log_form_audit(db, 'SCHEDULE_FOLLOW_COPY', 'show', follower_id, follower_id, 'schedule',
-                    audit_before, log_no_change=False,
+                    audit_before, log_no_change=False, after=audit_after,
                     detail_prefix=f'copied from show #{primary_id} ({int(offset or 0):+d} days); ')
+    return audit_after
 
 
 def _sync_schedule_followers(db, primary_id):
@@ -10506,11 +10568,11 @@ def _sync_schedule_followers(db, primary_id):
         'WHERE schedule_follows_show_id = %s ORDER BY id', (primary_id,)).fetchall()
     for f in followers:
         db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (f['id'],))
-        _copy_schedule_to_follower(db, primary_id, f['id'], f['off'])
+        state = _copy_schedule_to_follower(db, primary_id, f['id'], f['off'])
         # The follower keeps its own history (identical copies record
         # nothing; the same person's saves coalesce), so a Detach later
         # can still go back to any copied state.
-        _snapshot_form_history(db, f['id'], 'schedule', _schedule_state_snapshot(db, f['id']))
+        _snapshot_form_history(db, f['id'], 'schedule', _schedule_snapshot_from_audit(state))
     if followers:
         syslog_logger.info(f"SCHEDULE_FOLLOW_SYNC primary={primary_id} followers={len(followers)}")
 
@@ -14184,7 +14246,7 @@ def manage_shows():
                            user=get_current_user())
 
 
-def _save_days_setting(key, max_days):
+def _save_days_setting(key, max_days, default=None):
     """Shared body of the Settings → Shows "N days" saves: parse a whole
     number from the JSON body, range-check 0..max_days, store it, audit
     SETTINGS_CHANGE, commit, syslog. Returns (days, None) or
@@ -14202,7 +14264,8 @@ def _save_days_setting(key, max_days):
     db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) '
                'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
                (key, str(days)))
-    audit_settings_save(db, before, detail=f'{key}={days}')
+    audit_settings_save(db, before, detail=f'{key}={days}',
+                        defaults=None if default is None else {key: str(default)})
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE detail={key}={days} by={session.get('username')}")
     return days, None
@@ -14214,7 +14277,8 @@ def save_auto_archive_days():
     """Settings → Shows: how many days after a show's last date (latest of
     performances / load-out / show date) it stays on the dashboard, marked
     PAST, before archiving itself. 0 = the day after its last date."""
-    days, err = _save_days_setting('auto_archive_days', AUTO_ARCHIVE_DAYS_MAX)
+    days, err = _save_days_setting('auto_archive_days', AUTO_ARCHIVE_DAYS_MAX,
+                                   AUTO_ARCHIVE_DAYS_DEFAULT)
     if err:
         return err
     # Apply at once on this worker (others re-check within a minute).
@@ -14228,7 +14292,8 @@ def save_auto_archive_days():
 def save_schedule_auto_issue_days():
     """Settings → Shows: issue each show's production schedule automatically
     N days before its first show date (3.81.0). 0 = off."""
-    days, err = _save_days_setting('schedule_auto_issue_days', SCHEDULE_AUTO_ISSUE_MAX)
+    days, err = _save_days_setting('schedule_auto_issue_days', SCHEDULE_AUTO_ISSUE_MAX,
+                                   SCHEDULE_AUTO_ISSUE_DEFAULT)
     if err:
         return err
     return jsonify({'success': True, 'days': days})
@@ -14257,7 +14322,9 @@ def save_stale_tentative_settings():
     _put_app_setting(db, 'stale_tentative_days', str(days))
     _put_app_setting(db, 'stale_tentative_email', email)
     detail = f'stale_tentative_days={days} stale_tentative_email={email}'
-    audit_settings_save(db, before, detail=detail)
+    audit_settings_save(db, before, detail=detail,
+                        defaults={'stale_tentative_days': str(STALE_TENTATIVE_DAYS_DEFAULT),
+                                  'stale_tentative_email': '0'})
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE detail={detail} by={session.get('username')}")
     return jsonify({'success': True, 'days': days, 'email': email == '1'})
@@ -19767,7 +19834,8 @@ def save_server_settings():
     db = get_db()
     before = _settings_values(db, ['app_port'])
     _put_app_setting(db, 'app_port', str(port_val))
-    audit_settings_save(db, before, detail=f'app_port={port_val}')
+    audit_settings_save(db, before, detail=f'app_port={port_val}',
+                        defaults={'app_port': '5400'})
     db.commit(); db.close()
     _last_port_change = now
     syslog_logger.info(f"SETTINGS_CHANGE key=app_port value={port_val} by={session.get('username')}")
@@ -19838,7 +19906,7 @@ def save_syslog_settings():
     for key in _sl_keys:
         if key in data:
             _put_app_setting(db, key, str(data[key]))
-    audit_settings_save(db, before, detail='syslog')
+    audit_settings_save(db, before, detail='syslog', defaults=_SYSLOG_SETTING_DEFAULTS)
     db.commit(); db.close()
     reload_syslog_handler()
     syslog_logger.info(f"SETTINGS_CHANGE key=syslog by={session.get('username')}")
@@ -20615,7 +20683,8 @@ def save_paperwork_time_settings():
     db = get_db()
     before = _settings_values(db, ['paperwork_dual_time'])
     _put_app_setting(db, 'paperwork_dual_time', enabled)
-    audit_settings_save(db, before, detail=f'paperwork_dual_time={enabled}')
+    audit_settings_save(db, before, detail=f'paperwork_dual_time={enabled}',
+                        defaults={'paperwork_dual_time': '1'})
     db.commit(); db.close()
     syslog_logger.info(
         f"SETTINGS_CHANGE detail=paperwork_dual_time={enabled} by={session.get('username')}")
@@ -21925,7 +21994,8 @@ def save_upload_size():
     db = get_db()
     before = _settings_values(db, ['upload_max_mb'])
     _put_app_setting(db, 'upload_max_mb', str(mb))
-    audit_settings_save(db, before, detail=f'upload_max_mb={mb}')
+    audit_settings_save(db, before, detail=f'upload_max_mb={mb}',
+                        defaults={'upload_max_mb': '20'})
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE detail=upload_max_mb={mb} by={session.get('username')}")
     return jsonify({'success': True, 'upload_max_mb': mb})
@@ -22733,7 +22803,8 @@ def email_retention_save():
     old = before['email_body_retention_days'] or '60'
     _put_app_setting(db, 'email_body_retention_days', str(days))
     audit_settings_save(db, before, action='EMAIL_RETENTION_CHANGED',
-                        detail=f'{old}->{days} days')
+                        detail=f'{old}->{days} days',
+                        defaults={'email_body_retention_days': '60'})
     db.commit()
     db.close()
     syslog_logger.info(f"EMAIL_RETENTION_CHANGED days={days} by={session.get('username')}")
@@ -22888,7 +22959,8 @@ def save_pdf_email_settings():
     for key in keys:
         if key in data:
             _put_app_setting(db, key, str(data[key]))
-    audit_settings_save(db, before, detail='pdf_email_settings')
+    audit_settings_save(db, before, detail='pdf_email_settings',
+                        defaults=_PDF_EMAIL_SETTING_DEFAULTS)
     db.commit(); db.close()
     syslog_logger.info(f"SETTINGS_CHANGE key=pdf_emails by={session.get('username')}")
     return jsonify({'success': True})
@@ -23075,7 +23147,8 @@ def save_cluster_settings():
         if key == 'cluster_heartbeat_enabled':
             val = '1' if val in ('1', 'true', 'on') else '0'
         _put_app_setting(db, key, val)
-    audit_settings_save(db, before, detail='cluster_settings')
+    audit_settings_save(db, before, detail='cluster_settings',
+                        defaults=_CLUSTER_SETTING_DEFAULTS)
     db.commit(); db.close()
     db_adapter.clear_settings_cache()
     # Invalidate leader cache so changes take effect on next call
@@ -23835,10 +23908,14 @@ def _audit_labor_save(db, action, table, entity_type, rid, before, *,
     nothing moved) with the _labor_audit_detail summary."""
     after = _snapshot_row(db, table, rid) or {}
     old, new = audit_diff(before, after, keys=keys)
+    changed = bool(old or new)
+    # A "no changes" row names no position / technician: skip the two name
+    # lookups (a scheduler PUT of an untouched line costs nothing extra).
     log_audit_save(db, action, entity_type, rid, show_id=show_id,
                    before=before, after=after, keys=keys,
                    detail=_labor_audit_detail(db, after or before, old, new, via=via,
-                                              verb=None if (old or new) else 'no changes'))
+                                              verb=None if changed else f'line #{rid} · no changes',
+                                              names=None if changed else ({}, {})))
     return bool(old or new)
 
 
@@ -28133,7 +28210,6 @@ def warehouse_location_edit(loc_id):
     try:
         before = _snapshot_row(db, 'warehouse_locations', loc_id)
         db.execute('UPDATE warehouse_locations SET name=%s WHERE id=%s', (name, loc_id))
-        db.commit()
         after = _snapshot_row(db, 'warehouse_locations', loc_id)
         log_audit_save(db, 'WAREHOUSE_LOC_EDIT', 'warehouse_location', loc_id,
                   detail=name, before=before, after=after)
@@ -28152,7 +28228,6 @@ def warehouse_location_delete(loc_id):
     before = _snapshot_row(db, 'warehouse_locations', loc_id)
     row = db.execute('SELECT name FROM warehouse_locations WHERE id=%s', (loc_id,)).fetchone()
     db.execute('DELETE FROM warehouse_locations WHERE id=%s', (loc_id,))
-    db.commit()
     if before:
         log_audit(db, 'WAREHOUSE_LOC_DELETE', 'warehouse_location', loc_id,
                   detail=row['name'] if row else str(loc_id), before=before)
@@ -28368,7 +28443,6 @@ def asset_category_edit(cat_id):
     before = _snapshot_row(db, 'asset_categories', cat_id)
     db.execute('UPDATE asset_categories SET name=%s, is_external_rental=%s WHERE id=%s',
                (name, ext, cat_id))
-    db.commit()
     after = _snapshot_row(db, 'asset_categories', cat_id)
     log_audit_save(db, 'ASSET_CATEGORY_EDIT', 'asset_category', cat_id,
               detail=name, before=before, after=after)
@@ -28391,7 +28465,6 @@ def asset_category_delete(cat_id):
     before = _snapshot_row(db, 'asset_categories', cat_id)
     row = db.execute('SELECT name FROM asset_categories WHERE id=%s', (cat_id,)).fetchone()
     db.execute('DELETE FROM asset_categories WHERE id=%s', (cat_id,))
-    db.commit()
     if before:
         log_audit(db, 'ASSET_CATEGORY_DELETE', 'asset_category', cat_id,
                   detail=row['name'] if row else str(cat_id), before=before)
@@ -29004,7 +29077,6 @@ def asset_type_delete(type_id):
     db.execute("""
         UPDATE asset_items SET status='retired' WHERE asset_type_id=%s AND status='available'
     """, (type_id,))
-    db.commit()
     log_audit(db, 'ASSET_TYPE_RETIRE', 'asset_type', type_id,
               detail=row['name'] if row else str(type_id))
     db.commit()
@@ -29068,7 +29140,6 @@ def asset_type_photo_upload(type_id):
     db = get_db()
     _store_file_bytes(db, 'asset_types', type_id, data, mime, f"asset-photos/{type_id}",
                       extra_set={'photo_mime': mime})
-    db.commit()
     log_audit(db, 'ASSET_TYPE_PHOTO', 'asset_type', type_id)
     db.commit()
     db.close()
@@ -29233,7 +29304,6 @@ def asset_type_member_remove(type_id, component_id):
         DELETE FROM asset_type_system_members
         WHERE system_type_id = %s AND component_type_id = %s
     """, (type_id, component_id))
-    db.commit()
     log_audit(db, 'ASSET_MEMBER_REMOVE', 'asset_type', type_id, detail=f'component={component_id}')
     db.commit()
     db.close()
@@ -29259,7 +29329,6 @@ def asset_type_member_set_quantity(type_id, component_id):
     if not cur.rowcount:
         db.close()
         return jsonify({'error': 'Component is not a member of this system.'}), 404
-    db.commit()
     log_audit(db, 'ASSET_MEMBER_QTY', 'asset_type', type_id,
               detail=f'component={component_id} qty={quantity}')
     db.commit()
@@ -29442,10 +29511,12 @@ def asset_item_delete(item_id):
     db = get_db()
     _prev = db.execute('SELECT status FROM asset_items WHERE id=%s', (item_id,)).fetchone()
     db.execute("UPDATE asset_items SET status='retired' WHERE id=%s", (item_id,))
-    db.commit()
-    log_audit(db, 'ASSET_ITEM_RETIRE', 'asset_item', item_id,
-              before={'status': _prev['status']} if _prev else None,
-              after={'status': 'retired'} if _prev else None)
+    if _prev:
+        # Retiring an already-retired unit is recorded as "no changes".
+        log_audit_save(db, 'ASSET_ITEM_RETIRE', 'asset_item', item_id,
+                       before={'status': _prev['status']}, after={'status': 'retired'})
+    else:
+        log_audit(db, 'ASSET_ITEM_RETIRE', 'asset_item', item_id)
     db.commit()
     syslog_logger.info(f"ASSET_ITEM_RETIRE item_id={item_id} by={session.get('username')}")
     db.close()
@@ -29471,7 +29542,6 @@ def asset_item_maintenance_start(item_id):
         VALUES (%s,%s,%s,%s,'in_progress')
     """, (item_id, session['user_id'], reason, notes))
     db.execute("UPDATE asset_items SET status='maintenance' WHERE id=%s", (item_id,))
-    db.commit()
     log_audit(db, 'ASSET_MAINT_START', 'asset_item', item_id,
               after={'status': 'maintenance', 'reason': reason, 'notes': notes},
               detail=reason)
@@ -29496,7 +29566,6 @@ def asset_item_maintenance_resolve(item_id):
         WHERE asset_item_id=%s AND status='in_progress'
     """, (notes, item_id))
     db.execute("UPDATE asset_items SET status='available' WHERE id=%s", (item_id,))
-    db.commit()
     log_audit(db, 'ASSET_MAINT_RESOLVE', 'asset_item', item_id,
               before={'open_records': [dict(r) for r in _open]},
               after={'status': 'available', 'resolution_notes': notes},
@@ -31338,7 +31407,6 @@ def show_asset_remove(show_id, sa_id):
         return jsonify({'error': 'Not found'}), 404
     audit_before = _show_asset_audit_snap(db, sa_id)
     db.execute('DELETE FROM show_assets WHERE id=%s', (sa_id,))
-    db.commit()
     log_audit(db, 'ASSET_REMOVED_FROM_SHOW', 'show_asset', sa_id, show_id=show_id,
               before=audit_before,
               detail=f'{_show_asset_audit_label(audit_before)} ×{row["quantity"]} '
@@ -31459,7 +31527,6 @@ def show_asset_reset_price(show_id, sa_id):
         db.close()
         return jsonify({'success': True, 'old_price': old_price, 'new_price': new_price, 'changed': False})
     db.execute('UPDATE show_assets SET locked_price=%s WHERE id=%s', (new_price, sa_id))
-    db.commit()
     log_audit(db, 'ASSET_PRICE_RESET', 'show_asset', sa_id, show_id=show_id,
               before={'locked_price': old_price}, after={'locked_price': new_price},
               detail=f'old={old_price:.2f} new={new_price:.2f} (restored to original)')
@@ -31479,7 +31546,6 @@ def show_asset_toggle_hidden(show_id, sa_id):
         return jsonify({'error': 'Not found'}), 404
     new_val = 0 if row['is_hidden'] else 1
     db.execute('UPDATE show_assets SET is_hidden=%s WHERE id=%s', (new_val, sa_id))
-    db.commit()
     log_audit(db, 'ASSET_HIDE_TOGGLE', 'show_asset', sa_id, show_id=show_id,
               before={'is_hidden': row['is_hidden']}, after={'is_hidden': new_val},
               detail=f'hidden={new_val}')
@@ -33087,7 +33153,6 @@ def asset_dbt_reassign_children(type_id):
     cur = db.execute('UPDATE asset_types SET parent_type_id=%s WHERE parent_type_id=%s',
                      (new_parent_id, type_id))
     moved = cur.rowcount
-    db.commit()
     log_audit(db, 'ASSET_TYPE_CHILDREN_MOVE', 'asset_type', type_id,
               detail=f'DB tools: moved {moved} child type(s) from {src["name"]} '
                      f'to {new_parent_id if new_parent_id is not None else "no group"}')
@@ -33159,7 +33224,6 @@ def asset_dbt_merge_type(src_id):
                 db.execute(f'INSERT INTO asset_type_system_members ({side}, {other}, sort_order, quantity) '
                            f'VALUES (%s,%s,%s,%s)', (target_id, other_id, m['sort_order'], m['quantity']))
     db.execute('DELETE FROM asset_types WHERE id=%s', (src_id,))
-    db.commit()
     log_audit(db, 'ASSET_TYPE_MERGE', 'asset_type', src_id, before=src,
               detail=f'DB tools: merged "{src.get("name")}" into '
                      f'{target_id} "{tgt.get("name")}" — {moved_items} unit(s), '
@@ -38152,7 +38216,6 @@ def maintenance_notice_save(notice_id=None):
              WHERE id=%s
         """, (session.get('user_id'), send['sent'],
               '; '.join(send['errors'])[:1000], notice_id))
-        db.commit()
         log_audit(db, 'MAINT_NOTICE_SEND', 'maintenance_notice', notice_id,
                   detail=f'{title} — sent {send["sent"]}/{send["total"]}'
                          f'{" (high priority)" if high_priority else ""}')
@@ -38246,7 +38309,6 @@ def maintenance_notice_complete(notice_id):
                    completion_sent_count=%s, completion_send_error=%s
              WHERE id=%s
         """, (send['sent'], '; '.join(send['errors'])[:1000], notice_id))
-        db.commit()
         log_audit(db, 'MAINT_COMPLETE_SEND', 'maintenance_notice', notice_id,
                   detail=f'{n["title"]} — sent {send["sent"]}/{send["total"]}'
                          f'{" (high priority)" if high_priority else ""}')
@@ -38274,7 +38336,6 @@ def maintenance_notice_delete(notice_id):
     if banner_ids:
         db.execute('DELETE FROM site_messages WHERE id IN (' +
                    ','.join(['%s'] * len(banner_ids)) + ')', banner_ids)
-    db.commit()
     log_audit(db, 'MAINT_NOTICE_DELETE', 'maintenance_notice', notice_id,
               before=dict(n), detail=n['title'])
     db.commit()
