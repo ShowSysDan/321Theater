@@ -51,12 +51,12 @@
     ('guest_comments', 'Guest Comments', url_for('guest_comments_settings_page'), false, admin, 'The weekly guest-survey export, its venue names and the comments without a show.', 'survey qualtrics guest comments venue import technical'),
   ]),
   ('Activity', [
-    ('audit', 'Audit Log', url_for('audit_log_view'), false, admin, 'Every change and who made it, with undo.', 'history undo changes'),
+    ('audit', 'Audit Log', url_for('audit_log_view'), false, admin, 'Every change, who made it and the old → new values, with undo.', 'history undo changes no changes who changed'),
     ('godmode', "Who's Online", S ~ '#godmode', true, admin, 'Who is signed in and which pages they have open.', 'god mode sessions online active'),
     ('performance', 'Performance', url_for('performance_view'), false, admin, 'Page and database timing.', 'speed slow queries timing'),
   ]),
   ('Server', [
-    ('syslog', 'Server & Logs', S ~ '#syslog', true, admin, 'Server settings and syslog forwarding.', 'syslog logging public url'),
+    ('syslog', 'Server & Logs', S ~ '#syslog', true, admin, 'Server settings and syslog forwarding.', 'syslog logging public url audit'),
     ('update', 'Updates', S ~ '#update', true, admin, 'Check for and install app updates.', 'git pull upgrade version'),
     ('backups', 'Backups', S ~ '#backups', true, admin, 'Hourly and daily database backups.', 'backup dump'),
     ('snapshots', 'DB Snapshots', url_for('snapshots_page'), false, admin, 'Look inside a backup and restore rows or a whole show.', 'restore recover backup'),

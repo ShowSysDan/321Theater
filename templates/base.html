@@ -793,6 +793,7 @@ const _HELP_PAGES = {
         <li><strong>Header buttons</strong> (on every tab):
           <ul style="${_HELP_UL}">
             <li><strong>History</strong> — saved versions of the Advance Sheet, Production Schedule or Post-Show Notes (it opens on the tab you're on; switch at the top): who saved, when and a summary; <strong>Changes ▾</strong> shows exactly what changed, <strong>View</strong> shows that version, <strong>Restore…</strong> previews what a restore will change before you confirm. One person's quick additions are grouped into one version; the last 100 are kept.</li>
+            <li><strong>Audit log</strong> (admins) — every recorded change to this show: who made it, when, and the old and new values.</li>
             <li><strong>Show Mode / Event Mode</strong> — switches the show to an event: teal accent and EVENT badge on the Timeline and the Shows board, and contacts set to receive only show (or only event) emails follow it.</li>
             <li><strong>Mark as test</strong> (admins and staff) — flags a test/demo show: TEST badge, left out of reports, hidden on the Timeline and in Search unless test shows are included. <strong>Unmark test</strong> undoes it.</li>
             <li><strong>Mark as cancelled</strong> (archived shows; admins and staff) — the show did not happen: CANCELLED badge, left out of reports, asset availability and the Timeline. A show archived before its show date is marked cancelled automatically; <strong>Unmark cancelled</strong> if it did happen. Restoring the show clears it. Also in Settings → Shows.</li>
@@ -845,6 +846,7 @@ const _HELP_PAGES = {
             <li><strong>Delete Day</strong> — delete the day and all its requests (asks first).</li>
           </ul></li>
         <li>Rows read like a shift, left to right: Position, In, Lunch 1 (start over end), Lunch 2 (start over end), Out, Requested Tech (<em>— Any technician —</em>, or a name; people qualified for the position are listed first). × deletes a row. <strong>SCHED and Scheduled Tech are read-only here</strong> — the Labor Scheduler sets them.</li>
+        <li>The small <strong>#number</strong> under a line's Position is that line's number — the one the Audit Log uses (<em>Labor request #123</em>). Admins can click it to see every change to that line.</li>
         <li><strong>Quick Fill</strong> — enter the times once, tick rows' checkboxes (the header box ticks a whole day), then <strong>Apply to Selected</strong>, or <strong>Apply to All</strong> for every row.</li>
         <li><strong>Show Labor Notes</strong> — visible to schedulers and on the Labor Overview; saves when you leave the box.</li>
         <li><strong>Per-Crew Billable Extras</strong> (only when extras are set up) — pick extras (e.g. parking) and optionally fold them into the hourly rate; the same settings as on the Post Show tab.</li>
@@ -893,6 +895,7 @@ const _HELP_PAGES = {
         <li><strong>Per-Crew Billable Extras</strong> (only when extras are set up) — tick the per-crew charges (e.g. parking) that apply to this show; <strong>Fold extras into the hourly rate</strong> hides those lines and spreads each charge over the worked hours instead, here and on the Final Invoice. Shared with the Labor Requests tab's estimate.</li>
         <li><strong>Settle Now</strong> — nothing is copied from the labor schedule until someone presses it (normally once the show is over), so the settlement always starts from the <em>final</em> schedule: every scheduled line arrives with its position, technician and times filled in. Until then the Final Invoice bills no labor and says so.</li>
         <li><strong>Actual Labor (Billing)</strong> — edit what actually happened: In, Lunch 1, Lunch 2, Out (left to right, like a shift); hours, rate and cost recompute, overtime is broken out. <strong>Worked by</strong> records which technician actually worked each line — tracking only, never printed on paperwork and it doesn't change the rate, but overtime (40 h per tech per week) follows it. <strong>Edits here bill the client and never change the labor schedule.</strong></li>
+        <li>The small <strong>#number</strong> under a line's Position is that line's number — the one the Audit Log uses (<em>Settlement line #123</em>). Admins can click it to see every change to that line.</li>
         <li><strong>Re-sync from Schedule</strong> (after settling) — pulls lines scheduled since, keeping your edits; <strong>+ Add Line</strong> for extra crew.</li>
         <li><strong>+ Add Hours</strong> — bill hours worked outside the schedule (e.g. prep work weeks out): pick the technician and position (the rate resolves automatically), enter the hours and a <strong>required justification</strong>. Added hours always bill at straight time and never count toward the 40 h overtime week.</li>
         <li><strong>Final Invoice PDF</strong>, <strong>Export PDF</strong> (post-show report) and <strong>Email</strong> (sends the post-show report to its recipients) buttons in the header.</li>
@@ -976,6 +979,7 @@ const _HELP_PAGES = {
       <ul style="${_HELP_UL}">
         <li>Pick a <strong>From / To</strong> range and press <strong>Load</strong>, or jump <strong>← Prev Week / This Week / Next Week →</strong> (Mon–Sun).</li>
         <li>Per line: <strong>SCHED ✓</strong> (confirmed — counts as staffed), <strong>IN TRAINING</strong> (an extra person shadowing; doesn't replace the staffed tech), Position, In, Lunch 1 and Lunch 2 (start <strong>S</strong> over end <strong>E</strong>), Out, and <strong>TECH</strong>: the PM's requested name (<strong>REQ</strong>, read-only) over the <strong>SCHED</strong> picker. The picker lists <em>Qualified</em> techs for the position first, then <em>Others</em>. <strong>×</strong> removes the line.</li>
+        <li>The small <strong>#number</strong> under a line's Position is that line's number — the one the Audit Log uses (<em>Labor request #123</em>, or <em>Overhead labor line #123</em> on OH / project rows). Admins can click it to see every change to that line.</li>
         <li>Every change saves on its own as you make it; <strong>Save All</strong> (header) re-saves every row on the page.</li>
         <li>Show header: PM tag, <strong>Open show →</strong>, <strong>+ Add Day</strong> and the <strong>Show labor notes</strong> box (shared with the show page and the Labor Overview).</li>
         <li>Day header: its date (change it to move every line in the day), <strong>Day PM</strong> (a covering PM for that date; blank = the show's PM), <strong>day notes</strong> and <strong>+ Add Line</strong>.</li>
@@ -1142,12 +1146,14 @@ const _HELP_PAGES = {
   audit_log: {
     title: 'Audit Log',
     html: `
-      <p>Every tracked change — who, when, what — newest first (admin only).</p>
+      <p>Every recorded change — by people and by scheduled jobs — newest first (admin only). Each row says who, when, what kind of record and, with <strong>▾</strong>, the old and new values.</p>
       <ul style="${_HELP_UL}">
-        <li>Filter by <strong>user</strong>, <strong>show</strong>, <strong>action</strong> (e.g. FORM_SAVE) and a date range, then <strong>Filter</strong>; <strong>Clear</strong> resets. 50 entries per page (← Prev / Next →).</li>
-        <li>Columns: time, user, action, the record it touched, show / detail, and the IP address it came from.</li>
-        <li><strong>▾ Show diff</strong> — side-by-side BEFORE / AFTER snapshots where recorded.</li>
-        <li><strong>↺ Undo</strong> (curved arrow) appears only on actions the app knows how to reverse safely, and is refused while other records still depend on that row. Each entry can be undone once; the undo is logged as a new entry and the original is tagged <em>undone</em>.</li>
+        <li><strong>Search</strong> looks in the detail text, the person and the show name. Narrow it with <strong>User</strong> (<em>System</em> = scheduled jobs and background work, nobody signed in), <strong>Show</strong> (deleted shows are listed at the bottom, so their history stays findable), <strong>Action</strong> (e.g. FORM_SAVE), <strong>Entity</strong> (the kind of record, e.g. Labor request) and its <strong>#</strong>, <strong>Saves</strong> (changes only / no-change saves only) and dates, then <strong>Filter</strong>; <strong>Clear</strong> resets. 50 entries per page.</li>
+        <li><strong>No changes</strong> (grey tag) — someone pressed Save but nothing was different from what was stored. It is kept so "I saved it" can be checked.</li>
+        <li><strong>▾</strong> shows what changed, field by field: the old value → the new one. <strong>Raw JSON</strong> shows the data exactly as stored.</li>
+        <li>Click a record (e.g. <em>Labor request #123</em>) or a show name to list every entry about it; the record's name under it opens the record itself where it still exists. Entries about a show stay here after the show is deleted.</li>
+        <li><strong>↺ Undo</strong> appears only on changes the app knows how to reverse. It first opens a preview of what it will put back and warns when a field was changed again since. Nothing changes until you press Undo in that window; if the data moved while it was open, it asks you to check again. It is refused while other records still use the row (it would delete or unlink them). Each entry can be undone once; the undo is logged as a new entry and the original is tagged <em>undone</em>.</li>
+        <li>When <strong>Settings → Server &amp; Logs</strong> has syslog on, each entry is also sent as one <code>AUDIT</code> line (field names only, never values).</li>
         <li><strong>Who's Online</strong> (top right) — who is signed in and what they're looking at right now.</li>
       </ul>
     `

@@ -12,7 +12,7 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Audit Log</h1>
-    <p class="page-sub">History of user actions — {% if total is none %}search results{% else %}{{ total }} entries{% endif %}</p>
+    <p class="page-sub">Every recorded change, by people and scheduled jobs — {% if total is none %}search results{% else %}{{ total }} entries{% endif %}</p>
   </div>
   <div style="display:flex;gap:8px;flex-wrap:wrap">
     <a href="{{ url_for('settings') }}#godmode" class="btn btn-secondary" title="Who is signed in and what they're viewing right now">Who's Online</a>
@@ -72,11 +72,11 @@
     <label class="field-label">ENTITY</label>
     <select name="entity_type" class="field-input">
       <option value="">Any kind</option>
-      {% for t in entity_types %}
-      <option value="{{ t }}" {% if filters.get('entity_type') == t %}selected{% endif %}>{{ t }}</option>
+      {% for t, label in entity_types %}
+      <option value="{{ t }}" {% if filters.get('entity_type') == t %}selected{% endif %}>{{ label }}</option>
       {% endfor %}
-      {% if filters.get('entity_type') and filters.get('entity_type') not in entity_types %}
-      <option value="{{ filters.get('entity_type') }}" selected>{{ filters.get('entity_type') }}</option>
+      {% if filters.get('entity_type') and filters.get('entity_type') not in entity_type_keys %}
+      <option value="{{ filters.get('entity_type') }}" selected>{{ entity_type_label }}</option>
       {% endif %}
     </select>
   </div>
