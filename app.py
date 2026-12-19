@@ -19153,6 +19153,20 @@ def _labor_preset_rows(db, preset_ids):
     return out
 
 
+def _labor_preset_state(db, pid):
+    """Audit view of one preset (3.94.0): name + its rows (position, qty,
+    times, notes) in order, or None when it doesn't exist."""
+    p = db.execute('SELECT name FROM labor_presets WHERE id=%s', (pid,)).fetchone()
+    if not p:
+        return None
+    rows = []
+    for r in _labor_preset_rows(db, [pid]).get(pid, []):
+        rows.append({k: r.get(k) for k in (
+            'position_id', 'position_name', 'quantity', 'in_time', 'out_time',
+            'break_start', 'break_end', 'break2_start', 'break2_end', 'notes')})
+    return {'name': p['name'], 'rows': rows}
+
+
 @app.route('/api/labor-presets')
 @login_required
 def api_labor_presets():
@@ -19197,7 +19211,8 @@ def add_labor_preset():
                      (name, max_o + 10))
     pid = cur.fetchone()['id']
     _insert_preset_rows(db, pid, rows)
-    log_audit(db, 'LABOR_PRESET_ADD', 'labor_preset', pid, detail=name)
+    log_audit(db, 'LABOR_PRESET_ADD', 'labor_preset', pid,
+              after=_labor_preset_state(db, pid), detail=name)
     db.commit(); db.close()
     syslog_logger.info(f"LABOR_PRESET_ADD id={pid} name={name!r} by={session.get('username')}")
     return jsonify({'success': True, 'id': pid})
@@ -19215,12 +19230,14 @@ def edit_labor_preset(pid):
     except ValueError as e:
         return jsonify({'success': False, 'error': str(e)}), 400
     db = get_db()
-    if not db.execute('SELECT id FROM labor_presets WHERE id=%s', (pid,)).fetchone():
+    if not db.execute('SELECT id FROM labor_presets WHERE id=%s FOR UPDATE', (pid,)).fetchone():
         db.close(); return jsonify({'success': False, 'error': 'Preset not found.'}), 404
+    before = _labor_preset_state(db, pid)
     db.execute('UPDATE labor_presets SET name=%s WHERE id=%s', (name, pid))
     db.execute('DELETE FROM labor_preset_rows WHERE preset_id=%s', (pid,))
     _insert_preset_rows(db, pid, rows)
-    log_audit(db, 'LABOR_PRESET_EDIT', 'labor_preset', pid, detail=name)
+    log_audit_save(db, 'LABOR_PRESET_EDIT', 'labor_preset', pid,
+                   before=before, after=_labor_preset_state(db, pid), detail=name)
     db.commit(); db.close()
     syslog_logger.info(f"LABOR_PRESET_EDIT id={pid} name={name!r} by={session.get('username')}")
     return jsonify({'success': True})
@@ -19230,9 +19247,12 @@ def edit_labor_preset(pid):
 @scheduler_required
 def delete_labor_preset(pid):
     db = get_db()
-    row = db.execute('SELECT name FROM labor_presets WHERE id=%s', (pid,)).fetchone()
-    log_audit(db, 'LABOR_PRESET_DELETE', 'labor_preset', pid,
-              detail=row['name'] if row else str(pid))
+    before = _labor_preset_state(db, pid)
+    if before is not None:
+        log_audit(db, 'LABOR_PRESET_DELETE', 'labor_preset', pid,
+                  before=dict(_snapshot_row(db, 'labor_presets', pid) or {},
+                              rows=before['rows']),
+                  detail=before['name'])
     db.execute('DELETE FROM labor_preset_rows WHERE preset_id=%s', (pid,))
     db.execute('DELETE FROM labor_presets WHERE id=%s', (pid,))
     db.commit(); db.close()
@@ -19270,25 +19290,38 @@ def apply_labor_preset(show_id, pid):
         'SELECT MAX(sort_order) FROM labor_requests WHERE show_id=%s', (show_id,)
     ).fetchone()[0] or 0
     created = 0
+    new_ids = []
     for r in rows:
         # A preset saved before times were validated may hold free text:
         # it's applied blank, never copied onto the show.
         t = {c: _labor_time(r[c]) or '' for c in _LABOR_TIME_LABELS}
         for _ in range(max(1, r['quantity'] or 1)):
             max_order += 10
-            db.execute("""
+            cur = db.execute("""
                 INSERT INTO labor_requests (show_id, position_id, work_date,
                                             in_time, out_time, break_start, break_end,
                                             break2_start, break2_end,
                                             requested_name, notes, sort_order)
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, '', %s, %s)
+                RETURNING id
             """, (show_id, r['position_id'], wd,
                   t['in_time'], t['out_time'],
                   t['break_start'], t['break_end'],
                   t['break2_start'], t['break2_end'],
                   r['notes'] or '', max_order))
+            new_ids.append(cur.fetchone()['id'])
             created += 1
+    # One creation row per new line (so "Labor request #N" has its start),
+    # plus the summary row.
+    snaps = _audit_snapshot_many(db, 'labor_requests', new_ids)
+    names = _labor_audit_names(db, snaps.values())
+    for nid in new_ids:
+        snap = snaps.get(nid)
+        log_audit(db, 'LABOR_REQUEST_ADD', 'labor_request', nid, show_id=show_id,
+                  after=snap, detail=_labor_audit_detail(
+                      db, snap, verb=f"added by preset {preset['name']}", names=names))
     log_audit(db, 'LABOR_PRESET_APPLY', 'show', show_id, show_id=show_id,
+              after={'preset_id': pid, 'work_date': wd, 'created_ids': new_ids},
               detail=f"{preset['name']} → {wd} ({created} requests)")
     db.commit(); db.close()
     syslog_logger.info(
@@ -22000,8 +22033,13 @@ def save_show_labor_notes(show_id):
     data = request.get_json(force=True) or {}
     notes = (data.get('labor_notes') or '').strip()
     db = get_db()
+    prev = db.execute('SELECT labor_notes FROM shows WHERE id=%s FOR NO KEY UPDATE',
+                      (show_id,)).fetchone()
     db.execute('UPDATE shows SET labor_notes=%s WHERE id=%s', (notes, show_id))
-    log_audit(db, 'SHOW_LABOR_NOTES_EDIT', 'show', show_id, show_id=show_id)
+    if prev is not None:
+        log_audit_save(db, 'SHOW_LABOR_NOTES_EDIT', 'show', show_id, show_id=show_id,
+                       before={'labor_notes': prev['labor_notes'] or ''},
+                       after={'labor_notes': notes}, detail='Show labor notes')
     db.commit()
     db.close()
     return jsonify({'success': True})
@@ -22203,6 +22241,8 @@ def save_show_labor_day(show_id):
                 else ((existing['cover_pm'] or '') if existing else ''))
     day_notes = ((data.get('day_notes') or '').strip()[:2000] if 'day_notes' in data
                  else ((existing['day_notes'] or '') if existing else ''))
+    was = ({'cover_pm': existing['cover_pm'] or '',
+            'day_notes': existing['day_notes'] or ''} if existing else None)
     if not cover_pm and not day_notes:
         db.execute('DELETE FROM show_labor_days WHERE show_id=%s AND work_date=%s',
                    (show_id, wd))
@@ -22222,8 +22262,28 @@ def save_show_labor_day(show_id):
                 cover_pm = EXCLUDED.cover_pm, day_notes = EXCLUDED.day_notes,
                 updated_by = EXCLUDED.updated_by, updated_at = EXCLUDED.updated_at
         """, (show_id, wd, cover_pm, day_notes, session['user_id']))
-    log_audit(db, 'LABOR_DAY_EDIT', 'show', show_id, show_id=show_id,
-              detail=f'{wd} cover_pm={cover_pm or "-"}')
+    now = ({'cover_pm': cover_pm, 'day_notes': day_notes}
+           if (cover_pm or day_notes) else None)
+    if was and not now:
+        # Both cleared: the day's row is gone — say so, with what it held.
+        log_audit(db, 'LABOR_DAY_EDIT', 'show', show_id, show_id=show_id,
+                  before=dict(was, work_date=wd), after=None,
+                  detail=f'{wd} Day PM / notes cleared (was Day PM '
+                         f'{was["cover_pm"] or "—"})')
+    else:
+        b = dict(was or {'cover_pm': '', 'day_notes': ''})
+        a = dict(now or {'cover_pm': '', 'day_notes': ''})
+        old, new = audit_diff(b, a)
+        msg = f'{wd}'
+        if 'cover_pm' in old:
+            msg += f' · Day PM {old["cover_pm"] or "—"} → {new["cover_pm"] or "—"}'
+        if 'day_notes' in old:
+            msg += ' · day notes edited'
+        if not old:
+            msg += f' · Day PM {cover_pm or "—"}'
+        log_audit_save(db, 'LABOR_DAY_EDIT', 'show', show_id, show_id=show_id,
+                       before=dict(b, work_date=wd), after=dict(a, work_date=wd),
+                       detail=msg)
     db.commit()
     db.close()
     syslog_logger.info(
@@ -22264,6 +22324,128 @@ def api_production_managers():
                     'contacts': [{'name': nm, 'title': c['title'] or '',
                                   'phone': c['phone'] or '',
                                   'email': c['email'] or ''} for nm, c in zip(names, pool)]})
+
+
+# ─── Labor audit helpers (3.94.0) ────────────────────────────────────────────
+# Every labor line write (show Labor Requests, Labor Scheduler, Post-Show
+# settlement, Overhead & Project Crew) records what it changed old → new.
+# These build the one-line human summary ("Audio 1 · 2026-05-03 · In 08:00 →
+# 09:00") that sits beside the field-level before / after JSON.
+
+_LABOR_AUDIT_LABELS = {
+    'position_id': 'Position', 'work_date': 'Date', 'requested_name': 'Name',
+    'scheduled_crew_member_id': 'Tech', 'crew_member_id': 'Worked by',
+    'is_scheduled': 'Scheduled', 'is_training_shift': 'Training',
+    'in_time': 'In', 'break_start': 'L1 start', 'break_end': 'L1 end',
+    'break2_start': 'L2 start', 'break2_end': 'L2 end', 'out_time': 'Out',
+    'actual_in_time': 'Actual in', 'actual_break_start': 'Actual L1 start',
+    'actual_break_end': 'Actual L1 end', 'actual_out_time': 'Actual out',
+    'pay_rate_snapshot': 'Rate', 'manual_hours': 'Hours', 'notes': 'Notes',
+    'group_id': 'Group', 'sort_order': 'Order',
+}
+_LABOR_AUDIT_TEXT = frozenset(('notes',))   # long text: "Notes edited", value in JSON
+
+
+def _audit_snapshot_many(db, table, ids):
+    """{id: row dict minus BYTEA} for many rows of one table in ONE query
+    (the bulk form of _snapshot_row, for per-line audit rows of a batch)."""
+    ids = sorted({int(i) for i in ids or [] if i})
+    if not ids:
+        return {}
+    first = _snapshot_row(db, table, ids[0])      # primes _SNAPSHOT_COLS
+    cols = _SNAPSHOT_COLS.get(table)
+    if not cols:
+        return {ids[0]: first} if first else {}
+    try:
+        return {r['id']: dict(r) for r in db.execute(
+            f'SELECT {cols} FROM {table} WHERE id = ANY(%s)', (ids,)).fetchall()}
+    except Exception:
+        return {}
+
+
+def _labor_audit_names(db, dicts):
+    """({position id: name}, {crew id: name}) for every position / technician
+    id in `dicts` — two queries at most, however many lines."""
+    pos_ids, crew_ids = set(), set()
+    for d in dicts:
+        if not d:
+            continue
+        if d.get('position_id'):
+            pos_ids.add(int(d['position_id']))
+        for k in ('scheduled_crew_member_id', 'crew_member_id'):
+            if d.get(k):
+                crew_ids.add(int(d[k]))
+    pos, crew = {}, {}
+    try:
+        if pos_ids:
+            pos = {r['id']: r['name'] for r in db.execute(
+                'SELECT id, name FROM job_positions WHERE id = ANY(%s)',
+                (sorted(pos_ids),)).fetchall()}
+        if crew_ids:
+            crew = {r['id']: r['name'] for r in db.execute(
+                'SELECT id, name FROM crew_members WHERE id = ANY(%s)',
+                (sorted(crew_ids),)).fetchall()}
+    except Exception:
+        pass
+    return pos, crew
+
+
+def _labor_audit_detail(db, row, old=None, new=None, via=None, verb=None,
+                        names=None):
+    """'Audio 1 · 2026-05-03 · In 08:00 → 09:00, Tech — → Pat Lee'.
+    `row` is the line (after the write, or before a delete); old / new are
+    audit_diff's changed-only dicts. Position / technician ids are shown by
+    name (`names` = a _labor_audit_names result for a batch; else looked up
+    here, two small queries at most)."""
+    row = row or {}
+    old, new = old or {}, new or {}
+    pos, crew = names if names is not None else _labor_audit_names(db, (row, old, new))
+
+    def fmt(k, v):
+        if v in (None, ''):
+            return '—'
+        if k == 'position_id':
+            return pos.get(v) or f'#{v}'
+        if k in ('scheduled_crew_member_id', 'crew_member_id'):
+            return crew.get(v) or f'#{v}'
+        if k in ('is_scheduled', 'is_training_shift'):
+            return 'yes' if v in (1, True, '1') else 'no'
+        v = str(_audit_norm(v))
+        return v if len(v) <= 40 else v[:39] + '…'
+
+    head = [pos.get(row.get('position_id')) or (row.get('requested_name') or '')
+            or 'Labor line']
+    wd = _audit_norm(row.get('work_date'))
+    head.append(str(wd) if wd else 'no date')
+    parts = []
+    for k in list(old) + [k for k in new if k not in old]:
+        if k in _LABOR_AUDIT_TEXT:
+            parts.append(f'{_LABOR_AUDIT_LABELS.get(k, k)} edited')
+        else:
+            parts.append(f'{_LABOR_AUDIT_LABELS.get(k, k)} '
+                         f'{fmt(k, old.get(k))} → {fmt(k, new.get(k))}')
+    out = ' · '.join(head)
+    if verb:
+        out += f' · {verb}'
+    if parts:
+        out += ' · ' + ', '.join(parts)
+    if via:
+        out += f' (via {via})'
+    return out[:500]
+
+
+def _audit_labor_save(db, action, table, entity_type, rid, before, *,
+                      show_id=None, keys=None, via=None):
+    """log_audit_save for one labor-type line: re-reads the row after the
+    write, stores only the changed columns old → new (no_change when
+    nothing moved) with the _labor_audit_detail summary."""
+    after = _snapshot_row(db, table, rid) or {}
+    old, new = audit_diff(before, after, keys=keys)
+    log_audit_save(db, action, entity_type, rid, show_id=show_id,
+                   before=before, after=after, keys=keys,
+                   detail=_labor_audit_detail(db, after or before, old, new, via=via,
+                                              verb=None if (old or new) else 'no changes'))
+    return bool(old or new)
 
 
 def _insert_labor_request(db, show_id, data, times, work_date, notes=''):
@@ -22309,8 +22491,9 @@ def add_labor_request(show_id):
     db = get_db()
     rid = _insert_labor_request(db, show_id, data, times, work_date,
                                 notes=(data.get('notes') or '').strip())
+    snap = _snapshot_row(db, 'labor_requests', rid)
     log_audit(db, 'LABOR_REQUEST_ADD', 'labor_request', rid, show_id=show_id,
-              detail=data.get('requested_name', '') or f'position_id={data.get("position_id")}')
+              after=snap, detail=_labor_audit_detail(db, snap, verb='added'))
     db.commit()
     db.close()
     syslog_logger.info(f"LABOR_REQUEST_ADD show_id={show_id} id={rid} by={session.get('username')}")
@@ -22347,16 +22530,26 @@ def update_labor_request(show_id, rid):
             vals[col] = conv(data.get(col) or '')
     sets = [f'{col}=%s' for col in vals]
     params = list(vals.values())
-    if not sets:
-        return jsonify({'success': True})
     db = get_db()
+    # The row as it was (locked), so the audit row can say old → new.
+    found = db.execute('SELECT id FROM labor_requests WHERE id=%s AND show_id=%s '
+                       'FOR UPDATE', (rid, show_id)).fetchone()
+    before = _snapshot_row(db, 'labor_requests', rid) if found else None
+    if not sets:
+        if found:       # a save that carried nothing to write: "No changes"
+            _audit_labor_save(db, 'LABOR_REQUEST_EDIT', 'labor_requests',
+                              'labor_request', rid, before, show_id=show_id, keys=())
+            db.commit()
+        db.close()
+        return jsonify({'success': True})
     cur = db.execute(f"UPDATE labor_requests SET {', '.join(sets)} WHERE id=%s AND show_id=%s",
                      params + [rid, show_id])
     if not cur.rowcount:
         db.close()
         return jsonify({'success': False, 'deleted': True,
                         'error': 'This request was removed by someone else.'}), 404
-    log_audit(db, 'LABOR_REQUEST_EDIT', 'labor_request', rid, show_id=show_id)
+    _audit_labor_save(db, 'LABOR_REQUEST_EDIT', 'labor_requests', 'labor_request',
+                      rid, before, show_id=show_id, keys=list(vals))
     db.commit()
     db.close()
     syslog_logger.info(f"LABOR_REQUEST_EDIT show_id={show_id} id={rid} by={session.get('username')}")
@@ -22370,8 +22563,13 @@ def delete_labor_request(show_id, rid):
     if r:
         return r
     db = get_db()
-    db.execute('DELETE FROM labor_requests WHERE id=%s AND show_id=%s', (rid, show_id))
-    log_audit(db, 'LABOR_REQUEST_DELETE', 'labor_request', rid, show_id=show_id)
+    before = _snapshot_row(db, 'labor_requests', rid)
+    if before and before.get('show_id') != show_id:
+        before = None
+    cur = db.execute('DELETE FROM labor_requests WHERE id=%s AND show_id=%s', (rid, show_id))
+    if before and cur.rowcount:
+        log_audit(db, 'LABOR_REQUEST_DELETE', 'labor_request', rid, show_id=show_id,
+                  before=before, detail=_labor_audit_detail(db, before, verb='deleted'))
     db.commit()
     db.close()
     syslog_logger.info(f"LABOR_REQUEST_DELETE show_id={show_id} id={rid} by={session.get('username')}")
@@ -22435,9 +22633,19 @@ def reorder_labor_requests(show_id):
                 FROM unnest(%s::int[], %s::int[]) AS v(id, ord)
                 WHERE lr.id = v.id AND lr.show_id = %s
             """, ([m[0] for m in moved], [m[1] for m in moved], show_id))
+            day_old = [r['id'] for r in rows if r['id'] in day]
             log_audit(db, 'LABOR_REQUEST_REORDER', 'show', show_id, show_id=show_id,
+                      before={'work_date': wd.isoformat() if wd else None,
+                              'order': day_old},
+                      after={'work_date': wd.isoformat() if wd else None,
+                             'order': list(ids)},
                       detail=f'{wd.isoformat() if wd else "unscheduled"}: '
                              f'{len(ids)} requests')
+        else:
+            log_audit(db, 'LABOR_REQUEST_REORDER', 'show', show_id, show_id=show_id,
+                      no_change=True,
+                      detail=f'{wd.isoformat() if wd else "unscheduled"}: '
+                             f'{len(ids)} requests, order unchanged')
         db.commit()
     finally:
         db.close()
@@ -22944,14 +23152,32 @@ def set_show_billable_items(show_id):
         valid_ids = [r['id'] for r in valid_rows]
     else:
         valid_ids = []
+    prev = [dict(r) for r in db.execute(
+        'SELECT b.id, b.name FROM show_labor_billable_items sb '
+        'JOIN labor_billable_items b ON b.id = sb.billable_item_id '
+        'WHERE sb.show_id=%s ORDER BY b.id', (show_id,)).fetchall()]
     db.execute('DELETE FROM show_labor_billable_items WHERE show_id=%s', (show_id,))
     for bid in valid_ids:
         db.execute(
             'INSERT INTO show_labor_billable_items (show_id, billable_item_id) VALUES (%s, %s)',
             (show_id, bid)
         )
-    log_audit(db, 'SHOW_BILLABLES_EDIT', 'show', show_id, show_id=show_id,
-              detail=f'ids={valid_ids}')
+    names = {r['id']: r['name'] for r in db.execute(
+        'SELECT id, name FROM labor_billable_items WHERE id = ANY(%s)',
+        (list(valid_ids),)).fetchall()} if valid_ids else {}
+    b_items = [{'id': r['id'], 'name': r['name']} for r in prev]
+    a_items = [{'id': i, 'name': names.get(i)} for i in sorted(set(valid_ids))]
+    added = [x['name'] or f"#{x['id']}" for x in a_items
+             if x['id'] not in {y['id'] for y in b_items}]
+    removed = [x['name'] or f"#{x['id']}" for x in b_items
+               if x['id'] not in {y['id'] for y in a_items}]
+    log_audit_save(db, 'SHOW_BILLABLES_EDIT', 'show', show_id, show_id=show_id,
+                   before={'billable_items': b_items},
+                   after={'billable_items': a_items},
+                   detail=('; '.join(filter(None, (
+                       ('added ' + ', '.join(added)) if added else '',
+                       ('removed ' + ', '.join(removed)) if removed else '')))
+                           or f'ids={sorted(set(valid_ids))}'))
     db.commit()
     db.close()
     syslog_logger.info(
@@ -23238,7 +23464,7 @@ def get_post_show_labor_cost(show_id):
 _PSL_INIT_KEY = '_post_show_labor_initialized'
 
 
-def _pull_scheduled_into_post_show(db, show_id):
+def _pull_scheduled_into_post_show(db, show_id, ids_out=None):
     """Insert post_show_labor rows for SCHEDULED labor_requests (is_scheduled=1)
     not already pulled (matched by source_request_id). The scheduled in/out/lunch
     times are copied into BOTH the read-only sched_* reference columns AND the
@@ -23257,9 +23483,14 @@ def _pull_scheduled_into_post_show(db, show_id):
     pay_rate_snapshot refreshed — never clobbering PM edits.
 
     Returns (added, refreshed): newly inserted lines and existing lines whose
-    reference data was backfilled. The caller is responsible for committing."""
+    reference data was backfilled. The caller is responsible for committing.
+    `ids_out` (a dict, optional) receives the post_show_labor ids: 'created'
+    and 'refreshed' lists (for the audit row, 3.94.0)."""
+    if ids_out is not None:
+        ids_out.setdefault('created', [])
+        ids_out.setdefault('refreshed', [])
     existing = {r['source_request_id']: r for r in db.execute(
-        'SELECT source_request_id, sched_crew_name, pay_rate_snapshot, crew_member_id '
+        'SELECT id, source_request_id, sched_crew_name, pay_rate_snapshot, crew_member_id '
         'FROM post_show_labor '
         'WHERE show_id=%s AND source_request_id IS NOT NULL', (show_id,)
     ).fetchall()}
@@ -23299,9 +23530,11 @@ def _pull_scheduled_into_post_show(db, show_id):
                     f"UPDATE post_show_labor SET {', '.join(sets)} "
                     "WHERE show_id=%s AND source_request_id=%s", vals)
                 refreshed += 1
+                if ids_out is not None:
+                    ids_out['refreshed'].append(prev['id'])
             continue
         rate = _resolve_labor_rate(db, s['position_id'], s['scheduled_crew_member_id'])
-        db.execute("""
+        cur = db.execute("""
             INSERT INTO post_show_labor
                 (show_id, source_request_id, position_id, work_date,
                  sched_in_time, sched_out_time, sched_break_start, sched_break_end,
@@ -23309,6 +23542,7 @@ def _pull_scheduled_into_post_show(db, show_id):
                  in_time, out_time, break_start, break_end, break2_start, break2_end,
                  pay_rate_snapshot, crew_member_id, sort_order)
             VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            RETURNING id
         """, (show_id, s['id'], s['position_id'], s['work_date'],
               s['in_time'], s['out_time'], s['break_start'], s['break_end'],
               s['break2_start'], s['break2_end'], s['scheduled_crew_name'] or '',
@@ -23316,6 +23550,9 @@ def _pull_scheduled_into_post_show(db, show_id):
               s['in_time'], s['out_time'], s['break_start'], s['break_end'],
               s['break2_start'], s['break2_end'],
               rate, s['scheduled_crew_member_id'], order))
+        new_id = cur.fetchone()['id']
+        if ids_out is not None:
+            ids_out['created'].append(new_id)
         order += 10
         added += 1
     return added, refreshed
@@ -23358,7 +23595,7 @@ def _unsettled_show_ids(db, show_ids):
     """, list(show_ids) + [_PSL_INIT_KEY]).fetchall()}
 
 
-def _pull_and_mark_settled(db, show_id, user_id):
+def _pull_and_mark_settled(db, show_id, user_id, ids_out=None):
     """Pull scheduled labor into the settlement and record the show as
     settled (first time only). Serialized per show with a row lock so two
     people pressing Settle Now / Re-sync together can't pull a line twice.
@@ -23369,7 +23606,7 @@ def _pull_and_mark_settled(db, show_id, user_id):
     if row is None:
         return None
     newly = row['labor_settled_at'] is None
-    added, refreshed = _pull_scheduled_into_post_show(db, show_id)
+    added, refreshed = _pull_scheduled_into_post_show(db, show_id, ids_out)
     if newly:
         db.execute('UPDATE shows SET labor_settled_at=CURRENT_TIMESTAMP, '
                    'labor_settled_by=%s WHERE id=%s', (user_id, show_id))
@@ -23390,18 +23627,42 @@ def _settle_or_pull(show_id, kind):
     if r:
         return r
     db = get_db()
-    res = _pull_and_mark_settled(db, show_id, session['user_id'])
+    ids = {}
+    res = _pull_and_mark_settled(db, show_id, session['user_id'], ids)
     if res is None:
         db.close()
         return jsonify({'success': False, 'error': 'Show not found.'}), 404
     added, refreshed, newly = res
+    # One summary row with every line id it created / refreshed, plus one
+    # creation row per NEW settlement line (so "post-show line #N" has its
+    # start). A settle press on an already-settled show that pulled
+    # something is logged too (before 3.94.0 it wrote nothing).
+    created_ids = ids.get('created') or []
+    refreshed_ids = ids.get('refreshed') or []
+    summary = {'created_ids': created_ids, 'refreshed_ids': refreshed_ids,
+               'settled_now': bool(newly)}
+    if refreshed_ids:
+        summary['refreshed'] = [
+            {k: v for k, v in (r or {}).items()
+             if k in ('id', 'sched_crew_name', 'crew_member_id', 'pay_rate_snapshot')}
+            for r in _audit_snapshot_many(db, 'post_show_labor', refreshed_ids).values()]
     if kind == 'settle':
-        if newly:
+        if newly or created_ids or refreshed_ids:
             log_audit(db, 'POST_SHOW_LABOR_SETTLE', 'show', show_id, show_id=show_id,
-                      detail=f'added={added}')
+                      after=summary,
+                      detail=f'added={added}' + (f'; refreshed={refreshed}' if refreshed else '')
+                             + ('' if newly else '; already settled'))
     else:
         log_audit(db, 'POST_SHOW_LABOR_PULL', 'show', show_id, show_id=show_id,
+                  after=summary, no_change=not (newly or created_ids or refreshed_ids),
                   detail=f'added={added}; refreshed={refreshed}' + ('; settled' if newly else ''))
+    snaps = _audit_snapshot_many(db, 'post_show_labor', created_ids)
+    names = _labor_audit_names(db, snaps.values())
+    for nid in created_ids:
+        snap = snaps.get(nid)
+        log_audit(db, 'POST_SHOW_LABOR_ADD', 'post_show_labor', nid, show_id=show_id,
+                  after=snap, detail=_labor_audit_detail(
+                      db, snap, verb='pulled from the schedule', names=names))
     db.commit()
     rows = _post_show_labor_rows(db, show_id)
     settlement = _post_show_settlement(db, show_id)
@@ -23452,13 +23713,15 @@ def set_post_show_hide_billable(show_id):
     data = request.get_json(force=True) or {}
     val = '1' if data.get('hide') else '0'
     db = get_db()
+    was = '1' if _post_show_hide_billable(db, show_id) else '0'
     db.execute(
         'INSERT INTO post_show_notes (show_id, field_key, field_value) '
         'VALUES (%s, %s, %s) ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value',
         (show_id, 'hide_billable_in_rate', val)
     )
-    log_audit(db, 'POST_SHOW_HIDE_BILLABLE', 'show', show_id, show_id=show_id,
-              detail=f'hide={val}')
+    log_audit_save(db, 'POST_SHOW_HIDE_BILLABLE', 'show', show_id, show_id=show_id,
+                   before={'hide_billable_in_rate': was},
+                   after={'hide_billable_in_rate': val}, detail=f'hide={val}')
     db.commit()
     db.close()
     syslog_logger.info(
@@ -23539,9 +23802,12 @@ def add_post_show_labor(show_id):
           times['break2_start'], times['break2_end'],
           rate, notes, is_added, manual_hours, crew_member_id, order))
     pid = cur.fetchone()['id']
+    snap = _snapshot_row(db, 'post_show_labor', pid)
     log_audit(db, 'POST_SHOW_LABOR_ADD', 'post_show_labor', pid, show_id=show_id,
-              detail=(f'added_hours={manual_hours}; crew={crew_member_id}; '
-                      f'justification={notes[:200]}') if is_added else None)
+              after=snap,
+              detail=_labor_audit_detail(
+                  db, snap, verb=(f'added hours {manual_hours}' if is_added
+                                  else 'extra crew line added')))
     db.commit()
     row = None
     if is_added:
@@ -23578,11 +23844,12 @@ def update_post_show_labor(show_id, pid):
     db = get_db()
     existing = db.execute(
         'SELECT id, is_added_hours, position_id, crew_member_id '
-        'FROM post_show_labor WHERE id=%s AND show_id=%s',
+        'FROM post_show_labor WHERE id=%s AND show_id=%s FOR UPDATE',
         (pid, show_id)).fetchone()
     if not existing:
         db.close()
         return jsonify({'success': False, 'error': 'Row not found.'}), 404
+    before = _snapshot_row(db, 'post_show_labor', pid)
     updates, params = [], []
     pidv = crew_v = None
     if 'position_id' in data:
@@ -23633,7 +23900,9 @@ def update_post_show_labor(show_id, pid):
         return jsonify({'success': False, 'error': 'No changes.'}), 400
     params.extend([pid, show_id])
     db.execute(f"UPDATE post_show_labor SET {', '.join(updates)} WHERE id=%s AND show_id=%s", params)
-    log_audit(db, 'POST_SHOW_LABOR_EDIT', 'post_show_labor', pid, show_id=show_id)
+    _audit_labor_save(db, 'POST_SHOW_LABOR_EDIT', 'post_show_labor', 'post_show_labor',
+                      pid, before, show_id=show_id,
+                      keys=[u.split('=', 1)[0] for u in updates])
     db.commit()
     rows = _post_show_labor_rows(db, show_id)
     db.close()
@@ -23648,8 +23917,13 @@ def delete_post_show_labor(show_id, pid):
     if r:
         return r
     db = get_db()
-    db.execute('DELETE FROM post_show_labor WHERE id=%s AND show_id=%s', (pid, show_id))
-    log_audit(db, 'POST_SHOW_LABOR_DELETE', 'post_show_labor', pid, show_id=show_id)
+    before = _snapshot_row(db, 'post_show_labor', pid)
+    if before and before.get('show_id') != show_id:
+        before = None
+    cur = db.execute('DELETE FROM post_show_labor WHERE id=%s AND show_id=%s', (pid, show_id))
+    if before and cur.rowcount:
+        log_audit(db, 'POST_SHOW_LABOR_DELETE', 'post_show_labor', pid, show_id=show_id,
+                  before=before, detail=_labor_audit_detail(db, before, verb='deleted'))
     db.commit()
     db.close()
     syslog_logger.info(f"POST_SHOW_LABOR_DELETE show_id={show_id} id={pid} by={session.get('username')}")
@@ -24196,7 +24470,7 @@ def api_labor_scheduler_update(rid):
     db = get_db()
     row = db.execute(
         'SELECT show_id, scheduled_crew_member_id, ' + ', '.join(_LABOR_TIME_LABELS) +
-        ' FROM labor_requests WHERE id=%s', (rid,)
+        ' FROM labor_requests WHERE id=%s FOR UPDATE', (rid,)
     ).fetchone()
     if not row:
         db.close()
@@ -24205,6 +24479,7 @@ def api_labor_scheduler_update(rid):
     if not can_access_show(session['user_id'], show_id):
         db.close()
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
+    before = _snapshot_row(db, 'labor_requests', rid)
 
     updates = []
     params = []
@@ -24273,6 +24548,9 @@ def api_labor_scheduler_update(rid):
     if not updates:
         db.close()
         return jsonify({'success': False, 'error': 'No changes.'}), 400
+    # The columns this request carried (Save All re-sends unchanged rows:
+    # those log one "No changes" row each).
+    sent_cols = [u.split('=', 1)[0] for u in updates]
 
     updates.append('scheduled_by=%s')
     params.append(session['user_id'])
@@ -24283,8 +24561,8 @@ def api_labor_scheduler_update(rid):
         f"UPDATE labor_requests SET {', '.join(updates)} WHERE id=%s",
         params,
     )
-    log_audit(db, 'LABOR_SCHEDULED', 'labor_request', rid, show_id=show_id,
-              detail='; '.join(detail_parts))
+    _audit_labor_save(db, 'LABOR_SCHEDULED', 'labor_requests', 'labor_request',
+                      rid, before, show_id=show_id, keys=sent_cols, via='scheduler')
     db.commit()
 
     # Return the refreshed row so the client can render (esp. scheduled_crew_name)
@@ -24314,8 +24592,12 @@ def api_labor_scheduler_delete(rid):
     if not can_access_show(session['user_id'], row['show_id']):
         db.close()
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    db.execute('DELETE FROM labor_requests WHERE id=%s', (rid,))
-    log_audit(db, 'LABOR_REQUEST_DELETE', 'labor_request', rid, show_id=row['show_id'])
+    before = _snapshot_row(db, 'labor_requests', rid)
+    cur = db.execute('DELETE FROM labor_requests WHERE id=%s', (rid,))
+    if before and cur.rowcount:
+        log_audit(db, 'LABOR_REQUEST_DELETE', 'labor_request', rid, show_id=row['show_id'],
+                  before=before, detail=_labor_audit_detail(db, before, verb='deleted',
+                                                            via='scheduler'))
     db.commit()
     db.close()
     syslog_logger.info(f"LABOR_REQUEST_DELETE (scheduler) id={rid} by={session.get('username')}")
@@ -24343,7 +24625,10 @@ def api_labor_scheduler_add():
         return jsonify({'success': False, 'error': 'Invalid work date.'}), 400
     db = get_db()
     rid = _insert_labor_request(db, show_id, data, times, work_date)
-    log_audit(db, 'LABOR_REQUEST_ADD', 'labor_request', rid, show_id=show_id, detail='via scheduler')
+    snap = _snapshot_row(db, 'labor_requests', rid)
+    log_audit(db, 'LABOR_REQUEST_ADD', 'labor_request', rid, show_id=show_id,
+              after=snap, detail=_labor_audit_detail(db, snap, verb='added',
+                                                     via='scheduler'))
     db.commit()
     row = db.execute("""
         SELECT lr.id, lr.show_id, lr.position_id, lr.work_date, lr.in_time, lr.out_time,
@@ -24824,6 +25109,7 @@ def _find_or_create_project(db, name, *, defaults=None):
     pid = _insert_overhead_project(
         db, _project_payload({**(defaults or {}), 'name': name, 'archived': 0}))
     log_audit(db, 'OVERHEAD_PROJECT_ADD', 'overhead_project', pid,
+              after=_snapshot_row(db, 'overhead_projects', pid),
               detail=f'auto-created via group: {name}')
     _overhead_log('OVERHEAD_PROJECT_ADD', id=pid, name=name, source='auto')
     return pid
@@ -24846,7 +25132,8 @@ def api_overhead_projects_add():
         db.close()
         return jsonify({'success': False, 'error': 'A project with that name already exists.'}), 409
     pid = _insert_overhead_project(db, payload)
-    log_audit(db, 'OVERHEAD_PROJECT_ADD', 'overhead_project', pid, detail=payload['name'])
+    log_audit(db, 'OVERHEAD_PROJECT_ADD', 'overhead_project', pid,
+              after=_snapshot_row(db, 'overhead_projects', pid), detail=payload['name'])
     db.commit()
     row = db.execute('SELECT * FROM overhead_projects WHERE id=%s', (pid,)).fetchone()
     db.close()
@@ -24878,12 +25165,15 @@ def api_overhead_projects_update(pid):
         return jsonify({'success': False, 'error': 'Another project already uses that name.'}), 409
     # A project's crew bucket: lock the project first (crew_lock), then write.
     crew_pid = projects_module.crew_lock(db, overhead_project_id=pid)
+    before = _snapshot_row(db, 'overhead_projects', pid)
     set_clause = ', '.join(f'{k}=%s' for k in payload.keys())
     db.execute(
         f'UPDATE overhead_projects SET {set_clause} WHERE id=%s',
         list(payload.values()) + [pid],
     )
-    log_audit(db, 'OVERHEAD_PROJECT_EDIT', 'overhead_project', pid, detail=payload['name'])
+    log_audit_save(db, 'OVERHEAD_PROJECT_EDIT', 'overhead_project', pid,
+                   before=before, after=_snapshot_row(db, 'overhead_projects', pid),
+                   keys=list(payload.keys()), detail=payload['name'])
     if crew_pid:
         projects_module.on_crew_changed(db, crew_pid, actor_id=session.get('user_id'))
     db.commit()
@@ -24913,12 +25203,16 @@ def api_overhead_projects_delete(pid):
         'SELECT COUNT(*) FROM overhead_labor_groups WHERE project_id=%s', (pid,)
     ).fetchone()[0] or 0
     if hard and not in_use:
+        before = _snapshot_row(db, 'overhead_projects', pid)
         db.execute('DELETE FROM overhead_projects WHERE id=%s', (pid,))
-        log_audit(db, 'OVERHEAD_PROJECT_DELETE', 'overhead_project', pid, detail=row['name'])
+        log_audit(db, 'OVERHEAD_PROJECT_DELETE', 'overhead_project', pid,
+                  before=before, detail=row['name'])
         action = 'OVERHEAD_PROJECT_DELETE'
     else:
         db.execute('UPDATE overhead_projects SET archived=1 WHERE id=%s', (pid,))
         log_audit(db, 'OVERHEAD_PROJECT_ARCHIVE', 'overhead_project', pid,
+                  before={'archived': row['archived']}, after={'archived': 1},
+                  no_change=bool(row['archived']),
                   detail=f"{row['name']} (in_use={in_use})")
         action = 'OVERHEAD_PROJECT_ARCHIVE'
     if crew_pid:
@@ -25110,6 +25404,7 @@ def api_overhead_group_add():
     ))
     gid = cur.fetchone()['id']
     log_audit(db, 'OVERHEAD_GROUP_ADD', 'overhead_labor_group', gid,
+              after=_snapshot_row(db, 'overhead_labor_groups', gid),
               detail=f"{wd.isoformat()} · project={project_id} · {name}")
     if crew_pid:
         projects_module.on_crew_changed(db, crew_pid, actor_id=session.get('user_id'))
@@ -25159,6 +25454,8 @@ def api_overhead_group_update(gid):
             target = _find_or_create_project(db, nm) if nm else None
         crew_pids = _oh_crew_lock(db, group_ids=[gid],
                                   oh_project_ids=[target] if target else [])
+        before = _snapshot_row(db, 'overhead_labor_groups', gid)
+        redated = []
 
         updates, params = [], []
         if 'work_date' in data:
@@ -25168,10 +25465,11 @@ def api_overhead_group_update(gid):
             updates.append('work_date=%s'); params.append(wd.isoformat())
             # Cascade work_date to all requests under this group so the running list
             # stays consistent if the group's date is changed.
-            db.execute(
-                'UPDATE overhead_labor_requests SET work_date=%s WHERE group_id=%s',
-                (wd.isoformat(), gid)
-            )
+            redated = [r['id'] for r in db.execute(
+                'UPDATE overhead_labor_requests SET work_date=%s '
+                'WHERE group_id=%s AND work_date IS DISTINCT FROM %s::date RETURNING id',
+                (wd.isoformat(), gid, wd.isoformat())
+            ).fetchall()]
 
         # Project linking — accept either an explicit id or a name (to upsert),
         # resolved above.
@@ -25186,7 +25484,23 @@ def api_overhead_group_update(gid):
             return jsonify({'success': False, 'error': 'No changes.'}), 400
         params.append(gid)
         db.execute(f"UPDATE overhead_labor_groups SET {', '.join(updates)} WHERE id=%s", params)
-        log_audit(db, 'OVERHEAD_GROUP_EDIT', 'overhead_labor_group', gid)
+        after = _snapshot_row(db, 'overhead_labor_groups', gid)
+        gkeys = [u.split('=', 1)[0] for u in updates]
+        old, new = audit_diff(before, after, keys=gkeys)
+        if redated:
+            # The lines that moved with the group's date (ids, sorted).
+            old['lines_redated'] = []
+            new['lines_redated'] = sorted(redated)
+        if old or new:
+            log_audit(db, 'OVERHEAD_GROUP_EDIT', 'overhead_labor_group', gid,
+                      before=old, after=new,
+                      detail=f"{_audit_norm((after or {}).get('work_date'))} · "
+                             f"{(after or {}).get('name') or ''} · "
+                             + ', '.join(k for k in new if k != 'lines_redated')
+                             + (f' · {len(redated)} lines re-dated' if redated else ''))
+        else:
+            log_audit(db, 'OVERHEAD_GROUP_EDIT', 'overhead_labor_group', gid,
+                      no_change=True, detail=f"{(after or {}).get('name') or ''}")
         _oh_crew_changed(db, crew_pids)
         db.commit()
         refreshed = _fetch_overhead_group(db, gid)
@@ -25208,10 +25522,18 @@ def api_overhead_group_delete(gid):
         db.close()
         return jsonify({'success': False, 'error': 'Not found.'}), 404
     crew_pid = projects_module.crew_lock(db, overhead_group_id=gid)
+    # What is deleted: the group AND every labor line in it (techs, times).
+    before = _snapshot_row(db, 'overhead_labor_groups', gid) or dict(row)
+    line_ids = [r['id'] for r in db.execute(
+        'SELECT id FROM overhead_labor_requests WHERE group_id=%s ORDER BY sort_order, id',
+        (gid,)).fetchall()]
+    lines = _audit_snapshot_many(db, 'overhead_labor_requests', line_ids)
+    before['requests'] = [lines[i] for i in line_ids if i in lines]
     db.execute('DELETE FROM overhead_labor_requests WHERE group_id=%s', (gid,))
     db.execute('DELETE FROM overhead_labor_groups WHERE id=%s', (gid,))
     log_audit(db, 'OVERHEAD_GROUP_DELETE', 'overhead_labor_group', gid,
-              detail=f"{row['work_date']} · {row['name']}")
+              before=before,
+              detail=f"{row['work_date']} · {row['name']} · {len(line_ids)} lines")
     if crew_pid:
         projects_module.on_crew_changed(db, crew_pid, actor_id=session.get('user_id'))
     db.commit()
@@ -25256,8 +25578,9 @@ def api_overhead_request_add():
         session.get('user_id'),
     ))
     rid = cur.fetchone()['id']
+    snap = _snapshot_row(db, 'overhead_labor_requests', rid)
     log_audit(db, 'OVERHEAD_REQUEST_ADD', 'overhead_labor_request', rid,
-              detail=f"group={gid}")
+              after=snap, detail=f"group={gid} · " + _labor_audit_detail(db, snap, verb='added'))
     if crew_pid:
         projects_module.on_crew_changed(db, crew_pid, line_id=rid, actor_id=session.get('user_id'))
     db.commit()
@@ -25301,6 +25624,9 @@ def api_overhead_request_update(rid):
         if not row:
             db.close()
             return jsonify({'success': False, 'error': 'Not found.'}), 404
+    else:
+        db.execute('SELECT id FROM overhead_labor_requests WHERE id=%s FOR UPDATE', (rid,))
+    before = _snapshot_row(db, 'overhead_labor_requests', rid) or dict(row)
     sched_changed = False
 
     updates, params, detail_parts = [], [], []
@@ -25370,8 +25696,10 @@ def api_overhead_request_update(rid):
 
     params.append(rid)
     db.execute(f"UPDATE overhead_labor_requests SET {', '.join(updates)} WHERE id=%s", params)
-    log_audit(db, 'OVERHEAD_REQUEST_EDIT', 'overhead_labor_request', rid,
-              detail='; '.join(detail_parts))
+    _audit_labor_save(db, 'OVERHEAD_REQUEST_EDIT', 'overhead_labor_requests',
+                      'overhead_labor_request', rid, before,
+                      keys=[u.split('=', 1)[0] for u in updates
+                            if not u.startswith(('scheduled_by=', 'scheduled_at='))])
     if crew_pid:
         projects_module.on_crew_changed(db, crew_pid, line_id=rid,
                                         scheduled_changed=sched_changed,
@@ -25396,8 +25724,11 @@ def api_overhead_request_delete(rid):
         db.close()
         return jsonify({'success': False, 'error': 'Not found.'}), 404
     crew_pid = projects_module.crew_lock(db, overhead_request_id=rid)
-    db.execute('DELETE FROM overhead_labor_requests WHERE id=%s', (rid,))
-    log_audit(db, 'OVERHEAD_REQUEST_DELETE', 'overhead_labor_request', rid)
+    before = _snapshot_row(db, 'overhead_labor_requests', rid)
+    cur = db.execute('DELETE FROM overhead_labor_requests WHERE id=%s', (rid,))
+    if before and cur.rowcount:
+        log_audit(db, 'OVERHEAD_REQUEST_DELETE', 'overhead_labor_request', rid,
+                  before=before, detail=_labor_audit_detail(db, before, verb='deleted'))
     if crew_pid:
         # The line is gone, so there is no creator to look up: a rev bump.
         projects_module.on_crew_changed(db, crew_pid, actor_id=session.get('user_id'))
@@ -25433,7 +25764,7 @@ def api_overhead_templates_list():
     return jsonify([_template_row_to_dict(r) for r in rows])
 
 
-def _prune_template_requests(db, tid, *, today=None):
+def _prune_template_requests(db, tid, *, today=None, deleted_out=None):
     """Remove any future (work_date >= today) labor requests stamped with this
     template_id that no longer fit the template's current
     start_date / end_date / days_of_week / is_active values.
@@ -25443,6 +25774,8 @@ def _prune_template_requests(db, tid, *, today=None):
     shortened, has weekdays removed, or is deactivated.
 
     Returns the number of rows deleted. Does NOT commit — caller does that.
+    `deleted_out` (a list, optional) receives a snapshot of each deleted
+    line, for the audit row (3.94.0).
     """
     today = today or date.today()
     t = db.execute(
@@ -25488,6 +25821,9 @@ def _prune_template_requests(db, tid, *, today=None):
 
     # Stamped lines can sit in a project's crew bucket: project rows first.
     crew_pids = _oh_crew_lock(db, request_ids=to_delete)
+    if deleted_out is not None:
+        snaps = _audit_snapshot_many(db, 'overhead_labor_requests', to_delete)
+        deleted_out.extend(snaps[i] for i in sorted(snaps))
     placeholders = ','.join(['%s'] * len(to_delete))
     db.execute(
         f'DELETE FROM overhead_labor_requests WHERE id IN ({placeholders})',
@@ -25569,6 +25905,7 @@ def api_overhead_templates_add():
     )
     tid = cur.fetchone()['id']
     log_audit(db, 'OVERHEAD_TEMPLATE_ADD', 'overhead_labor_template', tid,
+              after=_snapshot_row(db, 'overhead_labor_templates', tid),
               detail=payload['name'])
     db.commit()
     row = db.execute(_OVERHEAD_TEMPLATE_JOIN_SELECT + ' WHERE t.id=%s', (tid,)).fetchone()
@@ -25590,10 +25927,12 @@ def api_overhead_templates_update(tid):
     if not payload['name']:
         return jsonify({'success': False, 'error': 'Template name is required.'}), 400
     db = get_db()
-    row = db.execute('SELECT id FROM overhead_labor_templates WHERE id=%s', (tid,)).fetchone()
+    row = db.execute('SELECT id FROM overhead_labor_templates WHERE id=%s FOR UPDATE',
+                     (tid,)).fetchone()
     if not row:
         db.close()
         return jsonify({'success': False, 'error': 'Not found.'}), 404
+    before = _snapshot_row(db, 'overhead_labor_templates', tid)
     set_clause = ', '.join(f'{k}=%s' for k in payload.keys())
     db.execute(
         f'UPDATE overhead_labor_templates SET {set_clause} WHERE id=%s',
@@ -25602,8 +25941,16 @@ def api_overhead_templates_update(tid):
     # Sync future requests with the (possibly narrowed) template — drops any
     # template-stamped lines that now fall outside the date range / weekdays,
     # so shortening a template removes its leftover lines automatically.
-    pruned = _prune_template_requests(db, tid)
+    pruned_lines = []
+    pruned = _prune_template_requests(db, tid, deleted_out=pruned_lines)
+    old, new = audit_diff(before, _snapshot_row(db, 'overhead_labor_templates', tid),
+                          keys=list(payload.keys()))
+    if pruned_lines:
+        # The future lines this edit removed, in full (they're gone).
+        old['pruned_lines'] = pruned_lines
+        new['pruned_lines'] = []
     log_audit(db, 'OVERHEAD_TEMPLATE_EDIT', 'overhead_labor_template', tid,
+              before=old or None, after=new or None, no_change=not (old or new),
               detail=f"{payload['name']} (pruned={pruned})" if pruned else payload['name'])
     db.commit()
     refreshed = db.execute(_OVERHEAD_TEMPLATE_JOIN_SELECT + ' WHERE t.id=%s', (tid,)).fetchone()
@@ -25626,9 +25973,10 @@ def api_overhead_templates_delete(tid):
     if not row:
         db.close()
         return jsonify({'success': False, 'error': 'Not found.'}), 404
+    before = _snapshot_row(db, 'overhead_labor_templates', tid) or dict(row)
     db.execute('DELETE FROM overhead_labor_templates WHERE id=%s', (tid,))
     log_audit(db, 'OVERHEAD_TEMPLATE_DELETE', 'overhead_labor_template', tid,
-              detail=row['name'])
+              before=before, detail=row['name'])
     db.commit()
     db.close()
     _overhead_log('OVERHEAD_TEMPLATE_DELETE', id=tid, name=row['name'])
@@ -40588,7 +40936,7 @@ def _pm_crew_bucket_create(db, pid, name, uid):
         raise ValueError('An overhead project with that name already exists. '
                          'Choose another name, or use the existing one.')
     try:
-        return db.execute("""
+        oh_id = db.execute("""
             INSERT INTO overhead_projects (name, archived, sort_order, created_by, pm_project_id)
             VALUES (%s, 0, %s, %s, %s) RETURNING id
         """, (name, _max_sort_order(db, 'overhead_projects'), uid, int(pid))).fetchone()['id']
@@ -40596,6 +40944,12 @@ def _pm_crew_bucket_create(db, pid, name, uid):
         # The same name (or a bucket for this project) committed in between.
         raise ValueError('An overhead project with that name already exists. '
                          'Choose another name, or use the existing one.')
+    # The bucket is an ordinary overhead project record (3.94.0): audited like
+    # one. Detail = ids only.
+    log_audit(db, 'OVERHEAD_PROJECT_ADD', 'overhead_project', oh_id,
+              after=_snapshot_row(db, 'overhead_projects', oh_id),
+              detail=f'crew bucket #{oh_id}')
+    return oh_id
 
 
 def _pm_crew_bucket_link(db, pid, oh_id, uid):
@@ -40618,12 +40972,18 @@ def _pm_crew_bucket_link(db, pid, oh_id, uid):
                    (int(pid), oh_id))
     except DBIntegrityError:
         raise ValueError('This project already has a crew bucket.')
+    log_audit(db, 'OVERHEAD_PROJECT_EDIT', 'overhead_project', oh_id,
+              before={'pm_project_id': None}, after={'pm_project_id': int(pid)},
+              detail=f'linked as crew bucket #{oh_id}')
 
 
 def _pm_crew_unlink(db, pid):
     # The bucket and every shift stay: they are technicians' work history.
-    db.execute('UPDATE overhead_projects SET pm_project_id = NULL WHERE pm_project_id = %s',
-               (int(pid),))
+    for r in db.execute('UPDATE overhead_projects SET pm_project_id = NULL '
+                        'WHERE pm_project_id = %s RETURNING id', (int(pid),)).fetchall():
+        log_audit(db, 'OVERHEAD_PROJECT_EDIT', 'overhead_project', r['id'],
+                  before={'pm_project_id': int(pid)}, after={'pm_project_id': None},
+                  detail=f'crew bucket #{r["id"]} unlinked (shifts kept)')
 
 
 def _pm_crew_lines(db, pid, with_dollars):
@@ -40777,7 +41137,7 @@ def _pm_crew_group(db, bucket_id, work_date, task_id, name, uid):
         (bucket_id, work_date, task_id)).fetchone()
     if g:
         return g['id']
-    return db.execute("""
+    gid = db.execute("""
         INSERT INTO overhead_labor_groups
             (work_date, project_id, name, contact_name, contact_email, contact_phone,
              project_notes, sort_order, created_by, pm_task_id)
@@ -40785,18 +41145,29 @@ def _pm_crew_group(db, bucket_id, work_date, task_id, name, uid):
     """, (work_date, bucket_id, name,
           _max_sort_order(db, 'overhead_labor_groups', 'work_date=%s', (work_date,)),
           uid, task_id)).fetchone()['id']
+    log_audit(db, 'OVERHEAD_GROUP_ADD', 'overhead_labor_group', gid,
+              after=_snapshot_row(db, 'overhead_labor_groups', gid),
+              detail=f'{_audit_norm(work_date)} · crew bucket #{bucket_id}')
+    return gid
 
 
 def _pm_crew_drop_empty_group(db, gid):
     # A group the project side emptied goes too — unless someone typed notes
     # or a contact into it (the scheduler's, not ours to throw away).
-    db.execute("""
+    before = _snapshot_row(db, 'overhead_labor_groups', gid)
+    gone = db.execute("""
         DELETE FROM overhead_labor_groups g
          WHERE g.id = %s
            AND NOT EXISTS (SELECT 1 FROM overhead_labor_requests r WHERE r.group_id = g.id)
            AND COALESCE(g.project_notes, '') = '' AND COALESCE(g.contact_name, '') = ''
            AND COALESCE(g.contact_email, '') = '' AND COALESCE(g.contact_phone, '') = ''
-    """, (gid,))
+        RETURNING g.id
+    """, (gid,)).fetchone()
+    if gone and before:
+        log_audit(db, 'OVERHEAD_GROUP_DELETE', 'overhead_labor_group', gid,
+                  before=dict(before, requests=[]),
+                  detail=f"{_audit_norm(before.get('work_date'))} · empty crew group "
+                         f"of bucket #{before.get('project_id')}")
 
 
 def _pm_crew_add(db, pid, fields, uid):
@@ -40809,7 +41180,7 @@ def _pm_crew_add(db, pid, fields, uid):
     f = _pm_crew_fields(db, fields, partial=False)
     task_id, gname = _pm_crew_task(fields)
     gid = _pm_crew_group(db, bucket['id'], f['work_date'], task_id, gname, uid)
-    return db.execute("""
+    rid = db.execute("""
         INSERT INTO overhead_labor_requests
             (group_id, work_date, position_id, in_time, out_time, break_start, break_end,
              break2_start, break2_end, requested_name, notes, sort_order, created_by)
@@ -40819,6 +41190,13 @@ def _pm_crew_add(db, pid, fields, uid):
           f['requested_name'], f['notes'],
           _max_sort_order(db, 'overhead_labor_requests', 'group_id=%s', (gid,)),
           uid)).fetchone()['id']
+    # A main-app labor line: audited exactly like the scheduler side's add.
+    # Detail = ids + labor columns only (never project / task text).
+    snap = _snapshot_row(db, 'overhead_labor_requests', rid)
+    log_audit(db, 'OVERHEAD_REQUEST_ADD', 'overhead_labor_request', rid, after=snap,
+              detail=f"crew bucket #{bucket['id']} · group={gid} · "
+                     + _labor_audit_detail(db, snap, verb='added'))
+    return rid
 
 
 def _pm_crew_row(db, pid, line_id):
@@ -40853,6 +41231,7 @@ def _pm_crew_update(db, pid, line_id, fields, uid):
     else:
         task_id, gname = r['pm_task_id'], (r['group_name'] if r['pm_task_id'] else 'General')
     old_gid = r['group_id']
+    before = _snapshot_row(db, 'overhead_labor_requests', r['id'])
     if new_wd != cur_wd or task_id != r['pm_task_id']:
         f['group_id'] = _pm_crew_group(db, r['bucket_id'], new_wd, task_id, gname, uid)
         f['work_date'] = new_wd
@@ -40860,6 +41239,8 @@ def _pm_crew_update(db, pid, line_id, fields, uid):
         cols = sorted(f)
         db.execute('UPDATE overhead_labor_requests SET ' + ', '.join(f'{c} = %s' for c in cols) +
                    ' WHERE id = %s', tuple(f[c] for c in cols) + (r['id'],))
+    _audit_labor_save(db, 'OVERHEAD_REQUEST_EDIT', 'overhead_labor_requests',
+                      'overhead_labor_request', r['id'], before, keys=sorted(f))
     if f.get('group_id', old_gid) != old_gid:
         _pm_crew_drop_empty_group(db, old_gid)
     return 'ok'
@@ -40871,7 +41252,12 @@ def _pm_crew_delete(db, pid, line_id, uid):
         return 'missing'
     if _pm_crew_is_scheduled(r):
         return 'scheduled'
+    before = _snapshot_row(db, 'overhead_labor_requests', r['id'])
     db.execute('DELETE FROM overhead_labor_requests WHERE id = %s', (r['id'],))
+    if before:
+        log_audit(db, 'OVERHEAD_REQUEST_DELETE', 'overhead_labor_request', r['id'],
+                  before=before, detail=f"crew bucket #{r['bucket_id']} · "
+                                        + _labor_audit_detail(db, before, verb='deleted'))
     _pm_crew_drop_empty_group(db, r['group_id'])
     return 'ok'
 
