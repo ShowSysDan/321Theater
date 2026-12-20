@@ -15,8 +15,8 @@
 
 {# "Tools ▾" action menu (3.35.0) — the SAME markup as app.js ToolsMenu.html();
    its items are built in JS when it opens (ToolsMenu.register(provider, …)). #}
-{% macro tools_menu(provider, title='Tools', perf_times=none) -%}
-<div class="tools-menu" data-tools="{{ provider }}"{% if perf_times is not none %} data-perf-times='{{ perf_times | tojson }}'{% endif %}><button type="button" class="btn btn-sm btn-ghost tools-menu-btn" aria-haspopup="menu" aria-expanded="false" title="{{ title }}"><span class="tools-menu-label">Tools</span><span class="tools-menu-busy" hidden></span><span class="tools-menu-caret" aria-hidden="true">▾</span></button><div class="tools-menu-panel" role="menu" aria-label="{{ title }}" hidden></div></div>
+{% macro tools_menu(provider, title='Tools', perf_times=none, label='Tools') -%}
+<div class="tools-menu" data-tools="{{ provider }}"{% if perf_times is not none %} data-perf-times='{{ perf_times | tojson }}'{% endif %}><button type="button" class="btn btn-sm btn-ghost tools-menu-btn" aria-haspopup="menu" aria-expanded="false" title="{{ title }}"><span class="tools-menu-label">{{ label }}</span><span class="tools-menu-busy" hidden></span><span class="tools-menu-caret" aria-hidden="true">▾</span></button><div class="tools-menu-panel" role="menu" aria-label="{{ title }}" hidden></div></div>
 {%- endmacro %}
 
 {% macro contact_select(key, label, dept) %}
@@ -430,23 +430,23 @@
 
 {# ─── Tab Nav ──────────────────────────────────────────────────────────────── #}
 <div class="tab-nav">
-  <button class="tab-btn {% if tab == 'advance' %}active{% endif %}" onclick="switchTab('advance')">Advance Sheet</button>
-  <button class="tab-btn {% if tab == 'schedule' %}active{% endif %}" onclick="switchTab('schedule')">Production Schedule</button>
-  <button class="tab-btn {% if tab == 'staffing' %}active{% endif %}" onclick="switchTab('staffing')">Labor Requests</button>
+  <button class="tab-btn {% if tab == 'advance' %}active{% endif %}" onclick="switchTab('advance')" title="Advance Sheet">Advance</button>
+  <button class="tab-btn {% if tab == 'schedule' %}active{% endif %}" onclick="switchTab('schedule')" title="Production Schedule">Schedule</button>
+  <button class="tab-btn {% if tab == 'staffing' %}active{% endif %}" onclick="switchTab('staffing')" title="Labor Requests">Labor</button>
   {% if security_signin_enabled %}
-  <button class="tab-btn {% if tab == 'security' %}active{% endif %}" onclick="switchTab('security')">Sign-In Sheet</button>
+  <button class="tab-btn {% if tab == 'security' %}active{% endif %}" onclick="switchTab('security')" title="Sign-In Sheet">Sign-In</button>
   {% endif %}
   <button class="tab-btn {% if tab == 'assets' %}active{% endif %}" onclick="switchTab('assets')">Assets</button>
-  <button class="tab-btn {% if tab == 'postnotes' %}active{% endif %}" onclick="switchTab('postnotes')">Post Show</button>
+  <button class="tab-btn {% if tab == 'postnotes' %}active{% endif %}" onclick="switchTab('postnotes')" title="Post-Show Notes and Labor">Post Show</button>
   {% if estimates_enabled %}
-  <button class="tab-btn {% if tab == 'estimate' %}active{% endif %}" onclick="switchTab('estimate')">Budget &amp; Estimate</button>
+  <button class="tab-btn {% if tab == 'estimate' %}active{% endif %}" onclick="switchTab('estimate')" title="Budget &amp; Estimate">Budget</button>
   {% endif %}
   <button class="tab-btn {% if tab == 'comments' %}active{% endif %}" onclick="switchTab('comments')">
     Comments
     <span id="comments-count-badge" class="tab-badge" hidden></span>
   </button>
-  <button class="tab-btn {% if tab == 'export' %}active{% endif %}" onclick="switchTab('export')">
-    Export &amp; Files
+  <button class="tab-btn {% if tab == 'export' %}active{% endif %}" onclick="switchTab('export')" title="Export &amp; Files">
+    Files
     {% if show.advance_version > 0 or show.schedule_version > 0 %}
     <span class="tab-badge">v{{ [show.advance_version, show.schedule_version]|max }}</span>
     {% endif %}
@@ -959,7 +959,9 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
           {% endif %}
         </div>
         {% else %}
+        {% if session.get('user_role') == 'admin' or session.get('is_content_admin') %}
         <p class="text-dim" style="font-size:12px;grid-column:1/-1">No fields configured. Add fields in Settings → Form Fields → Schedule Template.</p>
+        {% endif %}
         {% endfor %}
 
         {# ── First Call / Final Out (read-only, from Advance Sheet) ─────────── #}
@@ -995,14 +997,12 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
   {# ── Schedule tools (3.30.0; one Tools menu since 3.35.0) ─────────────
      Import from another show… / Save day as template… (admin + content
      admin) / History — items built by app.js ToolsMenu 'sched-tab'. #}
-  {% if show_tools_ok %}
-  <div class="sched-toolbar">
-    <span class="sched-toolbar-tip text-dim" title="Prints on the schedule with the next date, e.g. 3/2 00:30">After midnight on the same show day? Type <code>1+00:30</code></span>
-    {{ tools_menu('sched-tab', 'Schedule tools') }}
-  </div>
-  {% endif %}
-
-  {# ── Day Tabs (grouped by calendar date) ─────────────────────────────── #}
+  {# ── Day tabs + the tab-level "Schedule ▾" menu on one row (UI sweep):
+     the menu sits at the right end of the day tabs; on a single-day show
+     (no tab strip) it stays right-aligned above the day block. app.js
+     _syncDayTabs rebuilds only the .sched-day-tabs buttons, so the menu
+     survives, and toggles .has-day-tabs on the row. #}
+  <div class="sched-tabs-row{% if schedule_days | length > 1 %} has-day-tabs{% endif %}">
   {% if schedule_days | length > 1 %}
   <div class="sched-day-tabs" style="display:flex;gap:6px;padding:0 0 0 0;margin-bottom:0">
     {% for d in schedule_days %}
@@ -1017,6 +1017,10 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
     {% endfor %}
   </div>
   {% endif %}
+  {# Import from another show… / Save day as template… (admin + content
+     admin) / History — items built by app.js ToolsMenu 'sched-tab'. #}
+  {% if show_tools_ok %}{{ tools_menu('sched-tab', 'Schedule tools', label='Schedule') }}{% endif %}
+  </div>
 
   {# ── Per-day Timeline sections (one timeline per calendar date) ──────── #}
   {% for d in schedule_days %}
@@ -1095,8 +1099,8 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
             {% else %}
             <tr class="schedule-row" data-row-id="{{ row.id }}">
               {% if not restricted %}<td class="drag-col"><span class="row-drag-handle" title="Drag to reorder">⠿</span></td>{% endif %}
-              <td><input type="text" class="sched-cell" maxlength="40" placeholder="15:00" value="{{ row.start_time }}" {% if restricted %}readonly{% endif %}></td>
-              <td><input type="text" class="sched-cell" maxlength="40" placeholder="16:00" value="{{ row.end_time }}" {% if restricted %}readonly{% endif %}></td>
+              <td><input type="text" class="sched-cell" maxlength="40" placeholder="15:00" title="After midnight? Type 1+00:30" value="{{ row.start_time }}" {% if restricted %}readonly{% endif %}></td>
+              <td><input type="text" class="sched-cell" maxlength="40" placeholder="16:00" title="After midnight? Type 1+00:30" value="{{ row.end_time }}" {% if restricted %}readonly{% endif %}></td>
               <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Description" value="{{ row.description }}" {% if restricted %}readonly{% endif %}></td>
               <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Notes" value="{{ row.notes }}" {% if restricted %}readonly{% endif %}></td>
               {% if not restricted %}<td><button type="button" class="row-del-btn" onclick="removeRow(this)" title="Remove">×</button></td>{% endif %}
@@ -1149,8 +1153,8 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
             {% else %}
             <tr class="schedule-row" data-row-id="{{ row.id }}">
               {% if not restricted %}<td class="drag-col"><span class="row-drag-handle" title="Drag to reorder">⠿</span></td>{% endif %}
-              <td><input type="text" class="sched-cell" maxlength="40" placeholder="15:00" value="{{ row.start_time }}" {% if restricted %}readonly{% endif %}></td>
-              <td><input type="text" class="sched-cell" maxlength="40" placeholder="16:00" value="{{ row.end_time }}" {% if restricted %}readonly{% endif %}></td>
+              <td><input type="text" class="sched-cell" maxlength="40" placeholder="15:00" title="After midnight? Type 1+00:30" value="{{ row.start_time }}" {% if restricted %}readonly{% endif %}></td>
+              <td><input type="text" class="sched-cell" maxlength="40" placeholder="16:00" title="After midnight? Type 1+00:30" value="{{ row.end_time }}" {% if restricted %}readonly{% endif %}></td>
               <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Description" value="{{ row.description }}" {% if restricted %}readonly{% endif %}></td>
               <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Notes" value="{{ row.notes }}" {% if restricted %}readonly{% endif %}></td>
               {% if not restricted %}<td><button type="button" class="row-del-btn" onclick="removeRow(this)">×</button></td>{% endif %}
@@ -1173,6 +1177,10 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
   <div class="form-section">
     <div class="form-section-header"><span class="section-icon">◈</span> SHOW CONTACTS</div>
     <div class="form-section-body">
+      {# The Settings hint is for those who can act on it (the Form Fields
+         menu rule); everyone else just doesn't see an empty sub-section. #}
+      {% set _form_admin = session.get('user_role') == 'admin' or session.get('is_content_admin') %}
+      {% if _smf_contacts or _form_admin %}
       <h3 class="sub-section-label">ARTIST / TOUR CONTACTS</h3>
       <div class="form-row cols-2">
         {% for f in _smf_contacts %}
@@ -1190,9 +1198,10 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
           {% endif %}
         </div>
         {% else %}
-        <p class="text-dim" style="font-size:12px;grid-column:1/-1;padding:4px 0">No artist/tour contact fields yet. Add them in Settings &rarr; Form Fields &rarr; Schedule Template with "Render in the Show Contacts section" checked.</p>
+        <p class="text-dim" style="font-size:12px;grid-column:1/-1;padding:4px 0">No artist / tour contact fields. Add them in Settings &rarr; Form Fields &rarr; Schedule Template ("Show Contacts section").</p>
         {% endfor %}
       </div>
+      {% endif %}
 
       <h3 class="sub-section-label mt-md"><span style="text-transform:none">dpc</span> CONTACTS</h3>
       <div class="form-row cols-2">
@@ -1238,12 +1247,15 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
       <span class="section-icon">◈</span> LABOR REQUESTS
       {% if not restricted %}
       <div class="action-btns ml-auto">
+        {# Quick Fill folds away until wanted (UI sweep): this button, or ticking a row, opens it. #}
+        <button type="button" class="btn btn-sm btn-ghost" id="labor-qf-toggle" aria-controls="labor-quickfill" aria-expanded="false"
+                onclick="toggleLaborQuickFill()" title="Fill In / Lunch / Out times on several lines at once">Quick fill times</button>
         <button type="button" class="btn btn-sm btn-primary" onclick="addLaborDay()">+ Add Day</button>
       </div>
       {% endif %}
     </div>
     {% if not restricted %}
-    <div class="labor-quickfill" id="labor-quickfill">
+    <div class="labor-quickfill" id="labor-quickfill" hidden>
       <span class="labor-qf-label">Quick Fill</span>
       <label class="labor-qf-field"><span>In</span>
         <input type="text" id="qf-in" class="field-input field-input-sm" placeholder="HH:MM" maxlength="5">
@@ -1263,8 +1275,8 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
       <label class="labor-qf-field"><span>Out</span>
         <input type="text" id="qf-out" class="field-input field-input-sm" placeholder="HH:MM" maxlength="5">
       </label>
-      <button type="button" class="btn btn-sm btn-ghost" onclick="applyQuickFill(false)">Apply to Selected</button>
-      <button type="button" class="btn btn-sm btn-primary" onclick="applyQuickFill(true)">Apply to All</button>
+      <button type="button" class="btn btn-sm btn-ghost" id="labor-qf-sel" onclick="applyQuickFill(false)">Apply to Selected</button>
+      <button type="button" class="btn btn-sm btn-ghost" id="labor-qf-all" onclick="applyQuickFill(true)">Apply to All</button>
     </div>
     {% endif %}
     <div class="show-labor-notes-wrap">
@@ -1355,8 +1367,9 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
         <span class="section-icon">◈</span> ESTIMATED LABOR COST
         <div class="ml-auto" style="display:flex;gap:6px;align-items:center">
           <a href="{{ url_for('show_labor_estimate', show_id=show.id) }}" target="_blank"
-             class="btn btn-sm btn-primary" title="Download the labor estimate as a PDF">Labor Estimate PDF</a>
-          <button class="btn btn-sm btn-ghost" onclick="loadLaborCost()">Refresh</button>
+             class="btn btn-sm btn-ghost" title="Download the labor estimate PDF">Estimate PDF</a>
+          {# Kept (UI sweep): row edits / adds / deletes don't all reload this table. #}
+          <button type="button" class="btn btn-sm btn-ghost" onclick="loadLaborCost()" title="Refresh the cost table" aria-label="Refresh the cost table">↻</button>
         </div>
       </div>
       <div class="form-section-body no-pad">
@@ -1728,39 +1741,22 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
 {# ════════════════════════════════════════════════════════════════════════════ #}
 <div id="tab-security" class="tab-pane {% if tab == 'security' %}active{% endif %}">
 
-  <div class="form-section" style="margin-bottom:16px">
+  {# One card (UI sweep): Export PDF, the PM the sheet prints (read-only,
+     from GET …/security/names) and, for editors, the paste / CSV import. #}
+  <div class="form-section" id="sec-pm-section" style="margin-bottom:16px">
     <div class="form-section-header">
-      <span class="section-icon">◈</span> SECURITY SIGN-IN SHEET
+      <span class="section-icon">◈</span> SIGN-IN SHEET
       <div class="action-btns ml-auto">
-        <a href="{{ url_for('security_signin_pdf', show_id=show.id) }}" class="btn btn-sm btn-primary"
-           target="_blank" id="sec-export-btn">Export PDF</a>
+        <a href="{{ url_for('security_signin_pdf', show_id=show.id) }}" class="btn btn-sm btn-ghost"
+           target="_blank" id="sec-export-btn" title="The sign-in sheet PDF (saved names only)">Export PDF</a>
       </div>
     </div>
     <div class="form-section-body">
-      <p class="text-dim" style="font-size:12px;margin:0">
-        The security desk's sign-in sheet: each name with Signature / Time In columns (one
-        <strong>initials column per day</strong> on multi-day shows) and the <strong>PM on duty</strong>.
-      </p>
-    </div>
-  </div>
-
-  {# Read-only (3.35.0): the PM contact the sheet prints, from GET …/security/names. #}
-  <div class="form-section" id="sec-pm-section" style="margin-bottom:16px">
-    <div class="form-section-header"><span class="section-icon">◈</span> PRODUCTION CONTACT FOR SECURITY</div>
-    <div class="form-section-body">
-      <p class="text-dim" style="font-size:12px;margin:0">
-        The show's <strong>Production Manager</strong>, or a day's <strong>Day PM</strong> (set on the Schedule or Labor tab).
-      </p>
+      <div class="field-label" style="margin-bottom:4px">PM on duty (from Production Manager / Day PM)</div>
       <div id="sec-pm-rows" class="sec-pm-rows"><span class="text-dim">Loading…</span></div>
-    </div>
-  </div>
-
-  {% if can_edit_advance %}
-  <div class="form-section" style="margin-bottom:16px">
-    <div class="form-section-header"><span class="section-icon">◈</span> BULK ADD NAMES</div>
-    <div class="form-section-body">
-      <p class="text-dim" style="font-size:12px;margin:0 0 10px">
-        Paste names, one per line or comma-separated. They're <strong>added</strong> to the list below; click Save to keep them.
+      {% if can_edit_advance %}
+      <p class="text-dim" style="font-size:12px;margin:16px 0 8px">
+        Paste names (one per line or comma-separated) and add them to the list below, then Save. CSV: a <code>Name</code> column, or <code>First</code> + <code>Last</code>.
       </p>
       <textarea id="sec-bulk-paste" class="field-input" rows="5"
                 placeholder="Jane Doe&#10;John Smith&#10;…&#10;&#10;or:  Jane Doe, John Smith, Alex Roe"
@@ -1772,12 +1768,9 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
                style="display:none" onchange="secCsvImport(this)">
         <span id="sec-bulk-msg" class="text-dim" style="font-size:12px"></span>
       </div>
-      <p class="text-dim" style="font-size:11px;margin:8px 0 0">
-        CSV files need a <code>Name</code> column, or <code>First</code> and <code>Last</code> columns.
-      </p>
+      {% endif %}
     </div>
   </div>
-  {% endif %}
 
   <div class="form-section">
     <div class="form-section-header">
@@ -2028,7 +2021,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
     <span id="assets-approval-badge" class="asset-approval-badge" style="display:none"></span>
     <div class="ml-auto" style="display:flex;gap:6px;align-items:center">
       <span id="assets-total-cost" style="font-size:12px;color:var(--text-dim);margin-right:8px"></span>
-      <a href="/shows/{{ show.id }}/assets/invoice.pdf" target="_blank" class="btn btn-sm btn-ghost" title="Download the asset &amp; rental estimate PDF">Asset Estimate PDF</a>
+      <a href="/shows/{{ show.id }}/assets/invoice.pdf" target="_blank" class="btn btn-sm btn-ghost" title="Download the asset &amp; rental estimate PDF">Estimate PDF</a>
       {% if can_edit_advance %}
       <button class="btn btn-sm btn-primary" onclick="openAssetSearch()">+ Add Asset</button>
       <button class="btn btn-sm btn-ghost" onclick="openExternalRentalModal()">+ External Rental</button>
@@ -3962,32 +3955,32 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
       <span class="section-icon">◈</span> ACTUAL LABOR (BILLING)
       {% if not restricted %}
       <div class="action-btns ml-auto" style="display:flex;gap:6px">
+        {# Kept for settleNow()'s busy state but never shown: while unsettled the
+           banner's Settle Now is the one button (UI sweep). #}
         <button type="button" class="btn btn-sm btn-primary" id="ps-settle-btn" onclick="settleNow(this)"
-                {% if post_show_settlement %}style="display:none"{% endif %}
+                style="display:none"
                 title="Pull the final labor schedule — who worked each position and their times — in as the starting point for billing.">Settle Now</button>
         <button type="button" class="btn btn-sm btn-ghost" id="ps-pull-btn" onclick="pullScheduledLabor()"
                 {% if not post_show_settlement %}style="display:none"{% endif %}
                 title="Pull in any newly-scheduled labor lines (with their times). Your edits are kept.">Re-sync from Schedule</button>
         <button type="button" class="btn btn-sm btn-ghost" onclick="openAddHoursForm()"
                 title="Bill extra hours (e.g. prep work) with a justification. Straight time only; never counts toward overtime.">+ Add Hours</button>
-        <button type="button" class="btn btn-sm btn-primary" onclick="addPostShowLaborRow()">+ Add Line</button>
+        <button type="button" class="btn btn-sm btn-ghost" onclick="addPostShowLaborRow()">+ Add Line</button>
       </div>
       {% endif %}
     </div>
     <div class="form-section-body no-pad">
       <div id="ps-settle-banner" class="ps-settle-banner"{% if post_show_settlement %} style="display:none"{% endif %}>
         <div>
-          <strong>Labor hasn't been settled yet.</strong>
-          After the show, press <strong>Settle Now</strong> to pull in the final labor schedule for billing.
-          Until then, the Final Invoice bills no labor (crew or external / IATSE labor).
+          <strong>Labor not settled.</strong> After the show, press Settle Now to pull in the final schedule. Until then the Final Invoice bills no labor.
         </div>
         {% if not restricted %}
         <button type="button" class="btn btn-sm btn-primary" onclick="settleNow(this)">Settle Now</button>
         {% endif %}
       </div>
       <p id="ps-settled-info" class="text-dim" style="padding:10px 14px 0;font-size:11px;margin:0{% if not post_show_settlement %};display:none{% endif %}">✓ Settled</p>
-      <p class="text-dim" style="padding:10px 14px 0;font-size:11px;margin:0">
-        Edit lines to match what actually happened; this is what the client is billed, and the schedule isn't changed. <strong>Worked by</strong> is for tracking only. <strong>+ Add Hours</strong> bills off-schedule work at straight time.
+      <p id="ps-settled-help" class="text-dim" style="padding:10px 14px 0;font-size:11px;margin:0{% if not post_show_settlement %};display:none{% endif %}">
+        Edit lines to match what was worked; this is what the client is billed. Editing never changes the schedule. <strong>Worked by</strong> is tracking only; <strong>+ Add Hours</strong> bills straight time.
       </p>
       {% if not restricted %}
       <div id="ps-addhours-form" style="display:none;margin:10px 14px 0;padding:10px 12px;border:1px dashed var(--border);border-radius:6px">
@@ -4037,7 +4030,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
       </div>
       <p class="text-dim" id="ps-labor-empty" style="padding:16px;text-align:center;display:none">
         {% if restricted %}No actual labor recorded.{% else %}
-        <span class="ps-empty-unsettled"{% if post_show_settlement %} style="display:none"{% endif %}>No labor lines yet. Press <strong>Settle Now</strong> after the show, or use <strong>+ Add Line</strong> / <strong>+ Add Hours</strong>.</span>
+        <span class="ps-empty-unsettled"{% if post_show_settlement %} style="display:none"{% endif %}>No labor lines yet.</span>
         <span class="ps-empty-settled"{% if not post_show_settlement %} style="display:none"{% endif %}>No labor lines. Use <strong>+ Add Line</strong> for extra crew, or <strong>Re-sync from Schedule</strong> to pull in newly scheduled lines.</span>
         {% endif %}
       </p>
@@ -4150,8 +4143,8 @@ window._psSettlement = {{ post_show_settlement | tojson }};
         </div>
         <h3 class="export-card-title">Production Schedule PDF</h3>
       </div>
-      <p class="export-card-desc">Day-of schedule with timeline, contacts, and venue info.
-        <strong>View draft</strong> has no version number; <strong>Issue</strong> makes the one everyone sees{% if schedule_auto_issue_days %} (also automatic {{ schedule_auto_issue_days }} days before the show){% endif %}.</p>
+      <p class="export-card-desc">Day-by-day timeline, contacts and venue info.
+        <strong>View draft</strong> = unnumbered preview; <strong>Issue</strong> = the version everyone sees{% if schedule_auto_issue_days %} (automatic {{ schedule_auto_issue_days }} days out){% endif %}.</p>
       <div class="export-card-foot">
         {# 3.81.0: opening the schedule no longer versions it — only Issue (and
            the auto-issue job / an e-mail) does. #}
@@ -4208,8 +4201,8 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       <p class="export-card-desc">Final billing invoice: internal &amp; external assets, actual labor, and costs.</p>
       {% if not post_show_settlement %}
       <p class="ps-unsettled-hint" style="font-size:11px;color:#f59e0b;margin:0 0 10px">
-        ⚠ Labor isn't settled yet, so this invoice bills no labor (crew or external / IATSE labor). Press
-        <a href="#" onclick="switchTab('postnotes');return false;" style="color:inherit;text-decoration:underline">Settle Now on the Post-Show tab</a>.
+        ⚠ Labor not settled. This invoice bills no labor until
+        <a href="#" onclick="switchTab('postnotes');return false;" style="color:inherit;text-decoration:underline">Settle Now on the Post Show tab</a>.
       </p>
       {% endif %}
       <div class="export-card-foot">
@@ -4227,7 +4220,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
         </div>
         <h3 class="export-card-title">Partial Invoice PDF</h3>
       </div>
-      <p class="export-card-desc">Bill only part of the run. Labor bills by work date; gear is prorated by the days of its rental inside the range. Back-to-back ranges add up to the full invoice.</p>
+      <p class="export-card-desc">Bill part of the run: labor by work date, gear prorated by rental days. Back-to-back ranges add up to the full invoice.</p>
       <div class="pi-grid">
         <label class="pi-field"><span>From</span>
           <input type="date" id="pi-from" class="field-input field-input-sm" value="{{ invoice_window[0] }}"></label>
@@ -4246,7 +4239,8 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       </div>
       {% if not post_show_settlement %}
       <p class="ps-unsettled-hint" style="font-size:11px;color:#f59e0b;margin:0 0 10px">
-        ⚠ Labor isn't settled yet, so a Partial Invoice bills no labor (crew or external / IATSE labor). Settle Now on the Post-Show tab first (you can settle early and Re-sync later as the run goes on).
+        ⚠ Labor not settled. This invoice bills no labor until
+        <a href="#" onclick="switchTab('postnotes');return false;" style="color:inherit;text-decoration:underline">Settle Now on the Post Show tab</a>.
       </p>
       {% endif %}
       <p id="pi-error" class="pi-error" style="display:none"></p>
@@ -4305,7 +4299,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
         </div>
         <h3 class="export-card-title">Security Sign-In Sheet</h3>
       </div>
-      <p class="export-card-desc">Security desk sign-in sheet with the PM on duty. Names are on the <strong>Sign-In Sheet</strong> tab.</p>
+      <p class="export-card-desc">Sign-in sheet with the PM on duty. Names: <strong>Sign-In</strong> tab.</p>
       <div class="export-card-foot">
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
           <a href="{{ url_for('security_signin_pdf', show_id=show.id) }}" class="btn btn-primary btn-sm" target="_blank">Export PDF</a>
@@ -4326,7 +4320,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       <p class="export-card-desc">Labor &amp; asset quote for the client, before anything is scheduled.</p>
       <div class="export-card-foot">
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
-          <a href="{{ url_for('show_pre_show_estimate', show_id=show.id) }}" class="btn btn-primary btn-sm" target="_blank">Generate Pre-Show Estimate</a>
+          <a href="{{ url_for('show_pre_show_estimate', show_id=show.id) }}" class="btn btn-primary btn-sm" target="_blank">Export PDF</a>
         </div>
       </div>
     </div>
@@ -4470,6 +4464,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
   border-bottom: 1px solid var(--border);
 }
 /* ── Labor quick-fill toolbar ────────────────────── */
+.labor-quickfill[hidden] { display: none; }
 .labor-quickfill {
   display: flex; align-items: center; flex-wrap: wrap; gap: 8px;
   padding: 8px 12px; border-bottom: 1px solid var(--border);
@@ -4636,11 +4631,6 @@ window._psSettlement = {{ post_show_settlement | tojson }};
 .labor-day-notes { flex: 1; min-width: 120px; font-size: 12px; }
 /* Overtime (1.5×) line items in the labor cost / post-show tables */
 .labor-ot-row td, tr.ps-ot-row td { color: var(--warning, #e8a13c); }
-.labor-day-footer {
-  padding: 8px 12px;
-  border-top: 1px solid var(--border);
-  background: var(--bg-surface);
-}
 .labor-day-table { width: 100%; }
 .labor-day[data-work-date=""] .labor-day-label { color: var(--text-muted); }
 
@@ -5450,8 +5440,8 @@ window._psSettlement = {{ post_show_settlement | tojson }};
              placeholder="Day notes — shown on the scheduler &amp; Labor Overview"
              title="Notes for this show on this day only"
              onchange="onLaborDayNotesChange(this)">
-      ${(RESTRICTED || !window.CAN_USE_SHOW_TOOLS) ? '' : `
-        <div class="labor-day-actions">${ToolsMenu.html('labor-day', {title: 'Day tools'})}</div>
+      ${RESTRICTED ? '' : `
+        <div class="labor-day-actions"><button type="button" class="btn btn-sm btn-ghost" onclick="addLaborRow(this)">+ Add Line</button>${window.CAN_USE_SHOW_TOOLS ? ToolsMenu.html('labor-day', {title: 'Day tools'}) : ''}</div>
       `}
     `;
     block.appendChild(header);
@@ -5469,7 +5459,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
           <col style="width:108px">
           <col style="width:80px">
           <col style="width:170px">
-          <col style="width:50px">
+          <col style="width:64px">
           <col>
           ${RESTRICTED ? '' : '<col style="width:36px">'}
         </colgroup>
@@ -5482,7 +5472,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
             <th style="white-space:nowrap" title="Lunch 2 — start (S) over end (E)">LUNCH 2</th>
             <th>OUT</th>
             <th style="white-space:nowrap">REQUESTED TECH</th>
-            <th style="text-align:center" title="Scheduled by the labor scheduler">SCHED</th>
+            <th style="text-align:center;white-space:nowrap" title="Scheduled by the labor scheduler">SCHED ✓</th>
             <th style="white-space:nowrap">SCHEDULED TECH</th>
             ${RESTRICTED ? '' : '<th></th>'}
           </tr>
@@ -5496,11 +5486,6 @@ window._psSettlement = {{ post_show_settlement | tojson }};
     requests.forEach(lr => _renderLaborRow(tbody, lr));
 
     if (!RESTRICTED) {
-      const addBtnWrap = document.createElement('div');
-      addBtnWrap.className = 'labor-day-footer';
-      addBtnWrap.innerHTML = `<button type="button" class="btn btn-sm btn-ghost" onclick="addLaborRow(this)">+ Add Request</button>`;
-      block.appendChild(addBtnWrap);
-
       // Select-all inside this day
       const selAll = header.querySelector('.labor-day-select-all') || tableWrap.querySelector('.labor-day-select-all');
       if (selAll) {
@@ -6319,9 +6304,10 @@ window._psSettlement = {{ post_show_settlement | tojson }};
     const settled = !!window._psSettlement;
     const show = (id, on) => { const el = document.getElementById(id); if (el) el.style.display = on ? '' : 'none'; };
     show('ps-settle-banner', !settled);
-    show('ps-settle-btn', !settled);
+    show('ps-settle-btn', false);   // the banner's Settle Now is the one button
     show('ps-pull-btn', settled);
     show('ps-settled-info', settled);
+    show('ps-settled-help', settled);
     document.querySelectorAll('.ps-empty-unsettled').forEach(el => { el.style.display = settled ? 'none' : ''; });
     document.querySelectorAll('.ps-empty-settled').forEach(el => { el.style.display = settled ? '' : 'none'; });
     document.querySelectorAll('.ps-unsettled-hint').forEach(el => { el.style.display = settled ? 'none' : ''; });
@@ -7177,6 +7163,48 @@ window._psSettlement = {{ post_show_settlement | tojson }};
     if (fail) showSaveToast(`✗ ${fail} failed, ${ok} saved`, 'error');
     else showSaveToast(ok ? `✓ ${ok} row${ok === 1 ? '' : 's'} saved` : '✓ All saved');
   }
+
+  // Quick Fill disclosure (UI sweep): open/closed is remembered per browser
+  // (localStorage 'labor.qf.open'); ticking any row opens it while something
+  // is selected, and "Apply to Selected" is the primary action then.
+  let _laborQfOpen = (() => { try { return localStorage.getItem('labor.qf.open') === '1'; } catch (_) { return false; } })();
+  let _laborQfSelCount = 0;
+  function _laborQfSync() {
+    const bar = document.getElementById('labor-quickfill');
+    const btn = document.getElementById('labor-qf-toggle');
+    if (!bar || !btn) return;
+    const n = document.querySelectorAll('#labor-days-container .labor-row-check:checked').length;
+    if (n > 0 && _laborQfSelCount === 0) _laborQfOpen = true;          // a first tick opens it
+    if (n === 0 && _laborQfSelCount > 0) {                              // back to the remembered state
+      try { _laborQfOpen = localStorage.getItem('labor.qf.open') === '1'; } catch (_) {}
+    }
+    _laborQfSelCount = n;
+    bar.hidden = !_laborQfOpen;
+    btn.setAttribute('aria-expanded', _laborQfOpen ? 'true' : 'false');
+    btn.textContent = n > 0 ? `Quick fill ${n} selected` : 'Quick fill times';
+    const sel = document.getElementById('labor-qf-sel');
+    if (sel) { sel.classList.toggle('btn-primary', n > 0); sel.classList.toggle('btn-ghost', n === 0); }
+  }
+  function toggleLaborQuickFill() {
+    _laborQfOpen = !_laborQfOpen;
+    try { localStorage.setItem('labor.qf.open', _laborQfOpen ? '1' : '0'); } catch (_) {}
+    _laborQfSync();
+  }
+  (function _bindLaborQf() {
+    const box = document.getElementById('labor-days-container');
+    if (!box || !document.getElementById('labor-quickfill')) return;
+    // Select-all sets the rows' .checked without change events: recount after any change.
+    box.addEventListener('change', e => {
+      if (e.target && e.target.matches('.labor-row-check, .labor-day-select-all')) _laborQfSync();
+    });
+    // Rows redrawn (day added / deleted / reloaded) drop their ticks.
+    let pend = false;
+    if (window.MutationObserver) new MutationObserver(() => {
+      if (pend) return; pend = true;
+      requestAnimationFrame(() => { pend = false; _laborQfSync(); });
+    }).observe(box, {childList: true, subtree: true});
+    _laborQfSync();
+  })();
 
   function applyQuickFill(toAll) {
     const inVal  = document.getElementById('qf-in').value.trim();

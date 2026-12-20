@@ -15,9 +15,12 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Estimates &amp; Budgets{% if readonly_view %}<span class="rv-badge">VIEW ONLY</span>{% endif %}</h1>
-    <p class="page-sub">Rough show cost estimates — built from labor blocks, external rentals and catalog gear, before a show has dates or a venue. Going live locks the numbers as quoted. A show's production budget — typed in, or taken from its estimate — shows how the show is tracking against it.</p>
+    <p class="page-sub">Rough cost before a show has dates; locked when it goes live. Budgets track the show against a target.</p>
   </div>
   <div class="header-actions">
+    {% if session.get('user_role') == 'admin' and not session.get('is_document_viewer') %}
+    <a href="{{ url_for('estimate_templates_page') }}" class="btn btn-ghost btn-sm" title="Settings → Estimate Templates: the labor blocks estimates are built from">Templates</a>
+    {% endif %}
     {% if can_create %}
     <a href="{{ url_for('new_show', tentative=1, estimate=1) }}" class="btn btn-primary btn-sm">+ New estimate</a>
     {% endif %}
@@ -159,7 +162,10 @@
     .then(r => r.ok ? r.json() : Promise.reject())
     .then(d => {
       rows = d.estimates || []; limits = d.limits || limits;
-      document.getElementById('est-list-caption').textContent =
+      const cap = document.getElementById('est-list-caption');
+      cap.textContent = 'Progress = labor + in-house gear + external rentals so far vs the budget. ' +
+        `Large lists show labor for the newest ${limits.labor} only.`;
+      cap.title =
         'Progress = actual to date against the overall budget: labor (settled actuals once the labor is settled, ' +
         'else the scheduled crew estimate) + billed in-house gear + external rentals (piano lines apart); Other has no actual. ' +
         `Worked out for the ${limits.progress} most recently updated budgets, labor for the newest ${limits.labor} of them — ` +

@@ -407,7 +407,7 @@ function _initMobileTableScroll() {
       if (t.closest('.m-scroll') || t.closest('.modal-overlay')) return;
       const box = t.parentElement;
       if (!box) return;
-      const labor = t.matches('.lo-table, .sched-day-block table, #labor-days-container table, .labor-day-table, .oh-summary-table, .rpt-table');
+      const labor = t.matches('.lo-table, .sched-day-block table, #labor-days-container table, .labor-day-table, .oh-summary-table, .rpt-table, #schedule-form .schedule-table');
       const ov = getComputedStyle(box).overflowX;
       if (ov === 'auto' || ov === 'scroll') {                 // already a scroller:
         if (labor) t.classList.add('m-wide');                  // just stop the table squeezing
@@ -471,7 +471,7 @@ async function switchTab(name) {
       markAdvanceRead();
     } else {
       _pollHeartbeat();
-      if (name === 'comments') loadComments();
+      if (name === 'comments') loadComments(true);
       if (name === 'export')   { loadAttachments(); loadReadReceipts(); }
       if (name === 'assets' && typeof loadAssetsTab === 'function') loadAssetsTab();
       if (name === 'security' && typeof loadSecurityTab === 'function') loadSecurityTab();
@@ -2054,6 +2054,8 @@ function _buildDayPane(d, dayNum, totalDays) {
 
 function _syncDayTabs(form, days) {
   let container = form.querySelector('.sched-day-tabs');
+  const tabsRow = form.querySelector('.sched-tabs-row');
+  if (tabsRow) tabsRow.classList.toggle('has-day-tabs', days.length > 1);
   if (days.length <= 1) {
     if (container) container.style.display = 'none';
     // Single day: make the one server pane visible; hide any orphans so the
@@ -2073,7 +2075,8 @@ function _syncDayTabs(form, days) {
     container.className = 'sched-day-tabs';
     container.style.cssText = 'display:flex;gap:6px;padding:0 0 0 0;margin-bottom:0';
     const firstPane = form.querySelector('.sched-day-pane');
-    if (firstPane) firstPane.parentElement.insertBefore(container, firstPane);
+    if (tabsRow) tabsRow.insertBefore(container, tabsRow.firstChild);
+    else if (firstPane) firstPane.parentElement.insertBefore(container, firstPane);
   } else {
     container.style.display = 'flex';
   }
@@ -2287,8 +2290,8 @@ function _schedNewRow(r) {
   tr.className = 'schedule-row';
   tr.innerHTML = `
     <td class="drag-col"><span class="row-drag-handle" title="Drag to reorder">⠿</span></td>
-    <td><input type="text" class="sched-cell" maxlength="40" placeholder="15:00" value="${_esc(r.start_time || '')}"></td>
-    <td><input type="text" class="sched-cell" maxlength="40" placeholder="16:00" value="${_esc(r.end_time || '')}"></td>
+    <td><input type="text" class="sched-cell" maxlength="40" placeholder="15:00" title="After midnight? Type 1+00:30" value="${_esc(r.start_time || '')}"></td>
+    <td><input type="text" class="sched-cell" maxlength="40" placeholder="16:00" title="After midnight? Type 1+00:30" value="${_esc(r.end_time || '')}"></td>
     <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Description" value="${_esc(r.description || '')}"></td>
     <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Notes" value="${_esc(r.notes || '')}"></td>
     <td><button type="button" class="row-del-btn" onclick="removeRow(this)">×</button></td>`;
@@ -4397,8 +4400,8 @@ async function saveSyslogSettings(form) {
   const msg = form.querySelector('.syslog-save-msg');
   if (msg) {
     msg.textContent = d.success ? '✓ Saved' : ('Error: ' + (d.error||'Unknown'));
-    msg.className = 'field-msg ' + (d.success ? 'field-msg-success' : 'field-msg-error');
-    setTimeout(() => { msg.textContent=''; msg.className='field-msg'; }, 3000);
+    msg.className = 'syslog-save-msg field-msg ' + (d.success ? 'field-msg-success' : 'field-msg-error');
+    setTimeout(() => { msg.textContent=''; msg.className='syslog-save-msg field-msg'; }, 3000);
   }
   if (d.success) showSaveToast('✓ Syslog settings saved');
 }
@@ -5040,14 +5043,14 @@ function initComments() {
   });
 }
 
-async function loadComments() {
+async function loadComments(stickEnd) {
   if (!SHOW_ID) return;
   const list = document.getElementById('comments-list');
   if (!list) return;
   try {
     const resp = await fetch(`/shows/${SHOW_ID}/comments`);
     const comments = await resp.json();
-    renderComments(comments);
+    renderComments(comments, !!stickEnd);
     const badge = document.getElementById('comments-count-badge');
     if (badge) {
       badge.textContent = comments.length;
@@ -5056,7 +5059,7 @@ async function loadComments() {
   } catch(_) {}
 }
 
-function renderComments(comments) {
+function renderComments(comments, stickEnd) {
   const list = document.getElementById('comments-list');
   if (!list) return;
   const visible = comments.filter(c => !c.deleted_at);
@@ -5093,7 +5096,8 @@ function renderComments(comments) {
     if (isDeleted && isAdmin) {
       actions.push(`<button class="btn btn-ghost" style="font-size:.75em;padding:2px 6px" onclick="restoreComment(${c.id})">Restore</button>`);
     }
-    if (isAdmin) {
+    // History only where there is more than one version (edited or deleted).
+    if (isAdmin && (c.edited_at || isDeleted)) {
       actions.push(`<button class="btn btn-ghost" style="font-size:.75em;padding:2px 6px" onclick="showCommentVersions(${c.id})" title="Version history">History</button>`);
     }
     return `
@@ -5134,12 +5138,17 @@ function renderComments(comments) {
     }
   }
   if (focus) {
-    list.scrollTop = 0;
     focus.classList.add('comment-focus');
     focus.scrollIntoView({block: 'center'});
     setTimeout(() => focus.classList.remove('comment-focus'), 3000);
-  } else {
-    list.scrollTop = list.scrollHeight;
+  } else if (stickEnd && list.offsetParent) {
+    // The thread scrolls with the page (sticky composer): stick to the
+    // newest comment by bringing the card's end — list bottom + composer —
+    // into view — only on opening the tab / posting, so an edit / delete /
+    // restore of an older comment keeps the reader's place. Skipped while
+    // the tab is hidden.
+    const box = list.closest('.comments-container') || list;
+    box.scrollIntoView({block: 'end'});
   }
 }
 let _commentFocusPending = true;
@@ -5268,7 +5277,7 @@ async function submitComment() {
     if (d.success) {
       input.value = '';
       hideMentionDropdown();
-      await loadComments();
+      await loadComments(true);
     } else {
       alert(d.error || 'Failed to post comment.');
     }

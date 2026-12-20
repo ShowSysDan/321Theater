@@ -19,6 +19,8 @@
    Projects that no longer have any member are listed by number only, and
    the single thing that can be done with them is delete. #}
 {% block title %}Projects — Settings — 3·2·1→Theater{% endblock %}
+{% block main_class %} settings-shell{% endblock %}
+{% from "_settings_nav.html" import settings_nav_open, settings_nav_close with context %}
 
 {% block content %}
 <div class="page-header">
@@ -30,10 +32,10 @@
     </p>
   </div>
   <div style="display:flex;gap:8px;flex-wrap:wrap">
-    <a href="{{ url_for('settings') }}#modules" class="btn btn-ghost">← Modules</a>
     <button type="button" class="btn btn-primary" id="pma-toggle" disabled>…</button>
   </div>
 </div>
+{{ settings_nav_open('projects-access') }}
 
 <div id="pma-error" class="form-section" style="border-left:3px solid var(--red)" hidden>
   <div class="form-section-body">
@@ -133,6 +135,7 @@ html.mobile-view #pma-pfilter { max-width: none !important; }
 html.mobile-view .pma-user { padding: 10px 8px; }
 html.mobile-view #pma-filter { max-width: none !important; }
 </style>
+{{ settings_nav_close() }}
 {% endblock %}
 
 {% block scripts %}

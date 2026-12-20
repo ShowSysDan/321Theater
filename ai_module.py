@@ -4312,7 +4312,9 @@ def _chat_job(db, uid):
 
 def _chat_state_view():
     if not enabled():
-        abort(404)
+        # 200, not 404: the Settings → AI pane asks on every open, and the
+        # page says "turn on AI" instead of logging a failed request.
+        return jsonify({'off': True, 'messages': [], 'job': None, 'sides': None})
     uid = session.get('user_id')
     db = _d['get_db']()
     try:

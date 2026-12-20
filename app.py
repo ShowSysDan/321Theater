@@ -1069,7 +1069,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.96.0'
+APP_VERSION = '3.97.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -1352,51 +1352,35 @@ APP_MODULES = [
     {
         'key': 'security_signin',
         'name': 'Security Sign-In Sheets',
-        'description': 'Per-show personnel list that prints as the sign-in '
-                       'sheet at the security desk (show page → Export & Files).',
+        'description': 'Per-show personnel list that prints as the security desk sign-in sheet.',
         'default': '1',
         'settings_endpoint': None,      # lives on each show page
     },
     {
         'key': 'piano_tuning',
         'name': 'Piano Tuning',
-        'description': 'PMs request piano tunings from the show page (Advance '
-                       'tab); the piano tuning manager works the running list, '
-                       'schedules them onto the production schedule and records '
-                       'the cost on the show (billed on its invoices only when '
-                       'the manager chooses to).',
+        'description': 'PMs request tunings on the Advance tab; the piano manager schedules them and records the cost.',
         'default': '1',
         'settings_endpoint': 'piano_tuning_page',
     },
     {
         'key': 'messages',
         'name': 'Messages',
-        'description': 'Private conversations between users from the floating '
-                       'inbox button: tag a show, optionally post the '
-                       'conversation to that show\'s comments, notes to self '
-                       'and reminders. Off = the inbox shows notifications only; '
-                       'conversations are kept.',
+        'description': 'Private conversations and reminders from the inbox button. Off = notifications only; conversations are kept.',
         'default': '1',
         'settings_endpoint': None,
     },
     {
         'key': 'spot',
         'name': 'Spot Sound Levels',
-        'description': 'After each performance, pulls the dB levels from Spot '
-                       'for the venue\'s linked sensors into the Post Show tab '
-                       'and files Spot\'s PDF report under the show\'s Files. '
-                       'Set up on its settings page.',
+        'description': "Pulls each performance's dB levels and PDF from Spot into the Post Show tab.",
         'default': '0',
         'settings_endpoint': 'spot_settings_page',
     },
     {
         'key': 'guest_comments',
         'name': 'Guest Survey Comments',
-        'description': 'The weekly guest-survey export: files each technical '
-                       'comment under the show it was about (Post Show tab), '
-                       'reports on them (Reports \u2192 Guest Comments) and '
-                       'feeds them to the AI weekly summary. Upload the CSV on '
-                       'its settings page.',
+        'description': 'Files technical comments from the weekly guest survey under their shows, in Reports and the weekly summary.',
         'default': '0',
         'settings_endpoint': 'guest_comments_settings_page',
     },
@@ -1408,10 +1392,7 @@ APP_MODULES = [
         # readers still supports hiding an entry; nothing uses it now.)
         'key': 'projects',
         'name': 'Projects',
-        'description': 'Private project workspaces — tasks, a timeline, '
-                       'budgets, files, notes and linked shows. Only the people '
-                       'given access on its settings page can see or use it; '
-                       'a project is seen only by the people on it.',
+        'description': 'Private project workspaces: tasks, timeline, budget, files, notes. Only people given access can use it.',
         'default': '0',
         'settings_endpoint': 'pm_settings',
     },
@@ -1421,10 +1402,7 @@ APP_MODULES = [
         # Off = its routes 404 and every surface hides; knobs are kept.
         'key': 'readiness',
         'name': 'Show Readiness (beta)',
-        'description': 'The "how ready is this show" score: Settings \u2192 '
-                       'Readiness and the readiness figures on the Shows by '
-                       'Venue dashboard widget (admins only). Off hides both; '
-                       'the scoring settings are kept.',
+        'description': 'A how-ready score per upcoming show (admins only).',
         'default': '1',
         'settings_endpoint': None,      # its page IS the feature (Settings menu)
     },
@@ -1433,15 +1411,7 @@ APP_MODULES = [
         # with no dates / venue yet, locked when the show goes live.
         'key': 'estimates',
         'name': 'Show Estimates & Budgets',
-        'description': 'Rough cost estimates built from labor blocks (e.g. '
-                       'IATSE 7 LX / Carp / 2 Fly \u00d7 hours \u00d7 days), '
-                       'external rentals from the Asset Manager catalog and in-house catalog gear — on any show, even one '
-                       'with no dates or venue yet — and a production budget per '
-                       'show (a total, or labor / gear / rentals / other) with '
-                       'progress toward it (the Budget & Estimate tab and the '
-                       'Estimates & Budgets page). Going live locks the numbers as '
-                       'quoted, seeds the budget from them and compares them with '
-                       'the show as it is advanced. Admins only for now.',
+        'description': 'Rough cost estimates and a production budget per show; going live locks the quote. Admins only for now.',
         'default': '1',
         'settings_endpoint': 'estimate_templates_page',
     },
@@ -1453,8 +1423,7 @@ APP_INTEGRATIONS = [
     {
         'key': 'prism',
         'name': 'Prism Sync',
-        'description': 'Pulls the building schedule from Prism FM into a staging '
-                       'area for import. Enabled / disabled on its own page.',
+        'description': 'Stages the Prism FM building schedule for import.',
         'settings_endpoint': 'prism_page',
     },
 ]
@@ -26011,6 +25980,7 @@ def labor_overview():
                            active_day=active_day,
                            overnight_running=bool(active_day and active_day < today),
                            today_iso=today_iso,
+                           can_schedule=_can_schedule_labor(),
                            is_viewer=bool(session.get('is_document_viewer')))
 
 

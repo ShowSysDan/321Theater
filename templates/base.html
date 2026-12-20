@@ -108,7 +108,9 @@
     </button>
     <a class="m-brand" href="{{ url_for('viewer_home') if session.get('is_document_viewer') else url_for('index') }}">3·2·1→THEATER{% if test_mode %} <span class="test-instance-badge">TEST</span>{% endif %}</a>
     {% if not session.get('is_document_viewer') %}
-    <a class="m-icon-btn" href="{{ url_for('search_page') }}" aria-label="Search"{% if request.endpoint == 'search_page' %} aria-current="page"{% endif %}>
+    {# Opens the drawer on the sidebar's quick-search box (live matches);
+       falls back to the Search page when the box isn't there. #}
+    <a class="m-icon-btn" href="{{ url_for('search_page') }}" aria-label="Search" onclick="return mOpenSearch()"{% if request.endpoint == 'search_page' %} aria-current="page"{% endif %}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.2" y2="16.2"/></svg>
     </a>
     {% endif %}
@@ -122,15 +124,15 @@
     <a href="{{ url_for('show_page', show_id=show.id, tab='schedule') }}" class="{% if tab == 'schedule' %}active{% endif %}">Schedule</a>
     <a href="{{ url_for('show_page', show_id=show.id, tab='staffing') }}" class="{% if tab == 'staffing' %}active{% endif %}">Labor</a>
     {% if security_signin_enabled %}
-    <a href="{{ url_for('show_page', show_id=show.id, tab='security') }}" class="{% if tab == 'security' %}active{% endif %}">Sign-In Sheet</a>
+    <a href="{{ url_for('show_page', show_id=show.id, tab='security') }}" class="{% if tab == 'security' %}active{% endif %}" title="Sign-In Sheet">Sign-In</a>
     {% endif %}
     <a href="{{ url_for('show_page', show_id=show.id, tab='assets') }}" class="{% if tab == 'assets' %}active{% endif %}">Assets</a>
     <a href="{{ url_for('show_page', show_id=show.id, tab='postnotes') }}" class="{% if tab == 'postnotes' %}active{% endif %}">Post Show</a>
     {% if estimates_enabled %}
-    <a href="{{ url_for('show_page', show_id=show.id, tab='estimate') }}" class="{% if tab == 'estimate' %}active{% endif %}">Budget &amp; Estimate</a>
+    <a href="{{ url_for('show_page', show_id=show.id, tab='estimate') }}" class="{% if tab == 'estimate' %}active{% endif %}" title="Budget &amp; Estimate">Budget</a>
     {% endif %}
     <a href="{{ url_for('show_page', show_id=show.id, tab='comments') }}" class="{% if tab == 'comments' %}active{% endif %}">Comments</a>
-    <a href="{{ url_for('show_page', show_id=show.id, tab='export') }}" class="{% if tab == 'export' %}active{% endif %}">Export</a>
+    <a href="{{ url_for('show_page', show_id=show.id, tab='export') }}" class="{% if tab == 'export' %}active{% endif %}" title="Export &amp; Files">Files</a>
   </nav>
   {% endif %}
   {% endif %}
@@ -320,7 +322,7 @@
       </div>
       {% endif %}
       <div class="sidebar-footer-row">
-        <div class="sidebar-user">
+        <a class="sidebar-user" href="{{ url_for('viewer_account') if session.get('is_document_viewer') else url_for('settings') ~ '#account' }}" title="My Account">
           <div class="user-avatar">{{ user.display_name[0].upper() }}</div>
           <div class="user-info">
             <div class="user-name">{{ user.display_name }}</div>
@@ -332,7 +334,7 @@
               {% endif %}
             </div>
           </div>
-        </div>
+        </a>
         {% if not session.get('is_document_viewer') %}
         {# No bell for document viewers: notifications link to pages they
            can't open, and app.js only polls when this button exists. #}
@@ -692,6 +694,13 @@ async function setSiteMode(mode) {
 // Drawer controls (mobile chrome — no-ops on desktop, nothing has the class).
 function mToggleDrawer() { document.documentElement.classList.toggle('m-drawer-open'); }
 function mCloseDrawer()  { document.documentElement.classList.remove('m-drawer-open'); }
+function mOpenSearch() {
+  const q = document.getElementById('nav-search-q');
+  if (!q) return true;
+  document.documentElement.classList.add('m-drawer-open');
+  q.focus();
+  return false;
+}
 if (document.documentElement.classList.contains('mobile-view')) {
   document.addEventListener('keydown', e => { if (e.key === 'Escape') mCloseDrawer(); });
   // Any sidebar navigation click closes the drawer so the next page doesn't
@@ -747,17 +756,15 @@ const _HELP_PAGES = {
   home: {
     title: 'Timeline — Day Timeline',
     html: `
-      <p><strong>Everything happening on one day, at a glance.</strong> One column (lane) per show or event that has anything that day — its load-in/out or performance dates, production schedule rows or crew — side by side on one time axis, so you can see what overlaps.</p>
+      <p><strong>Everything on one day</strong>: one lane per show or event, on one time axis.</p>
       <ul style="${_HELP_UL}">
-        <li><strong>Time runs top to bottom</strong> on the left axis, from 06:00 (earlier if something starts earlier) to midnight — longer when the day runs late, up to 06:00 the next morning. Scroll down for later, sideways for more lanes; the times and lane headers stay put.</li>
-        <li><strong>Lane header</strong> — show name (click it to open the show), venue, Day n of the run, badges (EVENT, TEST, DARK day, Prism status), the day's <strong>PM</strong> (the covering PM when one is set for the day; hover the name for phone and email), and ▶ performance times. Orange lanes are shows, teal lanes events.</li>
-        <li><strong>Schedule</strong> blocks are the show's production schedule for the day, in the lane's colour; the row that starts at a performance / event time is filled in (▶). <strong>Crew</strong> bars are its labor lines (position · technician, in → out, lunches hatched). Items that overlap sit side by side. Dashed = not confirmed (no end time on a schedule row; a crew line not yet scheduled or unfilled). Click a block to open that schedule row, a crew bar to open the show's labor.</li>
-        <li>Anything still running after midnight from the day before shows at the top, marked <em>from the previous day</em>; times on another day carry their date (e.g. <code>11/2 01:30</code>). Schedule rows and crew lines without a usable time (TBD…) are listed under <em>N without a time</em> in the lane header.</li>
-        <li><strong>Overhead &amp; Project Crew</strong> lines for the day get a lane of their own (hidden while a venue filter is on); its blocks open the Overhead &amp; Project Crew page.</li>
-        <li>The red <strong>NOW</strong> line marks the current time while you look at today; finished items fade. The page keeps itself up to date while it's open, and a page left on today rolls over to the next day at 06:00.</li>
-        <li><strong>‹ Today ›</strong> and the date picker change the day (the link keeps <code>?date=</code>, so you can bookmark or share a day).</li>
-        <li><strong>Venue</strong> chips (shown when two or more venues have something that day) work like the Shows board's venue pills. Test / demo shows are left off. <strong>− / +</strong> zooms (less or more height per hour). Both are remembered on this device.</li>
-        <li>Hover or tab to a block for its full details. A day with nothing on it says so, with a link to <strong>Shows</strong> (the full show list). On a phone the Timeline header scrolls away so the timeline gets the whole screen.</li>
+        <li><strong>Lane header</strong>: show (click to open), venue, Day n, badges, the day's PM (hover for phone / email), ▶ performance times. Orange = show, teal = event.</li>
+        <li><strong>Schedule</strong> blocks are the production schedule (filled = the row at a performance time). <strong>Crew</strong> bars are labor lines; hatched = lunch, dashed = not confirmed. Click any block to open it.</li>
+        <li>Items still running from the day before sit at the top. Rows with no usable time are counted in the lane header.</li>
+        <li><strong>Overhead &amp; Project Crew</strong> has its own lane (hidden while a venue is picked).</li>
+        <li><strong>‹ Today ›</strong> / the date picker change the day (<code>?date=</code> is shareable). Venue chips filter; <strong>All / Schedule / Crew</strong> picks what is drawn; <strong>− / +</strong> zooms. These are remembered on this device.</li>
+        <li>As you scroll down, lanes whose work is done fold into a rail at the right; click a rail to jump back.</li>
+        <li>The red <strong>NOW</strong> line is the current time. The page refreshes itself and rolls to the next day at 06:00.</li>
       </ul>
     `
   },
@@ -767,7 +774,7 @@ const _HELP_PAGES = {
       <p><strong>The show board.</strong> Every active show as a card, in one column per venue (shows with no venue sit under <em>Unassigned</em>); click a card to open the show. The day timeline is <strong>Timeline</strong>; only the shows you PM are on <strong>My Shows</strong>.</p>
       <ul style="${_HELP_UL}">
         <li><strong>Active / Archived</strong> tabs under the title, with counts. <strong>Archived</strong> opens the archive page (its own search, dates and venue filter, plus Restore).</li>
-        <li><strong>Happening Today</strong> — shows with something on today (any day from load-in to load-out, or a performance). Each card is tagged <em>Show Day</em>, <em>Performance</em>, <em>Load-In</em>, <em>In Production</em> (a day in between) or <em>Load-Out</em>, and lists the venue, today's PM (marked <em>cover</em> when a covering PM is set for today), performance times (▷) and crew call times (◷).</li>
+        <li><strong>Happening Today</strong> — shows with something on today; click a card to open its schedule.</li>
         <li><strong>New Show</strong> — creates a show from just a name; dates, venue and everything else are filled in on its Advance Sheet. Read-only accounts can't create shows.</li>
         <li><strong>Search</strong> box — filters the cards by show name or venue as you type. When nothing matches, <strong>Search the archive →</strong> runs the same words on archived shows and <strong>Search everything →</strong> opens the full Search page (PMs, editors, #tags, text inside shows).</li>
         <li><strong>Date pickers</strong> — keep only cards whose show date falls in the range.</li>
@@ -838,7 +845,7 @@ const _HELP_PAGES = {
     html: `
       <p>Request crew per day. Rows save individually as you edit.</p>
       <ul style="${_HELP_UL}">
-        <li><strong>+ Add Day</strong> — each day block has its own date (changing it moves every row of the day), a <strong>Day PM</strong> (covering PM for that date only, picked from the Production contacts — the same setting as the Day PM bar on the Production Schedule; it prints on the schedule PDF and the security sign-in sheet and shows on the Labor Scheduler and Labor Overview), day notes (shown on the scheduler and Labor Overview), <strong>+ Add Request</strong> under its table, and a <strong>Tools ▾</strong> menu:
+        <li><strong>+ Add Day</strong> — each day block has its own date (changing it moves every row of the day), a <strong>Day PM</strong> (covering PM for that date only, picked from the Production contacts — the same setting as the Day PM bar on the Production Schedule; it prints on the schedule PDF and the security sign-in sheet and shows on the Labor Scheduler and Labor Overview), day notes (shown on the scheduler and Labor Overview), <strong>+ Add Line</strong> and a <strong>Tools ▾</strong> menu in its header:
           <ul style="${_HELP_UL}">
             <li><strong>Apply preset</strong> — append a preset's standing positions to the day (presets are set up in Settings → Job Positions; existing rows are kept).</li>
             <li><strong>Clone to…</strong> — copy the day's rows (position, times, requested tech) to another date.</li>
@@ -850,7 +857,7 @@ const _HELP_PAGES = {
         <li><strong>Quick Fill</strong> — enter the times once, tick rows' checkboxes (the header box ticks a whole day), then <strong>Apply to Selected</strong>, or <strong>Apply to All</strong> for every row.</li>
         <li><strong>Show Labor Notes</strong> — visible to schedulers and on the Labor Overview; saves when you leave the box.</li>
         <li><strong>Per-Crew Billable Extras</strong> (only when extras are set up) — pick extras (e.g. parking) and optionally fold them into the hourly rate; the same settings as on the Post Show tab.</li>
-        <li><strong>Estimated Labor Cost</strong> — every requested line priced (<em>est.</em> until a tech is scheduled, then that tech's rate), day subtotals, the total, <strong>Labor Estimate PDF</strong> and <strong>Refresh</strong>. Overtime (over 40 h per tech per Mon–Sun week) bills at 1.5×. Lunch/break windows entered on a row are unpaid, deducted from its hours, and shown in the estimate PDFs' Breaks column.</li>
+        <li><strong>Estimated Labor Cost</strong> — every requested line priced (<em>est.</em> until a tech is scheduled, then that tech's rate), day subtotals, the total, <strong>Estimate PDF</strong> and <strong>↻</strong> (refresh). Overtime (over 40 h per tech per Mon–Sun week) bills at 1.5×. Lunch/break windows entered on a row are unpaid, deducted from its hours, and shown in the estimate PDFs' Breaks column.</li>
       </ul>
     `
   },
@@ -963,7 +970,7 @@ const _HELP_PAGES = {
       <p><strong>Read-only</strong> look at seven days of scheduled labor — show crews and overhead/project crews together, one card per day.</p>
       <ul style="${_HELP_UL}">
         <li><strong>Opens on today</strong> and shows the next 7 days (it starts on yesterday instead while a shift from yesterday is still running past midnight). The day marked <strong>TODAY</strong> has an orange outline.</li>
-        <li><strong>← Prev Week / Next Week →</strong> step 7 days; <strong>Today</strong> goes back to the start. <strong>Jump to</strong> + <strong>Go</strong> shows the Monday–Sunday week holding the date you pick.</li>
+        <li><strong>← Prev Week / Next Week →</strong> step 7 days; <strong>Today</strong> goes back to the start. <strong>Jump to</strong> shows the Monday–Sunday week holding the date you pick, as soon as you pick it. <strong>Edit in Scheduler →</strong> (schedulers) opens the same 7 days in the Labor Scheduler.</li>
         <li>Each day lists Show or Project, Venue / Client, Role, Call, Meal 1 and Meal 2 start/end, Wrap, Tech Name (<em>unassigned</em> when nobody is scheduled) and PM / Contact. Days with nothing say <em>No labor scheduled</em>.</li>
         <li>Click a show name to open its Labor Requests tab; click a project name to open Overhead &amp; Project Crew.</li>
         <li>Overhead rows carry an <strong>OH</strong> badge; training shifts a blue <strong>Training</strong> badge; a <strong>day</strong> badge next to a PM means a covering PM (Day PM) for that date only.</li>
@@ -977,10 +984,10 @@ const _HELP_PAGES = {
     html: `
       <p>Assign technicians to every requested shift (schedulers, staff and admins). Every labor line in the date range, grouped by show, then by day.</p>
       <ul style="${_HELP_UL}">
-        <li>Pick a <strong>From / To</strong> range and press <strong>Load</strong>, or jump <strong>← Prev Week / This Week / Next Week →</strong> (Mon–Sun).</li>
-        <li>Per line: <strong>SCHED ✓</strong> (confirmed — counts as staffed), <strong>IN TRAINING</strong> (an extra person shadowing; doesn't replace the staffed tech), Position, In, Lunch 1 and Lunch 2 (start <strong>S</strong> over end <strong>E</strong>), Out, and <strong>TECH</strong>: the PM's requested name (<strong>REQ</strong>, read-only) over the <strong>SCHED</strong> picker. The picker lists <em>Qualified</em> techs for the position first, then <em>Others</em>. <strong>×</strong> removes the line.</li>
+        <li>Pick a <strong>From / To</strong> range (it loads as soon as both dates are set; the range stays in the page address, so a bookmark or a refresh keeps it), or jump <strong>← Prev Week / This Week / Next Week →</strong> (Mon–Sun).</li>
+        <li>Per line: <strong>SCHED ✓</strong> (confirmed — counts as staffed), <strong>TRAINING</strong> (an extra person shadowing; doesn't replace the staffed tech), Position, In, Lunch 1 and Lunch 2 (start <strong>S</strong> over end <strong>E</strong>), Out, and <strong>TECH</strong>: the PM's requested name (<strong>REQ</strong>, read-only) over the <strong>SCHED</strong> picker. The picker lists <em>Qualified</em> techs for the position first, then <em>Others</em>. <strong>×</strong> removes the line.</li>
         <li>The small <strong>#number</strong> under a line's Position is that line's number — the one the Audit Log uses (<em>Labor request #123</em>, or <em>Overhead labor line #123</em> on OH / project rows). Admins can click it to see every change to that line.</li>
-        <li>Every change saves on its own as you make it; <strong>Save All</strong> (header) saves any row that differs from what was last saved (for example a change whose own save failed); if nothing is waiting it says so.</li>
+        <li>Every change saves on its own as you make it. If a line's save fails, <strong>Retry unsaved</strong> appears in the header: it re-sends every row that differs from what was last saved, and hides again once nothing failed.</li>
         <li>Show header: PM tag, <strong>Open show →</strong>, <strong>+ Add Day</strong> and the <strong>Show labor notes</strong> box (shared with the show page and the Labor Overview).</li>
         <li>Day header: its date (change it to move every line in the day), <strong>Day PM</strong> (a covering PM for that date; blank = the show's PM), <strong>day notes</strong> and <strong>+ Add Line</strong>.</li>
         <li><strong>+ Add show</strong> — quick-create a show (name, PM, date, time, venue) so you can schedule before the PM builds the advance. <strong>+ Add labor to existing show…</strong> pulls in a show in the range with no lines yet.</li>
@@ -1011,7 +1018,7 @@ const _HELP_PAGES = {
       <ul style="${_HELP_UL}">
         <li>Dots: empty = not qualified, half blue = <strong>in training</strong>, filled = <strong>qualified</strong>. Qualified techs are listed first in the Labor Scheduler's tech picker for that position.</li>
         <li><strong>✎</strong> next to a name (admins, schedulers and content admins) opens <em>Edit Qualifications</em>: click a position to cycle none → in training → qualified; every click saves immediately. The <strong>Training notes</strong> box at the bottom saves as you type. A read-only account (<strong>VIEW ONLY</strong>) gets <strong>View</strong> instead: the same qualifications and training notes, nothing to change.</li>
-        <li><strong>Sort A–Z / Sort Z–A / Sort by Category</strong> reorder the rows. The positions filter shows <em>All positions</em>, <em>Show positions only</em> or <em>Training / classes only</em>; the skill filter (<em>Show all skills</em>) keeps only the techs qualified for one position.</li>
+        <li><strong>Find technician…</strong> narrows the rows by name; <strong>Sort</strong> (Name A–Z / Name Z–A / By category) reorders them. The positions filter shows <em>All positions</em>, <em>Show positions only</em> or <em>Training / classes only</em>; the skill filter (<em>Show all skills</em>) keeps only the techs qualified for one position.</li>
         <li>Training/class columns are blue-tinted — they never appear in labor requests or the scheduler.</li>
         <li><strong>Manage Technicians</strong> / <strong>Manage Positions</strong> open those Settings tabs. Archived technicians aren't listed here; see Settings → Technicians → <em>Archived technicians</em>.</li>
       </ul>
@@ -1034,7 +1041,7 @@ const _HELP_PAGES = {
   overhead_crew: {
     title: 'Overhead & Project Crew',
     html: `
-      <p>Labor that isn't tied to a show — internal work and projects, billed to a project catalog. Days are listed closest date first; set <strong>From / To</strong> and press <strong>Load</strong> to change the range.</p>
+      <p>Labor that isn't tied to a show — internal work and projects, billed to a project catalog. Days are listed closest date first; set <strong>From / To</strong> to change the range (it loads as soon as both dates are set).</p>
       <ul style="${_HELP_UL}">
         <li><strong>Projects</strong> — the shared catalog: name, client / department, billing code, color, active, description, default contact and notes. <strong>Archive</strong> drops a project from the pickers; its past days keep their data.</li>
         <li><strong>Recurring Templates</strong> — e.g. "2× Overhead Tech, Mon–Fri 8–17": project, position, quantity, times, weekdays and optional start/end dates. <strong>Run Now</strong> stamps one template across the From / To range; <strong>Generate from Templates</strong> runs every active template for that range.</li>
@@ -1093,7 +1100,7 @@ const _HELP_PAGES = {
   reports: {
     title: 'Reports',
     html: `
-      <p><strong>Reports across the whole app.</strong> The filter bar (FROM / TO on each show's date — show date, else load-in, else first performance — venue, Arts Group) applies to every tab; test/demo shows are left out. The presets (<em>This month</em>, <em>This year</em>, <em>Last 12 months</em>, <em>Next 12 months</em>, <em>All time</em>) fill the dates; <strong>Run</strong> reloads the tab. <strong>More filters</strong> narrows to one show, shows that had an item or category booked (groups count their child items, systems their components), or used a job position or technician; <strong>Clear</strong> resets them. You see the tabs your permissions allow: asset tabs for admins, content admins and Asset Managers; labor tabs for labor schedulers; Piano Tuning for piano managers.</p>
+      <p><strong>One filter bar for every tab.</strong> A show is included when any day of its run falls between From and To; shows that run past the range are listed above the tab. Figures stay whole-show. Venue and Arts Group narrow it, and test shows are left out. The preset buttons fill the dates; filters re-run as you change them, and <strong>Refresh</strong> runs the tab again. <strong>More filters</strong> narrows to one show, an item or category booked, a job position or a technician (<strong>Clear</strong> resets). You see only the tabs your permissions allow.</p>
       <ul style="${_HELP_UL}">
         <li><strong>Overview</strong>: shows by venue, month and status, the money by area (assets, external costs, settled labor, piano tunings), and the list of matching shows.</li>
         <li><strong>Advance Fields</strong>: pick one advance form field and see what every matching show answered. Narrow by <strong>Answer</strong> (each answer given, with its show count) or <strong>Answer contains</strong>, and choose shows <em>With an answer</em>, <em>All</em> or <em>Not answered</em>, then <strong>Apply</strong> — e.g. Runner = Yes at one venue for a season.</li>
@@ -1110,7 +1117,7 @@ const _HELP_PAGES = {
         <li><strong>Estimate vs Settlement</strong>: for each settled show, labor estimate against the Final Invoice labor, biggest increases first.</li>
         <li><strong>Piano Tuning</strong>: tunings and cost by vendor, month, Arts Group, requester and piano.</li>
         <li><strong>PDF</strong> prints the current tab with its filters (the drill-down dialogs have their own PDF button). Click a column heading to sort; every table has <strong>CSV</strong>, and tables longer than 8 rows have a <strong>Find in table</strong> box (the CSV then exports only the rows shown). Labor money is always the settlement figure, so only settled shows count.</li>
-        <li><strong>Saved reports</strong> keeps the tab and all its filters under a name. Set up the report, press <strong>Saved reports</strong>, type a name and <strong>Save</strong>. Click a saved report to bring it back; the bar under the filters shows which one is open, says <em>filters changed</em> once you alter something, and <strong>Update</strong> saves the change. A range chosen with a preset button stays relative (<em>This year</em> is still this year next January); typed dates stay as typed. If a saved filter no longer exists, the page tells you which.
+        <li><strong>Saved reports</strong> keeps the tab and all its filters under a name. Set up the report, open <strong>Saved ▾</strong> → <em>Save current view…</em>, type a name and <strong>Save</strong>. Pick a name under <strong>Saved ▾</strong> to bring it back (<em>Manage…</em> renames, sends, deletes or adds it to a dashboard); the bar under the filters shows which one is open, says <em>filters changed</em> once you alter something, and <strong>Update</strong> saves the change. A range chosen with a preset button stays relative (<em>This year</em> is still this year next January); typed dates stay as typed. If a saved filter no longer exists, the page tells you which.
           <ul style="${_HELP_UL}">
             <li><strong>Send to…</strong> gives each person you tick their own copy and a notification that opens it. Only the tab and filters are sent — they see what their own access allows, and your later changes don't reach their copy.</li>
             <li><strong>Add to dashboard…</strong> shows the report as a widget on one of your dashboards (or a new one): summary figures and first rows, run fresh each time the dashboard opens.</li>
@@ -1334,7 +1341,7 @@ const _HELP_PAGES = {
         <li><strong>All Assets</strong>, <strong>Assets by Category</strong> — total units, in maintenance, reserved and available per item for the range. <strong>Assets by Show</strong> — each show's lines with quantity and price.</li>
         <li><strong>Shows Calendar</strong> — a week-at-a-glance count plus a month grid of Load-In (↓), Show day (★) and Load-Out (↑) chips.</li>
         <li><strong>Skill Coverage</strong> — for every position, how many technicians are qualified, with a list of positions nobody covers.</li>
-        <li><strong>Saved Report</strong> — a report you saved on the Reports page (Saved reports → <strong>Add to dashboard…</strong>): its summary figures and first rows, run fresh each time the dashboard opens, with <strong>Open in Reports →</strong>. On a public dashboard other signed-in people see it with their own access; visitors who aren't signed in never see report data.</li>
+        <li><strong>Saved Report</strong> — a report you saved on the Reports page (Saved ▾ → Manage… → <strong>Add to dashboard…</strong>): its summary figures and first rows, run fresh each time the dashboard opens, with <strong>Open in Reports →</strong>. On a public dashboard other signed-in people see it with their own access; visitors who aren't signed in never see report data.</li>
         <li><strong>+ Add Widget</strong> and the <strong>×</strong> on each widget are for the owner only (a dashboard keeps at least one). <strong>Refresh</strong> reloads every widget. If the dashboard is public, its shareable URL is shown in a banner; opening that <code>/d/…</code> link shows the same widgets view-only (no editing, even for the owner).</li>
       </ul>
     `
@@ -1501,7 +1508,9 @@ function _helpKeyForLocation() {
 // added under whichever page's help is open.
 const _HELP_INBOX = `
   <hr style="border:0;border-top:1px solid var(--border);margin:16px 0 12px">
-  <p><strong>Inbox</strong> — the envelope button at the bottom right (on a phone: <strong>Inbox</strong> in the bottom bar). The sidebar bell opens it too.</p>
+  <details class="help-more">
+  <summary>Inbox (messages, reminders, notifications)</summary>
+  <p><strong>Inbox</strong> — the envelope at the bottom right (phone: Inbox in the bottom bar; the bell opens it too).</p>
   <ul style="${_HELP_UL}">
     <li><strong>Messages</strong> are private conversations. <strong>+ New</strong>: type a name and pick the person (add more for a group), optionally pick an active show or event the message is about, write, <strong>Send</strong>. Writing to the same people about the same show continues the same conversation. <strong>By show</strong> groups the list under each show.</li>
     <li><strong>Also post to the show's comments</strong> (needs a show): every message sent in that conversation from then on — by anyone in it — is also added to that show's Comments tab, where everyone working on the show can read it. You can't miss it: an orange notice, an orange message box and a button that reads <strong>Send + post to comments</strong>, for everyone in the conversation. Turning it on or off asks first and leaves a line in the conversation. Earlier messages stay private.</li>
@@ -1509,7 +1518,8 @@ const _HELP_INBOX = `
     <li><strong>Remind me</strong> (the clock, or under any message of yours): pick a time. When it comes due it counts in the badge and sits above the message box until you press <strong>Done</strong> or <strong>Later…</strong>. Only you see your reminders.</li>
     <li><strong>Notifications</strong>: approvals, piano tunings, advance changes, @mentions and reports sent to you. Click one to open it.</li>
     <li>What is also <strong>emailed</strong> to you is under Settings → My Account → Email notifications. Messages can't be edited or deleted after sending.</li>
-  </ul>`;
+  </ul>
+  </details>`;
 function openHelp() {
   const modal = document.getElementById('help-modal');
   let page = _HELP_PAGES[_helpKeyForLocation()];

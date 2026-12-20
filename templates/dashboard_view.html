@@ -792,7 +792,7 @@ async function loadSavedReportWidget(idx, section, loadEl, contentEl) {
   const show = () => { contentEl.textContent = ''; contentEl.appendChild(box); loadEl.style.display = 'none'; contentEl.style.display = 'block'; };
   if (ANON) { note('A saved report — sign in to see it.'); show(); return; }
   const id = parseInt(w.saved_report_id, 10);
-  if (!id) { note('This widget has no report. Add one from Reports → Saved reports → Add to dashboard.'); show(); return; }
+  if (!id) { note('This widget has no report. Add one from Reports → Saved ▾ → Manage… → Add to dashboard.'); show(); return; }
   const H = {headers: {'X-Requested-With': 'XMLHttpRequest'}};
   const getJson = async url => {
     const r = await fetch(url, H);
@@ -812,7 +812,7 @@ async function loadSavedReportWidget(idx, section, loadEl, contentEl) {
   catch (e) {
     // The report was deleted: tell the dashboard's owner how to tidy up.
     note(e.message + (e.status === 404 && CAN_EDIT
-      ? ' Remove this widget with × (top right), or add another from Reports → Saved reports.' : ''));
+      ? ' Remove this widget with × (top right), or add another from Reports → Saved ▾ → Manage….' : ''));
     show(); return;
   }
   if (!meta.query) { note('Could not load this report.'); show(); return; }

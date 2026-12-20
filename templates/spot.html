@@ -26,17 +26,33 @@
     <button class="btn btn-primary" type="button" onclick="spotRunNow(this)" {% if not module_on %}disabled title="Turn the module on first"{% endif %}>⟳ Pull Due Now</button>
   </div>
 </div>
-{{ settings_nav_open('modules') }}
+{{ settings_nav_open('spot') }}
 
 {% if not module_on %}
 <div class="form-section" style="border-left:3px solid var(--red)">
-  <div class="form-section-body">
-    <p style="font-size:12.5px;margin:0">
-      The <strong>Spot Sound Levels</strong> module is off, so nothing is pulled. Set it up here, then turn it on in
-      <a href="{{ url_for('settings') }}#modules">Settings → Modules</a>.
-    </p>
+  <div class="form-section-body" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+    <p style="font-size:12.5px;margin:0"><strong>Spot Sound Levels</strong> is off: nothing is pulled.</p>
+    <button type="button" class="btn btn-primary btn-sm" onclick="moduleTurnOn(this, 'spot')">Turn module on</button>
   </div>
 </div>
+<script>
+function moduleTurnOn(btn, key) {
+  btn.disabled = true;
+  fetch('/settings/modules', {method: 'POST', credentials: 'same-origin',
+    headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
+    body: JSON.stringify({[key]: true})})
+    .then(function (r) { return r.json(); })
+    .then(function (j) {
+      var m = (j && j.modules || []).find(function (x) { return x.key === key; });
+      if (!j || !j.success || !m || !m.enabled) throw new Error();
+      location.reload();
+    })
+    .catch(function () {
+      btn.disabled = false;
+      if (typeof showSaveToast === 'function') showSaveToast("Couldn't turn the module on.", 'error');
+    });
+}
+</script>
 {% endif %}
 
 {# ── How it works ─────────────────────────────────────────────────────────── #}

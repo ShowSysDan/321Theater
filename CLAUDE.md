@@ -330,6 +330,11 @@ in threaded workers).
   hidden with « (localStorage `settings.navHidden`), the menu folds into
   the one-line "Settings [jump ▾]" select above the content.
 - "God Mode" is labelled **Who's Online** (pane key stays `godmode`).
+- 3.97.0: Features group also lists `projects-access` (/settings/projects),
+  `spot`, `prism` — those pages call `settings_nav_open('<own key>')`.
+  Settings → Email: each card's Save posts ONLY its keys
+  (`savePdfEmailSettings(group)`, `_PDF_EMAIL_GROUPS`); the route writes only
+  keys it receives — keep both.
 
 ## Settings → About 321Theater + server dependencies (3.50.0)
 - `/settings/about` (`about_page`, `templates/about.html`, admin) is a shell;
@@ -429,6 +434,9 @@ apps. For a 321Theater access change, use this app's own flags instead
   labor rate ONLY — per-crew billable extras (parking), including the
   fold-into-rate "hidden" mode, ride on OT hours at 1× and must never be
   multiplied. Training shifts neither bill nor accrue OT hours.
+- Labor Scheduler / Overhead (3.97.0): load on date change (debounced, valid
+  dates, From ≤ To — no Load button) and keep `?from=&to=` in the URL
+  (`history.replaceState`); `setDefaultRange()` reads it first.
 - The Post-Show tab's on-page total is reconciled against
   `GET /shows/<id>/post-show-labor/cost` (server math) — don't reintroduce a
   JS-only total.

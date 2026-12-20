@@ -1842,19 +1842,22 @@ html[data-theme="light"] .modal-overlay {
 /* ══════════════════════════════════════════════════════════════════════
    COMMENTS
 ══════════════════════════════════════════════════════════════════════ */
+/* The thread scrolls with the page and the composer is sticky at the
+   window's bottom (UI sweep), so "Add a comment" is on screen whatever
+   banners / tag strips sit above it. overflow: clip (not hidden) keeps the
+   rounded edge without making the card a scroll box, which would trap the
+   sticky composer. */
 .comments-container {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 240px);
   min-height: 380px;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  overflow: hidden;
+  overflow: clip;
 }
 .comments-list {
   flex: 1;
-  overflow-y: auto;
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -1912,6 +1915,7 @@ html[data-theme="light"] .modal-overlay {
   border-top: 1px solid var(--border);
   padding: 12px;
   background: var(--bg-surface);
+  position: sticky; bottom: 0; z-index: 2;
 }
 .comment-input-wrapper {
   display: flex;
@@ -2403,6 +2407,12 @@ html[data-theme="light"] .main-content a:not([class]) { color: var(--orange-text
 .sidebar .view-as-select { background-color: rgba(0,0,0,.22); }
 .sidebar .view-as-select option { background: #1e1f23; color: #e8e9ec; }
 .sidebar-user .user-info { min-width: 0; overflow: hidden; }
+/* Help panel: the Inbox guide sits collapsed under each page's help. */
+.help-more > summary { cursor: pointer; font-weight: 600; color: var(--text-dim); margin: 4px 0; }
+.help-more[open] > summary { color: var(--text); }
+/* The user row is a link to My Account. */
+a.sidebar-user { color: inherit; text-decoration: none; border-radius: 8px; padding: 2px 4px; margin: -2px -4px; }
+a.sidebar-user:hover, a.sidebar-user:focus-visible { background: rgba(255,255,255,.12); }
 html[data-theme="light"] .venue-pill:not(.active) { background: #fff; border-color: rgba(15,23,42,.12); }
 /* Footer (3.15.2): the user's name gets the full width on its own line; the
    four buttons (bell, theme, help, logout) sit in a row underneath. */
@@ -2495,7 +2505,12 @@ li.hist-mod s, li.hist-del s { opacity: .7; }
 .hist-day-label { font-weight: 600; font-size: 11.5px; margin-top: 4px; }
 .hist-time { font-family: var(--font-mono, monospace); font-size: 11px; }
 
-.sched-toolbar { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; margin: 0 0 8px; }
+/* Day tabs + the tab-level "Schedule ▾" menu share one row (UI sweep). */
+.sched-tabs-row { display: flex; align-items: flex-end; gap: 8px; }
+.sched-tabs-row > .sched-day-tabs { flex: 1 1 auto; min-width: 0; }
+.sched-tabs-row > .tools-menu { margin-left: auto; padding-bottom: 6px; }
+.sched-tabs-row:not(.has-day-tabs) { justify-content: flex-end; margin: 0 0 8px; }
+.sched-tabs-row:not(.has-day-tabs):not(:has(> .tools-menu)) { display: none; }
 .sched-day-tab-orphan { border-color: var(--red) !important; }
 .sched-orphan-note { margin: 0; padding: 10px 14px; font-size: 12px; border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--red) 10%, transparent); }
@@ -2513,8 +2528,6 @@ li.hist-mod s, li.hist-del s { opacity: .7; }
 .sched-import-target select { width: auto; display: inline-block; font-size: 12px; }
 .sched-import-preview { font-size: 11.5px; margin-top: 6px; }
 .sched-import-mode { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
-.sched-toolbar-tip { font-size: 11px; margin-right: auto; align-self: center; }
-.sched-toolbar-tip code { font-family: var(--font-mono, monospace); font-size: 11px; }
 /* Dark days (3.31.0) */
 .sched-dark-toggle { display: inline-flex; align-items: center; gap: 5px; margin-left: 12px; font-size: 11px;
   font-weight: 400; letter-spacing: 0; text-transform: none; color: var(--text-dim); cursor: pointer; white-space: nowrap; }
@@ -3639,10 +3652,13 @@ html[data-theme="light"] .rd-t-good { color: #4d8a22; }
   background: var(--bg-card); color: var(--text-dim); cursor: pointer; font-size: 13px; line-height: 1; padding: 0; }
 .snav-hide:hover, .snav-show:hover { color: var(--text); background: var(--bg-hover); }
 .snav-list { overflow-y: auto; overscroll-behavior: contain; padding-right: 2px; padding-bottom: 8px; }
+/* More items below the fold: fade the bottom edge (class set by _settings_nav.html). */
+.snav-list.can-scroll { -webkit-mask-image: linear-gradient(#000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(#000 calc(100% - 28px), transparent); }
 .snav-grp { font-size: 10.5px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
-  color: var(--text-muted); padding: 10px 10px 2px; }
+  color: var(--text-muted); padding: 8px 10px 2px; }
 .snav-group:first-child .snav-grp { padding-top: 4px; }
-.snav-item { display: flex; align-items: center; gap: 8px; position: relative; padding: 4px 10px; border-radius: 7px;
+.snav-item { display: flex; align-items: center; gap: 8px; position: relative; padding: 3px 10px; border-radius: 7px;
   color: var(--text); text-decoration: none; font-size: 13px; line-height: 1.35; }
 .snav-item:hover { background: var(--bg-hover); color: var(--ink); }
 .snav-item.active { background: rgba(245,127,32,.12); color: var(--ink); font-weight: 600; }

@@ -77,7 +77,7 @@
   </div>
   <div class="today-box-grid">
     {% for t in today_shows %}
-    <a class="today-card{% if t.is_test %} today-card-test{% endif %}{% if t.show_mode == 'event' %} today-card-event{% endif %}" href="{{ url_for('show_page', show_id=t.id, tab='advance') }}">
+    <a class="today-card{% if t.is_test %} today-card-test{% endif %}{% if t.show_mode == 'event' %} today-card-event{% endif %}" href="{{ url_for('show_page', show_id=t.id, tab='schedule') }}">
       <div class="today-card-tags">
         {% for tag in t.tags %}
         <span class="today-card-tag tag-{{ tag|replace(' ', '-')|lower }}">{{ tag }}</span>

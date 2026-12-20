@@ -174,6 +174,12 @@ html.mobile-view .venue-columns-top-scroll { display: none; }
 html.mobile-view .dash-layout-toggles { display: none; } /* layout is forced stacked here */
 html.mobile-view .dash-toolbar { gap: 8px; }
 html.mobile-view .dash-search-wrap { flex: 1 1 100%; }
+/* Shows board: the search / filter row sits above Happening Today on phones
+   (the Today box otherwise fills the first screen). Order only, nothing hidden. */
+html.mobile-view .main-content:has(> .today-box + .dash-toolbar) { display: flex; flex-direction: column; }
+html.mobile-view .main-content > .today-box,
+html.mobile-view .main-content > .today-box ~ * { order: 1; }
+html.mobile-view .main-content > .today-box ~ .dash-toolbar { order: 0; }
 
 /* ── Show page specifics ─────────────────────────────────────────────────── */
 /* Schedule "Venue & Tech" section uses an inline 2-col grid */
@@ -181,9 +187,9 @@ html.mobile-view #tab-schedule .form-section-body > div[style*="grid-template-co
   grid-template-columns: 1fr !important;
 }
 /* Comments pane: account for chrome + on-screen keyboard reality */
-html.mobile-view .comments-container {
-  height: calc(100dvh - 300px); min-height: 260px;
-}
+html.mobile-view .comments-container { min-height: 260px; scroll-margin-bottom: calc(57px + env(safe-area-inset-bottom)); }
+/* The sticky composer rides just above the fixed bottom tab bar. */
+html.mobile-view .comment-input-area { bottom: calc(57px + env(safe-area-inset-bottom)); }
 
 /* ── Modals: near-full-width cards, never taller than the visible viewport ─ */
 /* Desktop overlay z-indexes (400–1000) sit under the mobile chrome (1100) —
@@ -293,8 +299,6 @@ html.mobile-view .email-resend-row { flex-direction: column; }
 html.mobile-view .email-preview-frame { height: 380px; }
 
 /* Version history + schedule tools (3.30.0) */
-html.mobile-view .sched-toolbar { justify-content: stretch; }
-html.mobile-view .sched-toolbar .btn { flex: 1 1 auto; }
 html.mobile-view .sched-tool-modal .modal-card { width: 100% !important; max-width: 100vw; }
 html.mobile-view .sched-import-day-head { flex-direction: column; align-items: stretch; }
 html.mobile-view .sched-import-target select { width: 100%; }
@@ -316,6 +320,11 @@ html.mobile-view .sched-day-block th, html.mobile-view .sched-day-block td,
 html.mobile-view #labor-days-container th, html.mobile-view #labor-days-container td,
 html.mobile-view .labor-day-table th, html.mobile-view .labor-day-table td,
 html.mobile-view .oh-summary-table th, html.mobile-view .oh-summary-table td { white-space: nowrap; }
+/* Schedule editor (UI sweep): the row pans sideways instead of cutting
+   '08:00' to '08:0' and descriptions to a word. */
+html.mobile-view #schedule-form .schedule-table input.sched-cell[maxlength="40"] { min-width: 5.2em; }
+html.mobile-view #schedule-form .schedule-table input.sched-cell[placeholder="Description"] { min-width: 12em; }
+html.mobile-view #schedule-form .schedule-table input.sched-cell[placeholder="Notes"] { min-width: 9em; }
 /* Labor Scheduler day header: date, PM, notes and Add Line wrap onto rows
    instead of running past the card's clipped edge. */
 html.mobile-view .sched-day-header { flex-wrap: wrap; row-gap: 8px; }
@@ -391,10 +400,10 @@ html.mobile-view .tools-menu-item.tools-menu-sub { padding-left: 22px; }
 html.mobile-view .tools-menu-heading { padding: 10px 12px 4px; font-size: 11.5px; }
 html.mobile-view .tools-menu-note { padding: 6px 12px 10px 22px; font-size: 13px; }
 html.mobile-view .tools-menu-btn { min-height: 40px; }
-html.mobile-view .sched-toolbar { align-items: center; }
-html.mobile-view .sched-toolbar-tip { flex: 1 1 0; min-width: 0; }
 html.mobile-view .sched-day-actions { margin-left: auto; }
 html.mobile-view .labor-day-actions { margin-left: auto; }
+/* Day notes get their own row now + Add Line sits beside Tools in the header. */
+html.mobile-view .labor-day-notes { flex: 1 1 100%; }
 /* The schedule day header wraps: title, then Dark day, then the actions
    (right-aligned) — instead of squeezing the title into a narrow column. */
 html.mobile-view #schedule-form .sched-day-pane .form-section-header { flex-wrap: wrap; row-gap: 8px; }

@@ -348,7 +348,7 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Skill Tracker{% if readonly_view %}<span class="rv-badge" title="Read-only account: you can view qualifications but not change them">VIEW ONLY</span>{% endif %}</h1>
-    <p class="page-sub">Track which positions each technician is qualified for</p>
+    <p class="page-sub">Who is qualified for each position.</p>
   </div>
   <div class="header-actions">
     <a href="{{ url_for('settings') }}#technicians" class="btn btn-ghost btn-sm">Manage Technicians</a>
@@ -374,9 +374,14 @@
 
 <div class="tracker-toolbar">
   <span class="text-dim tracker-count" id="tracker-count">{{ members|length }} technicians &nbsp;·&nbsp; {{ all_positions|length }} positions</span>
-  <button class="btn btn-ghost btn-sm" onclick="sortCrewAlpha(false)">Sort A–Z</button>
-  <button class="btn btn-ghost btn-sm" onclick="sortCrewAlpha(true)">Sort Z–A</button>
-  <button class="btn btn-ghost btn-sm" onclick="sortCrewByCategory()">Sort by Category</button>
+  <input type="search" id="crew-find" class="field-input field-input-sm" style="width:180px"
+         placeholder="Find technician…" aria-label="Find technician" oninput="_applyRowFilters()">
+  <select id="crew-sort" class="field-input field-input-sm" style="width:auto" aria-label="Sort"
+          onchange="this.value === 'cat' ? sortCrewByCategory() : sortCrewAlpha(this.value === 'za')">
+    <option value="az">Name A–Z</option>
+    <option value="za">Name Z–A</option>
+    <option value="cat">By category</option>
+  </select>
   <select id="type-filter" class="field-input field-input-sm" style="width:auto;min-width:160px" onchange="filterByType(this.value)" title="Show / training filter">
     <option value="all">All positions</option>
     <option value="show">Show positions only</option>
@@ -730,20 +735,38 @@ function _refreshCount() {
     const b = document.createElement('strong');
     b.textContent = posName;
     countEl.append(b, ` \u00a0\u00b7\u00a0 ${visiblePos} positions`);
+  } else if ((document.getElementById('crew-find')?.value || '').trim()) {
+    let visibleMembers = 0;
+    document.querySelectorAll('#crew-tbody tr').forEach(tr => {
+      if (tr.style.display !== 'none') visibleMembers++;
+    });
+    countEl.textContent = `${visibleMembers} of ${TOTAL_MEMBERS} technicians \u00a0\u00b7\u00a0 ${visiblePos} positions`;
   } else {
     countEl.innerHTML = `${TOTAL_MEMBERS} technicians &nbsp;·&nbsp; ${visiblePos} positions`;
   }
 }
 
 function filterBySkill(posId) {
+  _applyRowFilters();
+}
+
+/* Row filters together: the skill select and the "Find technician" box
+   (a plain substring match on the name — nothing is sent anywhere). */
+function _applyRowFilters() {
   const tbody = document.getElementById('crew-tbody');
+  if (!tbody) return;
+  const skillEl = document.getElementById('skill-filter');
+  const findEl = document.getElementById('crew-find');
+  const posId = skillEl ? skillEl.value : '';
+  const q = findEl ? findEl.value.trim().toLowerCase() : '';
   tbody.querySelectorAll('tr').forEach(tr => {
-    if (!posId) {
-      tr.style.display = '';
-      return;
+    let show = true;
+    if (posId) {
+      const quals = JSON.parse(tr.dataset.quals || '[]');
+      show = quals.includes(parseInt(posId));
     }
-    const quals = JSON.parse(tr.dataset.quals || '[]');
-    tr.style.display = quals.includes(parseInt(posId)) ? '' : 'none';
+    if (show && q) show = (tr.dataset.name || '').includes(q);
+    tr.style.display = show ? '' : 'none';
   });
   _refreshCount();
 }

@@ -132,20 +132,24 @@
 {% block content %}
 <div class="page-header">
   <h1 class="page-title">Labor Overview</h1>
-  <p class="page-sub">A week of scheduled labor across shows and overhead crew.</p>
+  <p class="page-sub">Scheduled labor for the week, shows and overhead.</p>
 </div>
 
 <div class="lo-toolbar">
   <a href="{{ prev_url }}" class="btn btn-sm btn-ghost" title="Previous 7 days">← Prev Week</a>
   <a href="{{ url_for('labor_overview') }}" class="btn btn-sm btn-ghost" title="Back to today at the top">Today</a>
   <a href="{{ next_url }}" class="btn btn-sm btn-ghost" title="Next 7 days">Next Week →</a>
+  {% if can_schedule and not is_viewer %}
+  <a href="{{ url_for('labor_scheduler', **{'from': week_start.isoformat(), 'to': week_end.isoformat()}) }}"
+     class="btn btn-sm btn-ghost" title="Open these 7 days in the Labor Scheduler">Edit in Scheduler →</a>
+  {% endif %}
 
   <div class="lo-week-range">
     {{ week_start.strftime('%a, %b %-d') }} → {{ week_end.strftime('%a, %b %-d, %Y') }}
     {% if overnight_running %}
     <span class="lo-week-sub">Starting yesterday — an overnight shift is still on</span>
     {% elif active_day %}
-    <span class="lo-week-sub">Starting today · next 7 days</span>
+    <span class="lo-week-sub">Next 7 days</span>
     {% elif rolling %}
     <span class="lo-week-sub">7 days · {{ week_start.isoformat() }} – {{ week_end.isoformat() }}</span>
     {% else %}
@@ -155,8 +159,9 @@
 
   <form method="get" action="{{ url_for('labor_overview') }}" class="lo-jump ml-auto">
     <label for="lo-jump-input" style="font-size:11px;color:var(--text-dim);margin-right:4px">JUMP TO</label>
-    <input type="date" id="lo-jump-input" name="start" value="{{ week_start.isoformat() }}">
-    <button type="submit" class="btn btn-sm btn-ghost">Go</button>
+    <input type="date" id="lo-jump-input" name="start" value="{{ week_start.isoformat() }}"
+           onchange="if (/^\d{4}-\d{2}-\d{2}$/.test(this.value) && this.value >= '1900') this.form.requestSubmit()">
+    <noscript><button type="submit" class="btn btn-sm btn-ghost">Go</button></noscript>
   </form>
 </div>
 

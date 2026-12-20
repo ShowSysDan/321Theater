@@ -48,10 +48,28 @@
 {{ settings_nav_open('guest_comments') }}
 
 {% if not module_on %}
-<div class="gc-note gc-note-warn">
-  <strong>The module is off</strong>, so guest comments don't show on shows or in Reports yet. You can still set up
-  venue names and import a file here, then switch it on in <a href="{{ url_for('settings') }}#modules">Settings → Modules</a>.
+<div class="gc-note gc-note-warn" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+  <span><strong>Guest Comments is off</strong>: comments don't show on shows or in Reports. You can still set up venues and import.</span>
+  <button type="button" class="btn btn-primary btn-sm" onclick="moduleTurnOn(this, 'guest_comments')">Turn module on</button>
 </div>
+<script>
+function moduleTurnOn(btn, key) {
+  btn.disabled = true;
+  fetch('/settings/modules', {method: 'POST', credentials: 'same-origin',
+    headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
+    body: JSON.stringify({[key]: true})})
+    .then(function (r) { return r.json(); })
+    .then(function (j) {
+      var m = (j && j.modules || []).find(function (x) { return x.key === key; });
+      if (!j || !j.success || !m || !m.enabled) throw new Error();
+      location.reload();
+    })
+    .catch(function () {
+      btn.disabled = false;
+      if (typeof showSaveToast === 'function') showSaveToast("Couldn't turn the module on.", 'error');
+    });
+}
+</script>
 {% endif %}
 
 {# ── Summary tiles ── #}
