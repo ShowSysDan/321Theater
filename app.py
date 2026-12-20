@@ -1069,7 +1069,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.94.2'
+APP_VERSION = '3.95.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -4964,6 +4964,8 @@ _TENTATIVE_LAST_ACTIVITY_SQL = '''GREATEST(s.created_at, s.updated_at, s.last_sa
         (SELECT MAX(x.updated_at) FROM advance_data x WHERE x.show_id = s.id),
         (SELECT MAX(x.updated_at) FROM show_estimates x WHERE x.show_id = s.id),
         (SELECT MAX(x.created_at) FROM show_estimate_lines x WHERE x.show_id = s.id),
+        (SELECT MAX(GREATEST(x.uploaded_at, x.deleted_at)) FROM estimate_documents x
+          WHERE x.show_id = s.id),
         (SELECT MAX(GREATEST(x.created_at, x.scheduled_at)) FROM labor_requests x
           WHERE x.show_id = s.id),
         (SELECT MAX(x.created_at) FROM show_assets x WHERE x.show_id = s.id),
@@ -14681,6 +14683,9 @@ def toggle_show_mode(show_id):
 #     show_estimates / show_estimate_lines (3.92.0: an estimate is the quote
 #     of record for the show it was made for), show_budgets (a production
 #     budget belongs to the show it was set for).
+#     estimate_documents (3.95.0: the rider the ORIGINAL estimate was built
+#     against; estimates are never cloned, so neither is what they were
+#     built from).
 #     show_external_labor (3.92.0: a vendor's labor bill + its paperwork for
 #     the dates that were really worked, never a copy of them).
 #
@@ -15680,7 +15685,8 @@ def merge_shows(keeper_id):
                              (SELECT field_key FROM pdf_submissions WHERE show_id = %s)""",
                    (keeper_id, source_id, keeper_id))
         # The cost estimate (3.92.0): the keeper's own wins; the duplicate's
-        # moves over only when the keeper has none.
+        # moves over only when the keeper has none. Its rider files (3.95.0)
+        # always move — archived when the keeper keeps its own estimate.
         estimates_module.on_show_merge(db, keeper_id, source_id)
         # 4. Advance fill-blanks — scalar columns on the shows row.
         sets, params = [], []
@@ -16828,6 +16834,7 @@ _UNDO_REF_NAMES = {
     'show_performances': ('performance', 'performances'),
     'show_external_rentals': ('external rental', 'external rentals'),
     'show_external_labor': ('external labor line', 'external labor lines'),
+    'estimate_documents': ('estimate rider', 'estimate riders'),
     'schedule_rows': ('schedule row', 'schedule rows'),
     'piano_tunings': ('piano tuning', 'piano tunings'),
     'contacts': ('contact', 'contacts'),
@@ -28629,10 +28636,12 @@ def _external_rental_catalog(db):
 @app.route('/api/external-rental-catalog', methods=['GET'])
 @login_required
 def external_rental_catalog_api():
-    """The external-rental catalog for the Assets tab / Approvals pre-fill
-    and the Estimate tab (picker-level fields only)."""
-    if session.get('is_document_viewer'):
-        abort(403)
+    """The external-rental catalog (picker-level fields only). ESTIMATES
+    ONLY since 3.95.0 (the owner's call): the Assets tab / Approvals no longer
+    offer it — an external rental there is always the real vendor PDF — so
+    it follows the estimates rule (admins, module on)."""
+    if not _estimates_access():
+        abort(404)
     db = get_db()
     try:
         return jsonify(_external_rental_catalog(db))
@@ -30348,7 +30357,13 @@ def _find_overbooked_types(db):
 
     Returns a list of dicts: {type_id, type_name, category_name, usable,
     peak_qty, peak_over, peak_dates: [start, end], shows: [...]}.
+
+    Only TODAY ONWARD counts (3.95.0, the owner's call: an overbooking in
+    the past doesn't matter any more, so it clears itself): a booking that
+    ended before today is left out and one that started earlier counts
+    from today. The data is never changed.
     """
+    today = date.today()
     type_rows = db.execute("""
         SELECT at.id, at.name, at.reserve_count, at.is_system, at.is_package,
                at.is_consumable, at.track_quantity,
@@ -30384,10 +30399,14 @@ def _find_overbooked_types(db):
         # Direct lines for this type PLUS indirect demand from any System that
         # includes it as a component (see _component_demand). Keep only bookings
         # with a real date range.
-        bookings = [
-            b for b in demand.get(t['id'], [])
-            if b['rental_start'] and b['rental_end']
-        ]
+        bookings = []
+        for b in demand.get(t['id'], []):
+            bs, be = _as_date(b['rental_start']), _as_date(b['rental_end'])
+            if not bs or not be or be < today:
+                continue
+            b = dict(b)
+            b['rental_start'], b['rental_end'] = max(bs, today), be
+            bookings.append(b)
         if not bookings:
             continue
 
@@ -31124,8 +31143,12 @@ def show_assets_list(show_id):
         av = avail_cache.get((r['asset_type_id'], r['rental_start'], r['rental_end'])) or {}
         d['_avail_available'] = av.get('available')
         d['_avail_unlimited'] = bool(av.get('unlimited'))
+        # A line whose rental ended before today is history: its old
+        # overbooking no longer matters (3.95.0) and is not flagged.
+        _re = _as_date(r['rental_end'])
         d['_avail_overbooked'] = (
-            not av.get('unlimited')
+            not (_re and _re < date.today())
+            and not av.get('unlimited')
             and av.get('available') is not None
             and av.get('available') < 0
         )
@@ -42482,6 +42505,9 @@ estimates_module.register(
     safe_content_disposition=_safe_content_disposition,
     external_catalog=lambda db: _external_rental_catalog(db),
     is_external_type=lambda db, tid: _is_external_type(db, tid),
+    upload_max=_get_upload_max,
+    file_store=file_store,
+    s3_storage=s3_storage,
 )
 
 

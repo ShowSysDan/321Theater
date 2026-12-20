@@ -2196,10 +2196,9 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
       <button onclick="closeExternalRentalModal()" class="modal-close">×</button>
     </div>
     <div class="modal-body">
-      {# Optional pre-fill from the Asset Manager's external-rental catalog
-         (3.93.0, app.js ExtRentalCatalog) — shown only when adding and only
-         when the catalog has items. #}
-      <div id="er-catalog" class="erc-host" hidden></div>
+      {# 3.95.0 (the owner's call): the Asset Manager's External Rentals
+         catalog is for ESTIMATES only — an external rental here is always
+         the real vendor quote / PDF, typed in. No catalog picker. #}
       <div class="field-group">
         <label class="field-label">DESCRIPTION</label>
         <input type="text" id="er-description" class="field-input" placeholder="e.g. TAIT Automation Package">
@@ -3700,8 +3699,6 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
     document.getElementById('er-cost').value = '0';
     document.getElementById('er-pdf').value = '';
     document.getElementById('ext-rental-modal').style.display = 'flex';
-    if (window.ExtRentalCatalog) ExtRentalCatalog.mount(document.getElementById('er-catalog'),
-      document.getElementById('er-description'), document.getElementById('er-cost'));
   };
 
   window.editExternalRental = function(er) {
@@ -3717,8 +3714,6 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
       cur.style.display = '';
     }
     document.getElementById('er-submit-btn').textContent = 'Save';
-    const _erc = document.getElementById('er-catalog');
-    _erc._ercSeq = (_erc._ercSeq || 0) + 1; _erc.textContent = ''; _erc.hidden = true;
     document.getElementById('er-description').value = er.description || '';
     document.getElementById('er-cost').value = er.cost ?? 0;
     document.getElementById('er-pdf').value = '';

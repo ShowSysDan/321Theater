@@ -3793,15 +3793,24 @@ html.embed-view body { padding: 0 !important; }
 .est-filter { display: flex; gap: 6px; flex-wrap: wrap; }
 .est-list-toolbar #est-search { flex: 1 1 220px; max-width: 360px; }
 .est-list .num { text-align: right; }
+/* "Built from" card (3.95.0): the tech rider files / the Programming description. */
+.est-basis-status { font-size: 13px; font-weight: 600; padding: 6px 10px; border-radius: 8px; }
+.est-basis-ok { background: color-mix(in srgb, var(--green) 14%, transparent); color: var(--green); }
+.est-basis-warn { background: color-mix(in srgb, var(--yellow) 16%, transparent); color: var(--orange-text, var(--yellow)); }
+.est-basis-sec { display: flex; flex-direction: column; gap: 6px; }
+.est-docs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.est-doc { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; justify-content: space-between;
+  border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
+.est-doc-main { min-width: 0; flex: 1 1 240px; }
+.est-doc-name { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.est-doc-removed { opacity: .7; }
+.est-doc-removed .est-doc-name { text-decoration: line-through; }
+.est-doc-input { display: none; }
+.est-docs-removed summary { cursor: pointer; }
+.est-docs-removed .est-docs { margin-top: 6px; }
+.est-basis-tag { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); white-space: nowrap; }
 
 /* External-rental catalog pre-fill in the Add External Rental dialogs (3.93.0, app.js ExtRentalCatalog). */
-.erc-host { margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border); }
-.erc-host[hidden] { display: none; }
-.erc-pick { width: 100%; }
-.erc-row { display: flex; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
-.erc-f { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--text-dim); }
-.erc-f .field-input { width: 90px; }
-.erc-hint { font-size: 11px; color: var(--text-muted); margin: 4px 0 0; }
 .est-budget { display: flex; flex-direction: column; gap: 10px; }
 .est-zone-live { border-left: 4px solid var(--event); padding-left: 16px; }
 .est-zone-builder { display: flex; flex-direction: column; gap: 14px; margin-top: 10px;

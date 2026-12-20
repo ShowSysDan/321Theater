@@ -173,6 +173,7 @@ SHOW_CHILD_TABLES = [
     'show_external_rentals', 'pdf_submissions', 'form_history',
     'security_signin_names', 'piano_tunings', 'spot_captures',
     'show_estimates', 'show_estimate_lines', 'show_external_labor', 'show_budgets',
+    'estimate_documents',
 ]
 
 DIFF_ROW_CAP = 400        # max rows returned per diff bucket

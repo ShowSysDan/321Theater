@@ -6,6 +6,7 @@
   Show estimate PDF (3.92.0, estimates_module._estimate_pdf). Every number
   comes from the server state (st): lines, totals, the locked total. Venue
   colours as on every other paperwork; no @font-face (shared font config).
+  "Built from" (3.95.0): the rider files / Programming description.
 #}
 <!DOCTYPE html>
 <html>
@@ -82,6 +83,24 @@
     <div class="show-name">{{ st.show.name }}</div>
     <div class="show-meta">{{ st.show.venue or 'Venue to be confirmed' }}{% if not st.show.has_dates %} · Dates to be confirmed{% endif %}</div>
   </div>
+
+  {# What the estimate was built from (3.95.0): the live rider files and / or
+     the Programming description (autoescaped, pre-wrap). #}
+  <div class="section-title" style="margin-top:0"><span>Built from</span></div>
+  {% if st.documents or est.basis_description %}
+    {% if st.documents %}
+    <table class="built-from">
+      <thead><tr><th>Tech rider</th><th class="num">Uploaded</th></tr></thead>
+      <tbody>
+      {% for d in st.documents %}<tr><td>{{ d.file_name }}</td><td class="num">{{ (d.uploaded_at or '')[:10] }}{% if d.uploaded_by %} <span class="text-dim">by {{ d.uploaded_by }}</span>{% endif %}</td></tr>{% endfor %}
+      </tbody>
+    </table>
+    {% endif %}
+    {% if est.basis_description %}<div class="notes" style="margin-top:8px;margin-bottom:14px"><strong>Show description (from Programming)</strong><br>{{ est.basis_description }}</div>{% endif %}
+  {% else %}
+  <p class="text-dim" style="margin:0 0 14px">Not recorded — no tech rider attached and no Programming description.</p>
+  {% endif %}
+  {% if st.documents and not est.basis_description %}<div style="height:10px"></div>{% endif %}
 
   <div class="estimate-note">
     <strong>Estimate only.</strong> Labor is priced from each position's special rate, otherwise the highest

@@ -15,7 +15,10 @@
   redraws. Writes go out one at a time (`send`'s queue) with the rev current
   when each is sent — never dropped. Every editable control has a stable
   data-fk + data-orig so a redraw keeps focus and anything typed (posted on
-  blur). DOM is built with textContent only.
+  blur). DOM is built with textContent only. "Built from" (3.95.0): the
+  tech rider files (FormData upload through the same write queue; Remove =
+  archive, kept under "Removed") and the Programming description (a
+  one-field edit like the notes); the server decides `basis`.
 */
 (function () {
   'use strict';
@@ -190,6 +193,7 @@
     const draft = est.status === 'draft';
     const edit = CAN_EDIT && S.can_edit && draft;
     zone.appendChild(renderHead(est, draft));
+    zone.appendChild(renderBasis(est, edit));
     if (edit) zone.appendChild(renderAdd());
     zone.appendChild(renderLines(edit));
     zone.appendChild(renderBottom(est, edit));
@@ -364,6 +368,9 @@
         'external rentals and catalog gear — no dates, times or venue needed. When the show goes live the ' +
         'numbers are locked as quoted and compared with the show as it gets advanced.'}));
     if (CAN_EDIT && S.can_edit) {
+      box.appendChild(el('p', {class: 'text-dim', text:
+        'Once started, attach the show\'s tech rider (or paste the Programming department\'s show description) ' +
+        'so everyone knows what the estimate was built against.'}));
       box.appendChild(el('button', {class: 'btn btn-primary', type: 'button',
         onclick: () => write('POST', '', {})}, 'Start an estimate'));
     }
@@ -408,6 +415,117 @@
         el('div', {class: 'est-total-label', text: draft ? 'Estimated total' : 'Quoted total'}),
         el('div', {class: 'est-total-amount', text: money(draft ? t.total : (est.locked_total != null ? est.locked_total : t.total))})),
       acts);
+  }
+
+  // ── built from (3.95.0): the tech rider, else Programming's description ──
+  const BASIS_TEXT = {
+    rider: 'Built from the tech rider',
+    description: 'Built from the Programming description',
+  };
+  let uploading = false;
+  function fileSize(n) {
+    n = Number(n || 0);
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+    if (n >= 1024) return Math.round(n / 1024) + ' KB';
+    return n + ' B';
+  }
+  function docRow(d, edit) {
+    const link = el('a', {class: 'no-prefetch est-doc-name', href: `${BASE}/documents/${d.id}/download`,
+      download: '', title: 'Download'}, d.file_name);
+    const meta = [fileSize(d.file_size), 'uploaded ' + when(d.uploaded_at) + (d.uploaded_by ? ' by ' + d.uploaded_by : '')];
+    if (d.removed) meta.push('removed ' + when(d.removed_at) + (d.removed_by ? ' by ' + d.removed_by : ''));
+    const row = el('li', {class: 'est-doc' + (d.removed ? ' est-doc-removed' : '')},
+      el('div', {class: 'est-doc-main'}, link, el('div', {class: 'text-dim est-sub', text: meta.join(' · ')})));
+    const acts = el('div', {class: 'est-actions'},
+      el('a', {class: 'btn btn-ghost btn-sm no-prefetch', href: `${BASE}/documents/${d.id}/download`, download: ''}, 'Download'));
+    if (edit && !d.removed) {
+      acts.appendChild(el('button', {class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => {
+        if (confirm(`Remove “${d.file_name}” from this estimate? It is kept (listed under Removed) so the record of what the estimate was built from stays.`))
+          write('POST', `/documents/${d.id}/archive`, {});
+      }}, 'Remove'));
+    }
+    row.appendChild(acts);
+    return row;
+  }
+  function uploadDoc(file) {
+    const lim = S.doc_limits || {};
+    if (lim.max_bytes && file.size > lim.max_bytes) {
+      alert(`That file is too large (max ${Math.floor(lim.max_bytes / 1048576)} MB).`);
+      return;
+    }
+    uploading = true; pending++; seq++;
+    render();
+    const run = queue.then(async () => {
+      const fd = new FormData();
+      fd.append('file', file);
+      try {
+        const r = await fetch(`${BASE}/documents`, {method: 'POST', headers: {'X-Requested-With': 'XMLHttpRequest'}, body: fd});
+        const d = await r.json().catch(() => ({}));
+        if (d.state) S = d.state;
+        if (!r.ok) alert(d.error || (r.status === 413 ? 'That file is too large.' : 'The upload failed — please try again.'));
+      } catch (e) {
+        alert('Could not reach the server.');
+      }
+    }).finally(() => { pending--; uploading = false; render(); });
+    queue = run.catch(() => null);
+  }
+  function renderBasis(est, edit) {
+    const card = el('div', {class: 'est-card est-basis', 'aria-label': 'What this estimate is built from'},
+      el('div', {class: 'est-card-h', text: 'Built from'}));
+    const b = S.basis;
+    card.appendChild(b
+      ? el('div', {class: 'est-basis-status est-basis-ok', text: BASIS_TEXT[b] || ''})
+      : el('div', {class: 'est-basis-status est-basis-warn', text: edit
+          ? 'Not recorded yet — attach the rider or paste the Programming description.'
+          : 'Not recorded — no tech rider attached and no Programming description.' +
+            (est.status === 'locked' ? ' Reopen the estimate to add it.' : '')}));
+    // Rider documents
+    const docs = S.documents || [], gone = S.documents_removed || [];
+    const sec = el('div', {class: 'est-basis-sec'}, el('div', {class: 'est-f-l', text: 'Tech rider'}));
+    if (docs.length) {
+      const ul = el('ul', {class: 'est-docs'});
+      for (const d of docs) ul.appendChild(docRow(d, edit));
+      sec.appendChild(ul);
+    } else {
+      sec.appendChild(el('div', {class: 'text-dim est-sub', text: 'No rider attached.'}));
+    }
+    if (edit) {
+      const inp = el('input', {type: 'file', class: 'est-doc-input',
+        accept: '.pdf,.doc,.docx,.xlsx,.xls,.ods,.csv,.txt,.png,.jpg,.jpeg'});
+      inp.addEventListener('change', () => { const f = inp.files && inp.files[0]; if (f) uploadDoc(f); });
+      const btn = el('button', {class: 'btn btn-ghost btn-sm', type: 'button', disabled: uploading,
+        onclick: () => inp.click()}, uploading ? 'Uploading…' : (docs.length ? '+ Attach a revision' : '+ Attach the rider'));
+      sec.appendChild(el('div', {class: 'est-add-row est-doc-add'}, btn, inp,
+        el('span', {class: 'text-dim est-sub', text: (S.doc_limits && S.doc_limits.types ? 'Accepts ' + S.doc_limits.types + '.' : '')})));
+    }
+    if (gone.length) {
+      const det = el('details', {class: 'est-docs-removed'},
+        el('summary', {class: 'text-dim est-sub', text: `Removed (${gone.length})`}));
+      const ul = el('ul', {class: 'est-docs'});
+      for (const d of gone) ul.appendChild(docRow(d, false));
+      det.appendChild(ul);
+      sec.appendChild(det);
+    }
+    card.appendChild(sec);
+    // Programming description
+    const dsec = el('div', {class: 'est-basis-sec'});
+    const label = 'Show description (from Programming)';
+    const hint = 'Use when there is no tech rider: paste the description the estimate was built against.';
+    if (edit) {
+      const ta = el('textarea', {class: 'field-input est-notes est-basis-desc', rows: '4', maxlength: '20000',
+        placeholder: hint, 'data-fk': 'e:basis_description', 'data-orig': est.basis_description || ''});
+      ta.value = est.basis_description || '';
+      ta.addEventListener('change', () => write('PUT', '', fieldBody('basis_description', ta)));
+      dsec.append(el('label', {class: 'est-f'}, el('span', {class: 'est-f-l', text: label}), ta),
+        el('div', {class: 'text-dim est-sub', text: hint}));
+    } else {
+      dsec.appendChild(el('div', {class: 'est-f-l', text: label}));
+      dsec.appendChild(est.basis_description
+        ? el('div', {class: 'est-notes-ro', text: est.basis_description})
+        : el('div', {class: 'text-dim est-sub', text: 'None.'}));
+    }
+    card.appendChild(dsec);
+    return card;
   }
 
   // ── add bar ────────────────────────────────────────────────────────
@@ -734,26 +852,48 @@
     if (t.contingency) tbl.appendChild(el('tr', {}, el('td', {text: 'Contingency'}), el('td', {class: 'num', text: money(t.contingency)}), el('td', {class: 'num text-dim', text: 'not tracked'}), el('td')));
     if (untracked) tbl.appendChild(el('tr', {class: 'est-tsub'}, el('td', {text: 'Estimate total'}), el('td', {class: 'num', text: money(t.total)}), el('td'), el('td')));
     card.appendChild(tbl);
-    const rentals = S.lines.filter(l => l.kind === 'rental').length;
-    if (est.status === 'locked' && rentals) {
-      if (est.rentals_copied_at) {
-        card.appendChild(el('p', {class: 'text-dim est-sub', text: `External rentals copied to the Assets tab on ${when(est.rentals_copied_at)}.`}));
+    // 3.95.0: a locked estimate's IN-HOUSE gear (catalog items with no
+    // external designation) can be copied to the show's real gear list,
+    // once — each line through the ordinary Assets-tab add (show dates,
+    // availability, pricing, approval). External rentals never copy: on a
+    // show they are always the real vendor PDF.
+    const gearN = S.lines.filter(l => l.kind === 'gear' && l.asset_type_id).length;
+    if (est.status === 'locked' && gearN) {
+      if (est.gear_copied_at) {
+        card.appendChild(el('p', {class: 'text-dim est-sub', text: `Gear copied to the Assets tab on ${when(est.gear_copied_at)}.`}));
       } else if (CAN_EDIT && S.can_edit) {
         card.appendChild(el('div', {class: 'est-add-row'},
-          el('button', {type: 'button', class: 'btn btn-ghost btn-sm', onclick: async () => {
-            if (!confirm(`Copy the estimate's ${rentals} external rental line(s) to the Assets tab at the estimated cost? ` +
-                         'A line already on the Assets tab under the same description is skipped. You can edit them there as the show gets advanced.')) return;
-            const d2 = await write('POST', '/copy-rentals', {});
-            if (d2) {
-              const sk = d2.skipped || [];
-              alert(`${d2.copied || 0} external rental(s) added to the Assets tab.` +
-                    (sk.length ? `\n\nAlready on the Assets tab, not copied again:\n• ${sk.slice(0, 20).join('\n• ')}` +
-                                 (sk.length > 20 ? `\n…and ${sk.length - 20} more` : '') : ''));
-            }
-          }}, 'Copy rentals to the Assets tab')));
+          el('button', {type: 'button', class: 'btn btn-ghost btn-sm', onclick: copyGear}, 'Copy gear to the Assets tab')));
       }
     }
     return card;
+  }
+
+  async function copyGear(ev) {
+    const btn = ev && ev.currentTarget;
+    const n = S.lines.filter(l => l.kind === 'gear' && l.asset_type_id).length;
+    if (!confirm(`Add the estimate's ${n} in-house gear line(s) to the Assets tab over the show's dates? ` +
+                 'Each goes through the normal add: availability is checked, priced from the rate card and the gear needs asset approval. ' +
+                 'External rentals are not copied — add the vendor quote there.')) return;
+    if (btn) btn.disabled = true;
+    try {
+      const d = await write('POST', '/copy-gear', {});
+      if (!d || !d.gear) return;
+      const ok = [], bad = [];
+      for (const g of d.gear) {
+        try {
+          const r = await fetch(`/shows/${SID}/assets`, {method: 'POST', headers: H,
+            body: JSON.stringify({asset_type_id: g.asset_type_id, quantity: g.quantity})});
+          const j = await r.json().catch(() => ({}));
+          if (r.ok && j.success !== false) ok.push(g.label);
+          else bad.push(`${g.label}: ${j.error || 'could not be added'}`);
+        } catch (e) { bad.push(`${g.label}: network error`); }
+      }
+      if (!ok.length) await write('POST', '/copy-gear', {release: d.claim});
+      alert(`${ok.length} gear line(s) added to the Assets tab.` +
+            (bad.length ? `\n\nNot added (add them on the Assets tab):\n• ${bad.slice(0, 20).join('\n• ')}` : '') +
+            (!ok.length ? '\n\nNothing was added, so you can try again.' : ''));
+    } finally { if (btn) btn.disabled = false; }
   }
 
   // ── pull live (tentative show → confirm) ───────────────────────────

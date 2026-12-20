@@ -13,6 +13,7 @@ which has BOTH an inline BYTEA column and an S3 key column:
   asset_photos   asset_types             photo         photo_s3_key
   rentals        show_external_rentals   pdf_data      s3_key
   labor_files    show_external_labor     file_data     s3_key
+  estimate_files estimate_documents      file_data     s3_key
   pdf_templates  pdf_templates           pdf_data      s3_key
   module_files   pm_file_versions        file_data     s3_key
 
@@ -121,6 +122,20 @@ KINDS = OrderedDict([
                  "COALESCE(NULLIF(mime_type,''),'application/octet-stream') AS mime, "
                  "0 AS is_compressed, FALSE AS archived"),
         's3_key_for': lambda r: f"external-labor/{r['id']}/{r['name'] or 'labor-file'}",
+    }),
+    # What a show estimate was built from (3.95.0): the tech rider and its
+    # revisions (PDF, Word, Excel / ODS / CSV, text, PNG / JPEG). Removing
+    # one ARCHIVES it — gzip in the database like an archived attachment
+    # (compressible), S3 object kept.
+    ('estimate_files', {
+        'label': 'Estimate riders',
+        'table': 'estimate_documents', 'blob': 'file_data', 'key': 's3_key',
+        'compressible': True,
+        'meta': ("show_id, COALESCE(NULLIF(file_name,''),'rider') AS name, "
+                 "COALESCE(NULLIF(mime_type,''),'application/octet-stream') AS mime, "
+                 "COALESCE(is_compressed,0) AS is_compressed, "
+                 "(deleted_at IS NOT NULL) AS archived"),
+        's3_key_for': lambda r: f"estimate-docs/{r['show_id']}/{r['id']}/{r['name'] or 'rider'}",
     }),
     ('pdf_templates', {
         'label': 'PDF form templates',

@@ -41,6 +41,7 @@
         <tr>
           <th>Show</th>
           <th>Status</th>
+          <th title="What the estimate was built from: the tech rider, or the Programming department's show description">Built from</th>
           <th class="num">Labor</th>
           <th class="num">Gear</th>
           <th class="num">Rentals</th>
@@ -50,7 +51,7 @@
           <th>Updated</th>
         </tr>
       </thead>
-      <tbody id="est-list-body"><tr><td colspan="9" class="text-dim">Loading…</td></tr></tbody>
+      <tbody id="est-list-body"><tr><td colspan="10" class="text-dim">Loading…</td></tr></tbody>
     </table>
   </div>
 </div>
@@ -60,7 +61,7 @@
 (function () {
   const body = document.getElementById('est-list-body');
   let rows = [], status = 'all';
-  const COLS = 9;
+  const COLS = 10;
   let limits = {progress: 200, labor: 50};
   const money = v => '$' + Number(v || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
   function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
@@ -96,6 +97,13 @@
         st.appendChild(el('span', 'text-dim est-sub', 'Budget only'));
       }
       tr.appendChild(st);
+      // What the estimate was built from (3.95.0).
+      const bf = el('td');
+      if (!r.has_estimate) bf.appendChild(el('span', 'text-dim', '—'));
+      else if (r.basis === 'rider') bf.appendChild(el('span', 'est-basis-tag', 'Rider'));
+      else if (r.basis === 'description') bf.appendChild(el('span', 'est-basis-tag', 'Description'));
+      else { const n = el('span', 'text-dim', '—'); n.title = 'Not recorded: no rider attached and no Programming description'; bf.appendChild(n); }
+      tr.appendChild(bf);
       if (r.has_estimate) {
         tr.appendChild(el('td', 'num', money(r.labor)));
         tr.appendChild(el('td', 'num', money(r.gear + r.other)));

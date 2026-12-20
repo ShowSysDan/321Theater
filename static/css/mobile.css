@@ -613,6 +613,9 @@ html.mobile-view .est-zone-builder { padding: 10px 8px; margin-top: 6px; }
 html.mobile-view .est-zone-live { padding-left: 12px; }
 html.mobile-view .est-zone-title { font-size: 15px; }
 html.mobile-view .est-head-total { text-align: left; }
+html.mobile-view .est-doc { padding: 8px; }
+html.mobile-view .est-doc .est-actions { width: 100%; }
+html.mobile-view .est-doc-add { align-items: flex-start; flex-direction: column; }
 html.mobile-view .est-table td, html.mobile-view .est-table th { white-space: nowrap; }
 html.mobile-view .est-table input[type=text].est-in { min-width: 150px; }
 html.mobile-view .est-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }

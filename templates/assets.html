@@ -252,8 +252,9 @@
                 <select id="type-category" class="field-input"><option value="">— Select —</option></select>
               </div>
               <div class="field-group">
-                <label class="field-label" for="type-parent">Parent type <span class="te-opt">optional</span></label>
-                <select id="type-parent" class="field-input"><option value="">— None —</option></select>
+                <label class="field-label" for="type-parent">Group</label>
+                <select id="type-parent" class="field-input"><option value="">— None (stands on its own) —</option></select>
+                <p class="te-help" id="type-parent-help" style="margin:4px 0 0">Blank = listed on its own — still an item, not a folder.</p>
               </div>
               <div class="field-group">
                 <label class="field-label" for="type-manufacturer">Manufacturer</label>
@@ -612,6 +613,7 @@ html.readonly-view .te-check { cursor: default; }
 .avail-cal-day.overbooked { background:rgba(197,48,48,.45); color:#fff; font-weight:700; cursor:pointer; outline:1px solid #FC8181; }
 .avail-cal-day.overbooked:hover { background:rgba(197,48,48,.6); }
 .avail-cal-day.overbooked::after { content:"!"; font-size:9px; margin-left:2px; }
+.avail-cal-day.overbooked-past { background:rgba(160,160,170,.22); color:var(--text-dim); cursor:pointer; outline:1px dashed rgba(160,160,170,.55); }
 .avail-cal-day.empty-cell { opacity:0; }
 .comp-back-bar { padding:8px 14px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:8px; flex-shrink:0; background:var(--bg); }
 </style>
@@ -1113,10 +1115,16 @@ function renderFinderGroups() {
     const isRetired = !!p.is_retired;
     // Show direct children count or own item count
     const countLabel = childCount > 0 ? childCount : (p.item_count || 0);
-    const bulkCb = _bulkCheckboxHtml('group', p.id, _groupHideState(p.id));
+    const bulkCb = childCount > 0 ? _bulkCheckboxHtml('group', p.id, _groupHideState(p.id))
+                                  : _bulkCheckboxHtml('type', p.id, _typeHideState(p));
+    // Folder only when something sits under it; otherwise it is an item on
+    // its own (3.95.0) — the ◈ mark the Types column uses for items.
+    const icon = childCount > 0
+      ? `<svg viewBox="0 0 16 16" fill="currentColor" width="13" height="13" style="flex-shrink:0;opacity:.5"><path d="M1.5 3A1.5 1.5 0 013 1.5h3.879a1.5 1.5 0 011.06.44l.622.621A1.5 1.5 0 009.621 3H13A1.5 1.5 0 0114.5 4.5v8A1.5 1.5 0 0113 14H3a1.5 1.5 0 01-1.5-1.5V3z"/></svg>`
+      : `<span title="An item on its own (no group)" style="width:13px;flex-shrink:0;opacity:.6;font-size:12px;text-align:center">◈</span>`;
     return `<div class="finder-cat-row${active}" onclick="selectGroup(${p.id})" style="${isRetired?'opacity:.45':''}">
       ${bulkCb}
-      <svg viewBox="0 0 16 16" fill="currentColor" width="13" height="13" style="flex-shrink:0;opacity:.5"><path d="M1.5 3A1.5 1.5 0 013 1.5h3.879a1.5 1.5 0 011.06.44l.622.621A1.5 1.5 0 009.621 3H13A1.5 1.5 0 0114.5 4.5v8A1.5 1.5 0 0113 14H3a1.5 1.5 0 01-1.5-1.5V3z"/></svg>
+      ${icon}
       <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span>
       <span style="font-size:10px;opacity:.5;flex-shrink:0">${countLabel}</span>
       <span style="color:var(--text-dim);font-size:14px;flex-shrink:0">›</span>
@@ -1134,6 +1142,8 @@ window.selectGroup = function(parentId) {
   renderFinderTypes();
   document.getElementById('finder-detail').innerHTML = '<p class="finder-empty" style="margin:auto;padding:40px 20px">Select a type to view details</p>';
   document.getElementById('detail-col-hdr').textContent = 'DETAILS';
+  // An item standing on its own: open it straight away.
+  if (!_allTypes.some(t => t.parent_type_id === parentId)) selectType(parentId);
 };
 
 // ── Types Column (leaf types: parent_type_id = selectedParentTypeId) ──────────
@@ -1174,8 +1184,11 @@ function renderFinderTypes() {
   } else if (_selectedParentTypeId) {
     types = _allTypes.filter(t => t.parent_type_id === _selectedParentTypeId && !t.is_system && !t.is_package);
     const parent = _allTypes.find(t => t.id === _selectedParentTypeId);
+    // A top-level entry with nothing under it is an ITEM standing on its own
+    // (3.95.0): list it here so its details are reachable.
+    if (!types.length && parent) types = [parent];
     if (lbl) lbl.textContent = parent ? parent.name.toUpperCase() : 'TYPES';
-    if (addBtn) { addBtn.style.display = ''; addBtn.onclick = () => openTypeModal(null, _selectedCatId); }
+    if (addBtn) { addBtn.style.display = ''; addBtn.onclick = () => openTypeModal(null, _selectedCatId, _selectedParentTypeId); }
   } else {
     c.innerHTML = '<p class="finder-empty">Select a group</p>';
     if (lbl) lbl.textContent = 'TYPES';
@@ -1198,7 +1211,7 @@ function renderFinderTypes() {
   }
 
   if (types.length === 0) {
-    c.innerHTML = '<p class="finder-empty">No types in this group.</p>';
+    c.innerHTML = '<p class="finder-empty">No items in this group.</p>';
     return;
   }
 
@@ -1701,7 +1714,7 @@ window.openOverbookedModal = async function() {
     const d = await r.json();
     const list = d.overbooked || [];
     if (!list.length) {
-      listEl.innerHTML = '<p style="color:var(--text-dim);font-size:13px;text-align:center;padding:24px">No overbooked asset types. ✓</p>';
+      listEl.innerHTML = '<p style="color:var(--text-dim);font-size:13px;text-align:center;padding:24px">Nothing is overbooked from today on. ✓<br><span style="font-size:11px">Past overbookings clear themselves.</span></p>';
       return;
     }
     listEl.innerHTML = list.map(t => {
@@ -1777,13 +1790,15 @@ function renderAvailCalendar() {
     const isToday = ds === today ? ' today' : '';
     let cls = '';
     if (!unlimited && qty > 0) {
-      if (qty > usable && usable >= 0)        cls = ' overbooked';
+      if (qty > usable && usable >= 0)        cls = ds < today ? ' overbooked-past' : ' overbooked';
       else if (qty >= usable && usable > 0)   cls = ' full';
       else                                    cls = ' booked';
     }
     const tip = qty > 0
       ? (cls === ' overbooked'
           ? `⚠ OVERBOOKED — ${qty} booked / ${usable} usable (${qty - usable} over)`
+          : cls === ' overbooked-past'
+          ? `Was overbooked (past, no longer flagged) — ${qty} booked / ${usable} usable`
           : `${qty} booked${usable>0?' / '+usable+' usable':''}`)
       : 'Available';
     html += `<div class="avail-cal-day${cls}${isToday}" onclick="showAvailDayDetail('${ds}')" title="${tip}">${d}</div>`;
@@ -2269,7 +2284,30 @@ window.deleteCategory = async function(id) {
 };
 
 // ── Type Modal ────────────────────────────────────────────────────────────────
-window.openTypeModal = async function(id, defaultCatId) {
+// Group picker (3.95.0): top-level, non-kit types of the chosen category —
+// the two levels the browser shows. The current value is always kept as an
+// option so an older, deeper link is never silently dropped on save.
+function _fillParentOptions(id, keep) {
+  const parentSel = document.getElementById('type-parent');
+  const cat = document.getElementById('type-category').value;
+  const opts = _allTypes.filter(t => String(t.category_id) === String(cat) && !t.parent_type_id
+                                     && !t.is_system && !t.is_package && (!id || t.id != id));
+  if (keep && !opts.some(t => String(t.id) === String(keep))) {
+    const cur = _allTypes.find(t => String(t.id) === String(keep));
+    if (cur) opts.unshift(cur);
+  }
+  parentSel.innerHTML = '<option value="">— None (stands on its own) —</option>' +
+    opts.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+  parentSel.value = keep && opts.some(t => String(t.id) === String(keep)) ? String(keep) : '';
+  // A group that already holds items stays a group (a third level can't be shown).
+  const holds = id && _allTypes.some(t => t.parent_type_id == id);
+  parentSel.disabled = !!holds || _RO;
+  document.getElementById('type-parent-help').textContent = holds
+    ? 'This is a group (items sit under it), so it stays at the top of its category.'
+    : 'Blank = listed on its own — still an item, not a folder.';
+}
+
+window.openTypeModal = async function(id, defaultCatId, defaultParentId) {
   if (_RO && !id) return;  // view only: opens an existing type's details, never a new one
   document.getElementById('type-edit-id').value = id || '';
   document.getElementById('type-modal-title').textContent = id ? (_RO ? 'Item Type' : 'Edit Item Type') : 'New Item Type';
@@ -2279,11 +2317,7 @@ window.openTypeModal = async function(id, defaultCatId) {
   const catSel = document.getElementById('type-category');
   catSel.innerHTML = '<option value="">— Select —</option>' +
     _categories.map(c => `<option value="${c.id}">${esc(c.name)}${c.is_external_rental ? ' (external rentals)' : ''}</option>`).join('');
-  catSel.onchange = _syncTypeLayout;
-
-  const parentSel = document.getElementById('type-parent');
-  parentSel.innerHTML = '<option value="">— None —</option>' +
-    _allTypes.filter(t => !id || t.id != id).map(t => `<option value="${t.id}">${esc(t.category_name)} › ${esc(t.name)}</option>`).join('');
+  catSel.onchange = () => { _syncTypeLayout(); _fillParentOptions(id, document.getElementById('type-parent').value); };
 
   const locSel = document.getElementById('type-location');
   locSel.innerHTML = '<option value="">— None —</option>' +
@@ -2294,7 +2328,7 @@ window.openTypeModal = async function(id, defaultCatId) {
     if (t) {
       document.getElementById('type-name').value = t.name;
       catSel.value = t.category_id;
-      parentSel.value = t.parent_type_id || '';
+      _fillParentOptions(id, t.parent_type_id || '');
       document.getElementById('type-manufacturer').value = t.manufacturer || '';
       document.getElementById('type-model').value = t.model || '';
       locSel.value = t.storage_location || '';
@@ -2319,7 +2353,7 @@ window.openTypeModal = async function(id, defaultCatId) {
   } else {
     document.getElementById('type-name').value = '';
     if (defaultCatId) catSel.value = defaultCatId;
-    parentSel.value = '';
+    _fillParentOptions(null, defaultParentId || '');
     document.getElementById('type-manufacturer').value = '';
     document.getElementById('type-model').value = '';
     locSel.value = '';
