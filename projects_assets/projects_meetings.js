@@ -113,7 +113,7 @@
       try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
       ta.remove();
     }
-    PM.toast(ok ? '✓ ' + what + ' copied' : 'Could not copy — select it and copy by hand.', !ok);
+    PM.toast(ok ? '✓ ' + what + ' copied' : 'Cannot copy. Select the text and copy it by hand.', !ok);
   }
 
   /* ── Dates and times (local dates, 'HH:MM' strings — never toISOString) ── */
@@ -149,7 +149,7 @@
     return weekdayName(m.meeting_date).slice(0, 3) + ' ' + PM.fmtDate(m.meeting_date) + (t ? ' · ' + t : '');
   }
   const FREQ_LABEL = {weekly: 'Weekly', biweekly: 'Every 2 weeks', monthly: 'Monthly'};
-  const STATUS_LABEL = {scheduled: 'Scheduled', held: 'Held', cancelled: 'Cancelled'};
+  const STATUS_LABEL = {scheduled: 'Scheduled', held: 'Held', cancelled: 'Canceled'};
   function statusPill(st) {
     const k = STATUS_LABEL[st] ? st : 'scheduled';
     return h('span', {class: 'pm-pill pm-mt-st-' + k, text: STATUS_LABEL[k]});
@@ -244,7 +244,7 @@
     const picked = new Set(initial || []);
     const names = groupNames(initial);
     const box = h('div', {class: 'pm-mt-checks'});
-    if (!names.length) box.appendChild(h('p', {class: 'pm-note', text: 'This project has no task groups yet.'}));
+    if (!names.length) box.appendChild(h('p', {class: 'pm-note', text: 'This project has no task groups at this time.'}));
     const boxes = [];
     names.forEach(g => {
       const cb = h('input', {type: 'checkbox', checked: picked.has(g), onchange: () => {
@@ -266,7 +266,7 @@
   function showSelect(current) {
     const opts = [{value: '', label: 'No show'}];
     (PM.state.shows || []).forEach(s => opts.push({value: s.id, label: s.name + (s.start ? ' · ' + PM.fmtDate(s.start) : '')}));
-    if (current != null && !opts.some(o => o.value === current)) opts.push({value: current, label: 'A show no longer linked to this project'});
+    if (current != null && !opts.some(o => o.value === current)) opts.push({value: current, label: 'A show that is not linked to this project at this time'});
     return select(opts, current == null ? '' : current);
   }
 
@@ -291,7 +291,7 @@
                     attendees: {users: [], contacts: []}, agenda_groups: defaults.groups || []};
     const dirty = () => { d.overlay.dataset.dirty = '1'; };
     const title = h('input', {type: 'text', class: 'field-input', maxLength: 200, autocomplete: 'off',
-                              placeholder: 'e.g. Production meeting'});
+                              placeholder: 'For example: Production meeting'});
     title.value = v.title;
     const date = h('input', {type: 'date', class: 'field-input', required: true});
     date.value = v.meeting_date || '';
@@ -300,7 +300,7 @@
     const end = h('input', {type: 'time', class: 'field-input', step: 300});
     end.value = v.end_time || '';
     const loc = h('input', {type: 'text', class: 'field-input', maxLength: 300, autocomplete: 'off',
-                            placeholder: 'e.g. Conference Room B'});
+                            placeholder: 'For example: Conference Room B'});
     loc.value = v.location || '';
     const online = onlineInput(v.online_info || '');
     const show = showSelect(v.show_id);
@@ -334,7 +334,7 @@
       };
       freq.addEventListener('change', sync);
       endKind.addEventListener('change', sync);
-      const note = h('p', {class: 'pm-note', text: 'Every meeting of a series is its own meeting (own notes, agenda and status). A month without that weekday is skipped. At most 104 meetings.'});
+      const note = h('p', {class: 'pm-note', text: 'Each meeting of a series is a different meeting (with its notes, agenda and status). If a month does not have that weekday, the series has no meeting in that month. Maximum 104 meetings.'});
       rep = {el: h('div', null, field('Repeat', freq), ends, note), sync,
              get() {
                if (!freq.value) return null;
@@ -344,7 +344,7 @@
              check() {
                if (!freq.value) return '';
                if (endKind.value === 'until') {
-                 if (!until.value) return 'Pick the date of the last meeting.';
+                 if (!until.value) return 'Select the date of the last meeting.';
                  if (until.value < date.value) return 'The series ends before its first meeting.';
                  return '';
                }
@@ -357,10 +357,10 @@
       field('Title', title, {required: true}),
       h('div', {class: 'form-row cols-3 pm-mt-when'}, field('Date', date, {required: true}), field('Starts', start), field('Ends', end)),
       rep ? rep.el : null,
-      h('div', {class: 'form-row cols-2'}, field('Room / location', loc), field('Show', show, {hint: (PM.state.shows || []).length ? '' : 'Link a show to the project to pick it here.'})),
+      h('div', {class: 'form-row cols-2'}, field('Room / location', loc), field('Show', show, {hint: (PM.state.shows || []).length ? '' : 'Link a show to the project to select it here.'})),
       field('Teams / online meeting', online, {hint: ONLINE_HINT}),
       h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Attendees'}), att.el,
-        h('p', {class: 'pm-note', text: 'Members on the list get a notification. No calendar invite is sent.'})),
+        h('p', {class: 'pm-note', text: 'Members on the list get a notification. The app does not send a calendar invite.'})),
       h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Standing task groups for the agenda'}), groups.el,
         h('p', {class: 'pm-note', text: '“Refresh from groups” on the agenda adds their open tasks.'})));
     if (rep) rep.sync();
@@ -368,11 +368,11 @@
     const save = h('button', {type: 'button', class: 'btn btn-primary', text: isNew ? 'Add meeting' : 'Save'});
     save.addEventListener('click', async () => {
       if (!canEdit()) return;
-      if (!title.value.trim()) { PM.toast('Give the meeting a title.', true); title.focus(); return; }
-      if (!date.value) { PM.toast('Pick a date for the meeting.', true); date.focus(); return; }
+      if (!title.value.trim()) { PM.toast('Enter a title for the meeting.', true); title.focus(); return; }
+      if (!date.value) { PM.toast('Select a date for the meeting.', true); date.focus(); return; }
       if (start.value && end.value && end.value < start.value) { PM.toast('The meeting ends before it starts.', true); end.focus(); return; }
       if (rep) { const bad = rep.check(); if (bad) { PM.toast(bad, true); return; } }
-      if (online.value.length > ONLINE_MAX) { PM.toast('The Teams / online meeting text is too long (at most ' + ONLINE_MAX + ' characters).', true); online.focus(); return; }
+      if (online.value.length > ONLINE_MAX) { PM.toast('The Teams / online meeting text is too long (maximum ' + ONLINE_MAX + ' characters).', true); online.focus(); return; }
       const body = {title: title.value.trim(), meeting_date: date.value, start_time: start.value || '',
                     end_time: end.value || '', location: loc.value.trim(), online_info: onlineValue(online),
                     show_id: show.value === '' ? null : +show.value,
@@ -394,8 +394,8 @@
         if (JSON.stringify(body.agenda_groups) !== JSON.stringify(m.agenda_groups || [])) ch.agenda_groups = body.agenda_groups;
         if (!Object.keys(ch).length) { d.close(); return; }
         if (m.series_id) {
-          const msg = 'This meeting is part of a series. Change only this meeting, or this one and the following ones?' +
-            ('meeting_date' in ch ? ' (A new date applies to this meeting only.)' : '');
+          const msg = 'This meeting is part of a series. Change only this meeting, or this meeting and the meetings after it?' +
+            ('meeting_date' in ch ? ' (A new date applies only to this meeting.)' : '');
           const scope = await PM.choose(msg, [{label: 'This meeting', value: 'one'},
                                               {label: 'This and following', value: 'following', kind: 'primary'}]);
           if (!scope) return;
@@ -432,7 +432,7 @@
 
   function groupsDialog(preset) {
     const names = groupNames([]);
-    if (!names.length) { PM.toast('This project has no task groups yet — give tasks a group first.', true); return; }
+    if (!names.length) { PM.toast('This project has no task groups at this time. First, put tasks in a group.', true); return; }
     const d = PM.dialog({title: 'Call a meeting from groups', wide: true});
     const picked = new Set(preset.filter(g => names.indexOf(g) >= 0));
     const inc = new Set(['due', 'overdue', 'blocked']);
@@ -468,7 +468,7 @@
     const start = h('input', {type: 'time', class: 'field-input', step: 300});
     const end = h('input', {type: 'time', class: 'field-input', step: 300});
     const loc = h('input', {type: 'text', class: 'field-input', maxLength: 300, autocomplete: 'off',
-                            placeholder: 'e.g. Conference Room B'});
+                            placeholder: 'For example: Conference Room B'});
     const online = onlineInput('');
     const show = showSelect(null);
     const pv = h('div', {class: 'pm-mt-preview', 'aria-live': 'polite'});
@@ -480,8 +480,8 @@
     async function preview() {
       const my = ++seq;
       last = null;
-      if (!picked.size) { clear(pv).appendChild(h('p', {class: 'pm-note', text: 'Pick at least one task group.'})); return; }
-      if (!inc.size) { clear(pv).appendChild(h('p', {class: 'pm-note', text: 'Pick at least one rule.'})); return; }
+      if (!picked.size) { clear(pv).appendChild(h('p', {class: 'pm-note', text: 'Select one or more task groups.'})); return; }
+      if (!inc.size) { clear(pv).appendChild(h('p', {class: 'pm-note', text: 'Select one or more rules.'})); return; }
       clear(pv).appendChild(h('p', {class: 'pm-loading', role: 'status', text: 'Looking…'}));
       let j;
       try {
@@ -499,8 +499,8 @@
       clear(pv);
       const tasks = j.tasks || [];
       pv.appendChild(h('div', {class: 'pm-mt-pv-head'},
-        h('strong', {text: tasks.length ? plural(tasks.length, 'task') + ' on the agenda' : 'No tasks match'}),
-        j.too_many ? h('span', {class: 'pm-badge pm-badge-warn', text: 'Over the limit of ' + j.limit + ' — narrow the rules'}) : null));
+        h('strong', {text: tasks.length ? plural(tasks.length, 'task') + ' on the agenda' : 'No tasks agree with the rules'}),
+        j.too_many ? h('span', {class: 'pm-badge pm-badge-warn', text: 'More than the limit of ' + j.limit + ' — make the rules narrower'}) : null));
       if (tasks.length) {
         const list = h('ul', {class: 'pm-mt-pv-list'});
         tasks.slice(0, 60).forEach(t => {
@@ -513,16 +513,16 @@
       }
       const who = (j.attendee_ids || []).map(id => PM.userName(id));
       pv.appendChild(h('p', {class: 'pm-mt-pv-who'}, h('strong', {text: 'Invite: '}),
-        who.length ? who.join(', ') : 'nobody (none of these tasks has a member assigned) — add attendees after.'));
+        who.length ? who.join(', ') : 'nobody (no member is assigned to these tasks) — add attendees after this step.'));
     }
 
     put(d.body,
       h('div', {class: 'form-row cols-2'},
         h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Task groups'}), gBox),
         h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Put on the agenda (open tasks that are…)'}), iBox,
-          h('p', {class: 'pm-note', text: '0 days = due on any date from today.'}))),
+          h('p', {class: 'pm-note', text: '0 days = due on a date from today on.'}))),
       pv,
-      field('Title', title, {hint: 'Leave empty for the suggested title.'}),
+      field('Title', title, {hint: 'Keep this empty to use the recommended title.'}),
       h('div', {class: 'form-row cols-3 pm-mt-when'}, field('Date', date, {required: true}), field('Starts', start), field('Ends', end)),
       h('div', {class: 'form-row cols-2'}, field('Room / location', loc), field('Show', show)),
       field('Teams / online meeting', online, {hint: ONLINE_HINT}));
@@ -531,12 +531,12 @@
     const go = h('button', {type: 'button', class: 'btn btn-primary', text: 'Call the meeting'});
     go.addEventListener('click', () => {
       if (!canEdit()) return;
-      if (!picked.size) { PM.toast('Pick at least one task group.', true); return; }
-      if (!inc.size) { PM.toast('Pick at least one rule.', true); return; }
-      if (!date.value) { PM.toast('Pick a date for the meeting.', true); date.focus(); return; }
+      if (!picked.size) { PM.toast('Select one or more task groups.', true); return; }
+      if (!inc.size) { PM.toast('Select one or more rules.', true); return; }
+      if (!date.value) { PM.toast('Select a date for the meeting.', true); date.focus(); return; }
       if (start.value && end.value && end.value < start.value) { PM.toast('The meeting ends before it starts.', true); end.focus(); return; }
-      if (last && last.too_many) { PM.toast('Too many tasks for one agenda — narrow the rules.', true); return; }
-      if (online.value.length > ONLINE_MAX) { PM.toast('The Teams / online meeting text is too long (at most ' + ONLINE_MAX + ' characters).', true); online.focus(); return; }
+      if (last && last.too_many) { PM.toast('There are too many tasks for one agenda. Make the rules narrower.', true); return; }
+      if (online.value.length > ONLINE_MAX) { PM.toast('The Teams / online meeting text is too long (maximum ' + ONLINE_MAX + ' characters).', true); online.focus(); return; }
       const body = {groups: names.filter(g => picked.has(g)), filter: filter(), meeting_date: date.value,
                     start_time: start.value || '', end_time: end.value || '', location: loc.value.trim(),
                     online_info: onlineValue(online),
@@ -565,7 +565,7 @@
       clear(list);
       const rows = PM.state.tasks.filter(t => skip.indexOf(t.id) < 0 && (showDone.checked || t.status !== 'done') &&
         (!needle || (t.title + ' ' + (t.group_name || '')).toLowerCase().indexOf(needle) >= 0));
-      if (!rows.length) { list.appendChild(h('p', {class: 'pm-empty', text: 'No tasks match.'})); return; }
+      if (!rows.length) { list.appendChild(h('p', {class: 'pm-empty', text: 'No tasks agree with the search.'})); return; }
       rows.slice(0, 300).forEach(t => {
         const cb = h('input', {type: 'checkbox', checked: chosen.has(t.id), onchange: () => { if (cb.checked) chosen.add(t.id); else chosen.delete(t.id); }});
         list.appendChild(h('label', {class: 'pm-mt-pick-row'}, cb, taskPill(t.status), h('span', {class: 't', text: t.title}),
@@ -577,7 +577,7 @@
     put(d.body, h('div', {class: 'pm-toolbar'}, q, h('label', {class: 'pm-mt-check'}, showDone, h('span', {text: 'Show done'}))), list);
     draw();
     const ok = h('button', {type: 'button', class: 'btn btn-primary', text: 'Add', onclick: () => {
-      if (!chosen.size) { PM.toast('Tick the tasks to add.', true); return; }
+      if (!chosen.size) { PM.toast('Select the tasks to add.', true); return; }
       d.close();
       onPick(PM.state.tasks.filter(t => chosen.has(t.id)).map(t => t.id));
     }});
@@ -646,7 +646,7 @@
     clear(r.banner);
     if (r.conflict != null) {
       r.banner.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'alert'},
-        h('span', {text: 'Someone else changed this note while you were typing.'}),
+        h('span', {text: 'A different person changed this note while you typed.'}),
         h('button', {type: 'button', class: 'btn btn-xs btn-primary', text: 'Load theirs', onclick: () => {
           r.base = r.conflict; r.ta.value = r.conflict; r.conflict = null; r.dirty = false; r.pending = null;
           grow(r.ta); drawNoteBanner(r);
@@ -674,7 +674,7 @@
       adoptRev(resp);
     }, e => {
       if (e.status === 409 && e.data && typeof e.data.current === 'string') r.conflict = e.data.current;
-      else if (e.status === 404) r.error = 'this agenda item was removed.';
+      else if (e.status === 404) r.error = 'a person removed this agenda item.';
       else r.error = e.message;
     }).then(() => {
       r.saving = null;
@@ -755,7 +755,7 @@
           h('span', {class: 'dd', text: String((parseIso(m.meeting_date) || new Date()).getDate())})),
         h('span', {class: 'pm-row-main'},
           h('span', {class: 'pm-row-title'}, m.title,
-            m.series_id ? h('span', {class: 'pm-glyph pm-mt-series', title: 'Part of a repeating series', 'aria-label': 'Repeats', role: 'img', text: '↻'}) : null),
+            m.series_id ? h('span', {class: 'pm-glyph pm-mt-series', title: 'Part of a series that repeats', 'aria-label': 'Repeats', role: 'img', text: '↻'}) : null),
           h('span', {class: 'pm-row-sub pm-mt-sub'},
             h('span', {text: meetingWhen(m)}),
             m.location ? h('span', {text: m.location}) : null,
@@ -782,8 +782,8 @@
         listBox.appendChild(h('div', {class: 'pm-toolbar'},
           h('span', {class: 'pm-note', text: all.length ? plural(up.length, 'upcoming meeting') : ''}), acts));
         if (!all.length) {
-          listBox.appendChild(h('div', {class: 'form-section'}, h('div', {class: 'pm-empty'}, 'No meetings yet.',
-            h('span', {class: 'pm-empty-sub', text: 'Production meetings, check-ins, site walks — with an agenda built from tasks, shared notes and action items.'}),
+          listBox.appendChild(h('div', {class: 'form-section'}, h('div', {class: 'pm-empty'}, 'No meetings at this time.',
+            h('span', {class: 'pm-empty-sub', text: 'Production meetings, check-ins, site walks — with an agenda made from tasks, shared notes and action items.'}),
             canEdit() ? h('div', null, h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: 'Schedule the first meeting',
                                                     data: {fk: 'new1'}, onclick: () => PM.newMeeting()})) : null)));
           return;
@@ -825,7 +825,7 @@
       let unsaved = false;
       agendaNotes.forEach(r => { if (r.mid === mid && (r.conflict != null || r.error) && r.ta.value !== r.base) unsaved = true; });
       if (unsaved) {
-        const ok = await PM.confirm('Some agenda notes could not be saved. Leave them and lose the changes?', 'Discard changes');
+        const ok = await PM.confirm('The app cannot save some agenda notes. Go from them and discard the changes?', 'Discard changes');
         if (!ok) return false;
       }
       if (editor) {
@@ -837,7 +837,7 @@
         } else {
           try { await editor.flush(); } catch (e) { /* the editor shows its own error */ }
           if (editor.isDirty && editor.isDirty()) {
-            const ok = await PM.confirm('The meeting notes have changes that could not be saved. Leave them and lose the changes?', 'Discard changes');
+            const ok = await PM.confirm('The app cannot save some changes to the meeting notes. Go from them and discard the changes?', 'Discard changes');
             if (!ok) return false;
           }
         }
@@ -860,7 +860,7 @@
       try { j = await PM.api('GET', '/meetings/' + id); }
       catch (e) {
         if (my !== openSeq) return;
-        PM.toast(e.status === 404 ? 'That meeting no longer exists.' : e.message, true);
+        PM.toast(e.status === 404 ? 'That meeting was deleted.' : e.message, true);
         if (!cur) { detailBox.hidden = true; listBox.hidden = false; drawList(); }
         return;
       }
@@ -962,8 +962,8 @@
         const label = (FREQ_LABEL[s.freq] || 'Repeating') + (s.freq === 'monthly' ? ' on the ' + nthWeekday(s.start_date) : '') +
           (s.until_date ? ' until ' + PM.fmtDate(s.until_date) : (s.occurrences ? ' · ' + plural(s.occurrences, 'meeting') : ''));
         series = h('div', {class: 'pm-mt-series-line'},
-          h('span', {class: 'pm-glyph pm-mt-series', role: 'img', 'aria-label': 'Repeats', title: 'Part of a repeating series', text: '↻'}),
-          h('span', {text: label + (m.detached && m.status === 'scheduled' ? ' · this meeting was changed on its own' : '')}),
+          h('span', {class: 'pm-glyph pm-mt-series', role: 'img', 'aria-label': 'Repeats', title: 'Part of a series that repeats', text: '↻'}),
+          h('span', {text: label + (m.detached && m.status === 'scheduled' ? ' · a person changed only this meeting' : '')}),
           h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: '‹ Previous', disabled: !m.prev_id, data: {fk: 'prev'},
                        onclick: () => { if (m.prev_id) openDetail(m.prev_id); }}),
           h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Next ›', disabled: !m.next_id, data: {fk: 'next'},
@@ -976,7 +976,7 @@
         if (m.status === 'held') put(acts, h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Reopen', data: {fk: 'reopen'},
                                                        onclick: e => setStatus(e.currentTarget, 'scheduled')}));
         else if (m.status === 'scheduled') put(acts, h('button', {type: 'button', class: 'btn btn-sm btn-primary', text: 'Mark held', data: {fk: 'held'},
-                                      title: 'Freezes each agenda task’s state beside the live one',
+                                      title: 'Keeps the condition of each agenda task at this time, next to its live condition',
                                       onclick: e => setStatus(e.currentTarget, 'held')}));
         if (m.status === 'cancelled') put(acts, h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Un-cancel', data: {fk: 'uncancel'},
                                                             onclick: e => setStatus(e.currentTarget, 'scheduled')}));
@@ -986,7 +986,7 @@
                                  onclick: deleteMeeting}));
       }
       put(box, h('div', {class: 'pm-mt-title-row'}, h('h2', {class: 'pm-mt-title', text: m.title}), acts), meta, series,
-        m.status === 'held' && m.held_at ? h('p', {class: 'pm-note', text: 'Held — the agenda shows each task as it was then and as it is now.'}) : null);
+        m.status === 'held' && m.held_at ? h('p', {class: 'pm-note', text: 'Held — the agenda shows each task as it was at the meeting and as it is at this time.'}) : null);
     }
 
     // The Teams card (3.76.0): Join (only the server-parsed, allow-listed
@@ -1006,7 +1006,7 @@
       if (join) {
         join.dataset.fk = 'join';
         put(body, h('div', {class: 'pm-mt-online-join'}, join,
-          m.status !== 'scheduled' ? h('span', {class: 'pm-note', text: m.status === 'cancelled' ? 'This meeting was cancelled.' : 'This meeting was held.'}) : null));
+          m.status !== 'scheduled' ? h('span', {class: 'pm-note', text: m.status === 'cancelled' ? 'This meeting was canceled.' : 'This meeting was held.'}) : null));
       }
       const kv = (label, value, fk) => h('div', {class: 'pm-mt-online-kv'},
         h('span', {class: 'k', text: label}), h('span', {class: 'v', text: value}),
@@ -1026,7 +1026,7 @@
       }
       if (o.conference_id) body.appendChild(kv('Phone conference ID', o.conference_id, 'cpconf'));
       if (!join && !o.meeting_id && !(o.dial || []).length) {
-        body.appendChild(h('p', {class: 'pm-note', text: isTeams ? 'No join link found in the pasted text.' : 'The details as entered:'}));
+        body.appendChild(h('p', {class: 'pm-note', text: isTeams ? 'The pasted text has no join link.' : 'The details as entered:'}));
       }
       const open = onlineOpenFor === m.id || (!join && !o.meeting_id && !(o.dial || []).length);
       const full = h('div', {class: 'pm-mt-online-full', text: text, hidden: !open});
@@ -1044,22 +1044,22 @@
         if (resp.meeting && cur && cur.id === m.id) cur.data = resp.meeting;   // the 'state' redraw draws the answer
         wrote(resp);
         if (resp.meeting && cur && cur.id === m.id) show(resp.meeting);
-        if (!resp.unchanged) PM.toast(status === 'held' ? '✓ Marked held' : status === 'cancelled' ? '✓ Meeting cancelled' : '✓ Meeting reopened');
+        if (!resp.unchanged) PM.toast(status === 'held' ? '✓ Marked held' : status === 'cancelled' ? '✓ Meeting canceled' : '✓ Meeting reopened');
       }, say);
     }
     function cancelMeeting(btn) {
       if (!canEdit() || !cur) return;
-      PM.confirm('Cancel “' + cur.data.title + '” on ' + PM.fmtDate(cur.data.meeting_date) + '? Attendees are notified. Its notes and agenda are kept.', 'Cancel meeting')
+      PM.confirm('Cancel “' + cur.data.title + '” on ' + PM.fmtDate(cur.data.meeting_date) + '? The app tells the attendees. The app keeps its notes and agenda.', 'Cancel meeting')
         .then(ok => { if (ok) setStatus(btn, 'cancelled'); });
     }
     async function deleteMeeting() {
       if (!canEdit() || !cur) return;
       const m = cur.data;
       let scope = 'one';
-      const kept = ' Its notes are kept as an ordinary note and its action items stay as tasks.';
+      const kept = ' The app keeps its notes as a usual note. Its action items stay as tasks.';
       if (m.series_id) {
         scope = await PM.choose('Delete “' + m.title + '” on ' + PM.fmtDate(m.meeting_date) + '?' + kept +
-          ' Held meetings of the series are never deleted with “following”.',
+          ' “Following” does not delete held meetings of the series.',
           [{label: 'This meeting', value: 'one', kind: 'danger'}, {label: 'This and following', value: 'following', kind: 'danger'}]);
         if (!scope) return;
       } else if (!(await PM.confirm('Delete the meeting “' + m.title + '”?' + kept, 'Delete'))) return;
@@ -1109,7 +1109,7 @@
         if (resp.meeting && cur && cur.id === mid) cur.data = resp.meeting;
         wrote(resp);
         if (resp.meeting && cur && cur.id === mid) show(resp.meeting);
-        if (extra && extra.refresh_groups) PM.toast(resp.added ? '✓ ' + plural(resp.added, 'task') + ' added from the groups' : 'No new open tasks in those groups.');
+        if (extra && extra.refresh_groups) PM.toast(resp.added ? '✓ ' + plural(resp.added, 'task') + ' added from the groups' : 'Those groups have no new open tasks.');
         return resp;
       }, e => {
         say(e);
@@ -1167,7 +1167,7 @@
           m.agenda_groups.map(g => h('span', {class: 'pm-badge pm-badge-muted', text: g}))));
       }
       if (!items.length) {
-        box.appendChild(h('p', {class: 'pm-empty', text: 'Nothing on the agenda yet.' + (canEdit() ? ' Add items or tasks.' : '')}));
+        box.appendChild(h('p', {class: 'pm-empty', text: 'The agenda is empty at this time.' + (canEdit() ? ' Add items or tasks.' : '')}));
         return;
       }
       const ol = h('ol', {class: 'pm-mt-items'});
@@ -1217,7 +1217,7 @@
                                       onclick: () => textDialog('Edit agenda item', a.text, txt => {
                                         const its = itemsOf(cur.data);
                                         const k = its.findIndex(x => x.id === a.id);
-                                        if (k < 0) throw new Error('That agenda item was removed.');
+                                        if (k < 0) throw new Error('A person removed that agenda item.');
                                         its[k] = {id: a.id, text: txt};
                                         return agendaPut(null, its);
                                       })}) : null,
@@ -1251,13 +1251,13 @@
       }
       clear(host);
       if (typeof PM.noteEditor !== 'function') {
-        host.appendChild(h('p', {class: 'pm-empty', text: 'Meeting notes are not available yet.'}));
+        host.appendChild(h('p', {class: 'pm-empty', text: 'Meeting notes are not available at this time.'}));
         return;
       }
       if (!m.note_id) {
         if (!canNote()) { host.appendChild(h('p', {class: 'pm-empty', text: 'No notes for this meeting.'})); return; }
-        host.appendChild(h('div', {class: 'pm-empty'}, 'No notes yet.',
-          h('span', {class: 'pm-empty-sub', text: 'Everyone on the project can write in them, viewers too.'}),
+        host.appendChild(h('div', {class: 'pm-empty'}, 'No notes at this time.',
+          h('span', {class: 'pm-empty-sub', text: 'All members of the project can write in them. This includes viewers.'}),
           h('div', null, h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: 'Start the notes', data: {fk: 'note-start'},
                                       onclick: e => startNotes(e.currentTarget)}))));
         return;
@@ -1281,7 +1281,7 @@
       const host = clear(parts.notes);
       // "Make task" is shown only while PM.can.edit (show() is re-read on
       // every 'state'); viewers may still type in the notes (editable).
-      const tools = [{key: 'maketask', label: 'Make task', title: 'Make a task from the selected text (or the line the cursor is on)',
+      const tools = [{key: 'maketask', label: 'Make task', title: 'Make a task from the selected text (or from the line with the cursor)',
                       run: () => makeTask(), show: () => canEdit()}];
       try {
         editor = PM.noteEditor({host, noteId, editable: () => canNote(), compact: true, poll: true, extraTools: tools,
@@ -1289,7 +1289,7 @@
         editorNote = noteId;
       } catch (e) {
         editor = null; editorNote = null;
-        if (gen === editorGen) clear(host).appendChild(h('p', {class: 'pm-empty', role: 'alert', text: 'The notes could not be shown.'}));
+        if (gen === editorGen) clear(host).appendChild(h('p', {class: 'pm-empty', role: 'alert', text: 'The app cannot show the notes.'}));
       }
     }
     // The selected text (or the caret's line) → the task dialog, pre-filled;
@@ -1303,7 +1303,7 @@
       try { sel = ed.selection(); } catch (e) { sel = null; }
       const text = (sel && sel.text) || '';
       const titleText = cut(fold(text), 200);
-      if (!titleText) { PM.toast('Select some text in the notes (or put the cursor on a line) first.', true); return; }
+      if (!titleText) { PM.toast('First, select some text in the notes (or put the cursor on a line).', true); return; }
       try { await ed.flush(); } catch (e) { /* the editor shows its own error */ }
       const prefill = {title: titleText, meeting_id: mid};
       // The full line goes to the description when the title had to shorten it.
@@ -1333,7 +1333,7 @@
       const items = (m.action_items || []).filter(r => PM.taskById(r.id) || r);
       const list = h('div', {class: 'pm-list'});
       items.forEach(r => list.appendChild(itemRow(r, 'ai')));
-      if (!items.length) list.appendChild(h('p', {class: 'pm-empty', text: 'No action items yet.' + (canEdit() ? ' Select a line in the notes and choose “Make task”.' : '')}));
+      if (!items.length) list.appendChild(h('p', {class: 'pm-empty', text: 'No action items at this time.' + (canEdit() ? ' Select a line in the notes, then select “Make task”.' : '')}));
       box.appendChild(list);
       const carried = m.carried || [];
       if (carried.length) {
@@ -1382,9 +1382,9 @@
       const body = h('div', {class: 'form-section-body'});
       if (live) body.appendChild(h('p', {class: 'pm-loading', role: 'status', text: ai.stage || ai.message || 'Reading the notes…'}));
       else if (ai.status === 'error' || ai.status === 'interrupted' || ai.status === 'cancelled') {
-        body.appendChild(h('p', {class: 'pm-note', role: 'alert', text: ai.message || 'The suggestions could not be made. Try again.'}));
+        body.appendChild(h('p', {class: 'pm-note', role: 'alert', text: ai.message || 'The AI cannot make the suggestions. Try again.'}));
       }
-      if (ai.stale && items.length) body.appendChild(h('p', {class: 'pm-note', text: 'The notes changed since these were suggested.'}));
+      if (ai.stale && items.length) body.appendChild(h('p', {class: 'pm-note', text: 'The notes changed after the AI made these suggestions.'}));
       if (items.length) {
         const ul = h('ul', {class: 'pm-mt-ai-list'});
         items.forEach((it, i) => {
@@ -1400,9 +1400,9 @@
         });
         body.appendChild(ul);
       } else if (!live && ai.status === 'done') {
-        body.appendChild(h('p', {class: 'pm-empty', text: (ai.items || []).length ? 'Every suggestion was used or dismissed.' : 'No action items found in the notes.'}));
+        body.appendChild(h('p', {class: 'pm-empty', text: (ai.items || []).length ? 'You used or dismissed all suggestions.' : 'The AI found no action items in the notes.'}));
       } else if (!live && ai.status === 'none') {
-        body.appendChild(h('p', {class: 'pm-note', text: 'Reads the meeting notes and suggests action items. Nothing is created until you choose “Make task”.'}));
+        body.appendChild(h('p', {class: 'pm-note', text: 'The AI reads the meeting notes and recommends action items. The app makes no task until you select “Make task”.'}));
       }
       put(box, head, body);
       if (live && !aiTimer) pollAi();
@@ -1417,7 +1417,7 @@
         cur.data.ai = Object.assign({}, cur.data.ai || {}, {status: 'queued', stage: '', message: '', job_id: resp.job_id});
         drawAi(cur.data);
         pollAi();
-      }, e => PM.toast(e.status === 404 ? 'AI is switched off.' : e.message, true));
+      }, e => PM.toast(e.status === 404 ? 'AI is off.' : e.message, true));
       // The suggestions read the SAVED notes: save what is typed first.
       (editor ? Promise.resolve(editor.flush()).catch(() => {}) : Promise.resolve()).then(go);
     }
@@ -1520,7 +1520,7 @@
   PM.openMeeting = function (id) {
     id = +id;
     if (!id) return;
-    if (PM.state && PM.state.meetings && !PM.meetingById(id)) { PM.toast('That meeting no longer exists.', true); return; }
+    if (PM.state && PM.state.meetings && !PM.meetingById(id)) { PM.toast('That meeting was deleted.', true); return; }
     PM.setTab('meetings', {meeting: id});
   };
 

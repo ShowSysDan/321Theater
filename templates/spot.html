@@ -13,7 +13,7 @@
   <div>
     <h1 class="page-title">Spot Sound Levels</h1>
     <p class="page-sub">
-      Link Spot's dB meters to venues; levels and reports are pulled in after each performance.
+      Link the Spot dB meters to venues. After each performance, the app pulls in the levels and reports.
       {% if module_on %}
         <span style="font-size:10px;background:rgba(34,197,94,.12);color:var(--green);padding:2px 7px;border-radius:3px;letter-spacing:.06em">MODULE ON</span>
       {% else %}
@@ -23,7 +23,7 @@
   </div>
   <div style="display:flex;gap:8px;flex-wrap:wrap">
     <button class="btn btn-ghost" type="button" onclick="spotTest(this)">Test Connection</button>
-    <button class="btn btn-primary" type="button" onclick="spotRunNow(this)" {% if not module_on %}disabled title="Turn the module on first"{% endif %}>⟳ Pull Due Now</button>
+    <button class="btn btn-primary" type="button" onclick="spotRunNow(this)" {% if not module_on %}disabled title="First, turn the module on"{% endif %}>⟳ Pull Due Now</button>
   </div>
 </div>
 {{ settings_nav_open('spot') }}
@@ -31,7 +31,7 @@
 {% if not module_on %}
 <div class="form-section" style="border-left:3px solid var(--red)">
   <div class="form-section-body" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-    <p style="font-size:12.5px;margin:0"><strong>Spot Sound Levels</strong> is off: nothing is pulled.</p>
+    <p style="font-size:12.5px;margin:0"><strong>Spot Sound Levels</strong> is off. The app does not pull data.</p>
     <button type="button" class="btn btn-primary btn-sm" onclick="moduleTurnOn(this, 'spot')">Turn module on</button>
   </div>
 </div>
@@ -49,7 +49,7 @@ function moduleTurnOn(btn, key) {
     })
     .catch(function () {
       btn.disabled = false;
-      if (typeof showSaveToast === 'function') showSaveToast("Couldn't turn the module on.", 'error');
+      if (typeof showSaveToast === 'function') showSaveToast("Could not turn the module on.", 'error');
     });
 }
 </script>
@@ -62,15 +62,15 @@ function moduleTurnOn(btn, key) {
     <span class="ml-auto text-dim" style="font-size:11px">click to expand</span>
   </div>
   <div class="form-section-body" id="spot-help" style="display:none;font-size:12.5px;line-height:1.55">
-    <p style="margin:0 0 8px"><strong>Window.</strong> A performance starts at its advance-form date + time and ends
-      when the schedule row starting at that time ends (e.g. <em>19:30–22:15 Show</em>), else after the default show
-      length. With curtain detection on, Spot finds the real curtain up/down within ± the detection window.</p>
-    <p style="margin:0 0 8px"><strong>When.</strong> Every 5 minutes, the app pulls each performance that ended
-      more than the grace period ago (plus the detection window, if on). A performance is pulled once unless its
-      times or sensors change; failures retry up to the attempt limit.</p>
-    <p style="margin:0"><strong>Where it lands.</strong> Levels (Leq, Max, L10/L50/L90, Avg per sensor) show on the
-      show's Post Show tab and Post-Show Notes PDF; Spot's PDF report is filed under the show's Files (a re-pull
-      archives the old one). Test/demo shows are skipped.</p>
+    <p style="margin:0 0 8px"><strong>Window.</strong> A performance starts at the date + time on its Advance Sheet. It ends
+      when the schedule row that starts at that time ends (for example, <em>19:30–22:15 Show</em>). If there is no such row,
+      it ends after the default show length. If curtain detection is on, Spot finds the curtain up/down times in ± the detection window.</p>
+    <p style="margin:0 0 8px"><strong>When.</strong> Each 5 minutes, the app pulls each performance that ended
+      more than the grace period before (plus the detection window, if on). The app pulls a performance one time, but
+      pulls it again if its times or sensors change. If a pull is not successful, the app tries again up to the limit of tries.</p>
+    <p style="margin:0"><strong>Where the data goes.</strong> Levels (Leq, Max, L10/L50/L90, Avg for each sensor) show on the
+      Post Show tab of the show and on the Post-Show Notes PDF. The app puts the PDF report from Spot in the Files of the show. A new pull
+      archives the previous PDF. The app does not pull test/demo shows.</p>
   </div>
 </div>
 
@@ -86,12 +86,12 @@ function moduleTurnOn(btn, key) {
           <label class="field-label">Spot URL</label>
           <input type="url" name="spot_base_url" class="field-input" maxlength="500"
                  value="{{ cfg.spot_base_url }}" placeholder="http://spot.internal:6100">
-          <p class="field-hint" style="font-size:10.5px;color:var(--text-muted);margin-top:3px">The Spot server's address (with or without /api/v1). Use https:// outside the trusted network.</p>
+          <p class="field-hint" style="font-size:10.5px;color:var(--text-muted);margin-top:3px">The address of the Spot server (with or without /api/v1). If the server is not in the trusted network, use https://.</p>
         </div>
         <div class="field-group" style="flex:2;min-width:240px">
           <label class="field-label">API key</label>
           <input type="password" name="spot_api_key" class="field-input" autocomplete="new-password" maxlength="200"
-                 placeholder="{% if has_key %}•••••••• saved — leave blank to keep{% else %}spot_… (Spot → Setup → API keys){% endif %}">
+                 placeholder="{% if has_key %}•••••••• saved — to keep, make no entry{% else %}spot_… (Spot → Setup → API keys){% endif %}">
           {% if has_key %}
           <label class="checkbox-label" style="font-size:11px;margin-top:4px">
             <input type="checkbox" name="clear_api_key" value="1"> Clear stored key
@@ -155,7 +155,7 @@ function moduleTurnOn(btn, key) {
   </div>
   <div class="form-section-body">
     <p class="text-dim" style="font-size:12px;margin:0 0 10px">
-      Tick each venue's Spot sensors. ★ marks the sensor used for curtain times (default: the first dB sensor).
+      Select the Spot sensors for each venue. ★ shows the sensor for curtain times (default: the first dB sensor).
     </p>
     <div id="spot-venues" style="display:flex;flex-direction:column;gap:10px">
       {% for v in venues %}
@@ -168,7 +168,7 @@ function moduleTurnOn(btn, key) {
         <div class="spot-venue-list" style="display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:6px;font-size:12px"></div>
       </div>
       {% else %}
-      <p class="text-dim" style="font-size:12px;margin:0">No venues yet — they appear here once shows have a venue.</p>
+      <p class="text-dim" style="font-size:12px;margin:0">There are no venues at this time. A venue shows here when a show has a venue.</p>
       {% endfor %}
     </div>
   </div>
@@ -214,10 +214,10 @@ function moduleTurnOn(btn, key) {
   const DT = iso => { const d = iso ? parseServerTime(iso) : null;
     return d && !isNaN(d) ? `${localIsoDate(d)} ${HM(iso)}` : ''; };
   const STATE = {
-    captured: ['Pulled', 'var(--green)'], stale: ['Times changed — re-pull due', 'var(--accent)'],
+    captured: ['Pulled', 'var(--green)'], stale: ['Times changed — pull again', 'var(--accent)'],
     due: ['Due', 'var(--accent)'], waiting: ['Waiting for end + grace', ''], upcoming: ['Upcoming', ''],
-    running: ['Pulling…', 'var(--accent)'], retry: ['Failed — will retry', 'var(--red)'],
-    failed: ['Failed — gave up', 'var(--red)'], unmapped: ['Not set up', 'var(--text-muted)'],
+    running: ['Pulling…', 'var(--accent)'], retry: ['Not successful — will try again', 'var(--red)'],
+    failed: ['Not successful — stopped', 'var(--red)'], unmapped: ['Not set up', 'var(--text-muted)'],
     notime: ['No time', 'var(--text-muted)'],
   };
 
@@ -242,7 +242,7 @@ function moduleTurnOn(btn, key) {
     ev.preventDefault();
     const r = await fetch('/settings/spot', {method: 'POST', headers: J, body: JSON.stringify(formPayload())});
     const d = await r.json().catch(() => ({}));
-    if (!d.success) { alert(d.error || 'Save failed.'); return; }
+    if (!d.success) { alert(d.error || 'The save was not successful.'); return; }
     if (typeof showSaveToast === 'function') showSaveToast('✓ Spot settings saved');
     setTimeout(() => location.reload(), 400);
   };
@@ -277,7 +277,7 @@ function moduleTurnOn(btn, key) {
       box.querySelector('.spot-venue-summary').textContent =
         chosen.size ? `${chosen.size} sensor${chosen.size === 1 ? '' : 's'} linked` : 'no sensors linked';
       if (!all.length) {
-        list.innerHTML = '<span class="text-dim">Load sensors from Spot to choose.</span>';
+        list.innerHTML = '<span class="text-dim">Load sensors from Spot, then select.</span>';
         return;
       }
       list.innerHTML = all.map(x => {
@@ -321,7 +321,7 @@ function moduleTurnOn(btn, key) {
       const r = await fetch('/settings/spot/mapping', {method: 'POST', headers: J,
         body: JSON.stringify({venue: box.dataset.venue, monitors: mons, ref: refEl ? +refEl.value : null})});
       const d = await r.json().catch(() => ({}));
-      if (!d.success) { alert(d.error || 'Save failed.'); return; }
+      if (!d.success) { alert(d.error || 'The save was not successful.'); return; }
       if (typeof showSaveToast === 'function') showSaveToast('✓ Venue sensors saved');
       await loadMapping();
       spotLoadQueue();
@@ -334,7 +334,7 @@ function moduleTurnOn(btn, key) {
     const q = document.getElementById('spot-queue'), rc = document.getElementById('spot-recent');
     if (!d) { q.innerHTML = '<tr><td colspan="7" class="text-dim">Could not load.</td></tr>'; return; }
     document.getElementById('spot-leader').textContent =
-      d.leader ? 'This server runs the automatic pulls.' : 'Automatic pulls run on another server (the cluster primary).';
+      d.leader ? 'This server does the automatic pulls.' : 'A different server (the cluster primary) does the automatic pulls.';
     q.innerHTML = (d.queue || []).map(p => {
       const [lbl, col] = STATE[p.state] || [p.state, ''];
       const c = p.capture || {};
@@ -355,7 +355,7 @@ function moduleTurnOn(btn, key) {
         <td><a href="/shows/${encodeURIComponent(c.show_id)}?tab=postnotes">${E(c.show_name)}</a></td>
         <td>${E(c.status)}</td><td>${E(c.attempts)}</td><td>${E(c.captured_by || '')}</td>
         <td class="text-dim">${E(c.error || '')}</td></tr>`).join('')
-      || '<tr><td colspan="6" class="text-dim">Nothing pulled yet.</td></tr>';
+      || '<tr><td colspan="6" class="text-dim">Nothing pulled at this time.</td></tr>';
   };
 
   window.spotPull = async (btn) => {
@@ -365,7 +365,7 @@ function moduleTurnOn(btn, key) {
         body: JSON.stringify({show_id: +btn.dataset.show, perf_key: btn.dataset.perf})});
       const d = await r.json().catch(() => ({}));
       if (d.success) { if (typeof showSaveToast === 'function') showSaveToast('✓ ' + (d.message || 'Pulled')); }
-      else alert(d.error || 'Pull failed.');
+      else alert(d.error || 'The pull was not successful.');
     } finally { spotLoadQueue(); }
   };
 
@@ -376,8 +376,8 @@ function moduleTurnOn(btn, key) {
       const d = await r.json().catch(() => ({}));
       const res = d.result || {};
       alert(res.skipped ? `Skipped: ${res.skipped}` :
-            `Due: ${res.due || 0} · pulled: ${res.pulled || 0} · failed: ${res.failed || 0}` +
-            (res.deferred ? ` · ${res.deferred} left for the next run` : ''));
+            `Due: ${res.due || 0} · pulled: ${res.pulled || 0} · not successful: ${res.failed || 0}` +
+            (res.deferred ? ` · ${res.deferred} kept for the next pull` : ''));
     } finally { btn.disabled = false; spotLoadQueue(); }
   };
 

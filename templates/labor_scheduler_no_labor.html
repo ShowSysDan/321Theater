@@ -50,14 +50,14 @@
 <div class="page-header">
   <div>
     <a href="{{ url_for('labor_scheduler') }}" class="back-link">← Labor Scheduler</a>
-    <h1 class="page-title">Shows Without Labor{% if nl_view_only %}<span class="rv-badge" title="Read-only account: you can see these shows but not add labor">VIEW ONLY</span>{% endif %}</h1>
-    <p class="page-sub">Active shows with no labor requested yet.</p>
+    <h1 class="page-title">Shows Without Labor{% if nl_view_only %}<span class="rv-badge" title="Read-only account: you can see these shows but you cannot add labor">VIEW ONLY</span>{% endif %}</h1>
+    <p class="page-sub">Active shows that have no labor requests at this time.</p>
   </div>
 </div>
 
 <div class="nl-toolbar">
   {% if shows %}
-    <span class="nl-count">{{ shows | length }} show{{ '' if shows | length == 1 else 's' }} need{{ 's' if shows | length == 1 else '' }} labor</span>
+    <span class="nl-count">{{ shows | length }} show{{ '' if shows | length == 1 else 's' }} without labor</span>
   {% else %}
     <span class="nl-count ok">All caught up</span>
   {% endif %}
@@ -97,11 +97,11 @@
 <div class="form-section">
   <div class="form-section-body nl-empty">
     {% if selected_venue %}
-      No {{ selected_venue }} show{% if not include_past %} upcoming{% endif %} is missing labor.
+      All{% if not include_past %} upcoming{% endif %} {{ selected_venue }} shows have labor.
     {% elif hidden_venues %}
-      No {% if not include_past %}upcoming {% endif %}show in the visible venues is missing labor.
+      All {% if not include_past %}upcoming {% endif %}shows in the venues that you can see have labor.
     {% else %}
-      Every{% if not include_past %} upcoming{% endif %} show has labor.
+      All{% if not include_past %} upcoming{% endif %} shows have labor.
     {% endif %}
   </div>
 </div>

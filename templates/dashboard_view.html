@@ -481,7 +481,7 @@ html.has-inbox:not(.mobile-view) #widgets-container { padding-bottom: 72px; }
 
 {% if dash.is_public and dash.public_slug and not public %}
 <div class="flash flash-info" style="margin-bottom:16px">
-  Public link: <span class="mono">/d/{{ dash.public_slug }}</span> — anyone with it can view this dashboard without signing in
+  Public link: <span class="mono">/d/{{ dash.public_slug }}</span> — all persons with this link can see this dashboard, and sign-in is not necessary
 </div>
 {% endif %}
 
@@ -538,7 +538,7 @@ async function safeFetch(url) {
   const resp = await fetch(url);
   const ct = resp.headers.get('content-type') || '';
   if (!ct.includes('application/json')) {
-    throw new Error(`Could not load (status ${resp.status}). You may need to sign in again.`);
+    throw new Error(`Could not load (status ${resp.status}). Possibly you must sign in again.`);
   }
   return resp.json();
 }
@@ -792,7 +792,7 @@ async function loadSavedReportWidget(idx, section, loadEl, contentEl) {
   const show = () => { contentEl.textContent = ''; contentEl.appendChild(box); loadEl.style.display = 'none'; contentEl.style.display = 'block'; };
   if (ANON) { note('A saved report — sign in to see it.'); show(); return; }
   const id = parseInt(w.saved_report_id, 10);
-  if (!id) { note('This widget has no report. Add one from Reports → Saved ▾ → Manage… → Add to dashboard.'); show(); return; }
+  if (!id) { note('This widget has no report. To add a report, use Reports → Saved ▾ → Manage… → Add to dashboard.'); show(); return; }
   const H = {headers: {'X-Requested-With': 'XMLHttpRequest'}};
   const getJson = async url => {
     const r = await fetch(url, H);
@@ -800,7 +800,7 @@ async function loadSavedReportWidget(idx, section, loadEl, contentEl) {
     const fail = text => { const e = new Error(text); e.status = r.status; return e; };
     if (!ct.includes('application/json')) {
       // A signed-out session answers with the sign-in PAGE (200, HTML).
-      throw fail(r.ok ? 'Could not load — you may need to sign in again.'
+      throw fail(r.ok ? 'Could not load — possibly you must sign in again.'
         : (r.status === 403 ? 'You do not have access to this report.' : `Could not load (${r.status}).`));
     }
     const d = await r.json();
@@ -812,7 +812,7 @@ async function loadSavedReportWidget(idx, section, loadEl, contentEl) {
   catch (e) {
     // The report was deleted: tell the dashboard's owner how to tidy up.
     note(e.message + (e.status === 404 && CAN_EDIT
-      ? ' Remove this widget with × (top right), or add another from Reports → Saved ▾ → Manage….' : ''));
+      ? ' Remove this widget with × (top right), or add a different report from Reports → Saved ▾ → Manage….' : ''));
     show(); return;
   }
   if (!meta.query) { note('Could not load this report.'); show(); return; }
@@ -861,7 +861,7 @@ async function loadSavedReportWidget(idx, section, loadEl, contentEl) {
     });
     tbl.append(thead, tb); wrap.appendChild(tbl); body.appendChild(wrap);
   });
-  if (!(d.tables || []).some(t => t.total) && !(d.cards || []).length) note('Nothing for these filters.');
+  if (!(d.tables || []).some(t => t.total) && !(d.cards || []).length) note('No data for these filters.');
   show();
 }
 
@@ -914,7 +914,7 @@ function renderCombined(data) {
       <td>${availPill(avail)}</td>
     </tr>`;
   }
-  if (ASSET_TYPES.length === 0) html += '<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text-dim)">No asset types configured.</td></tr>';
+  if (ASSET_TYPES.length === 0) html += '<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--text-dim)">There are no asset types.</td></tr>';
   html += '</tbody></table></div></div>';
   return html;
 }
@@ -940,7 +940,7 @@ function renderByCategory(data) {
     }
     html += '</tbody></table></div></div>';
   }
-  return html || '<div style="padding:40px;text-align:center;color:var(--text-dim)">No categories configured.</div>';
+  return html || '<div style="padding:40px;text-align:center;color:var(--text-dim)">There are no categories.</div>';
 }
 
 function renderByShow(data) {
@@ -980,7 +980,7 @@ async function loadVenueOverviewWidget(idx, section, loadEl, contentEl) {
   const seq = (section._voSeq = (section._voSeq || 0) + 1);
   const resp = await fetch(`/api/dashboard/venue-overview?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}` + SLUG_Q);
   const ct = resp.headers.get('content-type') || '';
-  if (!ct.includes('application/json')) throw new Error(`Could not load (status ${resp.status}). You may need to sign in again.`);
+  if (!ct.includes('application/json')) throw new Error(`Could not load (status ${resp.status}). Possibly you must sign in again.`);
   const data = await resp.json();
   if (seq !== section._voSeq) return;            // a newer load replaced this one
   if (!resp.ok) throw new Error(data.error || `Could not load (status ${resp.status}).`);
@@ -1041,7 +1041,7 @@ function renderVenueOverview(section) {
   const pick = section._venueSel ? section._venueSel.value : '';
   const groups = (data.venues || []).filter(g => !pick || g.venue === pick);
   if (data.truncated) {
-    out.appendChild(_voEl('p', 'vo-warn', 'Showing the first 500 shows in this range. Narrow the dates to see the rest.'));
+    out.appendChild(_voEl('p', 'vo-warn', 'This list shows the first 500 shows in this range. To see the other shows, make the date range shorter.'));
   }
   if (!groups.length) {
     out.appendChild(_voEl('div', 'form-section vo-empty', pick ? 'No shows at this venue in this date range.' : 'No upcoming shows in this date range.'));
@@ -1078,7 +1078,7 @@ function _voShowEl(s, full, today) {
   } else {
     name = _voEl('a', 'vo-name', s.name);
     name.href = `/shows/${encodeURIComponent(s.id)}?tab=advance`;
-    name.title = 'Open the advance form';
+    name.title = 'Open the Advance Sheet';
   }
   top.appendChild(name);
   const when = _voWhen(s, today);
@@ -1137,7 +1137,7 @@ function _voShowEl(s, full, today) {
     }
 
     const acts = _voEl('div', 'vo-actions');
-    const adv = _voEl('a', null, 'Advance form →');
+    const adv = _voEl('a', null, 'Advance Sheet →');
     adv.href = `/shows/${encodeURIComponent(s.id)}?tab=advance`;
     acts.appendChild(adv);
     const cm = _voEl('a', null, s.comment_count
@@ -1240,7 +1240,7 @@ function _vdRender(g, data, today) {
   kpis.appendChild(_vdKpi(shows.length, 'Shows', `${_voFmt(data.from)} – ${_voFmt(data.to)}`));
   kpis.appendChild(_vdKpi(inHouse.length, 'In house now',
     inHouse.length ? inHouse.map(s => s.name).join(', ') : 'Venue is dark today', inHouse.length ? 'hot' : ''));
-  kpis.appendChild(_vdKpi(soon.length, 'Arriving next 7 days', soon.length ? soon.map(s => s.name).join(', ') : ''));
+  kpis.appendChild(_vdKpi(soon.length, 'Start in the next 7 days', soon.length ? soon.map(s => s.name).join(', ') : ''));
   kpis.appendChild(_vdKpi(perfs, 'Performances', 'in this range'));
   const occ = Math.round(100 * busy.size / Math.max(1, rangeDays));
   const occK = _vdKpi(occ, 'Days booked', `${busy.size} of ${rangeDays} days`);
@@ -1249,11 +1249,11 @@ function _vdRender(g, data, today) {
   if (full) {
     const noPm = shows.filter(s => !(s.pm && s.pm.name));
     kpis.appendChild(_vdKpi(noPm.length, 'No PM assigned',
-      noPm.length ? noPm.map(s => s.name).join(', ') : 'Every show has a PM', noPm.length ? 'bad' : 'good'));
+      noPm.length ? noPm.map(s => s.name).join(', ') : 'All shows have a PM', noPm.length ? 'bad' : 'good'));
     const req = shows.reduce((n, s) => n + ((s.crew || {}).requested || 0), 0);
     const sch = shows.reduce((n, s) => n + ((s.crew || {}).scheduled || 0), 0);
     const ck = _vdKpi(req ? Math.round(100 * sch / req) : '—', 'Crew scheduled',
-      req ? `${sch} of ${req} shifts` : 'No shifts requested', req && sch < req ? '' : (req ? 'good' : ''));
+      req ? `${sch} of ${req} shifts` : 'No labor requests', req && sch < req ? '' : (req ? 'good' : ''));
     if (req) ck.querySelector('.v').appendChild(_voEl('small', null, '%'));
     kpis.appendChild(ck);
   }
@@ -1262,7 +1262,7 @@ function _vdRender(g, data, today) {
     const avg = sc.length ? Math.round(sc.reduce((a, b) => a + b, 0) / sc.length) : null;
     const low = shows.filter(s => s.readiness && s.readiness.score != null && s.readiness.score < 34 && s.end >= today);
     const rk = _vdKpi(avg == null ? '—' : avg, 'Avg readiness',
-      low.length ? `${low.length} show${low.length === 1 ? '' : 's'} under 34%` : (sc.length ? 'No show under 34%' : ''));
+      low.length ? `${low.length} show${low.length === 1 ? '' : 's'} below 34%` : (sc.length ? 'No show below 34%' : ''));
     rk.querySelector('.l').appendChild(_voEl('span', 'vd-beta', 'BETA'));
     if (avg != null) rk.querySelector('.v').style.color = _vdTone(avg);
     kpis.appendChild(rk);
@@ -1469,7 +1469,7 @@ function _vdDetail(s, ready) {
       d.appendChild(document.createTextNode(n.text));
       nc.appendChild(d);
     });
-  } else nc.appendChild(_voEl('div', 'sub text-dim', 'No notes on the advance yet.'));
+  } else nc.appendChild(_voEl('div', 'sub text-dim', 'No notes on the Advance Sheet at this time.'));
   const cc = col('Latest comments');
   if ((s.comments || []).length) {
     const ul = _voEl('ul', 'vo-cmts');
@@ -1483,7 +1483,7 @@ function _vdDetail(s, ready) {
       ul.appendChild(li);
     });
     cc.appendChild(ul);
-  } else cc.appendChild(_voEl('div', 'sub text-dim', 'No comments yet.'));
+  } else cc.appendChild(_voEl('div', 'sub text-dim', 'No comments at this time.'));
   if (ready && s.readiness) {
     const r = s.readiness;
     const rc = col('Readiness');
@@ -1570,7 +1570,7 @@ function _vdFeed(shows) {
   const all = [];
   shows.forEach(s => (s.comments || []).forEach(c => all.push([c, s])));
   all.sort((a, b) => String(b[0].at || '').localeCompare(String(a[0].at || '')));
-  if (!all.length) { card._body.appendChild(_voEl('div', 'text-dim', 'No comments on these shows yet.')); return card; }
+  if (!all.length) { card._body.appendChild(_voEl('div', 'text-dim', 'No comments on these shows at this time.')); return card; }
   const ul = _voEl('ul', 'vd-feed');
   all.slice(0, 8).forEach(([c, s]) => {
     const li = _voEl('li');
@@ -1712,7 +1712,7 @@ function renderSkills(data) {
   const cats  = data.categories || [];
 
   if (!total) {
-    return '<div style="padding:40px;text-align:center;color:var(--text-dim)">No technicians configured. Add crew members in Settings → Technicians.</div>';
+    return '<div style="padding:40px;text-align:center;color:var(--text-dim)">There are no technicians. Add technicians in Settings → Technicians.</div>';
   }
 
   let html = `<div class="form-section">
@@ -1722,7 +1722,7 @@ function renderSkills(data) {
     <div class="form-section-body">`;
 
   if (!cats.length) {
-    html += '<p class="text-dim">No positions configured.</p>';
+    html += '<p class="text-dim">There are no positions.</p>';
   } else {
     for (const cat of cats) {
       html += `<div class="skills-cat-header">${escHtml(cat.name)}</div>`;
@@ -1762,7 +1762,7 @@ async function loadAssetCalendarWidget(idx, section, loadEl, contentEl) {
   const typeId = w.asset_type_id || (ASSET_TYPES[0] && ASSET_TYPES[0].id);
   if (!typeId) {
     loadEl.style.display = 'none'; contentEl.style.display = 'block';
-    contentEl.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-dim)">No asset types configured.</div>';
+    contentEl.innerHTML = '<div style="padding:40px;text-align:center;color:var(--text-dim)">There are no asset types.</div>';
     return;
   }
   const year  = section._calYear  ?? new Date().getFullYear();
@@ -1809,7 +1809,7 @@ function renderAssetCalendarMonth(data, year, month, idx) {
     const ds = `${year}-${String(month+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
     const isToday = ds === todayStr;
     const dayData = dayMap[ds];
-    const go = ANON ? '' : ` onclick="location.href='/assets?type_id=${data.type_id}'" title="View asset"`;
+    const go = ANON ? '' : ` onclick="location.href='/assets?type_id=${data.type_id}'" title="See the asset"`;
     let chip = '';
     if (data.unlimited) {
       chip = `<div class="ac-chip ac-inf"${go}>∞ avail</div>`;
@@ -1947,7 +1947,7 @@ async function loadTimelineWidget(idx, section, loadEl, contentEl) {
   const { from, to } = getWidgetDates(section);
   if (!from || !to) {
     loadEl.style.display = 'none'; contentEl.style.display = 'block';
-    contentEl.innerHTML = '<div class="tl-empty">Pick a date range to view the reservation timeline.</div>';
+    contentEl.innerHTML = '<div class="tl-empty">Select a date range to see the reservation timeline.</div>';
     return;
   }
   section._tlIdx  = idx;
@@ -2137,8 +2137,8 @@ function drawTimeline(idx) {
   </div>`;
 
   if (!hasAny) {
-    html += '<div class="tl-empty">No asset reservations overlap this date range.<br>' +
-            '<span style="font-size:11px">Try widening the range above.</span></div>';
+    html += '<div class="tl-empty">No asset reservations are in this date range.<br>' +
+            '<span style="font-size:11px">Make the range above longer.</span></div>';
     contentEl.innerHTML = html;
     return;
   }
@@ -2234,8 +2234,8 @@ function drawTimeline(idx) {
 
   html += '</div></div></div>';  // tl-body, tl-inner, tl-wrap
   html += '<div style="margin-top:8px;font-size:11px;color:var(--text-dim)">'
-        + 'Each bar is one reservation (show × quantity) over its rental window; overlaps stack. '
-        + 'Scroll sideways to move through time; more dates load at each edge.'
+        + 'Each bar is one reservation (show × quantity) for its rental window. Bars that overlap go one above the other. '
+        + 'Scroll sideways to move through time. More dates load at each edge.'
         + (ANON ? '' : ' Click a bar to open the show.')
         + (todayX !== null ? ' The accent line marks today.' : '')
         + '</div>';
@@ -2275,7 +2275,7 @@ async function confirmAddWidget() {
 
 async function removeWidget(idx) {
   if (_currentWidgets.length <= 1) {
-    alert('A dashboard must have at least one widget.');
+    alert('A dashboard must have a minimum of one widget.');
     return;
   }
   if (!confirm('Remove this widget?')) return;

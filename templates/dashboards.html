@@ -10,7 +10,7 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Dashboards</h1>
-    <p class="page-sub">Track asset availability and upcoming shows</p>
+    <p class="page-sub">Monitor asset availability and upcoming shows</p>
   </div>
   <button class="btn btn-primary" onclick="openNewDashModal()">+ New Dashboard</button>
 </div>
@@ -57,7 +57,7 @@
 <div class="form-section" style="margin-top:16px">
   <div style="padding:48px;text-align:center;color:var(--text-dim)">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" style="width:40px;height:40px;margin:0 auto 12px;display:block;opacity:.4"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
-    No dashboards yet. Click <strong>+ New Dashboard</strong> to create one.
+    There are no dashboards at this time. To add a dashboard, click <strong>+ New Dashboard</strong>.
   </div>
 </div>
 {% endif %}
@@ -91,7 +91,7 @@
       {% if not session.get('is_readonly') %}
       <div class="field-group" style="display:flex;align-items:center;gap:8px">
         <input type="checkbox" id="new-dash-public" style="width:auto;margin:0">
-        <label for="new-dash-public" style="font-size:12px;color:var(--text);margin:0;cursor:pointer">Public: anyone with the link can view it, no sign-in needed</label>
+        <label for="new-dash-public" style="font-size:12px;color:var(--text);margin:0;cursor:pointer">Public: all persons with the link can see it. Sign-in is not necessary.</label>
       </div>
       {% endif %}
       <div id="new-dash-msg" class="field-msg" style="display:none"></div>
@@ -113,20 +113,20 @@ async function createDash() {
   const name   = document.getElementById('new-dash-name').value.trim();
   const layout = document.getElementById('new-dash-layout').value;
   const pub    = !!document.getElementById('new-dash-public')?.checked;
-  if (!name) { document.getElementById('new-dash-msg').style.display='block'; document.getElementById('new-dash-msg').textContent='Name required.'; return; }
+  if (!name) { document.getElementById('new-dash-msg').style.display='block'; document.getElementById('new-dash-msg').textContent='The name is necessary.'; return; }
   const resp = await fetch('/dashboards/new', {
     method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify({ name, layout, is_public: pub, config: { widgets: [{ type: layout }] } })
   });
   if (resp.ok) { const d = await resp.json(); window.location = '/dashboards/' + d.id; }
-  else { const e = await resp.json(); alert(e.error || 'Error creating dashboard'); }
+  else { const e = await resp.json(); alert(e.error || 'Could not add the dashboard'); }
 }
 
 async function deleteDash(id, btn) {
   if (!confirm('Delete this dashboard?')) return;
   const resp = await fetch('/dashboards/' + id, { method:'DELETE' });
   if (resp.ok) { btn.closest('.form-section').remove(); }
-  else alert('Failed to delete dashboard');
+  else alert('Could not delete the dashboard');
 }
 </script>
 {% endblock %}

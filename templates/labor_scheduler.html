@@ -176,14 +176,14 @@
 {% set sched_view_only = readonly_view or session.get('is_readonly') %}
 <div class="page-header">
   <div>
-    <h1 class="page-title">Labor Scheduler{% if sched_view_only %}<span class="rv-badge" title="Read-only account: you can see the schedule but not change it">VIEW ONLY</span>{% endif %}</h1>
+    <h1 class="page-title">Labor Scheduler{% if sched_view_only %}<span class="rv-badge" title="Read-only account: you can see the schedule but you cannot change it">VIEW ONLY</span>{% endif %}</h1>
   </div>
   <div class="header-actions">
     <a href="{{ url_for('labor_scheduler_no_labor') }}" class="btn btn-ghost"
-       title="Active shows that have no labor requested yet">Shows without labor</a>
+       title="Active shows that have no labor requests at this time">Shows without labor</a>
     {% if not sched_view_only %}
     <button type="button" id="sched-retry-btn" class="btn btn-ghost" style="display:none"
-            title="Every change saves as you go. This re-sends any line whose save failed."
+            title="The app saves each change when you make it. This button sends again each line that the app could not save."
             onclick="window.__scheduler.saveAll()">Retry unsaved</button>
     {% endif %}
   </div>
@@ -203,9 +203,9 @@
         </div>
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
-        <button type="button" class="btn btn-ghost btn-sm" onclick="window.__scheduler.shiftWeek(-1)" title="Jump back one work week (Mon–Sun)">← Prev Week</button>
-        <button type="button" class="btn btn-ghost btn-sm" onclick="window.__scheduler.thisWeek()" title="Jump to the current work week (Mon–Sun)">This Week</button>
-        <button type="button" class="btn btn-ghost btn-sm" onclick="window.__scheduler.shiftWeek(1)" title="Jump forward one work week (Mon–Sun)">Next Week →</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="window.__scheduler.shiftWeek(-1)" title="Go back one work week (Mon–Sun)">← Prev Week</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="window.__scheduler.thisWeek()" title="Go to this work week (Mon–Sun)">This Week</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="window.__scheduler.shiftWeek(1)" title="Go forward one work week (Mon–Sun)">Next Week →</button>
       </div>
       <span id="sched-status" class="text-dim" style="font-size:12px"></span>
       {% if not sched_view_only %}
@@ -235,13 +235,13 @@
     </div>
     <div class="modal-body">
       <p class="text-dim" style="font-size:12px;margin:0 0 12px">
-        Quick-create a show to start scheduling labor; the PM fills in the rest later.
+        Add a show quickly, then schedule labor. The PM fills in the other data after.
       </p>
       <div class="form-grid">
         <div class="form-row">
           <div class="field-group required">
             <label class="field-label">SHOW / EVENT NAME *</label>
-            <input type="text" id="ash-name" class="field-input" placeholder="e.g. Friday Night Concert" autocomplete="off">
+            <input type="text" id="ash-name" class="field-input" placeholder="for example, Friday Night Concert" autocomplete="off">
           </div>
         </div>
         <div class="form-row cols-2">
@@ -251,7 +251,7 @@
           </div>
           <div class="field-group">
             <label class="field-label">SHOW TIME</label>
-            <input type="text" id="ash-time" class="field-input" placeholder="e.g. 19:30">
+            <input type="text" id="ash-time" class="field-input" placeholder="for example, 19:30">
           </div>
         </div>
         <div class="form-row">
@@ -487,7 +487,7 @@
       tag.rel = 'noopener';
       tag.title = 'Open this project’s Crew tab';
     } else {
-      tag.title = 'Requested from the project “' + pm.name + '”';
+      tag.title = 'Labor request from the project “' + pm.name + '”';
     }
     const k = document.createElement('span');
     k.className = 'pm-proj-tag-k';
@@ -521,7 +521,7 @@
       </td>
       <td class="sched-training-cell">
         <button type="button" class="sched-training-dot ${lr.is_training_shift ? 'active' : ''}"
-                title="Training shift — this tech is shadowing this position"
+                title="Training shift — this technician learns this position from a different technician"
                 aria-label="Toggle training shift"
                 aria-pressed="${lr.is_training_shift ? 'true' : 'false'}" ${_dis}
                 onclick="window.__scheduler.onTrainingShiftToggle(this)"></button>
@@ -647,9 +647,9 @@
     header.innerHTML = `
       <span class="sched-day-label">${escapeHtml(schedDayLabel(date))}</span>
       <input type="date" class="field-input field-input-sm sched-day-date" value="${date || ''}" ${_ro}
-             title="${RO ? 'Work date for this day' : 'Work date for this day — changing it moves every line in this block'}"
+             title="${RO ? 'Work date for this day' : 'Work date for this day — if you change it, all lines in this block move'}"
              onchange="window.__scheduler.onDayDateChange(this)">
-      <span class="sched-day-pm-wrap" title="PM on duty this day, if another PM is covering. Blank = the show's main PM.">
+      <span class="sched-day-pm-wrap" title="The PM on duty this day, if a different PM does this day. Blank = the primary PM of the show.">
         <label>Day PM</label>
         <select class="field-input field-input-sm sched-day-pm" ${_dis}
                 onchange="window.__scheduler.onDayPmChange(this)"></select>
@@ -672,11 +672,11 @@
       <thead>
         <tr>
           <th style="width:52px;text-align:center" title="Scheduled — counts toward staffing">SCHED ✓</th>
-          <th style="width:58px;text-align:center;line-height:1.05" title="Training shift: not billed, no overtime hours">TRAINING</th>
+          <th style="width:58px;text-align:center;line-height:1.05" title="Training shift: not on the invoice, no overtime hours">TRAINING</th>
           <th style="min-width:160px">POSITION</th>
           <th style="width:72px">IN</th>
-          <th style="width:78px;white-space:nowrap" title="Lunch 1 — start (S) over end (E)">LUNCH 1</th>
-          <th style="width:78px;white-space:nowrap" title="Lunch 2 — start (S) over end (E)">LUNCH 2</th>
+          <th style="width:78px;white-space:nowrap" title="Lunch 1 — start (S) above end (E)">LUNCH 1</th>
+          <th style="width:78px;white-space:nowrap" title="Lunch 2 — start (S) above end (E)">LUNCH 2</th>
           <th style="width:72px">OUT</th>
           <th style="min-width:200px">TECH</th>
           ${RO ? '' : '<th style="width:40px"></th>'}
@@ -755,7 +755,7 @@
         <span class="section-icon">▦</span>
         <div class="scheduler-show-header">
           <strong style="text-transform:none;letter-spacing:normal;font-size:14px">${escapeHtml(g.project_name || g.group_name || 'General')}</strong>
-          <span style="font-size:9px;font-weight:700;letter-spacing:.07em;background:rgba(168,85,247,.15);color:#C084FC;padding:2px 6px;border-radius:3px;white-space:nowrap" title="Overhead &amp; Project Crew labor — not tied to a show">OH / PROJECT</span>
+          <span style="font-size:9px;font-weight:700;letter-spacing:.07em;background:rgba(168,85,247,.15);color:#C084FC;padding:2px 6px;border-radius:3px;white-space:nowrap" title="Overhead &amp; Project Crew labor — not linked to a show">OH / PROJECT</span>
           <span class="text-dim" style="font-size:11px">
             ${escapeHtml(g.project_client || '')}${g.work_date ? ' · ' + escapeHtml(g.work_date) : ''}
           </span>
@@ -781,7 +781,7 @@
       ohNotesBox.innerHTML = `
         <label class="sched-notes-label">Project Notes</label>
         <textarea class="field-input sched-group-notes" data-group-id="${g.group_id}" ${_ro}
-                  placeholder="${RO ? 'No project notes.' : 'Notes from the project — split shifts, task lists, scheduling nuance.'}"
+                  placeholder="${RO ? 'No project notes.' : 'Notes from the project — split shifts, task lists, scheduling details.'}"
                   onblur="window.__scheduler.saveGroupNotes(this)" rows="2">${escapeHtml(g.group_notes || '')}</textarea>
       `;
       section.appendChild(ohNotesBox);
@@ -794,12 +794,12 @@
         <thead>
           <tr>
             <th style="width:52px;text-align:center" title="Scheduled — counts toward staffing">SCHED ✓</th>
-            <th style="width:58px;text-align:center;line-height:1.05" title="Training shift: not billed, no overtime hours">TRAINING</th>
+            <th style="width:58px;text-align:center;line-height:1.05" title="Training shift: not on the invoice, no overtime hours">TRAINING</th>
             <th style="width:110px">DATE</th>
             <th style="min-width:160px">POSITION</th>
             <th style="width:72px">IN</th>
-            <th style="width:78px;white-space:nowrap" title="Lunch 1 — start (S) over end (E)">LUNCH 1</th>
-            <th style="width:78px;white-space:nowrap" title="Lunch 2 — start (S) over end (E)">LUNCH 2</th>
+            <th style="width:78px;white-space:nowrap" title="Lunch 1 — start (S) above end (E)">LUNCH 1</th>
+            <th style="width:78px;white-space:nowrap" title="Lunch 2 — start (S) above end (E)">LUNCH 2</th>
             <th style="width:72px">OUT</th>
             <th style="min-width:200px">TECH</th>
             ${RO ? '' : '<th style="width:40px"></th>'}
@@ -842,7 +842,7 @@
     const to   = document.getElementById('sched-to').value;
     const status = document.getElementById('sched-status');
     if (!from || !to) {
-      status.textContent = 'Pick both dates.';
+      status.textContent = 'Select the two dates.';
       return;
     }
     status.textContent = 'Loading…';
@@ -860,7 +860,7 @@
       }
       const r = await fetch(url);
       if (!r.ok) {
-        status.textContent = 'Failed to load.';
+        status.textContent = 'Could not load.';
         return;
       }
       const data = await r.json();
@@ -872,7 +872,7 @@
       if (!container.children.length) {
         container.innerHTML =
           '<div class="form-section"><div class="form-section-body">' +
-          '<div class="scheduler-empty">No labor requests found in this date range.</div>' +
+          '<div class="scheduler-empty">There are no labor requests in this date range.</div>' +
           '</div></div>';
       }
       // Refresh the "+ Add labor to existing show…" dropdown in the background
@@ -884,9 +884,9 @@
         parts.push(`${showLines} request${showLines===1?'':'s'} across ${shows.length} show${shows.length===1?'':'s'}`);
       if (overheadGroups.length)
         parts.push(`${ohLines} overhead line${ohLines===1?'':'s'} across ${overheadGroups.length} sub-group${overheadGroups.length===1?'':'s'}`);
-      status.textContent = parts.join(' · ') || 'No requests in range.';
+      status.textContent = parts.join(' · ') || 'No labor requests in range.';
     } catch (e) {
-      status.textContent = 'Error loading data.';
+      status.textContent = 'Could not load the data.';
       console.error(e);
     }
   }
@@ -921,7 +921,7 @@
     }
     if (!r.ok) {
       const d = await r.json().catch(() => ({}));
-      showSaveToast('✗ ' + ((d && typeof d.error === 'string' && d.error) || 'Save failed'), 'error');
+      showSaveToast('✗ ' + ((d && typeof d.error === 'string' && d.error) || 'Save not successful'), 'error');
       _showRetry(true);
       return null;
     }
@@ -984,7 +984,7 @@
     const raw = input.value.trim();
     const v = laborTimeHHMM(raw);
     if (v === null) {
-      showSaveToast(`✗ "${raw}" isn't a time — use HH:MM (24-hour)`, 'error');
+      showSaveToast(`✗ "${raw}" is not a time — use HH:MM (24-hour)`, 'error');
       input.value = input.defaultValue;
       return;
     }
@@ -1004,9 +1004,9 @@
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ show_id: showId, work_date: workDate }),
     });
-    if (!r.ok) { showSaveToast('✗ Add failed', 'error'); return; }
+    if (!r.ok) { showSaveToast('✗ Add not successful', 'error'); return; }
     const data = await r.json();
-    if (!data.success) { showSaveToast('✗ ' + (data.error || 'Add failed'), 'error'); return; }
+    if (!data.success) { showSaveToast('✗ ' + (data.error || 'Add not successful'), 'error'); return; }
     const tbody = block ? block.querySelector('tbody')
                         : btn.closest('.form-section').querySelector('tbody');
     const newRow = buildRow(data.row, '/api/labor-scheduler', { hideDate: true });
@@ -1067,7 +1067,7 @@
     }
     await _moveLaborDay(block, oldDate, newDate);
     if (ok) { showSaveToast('✓ Dates updated'); await loadScheduler(); }
-    else showSaveToast('✗ Some lines failed to move', 'error');
+    else showSaveToast('✗ The app could not move some lines', 'error');
   }
 
   async function addOverheadRow(btn, groupId) {
@@ -1076,9 +1076,9 @@
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ group_id: groupId }),
     });
-    if (!r.ok) { showSaveToast('✗ Add failed', 'error'); return; }
+    if (!r.ok) { showSaveToast('✗ Add not successful', 'error'); return; }
     const data = await r.json();
-    if (!data.success) { showSaveToast('✗ ' + (data.error || 'Add failed'), 'error'); return; }
+    if (!data.success) { showSaveToast('✗ ' + (data.error || 'Add not successful'), 'error'); return; }
     const section = btn.closest('.form-section');
     const tbody = section.querySelector('tbody');
     const newRow = buildRow(data.request, '/api/overhead-crew/requests');
@@ -1092,7 +1092,7 @@
     if (!rid) { tr.remove(); return; }
     if (!confirm('Remove this labor line?')) return;
     const r = await fetch(`${_endpointFor(tr)}/${rid}`, { method: 'DELETE' });
-    if (!r.ok) { showSaveToast('✗ Delete failed', 'error'); return; }
+    if (!r.ok) { showSaveToast('✗ Delete not successful', 'error'); return; }
     tr.remove();
     showSaveToast('✓ Removed');
   }
@@ -1110,7 +1110,7 @@
         body: JSON.stringify({ labor_notes: value }),
       });
       if (r.ok) { textarea.defaultValue = value; showSaveToast('✓ Notes saved'); }
-      else showSaveToast('✗ Save failed', 'error');
+      else showSaveToast('✗ Save not successful', 'error');
     } catch(e) { showSaveToast('✗ Network error', 'error'); }
   }
 
@@ -1119,7 +1119,7 @@
     const res = await LaborDays.save(block.dataset.showId, block.dataset.workDate,
                                      { cover_pm: select.value });
     if (res.success) showSaveToast('✓ Day PM saved');
-    else showSaveToast('✗ ' + (res.error || 'Save failed'), 'error');
+    else showSaveToast('✗ ' + (res.error || 'Save not successful'), 'error');
   }
 
   async function onDayNotesChange(input) {
@@ -1127,7 +1127,7 @@
     const res = await LaborDays.save(block.dataset.showId, block.dataset.workDate,
                                      { day_notes: input.value.trim() });
     if (res.success) showSaveToast('✓ Day notes saved');
-    else showSaveToast('✗ ' + (res.error || 'Save failed'), 'error');
+    else showSaveToast('✗ ' + (res.error || 'Save not successful'), 'error');
   }
 
   /* When a day-block is re-dated, its PM/notes travel with it. */
@@ -1150,7 +1150,7 @@
         body: JSON.stringify({ project_notes: value }),
       });
       if (r.ok) { textarea.defaultValue = value; showSaveToast('✓ Notes saved'); }
-      else showSaveToast('✗ Save failed', 'error');
+      else showSaveToast('✗ Save not successful', 'error');
     } catch(e) { showSaveToast('✗ Network error', 'error'); }
   }
 
@@ -1178,8 +1178,8 @@
       if (r.ok) { ok++; tr._schedBase = vals; } else fail++;
     }
     _showRetry(!!fail);
-    if (fail) showSaveToast(`✗ ${fail} failed, ${ok} saved`, 'error');
-    else if (!ok) showSaveToast('✓ Everything is already saved');
+    if (fail) showSaveToast(`✗ ${fail} not successful, ${ok} saved`, 'error');
+    else if (!ok) showSaveToast('✓ All changes are saved');
     else showSaveToast(`✓ ${ok} row${ok === 1 ? '' : 's'} saved`);
   }
 
@@ -1241,7 +1241,7 @@
     const err = document.getElementById('ash-error');
     err.style.display = 'none';
     if (!name) {
-      err.textContent = 'Show name is required.';
+      err.textContent = 'The show name is necessary.';
       err.style.display = 'block';
       return;
     }
@@ -1259,7 +1259,7 @@
       });
       const d = await r.json();
       if (!r.ok || !d.success) {
-        err.textContent = d.error || 'Failed to create show.';
+        err.textContent = d.error || 'Could not add the show.';
         err.style.display = 'block';
         return;
       }
@@ -1272,7 +1272,7 @@
         if (!to   || payload.show_date > to)   document.getElementById('sched-to').value   = payload.show_date;
       }
       _includedShowIds.add(d.show_id);
-      showSaveToast('✓ Show created');
+      showSaveToast('✓ Show added');
       await loadScheduler();
       // Scroll the new section into view so the scheduler sees the "+ Add Line"
       const section = document.querySelector(`#scheduler-results [data-show-id="${d.show_id}"]`);

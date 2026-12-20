@@ -443,7 +443,7 @@ def _run(fn, kw):
         except Exception:
             pass
         _log_failure(request.endpoint or '-', e)
-        return jsonify({'error': 'Something went wrong. Please try again.'}), 500
+        return jsonify({'error': 'Something went wrong. Try again.'}), 500
     finally:
         db.close()
 
@@ -1295,11 +1295,11 @@ def _shift_plan(tasks, deps, x):
                     nxt.append(t)
         ready = sorted(ready + nxt, key=key)
     if len(order) != len(S):
-        raise Refuse(409, 'These tasks depend on each other in a loop — fix the dependencies first.')
+        raise Refuse(409, 'These tasks depend on each other in a loop. Correct the dependencies first.')
     new_finish, moves = {}, []
     # parse_date accepts 1900–2200; a shift must not store a date a later
     # save would refuse (or run off the end of the calendar: OverflowError).
-    too_far = Refuse(400, 'That would move a task past the year 2200 — shorten or re-date it first.')
+    too_far = Refuse(400, 'This change will move a task after the year 2200. Make the task shorter or change its dates first.')
     for tid in order:
         t = tasks[tid]
         need = None
@@ -1655,7 +1655,7 @@ def _task_fields(db, c, body, cur=None):
         if not isinstance(raw, list):
             raise Refuse(400, 'Assigned to is not valid.')
         if len(raw) > LIMITS['assignees']:
-            raise Refuse(400, f"A task can have at most {LIMITS['assignees']} people.")
+            raise Refuse(400, f"A task can have a maximum of {LIMITS['assignees']} persons.")
         ids = []
         for v in raw:
             v = to_int(v, 'Assignee')
@@ -1668,7 +1668,7 @@ def _task_fields(db, c, body, cur=None):
                 'SELECT user_id FROM pm_members WHERE project_id = %s AND user_id = ANY(%s::int[])',
                 (pid, new)).fetchall()}
             if len(ok) != len(new):
-                raise Refuse(400, 'Pick someone on the project.')
+                raise Refuse(400, 'Select a member of the project.')
         out['assignee_ids'] = ids
     if 'contact_id' in body:
         r = live_contact(db, pid, body['contact_id'])
@@ -1704,7 +1704,7 @@ def _task_fields(db, c, body, cur=None):
 TASK_KINDS = ('task', 'schedule', 'advance')
 _KIND_LABEL = {'task': 'a task', 'schedule': 'a production schedule task', 'advance': 'an advance task'}
 
-_NEEDS_FILE = 'This task needs its file — upload it to the task before marking it Done.'
+_NEEDS_FILE = 'This task must have its file. Upload the file to the task before you mark it Done.'
 
 
 def _task_file_count(db, pid, tid):
@@ -1755,10 +1755,10 @@ def _dep_ids(db, pid, raw, tid=None):
     if not isinstance(raw, list):
         raise Refuse(400, 'Depends on is not valid.')
     if len(raw) > LIMITS['depends_on']:
-        raise Refuse(400, f"A task can depend on at most {LIMITS['depends_on']} others.")
+        raise Refuse(400, f"A task can depend on a maximum of {LIMITS['depends_on']} other tasks.")
     ids = sorted({to_int(v, 'Depends on') for v in raw})
     if tid is not None and tid in ids:
-        raise Refuse(400, "A task can't depend on itself.")
+        raise Refuse(400, "A task cannot depend on itself.")
     if ids:
         ok = {r['id'] for r in db.execute(
             'SELECT id FROM pm_tasks WHERE project_id = %s AND deleted_at IS NULL '
@@ -1830,7 +1830,7 @@ def _create_show(db, c, fields, tentative=False):
     `new_show` writes, with nothing that names this module — and link it.
     Returns (show_id, name). Caller commits, then calls _show_created_log."""
     if c['readonly'] or not _can_create_show():
-        raise Refuse(403, "You can't create shows.")
+        raise Refuse(403, "You cannot create shows.")
     name, show_date, venue, mode = fields
     # Tentative (3.79.0): a private draft that lives in this project (its
     # members see it; the rest of the app does not) until someone confirms it.
@@ -2305,7 +2305,7 @@ def _routes_projects(app):
         owned = db.execute("SELECT COUNT(*) AS n FROM pm_members WHERE user_id = %s AND role = 'owner'",
                            (uid,)).fetchone()['n']
         if owned >= LIMITS['owned_projects']:
-            raise Refuse(400, f"You already own {LIMITS['owned_projects']} projects — the limit.")
+            raise Refuse(400, f"You own {LIMITS['owned_projects']} projects. This is the limit.")
         pid = db.execute(
             'INSERT INTO pm_projects (name, description, start_date, end_date, color, created_by) '
             'VALUES (%s, %s, %s, %s, %s, %s) RETURNING id',
@@ -2461,7 +2461,7 @@ def _routes_projects(app):
             moved = {k: p[k] or '' for k in ('summary_text', 'risks_text')
                      if k in new and isinstance(base.get(k), str) and base[k] != (p[k] or '')}
             if moved:
-                raise Refuse(409, 'Someone else changed this while you were typing.', current=moved)
+                raise Refuse(409, 'A different user changed this while you typed.', current=moved)
         if 'status' in body:
             new['status'] = one_of(body['status'], PROJECT_STATUSES, 'Status')
         if 'color' in body:
@@ -2549,9 +2549,9 @@ def _routes_projects(app):
         demoted to editor first (the unique index allows one owner)."""
         c = ctx(db, pid, 'view', lock=True)
         if _acting_owner_id(db, pid) is not None:
-            raise Refuse(409, 'This project already has an owner.')
+            raise Refuse(409, 'This project has an owner at this time.')
         if c.readonly or _first_in_line(db, pid) != uid:
-            raise Refuse(403, "You can't take over this project.")
+            raise Refuse(403, "You cannot take over this project.")
         db.execute("UPDATE pm_members SET role = 'editor' WHERE project_id = %s AND role = 'owner'",
                    (pid,))
         db.execute("UPDATE pm_members SET role = 'owner' WHERE project_id = %s AND user_id = %s",
@@ -2623,10 +2623,10 @@ def _routes_members(app):
         if not u:
             # One message for "no such user", "no access" and "already on
             # it": the owner learns nothing about accounts they can't add.
-            raise Refuse(400, "That person can't be added.")
+            raise Refuse(400, "That person cannot be added.")
         n = db.execute('SELECT COUNT(*) AS n FROM pm_members WHERE project_id = %s', (pid,)).fetchone()['n']
         if n >= LIMITS['members']:
-            raise Refuse(400, f"A project can have at most {LIMITS['members']} people.")
+            raise Refuse(400, f"A project can have a maximum of {LIMITS['members']} members.")
         db.execute('INSERT INTO pm_members (project_id, user_id, role, added_by) VALUES (%s, %s, %s, %s)',
                    (pid, target, role, uid))
         rev = touch(db, pid)
@@ -2645,7 +2645,7 @@ def _routes_members(app):
         role = one_of(_body().get('role'), ('editor', 'viewer'), 'Role')
         m = member_row(db, pid, target)
         if m['role'] == 'owner':
-            raise Refuse(400, 'Transfer ownership instead.')
+            raise Refuse(400, 'Use Transfer ownership.')
         if m['role'] != role:
             db.execute('UPDATE pm_members SET role = %s WHERE project_id = %s AND user_id = %s',
                        (role, pid, target))
@@ -2677,7 +2677,7 @@ def _routes_members(app):
             raise Refuse(403, _OWNER_ONLY)
         m = member_row(db, pid, target)
         if m['role'] == 'owner':
-            raise Refuse(400, 'Transfer ownership before leaving.')
+            raise Refuse(400, 'Transfer ownership before you leave the project.')
         db.execute('DELETE FROM pm_members WHERE project_id = %s AND user_id = %s', (pid, target))
         # Teams hold members only. Tasks keep the person (they did the work).
         db.execute('DELETE FROM pm_team_members WHERE project_id = %s AND user_id = %s', (pid, target))
@@ -2705,7 +2705,7 @@ def _routes_members(app):
             raise Refuse(403, _ARCHIVED)
         m = member_row(db, pid, target)
         if target == uid or m['role'] == 'owner' or not m['active'] or m['ro']:
-            raise Refuse(400, "That person can't be made the owner.")
+            raise Refuse(400, "That person cannot be the owner.")
         db.execute("UPDATE pm_members SET role = 'editor' WHERE project_id = %s AND user_id = %s",
                    (pid, uid))
         db.execute("UPDATE pm_members SET role = 'owner' WHERE project_id = %s AND user_id = %s",
@@ -2730,11 +2730,11 @@ def _routes_teams(app):
         if 'name' in body or cur is None:
             out['name'] = clean_text(body.get('name'), CAPS['short'], 'Team name', line=True)
             if not out['name']:
-                raise Refuse(400, 'Name the team.')
+                raise Refuse(400, 'Type a name for the team.')
             dup = db.execute('SELECT 1 FROM pm_teams WHERE project_id = %s AND LOWER(name) = LOWER(%s) '
                              'AND id <> %s', (pid, out['name'], cur['id'] if cur else 0)).fetchone()
             if dup:
-                raise Refuse(400, 'There is already a team with that name.')
+                raise Refuse(400, 'A team with that name is in the list at this time.')
         if 'member_ids' in body:
             raw = body['member_ids']
             if not isinstance(raw, list) or len(raw) > LIMITS['members']:
@@ -2745,7 +2745,7 @@ def _routes_teams(app):
                     'SELECT user_id FROM pm_members WHERE project_id = %s AND user_id = ANY(%s::int[])',
                     (pid, ids)).fetchall()}
                 if len(ok) != len(ids):
-                    raise Refuse(400, 'Pick people on the project.')
+                    raise Refuse(400, 'Select members of the project.')
             out['member_ids'] = ids
         return out
 
@@ -2770,7 +2770,7 @@ def _routes_teams(app):
         f = fields(db, pid, _body())
         n = db.execute('SELECT COUNT(*) AS n FROM pm_teams WHERE project_id = %s', (pid,)).fetchone()['n']
         if n >= LIMITS['teams']:
-            raise Refuse(400, f"A project can have at most {LIMITS['teams']} teams.")
+            raise Refuse(400, f"A project can have a maximum of {LIMITS['teams']} teams.")
         team_id = db.execute('INSERT INTO pm_teams (project_id, name, created_by) VALUES (%s, %s, %s) '
                              'RETURNING id', (pid, f['name'], uid)).fetchone()['id']
         set_members(db, pid, team_id, f.get('member_ids', []))
@@ -2835,7 +2835,7 @@ def _routes_tasks(app):
         who = f.pop('assignee_ids', [])
         dep_ids = _dep_ids(db, pid, body.get('depends_on'))
         if _live_task_count(db, pid) >= LIMITS['tasks']:
-            raise Refuse(400, f"This project has reached its limit of {LIMITS['tasks']} tasks.")
+            raise Refuse(400, f"This project has the maximum of {LIMITS['tasks']} tasks.")
         before = _conflicts(*_sched(db, pid))
         status = f.get('status', 'todo')
         if status == 'done' and f.get('requires_file'):
@@ -2898,7 +2898,7 @@ def _routes_tasks(app):
             # Edges to soft-deleted tasks stay, so they stay in the check.
             kept = {d for d in deps.get(tid, ()) if d in tasks and tasks[d]['gone']}
             if _would_loop(deps, tid, set(dep_ids) | kept):
-                raise Refuse(400, 'That would make a loop.')
+                raise Refuse(400, 'This change will make a loop.')
             live_now = sorted(d for d in deps.get(tid, ()) if d in tasks and not tasks[d]['gone'])
             if live_now == dep_ids:
                 dep_ids = None
@@ -2999,7 +2999,7 @@ def _routes_tasks(app):
         days = to_int(body.get('overlap_days'), 'Days', 0, 365)
         note = clean_text(body.get('note'), CAPS['activity'], 'Reason', line=True) if days else ''
         if days and not note:
-            raise Refuse(400, 'Say why this overlap is fine.')
+            raise Refuse(400, 'Write why this overlap is satisfactory.')
         t = live_task(db, pid, tid, code=404)
         x = live_task(db, pid, did, code=404)
         cur = db.execute('SELECT overlap_days, overlap_note FROM pm_task_deps '
@@ -3042,7 +3042,7 @@ def _routes_tasks(app):
         body = _body()
         name = clean_text(body.get('name'), CAPS['short'], 'Group', line=True)
         if not name:
-            raise Refuse(400, 'Name the group.')
+            raise Refuse(400, 'Type a name for the group.')
         color = valid_color(body.get('color'), 'Colour')
         cur = db.execute('SELECT color FROM pm_task_groups WHERE project_id = %s AND name = %s',
                          (pid, name)).fetchone()
@@ -3093,7 +3093,7 @@ def _routes_tasks(app):
         if not cur:
             raise Refuse(404, _NOT_FOUND)
         if _live_task_count(db, pid) >= LIMITS['tasks']:
-            raise Refuse(400, f"This project has reached its limit of {LIMITS['tasks']} tasks.")
+            raise Refuse(400, f"This project has the maximum of {LIMITS['tasks']} tasks.")
         before = _conflicts(*_sched(db, pid))
         db.execute("UPDATE pm_tasks SET deleted_at = NULL, deleted_by = NULL, deleted_name = '' "
                    'WHERE id = %s AND project_id = %s', (tid, pid))
@@ -3185,7 +3185,7 @@ def _routes_tasks(app):
         tasks, deps = _sched(db, pid)
         moves = _shift_plan(tasks, deps, tid)
         if not isinstance(token, str) or token != _shift_token(moves):
-            raise Refuse(409, 'Dates changed since the preview — review again.')
+            raise Refuse(409, 'Dates changed after the preview. Examine the preview again.')
         if not moves:
             return jsonify({'success': True, 'unchanged': True, 'rev': c.project['rev'], 'tasks': [],
                             'new_conflicts': [], 'moved': 0})
@@ -3223,11 +3223,11 @@ def _routes_tasks(app):
         c = ctx(db, pid, 'edit', lock=True)
         cur = live_task(db, pid, tid, code=404)
         if cur['show_id']:
-            raise Refuse(409, 'This task already has a show.')
+            raise Refuse(409, 'This task has a show at this time.')
         linked = db.execute('SELECT COUNT(*) AS n FROM pm_shows WHERE project_id = %s',
                             (pid,)).fetchone()['n']
         if linked >= LIMITS['shows']:
-            raise Refuse(400, f"A project can have at most {LIMITS['shows']} linked shows.")
+            raise Refuse(400, f"A project can have a maximum of {LIMITS['shows']} linked shows.")
         body = _body()
         fields = _new_show_fields(body)
         tentative = to_flag(body.get('tentative', 0), 'Tentative')
@@ -3455,7 +3455,7 @@ def _routes_comments(app):
             return jsonify({'items': items, 'has_more': more, 'feed': True})
         tid, fid = request.args.get('task_id'), request.args.get('file_id')
         if tid not in (None, '') and fid not in (None, ''):
-            raise Refuse(400, 'Ask for one subject at a time.')
+            raise Refuse(400, 'Get one subject at a time.')
         before = request.args.get('before')
         sql = (f'SELECT {_COLS} FROM pm_comments c LEFT JOIN users u ON u.id = c.user_id '
                'WHERE c.project_id = %s AND c.deleted_at IS NULL')
@@ -3489,7 +3489,7 @@ def _routes_comments(app):
         if not text:
             raise Refuse(400, 'Write a comment first.')
         if body.get('task_id') is not None and body.get('file_id') is not None:
-            raise Refuse(400, 'A comment belongs to one thing.')
+            raise Refuse(400, 'A comment is for one item only.')
         task = live_task(db, pid, body.get('task_id'))
         # Only a LIVE file takes new comments; an archived one keeps the
         # ones it has (its drawer is read-only history).
@@ -3642,7 +3642,7 @@ def _routes_shows(app):
                                   (pid,)).fetchone()['n']
         if body.get('new') is not None:
             if linked_count >= LIMITS['shows']:
-                raise Refuse(400, f"A project can have at most {LIMITS['shows']} linked shows.")
+                raise Refuse(400, f"A project can have a maximum of {LIMITS['shows']} linked shows.")
             tentative = to_flag((body['new'] or {}).get('tentative', 0) if isinstance(body['new'], dict) else 0,
                                 'Tentative')
             # Optional (3.79.0): the schedule / advance task this show is for.
@@ -3650,7 +3650,7 @@ def _routes_shows(app):
             if body.get('task_id') not in (None, ''):
                 task = live_task(db, pid, to_int(body.get('task_id'), 'Task'), code=400)
                 if task['show_id']:
-                    raise Refuse(409, 'That task already has a show.')
+                    raise Refuse(409, 'That task has a show at this time.')
             sid, created = _create_show(db, c, _new_show_fields(body['new']), tentative)
             if task:
                 db.execute('UPDATE pm_tasks SET show_id = %s, updated_at = CURRENT_TIMESTAMP, updated_by = %s, '
@@ -3668,9 +3668,9 @@ def _routes_shows(app):
         if raw is None:
             raw = [body.get('show_id')]
         if not isinstance(raw, list) or not raw:
-            raise Refuse(400, 'Pick at least one show.')
+            raise Refuse(400, 'Select at least one show.')
         if len(raw) > LIMITS['link_shows']:
-            raise Refuse(400, f"Link at most {LIMITS['link_shows']} shows at a time.")
+            raise Refuse(400, f"Link a maximum of {LIMITS['link_shows']} shows at one time.")
         ids = []
         for v in raw:
             sid = to_int(v, 'Show')
@@ -3692,17 +3692,17 @@ def _routes_shows(app):
                 else:
                     r = None
             if r is None or not _d['can_access_show'](uid, sid):
-                raise Refuse(400, "That show can't be linked." if len(ids) == 1
-                             else "One of those shows can't be linked.")
+                raise Refuse(400, "That show cannot be linked." if len(ids) == 1
+                             else "One of those shows cannot be linked.")
         already = {r['show_id'] for r in db.execute(
             'SELECT show_id FROM pm_shows WHERE project_id = %s AND show_id = ANY(%s::int[])',
             (pid, ids)).fetchall()}
         todo = [sid for sid in ids if sid not in already]
         if not todo:
-            raise Refuse(409, 'That show is already linked.' if len(ids) == 1
-                         else 'Those shows are already linked.')
+            raise Refuse(409, 'That show is linked at this time.' if len(ids) == 1
+                         else 'Those shows are linked at this time.')
         if linked_count + len(todo) > LIMITS['shows']:
-            raise Refuse(400, f"A project can have at most {LIMITS['shows']} linked shows.")
+            raise Refuse(400, f"A project can have a maximum of {LIMITS['shows']} linked shows.")
         db.execute(
             'INSERT INTO pm_shows (project_id, show_id, linked_by) '
             'SELECT %s, x, %s FROM unnest(%s::int[]) AS x',
@@ -3761,7 +3761,7 @@ def _routes_shows(app):
                        's.schedule_follows_show_id FROM pm_shows l JOIN shows s ON s.id = l.show_id '
                        'WHERE l.project_id = %s AND l.show_id = %s', (pid, sid)).fetchone()
         if not r or not _d['can_access_show'](uid, sid):
-            raise Refuse(400, f"{what} isn't linked to this project.")
+            raise Refuse(400, f"{what} is not linked to this project.")
         return r
 
     @app.route('/api/projects/<int:pid>/shows/<int:show_id>/confirm', methods=['POST'],
@@ -3773,7 +3773,7 @@ def _routes_shows(app):
         c = ctx(db, pid, 'edit', lock=True)
         s = _linked_show(db, pid, uid, _url_id(show_id))
         if not s['is_tentative']:
-            raise Refuse(409, 'This show is already confirmed.')
+            raise Refuse(409, 'This show is confirmed at this time.')
         override = _body().get('override_availability') is True
         ok, payload, status = _d['confirm_show'](db, show_id, override)
         if not ok:
@@ -3837,7 +3837,7 @@ def _routes_shows(app):
         else:
             offset = None
         if f['schedule_follows_show_id'] == cur['show_id']:
-            raise Refuse(409, 'That show already follows this schedule.')
+            raise Refuse(409, 'That show follows this schedule at this time.')
         try:
             off = _d['set_schedule_follow'](db, f['id'], cur['show_id'], offset)
         except ValueError as e:
@@ -3908,7 +3908,7 @@ def _marker_fields(body, cur=None):
     if cur is None or 'date' in body:
         d = parse_date(body.get('date'), 'Date')
         if d is None:
-            raise Refuse(400, 'Pick a date for the marker.')
+            raise Refuse(400, 'Select a date for the marker.')
         out['marker_date'] = d
     if cur is None or 'end_date' in body:
         out['end_date'] = parse_date(body.get('end_date'), 'End date')
@@ -3945,7 +3945,7 @@ def _routes_markers(app):
         f = _marker_fields(_body())
         n = db.execute('SELECT COUNT(*) AS n FROM pm_markers WHERE project_id = %s', (pid,)).fetchone()['n']
         if n >= LIMITS['markers']:
-            raise Refuse(400, f"A project can have at most {LIMITS['markers']} markers.")
+            raise Refuse(400, f"A project can have a maximum of {LIMITS['markers']} markers.")
         mid = db.execute(
             'INSERT INTO pm_markers (project_id, marker_date, end_date, label, color, notes, '
             'created_by, updated_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id',
@@ -4045,7 +4045,7 @@ def _routes_contacts(app):
         n = db.execute('SELECT COUNT(*) AS n FROM pm_contacts WHERE project_id = %s AND deleted_at IS NULL',
                        (pid,)).fetchone()['n']
         if n >= LIMITS['contacts']:
-            raise Refuse(400, f"This project has reached its limit of {LIMITS['contacts']} contacts.")
+            raise Refuse(400, f"This project has the maximum of {LIMITS['contacts']} contacts.")
         cid = db.execute(
             'INSERT INTO pm_contacts (project_id, name, company, role, email, phone, notes, '
             'source_contact_id, created_by) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id',
@@ -4127,7 +4127,7 @@ def _routes_search(app):
         c = ctx(db, pid)
         q = clean_text(_body().get('q'), CAPS['q'], 'Search', line=True)
         if len(q) < 2:
-            raise Refuse(400, 'Type at least 2 characters.')
+            raise Refuse(400, 'Type a minimum of 2 characters.')
         like, out = _like(q), []
         span = 120 + len(q)
 
@@ -4311,8 +4311,8 @@ def _routes_admin(app):
                  WHERE u.id = %s AND {_USABLE_USER_SQL} AND COALESCE(u.is_readonly, 0) = 0
                    AND {_access_sql('u.id')}""", (target,)).fetchone()
         if not u:
-            raise Refuse(400, "That person can't be made the owner — they need Projects access "
-                              "and an account that isn't read-only.")
+            raise Refuse(400, "That person cannot be the owner. The owner must have Projects access "
+                              "and an account that is not read-only.")
         cur = db.execute('SELECT user_id, role FROM pm_members WHERE project_id = %s AND user_id = %s',
                          (pid, target)).fetchone()
         if cur and cur['role'] == 'owner':
@@ -4321,7 +4321,7 @@ def _routes_admin(app):
             n = db.execute('SELECT COUNT(*) AS n FROM pm_members WHERE project_id = %s',
                            (pid,)).fetchone()['n']
             if n >= LIMITS['members']:
-                raise Refuse(400, f"A project can have at most {LIMITS['members']} people.")
+                raise Refuse(400, f"A project can have a maximum of {LIMITS['members']} members.")
         db.execute("UPDATE pm_members SET role = 'editor' WHERE project_id = %s AND role = 'owner'",
                    (pid,))
         if cur:
@@ -4376,7 +4376,7 @@ def _routes_admin(app):
         if body['grant']:
             if not db.execute(f'SELECT 1 FROM users u WHERE u.id = %s AND {_USABLE_USER_SQL}',
                               (target,)).fetchone():
-                raise Refuse(400, "That account can't be given access.")
+                raise Refuse(400, "That account cannot be given access.")
             db.execute('INSERT INTO pm_access (user_id, granted_by) VALUES (%s, %s) '
                        'ON CONFLICT (user_id) DO NOTHING', (target, uid))
             action = 'PM_ACCESS_GRANT'
@@ -4451,7 +4451,7 @@ def _routes_admin(app):
 #   passes the app's labor-report rule (`_crew_dollars`). Overhead cost is the
 #   technician's own pay rate, so a one-tech line reveals their hourly pay.
 
-_CREW_SCHEDULED = 'Already scheduled — ask the scheduler to change it.'
+_CREW_SCHEDULED = 'This line is scheduled. Tell the scheduler to change it.'
 # Keys a crew write reads from the body; the task arrives as task_id and is
 # resolved here (app.py never reads pm_ tables for it).
 _CREW_KEYS = ('work_date', 'position_id', 'in_time', 'out_time', 'break_start',
@@ -4584,7 +4584,7 @@ def _crew_fields(db, pid, body, partial):
     if 'work_date' in f:
         d = parse_date(f['work_date'], 'Work date')
         if d is None:
-            raise Refuse(400, 'Pick a work date.')
+            raise Refuse(400, 'Select a work date.')
         f['work_date'] = d.isoformat()
     if has('task_id'):
         raw = body.get('task_id')
@@ -4685,15 +4685,15 @@ def _routes_crew(app):
         """Refuse a batch that would take the bucket past LIMITS['crew_lines']."""
         have = len(_d['crew_lines'](db, pid, False))
         if have + n > LIMITS['crew_lines']:
-            raise Refuse(400, f"A project can have at most {LIMITS['crew_lines']} crew lines.")
+            raise Refuse(400, f"A project can have a maximum of {LIMITS['crew_lines']} crew lines.")
 
     def crew_batch(db, c, rows):
         """Add each `fields` dict in rows (already validated by _crew_fields)
         — one transaction, all or nothing. Returns the new line ids."""
         if not rows:
-            raise Refuse(400, 'Nothing to request.')
+            raise Refuse(400, 'There is nothing to request.')
         if len(rows) > _CREW_BATCH_MAX:
-            raise Refuse(400, f'At most {_CREW_BATCH_MAX} crew lines at a time.')
+            raise Refuse(400, f'A maximum of {_CREW_BATCH_MAX} crew lines at one time.')
         crew_room(db, c.pid, len(rows))
         ids = []
         try:
@@ -4711,7 +4711,7 @@ def _routes_crew(app):
             raise Refuse(400, 'The last day is before the first day.')
         n = (through - start).days + 1
         if n > _CREW_DAYS_MAX:
-            raise Refuse(400, f'Request at most {_CREW_DAYS_MAX} days at a time.')
+            raise Refuse(400, f'Request a maximum of {_CREW_DAYS_MAX} days at one time.')
         return [start + timedelta(days=i) for i in range(n)]
 
     def span_text(days):
@@ -4780,11 +4780,11 @@ def _routes_crew(app):
         base = _crew_fields(db, pid, {'work_date': body.get('work_date'), 'task_id': body.get('task_id')},
                             partial=True)
         if 'work_date' not in base:
-            raise Refuse(400, 'Pick a work date.')
+            raise Refuse(400, 'Select a work date.')
         preset_id = to_int(body.get('preset_id'), 'Preset')
         preset = next((p for p in _d['crew_presets'](db) if p['id'] == preset_id), None)
         if not preset:
-            raise Refuse(400, 'That preset no longer exists.')
+            raise Refuse(400, 'That preset was deleted.')
         rows = []
         for r in preset['rows']:
             for _ in range(r['quantity']):
@@ -4817,9 +4817,9 @@ def _routes_crew(app):
         src = parse_date(body.get('from_date'), 'Day to copy')
         dst = parse_date(body.get('to_date'), 'Copy to')
         if src is None or dst is None:
-            raise Refuse(400, 'Pick both days.')
+            raise Refuse(400, 'Select both days.')
         if src == dst:
-            raise Refuse(400, 'Pick a different day to copy to.')
+            raise Refuse(400, 'Select a different day to copy to.')
         lines = [l for l in _d['crew_lines'](db, pid, False) if l['work_date'] == src.isoformat()]
         if not lines:
             raise Refuse(400, 'There is no crew on that day.')

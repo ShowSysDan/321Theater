@@ -323,7 +323,7 @@
       return 'Advance: ' + (a.answered || 0) + ' of ' + (a.total || 0) + ' answered';
     }
     const sc = p.schedule || {};
-    if (!sc.rows) return 'Schedule: no rows yet';
+    if (!sc.rows) return 'Schedule: no rows at this time';
     let txt = 'Schedule: ' + plural(sc.days || 0, 'day') + ', ' + plural(sc.rows, 'row');
     if (sc.last_at) txt += ', last edited ' + fmtWhen(sc.last_at) + (sc.last_by ? ' by ' + sc.last_by : '');
     return txt;
@@ -425,7 +425,7 @@
       r = await fetch(url, opt);
     } catch (e) {
       if (e && e.name === 'AbortError') throw e;
-      const err = new Error("Can't reach the server — check your connection.");
+      const err = new Error('Cannot connect to the server. Make sure that your connection operates.');
       err.status = -1;
       throw err;
     }
@@ -438,7 +438,7 @@
     let data = null;
     try { data = await r.json(); } catch (e) { data = null; }
     if (!r.ok) {
-      const err = new Error((data && data.error) || 'Something went wrong. Please try again.');
+      const err = new Error((data && data.error) || 'An error occurred. Try again.');
       err.status = r.status;
       err.data = data;
       throw err;
@@ -463,7 +463,7 @@
         err.status = status; err.data = data; err.http = http;
         reject(err);
       };
-      x.onerror = () => fail("Can't reach the server — check your connection.", -1);
+      x.onerror = () => fail('Cannot connect to the server. Make sure that your connection operates.', -1);
       x.onload = () => {
         if ((x.getResponseHeader('Content-Type') || '').indexOf('application/json') < 0) {
           return fail('Your session ended — reload the page.', 0, null, x.status);
@@ -471,7 +471,7 @@
         let data = null;
         try { data = JSON.parse(x.responseText); } catch (e) { data = null; }
         if (x.status < 200 || x.status >= 300) {
-          return fail((data && data.error) || 'Something went wrong. Please try again.', x.status, data);
+          return fail((data && data.error) || 'An error occurred. Try again.', x.status, data);
         }
         resolve(data);
       };
@@ -684,7 +684,7 @@
     return promise;
   }
   PM.busy = busy;
-  const say = PM.say = e => PM.toast((e && e.message) || 'Something went wrong.', true);
+  const say = PM.say = e => PM.toast((e && e.message) || 'An error occurred.', true);
 
   // The same markup ToolsMenu.html() makes, built as DOM. Items come from the
   // provider registered under `provider` when the menu OPENS (never stale).
@@ -733,16 +733,16 @@
   }
 
   /* ── Colour swatches (new project, Settings) ───────────────────────────── */
-  const COLORS = [['', 'No colour'], ['#F57F20', 'Orange'], ['#4A9EFF', 'Blue'], ['#14B8A6', 'Teal'], ['#22C55E', 'Green'],
+  const COLORS = [['', 'No color'], ['#F57F20', 'Orange'], ['#4A9EFF', 'Blue'], ['#14B8A6', 'Teal'], ['#22C55E', 'Green'],
                   ['#EAB308', 'Yellow'], ['#EF4444', 'Red'], ['#8B5CF6', 'Purple'], ['#EC4899', 'Pink']];
   // opts.colors replaces the list (the '' / "none" choice is always first,
   // labelled opts.none — e.g. 'Automatic' for a task group).
   function swatches(value, onChange, opts) {
     opts = opts || {};
     let cur = isHex(value) ? value : '';
-    const box = h('div', {class: 'pm-swatches', role: 'radiogroup', 'aria-label': 'Colour'});
-    const list = opts.colors ? [['', opts.none || 'No colour']].concat(opts.colors) : COLORS.slice();
-    if (cur && !list.some(c => c[0].toLowerCase() === cur.toLowerCase())) list.push([cur, 'Current colour']);
+    const box = h('div', {class: 'pm-swatches', role: 'radiogroup', 'aria-label': 'Color'});
+    const list = opts.colors ? [['', opts.none || 'No color']].concat(opts.colors) : COLORS.slice();
+    if (cur && !list.some(c => c[0].toLowerCase() === cur.toLowerCase())) list.push([cur, 'Current color']);
     const paint = () => Array.from(box.children).forEach(b => {
       const on = b.dataset.c.toLowerCase() === cur.toLowerCase();
       b.setAttribute('aria-checked', on ? 'true' : 'false');
@@ -772,7 +772,7 @@
       if (cur && !Array.from(box.children).some(b => b.dataset.c.toLowerCase() === cur.toLowerCase())) {
         let extra = box.querySelector('[data-custom]');
         if (!extra) {
-          extra = h('button', {type: 'button', class: 'pm-swatch', role: 'radio', title: 'Custom colour', 'aria-label': 'Custom colour', data: {custom: '1', c: ''}});
+          extra = h('button', {type: 'button', class: 'pm-swatch', role: 'radio', title: 'Custom color', 'aria-label': 'Custom color', data: {custom: '1', c: ''}});
           extra.addEventListener('click', () => { cur = extra.dataset.c; paint(); if (onChange) onChange(cur); });
           box.appendChild(extra);
         }
@@ -838,7 +838,7 @@
       sec.appendChild(head);
       const list = h('div', {class: 'pm-list'});
       if (foundErr) list.appendChild(h('p', {class: 'pm-empty', text: foundErr}));
-      else if (found && !found.length) list.appendChild(h('p', {class: 'pm-empty', text: q.length < 2 ? 'Type at least 2 characters.' : 'No project or task names match.'}));
+      else if (found && !found.length) list.appendChild(h('p', {class: 'pm-empty', text: q.length < 2 ? 'Type 2 or more characters.' : 'No project or task names agree with the search.'}));
       (found || []).forEach(r => {
         const pid = Number.isInteger(r.project_id) && r.project_id > 0 ? r.project_id : 0;
         const tid = r.type === 'task' && Number.isInteger(r.task_id) && r.task_id > 0 ? r.task_id : 0;
@@ -870,8 +870,8 @@
       const fsec = drawFound();
       if (fsec) box.appendChild(fsec);
       if (!live.length) {
-        const e = h('div', {class: 'pm-empty'}, arch.length ? 'No active projects.' : 'No projects yet.',
-                    h('span', {class: 'pm-empty-sub', text: 'A project is private to the people its owner adds to it, and to administrators for support.'}));
+        const e = h('div', {class: 'pm-empty'}, arch.length ? 'No active projects.' : 'No projects at this time.',
+                    h('span', {class: 'pm-empty-sub', text: 'A project is private. Only the persons that its owner adds, and administrators for support, can see it.'}));
         if (canCreate) e.appendChild(h('button', {type: 'button', class: 'btn btn-primary', text: 'New project', onclick: newProject}));
         box.appendChild(e);
       } else {
@@ -911,13 +911,13 @@
         field('Name', name, {required: true}),
         field('Description', desc),
         h('div', {class: 'form-row cols-2'}, field('Starts', start), field('Ends', end)),
-        h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Colour'}), col.el),
-        h('p', {class: 'pm-note', text: 'Only you (and administrators, for support) can see a new project until you add people to it in its Settings.'}));
+        h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Color'}), col.el),
+        h('p', {class: 'pm-note', text: 'Only you (and administrators, for support) can see a new project. Add persons to it in its Settings.'}));
       const save = h('button', {type: 'button', class: 'btn btn-primary', text: 'Create project'});
       let saving = false;              // Enter twice must not create two
       const go = () => {
         if (saving) return;
-        if (!name.value.trim()) { PM.toast('Give the project a name.', true); name.focus(); return; }
+        if (!name.value.trim()) { PM.toast('Enter a name for the project.', true); name.focus(); return; }
         saving = true;
         busy(save, req('POST', '/api/projects', {
           name: name.value, description: desc.value, start_date: start.value || null,
@@ -1153,7 +1153,7 @@
       if (head) head.remove();
       document.title = 'Project — 3·2·1→Theater';
       clear(root).appendChild(h('div', {class: 'pm-empty', role: 'alert'},
-        signedIn ? 'This project is no longer available.' : 'Your session ended — sign in again.',
+        signedIn ? 'This project is not available at this time.' : 'Your session ended. Sign in again.',
         h('div', null, signedIn ? h('a', {class: 'btn btn-ghost', href: '/', text: 'Back to the timeline'})
                                 : h('a', {class: 'btn btn-primary', href: '/login', text: 'Sign in'}))));
     }
@@ -1170,7 +1170,7 @@
       const t = tabs[name];
       if (!t) {
         // Its file is not deployed (or failed to load): say so quietly.
-        clear(pane).appendChild(h('p', {class: 'pm-empty', text: 'Not available yet.'}));
+        clear(pane).appendChild(h('p', {class: 'pm-empty', text: 'Not available at this time.'}));
         return;
       }
       try {
@@ -1182,7 +1182,7 @@
         if (t.impl.show) t.impl.show(params || {});
       } catch (e) {
         console.error('PM tab failed:', name, e && e.name);
-        if (!pane.firstChild) pane.appendChild(h('p', {class: 'pm-empty', text: 'This tab could not be shown.'}));
+        if (!pane.firstChild) pane.appendChild(h('p', {class: 'pm-empty', text: 'The app cannot show this tab.'}));
       }
     }
     PM.registerTab = function (name, impl) {
@@ -1286,8 +1286,8 @@
         }
       } else if (!PM.can.edit) {
         tags.appendChild(h('span', {class: 'rv-badge', text: 'VIEW ONLY',
-          title: me.readonly ? 'Your account is read-only: you can see this project but not change it'
-                             : 'You are a viewer on this project' + (PM.can.comment ? ': you can comment, and set the status of tasks assigned to you' : '')}));
+          title: me.readonly ? 'Your account is read-only. You can see this project but you cannot change it'
+                             : 'You are a viewer on this project' + (PM.can.comment ? '. You can comment, and you can set the status of tasks assigned to you' : '')}));
       }
       const meta = clear($('pm-head-meta'));
       const dates = fmtRange(p.start_date, p.end_date);
@@ -1308,12 +1308,12 @@
       if (p.ownerless) {
         const b = h('div', {class: 'pm-banner pm-banner-warn pm-head-banner', role: 'status'},
                     h('span', null, h('strong', {text: 'This project has no owner.'}),
-                      me.can_claim ? ' You’ve been on it longest, so you can take it over.'
-                                   : ' Its owner no longer has access; the next member in line can take it over.'));
+                      me.can_claim ? ' You are the member with the longest time on it. Thus, you can become the owner.'
+                                   : ' Its owner does not have access at this time. The next member in line can become the owner.'));
         if (me.can_claim) {
           b.appendChild(h('button', {type: 'button', class: 'btn btn-sm btn-primary', text: 'Become the owner', data: {fk: 'claim'},
             onclick: e => busy(e.currentTarget, PM.api('POST', '/claim-owner')).then(() => {
-              PM.toast('✓ You are now the owner');
+              PM.toast('✓ You are the owner');
               return PM.reload();
             }).catch(say)}));
         }
@@ -1325,7 +1325,7 @@
         // is simply what an admin has while the module is on).
         ban.appendChild(h('div', {class: 'pm-banner pm-banner-info pm-head-banner pm-support-banner', role: 'status'},
           h('span', null, glyph('ⓘ', 'Administrator view'),
-            ' You’re viewing this project as an administrator (not a member).')));
+            ' You see this project as an administrator (not a member).')));
       }
       $('pm-head-actions').hidden = false;
       $('pm-tab-budget').hidden = !PM.can.budget;
@@ -1376,7 +1376,7 @@
     }
     function leaveProject() {
       if (PM.me.role === 'owner' || PM.me.support || PM.me.role === 'support' || PM.me.readonly) return;
-      PM.confirm('Leave this project? You’ll lose access to it. Tasks assigned to you stay assigned.',
+      PM.confirm('Leave this project? You will not have access to it. Tasks assigned to you stay assigned.',
                  'Leave project').then(ok => {
         if (!ok) return;
         PM.api('DELETE', '/members/' + PM.me.id).then(() => {
@@ -1520,7 +1520,7 @@
           h('span', {class: 'k', text: TYPE_LABEL[r.type] || 'Result'}),
           h('span', {class: 't', text: r.title || '(untitled)'}),
           r.snippet ? h('span', {class: 's', text: r.snippet}) : null]}));
-        openPop(input, 'pm-search-results', rows, rows.length ? null : 'Nothing in this project matches.', pick);
+        openPop(input, 'pm-search-results', rows, rows.length ? null : 'No item in this project agrees with the search.', pick);
       }
       input.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 250); });
       input.addEventListener('keydown', e => {
@@ -1671,12 +1671,12 @@
     function makeComposer(post1) {
       if (!PM.can.comment) {
         // Say WHY there is no comment box (a phone can't show a hover title).
-        return h('p', {class: 'pm-note pm-no-comment', text: PM.me.readonly ? 'Your account is read-only, so you can’t comment.'
-          : PM.me.archived ? 'This project is archived, so comments are closed.'
-          : 'The owner has turned off comments for viewers.'});
+        return h('p', {class: 'pm-note pm-no-comment', text: PM.me.readonly ? 'Your account is read-only. Thus, you cannot comment.'
+          : PM.me.archived ? 'This project is archived. Thus, comments are closed.'
+          : 'The owner set comments off for viewers.'});
       }
       const ta = h('textarea', {class: 'field-input field-textarea', rows: 2, maxLength: 4000,
-                                placeholder: 'Write a comment… type @ to mention someone on the project',
+                                placeholder: 'Write a comment… type @ to mention a person on the project',
                                 'aria-label': 'Write a comment', 'aria-autocomplete': 'list', 'aria-expanded': 'false'});
       const post = h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: 'Post'});
       const key = attachMentions(ta);
@@ -1686,7 +1686,7 @@
         if (sending) return sending;
         if (!PM.can.comment) {
           // The right went away (role, archive, "Viewers can comment") while a draft was here.
-          PM.toast('You can no longer comment on this project — copy your text if you need it.', true);
+          PM.toast('You cannot comment on this project at this time. If you want to keep your text, copy it.', true);
           return Promise.resolve(false);
         }
         const text = ta.value.trim();
@@ -1709,7 +1709,7 @@
       // Post sits on its own line under the box, right-aligned, with the hint.
       const composer = h('div', null, h('div', {class: 'pm-composer'}, ta),
                          h('div', {class: 'pm-composer-foot'},
-                           h('p', {class: 'pm-composer-hint', text: phone ? 'Type @ to mention someone.' : 'Enter to post · Shift+Enter for a new line'}),
+                           h('p', {class: 'pm-composer-hint', text: phone ? 'Type @ to mention a person.' : 'Enter to post · Shift+Enter for a new line'}),
                            post));
       composer.textarea = ta;
       composer.send = send;
@@ -1768,7 +1768,7 @@
           clear(list);
           comments.forEach(c => list.appendChild(row(c)));
         });
-        note.textContent = comments.length ? '' : (PM.can.comment ? 'No comments yet — start the conversation.' : 'No comments yet.');
+        note.textContent = comments.length ? '' : (PM.can.comment ? 'No comments at this time. Start the conversation.' : 'No comments at this time.');
         note.hidden = !!comments.length;
         if (target) {
           const hit = Array.from(list.children).find(n => n.dataset.cid === String(target));
@@ -1776,7 +1776,7 @@
             hit.classList.add('is-target');
             hit.scrollIntoView({block: 'center'});
           } else {
-            PM.toast('That item no longer exists.', true);
+            PM.toast('That item was deleted.', true);
           }
           target = null;
         }
@@ -1798,7 +1798,7 @@
           if (my !== seq) return;
           note.hidden = false;
           if (e.status === 404 && taskId) { note.textContent = 'This task was deleted.'; return; }
-          if (e.status === 404 && fileId) { note.textContent = 'This file is no longer available.'; return; }
+          if (e.status === 404 && fileId) { note.textContent = 'This file is not available at this time.'; return; }
           note.textContent = e.message;
         }
       }
@@ -1917,7 +1917,7 @@
           clear(list);
           items.forEach(it => list.appendChild(isAct(it) ? actRow(it) : cmtRow(it)));
         });
-        note.textContent = items.length ? '' : (PM.can.comment ? 'Nothing here yet — start the conversation.' : 'Nothing here yet.');
+        note.textContent = items.length ? '' : (PM.can.comment ? 'No items here at this time. Start the conversation.' : 'No items here at this time.');
         note.hidden = !!items.length;
         more.hidden = !hasMore;
         if (target) {
@@ -1948,7 +1948,7 @@
             // shares the stream — so page back a few times before giving up.
             if (hasMore && digs < 5) { digs++; load(true); }
             else {
-              PM.toast(hasMore ? 'That comment is further back — use Show earlier.' : 'That item no longer exists.', true);
+              PM.toast(hasMore ? 'That comment is earlier in the list. Click Show earlier.' : 'That item was deleted.', true);
               target = null;
             }
           }
@@ -2006,7 +2006,7 @@
       if (!t || !(PM.can.edit || (statusOnly && canSetStatus(t)))) {
         // View-only: the handler is a no-op (the server would refuse anyway).
         PM.emit('state');
-        return Promise.reject(new Error(t ? 'You have view-only access to this project.' : 'That item no longer exists.'));
+        return Promise.reject(new Error(t ? 'You have view-only access to this project.' : 'That item was deleted.'));
       }
       return PM.api('PUT', '/tasks/' + id, changes).then(resp => {
         PM.applyWrite(resp);
@@ -2030,13 +2030,13 @@
       const d = PM.dialog({title: 'Review the shift', wide: true, noDirtyGuard: true});
       const alt = overlapChoices(taskId, d);
       if (!moves.length) {
-        d.body.appendChild(h('p', {class: 'pm-desc', text: 'Nothing needs to move — every task here already starts after the tasks it depends on.'}));
+        d.body.appendChild(h('p', {class: 'pm-desc', text: 'No task must move. Each task here starts after the tasks that it depends on.'}));
         if (alt) d.body.appendChild(alt);
         d.footer.appendChild(h('button', {type: 'button', class: 'btn btn-primary', text: 'Close', onclick: () => d.close()}));
         return;
       }
       d.body.appendChild(h('p', {class: 'pm-desc',
-        text: 'Each task below moves later just enough to start after what it depends on, keeping its length. Nothing moves until you apply.'}));
+        text: 'Each task below moves to the first date after the tasks that it depends on. Its length stays the same. No task moves until you click apply.'}));
       const tb = h('tbody');
       let withShow = 0;
       moves.forEach(m => {
@@ -2044,7 +2044,7 @@
         if (m.show_id) withShow++;
         tb.appendChild(h('tr', null,
           h('td', null, m.is_milestone ? [glyph('◆', 'Milestone', 'pm-glyph-ms'), ' '] : null, m.title,
-            m.show_id ? [' ', h('span', {class: 'pm-badge pm-badge-accent', title: 'This task has a linked show. The show itself is not moved.', text: 'Linked show'})] : null),
+            m.show_id ? [' ', h('span', {class: 'pm-badge pm-badge-accent', title: 'This task has a linked show. The app does not move the show.', text: 'Linked show'})] : null),
           h('td', {class: 'd'}, h('span', {class: 'old', text: fmtRange(m.old_start, m.old_due)})),
           h('td', {class: 'd'}, h('span', {class: 'new', text: fmtRange(m.new_start, m.new_due)})),
           h('td', {class: 'd', text: '+' + plural(days || 0, 'day')})));
@@ -2053,7 +2053,7 @@
         h('thead', null, h('tr', null, h('th', {text: 'Task'}), h('th', {text: 'Was'}), h('th', {text: 'Becomes'}), h('th', {text: 'Moves'}))), tb)));
       if (withShow) {
         d.body.appendChild(h('div', {class: 'pm-banner'}, h('span', {
-          text: 'Linked shows are never moved: only the task dates change. Check the ' + (withShow === 1 ? 'show' : 'shows') + ' yourself.'})));
+          text: 'The app does not move linked shows. Only the task dates change. Examine the ' + (withShow === 1 ? 'show' : 'shows') + ' yourself.'})));
       }
       if (alt) d.body.appendChild(alt);
       const apply = h('button', {type: 'button', class: 'btn btn-primary', text: 'Move ' + plural(moves.length, 'task')});
@@ -2093,7 +2093,7 @@
       if (!edges.length) return null;
       const box = h('div', {class: 'pm-overlap-alt'},
         h('p', {class: 'pm-section-label', text: 'Or keep the dates'}),
-        h('p', {class: 'pm-note', text: 'If the overlap is intended — a training on the last day of the install it needs — accept it with a reason. It stops counting as a conflict unless it grows.'}));
+        h('p', {class: 'pm-note', text: 'If you want the overlap (for example, a training on the last day of the install that it needs), accept it with a reason. Then it is not a conflict, unless the overlap becomes larger.'}));
       edges.forEach(([t, dep]) => {
         const n = earlyDays(t, dep);
         box.appendChild(h('div', {class: 'pm-row'},
@@ -2113,13 +2113,13 @@
       const days = h('input', {type: 'number', class: 'field-input', min: 1, max: 365, step: 1, style: 'max-width:120px'});
       days.value = String(Math.max(need, have ? have.days : 0, 1));
       const why = h('input', {type: 'text', class: 'field-input', maxLength: 300, autocomplete: 'off',
-                              placeholder: 'e.g. Training runs on the install’s last day — the rig is up by then'});
+                              placeholder: 'For example: Training is on the last day of the install — the rig is up at that time'});
       why.value = have ? have.note : '';
       const msg = h('p', {class: 'pm-note', 'aria-live': 'polite'});
       const paint = () => {
         const n = Math.max(1, parseInt(days.value, 10) || 1);
-        msg.textContent = '“' + t.title + '” may start up to ' + plural(n, 'day') + ' before “' + dep.title +
-          '” is finished without it counting as a conflict.' + (need > n ? ' ⚠ It overlaps by ' + plural(need, 'day') + ' now, so it will still show as a conflict.' : '');
+        msg.textContent = '“' + t.title + '” can start a maximum of ' + plural(n, 'day') + ' before “' + dep.title +
+          '” is complete, and it is not a conflict.' + (need > n ? ' ⚠ At this time it overlaps by ' + plural(need, 'day') + '. Thus, it continues to show as a conflict.' : '');
       };
       days.addEventListener('input', paint);
       paint();
@@ -2142,13 +2142,13 @@
       go.addEventListener('click', () => {
         const n = parseInt(days.value, 10);
         if (!(n >= 1 && n <= 365)) { PM.toast('Days must be between 1 and 365.', true); days.focus(); return; }
-        if (!why.value.trim()) { PM.toast('Say why this overlap is fine.', true); why.focus(); return; }
+        if (!why.value.trim()) { PM.toast('Write the reason for this overlap.', true); why.focus(); return; }
         send({overlap_days: n, note: why.value.trim()}, go, '✓ Overlap accepted');
       });
       why.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); go.click(); } });
       if (have) {
         d.footer.appendChild(h('div', {class: 'pm-foot-left'}, h('button', {type: 'button', class: 'btn btn-danger-ghost', text: 'Take it back',
-          title: 'Count this overlap as a conflict again', onclick: e => send({overlap_days: 0}, e.currentTarget, '✓ Overlap no longer accepted')})));
+          title: 'Count this overlap as a conflict again', onclick: e => send({overlap_days: 0}, e.currentTarget, '✓ Overlap not accepted at this time')})));
       }
       d.footer.append(h('button', {type: 'button', class: 'btn btn-ghost', text: 'Cancel', onclick: () => d.ask()}), go);
       requestAnimationFrame(() => (have ? days : why).focus({preventScroll: true}));
@@ -2181,16 +2181,16 @@
     PM.editGroupColor = function (name) {
       if (!PM.can.edit || !name) return;
       const cur = PM.groupColorOverride(name);
-      const d = PM.dialog({title: 'Group colour', noDirtyGuard: true});
+      const d = PM.dialog({title: 'Group color', noDirtyGuard: true});
       const sw = swatches(cur, null, {colors: GROUP_COLORS, none: 'Automatic'});
-      const custom = h('input', {type: 'color', class: 'pm-color-input', 'aria-label': 'Any colour'});
+      const custom = h('input', {type: 'color', class: 'pm-color-input', 'aria-label': 'Any color'});
       custom.value = cur || '#2563eb';
       custom.addEventListener('input', () => sw.set(custom.value));
-      d.body.append(h('p', {class: 'pm-desc', text: 'Colour for the group “' + name + '” on the Timeline and in the task list.'}),
-        sw.el, h('label', {class: 'pm-check', style: 'margin-top:10px'}, custom, 'Any other colour'));
+      d.body.append(h('p', {class: 'pm-desc', text: 'Color for the group “' + name + '” on the Timeline and in the task list.'}),
+        sw.el, h('label', {class: 'pm-check', style: 'margin-top:10px'}, custom, 'Any other color'));
       const go = h('button', {type: 'button', class: 'btn btn-primary', text: 'Save'});
       go.addEventListener('click', () => busy(go, PM.api('PUT', '/task-groups', {name, color: sw.get()})).then(resp => {
-        d.close(); PM.applyWrite(resp); PM.toast('✓ Colour saved');
+        d.close(); PM.applyWrite(resp); PM.toast('✓ Color saved');
       }, say));
       d.footer.append(h('button', {type: 'button', class: 'btn btn-ghost', text: 'Cancel', onclick: () => d.close()}), go);
     };
@@ -2203,7 +2203,7 @@
       if (!PM.can.edit) return;
       const d = PM.dialog({title: 'Teams', wide: true, noDirtyGuard: true});
       const list = h('div', {class: 'pm-list pm-teams'});
-      d.body.append(h('p', {class: 'pm-desc', text: 'A team puts several people on a task at once. Changing a team later doesn’t change tasks it was already used on.'}), list);
+      d.body.append(h('p', {class: 'pm-desc', text: 'A team puts some persons on a task at one time. If you change a team, the tasks that used it before do not change.'}), list);
       const write = (promise, ok) => promise.then(resp => { PM.applyWrite(resp); if (ok) PM.toast(ok); draw(); return resp; }, e => { say(e); throw e; });
       function editor(team) {
         const name = h('input', {type: 'text', class: 'field-input', maxLength: 120, autocomplete: 'off', placeholder: 'Team name', 'aria-label': 'Team name'});
@@ -2235,17 +2235,17 @@
       function draw(editing) {
         clear(list);
         const teams = PM.state.teams || [];
-        if (!teams.length && editing !== 'new') list.appendChild(h('p', {class: 'pm-empty', text: 'No teams yet.'}));
+        if (!teams.length && editing !== 'new') list.appendChild(h('p', {class: 'pm-empty', text: 'No teams at this time.'}));
         teams.forEach(t => {
           if (editing === t.id) { list.appendChild(editor(t)); return; }
           const names = t.member_ids.filter(u => PM.state.members.some(m => m.id === u)).map(PM.userName);
           list.appendChild(h('div', {class: 'pm-row'},
             h('span', {class: 'pm-row-main'}, h('span', {class: 'pm-row-title', text: t.name}),
-              h('span', {class: 'pm-row-sub', style: 'display:block', text: names.length ? names.join(', ') : 'Nobody yet'})),
+              h('span', {class: 'pm-row-sub', style: 'display:block', text: names.length ? names.join(', ') : 'Nobody at this time'})),
             h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Edit', onclick: () => draw(t.id)}),
             h('button', {type: 'button', class: 'btn btn-sm btn-danger-ghost', text: 'Delete', onclick: e => {
               const btn = e.currentTarget;
-              PM.confirm('Delete the team “' + t.name + '”? Tasks keep the people already on them.', 'Delete')
+              PM.confirm('Delete the team “' + t.name + '”? Tasks keep the persons that are on them.', 'Delete')
                 .then(ok => { if (ok) busy(btn, write(PM.api('DELETE', '/teams/' + t.id), '✓ Team deleted')).catch(() => {}); });
             }})));
         });
@@ -2314,7 +2314,7 @@
 
     PM.openTask = function (id, opts) {
       const t = PM.taskById(id);
-      if (!t) { PM.toast('That item no longer exists.', true); return; }
+      if (!t) { PM.toast('That item was deleted.', true); return; }
       if (taskDlg) taskDlg.d.close();
       taskDialog(t, opts || {});
       PM.emit('task', t.id);
@@ -2395,10 +2395,10 @@
         keyDate.disabled = whole;
         keyDate.min = start.value || '';
         keyDate.max = due.value || '';
-        let msg = 'Optional. A ◆ on the bar at this date — e.g. a delivery or sign-off during the work.';
-        if (whole) msg = 'Off: a Milestone task is a single day, so it is the ◆ itself.';
+        let msg = 'Optional. A ◆ on the bar at this date — for example, a delivery or sign-off during the work.';
+        if (whole) msg = 'Off: a Milestone task is one day. Thus, the task is the ◆.';
         else if (keyDate.value && ((start.value && keyDate.value < start.value) || (due.value && keyDate.value > due.value))) {
-          msg = '⚠ Must be between the start and due dates.';
+          msg = '⚠ The date must be between the start and due dates.';
         }
         keyHint.textContent = msg;
         keyHint.classList.toggle('is-over', msg.charAt(0) === '⚠');
@@ -2473,7 +2473,7 @@
           .filter(g => g.items.length);
         if (!groups.length) return;
         const pick = select([{value: '', label: deps.length ? 'Add another…' : 'Choose a task…'}].concat(groups), '',
-                            {'aria-label': 'Add a task this one depends on'});
+                            {'aria-label': 'Add a task that this task depends on'});
         pick.style.width = 'auto';
         pick.style.maxWidth = '100%';
         pick.addEventListener('change', () => {
@@ -2492,13 +2492,13 @@
         const t = isNew ? null : PM.taskById(id);
         if (deleted) {
           banners.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'status'},
-            h('span', {text: 'This task was deleted by someone else. Your text is still here to copy; it can’t be saved.'})));
+            h('span', {text: 'A different person deleted this task. Your text stays here and you can copy it. The app cannot save it.'})));
           return;
         }
         if (updatedBy != null) {
           banners.appendChild(h('div', {class: 'pm-banner', role: 'status', id: 'pm-task-updated'},
             h('span', null, h('strong', {text: 'Updated by ' + (updatedBy || 'someone') + ' — reload fields'}),
-              h('span', {class: 'pm-note', style: 'display:block', text: 'Fields you have changed keep your edit; the rest take the saved values.'})),
+              h('span', {class: 'pm-note', style: 'display:block', text: 'The fields that you changed keep your edit. The other fields get the saved values.'})),
             h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Reload fields', onclick: () => {
               const cur = PM.taskById(id);
               if (cur) { fill(snap(cur), true); baseStamp = cur.updated_at; }
@@ -2511,15 +2511,15 @@
           const names = (t.conflict_with || []).map(x => { const o = PM.taskById(x); return o ? '“' + o.title + '”' : null; }).filter(Boolean);
           const one = (t.conflict_with || []).length === 1 ? t.conflict_with[0] : null;
           banners.appendChild(h('div', {class: 'pm-banner pm-banner-warn', id: 'pm-task-conflict'},
-            h('span', null, glyph('⚠', 'Schedule conflict', 'pm-glyph-warn'), ' Starts before ' + (names.join(', ') || 'a task it depends on') +
-              (names.length > 1 ? ' finish.' : ' finishes.')),
+            h('span', null, glyph('⚠', 'Schedule conflict', 'pm-glyph-warn'), ' Starts before ' + (names.join(', ') || 'a task that it depends on') +
+              (names.length > 1 ? ' are complete.' : ' is complete.')),
             editable ? h('span', {class: 'pm-banner-actions'},
               h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Move this task and the ones after it…',
                            onclick: () => PM.reviewShift(id)}),
               // One dependency: straight to accepting it. Several: the shift
               // review lists each one with its own "Accept the overlap…".
               h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: one ? 'It’s fine — accept the overlap…' : 'Accept an overlap…',
-                           title: 'Keep the dates and say why the overlap is intended',
+                           title: 'Keep the dates and write the reason for the overlap',
                            onclick: () => one ? PM.acceptOverlap(id, one) : PM.reviewShift(id)})) : null));
         }
         // Overlaps someone accepted and that are in use right now: say so,
@@ -2536,7 +2536,7 @@
         if (late.length) {
           banners.appendChild(h('div', {class: 'pm-banner pm-banner-warn', id: 'pm-task-dependents'},
             h('span', null, glyph('⚠', 'Schedule conflict', 'pm-glyph-warn'), ' ' + plural(late.length, 'task') + ' that ' +
-              (late.length === 1 ? 'depends' : 'depend') + ' on this now ' + (late.length === 1 ? 'starts' : 'start') + ' too early.'),
+              (late.length === 1 ? 'depends' : 'depend') + ' on this task ' + (late.length === 1 ? 'starts' : 'start') + ' too soon.'),
             editable ? h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Shift dependent tasks…',
                                     onclick: () => PM.reviewShift(id)}) : null));
         }
@@ -2565,7 +2565,7 @@
         if (phoneish()) {
           embedBox.appendChild(h('a', {class: 'btn btn-sm btn-primary no-prefetch', href: url, target: '_blank', rel: 'noopener',
                                       text: 'Open the ' + what + ' ↗'}));
-          embedBox.appendChild(h('p', {class: 'pm-note', text: 'Opens full screen. It saves as you type — close it to come back here.'}));
+          embedBox.appendChild(h('p', {class: 'pm-note', text: 'Opens full screen. It saves while you type. To come back here, close it.'}));
           return;
         }
         const frame = h('iframe', {class: 'pm-show-embed', src: url, loading: 'lazy',
@@ -2573,7 +2573,7 @@
         embedBox.append(
           h('div', {class: 'pm-show-embed-head'},
             h('span', {class: 'pm-section-label', text: kind === 'advance' ? 'Advance' : 'Production schedule'}),
-            h('span', {class: 'pm-note', text: 'This is the show’s own editor. Changes save as you type.'}),
+            h('span', {class: 'pm-note', text: 'This is the editor of the show. Changes save while you type.'}),
             h('a', {class: 'btn btn-xs btn-ghost no-prefetch', href: '/shows/' + s.id + '?tab=' + (kind === 'advance' ? 'advance' : 'schedule'),
                     target: '_blank', rel: 'noopener', text: 'Open on the show page ↗'})),
           frame);
@@ -2611,9 +2611,9 @@
           head.appendChild(s
             ? h('a', {class: 'pm-chip', href: '/shows/' + s.id, target: '_blank', rel: 'noopener', title: 'Open show (new tab)'},
                 h('span', {text: 'Open show: ' + s.name}), h('span', {'aria-hidden': 'true', text: '↗'}))
-            : h('span', {class: 'pm-chip'}, h('span', {text: 'Linked to a show you can’t open'})));
+            : h('span', {class: 'pm-chip'}, h('span', {text: 'Linked to a show that you cannot open'})));
           if (s && s.is_tentative) {
-            head.appendChild(h('span', {class: 'pm-badge pm-badge-tentative', title: 'A private draft: only this project’s members and admins see it',
+            head.appendChild(h('span', {class: 'pm-badge pm-badge-tentative', title: 'A private draft. Only the members of this project and admins see it',
                                         text: 'TENTATIVE'}));
             if (editable && PM.can.confirmShow) {
               head.appendChild(h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Confirm show…',
@@ -2626,16 +2626,16 @@
           if (s && s.follows) {
             const p = linked.find(x => x.id === s.follows);
             showRow.appendChild(h('p', {class: 'pm-note', text: 'Its schedule follows ' + (p ? p.name : 'another show') +
-              ' (' + (s.follow_offset >= 0 ? '+' : '') + s.follow_offset + ' days), so its schedule can’t be edited directly.'}));
+              ' (' + (s.follow_offset >= 0 ? '+' : '') + s.follow_offset + ' days). Thus, you cannot edit its schedule directly.'}));
           }
           if (editable) {
             const others = linked.filter(x => x.id !== t.show_id);
             head.appendChild(h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Unlink from task',
-              title: 'The show stays linked to the project; only this task stops pointing at it',
+              title: 'The show stays linked to the project. Only the link from this task to the show stops',
               onclick: e => setTaskShow(null, e.currentTarget)}));
             if (others.length) {
               const pick = select([{value: '', label: 'Use another project show…'}].concat(others.map(x => ({value: x.id, label: x.name}))), '',
-                                  {'aria-label': 'Point this task at another linked show'});
+                                  {'aria-label': 'Link this task to a different linked show'});
               pick.style.width = 'auto';
               pick.addEventListener('change', () => { if (pick.value) setTaskShow(+pick.value, pick); });
               head.appendChild(pick);
@@ -2650,32 +2650,32 @@
               box.appendChild(h('div', {class: 'pm-follower'},
                 h('span', {text: f.name + ' (' + (f.follow_offset >= 0 ? '+' : '') + f.follow_offset + ' days)'}),
                 editable ? h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Detach',
-                  title: 'Keep its copy, edit it on its own from now on',
+                  title: 'Keep its copy. From this time on, edit it separately',
                   onclick: e => {
                     const btn = e.currentTarget;
-                    PM.confirm('Detach ' + f.name + '? It keeps the rows it has now and stops following this schedule.', 'Detach')
+                    PM.confirm('Detach ' + f.name + '? It keeps the rows that it has at this time. It stops the copy from this schedule.', 'Detach')
                       .then(ok => ok && busy(btn, PM.api('DELETE', '/tasks/' + id + '/followers/' + f.id))
                         .then(resp => { PM.applyWrite(resp); return PM.reload(); }).catch(say));
                   }}) : null));
             });
-            if (!fol.length) box.appendChild(h('span', {class: 'pm-note', text: 'None. A show a week later with the same schedule can follow this one.'}));
+            if (!fol.length) box.appendChild(h('span', {class: 'pm-note', text: 'None. A show one week after this show with the same schedule can follow this schedule.'}));
             const cand = linked.filter(x => x.id !== s.id && !x.follows && !linked.some(y => y.follows === x.id) && !s.follows);
             if (editable && cand.length) {
               const pick = select([{value: '', label: 'Add a show…'}].concat(cand.map(x => ({value: x.id, label: x.name}))), '',
-                                  {'aria-label': 'A linked show that should copy this schedule'});
+                                  {'aria-label': 'A linked show that must copy this schedule'});
               pick.style.width = 'auto';
               const gap = h('input', {type: 'number', class: 'field-input', step: 1, min: -3660, max: 3660, placeholder: 'auto',
                                       style: 'width:90px', 'aria-label': 'Gap in days (blank = between their first dates)'});
               const add = h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Follow', onclick: () => {
                 if (!pick.value) { PM.toast('Pick a show.', true); return; }
                 const name = (cand.find(x => x.id === +pick.value) || {}).name || 'that show';
-                PM.confirm('Replace the schedule of ' + name + ' with a shifted copy of this one? Its current schedule stays in its history. ' +
-                           'From then on it is read-only there and follows every change made here.', 'Follow').then(ok => {
+                PM.confirm('Replace the schedule of ' + name + ' with a shifted copy of this schedule? Its schedule at this time stays in its history. ' +
+                           'After that, it is read-only on that show and it gets each change that you make here.', 'Follow').then(ok => {
                   if (!ok) return;
                   const body = {show_id: +pick.value};
                   if (gap.value !== '') body.offset = +gap.value;
                   busy(add, PM.api('POST', '/tasks/' + id + '/followers', body))
-                    .then(resp => { PM.applyWrite(resp); PM.toast('✓ ' + name + ' now follows this schedule (' + (resp.offset >= 0 ? '+' : '') + resp.offset + ' days)'); return PM.reload(); })
+                    .then(resp => { PM.applyWrite(resp); PM.toast('✓ ' + name + ' follows this schedule (' + (resp.offset >= 0 ? '+' : '') + resp.offset + ' days)'); return PM.reload(); })
                     .catch(say);
                 });
               }});
@@ -2700,7 +2700,7 @@
                         onDone: resp => { const mine = (resp.tasks || []).find(x => x.id === id); if (mine) baseStamp = mine.updated_at; }});
             if (kind !== 'task') {
               head.appendChild(h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Start a draft show…',
-                title: 'A tentative show: private to this project until someone confirms it',
+                title: 'A tentative show. It is private to this project until a person confirms it',
                 onclick: () => PM.newShow(Object.assign(dflt(), {tentative: true}))}));
             }
             head.appendChild(h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Make a show from this…',
@@ -2725,7 +2725,7 @@
         meetingRow.hidden = mid == null;
         if (mid == null) return;
         meetingRow.appendChild(h('span', {class: 'pm-section-label', text: 'From meeting'}));
-        if (!label) { meetingRow.appendChild(h('span', {class: 'pm-chip'}, h('span', {text: 'A meeting that no longer exists'}))); return; }
+        if (!label) { meetingRow.appendChild(h('span', {class: 'pm-chip'}, h('span', {text: 'A deleted meeting'}))); return; }
         meetingRow.appendChild(typeof PM.openMeeting === 'function' && !isNew
           ? h('button', {type: 'button', class: 'pm-chip pm-chip-link', title: 'Open the meeting',
                          onclick: () => d.ask().then(closed => { if (closed && typeof PM.openMeeting === 'function') PM.openMeeting(mid); })},
@@ -2748,20 +2748,20 @@
         h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Depends on (must finish first)'}), depBox),
         h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Deliverable'}),
           h('label', {class: 'pm-check', style: 'min-height:38px'}, needsFile,
-            'Needs a file — it can’t be marked Done until a file is uploaded to this task')),
+            'Needs a file. You cannot mark it Done until a person uploads a file to this task')),
         showRow, embedBox, meetingRow);
       if (!isNew && typeof PM.taskFilesPanel === 'function') {
         filesPanel = PM.taskFilesPanel({taskId: id});
         d.body.appendChild(filesPanel.el);
       } else if (isNew) {
-        d.body.appendChild(h('p', {class: 'pm-note', text: 'Files (drafts and the finished deliverable) can be uploaded once the task is added.'}));
+        d.body.appendChild(h('p', {class: 'pm-note', text: 'After you add the task, you can upload files (drafts and the completed deliverable).'}));
       }
       if (!isNew) {
         crew = taskCrewList(id, d);
         d.body.appendChild(crew.el);
       }
       if (ownStatus) {
-        d.body.insertBefore(h('p', {class: 'pm-note', text: 'This task is assigned to you: you can set its status. Everything else is view-only.'}), d.body.children[1]);
+        d.body.insertBefore(h('p', {class: 'pm-note', text: 'This task is assigned to you. You can set its status. All other items are view-only.'}), d.body.children[1]);
       }
 
       // Comments + History (existing tasks)
@@ -2781,7 +2781,7 @@
           try {
             const j = await PM.api('GET', '/activity?entity=task&entity_id=' + id);
             clear(paneH);
-            if (!(j.items || []).length) { paneH.appendChild(h('p', {class: 'pm-note', text: 'No history yet.'})); return; }
+            if (!(j.items || []).length) { paneH.appendChild(h('p', {class: 'pm-note', text: 'No history at this time.'})); return; }
             paneH.appendChild(activityList(j.items));
           } catch (e) {
             histLoaded = false;
@@ -2805,15 +2805,15 @@
       function askClose() {
         // An edit typed into the embedded schedule / advance is saved first.
         return flushEmbed().then(ok => ok ? askClose2()
-          : PM.confirm('An edit in the show’s editor couldn’t be saved yet. Close anyway?', 'Close')
+          : PM.confirm('The app did not save an edit in the editor of the show. Close the dialog?', 'Close')
               .then(go => (go ? askClose2() : false)));
       }
       function askClose2() {
         const draft = !!(thread && thread.hasDraft());
         const dirtyFields = (editable || ownStatus) && !deleted && Object.keys(changes()).length > 0;
         if (!draft) return dirtyFields ? PM.confirm('You have unsaved changes. Discard them?', 'Discard') : Promise.resolve(true);
-        return PM.choose(dirtyFields ? 'Your comment hasn’t been posted, and your changes to this task aren’t saved.'
-                                     : 'Your comment hasn’t been posted yet.',
+        return PM.choose(dirtyFields ? 'Your comment is not posted, and your changes to this task are not saved.'
+                                     : 'Your comment is not posted.',
           [{label: 'Keep editing', value: null}, {label: 'Discard', value: 'discard', kind: 'danger'},
            {label: dirtyFields ? 'Post and save' : 'Post comment', value: 'post', kind: 'primary'}]).then(v => {
           if (v === 'discard') return true;
@@ -2829,7 +2829,7 @@
         if (deleted || saving || !(editable || ownStatus)) return;
         const v = {};
         Object.keys(F).forEach(k => { v[k] = F[k].get(); });
-        if (editable && !v.title) { PM.toast('Give the task a title.', true); title.focus(); return; }
+        if (editable && !v.title) { PM.toast('Enter a title for the task.', true); title.focus(); return; }
         if (editable && v.start_date && v.due_date && v.due_date < v.start_date) {
           PM.toast('The due date is before the start date.', true); due.focus(); return;
         }
@@ -2874,7 +2874,7 @@
       if (!isNew && editable) {
         d.footer.appendChild(h('div', {class: 'pm-foot-left'}, h('button', {type: 'button', class: 'btn btn-danger-ghost', text: 'Delete', onclick: e => {
           const btn = e.currentTarget;
-          PM.confirm('Delete this task? It can be restored from Tasks → Tools → Deleted tasks.', 'Delete').then(ok => {
+          PM.confirm('Delete this task? You can restore it from Tasks → Tools → Deleted tasks.', 'Delete').then(ok => {
             if (!ok) return;
             saving = true;
             busy(btn, PM.api('DELETE', '/tasks/' + id)).then(resp => {
@@ -2940,7 +2940,7 @@
     // Confirm a tentative show (3.79.0): it becomes an ordinary show.
     PM.confirmShow = function confirmShow(s, btn, override) {
       const go = () => busy(btn, PM.api('POST', '/shows/' + s.id + '/confirm', override ? {override_availability: true} : {}))
-        .then(resp => { PM.applyWrite(resp); PM.toast('✓ ' + s.name + ' is now a confirmed show'); return PM.reload(); })
+        .then(resp => { PM.applyWrite(resp); PM.toast('✓ ' + s.name + ' is a confirmed show'); return PM.reload(); })
         .catch(e => {
           const body = e && e.data;
           if (body && body.needs_override) {
@@ -2948,7 +2948,7 @@
           } else say(e);
         });
       if (override) return go();
-      PM.confirm('Confirm “' + s.name + '”? It becomes an ordinary show that everyone can see: its labor goes to the Labor Scheduler and its gear books inventory.',
+      PM.confirm('Confirm “' + s.name + '”? It becomes a usual show that all users can see. Its labor goes to the Labor Scheduler. Its gear books inventory.',
                  'Confirm show').then(ok => { if (ok) go(); });
     };
 
@@ -2956,7 +2956,7 @@
     PM.newShow = function (defaults) {
       defaults = defaults || {};
       if (!PM.can.edit) return;
-      if (!PM.can.createShow) { PM.toast('Your account can’t create shows.', true); return; }
+      if (!PM.can.createShow) { PM.toast('Your account cannot make shows.', true); return; }
       const fromTask = !!defaults.task_id;
       const d = PM.dialog({title: fromTask ? 'Make a show from this task' : 'New show'});
       const name = h('input', {type: 'text', class: 'field-input', maxLength: 200, autocomplete: 'off'});
@@ -2980,8 +2980,8 @@
       function drawWarn() {
         clear(warn).append(tent.checked
           ? h('span', null, h('strong', {text: 'A tentative show: a private draft.'}),
-              ' Only this project’s members and admins see it. Its labor and gear are drafts (no scheduling, no inventory) until someone confirms the show.')
-          : h('span', null, h('strong', {text: 'This creates a real show that everyone in 3·2·1→Theater can see.'}),
+              ' Only the members of this project and admins see it. Its labor and gear are drafts (no scheduling, no inventory) until a person confirms the show.')
+          : h('span', null, h('strong', {text: 'This makes a show that all users of 3·2·1→Theater can see.'}),
               ' The project itself stays private.'));
       }
       tent.addEventListener('change', drawWarn);
@@ -2997,14 +2997,14 @@
         h('div', null, field('Venue', venue), vl),
         h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Tentative'}),
           h('label', {class: 'pm-check', style: 'min-height:38px'}, tent,
-            'Not sure yet — keep it a private draft in this project')),
+            'Not sure at this time — keep it a private draft in this project')),
         taskPick ? field('For task', taskPick) : null);
       const go = h('button', {type: 'button', class: 'btn btn-primary', text: 'Create show'});
       const again = fromTask ? null : h('button', {type: 'button', class: 'btn btn-ghost', text: 'Create and add another',
-                                                  title: 'Create this show and keep the dialog open for the next one (venue and type are kept)'});
+                                                  title: 'Make this show and keep the dialog open for the next show (the venue and type stay)'});
       const cancel = h('button', {type: 'button', class: 'btn btn-ghost', text: 'Cancel', onclick: () => d.ask()});
       function create(keepOpen) {
-        if (!name.value.trim()) { PM.toast('Give the show a name.', true); name.focus(); return; }
+        if (!name.value.trim()) { PM.toast('Enter a name for the show.', true); name.focus(); return; }
         const body = {name: name.value, show_date: date.value || null, venue: venue.value, show_mode: mode.value,
                       tentative: tent.checked};
         const tsel = taskPick && taskPick.value ? +taskPick.value : null;
@@ -3025,7 +3025,7 @@
             cancel.textContent = 'Done';
             d.clean();
             name.focus();
-            PM.toast('✓ Show created — add the next one');
+            PM.toast('✓ Show made. Add the next show');
           } else {
             d.close();
             PM.toast(madeNames.length ? '✓ ' + (madeNames.length + 1) + ' shows created' : '✓ Show created');
@@ -3087,7 +3087,7 @@
       if (!PM.can.edit) return;
       const picked = new Map();          // show id → the search result
       const d = PM.dialog({title: 'Link shows', noDirtyGuard: true,
-                           askClose: () => picked.size ? PM.confirm('Close without linking the ' + plural(picked.size, 'show') + ' you picked?', 'Discard')
+                           askClose: () => picked.size ? PM.confirm('Close and do not link the ' + plural(picked.size, 'show') + ' that you selected?', 'Discard')
                                                        : Promise.resolve(true)});
       const placeholder = 'Search shows by name or venue…';
       const q = h('input', {type: 'search', class: 'field-input', placeholder, 'aria-label': placeholder, maxLength: 200, autocomplete: 'off'});
@@ -3110,12 +3110,12 @@
       }
       function drawResults() {
         clear(out);
-        if (!last.length) { out.appendChild(h('p', {class: 'pm-empty', text: 'No matching shows. Shows already linked aren’t listed.'})); return; }
+        if (!last.length) { out.appendChild(h('p', {class: 'pm-empty', text: 'No shows agree with the search. The list does not include shows that are linked.'})); return; }
         last.forEach(r => {
           const cb = h('input', {type: 'checkbox', checked: picked.has(r.id)});
           cb.addEventListener('change', () => {
             if (cb.checked) {
-              if (picked.size >= LINK_MAX) { cb.checked = false; PM.toast('Link at most ' + LINK_MAX + ' shows at a time.', true); return; }
+              if (picked.size >= LINK_MAX) { cb.checked = false; PM.toast('Link a maximum of ' + LINK_MAX + ' shows at one time.', true); return; }
               picked.set(r.id, r);
             } else picked.delete(r.id);
             paint();
@@ -3152,7 +3152,7 @@
           return PM.reload();
         }).catch(say);
       });
-      d.body.append(h('p', {class: 'pm-note', text: 'Check each show to link — your picks are kept as you search.'}), q, chips, out);
+      d.body.append(h('p', {class: 'pm-note', text: 'Select each show to link. Your selections stay while you search.'}), q, chips, out);
       d.footer.append(h('button', {type: 'button', class: 'btn btn-ghost', text: 'Cancel', onclick: () => d.ask()}), go);
       paint();
       run();
@@ -3165,7 +3165,7 @@
     };
     PM.openMarker = function (id) {
       const m = (PM.state.markers || []).find(x => x.id === +id);
-      if (!m) { PM.toast('That marker no longer exists.', true); return; }
+      if (!m) { PM.toast('That marker was deleted.', true); return; }
       markerDialog(m, {});
     };
     function markerWhen(m) {
@@ -3188,7 +3188,7 @@
       }
       const v = m || {label: '', date: defaults.date || todayIso(), end_date: defaults.end_date || null, color: '', notes: ''};
       const label = h('input', {type: 'text', class: 'field-input', maxLength: 200, autocomplete: 'off',
-                                placeholder: 'e.g. Labor Day, Dan out of office, Building closed for fumigation'});
+                                placeholder: 'For example: Labor Day, Dan out of office, Building closed for fumigation'});
       label.value = v.label;
       const start = h('input', {type: 'date', class: 'field-input', required: true});
       start.value = v.date || '';
@@ -3200,15 +3200,15 @@
       d.body.append(
         field('Label', label, {required: true}),
         h('div', {class: 'form-row cols-2'}, field(end.value ? 'From' : 'Date', start, {required: true}),
-          field('Until (multi-day)', end, {hint: 'Optional — e.g. an out-of-office or work-from-home week. On the Timeline you can also drag across dates.'})),
-        h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Colour'}), sw.el),
+          field('Until (multi-day)', end, {hint: 'Optional — for example, an out-of-office or work-from-home week. On the Timeline, you can also drag across dates.'})),
+        h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Color'}), sw.el),
         field('Notes', notes),
-        h('p', {class: 'pm-note', text: 'A marker is a dated note on the Timeline. Unlike a task, it has no status, dependencies or reminders.'}));
+        h('p', {class: 'pm-note', text: 'A marker is a dated note on the Timeline. It is different from a task: it has no status, dependencies or reminders.'}));
       const save = h('button', {type: 'button', class: 'btn btn-primary', text: m ? 'Save' : 'Add marker'});
       save.addEventListener('click', () => {
         if (!PM.can.edit) return;
-        if (!label.value.trim()) { PM.toast('Give the marker a label.', true); label.focus(); return; }
-        if (!start.value) { PM.toast('Pick a date for the marker.', true); start.focus(); return; }
+        if (!label.value.trim()) { PM.toast('Enter a label for the marker.', true); label.focus(); return; }
+        if (!start.value) { PM.toast('Select a date for the marker.', true); start.focus(); return; }
         if (end.value && end.value < start.value) { PM.toast('The end date is before the start date.', true); end.focus(); return; }
         const body = {label: label.value, date: start.value, end_date: end.value || null, color: sw.get(), notes: notes.value};
         const call = m ? PM.api('PUT', '/markers/' + m.id, body) : PM.api('POST', '/markers', body);
@@ -3303,7 +3303,7 @@
             t.due_date ? h('span', {class: 'pm-row-date' + (isOverdue(t) ? ' is-over' : ''), text: PM.fmtDate(t.due_date)}) : null)));
           d.body.appendChild(list);
         } else {
-          d.body.appendChild(h('p', {class: 'pm-note', text: 'No tasks use this contact yet — pick it in a task’s Contact field.'}));
+          d.body.appendChild(h('p', {class: 'pm-note', text: 'No tasks use this contact at this time. Select it in the Contact field of a task.'}));
         }
         if (PM.can.budget) {
           // Budget lines live with the Budget tab's API; shown when it answers.
@@ -3327,7 +3327,7 @@
       const go = () => {
         if (!editable || saving) return;
         const v = vals();
-        if (!v.name) { PM.toast('Give the contact a name.', true); f.name.focus(); return; }
+        if (!v.name) { PM.toast('Enter a name for the contact.', true); f.name.focus(); return; }
         let call;
         if (isNew) {
           if (defaults && Number.isInteger(defaults.source_contact_id)) v.source_contact_id = defaults.source_contact_id;
@@ -3347,7 +3347,7 @@
       if (!isNew && editable) {
         d.footer.appendChild(h('div', {class: 'pm-foot-left'}, h('button', {type: 'button', class: 'btn btn-danger-ghost', text: 'Delete', onclick: e => {
           const btn = e.currentTarget;
-          PM.confirm('Delete this contact? Tasks and budget lines that point at it are kept, without the contact.', 'Delete').then(ok => {
+          PM.confirm('Delete this contact? The app keeps the tasks and budget lines that use it, without the contact.', 'Delete').then(ok => {
             if (!ok) return;
             busy(btn, PM.api('DELETE', '/contacts/' + contact.id)).then(resp => {
               d.close();
@@ -3372,7 +3372,7 @@
           contactDialog(null, {name: r.name, role: r.title, company: r.department, email: r.email, phone: r.phone,
                                source_contact_id: r.id});
         },
-        'No contacts match.');
+        'No contacts agree with the search.');
     }
 
     /* ═══ Tab: Overview ════════════════════════════════════════════════════ */
@@ -3395,7 +3395,7 @@
             t.is_milestone ? glyph('◆', 'Milestone', 'pm-glyph-ms') : null,
             h('span', {class: 'pm-row-main'}, h('span', {class: 'pm-row-title', text: t.title}),
               PM.assignees(t).length ? h('span', {class: 'pm-row-sub', style: 'display:block', text: PM.assigneeText(t)}) : null),
-            t.conflict ? glyph('⚠', 'Starts before a task it depends on finishes', 'pm-glyph-warn') : null,
+            t.conflict ? glyph('⚠', 'Starts before a task that it depends on is complete', 'pm-glyph-warn') : null,
             date ? h('span', {class: 'pm-row-date' + (isOverdue(t) ? ' is-over' : ''), text: PM.fmtDate(date)}) : null));
         });
         if (list.length > max) {
@@ -3471,8 +3471,8 @@
           n.status.textContent = 'Not saved';
           const who = summaryEditor();
           clear(n.notice).append(
-            h('span', null, h('strong', {text: (who || 'Someone') + ' changed this while you were typing'}),
-              h('span', {class: 'pm-note', style: 'display:block', text: 'Your text is not saved. Load theirs replaces it with the saved text; Keep mine saves yours over it.'})),
+            h('span', null, h('strong', {text: (who || 'A different person') + ' changed this while you typed'}),
+              h('span', {class: 'pm-note', style: 'display:block', text: 'Your text is not saved. Load theirs replaces your text with the saved text. Keep mine saves your text over the saved text.'})),
             h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Load theirs', onclick: () => {
               n.adopt(PM.state.project[key] || '');
               n.ta.focus();
@@ -3518,7 +3518,7 @@
             n.notice.hidden = true;
             clear(n.view);
             if (val) n.view.appendChild(PM.richText(val));
-            else n.view.appendChild(h('span', {class: 'pm-note', text: 'Nothing written yet.'}));
+            else n.view.appendChild(h('span', {class: 'pm-note', text: 'No text at this time.'}));
             return;
           }
           if (n.saving) return;                     // my own answer sets the baseline
@@ -3573,14 +3573,14 @@
             card('Next meetings', c.meetings, c.meetingActs),
             card('Timeline markers', c.markers, c.markerActs),
             noteBox('summary_text', 'Summary', 'Where the project stands — this text opens the Summary PDF.'),
-            noteBox('risks_text', 'Risks / issues', 'What could go wrong, what is blocked, what needs a decision.'),
+            noteBox('risks_text', 'Risks / issues', 'Possible problems, blocked items, and items that must have a decision.'),
             card('Recent activity', c.activity))));
       }
 
       function drawActivity() {
         const items = PM.state.activity || [];
         clear(c.activity).appendChild(items.length ? activityList(items.slice(0, 12))
-          : h('p', {class: 'pm-empty', text: 'Nothing has happened yet.'}));
+          : h('p', {class: 'pm-empty', text: 'No activity at this time.'}));
       }
       function refreshActivity() {
         activityStale = false;
@@ -3603,7 +3603,7 @@
         const over = tasks.filter(isOverdue), conf = tasks.filter(t => t.conflict);
         clear(c.progress);
         if (!total) {
-          c.progress.appendChild(h('p', {class: 'pm-empty', style: 'padding:8px 0'}, 'No tasks yet.',
+          c.progress.appendChild(h('p', {class: 'pm-empty', style: 'padding:8px 0'}, 'No tasks at this time.',
             PM.can.edit ? h('div', null, h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: 'Add the first task', data: {fk: 'first'},
                                                        onclick: () => PM.newTask()})) : null));
         } else {
@@ -3628,9 +3628,9 @@
           clear(c.overdue).appendChild(taskRows(over.slice().sort(byDue), 8, 'Nothing is overdue.'));
           const end = PM.addDays(today, 7);
           clear(c.week).appendChild(taskRows(tasks.filter(t => t.status !== 'done' && t.due_date && t.due_date >= today && t.due_date <= end)
-            .sort(byDue), 8, 'Nothing is due in the next 7 days.'));
+            .sort(byDue), 8, 'No items are due in the next 7 days.'));
           clear(c.miles).appendChild(taskRows(tasks.filter(t => t.is_milestone && t.status !== 'done' && (t.due_date || t.start_date || '') >= today)
-            .sort(byDue), 6, 'No upcoming milestones — check “Milestone” on a task to mark a key date.'));
+            .sort(byDue), 6, 'No milestones in the future. To mark a key date, select “Milestone” on a task.'));
 
           // Linked shows
           clear(c.showActs);
@@ -3645,15 +3645,15 @@
               h('span', {class: 'pm-row-main'},
                 h('a', {class: 'pm-row-title', href: '/shows/' + sh.id, target: '_blank', rel: 'noopener', text: sh.name, data: {fk: 'sh' + sh.id}}),
                 h('span', {class: 'pm-row-sub', style: 'display:block',
-                           text: [sh.venue, fmtRange(sh.start, sh.end) || 'No date yet'].filter(Boolean).join(' · ')})),
+                           text: [sh.venue, fmtRange(sh.start, sh.end) || 'No date at this time'].filter(Boolean).join(' · ')})),
               sh.show_mode === 'event' ? h('span', {class: 'pm-badge pm-badge-event', text: 'Event'}) : null,
               sh.is_past ? h('span', {class: 'pm-badge pm-badge-muted', text: 'Past'}) : null,
               sh.status !== 'active' ? h('span', {class: 'pm-badge pm-badge-muted', text: 'Archived'}) : null,
               sh.is_test ? h('span', {class: 'pm-badge pm-badge-muted', text: 'Test'}) : null,
-              sh.is_tentative ? h('span', {class: 'pm-badge pm-badge-tentative', title: 'A private draft: only this project’s members and admins see it', text: 'Tentative'}) : null,
+              sh.is_tentative ? h('span', {class: 'pm-badge pm-badge-tentative', title: 'A private draft. Only the members of this project and admins see it', text: 'Tentative'}) : null,
               sh.is_tentative && PM.can.edit && PM.can.confirmShow
                 ? h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: 'Confirm…', data: {fk: 'cf' + sh.id},
-                               title: 'Make it an ordinary show', onclick: e => PM.confirmShow(sh, e.currentTarget)}) : null,
+                               title: 'Make it a usual show', onclick: e => PM.confirmShow(sh, e.currentTarget)}) : null,
               PM.can.edit ? h('button', {type: 'button', class: 'pm-chip-x', title: 'Unlink this show', 'aria-label': 'Unlink ' + sh.name,
                                          text: '×', data: {fk: 'un' + sh.id}, onclick: () => unlink(sh)}) : null));
           });
@@ -3663,7 +3663,7 @@
               h('span', {class: 'pm-row-main pm-note', text: showsAll ? 'Show fewer' : 'Show all ' + allShows.length + ' shows'})));
           }
           if (!(s.shows || []).length) {
-            sl.appendChild(h('p', {class: 'pm-empty', text: 'No shows linked.' + (PM.can.edit ? ' Link one that exists, or create a new one.' : '')}));
+            sl.appendChild(h('p', {class: 'pm-empty', text: 'No shows linked.' + (PM.can.edit ? ' Link a show that exists, or make a new show.' : '')}));
           }
           clear(c.shows).appendChild(sl);
 
@@ -3726,7 +3726,7 @@
               h('span', {class: 'pm-row-main pm-note', text: 'and ' + (mks.length - 12) + ' more — open Timeline'})));
           }
           if (!mks.length) {
-            ml.appendChild(h('p', {class: 'pm-empty', text: 'No markers.' + (PM.can.edit ? ' Add holidays, closures or other key dates to the Timeline.' : '')}));
+            ml.appendChild(h('p', {class: 'pm-empty', text: 'No markers.' + (PM.can.edit ? ' Add holidays, closures and other key dates to the Timeline.' : '')}));
           }
           clear(c.markers).appendChild(ml);
         });
@@ -3736,7 +3736,7 @@
       }
       function unlink(sh) {
         if (!PM.can.edit) return;
-        PM.confirm('Unlink “' + sh.name + '” from this project? The show itself is not changed.', 'Unlink').then(ok => {
+        PM.confirm('Unlink “' + sh.name + '” from this project? The app does not change the show.', 'Unlink').then(ok => {
           if (!ok) return;
           PM.api('DELETE', '/shows/' + sh.id).then(resp => {
             PM.state.shows = PM.state.shows.filter(x => x.id !== sh.id);
@@ -3833,7 +3833,7 @@
             PM.applyWrite(resp);
             qi.focus();
             const made = PM.taskById(resp.id);
-            if (made && !matches(made)) PM.toast('Task added — hidden by the current filter');
+            if (made && !matches(made)) PM.toast('Task added. The filter hides it at this time');
           }, say);
         };
         qi.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); addQuick(); } });
@@ -3877,16 +3877,16 @@
         else if (t.milestone_date) out.push(glyph('◆ ' + PM.fmtDate(t.milestone_date), 'Key date ' + PM.fmtDate(t.milestone_date), 'pm-glyph-ms'));
         if (isOverdue(t)) out.push(h('span', {class: 'pm-badge pm-badge-late', text: 'Overdue'}));
         if (t.conflict) {
-          const label = 'Schedule conflict: starts before a task it depends on finishes';
+          const label = 'Schedule conflict: starts before a task that it depends on is complete';
           out.push(PM.can.edit
-            ? h('button', {type: 'button', class: 'pm-link-btn pm-glyph pm-glyph-warn', title: label + ' — review the shift', 'aria-label': label + ' — review the shift',
+            ? h('button', {type: 'button', class: 'pm-link-btn pm-glyph pm-glyph-warn', title: label + ' — examine the shift', 'aria-label': label + ' — examine the shift',
                            data: {shift: t.id, fk: 'w' + t.id}, text: '⚠ conflict'})
             : h('span', {class: 'pm-glyph pm-glyph-warn', title: label, text: '⚠ conflict'}));
         }
         if (t.comment_count) out.push(glyph('💬 ' + t.comment_count, plural(t.comment_count, 'comment')));
         if (t.requires_file || t.file_count) {
           out.push(glyph('📎 ' + (t.file_count || 0), t.file_count ? plural(t.file_count, 'file') + ' on this task'
-                                                                   : 'Needs a file before it can be Done',
+                                                                   : 'Needs a file before you can set it to Done',
                          t.requires_file && !t.file_count && t.status !== 'done' ? 'pm-glyph-warn' : undefined));
         }
         if (t.show_id) {
@@ -3901,7 +3901,7 @@
             if (txt) out.push(h('span', {class: 'pm-note pm-show-progress', text: txt}));
           }
         } else if (t.kind === 'schedule' || t.kind === 'advance') {
-          out.push(h('span', {class: 'pm-note', text: (t.kind === 'schedule' ? 'Schedule' : 'Advance') + ': no show yet'}));
+          out.push(h('span', {class: 'pm-note', text: (t.kind === 'schedule' ? 'Schedule' : 'Advance') + ': no show at this time'}));
         }
         return out;
       }
@@ -3911,15 +3911,15 @@
         const all = PM.state.tasks;
         clear(body);
         if (!all.length) {
-          body.appendChild(h('div', {class: 'form-section'}, h('p', {class: 'pm-empty'}, 'No tasks yet.',
-            h('span', {class: 'pm-empty-sub', text: PM.can.edit ? 'Type a title below and press Enter, or use New task for dates and people.'
-                                                                 : 'Tasks added by the project’s editors appear here.'}))));
+          body.appendChild(h('div', {class: 'form-section'}, h('p', {class: 'pm-empty'}, 'No tasks at this time.',
+            h('span', {class: 'pm-empty-sub', text: PM.can.edit ? 'Type a title below and press Enter. For dates and persons, use New task.'
+                                                                 : 'Tasks that the editors of the project add show here.'}))));
           return;
         }
         const cmp = SORTS[sort];
         const groups = PM.taskGroups().map(g => ({name: g.name, tasks: g.tasks.filter(matches)})).filter(g => g.tasks.length);
         if (!groups.length) {
-          body.appendChild(h('div', {class: 'form-section'}, h('p', {class: 'pm-empty'}, 'No tasks match these filters.',
+          body.appendChild(h('div', {class: 'form-section'}, h('p', {class: 'pm-empty'}, 'No tasks agree with these filters.',
             h('div', null, h('button', {type: 'button', class: 'btn btn-ghost btn-sm', text: 'Clear filters', onclick: clearFilters, data: {fk: 'clear'}})))));
           return;
         }
@@ -3930,7 +3930,7 @@
           if (multi) {
             const gc = PM.groupColor(g.name);
             const dot = !gc ? null : PM.can.edit
-              ? h('button', {type: 'button', class: 'pm-gc-dot', title: 'Group colour', 'aria-label': 'Colour of the group ' + g.name,
+              ? h('button', {type: 'button', class: 'pm-gc-dot', title: 'Group color', 'aria-label': 'Color of the group ' + g.name,
                              data: {fk: 'gc:' + g.name.length + ':' + g.tasks[0].id}, onclick: () => PM.editGroupColor(g.name)})
               : h('span', {class: 'pm-gc-dot', 'aria-hidden': 'true'});
             if (dot) dot.style.setProperty('--gc', gc);
@@ -3938,7 +3938,7 @@
             // PM.callMeeting; without it — or for "No group" — nothing shows).
             const call = g.name && canCallMeeting()
               ? h('button', {type: 'button', class: 'btn btn-xs btn-ghost pm-tgroup-call', text: 'Call a meeting…',
-                             title: 'Call a meeting about this group’s tasks', 'aria-label': 'Call a meeting about the group ' + g.name,
+                             title: 'Call a meeting about the tasks of this group', 'aria-label': 'Call a meeting about the group ' + g.name,
                              data: {fk: 'gm:' + g.name.length + ':' + g.tasks[0].id}, onclick: () => callMeeting([g.name])})
               : null;
             sec.appendChild(h('div', {class: 'pm-tgroup-head'}, dot, h('span', {text: g.name || 'No group'}), h('span', {class: 'pm-count', text: String(g.tasks.length)}), call));
@@ -4083,7 +4083,7 @@
       function deleteTask(id) {
         const t = PM.taskById(id);
         if (!t || !PM.can.edit) return;
-        PM.confirm('Delete “' + t.title + '”? It can be restored from Tools → Deleted tasks.', 'Delete').then(ok => {
+        PM.confirm('Delete “' + t.title + '”? You can restore it from Tools → Deleted tasks.', 'Delete').then(ok => {
           if (!ok) return;
           PM.api('DELETE', '/tasks/' + id).then(resp => { dropTask(id); PM.applyWrite(resp); PM.toast('✓ Task deleted'); }, say);
         });
@@ -4098,8 +4098,8 @@
         return [
           {label: 'Open', onSelect: () => PM.openTask(id)},
           {separator: true},
-          {label: 'Move up', disabled: !canOrder || i <= 0, title: canOrder ? '' : 'Switch the sort to “my order” first', onSelect: () => nudge(ids, id, -1)},
-          {label: 'Move down', disabled: !canOrder || i < 0 || i >= ids.length - 1, title: canOrder ? '' : 'Switch the sort to “my order” first', onSelect: () => nudge(ids, id, 1)},
+          {label: 'Move up', disabled: !canOrder || i <= 0, title: canOrder ? '' : 'First, set the sort to “my order”', onSelect: () => nudge(ids, id, -1)},
+          {label: 'Move down', disabled: !canOrder || i < 0 || i >= ids.length - 1, title: canOrder ? '' : 'First, set the sort to “my order”', onSelect: () => nudge(ids, id, 1)},
           {separator: true},
           {label: 'Delete…', danger: true, onSelect: () => deleteTask(id)},
         ];
@@ -4124,7 +4124,7 @@
         if (!PM.can.edit) return [];
         const items = [];
         if (canCallMeeting()) {
-          items.push({label: 'Call a meeting…', title: 'A meeting whose agenda is built from task groups', onSelect: () => callMeeting([])},
+          items.push({label: 'Call a meeting…', title: 'A meeting with an agenda made from task groups', onSelect: () => callMeeting([])},
                      {separator: true});
         }
         return items.concat([{label: 'Teams…', onSelect: () => PM.manageTeams()},
@@ -4498,12 +4498,12 @@
         clear(whoBox);
         named.forEach(n => {
           whoBox.appendChild(h('span', {class: 'pm-chip'}, h('span', {text: n}),
-            h('button', {type: 'button', class: 'pm-chip-x', text: '×', 'aria-label': 'Don’t ask for ' + n,
+            h('button', {type: 'button', class: 'pm-chip-x', text: '×', 'aria-label': 'Do not request ' + n,
                          onclick: () => { named = named.filter(x => x !== n); drawWho(); }})));
         });
         const opts = techOptions(posId(), named);
         const add = select([{value: '', label: named.length ? 'Ask for someone else…' : 'Ask for a technician…'}].concat(opts), '',
-                           {'aria-label': 'Ask for a specific technician'});
+                           {'aria-label': 'Request a specified technician'});
         add.style.width = 'auto';
         add.style.maxWidth = '100%';
         add.disabled = !opts.length;
@@ -4529,7 +4529,7 @@
         const dd = days();
         const open = n - named.length;
         let t = plural(n, 'technician') + (dd > 1 ? ' on each of ' + dd + ' days = ' + plural(n * dd, 'crew line') : '');
-        if (named.length) t += ' — ' + named.length + ' by name' + (open ? ', ' + open + ' open for the scheduler to fill' : '');
+        if (named.length) t += ' — ' + named.length + ' by name' + (open ? ', ' + open + ' open for the scheduler' : '');
         summary.textContent = t + '.';
         summary.classList.toggle('is-over', n * dd > 100 || dd > 31);
         if (n * dd > 100) summary.textContent += ' ⚠ At most 100 lines at a time.';
@@ -4573,13 +4573,13 @@
       d.body.append(
         isNew
           ? h('div', {class: 'form-row cols-3 pm-crew-daterow'}, field('Date', date, {required: true}),
-              field('Through (optional)', through, {hint: 'The same request on every day up to this one.'}), field('Task', task))
+              field('Through (optional)', through, {hint: 'The same request on each day up to this day.'}), field('Task', task))
           : h('div', {class: 'form-row cols-2'}, field('Date', date, {required: true}), field('Task', task)),
         field('Position', pos),
         h('div', {class: 'pm-crew-timerow pm-crew-timerow6'}, Object.keys(T).map(k => field(TL[k], T[k]))),
         whoField,
         field('Notes for the scheduler', notes),
-        h('p', {class: 'pm-note', text: 'Requests go to the scheduling team in Overhead & Project Crew. Each line is one technician for one shift; once a technician is scheduled, only the scheduler can change it.'}));
+        h('p', {class: 'pm-note', text: 'Requests go to the scheduling team in Overhead & Project Crew. Each line is one technician for one shift. After the scheduler schedules a technician, only the scheduler can change the line.'}));
       drawWho();
 
       // What the form holds now; null + a toast when a time can't be read.
@@ -4589,7 +4589,7 @@
         if (!isNew) v.requested_name = oneWho.value;
         for (const k of Object.keys(T)) {
           const t = typeof laborTimeHHMM === 'function' ? laborTimeHHMM(T[k].value) : T[k].value.trim();
-          if (t == null) { PM.toast(TL[k] + ' isn’t a time — use HH:MM (e.g. 08:00 or 7pm).', true); T[k].focus(); return null; }
+          if (t == null) { PM.toast(TL[k] + ' is not a time. Use HH:MM (for example, 08:00 or 7pm).', true); T[k].focus(); return null; }
           T[k].value = t;
           v[k] = t;
         }
@@ -4604,7 +4604,7 @@
         let call;
         if (isNew) {
           const n = parseInt(qty.value, 10);
-          if (!(n >= 1 && n <= 50)) { PM.toast('How many must be between 1 and 50.', true); qty.focus(); return; }
+          if (!(n >= 1 && n <= 50)) { PM.toast('The quantity must be between 1 and 50.', true); qty.focus(); return; }
           if (through.value && through.value < date.value) { PM.toast('The last day is before the first day.', true); through.focus(); return; }
           v.quantity = Math.max(n, named.length);
           v.requested_names = named.slice();
@@ -4660,7 +4660,7 @@
       if (!crewCanLines()) return;
       defaults = defaults || {};
       const presets = crewData.presets || [];
-      if (!presets.length) { PM.toast('No labor presets yet — a scheduler makes them in Settings → Job Positions.', true); return; }
+      if (!presets.length) { PM.toast('No labor presets at this time. A scheduler makes them in Settings → Job Positions.', true); return; }
       const d = PM.dialog({title: 'Request crew from a preset', wide: true, noDirtyGuard: true});
       const pick = select(presets.map(p => ({value: p.id, label: p.name})), presets[0].id, {'aria-label': 'Preset'});
       const date = h('input', {type: 'date', class: 'field-input', value: defaults.work_date || todayIso()});
@@ -4681,7 +4681,7 @@
       pick.addEventListener('change', paint);
       paint();
       d.body.append(field('Preset', pick), h('div', {class: 'form-row cols-2'}, field('Date', date), field('Task', task)), preview,
-                    h('p', {class: 'pm-note', text: 'Each row becomes that many open crew lines; the scheduler assigns who works them.'}));
+                    h('p', {class: 'pm-note', text: 'Each row becomes that number of open crew lines. The scheduler gives each line to a technician.'}));
       const go = h('button', {type: 'button', class: 'btn btn-primary', text: 'Request'});
       go.addEventListener('click', () => {
         if (!crewCanLines()) return;
@@ -4703,7 +4703,7 @@
       const d = PM.dialog({title: 'Copy a day’s crew', noDirtyGuard: true});
       const to = h('input', {type: 'date', class: 'field-input', value: PM.addDays(fromDate, 1)});
       d.body.append(h('p', {class: 'pm-desc', text: 'Copies ' + plural(n, 'crew line') + ' from ' + crewDay(fromDate) +
-                              ' — same positions, times, tasks, requested technicians and notes — as new requests.'}),
+                              ' as new requests. The positions, times, tasks, requested technicians and notes are the same.'}),
                     field('Copy to', to));
       const go = h('button', {type: 'button', class: 'btn btn-primary', text: 'Copy'});
       go.addEventListener('click', () => {
@@ -4739,7 +4739,7 @@
         };
         const head = h('div', {class: 'pm-crew-task-head'}, h('span', {class: 'pm-section-label', text: 'Crew'}),
           crewCanLines() ? h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: '+ Request crew', data: {fk: 'crewreq'},
-                                        title: 'Ask the scheduling team for crew on this task',
+                                        title: 'Request crew on this task from the scheduling team',
                                         onclick: () => PM.newCrewLine(reqDefaults())}) : null,
           crewCanLines() && (crewData.presets || []).length
             ? h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: 'From a preset…', data: {fk: 'crewpre'},
@@ -4808,8 +4808,8 @@
       function setup() {
         const data = crewData;
         if (!crewCanEdit()) {
-          return h('div', {class: 'form-section'}, h('div', {class: 'pm-empty'}, 'No crew has been requested for this project.',
-            h('span', {class: 'pm-empty-sub', text: 'An editor of the project can set up crew requests to the scheduling team.'})));
+          return h('div', {class: 'form-section'}, h('div', {class: 'pm-empty'}, 'This project has no crew requests.',
+            h('span', {class: 'pm-empty-sub', text: 'An editor of the project can send crew requests to the scheduling team.'})));
         }
         const name = h('input', {type: 'text', class: 'field-input', maxLength: 120, autocomplete: 'off',
                                  value: PM.state.project.name, data: {fk: 'bname'}});
@@ -4817,7 +4817,7 @@
         create.addEventListener('click', () => {
           if (!crewCanEdit()) return;
           const n = name.value.trim();
-          if (!n) { PM.toast('Give the crew bucket a name.', true); name.focus(); return; }
+          if (!n) { PM.toast('Enter a name for the crew bucket.', true); name.focus(); return; }
           busy(create, PM.api('POST', '/crew/bucket', {name: n})).then(resp => {
             setupFor = null;
             crewWrote(resp);
@@ -4835,7 +4835,7 @@
             if (!crewCanEdit()) return;
             const c = cands.find(x => x.id === +pick.value);
             if (!c) { PM.toast('Pick an overhead project.', true); pick.focus(); return; }
-            PM.confirm('Use “' + c.name + '” as this project’s crew bucket? Its shifts — past and future — will show on this tab to every member of the project.',
+            PM.confirm('Use “' + c.name + '” as the crew bucket of this project? Its shifts (earlier and future) will show on this tab to all members of the project.',
                        'Use it').then(ok => {
               if (!ok) return;
               busy(use, PM.api('POST', '/crew/bucket', {overhead_project_id: c.id})).then(resp => {
@@ -4846,19 +4846,19 @@
             });
           });
           useBox = h('div', {class: 'pm-crew-opt'},
-            h('div', {class: 'pm-section-label', text: 'Or use an existing overhead project'}),
+            h('div', {class: 'pm-section-label', text: 'Or use an overhead project that exists'}),
             h('div', {class: 'pm-crew-optrow'}, pick, use),
-            h('p', {class: 'pm-note', text: 'For work the scheduler already keeps under its own name in Overhead & Project Crew.'}));
+            h('p', {class: 'pm-note', text: 'For work that the scheduler keeps with a different name in Overhead & Project Crew.'}));
         }
         if (!name.id) name.id = 'pm-crew-bname';
         return h('div', {class: 'form-section'},
           h('div', {class: 'form-section-header'}, h('span', {text: 'Set up crew requests'})),
           h('div', {class: 'form-section-body pm-crew-setup'},
-            h('p', {class: 'pm-desc', text: 'Crew for this project is requested from the scheduling team. Requests appear in Overhead & Project Crew and the Labor Scheduler, tagged with this project. Who gets scheduled, and their hours, show up here.'}),
+            h('p', {class: 'pm-desc', text: 'This project requests crew from the scheduling team. Requests show in Overhead & Project Crew and the Labor Scheduler, with a tag for this project. The scheduled technicians and their hours show here.'}),
             h('div', {class: 'pm-crew-opt'},
               h('label', {class: 'pm-section-label', htmlFor: name.id, text: 'Create a crew bucket'}),
               h('div', {class: 'pm-crew-optrow'}, name, create),
-              h('p', {class: 'pm-note', text: 'This name is visible to all staff on the scheduling screens.'})),
+              h('p', {class: 'pm-note', text: 'All users can see this name on the scheduling pages.'})),
             useBox));
       }
 
@@ -4878,14 +4878,14 @@
           l.actual_hours != null ? h('span', {class: 's', text: 'Worked ' + fmtHours(l.actual_hours)}) : null);
         const money = dollars ? h('div', {class: 'pm-crew-money' + (l.cost == null && l.actual_cost == null ? ' is-none' : '')},
           h('span', {class: 'v', text: l.cost != null ? PM.money(l.cost) : '—',
-                     title: l.cost != null ? null : 'No technician scheduled yet — no rate to price it'}),
+                     title: l.cost != null ? null : 'No technician is scheduled at this time. Thus, there is no rate for a price'}),
           l.actual_cost != null ? h('span', {class: 's', text: 'Actual ' + PM.money(l.actual_cost)}) : null) : null;
         let act = null;
         if (editable) {
           act = h('button', {type: 'button', class: 'btn btn-ghost btn-sm', text: 'Edit', data: {fk: 'ce' + l.id},
                              'aria-label': 'Edit this crew request', onclick: () => crewLineDialog(l)});
         } else if (l.is_scheduled && crewCanEdit()) {
-          act = h('span', {class: 'pm-note pm-crew-lock', text: 'Ask the scheduler to change it'});
+          act = h('span', {class: 'pm-note pm-crew-lock', text: 'Tell the scheduler to change it'});
         }
         return h('li', {class: 'pm-crew-line' + (l.is_scheduled ? ' is-sched' : '') + (target === l.id ? ' is-target' : ''),
                         id: 'pm-crew-line-' + l.id},
@@ -4923,15 +4923,15 @@
           head.appendChild(h('div', {class: 'pm-toolbar pm-crew-bar'},
             h('div', {class: 'pm-crew-bucket'},
               h('span', {class: 'pm-section-label', text: 'Crew bucket'}),
-              h('span', {class: 'n', text: b.name, title: 'The name scheduling staff see in Overhead & Project Crew'})),
+              h('span', {class: 'n', text: b.name, title: 'The name that the scheduling team sees in Overhead & Project Crew'})),
             crewCanLines() ? h('div', {class: 'pm-toolbar-right'},
               (data.presets || []).length ? h('button', {type: 'button', class: 'btn btn-ghost btn-sm', text: 'From a preset…', data: {fk: 'preset'},
-                                                         title: 'Request a labor day preset’s crew on one date',
+                                                         title: 'Request the crew of a labor day preset on one date',
                                                          onclick: () => crewPresetDialog()}) : null,
               addBtn) : null));
           if (b.archived) {
             head.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'status'},
-              h('span', {text: 'The crew bucket is archived in Overhead & Project Crew, so no new crew can be requested. Ask a scheduler to restore it.'})));
+              h('span', {text: 'The crew bucket is archived in Overhead & Project Crew. Thus, you cannot request new crew. Tell a scheduler to restore it.'})));
           }
           const f = data.figures || {};
           stats.append(stat('Requested', fmtHours(f.requested_hours), 'All lines'),
@@ -4945,8 +4945,8 @@
           clear(body);
           const lines = data.lines || [];
           if (!lines.length) {
-            body.appendChild(h('div', {class: 'form-section'}, h('div', {class: 'pm-empty'}, 'No crew requested yet.',
-              h('span', {class: 'pm-empty-sub', text: 'Each request is one technician for one shift. The scheduler assigns who works it.'}),
+            body.appendChild(h('div', {class: 'form-section'}, h('div', {class: 'pm-empty'}, 'No crew requests at this time.',
+              h('span', {class: 'pm-empty-sub', text: 'Each request is one technician for one shift. The scheduler gives it to a technician.'}),
               crewCanLines() ? h('div', null, h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: 'Request crew', data: {fk: 'add1'},
                                                             onclick: () => PM.newCrewLine()})) : null)));
             return;
@@ -4962,7 +4962,7 @@
                 h('span', {class: 'pm-h-actions'},
                   h('span', {class: 'pm-crew-dayh', text: fmtHours(hrs)}),
                   crewCanLines() && day.date ? h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: 'Copy to…', data: {fk: 'cp' + day.date},
-                                                'aria-label': 'Copy the crew of ' + crewDay(day.date) + ' to another day',
+                                                'aria-label': 'Copy the crew of ' + crewDay(day.date) + ' to a different day',
                                                 onclick: () => crewCopyDayDialog(day.date)}) : null,
                   crewCanLines() ? h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: '+ Add', data: {fk: 'ad' + day.date},
                                                 'aria-label': 'Request crew on ' + crewDay(day.date),
@@ -4975,7 +4975,7 @@
       function focusTarget() {
         if (!target || !crewData) return;
         const row = document.getElementById('pm-crew-line-' + target);
-        if (!row) { PM.toast('That item no longer exists.', true); target = null; return; }
+        if (!row) { PM.toast('That item was deleted.', true); target = null; return; }
         row.scrollIntoView({block: 'center', behavior: 'auto'});
         clearTimeout(targetTimer);
         const id = target;
@@ -5040,11 +5040,11 @@
         keepFocus(grid, () => {
           clear(grid);
           if (!all.length) {
-            grid.appendChild(h('div', {class: 'form-section'}, h('p', {class: 'pm-empty'}, 'No contacts yet.',
+            grid.appendChild(h('div', {class: 'form-section'}, h('p', {class: 'pm-empty'}, 'No contacts at this time.',
               PM.can.edit ? h('div', null, h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: 'Add a contact', data: {fk: 'add'}, onclick: () => PM.newContact()})) : null)));
             return;
           }
-          if (!list.length) { grid.appendChild(h('p', {class: 'pm-empty', text: 'No contacts match that filter.'})); return; }
+          if (!list.length) { grid.appendChild(h('p', {class: 'pm-empty', text: 'No contacts agree with that filter.'})); return; }
           const g = h('div', {class: 'pm-contact-grid'});
           list.forEach(c => {
             const n = PM.state.tasks.filter(t => t.contact_id === c.id).length;
@@ -5068,7 +5068,7 @@
         draw();
         if (target) {
           const c = PM.state.contacts.find(x => x.id === target);
-          if (c) contactDialog(c); else PM.toast('That item no longer exists.', true);
+          if (c) contactDialog(c); else PM.toast('That item was deleted.', true);
         }
       }};
     })());
@@ -5083,9 +5083,9 @@
         feed = makeFeed({focusComment, activity: withAct});
         couldComment = PM.can.comment;
         const tog = h('button', {type: 'button', class: 'pm-toggle', 'aria-pressed': withAct ? 'true' : 'false',
-                                 title: 'Also list what happened in the project — tasks, dates, files', text: 'Show activity'});
+                                 title: 'Also show the activity in the project — tasks, dates, files', text: 'Show activity'});
         tog.addEventListener('click', () => {
-          if (feed.hasDraft()) { PM.toast('Post or clear your comment first.', true); return; }
+          if (feed.hasDraft()) { PM.toast('First, post or clear your comment.', true); return; }
           setShowActivity(!showActivity());
           build(null);
           renderHeader();               // the tab's badge counts what is shown
@@ -5136,7 +5136,7 @@
         col = swatches(p.color);
         saveBtn = h('button', {type: 'button', class: 'btn btn-primary', text: 'Save details', onclick: saveDetails});
         lockNote = h('div', {class: 'pm-banner pm-banner-warn', hidden: true},
-          h('span', {text: 'This project is archived and read-only for everyone. Reopen it to make changes.'}),
+          h('span', {text: 'This project is archived and read-only for all users. To make changes, open it again.'}),
           h('button', {type: 'button', class: 'btn btn-sm btn-primary', text: 'Reopen', onclick: e => reopen(e.currentTarget)}));
         vis = select([{value: 'members', label: 'Everyone on the project'}, {value: 'editors', label: 'Owner and editors'},
                       {value: 'owner', label: 'Only the owner'}], p.budget_visibility);
@@ -5150,19 +5150,19 @@
             h('div', {class: 'form-section-body'},
               field('Name', f.name, {required: true}), field('Description', f.description),
               h('div', {class: 'form-row cols-3'}, field('Status', f.status), field('Starts', f.start_date), field('Ends', f.end_date)),
-              h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Colour'}), col.el),
+              h('div', {class: 'field-group'}, h('span', {class: 'field-label', text: 'Color'}), col.el),
               h('div', {class: 'form-actions', style: 'justify-content:flex-start;margin-top:0'}, saveBtn))),
           h('div', {class: 'form-section'}, h('div', {class: 'form-section-header'}, h('span', {text: 'People'}),
-              h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Teams…', title: 'Groups of people you can put on a task at once',
+              h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Teams…', title: 'Groups of persons that you can put on a task at one time',
                            onclick: () => { if (!PM.me.archived) PM.manageTeams(); }})),
             membersBox, addBox),
           h('div', {class: 'form-section'}, h('div', {class: 'form-section-header'}, h('span', {text: 'Sharing'})),
             h('div', {class: 'form-section-body'},
-              field('Who can see the budget', vis, {hint: 'Everyone else won’t see the Budget tab, budget files or budget history.'}),
+              field('Who can see the budget', vis, {hint: 'Other members do not see the Budget tab, budget files or budget history.'}),
               h('label', {class: 'pm-check'}, vcc, 'Viewers can comment'))),
           h('div', {class: 'form-section pm-danger'}, h('div', {class: 'form-section-header'}, h('span', {text: 'Delete project'})),
             h('div', {class: 'form-section-body'},
-              h('p', {class: 'pm-note', text: 'Permanently deletes the project and everything in it for everyone. Linked shows aren’t affected.'}),
+              h('p', {class: 'pm-note', text: 'Permanently deletes the project and all of its contents for all users. Linked shows do not change.'}),
               h('div', null, h('button', {type: 'button', class: 'btn btn-danger', text: 'Delete this project…', onclick: deleteProject})))));
         base0 = snap(p);
         fill(base0, false);
@@ -5181,7 +5181,7 @@
         if (!PM.can.manage || PM.me.archived) return;
         const v = get(), ch = {};
         Object.keys(v).forEach(k => { if (v[k] !== base0[k]) ch[k] = (k === 'start_date' || k === 'end_date') ? (v[k] || null) : v[k]; });
-        if (!v.name) { PM.toast('Give the project a name.', true); f.name.focus(); return; }
+        if (!v.name) { PM.toast('Enter a name for the project.', true); f.name.focus(); return; }
         if (!Object.keys(ch).length) { PM.toast('Nothing to save.'); return; }
         const go = () => busy(saveBtn, PM.api('PUT', '', ch)).then(resp => {
           base0 = snap(resp.project);
@@ -5190,7 +5190,7 @@
           PM.applyWrite(resp);
         }).catch(say);
         if (ch.status === 'archived') {
-          PM.confirm('Archive this project? It becomes read-only for everyone until you reopen it.', 'Archive').then(ok => { if (ok) go(); });
+          PM.confirm('Archive this project? It becomes read-only for all users until you open it again.', 'Archive').then(ok => { if (ok) go(); });
         } else go();
       }
       function saveSharing(body) {
@@ -5229,8 +5229,8 @@
               sel.addEventListener('change', () => { sel.dataset.sent = '1'; memberWrite(PM.api('PUT', '/members/' + m.id, {role: sel.value}), '✓ Role changed'); });
               row.appendChild(sel);
               row.appendChild(h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Make owner', disabled: locked || !m.active, data: {fk: 'own' + m.id},
-                title: m.active ? 'Hand the project over to ' + m.name : 'They no longer have access',
-                onclick: () => PM.confirm('Make ' + m.name + ' the owner? You become an editor and can no longer manage people or delete the project.', 'Make owner')
+                title: m.active ? 'Make ' + m.name + ' the owner of the project' : 'They do not have access at this time',
+                onclick: () => PM.confirm('Make ' + m.name + ' the owner? You become an editor. You cannot control members or delete the project after this.', 'Make owner')
                   .then(ok => { if (ok) PM.api('POST', '/members/' + m.id + '/owner').then(() => { PM.toast('✓ Ownership transferred'); return PM.reload(); }).catch(say); })}));
               row.appendChild(h('button', {type: 'button', class: 'btn btn-sm btn-danger-ghost', text: 'Remove', disabled: locked, data: {fk: 'rm' + m.id},
                 onclick: () => PM.confirm('Remove ' + m.name + ' from this project? Tasks assigned to them stay assigned.', 'Remove')
@@ -5249,8 +5249,8 @@
         if (PM.me.archived) { addBox.hidden = true; return; }
         addBox.hidden = false;
         if (!people.length) {
-          addBox.appendChild(h('p', {class: 'pm-note', text: 'Only people an administrator has given access to Projects can be added.' +
-            (PM.state.members.length > 1 ? ' Everyone who has it is already here.' : '')}));
+          addBox.appendChild(h('p', {class: 'pm-note', text: 'You can add only persons that an administrator gave access to Projects.' +
+            (PM.state.members.length > 1 ? ' All persons with access are on this list.' : '')}));
           return;
         }
         const who = select([{value: '', label: 'Add someone…'}].concat(people.map(p => ({value: p.id, label: p.name}))), '', {'aria-label': 'Person to add'});
@@ -5265,7 +5265,7 @@
       }
       function deleteProject() {
         if (!PM.can.manage) return;
-        confirmTyped('Delete this project', 'This deletes “' + PM.state.project.name + '” and everything in it for everyone. It cannot be undone.', 'Delete project')
+        confirmTyped('Delete this project', 'This deletes “' + PM.state.project.name + '” and all of its contents for all users. You cannot undo this.', 'Delete project')
           .then(ok => {
             if (!ok) return;
             PM.api('DELETE', '', {confirm: 'DELETE'}).then(() => {

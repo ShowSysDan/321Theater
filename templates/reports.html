@@ -10,7 +10,7 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Reports</h1>
-    <p class="page-sub">Shows, advance answers, gear, labor, piano tunings, sound levels and guest survey comments. One filter for every tab; test shows excluded.</p>
+    <p class="page-sub">Shows, advance answers, gear, labor, piano tunings, sound levels and guest survey comments. One filter for all tabs. Reports do not include test shows.</p>
   </div>
 </div>
 
@@ -49,12 +49,12 @@
           <button type="button" class="btn btn-xs btn-ghost" data-preset="next12">Next 12 months</button>
           <button type="button" class="btn btn-xs btn-ghost" data-preset="all">All time</button>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm" onclick="rptRun()" title="Run this tab again with the current filters">Refresh</button>
-        <button type="button" class="btn btn-ghost btn-sm" onclick="rptPdf()" title="This tab as a PDF, with the current filters">PDF</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="rptRun()" title="Load this tab again with the filters on the screen">Refresh</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="rptPdf()" title="This tab as a PDF, with the filters on the screen">PDF</button>
         {# Saved ▾ (ToolsMenu 'rpt-saved'): a click on a name opens it;
            Save current view… / Manage… open the Saved reports dialog. #}
         <div class="tools-menu" data-tools="rpt-saved">
-          <button type="button" class="btn btn-ghost btn-sm tools-menu-btn" aria-haspopup="menu" aria-expanded="false" title="Open a saved report, save this tab and its filters, or manage saved reports"><span class="tools-menu-label">Saved</span> <span id="rs-count" class="rpt-more-count"></span><span class="tools-menu-busy" hidden></span><span class="tools-menu-caret" aria-hidden="true">▾</span></button>
+          <button type="button" class="btn btn-ghost btn-sm tools-menu-btn" aria-haspopup="menu" aria-expanded="false" title="Open a saved report, save this tab and its filters, or change saved reports"><span class="tools-menu-label">Saved</span> <span id="rs-count" class="rpt-more-count"></span><span class="tools-menu-busy" hidden></span><span class="tools-menu-caret" aria-hidden="true">▾</span></button>
           <div class="tools-menu-panel" role="menu" aria-label="Saved reports" hidden></div>
         </div>
       </div>
@@ -66,14 +66,14 @@
       <span id="rs-bar-from" class="text-dim"></span>
       <span id="rs-bar-changed" class="rpt-pill rpt-pill-warn" hidden>filters changed</span>
       <button type="button" class="btn btn-xs btn-ghost" id="rs-bar-update" onclick="rptSavedUpdateActive()" hidden title="Save the filters on screen into this saved report">Update</button>
-      <button type="button" class="btn btn-xs btn-ghost" onclick="rptSavedClose()" title="Stop tracking this saved report (the filters stay as they are)">×</button>
+      <button type="button" class="btn btn-xs btn-ghost" onclick="rptSavedClose()" title="Stop the link to this saved report (the filters do not change)">×</button>
     </div>
     <div class="rpt-saved-bar rpt-saved-warn" id="rs-warn" hidden></div>
     {# Drill-down filters (3.14.0) — each narrows the shows every tab reports on. #}
     <div class="rpt-filter-row rpt-more" id="rf-more" hidden>
       <div class="field-group" style="min-width:240px">
         <label class="field-label">SHOW</label>
-        <input type="text" id="rf-show" class="field-input" list="rf-show-list" placeholder="Any show — type to search" autocomplete="off">
+        <input type="text" id="rf-show" class="field-input" list="rf-show-list" placeholder="Any show — type to find" autocomplete="off">
         <datalist id="rf-show-list">
           {% for sh in shows %}<option value="{{ sh.name }}{% if sh.date %} ({{ sh.date }}){% endif %} #{{ sh.id }}"></option>{% endfor %}
         </datalist>
@@ -113,7 +113,7 @@
       <div class="rpt-filter-actions">
         <button type="button" class="btn btn-xs btn-ghost" onclick="rptClearMore()">Clear</button>
       </div>
-      <p class="rpt-note" style="flex-basis:100%;margin:0">These narrow the shows on every tab; groups and systems count their components.</p>
+      <p class="rpt-note" style="flex-basis:100%;margin:0">These filters decrease the number of shows on all tabs. Groups and systems count their components.</p>
     </div>
   </div>
 </div>
@@ -121,7 +121,7 @@
 <div class="rpt-tabs" role="tablist">
   <button type="button" class="rpt-tab" data-tab="overview">Overview</button>
   <button type="button" class="rpt-tab" data-tab="advance">Advance Fields</button>
-  <button type="button" class="rpt-tab" data-tab="missing" title="Shows and events with no show date, show time, length, production schedule or PM">Missing Info</button>
+  <button type="button" class="rpt-tab" data-tab="missing" title="Shows with no show date, show time, length, production schedule or PM">Missing Info</button>
   {% if can_assets %}
   <button type="button" class="rpt-tab" data-tab="groups">Arts Groups</button>
   <button type="button" class="rpt-tab" data-tab="assets">Assets</button>
@@ -260,7 +260,7 @@
       </select>
     </div>
     <div class="field-group" style="align-self:flex-end">
-      <label class="checkbox-label" style="font-size:12px" title="A show with no date at all can't be placed in the From / To range; tick to list it anyway">
+      <label class="checkbox-label" style="font-size:12px" title="The app cannot put a show with no date in the From / To range. To list such shows, select this box.">
         <input type="checkbox" id="rm-undated"> Include shows with no date at all</label>
     </div>
   </div>
@@ -334,7 +334,7 @@
       <div class="rs-save">
         <label class="field-label" for="rs-name">SAVE WHAT IS ON SCREEN</label>
         <div class="rs-save-row">
-          <input type="text" id="rs-name" class="field-input" maxlength="80" placeholder="Name — e.g. Projectors this year">
+          <input type="text" id="rs-name" class="field-input" maxlength="80" placeholder="Name — for example, Projectors this year">
           <button type="button" class="btn btn-primary btn-sm" onclick="rptSavedSave()">Save</button>
         </div>
         <p class="rpt-note" id="rs-what"></p>
@@ -674,7 +674,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       const sel = window.getSelection();
       sel.removeAllRanges(); sel.addRange(r);
     } catch (e) {}
-    if (note) note.textContent = 'This browser would not let the page copy for you — the text below is selected, press Ctrl/⌘+C.';
+    if (note) note.textContent = 'This browser did not let the page copy the text. The text below is selected. Press Ctrl/⌘+C.';
   };
 
   // ── multi-select picker: a button + a panel of searchable checkboxes ──
@@ -775,7 +775,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
           shown++;
         });
       });
-      if (!shown) { const e = document.createElement('div'); e.className = 'rpt-multi-empty'; e.textContent = all.length ? 'Nothing matches.' : (o.none || 'Nothing to pick.'); list.appendChild(e); }
+      if (!shown) { const e = document.createElement('div'); e.className = 'rpt-multi-empty'; e.textContent = all.length ? 'No match.' : (o.none || 'Nothing to select.'); list.appendChild(e); }
     };
     const before = () => Array.from(sel).sort().join(',');
     let opened = '';
@@ -894,7 +894,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     const tb = document.querySelector('#ws-runs tbody');
     if (!tb) return;
     tb.replaceChildren();
-    if (!runs.length) { const tr = document.createElement('tr'), td = document.createElement('td'); td.colSpan = 5; td.className = 'text-dim'; td.textContent = 'No summaries yet.'; tr.appendChild(td); tb.appendChild(tr); return; }
+    if (!runs.length) { const tr = document.createElement('tr'), td = document.createElement('td'); td.colSpan = 5; td.className = 'text-dim'; td.textContent = 'No summaries at this time.'; tr.appendChild(td); tb.appendChild(tr); return; }
     runs.forEach(r => {
       const tr = document.createElement('tr');
       const c = (t, cls) => { const td = document.createElement('td'); td.textContent = t; if (cls) td.className = cls; tr.appendChild(td); return td; };
@@ -937,7 +937,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       wsShow(st);
       if (st.status === 'queued' || st.status === 'running') { WS.timer = setTimeout(() => wsPoll(seq), 2000); return; }
       WS.run = null;
-      wsMsg(st.status === 'done' ? 'The summary is ready — open it below.' : (st.message || 'The summary could not be generated.'), st.status !== 'done');
+      wsMsg(st.status === 'done' ? 'The app completed the summary — open it below.' : (st.message || 'The app could not make the summary.'), st.status !== 'done');
       wsLoadRuns();
       return;
     }
@@ -952,7 +952,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       const {ok, d} = await wsJson('/api/reports/weekly-summary', {method: 'POST', body: JSON.stringify({end_date: end, force: !!force})});
       if (seq !== WS.seq) return;
       if (!ok) { wsMsg(d.error || 'Could not start the summary.', true); return; }
-      if (d.reused) { wsMsg(d.derived ? 'This week was already summarized — your copy is listed below.' : 'Nothing has changed since the last summary — it is listed below.'); wsLoadRuns(); return; }
+      if (d.reused) { wsMsg(d.derived ? 'This week has a summary from before — your copy is in the list below.' : 'Nothing changed after the last summary — it is in the list below.'); wsLoadRuns(); return; }
       WS.run = d.run_id; wsShow({status: 'queued', stage: 'Queued', done: 0, total: 0});
       wsLoadRuns(); wsPoll(seq);
     } catch (e) { if (e.name !== 'AbortError') wsMsg('Network error.', true); }
@@ -980,8 +980,8 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
 
   window.rptPdf = function() {
     if (_tab === 'weekly') { alert('Use “Open PDF” next to a summary below.'); return; }
-    if (_tab === 'advance' && !_adv.field) { alert('Pick an advance field first.'); return; }
-    if (_tab === 'items' && !_item.types.length) { alert('Pick an item first.'); return; }
+    if (_tab === 'advance' && !_adv.field) { alert('First, select an Advance Sheet field.'); return; }
+    if (_tab === 'items' && !_item.types.length) { alert('First, select an item.'); return; }
     openPdf(PDF_KEY[_tab], tabExtras());
   };
   // The date range as a NAMED preset (so a saved "This year" is still this
@@ -1191,7 +1191,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       if (_tab === 'weekly') rptWeeklyInit();
       drawAll();
     } catch (e) {
-      if (seq === _seq) body.innerHTML = `<div class="rpt-loading" style="color:#e53e3e">Couldn't load this report: ${esc(e.message)}</div>`;
+      if (seq === _seq) body.innerHTML = `<div class="rpt-loading" style="color:#e53e3e">Could not load this report: ${esc(e.message)}</div>`;
     }
     if (seq === _seq) {
       _loadedKey = _shownKey();
@@ -1222,8 +1222,8 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     if (!list.length) return '';
     const item = x => `<li>${showLink(x.name, x.id)} <span class="text-dim">${esc(spanText(x.start, x.end))}</span></li>`;
     const n = list.length;
-    return `<div class="rpt-range-note" role="note"><strong>${n} show${n === 1 ? '' : 's'} also run${n === 1 ? 's' : ''} outside these dates.</strong>
-      Figures that cover a whole show (gear, external rentals, settled labor) include those days.
+    return `<div class="rpt-range-note" role="note"><strong>${n} show${n === 1 ? '' : 's'} also ha${n === 1 ? 's' : 've'} days that are not in these dates.</strong>
+      Figures for a full show (gear, external rentals, settled labor) include those days.
       ${n <= 6 ? `<ul>${list.map(item).join('')}</ul>`
         : `<details><summary>Show the ${n} shows</summary><ul>${list.map(item).join('')}</ul></details>`}</div>`;
   }
@@ -1279,7 +1279,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         [num(g.reduce((a, x) => a + x.lines, 0)), 'Rental lines'],
         [money(g.reduce((a, x) => a + x.assets, 0)), 'Asset revenue'],
       ]) + table('t-groups', 'Arts Groups', cols, g, {sortKey: 'total', onRow: groupDetail,
-        note: 'Click a row to see what that group rented and on which shows. "Unit-days" = units × rental days. Labor counts settled shows only (Final Invoice figure).'});
+        note: 'Click a row to see the rentals of that group and the shows. "Unit-days" = units × rental days. Labor counts only settled shows (Final Invoice figure).'});
     },
     async assets() {
       const head = document.getElementById('rpt-assets-filters').innerHTML;
@@ -1311,7 +1311,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         [money(used.reduce((a, t) => a + t.revenue, 0)), 'Revenue'],
       ]) + table('t-types', 'Asset usage by item', cols, d.types, {sortKey: 'lines', onRow: assetUnits,
         rowClass: r => r.lines ? '' : 'rpt-idle',
-        note: (_assetSel.ids.length ? (_assetSel.mode === 'exclude' ? 'Leaving out the items picked above. ' : 'Only the items picked above. ') : '') + 'Click an item for its individual units. ' + (d.range_days ? `Utilization = unit-days booked ÷ (units owned × ${d.range_days} days in range).` : 'Pick a From and To date to see utilization.') + ' Dimmed rows were never rented in the range.'});
+        note: (_assetSel.ids.length ? (_assetSel.mode === 'exclude' ? 'Not including the items selected above. ' : 'Only the items selected above. ') : '') + 'Click an item to see its units. ' + (d.range_days ? `Utilization = unit-days booked ÷ (units owned × ${d.range_days} days in range).` : 'Select a From and To date to see utilization.') + ' Dimmed rows had no rentals in the range.'});
     },
     async missing() {
       const head = document.getElementById('rpt-missing-filters').innerHTML;
@@ -1325,7 +1325,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         const u = document.getElementById('rm-undated'); u.checked = _miss.undated; u.onchange = () => rptMissApply();
       });
       const t = d.totals;
-      const LIST = {any: 'Shows missing at least one thing', none: 'Complete shows', all: 'Every show',
+      const LIST = {any: 'Shows that do not have one or more items', none: 'Complete shows', all: 'Every show',
                     date: 'Shows with no show date', time: 'Shows with no show time',
                     length: 'Shows with no show length', schedule: 'Shows with no production schedule',
                     pm: 'Shows with no PM'};
@@ -1340,7 +1340,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         {key: 'pct', label: 'Of shows', num: true, fmt: v => `${v}%`},
       ], d.by_check, {sortKey: 'shows',
         onRow: r => { _miss.missing = r.key; rptLoad(); },
-        note: 'Click a row to list just those shows.'})
+        note: 'Click a row to list only those shows.'})
       + table('t-miss', LIST[_miss.missing] || 'Shows', [
         {key: 'date', label: 'Date', fmt: v => v ? esc(v) : '<span style="color:#e5484d">none</span>'},
         {key: 'name', label: 'Show', fmt: (v, r) => showLink(v, r.id)},
@@ -1355,11 +1355,11 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         {key: 'no_pm', label: 'PM ', fmt: no, csv: r => r.no_pm ? 'missing' : 'ok'},
         {key: 'missing_count', label: 'Gaps', num: true},
       ], d.rows, {sortKey: 'missing_count',
-        note: 'All filters above apply (test, cancelled and tentative shows are never counted). ' +
-              '<b>Show date</b> = a show date or a dated performance (load-in alone doesn\'t count). ' +
+        note: 'All filters above apply (the report does not count test, canceled and tentative shows). ' +
+              '<b>Show date</b> = a show date or a dated performance (a load-in only does not count). ' +
               '<b>Show time</b> = a performance with an HH:MM start. ' +
-              '<b>Show length</b> = for each timed performance, a production-schedule row on that day starting at the show time with an end time. ' +
-              '<b>Schedule</b> = any production-schedule row (piano tunings don\'t count). ' +
+              '<b>Show length</b> = for each performance with a time, a production-schedule row on that day that starts at the show time and has an end time. ' +
+              '<b>Schedule</b> = a production-schedule row (piano tunings do not count). ' +
               '<b>PM</b> = a Production Manager on the advance, or a Day PM.'});
     },
     async advance() {
@@ -1382,7 +1382,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       });
       if (!_adv.field) {
         restore([]);
-        return head + '<div class="rpt-loading text-dim">Pick an advance field to see how every show answered it — e.g. <em>Runner</em> with <em>Answer</em> = Yes lists every show that asked for one.</div>';
+        return head + '<div class="rpt-loading text-dim">Select an Advance Sheet field to see the answer of each show. For example, <em>Runner</em> with <em>Answer</em> = Yes lists each show that asked for a runner.</div>';
       }
       const d = await get('/api/reports/advance-field?' + params(_advParams()));
       // Answer list = the field's own options, then anything else shows typed.
@@ -1407,10 +1407,10 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         {key: 'updated', label: 'Last edited', fmt: v => v ? esc(localIsoDate(parseServerTime(v))) : '—',
          csv: r => r.updated ? localIsoDate(parseServerTime(r.updated)) : ''},
       ], d.rows, {sortKey: 'date',
-        note: `Shows ${_adv.answer ? `answering “${esc(_adv.answer)}”` : what}${_adv.q ? ` containing “${esc(_adv.q)}”` : ''}. All filters above apply. A multi-select matches if the answer is among its picks; a yes/no left on “—” counts as not answered.`})
+        note: `Shows ${_adv.answer ? `with the answer “${esc(_adv.answer)}”` : what}${_adv.q ? ` that contain “${esc(_adv.q)}”` : ''}. All filters above apply. A multi-select agrees if the answer is one of its selections. A yes/no set to “—” counts as not answered.`})
         + (d.values.length ? table('t-adv-values', 'Answers', [
           {key: 'value', label: 'Answer'}, {key: 'shows', label: 'Shows', num: true},
-        ], d.values, {sortKey: 'shows', note: 'Every answer given across the filtered shows (ignores Answer and Answer contains).'}) : '');
+        ], d.values, {sortKey: 'shows', note: 'All answers in the filtered shows (the list ignores Answer and Answer contains).'}) : '');
     },
     async items() {
       const head = document.getElementById('rpt-items-filters').innerHTML;
@@ -1428,7 +1428,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       });
       if (!_item.types.length) {
         mount(null);
-        return head + '<div class="rpt-loading text-dim">Pick one or more items (or a whole group) to see usage, income, days rented and every show that rented them. Pick units to compare specific barcodes.</div>';
+        return head + '<div class="rpt-loading text-dim">Select one or more items (or a full group) to see use, income, days rented and each show that rented them. To compare specified barcodes, select units.</div>';
       }
       const d = await get('/api/reports/item-shows?' + params(_itemParams()));
       // The server drops ids it doesn't know — keep the URL in step.
@@ -1456,14 +1456,14 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         ...usage, {key: 'unit_days', label: 'Days rented', num: true}, ...tail,
       ], d.by_unit, {sortKey: 'unit_days', rowClass: r => r.lines ? '' : 'rpt-idle',
         onRow: r => { if (r.unit_id) { _item.units = [String(r.unit_id)]; rptLoad(); } },
-        note: 'One row per unit' + (_item.units.length ? ' you picked' : ' of these items') + '. A booking counts for a unit only when that unit was picked on the show' + (_item.units.length ? '.' : '; bookings from the general pool are on the “(no unit picked)” row.') + ' Days rented = rental days of each booking. ' + (d.range_days ? `Utilization = days rented ÷ ${d.range_days} days in range.` : 'Pick a From and To date to see utilization.') + ' Dimmed units never went out in the range. Click a unit to see only it.'}) : '')
+        note: 'One row per unit' + (_item.units.length ? ' you selected' : ' of these items') + '. A booking counts for a unit only when the show has that unit selected' + (_item.units.length ? '.' : '. Bookings from the general pool are on the “(no unit picked)” row.') + ' Days rented = rental days of each booking. ' + (d.range_days ? `Utilization = days rented ÷ ${d.range_days} days in range.` : 'Select a From and To date to see utilization.') + ' Dimmed units had no rentals in the range. Click a unit to see only that unit.'}) : '')
         + (multi ? table('t-items-item', 'Usage by item', [
           {key: 'item', label: 'Item'}, {key: 'units_owned', label: 'Units owned', num: true},
           ...usage, {key: 'units', label: 'Units out', num: true},
           {key: 'unit_days', label: 'Unit-days', num: true}, ...tail,
         ].map(c => c.key === 'units_owned' && _item.units.length ? {...c, label: 'Units picked'} : c), d.by_item, {sortKey: 'unit_days', rowClass: r => r.lines ? '' : 'rpt-idle',
           note: d.range_days ? `Utilization = unit-days ÷ (units owned × ${d.range_days} days in range).` : ''}) : '')
-        + table('t-items', `Every show that rented ${what}`, [
+        + table('t-items', `All shows that rented ${what}`, [
         {key: 'date', label: 'Show date'},
         {key: 'show', label: 'Show', fmt: (v, r) => showLink(v, r.show_id), sub: r => esc(r.venue || '')},
         {key: 'company', label: 'Arts Group'},
@@ -1474,7 +1474,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         {key: 'quantity', label: 'Qty', num: true},
         {key: 'total', label: 'Line total', num: true, fmt: v => v == null ? '<span class="sub">in system</span>' : money(v), csv: r => r.total == null ? '' : r.total},
       ], d.lines, {sortKey: 'date',
-        note: 'Direct rental lines' + (d.unit ? ' with ' + (_item.units.length === 1 ? 'this unit' : 'one of these units') + ' picked' : ', plus lines that booked a system/package containing an item (priced on the system line)') + '. All filters above apply.'})
+        note: 'Direct rental lines' + (d.unit ? ' with ' + (_item.units.length === 1 ? 'this unit' : 'one of these units') + ' selected' : ', plus lines that booked a system/package that contains an item (priced on the system line)') + '. All filters above apply.'})
         + table('t-items-co', 'By Arts Group', [
           {key: 'company', label: 'Arts Group'}, {key: 'shows', label: 'Shows', num: true},
           {key: 'lines', label: 'Lines', num: true}, {key: 'units', label: 'Units', num: true},
@@ -1524,7 +1524,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         ...(lim ? [{key: 'over', label: `Leq ≥ ${d.limit}`, num: true}] : []),
         ...(plim ? [{key: 'peak_over', label: `Peak ≥ ${d.peak_limit}`, num: true}] : []),
       ], d.by_group, {
-        note: 'Leq = the equivalent continuous level over the performance — the fair “how loud was it” figure. Leq averages use the energy scale (decibels are logarithmic), and dBA / dBC are never mixed. To see what goes with louder shows, change Compare by (any advance answer works) or use More filters — e.g. Had item booked (the subs), Job position or Technician (who mixed).'})
+        note: 'Leq = the equivalent continuous level for the performance — the correct “how loud was it” figure. Leq averages use the energy scale (decibels are logarithmic). The report does not mix dBA and dBC. To find the items that louder shows have, change Compare by (all Advance Sheet answers work) or use More filters. For example, use Had item booked (the subs), Job position or Technician (the person who mixed).'})
         + table('t-sound', 'Every performance', [
           {key: 'date', label: 'Date', sub: r => esc(r.time || '')},
           {key: 'show', label: 'Show', fmt: (v, r) => showLink(v, r.show_id), sub: r => esc(r.venue || '')},
@@ -1537,8 +1537,8 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
           {key: 'l50', label: 'L50', num: true, fmt: db},
           {key: 'l90', label: 'L90', num: true, fmt: db},
         ], d.rows, {sortKey: 'date', rowClass: r => r.over ? 'rpt-over' : '',
-          note: 'One row per performance and sensor. Minutes = the window Spot measured' + (d.rows.some(r => r.detected) ? ' (curtain times detected where Spot could)' : '') + '. L10 / L50 / L90 = the level exceeded 10 / 50 / 90 % of the time (L10 ≈ the loud passages, L90 ≈ the background).' + (lim ? ` Rows tinted red had a Leq at or over ${d.limit}.` : ' Enter a level under Flag Leq at to mark performances at or over it.')
-          + (plim ? ` Peaks at or over ${d.peak_limit} are marked “over”.` : ' Flag peak at marks peaks separately (peaks run well above Leq).')});
+          note: 'One row per performance and sensor. Minutes = the window Spot measured' + (d.rows.some(r => r.detected) ? ' (curtain times detected where possible)' : '') + '. L10 / L50 / L90 = the level that the sound is more than for 10 / 50 / 90 % of the time (L10 ≈ the loud passages, L90 ≈ the background).' + (lim ? ` Red rows had a Leq at or more than ${d.limit}.` : ' To mark performances at or more than a level, enter the level in Flag Leq at.')
+          + (plim ? ` The report marks peaks at or more than ${d.peak_limit} as “over”.` : ' Flag peak at marks peaks as a different item (peaks are much more than Leq).')});
     },
     // Guest Comments (3.62.0): the comments the weekly guest-survey export
     // left behind, read back as the technical report that used to be typed
@@ -1559,7 +1559,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       const t = d.totals || {}, rows = d.rows || [], all = _guest.scope === 'all';
       const pill = v => `<span class="rpt-pill rpt-pill-${GUEST_PILL[v] || 'dim'}">${esc(v || '—')}</span>`;
       if (!rows.length) {
-        return head + '<div class="rpt-loading text-dim">No guest comments for these filters. Comments arrive with the weekly survey export (Settings → Guest Comments), and the dates above are the comment’s own show date.</div>';
+        return head + '<div class="rpt-loading text-dim">No guest comments for these filters. Comments come with the weekly survey export (Settings → Guest Comments). The dates above are the show date of the comment.</div>';
       }
       // report_text() already opens with its own "Subject: …" line and a
       // blank line — prepending d.subject too put the subject in twice.
@@ -1577,7 +1577,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         {key: 'other', label: 'Mixed / neutral', num: true},
         {key: 'total', label: 'Total', num: true},
       ], d.by_area || [], {sortKey: 'total',
-        note: 'One comment can land in more than one area, so the areas add up to more than the total above.'})
+        note: 'One comment can be in more than one area. Thus, the sum of the areas is more than the total above.'})
         + table('t-guest-venue', 'By venue', [
           {key: 'venue', label: 'Venue', wrap: true},
           {key: 'total', label: 'Comments', num: true},
@@ -1594,7 +1594,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
           {key: 'positive', label: 'Positive', num: true},
           {key: 'negative', label: 'Negative', num: true},
         ], d.by_show || [], {sortKey: 'total',
-          note: 'Only comments the import matched to a show. The rest are counted under “Not matched to a show”.'})
+          note: 'Only comments that the import matched to a show. The other comments are in “Not matched to a show”.'})
         + table('t-guest', 'Every comment', [
           {key: 'date', label: 'Date'},
           {key: 'venue', label: 'Venue'},
@@ -1607,13 +1607,13 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
           {key: 'keywords', label: 'Keywords', wrap: true},
           {key: 'text', label: 'Comment', wrap: true},
         ], rows, {sortKey: 'date',
-          note: 'The guest’s own words as the survey recorded them, with contact details masked. A comment with no show link could not be matched to one (Settings → Guest Comments can assign it by hand).'})
+          note: 'The words of the guest as the survey recorded them, with contact details masked. The app could not match a comment with no show link to a show (Settings → Guest Comments can assign it manually).'})
         + `<div class="form-section rpt-section">
       <div class="form-section-header"><span class="section-icon">◈</span> Weekly e-mail
         <span style="margin-left:auto"></span>
         <button type="button" class="btn btn-xs btn-ghost" onclick="rptGuestCopy()">Copy for e-mail</button></div>
       <div class="form-section-body">
-        <p class="rpt-note" style="margin:0 0 8px" id="rg-copied">Exactly what the button copies: the subject line, a blank line, then the report. It is built from the comments shown above.</p>
+        <p class="rpt-note" style="margin:0 0 8px" id="rg-copied">The button copies this text: the subject line, a blank line, then the report. The app makes it from the comments above.</p>
         <pre class="rpt-email" id="rg-email">${esc(mail)}</pre>
       </div>
     </div>`;
@@ -1626,7 +1626,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       rows.forEach(r => { r.show_runs = spanText(r.show_start, r.show_end); });
       const cols = [
         {key: 'show_name', label: 'Show', fmt: (v, r) => showLink(v, r.show_id),
-         sub: r => r.extends ? `<span class="rpt-ext">Runs past these dates</span>` : ''},
+         sub: r => r.extends ? `<span class="rpt-ext">Has days after these dates</span>` : ''},
         {key: 'show_date', label: 'Date'},
         {key: 'show_runs', label: 'Show runs', wrap: false,
          csv: r => r.show_runs + (r.extends ? ' (outside range)' : '')},
@@ -1679,7 +1679,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         [num(d.unfilled_upcoming), 'Unfilled upcoming'],
         [num(tt.hours, 1), 'Requested hours'],
       ]) + table('t-techs', 'Technicians', tcols, d.techs, {sortKey: 'sched_hours',
-        note: 'Scheduled = labor requests with this tech assigned. Settled = post-show lines whose "Worked by" is this tech. Overhead / project shifts follow the date range only.'})
+        note: 'Scheduled = labor requests with this technician scheduled. Settled = post-show lines where "Worked by" is this technician. Overhead / project shifts follow only the date range.'})
         + table('t-positions', 'Positions', pcols, d.positions, {sortKey: 'requested'});
     },
     async lines() {
@@ -1690,7 +1690,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         {key: 'date', label: 'Date'},
         {key: 'show', label: 'Show', fmt: (v, r) => showLink(v, r.show_id), sub: r => esc(r.company || '')},
         {key: 'position', label: 'Position'},
-        {key: 'tech', label: 'Scheduled tech', fmt: (v, r) => v ? esc(v) : (r.requested_name ? `<span class="sub">asked for ${esc(r.requested_name)}</span>` : '—'),
+        {key: 'tech', label: 'Scheduled tech', fmt: (v, r) => v ? esc(v) : (r.requested_name ? `<span class="sub">requested: ${esc(r.requested_name)}</span>` : '—'),
          csv: r => r.tech || ''},
         {key: 'sched', label: 'Scheduled'},
         {key: 'sched_hours', label: 'Sched. hrs', num: true, fmt: v => num(v, 2)},
@@ -1704,8 +1704,8 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         [num(t.sched_hours, 1), 'Scheduled hours'], [num(t.actual_hours, 1), 'Worked hours (settled)'],
         [num(t.unfilled), 'Unfilled'],
       ]) + table('t-lines', 'Labor lines', cols, d.lines, {sortKey: 'date',
-        note: (d.truncated ? '<strong>Only the first 5,000 lines are shown — narrow the filters.</strong> ' : '')
-          + 'One row per requested shift. Settled shows add the actual times and <em>Worked by</em> (bold when it differs from the scheduled tech), plus lines added at settlement such as added hours. Training shifts never bill.'});
+        note: (d.truncated ? '<strong>The table shows only the first 5,000 lines — make the filters narrower.</strong> ' : '')
+          + 'One row for each labor request. Settled shows add the times that the technicians worked and <em>Worked by</em> (bold when it is different from the scheduled technician). They also add the lines from the settlement, such as added hours. Training shifts are not on the invoice.'});
     },
     async breaks() {
       const min = _brk.min || '5';
@@ -1737,7 +1737,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
           {key: 'actual', label: 'On settlement', sub: r => r.actual_min ? `${r.actual_min} min` : ''},
           {key: 'diff_min', label: 'Diff (min)', num: true, fmt: diff},
         ], d.exceptions, {sortKey: 'date',
-          note: 'Compares each settled shift\'s lunches with what was scheduled at settlement. <em>Not taken</em> = scheduled but blank on the settlement; <em>Shorter/Longer</em> = length changed by the amount above; <em>Added</em> = a lunch with none scheduled; <em>Moved</em> = same length, started 30+ min off. Shifts with no actual times (no-shows) and added-hours lines are skipped.'})
+          note: 'Compares the lunches of each settled shift with the lunches that were scheduled at settlement. <em>Not taken</em> = scheduled but blank on the settlement. <em>Shorter/Longer</em> = the length changed by the quantity above. <em>Added</em> = a lunch with no lunch scheduled. <em>Moved</em> = same length, but the start changed by 30+ min. The report does not include shifts with no worked times (no-shows) and added-hours lines.'})
         + table('t-brtech', 'By technician', gcols('tech'), d.by_tech, {sortKey: 'exceptions'})
         + table('t-brpos', 'By position', gcols('position'), d.by_position, {sortKey: 'exceptions'})
         + table('t-brshow', 'By show', gcols('show'), d.by_show, {sortKey: 'exceptions'});
@@ -1748,7 +1748,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       const sd = v => v == null ? '—' : `<span class="${v > 0.005 ? 'rpt-up' : v < -0.005 ? 'rpt-down' : ''}">${v > 0 ? '+' : ''}${money(v)}</span>`;
       const sp = v => v == null ? '—' : `<span class="${v > 0 ? 'rpt-up' : v < 0 ? 'rpt-down' : ''}">${v > 0 ? '+' : ''}${v}%</span>`;
       return cards([
-        [num(t.shows), 'Settled shows'], [num(t.over), 'Settled over estimate'], [num(t.under), 'Under estimate'],
+        [num(t.shows), 'Settled shows'], [num(t.over), 'Settled more than estimate'], [num(t.under), 'Less than estimate'],
         [money(t.estimate), 'Estimated labor'], [money(t.settled), 'Settled labor'], [sd(t.diff), 'Difference'],
       ]) + table('t-variance', 'Estimate vs settlement', [
         {key: 'show', label: 'Show', fmt: (v, r) => showLink(v, r.show_id), sub: r => esc(r.company || '')},
@@ -1762,7 +1762,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         {key: 'hours_diff', label: 'Hrs diff', num: true, fmt: v => v > 0 ? `<span class="rpt-up">+${num(v, 2)}</span>` : v < 0 ? `<span class="rpt-down">${num(v, 2)}</span>` : '0'},
         {key: 'added_lines', label: 'Added lines', num: true},
       ], d.shows, {sortKey: 'diff',
-        note: 'Settled shows only. Estimate = the Labor Estimate for the show\'s current labor requests; Settled = the Final Invoice labor. A jump usually means longer shifts, added hours, overtime or a higher-rate tech — the show\'s Post-Show tab shows which lines.'});
+        note: 'Only settled shows. Estimate = the Labor Estimate for the labor requests of the show at this time. Settled = the Final Invoice labor. A large difference usually comes from longer shifts, added hours, overtime or a technician with a higher rate. The Post-Show tab of the show shows the lines.'});
     },
     async piano() {
       const d = await get('/api/reports/piano?' + params());
@@ -1778,7 +1778,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         {key: 'month', label: 'Month'}, {key: 'tunings', label: 'Tunings', num: true},
         {key: 'cancelled', label: 'Cancelled', num: true},
         {key: 'cost', label: 'Cost', num: true, fmt: money}, {key: 'avg_cost', label: 'Avg cost', num: true, fmt: money},
-      ], d.months, {note: 'Months follow each tuning\'s date (or the date it was needed by). Avg cost is over tunings with a cost entered.'})
+      ], d.months, {note: 'Months follow the date of each tuning (or the date when it was necessary). Avg cost includes only tunings with a cost.'})
         + table('t-pgroups', 'By Arts Group', [
         {key: 'group', label: 'Arts Group'}, {key: 'tunings', label: 'Tunings', num: true},
         {key: 'completed', label: 'Completed', num: true}, {key: 'cancelled', label: 'Cancelled', num: true},
@@ -1799,12 +1799,12 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       return `<div class="form-section rpt-section" id="ws-box">
         <div class="form-section-header"><span class="section-icon">◈</span> Weekly post-show summary</div>
         <div class="form-section-body">
-          <p class="rpt-note" style="margin-top:0">A one-page summary of the post-show notes and comments for every show in the 7 days ending on the chosen date (test and cancelled shows left out). It is an AI-written draft — check anything important against the show's Post-Show tab. The filters above don't apply.</p>
+          <p class="rpt-note" style="margin-top:0">A one-page summary of the post-show notes and comments for each show in the 7 days that end on the selected date (not including test and canceled shows). The AI writes this draft. Compare all important items with the Post-Show tab of the show. The filters above do not apply.</p>
           <div class="rpt-filter-row" style="align-items:flex-end">
             <div class="field-group"><label class="field-label" for="ws-end">WEEK ENDING</label><input type="date" id="ws-end" class="field-input"></div>
             <div class="rpt-filter-actions">
               <button type="button" class="btn btn-primary btn-sm" id="ws-gen">Generate</button>
-              <button type="button" class="btn btn-ghost btn-sm" id="ws-regen" title="Write it again even if nothing changed">Regenerate</button>
+              <button type="button" class="btn btn-ghost btn-sm" id="ws-regen" title="Write it again, also if nothing changed">Regenerate</button>
             </div>
           </div>
           <div id="ws-progress" class="ws-progress" hidden>
@@ -1875,8 +1875,8 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         {key: 'maintenance', label: 'Maintenance', num: true}, {key: 'logs', label: 'Log entries', num: true},
         ...(d.units.some(u => u.tunings) ? [{key: 'tunings', label: 'Piano tunings', num: true}, {key: 'last_tuned', label: 'Last tuned'}] : []),
       ], d.units, {sortKey: 'bookings', onRow: x => rptOpenItem(t.type_id, x.id),
-        note: 'Click a unit for every show it went out on. Only bookings with that unit picked count toward it; general-pool bookings are counted above.'})
-        + `<p style="margin:10px 0 0"><button type="button" class="btn btn-sm btn-primary" onclick="rptOpenItem(${Number(t.type_id)}, '')">Every show that rented ${esc(t.type)} →</button></p>`,
+        note: 'Click a unit to see all shows that used it. Only bookings with that unit selected count for the unit. The table above counts general-pool bookings.'})
+        + `<p style="margin:10px 0 0"><button type="button" class="btn btn-sm btn-primary" onclick="rptOpenItem(${Number(t.type_id)}, '')">All shows that rented ${esc(t.type)} →</button></p>`,
         ['asset_units', {type_id: t.type_id, type_name: t.type}]);
     } catch (e) { modal(t.type, `<p style="color:#e53e3e">${esc(e.message)}</p>`); }
   }
@@ -1961,12 +1961,12 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     // name saved with it (or say the saved choice is gone).
     const pick = (id, val, what, key) => {
       const el = document.getElementById(id);
-      if (!el) { if (val) lost.push(`${what} (you don't have that filter)`); return; }
+      if (!el) { if (val) lost.push(`${what} (you do not have that filter)`); return; }
       el.value = val || '';
       if (val && el.value !== String(val)) {
         el.value = '';
-        if (!key) lost.push(`${what} “${val}” no longer exists`);
-        else lost.push(labels[key] ? `${what} “${labels[key]}” is retired or deleted` : `${what}: the saved choice is retired or deleted`);
+        if (!key) lost.push(`${what} “${val}” is not available`);
+        else lost.push(labels[key] ? `${what} “${labels[key]}” is retired or deleted` : `${what}: the saved selection is retired or deleted`);
       }
     };
     pick('rf-venue', p.venue, 'Venue');
@@ -2008,8 +2008,8 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       // and SAID — a filter quietly ignored would widen the report.
       _guest.area = _guestOk(GUEST_AREAS, p.area);
       _guest.sentiment = _guestOk(GUEST_SENTIMENTS, p.sentiment);
-      if (p.area && !_guest.area) lost.push(`Technical area “${p.area}” no longer exists`);
-      if (p.sentiment && !_guest.sentiment) lost.push(`Sentiment “${p.sentiment}” no longer exists`);
+      if (p.area && !_guest.area) lost.push(`Technical area “${p.area}” is not available`);
+      if (p.sentiment && !_guest.sentiment) lost.push(`Sentiment “${p.sentiment}” is not available`);
     }
     // Units and sensors are checked after the first load: the server keeps
     // only those that still belong to the report (rptSavedLoaded).
@@ -2041,7 +2041,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       if (c && c.tab === _tab) {
         const more = [
           lostIds(c.units.filter(id => !_item.units.includes(id)), c.labels, 'unit:', 'unit', 'units',
-                  n => _plural(n, 'no longer exists', 'no longer exist')),
+                  n => _plural(n, 'is not available', 'are not available')),
           lostIds(c.monitors.filter(id => !_sound.monitors.includes(id)), c.labels, 'monitor:', 'sensor', 'sensors',
                   n => _plural(n, 'has', 'have') + ' no readings for these filters'),
         ].filter(Boolean);
@@ -2054,13 +2054,13 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     RS.lost = lines.slice();
     const w = document.getElementById('rs-warn');
     w.hidden = !lines.length;
-    w.textContent = lines.length ? 'This saved report could not be applied in full: ' + lines.join('; ') + '. The report below runs without them.' : '';
+    w.textContent = lines.length ? 'The app could not apply all of this saved report: ' + lines.join('; ') + '. The report below does not use these items.' : '';
   }
   function openSaved(r) {
     const res = applyView(r.view);
     if (!res.ok) {
       warn([]); RS.active = null; RS.listCheck = null; paintBar();
-      const text = `“${r.name}”${r.sent_by_name ? ` (from ${r.sent_by_name})` : ''} is a ${ALL_TAB_LABEL[r.view.tab] || r.view.tab} report, which your account can't open. You can delete it under Saved ▾ → Manage…`;
+      const text = `“${r.name}”${r.sent_by_name ? ` (from ${r.sent_by_name})` : ''} is a ${ALL_TAB_LABEL[r.view.tab] || r.view.tab} report. Your account cannot open this type of report. You can delete it in Saved ▾ → Manage…`;
       if (document.getElementById('rs-modal').style.display !== 'none') msg(text, true);
       else { const w = document.getElementById('rs-warn'); w.hidden = false; w.textContent = text; }
       try { const u = new URL(location.href); u.searchParams.delete('saved'); history.replaceState(null, '', u); } catch (e) {}
@@ -2092,9 +2092,9 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     if (text && document.getElementById('rs-modal').style.display === 'none') alert(text);
   }
   window.rptSavedOpen = async function() {
-    if (_tab === 'weekly') { alert('Weekly summaries cannot be saved as reports — open a past one from the list below.'); return; }
+    if (_tab === 'weekly') { alert('You cannot save weekly summaries as reports. Open a previous summary from the list below.'); return; }
     document.getElementById('rs-modal').style.display = 'flex';
-    document.getElementById('rs-what').textContent = 'Saves: ' + describe(currentView()) + '. A named range such as “This year” stays relative; typed dates stay fixed.';
+    document.getElementById('rs-what').textContent = 'Saves: ' + describe(currentView()) + '. A named range such as “This year” moves with the date. Typed dates do not change.';
     msg('');
     drawSaved();
     try { await loadSaved(); drawSaved(); } catch (e) { msg(e.message, true); }
@@ -2108,10 +2108,10 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       onSelect: () => { openSaved(r); },
     }));
     return [
-      {group: 'Saved reports', items, empty: RS.loaded ? 'Nothing saved yet.' : 'Loading…'},
+      {group: 'Saved reports', items, empty: RS.loaded ? 'Nothing saved at this time.' : 'Loading…'},
       {separator: true},
       {label: 'Save current view…', onSelect: () => rptSavedOpen(), disabled: weekly,
-       title: weekly ? 'Weekly summaries cannot be saved as reports' : 'Name this tab and its filters'},
+       title: weekly ? 'You cannot save weekly summaries as reports' : 'Name this tab and its filters'},
       {label: 'Manage…', onSelect: () => rptSavedOpen(), disabled: weekly,
        title: 'Rename, send, delete or add a saved report to a dashboard'},
     ];
@@ -2126,12 +2126,12 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
   async function _rptSavedSave() {
     const nm = document.getElementById('rs-name'), name = nm.value.trim();
     if (!name) { msg('Give the report a name.', true); nm.focus(); return; }
-    if (_tab === 'advance' && !_adv.field) { msg('Pick an advance field first.', true); return; }
-    if (_tab === 'items' && !_item.types.length) { msg('Pick an item first.', true); return; }
+    if (_tab === 'advance' && !_adv.field) { msg('First, select an Advance Sheet field.', true); return; }
+    if (_tab === 'items' && !_item.types.length) { msg('First, select an item.', true); return; }
     // Safety net: never store filters the screen isn't showing.
     if (_loadedKey !== _shownKey()) await rptLoad();
     const same = RS.list.find(x => x.name.toLowerCase() === name.toLowerCase());
-    if (same && !confirm(`You already have a saved report called “${same.name}”. Replace its filters with what is on screen?`)) return;
+    if (same && !confirm(`You have a saved report with the name “${same.name}”. Replace its filters with the filters on the screen?`)) return;
     try {
       const d = same ? await send(`/api/reports/saved/${same.id}`, 'PUT', {view: currentView()})
                      : await send('/api/reports/saved', 'POST', {name, view: currentView()});
@@ -2158,7 +2158,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     const host = document.getElementById('rs-list');
     host.textContent = '';
     if (!RS.loaded) { host.appendChild(mk('div', 'rpt-loading text-dim', 'Loading…')); return; }
-    if (!RS.list.length) { host.appendChild(mk('div', 'rpt-loading text-dim', 'Nothing saved yet. Set the tab and filters you want, name it above and press Save.')); return; }
+    if (!RS.list.length) { host.appendChild(mk('div', 'rpt-loading text-dim', 'Nothing saved at this time. Set the tab and filters, type a name above, and click Save.')); return; }
     RS.list.forEach(r => {
       const item = mk('div', 'rs-item');
       const head = mk('div', 'rs-item-head');
@@ -2177,7 +2177,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         if (n == null || !n.trim() || n.trim() === r.name) return;
         try { await send(`/api/reports/saved/${r.id}`, 'PUT', {name: n.trim()}); await loadSaved(); drawSaved(); } catch (e) { msg(e.message, true); }
       });
-      btn('Send to…', () => togglePanel(r, 'send'), 'Give someone their own copy of this report');
+      btn('Send to…', () => togglePanel(r, 'send'), 'Send a copy of this report to a different person');
       btn('Add to dashboard…', () => togglePanel(r, 'dash'), 'Show this report as a widget on one of your dashboards');
       const del = btn('Delete', async () => {
         if (!confirm(`Delete the saved report “${r.name}”? It is also removed from your dashboards; copies you sent others are kept.`)) return;
@@ -2204,7 +2204,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
   function sendPanel(r) {
     const tab = r.view.tab;
     const box = mk('div', 'rs-panel');
-    box.appendChild(mk('div', 'rpt-note', 'Each person gets their own copy and a notification. Only the tab and filters are sent — they see what their own access allows, and later changes are not sent.'));
+    box.appendChild(mk('div', 'rpt-note', 'Each person gets a copy and a notification. The app sends only the tab and filters. Each person sees only the data that they have access to. The app does not send changes that you make after.'));
     const find = mk('input', 'field-input');
     find.type = 'search'; find.placeholder = 'Search people…'; find.setAttribute('aria-label', 'Search people');
     box.appendChild(find);
@@ -2217,7 +2217,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       if (!people) { list.appendChild(mk('div', 'rpt-loading text-dim', 'Loading…')); return; }
       const q = find.value.trim().toLowerCase();
       const rows = people.filter(p => !q || p.name.toLowerCase().includes(q));
-      if (!rows.length) { list.appendChild(mk('div', 'rpt-loading text-dim', people.length ? 'No one by that name.' : 'No one else can open Reports.')); return; }
+      if (!rows.length) { list.appendChild(mk('div', 'rpt-loading text-dim', people.length ? 'No one by that name.' : 'No other user can open Reports.')); return; }
       rows.forEach(p => {
         // Someone who can't open this tab is listed but can't be picked —
         // a copy would only greet them with "you don't have access".
@@ -2227,7 +2227,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         c.addEventListener('change', () => { c.checked ? picked.add(p.id) : picked.delete(p.id); go.disabled = !picked.size; });
         const sub = off ? `can't open ${TAB_AREA[tab] || ALL_TAB_LABEL[tab] || ''} reports` : (p.access || p.role || '');
         l.append(c, mk('span', null, p.name), mk('span', 'sub', sub));
-        if (off) l.title = `${p.name} can't open the ${ALL_TAB_LABEL[tab] || tab} report.`;
+        if (off) l.title = `${p.name} cannot open the ${ALL_TAB_LABEL[tab] || tab} report.`;
         list.appendChild(l);
       });
     };
@@ -2241,8 +2241,8 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         const d = await send(`/api/reports/saved/${r.id}/send`, 'POST', {user_ids: Array.from(picked)});
         _rsOpenPanel = null; drawSaved();
         msg(`Sent “${r.name}” to ${d.sent} ${d.sent === 1 ? 'person' : 'people'}.`
-          + (d.no_access && d.no_access.length ? ` Not sent to ${d.no_access.join(', ')} — they can't open the ${ALL_TAB_LABEL[tab] || tab} report.` : '')
-          + (d.skipped && d.skipped.length ? ` Not sent to ${d.skipped.join(', ')} — they already hold too many reports sent to them.` : ''));
+          + (d.no_access && d.no_access.length ? ` Not sent to ${d.no_access.join(', ')} — they cannot open the ${ALL_TAB_LABEL[tab] || tab} report.` : '')
+          + (d.skipped && d.skipped.length ? ` Not sent to ${d.skipped.join(', ')} — they have too many reports from other users.` : ''));
       } catch (e) { go.disabled = false; msg(e.message, true); }
     });
     row.appendChild(go);
@@ -2253,7 +2253,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
   }
   function dashPanel(r) {
     const box = mk('div', 'rs-panel');
-    box.appendChild(mk('div', 'rpt-note', 'Adds a widget with this report’s summary and first rows, refreshed each time the dashboard opens. On a public dashboard, signed-in viewers see it with their own access; signed-out visitors never do.'));
+    box.appendChild(mk('div', 'rpt-note', 'Adds a widget with the summary and first rows of this report. The widget updates each time the dashboard opens. On a public dashboard, signed-in users see the widget with their access. Signed-out visitors do not see it.'));
     const row = mk('div', 'rs-panel-row');
     const sel = mk('select', 'field-input');
     RS.dashboards.forEach(d => { const o = mk('option', null, d.name); o.value = d.id; sel.appendChild(o); });
@@ -2270,7 +2270,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         _rsOpenPanel = null;
         await loadSaved(); drawSaved();
         const m = document.getElementById('rs-msg');
-        m.textContent = d.already ? 'That dashboard already shows this report. ' : 'Added to the dashboard. ';
+        m.textContent = d.already ? 'That dashboard shows this report at this time. ' : 'Added to the dashboard. ';
         const a = mk('a', null, 'Open the dashboard →'); a.href = d.url;
         m.appendChild(a); m.hidden = false; m.classList.remove('err');
       } catch (e) { go.disabled = false; msg(e.message, true); }
@@ -2297,7 +2297,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     catch (e) { RS.active = null; RS.markPending = false; paintBar(); }   // fall through to the default view
     if (want && !r) {
       const w = document.getElementById('rs-warn');
-      w.hidden = false; w.textContent = 'That saved report is not in your list — it may have been deleted.';
+      w.hidden = false; w.textContent = 'That saved report is not in your list — possibly it was deleted.';
       try { const u = new URL(location.href); u.searchParams.delete('saved'); history.replaceState(null, '', u); } catch (e) {}
     }
     setTab(_tab);

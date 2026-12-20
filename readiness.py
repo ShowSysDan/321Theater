@@ -46,9 +46,9 @@ from datetime import date
 PENALTY_CODES = (
     # code, default points, label for the settings panel
     ('NO_LABOR_SOON', 5, 'No labor requested inside the labor window'),
-    ('LABOR_EXPECTED_NONE', 8, "Advance says labor 'Yes' but none requested"),
+    ('LABOR_EXPECTED_NONE', 8, "The advance answers 'Yes' to labor, but no labor is requested"),
     ('PARTIAL_DAY', 5, 'Day partly scheduled (per day)'),
-    ('UNTOUCHED_DAY', 5, 'Day left unscheduled while others are done (per day)'),
+    ('UNTOUCHED_DAY', 5, 'Day with no schedule when the other days are done (per day)'),
     ('DARK_PERF_DAY', 2, 'Performance day flagged dark'),
     ('DARK_LOAD_DAY', 2, 'Load-in / load-out day flagged dark'),
     ('UNDATED_PERF', 2, 'Performance with no date'),
@@ -56,8 +56,8 @@ PENALTY_CODES = (
     ('LABOR_ON_DARK', 3, 'Labor on a dark day'),
     ('UNDATED_LINES', 3, 'Labor lines with no date'),
     ('ARCHIVED_TECH', 2, 'Shift assigned to an archived technician'),
-    ('GEAR_CHANGED', 3, 'Gear changed since approval'),
-    ('GEAR_UNAPPROVED', 3, 'Gear never approved (within 6 weeks)'),
+    ('GEAR_CHANGED', 3, 'Assets changed after approval'),
+    ('GEAR_UNAPPROVED', 3, 'Assets not approved (6 weeks or less before the show)'),
 )
 
 WEIGHT_KEYS = ('advance', 'schedule', 'labor', 'crew', 'gear')
@@ -155,7 +155,7 @@ def _key_list(v, limit):
         if p not in out:
             out.append(p)
     if len(out) > limit:
-        raise KnobError(f'At most {limit} field keys.')
+        raise KnobError(f'A maximum of {limit} field keys.')
     return ','.join(out)
 
 
@@ -199,7 +199,7 @@ def clean_knobs(raw, strict=False):
             out[name] = default
     if sum(out['w_' + k] for k in WEIGHT_KEYS) <= 0:
         if strict:
-            raise KnobError('At least one component weight must be above 0.')
+            raise KnobError('Make at least one component weight more than 0.')
         for k in WEIGHT_KEYS:
             out['w_' + k] = DEFAULTS['w_' + k]
     return out
@@ -265,7 +265,7 @@ def score(facts, knobs, today, fields):
     except Exception as e:  # pragma: no cover - defensive
         return {'id': (facts or {}).get('id'), 'score': None, 'band': band_for(None),
                 'error': type(e).__name__, 'components': {}, 'issues': [],
-                'days': [], 'headline': 'Readiness could not be worked out.'}
+                'days': [], 'headline': 'The system cannot calculate the readiness.'}
 
 
 def _pace(final, first, last, today, days_out):
@@ -512,11 +512,11 @@ def _score(f, k, today, fields):
         off_l = sorted(x for x in ldays if x not in set(span))
         if off_l:
             issue('info', 'LABOR_OFF_SPAN',
-                  f'Labor on {", ".join(_label(x) for x in off_l[:4])} — outside the show dates.',
+                  f'Labor on {", ".join(_label(x) for x in off_l[:4])} is outside the show dates.',
                   'staffing', points=0)
         if all_no:
             issue('info', 'LINES_BUT_ADVANCE_NO',
-                  "Labor is requested but the advance answers 'No' to every labor question.",
+                  "Labor is requested, but the advance answers 'No' to all labor questions.",
                   'advance', points=0)
         on_dark = sorted(ldays & dark)
         if on_dark:
@@ -533,13 +533,13 @@ def _score(f, k, today, fields):
         comp('labor', True, 0.0, lines=['No shifts requested yet'])
         names = ', '.join(x.replace('labor_', '').replace('_', ' ') for x in cue_yes)
         issue('error', 'LABOR_EXPECTED_NONE',
-              f"Advance says labor is needed ({names}) but no labor is requested.", 'staffing')
+              f"The advance answers that labor is necessary ({names}), but no labor is requested.", 'staffing')
     elif all_no:
         comp('labor', False, None, 'Advance says no labor')
     elif days_out is not None and days_out <= grace:
         comp('labor', True, 0.0, lines=['No shifts requested yet'])
         issue('error', 'NO_LABOR_SOON',
-              f'No labor requested and the show is {_plural(max(days_out, 0), "day")} out.',
+              f'No labor is requested and the show starts in {_plural(max(days_out, 0), "day")}.',
               'staffing')
     else:
         comp('labor', False, None,
@@ -604,13 +604,13 @@ def _score(f, k, today, fields):
     elif g.get('snapshot'):
         comp('gear', True, GEAR_CHANGED_CREDIT, detail=dict(g),
              lines=[f'{_plural(gl, "line")} · changed since approval'])
-        issue('warn', 'GEAR_CHANGED', 'Gear changed since it was approved — needs re-approval.',
+        issue('warn', 'GEAR_CHANGED', 'The assets changed after approval. They must be approved again.',
               'assets')
     else:
         comp('gear', True, GEAR_UNAPPROVED_CREDIT, detail=dict(g),
              lines=[f'{_plural(gl, "line")} · not approved yet'])
         if days_out is not None and days_out <= GEAR_WINDOW_DAYS:
-            issue('warn', 'GEAR_UNAPPROVED', 'Gear has not been approved yet.', 'assets')
+            issue('warn', 'GEAR_UNAPPROVED', 'The assets are not approved.', 'assets')
 
     # ── 2.7 Total + penalties ───────────────────────────────────────────
     if not E:
@@ -647,9 +647,9 @@ def _score(f, k, today, fields):
     issues.sort(key=lambda i: (_SEV_RANK.get(i['sev'], 3), -i['points']))
     cfg = []
     if unknown_req:
-        cfg.append('Required advance key(s) not on the form: ' + ', '.join(unknown_req))
+        cfg.append('These required advance keys are not on the form: ' + ', '.join(unknown_req))
     if unknown_cues:
-        cfg.append('Labor question key(s) not on the form: ' + ', '.join(unknown_cues))
+        cfg.append('These labor question keys are not on the form: ' + ', '.join(unknown_cues))
     return {
         'id': f.get('id'), 'score': final,
         'band': band_for(final) if final is not None or not E else BAND_NO_WEIGHTS,

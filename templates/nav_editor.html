@@ -12,10 +12,10 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Sidebar Editor</h1>
-    <p class="page-sub">Reorder, group, rename, indent or hide navigation items</p>
+    <p class="page-sub">Change the sequence, groups, names, indents and hidden status of the navigation items</p>
   </div>
   <div style="display:flex;gap:8px;align-items:center">
-    <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-dim)" title="How tightly the sidebar links pack together (applies to everyone)">
+    <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--text-dim)" title="The space between the sidebar links (for all users)">
       Spacing
       <select id="density-select" class="field-input field-input-sm" style="width:auto" onchange="density = this.value">
         <option value="compact">Compact</option>
@@ -32,12 +32,12 @@
 <div class="form-section">
   <div class="form-section-header">
     <span class="section-icon">◈</span> NAVIGATION LAYOUT
-    <span class="ml-auto text-dim" style="font-size:11px">drag rows or use ↑ ↓ to reorder</span>
+    <span class="ml-auto text-dim" style="font-size:11px">to change the sequence, drag the rows or use ↑ ↓</span>
   </div>
   <div class="form-section-body" style="border-bottom:1px solid var(--border)">
     <p class="text-dim" style="font-size:12px;margin:0">
-      Changes apply to everyone's sidebar, below the fixed links. <strong>Each item's role still decides
-      who sees it</strong>; hiding an item never changes permissions.
+      Changes apply to the sidebar of all users, below the standard links at the top. <strong>The role of each item continues to control
+      who can see it.</strong> If you hide an item, the permissions do not change.
     </p>
   </div>
   <div class="form-section-body no-pad">
@@ -86,7 +86,7 @@ function render() {
   wrap.innerHTML = '';
   entries.forEach((e, i) => wrap.appendChild(e.type === 'section' ? sectionRow(e, i) : itemRow(e, i)));
   if (!entries.length) {
-    wrap.innerHTML = '<p class="text-dim" style="padding:16px">Nothing here. Use Reset to Default to restore the standard layout.</p>';
+    wrap.innerHTML = '<p class="text-dim" style="padding:16px">There are no items. To restore the standard layout, use Reset to Default.</p>';
   }
 }
 
@@ -151,12 +151,12 @@ function sectionRow(e, i) {
 
   const tag = document.createElement('span');
   tag.className = 'ne-audience';
-  tag.textContent = 'Section label — shown only when a visible item follows it';
+  tag.textContent = 'Section label. It shows only if an item that users can see comes after it.';
   row.appendChild(tag);
 
   const del = document.createElement('button');
   del.className = 'btn btn-xs btn-danger-ghost'; del.type = 'button'; del.textContent = '✕';
-  del.title = 'Remove this section label (items below it join the previous group)';
+  del.title = 'Remove this section label. The items below it go into the group above.';
   del.onclick = () => { entries.splice(i, 1); render(); };
   row.appendChild(del);
   row.appendChild(moveButtons(i));
@@ -177,7 +177,7 @@ function itemRow(e, i) {
   input.maxLength = 40;
   input.value = e.label;
   input.placeholder = c.label;
-  input.title = 'Custom label — leave blank to use the default';
+  input.title = 'Custom label. To use the default, keep it empty.';
   input.oninput = () => { e.label = input.value; };
   row.appendChild(input);
 
@@ -203,7 +203,7 @@ function itemRow(e, i) {
   hide.className = 'ne-check';
   const hcb = document.createElement('input');
   hcb.type = 'checkbox'; hcb.checked = !!e.hidden; hcb.disabled = !!c.required;
-  hide.title = c.required ? 'This item can never be hidden' : 'Hide from the sidebar (cosmetic only — page permissions are unchanged)';
+  hide.title = c.required ? 'You cannot hide this item' : 'Hide from the sidebar. This changes only the sidebar. The page permissions do not change.';
   hcb.onchange = () => { e.hidden = hcb.checked; };
   hide.appendChild(hcb); hide.appendChild(document.createTextNode('Hide'));
   row.appendChild(hide);
@@ -230,19 +230,19 @@ async function saveLayout() {
       body: JSON.stringify({version: 1, density: density, entries: entries}),
     });
     const d = await r.json();
-    if (!r.ok || !d.success) throw new Error(d.error || 'Save failed');
+    if (!r.ok || !d.success) throw new Error(d.error || 'The save was not successful');
     location.reload();   // sidebar re-renders with the new layout
   } catch (err) {
-    alert('Could not save: ' + err.message);
+    alert('The system could not save: ' + err.message);
     btn.disabled = false; btn.textContent = 'Save';
   }
 }
 
 async function resetLayout() {
-  if (!confirm('Reset the sidebar to the default layout for everyone?')) return;
+  if (!confirm('Reset the sidebar to the default layout for all users?')) return;
   const r = await fetch('{{ url_for('nav_editor_layout_reset') }}', {method: 'POST'});
   const d = await r.json();
-  if (!r.ok || !d.success) { alert('Reset failed'); return; }
+  if (!r.ok || !d.success) { alert('The reset was not successful'); return; }
   location.reload();
 }
 

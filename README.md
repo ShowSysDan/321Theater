@@ -1,31 +1,39 @@
 # 3·2·1→THEATER — Production Management System
 
-3·2·1→THEATER (321Theater) is a web-based production advance and day-of-show management tool built for Dr. Phillips Center for the Performing Arts (dpc). It provides a central place to fill out advance forms, build production schedules, record post-show notes, manage labor requests, track inventory and rentals, send schedule emails, and share documents with crew and clients.
+3·2·1→THEATER (321Theater) is a web-based tool for production advance and day-of-show work. It was made for Dr. Phillips Center for the Performing Arts (dpc). It is one central location where you can:
+- fill in advance forms,
+- make production schedules,
+- record post-show notes,
+- control labor requests,
+- record inventory and rentals,
+- send schedule emails,
+- share documents with crew and clients.
 
 ---
 
 ## Version Numbering
 
-**Current version: `3.98.0`**
+**Current version: `3.98.1`**
 
 This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
 
-| Segment | When to increment |
+| Segment | When to increase it |
 |---------|------------------|
-| **MAJOR** | Breaking schema changes, major architectural overhaul, or changes that require a full DB re-init |
-| **MINOR** | New feature sets added (e.g. asset manager, user system enhancements, messaging system) |
-| **PATCH** | Bug fixes, security patches, small UI tweaks, wording changes |
+| **MAJOR** | Schema changes that break compatibility, a large change to the architecture, or changes that make a full DB re-init necessary |
+| **MINOR** | New sets of functions (for example, the asset manager, user system improvements, the messaging system) |
+| **PATCH** | Bug corrections, security patches, small UI changes, text changes |
 
 ### Rules for AI coding sessions
 
-> **IMPORTANT for future AI sessions:** Before committing any change, determine which version segment to increment and update `APP_VERSION` in `app.py`. The format is `'MAJOR.MINOR.PATCH'` as a string constant near the top of the file. Do not skip this step. The version displays in the sidebar footer of every page.
+> **IMPORTANT for future AI sessions:** before you commit a change, find which version segment to increase. Then update `APP_VERSION` in `app.py`. The format is `'MAJOR.MINOR.PATCH'`, as a string constant near the top of the file. Do not omit this step. The sidebar footer of each page shows the version.
 >
-> - New feature → increment MINOR (reset PATCH to 0)
-> - Bug fix only → increment PATCH
-> - Schema changes requiring migration → evaluate MAJOR vs MINOR based on impact
-> - Always commit the version bump in the same commit as the feature/fix
-
+> - New function → increase MINOR (set PATCH to 0)
+> - Bug correction only → increase PATCH
+> - Schema changes that make a migration necessary →
+ select MAJOR or MINOR from the effect of the change
+> - Always commit the version change in the same commit as the function or the correction
 Version history:
+- `3.98.1` — **The text in the app and in this README obeys ASD-STE100 Simplified Technical English (Issue 9).** This change includes the help panels, hints, tooltips, confirmation dialogs and toasts. It also includes the error and success messages from the server. They use approved words, short sentences and the active voice. Instructions use the imperative. The README sections after the Version history have the same changes. The README headings did not change, but two headings use American spelling: "Form Field Customization" and "Organization Logo". Labels (buttons, tabs, headings, column names) did not change. The earlier entries of this Version history are a record and did not change. New file `STE_STYLE.md` is the house guide: the scope, the rules, the glossary of this app and a table of words to replace. New tool `python3 tools/check_ste.py <files>` reads that table and shows each word that is not approved and each sentence that is too long. These items did not change: PDF paperwork (a change to the text makes a new version of the PDF of each show), e-mail text, AI prompts, and log and audit text. The code did not change: a token comparison of each changed Python and JavaScript file shows changes in text only. Redeploy the **main app**. Redeploy the **VPS gateway** also, because the messages of the sign-in gateway changed.
 - `3.98.0` — **Weekly summary e-mail: pick anyone, or whole groups.** Settings → AI → Weekly summary e-mail listed only people who could open Reports, so most users couldn't be picked. The recipient picker now lists every active account (not locked, approved, e-mail confirmed), grouped under Admins / Staff / Users / Doc Viewers, with a *Find person…* box and *Select all* / *Clear* (they act on the people the find box shows). New **Send to whole groups** ticks: everyone in a ticked group gets the e-mail, including people added to that group later (the group is read when the e-mail is sent); people a ticked group already covers show as ticked *via group*. A line under the list says how many people it goes to and how many are skipped for having no e-mail address. Each address gets one copy even when a person is both picked and in a group. Document viewers can be picked (the Doc Viewers group's tooltip notes they can't open Reports, so the e-mail is all they see); the e-mail still never carries labor or rental dollars, and its note now says the Reports link needs Reports access. The send log says *No recipients selected* when nobody is picked. Saved picks are kept, except accounts that are locked, pending approval or have an unconfirmed e-mail address — those are skipped at send and dropped on the next save. Redeploy: **main app** only.
 - `3.97.1` — **Job Position categories can't be duplicated.** Settings → Job Positions accepted a second category with a name already in use ("Lighting" twice), so the position category pickers listed two identical entries and positions were split between them. Adding or renaming a category now refuses a name another category already has — capitals and spacing ignored, so "lighting" or "Lighting  " count as "Lighting" — with a message naming the existing one; two saves at the same moment can't both get through. Renaming a category to a different capitalisation of its own name still works. Categories already duplicated are left as they are (rename or delete one by hand). Redeploy: **main app** only.
 - `3.97.0` — **UI sweep: leaner pages, shorter text, fewer clicks.** A review of every main area. These changes only reword, merge or move controls within a page; nothing changed about what is saved or who may do what. **Settings:** *Email* — Advance auto-email, Production schedule auto-email and the send hour are one *Scheduled PDF emails* card with the next-send preview inside it, and every card's **Save** now saves only that card (before, three buttons each saved all five cards). *Users* — the list comes first, with a *Find user…* box; adding is behind **+ Add User**. *Spot Sound Levels*, *Prism Sync* and *Projects Access* have their own entries in the Settings menu and in *Find a setting* (and Projects Access now sits inside the menu instead of behind a *← Modules* button); Spot and Guest Comments get a **Turn module on** button while off. Module descriptions are one line each; *My Account* says what it really holds (password + e-mail notifications; theme is the sidebar ☀/☾). *AI* — the AI node panel and the Ollama install command fold away once set up (the summary line still shows the node's state). *Server & Logs* — the syslog text is one line, with *What gets logged* folded. *Job Positions* — positions first, the read-only Venues list folded. The menu fades at the bottom when more items are below. **Show page:** shorter tab labels so all nine fit on one row (Advance · Schedule · Labor · Sign-In · Assets · Post Show · Budget · Comments · Files; full names on hover, links unchanged); the Schedule tools menu (*Schedule ▾*) sits on the day-tabs row; phone schedule rows scroll sideways instead of cutting times off; **Comments** — the thread scrolls with the page and the *Add a comment* box stays on screen (opening the tab or posting goes to the newest comment; editing an older one keeps your place); the admin *History* chip shows only on edited / deleted comments; *Sign-In* — two cards instead of four; *Labor* — **Quick fill times** is a button that opens by itself when you tick rows, each day has **+ Add Line** in its header, the cost card's PDF is a plain *Estimate PDF*; *Post Show* — one Settle Now button while unsettled; Form Fields hints only for people who can edit fields; consistent Files-tab labels. **Assets:** overbooked items are flagged where you look — a ⚠ on the item in the Asset Manager with *N over on <date>* and links straight to each show's line, red chips on the affected lines in **Asset Approvals**, and the Overbooked list links to the exact line and the calendar month; Approvals has Expand all / Collapse all and opens up to five pending shows by itself; *Show retired* sits in the search bar. **Estimates:** one sentence per card, the add bar opens on the kind that has something to add, a *Templates* button on the Estimates list. **Labor pages:** Labor Scheduler and Overhead load as soon as a date changes (no Load button) and keep the range in the address bar (so a reload or a shared link shows the same days); Labor Overview has **Edit in Scheduler →** for the week; the Scheduler's *Save All* became a *Retry unsaved* button that appears only after a save failed (every edit already saves itself); Skill Tracker has a Sort menu and *Find technician…*. **Navigation, Reports, help:** the phone header's search opens quick search in place; the sidebar name opens My Account; *Happening Today* cards open the show's Schedule; on phones the board's search row sits above Happening Today; **Reports** — saved reports open from a **Saved ▾** menu in one click, and the page reopens on the tab you used last; Timeline and Reports help rewritten (two wrong statements fixed); the Inbox guide under every page's help is folded. Also: Settings → AI's chat no longer logs a failed request while AI is off. Redeploy: **main app** only.
@@ -334,7 +342,7 @@ Version history:
    - [Registration Approval](#registration-approval)
    - [Show Archiving](#show-archiving)
    - [Clone a Show](#clone-a-show)
-   - [Form Field Customisation](#form-field-customisation)
+   - [Form Field Customization](#form-field-customization)
    - [Schedule Day Templates](#schedule-day-templates)
    - [PDF Form Templates](#pdf-form-templates)
    - [Notification Bell](#notification-bell)
@@ -344,7 +352,7 @@ Version history:
    - [Venues](#venues)
    - [WiFi Defaults](#wifi-defaults)
    - [Paperwork Time Format](#paperwork-time-format)
-   - [Organisation Logo](#organisation-logo)
+   - [Organization Logo](#organization-logo)
    - [Venue Branding (Logos & Paperwork Colors)](#venue-branding-logos--paperwork-colors)
    - [Upload Size Limit](#upload-size-limit)
    - [Email Settings](#email-settings)
@@ -396,21 +404,34 @@ Version history:
 | Component | Minimum |
 |-----------|---------|
 | Python | 3.9+ (3.11 recommended) |
-| OS | Linux with systemd. `install.sh` assumes a **Debian-family** system (Debian / Ubuntu, `apt-get`) for everything it does as root; elsewhere it still builds the venv and the database, and you install the system packages yourself |
+| OS | Linux with systemd. For all of the root steps, `install.sh` must have a **Debian-family** system (Debian / Ubuntu, `apt-get`). On other systems, it makes the venv and the database, and you install the system packages yourself |
 | RAM | 512 MB |
-| Disk | 1 GB (for database and backups) |
+| Disk | 1 GB (for the database and backups) |
 | Network | LAN access for crew devices |
-| Database | PostgreSQL 13+ (required) + `pg_dump` on the app server for backups (Debian package `postgresql-client-<version>`; keep it no older than the database server, or backups fail) |
-| LibreOffice | Recommended (`libreoffice-core`, `-writer`, `-calc`, `-impress`): turns Word / Excel / PowerPoint / RTF uploads into PDF pages for the advance PDF and document previews. `sudo bash install.sh` installs and updates it. Without it, Office files are listed as "not embedded" instead of converted |
-| Pango | Required by WeasyPrint to lay out every PDF (see below) |
-| `prlimit` (util-linux) | Recommended: caps the CPU time of LibreOffice conversions |
-| git | Optional: only for Settings → **Updates** (in-app updates) |
-| Node.js | 18+ (optional — only for the Prism FM integration, see `prism_bridge/README.md`) |
-| Ollama | Optional: local AI for AI Extract and the weekly post-show summary. `sudo bash install.sh --with-ollama` installs it bound to 127.0.0.1; or use a separate AI node (`ai_node/README.md`) |
+| Database | PostgreSQL 13+ (necessary), and `pg_dump` on the app server for backups (Debian package `postgresql-client-<version>`). The `pg_dump` version must be the same as or newer than the database server. If not, backups are not successful |
+| LibreOffice | Recommended (`libreoffice-core`, `-writer`, `-calc`, `-impress`). It changes Word / Excel / PowerPoint / RTF uploads into PDF pages for the advance PDF and document previews. `sudo bash install.sh` installs and updates it. Without LibreOffice, the app lists Office files as "not embedded" and does not change them |
+| Pango | Necessary for WeasyPrint, to make the layout of all PDFs (refer to the text below) |
+| `prlimit` (util-linux) | Recommended. It sets a limit on the CPU time of LibreOffice conversions |
+| git | Optional. Only for Settings → **Updates** (in-app updates) |
+| Node.js | 18+ (optional — only for the Prism FM integration, refer to `prism_bridge/README.md`) |
+| Ollama | Optional. Local AI for AI Extract and the weekly post-show summary. `sudo bash install.sh --with-ollama` installs it on 127.0.0.1. Or use a different AI node (`ai_node/README.md`) |
 
-Python packages installed automatically into the venv (from `requirements.txt`): Flask + Werkzeug (web framework), gunicorn (the web server the service runs), WeasyPrint (PDF generation), APScheduler (background jobs: backups, e-mails), flask-limiter (sign-in rate limiting), qrcode[pil] + Pillow (QR codes, photos, logos), psycopg2-binary (PostgreSQL driver), pdfplumber + PyMuPDF + pdfrw (reading and merging PDFs), python-docx + openpyxl + xlrd + striprtf (Word / Excel / RTF import and AI Extract), extract-msg (Outlook `.msg` e-mail files), dnspython (Direct Send MX lookups), boto3 (S3 / SeaweedFS file storage).
+The installer installs these Python packages into the venv automatically (from `requirements.txt`):
+- Flask + Werkzeug (web framework),
+- gunicorn (the web server of the service),
+- WeasyPrint (makes PDFs),
+- APScheduler (background jobs: backups, e-mails),
+- flask-limiter (limits the rate of sign-in tries),
+- qrcode[pil] + Pillow (QR codes, photos, logos),
+- psycopg2-binary (PostgreSQL driver),
+- pdfplumber + PyMuPDF + pdfrw (read and merge PDFs),
+- python-docx + openpyxl + xlrd + striprtf (Word / Excel / RTF import and AI Extract),
+- extract-msg (Outlook `.msg` e-mail files),
+- dnspython (MX lookups for Direct Send),
+- boto3 (S3 / SeaweedFS file storage).
 
-Settings → **About** shows, per server, every package in `requirements.txt` checked against the venv (**Missing** / **Too old**) and each system program above with its Debian package version and any pending update. When a required Python package is missing or too old, or a required program such as `pg_dump` is missing, admins see a red banner on every page saying to run `sudo bash install.sh`.
+Settings → **About** shows, for each server, all packages in `requirements.txt`, with a check against the venv (**Missing** / **Too old**). It also shows each system program above, with its Debian package version and updates that are not installed. Sometimes a necessary Python package is not installed, or its version is earlier than necessary. Or, a necessary program, such as `pg_dump`, is not installed.
+ In these conditions, admins see a red banner on each page. The banner tells them to use `sudo bash install.sh`.
 
 ### WeasyPrint system dependencies (Ubuntu/Debian)
 
@@ -441,29 +462,39 @@ sudo ./install.sh --with-ollama
 ./install.sh
 ```
 
-The installer is safe to re-run (it is also the update script). Every run:
+You can use the installer again safely (it is also the update script). Each time, it does these steps:
 
-- checks for Python 3.9+, creates the Python venv (`venv/`) if it is missing, upgrades pip and installs `requirements.txt`;
-- creates the backup directories (`backups/hourly`, `backups/daily`, owner-only);
-- initialises / migrates the PostgreSQL database configured in `.env` (`python3 init_db.py`: idempotent, seeds defaults only on a fresh install), and stops with an error if `PG_*` is not configured;
-- warns if a legacy `db_config.ini` is still present (see [Porting from db_config.ini](#porting-from-db_configini)).
+- It makes sure that Python 3.9+ is installed. It makes the Python venv (`venv/`) if it is not there, upgrades pip and installs `requirements.txt`.
+- It makes the backup directories (`backups/hourly`, `backups/daily`, owner-only).
+- It initializes or migrates the PostgreSQL database that `.env` sets (`python3 init_db.py`). This step is idempotent. It adds the default data only on a new installation. If `PG_*` is not set, the script stops with an error.
+- It shows a warning if there is a legacy `db_config.ini` (refer to [Porting from db_config.ini](#porting-from-db_configini)).
 
-**Run as root (`sudo`)** it also:
+**As root (`sudo`)**, the script also does these steps:
 
-- writes the systemd unit `321theater` (runs as the user who invoked `sudo`, loads `.env` via `EnvironmentFile=`, starts through `start.sh` so the port is read from the database on every restart), a sudoers entry that lets that user run `systemctl restart 321theater` (meant for the restart after a port change in Settings), enables and (re)starts the service;
-- generates a `SECRET_KEY` in `.env` if it has none, and sets `.env` to `chmod 600`, owned by the service user;
-- runs `app_config.py --add-missing`: appends every setting documented in `.env.example` that your `.env` doesn't mention yet, **all commented out**, after a `.env.bak-<time>` backup. Nothing already in `.env` is changed (see [Server Config (.env)](#server-config-env));
-- appends commented-out stubs for the gateway keys (`GATEWAY_SHARED_SECRET`, `GATEWAY_PEER_IPS`, `TRUSTED_PROXY_IPS`) and `TEST_MODE` if `.env` doesn't mention them.
+- It writes the systemd unit `321theater`, and enables and starts (or restarts) the service.
+  - The service operates as the user who used `sudo`.
+  - It loads `.env` through `EnvironmentFile=`.
+  - It starts through `start.sh`. Thus, it reads the port from the database at each restart.
+- It writes a sudoers entry that lets that user do `systemctl restart 321theater` (for the restart after a port change in Settings).
+- It makes a `SECRET_KEY` in `.env` if there is none. It sets `.env` to `chmod 600`, with the service user as owner.
+- It uses `app_config.py --add-missing`. This step first makes a `.env.bak-<time>` backup. Then it adds each setting from `.env.example` that your `.env` does not have, **all as comments**. It does not change the lines that are in `.env` (refer to [Server Config (.env)](#server-config-env)).
+- It adds lines with comments for the gateway keys (`GATEWAY_SHARED_SECRET`, `GATEWAY_PEER_IPS`, `TRUSTED_PROXY_IPS`) and `TEST_MODE`, if `.env` does not have them.
 
-**System-wide changes (root; LibreOffice and the automatic updates need a Debian-family system with `apt-get`)** — these affect the whole server, not just the app:
+**Changes to all of the server (root).** These changes have an effect on all of the server, not only on the app. LibreOffice and the automatic updates must have a Debian-family system with `apt-get`.
 
-- **LibreOffice:** installs `libreoffice-core`, `-writer`, `-calc` and `-impress` (no recommends) when `libreoffice-writer` is not installed, then brings the installed LibreOffice packages up to date (`apt-get update` + `apt-get install --only-upgrade`), because it converts files users upload.
-- **Automatic security updates:** installs `unattended-upgrades` and enables the `apt-daily` / `apt-daily-upgrade` timers. It writes `/etc/apt/apt.conf.d/20auto-upgrades` (daily package lists + unattended upgrade) **only when that file did not exist before the script ran**, so an admin's own configuration is kept. This switches on Debian's default policy: daily security updates for every package on the server, run by the system, not the app. Settings → **About** shows whether it is on and when it last ran.
-- **`--with-ollama` (optional; needs root and systemd):** downloads and runs Ollama's official installer (unless Ollama is already installed), adds ONE systemd drop-in of its own (`/etc/systemd/system/ollama.service.d/50-321theater-localhost.conf`, `OLLAMA_HOST=127.0.0.1:11434`), starts Ollama, and warns if Ollama's effective address or the socket it listens on is anything other than loopback (Ollama has no password). It never edits your own drop-ins. Then pull the model from Settings → **AI** (**Pull model**) or with `ollama pull <model>`.
+- **LibreOffice:** if `libreoffice-writer` is not installed, the script installs `libreoffice-core`, `-writer`, `-calc` and `-impress` (no recommends). Then it updates the installed LibreOffice packages (`apt-get update` + `apt-get install --only-upgrade`). This is important because LibreOffice changes files that users upload.
+- **Automatic security updates:** the script installs `unattended-upgrades` and enables the `apt-daily` / `apt-daily-upgrade` timers. It writes `/etc/apt/apt.conf.d/20auto-upgrades` (daily package lists + unattended upgrade) **only if that file was not there before the script started**. Thus, the script keeps the configuration of an admin. This turns on the default policy of Debian: daily security updates for all packages on the server. The system does these updates, not the app. Settings → **About** shows if this function is on and when it last operated.
+- **`--with-ollama` (optional; you must use root and systemd):**
+  - The script downloads and starts the official installer of Ollama (if Ollama is not installed).
+  - It adds ONE systemd drop-in file (`/etc/systemd/system/ollama.service.d/50-321theater-localhost.conf`, `OLLAMA_HOST=127.0.0.1:11434`) and starts Ollama.
+  - It shows a warning if the effective address of Ollama, or the socket where Ollama listens, is not loopback (Ollama has no password).
+  - It does not edit your drop-in files.
 
-Without root, the script builds the venv and the database only; it prints how to start the app by hand and skips the service, the `.env` updates and every system-wide step (it warns that automatic security updates were not checked). The WeasyPrint system libraries and the PostgreSQL client (`pg_dump`) are never installed by the script (see [System Requirements](#system-requirements)). PostgreSQL setup: see [Database Configuration](#database-configuration).
+  Then get the model from Settings → **AI** (**Pull model**) or with `ollama pull <model>`.
 
-After installation the app is available at `http://<server-ip>:<port>` (default port **5400**).
+Without root, the script makes only the venv and the database. It tells you how to start the app manually. It does not do the service, the `.env` updates or the steps for all of the server. It shows a warning that it did not examine the automatic security updates. The script does not install the WeasyPrint system libraries or the PostgreSQL client (`pg_dump`) at any time (refer to [System Requirements](#system-requirements)). For the PostgreSQL setup, refer to [Database Configuration](#database-configuration).
+
+After the installation, the app is available at `http://<server-ip>:<port>` (default port **5400**).
 
 **Useful service commands:**
 ```bash
@@ -474,54 +505,60 @@ sudo systemctl restart 321theater
 
 ### Updating
 
-Schema migrations apply automatically on startup — no data is lost, and there is no separate migrate step. Most releases need only a pull and a restart:
+Schema migrations apply automatically at startup. No data goes away, and there is no different migrate step. For most releases, a pull and a restart are sufficient:
 
 ```bash
 cd /opt/321theater          # the app directory
 git pull && sudo systemctl restart 321theater
 ```
 
-Re-run the installer instead (`sudo bash install.sh`, which also restarts the service) when:
+Use the installer again (`sudo bash install.sh`, which also restarts the service) in these conditions:
 
-- the release notes say so — a new Python package in `requirements.txt` or a new system package (for example `extract-msg` in 3.49.0, LibreOffice updates in 3.50.0);
-- admins see the red **"This server is missing something 321Theater needs … Run `sudo bash install.sh` on this server"** banner after a restart. Each worker checks its Python packages and required programs at start (syslog `STARTUP_DEPS`, plus a `STARTUP_DEPS_MISSING` warning naming what is missing), and Settings → **About** lists what is missing or too old.
+- The release notes tell you to do it. For example, there is a new Python package in `requirements.txt` or a new system package (`extract-msg` in 3.49.0, LibreOffice updates in 3.50.0).
+- After a restart, admins see the red banner **"This server is missing something 321Theater needs … Run `sudo bash install.sh` on this server"**. Each worker examines its Python packages and necessary programs when it starts. It writes syslog `STARTUP_DEPS`, and a `STARTUP_DEPS_MISSING` warning with the names of the items that are not installed. Settings → **About** lists the items that are not installed or that have a version earlier than necessary.
 
-**New `.env` settings.** A plain `git pull` + restart never touches `.env`, so settings added by a newer release (for example `CLUSTER_SELF_URL`, `OLLAMA_MODEL`, `AI_NODE_*`) don't appear in it. `sudo bash install.sh` adds them for you; or run the same step on its own, as the service user (or with sudo), from the app directory:
+**New `.env` settings.** A `git pull` and restart do not change `.env`. Thus, `.env` does not get the settings from a newer release (for example, `CLUSTER_SELF_URL`, `OLLAMA_MODEL`, `AI_NODE_*`). `sudo bash install.sh` adds them for you. Or, do only that step, as the service user (or with sudo), from the app directory:
 
 ```bash
 sudo -u <service user> venv/bin/python app_config.py --add-missing --dry-run   # preview, writes nothing
 sudo -u <service user> venv/bin/python app_config.py --add-missing             # append them
 ```
 
-It appends every key documented in `.env.example` that `.env` doesn't mention yet (set or commented out), each with its explanation and **commented out**, so how the server runs doesn't change until you uncomment and restart. The file is backed up first (`.env.bak-<YYYYmmdd-HHMMSS>`, chmod 600) and then only appended to: owner, permissions and every existing line stay as they were. A key you commented out on purpose is never re-added, and running it twice adds nothing.
+The command adds each key from `.env.example` that `.env` does not have (as a setting or as a comment). Each key has its explanation and is **a comment**. Thus, the server operates the same until you remove the comment character and restart. First, the command makes a backup of the file (`.env.bak-<YYYYmmdd-HHMMSS>`, chmod 600). Then it only adds lines to the end. The owner, the permissions and all lines that are in the file do not change. If you made a key into a comment intentionally, the command does not add it again. If you use the command two times, the second time adds nothing.
 
-Several servers, the VPS gateway or an AI node: see [Deployment Targets](#deployment-targets) for which machines a change needs.
+For more than one server, the VPS gateway or an AI node, refer to [Deployment Targets](#deployment-targets). It tells which machines a change has an effect on.
+
 
 ## Deployment Targets
 
-321Theater ships to up to **three kinds of machine**, and a change often only affects one of them. Each release's Version history entry ends with which ones need redeploying.
+You can install 321Theater on a maximum of **three types of machine**. Frequently, a change has an effect on only one of them. Each Version history entry tells at the end which machines you must redeploy.
 
-| Target | What belongs to it | Redeploy |
+| Target | What is part of it | Redeploy |
 |---|---|---|
-| **Main app** — every internal app server (e.g. `10.201.2.101`) | `app.py` and the other Python modules at the top level (`init_db.py`, `db_adapter.py`, `app_config.py`, `ai_module.py`, `prism_*`, …), `templates/`, `static/`, `start.sh`, `install.sh`, and that server's `.env` | `cd <app dir> && git pull && sudo systemctl restart 321theater` (or `sudo bash install.sh`, see [Updating](#updating)). Repeat on every server. Schema migrations apply on startup; no manual `init_db --migrate` |
-| **VPS gateway** — the public box | Everything under `gateway/` (`gateway_app.py`, its templates / static, `Caddyfile.example`, `321gateway.service`, `install.sh`, `gateway.env.example`) and the VPS's `/etc/321gateway/gateway.env` | `cd /opt/321gateway-src && git pull && sudo bash gateway/install.sh` — add `--rewrite-caddy` only when the `GATE_APP_INTERNAL_URLS` server list changed. Setup: `gateway/README.md` |
-| **AI node** — the GPU box (3.61.0, optional) | Everything under `ai_node/` and the node's `/etc/321ai-node/node.env` | `cd /opt/321ai-node-src && sudo git pull && sudo bash ai_node/install.sh` (never overwrites `node.env` or the certificate, only appends settings it doesn't mention yet, commented out; prints the secret only when it creates it, or with `--show-secret`). `NODE_ALLOW_IPS` must be set in `node.env` or the node won't start. Setup: `ai_node/README.md` |
+| **Main app** — each internal app server (for example, `10.201.2.101`) | `app.py` and the other Python modules at the top level (`init_db.py`, `db_adapter.py`, `app_config.py`, `ai_module.py`, `prism_*`, …), `templates/`, `static/`, `start.sh`, `install.sh`, and the `.env` of that server | `cd <app dir> && git pull && sudo systemctl restart 321theater` (or `sudo bash install.sh`, refer to [Updating](#updating)). Do this on each server. Schema migrations apply at startup. You do not do a manual `init_db --migrate` |
+| **VPS gateway** — the public box | All files in `gateway/` (`gateway_app.py`, its templates / static, `Caddyfile.example`, `321gateway.service`, `install.sh`, `gateway.env.example`) and the `/etc/321gateway/gateway.env` of the VPS | `cd /opt/321gateway-src && git pull && sudo bash gateway/install.sh`. Add `--rewrite-caddy` only when the `GATE_APP_INTERNAL_URLS` server list changed. Setup: `gateway/README.md` |
+| **AI node** — the GPU box (3.61.0, optional) | All files in `ai_node/` and the `/etc/321ai-node/node.env` of the node | `cd /opt/321ai-node-src && sudo git pull && sudo bash ai_node/install.sh`. The script does not replace `node.env` or the certificate. It only adds the settings that the file does not have, as comments. It shows the secret only when it makes the secret, or with `--show-secret`. You must set `NODE_ALLOW_IPS` in `node.env`. If not, the node does not start. Setup: `ai_node/README.md` |
 
-A docs-only change needs no redeploy.
+For a change to documents only, a redeploy is not necessary.
 
-**Values that must match across machines:**
+**Values that must be the same on the different machines:**
 
-- `GATEWAY_SHARED_SECRET` in every app server's `.env` **==** `GATE_SHARED_SECRET` in the VPS's `gateway.env`. `GATEWAY_COOKIE_NAME` (app, default `__Host-321gate`) must equal the gateway's `GATE_COOKIE_NAME` (same default).
-- The AI node's secret and certificate fingerprint as saved in Settings → AI → AI node (or, on a server that overrides them, `AI_NODE_SECRET` / `AI_NODE_CERT_SHA256` in its `.env`) **==** the node's `NODE_SECRET` and its certificate's fingerprint (`ai_node/install.sh` prints them). To rotate the secret, change it on the node (restart `321ai-node`) and in Settings → AI (plus any `.env` override, restarting that server); a new certificate needs the new fingerprint in the same places.
-- Every app server's IP in the node's `NODE_ALLOW_IPS`.
+- `GATEWAY_SHARED_SECRET` in the `.env` of each app server **==** `GATE_SHARED_SECRET` in the `gateway.env` of the VPS. `GATEWAY_COOKIE_NAME` (app, default `__Host-321gate`) must be equal to `GATE_COOKIE_NAME` of the gateway (same default).
+- The secret and certificate fingerprint of the AI node in Settings → AI → AI node **==** the `NODE_SECRET` of the node and its certificate fingerprint. `ai_node/install.sh` shows them. A server can override the Settings values with `AI_NODE_SECRET` / `AI_NODE_CERT_SHA256` in its `.env`.
+  - To change the secret, change it on the node (restart `321ai-node`) and in Settings → AI. Also change each `.env` override, and restart that server.
+  - A new certificate must have the new fingerprint in the same locations.
+- The IP of each app server in the `NODE_ALLOW_IPS` of the node.
 
-**Ship together:** a change that spans the app's internal gateway OTP API *and* the gateway client must go to every app server and the VPS together. A change to the AI node's request signing or routes must go to the node and every app server together (3.61.1 is one: the node gained `/api/ps` and `/api/load`, and app servers publish new AI heartbeat fields that every server reads, so update the node and **all** app servers in one go).
+**Ship together:** some changes must go to more than one type of machine at the same time.
+- A change to the internal gateway OTP API of the app *and* to the gateway client must go to all app servers and the VPS.
+
+- A change to the request signing or routes of the AI node must go to the node and all app servers together. Version 3.61.1 is an example. The node got `/api/ps` and `/api/load`, and app servers publish new AI heartbeat fields that all servers read. Thus, you must update the node and **all** app servers at the same time.
 
 ## First Login
 
 Default credentials: **admin / admin123**
 
-**Change the admin password immediately** via Settings → My Account → Change Password.
+**Change the admin password immediately** in Settings → My Account → Change Password.
 
 ---
 
@@ -529,461 +566,617 @@ Default credentials: **admin / admin123**
 
 ### Home (Day Timeline)
 
-`/` — everything happening on one day, at a glance (3.35.0; the list of shows moved to the [Shows Board](#shows-board) at `/shows`). Each show or event with anything on the day gets a column ("lane") — a day inside its load-in → load-out span or a performance, production-schedule rows, or crew — and the lanes sit side by side on one time axis, so overlaps are easy to see.
+`/` — all of the activities of one day, on one page (3.35.0). The list of shows moved to the [Shows Board](#shows-board) at `/shows`. Each show or event with an activity on the day gets a column ("lane"). An activity is a day in its load-in → load-out span, a performance, production-schedule rows, or crew. The lanes are adjacent to each other on one time axis. Thus, you can easily see overlaps.
 
-- **Time axis** — runs top to bottom from 06:00 (earlier when something starts earlier) to midnight, and further when the day runs late (up to 06:00 the next morning). The axis and the lane headers stay in place while you scroll down or sideways.
-- **Lane header** — the show name (click it to open the show), venue, *Day n/m* of the show's schedule, badges (EVENT, TEST, DARK when the day is marked dark on the Schedule tab, the Prism status), the day's PM with call / email buttons (the covering PM when one is set for that day, tagged COVER), and the performance or event times. Schedule rows and crew lines without a usable time (TBD…) are listed under *N without a time*.
-- **Schedule** blocks are the day's production-schedule rows; **Crew** bars are its labor lines (position · technician, in → out, lunches hatched). Items that overlap sit side by side. Dashed means not confirmed: a schedule row with no end time, or a crew line that isn't scheduled or filled yet. Click a schedule block to open that row on the show's Production Schedule; a crew bar opens the show's Labor Requests.
-- **Overhead & Project Crew** — the day's overhead and project lines get a lane of their own (hidden while a venue filter is on); its blocks open the Overhead & Project Crew page.
-- Anything still running after midnight from the day before shows at the top, marked *from the previous day*; times on another day carry their date (`11/2 01:30`).
-- **NOW** — a red line at your device's current time while you look at today (it moves every 30 s); finished items fade. The page refreshes itself every minute while it's open (it pauses in a background tab), and a page left on today rolls over to the next day at 06:00.
-- **‹ Today ›** and the date picker change the day. The address keeps `?date=YYYY-MM-DD`, so a day can be bookmarked or shared.
-- **Venue** chips (shown when two or more venues have something that day) work like the Shows Board's venue pills. **Test shows** is off by default and shows how many are hidden. **− / +** zoom changes the height per hour. All three are remembered in this browser.
-- Hover or Tab to a block for its full details. A day with nothing on it says so, with a link to the Shows Board. On phones the Home header scrolls away so the timeline gets the whole screen.
+- **Time axis** — goes from top to bottom, from 06:00 to midnight. It starts before 06:00 if an item starts before that time. It continues after midnight when the day continues late (to a maximum of 06:00 the next morning). The axis and the lane headers stay in position while you scroll down or to the side.
+- **Lane header** — the lane header shows:
+  - the show name (click it to open the show),
+  - the venue,
+  - *Day n/m* of the schedule of the show,
+  - badges (EVENT, TEST, DARK when the day has the dark setting on the Schedule tab, the Prism status),
+  - the PM of the day (the covering PM when there is one for that day, with the tag COVER),
+  - the performance or event times.
+
+  The lane lists schedule rows and crew lines that do not have a usable time (TBD…) below *N without a time*.
+- **Schedule** blocks are the production-schedule rows of the day. **Crew** bars are its labor lines (position · technician, in → out, with hatched lunches). Items at the same time are adjacent to each other. A dashed line shows an item that is not confirmed. This is a schedule row with no end time, or a crew line that is not scheduled or filled. Click a schedule block to open that row on the Production Schedule of the show. A crew bar opens the Labor Requests of the show.
+- **Overhead & Project Crew** — the overhead and project lines of the day get a different lane (hidden while a venue filter is on). Its blocks open the Overhead & Project Crew page.
+- Items from the day before that continue after midnight show at the top, with the tag *from the previous day*. Times on a different day show their date (`11/2 01:30`).
+- **NOW** — a red line at the time of your device while you look at today (it moves each 30 s). Completed items become pale. The page loads its data again each minute while it is open (it stops in a background tab). If the page shows today, it changes to the next day at 06:00.
+- **‹ Today ›** and the date picker change the day. The address keeps `?date=YYYY-MM-DD`. Thus, you can bookmark or share a day.
+- **Venue** chips (they show when two or more venues have activities on that day) operate the same as the venue pills of the Shows Board. **Test shows** is off by default, and shows how many test shows are hidden. **− / +** zoom changes the height of each hour. The browser keeps these three settings.
+- Put the pointer on a block, or go to it with Tab, to see all its details. A day with no activities shows a message and a link to the Shows Board. On phones, the Home header scrolls out of view. Thus, the timeline gets all of the screen.
 
 ### Shows Board
 
-`/shows` — the show board, which was the home page until 3.35.0 (the old `/dashboard` address still lands here). Every active show is a card in its venue's column (shows with no venue go under *Unassigned*); click a card to open the show.
+`/shows` — the show board. This was the home page until 3.35.0 (the previous `/dashboard` address also opens this page). Each active show is a card in the column of its venue (shows with no venue are in *Unassigned*). Click a card to open the show.
 
-- **Header** — today's date and how many shows are on the boards today, the **Active** / **Archived** tabs with their counts, and **New Show** (read-only accounts can't create shows).
-- **Happening Today** — the shows with something on today: any day from load-in to load-out, or a performance. Each card is tagged *Show Day*, *Performance*, *Load-In*, *In Production* (a day in between) or *Load-Out* (plus EVENT / TEST / the Prism status) and lists the venue, today's PM (the covering PM when one is set for today, tagged *cover*), the performance times (▷) and today's crew call times (◷).
-- **Search box** — filters the cards by show name or venue as you type. When nothing matches, **Search the archive →** runs the same words on archived shows and **Search everything →** opens [Search](#search--tags).
-- **Date range** — keeps only cards whose show date falls inside it.
-- **Venue filter** — every venue shows by default (the **All venues** pill is lit). Click a venue pill to show **only** that venue; click more pills to add venues, click a lit pill to drop it, or click **All venues** to go back to everything. It combines with the search box and date range.
-- **Layout** — *Columns (scroll)* (venues side by side, with a second scrollbar above the columns) or *Stacked (top→bottom)*, and *Normal* or *Slim* cards; saved to your account. The mobile site always stacks.
-- **Cards** — the show name and its date(s) and time(s) (every performance of a multi-performance show), with a coloured left edge: orange = show, teal = event, slate = past; a dashed edge marks a test show. Badges: **EVENT**, **TEST** (excluded from reports), the Prism Hold/Confirmed tag, and **PAST**.
+- **Header** — the date of today and how many shows are on the boards today, the **Active** / **Archived** tabs with their counts, and **New Show** (read-only accounts cannot make shows).
+- **Happening Today** — the shows with an activity today: a day from load-in to load-out, or a performance. Each card has a tag:
+  - *Show Day*, *Performance*, *Load-In*, *In Production* (a day between load-in and load-out) or *Load-Out*,
+  - and also EVENT / TEST / the Prism status.
 
-**PAST badge:** a show whose last date — its last performance or load-out, whichever is later — has gone by stays on the board marked **PAST**; hover the badge for the day it will move to the archive. See [Show Archiving](#show-archiving).
+  Each card lists the venue, the PM of today (the covering PM when there is one for today, with the tag *cover*), the performance times (▷) and the crew call times of today (◷).
+- **Search box** — filters the cards by show name or venue while you type. If no card agrees with the words, **Search the archive →** finds the same words in archived shows. **Search everything →** opens [Search](#search--tags).
+- **Date range** — shows only the cards with a show date in the range.
+- **Venue filter** — at first, the board shows all venues (the **All venues** pill is on).
+  - Click a venue pill to show **only** that venue.
+  - Click more pills to add venues.
+  - Click a pill that is on to remove its venue.
+  - Click **All venues** to show all venues again.
 
-**New Show** (`/shows/new`) asks only for the show name; **Create Show →** opens the new show's Advance Sheet, where everything else is filled in. Schedulers can also quick-create a show from the [Labor Scheduler](#labor-scheduler).
+  The venue filter operates together with the search box and the date range.
+- **Layout** — *Columns (scroll)* (venues adjacent to each other, with a second scrollbar above the columns) or *Stacked (top→bottom)*, and *Normal* or *Slim* cards. The app saves this setting to your account. The mobile site always uses the stacked layout.
+- **Cards** — the show name and its dates and times (all performances of a show with more than one performance). The card has a colored left edge: orange = show, teal = event, slate = a show with a last date before today. A dashed edge shows a test show. Badges: **EVENT**, **TEST** (reports do not include it), the Prism Hold/Confirmed tag, and **PAST**.
 
-**My Shows** (`/my-shows`, in the sidebar) is the same board narrowed to the *active* shows where you are the **Production Manager** on the Advance Sheet or the covering **Day PM** on any labor day. It matches on the contact linked to your user account (see [Contacts ↔ Users](#contacts--users)), or your display name when no contact is linked; if a show you run is missing, check the PM name on its Advance Sheet. Happening Today lists only your shows, and there is no Archived tab or New Show button.
+**PAST badge:** the last date of a show is its last performance or load-out (the later of the two). After that date, the show stays on the board with the badge **PAST**. Put the pointer on the badge to see the day when the show goes to the archive. Refer to [Show Archiving](#show-archiving).
 
-**Archived shows** (`/shows/archived`, the board's **Archived** tab) lists every archived show, newest first, with its own search (show name, venue, Arts Group), date range and venue pills. **View** opens the show (marked ARCHIVED); **Restore** (staff and admins) puts it back on the board and restarts its archive clock; admins can also **Delete** a show permanently, with everything on it (it asks first).
+**New Show** (`/shows/new`) shows only a field for the show name. **Create Show →** opens the Advance Sheet of the new show, where you fill in all other data. Schedulers can also make a show quickly from the [Labor Scheduler](#labor-scheduler).
 
-**My Work:** people who have [Projects](#projects) access see the sidebar item as **My Work** instead of *My Shows*. It is the same board with two lists added under it: **My projects** (the projects you are on, not archived, with **All projects →**) and **My tasks** (open tasks assigned to you, overdue first; click one to open it in its project). For everyone else the page is unchanged.
+**My Shows** (`/my-shows`, in the sidebar) is the same board, but with only some *active* shows. These are the shows where you are the **Production Manager** on the Advance Sheet, or the covering **Day PM** on a labor day.
+- The page finds your name through the contact that is connected to your user account (refer to [Contacts ↔ Users](#contacts--users)). If no contact is connected, it uses your display name.
+- If a show that you are the PM of is not on the page, examine the PM name on its Advance Sheet.
+- Happening Today lists only your shows. There is no Archived tab and no New Show button.
+
+**Archived shows** (`/shows/archived`, the **Archived** tab of the board) lists all archived shows, the newest first. It has a search box (show name, venue, Arts Group), a date range and venue pills.
+- **View** opens the show (with the tag ARCHIVED).
+- **Restore** (staff and admins) puts the show back on the board, and starts its archive time again.
+- Admins can also **Delete** a show for all time, with all of its data (the app shows a confirmation message first).
+
+**My Work:** users with [Projects](#projects) access see the sidebar item as **My Work**, not *My Shows*. It is the same board with two more lists below it:
+- **My projects**: the projects that you are on and that are not archived, with **All projects →**.
+- **My tasks**: open tasks that are given to you, with overdue tasks first. Click a task to open it in its project.
+
+For all other users, the page does not change.
 
 ### Search & Tags
 
-**Search** (`/search`, in the sidebar; the 🔍 in the phone header) finds any show, active or archived. Every filter you set narrows the results. The address bar keeps them, so a search can be bookmarked or shared, and Back steps through your changes. Document viewers don't have Search or Tags.
+**Search** (`/search`, in the sidebar; the 🔍 in the phone header) finds all shows, active or archived. Each filter that you set makes the results smaller. The address bar keeps the filters. Thus, you can bookmark or share a search, and Back goes through your changes. Document viewers do not have Search or Tags.
 
-- **Search box** — matches the show name, venue, Arts Group and PM names; every word must match. Tick **Also search inside show content** to also look through the show's text: Advance text and notes fields, schedule rows and Venue & Tech info, labor and Post Show notes, comments, asset line notes, external rental descriptions, piano tuning notes and file descriptions. Each hit shows a snippet; click it to open the show at that spot.
-- **PM** — the show's Production Manager *or* a covering Day PM on any labor day. **Me** = the contact linked to your account.
-- **Edited by** — shows that person changed (forms, comments, labor, assets, files…), with the number of edits and when the last one was. Opening a show without changing anything doesn't count. Advance, Schedule and Post Show changes are counted from their version history, which keeps each show's last 100 versions.
-- **Tags** — up to five `#tags`, with suggestions as you type (Enter, space or comma adds one; × or Backspace removes one). A show must have all of them.
-- **Venue** and **From / To** — dates match when the show's load-in → load-out span or any performance touches the range.
-- **Active / Archived / All** (default All), **Include test shows** (default off), **Sort** (newest first, oldest first, name, or last edited — the default when Edited by is set) and **Clear all**.
-- Each result card says *why* it matched: PM, edits, tags, text snippets, "+N more matches inside". At most 200 shows are listed; narrow the filters when you see "Showing the first …". On phones the filters fold behind a **Filters** button that shows how many are set.
+- **Search box** — finds the show name, venue, Arts Group and PM names. The show must have all of the words.
+  - Select **Also search inside show content** to also find text in the show. This includes Advance text and notes fields, schedule rows and Venue & Tech info, labor and Post Show notes, and comments. It also finds asset line notes, external rental descriptions, piano tuning notes and file descriptions.
+  - Each result shows a snippet. Click the snippet to open the show at that location.
+- **PM** — the Production Manager of the show, *or* a covering Day PM on a labor day. **Me** = the contact that is connected to your account.
+- **Edited by** — the shows that person changed (forms, comments, labor, assets, files…), with the number of edits and the time of the last edit. If a person opens a show and changes nothing, this does not count. The app counts Advance, Schedule and Post Show changes from their version history. The version history keeps the last 100 versions of each show.
+- **Tags** — a maximum of five `#tags`. The page shows tags while you type (Enter, space or comma adds a tag. × or Backspace removes a tag). A show must have all of the tags.
+- **Venue** and **From / To** — a show agrees with the dates when its load-in → load-out span or a performance touches the range.
+- **Active / Archived / All** (default All), **Include test shows** (default off), **Sort** and **Clear all**. **Sort** has newest first, oldest first, name, or last edited. Last edited is the default when Edited by is set.
+- Each result card tells *why* the show is in the results: PM, edits, tags, text snippets, "+N more matches inside". The page lists a maximum of 200 shows. When you see "Showing the first …", add more filters. On phones, the filters are behind a **Filters** button that shows how many are set.
 
-**#tags.** Type `#` and a word in any free-text box of a show: Advance text and notes fields, schedule rows and Venue & Tech info, the show's labor notes, labor day notes and request notes, Post Show notes and actual-labor line notes, comments, Assets line notes, external rental descriptions, piano tuning notes and file descriptions. A tag is a letter followed by letters, digits, `_` or `-` (`#pyro`, `#load-in`), up to 50 characters, and capitals don't matter (`#Pyro` = `#pyro`). A `#` straight after a letter or digit (`Truck #2`, `x#1`), inside a web address, or followed by a digit is not a tag. Tags appear as clickable chips under the box, and the **Tags** line under the show name lists every tag in the show with its count. Nothing extra is stored: tags are read from the text itself, so editing or deleting the text removes the tag.
+**#tags.** Type `#` and a word in a free-text box of a show. These boxes are:
+- Advance text and notes fields, schedule rows and Venue & Tech info,
+- the labor notes of the show, labor day notes and labor request notes,
 
-- **All tags** (`/tags`, the **All tags** button on Search) — every tag with how many times it's used (hover a tag for the number of shows), a filter box, and **Most used / A–Z** sorting (remembered in this browser). Counts can take up to 30 seconds to catch up with a brand-new tag.
-- **A tag's page** (`/tags/<tag>`, click any tag chip) — every place the tag is used, grouped by show (newest first; archived and test shows are badged). Each line names where it is (e.g. *Advance › Special Notes*, *Schedule › Sun 11/1 19:30*, *Labor › Show labor notes*, *Comment by …*) with the text around it. Click a line to open the show right at that spot: the tab opens and the field or row scrolls into view and flashes. **Search with this tag** opens Search pre-filtered, so you can add a PM, dates or more tags.
+- Post Show notes and the notes of settlement labor lines,
+- comments, Assets line notes, external rental descriptions, piano tuning notes and file descriptions.
+
+A tag is a letter, followed by letters, digits, `_` or `-` (`#pyro`, `#load-in`). It can have a maximum of 50 characters. Capital letters are not important (`#Pyro` = `#pyro`). These are not tags:
+- a `#` directly after a letter or digit (`Truck #2`, `x#1`),
+- a `#` in a web address,
+- a `#` followed by a digit.
+
+Tags show as chips that you can click, below the box. The **Tags** line below the show name lists all tags in the show with their count. The app does not keep tags in a different location. It reads them from the text. Thus, if you edit or delete the text, the tag goes away.
+
+- **All tags** (`/tags`, the **All tags** button on Search) — all tags, with the number of times that each tag is used. Put the pointer on a tag to see the number of shows. The page has a filter box, and **Most used / A–Z** sorting (the browser keeps this setting). For a new tag, the counts can be up to 30 seconds late.
+- **The page of a tag** (`/tags/<tag>`, click a tag chip) — each location where the tag is used, in groups by show. The newest show is first. Archived and test shows have badges. Each line tells where the tag is (for example, *Advance › Special Notes*, *Schedule › Sun 11/1 19:30*, *Labor › Show labor notes*, *Comment by …*) and shows the text near it. Click a line to open the show at that location. The tab opens, and the field or row scrolls into view and flashes. **Search with this tag** opens Search with this tag as a filter. You can then add a PM, dates or more tags.
 
 ### Advance Sheet
 
-All pre-show information for one show: engagement and show dates, show details, contacts, arrival & parking, security, hospitality, audio, video, backline, stage, wardrobe, special elements, and more. Admins set up the sections and fields in [Form Field Customisation](#form-field-customisation).
+All of the pre-show data for one show. This includes engagement and show dates, show details, contacts, arrival and parking, and security. It also includes hospitality, audio, video, backline, stage, wardrobe, special elements, and more. Admins set up the sections and fields in [Form Field Customization](#form-field-customization).
 
-**Show header (on every tab):** the show name with its date, venue and badges (ARCHIVED, TEST), *Last saved by …*, the **Tags** line (every `#tag` in the show — see [Search & Tags](#search--tags)), avatars of who else has the show open, and these buttons:
+**Show header (on each tab):** the show name with its date, venue and badges (ARCHIVED, TEST), *Last saved by …*, and the **Tags** line (each `#tag` in the show — refer to [Search & Tags](#search--tags)). It also shows avatars of the other users who have the show open, and these buttons:
 
-- **History** — saved versions of the Advance Sheet, Production Schedule or Post-Show Notes; it opens on the tab you're on, and a picker at the top switches forms. Each version shows who saved it, when, and a summary (fields changed, rows added / removed / edited); **Changes ▾** lists exactly what changed, **View** shows the whole version, and **Restore…** previews what the restore will change before you confirm. One person's quick additions are grouped into one version; any removal or replacement starts a new one. A large removal is flagged. The last 100 versions are kept.
-- **Show Mode / Event Mode** — switches the show to an event: a teal accent and EVENT badge on Home and the Shows Board, and contacts set to receive only show or only event emails (Settings → Contacts) follow it.
-- **Mark as test / Unmark test** (admins, staff and content admins) — flags a test/demo show: a TEST badge, left out of reports, and hidden on Home and in Search unless test shows are included.
-- **AI Extract** (only when AI is enabled) — upload a rider or tech spec, or pick an attachment, then review the suggested values and apply the ones you want. See [AI Extraction (Ollama)](#ai-extraction-ollama).
-- **Save** — saves at once (Ctrl+S / Cmd+S does too).
+- **History** — saved versions of the Advance Sheet, Production Schedule or Post-Show Notes. It opens on the tab that you are on. A picker at the top changes the form.
+  - Each version shows who saved it, when, and a summary (fields changed, rows added / removed / edited).
+  - **Changes ▾** lists all changes. **View** shows all of the version. **Restore…** shows the changes of the restore before you make the restore.
+  - The app puts the additions that one person makes in a short time into one version. Each removal or replacement starts a new version. A large removal has a flag.
+  - The app keeps the last 100 versions.
+- **Show Mode / Event Mode** — changes the show to an event. Home and the Shows Board then show a teal accent and an EVENT badge. Contacts that get only show emails or only event emails (Settings → Contacts) follow this mode.
+- **Mark as test / Unmark test** (admins, staff and content admins) — sets a flag for a test or demo show. The show gets a TEST badge, and reports do not include it. Home and Search do not show it, unless you include test shows.
+- **AI Extract** (only when AI is enabled) — upload a rider or technical specification, or select an attached file. Then examine the values that the AI gives, and apply the values that you want. Refer to [AI Extraction (Ollama)](#ai-extraction-ollama).
+- **Save** — saves immediately (Ctrl+S / Cmd+S also saves).
 
-**Saving:** changes auto-save about 1.5 s after you stop typing. On desktop a **Sections** rail on the right edge jumps to any section and ends with 💾 *Save Advance*.
+**Saving:** the app saves changes automatically about 1.5 s after you stop typing. On desktop, a **Sections** rail on the right edge goes to each section. The last item is 💾 *Save Advance*.
 
-**Engagement (First Call → Final Out):** the whole time in the building, from the first billed call through the end of load-out (stored as the load-in / load-out date and time). Set it first: it decides which days the Production Schedule and labor list, bounds the show dates and asset rental dates, and prices rentals (the weekly rate applies at 7+ days). A warning appears when a show date falls outside it. When it's blank and the show has performance dates, the earliest show date is taken as First Call and the latest as Final Out (a single date makes them the same day). Picking a First Call date also fills a still-blank Final Out date. These only fill blank fields, so dates you set yourself are never overwritten.
+**Engagement (First Call → Final Out):** all of the time in the building, from the first billed crew call to the end of load-out. The app keeps it as the load-in / load-out date and time. Set it first, because the app uses it for these items:
+- the days of the Production Schedule and the labor list,
+- the limits of the show dates and asset rental dates,
+- the price of rentals (the weekly rate applies at 7 or more days).
 
-**Show Dates & Times:** **+ Add Show Time** adds a performance (date + 24-hour time; two shows on one day are two rows); **Edit** and **×** per row.
+If a show date is not in the engagement, the page shows a warning. The engagement can be blank while the show has performance dates. In this condition, the app uses the first show date as First Call and the last as Final Out.
+ (If there is only one date, the two are the same day.) When you select a First Call date, the app also fills a blank Final Out date. The app fills only blank fields. Thus, it does not change dates that you set.
 
-**Sections and fields:** click a section heading to fold or open it (remembered in this browser; a section with anything filled in opens by itself). Notes boxes open from their **▸ label**. Field kinds:
-- Text, dates and numbers; **Yes / No** as a dropdown or a NO–YES slider; checklists where you tick several options.
-- **Contact pickers** — drawn from the Contacts list in Settings (per department). **Venues / Radio Channels** become dropdowns when they're configured in Settings.
-- **Arts Group** — pick one or choose **+ Add new…** and type a name; new names are added to the Arts Groups list when the form saves. The *Performance Company* field is normally this picker; its value decides [company asset rates](#assets-tab).
-- **Instruction blocks** — grey read-only text from the admins (screen only, never printed).
-- **File fields** — **⤴ Upload file** (with an optional description); PDFs, images and Word documents are appended to the Advance Sheet PDF on export. The files also appear under Export & Files → Attachments.
-- **PDF forms** — **Fill out form →** opens a fillable PDF in a popup; the status reads *Not started*, *Draft saved* or *Filled*, and **Download filled PDF** gets the stamped copy. See [PDF Form Templates](#pdf-form-templates).
-- **Piano Tuning panel** — see [Piano Tuning](#piano-tuning).
+**Show Dates & Times:** **+ Add Show Time** adds a performance (date and 24-hour time). Two shows on one day are two rows. Each row has **Edit** and **×**.
 
-**Conditional fields:** fields (and individual dropdown options) appear or hide based on other answers (e.g. "Rentalworks Order #" appears when "Rental Works?" = Yes).
+**Sections and fields:** click a section heading to close or open the section. The browser keeps this setting. A section with data opens automatically. Notes boxes open from their **▸ label**. Types of fields:
+- Text, dates and numbers. **Yes / No** as a dropdown or as a NO–YES slider. Checklists where you select more than one item.
+- **Contact pickers** — they use the Contacts list in Settings (for each department). **Venues / Radio Channels** become dropdowns when they are set up in Settings.
+- **Arts Group** — select one, or select **+ Add new…** and type a name. When the form saves, the app adds new names to the Arts Groups list. Usually, the *Performance Company* field is this picker. Its value sets the [company asset rates](#assets-tab).
+- **Instruction blocks** — gray read-only text from the admins (only on the screen, not printed).
+- **File fields** — **⤴ Upload file** (with an optional description). On export, the app attaches PDFs, images and Word documents to the end of the Advance Sheet PDF. The files also show in Export & Files → Attachments.
+- **PDF forms** — **Fill out form →** opens a fillable PDF in a dialog. The status shows *Not started*, *Draft saved* or *Filled*. **Download filled PDF** gets the stamped copy. Refer to [PDF Form Templates](#pdf-form-templates).
+- **Piano Tuning panel** — refer to [Piano Tuning](#piano-tuning).
 
-**Real-time collaboration:** several people can work on the same show at once. Other people's saved edits merge into your form every 2 seconds and the changed field flashes; in a field you're typing in, their value arrives when you leave it, unless you changed it yourself. A name chip with typing dots marks the field someone else is in.
+**Conditional fields:** fields (and dropdown items) show or go out of view because of other answers. For example, "Rentalworks Order #" shows when "Rental Works?" = Yes.
+
+**Real-time collaboration:** more than one person can work on the same show at the same time. Each 2 seconds, the saved edits of other users merge into your form, and the changed field flashes. If you type in a field, their value comes into it when you go out of the field, unless you changed it. A name chip with typing dots shows the field that a different person is in.
 ### Production Schedule
 
-The day-of timeline, venue & tech info and show contacts. Edits save automatically, and several people can edit at once: other people's changes merge in every few seconds, cell by cell. A cell you've changed keeps your edit, and the row or field you're in gets their change when you leave it.
+The timeline of the day, the venue and technical data, and the show contacts. The app saves edits automatically, and more than one person can edit at the same time. Changes from other users merge in after some seconds, cell by cell. A cell that you changed keeps your edit. The row or field that you are in gets their change when you go out of it.
 
-**Venue & Tech Info** — WiFi network/code (from the global WiFi settings), parking/security info and any other fields an admin adds under Settings → Form Fields → Schedule Fields. Fields marked *From Advance Sheet* (Radio Channel, Mix Position, First Call, Final Out…) are read-only mirrors; edit them on the Advance tab.
+**Venue & Tech Info** — the WiFi network and code (from the global WiFi settings), and parking and security data. Also other fields that an admin adds in Settings → Form Fields → Schedule Fields. Fields with the tag *From Advance Sheet* (Radio Channel, Mix Position, First Call, Final Out…) are read-only copies. Edit them on the Advance tab.
 
-**Day tabs** — one timeline per calendar date of the engagement and the performances (**DAY 1 · 10/31**, **DAY 2 · 11/01**…), each headed *TIMELINE — DAY n: date* with that day's performance times. A **⚠ OFF-DATE** tab appears when rows were saved on a date that is no longer one of the show's days (because the dates changed). Those rows are kept so nothing is lost and never print; copy them to a real day (that day's **Tools → Copy from day**) or delete them.
+**Day tabs** — one timeline for each calendar date of the engagement and the performances (**DAY 1 · 10/31**, **DAY 2 · 11/01**…). Each tab has the heading *TIMELINE — DAY n: date* and the performance times of that day. Sometimes rows have a date that is not one of the days of the show at this time (because the dates changed). In this condition, a **⚠ OFF-DATE** tab shows. The app keeps those rows, and thus no data goes away. But the app does not print them. Copy them to a day of the show (use **Tools → Copy from day** of that day), or delete them.
 
-**Day PM** — the bar under each dated day's heading picks the production manager on duty that day: blank means the show's PM from the Advance Sheet, or pick a covering PM from the Production contacts. It shows the PM's title, phone and email (tagged *covering* for a cover), saves as soon as you pick, and updates live for everyone. It is the same setting as **Day PM** on the [Labor Requests](#labor-requests) tab, so changing it in either place changes both, and a covering PM prints on the Production Schedule PDF (a "Covering PM" line on that day only — days the show's own PM works print nothing; content admins can hide or relabel that line in PDF Designer) and on the [Security Sign-In Sheet](#security-sign-in-sheet). Read-only users see it but can't change it.
+**Day PM** — the bar below the heading of each dated day sets the production manager on duty for that day.
+- If it is blank, the PM is the PM of the show from the Advance Sheet. Or, select a covering PM from the Production contacts.
+- It shows the title, phone and email of the PM (with the tag *covering* for a covering PM).
+- The app saves it immediately when you select a PM, and it changes live for all users.
+- It is the same setting as **Day PM** on the [Labor Requests](#labor-requests) tab. If you change it on one tab, it changes on the two tabs.
+- A covering PM prints on the Production Schedule PDF, as a "Covering PM" line on that day only. Days when the PM of the show works print nothing. Content admins can hide or change the label of that line in PDF Designer.
+- A covering PM also prints on the [Security Sign-In Sheet](#security-sign-in-sheet).
+- Read-only users can see it, but cannot change it.
 
-**Timeline rows** — Start, End, Description, Notes. Times are normalised to 24-hour format when you leave the cell (e.g. "4pm" → "16:00", "1600" → "16:00"), and changing a Start re-sorts the day so the timeline always reads in order. Drag the ⠿ handle to reorder, **×** deletes a row, and **+ Add Row** (in the day header and under the table) appends one. Empty days render with no placeholder row. Emptying a schedule that had rows asks you to confirm first.
+**Timeline rows** — Start, End, Description, Notes.
+- When you go out of a time cell, the app changes the time to 24-hour format (for example, "4pm" → "16:00", "1600" → "16:00").
+- When you change a Start, the app sorts the day again. Thus, the timeline is always in sequence.
+- Drag the ⠿ handle to change the sequence. **×** deletes a row. **+ Add Row** (in the day header and below the table) adds a row at the end.
+- Empty days show no empty row.
+- If you empty a schedule that had rows, the app shows a confirmation message first.
 
-**After midnight** — for a time after midnight on the same show day, type `1+00:30` (`+0030` and `24:30` are turned into that too). It sorts after the evening's rows and prints with the next date (`11/2 00:30`) on the PDF, Home and everywhere else schedule times appear.
+**After midnight** — for a time after midnight on the same show day, type `1+00:30` (the app also changes `+0030` and `24:30` to this format). The row sorts after the rows of the night before. It prints with the next date (`11/2 00:30`) on the PDF, on Home and on all other pages with schedule times.
 
-**Piano tuning rows** — a scheduled [piano tuning](#piano-tuning) puts a read-only 🎹 row on its day; it changes only through the tuning itself.
+**Piano tuning rows** — a scheduled [piano tuning](#piano-tuning) puts a read-only 🎹 row on its day. Only a change to the tuning can change this row.
 
-**Tools ▾ above the day tabs** (the line beside it reminds you of the `1+00:30` format; read-only accounts don't get Tools menus):
-- **Import from another show…** — search for a show that has a production schedule, choose which of its days go onto which of this show's days (**Show rows** previews them), and choose whether to **add to** or **replace** the rows already there.
-- **Save day as template…** (admins and content admins) — save one day's rows as a named day template; using an existing template's name replaces that template.
-- **History** — every saved version of the schedule, with what changed (the same list as the header's **History**).
+**Tools ▾ above the day tabs** (the line adjacent to it shows the `1+00:30` format; read-only accounts do not get Tools menus):
+- **Import from another show…** — find a show that has a production schedule. Select which of its days go onto which days of this show (**Show rows** shows them first). Then select if the rows **add to** or **replace** the rows on these days.
+- **Save day as template…** (admins and content admins) — save the rows of one day as a day template with a name. If you use the name of a template that is in the list, the app replaces that template.
+- **History** — all saved versions of the schedule, with the changes (the same list as the **History** in the header).
 
-**Tools ▾ in each day's header:**
-- **Apply template** — insert a saved day template. If the day already has rows you choose **Replace existing** (wipe them) or **Merge (append)** (add the template rows, then re-sort by start time). Templates are managed in Settings → Form Fields → Day Templates, or saved from a day here.
-- **Copy from day** — replace this day's rows with a copy of another day's (piano tuning rows stay put).
-- **Pull show time(s)** — insert a SHOW START row for each performance that day (only on days with performance times).
-- **Sort by time** — reorder the day's rows by start time.
+**Tools ▾ in the header of each day:**
+- **Apply template** — add a saved day template. If the day has rows, select **Replace existing** (remove them) or **Merge (append)** (add the template rows, then sort again by start time). You control templates in Settings → Form Fields → Day Templates. You can also save them from a day here.
+- **Copy from day** — replace the rows of this day with a copy of the rows of a different day (piano tuning rows stay).
+- **Pull show time(s)** — add a SHOW START row for each performance on that day (only on days with performance times).
+- **Sort by time** — put the rows of the day in sequence by start time.
 
-The menus work from the keyboard too: Enter or ↓ opens, ↑ / ↓ move, Esc closes. (Before 3.35.0 these were separate *Apply template…*, *Copy from…* and *⇅ Sort* controls on each day.)
+The menus also operate from the keyboard: Enter or ↓ opens a menu, ↑ / ↓ move, Esc closes. (Before 3.35.0, these were different *Apply template…*, *Copy from…* and *⇅ Sort* controls on each day.)
 
-**Dark day — omit from print** (multi-day shows) — a checkbox in the day header that leaves that day off the printed Production Schedule; the other days keep their Day numbers. The day shows a DARK badge on Home.
+**Dark day — omit from print** (shows with more than one day) — a checkbox in the day header. When it is selected, the printed Production Schedule does not include that day. The other days keep their Day numbers. The day shows a DARK badge on Home.
 
-**Show Contacts** — the artist / tour contact fields (Schedule Fields an admin marked "Render in the Show Contacts section"), the dpc contacts (PM, Hospitality, Programming, Event Manager, Education, Guest Services, Runner — read-only, pulled from the Advance Sheet) and the editable **Security Email**.
+**Show Contacts** — the contact fields of the artist or tour (Schedule Fields that an admin set to "Render in the Show Contacts section"). Also the dpc contacts (PM, Hospitality, Programming, Event Manager, Education, Guest Services, Runner). These are read-only and come from the Advance Sheet. The **Security Email** field is editable.
 
-**PDF header dates** — the Production Schedule and Advance Sheet PDFs spell out every show (performance) date in the header, with back-to-back days collapsed into a range: *Friday, October 2, 2026*; *Friday, October 2 – Sunday, October 4, 2026*; *Friday, October 2 – Sunday, October 4 & Friday, October 9, 2026*. The year prints once when every date shares it (a run over New Year's prints it on each date).
+**PDF header dates** — the header of the Production Schedule and Advance Sheet PDFs gives each show (performance) date in full words. Consecutive days become one range: *Friday, October 2, 2026*. *Friday, October 2 – Sunday, October 4, 2026*. *Friday, October 2 – Sunday, October 4 & Friday, October 9, 2026*. If all dates have the same year, the year prints one time. If the dates go across New Year, the year prints on each date.
 
-**Page-aware PDF** — when a day's table would spill **4 or fewer rows** onto the next page, that day's text and spacing are tightened a step at a time (up to three steps) until it fits on the page it starts on. A day that would still be split across two pages (more rows spill, or tightening wasn't enough) moves whole to the next page instead, but only when it then fits there and nothing after it gets worse (no extra page, no later day split worse). A day that is taller than a page, or already starts at the top of one, keeps the normal page break. A row is never cut in half at a page break: the whole row moves to the next page. Every fix is measured on the real layout, and a day after a fixed one is never split by the change.
+**Page-aware PDF** — the app makes sure that the days of the schedule fit on the pages:
+- The table of a day can go onto the next page by **4 rows or less**. In this condition, the app makes the text and spaces of that day smaller. It does this one step at a time (maximum three steps), until the day fits on its first page.
+- If the day continues to go across two pages (more rows go onto the next page, or the smaller text is not sufficient), the app moves all of the day to the next page. It does this only if the day then fits there, and if no day after it becomes worse (no more pages, and no day after it that goes across more pages).
+- A day that is taller than a page, or that starts at the top of a page, keeps the usual page break.
+- The app does not cut a row at a page break. It moves all of the row to the next page.
+- The app measures each change on the layout of the PDF. A change does not make a day after it go across two pages.
+
 
 ### Post-Show Notes
 
-The **Post Show** tab records what actually happened and settles the labor bill.
+The **Post Show** tab records what occurred, and settles the labor invoice.
 
-**Notes** — the production manager (read-only, from the Advance Sheet), Crew Called, Cast Count and Crew Count, and four notes areas: Show Notes (Tour/Client), House Notes, Equipment / Maintenance Issues and Miscellaneous. They save automatically, other people's edits merge in live, and the header's **History** keeps their versions. A collapsible **Production Schedule (Reference)** sits at the bottom of the tab.
+**Notes** — the production manager (read-only, from the Advance Sheet), Crew Called, Cast Count and Crew Count. There are also four notes areas: Show Notes (Tour/Client), House Notes, Equipment / Maintenance Issues and Miscellaneous. The app saves them automatically. Edits from other users merge in live. The **History** in the header keeps their versions. A **Production Schedule (Reference)** section, which you can open and close, is at the bottom of the tab.
 
-**Header buttons** — **Final Invoice PDF**, **Export PDF** (the Post-Show Notes report) and **Email** (generates the report and sends it to its recipients from Settings → Contacts).
+**Header buttons** — **Final Invoice PDF**, **Export PDF** (the Post-Show Notes report) and **Email** (makes the report and sends it to its recipients from Settings → Contacts).
 
-**Sound Levels (Spot)** — only when an admin has the Spot module on ([Feature Modules](#feature-modules)). Sound levels for each performance are pulled from the venue's Spot sensors automatically after the show: the measured window, then per sensor Leq, Max, L10, L50, L90, Avg and the time of the maximum, plus a **Spot PDF** filed under Export & Files. **Pull now** / **Re-pull** fetches them again (not for read-only accounts). The levels are added to the Post-Show Notes PDF when there are any.
+**Sound Levels (Spot)** — only when an admin turned on the Spot module ([Feature Modules](#feature-modules)). After the show, the app gets the sound levels for each performance from the Spot sensors of the venue automatically. It shows:
+- the measured window,
+- for each sensor: Leq, Max, L10, L50, L90, Avg and the time of the maximum,
+- a **Spot PDF** in Export & Files.
 
-**Per-Crew Billable Extras** — shown only when extras (e.g. parking) are set up in Settings. Tick the per-crew charges that apply to this show; **Fold extras into the hourly rate** hides those charge lines and spreads each charge across the crew member's worked hours instead, here and on the Final Invoice PDF. It's the same setting as on the Labor Requests tab's estimate.
+**Pull now** / **Re-pull** gets the levels again (not for read-only accounts). If there are levels, the app adds them to the Post-Show Notes PDF.
 
-The tab's **Actual Labor (billing)** grid bills settlement from actual hours worked.
+**Per-Crew Billable Extras** — this section shows only when extras (for example, parking) are set up in Settings. Select the charges for each crew member that apply to this show. **Fold extras into the hourly rate** hides those charge lines. The app then divides each charge across the worked hours of the crew member, here and on the Final Invoice PDF. It is the same setting as on the estimate of the Labor Requests tab.
 
-**Settle Now:** nothing is copied from the labor schedule into the settlement until someone presses **Settle Now** on this tab — normally once the show is over — so the settlement always starts from the *final* schedule (before 3.6.0 the schedule was copied the first time anyone opened the show, often weeks early, and later changes to people or times never reached it). Settle Now pulls every scheduled line with its position, technician and times filled in and records who settled it and when; after that the button becomes **Re-sync from Schedule**, which only adds lines scheduled since and keeps your edits. Until a show is settled, its Final Invoice (and its part of a Combined Invoice) bills **no labor** and says "Labor not settled yet"; the Export & Files card and the Combined Invoice builder warn too.
+The **Actual Labor (billing)** grid of the tab bills the settlement from the hours that the crew worked.
 
-**Editing lines:** change what actually happened — the times, hours, rate and cost recompute — and **✕** removes a line. **+ Add Line** adds a line for extra crew. Edits here bill the client and never change the labor schedule.
+**Settle Now:** the app copies nothing from the labor schedule into the settlement until a person clicks **Settle Now** on this tab. Usually, a person does this after the show. Thus, the settlement always starts from the *last* schedule. (Before 3.6.0, the app copied the schedule the first time that a person opened the show. This was frequently weeks before the show, and the settlement did not get the changes to persons or times after that.)
 
-**+ Add Hours:** bills hours worked outside the schedule (e.g. prep work weeks out): pick the technician and position (the rate resolves automatically), the date, the hours and a **required justification**. Added hours always bill at straight time and never count toward the 40-hour overtime week.
+Settle Now gets each scheduled line that has a position, technician and times. It records who settled the show and when. After that, the button becomes **Re-sync from Schedule**. This button adds only the lines that were scheduled after that time, and keeps your edits.
 
-**Worked by:** each line has a **Worked by** technician picker (pre-filled with the scheduled tech) to record who actually worked it. It's for tracking only — never printed on paperwork, and changing it doesn't change the line's rate — but overtime is counted per technician, so it follows this pick.
+Until a show is settled, its Final Invoice (and its part of a Combined Invoice) bills **no labor** and shows "Labor not settled yet". The Export & Files card and the Combined Invoice builder also show a warning.
 
-The time fields read like a shift, left to right: **In, Lunch 1 start, Lunch 1 end, Lunch 2 start, Lunch 2 end, Out**.
+**Editing lines:** change the lines to agree with what occurred. The app calculates the times, hours, rate and cost again. **✕** removes a line. **+ Add Line** adds a line for more crew. Edits here bill the client, and do not change the labor schedule.
 
-When one technician's actuals pass **40 hours within one Monday–Sunday work week** on the show/event, the excess bills at **time and a half** — the grid shows each affected shift's straight-time portion, adds a read-only **Overtime (1.5×)** block, and keeps the on-page total in lockstep with the Final Invoice PDF (both come from the same server-side math). Hidden per-crew charges (e.g. parking folded into the rate) are still recovered exactly once at 1× — the OT premium never touches them.
+**+ Add Hours:** bills hours that a technician worked out of the schedule (for example, preparation work weeks before the show). Select the technician and position (the app finds the rate automatically), the date and the hours. Type a **justification** (necessary). The app always bills added hours at straight time. They do not count toward the 40-hour overtime week.
+
+**Worked by:** each line has a **Worked by** technician picker, which shows the scheduled technician at first. Use it to record who did the work. The app uses this field only for records. It does not print it on paperwork, and a change does not change the rate of the line. But the app counts overtime for each technician. Thus, overtime uses this selection.
+
+The time fields read as a shift, left to right: **In, Lunch 1 start, Lunch 1 end, Lunch 2 start, Lunch 2 end, Out**.
+
+The hours of one technician can be more than **40 hours in one Monday–Sunday work week** on the show or event. In this condition, the hours above 40 bill at **time and a half**.
+ The grid shows the straight-time part of each applicable shift and adds a read-only **Overtime (1.5×)** block. The total on the page always agrees with the Final Invoice PDF (the two come from the same calculation on the server). Hidden charges for each crew member (for example, parking in the rate) bill one time only, at 1×. The overtime premium does not change them.
 
 ### Labor Requests
 
-Labor is organised into **day blocks**. Click **+ Add Day**, pick a work date, then **+ Add Request** inside the day to add labor rows (position, in time, lunch 1, lunch 2, out time, requested technician). Each lunch column stacks its start (S) over its end (E), so a row reads like a shift from left to right and the Tab key follows the same order; the Labor Scheduler and Overhead & Project Crew grids use the same layout. Rows save one at a time as you edit, and **×** deletes a row. The **Requested Tech** picker defaults to *— Any technician —* and lists the technicians qualified for the row's position first. Each day block's header has its own date picker — changing it moves every row under that day.
+The tab puts labor into **day blocks**. Click **+ Add Day** and select a work date. Then click **+ Add Request** in the day to add labor rows (position, in time, lunch 1, lunch 2, out time, requested technician). Each lunch column shows its start (S) above its end (E). Thus, a row reads as a shift from left to right, and the Tab key goes in the same sequence. The Labor Scheduler and Overhead & Project Crew grids use the same layout. The app saves each row when you edit it. **×** deletes a row. The **Requested Tech** picker shows *— Any technician —* at first, and lists first the technicians who are qualified for the position of the row. The header of each day block has a date picker. If you change the date, all rows of that day move.
 
-**Day Tools ▾ menu** (each day's header; 3.35.0 — these used to be separate buttons):
-- **Apply preset** — append a labor preset's standing positions to the day (presets are set up in Settings → Job Positions; existing rows are kept).
-- **Clone to…** — for multi-day runs, fill out day 1 completely, then clone every row (position, times, requested tech) to day 2 / 3 / ….
-- **Sort by call time** — order the day's requests by In time, blank times last; the order is saved for everyone.
-- **Delete Day** — remove the day and all its rows (asks first).
+**Day Tools ▾ menu** (in the header of each day; 3.35.0 — these were different buttons before):
+- **Apply preset** — add the standard positions of a labor preset to the day (you set up presets in Settings → Job Positions). The rows of the day stay.
+- **Clone to…** — for shows with more than one day, fill in all of day 1. Then copy all rows (position, times, requested technician) to day 2 / 3 / ….
+- **Sort by call time** — put the requests of the day in sequence by In time. Blank times are last. The app saves the sequence for all users.
+- **Delete Day** — remove the day and all its rows (the app shows a confirmation message first).
 
-**Quick Fill** — the bar at the top: enter In / Lunch / Out times once, tick the rows to change (the checkbox in a day's header ticks the whole day), then **Apply to Selected**, or **Apply to All** for every row on the tab.
+**Quick Fill** — the bar at the top. Type the In / Lunch / Out times one time. Select the rows to change (the checkbox in the header of a day selects all of the day). Then click **Apply to Selected**, or **Apply to All** for all rows on the tab.
 
-**Show Labor Notes** — free text for split-shift instructions, task lists and other scheduler notes; it saves when you leave the box and shows on the Labor Scheduler and Labor Overview.
+**Show Labor Notes** — text for split-shift instructions, task lists and other notes for the scheduler. The app saves the notes when you go out of the box. The Labor Scheduler and Labor Overview show the notes.
 
-The **SCHED** checkbox and **SCHEDULED TECH** column inside each day are read-only — they are set by the scheduler via the [Labor Scheduler](#labor-scheduler) page. PMs can see who has been confirmed for each position but cannot edit the scheduler's entries. Read-only users can view but not modify labor requests.
+The **SCHED** checkbox and the **SCHEDULED TECH** column in each day are read-only. The scheduler sets them on the [Labor Scheduler](#labor-scheduler) page. PMs can see which technician has confirmation for each position, but cannot edit the entries of the scheduler. Read-only users can see labor requests, but cannot change them.
 
-**Estimated Labor Cost (client quoting before scheduling):** below the day blocks, the **Estimated Labor Cost** box prices the requested labor even before any technician is scheduled — useful for quoting a client. Each line is billed at its position's **special rate** if the position has one, otherwise at the **highest standard technician rate** (see [Pay Rate Levels & Labor Estimating](#pay-rate-levels--labor-estimating) for which rates count). Lines that are not yet scheduled are tagged **"est."**; once a tech is assigned, that line automatically shows the assigned tech's real rate. Day subtotals and the estimated total follow; **Refresh** recalculates. The **Per-Crew Billable Extras** picker and the **Fold extras into the hourly rate** toggle sit right above the box when extras are set up (the same settings shown on the Post-Show tab) so extras like parking are included in the estimate. Use **Labor Estimate PDF** in the box header to export the estimate as a branded quote.
+**Estimated Labor Cost (a quote for the client before scheduling):** below the day blocks, the **Estimated Labor Cost** box gives the price of the labor requests. It does this before the scheduler schedules a technician. You can use it to give a quote to a client.
+- Each line bills at the **special rate** of its position, if the position has one. If not, it bills at the **highest standard technician rate** (refer to [Pay Rate Levels & Labor Estimating](#pay-rate-levels--labor-estimating) for the rates that the app uses).
+- Lines that are not scheduled have the tag **"est."**. When a technician is scheduled on a line, the line shows the rate of that technician automatically.
+- Day subtotals and the estimated total follow. **Refresh** calculates the values again.
+- If extras are set up, the **Per-Crew Billable Extras** picker and the **Fold extras into the hourly rate** switch are directly above the box (the same settings as on the Post-Show tab). Thus, the estimate includes extras such as parking.
+- To export the estimate as a branded quote, use **Labor Estimate PDF** in the header of the box.
 
-**Overtime (40 hours per work week):** hours a single technician works beyond **40 within one Monday–Sunday work week** on a show/event bill at **time and a half**, accumulated by total hours in the week — never by days worked — with the accumulator resetting every Monday. The estimate splits the crossing shift and adds a highlighted **Overtime (1.5×)** line right below it; the same split appears on the Labor Estimate and Pre-Show Estimate PDFs. Before anything is scheduled, "one technician" is approximated per position slot (the Nth line of a position each day is assumed to be the same tech across the run); a requested name or a scheduled crew member makes the grouping exact. The 1.5× premium applies to the labor rate only — per-crew extras such as parking (even when folded into the hourly rate) are flat pass-throughs and are never multiplied.
+**Overtime (40 hours for each work week):** one technician can work more than **40 hours in one Monday–Sunday work week** on a show or event. In this condition, the hours above 40 bill at **time and a half**. The app adds the total hours in the week, not the days worked. The total goes back to zero each Monday. The estimate divides the shift that goes above 40 hours, and adds an **Overtime (1.5×)** line with a highlight directly below it. The Labor Estimate and Pre-Show Estimate PDFs show the same division. Before the scheduler schedules technicians, the app thinks that each position slot is "one technician". That is, the Nth line of a position on each day is the same technician for all days. A requested name or a scheduled crew member makes the groups correct. The 1.5× premium applies only to the labor rate. Per-crew extras such as parking are flat charges, also when they are in the hourly rate. The app does not multiply them.
 
-**PM on duty & day notes (per day):** each day-block header also has a **Day PM** picker and a **day notes** field. Use Day PM when another PM covers the show for a day (long runs, PM out for a day) — the picker draws from the same Production contacts as the show's PRODUCTION MANAGER field; blank means the show's PM. It is the same setting as the **Day PM** bar on the [Production Schedule](#production-schedule) tab (3.35.0: change it in either place), a covering PM prints on that day of the Production Schedule PDF, and the PM on duty prints on the [Security Sign-In Sheet](#security-sign-in-sheet). Both values follow the day if it is re-dated and surface on the [Labor Scheduler](#labor-scheduler) and the Labor Overview, where the covering PM replaces the show's PM (with a "day" badge) and the day notes render beside the show's labor notes. A covering PM also puts the show on that person's **My Shows** and shows on Home and the Shows Board's Happening Today for that day.
+**PM on duty and day notes (for each day):** the header of each day block also has a **Day PM** picker and a **day notes** field.
+- Use Day PM when a different PM does the show for one day (long shows, or the PM is not there for a day). The picker uses the same Production contacts as the PRODUCTION MANAGER field of the show. If it is blank, the PM of the show is on duty.
+- It is the same setting as the **Day PM** bar on the [Production Schedule](#production-schedule) tab (3.35.0: change it on one of the two tabs).
+- A covering PM prints on that day of the Production Schedule PDF. The PM on duty prints on the [Security Sign-In Sheet](#security-sign-in-sheet).
+- The two values move with the day if you change its date. They show on the [Labor Scheduler](#labor-scheduler) and the Labor Overview. There, the covering PM replaces the PM of the show (with a "day" badge), and the day notes show adjacent to the labor notes of the show.
+- A covering PM also puts the show on **My Shows** of that person. The show also shows in Home and in Happening Today of the Shows Board for that day.
 
 ### Labor Scheduler
 
-Accessible from the sidebar (**LABOR** section) to admins, staff, content admins and users with the **Scheduler** flag (Settings → Users). Pick a **From** and **To** date and press **Load** (or use **← Prev Week / This Week / Next Week →**, which jump by Monday–Sunday work weeks) and the page pulls every labor request whose `work_date` falls in that range, grouped by show and then by day. The count beside the buttons says how many requests across how many shows.
+Admins, staff, content admins and users with the **Scheduler** flag (Settings → Users) can open it from the sidebar (**LABOR** section). Select a **From** and **To** date and click **Load**. Or use **← Prev Week / This Week / Next Week →**, which go to the previous or next Monday–Sunday work week. The page loads all labor requests that have a `work_date` in that range. It puts them in groups by show and then by day. The count adjacent to the buttons tells how many requests and how many shows there are.
 
-Each row reads like a shift, left to right: **SCHED ✓**, **IN TRAINING**, Position, In, Lunch 1 and Lunch 2 (start **S** over end **E**), Out, and **TECH**. The scheduler can:
-- Tick the **SCHED ✓** checkbox once the position is confirmed (TCO'd) — it counts as staffed.
-- Toggle **IN TRAINING** for an extra person shadowing the position; a training shift doesn't replace the staffed tech, doesn't bill and shows a *Training* badge on the Labor Overview.
-- Pick the **SCHED** technician from the crew roster. The dropdown is split into "Qualified" and "Others" based on the position and the crew member's qualifications on the [Skill Tracker](#skill-tracker); archived technicians are left out unless the line already names one. The PM's requested name (**REQ**) sits above it, read-only.
-- Change the position or any of the times, remove a line (**×**), add a line to a day (**+ Add Line**) or add a day to a show (**+ Add Day**).
+Each row reads as a shift, left to right: **SCHED ✓**, **IN TRAINING**, Position, In, Lunch 1 and Lunch 2 (start **S** above end **E**), Out, and **TECH**. The scheduler can:
+- Select the **SCHED ✓** checkbox when the position has confirmation (TCO'd). The position then counts as staffed.
+- Set **IN TRAINING** for a different person who learns the position from the technician. A training shift does not replace the staffed technician and does not bill. It shows a *Training* badge on the Labor Overview.
+- Select the **SCHED** technician from the crew roster. The dropdown has two groups, "Qualified" and "Others". The groups come from the position and the qualifications of the crew member on the [Skill Tracker](#skill-tracker). The list does not include archived technicians, unless the line has the name of one. The requested name of the PM (**REQ**) is above the dropdown and is read-only.
+- Change the position or the times, remove a line (**×**), add a line to a day (**+ Add Line**) or add a day to a show (**+ Add Day**).
 
-Every change saves as soon as it's made (a toast confirms it); **Save All** in the header re-saves every row on the page. These are the same rows as the show's Labor Requests tab, so edits show up there, where the SCHED checkbox and scheduled technician appear as read-only columns.
+The app saves each change immediately (a toast message tells you). **Save All** in the header saves all rows on the page again. These rows are the same rows as on the Labor Requests tab of the show. Thus, edits show there, where the SCHED checkbox and the scheduled technician are read-only columns.
 
-Each show section has a header with the PM, **Open show →** and **+ Add Day**, and a **Show labor notes** box (the same notes as the show page; they also appear on the Labor Overview). Each day block's header carries the work date (changing it asks to confirm, then moves every line in that day), the same **Day PM** (covering PM for that date) picker and **day notes** field as the show's Labor Requests tab, and **+ Add Line**. Day PM and day notes save immediately and both surface on the [Labor Overview](#labor-overview).
+Each show section has a header with the PM, **Open show →** and **+ Add Day**, and a **Show labor notes** box. These are the same notes as on the show page, and they also show on the Labor Overview. The header of each day block has:
+- the work date. If you change it, the app shows a confirmation message, then moves all lines of that day.
+- the same **Day PM** picker (the covering PM for that date) and **day notes** field as the Labor Requests tab of the show,
+- **+ Add Line**.
 
-[Overhead & Project Crew](#overhead--project-crew) lines in the range appear too, as **OH / PROJECT** sections with their own date column and project notes; this is where their technicians are scheduled.
+The app saves Day PM and day notes immediately. They show on the [Labor Overview](#labor-overview).
 
-On a phone the grids scroll sideways. Rows with no `work_date` (legacy data) fall back to the show's primary date for range filtering. Scheduling changes write a `LABOR_SCHEDULED` entry to the audit log and syslog.
+The page also shows the [Overhead & Project Crew](#overhead--project-crew) lines in the range, as **OH / PROJECT** sections. These sections have a date column and project notes. You schedule the technicians of these lines here.
 
-**Adding shows from the scheduler:** the page header has two extras for when a show hasn't been advanced yet:
+On a phone, the grids scroll to the side. For rows with no `work_date` (previous data), the range filter uses the primary date of the show. Scheduling changes write a `LABOR_SCHEDULED` entry to the audit log and syslog.
 
-- **+ Add show** — opens a modal asking for name, PM, date, time, and venue. **Create & add labor** creates a barebones show (and seeds the matching `advance_data` rows so the PM picks it up half-filled when they advance the show later). The new show appears as an empty section in the scheduler so labor can be added immediately.
-- **+ Add labor to existing show…** — a dropdown of active shows in the visible date range that have zero labor entries. Picking one pulls it into the scheduler as an empty section.
+**How to add shows from the scheduler:** the page header has two more items for a show that does not have an advance:
 
-The scheduler endpoint accepts an `include_show_ids=` query param to surface these zero-labor shows, which the front-end appends automatically.
+- **+ Add show** — opens a dialog with fields for name, PM, date, time and venue. **Create & add labor** makes a show with minimum data. It also adds the applicable `advance_data` rows. Thus, when the PM does the advance of the show after this, some fields have values.
+ The new show is an empty section in the scheduler, and you can add labor to it immediately.
+- **+ Add labor to existing show…** — a dropdown of active shows in the date range on the screen that have no labor entries. When you select one, the scheduler shows it as an empty section.
 
-**Shows without labor:** the header's **Shows without labor** link opens a subpage (`/labor-scheduler/no-labor`) listing every active show with no labor requested yet — each with its date, how far away it is (Today, Tomorrow, in N days, N days ago, No date), venue and PM, and an **Add labor ↗** link straight to that show's Labor Requests. Upcoming and undated shows show by default; **Include past shows** widens it. A venue picker narrows it to one venue, or with *All venues* the **Hide** chips leave chosen venues out. This is the live view of the same backlog the scheduled no-labor alert emails.
+The scheduler endpoint accepts the query parameter `include_show_ids=` to show these shows with no labor. The page adds this parameter automatically.
+
+**Shows without labor:** the **Shows without labor** link in the header opens a subpage (`/labor-scheduler/no-labor`). It lists all active shows that have no labor requests. Each show has its date, the time until the date (Today, Tomorrow, in N days, N days ago, No date), venue and PM. It also has an **Add labor ↗** link to the Labor Requests of that show. At first, the page shows shows with a date in the future and shows with no date. **Include past shows** adds previous shows. A venue picker shows only one venue. Or, with *All venues*, use the **Hide** chips to remove the venues that you select. This is the live list of the shows that the scheduled no-labor alert emails tell about.
 
 ### Labor Overview
 
-**LABOR → Labor Overview** (`/labor-overview`): a read-only, seven-day look at every scheduled labor line — show crews and [Overhead & Project Crew](#overhead--project-crew) lines together, one card per day. Anyone signed in can open it (document viewers only when their account allows it; see [Document Viewer](#document-viewer)).
+**LABOR → Labor Overview** (`/labor-overview`): a read-only list of all scheduled labor lines for seven days. It shows show crews and [Overhead & Project Crew](#overhead--project-crew) lines together, with one card for each day. All users who are signed in can open it (document viewers only when their account lets them; refer to [Document Viewer](#document-viewer)).
 
-- It opens on **today** and shows the next 7 days. While a shift from yesterday is still running past midnight (its out time is earlier than its in time and hasn't been reached yet), it starts on yesterday instead, so the crew on the clock stays on top. Today's card is outlined and tagged **TODAY**.
-- **← Prev Week / Next Week →** step 7 days; **Today** goes back to the start. **Jump to** + **Go** shows the Monday–Sunday week holding the picked date.
-- Each line shows Show / Project, Venue / Client, Role, Call, Meal 1 start/end, Meal 2 start/end, Wrap, Tech Name (*unassigned* when nobody is scheduled) and PM / Contact. A day with nothing scheduled says *No labor scheduled*.
-- Show lines have an orange edge, overhead lines a grey one with an **OH** badge; training shifts carry a blue **Training** badge. When a show has a covering **Day PM** for that date, it replaces the show's PM with a **day** badge.
-- The show's labor notes and that day's notes appear as highlighted rows above its lines.
-- Click a show name to open its Labor Requests tab, or a project name to open Overhead & Project Crew.
+- It opens on **today** and shows the next 7 days. A shift from yesterday can continue after midnight (its out time is before its in time, and that time is in the future). In this condition, the page starts on yesterday. Thus, the crew at work stays at the top. The card of today has an outline and the tag **TODAY**.
+- **← Prev Week / Next Week →** go back or forward 7 days. **Today** goes back to the start. **Jump to** + **Go** shows the Monday–Sunday week that contains the selected date.
+- Each line shows Show / Project, Venue / Client, Role, Call, Meal 1 start/end, Meal 2 start/end, Wrap, Tech Name (*unassigned* when no technician is scheduled) and PM / Contact. A day with no scheduled labor shows *No labor scheduled*.
+- Show lines have an orange edge. Overhead lines have a gray edge and an **OH** badge. Training shifts have a blue **Training** badge. When a show has a covering **Day PM** for that date, this PM replaces the PM of the show, with a **day** badge.
+- The labor notes of the show and the notes of that day show as rows with a highlight above its lines.
+- Click a show name to open its Labor Requests tab. Click a project name to open Overhead & Project Crew.
 
 ### Skill Tracker
 
-**LABOR → Skill Tracker** (`/crew`): a grid of every active technician against every job position, grouped by position category.
+**LABOR → Skill Tracker** (`/crew`): a grid of all active technicians and all job positions, in groups by position category.
 
-- **Dots:** empty = not qualified, half blue = **in training**, filled orange = **qualified**. The Labor Scheduler lists qualified techs first for a position, and Dashboards' Skill Coverage widget counts them.
-- **✎** next to a technician (admins, schedulers and content admins) opens **Edit Qualifications**: click a position to cycle none → in training → qualified — each click saves immediately. The **Training notes** box at the bottom (class progress, next session…) saves as you type.
-- **Sort A–Z / Sort Z–A / Sort by Category** reorder the rows. The positions filter shows *All positions*, *Show positions only* or *Training / classes only*; the skill filter keeps only the technicians qualified for one position.
-- Training/class positions (blue-tinted columns) are tracked here only; they never appear in labor requests or the scheduler.
+- **Dots:** empty = not qualified, half blue = **in training**, full orange = **qualified**. The Labor Scheduler lists qualified technicians first for a position. The Skill Coverage widget of Dashboards counts them.
+- **✎** adjacent to a technician (admins, schedulers and content admins) opens **Edit Qualifications**. Click a position to change it from none to in training to qualified. The app saves each click immediately. The app saves the **Training notes** box at the bottom (class progress, next session…) while you type.
+- **Sort A–Z / Sort Z–A / Sort by Category** change the sequence of the rows. The positions filter shows *All positions*, *Show positions only* or *Training / classes only*. The skill filter shows only the technicians who are qualified for one position.
+- Training and class positions (columns with a blue tint) are only on this page. They do not show in labor requests or the scheduler.
 - **Manage Technicians** / **Manage Positions** open Settings → Technicians / Job Positions.
 
-**Archived technicians:** a technician who has left is **archived**, not deleted (Settings → Technicians → **Archive**). They leave the technician list, the Skill Tracker and every scheduling picker, but their skills, notes and every shift they worked are kept, and they stay in Reports (as "Name (archived)"); a past shift still names them. They live on one page, **Archived technicians** (`/settings/technicians/archived`, linked from Settings → Technicians, schedulers only): one card each with pay level, archive date, skills, how many shows and overhead shifts they worked and over what dates, and training notes, plus a search box. **Work history** opens Reports → Labor Lines filtered to them; **Restore** brings them back; **Delete** appears only for someone who never worked a shift.
+**Archived technicians:** when a technician leaves, you **archive** the technician, and do not delete them (Settings → Technicians → **Archive**). Archived technicians go out of the technician list, the Skill Tracker and all scheduling pickers. But the app keeps their skills, notes and all their shifts. Reports continue to show them (as "Name (archived)"), and previous shifts show their names. They are on one page, **Archived technicians** (`/settings/technicians/archived`, with a link from Settings → Technicians, for schedulers only). The page has a search box and one card for each technician. Each card shows the pay level, archive date, skills, how many shows and overhead shifts the technician worked and on which dates, and training notes. **Work history** opens Reports → Labor Lines with a filter for the technician. **Restore** puts the technician back. **Delete** shows only for a technician who did not work a shift.
 
 ### Overhead & Project Crew
 
-**LABOR → Overhead & Project Crew** (`/overhead-crew`): labor that isn't tied to a show — internal work, building maintenance, capital projects — filed under a shared **project** catalog. Days are listed closest date first; set **From / To** and press **Load** to change the range.
+**LABOR → Overhead & Project Crew** (`/overhead-crew`): labor that is not for a show — internal work, building maintenance, capital projects. Each line is in a shared **project** catalog. The page lists days with the nearest date first. To change the range, set **From / To** and click **Load**.
 
-- **Projects** — the catalog: name, client / department, billing code, color, active, description, default contact (name / email / phone) and project notes. **Archive** drops a project from the pickers; existing days keep their data.
-- **+ Add Day** asks for a work date, then a project (or **+ Add new project…**) for the day's first **sub-group**. Each day header shows its lines / hours / cost and has **+ Sub-group** and **Delete Day**.
-- Each **sub-group** (one project on one day) has **↺ Project** (relink), **▾ Quick Fill** (set the same in / lunch / out times on every line), **+ Add Labor Line**, **Change Date** (moves it and its lines), **×** (delete), and its own contact and notes (blank = the project's defaults).
-- Each **line**: position, In, Lunch 1 and Lunch 2 (start **S** over end **E**), Out, planned hours and the requested technician (**REQ**). The **✓** and scheduled technician (**SCHED**) are set on the [Labor Scheduler](#labor-scheduler) and are read-only here.
-- **Recurring Templates** — e.g. "2× Overhead Tech, Mon–Fri 08:00–17:00": project, position, quantity, times, days of the week, optional start / end dates and an Active switch. **Run Now** stamps one template's lines on the matching weekdays in the From / To range; **Generate from Templates** does it for every active template. Deleting a template leaves the lines it already made.
-- **Project Hour Totals** — a collapsible summary per project; range numbers follow the From / To filter, lifetime numbers cover every day ever logged.
-- Line, sub-group and day totals (lines / hours / cost) update live as you edit. Read-only accounts can view but not change anything.
+- **Projects** — the catalog: name, client / department, billing code, color, active, description, default contact (name / email / phone) and project notes. **Archive** removes a project from the pickers. Days that use the project keep their data.
+- **+ Add Day** shows a field for a work date. Then it shows a field for a project (or **+ Add new project…**) for the first **sub-group** of the day. Each day header shows its lines, hours and cost, and has **+ Sub-group** and **Delete Day**.
+- Each **sub-group** (one project on one day) has:
+  - **↺ Project** (connect it to a different project),
+  - **▾ Quick Fill** (set the same in / lunch / out times on all lines),
+  - **+ Add Labor Line**,
+  - **Change Date** (moves the sub-group and its lines),
+  - **×** (delete),
+  - a contact and notes (if blank, the app uses the data of the project).
+- Each **line**: position, In, Lunch 1 and Lunch 2 (start **S** above end **E**), Out, planned hours and the requested technician (**REQ**). You set the **✓** and the scheduled technician (**SCHED**) on the [Labor Scheduler](#labor-scheduler). They are read-only here.
+- **Recurring Templates** — for example, "2× Overhead Tech, Mon–Fri 08:00–17:00". A template has a project, position, quantity, times, days of the week, optional start / end dates and an Active switch. **Run Now** adds the lines of one template on the applicable weekdays in the From / To range. **Generate from Templates** does this for all active templates. When you delete a template, the app keeps the lines that it made.
+- **Project Hour Totals** — a summary for each project, which you can open and close. Range numbers use the From / To filter. Lifetime numbers include all days in the database.
+- Line, sub-group and day totals (lines / hours / cost) change while you edit. Read-only accounts can see all data, but cannot change it.
 
-Overhead lines also appear on the [Labor Overview](#labor-overview) (with an **OH** badge) and in Reports → Labor & Techs.
+The [Labor Overview](#labor-overview) (with an **OH** badge) and Reports → Labor & Techs also show overhead lines.
 
 ### Assets Tab
 
-The **Assets** tab lists the show's gear (internal assets) and external rentals. Anyone who can edit the show can change it; read-only accounts see the list only. The header shows the **approval badge** (*⚠ AWAITING APPROVAL*, or *✓ APPROVED* with who and when — any change to the gear resets it), the running **Total** (gear + external rentals), **Asset Estimate PDF** (a branded estimate/quote of internal assets + external rentals for the client; formerly "Invoice PDF"), **+ Add Asset** and **+ External Rental**.
+The **Assets** tab lists the assets of the show (internal assets) and its external rentals. Each person who can edit the show can change it. Read-only accounts can only see the list. The header shows:
+- the **approval badge**: *⚠ AWAITING APPROVAL*, or *✓ APPROVED* with who and when. Each change to the assets resets it.
+- the **Total** (assets and external rentals). It changes while you edit.
+- **Asset Estimate PDF**: a branded estimate or quote of the internal assets and external rentals for the client (the previous name was "Invoice PDF").
+- **+ Add Asset** and **+ External Rental**.
 
-**+ Add Asset** opens a catalog browser (3.35.0; it replaced the old flat search list). The header shows the show's rental window (First Call → Final Out).
-- **Search** — the box on top searches item name, model, manufacturer and category, best matches first: **↑ / ↓** move, **Enter** opens the add step for the highlighted item, **Esc** clears the search, and **Esc** again closes the dialog.
-- **Browse** — with the search empty, click through **Categories → Groups → Items**, the same tree as the Asset Manager. Loose items sit under *Individual items*; systems and packages under *Systems & Packages*. On a phone it shows one list at a time with a back button. The dialog remembers the last category and group you used.
-- **Details** — picking an item shows its photo, manufacturer · model, storage location, the rate this show pays (its Performance Company rate when there is one), live availability for the rental window, its units (S/N) and what it's part of; a system or package lists its components and how many it can supply. Items already booked on the show are marked *N on show*.
-- **Add to show…** (or double-click, **Enter**, or the row's **+**) opens the add step: optionally pin a specific unit (S/N), set the quantity, rental start / end and notes. The unit price is filled from the rate card and locked; the dialog shows the price breakdown and availability, and an add that would overbook is blocked.
-- Some gear is kept out of this picker by the asset manager (*Hide from Advance Picker* in the Asset Manager); ask them if you can't find something.
+**+ Add Asset** opens a catalog browser (3.35.0; it replaced the previous flat search list). The header shows the rental window of the show (First Call → Final Out).
+- **Search** — the box at the top finds item names, models, manufacturers and categories. The best results are first. **↑ / ↓** move the selection. **Enter** opens the add step for the selected item. **Esc** clears the search. Push **Esc** again to close the dialog.
+- **Browse** — when the search is empty, go through **Categories → Groups → Items**. This is the same tree as in the Asset Manager. Items with no group are in *Individual items*. Systems and packages are in *Systems & Packages*. On a phone, the dialog shows one list at a time with a back button. The dialog keeps the last category and group that you used.
+- **Details** — when you select an item, the dialog shows its photo, manufacturer · model, storage location, and the rate for this show (its Performance Company rate, if there is one). It also shows the live availability for the rental window, its units (S/N), and the systems that include it. A system or package lists its components and how many it can supply. Items that the show has booked show *N on show*.
+- **Add to show…** (or double-click, **Enter**, or the **+** of the row) opens the add step. You can pin one unit (S/N). Set the quantity, rental start / end and notes. The app fills in the unit price from the rate card and locks it. The dialog shows the price breakdown and the availability. The app stops an add that overbooks.
+- The asset manager can keep some assets out of this picker (*Hide from Advance Picker* in the Asset Manager). If you cannot find an item, speak to the asset manager.
 
 **On the list:**
-- **Qty** and the **rental period** can be changed in place. A line pinned to one unit stays at quantity 1. Dates are bounded to the show's engagement — First Call → Final Out from the advance page — both in the picker and server-side. Changing the period **re-locks the unit price** for the new duration using the rate-card formula, re-checks availability and unit conflicts, and resets approval. The Asset Approvals portal has the same in-place date editors on every requested line.
-- **Unit price is locked** when the line is added — later rate-card changes don't touch existing lines — and is read-only here; only the Asset Approvals portal (sidebar → Asset Manager → Approvals) can override it per show.
-- **Hide / Show** — a hidden line is left off the Advance PDF, the Asset Estimate and invoices and the Approvals list; only admins still see it on this tab (tagged HIDDEN).
+- You can change the **Qty** and the **rental period** in the list. A line pinned to one unit stays at quantity 1. The dates must be in the engagement of the show (First Call → Final Out from the Advance Sheet). The picker and the server apply this limit. When you change the period, the app **locks the unit price again** for the new duration with the rate-card formula. It also does the availability and unit-conflict checks again, and resets approval. The Asset Approvals portal has the same date editors on each requested line.
+- The app **locks the unit price** when you add the line. Changes to the rate card after that do not change the lines on the show. The price is read-only here. Only the Asset Approvals portal (sidebar → Asset Manager → Approvals) can change it for each show.
+- **Hide / Show** — the Advance PDF, the Asset Estimate, invoices and the Approvals list do not show a hidden line. Only admins can see it on this tab (with the tag HIDDEN).
 - **✕** removes a line.
-- Line tags: **UNIT …** (pinned to that unit / S/N), **COMPANY RATE** (priced at the show's Performance Company rate), **HIDDEN**, and **⚠ OVERBOOKED** (the type is short for those dates; the row is tinted red).
+- Line tags:
+  - **UNIT …**: the line is pinned to that unit / S/N.
+  - **COMPANY RATE**: the line has the Performance Company rate of the show.
+  - **HIDDEN**.
+  - **⚠ OVERBOOKED**: there are not sufficient items of the type for those dates. The row is red.
 
-**Company rates:** if the show's *Performance Company* (Advance Sheet) has special rates in the Asset Manager, new lines are priced at them and tagged **COMPANY RATE**. When the company changes later, a banner offers to **Re-price** the lines priced for a different company (hand-set approver prices are left alone; approval resets).
+**Company rates:** the *Performance Company* of the show (Advance Sheet) can have special rates in the Asset Manager. In this condition, new lines get these rates and the tag **COMPANY RATE**. If the company changes after this, a banner shows **Re-price** for the lines with the rate of a different company. Re-price does not change prices that an approver set. Approval resets.
 
-**External rentals:** **+ External Rental** adds a description, cost and optional rental PDF (vendor quote, contract…); **✎** edits and **✕** removes one, and **View PDF** opens its file. A *🎹 Piano Tuning* line is a piano tuning's charge: the piano tuning manager sets its cost and paperwork, and it isn't part of asset approval.
+**External rentals:** **+ External Rental** adds a description, a cost and an optional rental PDF (vendor quote, contract…). **✎** edits a rental and **✕** removes it. **View PDF** opens its file. A *🎹 Piano Tuning* line is the charge for a piano tuning. The piano tuning manager sets its cost and paperwork. It is not part of asset approval.
 
-Availability is checked in real time when adding items. Items that are over-allocated or in maintenance show their status clearly.
+When you add items, the app does the availability check immediately. The status of items that are overallocated or in maintenance is clear.
 
-**How availability is counted (3.20.1):** for a rental window, *in use* is the highest number of units booked on any **single day** inside the window, not the sum of every booking that touches the window. With 2 projectors, one booked on the 27th and another on the 28th, a 26th–29th window still has 1 free, because no day has both out. *Available* = units owned − in maintenance − held in reserve − that busiest-day count. This rule applies everywhere: the add dialogs' stock line, the Assets tab's OVERBOOKED flags, System/Package component checks and the server's add/edit checks. It is the same rule the Asset Manager's overbooked scan uses. A **pinned unit** (a specific barcode/S/N) is different: if it is booked on any day of the window, it is unavailable for the whole window.
+**How the app counts availability (3.20.1):** for a rental window, *in use* is the highest number of units booked on one **day** in the window. It is not the sum of all bookings in the window. For example, there are 2 projectors. One is booked on the 27th and one on the 28th. A window from the 26th to the 29th has 1 free projector, because no day has the two projectors out. *Available* = units in the inventory − units in maintenance − units in reserve − the count of the busiest day. This rule applies at all locations:
+- the stock line in the add dialogs,
+- the OVERBOOKED flags on the Assets tab,
+- the checks of System/Package components,
+- the add and edit checks on the server,
+- the overbooked scan of the Asset Manager.
 
-**Overbooking on purpose:** only from the **Approvals** page. When an add would go negative, its dialog shows an *Availability Override* warning; **Add to Show** then asks for confirmation and books it anyway. Only admins, content admins and Asset Managers can do this. A pinned unit still can't be double-booked. Each override is noted on the audit entry (`availability_override=1`) and syslogged (`ASSET_AVAILABILITY_OVERRIDE`). From the show page an over-allocated add is always refused.
+A **pinned unit** (one barcode/S/N) is different. If it is booked on one day of the window, it is not available for all of the window.
+
+**Overbooking on purpose:** you can overbook intentionally only from the **Approvals** page. When an add makes the count less than zero, its dialog shows an *Availability Override* warning. **Add to Show** then shows a confirmation message, and books the item if you confirm. Only admins, content admins and Asset Managers can do this. You cannot book a pinned unit two times at the same time. The audit entry records each override (`availability_override=1`) and syslog also records it (`ASSET_AVAILABILITY_OVERRIDE`). From the show page, the app always refuses an add that is overallocated.
 
 ### Asset Availability Dashboards
 
-Access via **SYSTEM → Dashboards** (`/dashboards`). Build personal or public boards of live asset-availability and skill-coverage widgets. The list shows your dashboards first, then everyone else's public ones (with the owner's name); each card names its widgets and, when public, its link. Click a card to open it; **×** deletes one you own.
+Open it with **SYSTEM → Dashboards** (`/dashboards`). Make personal or public boards of live widgets for asset availability and skill coverage. The list shows your dashboards first, then the public dashboards of other users (with the name of the owner). Each card gives the names of its widgets and, if the dashboard is public, its link. Click a card to open it. **×** deletes a dashboard that you own.
 
-**+ New Dashboard** asks for a name, the first widget and whether the dashboard is **publicly accessible**. Inside a dashboard, its owner adds more with **+ Add Widget** and removes one with the **×** in its corner (a dashboard keeps at least one); **Refresh** reloads every widget. Most widgets have their own **Date range** (today + 90 days to start; the Shows Calendar starts on the current month).
+**+ New Dashboard** shows fields for a name, the first widget, and if the dashboard is **publicly accessible**. In a dashboard, its owner adds more widgets with **+ Add Widget**. The owner removes a widget with the **×** in its corner (a dashboard must have one or more widgets). **Refresh** loads all widgets again. Most widgets have a **Date range** (at first, today + 90 days; the Shows Calendar starts on the month of today).
 
 | Widget | Shows |
 |---|---|
-| Reservation Timeline | A Gantt bar per reservation (show + quantity) across its rental window, grouped by category. **−** / **+** zoom, **Fit** fits the range, **Today** scrolls to today; click a bar to open the show |
-| Asset Type Calendar | One item at a time (pick it from the list): a month grid of how many are free each day — *N avail*, *N left* when low, *FULL*. Click a day with reservations to see which shows hold them; ‹ › change the month |
-| All Assets (Combined) | Every item: total units, in maintenance, reserved and available for the range |
-| Assets by Category | The same, one table per category |
-| Assets by Show | Each show in the range with its asset lines, quantities and prices |
-| Shows Calendar | A week-at-a-glance show count plus a month grid of Load-In (↓), Show day (★) and Load-Out (↑) chips |
-| Skill Coverage | Per job position, how many technicians are qualified (from the [Skill Tracker](#skill-tracker)), and the positions nobody covers |
+| Reservation Timeline | A Gantt bar for each reservation (show and quantity) for its rental window. The bars are in groups by category. **−** / **+** zoom, **Fit** fits the range, **Today** scrolls to today. Click a bar to open the show |
+| Asset Type Calendar | One item at a time (select it from the list). A month grid shows how many items are free on each day: *N avail*, *N left* when the number is low, *FULL*. Click a day with reservations to see which shows have them. ‹ › change the month |
+| All Assets (Combined) | All items: total units, units in maintenance, reserved and available units for the range |
+| Assets by Category | The same data, one table for each category |
+| Assets by Show | Each show in the range, with its asset lines, quantities and prices |
+| Shows Calendar | The number of shows for each day of a week. A month grid with Load-In (↓), Show day (★) and Load-Out (↑) chips |
+| Skill Coverage | For each job position, how many technicians are qualified (from the [Skill Tracker](#skill-tracker)), and the positions that have no qualified technician |
 
-**Public dashboards** get a shareable no-login URL (`/d/<slug>`), shown under the card and in a banner on the dashboard — useful for tour managers and external clients. The public page shows the widgets only (no editing, no app navigation), and its widget data is authorized by the link itself. Read-only accounts can't make a dashboard public. Admins see every public dashboard under **Settings → Dashboards** (**Load**), with **Copy** for the link, **View**, and **Make Private** to kill a link.
+**Public dashboards** get a URL that you can share. A login is not necessary for the URL (`/d/<slug>`).
+ The URL shows below the card and in a banner on the dashboard. This is useful for tour managers and external clients. The public page shows only the widgets (no edit controls, no app navigation). The link itself gives permission to see the widget data. Read-only accounts cannot make a dashboard public. Admins can see all public dashboards in **Settings → Dashboards** (**Load**), with **Copy** for the link, **View**, and **Make Private** to stop a link.
 
 ### Piano Tuning
 
-An optional module (Settings → Modules, on by default). PMs request tunings from the show page; the **Piano Tuning manager** (admins, plus users with the Piano Tuning Manager permission) works them from **SYSTEM → Piano Tuning** (`/piano-tuning`).
+This is an optional module (Settings → Modules, on by default). PMs send tuning requests from the show page. The **Piano Tuning manager** (admins, and users with the Piano Tuning Manager permission) does the work on the requests from **SYSTEM → Piano Tuning** (`/piano-tuning`).
 
-**Requesting (PMs):** the *Piano Tuning* panel sits wherever the `piano_tuning` field is placed on the advance form. **+ Request Tuning** asks for the piano (model, and optionally the exact unit / S/N), the date and time it's needed, and notes. If the model isn't on the show's Assets tab yet, sending the request books it there first, pinned to the chosen S/N when that item allows unit selection. It goes through the normal availability check, pricing and asset approval.
+**Requests (PMs):** the *Piano Tuning* panel is at the position of the `piano_tuning` field on the advance form. **+ Request Tuning** shows fields for:
+- the piano (model, and if necessary the unit / S/N),
+- the date and time when the tuning must be complete,
+- notes.
 
-**The S/N reaches the Assets tab (3.21.0):** every save of a tuning, by the PM or the manager, pins its unit on the show's Assets line for that model. It does that when there's exactly one unpinned single-quantity line of the model, the model allows unit selection, and the unit isn't in maintenance or booked elsewhere for that line's dates. Pinning resets asset approval like any line edit. Anything ambiguous is left to the asset manager, and *⚠ unit not pinned on Assets tab* stays until it's resolved. A model that doesn't allow unit selection never shows that warning.
+If the Assets tab of the show does not have the model, the app books it there first when you send the request. If the item lets you select a unit, the app pins the booking to the selected S/N. The booking goes through the usual availability check, pricing and asset approval.
+
+**The S/N goes to the Assets tab (3.21.0):** the PM or the manager can save a tuning. Each time, the app pins its unit on the Assets line of the show for that model. It does this only when all of these conditions are true:
+- the show has only one unpinned line of the model with a quantity of one,
+- the model lets you select a unit,
+- the unit is not in maintenance and is not booked on a different show for the dates of that line.
+
+The pin resets asset approval, the same as a line edit. If the conditions are not clear, the app does not pin the unit, and the asset manager must do it. Until then, the tuning shows *⚠ unit not pinned on Assets tab*. A model that does not let you select a unit does not show that warning.
 
 **Statuses:**
 
 | Status | Meaning |
 |---|---|
-| Requested | New; counts on the sidebar's Piano Tuning badge |
-| Seen / In progress | (3.21.0) The manager has seen it and is working on it, though nothing is booked yet. The requester gets a bell notice, and it leaves the badge |
-| Scheduled | Sent to the vendor. Setting a tuning date also moves a request here. The tuning gets one read-only row on the show's production schedule |
-| Completed | Done; adds a Service entry to that piano unit's log |
-| Cancelled | Removes the schedule row and the charge |
+| Requested | A new request. It counts on the Piano Tuning badge in the sidebar |
+| Seen / In progress | (3.21.0) The manager saw the request and does the work on it, but has not booked the tuner. The requester gets a bell notice, and the request goes out of the badge count |
+| Scheduled | The manager sent the request to the vendor. When you set a tuning date, the request also gets this status. The tuning gets one read-only row on the production schedule of the show |
+| Completed | The tuning is done. The app adds a Service entry to the log of that piano unit |
+| Cancelled | The app removes the schedule row and the charge |
 
-While a request is *Requested* or *Seen*, the PM can still edit or cancel it, until the manager sets a vendor, cost or paperwork. After that the PM can only **Request cancellation**, which the manager accepts or declines. The cost and paperwork bill as one *External Rentals* line on the show's invoices; asset approval never sees it.
+While a request is *Requested* or *Seen*, the PM can edit or cancel it. This stops when the manager sets a vendor, cost or paperwork. After that, the PM can only **Request cancellation**. The manager accepts or declines the cancellation. The cost and paperwork bill as one *External Rentals* line on the invoices of the show. Asset approval does not see this line.
 
-**The manager's page** (`/piano-tuning`):
+**The page of the manager** (`/piano-tuning`):
 
-- **Filter buttons** with counts: **Open** (Requested, Seen / In progress and Scheduled — the default), each status on its own, and **All**. The search box matches show, piano, vendor and PM.
-- Each row shows the status, the show (or 🏠 **House** and its purpose), the piano, when it's needed, when it's scheduled, vendor, cost (with a 📄 PDF link to the paperwork) and who asked. Warnings: *⚠ not on show's Assets tab* (the show hasn't booked the piano) and *⚠ unit not pinned on Assets tab* with a **Pin unit** button, which names the unit on the show's Assets line when that can be done safely and otherwise says why not.
-- Row buttons: **Mark seen**, **Mark scheduled**, **Completed** (on a scheduled tuning), and **Manage**. A *⚠ Cancellation requested* row (with the PM's reason) adds **Cancel tuning** and **Decline cancel** (the requester is emailed).
-- **Manage** dialog: status, vendor, piano and unit (S/N), needed-on date and tuned-by time, tuning date + start time, cost, paperwork PDF (upload / remove), the PM's notes and the manager's own notes. Picking a vendor fills an empty cost with its typical price; setting a tuning date marks the tuning Scheduled and puts it on the show's production schedule.
-- **Vendors** — the vendor list: name, typical price, contact and notes; **Edit**, and **Archive** / **Restore** (past tunings keep the vendor name).
-- **+ Add House Tuning** — a tuning with no show (maintenance, a rehearsal, a recording…), with a purpose instead of a show. House tunings get no schedule row and no show charge; their cost still counts in Reports → Piano Tuning.
-- Admins also get **← Modules** back to Settings → Modules. The bell notifies managers of new requests, PM edits and cancellation requests; a notification opens that tuning's dialog (`/piano-tuning?open=<id>`).
+- **Filter buttons** with counts: **Open** (Requested, Seen / In progress and Scheduled — the default), one button for each status, and **All**. The search box finds show, piano, vendor and PM.
+- Each row shows the status, the show (or 🏠 **House** and its purpose) and the piano. It also shows when the tuning must be complete, when it is scheduled, the vendor, the cost (with a 📄 PDF link to the paperwork) and the requester. Warnings:
+  - *⚠ not on show's Assets tab*: the show did not book the piano.
+  - *⚠ unit not pinned on Assets tab*, with a **Pin unit** button. This button gives the unit on the Assets line of the show if the app can do this safely. If not, it tells you why.
+- Row buttons: **Mark seen**, **Mark scheduled**, **Completed** (on a scheduled tuning), and **Manage**. A *⚠ Cancellation requested* row (with the cause from the PM) adds **Cancel tuning** and **Decline cancel** (the app emails the requester).
+- **Manage** dialog: status, vendor, piano and unit (S/N), the needed-on date and tuned-by time, and the tuning date and start time. It also has the cost, the paperwork PDF (upload / remove), the notes of the PM and the notes of the manager.
+ When you select a vendor, the app puts its typical price into an empty cost field. When you set a tuning date, the tuning gets the status Scheduled and goes on the production schedule of the show.
+- **Vendors** — the vendor list: name, typical price, contact and notes. **Edit**, and **Archive** / **Restore** (previous tunings keep the vendor name).
+- **+ Add House Tuning** — a tuning with no show (maintenance, a rehearsal, a recording…), with a purpose and not a show. House tunings get no schedule row and no show charge. Reports → Piano Tuning continues to include their cost.
+- Admins also get **← Modules**, which goes back to Settings → Modules. The bell tells managers about new requests, PM edits and cancellation requests. A notification opens the dialog of that tuning (`/piano-tuning?open=<id>`).
 
 ### Comments
 
-A discussion thread on each show (the **Comments** tab, with a count badge), oldest first, visible to everyone who can open the show.
+Each show has a discussion thread (the **Comments** tab, with a count badge). The oldest comment is first. All persons who can open the show can see the comments.
 
-- Type in the box and click **Post** (up to 2,000 characters). Read-only accounts can read but not post.
-- Type **@** and a name for the user autocomplete; the `@name` is highlighted in the comment. Since 3.47.0 a mention **notifies** that person: a *mention* notification in their inbox ("<you> mentioned you — <show>", with an excerpt) that opens the show on that comment, plus an e-mail if they leave it unseen and have **@mentions** on in their e-mail notifications. Editing a comment notifies only people newly named; deleting the comment or removing the name withdraws a notification they haven't seen or been e-mailed. You are never notified of your own mention; locked, pending and document-viewer accounts aren't notified. See [Inbox: Messages, Reminders & Mentions](#inbox-messages-reminders--mentions).
-- A `#tag` in a comment becomes a link to that tag's page (see [Search & Tags](#search--tags)). Web addresses stay plain text.
-- Authors can edit (✏) and delete (×) their own comments; an edited comment says *(edited)*. Deleting is soft.
-- Admins can edit or delete any comment, see deleted comments (struck through, with who deleted them) and **Restore** them, and open a comment's edit **History** to put an earlier version back.
-- When a user account is deleted, their comments stay, under the name they had.
+- Type in the box and click **Post** (maximum 2,000 characters). Read-only accounts can read comments, but cannot post.
+- Type **@** and a name to see a list of users. The comment shows the `@name` with a highlight. Since 3.47.0, a mention sends a **notification** to that person:
+  - a *mention* notification in their inbox ("<you> mentioned you — <show>", with an excerpt). It opens the show at that comment.
+  - an e-mail, if they do not open the notification and have **@mentions** on in their e-mail notifications.
+
+  If you edit a comment, the app tells only the persons with new mentions. If you delete the comment or remove the name, the app removes the notification. It does this only if the person did not see it and the app did not e-mail it. The app does not tell you about a mention of yourself. It does not tell locked, pending and document-viewer accounts. Refer to [Inbox: Messages, Reminders & Mentions](#inbox-messages-reminders--mentions).
+- A `#tag` in a comment becomes a link to the page of that tag (refer to [Search & Tags](#search--tags)). Web addresses stay plain text.
+- Authors can edit (✏) and delete (×) their comments. An edited comment shows *(edited)*. When you delete a comment, the app keeps it in the database.
+- Admins can edit or delete each comment. They can see deleted comments (with a line through them, and the name of the person who deleted them) and **Restore** them. They can also open the edit **History** of a comment and put back a previous version.
+- When an admin deletes a user account, the comments of that user stay, with the name that the user had.
 
 ### Inbox: Messages, Reminders & Mentions
 
-The **inbox** is the envelope button at the bottom right of every page (on the mobile site, the **Inbox** tab in the bottom bar); the bell in the sidebar footer opens it too. Its badge counts unread messages, due reminders and unread notifications. It has two tabs:
+The **inbox** is the envelope button at the bottom right of each page (on the mobile site, the **Inbox** tab in the bottom bar). The bell in the sidebar footer also opens it. Its badge counts unread messages, reminders at their time, and unread notifications. It has two tabs:
 
-- **Messages** — your conversations, newest first. **Search people or shows…** filters them, and **By show** groups them under the show they're about.
-- **Notifications** — mentions, asset approvals, piano tunings, shared reports and the other in-app notifications (see [Notification Bell](#notification-bell)), with **Mark all read**.
+- **Messages** — your conversations, the newest first. **Search people or shows…** filters them. **By show** puts them in groups by their show.
+- **Notifications** — mentions, asset approvals, piano tunings, shared reports and the other notifications in the app (refer to [Notification Bell](#notification-bell)), with **Mark all read**.
 
-Document-viewer accounts don't get the inbox. Messages is a module (**on** by default); with it off the inbox shows notifications only, and conversations are kept ([Feature Modules](#feature-modules)).
+Document-viewer accounts do not have the inbox. Messages is a module (**on** by default). When the module is off, the inbox shows only notifications, and the app keeps the conversations ([Feature Modules](#feature-modules)).
 
-**Sending.** **+ New** opens a message: pick one or more people in **To** — or leave it empty for a **note to self** — optionally tag an **active** show, and write (up to 2,000 characters). A conversation is a set of people plus an optional show: writing to the same people about the same show always continues the same conversation (the dialog tells you when it does), so the same people can have one conversation per show. Your own conversation with nobody else is **Notes to self**. An open conversation refreshes every few seconds; badges every 30 seconds.
+**Sending.** **+ New** opens a message:
+1. In **To**, select one or more persons. If you select nobody, the message is a **note to self**.
+2. If necessary, tag an **active** show.
+3. Write the message (maximum 2,000 characters).
 
-**Private unless you say otherwise.** Only the people in a conversation can read it — **admins can't** either. Messages never appear in Search or #tags, the Audit Log or DB Snapshots, and the e-mails about them are logged without their content (it can't be previewed or resent).
+A conversation is a set of persons, and possibly a show. When you write to the same persons about the same show, the message always goes into the same conversation (the dialog tells you). Thus, the same persons can have one conversation for each show. Your conversation with nobody else is **Notes to self**. An open conversation loads again after some seconds. Badges load again each 30 seconds.
 
-**Posting to a show's comments.** A conversation tagged with a show can also go to that show's **Comments**, where anyone with access to the show can read it:
+**Private, if you do not change it.** Only the persons in a conversation can read it. **Admins also cannot** read it. Messages do not show in Search or #tags, the Audit Log or DB Snapshots. The app records the e-mails about messages without their content. Thus, you cannot see or send these e-mails again.
 
-- Turn it on with **Also post to show comments…** in the conversation (or the **Also post to the show's comments** box when starting a new message). It asks first; from then on **every** message in that conversation — yours and theirs — is also posted as a comment. Earlier messages stay private, and a line in the conversation records the change for everyone in it.
-- While it's on, the conversation shows an orange **Posting to show comments** banner, the composer turns orange and the button reads **Send + post to comments**. **Stop posting to comments** (on the banner) makes new messages private again; comments already posted stay on the show.
-- Nobody is caught out: a message is only ever sent in the mode it was written under. If someone switches the mode while you're typing, **Send** stops with a notice ("Not sent — this conversation now posts to the show's comments…") and you send again after checking. Writing a private new message to people whose conversation already posts to comments opens that conversation with your text as a draft instead of sending it.
-- Read-only accounts can't switch it on and can read, but not send, in a conversation that posts to comments.
+**Posting to a show's comments.** A conversation with a show tag can also go to the **Comments** of that show. There, all persons with access to the show can read it:
 
-**Reminders.** **⏰ Remind me** on your own message (or note) asks for a time — *In 1 hour*, *Today 4 PM* (while that's more than 90 minutes away), *Tomorrow 9 AM*, *Monday 9 AM* or a date and time. On someone else's message it saves a private **note to self** ("Follow up: …", tagged with the same show while it's active) that reminds you; nothing is sent to anyone. A reminder is only yours. When it comes due it counts in the inbox badge and sits above the message box of its conversation with **Done** and **Later…** until you pick one; **Change** / **Remove reminder** edit it before then.
+- To turn it on, use **Also post to show comments…** in the conversation (or the **Also post to the show's comments** box in a new message). The app shows a confirmation message first. After this, the app also posts **each** message in that conversation as a comment, from you and from the other persons. Earlier messages stay private. A line in the conversation records the change for all persons in it.
+- While it is on, the conversation shows an orange **Posting to show comments** banner. The composer becomes orange, and the button shows **Send + post to comments**. **Stop posting to comments** (on the banner) makes new messages private again. Comments that the app posted stay on the show.
+- The app always sends a message in the mode that was on when you wrote it. Thus, nobody gets a surprise. A person can change the mode while you type. In this condition, **Send** stops and shows a notice ("Not sent — this conversation now posts to the show's comments…"). Make sure of the mode, then send again. Sometimes you write a new private message to persons whose conversation posts to comments. In this condition, the app opens that conversation with your text as a draft and does not send it.
+- Read-only accounts cannot turn it on. In a conversation that posts to comments, they can read, but cannot send.
 
-**@mentions.** Typing **@** and a name in a show comment — or in a message that posts to comments — notifies that person (a *mention* notification that opens the show on that comment). Editing a comment to add a name notifies too; deleting the comment or removing the name withdraws a notification they haven't seen. A mention needs a space or punctuation on both sides (`x@steve.com` is not one), and locked, pending and document-viewer accounts aren't notified.
+**Reminders.** Click **⏰ Remind me** on your message (or note) and select a time. The times are *In 1 hour*, *Today 4 PM* (while this time is more than 90 minutes in the future), *Tomorrow 9 AM*, *Monday 9 AM* or a date and time. On the message of a different person, it saves a private **note to self** ("Follow up: …"). The note reminds you. The note has the same show tag while that show is active. The app sends nothing to other persons. A reminder is private to you. When the time of the reminder comes, the reminder counts in the inbox badge. It shows above the message box of its conversation with **Done** and **Later…** until you select one. Before that time, use **Change** / **Remove reminder** to edit it.
 
-**E-mail.** Everything above always shows in the inbox. **Settings → My Account → Email notifications** picks what is *also* e-mailed to you if you haven't seen it in the app — all on until you change them:
+**@mentions.** Type **@** and a name in a show comment, or in a message that posts to comments. The app then sends a notification to that person (a *mention* notification that opens the show at that comment). If you edit a comment to add a name, the app also sends a notification. If you delete the comment or remove the name, the app removes a notification that the person did not see. A mention must have a space or punctuation on the two sides (`x@steve.com` is not a mention). The app does not tell locked, pending and document-viewer accounts.
 
-- **New messages** — a message still unread after 10 minutes; one e-mail covers everything unread.
-- **@mentions** — a mention whose notification you haven't opened.
-- **Reminders** — a reminder that has come due.
+**E-mail.** The inbox always shows all of the items above. In **Settings → My Account → Email notifications**, select which items the app *also* e-mails to you if you did not see them in the app. At first, all items are on:
 
-The e-mails go out from a background job every 5 minutes, at most once per item (they appear in Email Activity as *Inbox (messages / mentions / reminders)*). Your account needs an e-mail address; the page says if it has none.
+- **New messages** — a message that is unread after 10 minutes. One e-mail includes all unread messages.
+- **@mentions** — a mention with a notification that you did not open.
+- **Reminders** — a reminder at its time.
+
+
+A background job sends the e-mails each 5 minutes, one time only for each item (Email Activity shows them as *Inbox (messages / mentions / reminders)*). Your account must have an e-mail address. If it has no address, the page tells you.
 
 ### Export & Files
 
 | Action | Description |
 |--------|-------------|
-| Export Advance → vN | Generates Advance Sheet PDF (files from Advance file fields are appended) |
-| Export Schedule → vN | Generates Production Schedule PDF with timeline, contacts, WiFi QR code, and logo; a day with a covering PM prints that PM, and days marked **Dark day** are left out |
-| Export Post-Show Report → vN | Generates the Post-Show Notes PDF (the same as **Export PDF** on the Post Show tab) |
-| Email (Advance / Schedule / Post-Show cards) | Generates the PDF and emails it to the recipients set for that document in Settings → Contacts (filtered by venue and by Show / Event mode) |
-| Final Invoice PDF | Generates the post-show billing invoice (internal & external assets + actual labor + costs). Also available on the Post Show tab. Until the show's labor is settled (Post Show → **Settle Now**) it bills no labor, says "Labor not settled yet", and the card shows a warning. To bill several shows on one invoice, use Combined Invoice in the sidebar (under Settings) — its show list tags unsettled shows **NOT SETTLED** |
-| Generate Pre-Show Estimate | Generates a combined **labor + asset estimate/quote** PDF — the client-facing counterpart to the Final Invoice, produced before anything is scheduled. Labor uses position special rates or the highest standard tech rate; assets use reserved quantities and locked prices |
-| Security Sign-In Sheet | **Export PDF** prints the sign-in sheet PDF for the security desk; **Edit Names** opens the show's **Sign-In Sheet** tab (see [Security Sign-In Sheet](#security-sign-in-sheet)). Card and tab only appear while the module is enabled in Settings → Modules |
-| ↓ Download (history) | Re-downloads a previously generated PDF |
+| Export Advance → vN | Makes the Advance Sheet PDF. The app attaches the files from the file fields of the Advance Sheet to the end |
+| Export Schedule → vN | Makes the Production Schedule PDF with the timeline, contacts, WiFi QR code and logo. A day with a covering PM prints that PM. The PDF does not include days with the **Dark day** setting |
+| Export Post-Show Report → vN | Makes the Post-Show Notes PDF (the same as **Export PDF** on the Post Show tab) |
+| Email (Advance / Schedule / Post-Show cards) | Makes the PDF and emails it to the recipients that Settings → Contacts sets for that document (with filters for venue and for Show / Event mode) |
+| Final Invoice PDF | Makes the post-show billing invoice (internal and external assets, settled labor and costs). It is also on the Post Show tab. Until the labor of the show is settled (Post Show → **Settle Now**), the invoice bills no labor and shows "Labor not settled yet". The card also shows a warning. To bill more than one show on one invoice, use Combined Invoice in the sidebar (in the Settings group). Its show list shows **NOT SETTLED** for unsettled shows |
+| Generate Pre-Show Estimate | Makes a PDF with a **labor and asset estimate/quote** for the client. It is the equivalent of the Final Invoice, before the scheduling of labor. Labor uses the special rates of positions or the highest standard technician rate. Assets use reserved quantities and locked prices |
+| Security Sign-In Sheet | **Export PDF** prints the sign-in sheet PDF for the security desk. **Edit Names** opens the **Sign-In Sheet** tab of the show (refer to [Security Sign-In Sheet](#security-sign-in-sheet)). The card and the tab show only while the module is enabled in Settings → Modules |
+| ↓ Download (history) | Downloads a PDF that the app made before |
 
-**Versions:** exporting again when nothing has changed hands back the same stored PDF and version number; any change to what the PDF would show makes the next version. The tab's **vN** badge shows the highest Advance / Schedule version.
+**Versions:** if nothing changed and you export again, the app gives you the same stored PDF and version number. If the content of the PDF changes, the next export makes the next version. The **vN** badge of the tab shows the highest Advance / Schedule version.
 
-**Export History** lists the last 10 exports (type, version, who, when). PDFs are stored in S3 (SeaweedFS) when it's configured, otherwise in the database — use the **↓ Download** button in Export History to re-download without generating a new version.
+**Export History** lists the last 10 exports (type, version, who, when). If S3 (SeaweedFS) is set up, the app keeps PDFs in S3. If not, it keeps them in the database. To download a PDF again without a new version, use the **↓ Download** button in Export History.
 
-**Attachments:** Drag-and-drop or click **+ Attach File**. Upload progress bar shown. Each file shows its size, uploader and date, plus its description and a *↳ field* badge when it came from an Advance file field. Files are stored in S3 when configured, otherwise in the database. Anyone who can edit the show can remove a file (**×**); removing **archives** it (nothing is destroyed), and an admin can restore or purge it in Settings → Server → Files. Admins can also move a file to another show (**⇄**).
+**Attachments:** drag a file to the box, or click **+ Attach File**.
+ A progress bar shows the upload. Each file shows its size, the user who uploaded it and the date. It also shows its description and a *↳ field* badge if it came from a file field of the Advance Sheet. If S3 is set up, the app keeps files in S3. If not, it keeps them in the database. Each person who can edit the show can remove a file (**×**). When you remove a file, the app **archives** it and does not delete it. An admin can restore or purge it in Settings → Server → Files. Admins can also move a file to a different show (**⇄**).
 
-**File redundancy (admin, Settings → Server → Database → File Redundancy):** files can be kept in S3, the database, or both. *Save new files to both* keeps a database copy of every new upload/PDF; *Read files from* picks which copy is tried first (the other is the automatic fallback). The **Copy S3 → Database**, **Copy Database → S3** and **Verify Both Copies** tools run in the background, only ever copy (never delete the source), skip files already copied, check every copy by SHA-256, and log each step to syslog as `FILE_MIGRATE_*`. Database copies also make every `pg_dump` backup larger.
+**File redundancy (admin, Settings → Server → Database → File Redundancy):** the app can keep files in S3, in the database, or in the two.
+- *Save new files to both* keeps a database copy of each new upload and PDF.
+- *Read files from* sets which copy the app tries first. If that copy is not available, the app uses the other copy automatically.
+- The **Copy S3 → Database**, **Copy Database → S3** and **Verify Both Copies** tools operate in the background. They only copy files and do not delete the source. They do not copy files that have a copy. They examine each copy with SHA-256, and record each step in syslog as `FILE_MIGRATE_*`.
 
-**Read Receipts:** the **Advance Read By** box lists who has opened the advance and at which version.
+Database copies also make each `pg_dump` backup larger.
+
+**Read Receipts:** the **Advance Read By** box lists the users who opened the Advance Sheet, and the version that they opened.
 
 ### Combined Invoice
 
-**SETTINGS → Combined Invoice** (`/combined-invoice`, nested under Settings in the sidebar) bills several shows or events on **one** invoice — e.g. a mainstage performance in one venue plus an after-party in another.
+**SETTINGS → Combined Invoice** (`/combined-invoice`, in the Settings group of the sidebar) bills more than one show or event on **one** invoice. For example, a mainstage performance in one venue and an after-party in a different venue.
 
-1. Tick every show that belongs on the invoice in the **All Shows** table (show, company / client, venue, dates, status). The search box matches name, company, venue or year; the venue and status filters narrow the list — status starts on *Active*, so pick *Archived* or *All statuses* to bill an older show.
-2. Ticked shows appear as removable chips under **Selected Shows**; **Clear selection** empties it.
-3. **Generate Combined Invoice** opens the PDF in a new tab: the shows in date order, each with its actual (settled) labor, internal assets & gear and external costs (piano tunings included), a subtotal per show and one combined grand total; any third-party rental PDFs attached to those shows are appended at the end. It uses a venue's paperwork colors only when every show is at that venue.
+1. In the **All Shows** table (show, company / client, venue, dates, status), select each show that is on the invoice. The search box finds name, company, venue or year. The venue and status filters make the list shorter. The status filter starts on *Active*. To bill an older show, select *Archived* or *All statuses*.
+2. The selected shows show as chips below **Selected Shows**. You can remove each chip. **Clear selection** removes all chips.
+3. **Generate Combined Invoice** opens the PDF in a new tab. The PDF shows the shows in date sequence. Each show has its settled labor, internal assets and external costs (with piano tunings), and a subtotal. The PDF has one grand total for all shows. The app attaches the rental PDFs of third parties on those shows at the end. The PDF uses the paperwork colors of a venue only when all shows are at that venue.
 
-**NOT SETTLED** marks a show whose labor hasn't been settled yet (Post Show → **Settle Now**): the invoice bills no labor for it and prints "Labor not settled yet". **TEST** marks a test/demo show.
+**NOT SETTLED** shows a show with labor that is not settled (Post Show → **Settle Now**). The invoice bills no labor for that show and prints "Labor not settled yet". **TEST** shows a test or demo show.
 
 ### Security Sign-In Sheet
 
-The printed sign-in sheet that sits at the security desk on show day: the show
-name, date, and venue across the top (in the venue's paperwork colors, with the
-venue logo), then one numbered row per expected person with blank **Signature**
-and **Time In** columns, plus eight blank "Additional personnel" walk-up rows
-for anyone who wasn't on the list. On a long list the column header repeats on
-every printed page.
+The security desk keeps this printed sign-in sheet on the day of the show. At
+the top, it shows the show name, date and venue (in the paperwork colors of
+the venue, with the venue logo). Then there is one numbered row for each
+person on the list, with blank **Signature** and **Time In** columns. After these
+rows, there are eight blank "Additional personnel" rows for persons who are
+not on the list. On a long list, the column header shows again on each
+printed page.
 
-**Multi-day shows and events** print one initials column per day instead of
-Signature / Time In. The days come from the engagement (First Call → Final Out)
-and the performance dates; a very long run continues in a second table.
+**Multi-day shows and events** print one initials column for each day, not
+Signature / Time In. The days come from the engagement (First Call → Final
+Out) and the performance dates. If there are very many days, the sheet continues in a second table.
 
-**Production contact for security (3.35.0):** the top of the sheet prints the
-production manager on duty — name, phone and email — so the desk knows who to
-call. That's the show's PM from the Advance Sheet, or a day's covering PM set
-with **Day PM** on the [Production Schedule](#production-schedule) or
-[Labor Requests](#labor-requests) tab. A multi-day sheet lists each run of days
-with its PM and marks a covered day's column with the cover PM's name. The tab
-shows the same information read-only in its **Production Contact for Security**
-box (tagged COVERING for a cover).
+**Production contact for security (3.35.0):** the top of the sheet shows the
+production manager on duty, with name, phone and email. Thus, the desk knows
+whom to telephone. This is the PM of the show from the Advance Sheet. Or, it
+is the covering PM for a day, which you set with **Day PM** on the
+[Production Schedule](#production-schedule) or
+[Labor Requests](#labor-requests) tab. A multi-day sheet lists each group of
+days with its PM. In the column of a covered day, it shows the name of the
+covering PM. The tab shows the same data as read-only text in its
+**Production Contact for Security** box (with the tag COVERING for a covering
+PM).
 
-It lives on the show page as the **Sign-In Sheet** tab (between Labor Requests and
-Assets, on the mobile tab strip too). The **Export & Files** tab keeps a
-Security Sign-In Sheet card whose **Export PDF** button prints the currently
-saved list directly and whose **Edit Names** button jumps to the tab.
+The sheet is on the show page, on the **Sign-In Sheet** tab (between Labor
+Requests and Assets, also on the mobile tab strip). The **Export & Files** tab
+also has a Security Sign-In Sheet card. Its **Export PDF** button prints the
+saved list directly. Its **Edit Names** button opens the tab.
 
-**Entering names — built for the copy/paste-from-email workflow:**
+**How to enter names — you can copy and paste them from an email:**
 
-1. **Paste the list** from the email into the **Bulk Add Names** box and click
-   **Add Pasted Names**. Accepted formats:
-   - one name per line (a `Last, First` line stays one name),
-   - a single line of comma-separated names (`Jane Doe, John Smith, Alex Roe`),
-   - semicolon-separated lists (Outlook-style `Jane Doe; John Smith`).
-2. **Or import a CSV** with **Import CSV file…** — if the file has a header
-   row, a `Name` column (or `First` + `Last` columns) is used; without a
-   header, two-column rows are joined `First Last` and anything else takes the
-   first cell.
-3. Parsed names are **added to the list below** — nothing is saved yet. Review
-   them: edit any row inline, remove rows with **×**, add stragglers with
-   **+ Add Row**, or start over with **Clear All**.
-4. Click **Save**. The list is stored per show (up to 500 names); an
-   "Unsaved changes" note and a `Save *` marker show whenever the list on
-   screen differs from what's saved. If someone else saved the list after you
-   opened the tab, your save applies only your own additions and removals on
-   top of theirs. The PDF always prints the **saved** list — exporting with
-   unsaved edits pops a warning first.
-5. Click **Export PDF** (top of the Sign-In Sheet tab, or from the Export & Files card) and print.
+1. **Paste the list** from the email into the **Bulk Add Names** box. Click
+   **Add Pasted Names**. The box accepts these formats:
+   - one name on each line (a `Last, First` line stays one name),
+   - one line of names with commas between them (`Jane Doe, John Smith, Alex Roe`),
+   - lists with semicolons between the names (Outlook-style `Jane Doe; John Smith`).
+2. **Or import a CSV** with **Import CSV file…**. If the file has a header
+   row, the app uses a `Name` column (or `First` + `Last` columns). If there
+   is no header, the app joins rows with two columns as `First Last`. For
+   other rows, it uses the first cell.
+3. The app **adds the names to the list below**. It does not save them at
+   this time. Examine the names. You can edit a row in the list, remove rows
+   with **×**, add more names with **+ Add Row**, or start again with
+   **Clear All**.
+4. Click **Save**. The app keeps one list for each show (maximum 500 names).
+   When the list on the screen is different from the saved list, the page
+   shows an "Unsaved changes" note and a `Save *` marker. A different person can
+   save the list after you open the tab. In this condition, your save adds
+   only your additions and removals to their list. The PDF always prints the
+   **saved** list. If you export with unsaved changes, the page shows a
+   warning first.
+5. Click **Export PDF** (at the top of the Sign-In Sheet tab, or on the
+   Export & Files card) and print.
 
-**Permissions:** anyone with access to the show can edit the list; read-only
-and restricted users can view and export but not edit. Every save is
-audit-logged with the before/after list; exports and saves also go to syslog
-(`SECURITY_SIGNIN_SAVE`, `SECURITY_SIGNIN_EXPORT`).
+**Permissions:** each person with access to the show can edit the list.
+Read-only and restricted users can see and export the list, but cannot edit
+it. The audit log records each save with the list before and after. Syslog
+also records exports and saves (`SECURITY_SIGNIN_SAVE`,
+`SECURITY_SIGNIN_EXPORT`).
 
-**Notes:** names move with a show merge, are restorable via DB Snapshots'
-per-show restore, and are deleted with the show. The whole feature can be
-switched off in [Feature Modules](#feature-modules) — the tab, card, and
-endpoints disappear, but saved lists are kept and come back when re-enabled.
+**Notes:** the names move with a show merge. You can restore them with the
+show restore of DB Snapshots. When you delete the show, the app deletes
+the names. You can turn off this function in [Feature Modules](#feature-modules).
+Then the tab, the card and the endpoints go out of view. The app keeps the
+saved lists, and shows them again when you enable the module again.
 
 ### Email
 
-Send production schedule PDFs to contacts directly from the app, and receive the app's system emails (asset approvals, piano tuning, advance change alerts, no-labor alerts, account emails, maintenance notices). Every email uses one branded layout (3.22.0): the blue header with the stagelight logo and 3·2·1→THEATER name, a label and title, a key-facts box and an orange button. It is built to look the same in Outlook desktop, Outlook on the web and phone mail apps, with a plain-text copy alongside. The asset re-approval email lists exactly which gear was **added**, **removed** or **changed** since the show was approved. Supports two delivery methods:
+You can send production schedule PDFs to contacts directly from the app. The app also sends system emails (asset approvals, piano tuning, advance change alerts, no-labor alerts, account emails, maintenance notices). All emails use one branded layout (3.22.0). The layout has the blue header with the stagelight logo and the 3·2·1→THEATER name. It also has a label and title, a box with the important data, and an orange button.
+ The layout looks the same in Outlook desktop, Outlook on the web and phone mail apps. Each email also has a plain-text copy. The asset re-approval email lists the assets that somebody **added**, **removed** or **changed** after the approval of the show. There are two delivery methods:
 
-- **SMTP relay** — send via a configured mail server (Gmail, Outlook, etc.)
-- **Direct MX delivery** — send directly to the recipient's mail server (no relay needed; requires DNS/MX access)
+- **SMTP relay** — the app sends through a mail server that you set (Gmail, Outlook and other servers).
+- **Direct MX delivery** — the app sends directly to the mail server of the recipient (no relay is necessary, but DNS/MX access is necessary).
 
-Configure email settings in Settings → Email. A test button verifies connectivity before sending.
+Set the email settings in Settings → Email. A test button makes sure that the connection operates before you send.
 
 ### Public Show Page
 
-`/public` — no login required. Lists every active show (name, date, time, venue) in date order, each with an **Advance vN** and a **Schedule vN** button that opens the most recently *exported* PDF of that document in a new tab (**No Advance** / **No Schedule** when it has never been exported). It never generates a new version, so share it with clients, tour managers, and crew who don't have an account once the PDFs are exported. Archived shows drop off the list and their links stop working.
+`/public` — no login is necessary. This page lists all active shows (name, date, time, venue) in date sequence. Each show has an **Advance vN** and a **Schedule vN** button. The button opens the last *exported* PDF of that document in a new tab. If the document was not exported, the button shows **No Advance** / **No Schedule**. The page does not make a new version at any time. Thus, after you export the PDFs, you can share the page with clients, tour managers and crew who do not have an account. Archived shows go out of the list, and their links stop.
 
-For shareable gear views, see public [Asset Availability Dashboards](#asset-availability-dashboards) (`/d/<link>`).
+For asset pages that you can share, refer to public [Asset Availability Dashboards](#asset-availability-dashboards) (`/d/<link>`).
 
 ---
 
@@ -991,73 +1184,74 @@ For shareable gear views, see public [Asset Availability Dashboards](#asset-avai
 
 ### Settings at a Glance
 
-**Settings** is in the sidebar for everyone (an admin can move it in the
-Sidebar Editor but never hide it). Since 3.57.0 it has **one grouped menu**
-down the left side, in seven groups: **You**, **People**, **Shows &
-Paperwork**, **Communication**, **Features**, **Activity** and **Server**.
-Nothing is nested. You only see the entries you may use — each entry follows
-the same rule as the page behind it (the server stays the authority), and a
-group with nothing for you is left out.
+**Settings** is in the sidebar for all users. An admin can move it in the
+Sidebar Editor, but cannot hide it. Since 3.57.0, Settings has **one menu with
+groups** on the left side. There are seven groups: **You**, **People**,
+**Shows & Paperwork**, **Communication**, **Features**, **Activity** and
+**Server**. No entry is in a different entry. You see only the entries that
+you can use. Each entry uses the same rule as the page that it opens (the
+server makes the decision). If a group has no entries for you, the menu does
+not show the group.
 
-- **Find a setting…** at the top filters the menu as you type. It matches
-  the label, the group and common words too ("smtp", "logo", "restore",
+- **Find a setting…** at the top filters the menu while you type. It finds
+  the label, the group and also usual words ("smtp", "logo", "restore",
   "god mode" …).
-- Most entries switch a pane in place on the Settings page (the URL hash is
-  the pane, e.g. `/settings#backups`; old links still work, and `#system`
-  opens Site Messages). The rest are pages of their own (Shows, Merge
-  Duplicates, PDF Designer, Sidebar Editor, Readiness, Audit Log,
-  Performance, DB Snapshots, About, plus Prism, Spot, PDF Form Templates and
-  Archived Technicians); they keep the menu, so there are no "← Settings"
-  buttons.
-- **«** hides the menu for more room (remembered per browser); **»** brings
-  it back. On windows under 1360px wide, on phones, or while hidden, the menu
-  folds into a one-line **Settings** dropdown above the page that jumps to
-  any entry.
-- Each page's **?** button (sidebar footer) has a short help entry; the
-  Settings one has a line for every item.
+- Most entries change the pane on the Settings page. The URL hash is the
+  pane, for example `/settings#backups`. Previous links continue to work, and
+  `#system` opens Site Messages. The other entries are different pages
+  (Shows, Merge Duplicates, PDF Designer, Sidebar Editor, Readiness, Audit
+  Log, Performance, DB Snapshots, About, and also Prism, Spot, PDF Form
+  Templates and Archived Technicians). These pages keep the menu. Thus, they
+  have no "← Settings" buttons.
+- **«** hides the menu to give more space (the browser keeps this setting).
+  **»** shows the menu again. If the window is less than 1360px wide, on
+  phones, or while the menu is hidden, the menu changes into a one-line
+  **Settings** dropdown above the page. The dropdown goes to each entry.
+- The **?** button of each page (sidebar footer) shows a short help entry.
+  The help for Settings has a line for each item.
 
-"Staff" = the `staff` role (it carries content-admin power); "schedulers" =
-the Scheduler flag (see [Users & Roles](#users--roles)).
+"Staff" = the `staff` role (it has the permissions of a content admin).
+"Schedulers" = the Scheduler flag (refer to [Users & Roles](#users--roles)).
 
-| Group | Item | Who | What's there | Details |
+| Group | Item | Who | What it has | Details |
 |-------|------|-----|--------------|---------|
-| You | My Account | Everyone | Change your password, and **Email notifications** (which inbox items are also e-mailed) | — |
-| People | Users | Everyone (admins edit) | Accounts, roles, extra permissions, password resets, devices, lock / delete | [Users & Roles](#users--roles), [Devices per User](#devices-per-user) |
-| People | Registrations | Admins | Self-registered accounts waiting for approval (count on the item) | [Registration Approval](#registration-approval) |
-| People | Contacts | Staff, admins | Shared contact directory; admins set who receives which PDF emails | [Contacts](#contacts) |
-| People | Technicians | Schedulers, staff, admins | Pay rate levels, technician list + archive, per-crew billable items | [Technicians & the Archive](#technicians--the-archive), [Pay Rate Levels & Labor Estimating](#pay-rate-levels--labor-estimating) |
-| Shows & Paperwork | Shows → | Staff, admins | Manage Shows page: archive / restore, auto-archive days, **Clone** (admins) | [Show Archiving](#show-archiving) |
-| Shows & Paperwork | Merge Duplicates → | Admins | Fold a duplicate show into the real one | [Merge Duplicate Shows](#merge-duplicate-shows) |
-| Shows & Paperwork | Form Fields | Staff, admins | Advance Fields, Schedule Fields, Day Templates, PDF Form Templates → | [Form Field Customisation](#form-field-customisation), [Schedule Day Templates](#schedule-day-templates), [PDF Form Templates](#pdf-form-templates) |
-| Shows & Paperwork | Arts Groups | Staff, admins | Touring companies / resident groups and their contacts | [Arts Groups](#arts-groups) |
+| You | My Account | All users | Change your password, and **Email notifications** (which inbox items the app also emails to you) | — |
+| People | Users | All users (admins edit) | Accounts, roles, more permissions, password resets, devices, lock / delete | [Users & Roles](#users--roles), [Devices per User](#devices-per-user) |
+| People | Registrations | Admins | Accounts that users registered, which wait for approval (the item shows the count) | [Registration Approval](#registration-approval) |
+| People | Contacts | Staff, admins | The shared contact directory. Admins set which contacts get which PDF emails | [Contacts](#contacts) |
+| People | Technicians | Schedulers, staff, admins | Pay rate levels, the technician list and archive, per-crew billable items | [Technicians & the Archive](#technicians--the-archive), [Pay Rate Levels & Labor Estimating](#pay-rate-levels--labor-estimating) |
+| Shows & Paperwork | Shows → | Staff, admins | The Manage Shows page: archive / restore, auto-archive days, **Clone** (admins) | [Show Archiving](#show-archiving) |
+| Shows & Paperwork | Merge Duplicates → | Admins | Put a duplicate show into the correct show | [Merge Duplicate Shows](#merge-duplicate-shows) |
+| Shows & Paperwork | Form Fields | Staff, admins | Advance Fields, Schedule Fields, Day Templates, PDF Form Templates → | [Form Field Customization](#form-field-customization), [Schedule Day Templates](#schedule-day-templates), [PDF Form Templates](#pdf-form-templates) |
+| Shows & Paperwork | Arts Groups | Staff, admins | Touring companies, resident groups and their contacts | [Arts Groups](#arts-groups) |
 | Shows & Paperwork | Job Positions | Schedulers, staff, admins | Venues (read-only), skill categories, positions, Labor Day Presets | [Job Positions & Categories](#job-positions--categories), [Labor Day Presets](#labor-day-presets) |
-| Shows & Paperwork | PDF Designer → | Staff, admins | Section order, labels, font sizes and page breaks of exported PDFs | [PDF Designer](#pdf-designer) |
-| Shows & Paperwork | Branding & Paperwork | Admins | Logos, venue colors, WiFi defaults, PDF time format | [WiFi Defaults](#wifi-defaults), [Paperwork Time Format](#paperwork-time-format), [Organisation Logo](#organisation-logo), [Venue Branding](#venue-branding-logos--paperwork-colors) |
-| Communication | Email | Admins | Sending method + SMTP, auto-emails, send hour, no-labor alerts, message content, Next Scheduled Send, Email Send Errors, Email Activity | [Email Settings](#email-settings), [Email Activity, Send Errors & Resend](#email-activity-send-errors--resend) |
-| Communication | Site Messages | Admins | Site-wide banners and maintenance notices | [Site-Wide Messages](#site-wide-messages), [Maintenance Notices](#maintenance-notices) |
-| Features | Modules | Admins | Optional modules on / off, plus **Open settings →** for Piano Tuning, Spot Sound Levels, Projects and Prism Sync | [Feature Modules](#feature-modules) |
-| Features | AI | Admins | Local Ollama for AI Extract and the weekly summary; servers, model, weekly e-mail | [AI Extraction (Ollama)](#ai-extraction-ollama), [Weekly Post-Show Summary (AI)](#weekly-post-show-summary-ai) |
-| Features | Dashboards | Admins | Every dashboard with a public link: Copy, View, Make Private | [Public Dashboards (admin list)](#public-dashboards-admin-list) |
-| Features | Sidebar Editor → | Admins | Order, group, rename, indent or hide sidebar items | [Sidebar Editor (Navigation)](#sidebar-editor-navigation) |
-| Features | Readiness (beta) → | Admins | How ready each upcoming show is, and the scoring settings | [Show Readiness (beta)](#show-readiness-beta) |
-| Activity | Audit Log → | Admins | Every tracked change, with diff and Undo | [Audit Log & Undo](#audit-log--undo) |
-| Activity | Who's Online | Admins | Who is on a show page now; last login / connection per user (formerly *God Mode*) | [Who's Online (God Mode)](#whos-online-god-mode) |
-| Activity | Performance → | Admins | Page and query timing: History, Day / hours, Live | [Performance Stats](#performance-stats) |
+| Shows & Paperwork | PDF Designer → | Staff, admins | Section sequence, labels, font sizes and page breaks of exported PDFs | [PDF Designer](#pdf-designer) |
+| Shows & Paperwork | Branding & Paperwork | Admins | Logos, venue colors, WiFi defaults, PDF time format | [WiFi Defaults](#wifi-defaults), [Paperwork Time Format](#paperwork-time-format), [Organization Logo](#organization-logo), [Venue Branding](#venue-branding-logos--paperwork-colors) |
+| Communication | Email | Admins | Send method and SMTP, auto-emails, send hour, no-labor alerts, message content, Next Scheduled Send, Email Send Errors, Email Activity | [Email Settings](#email-settings), [Email Activity, Send Errors & Resend](#email-activity-send-errors--resend) |
+| Communication | Site Messages | Admins | Banners for all of the site, and maintenance notices | [Site-Wide Messages](#site-wide-messages), [Maintenance Notices](#maintenance-notices) |
+| Features | Modules | Admins | Optional modules on / off, and **Open settings →** for Piano Tuning, Spot Sound Levels, Projects and Prism Sync | [Feature Modules](#feature-modules) |
+| Features | AI | Admins | The local Ollama for AI Extract and the weekly summary. Servers, model, weekly email | [AI Extraction (Ollama)](#ai-extraction-ollama), [Weekly Post-Show Summary (AI)](#weekly-post-show-summary-ai) |
+| Features | Dashboards | Admins | All dashboards with a public link: Copy, View, Make Private | [Public Dashboards (admin list)](#public-dashboards-admin-list) |
+| Features | Sidebar Editor → | Admins | Change the sequence, groups, names, indent or visibility of sidebar items | [Sidebar Editor (Navigation)](#sidebar-editor-navigation) |
+| Features | Readiness (beta) → | Admins | How prepared each upcoming show is, and the scoring settings | [Show Readiness (beta)](#show-readiness-beta) |
+| Activity | Audit Log → | Admins | All recorded changes, with the differences and Undo | [Audit Log & Undo](#audit-log--undo) |
+| Activity | Who's Online | Admins | Who is on a show page at this time. The last login and connection of each user (the previous name was *God Mode*) | [Who's Online (God Mode)](#whos-online-god-mode) |
+| Activity | Performance → | Admins | Page and query times: History, Day / hours, Live | [Performance Stats](#performance-stats) |
 | Server | Server & Logs | Admins | Server settings and syslog forwarding | [Syslog Settings](#syslog-settings) |
-| Server | Updates | Admins | Check for and install app updates | [In-App Updates](#in-app-updates) |
+| Server | Updates | Admins | Find and install app updates | [In-App Updates](#in-app-updates) |
 | Server | Backups | Admins | Hourly and daily database backups | [Database Backups](#database-backups) |
-| Server | DB Snapshots → | Admins | Inspect backups, diff with live, restore rows or a show | [DB Snapshots](#db-snapshots) |
+| Server | DB Snapshots → | Admins | Examine backups, compare them with live data, restore rows or a show | [DB Snapshots](#db-snapshots) |
 | Server | Files | Admins | Upload limit, file manager, archived files | [Upload Size Limit](#upload-size-limit), [File Manager](#file-manager) |
 | Server | Database | Admins | Database status and file storage (S3) | [Database & File Storage](#database--file-storage) |
-| Server | Cluster | Admins | The servers sharing this database | [Cluster Heartbeat & Leader Election](#cluster-heartbeat--leader-election) |
+| Server | Cluster | Admins | The servers that use this database | [Cluster Heartbeat & Leader Election](#cluster-heartbeat--leader-election) |
 | Server | About → | Admins | This server, the service and its dependencies | [About 321Theater & Server Dependencies](#about-321theater--server-dependencies) |
 
-→ = opens as a page of its own (the menu stays). The theme toggle is the sun
-button in the sidebar. On the mobile site wide tables scroll sideways.
+→ = opens as a different page (the menu stays). The theme toggle is the sun
+button in the sidebar. On the mobile site, wide tables scroll to the side.
 
 ### Asset Manager
 
-**ASSETS → Asset Manager** (`/assets`) — admins, content admins and users with the **Asset Manager** flag. The catalog is a four-column finder on the **Assets** tab:
+**ASSETS → Asset Manager** (`/assets`) — admins, content admins and users with the **Asset Manager** flag. The catalog is a finder with four columns on the **Assets** tab:
 
 ```
 Category (e.g. Audio)
@@ -1066,75 +1260,97 @@ Category (e.g. Audio)
               └── Individual Unit (ID:42, barcode: X1234)
 ```
 
-Each column has **+ Add**; **+ New Category** sits in the header too. A type with no group sits straight under its category. A second tab, **Systems & Packages**, lists the bundles (see below).
+Each column has **+ Add**. **+ New Category** is also in the header. A type with no group is directly in its category. A second tab, **Systems & Packages**, lists the bundles (refer to the text below).
 
-**Item types** — select one to see its photo, rate (plus "+ N company rates"), storage location, unit and reserved counts, **Edit Type**, **📅 Calendar** (per-day availability, ‹ Prev / Next › by month) and *Part of* (the systems/packages that include it, with **View →**). **Edit Type** holds:
-- Name, category, parent group, manufacturer, model, storage location (from **Warehouse Locations**), **reserve count** (units held back as spares), supplier and supplier contact.
-- Options: **Consumable** (billed once per item, not per day), **Track by quantity** (count units for availability and overbooking), **Allow unit selection** (a PM can pin a specific unit / S/N), **System**, **Package**, **Hide from advance picker** (only asset managers can add it to a show — from Approvals; once added the line is visible as usual).
-- Photo, **daily rate** and **weekly rate** (whole weeks bill weekly, leftover days daily but never more than a week; a $0 daily rate bills purely by the week).
-- **Company rates** — special day/week rates per *Performance Company* (the Arts Groups list), each with optional **From / Through** months; a company can hold several periods that don't overlap. A show whose Performance Company matches is priced at the rate in effect on the line's rental start. Lines already on a show keep their price until someone presses *Re-price* on the show's Assets tab.
+**Item types** — select a type to see:
+- its photo, rate (and "+ N company rates"), storage location, and the unit and reserved counts,
+- **Edit Type**,
+- **📅 Calendar** (availability for each day, ‹ Prev / Next › by month),
+- *Part of* (the systems and packages that include the type, with **View →**).
+
+**Edit Type** has these fields:
+- Name, category, parent group, manufacturer, model, storage location (from **Warehouse Locations**), **reserve count** (units that you keep as spares), supplier and supplier contact.
+- Settings for the type:
+  - **Consumable**: the app bills it one time for each item, not for each day.
+  - **Track by quantity**: the app counts units for availability and overbooking.
+  - **Allow unit selection**: a PM can pin one unit / S/N.
+  - **System** and **Package**.
+  - **Hide from advance picker**: only asset managers can add the type to a show, from Approvals. After they add it, the line shows as usual.
+- Photo, **daily rate** and **weekly rate**. Full weeks bill at the weekly rate. The days that are left bill at the daily rate, but not more than one week. With a $0 daily rate, the app bills only by the week.
+- **Company rates** — special day and week rates for each *Performance Company* (the Arts Groups list). Each rate can have **From / Through** months. A company can have more than one period, but the periods must not overlap. If the Performance Company of a show is the same, the app uses the rate that applies on the rental start of the line. Lines that are on a show keep their price until a person clicks *Re-price* on the Assets tab of the show.
 - **Retire This Type…**
 
-**Individual units** are each tracked with a database ID (always unique, even without a barcode); barcodes are optional. The unit list adds units (count + optional barcode), searches by barcode with leading-zero tolerance, and sorts by ID, barcode, status or condition. Click a unit for its **Info** tab (barcode / serial, condition, and the [financial fields](#asset-financial-tracking)) and **Log** tab ([maintenance log](#asset-maintenance-log)).
+**Individual units**: the app gives each unit a database ID. The ID is always unique, also without a barcode. Barcodes are optional. In the unit list, you can add units (count and an optional barcode), find units by barcode (leading zeros are not important), and sort by ID, barcode, status or condition. Click a unit to see its **Info** tab (barcode / serial, condition, and the [financial fields](#asset-financial-tracking)) and its **Log** tab ([maintenance log](#asset-maintenance-log)).
 
-**Search & Sort:** the search bar filters types by name / manufacturer / model; the order menu sorts by name, unit count or rental cost.
+**Search & Sort:** the search bar filters types by name, manufacturer or model. The sort menu sorts by name, unit count or rental cost.
 
-**Maintenance:** **Maintenance…** takes a unit out of service with a reason and notes; **Back in Service** returns it. Both actions are captured in the Audit Log and Syslog.
+**Maintenance:** **Maintenance…** removes a unit from service. Type the cause and notes. **Back in Service** puts it back into service. The Audit Log and syslog record the two actions.
 
-**Retiring:** Asset types and individual units are **never deleted** — only retired. Retiring a type also retires all its available units. Tick **Show Retired** to view retired entries inline; the **Retired Archive** button opens the full [retired-assets history](#retired-assets).
+**Retiring:** you cannot delete asset types and units. You can only retire them. When you retire a type, the app also retires all its available units. Select **Show Retired** to see retired entries in the list. The **Retired Archive** button opens the full [retired-assets history](#retired-assets).
 
-**Header tools:** **Retired Archive**, **DB Tools** ([Asset DB Tools](#asset-db-tools)), **Warehouse Locations** (the central list of storage-location names offered when editing a type), **Company Rates** (every special rate in one list — filter by company and period *Current / Upcoming / Expired / Current + upcoming / All*, search, **Download CSV**), and **⚠ Overbooked**, which appears only when some item's busiest-day demand across all shows exceeds its usable units and lists those items.
+**Header tools:**
+- **Retired Archive**.
+- **DB Tools** ([Asset DB Tools](#asset-db-tools)).
+- **Warehouse Locations**: the central list of storage locations that you can select when you edit a type.
+- **Company Rates**: all special rates in one list. Filter by company and by period (*Current / Upcoming / Expired / Current + upcoming / All*), find rates, and use **Download CSV**.
+- **⚠ Overbooked**: this button shows only when the demand on the busiest day for an item, for all shows, is more than its usable units. It lists those items.
 
-**✎ Bulk: Hide from Advance Picker:** switches the finder into checkbox mode — tick types, or a whole category / group to cascade (— means mixed), then **Save**. Checked types disappear from the show page's Add Asset dialog; only the [Asset Approvals](#asset-approvals) page can add them. Components of a system or package are still listed by name in that dialog, since they rent as part of the kit.
+**✎ Bulk: Hide from Advance Picker:** this button puts checkboxes in the finder. Select types, or select a full category or group to select all of its types (— shows a mixed selection). Then click **Save**. The Add Asset dialog on the show page does not show the selected types. Only the [Asset Approvals](#asset-approvals) page can add them. That dialog continues to list the components of a system or package by name, because they are rented as part of the kit.
 
-**Systems & Packages:** a *system* is a type made of component types with per-component quantities (e.g. a podium package); a *package* is a bundle / quote line. **+ New** opens the type editor with System ticked; select one to see its components, **+ Add** a component type, or jump to a component. Booking a system books (and availability-checks) its components.
+**Systems & Packages:** a *system* is a type that has component types, with a quantity for each component (for example, a podium package). A *package* is a bundle or a quote line. **+ New** opens the type editor with System selected. Select a system to see its components, to **+ Add** a component type, or to go to a component. When you book a system, the app also books its components and does an availability check on them.
 
-**Availability:** When an item is added to a show, the system checks availability for the rental period, accounting for units in maintenance, reserved spares, and other shows' bookings — *in use* is the busiest single day in the window (see [Assets Tab](#assets-tab)). From the show page an add that would overbook is refused; only the Approvals page can overbook on purpose.
+**Availability:** when you add an item to a show, the app does an availability check for the rental period. The check includes units in maintenance, reserved spares and the bookings of other shows. *In use* is the busiest day in the window (refer to [Assets Tab](#assets-tab)). From the show page, the app refuses an add that overbooks. Only the Approvals page lets you overbook intentionally.
 
-**Rental pricing:** When added to a show the price is **locked** immediately — if the rate card changes later, existing show reservations keep the original price. New reservations use the current price (or the matching company rate).
+**Rental pricing:** when you add an item to a show, the app **locks** the price immediately. If the rate card changes after this, the reservations on shows keep the initial price. New reservations use the price at that time (or the applicable company rate).
 
 ### Asset Approvals
 
-**ASSETS → Approvals** (`/assets/approvals`) — admins, content admins and Asset Managers sign off on each show's gear before it goes out. The sidebar badge counts shows awaiting approval with a load-in from today through six weeks out.
+**ASSETS → Approvals** (`/assets/approvals`) — admins, content admins and Asset Managers give approval to the assets of each show before the assets go out. The badge in the sidebar counts the shows that wait for approval and have a load-in from today to six weeks after today.
 
-- **Window:** shows are listed by load-in (First Call) date. Set **FROM / TO** and press **Apply**, use a preset (**↻ Past 3 weeks**, **↻ Today + 3 weeks**, **↻ Today + 6 weeks** — the default), or page **« Prev / Next »** by the window's length. **Hide shows with no requests** leaves out shows that haven't asked for anything.
-- **Show cards** carry a status (**Approved** — hover for who and when, **⚠ Pending**, **No requests**, and violet **Past** once load-in has gone by) and the total. Inside: **Open show ↗**, **+ Add Asset**, **+ External Rental** (description, cost, optional invoice/quote PDF), and **✓ Approve** or **Unapprove**.
-- **Lines** show the item (with **UNIT &lt;barcode&gt;** when a specific unit is pinned), quantity, rental dates and unit price. Dates can be edited in place, bounded to the show's engagement (First Call → Final Out). The **unit price** can be overridden for this show only — this is the *only* place prices can be overridden — and **↻** restores the price captured when the line was added. **×** removes a line or external rental.
-- **+ Add Asset** searches every item, including ones hidden from the show page's picker, by name, category or manufacturer (or filter by category), then asks for a unit (or *any available unit*), quantity, unit price (pre-filled from the rate card), rental dates and notes. If the add would overbook, an **Availability Override** warning appears and **Add to Show** asks you to confirm; see [Assets Tab](#assets-tab).
-- **After approval:** any later change to a show's gear (from the show page, here, a piano-tuning pin…) sends it back to **Pending** and emails the approvers a list of what was added, removed or changed; Asset Managers also get a bell notification. If the gear is put back exactly as approved, it re-approves itself. **Unapprove** revokes approval outright.
-- Past shows stay editable for last-second cost corrections.
+- **Window:** the page lists shows by the load-in (First Call) date. To set the window, do one of these steps:
+  - Set **FROM / TO** and click **Apply**.
+  - Use a preset (**↻ Past 3 weeks**, **↻ Today + 3 weeks**, **↻ Today + 6 weeks** — the default).
+  - Go to the previous or next window with **« Prev / Next »**. Each step is the length of the window.
+
+  **Hide shows with no requests** removes shows that have no asset requests.
+- **Show cards** show a status and the total. The status is one of these: **Approved** (put the pointer on it to see who gave approval and when), **⚠ Pending**, **No requests**, or violet **Past** after the load-in date. In the card: **Open show ↗**, **+ Add Asset**, **+ External Rental** (description, cost, optional invoice or quote PDF), and **✓ Approve** or **Unapprove**.
+- **Lines** show the item (with **UNIT &lt;barcode&gt;** when a unit is pinned), quantity, rental dates and unit price. You can edit the dates in the line, in the engagement of the show (First Call → Final Out). You can change the **unit price** for this show only. This is the *only* page where you can change prices. **↻** puts back the price that the app recorded when the line was added. **×** removes a line or an external rental.
+- **+ Add Asset** finds all items by name, category or manufacturer (or filter by category). This includes items that the picker on the show page does not show. Then the dialog shows fields for a unit (or *any available unit*), quantity, unit price (from the rate card), rental dates and notes. If the add overbooks, an **Availability Override** warning shows, and **Add to Show** shows a confirmation message. Refer to [Assets Tab](#assets-tab).
+- **After approval:** each change to the assets of a show after approval sends the show back to **Pending**. This includes changes from the show page, from this page, or from a piano-tuning pin. The app emails the approvers a list of the assets that were added, removed or changed. Asset Managers also get a bell notification. If a person puts the assets back to the condition at approval,
+ the show gets approval again automatically. **Unapprove** removes the approval.
+- You can edit previous shows, to correct costs at the last minute.
 
 ### Importing from RentalWorks
 
-If your organisation previously used **RentalWorks** (rental management software by Wynne Systems / HelixIntel), you can bulk-import your entire inventory into the Asset Manager using the included migration script `import_assets.py`.
+If your organization used **RentalWorks** before (rental management software by Wynne Systems / HelixIntel), you can import all of your inventory into the Asset Manager in one step. Use the migration script `import_assets.py` that comes with the app.
 
 #### What you need
 
-Two Excel exports from RentalWorks (exported via its reporting module):
+Two Excel exports from RentalWorks (export them from its reporting module):
 
 | Export | File naming pattern | Contents |
 |--------|--------------------|-|
 | Rental Inventory | `RentalInventory_<date>.xlsx` | Item types: name, category, manufacturer, part number, daily/weekly rates, active/inactive |
-| Items | `Item_<date>.xlsx` or `Items_<date>.xlsx` | Individual physical units: barcode, serial number, status, purchase date, replacement cost, depreciation date |
+| Items | `Item_<date>.xlsx` or `Items_<date>.xlsx` | Physical units: barcode, serial number, status, purchase date, replacement cost, depreciation date |
 
 #### What gets imported
 
 | Source | Destination | Notes |
 |--------|------------|-------|
-| `InventoryType` | `asset_categories.name` | Top-level groupings (e.g. Audio, Video, Lighting) |
-| `Category` | `asset_types` (parent tier) | Mid-level categories within each type |
-| `Description` | `asset_types` (leaf tier) | Specific make/model names |
+| `InventoryType` | `asset_categories.name` | Top-level groups (for example, Audio, Video, Lighting) |
+| `Category` | `asset_types` (parent tier) | Mid-level categories in each type |
+| `Description` | `asset_types` (leaf tier) | Make and model names |
 | `Manufacturer` | `asset_types.manufacturer` | |
-| `ManufacturerPartNumber` / `SubCategory` | `asset_types.model` | Part number preferred; SubCategory used as fallback |
-| `DailyRate` | `asset_types.rental_cost` | Per-day rental price |
-| `WeeklyRate` | `asset_types.weekly_rate` | Per-week rental price (enables smart rate calc on shows) |
-| `Inactive` | `asset_types.is_retired` | Retired types are hidden from active inventory |
-| `BarCode` / `SerialNumber` | `asset_items.barcode` | Uses barcode if tracked by barcode; serial number otherwise |
-| `InventoryStatus` | `asset_items.status` | IN / IN CONTAINER / STAGED → `available`; IN REPAIR → `maintenance` |
-| `PurchaseDate` | `asset_items.year_purchased` | Year extracted from date |
+| `ManufacturerPartNumber` / `SubCategory` | `asset_types.model` | The script uses the part number first. If there is no part number, it uses SubCategory |
+| `DailyRate` | `asset_types.rental_cost` | Rental price for each day |
+| `WeeklyRate` | `asset_types.weekly_rate` | Rental price for each week (shows use it in the weekly rate calculation) |
+| `Inactive` | `asset_types.is_retired` | Active inventory does not show retired types |
+| `BarCode` / `SerialNumber` | `asset_items.barcode` | The barcode, if RentalWorks records the item by barcode. If not, the serial number |
+| `InventoryStatus` | `asset_items.status` | IN / IN CONTAINER / STAGED → `available`. IN REPAIR → `maintenance` |
+| `PurchaseDate` | `asset_items.year_purchased` | The year from the date |
 | `DepreciationStartDate` | `asset_items.depreciation_start_date` | |
 | `ReplacementCost` | `asset_items.replacement_cost` | |
-| Container assignments | `asset_items.container_item_id` | Physical cases/racks linked to their contents via `ContainerBarCode` |
+| Container assignments | `asset_items.container_item_id` | Physical cases and racks, connected to their contents through `ContainerBarCode` |
 
 #### Running the import
 
@@ -1151,7 +1367,8 @@ python3 import_assets.py \
 #   --dry-run          Print what would be imported without writing anything
 ```
 
-Expected output (numbers will vary):
+Example output (your numbers are different):
+
 ```
 [1/4] Categories:   9 created
 [2/4] Parent types: 46 created
@@ -1163,1344 +1380,1865 @@ Done. Import complete.
 
 #### Notes
 
-- The script writes to the PostgreSQL database configured in `.env` inside ONE transaction: any error rolls the whole import back. (Take a `pg_dump` first if you want a restore point, or use Settings → Server → Backups → Run Backup Now.)
-- Run `python3 import_assets.py --dry-run` first to preview the import without modifying the database.
-- If the Asset Manager already has data, the script will abort unless you pass `--force`.
-- Re-running with `--force` will skip rows that would create duplicate category or type names — existing records are left unchanged.
-- The three-tier hierarchy (`InventoryType → Category → Description`) maps cleanly to the existing Asset Manager structure using `parent_type_id` — no schema changes needed for the organisational hierarchy itself.
+- The script writes to the PostgreSQL database that `.env` sets, in ONE transaction. If there is an error, the database rolls back all of the import. (To have a restore point, make a `pg_dump` first, or use Settings → Server → Backups → Run Backup Now.)
+- Use `python3 import_assets.py --dry-run` first. It shows the import and does not change the database.
+- If the Asset Manager has data, the script stops. To continue, use `--force`.
+- With `--force`, the script does not add rows that make duplicate category or type names. It does not change the records that are in the database.
+- The three-level hierarchy (`InventoryType → Category → Description`) agrees with the structure of the Asset Manager through `parent_type_id`. No change to the schema is necessary for the hierarchy.
 
 ---
 
 ### Asset Financial Tracking
 
-Each individual unit can store financial metadata:
+Each unit can keep financial data:
 
 | Field | Description |
 |-------|-------------|
 | Condition | excellent / good / fair / poor / retired |
-| Year Purchased | Calendar year of acquisition |
-| Purchase Value | Original cost in dollars |
-| Depreciation (years) | Straight-line depreciation timeframe |
-| Warranty Expires | Date warranty coverage ends |
+| Year Purchased | The calendar year when you bought the unit |
+| Purchase Value | The initial cost in dollars |
+| Depreciation (years) | The time for straight-line depreciation |
+| Warranty Expires | The date when the warranty stops |
 
-When **Purchase Value** and **Depreciation Years** are both set, the unit detail panel shows a live **remaining capital value** with a color-coded bar (green → amber → red as the asset approaches full depreciation). The calculation is straight-line: `remaining = max(0, value − (value ÷ years) × age)`.
+When **Purchase Value** and **Depreciation Years** have values, the unit detail panel shows the live **remaining capital value** with a color bar. The bar changes from green to amber to red as the asset gets near full depreciation. The calculation is straight-line: `remaining = max(0, value − (value ÷ years) × age)`.
 
 ### Asset Maintenance Log
 
-Each individual unit has a built-in log for recording its history. Access it from the **Log** tab in the unit detail pane.
+Each unit has a log that records its history. Open it from the **Log** tab in the unit detail pane.
 
 | Log Type | Use for |
 |----------|---------|
 | `note` | General observations |
-| `damage` | Damage noticed during use or inspection |
+| `damage` | Damage that you see during use or inspection |
 | `service` | Repairs, cleaning, calibration |
-| `usage` | Notable usage events |
+| `usage` | Important events during use |
 
-Each entry records a date, the author (logged-in user), and a free-text body; add one by picking the type and date, typing the entry and pressing **+**. Anyone who can open the Asset Manager can delete an entry (**✕**). Entries are preserved permanently even after a unit is retired. A completed [piano tuning](#piano-tuning) adds — and keeps current — a `service` entry on the unit that was tuned.
+Each entry records a date, the author (the user who is logged in) and a text. To add an entry, select the type and date, type the entry and click **+**. Each person who can open the Asset Manager can delete an entry (**✕**). The app keeps entries for all time, also after a unit is retired. A completed [piano tuning](#piano-tuning) adds a `service` entry on the unit that the tuner tuned, and keeps the entry up to date.
 
 ### Retired Assets
 
-Access via the **Retired Archive** button in Asset Manager, or **ASSETS → Retired Archive** in the sidebar (`/assets/retired`; admins, content admins and Asset Managers).
+Open it with the **Retired Archive** button in Asset Manager, or with **ASSETS → Retired Archive** in the sidebar (`/assets/retired`; admins, content admins and Asset Managers).
 
-Retired assets are split into two sections:
+The page has two sections for retired assets:
 
-1. **Retired Item Types** — the entire type was retired. **View Units** expands a row to show every unit that belonged to that type.
-2. **Individually Retired Units** — the parent type is still active, but this specific unit was retired. The table includes condition, purchase value, warranty, and a link (*N entries*) that opens the unit's log history inline.
+1. **Retired Item Types** — somebody retired the full type. **View Units** opens a row and shows all units of that type.
+2. **Individually Retired Units** — the parent type is active, but somebody retired this unit. The table shows condition, purchase value, warranty, and a link (*N entries*) that opens the log history of the unit in the table.
 
-All records are **read-only** and preserved permanently. **← Asset Manager** goes back.
+All records are **read-only**, and the app keeps them for all time. **← Asset Manager** goes back.
 
 ### Asset DB Tools
 
-**DB Tools** in the Asset Manager header (`/assets/db-tools`; admins, content admins and Asset Managers) gives raw but audited access to the asset tables, for fixing rows the normal finder can't reach — a type stranded without a group, a duplicate type, a broken reference.
+**DB Tools** in the Asset Manager header (`/assets/db-tools`; admins, content admins and Asset Managers) gives direct, audited access to the asset tables. Use it to repair rows that the usual finder cannot get to: a type with no group, a duplicate type, or a broken reference.
 
-- **Integrity Scan** runs a set of checks, each tagged ERROR / WARN / INFO with a count: types pointing at a missing parent or category, units pointing at a missing type, show lines with broken references, available units under retired types, active types under a retired group, system member links with problems, duplicate type names within a category, group rows that also look like assets, components that are themselves systems, systems/packages that are also groups or have no components, and types not in any group. **details** jumps to the rows; **↻ Re-run** scans again.
-- **Browse & Edit** — pick a table (categories, types, units, show lines, system members, warehouse locations, logs, maintenance), search by name / barcode or exact id, and page with **‹ Prev / Next ›**. Type rows show a role badge (GROUP / LEAF / STANDALONE / SYSTEM) and their reference counts (units, children, show lines, memberships).
-- **Row actions:** **✎ Edit** (whitelisted columns, with reference checks), **⇄ Merge** a duplicate type into the real one (units, show lines with their locked prices and system links move over), **⤵ Move children** to another group, and **✕** delete — refused while other rows depend on it, with a separate **Force Delete** step that spells out what goes with it.
-- Every change is written to the Audit Log with before/after snapshots and can be undone there (**Audit Log** button in the header). Show-line edits re-check that show's asset approval.
+- **Integrity Scan** does a set of checks. Each check has a tag (ERROR / WARN / INFO) and a count. The checks find:
+  - types that point to a parent or category that is not in the database,
+  - units that point to a type that is not in the database,
+  - show lines with broken references,
+  - available units in retired types,
+  - active types in a retired group,
+  - system member links with problems,
+  - duplicate type names in a category,
+  - group rows that also have the data of an asset,
+  - components that are also systems,
+  - systems or packages that are also groups, or that have no components,
+  - types that are not in a group.
+
+  **details** goes to the rows. **↻ Re-run** does the scan again.
+- **Browse & Edit** — select a table (categories, types, units, show lines, system members, warehouse locations, logs, maintenance). Find rows by name, barcode or id, and go to other pages with **‹ Prev / Next ›**. Type rows show a role badge (GROUP / LEAF / STANDALONE / SYSTEM) and their reference counts (units, children, show lines, memberships).
+- **Row actions:**
+  - **✎ Edit** changes columns from an approved list, with reference checks.
+
+  - **⇄ Merge** puts a duplicate type into the correct type. Its units, show lines (with their locked prices) and system links move to the correct type.
+  - **⤵ Move children** moves the children to a different group.
+  - **✕** deletes a row. The app does not delete a row while other rows refer to it. A different **Force Delete** step tells you all the data that it also deletes.
+- The Audit Log records each change with before and after snapshots. You can undo the change there (**Audit Log** button in the header). When you edit a show line, the app does the asset approval check for that show again.
 
 ### Reports
 
-**REPORTS → Reports** (`/reports`). One filter bar applies to every tab: a **FROM / TO** date range on each show's effective date (show date, else load-in, else first performance), **Venue** and **Arts Group**. The presets — *This month*, *This year*, *Last 12 months*, *Next 12 months*, *All time* — fill the dates, and **Run** reloads the tab. **More filters** narrows further, to one **Show** (type to search), shows that **had an item booked** (a group counts its child items; systems and packages count their components), that **had a category booked**, or that used a **Job position** or **Technician**; **Clear** resets them, and the button shows how many are set. Test/demo shows are always left out. A tab can be linked directly with `?tab=<key>` (e.g. an archived technician's **Work history** opens `?tab=lines&tech=<id>`).
+**REPORTS → Reports** (`/reports`). One filter bar applies to all tabs:
+- A **FROM / TO** date range on the effective date of each show (the show date, if not, the load-in, if not, the first performance).
+- **Venue** and **Arts Group**.
+- Presets — *This month*, *This year*, *Last 12 months*, *Next 12 months*, *All time* — fill the dates. **Run** loads the tab again.
+- **More filters** gives more filters. **Clear** resets them. The button shows how many are set. The filters are:
+  - one **Show** (type to find it),
+  - shows that **had an item booked** (a group counts its child items, and systems and packages count their components),
+  - shows that **had a category booked**,
+  - shows that used a **Job position** or **Technician**.
 
-The page is open to anyone who can see at least one tab, and you only see the tabs your permissions allow: Overview and Advance Fields for everyone with Reports; Arts Groups, Assets, Item History and Rental Lines for admins, content admins and Asset Managers; the four labor tabs for labor schedulers (admins, staff, content admins, Scheduler flag); Piano Tuning for Piano Tuning managers while the module is on; **Sound Levels** for everyone with Reports while the Spot Sound Levels module is on; **Weekly Summary** for everyone with Reports while AI is on.
+Reports do not include test or demo shows at any time. You can link to a tab with `?tab=<key>`. For example, the **Work history** of an archived technician opens `?tab=lines&tech=<id>`.
 
-| Tab | What it answers |
+Any person who can see one or more tabs can open the page. You see only the tabs that your permissions let you see:
+- Overview and Advance Fields: all users with Reports.
+- Arts Groups, Assets, Item History and Rental Lines: admins, content admins and Asset Managers.
+- The four labor tabs: labor schedulers (admins, staff, content admins, Scheduler flag).
+- Piano Tuning: Piano Tuning managers, while the module is on.
+- **Sound Levels**: all users with Reports, while the Spot Sound Levels module is on.
+- **Weekly Summary**: all users with Reports, while AI is on.
+
+| Tab | What it tells you |
 |---|---|
-| Overview | Shows by venue, month and status, the money by area (assets, external costs, settled labor, piano), and the list of matching shows with whether their labor is settled |
-| Advance Fields | Pick one advance form field: what every matching show answered. Narrow by **Answer** (the answers given, with how many shows gave each) or **Answer contains**, and list shows *With an answer*, *All* or *Not answered* — e.g. Runner = Yes at one venue for a season. Notes, file-upload, PDF-form and piano fields aren't offered |
-| Arts Groups | Per company: shows, rentals, the items it rents most, and spend. Click for its items and shows |
-| Assets | Per item: times rented, shows, Arts Groups, units out, unit-days, units owned, utilization, revenue, last use. Click for individual units and a link to its Item History |
-| Item History | Pick one or more items (a group counts its child items), optionally just some of their units: every show that rented them, with dates, Arts Group and revenue, per unit (idle units included) and per item |
-| Rental Lines | Every rental line, with category/item filters. The old Asset Reports page (`/reports/assets` redirects here) |
-| Labor & Techs | Per technician: scheduled, settled, training and overhead shifts and hours. Per position: fill rate |
-| Labor Lines | Every requested shift, with its scheduled tech and, when settled, the actual times, hours and Worked by |
-| Break Exceptions | Settled shifts whose lunch was not taken, shorter or longer than scheduled, added, or moved |
-| Estimate vs Settlement | Per settled show: labor estimate against Final Invoice labor, in dollars, percent and hours |
+| Overview | Shows by venue, month and status. The money by area (assets, external costs, settled labor, piano). The list of shows that agree with the filters, and if their labor is settled |
+| Advance Fields | Select one field of the advance form. The tab shows the answer of each show that agrees with the filters. Use **Answer** (the answers, with the number of shows for each) or **Answer contains** to make the list shorter. List shows *With an answer*, *All* or *Not answered*. For example: Runner = Yes at one venue for a season. Notes, file-upload, PDF-form and piano fields are not in the list |
+| Arts Groups | For each company: shows, rentals, the items that it rents most, and spend. Click a company to see its items and shows |
+| Assets | For each item: times rented, shows, Arts Groups, units out, unit-days, units owned, utilization, revenue, last use. Click an item to see its units and a link to its Item History |
+| Item History | Select one or more items (a group counts its child items). You can also select some of their units. The tab shows all shows that rented them, with dates, Arts Group and revenue, for each unit (also units with no rentals) and for each item |
+| Rental Lines | All rental lines, with category and item filters. This was the previous Asset Reports page (`/reports/assets` goes to this tab) |
+| Labor & Techs | For each technician: scheduled, settled, training and overhead shifts and hours. For each position: fill rate |
+| Labor Lines | All shifts in labor requests, with the scheduled technician. When the show is settled, also the settled times, hours and Worked by |
+| Break Exceptions | Settled shifts where the lunch did not occur, was shorter or longer than scheduled, was added, or moved |
+| Estimate vs Settlement | For each settled show: the labor estimate compared with the labor on the Final Invoice, in dollars, percent and hours |
 | Piano Tuning | Tunings and cost by vendor, month, Arts Group, requester and piano |
-| Sound Levels | The dB readings Spot captured per performance ([Spot Sound Levels](#spot-sound-levels)). **Compare by** Sensor, Venue, Arts Group, Show, Month, Day of week, Start hour or any advance field's answer; pick **Sensors**; **Flag Leq at** / **Flag peak at** count the readings at or over them. Per group: performances, shows, average / quietest / loudest Leq, average and highest peak; then every capture with Leq, peak, L10 / L50 / L90. Leq averages are energy averages, and readings in different units are never mixed |
-| Weekly Summary | The AI summary of a week's post-show notes — see [Weekly Post-Show Summary (AI)](#weekly-post-show-summary-ai) |
+| Sound Levels | The dB readings that Spot recorded for each performance ([Spot Sound Levels](#spot-sound-levels)). **Compare by** Sensor, Venue, Arts Group, Show, Month, Day of week, Start hour or the answer to an advance field. Select **Sensors**. **Flag Leq at** and **Flag peak at** count the readings at or above these values. For each group: performances, shows, average / quietest / loudest Leq, average and highest peak. Then each recording with Leq, peak, L10 / L50 / L90. Leq averages are energy averages. The tab does not mix readings in different units |
+| Weekly Summary | The AI summary of the post-show notes of a week. Refer to [Weekly Post-Show Summary (AI)](#weekly-post-show-summary-ai) |
 
-Click a column heading to sort; every table exports to **CSV**, and a table with more than 8 rows gets a **Find in table** box (the CSV exports the rows shown). **PDF** renders the current tab with its filters on the server, from the same data the screen shows. The Arts Group and asset-unit drill-downs have their own PDF button. Labor money only ever comes from the settlement engine (settled shows), and estimates from the Labor Estimate engine, so a report can't disagree with the paperwork.
+Click a column heading to sort. You can export each table to **CSV**. A table with more than 8 rows gets a **Find in table** box (the CSV contains the rows on the screen). **PDF** makes a PDF of the tab with its filters on the server, from the same data as the screen. The Arts Group and asset-unit details also have a PDF button. Labor money comes only from the settlement engine (settled shows), and estimates come from the Labor Estimate engine. Thus, a report agrees with the paperwork.
 
-**Saved reports** (the button in the filter bar, with your count) keeps a tab and its filters under a name — up to 100 per person. A named date range such as *This year* stays relative (it is worked out again each time you open it); typed dates stay fixed. Only the filters are saved, never the results: opening a saved report runs it again with today's data. While a saved report is on screen, a **Saved report** bar names it, says *filters changed* when you've moved them, and offers **Update** (save the filters on screen into it) and **×** (stop tracking it). If a saved filter no longer exists (an item, venue or field was removed), the page says so rather than quietly widening the report. In the list, each report has **Open**, **Rename**, **Delete** and:
+**Saved reports** (the button in the filter bar, with your count) keeps a tab and its filters with a name. Each person can have 100 saved reports. A date range with a name, such as *This year*, is relative: the app calculates it again each time that you open the report. Dates that you type do not change.
+ The app saves only the filters, not the results. When you open a saved report, it uses the data of today.
 
-- **Send to…** — gives each person picked (anyone who can open Reports) their own copy and a notification linking to it. Sending the same report again reuses their copy; received copies don't count against their own 100.
-- **Add to dashboard…** — shows the report as a widget on one of your dashboards. The widget always runs with the permissions of whoever is **looking**: a tab they can't open shows nothing, and on a public dashboard signed-out visitors get no report data at all.
+While a saved report is on the screen, a **Saved report** bar shows its name. The bar shows *filters changed* if you changed the filters. **Update** saves the filters on the screen into the report. **×** stops the link to the saved report. Sometimes a saved filter has no data at this time (somebody removed an item, venue or field). In this condition, the page tells you. It does not make the report wider without a message. In the list, each report has **Open**, **Rename**, **Delete** and:
 
-Weekly summaries can't be saved as reports — open a past one from the Weekly Summary tab's list.
+- **Send to…** — gives each selected person (a person who can open Reports) a copy and a notification with a link to it. If you send the same report again, the app uses their copy again. Received copies are not part of their limit of 100.
+- **Add to dashboard…** — shows the report as a widget on one of your dashboards. The widget always uses the permissions of the person who **looks** at it. If that person cannot open the tab, the widget shows nothing. On a public dashboard, visitors who are not signed in get no report data.
+
+You cannot save weekly summaries as reports. To open a previous weekly summary, use the list on the Weekly Summary tab.
 
 ### Pay Rate Levels & Labor Estimating
 
 Settings → **Technicians** (pay rate levels, per-crew billable items) and
-Settings → **Job Positions** (positions) manage the labor cost inputs:
+Settings → **Job Positions** (positions) control the data for labor costs:
 
-- **Pay Rate Levels** — named hourly rates (e.g. L1, L2, External) assigned to technicians. Each level has an **In Estimate** checkbox: when on (the default), the level's rate is a candidate for the pre-show labor estimate. The estimate bills each unscheduled position at the **highest** rate among the checked levels (unless the position carries its own special rate). Uncheck a level to keep it in the system for testing without letting it inflate estimates — e.g. a deliberately high "Super Technician" test level. Toggling is admin-only and is recorded in the Audit Log and syslog (`PAY_LEVEL_ESTIMATE_TOGGLE`).
-- **Job Positions** — a position's optional **Rate ($/hr)** override is its *special rate*; when set it always wins over the pay-level/estimate rate for that position, both in estimates and in actual billing.
-- **Per-Crew Billable Items** — flat per-crew charges (e.g. parking) selectable per show and shown on both the Labor Requests estimate and the Post-Show invoice, with an optional "fold into the hourly rate" mode.
-- **Overtime** — hours beyond **40 per technician per work week (Monday–Sunday)** on a show/event bill at **1.5×** the labor rate, shown as separate "Overtime (1.5×)" lines on estimates and invoices. The premium never applies to per-crew billable items (they stay 1× even in fold-into-rate mode).
+- **Pay Rate Levels** — hourly rates with names (for example, L1, L2, External) that you give to technicians. Each level has an **In Estimate** checkbox. When the checkbox is on (the default), the pre-show labor estimate can use the rate of the level. The estimate bills each unscheduled position at the **highest** rate of the selected levels, unless the position has a special rate. Clear the checkbox to keep a level for tests but not let it make estimates higher. An example is a "Super Technician" test level with a very high rate. Only admins can change the checkbox. The Audit Log and syslog record each change (`PAY_LEVEL_ESTIMATE_TOGGLE`).
+- **Job Positions** — the **Rate ($/hr)** of a position is its *special rate*. This rate is optional. When it is set, the app uses it for that position and not the pay-level or estimate rate. This applies to estimates and to the settlement invoice.
+- **Per-Crew Billable Items** — flat charges for each crew member (for example, parking). You select them for each show. They show on the Labor Requests estimate and on the Post-Show invoice. An optional mode puts them into the hourly rate.
+- **Overtime** — a technician can work more than **40 hours in one work week (Monday–Sunday)** on a show or event. In this condition, the hours
+ above 40 bill at **1.5×** the labor rate. Estimates and invoices show them as different "Overtime (1.5×)" lines. The overtime premium does not apply to per-crew billable items. These items stay at 1×, also when they are in the hourly rate.
 
-See [Labor Requests](#labor-requests) for how these feed a show's estimate, and the Export tab's **Pre-Show Estimate PDF** for the combined labor + asset quote.
+Refer to [Labor Requests](#labor-requests) for how these items go into the estimate of a show. Refer to the **Pre-Show Estimate PDF** on the Export tab for the labor and asset quote.
 
 ### Job Positions & Categories
 
 Settings → **Job Positions** (schedulers, staff and admins).
 
-- **Venues** — read-only; the list is taken from the venues on existing shows.
-- **Categories** — skill groupings (Audio, Lighting, Video…): type a name and
-  **Add**; **✎** renames, **×** deletes.
+- **Venues** — read-only. The app gets this list from the venues on the shows
+  in the database.
+- **Categories** — skill groups (Audio, Lighting, Video…). Type a name and
+  click **Add**. **✎** changes the name and **×** deletes a category.
 - **Job Positions** — add a position with its **venue** (or All Venues),
-  **category**, name and an optional **rate ($/hr)** (the position's special
-  rate, see [Pay Rate Levels & Labor Estimating](#pay-rate-levels--labor-estimating)).
-  Tick **Training / class only** for a position that is tracked in the Skill
-  Tracker but never offered on labor requests or in the scheduler (shown as
-  *Training* in the TYPE column). **✎** edits a row in place, **×** deletes.
-- **Labor Day Presets** — on the same tab; see below.
+  **category**, name and an optional **rate ($/hr)**. This rate is the special
+  rate of the position (refer to [Pay Rate Levels & Labor Estimating](#pay-rate-levels--labor-estimating)).
+  Select **Training / class only** for a position that the Skill Tracker
+  records, but that labor requests and the scheduler do not show. The TYPE
+  column shows *Training* for these positions. **✎** edits a row and
+  **×** deletes a row.
+- **Labor Day Presets** — on the same tab. Refer to the section below.
 
 ### Labor Day Presets
 
 Settings → Job Positions → **Labor Day Presets** (schedulers, staff and
-admins). A preset is a standing set of position calls — e.g. the crew a show
-night always needs — that a show's Labor Requests tab adds to a day with
-**Tools ▾ → Apply preset**.
+admins). A preset is a standard set of positions and call times, for example the crew
+that a show night always must have. On the Labor Requests tab of a show, use
+**Tools ▾ → Apply preset** to add a preset to a day.
 
-- **+ New Preset** (or **Edit** on a preset in the list) opens the editor: a
-  name, then one row per position with **Qty**, **In**, **Lunch 1** start/end,
-  **Lunch 2** start/end, **Out** and **Notes** (24-hour times; leave times
-  blank to fill them in on the show). **+ Add Position**, **×** removes a row,
-  **Save Preset**. **Delete** removes a preset.
-- Applying a preset appends *quantity* request lines per row to that day;
-  it never changes or removes the day's existing requests. Presets are
-  audit-logged (and undoable from the Audit Log).
+- **+ New Preset** (or **Edit** on a preset in the list) opens the editor. Type
+  a name. Then add one row for each position with **Qty**, **In**, **Lunch 1**
+  start/end, **Lunch 2** start/end, **Out** and **Notes**. Use 24-hour times.
+  To fill in the times on the show, keep them blank. Use **+ Add Position**,
+  **×** to remove a row, and **Save Preset**. **Delete** removes a preset.
+- When you apply a preset, the app adds *quantity* labor request lines for each row
+  to that day. It does not change or remove the labor requests that the day
+  has. The Audit Log records presets, and you can undo them from the Audit
+  Log.
 
 ### Technicians & the Archive
 
 Settings → **Technicians** (schedulers, staff and admins) has three panels:
 
-- **Pay Rate Levels** — name + hourly rate, **Add Level**; ✎ edit, × delete;
-  the **In Estimate** checkbox (see
-  [Pay Rate Levels & Labor Estimating](#pay-rate-levels--labor-estimating)).
-- **Technicians** — add a technician by name with an optional rate level;
-  **✎** renames or changes the level in place.
-  - **Archive** is how someone who has left is removed: they leave this
-    list, the Skill Tracker and every scheduling picker, but every past
-    shift, report and PDF still names them (Reports list them as
-    *Name (archived)*), and their skills are kept.
-  - **×** (delete) is only for a mistaken entry: it's refused for anyone who
-    ever worked a shift.
-  - **Archived technicians (n)** opens `/settings/technicians/archived`: a
-    searchable card per archived technician with their rate level, archive
-    date, skills (and training), notes and how many shows / overhead shifts
-    they worked over which dates. **Work history** opens Reports → Labor Lines
-    filtered to them (for Reports users), **Restore** returns them to the list
-    and scheduling, and **Delete** appears only for someone with no shifts.
-    The Post-Show tab's *Worked by* picker still lists archived technicians
-    (under *Archived*) so a past show can be settled.
-- **Per-Crew Billable Items** — flat per-crew charges (e.g. parking): name +
-  cost per crew, **Add Item**; ✎ / ×. Each show opts in from its Post-Show
-  tab; a selected item bills its cost times the number of crew with actual
-  hours.
+- **Pay Rate Levels** — a name and an hourly rate, **Add Level**. ✎ edits and × deletes a level.
+  Refer to the **In Estimate** checkbox in
+  [Pay Rate Levels & Labor Estimating](#pay-rate-levels--labor-estimating).
+- **Technicians** — add a technician by name, with a rate level if necessary.
+  **✎** changes the name or the level in the row.
+  - Use **Archive** to remove a technician who left. The technician goes out of
+    this list, the Skill Tracker and all scheduling pickers. But all previous
+    shifts, reports and PDFs continue to show the name (Reports show
+    *Name (archived)*), and the app keeps the skills.
+  - Use **×** (delete) only for an incorrect entry. The app does not let you
+    delete a technician who worked a shift.
+  - **Archived technicians (n)** opens `/settings/technicians/archived`. This
+    page has a card for each archived technician, and a search box. Each card
+    shows the rate level, archive date, skills (and training), notes, and how
+    many shows and overhead shifts the technician worked, with the dates.
+    **Work history** opens Reports → Labor Lines with a filter for the
+    technician (for Reports users). **Restore** puts the technician back in
+    the list and in scheduling. **Delete** shows only for a technician with
+    no shifts. The *Worked by* picker on the Post-Show tab continues to list
+    archived technicians (in the *Archived* group). Thus, you can settle a
+    previous show.
+- **Per-Crew Billable Items** — flat charges for each crew member (for
+  example, parking): a name and a cost for each crew member, **Add Item**,
+  ✎ / ×. Each show selects the items on its Post-Show tab. A selected item
+  bills its cost multiplied by the number of crew members with settled hours.
 
 ### Contacts
 
-Settings → **Contacts** (staff and admins). The dpc contact directory: name,
-title, department, phone, email. Contacts fill the contact dropdowns on the
-advance and schedule forms and are the recipients of the PDF emails.
+Settings → **Contacts** (staff and admins). This is the dpc contact
+directory: name, title, department, phone and email. Contacts fill the
+contact dropdowns on the advance and schedule forms. The PDF emails go to
+contacts.
 
-- **Search** and the **department** filter narrow the list; **+ Add Contact**,
-  **✎** edit and **×** delete.
-- A **USER** badge marks a contact that mirrors a user account (see
-  [Contacts ↔ Users](#contacts--users)); its name and email follow the user.
+- **Search** and the **department** filter make the list shorter. Use
+  **+ Add Contact**, **✎** (edit) and **×** (delete).
+- A **USER** badge shows a contact that is a copy of a user account (refer to
+  [Contacts ↔ Users](#contacts--users)). The name and email of this contact
+  change when the user changes.
 - **Email recipients (admin only).** The **ALL / ADVANCE / PROD / POST**
-  columns show which PDF emails a contact receives: all of them (legacy
-  general recipient), Advance Sheet, Production Schedule, or Post-Show report.
-  Set them in the ✎ dialog, together with a **venue filter** (only emails for
-  shows at the ticked venues; none ticked = all venues, shown as a
-  *VENUES: n* tag) and a **show / event filter** (advance and production
-  schedule emails for shows only or events only, shown as *SHOWS ONLY* /
-  *EVENTS ONLY*). A contact needs an email address *and* a ticked column to
-  receive anything.
-- The **?** next to *Contacts Directory* opens the email-routing table: which
-  email goes to whom, and which ones go to users rather than contacts.
+  columns show which PDF emails a contact gets: all of them (the previous
+  general recipient), Advance Sheet, Production Schedule or Post-Show report.
+  Set them in the ✎ dialog. In the same dialog, you can set two filters:
+  - A **venue filter**: the contact gets emails only for shows at the selected
+    venues. If you select no venue, the contact gets emails for all venues.
+    The list shows a *VENUES: n* tag.
+  - A **show / event filter**: the contact gets advance and production
+    schedule emails only for shows or only for events. The list shows
+    *SHOWS ONLY* or *EVENTS ONLY*.
+
+  A contact must have an email address *and* a selected column to get an
+  email.
+- The **?** adjacent to *Contacts Directory* opens the email-routing table.
+  This table shows which email goes to which persons, and which emails go to
+  users and not to contacts.
 
 ### Arts Groups
 
-Settings → Arts Groups. Manage the touring companies / resident artists list used by `arts_group_dropdown` form fields (new values typed into those fields are auto-added here on save).
+Settings → Arts Groups. This page controls the list of touring companies and resident artists that `arts_group_dropdown` form fields use. When a user types a new value into one of these fields, the app adds the value to this list when the form saves.
 
-Each group stores a primary contact (name, email, phone), free-text notes, and optional **additional contacts** (name/email/phone rows managed inside the same Add/Edit dialog). Group and contact changes are captured in the Audit Log (undo-capable) and syslog as `ARTS_GROUP_*` / `ARTS_GROUP_CONTACT_*` actions. Deleting a group removes its additional contacts with it. Content-admin access required for changes.
+Each group keeps a primary contact (name, email, phone), notes, and more contacts if necessary (name / email / phone rows in the same Add/Edit dialog). The Audit Log records group and contact changes, and you can undo them there. Syslog records them as `ARTS_GROUP_*` / `ARTS_GROUP_CONTACT_*` actions. When you delete a group, the app also deletes its other contacts. You must have content-admin access to make changes.
 
 ### Users & Roles
 
 | Role | Access |
 |------|--------|
-| `admin` | Full access: all shows, settings, user management |
-| `staff` | Like user, plus content-admin power (contacts, form fields, arts groups, PDF Designer, technicians, Manage Shows) and the Labor Scheduler |
-| `user` | View and edit every show (advance, schedule, labor requests, assets, notes) |
-| Read-only | Picked as a role in the dialogs; stored as `user` + the `is_readonly` flag |
+| `admin` | Full access: all shows, all settings, and control of user accounts |
+| `staff` | The same as `user`, plus content-admin access (contacts, form fields, arts groups, PDF Designer, technicians, Manage Shows) and the Labor Scheduler |
+| `user` | Can see and edit all shows (Advance Sheet, production schedule, labor requests, assets, notes) |
+| Read-only | You select it as a role in the dialogs. The app keeps it as `user` + the `is_readonly` flag |
 
-**Extra permission flags** (toggled per-user in the Edit User modal, independent of role):
+**Extra permission flags** (set for each user in the Edit User dialog, not related to the role):
 
 | Flag | Effect |
 |------|--------|
-| `is_readonly` | View-only; mutating endpoints respond 403 |
-| `is_scheduler` | Grants access to the Labor Scheduler page, Job Positions / Technicians settings and labor presets |
-| `is_asset_manager` | Grants access to Asset Manager, Approvals, Retired Archive, Asset DB Tools and the asset tabs of Reports |
-| `is_piano_manager` | Piano Tuning Manager: works the Piano Tuning request list (vendor, schedule, cost) |
-| `is_document_viewer` | Read-only viewer locked to `/viewer`; sees only allowed venues & doc types (optionally also the Labor Overview and a Show Calendar) |
+| `is_readonly` | The user can only see data. Endpoints that change data send 403 |
+| `is_scheduler` | Gives access to the Labor Scheduler page, the Job Positions / Technicians settings and the labor presets |
+| `is_asset_manager` | Gives access to Asset Manager, Approvals, Retired Archive, Asset DB Tools and the asset tabs of Reports |
+| `is_piano_manager` | Piano Tuning Manager: does the work on the Piano Tuning request list (vendor, schedule, cost) |
+| `is_document_viewer` | A read-only viewer that can open `/viewer` only. The viewer sees only the permitted venues and PDF types (and, if the admin sets it, the Labor Overview and a Show Calendar) |
 
-**Settings → Users.** Admins add an account at the top (username, display
-name, email, a temporary password of 8+ characters with an uppercase letter
-and a punctuation mark, and a role). Each row shows the role and flag badges
-(Scheduler, Asset Mgr, Piano Mgr, Doc Viewer, the other-app flags, Locked,
-must-change-password), when the account was created, and **Last Active** —
-hover it for the exact last activity, last login, and whether the person came
-in on the internal network or through the gateway. Admin buttons per row:
+**Settings → Users.** An admin adds an account at the top of the page. Give
+a username, a display name, an email, a temporary password and a role. The
+password must have a minimum of 8 characters, with an uppercase letter and a
+punctuation mark. Each row shows:
 
-- **Edit** — display name, email, role, the extra permissions above, the
+- the role and flag badges (Scheduler, Asset Mgr, Piano Mgr, Doc Viewer, the
+  other-app flags, Locked, must-change-password)
+- the date that the account was made
+- **Last Active**. Put the pointer on it to see the accurate time of the last
+  activity, the last login, and if the person came in on the internal network
+  or through the gateway.
+
+Admin buttons on each row:
+
+- **Edit**: display name, email, role, the permission flags above, the
   Document Viewer limits (below) and the *Other applications* flags.
-- **Reset PW** — set a new password for the person.
-- **Devices** — the browsers and screens the person has used (see
+- **Reset PW**: set a new password for the person.
+- **Devices**: the browsers and screens that the person used (refer to
   [Devices per User](#devices-per-user)).
-- **Require PW Change** / **Cancel PW Change** — they must pick a new password
-  at their next sign-in.
-- **Lock** / **Unlock** — a locked account can't sign in; its data is kept.
-- **Delete** — removes the account (their show comments are kept under their
-  name).
+- **Require PW Change** / **Cancel PW Change**: the person must select a new
+  password at their next sign-in.
+- **Lock** / **Unlock**: a locked account cannot sign in. The app keeps its data.
+- **Delete**: removes the account. The app keeps the show comments of the
+  person, with their name.
 
-You can't lock, delete or force a password change on your own account.
-Non-admins see the user list without these buttons.
+You cannot lock or delete your account. You cannot make a password change
+necessary on your account. Users that are not admins see the user list
+without these buttons.
 
 #### Cross-application account flags (`is_app_user` / `is_app_admin`)
 
-The `users` table is a **shared user directory** — on PostgreSQL it lives in the
-`shared` schema (separate from this app's `theater321` schema), so several apps
-that point at the same database authenticate against the same accounts. Two
-columns exist purely for those *other* apps to read:
+The `users` table is a **shared user directory**. On PostgreSQL, it is in the
+`shared` schema (a different schema from the `theater321` schema of this app).
+Thus, a number of apps that use the same database can use the same accounts
+for sign-in. Two columns are there only for those *other* apps to read:
 
 | Column | Meaning |
 |--------|---------|
-| `is_app_user`  | Account is a user of the shared application |
-| `is_app_admin` | Account is an administrator of the shared application |
+| `is_app_user`  | The account is a user of the shared application |
+| `is_app_admin` | The account is an administrator of the shared application |
 
-- Toggled per-user in the Edit User modal under **OTHER APPLICATIONS**.
-- **321Theater never reads these columns.** They are not loaded into the session,
-  never gate a route, and have no effect on this app — they are storage only,
-  surfaced here because this is the shared user manager.
-- Both default to `0`. A consuming app reads them straight off the shared `users`
-  row, e.g. `SELECT is_app_user, is_app_admin FROM users WHERE username = %s`.
+- Set them for each user in the Edit User dialog, below **OTHER APPLICATIONS**.
+- **321Theater does not read these columns.** The app does not load them into
+  the session, and they do not control access to a route. They have no effect
+  on this app. They are data storage only. This page shows them because this
+  app is the shared user manager.
+- The two flags have the initial value `0`. A different app reads them directly
+  from the shared `users` row, for example
+  `SELECT is_app_user, is_app_admin FROM users WHERE username = %s`.
 
 #### Document Viewer
 
-A stricter variant of read-only for external stakeholders (touring crew, vendors, FOH supervisors) who only need to see a subset of documents.
+A Document Viewer is a stricter type of read-only user. It is for persons who are
+not in the organization (touring crew, vendors, FOH supervisors) who must see
+only some PDFs.
 
-- Toggle **Document Viewer** in the Edit User modal. The checkbox forces `is_readonly` on.
-- Pick **Allowed Venues** (multi-select; empty = all venues) and **Allowed Document Types** (Advance, Production Schedule, Post-show Notes; empty = all).
-- Two optional extras in the same box: **Also allow read-only access to the Labor Overview page** (the [Labor Overview](#labor-overview), with show names as plain text instead of links) and **Also show a Show Calendar page** (limited to their allowed shows).
-- On login, viewers land on **Documents** (`/viewer`): their accessible shows grouped by venue, with date and time, a search box across all venues, and the allowed venues / document types spelled out under the title. **Open →** leads to the show's page, which lists each allowed document; clicking one opens that PDF in a new tab.
-- **Show Calendar** (`/viewer/calendar`, when allowed): a *Week at a glance* show count plus a month grid of ↓ Load-In (blue), ★ Show day (green) and ↑ Load-Out (amber) chips that open the show's documents; **‹ Prev / Next ›** by month, **Today**, or a From / To range.
-- **My Account** (`/viewer/account`): change their own password (current password, new password twice; the button enables once the new one meets every rule).
-- The sidebar holds only **Documents**, **Show Calendar** and **Labor Overview** (when allowed), **My Account** and **Log out**; the `@before_request` gate redirects any other endpoint back to `/viewer` (API calls return 403 JSON).
-- Every PDF download is logged to syslog as `VIEWER_DOC_ACCESS` with the show id, doc type, viewer, and source IP.
-- Flipping the doc-viewer flag in admin invalidates that user's active sessions so the change takes effect on their next request (no 5-minute wait).
-- Admins cannot turn the flag on for their **own** account (anti-self-lockout guard).
+- Set **Document Viewer** in the Edit User dialog. This checkbox also sets `is_readonly`.
+- Select **Allowed Venues** (multi-select, empty = all venues) and **Allowed Document Types** (Advance, Production Schedule, Post-show Notes, empty = all).
+- The same box has two more settings that you can select:
+  - **Also allow read-only access to the Labor Overview page**: the [Labor Overview](#labor-overview), with show names as plain text, not as links.
+  - **Also show a Show Calendar page**: only the shows that the viewer can see.
+- After login, viewers go to **Documents** (`/viewer`). This page shows the shows that they can open, in groups by venue, with the date and time. It has a search box for all venues. The permitted venues and PDF types are below the title. **Open →** goes to the page of the show, which lists each permitted PDF. Click one to open that PDF in a new tab.
+- **Show Calendar** (`/viewer/calendar`, if permitted): a *Week at a glance* show count, and a month grid. The grid has chips for ↓ Load-In (blue), ★ Show day (green) and ↑ Load-Out (amber). A chip opens the PDFs of the show. Use **‹ Prev / Next ›** to go by month, **Today**, or a From / To range.
+- **My Account** (`/viewer/account`): the viewer can change their password (the password at this time, then the new password two times). The button is enabled when the new password obeys all the rules.
+- The sidebar has only **Documents**, **Show Calendar** and **Labor Overview** (if permitted), **My Account** and **Log out**. The `@before_request` gate sends all other endpoints back to `/viewer`. API calls send 403 JSON.
+- The app records each PDF download in syslog as `VIEWER_DOC_ACCESS`, with the show id, the PDF type, the viewer, and the source IP.
+- When an admin changes the doc-viewer flag, the app stops all active sessions of that user. Thus, the change has an effect on the next request of the user (no 5-minute wait).
+- An admin cannot set the flag on for **their** account. This prevents a lockout of the admin.
 
-The viewer's PDF route reuses the existing `export_advance` / `export_schedule` / `export_postnotes` builders — same documents, same content, just gated by both the user's group ACL and the viewer's venue + doc-type allow-lists.
+The PDF route of the viewer uses the `export_advance` / `export_schedule` / `export_postnotes` builders again. The PDFs and their content are the same. The only difference: the route also checks the group ACL of the user. It also checks the permitted venues and PDF types of the viewer.
 
 ### Devices per User
 
-Settings → Users → **Devices** (admin) lists the browsers and screens a person
-has used: one row per browser per screen size, with the browser, operating
-system, device type (phone / tablet / desktop), screen and window size,
-display scale, touch, the site mode it used (mobile / desktop), locale and time
-zone, when it was last and first seen, and how many visits; hover a row for
-the full user-agent string. Each browser
-reports itself when the person opens the app, at most once every 6 hours, and
-rows are kept 180 days. It's troubleshooting information only ("it looks wrong
-on my phone"), and never changes what anyone can do.
+Settings → Users → **Devices** (admin) lists the browsers and screens that a
+person used. There is one row for each browser and screen size. The row shows:
+
+- the browser, operating system and device type (phone / tablet / desktop)
+- the screen and window size, the display scale, and touch
+- the site mode that it used (mobile / desktop), the locale and the time zone
+- when the app saw it last and first, and the number of visits.
+
+Put the pointer on a row to see the full user-agent string. Each browser
+sends its data when the person opens the app, a maximum of one time in 6
+hours. The app keeps the rows for 180 days. This information is only for
+troubleshooting ("it looks incorrect on my phone"). It does not change what a
+user can do.
 
 ### View As (Role Preview)
 
-Admins can preview the site from another role's perspective without logging out. The **View site as…** dropdown sits at the bottom of the sidebar, above your name (admin only).
+Admins can see the site as a different role sees it, without a log out. The **View site as…** dropdown is at the bottom of the sidebar, above your name (admin only).
 
-| Preview Mode | Simulates |
+| Preview Mode | Shows the site as |
 |---|---|
 | **Staff** | Staff / content admin (contacts, form fields, technicians, Manage Shows, Labor Scheduler) |
-| **Regular User** | Standard user |
-| **Read-only** | Read-only user (view-only, no edits) |
+| **Regular User** | A standard user |
+| **Read-only** | A read-only user (see only, no edits) |
 | **Scheduler** | A user with the Scheduler permission |
 | **Asset Manager** | A user with the Asset Manager permission |
 | **Piano Tuning Manager** | A user with the Piano Tuning Manager permission |
 
-An amber banner appears at the top of every page while in preview mode (and the sidebar shows *viewing as …* under your name). Anything you change takes effect as if you had that role. Click **Exit Preview** (or **↩ RETURN TO ADMIN** in the sidebar) to restore full admin access. The real session is preserved — no actual role change occurs in the database.
+In preview mode, an amber banner shows at the top of each page. The sidebar shows *viewing as …* below your name. All changes that you make have an effect as if you had that role. To get full admin access again, click **Exit Preview** (or **↩ RETURN TO ADMIN** in the sidebar). The app keeps your real session. The role in the database does not change.
 
 ### Registration Approval
 
-New users can self-register at `/register`. The flow:
-1. User fills out registration form and completes the Dino CAPTCHA (score ≥ 1 to pass)
-2. A confirmation email is sent — user must click the link to verify their address
-3. Admin sees pending requests in Settings → Registrations (with badge count): username, display name, email, when it was requested and whether the email is confirmed (**↻ Refresh** reloads the list)
-4. Admin selects a role (User / Staff / Admin) and clicks **Approve** (or **Deny**)
-5. User receives an approval email and can log in
+New users can register at `/register`. The procedure:
+1. The user fills in the registration form and completes the Dino CAPTCHA (a score of 1 or more is necessary).
+2. The app sends a confirmation email. The user must click the link to make sure that the address is correct.
+3. The admin sees the requests that wait for approval in Settings → Registrations (with a badge count). Each request shows the username, display name, email, the time of the request and if the user confirmed the email. **↻ Refresh** loads the list again.
+4. The admin selects a role (User / Staff / Admin) and clicks **Approve** (or **Deny**).
+5. The user gets an approval email and can log in.
 
-**Forgot password:** Available at `/forgot-password`. Sends a 2-hour reset link via email. Also requires CAPTCHA.
+**Forgot password:** Go to `/forgot-password`. The app sends a reset link by email. The link stays correct for 2 hours. This page also has a CAPTCHA.
 
 ### Show Archiving
 
-Archiving takes a show off the **Shows** board (`/shows`) without deleting
-anything; an archived show can be restored at any time.
+When you archive a show, the app removes it from the **Shows** board (`/shows`).
+The app does not delete data. You can restore an archived show at any time.
 
-- **Automatic** — a show archives itself a set number of days after its last
-  date: the latest of its performance dates, its load-out date and its legacy
-  show date. The number of days is set at the top of Settings → **Shows**
-  (admin; `auto_archive_days`, default **3**, 0 = the day after the last
-  date). Until then the show stays on the Shows board marked **PAST**, with
-  the day it will archive in the badge's tooltip (and in the Manage Shows
-  list). Shows with an undated performance, or no dates at all, never
-  auto-archive.
-- **Manual** — Settings → **Shows** (the **Manage Shows** page, admin/staff)
-  lists every show, active and archived, with a search box (name, venue,
-  year), a status filter, a TEST badge on test/demo shows, the date(s) and
-  number of performances, who created it, and per-show **Archive** /
-  **Restore** buttons. The board's **Archived** tab (`/shows/archived`) also
-  lists archived shows with **Restore** (and, for admins, **Delete**). A
-  restored show gets the same number of days again, counted from the restore
-  (`shows.restored_on`) — before 3.6.0 a restored past show was re-archived
-  within a minute.
+- **Automatic**: the app archives a show a set number of days after its last
+  date. The last date is the latest of the performance dates, the load-out date
+  and the legacy show date. Set the number of days at the top of Settings →
+  **Shows** (admin, `auto_archive_days`, default **3**, 0 = the day after the
+  last date). Until then, the show stays on the Shows board with the mark
+  **PAST**. The tooltip of the badge (and the Manage Shows list) gives the day
+  that the app will archive it. The app does not archive a show automatically
+  if it has a performance with no date, or no dates.
+- **Manual**: Settings → **Shows** (the **Manage Shows** page, admin/staff)
+  lists all shows, active and archived. It has:
+  - a search box (name, venue, year) and a status filter
+  - a TEST badge on test/demo shows
+  - the date(s), the number of performances, and the user who made the show
+  - **Archive** / **Restore** buttons for each show.
 
-There is no delete on Manage Shows — deleting a show for good is admin-only
-(the Archived page's **Delete**, or the bulk API with an explicit
+  The **Archived** tab of the board (`/shows/archived`) also lists archived
+  shows, with **Restore** (and, for admins, **Delete**). When you restore a
+  show, it gets the same number of days again, counted from the restore
+  (`shows.restored_on`). Before 3.6.0, the app archived a restored show again in one
+  minute if its dates were before today.
+
+Manage Shows has no delete. Only an admin can delete a show for all time
+(**Delete** on the Archived page, or the bulk API with an explicit
 confirmation).
 
 ### Clone a Show
 
-Settings → **Shows** (the Manage Shows page) has a **Clone** button on each show for **admins** — a read-only admin doesn't get it, and the server refuses them (403). Cloning builds a **new** show from an existing one in one go; the original is never changed.
+Settings → **Shows** (the Manage Shows page) has a **Clone** button on each show for **admins**. A read-only admin does not get the button, and the server refuses a read-only admin (403). A clone makes a **new** show from a show that is there, in one step. The app does not change the initial show.
 
-**The dialog** asks for:
+**The dialog** has these fields:
 
-- **New show name** (default: the original's name + " (copy)", up to 200 characters).
-- **New start date.** Every date moves by the same number of days: the new start minus the original's first date (its load-in, show date or first performance, whichever is earliest). **First Call (load-in)**, **Final Out (load-out)** and each performance follow the start date; any you edit by hand stay as you set them. Performances can be changed, added (**+ Add performance**) or removed (at most 200). A day that holds a performance you moved by a different amount follows that performance. The new show's date and time are worked out from its performances.
-- **Also copy (dates move with the show)** — three boxes, all ticked by default:
-  - **Production schedule** — the rows, on their new days (piano-tuning rows are left out).
-  - **Labor requests + Day PMs** — the lines and each day's covering PM / notes, on their new days; **no technicians** are assigned and nothing is marked scheduled.
-  - **Gear** — asset lines and external rentals. Asset rental windows move with the show (kept inside the new show's dates); lines are **re-priced at today's rates** (a line whose price was changed by hand keeps that price), pinned **units are unpinned**, retired items are skipped, and the show needs **asset approval again**. External rentals copy their description and cost only (no paperwork file); piano-tuning charges are left out.
+- **New show name** (default: the name of the initial show + " (copy)", a maximum of 200 characters).
+- **New start date.** All dates move by the same number of days: the new start minus the first date of the initial show. The first date is the earliest of the load-in, the show date and the first performance.
+  - **First Call (load-in)**, **Final Out (load-out)** and each performance move with the start date. If you edit one of them, it stays as you set it.
+  - You can change, add (**+ Add performance**) or remove performances (a maximum of 200).
+  - If a day has a performance that you moved by a different number of days, that day moves with that performance.
+  - The app calculates the date and time of the new show from its performances.
+- **Also copy (dates move with the show)**: three boxes. All three are selected by default:
+  - **Production schedule**: the schedule rows, on their new days (the app does not copy piano-tuning rows).
+  - **Labor requests + Day PMs**: the labor requests and the covering PM / notes of each day, on their new days. The app gives **no technicians** to the labor requests, and does not mark them as scheduled.
+  - **Gear**: asset lines and external rentals.
+    - The rental windows of the assets move with the show (in the dates of the new show).
+    - The app sets the price of each line again **at the rates of today**. A line with a price that a person changed keeps that price.
+    - The app **unpins** pinned **units** and does not copy retired items.
+    - The show must get **asset approval again**.
+    - External rentals copy their description and cost only (no paperwork file). The app does not copy piano-tuning charges.
 
-**Always copied:** the advance sheet (except file-upload, PDF-form and piano-tuning fields, which point at the original's files and tunings; other date fields move by the offset), venue / show mode / Arts Group / cast and crew counts / labor notes, the Schedule tab's settings (dark days move to their new date, or are dropped if that date isn't a day of the clone), the Sign-In Sheet names, and the show's billable-extras selection. A test/demo show's clone is a test show too.
+**The app always copies:**
 
-**Never copied:** comments, files, PDF exports and versions, history, post-show notes and the labor settlement, piano tunings, sound-level captures, e-mail logs (so the clone's advance e-mails go out normally), notifications, inbox conversations, Prism links and project links. The clone starts active, unsettled and not approved.
+- the Advance Sheet. It does not copy file-upload, PDF-form and piano-tuning fields, because they refer to the files and tunings of the initial show. Other date fields move by the offset.
+- the venue, show mode, Arts Group, cast and crew counts, and labor notes.
+- the settings of the Schedule tab. Dark days move to their new date. If that date is not a day of the clone, the app does not copy the dark day.
+- the Sign-In Sheet names, and the billable-extras selection of the show.
 
-**Gear that isn't available on the new dates:** nothing is created. The dialog lists what's over-booked (an item, or a kit's component) and lets you change the dates, untick **Gear**, or **Book anyway** — that books it as an availability override, logged per line (audit `availability_override=1`, syslog `ASSET_AVAILABILITY_OVERRIDE`). Any change in the dialog withdraws **Book anyway**. Availability is checked again just after the clone is saved; if someone else booked the gear in that moment (and you had not chosen **Book anyway**), the clone is removed again (audit `SHOW_CLONE_ROLLBACK`) and the dialog shows the same choice.
+The clone of a test/demo show is also a test show.
 
-When it's done the dialog says how many performances, schedule rows, labor lines, asset lines and external rentals were copied, with anything to check on the new show. Every clone is audit-logged and sent to syslog (`SHOW_CLONE`).
+**The app does not copy:**
 
-### Form Field Customisation
+- comments, files, PDF exports and versions, history
+- post-show notes and the labor settlement
+- piano tunings and sound-level captures
+- e-mail logs (thus the app sends the advance e-mails of the clone as usual)
+- notifications and inbox conversations
+- Prism links and project links.
 
-Settings → Form Fields (admin or content_admin). Four sub-tabs: **Advance
-Fields**, **Schedule Fields**, **Day Templates** (see
+The clone starts active, unsettled and not approved.
+
+**Gear that is not available on the new dates:** the app does not make the clone. The dialog lists the over-booked items (an item, or a component of a kit). You can:
+
+- change the dates
+- clear **Gear**
+- click **Book anyway**. This books the gear as an availability override. The app records each line (audit `availability_override=1`, syslog `ASSET_AVAILABILITY_OVERRIDE`).
+
+Each change in the dialog removes the **Book anyway** selection. The app checks availability again immediately after it saves the clone. If a different person booked the gear at that time (and you did not select **Book anyway**), the app removes the clone (audit `SHOW_CLONE_ROLLBACK`). The dialog then shows the same selection again.
+
+When the app completes the clone, the dialog shows the number of performances, schedule rows, labor requests, asset lines and external rentals that the app copied. It also shows the items to examine on the new show. The app records each clone in the audit log and in syslog (`SHOW_CLONE`).
+
+### Form Field Customization
+
+Settings → Form Fields (admin or content_admin). There are four sub-tabs:
+**Advance Fields**, **Schedule Fields**, **Day Templates** (refer to
 [Schedule Day Templates](#schedule-day-templates)) and **PDF Form Templates →**
-(its own page, see [PDF Form Templates](#pdf-form-templates)).
+(a different page, refer to [PDF Form Templates](#pdf-form-templates)).
 
 **Advance Fields:**
 
-- **+ Add Section**; each section has **Edit** (label, key, icon, collapsible
-  and its default open/closed state, and an optional linked asset category)
-  and **Delete**
-- Drag the **⠿** handle to reorder sections or fields
+- **+ Add Section**. Each section has **Edit** and **Delete**. **Edit** sets
+  the label, key, icon, if the section can collapse, if it is open or closed
+  by default, and an optional linked asset category.
+- Drag the **⠿** handle to change the sequence of sections or fields.
 - Each field row shows its label, key, type and condition, with **Edit** and
-  **×**
-- A field's settings: label, key, type, section, options (one per line, for
-  dropdowns), placeholder, **width hint** (full, half, third, quarter, sixth),
-  **conditional show-when**, **change alerts**, an **AI hint** for AI
-  Extract, *collapsible notes field*, **Hide from PDF exports**, and
-  type-specific extras (a yes/no can display as a button toggle, a contact
-  dropdown can be limited to one department, a file upload can be button-only)
-- Changes are immediate across all shows
+  **×**.
+- The settings of a field:
+  - label, key, type, section
+  - options (one on each line, for dropdowns), placeholder
+  - **width hint** (full, half, third, quarter, sixth)
+  - **conditional show-when**, **change alerts**, an **AI hint** for AI Extract
+  - *collapsible notes field*, **Hide from PDF exports**
+  - more settings for some types: a yes/no can show as a button toggle, a
+    contact dropdown can show only one department, a file upload can show as a
+    button only.
+- Changes apply to all shows immediately.
 
-**Schedule Fields** are the *Venue & Tech Info* fields on every Production
-Schedule (and its PDF): **+ Add Field**, label, key, type (text or
-textarea), half / full width, an optional **link to an advance field** (the
-value is then copied from the advance and is read-only on the schedule), and
-*Render in the Show Contacts section* to list it beside the dpc contacts
-instead. Drag ⠿ to reorder.
+**Schedule Fields** are the *Venue & Tech Info* fields on each Production
+Schedule (and its PDF). Each field has:
+
+- **+ Add Field**, label, key, type (text or textarea), half / full width
+- an optional **link to an advance field**. Then the app copies the value from
+  the Advance Sheet, and the value is read-only on the production schedule.
+- *Render in the Show Contacts section*: the field shows in the list adjacent
+  to the dpc contacts, not in its usual position.
+
+Drag ⠿ to change the sequence.
 
 Field types: `text`, `textarea`, `date`, `time`, `number`, `yes_no`, `select`, `checkbox`, `contact_dropdown`, `arts_group_dropdown`, `file_upload`, `notes`, `pdf_form`, `piano_tuning`
 
-Conditional: `field_key=Value` (e.g. `runner_needed=Yes`)
+Conditional: `field_key=Value` (for example `runner_needed=Yes`)
 
-**Multi-select fields** have two extras:
-- **Allow multiple selections** — render as a checkbox popover instead of a single-pick dropdown. Values are stored as a JSON array.
-- **Auto-check visible options when 2 or fewer are shown** — once a conditional filter narrows the list to 1 or 2 visible options, those options are pre-checked. Won't override a selection the user has already touched.
+**Multi-select fields** have two more settings:
+- **Allow multiple selections**: the field shows as a checkbox popover, not as a dropdown with one selection. The app keeps the values as a JSON array.
+- **Auto-check visible options when 2 or fewer are shown**: when a conditional filter shows only 1 or 2 options, the app selects those options. It does not change a selection that the user made.
 
-**`notes` field type** — read-only instructional block on the advance form for instructions, links, etc. The body lives in the field config (Notes Body), URLs are auto-linked, and the block never prints on the advance PDF.
+**`notes` field type**: a read-only block of text on the Advance Sheet for instructions, links and other items. The text is in the field configuration (Notes Body). The app makes links from URLs automatically. The block does not print on the advance PDF.
 
-**`pdf_form` field type** — references a PDF template (see *PDF Form Templates* below). On the advance, the field renders as a "Fill out form →" button; clicking opens a popup with the PDF and positioned inputs for each placed field. Values auto-save; the export endpoint stamps them into a downloadable filled PDF.
+**`pdf_form` field type**: refers to a PDF template (refer to *PDF Form Templates* below). On the Advance Sheet, the field shows as a "Fill out form →" button. Click it to open a dialog with the PDF and an input at the position of each placed field. The app saves the values automatically. The export endpoint puts them into a filled PDF that you can download.
 
-**`yes_no` on the PDF** — only `Yes` answers are printed on the advance PDF. Blank/`No` answers are skipped to keep paperwork uncluttered.
+**`yes_no` on the PDF**: the advance PDF prints only `Yes` answers. It does not print blank or `No` answers. This keeps the paperwork clear.
 
-**`piano_tuning` field type** (3.16.0) — the whole Piano Tuning request panel (the show's tunings, **+ Request Tuning**, cancellation requests, the manager's link to the Piano Tuning list). Put it in any section, at any position, like any other field; its label is the panel title and its help text shows under it. It is screen only (never printed on the advance PDF), shows nothing while the Piano Tuning module is off, and a form can have only one.
+**`piano_tuning` field type** (3.16.0): the full Piano Tuning request panel (the tunings of the show, **+ Request Tuning**, cancellation requests, the link of the manager to the Piano Tuning list).
+- Put it in a section, at a position, the same as a different field. Its label is the panel title, and its help text shows below the title.
+- It shows on the screen only. It does not print on the advance PDF.
+- It does not show when the Piano Tuning module is off.
+- A form can have only one.
 
-**Change Alerts (per field)** — any non-`notes`/non-`pdf_form`/non-`piano_tuning` field can be configured to alert one or more **departments** and/or named **contacts** when its value changes. Alerts are debounced: a background job runs every 10 minutes and only sends after the value has been quiet for 5 minutes, so rapid retypes and toggle-backs don't fire duplicate emails. Recipients linked to a system user also get an in-app notification.
+**Change Alerts (for each field)**: you can set a field to send an alert to one or more **departments** and/or named **contacts** when its value changes. This is not possible for `notes`, `pdf_form` and `piano_tuning` fields. The alerts have a debounce: a background job starts each 10 minutes. It sends an alert only when the value did not change for 5 minutes. Thus, quick changes and changes back to the initial value do not send more than one email. Recipients with a link to a system user also get an in-app notification.
 
 ### Schedule Day Templates
 
 Settings → Form Fields → **Day Templates** (admin or content_admin).
-Pre-built timelines (Load In Day, Concert Day…) that a Production Schedule day
-applies from its header's **Tools ▾ → Apply template** (replace or merge when
-the day already has rows).
+These are prepared schedules for one day (Load In Day, Concert Day…). A day of
+a Production Schedule applies a template from **Tools ▾ → Apply template** in
+the header of the day. If the day has rows, you can replace them or merge the
+template with them.
 
 - **+ New Template** opens the editor: a name and rows of **Start**, **End**,
-  **Description** and **Notes**; **+ Add Row**, **×** removes a row, then
-  **Save Template**.
+  **Description** and **Notes**. Use **+ Add Row** to add a row and **×** to
+  remove a row. Then click **Save Template**.
 - Each template in the list has **Edit** and **Delete**.
-- A template can also be saved straight from a show: the Production Schedule's
-  **Tools ▾ → Save day as template…** (admins and content admins).
+- You can also save a template directly from a show: the Production Schedule
+  menu **Tools ▾ → Save day as template…** (admins and content admins).
 
 ### PDF Form Templates
 
 Settings → Form Fields → **PDF Form Templates →** (admin or content_admin).
 
-- **Upload New Template** — a name, the PDF (any flat / non-fillable PDF works) and an optional description; **Upload PDF** opens the builder
-- The **Existing Templates** list shows each template's pages, placed fields and last update, with **Open builder**, **PDF** (the original file) and **×** (delete — re-point any `pdf_form` fields that use it first)
-- In the builder, click the title to rename the template; **Default new-field type** sets the type of the next field you draw
-- Drag rectangles onto the page to place fields; click an existing field to rename, change type, or resize (drag a corner), or **Delete field**
-- Field types: `text`, `multiline`, `date` (selectable), `today` (auto-fills with today's date), `checkbox`, `signature` (cursive)
-- **Pull from advance** — each PDF field can be linked to an advance form field by key. On every show, the PDF field is pre-filled with that show's current advance value. Users can still override it; their override is persisted to the submission.
-- Use the **View advance field keys** button in the builder sidebar to see every available `field_key` + label without leaving the page
-- Changes **auto-save** ~1.5 s after the last edit, with a save toast
-- Save — the placements are stored as PDF-point coordinates so they stamp cleanly on export
-- Reference the template from a `pdf_form` field on the advance
+- **Upload New Template**: a name, the PDF (all flat / non-fillable PDFs are correct) and an optional description. **Upload PDF** opens the builder.
+- The **Existing Templates** list shows the pages, placed fields and last update of each template. It has **Open builder**, **PDF** (the initial file) and **×** (delete). Before you delete a template, change all `pdf_form` fields that use it to a different template.
+- In the builder, click the title to change the name of the template. **Default new-field type** sets the type of the next field that you draw.
+- Drag rectangles onto the page to put fields on it. Click a field to change its name, its type or its size (drag a corner), or click **Delete field**.
+- Field types: `text`, `multiline`, `date` (you select it), `today` (the app fills in the date of today), `checkbox`, `signature` (cursive).
+- **Pull from advance**: you can link each PDF field to an Advance Sheet field by its key. On each show, the PDF field starts with the value of that Advance Sheet field at that time. Users can type a different value. The app keeps their value in the submission.
+- Click the **View advance field keys** button in the builder sidebar to see all `field_key` + label pairs. The page stays open.
+- The app **saves automatically** about 1.5 s after the last edit, and shows a save toast.
+- Save: the app keeps the positions as PDF-point coordinates. Thus, the values print in the correct position on export.
+- Refer to the template from a `pdf_form` field on the Advance Sheet.
 
-**Signature fields** render in the filler as a text input + font picker (Caveat, Dancing Script, Great Vibes — all self-hosted under `static/fonts/`, OFL-licensed). The signature is stamped on export using the chosen cursive font registered with PyMuPDF.
+**Signature fields** show in the form as a text input + a font selection (Caveat, Dancing Script, Great Vibes). The fonts are all in `static/fonts/` on the server, with the OFL license. On export, the app prints the signature in the selected cursive font, through PyMuPDF.
 
-Each submission is scoped per (show, field). The first save snapshots the field config so later template edits don't invalidate existing submissions. Filled PDFs are streamed back as `application/pdf`.
+The app keeps each submission for one (show, field) pair. The first save keeps a copy of the field configuration. Thus, edits to the template after that do not make the submissions incorrect. The app sends filled PDFs back as `application/pdf`.
 
 ### Notification Bell
 
-In-app notifications live in the **inbox** (3.47.0, see [Inbox: Messages, Reminders & Mentions](#inbox-messages-reminders--mentions)): the list is the inbox panel's **Notifications** tab, and the bell in the sidebar footer simply opens the inbox on that tab. The tab shows your latest 100 notifications (newest first); clicking an entry marks it read and opens the item it's about, and **Mark all read** clears them. Every badge — the bell, the inbox button (or the mobile **Inbox** tab) and the tab's own count — is painted by ONE status poll (`/api/chat/status`) every 30 seconds, only while the tab is visible; there is no separate bell poll any more. Document-viewer accounts have no bell and no inbox.
+The in-app notifications are in the **inbox** (3.47.0, refer to [Inbox: Messages, Reminders & Mentions](#inbox-messages-reminders--mentions)). The list is the **Notifications** tab of the inbox panel. The bell in the sidebar footer opens the inbox on that tab.
 
-Notification kinds (each item shows its label):
-- `field_alert`: a field with Change Alerts configured was updated on a show this user is associated with (via contact link).
-- `no_labor_alert`: a show coming up has no labor requested.
-- `asset_approval` (3.14.0): sent to Asset Managers (or the admins when nobody has that permission) when gear is requested or changed on a show that isn't approved, or loses its approval. There is one item per show, refreshed by further edits; it opens the show's Assets tab and clears for everyone when the show is approved.
-- `piano_tuning` (3.14.0): sent to Piano Tuning managers for a new request, a PM's change or withdrawal, or a cancellation request; it opens that tuning (`/piano-tuning?open=<id>`) and clears when the manager acts. The requester gets one when the manager marks it *Seen / In progress* (3.21.0) and when the tuning is scheduled, moved, completed or cancelled, or a cancellation is declined.
-- `mention` (3.47.0): someone @mentioned you in a show comment (or in a message that posts to the show's comments); it opens the show on that comment and is withdrawn or corrected if the comment is deleted or edited before you see it.
-- `report_shared` (3.48.0): someone sent you a saved report (Reports → Saved); it opens your copy.
-- `project`: Projects task / budget / comment notices — only for people with access to that module (see [Projects](#projects)).
+- The tab shows your latest 100 notifications (newest first). Click an entry to mark it as read and open its item. **Mark all read** clears them.
+- ONE status poll (`/api/chat/status`) updates all badges each 30 seconds: the bell, the inbox button (or the mobile **Inbox** tab) and the count on the tab. It polls only when you can see the tab. There is no different bell poll.
+- Document-viewer accounts have no bell and no inbox.
+
+Notification types (each item shows its label):
+- `field_alert`: a person changed a field with Change Alerts on a show. The user has a relation to that show through a contact link.
+- `no_labor_alert`: a show in the near future has no labor request.
+- `asset_approval` (3.14.0): the app sends this to Asset Managers (or to the admins if no user has that permission). It occurs when a person adds or changes gear on a show that is not approved, or when the approval of a show stops. There is one item for each show. More edits update it. It opens the Assets tab of the show. When the show gets approval, the item clears for all users.
+- `piano_tuning` (3.14.0): the app sends this to Piano Tuning managers for a new request, a change or withdrawal by a PM, or a cancellation request. It opens that tuning (`/piano-tuning?open=<id>`). It clears when the manager does an action. The requester gets one in these conditions:
+  - the manager marks it *Seen / In progress* (3.21.0)
+  - the tuning is scheduled, moved, completed or canceled
+  - the manager declines a cancellation.
+- `mention` (3.47.0): a person @mentioned you in a show comment (or in a message that posts to the show comments). It opens the show on that comment. If a person deletes or edits the comment before you see it, the app removes or corrects the notification.
+- `report_shared` (3.48.0): a person sent you a saved report (Reports → Saved). It opens your copy.
+- `project`: notices about Projects tasks, budgets and comments. Only persons with access to that module get them (refer to [Projects](#projects)).
 - `system`: general notices.
 
-Coalescing: an unread notification with the same kind, show and key (`field_key`) is refreshed in place instead of a new one being added (`notify_users(..., coalesce_key=)`).
+Coalescing: if there is an unread notification with the same type, show and key (`field_key`), the app updates it. It does not add a new one (`notify_users(..., coalesce_key=)`).
 
 ### Performance Stats
 
 **Settings → Performance** (`/admin/performance`, admin):
-- **History:** per-page response and DB times over 7 days to 3 years, Today, or a custom range (**Apply range**). Four tiles (requests, avg response, avg DB time per request, share of time in the DB), a per-day DB-vs-app chart, the **By Page** table (requests, avg / min / max, avg DB, DB %, queries per request and each page's slowest query — click it to see the SQL), and **Slowest Individual Queries** (every query of `perf_slow_query_ms`, default 100 ms, or more; kept 90 days, top 25 in the period).
-- **Day / hours:** one day, hour by hour, for any hour window (**Show**), from `perf_hourly_stats` (kept 90 days).
-- **Live:** every finished request from every worker on every server, a few seconds after it happens (time, method, page, path, status, total and DB time, queries). It has a filter box, **Hide polling**, **≥ 250 ms only**, **Pause** and **Clear**, plus running avg/p95. Capture writes to `perf_request_log` (kept 2 days) and runs only while a Live page is open: the page renews `perf_live_until` every minute, and capture lapses 10 minutes after the last renewal. **Stop capture** switches it off at once; a dot on the **Live** tab means capture is currently on.
-- **Reset stats…** deletes the stats (daily, hourly, slow queries, live log) for a date range (**Reset these days**) or **Reset everything**. It is audit-logged (`PERF_STATS_RESET`).
-- Each worker flushes its numbers about once a minute, so History and Day / hours lag by up to a minute.
+- **History:** the response time and DB time of each page, for a period from 7 days to 3 years, Today, or a custom range (**Apply range**). It shows:
+  - four tiles: requests, average response, average DB time for each request, and the part of the time in the DB
+  - a chart of DB time and app time for each day
+  - the **By Page** table: requests, average / minimum / maximum, average DB, DB %, queries for each request, and the slowest query of each page. Click the query to see the SQL.
+  - **Slowest Individual Queries**: all queries that use `perf_slow_query_ms` (default 100 ms) or more time. The app keeps them 90 days and shows the top 25 in the period.
+- **Day / hours:** one day, hour by hour, for an hour window that you select (**Show**), from `perf_hourly_stats` (the app keeps it 90 days).
+- **Live:** each completed request from each worker on each server, some seconds after it occurs. It shows the time, method, page, path, status, total time, DB time and queries.
+  - It has a filter box, **Hide polling**, **≥ 250 ms only**, **Pause** and **Clear**, and a continuous average and p95.
+  - The capture writes to `perf_request_log` (the app keeps it 2 days). The capture operates only when a Live page is open. The page updates `perf_live_until` each minute. The capture stops 10 minutes after the last update.
+  - **Stop capture** stops it immediately. A dot on the **Live** tab shows that the capture is on at this time.
+- **Reset stats…** deletes the stats (daily, hourly, slow queries, live log) for a date range (**Reset these days**), or click **Reset everything**. The audit log records it (`PERF_STATS_RESET`).
+- Each worker writes its numbers about one time each minute. Thus, History and Day / hours can be a maximum of one minute late.
 
 ### Contacts ↔ Users
 
-Every system user has a matching `contacts` row, used for emails and the field-alert recipient pickers. Behavior:
+Each system user has a related `contacts` row. The app uses it for emails and for the lists where you select field-alert recipients. Behavior:
 
-- Creating a user auto-creates a linked contact (name + email pre-filled).
-- Editing a user syncs the linked contact's name + email.
-- On boot, a one-time backfill ensures every existing user has a contact row.
-- The contacts list shows a `USER` badge on linked rows; deleting one is blocked from the UI (delete the user instead).
+- When you add a user, the app adds a linked contact (with the name and email).
+- When you edit a user, the app syncs the name and email of the linked contact.
+- At startup, a one-time backfill makes sure that each user has a contact row.
+- The contacts list shows a `USER` badge on linked rows. You cannot delete a linked row from the UI (delete the user).
 
 ### Test Mode & Bulk Archive / Delete
 
-- **`is_test` flag on shows** — mark a show as a test / demo so reports can filter it out.
+- **`is_test` flag on shows**: mark a show as a test / demo show. Then reports can filter it out.
   - Endpoint: `POST /shows/<id>/test-mode` with `{ "is_test": true|false }`
-- **Bulk archive** — `POST /settings/shows/bulk-archive` with `{ "show_ids": [...] }`
-- **Bulk delete** — `POST /settings/shows/bulk-delete` with `{ "show_ids": [...], "confirm": "DELETE" }` (admin only, requires the literal `DELETE` confirm string).
+- **Bulk archive**: `POST /settings/shows/bulk-archive` with `{ "show_ids": [...] }`
+- **Bulk delete**: `POST /settings/shows/bulk-delete` with `{ "show_ids": [...], "confirm": "DELETE" }` (admin only. The confirm string must be the literal text `DELETE`).
 
 ### Venues
 
-The venue list is auto-synced from show data (no manual list to maintain) and
-is visible read-only in Settings → Job Positions. Advance-form dropdown options
-are managed per-field in Settings → Form Fields.
+The app syncs the venue list automatically from show data. You do not keep a
+list by hand. You can see the list (read-only) in Settings → Job Positions. Set
+the dropdown options of the Advance Sheet for each field in Settings → Form Fields.
 
 ### WiFi Defaults
 
 Settings → Shows & Paperwork → Branding & Paperwork → **WiFi Defaults**
 
-Set default WiFi SSID and password (**Save WiFi Settings**). Appears on Schedule PDFs as text and QR code whenever a show doesn't set its own.
+Set the default WiFi SSID and password (**Save WiFi Settings**). If a show does not set a WiFi, these values show on the Schedule PDFs as text and as a QR code.
 
 ### Paperwork Time Format
 
 Settings → Shows & Paperwork → Branding & Paperwork → **Paperwork Time Format**
 
-Tick **Show 12-hour hint on PDFs** (and **Save**) to print a smaller 12-hour
-time after each 24-hour time on the advance, schedule, post-show notes and
-labor / invoice PDFs — e.g. `17:15 (5:15 PM)`. The app itself always works in
-24-hour time; this only changes PDF output.
+Select **Show 12-hour hint on PDFs** (and click **Save**) to print a smaller
+12-hour time after each 24-hour time. This applies to the advance, schedule,
+post-show notes and labor / invoice PDFs, for example `17:15 (5:15 PM)`. The
+app always uses 24-hour time. This setting changes only the PDF output.
 
-### Organisation Logo
+### Organization Logo
 
 Settings → Shows & Paperwork → Branding & Paperwork → **Organization Logo**
 
-Upload PNG/JPG/GIF/WebP logo (max 2 MB). Shown in PDF headers for any venue
-without an override below.
+Upload a PNG/JPG/GIF/WebP logo (a maximum of 2 MB). The logo shows in the PDF
+headers for each venue that has no override below.
 
 ### Venue Branding (Logos & Paperwork Colors)
 
 Settings → Shows & Paperwork → Branding & Paperwork → **Venue Branding**
 
-Each venue's full paperwork identity in one panel. The list (venues are
-auto-listed from existing shows) is one line per venue: its logo (the
-organization logo, faded, when the venue has none of its own), whether the
-logo and colors are custom, and a small sample of its colored bars. **Edit**
-opens that venue's editor, which holds both halves of the brand:
+This panel holds the full paperwork identity of each venue. The app makes the
+venue list automatically from the shows in the database. The list has one line
+for each venue. Each line shows:
 
-- **Logo override** — choose a per-venue logo, or **Remove logo**; PDFs
-  generated for shows at that venue use it instead of the organization logo
-  (max 2 MB PNG/JPG/GIF/WebP).
-- **Paperwork colors** — primary (the structural navy) and secondary (the
-  accent gold) pickers. Lighter shades (row backgrounds, banners, borders) are
-  derived automatically, and every generated PDF for that venue's shows —
-  advance, schedule, sign-in sheet, labor/estimate and invoice paperwork —
-  picks them up on its next export. A miniature schedule page previews the
-  result, colored exactly as the PDF will be. **Save** stores the logo and
-  the colors together (colors only when you changed them, so saving a venue
-  you didn't touch never creates an override); **Reset colors** returns the
-  venue to the default theme.
-- **Banner text** — the color of the text printed on top of the primary-colored
-  bars (section headings, day banners, table headers, total bars). **Auto**
-  (the default) picks white or near-black for contrast; untick it to choose
-  your own. The preview shows the banner, and a warning appears when
-  the contrast ratio is under 4.5:1 (your pick is still used as chosen). The
-  softer on-bar text (column legends, 12-hour time hints) becomes a muted
-  shade of it; the secondary-colored accents on the bars keep their color.
+- the logo of the venue (the organization logo, faded, if the venue has no
+  logo)
+- if the logo and the colors are custom
+- a small sample of its colored bars.
 
-Anything left unset keeps the app defaults, so a venue with no row configured
-prints exactly as before.
+**Edit** opens the editor of that venue. The editor holds the two parts of the
+brand:
+
+- **Logo override**: select a logo for the venue, or click **Remove logo**.
+  The PDFs that the app makes for shows at that venue use this logo, not the
+  organization logo (a maximum of 2 MB, PNG/JPG/GIF/WebP).
+- **Paperwork colors**: a selector for the primary color (the structural navy)
+  and one for the secondary color (the accent gold).
+  - The app calculates the lighter shades (row backgrounds, banners, borders)
+    automatically.
+  - Each PDF that the app makes for the shows of that venue uses them at its
+    next export. This includes the advance, schedule, sign-in sheet,
+    labor/estimate and invoice paperwork.
+  - A small schedule page shows the result, with the same colors as the PDF.
+  - **Save** keeps the logo and the colors together. The app saves the colors
+    only if you changed them. Thus, if you save a venue that you did not
+    change, the app does not make an override.
+  - **Reset colors** sets the venue back to the default theme.
+- **Banner text**: the color of the text on the bars with the primary color
+  (section headings, day banners, table headers, total bars).
+  - **Auto** (the default) selects white or near-black for contrast. Clear it
+    to select a color.
+  - The preview shows the banner. If the contrast ratio is less than 4.5:1, a
+    warning shows. The app uses your color as you selected it.
+  - The softer text on the bars (column legends, 12-hour time hints) uses a
+    muted shade of this color. The accents with the secondary color on the bars
+    keep their color.
+
+If you do not set an item, it keeps the app defaults. Thus, a venue with no
+configured row prints the same as before.
 
 ### Upload Size Limit
 
 Settings → Server → Files → **Upload Size Limit**
 
-Maximum file attachment size (default 20 MB, max 500 MB).
+The maximum size of an attached file (default 20 MB, maximum 500 MB).
 
 ### Email Settings
 
-Settings → Email (admin). Configure outbound email for every message the app sends (PDFs to contacts, alerts, account emails).
+Settings → Email (admin). Configure the outgoing email for all messages that the app sends (PDFs to contacts, alerts, account emails).
 
 | Setting | Description |
 |---------|-------------|
-| Sending method (Email Mode) | **SMTP Relay** or **Direct Send (MX Lookup)** — **Save Email Mode** |
-| SMTP Host / Port | Mail server address and port (default 587) |
+| Sending method (Email Mode) | **SMTP Relay** or **Direct Send (MX Lookup)**. Click **Save Email Mode** |
+| SMTP Host / Port | The address and port of the mail server (default 587) |
 | Security | **STARTTLS** (port 587) or **SSL/TLS** (port 465) |
-| Username / Password | Authentication credentials |
-| From Address | Sender address |
-| Test send to | Where **Send Test Email** goes |
-| Display Name / EHLO Hostname | Direct Send only: the friendly From name and a custom EHLO hostname |
+| Username / Password | The credentials for authentication |
+| From Address | The address of the sender |
+| Test send to | The address for **Send Test Email** |
+| Display Name / EHLO Hostname | For Direct Send only: the From name that people see, and a custom EHLO hostname |
 
-**Save SMTP** stores the relay settings; **Send Test Email** sends a sample in
+**Save SMTP** saves the relay settings. **Send Test Email** sends a sample in
 the branded layout.
 
-**Message Content** — the subject line and body text of every PDF email, both
-the automatic sends and manual *Email PDF* sends from a show. Leave a box blank
-for the built-in default. Variables are filled in per show: `{show_name}`,
-`{show_date}`, `{venue}`, `{pm_name}`, `{type_label}` (Advance Sheet /
-Production Schedule / Post-Show Report), `{pdf_filename}`, `{sender}`,
-`{sent_datetime}`, `{sent_date}`, `{sent_time}`, `{app_name}`. **Save Message
-Content**.
+**Message Content**: the subject line and body text of all PDF emails. This
+includes the automatic sends and the manual *Email PDF* sends from a show. If
+you keep a box blank, the app uses its built-in default. The app fills in the
+variables for each show: `{show_name}`, `{show_date}`, `{venue}`, `{pm_name}`,
+`{type_label}` (Advance Sheet / Production Schedule / Post-Show Report),
+`{pdf_filename}`, `{sender}`, `{sent_datetime}`, `{sent_date}`, `{sent_time}`,
+`{app_name}`. Click **Save Message Content**.
 
-**Next Scheduled Send** — a preview of what the automatic PDF emails will send
-next (which shows, which PDF, when), worked out from the saved settings,
-active shows and what has already been sent. **Refresh** after saving changes.
-It uses the same planner as the real send, but it doesn't prove that SMTP
-works — use Send Test Email for that.
+**Next Scheduled Send**: a preview of the next automatic PDF emails (which
+shows, which PDF, when). The app calculates it from the saved settings, the
+active shows and the emails that it sent before. After you save changes, click
+**Refresh**. The preview uses the same planner as the send. But it does
+not show that SMTP operates correctly. Use Send Test Email for that.
 
-The Email tab also hosts the automated-send schedules: **Advance Sheet** and **Production Schedule** auto-emails, the shared **send hour**, and **Labor — No-Request Alerts**. The labor alert warns schedulers (users with the Scheduler permission) about active shows that are approaching their date with **no labor requested yet**, so they can follow up. Configure an enable toggle plus up to two day-before windows (default 14 and 7 days out, the second is optional — 0 disables it). Each show alerts once per window — a single digest email to every scheduler with an address lists all the due shows (the breakdown), **and** each show also gets its own in-app notification linking to its Labor Requests — and a show that already has any labor requested is skipped. Alerts fire at the shared send hour; the same leader-gating and skip-when-PostgreSQL-is-unreachable safeguards as the PDF auto-emails apply, and each send writes a `NO_LABOR_ALERT_SENT` syslog line.
+The Email tab also has the schedules for automatic sends:
 
-**Links in emails (public base URL / `ALLOWED_HOSTS`, 3.29.0).** Every emailed link (password reset, e-mail confirmation, registration review, alerts, inbox e-mails, maintenance notices) is built from the `public_base_url` app setting when it is set, e.g. `https://dpc.321.theater`. **No Settings page sets it**: it is a row in the shared `app_settings` table (one value for every server on the database), set with SQL, for example in `psql` as the app's database user:
+- the **Advance Sheet** and **Production Schedule** auto-emails
+- the shared **send hour**
+- **Labor — No-Request Alerts**.
+
+The labor alert tells schedulers (users with the Scheduler permission) about active shows that come near their date with **no labor request at this time**. Then the schedulers can do the necessary work.
+
+- Configure an enable toggle and a maximum of two windows before the show (default 14 and 7 days before). The second window is optional. 0 disables it.
+- Each show sends an alert one time for each window:
+  - One digest email goes to each scheduler with an address. It lists all the applicable shows (the breakdown).
+  - **Also**, each show gets an in-app notification, with a link to its Labor Requests.
+- The app does not send an alert for a show that has a labor request.
+- The alerts go at the shared send hour.
+- The same safeguards as for the PDF auto-emails apply: only the leader sends, and the app does not send when PostgreSQL is not available.
+- Each send writes a `NO_LABOR_ALERT_SENT` syslog line.
+
+**Links in emails (public base URL / `ALLOWED_HOSTS`, 3.29.0).** If the `public_base_url` app setting has a value, the app makes all links in emails from it, for example `https://dpc.321.theater`. This applies to password reset, e-mail confirmation, registration review, alerts, inbox e-mails and maintenance notices. **No Settings page sets this value.** It is a row in the shared `app_settings` table (one value for all servers on the database). Set it with SQL, for example in `psql` as the database user of the app:
 
 ```sql
 INSERT INTO shared.app_settings (key, value) VALUES ('public_base_url', 'https://dpc.321.theater')
 ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
 ```
 
-(`shared` is `PG_SHARED_SCHEMA`.) It takes effect at once, no restart. When it is blank, a link uses the address the browser used for that request, but **only** if that is an IP address, `localhost`, a request through the VPS gateway, or a host name listed in that server's `.env` `ALLOWED_HOSTS` (comma-separated, case-insensitive, without port), so a forged `Host` header can never put its own name into a reset link. Otherwise the link is left out of the e-mail, and a password reset is **not sent at all** (syslog ERROR `PASSWORD_RESET_NO_URL user=… host=…`). So a server reached by a host name, such as a test server, needs either `public_base_url` or its name in `ALLOWED_HOSTS`, or password resets will look broken. Background jobs (no-labor and field-change alerts, inbox / mention / reminder e-mails) have no browser request to fall back on, and maintenance notice e-mails never use the browser's address, so their links appear only when `public_base_url` is set.
+(`shared` is `PG_SHARED_SCHEMA`.) The change applies immediately. A restart is not necessary.
+
+If the value is blank, a link uses the address that the browser used for that request. But the app does this **only** if the address is one of these:
+
+- an IP address
+- `localhost`
+- a request through the VPS gateway
+- a host name in `ALLOWED_HOSTS` in the `.env` of that server (comma-separated, not case-sensitive, without a port).
+
+Thus, a forged `Host` header cannot put its name into a reset link. If not, the app does not put the link in the e-mail, and it does **not send** a password reset (syslog ERROR `PASSWORD_RESET_NO_URL user=… host=…`). Thus, if users open a server through a host name (for example a test server), you must set `public_base_url` or put the name in `ALLOWED_HOSTS`. If you do not, password resets do not operate correctly. Background jobs (no-labor and field-change alerts, inbox / mention / reminder e-mails) have no browser request to use. Maintenance notice e-mails do not use the address of the browser. Thus, their links show only when `public_base_url` has a value.
 
 ### Email Activity, Send Errors & Resend
 
 Settings → Email (admin), two panels:
 
-**Email Activity** — one row per recipient of every email the app sends. This send history is **kept for good**; there is no clear button (3.23.1).
-- **Filters:** search recipient or subject, result (delivered / failed), type (Advance PDF, Production schedule PDF, Post-show PDF, Asset approval, Piano tuning, No-labor alert, Advance change alert, Account, Password reset, Email confirmation, Sign-in code, Maintenance, Email test), and a date range. Results load 100 at a time (**Load more**).
-- **Click a row** for details: recipient, time, type, show, who triggered it, and that address's history (*N logged · N failed · last delivered …*). **All emails to this address** filters the log to that recipient.
-- **Why it failed:** each failure gets a plain-English reason and what to do, with the server's raw error and SMTP code underneath. The reasons are: address rejected, mailbox full, rejected as spam or by policy, SMTP login failed, timed out, can't connect, TLS mismatch, direct delivery couldn't reach the domain, temporary failure, email not set up, or suppressed on a test server. If a server refuses some recipients of a send, only those are logged as failed, each with its own error.
-- **Preview + Resend:** the dialog shows the message as it was sent and lists its attachments. **Resend** sends the same subject, body and attachments again, to the original address or to a corrected or extra one. A resend is a new log row linked to the original (audit `EMAIL_RESEND`, syslog).
-- **Retention:** the message *content* used for preview and resend is kept for the period picked in the panel: 30, 60 (default), 90 or 180 days, or 1 year. After that the content is removed and the log row stays. **Sign-in codes, password-reset and email-confirmation emails are never stored or resendable**, because their content is a credential; have the person request a new one. Emails sent before 3.23.0 have no stored content.
+**Email Activity**: one row for each recipient of each email that the app sends. The app **keeps this send history for all time**. There is no clear button (3.23.1).
+- **Filters:**
+  - search for a recipient or a subject
+  - result (delivered / failed)
+  - type (Advance PDF, Production schedule PDF, Post-show PDF, Asset approval, Piano tuning, No-labor alert, Advance change alert, Account, Password reset, Email confirmation, Sign-in code, Maintenance, Email test)
+  - a date range.
 
-**Email Send Errors** — a to-do list of failed recipients with the same short reason, **✓ Reviewed**, **↻ Resend** (correct the address first) and **Clear reviewed**. Clearing only tidies this list; the sends stay in Email Activity.
+  The results load 100 at a time (**Load more**).
+- **Click a row** to see the details: the recipient, the time, the type, the show and the user who started the send. The details also show the history of that address (*N logged · N failed · last delivered …*). **All emails to this address** filters the log to that recipient.
+- **Why it failed:** each failure gets a cause in plain English and the action to do. The raw error and the SMTP code of the server are below it. The causes are:
+  - the server rejected the address
+  - the mailbox is full
+  - the server rejected the email as spam or because of a policy
+  - the SMTP login was not successful
+  - the connection timed out
+  - the app cannot connect
+  - a TLS mismatch
+  - direct delivery could not get to the domain
+  - a temporary failure
+  - email is not set up
+  - the app stopped the email on a test server.
 
-The **Send Test Email** button sends a sample in the branded layout, so you can check how emails look in your mail apps.
+  If a server refuses some recipients of a send, the app records only those recipients as failed, each with its error.
+- **Preview + Resend:** the dialog shows the message as the app sent it and lists its attached files. **Resend** sends the same subject, body and attached files again. You can send it to the initial address, or to a corrected or an added address. A resend is a new log row with a link to the initial row (audit `EMAIL_RESEND`, syslog).
+- **Retention:** the app keeps the message *content* for preview and resend. Select the period in the panel: 30, 60 (default), 90 or 180 days, or 1 year. After that period, the app removes the content and keeps the log row.
+  - **The app does not keep sign-in codes, password-reset emails and email-confirmation emails, and you cannot resend them.** Their content is a credential. Tell the person to make a new request.
+  - Emails that the app sent before 3.23.0 have no kept content.
 
-The **type** filter lists only the types that appear in the log, so a type shows up after its first send. Besides the types above it can offer **Weekly post-show summary** (the optional weekly AI summary e-mail, sent on its schedule with the summary PDF attached — pick it to check that the week's e-mail went out; see [Weekly Post-Show Summary (AI)](#weekly-post-show-summary-ai)) and **Inbox (messages / mentions / reminders)** (the e-mail about unread messages, mentions and due reminders). Maintenance e-mails are logged as **Maintenance notice** and **Maintenance complete**. Inbox e-mails quote private messages, so like sign-in codes their content is **never stored** and can't be previewed or resent; the log row still shows who it went to and whether it was delivered.
+**Email Send Errors**: a to-do list of failed recipients, with the same short cause. It has **✓ Reviewed**, **↻ Resend** (correct the address first) and **Clear reviewed**. A clear only removes items from this list. The sends stay in Email Activity.
+
+The **Send Test Email** button sends a sample in the branded layout. Use it to see how the emails look in your mail apps.
+
+The **type** filter lists only the types that are in the log. Thus, a type shows after its first send. The filter can also show these types:
+
+- **Weekly post-show summary**: the optional weekly AI summary e-mail. The app sends it on its schedule with the summary PDF attached. Select this type to make sure that the e-mail of the week went out. Refer to [Weekly Post-Show Summary (AI)](#weekly-post-show-summary-ai).
+- **Inbox (messages / mentions / reminders)**: the e-mail about unread messages, mentions and reminders that are due.
+
+The log shows maintenance e-mails as **Maintenance notice** and **Maintenance complete**. Inbox e-mails quote private messages. Thus, the same as sign-in codes, the app **does not keep** their content, and you cannot see a preview or resend them. The log row continues to show the recipient and if the app delivered the e-mail.
 
 ### AI Extraction (Ollama)
 
-Settings → **Features → AI** (admins only). 321Theater uses a local [Ollama](https://ollama.com) model for two things: **AI Extract** on the show page, which suggests advance values from an uploaded rider or tech spec, and the [weekly post-show summary](#weekly-post-show-summary-ai). Tick **Enable AI**, set the **Local model**, then press **Test this server** (and, with an AI node, fill in the **AI node** panel: see below). The AI only suggests values for advance fields that have an **AI Hint** (Settings → Form Fields). **System Prompt** holds your own instructions, sent before every extraction (blank = the default; **Reset to Default**). The field list and the document text are always added after it.
+Settings → **Features → AI** (admins only). 321Theater uses a local [Ollama](https://ollama.com) model for two functions:
 
-**Where the AI runs.** Ollama has no password, so a server never talks to an Ollama on another machine. Since 3.61.1 each app server can use two places, and picks per call:
+- **AI Extract** on the show page. It reads an uploaded rider or tech spec and shows possible values for the Advance Sheet.
+- the [weekly post-show summary](#weekly-post-show-summary-ai).
 
-- **The AI node** (3.61.0), when one is set up: a separate GPU box running `ai_node/`, with no database access, shared by every server. A server tries it **first** whenever its last check found the node answering with the node model.
-- **Its own Ollama**, as the default without a node and as the **fallback** with one. The **Local Ollama URL** must be on the same machine (`http://127.0.0.1:11434`, `localhost` or `[::1]`); a server's `.env` may set `OLLAMA_URL` (also localhost only) to override it for that server. You don't need Ollama on every server: install it on one (`sudo bash install.sh --with-ollama` there, then **Pull model**), and servers without it (and without a reachable node) leave their AI work to it.
+To set it up:
 
-Every AI request is a queued job, and only a server whose own Ollama or AI node answers with the model takes it. A call **fails over** from the node to the server's own Ollama only when nothing reached a model: the node unreachable, certificate mismatch, the node refusing the secret / clock (`node_unauthorized`), node busy, the node's Ollama down, or the model not allowed / not installed on the node. A timeout or error after the model started answering is final, as before (no call runs twice). Each failover is logged `AI_FAILOVER`. If the node goes down, jobs keep running on servers that have their own Ollama with the local model; servers without one wait for the node.
+1. Select **Enable AI**.
+2. Set the **Local model**.
+3. Click **Test this server**.
+4. If you have an AI node, fill in the **AI node** panel (refer to the text below).
 
-**Two models.** The **Local model** (Settings, stored as `ollama_model`; `OLLAMA_MODEL=` in a server's `.env` overrides it for that server) is what each server's own Ollama runs. Default `llama3.2` (small, fast); `llama3.1:8b` or `qwen2.5:14b` write better summaries but need more memory. The **Node model** (AI node panel, `ai_node_model`; `AI_NODE_MODEL=` in `.env` overrides it per server; blank = the local model) is what servers ask the node for, and must be listed in the node's `NODE_MODELS` (else `node_model_not_allowed`). Restart after editing `.env` (`sudo systemctl restart 321theater`); an invalid name there is ignored and logged `CONFIG_INVALID key=OLLAMA_MODEL reason=bad_name` (or `key=AI_NODE_MODEL`). A job is stamped with the model it is expected to run on when a server picks it up (the node model when the node is first choice, else the local model), and the job (and a weekly PDF) records which model wrote it. A job that failed over and ran (wholly or partly) on another model records the model(s) that really answered and is never reused for another run.
+The AI gives values only for Advance Sheet fields that have an **AI Hint** (Settings → Form Fields). **System Prompt** holds your instructions. The app sends them before each extraction (blank = the default, **Reset to Default**). The app always adds the field list and the text of the file after the prompt.
 
-**AI node panel** (Settings → AI → *AI node (shared GPU box)*). The node is set up **once**, here, for every server on the database: **Use the AI node**, **Node URL**, **Node model**, **Certificate SHA-256** and **Secret**, copied from what `ai_node/install.sh` printed on the node. The secret is write-only: it is never shown again, and leaving it blank keeps the saved one. **Test node** tests the values as typed, from the server that answered the click, without saving (a blank secret is allowed only for the saved URL and fingerprint, so the saved secret never goes to another address). **Save AI node settings** stores them in the shared `app_settings` (`ai_node_enabled` / `ai_node_url` / `ai_node_cert_sha256` / `ai_node_model` / `ai_node_secret`); turning the node on needs the URL, secret and fingerprint. Every server picks the change up within about a minute (settings are cached 15 s per worker, then the next one-minute check). Per server, `.env` wins: a server whose `.env` sets `AI_NODE_URL` / `AI_NODE_SECRET` / `AI_NODE_CERT_SHA256` uses those instead (all three, or that server uses **no** node at all and logs `CONFIG_INVALID key=AI_NODE`), and `AI_NODE_URL=off` keeps a server off the node whatever the shared settings say. The panel says which applies to the server you are on.
+**Where the AI operates.** Ollama has no password. Thus, a server does not connect to an Ollama on a different machine. Since 3.61.1, each app server can use two locations, and it selects one for each call:
 
-Under it, **Node status from this server** is a readiness checklist, as the server that answered sees the node:
+- **The AI node** (3.61.0), if there is one: a different GPU computer that operates `ai_node/`. It has no database access, and all servers share it. A server tries the node **first** if its last check found that the node answers with the node model.
+- **The Ollama of the server**. Without a node, this is the default. With a node, this is the **fallback**.
+  - The **Local Ollama URL** must be on the same machine (`http://127.0.0.1:11434`, `localhost` or `[::1]`).
+  - The `.env` of a server can set `OLLAMA_URL` (also localhost only) to override the URL for that server.
+  - It is not necessary to install Ollama on each server. Install it on one server (`sudo bash install.sh --with-ollama` on that server, then **Pull model**). Servers without Ollama (and with no node that they can connect to) let that server do their AI work.
 
-- **Reachable from this server** (with the node's Ollama version and URL), or *Not reachable from this server (code)*, in which case jobs use this server's own Ollama until the node answers again.
-- **Model … is installed on the node**, or *is NOT on the node yet*: press **Pull on AI node** (the model must be in `NODE_MODELS`).
-- **Loaded in memory and ready** (how many MB on the GPU, and "unloads in N min unless used"), or *Not loaded in memory — the first job will wait while it loads*: press **Load now** to warm it up. *Loaded in memory: unknown* means the node runs an older `ai_node` (update it).
+Each AI request is a job in a queue. Only a server whose Ollama or AI node answers with the model gets the job. A call **fails over** from the node to the Ollama of the server only when no model got the call. This occurs in these conditions:
 
-**Pull on AI node**, **Load now** and each row's **Pull model** queue a model job (shown with progress below the panel, and visible from every server). Pull downloads the model; Load sends the node an empty request for the model, so its Ollama loads it into GPU memory (it takes a node slot while loading). A server runs one model job at a time: pressing the same one again shows the running job, a different one is refused ("Another model download or load is already running for that server") until it finishes. A pull that Ollama refuses ends with Ollama's own reason ("Ollama refused the download: …").
+- the server cannot connect to the node
+- a certificate mismatch
+- the node refuses the secret / the clock (`node_unauthorized`)
+- the node is busy
+- the Ollama of the node is down
+- the model is not permitted or not installed on the node.
 
-**Servers** lists every running server: **Installed**, **Running**, **Version** and **Local model** describe that server's **own** Ollama; the **AI node** column shows the node as that server sees it (*Down (code)*, *model missing*, *model ✓ Ready*, or *✓ Loaded* when it is in GPU memory; — when that server uses no node). Each server checks both its own Ollama and the node once a minute and publishes the result with the cluster heartbeat; Settings → Server → **Cluster** has the same result in its **AI** column. AI jobs run only on a server whose local model **or** AI node is Ready. **Re-check now** re-checks immediately, but only on the server (worker) that answered your click; the others update on their next one-minute check. A row whose own Ollama is running without the model gets a **Pull model** button with progress; it runs on that server even if you are on another one. When Ollama is missing, the panel shows the command to run on that server:
+If a timeout or an error occurs after the model started its answer, the call stops, as before (no call operates two times). The app records each failover as `AI_FAILOVER`. If the node goes down, servers that have an Ollama with the local model continue to do the jobs. Servers without Ollama wait for the node.
+
+**Two models.**
+
+- The **Local model** is the model that the Ollama of each server operates. The setting is kept as `ollama_model`. `OLLAMA_MODEL=` in the `.env` of a server overrides it for that server.
+  - The default is `llama3.2` (small, fast).
+  - `llama3.1:8b` or `qwen2.5:14b` write better summaries, but they must have more memory.
+- The **Node model** is the model that servers use on the node (AI node panel, `ai_node_model`). `AI_NODE_MODEL=` in `.env` overrides it for each server. Blank = the local model. The model must be in the `NODE_MODELS` list of the node (if not, `node_model_not_allowed`).
+
+After you edit `.env`, do a restart (`sudo systemctl restart 321theater`). If a name in `.env` is not correct, the app ignores it and records `CONFIG_INVALID key=OLLAMA_MODEL reason=bad_name` (or `key=AI_NODE_MODEL`).
+
+When a server gets a job, it writes on the job the model that it thinks will do the job (the node model if the node is the first selection, if not the local model). The job (and a weekly PDF) records which model wrote it. If a job failed over and operated (fully or in part) on a different model, the job records the model(s) that answered. The app does not use that job again for a different run.
+
+**AI node panel** (Settings → AI → *AI node (shared GPU box)*). Set up the node **one time**, here, for all servers on the database.
+
+- The fields are **Use the AI node**, **Node URL**, **Node model**, **Certificate SHA-256** and **Secret**. Copy them from the output of `ai_node/install.sh` on the node.
+- The secret is write-only. The app does not show it again. If you keep the field blank, the app keeps the saved secret.
+- **Test node** does a test of the values as you typed them, from the server that answered the click. It does not save them. A blank secret is permitted only for the saved URL and fingerprint. Thus, the saved secret does not go to a different address.
+- **Save AI node settings** saves them in the shared `app_settings` (`ai_node_enabled` / `ai_node_url` / `ai_node_cert_sha256` / `ai_node_model` / `ai_node_secret`). To set the node on, you must give the URL, the secret and the fingerprint.
+- All servers get the change in about one minute. Each worker keeps the settings for 15 s, then the next one-minute check reads them.
+- On each server, `.env` has priority. If the `.env` of a server sets `AI_NODE_URL` / `AI_NODE_SECRET` / `AI_NODE_CERT_SHA256`, the server uses those values. It must set all three. If not, that server uses **no** node and records `CONFIG_INVALID key=AI_NODE`.
+- `AI_NODE_URL=off` keeps a server off the node, with all shared settings.
+- The panel tells which rule applies to the server that you use.
+
+Below it, **Node status from this server** is a checklist of the node condition, as the server that answered sees the node:
+
+- **Reachable from this server** (with the Ollama version and URL of the node), or *Not reachable from this server (code)*. In the second condition, jobs use the Ollama of this server until the node answers again.
+- **Model … is installed on the node**, or *is NOT on the node yet*. In the second condition, click **Pull on AI node** (the model must be in `NODE_MODELS`).
+- **Loaded in memory and ready** (the number of MB on the GPU, and "unloads in N min unless used"), or *Not loaded in memory — the first job will wait while it loads*. In the second condition, click **Load now** to load it. *Loaded in memory: unknown* shows that the node operates an earlier `ai_node` (update it).
+
+**Pull on AI node**, **Load now** and the **Pull model** button of each row put a model job in the queue. The progress shows below the panel, and you can see it from all servers.
+
+- Pull downloads the model.
+- Load sends an empty request for the model to the node. Thus, its Ollama loads the model into GPU memory. Load uses a node slot while it loads.
+- A server does one model job at a time. If you click the same button again, the app shows the job that operates. The app refuses a different job ("Another model download or load is already running for that server") until the first job stops.
+- If Ollama refuses a pull, the job stops with the cause from Ollama ("Ollama refused the download: …").
+
+**Servers** lists all servers that operate:
+
+- **Installed**, **Running**, **Version** and **Local model** are about the Ollama on **that** server.
+- The **AI node** column shows the node as that server sees it. The values are *Down (code)*, *model missing*, *model ✓ Ready*, or *✓ Loaded* (the model is in GPU memory). — shows when that server uses no node.
+- Each server checks its Ollama and the node one time each minute. It publishes the result with the cluster heartbeat. Settings → Server → **Cluster** shows the same result in its **AI** column.
+- AI jobs operate only on a server whose local model **or** AI node is Ready.
+- **Re-check now** checks again immediately, but only on the server (worker) that answered your click. The other servers update at their next one-minute check.
+- If the Ollama of a server operates without the model, its row gets a **Pull model** button with progress. The pull operates on that server, also if you are on a different server.
+
+If Ollama is not installed, the panel shows the command to do on that server:
 
 ```bash
 cd /path/to/321Theater && sudo bash install.sh --with-ollama
 ```
 
-That installs Ollama with its official installer, adds a systemd drop-in (`/etc/systemd/system/ollama.service.d/50-321theater-localhost.conf`) that pins `OLLAMA_HOST=127.0.0.1:11434`, enables and starts the service, and warns if any other setting opens it to the network. It is safe to re-run and never edits a drop-in you wrote. The app itself never installs software.
+This command:
 
-**Test this server** tests only the server that answered the request. Behind a load balancer or VIP that may not be the server you just configured, so read the hostname at the start of the result. It reports **both** sides: *Local Ollama* (connected, version, whether the local model is installed) and, when this server uses one, *AI node* (connected, whether the node model is there), and warns when the node works but this server has no local model to fall back on. It uses that server's `.env` `OLLAMA_URL` / `OLLAMA_MODEL` / `AI_NODE_*` when set, and only reads the version, the model list and which models are loaded: it doesn't load the model or send a chat request. It passes when either side is ready. To check every server, use the Servers list. Only a real job (AI Extract or a weekly summary, visible in **AI History**) proves the model answers.
+- installs Ollama with its official installer
+- adds a systemd drop-in (`/etc/systemd/system/ollama.service.d/50-321theater-localhost.conf`) that sets `OLLAMA_HOST=127.0.0.1:11434`
+- enables and starts the service
+- shows a warning if a different setting opens Ollama to the network.
 
-**AI Extract (show page).** Upload a document or pick a show attachment, wait for the job, then review the suggestions and apply the ones you want. Readable formats: PDF, DOCX, XLSX, RTF, TXT (legacy `.doc` is refused: save it as `.docx`). Limit 25 MB. Documents are read in a limited child process (CPU, memory and time limits, no app secrets), so a damaged or hostile file fails with "Could not read that document" instead of tying up the server. Only the first 8,000 characters of the text go to the model. Read-only accounts can't use AI Extract, because they couldn't save the suggestions. The uploaded file is not kept.
+You can safely do the command again. It does not edit a drop-in that you wrote. The app does not install software.
+
+**Test this server** does a test of only the server that answered the request. If there is a load balancer or VIP, that can be a different server from the server that you configured. Thus, read the hostname at the start of the result.
+
+- It shows the result for **the two** sides: *Local Ollama* (connected, version, if the local model is installed) and, if this server uses a node, *AI node* (connected, if the node model is there).
+- It shows a warning if the node operates but this server has no local model for a fallback.
+- It uses the `OLLAMA_URL` / `OLLAMA_MODEL` / `AI_NODE_*` values in the `.env` of that server, if they are set.
+- It only reads the version, the model list and which models are loaded. It does not load the model or send a chat request.
+- It passes if one of the two sides is ready.
+
+To check all servers, use the Servers list. Only a completed job (AI Extract or a weekly summary, which you can see in **AI History**) shows that the model answers.
+
+**AI Extract (show page).**
+
+1. Upload a file or select a file attached to the show.
+2. Wait for the job.
+3. Examine the values that the AI found.
+4. Apply the values that you want.
+
+- The app can read PDF, DOCX, XLSX, RTF and TXT. It refuses legacy `.doc` files: save them as `.docx`.
+- The limit is 25 MB.
+- The app reads files in a limited child process (CPU, memory and time limits, no app secrets). Thus, if a file is damaged or hostile, the app shows "The system could not read that file". The server is not blocked.
+- Only the first 8,000 characters of the text go to the model.
+- Read-only accounts cannot use AI Extract, because they cannot save the values.
+- The app does not keep the uploaded file.
 
 #### AI Session Concurrency
 
-**MAX CONCURRENT AI SESSIONS** (Settings → AI → *AI Session Concurrency*, stored as `ai_max_sessions`): how many AI jobs may run at the same time. Range 1–10, default 2; 1–2 is recommended. The limit holds across every server and worker together: each running job holds a slot row in the database, taken in the same step as the job and kept alive while it runs.
+**MAX CONCURRENT AI SESSIONS** (Settings → AI → *AI Session Concurrency*, kept as `ai_max_sessions`): the number of AI jobs that can operate at the same time. The range is 1–10, and the default is 2. We recommend 1–2. The limit applies to all servers and workers together. Each job that operates holds a slot row in the database. The job gets the slot in the same step as the job, and keeps it while it operates.
 
-- **Weekly summaries** may hold at most the limit minus one slot (1 when the limit is 1), and AI Extract is picked up first, so long weekly runs never lock AI Extract out. At a limit of 1, a weekly run can hold the only slot, and AI Extract is refused until it finishes. A non-admin can have only one weekly run going at a time.
-- **AI Extract** is refused at once ("All N AI processing slots are busy") when every slot is in use as you press it.
-- **Queued jobs wait** for a free slot. If a server could run them but slots stay busy, they fail as `ai_busy` after 15 minutes (extract) or 120 minutes (weekly).
-- **With an AI node:** the node has its own limit, `NODE_MAX_CONCURRENT` (default 2), and a call that can't get a node slot in time fails as `node_busy` (nothing reached the model, so the server tries its own Ollama when it has the model). When several app servers share one node, keep `ai_max_sessions` at or below the node's `NODE_MAX_CONCURRENT`, or calls queue on the node and time out. **Load now** takes a node slot while it loads. A test server whose own `.env` points at the same node competes for those node slots too.
+- **Weekly summaries** can hold a maximum of the limit minus one slot (1 if the limit is 1). The app does AI Extract jobs first. Thus, long weekly runs do not block AI Extract. At a limit of 1, a weekly run can hold the only slot, and the app refuses AI Extract until the run stops. A user that is not an admin can have only one weekly run at a time.
+- **AI Extract**: if all slots are in use when you click it, the app refuses it immediately ("All N AI processing slots are busy").
+- **Jobs in the queue wait** for a free slot. If a server can do them but the slots stay busy, they stop with the error `ai_busy` after 15 minutes (extract) or 120 minutes (weekly).
+- **With an AI node:**
+  - The node has a different limit, `NODE_MAX_CONCURRENT` (default 2).
+  - If a call cannot get a node slot in time, it stops with the error `node_busy`. No model got the call, thus the server tries its Ollama if it has the model.
+  - If a number of app servers share one node, keep `ai_max_sessions` at or below the `NODE_MAX_CONCURRENT` of the node. If not, calls wait in a queue on the node and time out.
+  - **Load now** uses a node slot while it loads.
+  - If the `.env` of a test server points to the same node, the test server also uses those node slots.
 
 #### When AI can't run
 
-What people see, and where to look:
+What persons see, and where to look:
 
-- **No server can run AI** (none Ready in Servers): AI Extract and **Generate** are refused at once. Generate says "No server can reach the AI service right now"; AI Extract tells admins "No server can reach the AI model right now (this server: <host>)" and everyone else "The AI service is not available right now. Ask an administrator to check Settings → AI." A job already queued with no capable server fails after 3 minutes (extract) or 30 minutes (weekly) with "No server with the AI model took this job. Check Settings → AI."
-- **AI busy:** "The AI was busy with other work for too long. Try again in a few minutes." (15 / 120 minutes, see above).
-- **A server stopped mid-job:** after 6 minutes of silence the job goes back to the queue ("Restarting (a server stopped)") and runs on another server's model; after two attempts it shows **Interrupted** ("The server working on this stopped. Try again.").
-- **AI node down:** calls go to the server's own Ollama (see *Where the AI runs*); only servers with neither take no jobs.
-- **Model errors** come back as a plain reason, e.g. "The AI model is not installed on that server" (use **Pull model**) or "The AI model is not installed on the AI node" (**Pull on AI node**), "took too long to start answering (busy or still loading)", "The AI answer was cut off before it finished", or, through a node, certificate mismatch, refused (wrong secret or clocks more than a minute apart), model not allowed, the node's Ollama down, node busy.
-- **Weekly runs** never fail just because some shows went wrong: a show whose AI call failed, or that is past the run's 30-minute budget, gets a plain fallback line and the summary is marked **partial**.
+- **No server can do AI work** (no server is Ready in Servers): the app refuses AI Extract and **Generate** immediately.
+  - Generate shows "At this time, no server can connect to the AI service."
+  - AI Extract shows admins "At this time, no server can connect to the AI model (this server: <host>). Refer to Settings → AI." It shows all other users "The AI service is not available at this time. Tell an administrator to examine Settings → AI."
+  - If a job is in the queue and no server can do it, it stops after 3 minutes (extract) or 30 minutes (weekly). The error is "No server with the AI model took this job. Check Settings → AI."
+- **AI busy:** "The AI did other work for too long. Try again after some minutes." (15 / 120 minutes, refer to the text above).
+- **A server stopped during a job:** after 6 minutes with no signal, the job goes back to the queue ("Restarting (a server stopped)"). Then it operates on the model of a different server. After two tries, it shows **Interrupted** ("The server working on this stopped. Try again.").
+- **AI node down:** calls go to the Ollama of the server (refer to *Where the AI operates*). Only servers with no Ollama and no node do not do jobs.
+- **Model errors** show a cause in plain words, for example:
+  - "The AI model is not installed on that server" (use **Pull model**)
+  - "The AI model is not installed on the AI node" (**Pull on AI node**)
+  - "took too long to start its answer (busy, or it continues to load)"
+  - "The AI answer stopped before it was complete"
+  - through a node: certificate mismatch, refused (incorrect secret, or the clocks are more than one minute apart), model not permitted, the Ollama of the node is down, node busy.
+- **Weekly runs** do not stop with an error only because some shows had a problem. A show gets a plain fallback line if its AI call was not successful. It also gets one if the run used all of its 30-minute budget before that show. The app marks the summary **partial**.
 
 #### AI History
 
-The **AI History** panel on Settings → AI lists the last 100 AI jobs (filter **All** / **AI Extract** / **Weekly summary**, **↻ Refresh**): when, for what show or period, who asked, result, how long it took and the server that ran it. **View** opens the full conversation step by step, with the model used: what 321Theater sent the model (which includes document text and scrubbed notes and comments), what the model answered, the time and any timeout or error for each call, plus the PDF a weekly summary produced or the fields AI Extract filled. This is the place to diagnose a bad extraction or summary. Conversations are kept 30 days, are visible to admins only, never go to the syslog or Audit Log, and are removed when their show is deleted. Production servers list production jobs and a test server lists only its own (it never lists production's). Jobs from before 3.58.0 have no conversation.
+The **AI History** panel on Settings → AI lists the last 100 AI jobs (filter **All** / **AI Extract** / **Weekly summary**, **↻ Refresh**). Each row shows the start time, the show or period, and the user who started the job. It also shows the result, the duration and the server that did the job.
+
+**View** opens the full conversation step by step, with the model that the app used. It shows:
+
+- what 321Theater sent to the model (this includes the text of the file and the scrubbed notes and comments)
+- what the model answered
+- the time and each timeout or error for each call
+- the PDF of a weekly summary, or the fields that AI Extract filled in.
+
+Use this panel to find the cause of an incorrect extraction or summary.
+
+- The app keeps conversations 30 days. Only admins can see them.
+- Conversations do not go to the syslog or the Audit Log. When a person deletes their show, the app removes them.
+- Production servers list production jobs. A test server lists only its jobs (it does not list the jobs of production).
+- Jobs from before 3.58.0 have no conversation.
 
 #### Privacy
 
-Prompts, document text, notes, comments and model answers never go to the syslog, the Audit Log, a URL or an e-mail subject (only ids, counts and error codes). A job's input is cleared when it ends and AI Extract results within the hour; weekly summaries are kept (the last 100 runs) so their PDF can be reopened, and conversations stay 30 days in AI History. Weekly summaries remove e-mail addresses, phone numbers, @mentions, known names and money amounts before anything reaches the model.
+Prompts, file text, notes, comments and model answers do not go to the syslog, the Audit Log, a URL or an e-mail subject (only ids, counts and error codes go there). The app clears the input of a job when the job stops, and the results of AI Extract in one hour. The app keeps weekly summaries (the last 100 runs), thus you can open their PDF again. Conversations stay 30 days in AI History. Before a weekly summary sends text to the model, it removes e-mail addresses, phone numbers, @mentions, known names and money amounts.
 
 #### AI on a test server
 
-A `TEST_MODE=1` server that shares production's database keeps its AI work apart: it takes only its own jobs and counts only its own slots, and production never runs its jobs (and vice versa). Its Servers list shows only itself, so it needs its **own** Ollama or an AI node; without one, AI Extract and Generate are refused there ("No server can reach…"). It **ignores the shared AI node settings** (since 3.61.1), so it never sends its work to production's node by accident: it uses a node only when its **own** `.env` opts in: **`AI_NODE_URL=shared`** (3.61.2: use the node from Settings → AI, no secret copied into `.env`; the test server's IP must be in the node's `NODE_ALLOW_IPS`) or its own three `AI_NODE_*` values. Until then **Test node** can still pass (it tests the typed values) while jobs run on the local Ollama — the node panel and the test message say so on a test server. It never sends the weekly e-mail (that job runs only on the cluster leader, and a test server is never leader). The settings on Settings → AI (**Enable AI**, URL, Local model, the AI node panel, max sessions, System Prompt, weekly e-mail) are shared `app_settings`: **saving them on the test server changes production too**. Only `.env` keys stay per server: `OLLAMA_MODEL` (e.g. a small model on the test box), `OLLAMA_URL` and the `AI_NODE_*` lines.
+A `TEST_MODE=1` server that shares the production database keeps its AI work isolated:
+
+- It does only its jobs and counts only its slots. Production does not do its jobs, and it does not do the jobs of production.
+- Its Servers list shows only itself. Thus, it must have an Ollama **on the same machine** or an AI node. If it has neither, it refuses AI Extract and Generate ("No server can reach…").
+- It **ignores the shared AI node settings** (since 3.61.1). Thus, it does not send its work to the node of production by accident. It uses a node only when the `.env` **of the test server** sets one of these:
+  - **`AI_NODE_URL=shared`** (3.61.2): use the node from Settings → AI, with no secret copied into `.env`. The IP of the test server must be in the `NODE_ALLOW_IPS` of the node.
+  - three different `AI_NODE_*` values in its `.env`.
+- Until then, **Test node** can pass (it does a test of the typed values), but jobs operate on the local Ollama. On a test server, the node panel and the test message tell you this.
+- It does not send the weekly e-mail. Only the cluster leader does that job, and a test server is not the leader at any time.
+- The settings on Settings → AI (**Enable AI**, URL, Local model, the AI node panel, max sessions, System Prompt, weekly e-mail) are shared `app_settings`. **If you save them on the test server, you also change production.**
+- Only `.env` keys stay different on each server: `OLLAMA_MODEL` (for example, a small model on the test computer), `OLLAMA_URL` and the `AI_NODE_*` lines.
 
 ### Weekly Post-Show Summary (AI)
 
-Reports → **Weekly Summary**: anyone who can open Reports, while AI is on (the tab is hidden, and its addresses 404, while AI is off). Pick the **Week ending** date (default: yesterday; today at the latest). The summary covers the 7 days ending on that date. Then press **Generate**. A server with AI summarises each show's post-show notes and comments, then the week, and shows progress; **Cancel** stops a run in progress. **Open PDF** gives a Letter page with counts, headline, highlights, issues by severity, patterns & trends, recommendations, follow-ups, labor settlement and a table of every show. The page is condensed to fit one sheet, but a long show table continues on page 2: nothing is dropped. The header names the model that wrote it, and a partial run says "Some sections generated without AI" in the footer. The Reports filters don't apply to this tab, it can't be saved as a report, and the Reports **PDF** button points you to **Open PDF**.
+Reports → **Weekly Summary**: each user who can open Reports can use it, while AI is on. While AI is off, the tab is hidden and its addresses send 404.
 
-**Which shows.** A show counts when a performance, the show date or the load-in → load-out range falls in the range, whatever its status; test and cancelled shows are left out. Only shows you can access are included. There is no limit on how many (3.79.3).
+1. Select the **Week ending** date (default: yesterday, a maximum of today). The summary is for the 7 days that end on that date.
+2. Click **Generate**.
 
-**What the model sees.** Each show's name, venue, dates and number of performances that week, plus its post-show notes and comments with e-mail addresses, phone numbers, @mentions, people's names and money amounts removed. It never gets dollar figures, headcounts or people's names. Facts on the PDF are added afterwards from the database:
+A server with AI makes a summary of the post-show notes and comments of each show, then of the week. It shows the progress. **Cancel** stops a run that operates.
 
-- **Labor dollars and hours** (from the settlement engine) appear only for people who can see labor reports. A run started by such a person includes labor automatically and is invisible to everyone without that permission; other people's runs never include it.
-- The totals for **in-house gear** and **external rentals** print only for a viewer who can see asset reports (admins, content admins, Asset Managers), checked separately from labor. The **Billed** column and **billed total** print when there is money to show: gear for those viewers, and labor on a labor run. The figures match Reports (non-hidden gear lines at their locked price × quantity, external rentals without piano tuning lines) and are each show's whole total, not just that week's. Summaries made before 3.58.0 have no rental figures until you **Regenerate**.
+**Open PDF** gives a Letter page with counts, a headline, highlights, problems by severity, patterns & trends, recommendations, follow-ups, the labor settlement and a table of all shows.
 
-**Reuse.** Summaries are stored, so **Open PDF** never re-runs the model. Generating the same range again returns the finished summary (if the inputs and the server's model are unchanged) or the run already in progress. **Regenerate** always writes a fresh one.
+- The app makes the page smaller to fit one sheet. But a long show table continues on page 2. The app does not remove data.
+- The header gives the model that wrote it. If the run is partial, the footer shows "Some sections generated without AI".
+- The Reports filters do not apply to this tab, and you cannot save it as a report. The Reports **PDF** button tells you to use **Open PDF**.
 
-**Limits.** At most 3 weekly runs can be generating at once ("Summaries are already being generated — try again shortly."), and a non-admin can have only one of their own in progress. A run has up to 3 minutes per show with notes plus 5 minutes for the weekly call, with no overall cap (at least 30 minutes): shows it can't reach in time, or whose AI call failed, get a plain fallback line and the run still finishes, marked partial, instead of failing. See [When AI can't run](#when-ai-cant-run) for the busy / no-server messages.
+**Which shows.** A show is in the summary if a performance, the show date or the load-in → load-out range is in the range. Its status has no effect. The summary does not include test shows and canceled shows. It includes only shows that you can open. There is no limit on the number of shows (3.79.3).
 
-**Run list.** Below the form: the 20 most recent runs you are allowed to see. A run that includes a show you can't access, or a labor run without labor permission, is hidden from you. Only the newest 100 finished weekly runs are kept. Deleting or merging away a show turns every summary that included it into an error ("run it again").
+**What the model sees.** For each show: the name, venue, dates and number of performances that week, and its post-show notes and comments. The app removes e-mail addresses, phone numbers, @mentions, the names of persons and money amounts from the notes and comments. The model does not get dollar figures, headcounts or the names of persons. The app adds the facts on the PDF after that, from the database:
 
-**Weekly e-mail** (Settings → AI → *Weekly Post-Show Summary Email*, off by default): **Send the weekly summary**, **Day** (default Monday), **Hour (server time)** (default 07:00) and **Recipients**: whole member groups (Admins / Staff / Users / Doc Viewers, read at send time so new members are included) and/or individual people, any active account (not locked, approved, e-mail confirmed); re-checked at every send, one copy per address, only those with an e-mail address (3.98.0).
+- **Labor dollars and hours** (from the settlement engine) show only for persons who can see labor reports. If such a person starts a run, the run includes labor automatically. Users without that permission cannot see that run. Runs that other persons start do not include labor.
+- The totals for **in-house gear** and **external rentals** print only for a viewer who can see asset reports (admins, content admins, Asset Managers). The app checks this permission and the labor permission differently.
+  - The **Billed** column and **billed total** print when there is money to show: gear for those viewers, and labor on a labor run.
+  - The figures are the same as in Reports (gear lines that are not hidden, at their locked price × quantity, and external rentals without piano tuning lines).
+  - They are the full total of each show, not only the total of that week.
+  - Summaries made before 3.58.0 have no rental figures until you click **Regenerate**.
 
-- It covers the 7 days ending the day before the send day, for **every** show that week regardless of each recipient's show access, and never includes labor or rental dollars.
-- The body carries the AI text (headline, summary, issues with severity, patterns, recommendations, follow-ups), the note "AI-assisted draft. Verify against each show's Post-Show tab.", an **Open Reports** button, and the PDF attached.
-- It runs only on the cluster leader (so never on a test server) and only while AI is enabled. It checks every 15 minutes and acts only within 24 hours of the slot: a slot missed for longer is skipped.
-- Each week is claimed once and never retried. No shows → skipped; a summary that could not be generated, or a failed send → recorded as failed (send failures also appear in Email Send Errors). The results of the last 5 weeks are listed under the form.
+**Use again.** The app keeps the summaries. Thus, **Open PDF** does not start the model again. If you click Generate again for the same range, the app gives the completed summary (if the inputs and the model of the server did not change) or the run that operates at this time. **Regenerate** always writes a new summary.
+
+**Limits.**
+
+- A maximum of 3 weekly runs can operate at the same time ("Summaries are in progress at this time. Try again in a short time.").
+- A user that is not an admin can have only one run that they started in progress.
+- A run has a maximum of 3 minutes for each show with notes, plus 5 minutes for the weekly call. There is no total limit (a minimum of 30 minutes).
+- A show gets a plain fallback line if the run cannot get to it in time, or if its AI call was not successful. The run continues to completion and the app marks it partial. The run does not stop with an error.
+
+Refer to [When AI can't run](#when-ai-cant-run) for the busy / no-server messages.
+
+**Run list.** Below the form: the 20 most recent runs that you have permission to see. If a run includes a show that you cannot open, you cannot see the run. You also cannot see a labor run without the labor permission. The app keeps only the newest 100 completed weekly runs. If a person deletes a show or merges it into a different show, each summary that included the show becomes an error ("run it again").
+
+**Weekly e-mail** (Settings → AI → *Weekly Post-Show Summary Email*, off by default). The settings are **Send the weekly summary**, **Day** (default Monday), **Hour (server time)** (default 07:00) and **Recipients**.
+
+- Recipients can be full member groups (Admins / Staff / Users / Doc Viewers) and/or individual persons.
+- The app reads the groups at the time of the send. Thus, it includes new members.
+- A recipient can be any active account (not locked, approved, e-mail confirmed). The app checks this at each send.
+- Each address gets one copy. Only accounts with an e-mail address get it (3.98.0).
+
+More rules:
+
+- The e-mail is for the 7 days that end the day before the send day. It includes **all** shows of that week, and the show access of each recipient has no effect. It does not include labor or rental dollars.
+- The body has the AI text (headline, summary, problems with severity, patterns, recommendations, follow-ups), the note "AI-assisted draft. Verify against each show's Post-Show tab.", an **Open Reports** button, and the attached PDF.
+- Only the cluster leader sends it (thus a test server does not send it), and only while AI is enabled. It checks each 15 minutes. It sends only in the 24 hours after the slot. If the app misses a slot for longer, it does not send that week.
+- The app does each week one time and does not try again.
+  - If there are no shows, the app does not send.
+  - If the app cannot make the summary, or the send is not successful, the app records the week as failed. Send failures also show in Email Send Errors.
+  - The results of the last 5 weeks are below the form.
 
 ### Site-Wide Messages
 
-Settings → Communication → Site Messages. Create banners for logged-in users.
+Settings → Communication → Site Messages. Make banners for users that are logged in.
 
 | Field | Description |
 |-------|-------------|
-| Type | `MOTD` (message of the day), `Maintenance` (scheduled downtime notice), `Alert` (urgent) |
-| Dismissible by | `user` (anyone can dismiss) or `admin` (only admins, persists for regular users) |
-| Title / Body | The banner text; the body may contain HTML |
-| Show from / Expires at | Local wall-clock times; the banner appears / hides automatically |
-| Active | Untick to switch the banner off without deleting it |
-| Show to | Audience groups — **Admins**, **Staff**, **Users**, **Doc Viewers** (or All users). A user sees a banner only if their group is picked. Doc Viewers are their own group even though their role is usually `user`. |
-| Also show on the sign-in page | Also shows the message on the login screen, before anyone signs in (it's still a normal banner after sign-in). Only for messages shown to **All users**, since there's no group to match before sign-in. |
+| Type | `MOTD` (message of the day), `Maintenance` (a notice about a scheduled downtime), `Alert` (urgent) |
+| Dismissible by | `user` (all users can dismiss it) or `admin` (only admins can dismiss it, it stays for regular users) |
+| Title / Body | The banner text. The body can contain HTML |
+| Show from / Expires at | Local wall-clock times. The banner shows and hides automatically |
+| Active | Clear it to stop the banner without a delete |
+| Show to | Audience groups: **Admins**, **Staff**, **Users**, **Doc Viewers** (or All users). A user sees a banner only if you selected their group. Doc Viewers are a different group, but their role is usually `user`. |
+| Also show on the sign-in page | The message also shows on the login screen, before a person signs in. After sign-in, it is a usual banner. This is only for messages to **All users**, because there is no group to find before sign-in. |
 
-Messages are fetched via `/api/messages` on every page load and appear as dismissible flash banners at the top of the main content area. The list shows each message's type, title (and audience when it isn't everyone), status (Active / Scheduled / Expired / Inactive), expiry and creation date. **👁 n · ✓ n** opens the read receipts: who has seen and who has dismissed it. **✎** edits, **✕ All** deactivates the message for **all** users at once, **×** deletes it.
+Each page load gets the messages through `/api/messages`. They show as flash banners that you can dismiss, at the top of the content area. The list shows for each message:
+
+- the type and title (and the audience if it is not all users)
+- the status (Active / Scheduled / Expired / Inactive)
+- the expiry and the date that the message was made.
+
+**👁 n · ✓ n** opens the read receipts: which users saw the message and which users dismissed it. **✎** edits it. **✕ All** stops the message for **all** users at the same time. **×** deletes it.
 
 #### Maintenance Notices
 
-Same page, top panel. **+ New Maintenance Notice** → title, maintenance window, details, audience groups (+ optional outside addresses), then choose delivery:
+The same page, top panel. **+ New Maintenance Notice** → title, maintenance window, details, audience groups (+ optional addresses of persons who are not in the organization). Then select the delivery:
 
-- **Post as a banner** for the selected groups (stays up until the work is marked complete). With All users picked, it can **also show on the sign-in page**, so people see it while trying to log in during the window.
-- **Email this notice** — BCC'd to everyone in the groups who has an email address (locked / pending / unconfirmed accounts are skipped), de-duplicated, sent in batches of 50.
-- **Send as high priority** — flags the email Important (`X-Priority: 1`, `Importance: High`).
+- **Post as a banner** for the selected groups. The banner stays until a person marks the work as complete. If you select All users, the banner can **also show on the sign-in page**. Thus, persons see it when they try to log in during the window.
+- **Email this notice**: the app sends it as BCC to each person in the groups who has an email address. It does not send to locked / pending / unconfirmed accounts. It removes duplicate addresses and sends in batches of 50.
+- **Send as high priority**: marks the email as Important (`X-Priority: 1`, `Importance: High`).
 
-Editing a notice can re-send it as an update. When the work is done, **✓ Work Complete** takes the banner down, emails a work-completed notice (your message plus the original notice), and can post a "maintenance complete" banner for 24 hours; **↻ Resend** sends it again. The list shows how many were sent, ⚠ on failures (details under Settings → Email → Email Send Errors) and **!** for high priority.
+When you edit a notice, you can send it again as an update. After the work, click **✓ Work Complete**. This removes the banner and emails a work-completed notice (your message plus the initial notice). It can also post a "maintenance complete" banner for 24 hours. **↻ Resend** sends it again. The list shows the number of sends, ⚠ for failures (details in Settings → Email → Email Send Errors) and **!** for high priority.
 
 ### In-App Updates
 
-Settings → Server → **Updates** (admin). Pull the latest release from git and auto-restart the service.
+Settings → Server → **Updates** (admin). Pull the latest release from git and restart the service automatically.
 
-1. Click **Auto-Detect** to identify the systemd service name (or enter it manually)
-2. Click **Check for Updates** to see pending commits and changed files
-3. Click **Apply Update**, which runs in the background on the server you're connected to:
-   - `git fetch origin`, then lists the files that differ from `origin/HEAD` (nothing to do → "Already up to date")
-   - Copies each of those files to `backups/pre_update_<timestamp>/` (the rollback point)
-   - Runs `git pull --ff-only` (a branch that can't fast-forward fails the update)
-   - Runs `python init_db.py --migrate` and shows its output (schema migrations also apply on every startup, so this step's result doesn't stop the update)
-   - Restarts the systemd service and checks it is `active` again (no service detected → it tells you to restart the app yourself)
-   - If any step fails (including the service not coming back `active`), the files archived so far are copied back and the service is restarted (syslog `APP_UPDATE`). Git itself is left at the pulled commit
+1. Click **Auto-Detect** to find the name of the systemd service (or type it).
+2. Click **Check for Updates** to see the commits that wait and the changed files.
+3. Click **Apply Update**. The update operates in the background on the server that you are connected to:
+   - It does `git fetch origin`, then lists the files that are different from `origin/HEAD`. If there are none, it shows "The app is up to date".
+   - It copies each of those files to `backups/pre_update_<timestamp>/` (the rollback point).
+   - It does `git pull --ff-only`. If a branch cannot fast-forward, the update stops with an error.
+   - It does `python init_db.py --migrate` and shows its output. Schema migrations also apply at each startup. Thus, the result of this step does not stop the update.
+   - It restarts the systemd service and makes sure that it is `active` again. If the app did not find a service, it tells you to restart the app.
+   - If a step is not successful (also if the service does not become `active` again), the app copies back the files that it archived and restarts the service (syslog `APP_UPDATE`). Git stays at the pulled commit.
 
-The update progress log is displayed live in the browser. If the service restarts, the page automatically detects when Flask comes back up. The updater only updates **this** server: repeat it (or `git pull` + restart) on every other app server, and the gateway / AI node have their own update commands (see [Deployment Targets](#deployment-targets)).
+The browser shows the update progress log live. If the service restarts, the page finds automatically when Flask operates again. The updater updates only **this** server. Do it again (or `git pull` + restart) on each other app server. The gateway and the AI node have different update commands (refer to [Deployment Targets](#deployment-targets)).
 
-**After an update, two things the updater can't do for you:**
+**After an update, do these two tasks. The updater cannot do them:**
 
-- **New `.env` settings.** When a release adds per-server settings, run `python3 app_config.py --add-missing` in the app directory (as the service user or with sudo; `--dry-run` first shows what it would add). It backs `.env` up to `.env.bak-<timestamp>` and appends every setting `.env.example` documents that your `.env` doesn't mention yet, **all commented out** — nothing already in the file is changed. Uncomment and fill in the ones you need, then restart the service.
-- **New system packages.** A release that needs a new or newer system program or Python package shows admins a **red dependencies banner** on every page after the restart (and `STARTUP_DEPS_MISSING` in the log; details on Settings → Server → **About**). Run `sudo bash install.sh` on that server, then restart. The app itself never installs anything.
+- **New `.env` settings.** If a release adds settings for each server, do `python3 app_config.py --add-missing` in the app directory (as the service user or with sudo). `--dry-run` first shows what it will add.
+  - The command makes a backup of `.env` to `.env.bak-<timestamp>`.
+  - It adds each setting that `.env.example` documents and that your `.env` does not have, **all as comments**. It does not change the lines that are in the file.
+  - Remove the comment mark from the settings that you want and fill them in. Then restart the service.
+- **New system packages.** Some releases must have a new or newer system program or Python package. For such a release, after the restart, admins see a **red dependencies banner** on each page. The log shows `STARTUP_DEPS_MISSING`, and Settings → Server → **About** gives the details. Do `sudo bash install.sh` on that server, then restart. The app does not install software.
 
 ### Audit Log & Undo
 
-Settings → **Audit Log** (`/admin/audit`, admin) lists every recorded change, newest first — by people and by scheduled jobs (shown as **System**): time, user, action, the record it touched (e.g. *Labor request #123* — click it for every entry about that record), show / detail and the client IP. Since 3.94.0 an edit records **only the fields it changed, old → new**, and a save that changed nothing is still recorded with a grey **No changes** tag, so "I saved it" can always be checked. Entries are kept forever, and a deleted show keeps its history (its name is stored on each entry).
+Settings → **Audit Log** (`/admin/audit`, admin) lists each recorded change, newest first. It includes changes by persons and by scheduled jobs (shown as **System**). Each entry shows:
 
-Filters: **Search** (detail, user or show name — the last 90 days unless you set a From date), **user** (incl. *System*), **show** (deleted shows at the bottom), **action** (e.g. `FORM_SAVE`), **record type + #**, **Saves** (all / changes only / no-change saves only) and a **from / to date**. The **▾** button on an entry opens a Field / Before / After table (schedule rows read like *Row #45: Start 08:00 → 09:00*; **Raw JSON** shows the stored data). Admins also have an **Audit log** button on each show page, and the labor grids (Labor Requests tab, Post-Show grid, Labor Scheduler) show each line's **#number**, which links admins to that line's history. **Who's Online** (top right) jumps to who is signed in right now.
+- the time, user and action
+- the record that the action changed (for example *Labor request #123*). Click it to see all entries about that record.
+- the show / detail and the client IP.
 
-An **Undo** button (curved arrow) appears only on entries the app knows how to reverse safely — an explicit, reviewed list (`_UNDO_ACTIONS` in app.py), not a guess from the action's name. **Undo first opens a preview** that says in plain words what it will do: the fields it will put back (flagging any that someone changed again since — Undo would overwrite that later change), or the row it will delete / re-create. Nothing happens until you confirm, and if the data moved while the window was open it asks you to look again.
+Since 3.94.0, an edit records **only the fields that it changed, old → new**. If a save changed nothing, the app also records it, with a gray **No changes** tag. Thus, you can always examine the claim "I saved it". The app keeps entries for all time. A deleted show keeps its history (each entry keeps the name of the show).
 
-- **Added** entries (contacts, form fields/sections, schedule templates, labor presets, arts groups and their contacts, position categories, job positions, labor requests, pay levels, crew members, warehouse locations, asset categories and types, external rentals, site messages, overhead projects/groups/requests/templates): Undo deletes the row, **but is refused while anything still points at it** (e.g. a job position used on labor lines).
-- **Edited** entries (contacts, form fields/sections, arts groups and contacts, position categories, job positions, pay levels, crew members, warehouse locations, asset categories, and since 3.94.0 labor lines, scheduling changes, settlement lines and Overhead lines): Undo puts back the fields that edit changed.
-- **Deleted** entries (the same kinds as Edited): Undo re-creates the row with its original id. Rows the database removed with it (a deleted section's fields, for instance) are not brought back. A settlement line that was already pulled again is never re-created a second time; a re-created labor line is linked back to its settlement lines.
-- Read-only admins can't Undo show data (labor, settlement, gear, Overhead), the same rule as those screens.
+Filters:
 
-Each entry can be undone once, and the undo is itself logged (`ACTION_UNDONE`). Stored files (photos, PDFs) are never part of an audit snapshot or an undo, and passwords / keys are recorded only as "(changed)". Syslog: `AUDIT_UNDO`, `AUDIT_UNDO_REFUSED`, `AUDIT_UNDO_FAILED`.
+- **Search** (detail, user or show name, the last 90 days if you do not set a From date)
+- **user** (includes *System*)
+- **show** (deleted shows at the bottom)
+- **action** (for example `FORM_SAVE`)
+- **record type + #**
+- **Saves** (all / changes only / no-change saves only)
+- a **from / to date**.
+
+The **▾** button on an entry opens a Field / Before / After table. Schedule rows show as *Row #45: Start 08:00 → 09:00*. **Raw JSON** shows the kept data. Admins also have an **Audit log** button on each show page. The labor grids (Labor Requests tab, Post-Show grid, Labor Scheduler) show the **#number** of each line. For admins, the number is a link to the history of that line. **Who's Online** (top right) shows who is signed in at this time.
+
+An **Undo** button (curved arrow) shows only on entries that the app can safely reverse. This is an explicit list that persons examined (`_UNDO_ACTIONS` in app.py). The app does not guess from the name of the action. **Undo first opens a preview** that tells in plain words what it will do:
+
+- the fields that it will put back. It shows each field that a person changed again after the entry. Undo replaces that change.
+- or the row that it will delete / make again.
+
+Nothing occurs until you confirm. If the data changed while the window was open, the app tells you to look again.
+
+- **Added** entries (contacts, form fields/sections, schedule templates, labor presets, arts groups and their contacts, position categories, job positions, labor requests, pay levels, crew members, warehouse locations, asset categories and types, external rentals, site messages, overhead projects/groups/requests/templates): Undo deletes the row. **But the app refuses Undo while a different record refers to the row** (for example, a job position on labor requests).
+- **Edited** entries (contacts, form fields/sections, arts groups and contacts, position categories, job positions, pay levels, crew members, warehouse locations, asset categories, and since 3.94.0 labor requests, scheduling changes, settlement lines and Overhead lines): Undo puts back the fields that the edit changed.
+- **Deleted** entries (the same types as Edited): Undo makes the row again with its initial id.
+  - The app does not put back rows that the database removed with it (for example, the fields of a deleted section).
+  - If a person pulled a settlement line again, the app does not make it a second time.
+  - The app links a labor request that it makes again back to its settlement lines.
+- Read-only admins cannot use Undo on show data (labor, settlement, gear, Overhead). This is the same rule as on those screens.
+
+You can undo each entry one time. The app records the undo (`ACTION_UNDONE`). Kept files (photos, PDFs) are not part of an audit snapshot or an undo. The app records passwords / keys only as "(changed)". Syslog: `AUDIT_UNDO`, `AUDIT_UNDO_REFUSED`, `AUDIT_UNDO_FAILED`.
 
 ### Syslog Settings
 
-Settings → Server → Server & Logs. Send the app's event lines to a remote syslog server via UDP: tick **Enable Syslog**, set the **host**, **UDP port**, **facility** (LOG_LOCAL0–7, LOG_USER, LOG_DAEMON) and **Message Format**, then **Save Syslog Settings**. **Send the audit log too** (on by default, 3.94.0) adds one `AUDIT` line per Audit Log entry once it is saved: `AUDIT id=… action=… entity=labor_request:123 show=… user=… uid=… ip=… change=create|edit|delete|event|none fields=in_time,out_time` — the *names* of the changed fields only, never their values or any record text (those stay in the Audit Log). A save that is rolled back sends nothing. The panel also lists the events that are logged.
+Settings → Server → Server & Logs. Send the event lines of the app to a remote syslog server through UDP:
 
-The same page's **Server Settings** panel holds the **App Port** stored in the database (**Save Port**). Restart the service to apply it (`sudo systemctl restart 321theater`): `start.sh` reads `app_port` from the database on every start (5400 if the setting is missing or the database can't be reached), so there is no need to re-run `install.sh` or edit the systemd unit. The value is shared by every server on the same database; each server picks it up at its next restart.
+1. Select **Enable Syslog**.
+2. Set the **host**, **UDP port**, **facility** (LOG_LOCAL0–7, LOG_USER, LOG_DAEMON) and **Message Format**.
+3. Click **Save Syslog Settings**.
 
-Every line carries a standard syslog header with the app name **321Theater** and the sending server's hostname, so the syslog server files it under that app. **Message Format** picks the header: **BSD (RFC 3164)** by default, or **IETF (RFC 5424)** if your syslog server prefers it (switch if the app name shows up blank). Saved changes reach every worker on every server within a minute; no restart needed.
+**Send the audit log too** (on by default, 3.94.0) adds one `AUDIT` line for each Audit Log entry after the app saves it: `AUDIT id=… action=… entity=labor_request:123 show=… user=… uid=… ip=… change=create|edit|delete|event|none fields=in_time,out_time`. The line has only the *names* of the changed fields. It does not have their values or record text (those stay in the Audit Log). If the app rolls back a save, it sends nothing. The panel also lists the events that the app records.
+
+The **Server Settings** panel on the same page holds the **App Port** that the database keeps (**Save Port**). Restart the service to apply it (`sudo systemctl restart 321theater`). `start.sh` reads `app_port` from the database at each start. If the setting is not there or the app cannot connect to the database, it uses 5400. Thus, it is not necessary to do `install.sh` again or edit the systemd unit. All servers on the same database share the value. Each server uses it after its next restart.
+
+Each line has a standard syslog header with the app name **321Theater** and the hostname of the server that sends it. Thus, the syslog server files it with that app. **Message Format** selects the header: **BSD (RFC 3164)** by default, or **IETF (RFC 5424)** if your syslog server operates better with it. Change to IETF if the app name is blank. Saved changes get to all workers on all servers in one minute. A restart is not necessary.
 
 Events (plus `AUDIT` lines when that switch is on): LOGIN/LOGOUT · SHOW_CREATE/ARCHIVE/DELETE/RESTORE · FORM_SAVE · PDF_EXPORT · USER_CREATE/DELETE/PASSWORD_CHANGE · GROUP_ASSIGN/REMOVE · BACKUP_CREATED · SETTINGS_CHANGE · REGISTER_PENDING · EMAIL_CONFIRMED · USER_APPROVED · USER_DENIED · PASSWORD_RESET_REQUEST · PASSWORD_RESET_COMPLETE · APP_UPDATE_START · MESSAGE_CREATE · MESSAGE_EDIT · MESSAGE_DELETE · ASSET_TYPE_RETIRE · ASSET_ITEM_RETIRE · ASSET_LOG_ADD · ASSET_LOG_DELETE · ADMIN_VIEW_AS · ADMIN_VIEW_AS_RESET · AUDIT_UNDO · AUDIT_UNDO_REFUSED · AUDIT_UNDO_FAILED · BACKUP_FAILED · DB_POOL_RECONNECT (warning) · FILE_READ_FALLBACK · FILE_MIGRATE_* · SESSION_EXPIRED · SESSION_HARVEST · SESSION_EXTEND · MODULE_TOGGLE
 
 ### Database Backups
 
-Settings → Server → Backups (admin). Automatic hourly (keeps 24) and daily at midnight (keeps 30) `pg_dump` backups (compressed `.sql.gz`) in `backups/` on each app server. The panel lists the 10 newest hourly and daily backups on the server you're connected to. Click **Run Backup Now** for an immediate backup, or **↓ Download** to save one. Settings → DB Snapshots can inspect, diff, and surgically restore rows or whole shows from any of them.
+Settings → Server → Backups (admin). The app makes automatic `pg_dump` backups (compressed `.sql.gz`) in `backups/` on each app server: one each hour (it keeps 24) and one each day at midnight (it keeps 30). The panel lists the 10 newest hourly and daily backups on the server that you are connected to. Click **Run Backup Now** for an immediate backup, or **↓ Download** to save one. Settings → DB Snapshots can examine and compare all of them, and restore rows or full shows from them.
 
-**Full restore** (replaces everything, so stop the app first):
+**Full restore** (this replaces all data, thus stop the app first):
 ```bash
 sudo systemctl stop 321theater
 gunzip -c backups/daily/advance_YYYYMMDD_0000.sql.gz | psql -h <host> -U <user> -d 321theater
 sudo systemctl start 321theater
 ```
-(Restore into an empty database, or drop the `theater321` and `shared` schemas first. `python3 init_db.py --reset` does that after a confirmation prompt.)
+(Restore into an empty database, or first drop the `theater321` and `shared` schemas. `python3 init_db.py --reset` does that after a confirmation prompt.)
 
 ### File Manager
 
-Settings → Server → Files (admin only). Every file attached to any show,
-with its show, type, name, size, where it's stored (S3 / database), who
-uploaded it and when, and the total size at the top. Deleting a file never
-destroys it straight away:
+Settings → Server → Files (admin only). This page lists all files attached to
+all shows. For each file, it shows the show, type, name, size, the storage
+location (S3 / database), the user who uploaded it and when. The total size is
+at the top. When you delete a file, the app does not remove it for all time
+immediately:
 
-- **×** archives a live file: it disappears from the show page but stays here,
-  tagged **ARCHIVED** (database copies are compressed; an S3 copy is kept).
-  Any editor can also archive a file from the show itself.
+- **×** archives a live file. The file goes out of view on the show page but
+  stays here, with the tag **ARCHIVED**. The app compresses database copies
+  and keeps the S3 copy. Each editor can also archive a file from the show.
 - **↩** restores an archived file to its show.
-- **✕** permanently deletes an archived file (its bytes in the database and
-  S3). Only archived files can be purged, so a live file can never be
-  destroyed by accident. Archived files sort first, as the first candidates
-  when freeing space.
+- **✕** deletes an archived file for all time (its bytes in the database and
+  in S3). You can purge only archived files. Thus, you cannot remove a live
+  file for all time by accident. Archived files are first in the sequence,
+  because they are the first files to remove when you must get more space.
 
 ### Who's Online (God Mode)
 
-Settings → Activity → **Who's Online** (admin only; also the **Who's Online** button at the top of the Audit Log). It was called *God Mode* until 3.57.0; the pane is still `/settings#godmode`, and typing "god mode" in **Find a setting…** still finds it.
+Settings → Activity → **Who's Online** (admin only. The **Who's Online** button at the top of the Audit Log also opens it). Until 3.57.0, its name was *God Mode*. The pane is `/settings#godmode`, and if you type "god mode" in **Find a setting…**, you find it.
 
-- **Active Sessions** — users on a show page in the last 5 minutes (user, show, tab, last seen); **Refresh** reloads it.
-- **User Last Login** — per user: role, last login, and the last connection (internal network or the gateway, with the IP and time)
+- **Active Sessions**: users on a show page in the last 5 minutes (user, show, tab, last seen). **Refresh** loads the list again.
+- **User Last Login**: for each user, the role, the last login, and the last connection (internal network or the gateway, with the IP and time).
 
 ### Feature Modules
 
-Settings → Features → **Modules** (admin only; a top-level Settings tab from 3.30.0, an item in the grouped Settings menu since 3.57.0 — the pane is still `/settings#modules`).
+Settings → Features → **Modules** (admin only. It was a top-level Settings tab from 3.30.0. Since 3.57.0, it is an item in the grouped Settings menu. The pane is `/settings#modules`).
 
-The on/off switchboard for the app's optional, self-contained feature modules.
-Ticking a module's checkbox saves immediately — **no restart needed**, and the
-change reaches every server instance (the flag lives in `app_settings` in the
-shared database).
+This panel sets the optional, self-contained feature modules of the app on
+and off. When you select or clear the checkbox of a module, the app saves it
+immediately. **A restart is not necessary.** The change gets to all server
+instances, because the flag is in `app_settings` in the shared database.
 
 What a toggle does:
 
-- **Off** — the module's UI disappears everywhere (e.g. the show-page export
-  card) and its pages/endpoints return "not found". **Saved data is kept** —
-  nothing is deleted.
-- **On** — everything comes back, including previously saved data.
+- **Off**: the UI of the module goes out of view in all locations (for example,
+  the export card on the show page). Its pages and endpoints send "not found".
+  **The app keeps the saved data.** It deletes nothing.
+- **On**: all of it comes back, with the data that you saved before.
 
-Every toggle is audit-logged and emits a `MODULE_TOGGLE` syslog event.
+The app records each toggle in the audit log and sends a `MODULE_TOGGLE` syslog event.
 
-Current modules:
+Modules at this time:
 
-| Module | Default | What it gates |
+| Module | Default | What it controls |
 |--------|---------|---------------|
-| Security Sign-In Sheets | On | The per-show personnel list + sign-in sheet PDF ([user guide](#security-sign-in-sheet)) |
-| Piano Tuning | On | Tuning requests, the manager's list, schedule rows and tuning charges ([user guide](#piano-tuning)) |
-| Messages | On | Private conversations from the inbox button: tag a show, optionally post the conversation to that show's comments, notes to self and reminders ([user guide](#inbox-messages-reminders--mentions)). Off = the inbox shows notifications only; conversations are kept |
-| Spot Sound Levels | Off | Pulling each performance's dB levels and Spot's PDF report into the show ([Spot Sound Levels](#spot-sound-levels)), and the Reports → Sound Levels tab |
-| Projects | Off | Private project workspaces ([Projects](#projects)). On here; **who** may use it is chosen per person under **Open settings →** — with it on, nobody else sees anything of it |
+| Security Sign-In Sheets | On | The personnel list of each show + the sign-in sheet PDF ([user guide](#security-sign-in-sheet)) |
+| Piano Tuning | On | Tuning requests, the list of the manager, schedule rows and tuning charges ([user guide](#piano-tuning)) |
+| Messages | On | Private conversations from the inbox button. You can tag a show and post the conversation to the comments of that show (optional). It also has notes to self and reminders ([user guide](#inbox-messages-reminders--mentions)). Off = the inbox shows only notifications. The app keeps the conversations |
+| Spot Sound Levels | Off | Gets the dB levels of each performance and the PDF report of Spot into the show ([Spot Sound Levels](#spot-sound-levels)), and the Reports → Sound Levels tab |
+| Projects | Off | Private project workspaces ([Projects](#projects)). Set it on here. Select **who** can use it, person by person, below **Open settings →**. When it is on, other users see nothing of it |
 
-Modules with a page of their own have an **Open settings →** button on their
-row: Piano Tuning (the Piano Tuning list), Spot Sound Levels
-(`/settings/spot`) and Projects (the access page, `/settings/projects` —
-the Settings menu has no Projects item, so this button is the way in).
-Security Sign-In Sheets and Messages have no settings page. **Prism Sync**
-is listed under them as an *integration*: it has no checkbox here (it's
-switched on and off on its own page) but the same **Open settings →** link
-to `/prism`. The Piano Tuning list and the Projects access page link back
-with **← Modules**; the Spot and Prism pages open inside the Settings menu
-with **Modules** highlighted.
+Modules that have a page have an **Open settings →** button on their row:
 
-This panel is the first step of gradually pulling app features out into
-sandboxed modules (each lives in its own Python file, wired into `app.py` by a
-single `register()` call, and owns only its own tables) — new modules will
-appear here as that work continues.
+- Piano Tuning (the Piano Tuning list)
+- Spot Sound Levels (`/settings/spot`)
+- Projects (the access page, `/settings/projects`). The Settings menu has no
+  Projects item. Thus, this button is the only path to the page.
+
+Security Sign-In Sheets and Messages have no settings page. **Prism Sync** is
+below them as an *integration*. It has no checkbox here (you set it on and off
+on its page), but it has the same **Open settings →** link to `/prism`.
+The Piano Tuning list and the Projects access page have the link
+**← Modules** back to this panel. The Spot and Prism pages open in the
+Settings menu, with **Modules** highlighted.
+
+This panel is the first step of a gradual change. The app moves its functions
+into sandboxed modules. Each module is in a different Python file, has one
+`register()` call in `app.py`, and owns only its tables. New modules will
+show here as this work continues.
 
 ### Show Readiness (beta)
 
-Settings → Features → **Readiness (beta)** (`/settings/readiness`, admin only). A first look at a "how ready is this show?" score. For now only admins see it, on this page only — there is nothing on the show page, the Shows board or the sidebar yet. The page **only reads**: it never changes a show, never re-checks gear approval and never archives anything.
+Settings → Features → **Readiness (beta)** (`/settings/readiness`, admin only). This is a first version of a "how ready is this show?" score. At this time, only admins see it, and only on this page. There is nothing on the show page, the Shows board or the sidebar at this time. The page **only reads** data. It does not change a show, does not check gear approval again and does not archive shows.
 
-**Upcoming Shows** lists active shows with a score from 0 to 100% and a band (*Getting started* under 34, *In progress*, *Almost there* from 67, *Ready for showtime* from 90), the days out, a mini score per part and the number of issues. Filters: **Starting within** (14 / 30 / 60 / 120 days or *Any time*), **Search** (show or venue) and **Include test shows** (cancelled shows are never listed). Click a show for its card: each part's score and why, the issues with the points they cost, and a pace chip (*On track* / *Behind* / *At risk* against where a show usually is that many days out; *In progress* once the show has started). The pace chip is display only; it never changes the %.
+**Upcoming Shows** lists active shows. For each show, it shows:
 
-The score is built from five weighted parts, minus penalties:
+- a score from 0 to 100% and a band: *Getting started* (less than 34), *In progress*, *Almost there* (from 67), *Ready for showtime* (from 90)
+- the number of days until the show
+- a small score for each part, and the number of problems.
+
+Filters: **Starting within** (14 / 30 / 60 / 120 days or *Any time*), **Search** (show or venue) and **Include test shows**. The list does not show canceled shows.
+
+Click a show to see its card. The card shows:
+
+- the score of each part and why
+- the problems, with the points that each problem removes
+- a pace chip: *On track* / *Behind* / *At risk*, compared with the usual condition of a show at that number of days before it. When the show starts, the chip shows *In progress*.
+
+The pace chip is for display only. It does not change the %.
+
+The score comes from five weighted parts, minus penalties:
 
 | Part | Default weight | What counts |
 |---|---|---|
-| Advance | 35 | Share of advance fields answered (full credit at the target %), less a cut per blank must-answer field (default: `production_manager`) |
-| Schedule | 25 | Engagement days (load-in → load-out plus performance days, minus days flagged dark — a performance, load-in or load-out day always counts) with schedule rows |
-| Labor requests | 15 | Days with labor requested |
-| Crew / scheduler | 15 | Requested shifts marked scheduled (half credit for a shift with a technician picked but not marked scheduled) |
-| Gear | 10 | Gear lines approved, and not changed since approval |
+| Advance | 35 | The part of the Advance Sheet fields with answers (full credit at the target %), minus a cut for each blank must-answer field (default: `production_manager`) |
+| Schedule | 25 | Engagement days with schedule rows. Engagement days are load-in → load-out plus performance days, minus days flagged dark. A performance, load-in or load-out day always counts |
+| Labor requests | 15 | Days with a labor request |
+| Crew / scheduler | 15 | Requested shifts marked scheduled (half credit for a shift with a selected technician that is not marked scheduled) |
+| Gear | 10 | Gear lines that are approved and did not change after approval |
 
-- **Labor is N/A** only when the advance answers *No* to every labor question (load-in, show call, load-out), or while the show is further out than the labor window (default: the first no-labor alert's days, 14, until you set it). **Gear is N/A** only when the show has no gear lines. There is no per-show opt-out.
-- **Penalties** (points off per problem, at most 20 in total by default): no labor inside the labor window; advance says labor *Yes* but none requested; a day partly scheduled or left unscheduled while others are done; a performance or load-in / load-out day flagged dark; a performance with no date; schedule rows outside the show dates; labor on a dark day or with no date; a shift on an archived technician; gear changed since approval or never approved within 6 weeks. Starting the scheduler's work can never make a show score lower than the same show with none of it done, and a part set to weight 0 takes its penalties with it (the issue still shows, worth 0).
+- **Labor is N/A** only in these conditions:
+  - the Advance Sheet answers *No* to all labor questions (load-in, show call, load-out)
+  - the show is further in the future than the labor window (default: the days of the first no-labor alert, 14, until you set it).
+- **Gear is N/A** only when the show has no gear lines. You cannot set a part to N/A for one show.
+- **Penalties** (points off for each problem, a maximum total of 20 by default) apply for these problems:
+  - no labor in the labor window
+  - the Advance Sheet says labor *Yes* but there is no labor request
+  - a day that is partly scheduled or not scheduled while all other days have a full schedule
+  - a performance or load-in / load-out day flagged dark
+  - a performance with no date
+  - schedule rows out of the show dates
+  - labor on a dark day or with no date
+  - a shift on an archived technician
+  - gear that changed after approval, or gear with no approval in 6 weeks.
+- When the scheduler starts work, the show score cannot become lower than the score of the same show with no scheduler work.
+- If a part has weight 0, its penalties are also 0. The problem continues to show, with a value of 0.
 
-**Scoring settings** (open the section at the bottom): **Weights**, **Advance** (% filled that counts as full, must-answer field keys, cut per blank must-answer field), **Schedule & labor** (rows for a full day, the labor question field keys in order, labor credit with some days covered, how many days out labor is expected, the default list window) and **Penalties**. **Preview** re-scores the list with the unsaved values and saves nothing (a banner says you're previewing; **Back to saved settings** leaves it); **Save** keeps them; **Discard changes**; **Reset to defaults**. Only values that differ from the default are stored (`readiness_*` app settings). A save or reset that changed something is audit-logged (`SETTINGS_CHANGE`) and sent to syslog (`READINESS_CONFIG`).
+**Scoring settings** (open the section at the bottom):
+
+- **Weights**
+- **Advance**: the % filled that counts as full, the keys of the must-answer fields, the cut for each blank must-answer field
+- **Schedule & labor**:
+  - the rows for a full day
+  - the keys of the labor question fields, in sequence
+  - the labor credit when some days have labor
+  - the number of days before the show when labor must be there
+  - the default list window
+- **Penalties**.
+
+**Preview** calculates the list again with the values that you did not save. It saves nothing. A banner tells you that you see a preview. **Back to saved settings** stops the preview. **Save** keeps the values. Use **Discard changes** or **Reset to defaults** as necessary. The app keeps only values that are different from the default (`readiness_*` app settings). If a save or reset changed a value, the app records it in the audit log (`SETTINGS_CHANGE`) and in syslog (`READINESS_CONFIG`).
 
 ### About 321Theater & Server Dependencies
 
-Settings → Server → **About** (admin only; admins can also click the version number in the sidebar footer). It shows what **this** server is running and whether it has everything 321Theater needs:
+Settings → Server → **About** (admin only. Admins can also click the version number in the sidebar footer). It shows what **this** server operates and if it has all that 321Theater must have:
 
-- **Status** — what needs action, at the top.
-- **Release & Service** — version, git commit and branch; the systemd unit, the workers' memory and the venv's Python.
-- **Server** — host, OS, kernel, CPU, memory and disk. **Database** — PostgreSQL version, size and connections.
-- **Automatic Updates** — whether `unattended-upgrades` is installed and on, the apt timers, its last run and how fresh the package lists are.
-- **System Programs** — the programs the app runs (LibreOffice, `pg_dump` — with a warning when it's older than the database server — Python 3, Pango, `prlimit`, git, Node.js, Ollama), each with its Debian package version, what breaks without it, and any pending or security update.
-- **Python Packages (venv)** — every `requirements.txt` package: OK, **Too old** or **Missing**.
+- **Status**: the items where you must do an action, at the top.
+- **Release & Service**: the version, git commit and branch, the systemd unit, the memory of the workers and the Python of the venv.
+- **Server**: host, OS, kernel, CPU, memory and disk. **Database**: PostgreSQL version, size and connections.
+- **Automatic Updates**: if `unattended-upgrades` is installed and on, the apt timers, its last run and the age of the package lists.
+- **System Programs**: the programs that the app uses (LibreOffice, `pg_dump`, Python 3, Pango, `prlimit`, git, Node.js, Ollama). There is a warning if `pg_dump` is older than the database server. For each program, the page shows its Debian package version, what does not operate without it, and each update that waits, security updates too.
+- **Python Packages (venv)**: each `requirements.txt` package: OK, **Too old** or **Missing**.
 
-The page is read-only and needs no root: it asks dpkg, `apt list --upgradable`, apt-config, systemd and `/proc`. Results are cached for 10 minutes per worker; **Check again** re-runs the checks. Package details work on Debian / Ubuntu servers only; elsewhere those sections are empty.
+The page is read-only and does not use root. It gets data from dpkg, `apt list --upgradable`, apt-config, systemd and `/proc`. Each worker keeps the results for 10 minutes. **Check again** does the checks again. The package details operate on Debian / Ubuntu servers only. On other servers, those sections are empty.
 
-**The app never installs or updates anything.** OS packages are updated by Debian's `unattended-upgrades`; anything else a release needs comes from re-running the installer on that server:
+**The app does not install or update software.** Debian's `unattended-upgrades` updates the OS packages. For all other items that a release must have, do the installer again on that server:
 
 ```bash
 cd <app dir> && sudo bash install.sh
 ```
 
-`install.sh` installs `unattended-upgrades` if it's missing and switches it on by writing `/etc/apt/apt.conf.d/20auto-upgrades` only when the server had no such file of its own (an existing one is kept as it is).
+If `unattended-upgrades` is not installed, `install.sh` installs it. It sets it on with the file `/etc/apt/apt.conf.d/20auto-upgrades`, but only if the server did not have such a file before. If there is a file, the script keeps it as it is.
 
-**Red banner:** when a worker starts and finds a required Python package missing or too old, or a required program missing, every page shows **admins** a red banner — *This server is missing something 321Theater needs* — naming what's missing, with a link here. That's how a release that needs `install.sh` shows itself after a plain `git pull` and restart. Each worker also logs `STARTUP_DEPS` (and `STARTUP_DEPS_MISSING` when something is missing) to syslog at start. The banner is worked out once per worker start, so restart the service after running `install.sh` to clear it.
+**Red banner:** when a worker starts, it checks the necessary Python packages and programs. If a package or program is not installed, or a package is too old, all pages show **admins** a red banner: *This server is missing something 321Theater needs*. The banner gives the items that are not installed and a link to this page. Thus, if a release must have `install.sh`, you see it after a plain `git pull` and restart. Each worker also records `STARTUP_DEPS` (and `STARTUP_DEPS_MISSING` if an item is not there) in syslog at start. The worker calculates the banner one time when it starts. Thus, restart the service after you do `install.sh` to remove the banner.
 
 ### Prism FM Integration
 
-Settings → Modules → Prism Sync → **Open settings →** (`/prism`, admin only). Pulls the building schedule from **Prism**
-(the venue's primary scheduling system) into a staging area, from which
-selected events can be imported as normal 321T shows. The module is
-**sandboxed**: syncing only writes to its own staging tables — nothing in
-321Theater changes until an admin explicitly imports.
+Settings → Modules → Prism Sync → **Open settings →** (`/prism`, admin only). This page gets the building schedule from **Prism**
+(the primary scheduling system of the venue) into a staging area. From the
+staging area, you can import selected events as usual 321T shows. The module is
+**sandboxed**: a sync writes only to its staging tables. Nothing in
+321Theater changes until an admin does an explicit import.
 
 **One-time server setup** (Node.js + the official Prism SDK tarball + an API
-token) is documented in [`prism_bridge/README.md`](prism_bridge/README.md),
-including the troubleshooting workaround for the SDK 1.1.2 `genres` query
-error. The page's Environment panel verifies every prerequisite live.
+token): refer to [`prism_bridge/README.md`](prism_bridge/README.md). That file
+also gives the troubleshooting workaround for the `genres` query error of SDK
+1.1.2. The Environment panel on the page checks each prerequisite live.
 
 **Settings panel** (on the page): *Enable Prism module*, *Auto-sync daily* +
 **Sync hour**, *Auto-import new events*, the **API token**, **Lookahead
-(days)**, **Bridge timeout (s)**, which event statuses to pull, and an
-advanced bridge-directory override (blank = the app's `prism_bridge/`).
-**Save Settings**. The events list has a state filter (All / New / Imported /
-Ignored), **Hide past** and **Show hidden venues**.
+(days)**, **Bridge timeout (s)**, the event statuses to pull, and an advanced
+override of the bridge directory (blank = the `prism_bridge/` of the app).
+Click **Save Settings**. The events list has a state filter (All / New /
+Imported / Ignored), **Hide past** and **Show hidden venues**.
 
-**Syncing.** *Sync Now*, or a daily leader-gated auto-sync at a configurable
-hour, fetches every event from today out to the configured lookahead (default
-365 days), filtered by event status (Hold / Confirmed / In Settlement /
-Settled). Events are deduplicated by Prism event ID — re-syncs update staged
-rows in place, never duplicate. Each sync also refreshes the venue/stage
-catalog and writes a debug log (request, timing, SDK output, per-event
-decisions) viewable under Sync History.
+**Syncing.** Click *Sync Now*, or use the daily auto-sync. The cluster leader
+does the auto-sync at an hour that you set. A sync gets all events from today
+to the end of the lookahead (default 365 days), filtered by event status
+(Hold / Confirmed / In Settlement / Settled). The app removes duplicate events
+by their Prism event ID. A new sync updates the staged rows. It does not make
+duplicates. Each sync also updates the venue/stage catalog. It writes a debug
+log (request, timing, SDK output, the decision for each event) that you can
+see in Sync History.
 
-**Event lifecycle.** Every staged event is NEW (awaiting review), IMPORTED
-(a 321T show was created from it — linked, and flagged CHANGED IN PRISM if
-Prism edits it afterwards), or IGNORED (dismissed, kept so it doesn't return
-as NEW). *Import selected → 321T* creates one show per event with the venue
-mapped against the Settings venue list and one performance per Prism date;
-already-imported events and name+date matches against existing shows are
-skipped. *Ignore* dismisses; *Restore to New* un-dismisses (it only flips the
-staging state — it never touches shows).
+**Event lifecycle.** Each staged event has one of these states:
 
-**Prism status tag.** Imported shows carry their Prism event status
-(`HOLD` / `CONFIRMED` / `IN SETTLEMENT` / `SETTLED`) as a colored tag on
-their show cards on the Shows board and in their lane header on the Home day
-timeline (`shows.prism_status`). The sync keeps it current — when
-a hold is confirmed in Prism, the next sync updates the tag automatically.
-This is the only field the sync ever writes to a real show.
+- NEW: it waits for an examination.
+- IMPORTED: the app made a 321T show from it. The event has a link to the show.
+  If Prism edits the event after that, the app flags it CHANGED IN PRISM.
+- IGNORED: dismissed. The app keeps it, thus it does not come back as NEW.
 
-**Auto-import (optional).** With *Auto-import new events* enabled in the
-page's Settings panel (`prism_auto_import_enabled`, off by default), each
-sync also imports every future-dated NEW event as a 321T show — identical to
-selecting everything and clicking Import, attributed to `auto-import`.
-Hidden-venue events never qualify (they arrive pre-ignored), and events
-caught by the name+date duplicate guard are auto-ignored rather than retried
-forever (Restore to New re-arms one). Capped at 200 imports per sync; the
-remainder is picked up by the next run.
+*Import selected → 321T* makes one show for each event. The app finds the venue
+in the Settings venue list, and makes one performance for each Prism date. It
+does not import events that it imported before, or events whose name and date
+are the same as a show in the app. *Ignore* dismisses an event. *Restore to New*
+sets it back to NEW. These actions change only the staging condition. They do not
+change shows.
 
-**Venues & Stages panel.** Documents everything Prism reports — stages with
-capacities, stage-less pseudo-venues (Prism lists things like "Holidays" as
-venues), inactive venues, and names seen only on events — with staged-event
-counts. Unchecking *Visible* on an entry hides its events from the list,
-moves its current NEW events to IGNORED, and stages its future events
-pre-ignored, so junk venues disappear in one click. Fully reversible: tick
-*Show hidden venues*, select, *Restore to New*. The hidden set persists in
-settings and is audited.
+**Prism status tag.** Imported shows show their Prism event status
+(`HOLD` / `CONFIRMED` / `IN SETTLEMENT` / `SETTLED`) as a colored tag. The tag
+is on their show cards on the Shows board and in their lane header on the Home
+day timeline (`shows.prism_status`). The sync keeps it up to date. When a
+person confirms a hold in Prism, the next sync updates the tag automatically.
+This is the only field that the sync writes to a 321T show.
 
-**Troubleshooting.** *Test Connection* exercises the full pipeline with a
-live venues fetch; *Raw API Fetch* shows the exact request and raw response
-for the next 7 days; the `{ }` button on any staged row shows its raw Prism
-payload; and an expandable *How this page works* panel on the page itself
-documents all of the above for operators.
+**Auto-import (optional).** You can enable *Auto-import new events* in the
+Settings panel of the page (`prism_auto_import_enabled`, off by default). Then
+each sync also imports each NEW event with a future date as a 321T show. This
+is the same as if you select all and click Import. The app records `auto-import`
+as the user.
+
+- Events at hidden venues do not import (they come in as IGNORED).
+- If the duplicate check (name + date) stops an event, the app sets it to
+  IGNORED automatically. Thus, the app does not try that event again and again. *Restore to
+  New* lets the app try that event again.
+- A sync imports a maximum of 200 shows. The next run imports the other
+  events.
+
+**Venues & Stages panel.** This panel shows all that Prism sends: stages with
+capacities, pseudo-venues with no stages (Prism lists items such as "Holidays"
+as venues), inactive venues, and names that are only on events. It shows the
+number of staged events for each entry. If you clear *Visible* on an entry:
+
+- the app hides its events from the list
+- it moves its NEW events to IGNORED
+- it stages its future events as IGNORED.
+
+Thus, you can remove unwanted venues with one click. You can fully reverse
+this: select *Show hidden venues*, select the entry, then click *Restore to
+New*. The settings keep the list of hidden venues, and the audit log records
+changes to it.
+
+**Troubleshooting.**
+
+- *Test Connection* does a test of the full pipeline with a live venues fetch.
+- *Raw API Fetch* shows the accurate request and raw response for the next 7 days.
+- The `{ }` button on a staged row shows its raw Prism payload.
+- The *How this page works* panel on the page (you can expand it) gives all
+  of this information for operators.
 
 ### Spot Sound Levels
 
 Settings → Modules → Spot Sound Levels → **Open settings →**
-(`/settings/spot`, admin only). An optional module (off by default) that links
-Spot's dB meters (sound-level monitors, read over Spot's HTTP API) to venues and, after
-every performance, pulls that performance's sound levels and Spot's PDF report
-into the show. The settings page works while the module is off, so you can set
-it up first; the header shows **MODULE OFF** until it's switched on in
-Settings → Modules.
+(`/settings/spot`, admin only). This is an optional module (off by default).
+It links the dB meters of Spot (sound-level monitors that the app reads through
+the HTTP API of Spot) to venues. After each performance, it gets the sound
+levels of that performance and the PDF report of Spot into the show. The
+settings page operates while the module is off. Thus, you can set it up first.
+The header shows **MODULE OFF** until you set the module on in Settings →
+Modules.
 
-- **Test Connection** checks the saved URL and API key; **⟳ Pull Due Now**
-  pulls every performance that's due right away (only while the module is on).
-- **How this works** (expandable) explains the rules below.
-- **Connection & Automation** — **Spot URL** (with or without `/api/v1`; use
-  `https://` off the trusted network), **API key** (write-only: blank keeps
-  the saved key, and there's a *Clear stored key* option), **Venue timezone**,
-  and switches for *Pull automatically after each show*, *File Spot's PDF
-  under the show's Files*, *End time from the production schedule* and
-  *Detect actual curtain up/down*; plus **Grace after end**, **Default show
-  length**, **Detection window (±)**, **Detection min step (dB)**, **Catch up
-  (days back)** and **Max attempts**. **Save Settings**.
-- **Venue Sensors** — **⟳ Load sensors from Spot**, then tick the sensors
-  that belong to each venue and **Save** that venue. Venues are matched to the
-  show's venue ignoring case and extra spaces. **★** picks the sensor whose
-  levels decide the curtain times (blank = Spot's first dB sensor).
-- **Performances** — recent and upcoming performances with their time window,
-  linked sensors and status (e.g. *Not set up* when the venue has no sensors);
-  **Pull now** / **Re-pull** per row, **⟳ Refresh**. **Recent Pulls** lists
-  the last pulls with status, attempts, who ran them and details.
+- **Test Connection** checks the saved URL and API key. **⟳ Pull Due Now**
+  immediately gets all performances that are due (only while the module is on).
+- **How this works** (you can expand it) gives the rules below.
+- **Connection & Automation**:
+  - **Spot URL** (with or without `/api/v1`). Use `https://` out of the
+    trusted network.
+  - **API key**: write-only. If you keep it blank, the app keeps the saved key.
+    There is a *Clear stored key* setting.
+  - **Venue timezone**.
+  - Switches for *Pull automatically after each show*, *File Spot's PDF under
+    the show's Files*, *End time from the production schedule* and *Detect
+    actual curtain up/down*.
+  - **Grace after end**, **Default show length**, **Detection window (±)**,
+    **Detection min step (dB)**, **Catch up (days back)** and **Max
+    attempts**.
+  - Click **Save Settings**.
+- **Venue Sensors**: click **⟳ Load sensors from Spot**. Then select the
+  sensors of each venue and click **Save** for that venue. The app compares
+  venue names with the venue of the show. Letter case and spaces have no effect.
+  **★** selects the sensor whose levels set the curtain times (blank = the
+  first dB sensor of Spot).
+- **Performances**: recent and upcoming performances, with their time window,
+  linked sensors and status (for example *Not set up* when the venue has no
+  sensors). Each row has **Pull now** / **Re-pull**. **⟳ Refresh** loads the
+  list again. **Recent Pulls** lists the last pulls with their status, tries,
+  the user who started them, and details.
 
-**Window.** A performance starts at its date + time from the advance. It ends
-at the end time of the production-schedule row that starts at the performance
-time (e.g. 19:30–22:15 Show), or else after the default show length. With
-curtain detection on, Spot looks for the real curtain up/down within the
-detection window and reports on those.
+**Window.** A performance starts at its date + time from the Advance Sheet. It
+ends at the end time of the production schedule row that starts at the
+performance time (for example 19:30–22:15 Show). If there is no such row, it
+ends after the default show length. If curtain detection is on, Spot finds the
+true curtain up/down in the detection window and reports on those times.
 
-**When.** Every 5 minutes the cluster's primary server (never more than one
-server; never a test server) pulls every performance that ended more than the
-grace period ago (plus the detection window when detection is on). A pulled
-performance isn't pulled again unless its times or sensors change; failures
-retry with back-off up to the attempt limit. Test/demo shows are skipped.
+**When.** Each 5 minutes, the primary server of the cluster gets the data. Only
+one server does this, and a test server does not do it at any time. It gets
+each performance that ended more than the grace period ago (plus the detection
+window, if detection is on). The app does not get a performance again unless
+its times or sensors change. After a failure, the app tries again with more
+time between tries, up to the limit of tries. The app does not get data for
+test/demo shows.
 
-**Where it lands.** The numbers (Leq, Max, L10/L50/L90, Avg per sensor) show
-on the show's Post Show tab and print on the Post-Show Notes PDF; Spot's PDF
-is filed under the show's Files (a re-pull archives the earlier report).
-
+**Where the data goes.** The numbers (Leq, Max, L10/L50/L90, Avg for each sensor)
+show on the Post Show tab of the show and print on the Post-Show Notes PDF.
+The app puts the PDF of Spot in the Files of the show. A re-pull archives the
+earlier report.
 
 ### Projects
 
-Optional module (3.49.0), **off by default**. Switch it on in Settings →
-**Modules** (Features group) → **Projects**, or with **Turn module on** at the
-top of its settings page, then open **Open settings →** (`/settings/projects`)
-and tick who may use it — yourself first. Only the people ticked there see
-anything (sidebar *Projects*, *My Work*, the bell items, the Help pages); for
-everyone else it does not exist. Turning the module off hides it from
-everyone and deletes nothing.
+This is an optional module (3.49.0), **off by default**.
 
-**The access page** (`/settings/projects`, admins only — it works with the
-module off and for an admin who has no access themself):
+1. Set it on in Settings → **Modules** (Features group) → **Projects**, or with
+   **Turn module on** at the top of its settings page.
+2. Click **Open settings →** (`/settings/projects`).
+3. Select the persons who can use it. Select yourself first.
 
-- **Who can use Projects** — tick a person to give access, untick to take it
-  away. Only approved, unlocked accounts that aren't document viewers are
-  listed. A grant shows the person no project: they can create their own,
-  and a project's owner still has to add them to an existing one. Unticking
-  keeps their project memberships (tick again to restore them) and removes
-  all their project notifications. Locking an account (how people are
-  offboarded) also ends its access while keeping its rows, and any project it
-  owned becomes ownerless (see *Become the owner* below).
-- **Server support** — whether this server can do the two things that need
-  extra software: **Reading Outlook .msg emails** (the `extract-msg` Python
-  package) and **Previewing Office documents** (LibreOffice). It is checked
-  per server. `sudo bash install.sh` installs both; a server that was only
-  `git pull`ed after 3.49.0 lacks `extract-msg` (Settings → **About** and the
-  admin dependency banner also flag it). Without them, `.msg` and Office
-  files still upload and download; they just have no preview.
-- **Projects with no members** (shown only when there are some) — projects
-  whose every member's account was deleted, listed by number only. The only
-  thing an admin can do with one is **Delete**, after typing `DELETE`; it
-  removes the project and its files for good (S3 copies included).
+Only the persons that you select there see the module (sidebar *Projects*,
+*My Work*, the bell items, the Help pages). For all other persons, it is not
+there. When you set the module off, the app hides it from all persons and
+deletes nothing.
 
-The Audit Log records only the module switch (`SETTINGS_CHANGE`, like any
-module). Grants, revokes and orphan deletes go to syslog only
-(`PM_ACCESS_GRANT` / `PM_ACCESS_REVOKE` / `PM_ORPHAN_DELETE`, numeric ids),
-so who uses Projects stays hidden from other admins.
+**The access page** (`/settings/projects`, admins only. It operates when the
+module is off, and for an admin who has no access):
+
+- **Who can use Projects**: select a person to give access. Clear the person
+  to remove access.
+  - The list shows only approved, unlocked accounts that are not document
+    viewers.
+  - Access does not show a project to the person. They can make
+    projects. To add them to a different project, the owner of that project
+    must add them.
+  - When you clear a person, the app keeps their project memberships (select
+    them again to restore the memberships). It removes all their project
+    notifications.
+  - When you lock an account (this is how persons leave the organization),
+    its access also stops, but the app keeps its rows. Each project that it
+    owned has no owner (refer to *Become the owner* below).
+- **Server support**: shows if this server can do the two tasks that must have
+  more software:
+  - **Reading Outlook .msg emails** (the `extract-msg` Python package)
+  - **Previewing Office documents** (LibreOffice).
+
+  The app checks this on each server. `sudo bash install.sh` installs the two.
+  If you only did `git pull` on a server after 3.49.0, that server does not
+  have `extract-msg` (Settings → **About** and the admin dependency banner
+  also show this). Without them, you can upload and download `.msg` and Office
+  files, but they have no preview.
+- **Projects with no members** (shows only if there are some): projects where
+  a person deleted the account of each member. The list shows only their
+  numbers. The only action that an admin can do with one is **Delete**, after
+  you type `DELETE`. This removes the project and its files for all time (S3
+  copies too).
+
+The Audit Log records only the module switch (`SETTINGS_CHANGE`, the same as
+for all modules). Grants, revokes and orphan deletes go only to syslog
+(`PM_ACCESS_GRANT` / `PM_ACCESS_REVOKE` / `PM_ORPHAN_DELETE`, numeric ids).
+Thus, other admins cannot see who uses Projects.
 
 **On a test server.** The module switch (`module_projects_enabled` in
-`app_settings`) and the access grants (`pm_access` rows) live in the
-database, so a `TEST_MODE=1` server that shares production's database shares
-them too: turning Projects on or off, or ticking / unticking a person, on the
-test server changes production as well (and the projects themselves are the
-same data). Only *Server support* is per server. A test server never sends
-the module's due / overdue alerts or task e-mails (those jobs run only on the
-cluster leader); see [Test Server (TEST_MODE)](#test-server-test_mode).
+`app_settings`) and the access grants (`pm_access` rows) are in the database.
+Thus, a `TEST_MODE=1` server that shares the production database also shares
+them. If you set Projects on or off, or select or clear a person, on the test
+server, you also change production. The projects are also the same data. Only
+*Server support* is different on each server. A test server does not send the
+due / overdue alerts or task e-mails of the module (only the cluster leader does
+those jobs). Refer to [Test Server (TEST_MODE)](#test-server-test_mode).
 
-**Using it:**
+**How to use it:**
 
-- **Who sees a project:** only its members. The creator is the **owner**
-  (people, roles, budget visibility, status / archive, delete, purge files);
-  **editors** change things; **viewers** read, comment (unless the owner
-  unticks *Viewers can comment*) and change the status of tasks assigned to
-  them. Administrators get no special view. A read-only account (read-only
-  admins too) never edits, whatever its project role, and can't create a
-  project: the Projects page shows **VIEW ONLY** and no **New project** button.
-  If an owner's account is deleted, locked or loses access, the member first in
-  line (editors first, then whoever joined earliest) gets *Become the owner*;
-  the old owner, if still a member, becomes an editor.
+- **Who sees a project:** only its members.
+  - The person who makes the project is the **owner**. The owner controls the
+    persons, roles, budget visibility, status / archive, delete, and file
+    purges.
+  - **Editors** change items.
+  - **Viewers** read and comment (if the owner does not clear *Viewers can
+    comment*). They can change the status of the tasks that they have.
+  - Administrators get no special view.
+  - A read-only account (read-only admins too) cannot edit, with all project
+    roles. It cannot make a project. The Projects page shows **VIEW ONLY** and
+    has no **New project** button.
+  - If a person deletes or locks the account of an owner, or the access of the
+    owner stops, the first member in line gets *Become the owner*. Editors are
+    first, then the members who joined first. If the previous owner is a
+    member, they become an editor.
 - **Project settings** (the **Settings** tab, owner only): name, description,
-  **Status** (Planning / Active / On hold / Done / Archived), dates, colour;
-  **People** (add someone *as Editor* or *as Viewer*, change a role,
-  **Remove**); **Sharing** (who sees the budget, *Viewers can comment*); and
+  **Status** (Planning / Active / On hold / Done / Archived), dates, color,
+  **People** (add a person *as Editor* or *as Viewer*, change a role,
+  **Remove**), **Sharing** (who sees the budget, *Viewers can comment*) and
   **Delete project**.
-  - **Archive:** set Status to **Archived**. The project becomes read-only
-    for everyone, its member list included (no adding, role changes, hand-over
-    or removing; a member may still leave). Only the owner reopens it, with
-    **Reopen** or by setting the status back. The Projects list hides archived
-    projects behind **Show archived**.
-  - **Hand over:** **Make owner** on a member's row makes them the owner; you
-    become an editor. Not possible for someone who has lost access or has a
-    read-only account.
-  - **Leave:** anyone but the owner (and not from a read-only account) can
-    **Leave project…** from the ⋯ menu in the project header (tasks assigned
-    to them stay assigned). The owner must hand the project over first.
-  - **Delete:** **Delete this project…** asks you to type `DELETE`, then
-    removes the project and everything in it, files included (S3 copies too),
-    for everyone. It cannot be undone. Linked shows are not affected.
-- **Tasks:** list or board; assignee, start / due dates, group, priority,
-  milestones (◆, a single date) and *depends on*. Status is **To do / In
-  progress / Blocked / Done**. **Delete…** puts a task in the trash; editors
-  bring it back from Tasks → **Tools** → **Deleted tasks…**.
-- **Dependencies never move a date by themselves.** A task depends
-  finish-to-start: it may start the day after what it depends on finishes (a
-  milestone may fall on that same day). A task that starts too early is
-  flagged ⚠ and reported in the bell. To fix it, open the task and press
-  **Move this task and the ones after it…** (or **Shift dependent tasks…** on
-  the task it waits for); the **Review the shift** list shows every move and
-  its new dates, and nothing changes until you press **Move N tasks**. If the
-  dates changed since you opened the list, it refuses and asks you to review
-  again. Linked shows never move.
-- **Timeline:** the tasks and linked shows on a Day / Week / Month chart;
-  arrows are dependencies (red = conflict). Editors with a mouse drag a bar to
-  move it or an end to resize it; on phones, tap to open.
-  **Markers** are labelled dates or date spans that are not tasks ("Labor
-  Day", "Building closed"): an editor clicks an empty date in the **Markers**
-  row at the top, or double-clicks a date on the axis (**Add marker** on the
-  Overview works too). Each has a label, a date, an optional end date, a
-  colour and notes, and draws as a dashed line (one day) or a tinted band (a
-  span). They also appear in the Overview's *Timeline markers* card, project
-  search and the Summary PDF. Markers never take part in dependencies,
-  conflicts, shifts, alerts, task counts or My Work. Up to 500 per project;
-  deleting one is final.
-- **Shows:** **Link shows** (Overview or Timeline) attaches existing shows —
-  tick several at once, up to 50 per go; shows already linked are skipped.
-  **New show** creates an ordinary show everyone can see (**Create and add
-  another** keeps the dialog open), and **Make a show from this…** on a task
-  does the same from the task. Creating a show follows the usual rule
-  (read-only accounts can't). Nothing on the show mentions the project.
-- **Budget** (shown only to those the owner allows: everyone on the project,
-  owner and editors, or only the owner; everyone else doesn't see the Budget
-  tab, budget files or budget history): lines by category with estimate,
-  committed and actual, each with **sources** (a file or e-mail from Files, a
-  note, a link) and a **History** of every change. A file attached to a budget
-  line is *budget only*: invisible to anyone who can't see the budget.
-  - **Variance** = estimate − forecast, where forecast is the larger of
-    committed and actual (paid). It reads *Over by $X*, *$X under* or *On
-    estimate*, and shows **—** unless the line has an estimate AND a committed
-    or actual figure. Category and total rows add up only the lines that have
-    a variance. The screen and the Summary PDF use the same figure.
-  - **From linked shows** shows (never copies in) the asset, labor and piano
-    costs of the linked shows — only the figures you may see in Reports, and
-    only shows you can open. A missing figure means you lack that Reports
-    permission, not that it is zero.
-  - **Invoice / quote…** — **Document**: Quote or Invoice; **Figures**:
-    Estimate, Forecast (larger of committed / paid) or Actual (paid so far)
-    (a quote starts on Estimate, an invoice on Actual); **Covers**: Whole
-    project, Selected tasks, or Date range (*Finishes in the range* — use it
-    for back-to-back invoices, it never bills anything twice — or *Has any day
-    in the range*); with Selected tasks or Date range you can also include
-    budget lines without a task (on a range invoice they are then billed every
-    time); **Group lines by** category or task; and
-    **Include costs of linked shows** (the app's own billing figures, limited
-    to your Reports permissions; cancelled and test shows are never billed;
-    with Actual, a show bills labor only once settled). Undated tasks and
-    shows are left out of a range, and the document says so. Live preview,
-    then **Download PDF**. *Number*, *Prepared for / bill to* and *Notes* are
-    printed on the PDF only and never saved: retype them each time.
-- **Files:** upload or drop; **Upload new version** keeps the old versions.
-  In-page preview for PDF, Office files (converted by LibreOffice with
-  outside references blocked), images, text and saved e-mails (`.eml`, and
-  Outlook `.msg` with the `extract-msg` package — see *Server support*
-  above). While the server converts an Office file the preview says
-  *Preparing preview…* and keeps asking by itself; one that failed is not
-  tried again for 10 minutes. The text of every file is read for search; when
-  that fails, **Try
-  again** re-reads it. A saved e-mail lists its attachments: editors press
-  **Save to project** to add one to Files as a file of its own (budget only
-  if the e-mail is), and **Add sender as contact** adds the sender to
-  Contacts. **Archive** keeps the bytes (editors can **Restore**); only the
-  owner's **Delete forever** on an archived file removes them. Stored like
-  every other file (see
-  [Where stored data lives](#where-stored-data-lives); its row in File
-  Redundancy is *Module files*).
-- **Notes:** shared rich-text pages that save as you type, keep earlier
-  versions (**Restore this version**) and export to PDF or Word.
-- **Contacts, Discussion and comments:** Contacts are the outside people on
-  the project. **Discussion** is the team's comment thread; every task has its
-  own comments too. Type @ to mention someone.
-- **Search:** the box in the project header looks through tasks, comments,
-  notes, contacts, markers, file names and the text inside files, plus budget
-  lines and their sources if you may see the budget. The sidebar search box
-  also finds your projects and tasks by name.
-- **Summary PDF** (project header): status, progress, what needs attention
-  (conflicts included), milestones, markers, overdue tasks and the next 30
-  days, the *Summary* / *Risks* text from the Overview (if someone else saved
-  one while you typed, you choose **Load theirs** or **Keep mine**), linked
-  shows, the budget if you may see it, the team and key contacts.
-- **Notifications** (the bell, labelled *Project*): *Added to a project*,
-  *You are now the owner*, *Assigned to you*, *Mentioned you*, *Schedule
-  conflict* (to the assignee and the owner), *Dates moved* (to the assignees
-  of shifted tasks), *Due soon* (due today or tomorrow), *Overdue*, and
-  *Budget line over its estimate* (to the owner, when a line's actual passes
-  its estimate). Due and overdue are checked hourly, once per due date, for
-  open tasks in projects that aren't archived; they go to the assignee, or to
-  the owner when the task has no current assignee. The person who made the
-  change is never notified, and assignments to one person collapse into one
-  notice per project. Notices are withdrawn when they stop being true: a
-  reassigned, finished or deleted task, a budget line back under its
-  estimate, someone who may no longer see the budget, a removed member,
-  revoked access, a deleted project or account.
+  - **Archive:** set Status to **Archived**. The project becomes read-only for
+    all persons, and its member list too (you cannot add, change roles, hand
+    over or remove. A member can leave). Only the owner can open it again,
+    with **Reopen** or with a different status. The Projects list hides
+    archived projects. To see them, click **Show archived**.
+  - **Hand over:** **Make owner** on the row of a member makes that member the
+    owner. You become an editor. You cannot do this for a person who lost
+    access or who has a read-only account.
+  - **Leave:** each member except the owner (and not from a read-only account)
+    can click **Leave project…** in the ⋯ menu in the project header. The
+    tasks that they have stay with them. The owner must hand over the project
+    first.
+  - **Delete:** **Delete this project…** tells you to type `DELETE`. Then it
+    removes the project and all its contents, files too (S3 copies too), for
+    all persons. You cannot undo this. It does not change linked shows.
+- **Tasks:** list or board. Each task has an assignee, start / due dates, a
+  group, a priority, milestones (◆, one date) and *depends on*. The status is
+  **To do / In progress / Blocked / Done**. **Delete…** puts a task in the
+  trash. Editors restore it from Tasks → **Tools** → **Deleted tasks…**.
+- **Dependencies do not move a date automatically.** A task depends
+  finish-to-start: it can start the day after the end of the task that it waits
+  for. A milestone can be on that same day.
+  - If a task starts too early, the app flags it ⚠ and tells you through the
+    bell.
+  - To correct it, open the task and click **Move this task and the ones after
+    it…** (or **Shift dependent tasks…** on the task that it waits for).
+  - The **Review the shift** list shows each move and its new dates. Nothing
+    changes until you click **Move N tasks**.
+  - If the dates changed after you opened the list, the app refuses and tells
+    you to examine the list again.
+  - Linked shows do not move.
+- **Timeline:** the tasks and linked shows on a Day / Week / Month chart.
+  Arrows are dependencies (red = conflict). Editors with a mouse can drag a bar
+  to move it, or drag an end to change its length. On phones, tap to open.
+  - **Markers** are dates or date spans with a label that are not tasks
+    ("Labor Day", "Building closed"). To add one, an editor clicks an empty
+    date in the **Markers** row at the top, or double-clicks a date on the
+    axis. **Add marker** on the Overview also adds one.
+  - Each marker has a label, a date, an optional end date, a color and notes.
+    It shows as a dashed line (one day) or a tinted band (a span).
+  - Markers also show in the *Timeline markers* card of the Overview, the
+    project search and the Summary PDF.
+  - Markers are not part of dependencies, conflicts, shifts, alerts, task
+    counts or My Work.
+  - A project can have a maximum of 500 markers. When you delete a marker, you
+    cannot get it back.
+- **Shows:** **Link shows** (Overview or Timeline) attaches shows from the app.
+  - You can select a number of shows at the same time, a maximum of 50 each
+    time. The app does not link shows that are linked.
+  - **New show** makes a usual show that all users can see. **Create and add
+    another** keeps the dialog open.
+  - **Make a show from this…** on a task does the same from the task.
+  - The usual rule applies when you make a show (read-only accounts cannot).
+    Nothing on the show refers to the project.
+- **Budget**: only the persons that the owner selects see it. The owner can
+  select all persons on the project, the owner and editors, or only the owner.
+  Other persons do not see the Budget tab, budget files or budget history.
+  - The budget has lines by category with estimate, committed and actual.
+    Each line has **sources** (a file or an e-mail from Files, a note, a link)
+    and a **History** of each change.
+  - A file attached to a budget line is *budget only*. A person who cannot see
+    the budget cannot see the file.
+  - **Variance** = estimate − forecast. The forecast is the larger value of
+    committed and actual (paid).
+    - It shows *Over by $X*, *$X under* or *On estimate*.
+    - It shows **—** unless the line has an estimate AND a committed or actual
+      figure.
+    - Category and total rows add only the lines that have a variance.
+    - The screen and the Summary PDF use the same figure.
+  - **From linked shows** shows the asset, labor and piano costs of the linked
+    shows. It does not copy them into the budget. It shows only the figures
+    that you can see in Reports, and only shows that you can open. If a figure
+    is not there, you do not have that Reports permission. The figure is not
+    zero.
+  - **Invoice / quote…** has these settings:
+    - **Document**: Quote or Invoice.
+    - **Figures**: Estimate, Forecast (the larger of committed / paid) or
+      Actual (paid at this time). A quote starts on Estimate, an invoice on
+      Actual.
+    - **Covers**: Whole project, Selected tasks, or Date range. A date range
+      has two rules: *Finishes in the range* (use it for back-to-back invoices,
+      it does not bill an item two times) or *Has any day in the range*.
+    - With Selected tasks or Date range, you can also include budget lines
+      that have no task. On a range invoice, the app then bills them each time.
+    - **Group lines by** category or task.
+    - **Include costs of linked shows**: the billing figures of the app,
+      limited to your Reports permissions. The app does not bill canceled and
+      test shows. With Actual, a show bills labor only after settlement.
+    - A range does not include tasks and shows that have no date. The PDF
+      tells you this.
+    - You see a live preview. Then click **Download PDF**.
+    - *Number*, *Prepared for / bill to* and *Notes* print only on the PDF.
+      The app does not save them. Type them again each time.
+- **Files:** upload or drop files. **Upload new version** keeps the previous
+  versions.
+  - The page shows a preview of PDF files, Office files, images, text and saved
+    e-mails (`.eml`, and Outlook `.msg` with the `extract-msg` package, refer to
+    *Server support* above). LibreOffice changes Office files to PDF, and
+    blocks references to data that is not in the file.
+  - While the server changes an Office file, the preview shows *Preparing
+    preview…* and checks again automatically. If a conversion is not successful, the app
+    does not try again for 10 minutes.
+  - The app reads the text of each file for search. If that is not successful, **Try
+    again** reads it again.
+  - A saved e-mail lists its attached files. Editors click **Save to project**
+    to add one to Files as a different file (budget only if the e-mail is
+    budget only). **Add sender as contact** adds the sender to Contacts.
+  - **Archive** keeps the bytes (editors can **Restore**). Only the owner can
+    remove the bytes, with **Delete forever** on an archived file.
+  - The app keeps these files the same as all other files (refer to
+    [Where stored data lives](#where-stored-data-lives). Their row in File
+    Redundancy is *Module files*).
+- **Notes:** shared rich-text pages. They save while you type and keep earlier
+  versions (**Restore this version**). You can export them to PDF or Word.
+- **Contacts, Discussion and comments:** Contacts are the persons who are not in
+  the organization on the project. **Discussion** is the comment thread of the
+  team. Each task also has its comments. Type @ to mention a person.
+- **Search:** the box in the project header finds text in tasks, comments,
+  notes, contacts, markers, file names and the text in files. If you can see
+  the budget, it also finds budget lines and their sources. The sidebar search
+  box also finds your projects and tasks by name.
+- **Summary PDF** (project header): status, progress, items that must
+  have attention (conflicts too), milestones, markers, overdue tasks and the next 30
+  days, the *Summary* / *Risks* text from the Overview, linked shows, the
+  budget if you can see it, the team and the key contacts. If a different
+  person saved the *Summary* / *Risks* text while you typed, you select
+  **Load theirs** or **Keep mine**.
+- **Notifications** (the bell, with the label *Project*):
+  - *Added to a project*, *You are now the owner*, *Assigned to you*,
+    *Mentioned you*
+  - *Schedule conflict* (to the assignee and the owner)
+  - *Dates moved* (to the assignees of shifted tasks)
+  - *Due soon* (due today or tomorrow), *Overdue*
+  - *Budget line over its estimate* (to the owner, when the actual value of a
+    line becomes more than its estimate).
+
+  The app checks due and overdue tasks each hour, one time for each due date.
+  It checks only open tasks in projects that are not archived. The notice goes
+  to the assignee, or to the owner if the task has no assignee at this time.
+  The person who made the change does not get a notice. All assignments to one
+  person become one notice for each project. The app removes notices when they
+  stop being true: a task that a person gave to a different person, completed
+  or deleted, a budget line that is again below its estimate, a person who
+  cannot see the budget at this time, a removed member, removed access, a deleted
+  project or account.
 - **E-mail:** *Settings → My Account → Email notifications → Tasks and
-  projects*. About three minutes after a project notification, if you haven't
-  opened it, it is e-mailed once (the inbox e-mail job runs every 5 minutes).
-  Subjects only say "N update(s)"; the text is in the message.
-- **My Work:** with access, the sidebar's *My Shows* reads **My Work** and the
-  page adds **My projects** (your projects that aren't archived, with status,
-  open / overdue counts, next due date and your role) and **My tasks** (open
-  tasks assigned to you, overdue first, then by due date, then undated)
-  under the show board. See [Shows Board](#shows-board).
-- More on each tab is in the in-app Help (the **?** button) on a project page.
+  projects*. If you did not open a project notification after about
+  three minutes, the app e-mails it to you one time (the inbox e-mail job
+  starts each 5 minutes). Subjects only say "N update(s)". The text is in the
+  message.
+- **My Work:** if you have access, *My Shows* in the sidebar becomes **My
+  Work**. Below the show board, the page adds:
+  - **My projects**: your projects that are not archived, with status, open /
+    overdue counts, the next due date and your role.
+  - **My tasks**: the open tasks that you have. Overdue tasks are first, then
+    by due date, then tasks with no date.
+
+  Refer to [Shows Board](#shows-board).
+- The in-app Help (the **?** button) on a project page gives more information
+  about each tab.
 
 ### Database & File Storage
 
 Settings → Server → **Database** (admin only), three panels:
 
-- **Database Status** — the backend (PostgreSQL), host / database, the app
-  and shared schema names, a *TEST INSTANCE* note on a test server, which
-  `.env` file to edit to change credentials, the CLI helpers
+- **Database Status**: the backend (PostgreSQL), host / database, the names of
+  the app schema and the shared schema, a *TEST INSTANCE* note on a test server,
+  the `.env` file to edit to change credentials, the CLI helpers
   (`python3 app_config.py`, `python3 init_db.py`), and **Test Connection**.
-  Connection settings live only in `.env` (see
+  The connection settings are only in `.env` (refer to
   [Server Config (.env)](#server-config-env)).
-- **File Storage (SeaweedFS / S3)** — where show uploads, PDF exports and
-  asset photos are stored. **Config source**: the server's `.env` (`S3_*`
-  keys; the default) or *These settings* (saved in the database, with several
-  S3 gateway **endpoints** tried in order — **+ Add endpoint** — and automatic
-  failover), plus **Access key**, **Secret key** (write-only: blank keeps the
-  saved one) and **Bucket**. *Active right now* shows what's in effect;
-  **Save**; **Test Connection** tests every endpoint separately, so a dead
-  gateway shows even while another covers for it.
-- **File Redundancy (S3 ⇄ Database)** — *Save new files to both S3 and the
-  database* (dual-write), **Read files from** S3 first or the database first
-  (the other copy is the automatic fallback), **Save**; a table of each file
-  type (show attachments, exported PDF versions, asset type photos, external
-  rental PDFs, PDF form templates) with how many live in S3 only, the
-  database only, or both, and the database size. Tick the types to include,
-  then **Copy S3 → Database**, **Copy Database → S3** or **Verify Both
-  Copies**: these run in the background on the server (you can leave the
-  page), only ever copy (never move or delete), skip files already copied,
-  check every copy by SHA-256, and are listed with their progress and errors
-  below. One run at a time across all servers.
+- **File Storage (SeaweedFS / S3)**: the storage location of show uploads, PDF
+  exports and asset photos.
+  - **Config source**: the `.env` of the server (`S3_*` keys, the default) or
+    *These settings*. *These settings* are saved in the database. They can
+    have a number of S3 gateway **endpoints** that the app tries in sequence
+    (**+ Add endpoint**), with automatic failover.
+  - **Access key**, **Secret key** (write-only: if you keep it blank, the app
+    keeps the saved key) and **Bucket**.
+  - *Active right now* shows the settings that apply at this time.
+  - Click **Save**.
+  - **Test Connection** does a test of each endpoint, one at a time. Thus, you can
+    see a gateway that is down while a different gateway does its work.
+- **File Redundancy (S3 ⇄ Database)**:
+  - *Save new files to both S3 and the database* (dual-write).
+  - **Read files from** S3 first or the database first. The other copy is the
+    automatic fallback. Click **Save**.
+  - A table of each file type (show attachments, exported PDF versions, asset
+    type photos, external rental PDFs, PDF form templates). For each type, it
+    shows the number of files only in S3, only in the database, or in the two,
+    and the database size.
+  - Select the types to include. Then click **Copy S3 → Database**, **Copy
+    Database → S3** or **Verify Both Copies**. These tasks:
+    - operate in the background on the server (you can go from the page)
+    - only copy (they do not move or delete)
+    - do not copy files again
+    - check each copy by SHA-256
+    - show below with their progress and errors.
 
-See [Where stored data lives](#where-stored-data-lives) for what is kept where
-and the steps for moving every file into PostgreSQL.
+    Only one run at a time can operate on all servers.
 
-The File Redundancy table has a row **Module files**: the files of the optional [Projects](#projects) module (every stored version, plus the cached PDF previews of office files). It is listed and copied like the other types (3.93.0 adds **External labor paperwork**, the files uploaded with external / IATSE labor lines).
+Refer to [Where stored data lives](#where-stored-data-lives) to see where the
+app keeps each item, and for the steps to move all files into PostgreSQL.
+
+The File Redundancy table has a row **Module files**: the files of the optional [Projects](#projects) module (each kept version, plus the cached PDF previews of office files). The app lists and copies them the same as the other types. 3.93.0 adds **External labor paperwork**: the files that persons upload with external / IATSE labor lines.
 
 ### Public Dashboards (admin list)
 
-Settings → **Dashboards** (admin only). **Load** lists every dashboard,
-public ones first: name, owner, its public link with **Copy** (public
-dashboards only), layout, **View** (opens it), and **Make Private** for a
-public one — which switches its public link off at once. Dashboards themselves
-are built from **Dashboards** in the sidebar.
+Settings → **Dashboards** (admin only). **Load** lists all dashboards, with
+public dashboards first. Each row shows the name, the owner, the public link
+with **Copy** (public dashboards only), the layout, **View** (opens it), and
+**Make Private** for a public dashboard. **Make Private** stops its public link
+immediately. To make a dashboard, use **Dashboards** in the sidebar.
 
 ### DB Snapshots
 
-Settings → **DB Snapshots** (`/admin/snapshots`, admin only). Inspect the
-hourly and daily backups (see [Database Backups](#database-backups)) kept on
-*the server you're connected to*, compare them with live data, and put back
-individual rows or a whole show without a full restore. A snapshot is read
-by the app itself; it is never loaded into PostgreSQL.
+Settings → **DB Snapshots** (`/admin/snapshots`, admin only). Use this page to:
 
-- **Snapshots on this server** — every backup (hourly = last 24, daily =
-  last 30) with when it was taken, its age, kind and size; **Inspect** opens
+- examine the hourly and daily backups (refer to [Database Backups](#database-backups))
+  that are kept on *the server that you are connected to*
+- compare them with live data
+- put back individual rows or a full show without a full restore.
+
+The app reads a snapshot itself. It does not load the snapshot into PostgreSQL.
+
+- **Snapshots on this server**: each backup (hourly = last 24, daily = last 30)
+  with the time that the app made it, its age, type and size. **Inspect** opens
   one.
-- **Tables & Diff** — every table with its row count in the snapshot and
-  live. **Diff** lists the changed, removed and added rows (matched by primary
-  key); tick rows and **Preview restore of selected…**; **← All tables** goes
-  back.
-- **Per-Show Restore** — pick a show and **Preview restore…** to roll it back
-  to how it was in the snapshot: show record, advance fields, schedule, notes,
-  performances, comments, attachments, labor and assets. Shows deleted since
-  can be resurrected.
-- **Preview → Apply restore.** The preview lists every row change by table;
-  **Apply restore** runs it in one transaction, audit-logs every row with its
-  before-image, and refuses (asks you to preview again) if the data changed
-  after the preview.
-- Tables marked **inspect-only** — users, sessions, tokens, audit log,
-  sent-email history, performance stats, cluster state — can be compared but
-  never restored: restoring sent-email history would re-send advance emails,
-  and the user table is shared with other apps.
+- **Tables & Diff**: each table with its row count in the snapshot and in live
+  data. **Diff** lists the changed, removed and added rows (found by primary
+  key). Select rows and click **Preview restore of selected…**. **← All tables**
+  goes back.
+- **Per-Show Restore**: select a show and click **Preview restore…** to put the
+  show back to its condition in the snapshot. This includes the show record,
+  Advance Sheet fields, production schedule, notes, performances, comments,
+  attached files, labor and assets. You can also restore shows that a person
+  deleted after the snapshot.
+- **Preview → Apply restore.** The preview lists each row change by table.
+  **Apply restore** does it in one transaction. It records each row with its
+  before-image in the audit log. If the data changed after the preview, it
+  refuses and tells you to do the preview again.
+- You can compare tables marked **inspect-only** (users, sessions, tokens,
+  audit log, sent-email history, performance stats, cluster state), but you
+  cannot restore them. A restore of the sent-email history will send advance
+  emails again, and other apps share the user table.
 
 ### Merge Duplicate Shows
 
-Settings → **Merge Duplicates** (`/admin/merge-shows`, admin only). Folds an
-accidental duplicate into the real show.
+Settings → **Merge Duplicates** (`/admin/merge-shows`, admin only). Use this
+page to put a duplicate show that a person made by accident into the correct show.
 
-1. Pick **Keep this show (survives)** and **Duplicate (absorbed & deleted)**
-   (archived shows are listed too).
-2. The preview shows **what moves to the keeper** — labor requests,
-   post-show labor, assets, external rentals, performances, comments and
-   files, counted for each show — and the **advance fields**: blank fields on
-   the keeper are filled from the duplicate, and where both have a value the
-   keeper's is kept.
-3. Type **MERGE** and click **Merge & Delete Duplicate**. Everything moves,
-   the duplicate is deleted, and you land on the keeper.
+1. Select **Keep this show (survives)** and **Duplicate (absorbed & deleted)**.
+   The lists also include archived shows.
+2. The preview shows **what moves to the keeper**: labor requests, post-show
+   labor, assets, external rentals, performances, comments and files, counted
+   for each show. It also shows the **advance fields**. The app fills blank
+   fields on the keeper from the duplicate. If the two shows have a value, the
+   app keeps the value of the keeper.
+3. Type **MERGE** and click **Merge & Delete Duplicate**. All data moves, the
+   app deletes the duplicate, and you go to the keeper.
 
-Labor keeps its date, so a second day becomes its own day block. The Labor
-Scheduler is never changed.
+Labor keeps its date. Thus, a second day becomes a different day block. The
+merge does not change the Labor Scheduler.
 
 ### Sidebar Editor (Navigation)
 
-Settings → **Sidebar Editor** (`/admin/navigation`, admin only) arranges the
-sidebar for **every** user. **Home**, **Shows**, **My Shows** and **Search**
-are fixed at the top (with the current show's tabs below them on a show
-page); everything after them is laid out here.
+Settings → **Sidebar Editor** (`/admin/navigation`, admin only) sets the
+sidebar layout for **all** users. **Home**, **Shows**, **My Shows** and
+**Search** stay at the top. On a show page, the tabs of the show are below
+them. You set the layout of all the items after them here.
 
-- Drag a row, or use **↑ ↓**, to reorder.
+- Drag a row, or use **↑ ↓**, to change the sequence.
 - Each item row has a name box (blank = the default name), **Indent** (shows
-  it as a sub-item of the row above) and **Hide**.
-- **+ Add Section** adds a section label (a group heading; **✕** removes it).
-  A label is skipped for anyone who can't see any item under it.
-- Each row's **Visible to** text says who can see that item. That's fixed in
-  code: hiding is cosmetic, never changes who can open a page, and nothing
-  here can widen access. **Settings** can be moved but never hidden.
-- **Spacing** — Compact or Comfortable link spacing.
-- **Save** applies the layout for everyone; **Reset to Default** restores the
-  built-in layout straight away (after a confirmation).
+  the item as a sub-item of the row above) and **Hide**.
+- **+ Add Section** adds a section label (a group heading). **✕** removes it.
+  If a person cannot see an item below a label, the app does not show the
+  label to that person.
+- The **Visible to** text of each row tells who can see that item. The code
+  sets this. **Hide** only changes what the sidebar shows. It does not change
+  who can open a page, and nothing here can give more access. You can move
+  **Settings**, but you cannot hide it.
+- **Spacing**: Compact or Comfortable link spacing.
+- **Save** applies the layout for all users. **Reset to Default** restores the
+  built-in layout immediately (after a confirmation).
 
 ### PDF Designer
 
 Settings → **PDF Designer** (`/admin/pdf-designer`, admins and content
-admins). Changes the layout of the exported PDFs **per PDF type**, for every
-show: **Advance**, **Schedule**, **Postnotes**, **Asset Invoice** and **Post
-Show Invoice**.
+admins). This page changes the layout of the exported PDFs **for each PDF
+type**, for all shows: **Advance**, **Schedule**, **Postnotes**, **Asset
+Invoice** and **Post Show Invoice**.
 
-- Each **section** row: drag **⠿** to reorder, the checkbox shows or hides it
-  (sections tagged *required* can't be hidden), a **label** box (blank = the
-  default heading), a **font size** (default or 6–12 pt) and **page-break
-  before**.
-- **▸** opens a section's **fields**: drag to reorder, untick to hide, type to
-  rename.
-- **Save** stores the layout for everyone; **Reset to defaults** puts the
-  current type back (after a confirmation; audit-logged).
-- **Preview show** picks one of the 10 most recent shows; the PDF on the right
-  is the *saved* layout rendered for it and refreshes after each Save. The
-  last type and show you used are remembered on this device.
+- Each **section** row:
+  - Drag **⠿** to change the sequence.
+  - The checkbox shows or hides the section. You cannot hide sections with
+    the tag *required*.
+  - A **label** box (blank = the default heading).
+  - A **font size** (default or 6–12 pt).
+  - **page-break before**.
+- **▸** opens the **fields** of a section. Drag a field to change the sequence,
+  clear it to hide it, or type a new name.
+- **Save** keeps the layout for all users. **Reset to defaults** sets the
+  type that you see back to the default (after a confirmation. The audit log
+  records it).
+- **Preview show** selects one of the 10 most recent shows. The PDF on the
+  right is the *saved* layout for that show. It updates after each Save. This
+  device keeps the last type and show that you used.
 
 ---
 
 ## Database Configuration
 
-321Theater runs on **PostgreSQL only** (since 3.0.0). The connection is configured in the app's `.env` file (`PG_*` keys, 3.4.0+; see [Server Config (.env)](#server-config-env)). An older `db_config.ini` is still read for any key missing from `.env`. There is no SQLite backend and no fallback: if PostgreSQL is unreachable, pages return **503** and background jobs skip their run with a logged reason. Nothing silently reads stale data.
+321Theater uses **PostgreSQL only** (since 3.0.0). The `.env` file of the app holds the connection settings (`PG_*` keys, 3.4.0 and after). Refer to [Server Config (.env)](#server-config-env). If a key is not in `.env`, the app reads it from an earlier `db_config.ini` file. There is no SQLite backend and no fallback. If the app cannot connect to PostgreSQL, pages give a **503** error. Background jobs stop and write the cause to the log. The app does not read earlier data at any time.
 
 ### PostgreSQL (Dual-Schema)
 
-The app uses **two schemas** within one database:
+The app uses **two schemas** in one database:
 
 | Schema | Default Name | Contents | Purpose |
 |--------|-------------|----------|---------|
-| **Shared** | `shared` | `users`, `app_settings`, `password_reset_tokens`, `user_pending_registration`, `site_messages`, `site_message_dismissals`, `site_message_views`, `app_sessions` | User/auth + session data — designed to be shared across multiple apps |
-| **App** | `theater321` | Shows, schedules, contacts, forms, assets, labor, exports, comments, active_sessions, audit_log, and all other theater-specific tables | App-specific data |
+| **Shared** | `shared` | `users`, `app_settings`, `password_reset_tokens`, `user_pending_registration`, `site_messages`, `site_message_dismissals`, `site_message_views`, `app_sessions` | User, sign-in and session data. Other apps can share this data |
+| **App** | `theater321` | Shows, schedules, contacts, forms, assets, labor, exports, comments, active_sessions, audit_log and all other app tables | Data of this app only |
 
-This separation means another app can connect to the same PostgreSQL database and share the user/auth system without touching theater data. With the shared `app_sessions` table, logging in to either app authenticates the user in both — see **[SHARED_SESSIONS.md](SHARED_SESSIONS.md)** for the porting guide for the companion app.
+Thus, a different app can connect to the same PostgreSQL database and share the user and sign-in system. That app does not touch the theater data. Because the `app_sessions` table is shared, a user who logs in to one app is also signed in to the other app. Refer to **[SHARED_SESSIONS.md](SHARED_SESSIONS.md)** for the porting guide for the companion app.
 
-Every table and column, and what each one is for, is documented in **[DB_SCHEMA.md](DB_SCHEMA.md)** (kept in step with `init_db.py`; `python3 tools/check_schema_doc.py` lists anything missing).
+**[DB_SCHEMA.md](DB_SCHEMA.md)** gives each table and column and its function. Developers update this file together with `init_db.py`. `python3 tools/check_schema_doc.py` lists all items that are not in the file.
 
 #### Setup
 
-1. **Create a PostgreSQL database and user** on your server:
+1. **Make a PostgreSQL database and user** on your server:
    ```sql
    CREATE DATABASE "321theater";
    CREATE USER showadvance WITH PASSWORD 'your_secure_password';
@@ -2509,7 +3247,7 @@ Every table and column, and what each one is for, is documented in **[DB_SCHEMA.
    ALTER DATABASE "321theater" OWNER TO showadvance;
    ```
 
-2. **Fill in `.env`** in the app directory (copy from the example):
+2. **Fill in `.env`** in the app directory (copy it from the example):
    ```bash
    cp .env.example .env && chmod 600 .env
    nano .env
@@ -2525,15 +3263,15 @@ Every table and column, and what each one is for, is documented in **[DB_SCHEMA.
    PG_SHARED_SCHEMA=shared
    ```
 
-   This file is **gitignored** — credentials are never committed.
+   Git ignores this file (**gitignored**). Thus, the credentials do not go into the repository.
 
-   Optional: `PG_POOL_MAX_IDLE=4` (the default) is how many idle connections each app worker process keeps open for reuse (3.3.0 connection pool; a 4-worker server holds up to 16). Set `0` to go back to opening a fresh connection per query batch. Keep PostgreSQL's `max_connections` (default 100) above `servers × 4 workers × pool_max_idle` plus whatever the other apps sharing the database use. Restart the app after changing it.
+   Optional: `PG_POOL_MAX_IDLE=4` (the default) sets the number of idle connections that each app worker process keeps open to use again (3.3.0 connection pool). A server with 4 workers keeps a maximum of 16. Set `0` to open a new connection for each query batch, as before. Make sure that the PostgreSQL `max_connections` value (default 100) is more than `servers × 4 workers × pool_max_idle`. Also add the connections that the other apps on the same database use. Restart the app after you change this value.
 
 3. **Initialize the schemas, tables and default data:**
    ```bash
    python3 init_db.py
    ```
-   Creates both schemas and all tables, applies column migrations, and seeds a fresh install (default form, settings, job positions, contacts, and an `admin` / `admin123` account that must change its password at first login). Safe to run any number of times: seeds only go into empty tables, and the admin account is only created when there are no users at all.
+   This command makes the two schemas and all tables, and applies the column migrations. On a new install, it also adds the initial data: the default form, settings, job positions, contacts, and an `admin` / `admin123` account. This account must change its password at the first login. You can do this command again at any time with no risk. The command adds initial data only to empty tables. It adds the admin account only when there are no users.
 
 4. **Restart the app:**
    ```bash
@@ -2544,85 +3282,85 @@ Every table and column, and what each one is for, is documented in **[DB_SCHEMA.
 
 | `.env` key | Legacy `db_config.ini` key | Default | Description |
 |-----|-----|---------|-------------|
-| `PG_HOST` | `host` | `localhost` | PostgreSQL server hostname/IP, or a Unix-socket directory |
-| `PG_PORT` | `port` | `5432` | PostgreSQL server port |
+| `PG_HOST` | `host` | `localhost` | Host name or IP address of the PostgreSQL server, or a Unix-socket directory |
+| `PG_PORT` | `port` | `5432` | Port of the PostgreSQL server |
 | `PG_DBNAME` | `dbname` | `321theater` | Database name |
 | `PG_USER` | `user` | — | Database user |
 | `PG_PASSWORD` | `password` | — | Database password |
-| `PG_APP_SCHEMA` | `app_schema` (or the older `schema`) | `theater321` | Schema for theater-specific tables |
-| `PG_SHARED_SCHEMA` | `shared_schema` | `shared` | Schema for user/auth tables (shared across apps) |
-| `PG_POOL_MAX_IDLE` | `pool_max_idle` | `4` | Idle pooled connections per worker (`0` = no pool) |
+| `PG_APP_SCHEMA` | `app_schema` (or the earlier `schema`) | `theater321` | Schema for the tables of this app |
+| `PG_SHARED_SCHEMA` | `shared_schema` | `shared` | Schema for the user and sign-in tables (shared with other apps) |
+| `PG_POOL_MAX_IDLE` | `pool_max_idle` | `4` | Number of idle connections in the pool for each worker (`0` = no pool) |
 
 #### How it Works at Runtime
 
-Each connection sets `search_path` to `"app_schema", "shared_schema"` at connect time. All SQL uses unqualified table names, and foreign keys (e.g. `shows.created_by → users.id`) resolve across schemas. Schema migrations (`CREATE TABLE IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS`) run automatically on every startup.
+When a connection opens, it sets `search_path` to `"app_schema", "shared_schema"`. All SQL uses table names without a schema name. Foreign keys go across the schemas (for example, `shows.created_by → users.id`). Schema migrations (`CREATE TABLE IF NOT EXISTS` / `ADD COLUMN IF NOT EXISTS`) start automatically each time the app starts.
 
 #### CLI Reference
 
 | Command | Description |
 |---------|-------------|
-| `python3 init_db.py` | Create/upgrade schemas + tables, apply column migrations, seed a fresh install (idempotent) |
-| `python3 init_db.py --migrate` | Schema + column migrations only, no seeding (also runs on app startup) |
-| `python3 init_db.py --reset` | **DROP both schemas and all data** (asks for `YES`), then re-initialize |
+| `python3 init_db.py` | Make or upgrade the schemas and tables, apply the column migrations, and add initial data to a new install. You can do it again with no change (idempotent) |
+| `python3 init_db.py --migrate` | Only the schema and column migrations, with no initial data (the app also does this when it starts) |
+| `python3 init_db.py --reset` | **Delete (DROP) the two schemas and all data** (you must type `YES`), then initialize again |
 
-(`--init-postgres` / `--reset-postgres` are accepted as aliases.)
+(The app also accepts `--init-postgres` / `--reset-postgres` as aliases.)
 
 ### Server Config (.env)
 
-Since 3.4.0 each install has **one config file, `.env`** in the app directory (override the path with `THEATER_ENV_FILE`, set in the process environment). It holds everything that belongs to the *machine* rather than the shared database. Most keys are documented in `.env.example`. systemd loads it (`EnvironmentFile=`), and `init_db.py` / `install.sh` / `python3 app.py` read the file directly, so all of them see the same values. A value set in the process environment wins over the file. **Restart the service after editing it** (systemd hands the values to the service when it starts).
+Since 3.4.0, each install has **one config file, `.env`**, in the app directory. To use a different path, set `THEATER_ENV_FILE` in the process environment. The file holds all settings that are for the *machine*, not for the shared database. `.env.example` gives most of the keys. systemd loads the file (`EnvironmentFile=`). `init_db.py`, `install.sh` and `python3 app.py` read the file directly. Thus, all of them use the same values. A value in the process environment has priority before the value in the file. **Restart the service after you edit the file.** systemd gives the values to the service only when the service starts.
 
-Format: `KEY=value`, one per line, `#` comment lines. There are no inline comments and no `$VAR` expansion, so a password containing `#` or `$` works as-is. Wrap a value in single quotes if it contains a backslash or quotes (the export below does this for you).
+Format: `KEY=value`, one key on each line. Lines that start with `#` are comments. You cannot put a comment at the end of a line, and `$VAR` does not expand. Thus, you can use a password with `#` or `$` in it with no change. If a value has a backslash or quotes in it, put the value in single quotes. (The export command below does this for you.)
 
-Settings that every server shares (anything in Settings, including the AI model, the module switches and the e-mail setup) live in the database instead. A server-specific choice belongs in `.env`.
+Settings that are the same on all servers are in the database. These are all items on the Settings page, for example the AI model, the module switches and the e-mail setup. Put a setting for one server only in `.env`.
 
 #### Key reference
 
-**Per server** = may (or must) differ between servers that share one database; **same on all** = keep identical on every app server. See [Load-Balancer / VRRP Setup Notes](#load-balancer--vrrp-setup-notes).
+**Per server** = can (or must) be different on the servers that share one database. **Same on all** = keep the same value on all app servers. Refer to [Load-Balancer / VRRP Setup Notes](#load-balancer--vrrp-setup-notes).
 
 | Key | Default | Scope | What it does |
 |---|---|---|---|
-| `SECRET_KEY` | — (`install.sh` generates one) | Same on all | Flask signing key. Unset = each worker makes a new random key on every start (logged as a warning) |
-| `PG_HOST`, `PG_PORT`, `PG_DBNAME`, `PG_USER`, `PG_PASSWORD`, `PG_APP_SCHEMA`, `PG_SHARED_SCHEMA` | see [Configuration Reference](#configuration-reference) | Same on all | The PostgreSQL connection (required) |
-| `PG_POOL_MAX_IDLE` | `4` | Usually same | Idle pooled connections per worker (`0` = no pool) |
-| `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET` | unset | Same on all (a test server: its own bucket) | S3 / SeaweedFS storage, used when Settings → **Database** → File Storage is on **Server config (.env)** (the default). `S3_ENDPOINT` may list several gateways, comma-separated, tried in order |
-| `TEST_MODE` | off | Test server only | `1` = this is a test instance, see [Test Server (TEST_MODE)](#test-server-test_mode) |
-| `TEST_MODE_EMAIL_ALLOWLIST` | unset | Test server only | Extra addresses (exact, comma-separated) that a test server may e-mail |
-| `SESSION_COOKIE_SECURE` | off | Per server | `1` = mark the session cookie Secure (set when users reach the app over HTTPS) |
-| `GATEWAY_SHARED_SECRET` | unset (endpoints answer 404) | Same on all | Secret for the gateway's `/internal/gateway/otp/*` calls; must equal the VPS's `GATE_SHARED_SECRET` |
-| `GATEWAY_PEER_IPS` | unset | Same on all | Only these socket peer IPs (comma-separated) may call those endpoints |
-| `TRUSTED_PROXY_IPS` | unset | Same on all | `X-Forwarded-For` / `-Proto` are honoured only from these proxy IPs |
-| `GATEWAY_COOKIE_NAME` | `__Host-321gate` | Same on all | Name of the gateway's sign-in cookie, which the app expires on logout. Must equal the gateway's `GATE_COOKIE_NAME`; change it only if you changed that |
-| `SESSION_COOKIE_DOMAIN` | unset (host-only cookie) | Same on all | Share one session cookie across servers under one parent domain (see the "Moving between servers" section of `.env.example` before choosing the domain) |
-| `CLUSTER_SELF_URL` | unset | **Different on each server** | This server's own LAN address (`http(s)://host[:port]`, no path) for **Switch server** in the sidebar footer (see `.env.example`) |
-| `ALLOWED_HOSTS` | unset | Per server | Host names (comma-separated) that e-mailed links may use when no public base URL is set, see [Email Settings](#email-settings) |
-| `OLLAMA_URL` | unset (Settings → **AI**'s URL, default `http://127.0.0.1:11434`) | Per server | This server's own Ollama; localhost / `127.0.0.1` / `[::1]` only |
-| `OLLAMA_MODEL` | unset (Settings → **AI**'s *Local model*) | Per server | The model this server's own Ollama runs its AI jobs on (3.60.0; the AI node has its own model, below). An invalid name is ignored (`CONFIG_INVALID key=OLLAMA_MODEL`) |
-| `AI_NODE_URL`, `AI_NODE_SECRET`, `AI_NODE_CERT_SHA256` | unset (Settings → **AI** → AI node, shared) | Per server, optional | Since 3.61.1 the AI node is set up once in Settings → AI; these keys only **override** it for this server (3.61.0 servers that already have them keep working). **Set all three or none.** If only some are set, or a value is invalid, this server uses **no** AI node (not even the shared one) and only its own Ollama, if it has one; logged `CONFIG_INVALID key=AI_NODE source=env`, and `app_config.py` warns. `AI_NODE_URL` must be `https://`; the secret must equal the node's `NODE_SECRET`. A `TEST_MODE` server uses a node only through these keys. See `ai_node/README.md` |
-| `AI_NODE_URL=off` | — | Per server | Keep this server off the AI node entirely, whatever Settings → AI says (e.g. a box that should use only its own Ollama). `app_config.py` prints a NOTE |
-| `AI_NODE_URL=shared` | — | Per server | (3.61.2) Use the node from Settings → AI on this server — needed on a `TEST_MODE` server, which otherwise ignores the shared node. No secret in `.env`. `app_config.py` prints a NOTE |
-| `AI_NODE_MODEL` | unset (Settings → **AI** → AI node's *Node model*, else the local model) | Per server | The model this server asks the AI node for (3.61.1). Must be in the node's `NODE_MODELS`. An invalid name is ignored (`CONFIG_INVALID key=AI_NODE_MODEL`) |
-| `DISABLE_DB_SESSIONS` | off | Same on all | `1` = go back to signed-cookie sessions instead of the PostgreSQL `app_sessions` table. Then `SECRET_KEY` must match on every server, and **Switch server** is hidden. Leave it off |
-| `THEATER_DB_CONFIG` | `db_config.ini` in the app directory | Per server | Path of the legacy `db_config.ini` fallback (deprecated; see below) |
-| `THEATER_ENV_FILE` | `.env` in the app directory | Per server | Path of the `.env` file itself. Process environment only (it can't be set inside the file it points to) |
+| `SECRET_KEY` | — (`install.sh` makes one) | Same on all | Flask signing key. If it is not set, each worker makes a new random key each time it starts (and writes a warning in the log) |
+| `PG_HOST`, `PG_PORT`, `PG_DBNAME`, `PG_USER`, `PG_PASSWORD`, `PG_APP_SCHEMA`, `PG_SHARED_SCHEMA` | refer to [Configuration Reference](#configuration-reference) | Same on all | The PostgreSQL connection (necessary) |
+| `PG_POOL_MAX_IDLE` | `4` | Usually same | Number of idle connections in the pool for each worker (`0` = no pool) |
+| `S3_ENDPOINT`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `S3_BUCKET` | unset | Same on all (a test server: its own bucket) | S3 / SeaweedFS storage. The app uses these keys when Settings → **Database** → File Storage is set to **Server config (.env)** (the default). `S3_ENDPOINT` can give a list of gateways, with commas between them. The app tries them in sequence |
+| `TEST_MODE` | off | Test server only | `1` = this server is a test instance. Refer to [Test Server (TEST_MODE)](#test-server-test_mode) |
+| `TEST_MODE_EMAIL_ALLOWLIST` | unset | Test server only | More e-mail addresses (accurate addresses, with commas between them) that a test server can send e-mail to |
+| `SESSION_COOKIE_SECURE` | off | Per server | `1` = set the Secure flag on the session cookie. Set it when users open the app over HTTPS |
+| `GATEWAY_SHARED_SECRET` | unset (endpoints give 404) | Same on all | Secret for the `/internal/gateway/otp/*` calls from the gateway. It must be the same as `GATE_SHARED_SECRET` on the VPS |
+| `GATEWAY_PEER_IPS` | unset | Same on all | Only these socket peer IP addresses (with commas between them) can call those endpoints |
+| `TRUSTED_PROXY_IPS` | unset | Same on all | The app reads `X-Forwarded-For` / `-Proto` only from these proxy IP addresses |
+| `GATEWAY_COOKIE_NAME` | `__Host-321gate` | Same on all | Name of the sign-in cookie of the gateway. The app makes this cookie expire when the user logs out. It must be the same as `GATE_COOKIE_NAME` on the gateway. Change it only if you changed that value |
+| `SESSION_COOKIE_DOMAIN` | unset (host-only cookie) | Same on all | Share one session cookie with all servers under one parent domain. Before you select the domain, read the "Moving between servers" section of `.env.example` |
+| `CLUSTER_SELF_URL` | unset | **Different on each server** | The LAN address of this server (`http(s)://host[:port]`, no path) for **Switch server** in the sidebar footer. Refer to `.env.example` |
+| `ALLOWED_HOSTS` | unset | Per server | Host names (with commas between them) that links in e-mails can use when there is no public base URL. Refer to [Email Settings](#email-settings) |
+| `OLLAMA_URL` | unset (the URL in Settings → **AI**, default `http://127.0.0.1:11434`) | Per server | The Ollama on this server. Only localhost / `127.0.0.1` / `[::1]` |
+| `OLLAMA_MODEL` | unset (Settings → **AI** → *Local model*) | Per server | The model that the Ollama on this server uses for AI jobs (3.60.0). The AI node has a different model setting (below). The app ignores a name that is not correct (`CONFIG_INVALID key=OLLAMA_MODEL`) |
+| `AI_NODE_URL`, `AI_NODE_SECRET`, `AI_NODE_CERT_SHA256` | unset (Settings → **AI** → AI node, shared) | Per server, optional | Since 3.61.1, you set up the AI node one time in Settings → AI. These keys only **override** that setup for this server. (3.61.0 servers that have these keys continue to operate.) **Set all three keys or none.** If only some keys are set, or a value is not correct, this server uses **no** AI node, also not the shared node. It then uses only its own Ollama, if it has one. The log shows `CONFIG_INVALID key=AI_NODE source=env`, and `app_config.py` shows a warning. `AI_NODE_URL` must start with `https://`. The secret must be the same as `NODE_SECRET` on the node. A `TEST_MODE` server uses a node only through these keys. Refer to `ai_node/README.md` |
+| `AI_NODE_URL=off` | — | Per server | This server does not use the AI node at any time, whatever Settings → AI tells. For example, use it on a server that must use only its own Ollama. `app_config.py` shows a NOTE |
+| `AI_NODE_URL=shared` | — | Per server | (3.61.2) This server uses the node from Settings → AI. A `TEST_MODE` server must have this key, because it ignores the shared node if not. No secret in `.env`. `app_config.py` shows a NOTE |
+| `AI_NODE_MODEL` | unset (Settings → **AI** → AI node → *Node model*, if not set the local model) | Per server | The model that this server uses on the AI node (3.61.1). It must be in `NODE_MODELS` on the node. The app ignores a name that is not correct (`CONFIG_INVALID key=AI_NODE_MODEL`) |
+| `DISABLE_DB_SESSIONS` | off | Same on all | `1` = use signed-cookie sessions, not the PostgreSQL `app_sessions` table, as before. Then `SECRET_KEY` must be the same on all servers, and the app hides **Switch server**. Keep it off |
+| `THEATER_DB_CONFIG` | `db_config.ini` in the app directory | Per server | Path of the legacy `db_config.ini` fallback file (deprecated, refer to below) |
+| `THEATER_ENV_FILE` | `.env` in the app directory | Per server | Path of the `.env` file. Set it only in the process environment. (You cannot set it in the file that it points to.) |
 
-`FLASK_DEBUG=1` is not a `.env` setting: it is read from the shell's environment only by the development server (`python3 app.py`), never by the service.
+`FLASK_DEBUG=1` is not a `.env` setting. Only the development server (`python3 app.py`) reads it, and only from the environment of the shell. The service does not read it.
 
 S3 legacy keys: `db_config.ini [seaweedfs]` `endpoint`, `access_key`, `secret_key`, `bucket`.
 
 #### `app_config.py` commands
 
-Run from the app directory as the service user or with sudo (they refuse, with exit code 1, a `.env` they can't read). `THEATER_ENV_FILE` points them at another file.
+Do these commands from the app directory as the service user or with sudo. If a command cannot read `.env`, it stops with exit code 1. To use a different file, set `THEATER_ENV_FILE`.
 
 | Command | What it does |
 |---|---|
-| `venv/bin/python app_config.py` | Report: where each `PG_*` / `S3_*` value comes from (environment, `.env`, `db_config.ini` or default), whether `TEST_MODE` is on, and the other keys that are set (`SECRET_KEY` always, `TEST_MODE_EMAIL_ALLOWLIST`, gateway / proxy, `SESSION_COOKIE_*`, `CLUSTER_SELF_URL`, `OLLAMA_*`, `AI_NODE_*`) with secrets masked. Warns when only some of the three `AI_NODE_*` keys are set (notes `AI_NODE_URL=off`), when a `PG_*` / `S3_*` value comes from the shell instead of `.env`, or when `.env` and `db_config.ini` disagree, and ends with whether `db_config.ini` is still needed. Writes nothing |
-| `venv/bin/python app_config.py --export` | Prints the `PG_*` / `S3_*` lines that are still only in `db_config.ini`, ready to append to `.env`. Writes nothing |
-| `venv/bin/python app_config.py --add-missing --dry-run` | Shows which settings `--add-missing` would append. Writes nothing |
-| `venv/bin/python app_config.py --add-missing` | Appends every key documented in `.env.example` that `.env` doesn't mention yet (set or commented out), with its explanation, all **commented out**, under a `# ── Added by app_config.py --add-missing on <date> …` line. Backs the file up first to `.env.bak-<YYYYmmdd-HHMMSS>` (chmod 600), then only appends: owner, permissions and existing lines stay as they were. A key you commented out is never re-added; a second run adds nothing. Stops if `.env` doesn't exist yet (copy `.env.example` first). `sudo bash install.sh` runs it for you |
+| `venv/bin/python app_config.py` | Report. It shows the source of each `PG_*` / `S3_*` value (environment, `.env`, `db_config.ini` or default) and if `TEST_MODE` is on. It also shows the other keys that are set, with the secrets hidden: `SECRET_KEY` (always), `TEST_MODE_EMAIL_ALLOWLIST`, the gateway / proxy keys, `SESSION_COOKIE_*`, `CLUSTER_SELF_URL`, `OLLAMA_*` and `AI_NODE_*`. It shows a warning if only some of the three `AI_NODE_*` keys are set (it gives a note for `AI_NODE_URL=off`). It also shows a warning if a `PG_*` / `S3_*` value comes from the shell and not from `.env`. It also shows a warning if `.env` and `db_config.ini` have different values. The last line tells if the app continues to use `db_config.ini`. It does not write to a file |
+| `venv/bin/python app_config.py --export` | Shows the `PG_*` / `S3_*` lines that are only in `db_config.ini`, prepared for you to add to the end of `.env`. It does not write to a file |
+| `venv/bin/python app_config.py --add-missing --dry-run` | Shows the settings that `--add-missing` will add. It does not write to a file |
+| `venv/bin/python app_config.py --add-missing` | Adds to the end of `.env` each key that is in `.env.example` but not in `.env` (set or commented out). Each key has its explanation and is **commented out**. The keys go below a line `# ── Added by app_config.py --add-missing on <date> …`. First, the command makes a backup copy, `.env.bak-<YYYYmmdd-HHMMSS>` (chmod 600). Then it only adds lines. The owner, the permissions and the lines in the file do not change. The command does not add again a key that you commented out. If you do the command a second time, it adds nothing. If there is no `.env` file, the command stops (copy `.env.example` first). `sudo bash install.sh` does this command for you |
 
 #### Porting from db_config.ini
 
-Nothing has to change on upgrade: any key missing from `.env` is still read from `db_config.ini` (or `THEATER_DB_CONFIG`), key by key. The keys it still supplies are logged once per worker (`CONFIG_LEGACY`) and listed under Settings → **Database**. When convenient:
+You do not have to change anything when you upgrade. If a key is not in `.env`, the app continues to read it from `db_config.ini` (or `THEATER_DB_CONFIG`), one key at a time. Each worker writes the keys that come from this file to the log one time (`CONFIG_LEGACY`). Settings → **Database** also lists them. When you have time, do these steps:
 
 ```bash
 cd /opt/321theater                      # the app directory
@@ -2637,90 +3375,90 @@ rm db_config.ini                        # only after that verdict
 
 ### Writing SQL (PostgreSQL-native)
 
-`db_adapter` passes SQL to psycopg2 **verbatim**, so write native PostgreSQL:
+`db_adapter` gives the SQL to psycopg2 **with no change** (verbatim). Thus, write native PostgreSQL:
 
-- Placeholders are `%s`. A literal `%` in a statement that also has params must be `%%` (better: bind the pattern, e.g. `LIKE %s` with `'prefix_%'`).
+- Placeholders are `%s`. If a statement has params, a literal `%` in it must be `%%`. It is better to bind the pattern, for example `LIKE %s` with `'prefix_%'`.
 - Upserts: `INSERT … ON CONFLICT (key cols) DO UPDATE SET col = EXCLUDED.col` / `ON CONFLICT DO NOTHING`.
-- New ids: `INSERT … RETURNING id`, then `cur.fetchone()['id']`. There is no `lastrowid`. Never re-find a new row with `ORDER BY id DESC LIMIT 1` (races across workers).
-- Types: never `REAL` (32-bit in PostgreSQL). Use `DOUBLE PRECISION` for money/rates/hours, `INTEGER` 0/1 for flags.
-- Clocks: `CURRENT_TIMESTAMP`/`NOW()` are the PG server's local time. Compare a column on the same clock that wrote it. Timestamps used as round-trip cursors must be sent as `isoformat()` (JSON drops microseconds).
-- Startup migrations must be lock-free when there's nothing to do (see CLAUDE.md → Schema): only recognised idempotent DDL forms, and one-time backfills gated on "table just created".
-- Time math: `NOW() - INTERVAL '5 minutes'`. String literals use single quotes (`"x"` is an identifier). Use `ILIKE` for case-insensitive matching.
-- `DATE`/`TIMESTAMP` columns come back as `date`/`datetime` objects. Coerce with `_as_date()` / `_as_dt()` before date math, and `json.dumps(…, default=str)` row snapshots.
-- A `psycopg2` UniqueViolation is re-raised as `db_adapter.DBIntegrityError`. Any error rolls the transaction back before re-raising.
+- New ids: `INSERT … RETURNING id`, then `cur.fetchone()['id']`. There is no `lastrowid`. Do not use `ORDER BY id DESC LIMIT 1` to find a new row again. With many workers, it can find the row of a different request.
+- Types: do not use `REAL` (it is 32-bit in PostgreSQL). Use `DOUBLE PRECISION` for money, rates and hours, and `INTEGER` 0/1 for flags.
+- Clocks: `CURRENT_TIMESTAMP`/`NOW()` give the local time of the PG server. Compare a column on the same clock that wrote it. If you use a timestamp as a cursor that goes to the browser and back, send it as `isoformat()`. (JSON removes the microseconds.)
+- Startup migrations must not lock a table when there is nothing to do (refer to CLAUDE.md → Schema). Use only the known idempotent DDL forms. Do a one-time backfill only when the table is new (the migration made the table at that time).
+- Time math: `NOW() - INTERVAL '5 minutes'`. Put string literals in single quotes (`"x"` is an identifier). Use `ILIKE` to compare text and ignore upper and lower case.
+- `DATE`/`TIMESTAMP` columns give `date`/`datetime` objects. Change them with `_as_date()` / `_as_dt()` before date math. Use `json.dumps(…, default=str)` for row snapshots.
+- The adapter raises a `psycopg2` UniqueViolation again as `db_adapter.DBIntegrityError`. For each error, the adapter rolls the transaction back before it raises the error again.
 
 ---
 
 ## Multi-Server Deployment
 
-321Theater can run on multiple servers behind a load balancer or VRRP/keepalived virtual IP. Both instances connect to the same shared PostgreSQL database, which already handles all persistent state. Sessions are stored in PostgreSQL (`app_sessions`, no sticky sessions required) and every stored file is a database row (bytes in PostgreSQL, S3/SeaweedFS, or both; see [Where stored data lives](#where-stored-data-lives)), so most of the app needs zero changes to run clustered.
+321Theater can operate on more than one server behind a load balancer or a VRRP/keepalived virtual IP. All instances connect to the same shared PostgreSQL database, which keeps all persistent data. PostgreSQL keeps the sessions (`app_sessions`), thus sticky sessions are not necessary. Each stored file is a database row, with the bytes in PostgreSQL, S3/SeaweedFS, or the two. Refer to [Where stored data lives](#where-stored-data-lives). Thus, most of the app operates in a cluster with no change.
 
-The one thing that **does** need coordination is **scheduled tasks** — without it, both servers would run the hourly job at the same time and recipients would get duplicate emails. 321Theater solves this with **cluster heartbeat + leader election** stored in PostgreSQL.
+Only the **scheduled tasks** must have coordination. Without coordination, the two servers start the hourly job at the same time. Then recipients get each e-mail two times. 321Theater prevents this with a **cluster heartbeat and leader election** in PostgreSQL.
 
 ### Cluster Heartbeat & Leader Election
 
 **How it works:**
 
-1. Each running app instance (each Gunicorn worker process counts as one instance) generates a UUID at startup and writes a row to the `cluster_instances` table every ~10 seconds with `last_seen=NOW()`.
-2. Any code that needs to know "am I the leader?" runs a query: `SELECT … FROM cluster_instances WHERE last_seen > NOW() - INTERVAL '30 seconds' ORDER BY ip, instance_id` and the row at the top of the result is the leader.
-3. Lowest IPv4 address wins. Ties (e.g. multiple Gunicorn workers on the same server) are broken by the lowest `instance_id` UUID.
-4. If the leader crashes, its `last_seen` stops updating. Within 30 seconds the row is filtered out by the `WHERE` clause and the next-lowest IP becomes leader on the very next read — **no failover script, no coordination message**, just the natural result of every instance reading the same table.
-5. On a graceful shutdown (SIGTERM), the instance `DELETE`s its own row via `atexit`, so failover is instant rather than waiting 30 seconds.
+1. Each app instance makes a UUID when it starts. (Each Gunicorn worker process is one instance.) About each 10 seconds, the instance writes a row to the `cluster_instances` table with `last_seen=NOW()`.
+2. Code that must know "am I the leader?" does this query: `SELECT … FROM cluster_instances WHERE last_seen > NOW() - INTERVAL '30 seconds' ORDER BY ip, instance_id`. The first row of the result is the leader.
+3. The lowest IPv4 address is the leader. If two rows have the same address (for example, many Gunicorn workers on one server), the lowest `instance_id` UUID is the leader.
+4. If the leader stops suddenly, its `last_seen` value does not change. In 30 seconds, the `WHERE` clause removes the row, and the next-lowest IP becomes the leader on the next read. There is **no failover script and no coordination message**. All instances read the same table, and this gives the result.
+5. On a correct shutdown (SIGTERM), the instance deletes (`DELETE`) its row through `atexit`. Thus, the failover occurs immediately. It does not wait 30 seconds.
 
-**View / configure cluster status:** `Settings → Server → Cluster` (admin only). Shows every detected instance, its uptime, and which one is currently in charge. From here you can:
-- Toggle the heartbeat on or off (off = single-server mode, this instance is sole leader)
-- Tune the heartbeat interval and peer-timeout window
-- Force this instance to be `always` or `never` leader (operational escape hatch — leave on `auto` in normal operation)
+**See or set the cluster status:** `Settings → Server → Cluster` (admin only). This page shows each instance that the app found, its uptime, and the instance that is the leader at this time. On this page, you can:
+- Turn the heartbeat on or off (off = single-server mode, this instance is the only leader).
+- Change the heartbeat interval and the peer timeout.
+- Make this instance the leader `always` or `never`. Use this only for an emergency. For usual operation, keep `auto`.
 
-**What runs only on the leader** (each job — or the module function it calls — returns at once unless `am_i_leader()`; all are scheduled in `start_scheduler()`):
-- `run_scheduled_pdf_emails` (`pdf_email_check`, top of every hour) — emails the advance / production schedule PDFs.
-- `run_field_change_alerts` (`field_change_alerts`, every 10 min) — sends the debounced advance field-change alerts.
-- `run_no_labor_alerts` (`no_labor_alert_check`, hourly at :30) — "no labor requested yet" alerts.
-- `run_inbox_emails` (`inbox_emails`, every 5 min) — inbox e-mails: unread messages, due reminders, unread @mentions and Projects task digests.
-- `prism_module.run_prism_auto_sync` (`prism_auto_sync`, hourly at :20) — Prism auto-sync (and auto-import when that's on).
-- `_run_spot_capture_job` → `spot_module.run_spot_capture` (`spot_capture`, every 5 min) — Spot sound-level pulls.
-- `_run_pm_hourly` (`pm_hourly`, hourly) — the Projects module's due / overdue task alerts and retries of stuck file text extraction.
-- `ai_module.weekly_email_tick` (`ai_weekly_email`, every 15 min) — the weekly AI post-show summary e-mail.
-- `run_hourly_maintenance` (`hourly_maintenance`, hourly) — database housekeeping: expired sessions and hand-off tokens, old device records, performance-stat retention, e-mail body purge, AI transcript trim. (The one exception: on a `TEST_MODE` server, which is never leader, one worker per host runs it for its own database.)
+**Jobs that operate only on the leader.** If `am_i_leader()` is not true, each job (or the module function that it calls) stops immediately. `start_scheduler()` schedules all of these jobs:
+- `run_scheduled_pdf_emails` (`pdf_email_check`, at the start of each hour). Sends the Advance Sheet / production schedule PDFs by e-mail.
+- `run_field_change_alerts` (`field_change_alerts`, each 10 min). Sends the Advance Sheet field-change alerts after the debounce time.
+- `run_no_labor_alerts` (`no_labor_alert_check`, each hour at :30). Sends the "no labor" alerts (no labor request for a show at this time).
+- `run_inbox_emails` (`inbox_emails`, each 5 min). Inbox e-mails: unread messages, due reminders, unread @mentions and Projects task digests.
+- `prism_module.run_prism_auto_sync` (`prism_auto_sync`, each hour at :20). Prism auto-sync (and auto-import when that setting is on).
+- `_run_spot_capture_job` → `spot_module.run_spot_capture` (`spot_capture`, each 5 min). Gets the Spot sound levels.
+- `_run_pm_hourly` (`pm_hourly`, each hour). The due / overdue task alerts of the Projects module, and a new try for file text extraction that did not complete.
+- `ai_module.weekly_email_tick` (`ai_weekly_email`, each 15 min). The weekly AI post-show summary e-mail.
+- `run_hourly_maintenance` (`hourly_maintenance`, each hour). Database housekeeping. It removes expired sessions, expired hand-off tokens and earlier device records. It also applies the retention time of the performance statistics, purges e-mail bodies and trims AI transcripts. (One exception: a `TEST_MODE` server is not the leader at any time. On a test server, one worker on each host does this job for the database of that server.)
 
-These jobs skip their run with an ERROR log when PostgreSQL is unreachable. Because `am_i_leader()` is true in every worker when the heartbeat is off or leadership is forced, the inbox e-mails, Projects alerts, the weekly AI e-mail and Spot capture claim their work atomically, so a duplicate run can't send twice; the scheduled PDF e-mails, no-labor alerts and field-change alerts rely on leader election (their dedup row is written after sending), so keep the heartbeat on when several servers share a database.
+If the app cannot connect to PostgreSQL, these jobs stop and write an ERROR to the log. When the heartbeat is off or an admin sets the leader by hand, `am_i_leader()` is true in all workers. Thus, some jobs claim their work atomically, and a second job cannot send an e-mail two times. These jobs are the inbox e-mails, the Projects alerts, the weekly AI e-mail and the Spot capture. The scheduled PDF e-mails, the no-labor alerts and the field-change alerts use only the leader election (they write their dedup row after they send). Thus, keep the heartbeat on when more than one server uses one database.
 
-**What runs on every instance:**
-- `run_hourly_backup` and `run_daily_backup` — each server keeps its own `/backups/` directory so a failing primary doesn't take its backup history with it (a host lock keeps the workers of one server from each taking a copy). The duplication is intentional.
-- `reload_syslog_handler` (`syslog_settings_refresh`, every minute) — each worker re-reads the syslog settings, since the handler is per process.
-- `ai_module.probe_refresh` (every 60 s) and `ai_module.worker_tick` (every 10 s) — each worker checks its own machine's Ollama / AI node and claims AI jobs only when that check passes (claims are `FOR UPDATE SKIP LOCKED` plus a shared slot limit, so no leader is needed).
+**Jobs that operate on all instances:**
+- `run_hourly_backup` and `run_daily_backup`. Each server keeps a `/backups/` directory on its disk. Thus, if the primary server breaks, the other servers keep their backup history. (A host lock makes sure that only one worker on a server makes a copy.) The two copies are intentional.
+- `reload_syslog_handler` (`syslog_settings_refresh`, each minute). Each worker reads the syslog settings again, because each process has a different handler.
+- `ai_module.probe_refresh` (each 60 s) and `ai_module.worker_tick` (each 10 s). Each worker does a check of the Ollama / AI node for its machine. It claims AI jobs only when this check is successful. (The claims use `FOR UPDATE SKIP LOCKED` and a shared slot limit, thus a leader is not necessary.)
 
-**Single-server installs are unaffected.** If only one instance is alive, that instance is its own leader by definition and scheduled tasks fire as before. If the heartbeat is disabled entirely (`cluster_heartbeat_enabled = 0`), `am_i_leader()` returns `True` unconditionally — same behaviour as before this feature existed.
+**Installs with one server do not change.** If only one instance operates, that instance is the leader, and scheduled tasks start as before. If the heartbeat is fully disabled (`cluster_heartbeat_enabled = 0`), `am_i_leader()` always gives `True`. This is the same behavior as before this function.
 
-**Defence-in-depth:** Even if leader election fails (e.g. a network partition causes split-brain), the existing `email_send_log` per-show/per-day deduplication in `run_scheduled_pdf_emails` provides a second line of defence against duplicate sends.
+**Defense in depth:** The leader election can possibly not operate correctly, for example when a network partition causes split-brain. In this condition, `run_scheduled_pdf_emails` continues to use the `email_send_log` deduplication for each show and day. This is a second protection against duplicate e-mails.
 
 ### Cross-Server Sign-In (Switch server)
 
-Every server on the same database shares the same sessions (`app_sessions`); only the browser's cookie is per host name. So someone who opens a second server by its own address is normally asked to sign in again. Two `.env` settings (3.56.0) carry the session over; use either or both. Restart the server after setting them.
+All servers on the same database share the same sessions (`app_sessions`). But the browser keeps a different cookie for each host name. Thus, a person who opens a second server by its address usually must sign in again. Two `.env` settings (3.56.0) move the session to the other server. You can use one of them or the two. Restart the server after you set them.
 
-**`SESSION_COOKIE_DOMAIN` — one cookie for every server under one parent domain.** If users reach the servers as, say, `a.theater.example` and `b.theater.example`, set `SESSION_COOKIE_DOMAIN=theater.example` on each server and the browser sends one session cookie to all of them.
+**`SESSION_COOKIE_DOMAIN` — one cookie for all servers under one parent domain.** For example, users open the servers as `a.theater.example` and `b.theater.example`. Set `SESSION_COOKIE_DOMAIN=theater.example` on each server. Then the browser sends one session cookie to all of them.
 
-- It is used only when the request's host is that domain or a name under it. A request by IP address, by a bare name or by another domain keeps a host-only cookie (a `CONFIG` line is logged once per host), and a request through the VPS gateway always gets a host-only cookie.
-- A value that isn't a domain name (an IP, no dot, a port or a scheme) is ignored and logged (`CONFIG SESSION_COOKIE_DOMAIN ignored`).
-- Choose the domain with care: **every** host under it receives the live session cookie. It must not be a parent of the gateway's public name, or of any host run by another app or vendor.
-- Reach every host under it with **one** scheme: a cookie issued over HTTPS is Secure, and plain-HTTP hosts under the same domain then can't keep a session.
-- Signing out clears the domain cookie and any older host-only cookie for that host.
+- The app uses this setting only when the host of the request is that domain or a name under it. A request by IP address, by a short name or by a different domain keeps a host-only cookie. (The log shows a `CONFIG` line one time for each host.) A request through the VPS gateway always gets a host-only cookie.
+- If the value is not a domain name (an IP address, a name with no dot, a port or a scheme), the app ignores it and writes it to the log (`CONFIG SESSION_COOKIE_DOMAIN ignored`).
+- Select the domain carefully: **all** hosts under it get the live session cookie. It must not be a parent of the public name of the gateway, or of a host of a different app or vendor.
+- Use **one** scheme for all hosts under the domain. A cookie from HTTPS is Secure. Thus, plain-HTTP hosts under the same domain cannot keep a session.
+- When a user signs out, the app clears the domain cookie and all earlier host-only cookies for that host.
 
-**`CLUSTER_SELF_URL` — the "Switch server" menu.** Set it on each server to **that server's own** address as users on the LAN reach it: `http(s)://host[:port]`, no path (e.g. `http://10.201.2.102:5400`). An invalid value is ignored and logged (`CONFIG CLUSTER_SELF_URL ignored`). The cluster heartbeat publishes it, and every live server that sets it is listed on the others under **Switch server ▸** in the sidebar footer (desktop and the phone drawer). A server without it isn't listed and can't receive a switch.
+**`CLUSTER_SELF_URL` — the "Switch server" menu.** On each server, set it to the address **of that server** that users on the LAN use: `http(s)://host[:port]`, with no path (for example, `http://10.201.2.102:5400`). If the value is not correct, the app ignores it and writes it to the log (`CONFIG CLUSTER_SELF_URL ignored`). The cluster heartbeat publishes the address. Each live server that has this setting shows on the other servers under **Switch server ▸** in the sidebar footer (desktop and the phone drawer). A server without this setting is not on the list and cannot get a switch.
 
-Picking a server opens the same page there, still signed in:
+When you select a server, the same page opens on that server, and you stay signed in:
 
-1. The current server creates a one-time link (valid **2 minutes**, usable once, only on the chosen server and only from the same client IP address). The token travels in the URL fragment, so it never reaches a server log.
-2. The other server asks **"Continue as <name>?"** (and names any other account it would sign out there). The question is skipped when this browser is already signed in there as the same user. **Cancel** spends the link.
-3. Confirming signs the same session in on that server.
+1. The server that you are on makes a one-time link. You can use the link one time, in **2 minutes**. It operates only on the selected server and only from the same client IP address. The token is in the URL fragment. Thus, the token does not go into a server log.
+2. The other server shows **"Continue as <name>?"**. It also gives the name of each different account that it will sign out on that server. If this browser is signed in on that server as the same user, the server does not show this question. After **Cancel**, you cannot use the link.
+3. When you click to continue, the same session signs in on that server.
 
-Limits: LAN only. **Switch server** is off (404 and hidden) for anyone who came in through the VPS gateway and on a `TEST_MODE` server, and hidden when `DISABLE_DB_SESSIONS=1` (signed-cookie sessions have nothing to hand over). It isn't offered during a forced password change. Each hand-off is recorded in the Audit Log (`SESSION_HANDOFF`) and syslog (`SESSION_HANDOFF_START`, `SESSION_HANDOFF`, `SESSION_HANDOFF_FAIL reason=…`, `SESSION_HANDOFF_CANCEL`). Links live in `session_handoffs` (a hash only, never the token); the hourly housekeeping removes them a day after they expire.
+Limits: LAN only. **Switch server** is off (404 and hidden) for a person who came in through the VPS gateway and on a `TEST_MODE` server. It is hidden when `DISABLE_DB_SESSIONS=1` (signed-cookie sessions have no session to move). It is not available while the user must change the password. The Audit Log records each hand-off (`SESSION_HANDOFF`). The syslog also records it (`SESSION_HANDOFF_START`, `SESSION_HANDOFF`, `SESSION_HANDOFF_FAIL reason=…`, `SESSION_HANDOFF_CANCEL`). The links are in `session_handoffs` (only a hash, not the token). The hourly housekeeping removes them one day after they expire.
 
-Don't copy one server's `CLUSTER_SELF_URL` to the others: if every server publishes the same address, each treats it as itself and the menu disappears everywhere.
+Do not copy the `CLUSTER_SELF_URL` of one server to the other servers. If all servers publish the same address, each server thinks that the address is its address. Then the menu goes out of view on all servers.
 
 ### Adding a New Scheduled Task
 
-If you add a new APScheduler job, decide whether it should run **once cluster-wide** (most jobs) or **on every instance** (rare; usually only for instance-local writes like local file backups).
+If you add a new APScheduler job, select if it must operate **one time for the full cluster** (most jobs) or **on each instance** (not frequent; usually only for local writes such as local file backups).
 
 **Step 1 — Register the job** in `start_scheduler()` near the bottom of `app.py`:
 
@@ -2732,9 +3470,9 @@ scheduler.add_job(my_periodic_task, 'interval', hours=1, id='my_periodic_task')
 
 | What the task does | Leader-gate? |
 |---|---|
-| Sends email / SMS / webhook / external API call | **Yes** |
-| Modifies shared DB rows that should change exactly once per tick | **Yes** |
-| Writes only to instance-local state (logs, on-disk backups) | No |
+| Sends e-mail / SMS / a webhook / an external API call | **Yes** |
+| Changes shared DB rows that must change only one time for each tick | **Yes** |
+| Writes only to the local data of the instance (logs, backups on disk) | No |
 
 **Step 3 — If leader-gated, make the first line of the task body:**
 
@@ -2746,76 +3484,115 @@ def my_periodic_task():
     # … real work here …
 ```
 
-That is the only change required. With the default 4 Gunicorn workers per server and 2 servers, the job will fire 8x per tick at the APScheduler level, but only the single global leader executes it; the other 7 return immediately. No locks, no Redis, no Celery.
+That is the only necessary change. With the default 4 Gunicorn workers on each server and 2 servers, APScheduler starts the job 8 times for each tick. But only the one global leader does the work. The other 7 stop immediately. No locks, no Redis, no Celery.
 
-The leader check is cached for 3 seconds per process, so calling it at the start of a job that fires every minute is essentially free.
+Each process keeps the result of the leader check for 3 seconds. Thus, the check at the start of a job that starts each minute uses almost no time.
 
-**Existing examples to copy:**
-- `run_scheduled_pdf_emails` (`app.py`) — leader-gated; sends external email
-- `run_hourly_backup` (`app.py`) — NOT gated; writes to local disk on every server
+**Examples to copy:**
+- `run_scheduled_pdf_emails` (`app.py`). Leader-gated. It sends e-mail to persons out of the app.
+- `run_hourly_backup` (`app.py`). NOT gated. It writes to the local disk on each server.
 
 ### Test Server (TEST_MODE)
 
-Set `TEST_MODE=1` in a test/staging server's `.env` (and restart) so it can run next to production, even on a copy of, or the same, database, without acting for production:
+Set `TEST_MODE=1` in the `.env` of a test or staging server, and restart it. Then the test server can operate next to production and does not act for production. This is also true when it uses a copy of the database or the same database:
 
 | | Production | `TEST_MODE=1` |
 |---|---|---|
-| Cluster membership | Heartbeats into `cluster_instances`, takes part in leader election | No heartbeat row, never leader (ignores `cluster_force_leader`), `/internal/cluster/primary` answers 503 |
-| Leader-only jobs: scheduled PDF emails, field-change alerts, no-labor alerts, Prism auto-sync, inbox e-mails (unread messages, due reminders, @mentions, project task digests), the weekly AI summary e-mail, Projects hourly due / overdue alerts (and retries of stuck file text extraction), Spot sound-level capture | Run on the leader | Never run (and never write their `email_send_log` / dedup rows). Spot skips even an admin's **Pull Due Now** (Settings → Modules → Spot Sound Levels → Open settings →) on a test server; a single performance's **Pull now** still works |
-| Email | Everyone | Only 321Theater **admin**-role accounts (reachable ones) plus `TEST_MODE_EMAIL_ALLOWLIST`; subject prefixed `[TEST INSTANCE]`; others logged as "not sent" in Settings → **Email** → Email Activity |
-| Syslog | As configured | Still forwarded, every line prefixed `[TEST INSTANCE]` |
-| AI jobs (AI Extract, weekly summaries) | Taken by any production server whose own Ollama (or AI node) answers | Kept apart: jobs and AI session slots are stamped `test_mode`, so a test server takes, counts and trims only its own and production never runs them. A test server sees no peers in Settings → **AI** → Servers, so it needs **its own** Ollama (`sudo bash install.sh --with-ollama`) or its own `AI_NODE_*` settings; otherwise its AI jobs end with "No server with the AI model took this job" |
-| AI node (Settings → **AI** → AI node) | Used by every server unless its `.env` overrides it | **Ignored** unless the test server opts in (3.61.1): `AI_NODE_URL=shared` in its `.env` (3.61.2) uses the node from Settings → AI; or its own three `AI_NODE_*` keys. Add its IP to the node's `NODE_ALLOW_IPS` |
+| Cluster membership | Writes heartbeats to `cluster_instances` and is part of the leader election | No heartbeat row. It is not the leader at any time (it ignores `cluster_force_leader`). `/internal/cluster/primary` gives 503 |
+| Leader-only jobs: scheduled PDF e-mails, field-change alerts, no-labor alerts, Prism auto-sync, inbox e-mails (unread messages, due reminders, @mentions, project task digests), the weekly AI summary e-mail, Projects hourly due / overdue alerts (and a new try for file text extraction that did not complete), Spot sound-level capture | Operate on the leader | Do not operate at any time (and do not write their `email_send_log` / dedup rows). On a test server, Spot also ignores **Pull Due Now** from an admin (Settings → Modules → Spot Sound Levels → Open settings →). **Pull now** for one performance continues to operate |
+| Email | All users | Only 321Theater accounts with the **admin** role (that can get e-mail), plus `TEST_MODE_EMAIL_ALLOWLIST`. The subject starts with `[TEST INSTANCE]`. The log records the other e-mails as "not sent" in Settings → **Email** → Email Activity |
+| Syslog | As set | The server continues to send the syslog. Each line starts with `[TEST INSTANCE]` |
+| AI jobs (AI Extract, weekly summaries) | A production server gets them if the Ollama of that server (or the AI node) answers | Isolated: the app puts a `test_mode` stamp on the jobs and AI session slots. A test server gets, counts and trims only its test jobs, and production does not do them. A test server sees no peers in Settings → **AI** → Servers. Thus, it must have **its own** Ollama (`sudo bash install.sh --with-ollama`) or its own `AI_NODE_*` settings. If it does not have one of them, its AI jobs stop with "No server with the AI model took this job" |
+| AI node (Settings → **AI** → AI node) | All servers use it, if their `.env` does not override it | **Ignored**, if the test server does not opt in (3.61.1). To opt in, set `AI_NODE_URL=shared` in its `.env` (3.61.2) to use the node from Settings → AI, or set its own three `AI_NODE_*` keys. Add its IP address to `NODE_ALLOW_IPS` on the node |
 | **Switch server** (cross-server hand-off) | Available when `CLUSTER_SELF_URL` is set | Off (404, hidden) |
-| Local backups, hourly DB housekeeping | Run | Run (the hourly AI housekeeping touches only test jobs and slots) |
-| UI | — | Red **TEST INSTANCE** badge (sidebar, mobile header, sign-in page); tab titles start `[TEST]` |
+| Local backups, hourly DB housekeeping | Operate | Operate (the hourly AI housekeeping changes only test jobs and slots) |
+| UI | — | Red **TEST INSTANCE** badge (sidebar, mobile header, sign-in page). Tab titles start with `[TEST]` |
 
-The flag lives in `.env`, never in `app_settings`, because a database flag would travel with a copied database. Give the test server its own S3 bucket (`S3_BUCKET`): S3 object keys are built from row ids, so a copied database writing into production's bucket could overwrite production's files.
+The flag is in `.env`, not in `app_settings`, because a flag in the database moves with a copy of the database. Give the test server its own S3 bucket (`S3_BUCKET`). The app makes S3 object keys from row ids. Thus, a copy of the database that writes into the production bucket can overwrite the production files.
 
-**On a shared database, Settings are shared.** What you save in Settings lives in the shared database (`app_settings` and other tables), so a test server that uses production's database changes production when you save there. That includes Settings → **AI** (Enable AI, Ollama URL, local model, the AI node panel — which the test server itself ignores, but saving it there changes production's node — max sessions, system prompt, the weekly e-mail day / hour / recipients), Settings → **Modules** switches (Projects included) and the Projects access grants (`pm_access` rows). Only `.env` keys are per server: to try a different model on the test box, set `OLLAMA_MODEL` (and, if needed, `OLLAMA_URL`) in **its** `.env` instead of changing Settings → AI.
+**On a shared database, the settings are shared.** The shared database keeps all that you save on the Settings page (`app_settings` and other tables). Thus, if a test server uses the production database and you save a setting on it, the setting changes on production. This includes:
+- Settings → **AI**: Enable AI, the Ollama URL, the local model and the AI node panel. Also the maximum number of sessions, the system prompt, and the day / hour / recipients of the weekly e-mail. (The test server ignores the AI node panel. But if you save it on the test server, the node of production changes.)
+- The switches in Settings → **Modules** (also Projects).
+- The Projects access grants (`pm_access` rows).
+
+Only the `.env` keys are for one server. To try a different model on the test server, set `OLLAMA_MODEL` (and, if necessary, `OLLAMA_URL`) in **its** `.env`. Do not change Settings → AI.
 
 ### Load-Balancer / VRRP Setup Notes
 
-Sessions are stored in PostgreSQL (`app_sessions`), so any server can serve any request and any standard load balancer works (HAProxy, nginx, a router-held VIP via keepalived/VRRP, etc.); no sticky sessions are needed. The session cookie itself is per host name unless `SESSION_COOKIE_DOMAIN` is set (see `.env.example`). A few practical points:
+PostgreSQL keeps the sessions (`app_sessions`). Thus, each server can answer each request, and all usual load balancers operate (HAProxy, nginx, a VIP on a router through keepalived/VRRP, and others). Sticky sessions are not necessary. The session cookie is for one host name only, if `SESSION_COOKIE_DOMAIN` is not set (refer to `.env.example`). Some practical points:
 
-- **Don't copy one `.env` to every server unchanged.** Most keys must match, but some must not (every key is documented in `.env.example`; see [Server Config (.env)](#server-config-env)):
-  - **Same on every server:** `SECRET_KEY` (sessions are DB-backed, so this only matters with `DISABLE_DB_SESSIONS=1`, but keep them identical anyway), `PG_*` (and normally `PG_POOL_MAX_IDLE`), `S3_*` when S3 uses the server-config source, the gateway settings (`GATEWAY_SHARED_SECRET`, which must equal the VPS's `GATE_SHARED_SECRET`, plus `GATEWAY_PEER_IPS` / `TRUSTED_PROXY_IPS`) and `SESSION_COOKIE_DOMAIN`.
-  - **Different on each server:** `CLUSTER_SELF_URL` — that server's own address. Copied unchanged, every server publishes the same URL, each one treats it as itself, and **Switch server** disappears everywhere.
-  - **Per-server choices:** `OLLAMA_URL` (localhost only), `OLLAMA_MODEL`, the optional `AI_NODE_*` overrides (the trio all three or none, `AI_NODE_URL=off`, `AI_NODE_MODEL`; the node itself is normally set once in Settings → AI), `SESSION_COOKIE_SECURE`, `ALLOWED_HOSTS`.
+- **Do not copy one `.env` to all servers with no change.** Most keys must be the same, but some must be different. (`.env.example` gives each key. Refer to [Server Config (.env)](#server-config-env).)
+  - **Same on all servers:** `SECRET_KEY`, `PG_*` (and usually `PG_POOL_MAX_IDLE`), `S3_*` when S3 uses the server-config source, the gateway settings and `SESSION_COOKIE_DOMAIN`. The sessions are in the DB, thus `SECRET_KEY` is important only with `DISABLE_DB_SESSIONS=1`. But keep it the same on all servers. The gateway settings are `GATEWAY_SHARED_SECRET` (it must be the same as `GATE_SHARED_SECRET` on the VPS), `GATEWAY_PEER_IPS` and `TRUSTED_PROXY_IPS`.
+  - **Different on each server:** `CLUSTER_SELF_URL`, the address of that server. If you copy it with no change, all servers publish the same URL, and each server thinks that it is its own URL. Then **Switch server** goes out of view on all servers.
+  - **Selections for one server:** `OLLAMA_URL` (localhost only), `OLLAMA_MODEL`, the optional `AI_NODE_*` overrides (the three keys together or none, `AI_NODE_URL=off`, `AI_NODE_MODEL`), `SESSION_COOKIE_SECURE`, `ALLOWED_HOSTS`. You usually set the node one time in Settings → AI.
   - **Test server only:** `TEST_MODE`, `TEST_MODE_EMAIL_ALLOWLIST`, and its own `S3_BUCKET`.
-- **Same `PG_*` in `.env`** (or, until ported, the same `db_config.ini`) so every instance points at the shared PostgreSQL. If S3 is still in use with the server-config source, its `S3_*` keys (or `[seaweedfs]` section) must match too, and the endpoint must be reachable from every server. `http://localhost:8333` on server A is *not* server A from server B. Switching the S3 config to the GUI source (Settings → **Database** → File Storage) stores it in PostgreSQL instead.
-- **Backups remain per-instance.** Either accept the redundancy (each server keeps its own copy) or mount `/backups/` on shared NFS / send to S3. The DB Snapshots page on an instance lists only that instance's backups.
-- **Prism SDK on every server.** `prism_bridge/node_modules/` is installed from the vendor tarball and not in git (see `prism_bridge/README.md`). Prism auto-sync runs on whichever instance is leader, so a server without the SDK fails the sync whenever it becomes leader.
-- **Run `sudo bash install.sh` on every server** after a release that needs it (see [Updating](#updating)); each server has its own venv and system packages.
+- **Use the same `PG_*` in `.env`** (or the same `db_config.ini`, until you port it). Then all instances use the shared PostgreSQL. If S3 is in use with the server-config source, its `S3_*` keys (or the `[seaweedfs]` section) must also be the same. All servers must get to the endpoint. `http://localhost:8333` on server A is *not* server A when you use it from server B. If you set the S3 configuration to the GUI source (Settings → **Database** → File Storage), PostgreSQL keeps it.
+- **Each instance keeps its backups.** You can keep this redundancy (each server keeps a copy). Or you can mount `/backups/` on a shared NFS, or send the backups to S3. The DB Snapshots page on an instance lists only the backups of that instance.
+- **Install the Prism SDK on all servers.** You install `prism_bridge/node_modules/` from the vendor tarball. It is not in git (refer to `prism_bridge/README.md`). Prism auto-sync operates on the instance that is the leader. Thus, if a server does not have the SDK, the sync is not successful when that server becomes the leader.
+- **Do `sudo bash install.sh` on all servers** after a release that must have it (refer to [Updating](#updating)). Each server has a different venv and different system packages.
 
 ### AI Node (Dedicated GPU Box)
 
-Since 3.61.0 one GPU box can run the AI model for every app server. It runs `ai_node/`: one standard-library Python program in front of that box's own Ollama, which stays on 127.0.0.1. **The box has no database access**: no PostgreSQL login, no S3 keys and no app code. The app servers still do all the database work (claim jobs from the queue, build the already-scrubbed prompt, store results); the node only gets the model call and keeps nothing. It answers only six routes (version, model list, loaded models, chat, pull, load), and its log never holds prompt or answer text.
+Since 3.61.0, one GPU box can operate the AI model for all app servers. It operates `ai_node/`: one Python program (standard library only) in front of the Ollama on that box. The Ollama stays on 127.0.0.1. **The box has no database access**: no PostgreSQL login, no S3 keys and no app code. The app servers continue to do all the database work. They claim jobs from the queue, make the prompt (with personal data removed first), and keep the results. The node gets only the model call and keeps nothing. It answers only six routes (version, model list, loaded models, chat, pull, load). Its log does not hold the text of a prompt or of an answer at any time.
 
-Security on the LAN: HTTPS with a self-signed certificate that the app servers **pin** by SHA-256 fingerprint (checked before anything is sent), every request signed with a shared secret within a ±60 s clock window and usable once, and an IP allow-list. Since 3.61.1 a connection must present a valid signature within 15 s, and one address may hold at most 8 of the node's 32 connections.
+Security on the LAN:
+- HTTPS with a self-signed certificate. The app servers **pin** it by its SHA-256 fingerprint and do a check of it before they send data.
+- Each request has a signature from a shared secret. It is correct only in a ±60 s clock window, and you can use it one time only.
+- An IP allow-list.
+- Since 3.61.1, a connection must give a correct signature in 15 s. One address can hold a maximum of 8 of the 32 connections of the node.
 
-**Setup (summary; full detail in [`ai_node/README.md`](ai_node/README.md)):**
+**Setup (summary; for all the data, refer to [`ai_node/README.md`](ai_node/README.md)):**
 
-1. On the AI box (Debian / Ubuntu): check out the repo to `/opt/321ai-node-src` (the README has the sparse-checkout commands), then:
+1. On the AI box (Debian / Ubuntu), check out the repository to `/opt/321ai-node-src`. (The README gives the sparse-checkout commands.) Then do this command:
    ```bash
    cd /opt/321ai-node-src && sudo bash ai_node/install.sh --with-ollama
    ```
-   This installs Ollama (pinned to 127.0.0.1), writes `/etc/321ai-node/node.env` with a fresh `NODE_SECRET`, makes the certificate, and prints the URL, fingerprint and secret (as `AI_NODE_*` lines). The secret is printed only when it is created; re-run with `--show-secret` to print it again.
+   This command installs Ollama (pinned to 127.0.0.1) and writes `/etc/321ai-node/node.env` with a new `NODE_SECRET`. It makes the certificate and shows the URL, the fingerprint and the secret (as `AI_NODE_*` lines). The command shows the secret only when it makes the secret. To show it again, do the command again with `--show-secret`.
 2. Edit `/etc/321ai-node/node.env`:
-   - `NODE_ALLOW_IPS` — **required**: **every** app server's IP or CIDR, comma-separated (each server talks to the node itself, and a server missing here sees it as `unreachable`). The node refuses to start while it is empty. Also firewall the port (default 11500) to these addresses.
-   - `NODE_MODELS` — the model(s) the app uses, e.g. `llama3.1:8b`. Empty = chat with any installed model, but **Pull on AI node** is refused.
-   Then `sudo systemctl restart 321ai-node`.
-3. Keep the clocks in sync (NTP) on the node and every app server: requests more than a minute apart from the node's clock are refused (`node_unauthorized`).
-4. In Settings → AI → **AI node (shared GPU box)** (since 3.61.1, once for every server on the database): tick **Use the AI node**, paste the **Node URL** (the box's LAN address, e.g. `https://10.201.2.150:11500`), the **Certificate SHA-256** and the **Secret** that `install.sh` printed, and set the **Node model** (blank = the local model; it must be in `NODE_MODELS`). Press **Test node** (tests the typed values from the server you're on), then **Save AI node settings**. Every server uses it within about a minute; no restart.
-5. In the panel's checklist, press **Pull on AI node** if the model isn't there yet, then **Load now** to load it into GPU memory so the first job doesn't wait. **Test this server** then reports both the local Ollama and the AI node, and the Servers table's **AI node** column shows each server's view of it.
+   - `NODE_ALLOW_IPS` is **necessary**. Give the IP address or CIDR of **each** app server, with commas between them. Each server talks to the node directly. A server that is not on this list sees the node as `unreachable`. The node does not start while this list is empty. Also, set the firewall to let only these addresses use the port (default 11500).
+   - `NODE_MODELS`: the model or models that the app uses, for example `llama3.1:8b`. If it is empty, the node can chat with each installed model, but it refuses **Pull on AI node**.
+   Then do `sudo systemctl restart 321ai-node`.
+3. Keep the clocks of the node and all app servers in sync (NTP). The node refuses a request with a time more than one minute different from its clock (`node_unauthorized`).
+4. Go to Settings → AI → **AI node (shared GPU box)**. Since 3.61.1, you do this one time for all servers on the database.
+   1. Select **Use the AI node**.
+   2. Paste the **Node URL** (the LAN address of the box, for example `https://10.201.2.150:11500`).
+   3. Paste the **Certificate SHA-256** and the **Secret** that `install.sh` showed.
+   4. Set the **Node model**. If it is blank, the node uses the local model. The model must be in `NODE_MODELS`.
+   5. Click **Test node**. This does a test of the typed values from the server that you use.
+   6. Click **Save AI node settings**.
 
-**Per-server overrides in `.env`** (optional; restart after editing): a server whose `.env` sets `AI_NODE_URL` / `AI_NODE_SECRET` / `AI_NODE_CERT_SHA256` uses those values instead of the shared settings — all three, or that server uses no node at all (logged `CONFIG_INVALID key=AI_NODE`; `python3 app_config.py` warns about a partial set). `AI_NODE_MODEL` overrides the node model for that server, `AI_NODE_URL=off` keeps a server off the node entirely, and `AI_NODE_URL=shared` (3.61.2) means "use the node in Settings → AI" — the opt-in a `TEST_MODE` server needs, since a test server otherwise ignores the shared settings and uses a node only through its own `.env`. `AI_NODE_SECRET` is kept out of the environment of child processes.
+   All servers use the node in about one minute. A restart is not necessary.
+5. In the checklist of the panel, click **Pull on AI node** if the model is not on the node. Then click **Load now** to load the model into the GPU memory. Thus, the first job does not wait. **Test this server** then gives the status of the local Ollama and of the AI node. The **AI node** column of the Servers table shows how each server sees the node.
 
-**Failover.** Each server checks the node and its own Ollama every minute and sends calls to the node first while it answers with the model. When nothing reached a model (node unreachable, certificate mismatch, secret / clock refused, node busy, the node's Ollama down, model not allowed or not installed on the node), the call goes to the server's own Ollama, if it has the local model (`AI_FAILOVER` in the log). A server without its own Ollama has nothing to fall back on: its jobs wait for another server or the node. To keep AI working through a node outage, install Ollama with the model on at least one app server.
+**Per-server overrides in `.env`** (optional, restart after you edit the file):
+- If the `.env` of a server sets `AI_NODE_URL` / `AI_NODE_SECRET` / `AI_NODE_CERT_SHA256`, that server uses these values, not the shared settings. Set all three. If not, that server uses no node (the log shows `CONFIG_INVALID key=AI_NODE`, and `python3 app_config.py` shows a warning for a set that is not full).
+- `AI_NODE_MODEL` overrides the node model for that server.
+- `AI_NODE_URL=off` makes sure that a server does not use the node at any time.
+- `AI_NODE_URL=shared` (3.61.2) tells the server to use the node in Settings → AI. A `TEST_MODE` server must have this setting to use the shared node. If not, a test server ignores the shared settings and uses a node only through its own `.env`.
+- The app does not give `AI_NODE_SECRET` to the environment of child processes.
 
-**Sizing.** The node runs `NODE_MAX_CONCURRENT` model calls at once (default 2, range 1–16); a call waits for a free slot at most `NODE_QUEUE_S` (default 600 s) or the app server's own first-byte wait, whichever is shorter, and then fails as `node_busy`. Keep Settings → AI's *max concurrent AI sessions* at or below `NODE_MAX_CONCURRENT` (see [AI Extraction (Ollama)](#ai-extraction-ollama)). Larger models need more GPU memory per running call; raise `NODE_MAX_CONCURRENT` only if the box can hold that many at once. `NODE_MAX_CTX` (default 32768) caps the context size.
+**Failover.** Each minute, each server does a check of the node and of its own Ollama. The server sends calls to the node first, while the node answers with the model. Sometimes no model gets the call. These are the possible causes:
+- The node is unreachable.
+- The certificate is not the same.
+- The node refuses the secret or the clock.
+- The node is busy.
+- The Ollama of the node is down.
+- The model is not permitted or not installed on the node.
 
-**Errors** you may see in Settings → AI: `cert_mismatch` (fingerprint doesn't match; nothing sent), `node_unauthorized` (secret differs or clocks apart), `node_model_not_allowed` (not in `NODE_MODELS`), `node_ollama_http_404` (model not pulled on the node), `ollama_unreachable` (node up, its Ollama down: `systemctl status ollama`), `node_busy`, `unreachable` (node down, wrong address / port, firewall, or the app server's IP not in `NODE_ALLOW_IPS`). All of these mean nothing reached a model, so the call was retried on the server's own Ollama when it has one (`node_unauthorized` too — but fix the secret or the clocks).
+In these conditions, the call goes to the Ollama of the server, if that Ollama has the local model (`AI_FAILOVER` in the log). A server without an Ollama on its machine has no fallback. Its jobs wait for a different server or the node. To keep AI available during a node outage, install Ollama with the model on a minimum of one app server.
+
+**Sizing.** The node operates `NODE_MAX_CONCURRENT` model calls at the same time (default 2, range 1–16). A call waits for an available slot for a maximum of `NODE_QUEUE_S` (default 600 s) or the first-byte wait of the app server (the shorter time). Then the call stops with `node_busy`. Keep *max concurrent AI sessions* in Settings → AI at or below `NODE_MAX_CONCURRENT` (refer to [AI Extraction (Ollama)](#ai-extraction-ollama)). Larger models use more GPU memory for each call in progress. Increase `NODE_MAX_CONCURRENT` only if the box can hold that number of calls at the same time. `NODE_MAX_CTX` (default 32768) sets the maximum context size.
+
+**Errors** that Settings → AI can show:
+- `cert_mismatch`: the fingerprint is not the same. The server sent nothing.
+- `node_unauthorized`: the secret is different, or the clocks are too far apart.
+- `node_model_not_allowed`: the model is not in `NODE_MODELS`.
+- `node_ollama_http_404`: the node did not pull the model.
+- `ollama_unreachable`: the node operates, but its Ollama is down (`systemctl status ollama`).
+- `node_busy`.
+- `unreachable`: the node is down, the address / port is incorrect or the firewall blocks it. Or the IP address of the app server is not in `NODE_ALLOW_IPS`.
+
+With all of these errors, no model got the call. Thus, the server tried the call again on the Ollama of that server, if it has one. This is also true for `node_unauthorized`, but correct the secret or the clocks.
 
 **Update** the node:
 
@@ -2823,61 +3600,61 @@ Security on the LAN: HTTPS with a self-signed certificate that the app servers *
 cd /opt/321ai-node-src && sudo git pull && sudo bash ai_node/install.sh
 ```
 
-The update never overwrites `node.env` or the certificate; settings added in newer releases are appended to `node.env` commented out, after a dated backup. A change to request signing or the node's routes must ship to the node **and** every app server together; 3.61.1 is such a release (the node gained `/api/ps` and `/api/load`, and app servers publish new heartbeat fields), so upgrade the node and **all** app servers together. To rotate the certificate or the secret, see `ai_node/README.md`.
+The update does not overwrite `node.env` or the certificate. It makes a backup with the date first. Then it adds the settings of newer releases to the end of `node.env`, commented out. If you change the request signature or the node routes, update the node **and** all app servers together. 3.61.1 is such a release. (The node got `/api/ps` and `/api/load`, and app servers publish new heartbeat fields.) Thus, upgrade the node and **all** app servers together. To change the certificate or the secret, refer to `ai_node/README.md`.
 
 ### Where stored data lives
 
-Checked in 3.2.2: nothing a user uploads is kept on an app server's local disk.
+Examined in 3.2.2: the app does not keep a file that a user uploads on the local disk of an app server.
 
 | Data | Stored in |
 |---|---|
-| Show attachments, exported PDF versions, asset type photos, external rental PDFs, external / IATSE labor paperwork (3.93.0), estimate riders (3.95.0), PDF form templates, Projects files (every version) | A row in `show_attachments` / `export_log` / `asset_types` / `show_external_rentals` / `show_external_labor` / `estimate_documents` / `pdf_templates` / `pm_file_versions`, with the bytes in PostgreSQL, S3, or both (Settings → Server → Database → File Redundancy shows the S3-only / DB-only / both counts per type) |
-| Global logo, per-venue logos | PostgreSQL only: `app_settings.logo_data` and `venue_logos.logo_data`, stored inline as data URLs. Never on disk or S3, so the S3 → DB copy has nothing to do for them |
-| Venue paperwork colors, PDF designer + nav layouts, all settings (including the Prism token and GUI S3 config) | PostgreSQL (`venue_colors`, `app_settings`) |
-| Security sign-in CSV imports, AI Extract document uploads | Read in memory; only the result (names / field suggestions) is saved. The file itself is not kept |
-| Guest survey CSV exports (3.62.0) | Read in memory; only the comments are saved, in `guest_comments` (PostgreSQL). The file itself is not kept, and the respondent's name, e-mail address, IP and location columns are never read out of it |
+| Show attachments, exported PDF versions, asset type photos and external rental PDFs. External / IATSE labor paperwork (3.93.0), estimate riders (3.95.0), PDF form templates, Projects files (all versions) | A row in `show_attachments` / `export_log` / `asset_types` / `show_external_rentals` / `show_external_labor` / `estimate_documents` / `pdf_templates` / `pm_file_versions`. The bytes are in PostgreSQL, S3, or the two. (Settings → Server → Database → File Redundancy shows the S3-only / DB-only / both counts for each type.) |
+| Global logo, logos for each venue | PostgreSQL only: `app_settings.logo_data` and `venue_logos.logo_data`, kept inline as data URLs. They are not on disk or S3 at any time. Thus, the S3 → DB copy does nothing for them |
+| Venue colors for the paperwork, PDF designer and nav layouts, all settings (also the Prism token and the GUI S3 configuration) | PostgreSQL (`venue_colors`, `app_settings`) |
+| Security sign-in CSV imports, files for AI Extract | The app reads them in memory and saves only the result (names / field suggestions). It does not keep the file |
+| Guest survey CSV exports (3.62.0) | The app reads them in memory and saves only the comments, in `guest_comments` (PostgreSQL). It does not keep the file. It does not read the columns with the name, e-mail address, IP address and location of the respondent |
 | Sessions | PostgreSQL (`app_sessions`) |
-| Sent emails (3.23.0) | PostgreSQL: the send log `email_outbox_log` (kept for good) and the message content `email_messages` + gzip'd `email_message_attachments` (removed after the Email Activity retention period; credential emails never stored) |
-| **Per-server local disk, on purpose:** `backups/` (hourly/daily `pg_dump`, updater `pre_update_*` archives), `.env` (and a not-yet-ported `db_config.ini`), `prism_bridge/node_modules/`, temp files (LibreOffice conversions, `/tmp` lock files; removed after use) | Local to each server. None of it is user data another instance needs |
+| Sent e-mails (3.23.0) | PostgreSQL: the send log `email_outbox_log` (kept for all time) and the message content in `email_messages` + gzip'd `email_message_attachments`. The app removes the content after the Email Activity retention time. It does not keep e-mails with credentials |
+| **Local disk of each server, intentionally:** `backups/` (hourly/daily `pg_dump`, updater `pre_update_*` archives), `.env` (and a `db_config.ini` that you did not port), `prism_bridge/node_modules/`, temp files (LibreOffice conversions, `/tmp` lock files, removed after use) | Local to each server. No item in this list is user data that a different instance must have |
 
-**Finishing the S3 → PostgreSQL move, so no file depends on S3:**
-1. Settings → Server → Database → File Redundancy → **Copy S3 → Database** for all seven file types (including *External labor paperwork* and *Module files*). Done when every type's *S3 only* count is 0.
-2. Turn **dual-write on**. With it off, and S3 still configured, new attachments, asset photos, rental PDFs and generated PDFs go to S3 only (the database copy is cleared once the S3 upload succeeds), so step 1's count would creep back up. PDF form templates always stay in the database.
-3. Set **read order: database first**, so reads never wait on S3.
-4. Optionally run **Verify Both Copies** to confirm every copy matches its SHA-256.
+**To complete the S3 → PostgreSQL move (then no file is only on S3):**
+1. Go to Settings → Server → Database → File Redundancy. Click **Copy S3 → Database** for all seven file types (also *External labor paperwork* and *Module files*). The step is complete when the *S3 only* count of each type is 0.
+2. Turn **dual-write on**. If it is off and S3 is set up, new attachments, asset photos, rental PDFs and the PDFs that the app makes go to S3 only. (The app clears the database copy after the S3 upload is successful.) Thus, the count of step 1 increases again. PDF form templates always stay in the database.
+3. Set **read order: database first**. Thus, reads do not wait for S3.
+4. Optional: click **Verify Both Copies** to make sure that each copy agrees with its SHA-256.
 
 ---
 
 ## Security
 
-Passwords are hashed using Werkzeug's `generate_password_hash` (scrypt with Werkzeug 3.x+, pbkdf2:sha256 with older versions). Passwords are **never** stored in plaintext.
+Werkzeug's `generate_password_hash` makes a hash of each password (scrypt with Werkzeug 3.x and newer versions, pbkdf2:sha256 with earlier versions). The app does **not** keep passwords as plaintext at any time.
 
-The installer generates a cryptographically random `SECRET_KEY` and stores it in `.env` (chmod 600). This key signs Flask session cookies.
+The installer makes a cryptographically random `SECRET_KEY` and keeps it in `.env` (chmod 600). This key signs the Flask session cookies.
 
-Login rate limiting (15 attempts/minute per IP) is enforced via `flask-limiter`.
+`flask-limiter` sets a login rate limit: 15 tries each minute for each IP address.
 
-An audit log records all significant actions (logins, show changes, exports, user management) with timestamps and IP addresses. View via Settings → Audit Log (admin only).
+An audit log records all important actions (logins, show changes, exports, user management) with the time and the IP address. To see it, go to Settings → Audit Log (admin only).
 
-For a detailed security assessment, see [SECURITY_AUDIT.md](SECURITY_AUDIT.md).
+For a full security assessment, refer to [SECURITY_AUDIT.md](SECURITY_AUDIT.md).
 
 ---
 
 ## Troubleshooting
 
-**Settings page tabs don't work** — Clear browser cache and reload.
+**Settings page tabs do not operate** — Clear the browser cache and load the page again.
 
-**Backup fails with PermissionError:**
+**Backup is not successful, with PermissionError:**
 ```bash
 sudo chown -R <service_user>:<service_user> /path/to/ShowAdvance/backups
 # Or re-run: sudo ./install.sh
 ```
 
-**PDF generation fails:** Install WeasyPrint system dependencies:
+**The app cannot make PDFs:** Install the WeasyPrint system dependencies:
 ```bash
 sudo apt install libpango-1.0-0 libpangoft2-1.0-0 libcairo2 libffi-dev
 ```
 
-**Port change doesn't take effect:** Restart the service:
+**A port change has no effect:** Restart the service:
 ```bash
 sudo systemctl restart 321theater
 ```
@@ -2893,102 +3670,130 @@ journalctl -u 321theater -n 100
 venv/bin/python init_db.py --migrate
 ```
 
-**PostgreSQL "no schema has been selected to create in":** Ensure `.env` has valid `PG_APP_SCHEMA` and `PG_SHARED_SCHEMA` values (`python3 app_config.py` shows what's in effect). The database user must have permission to create schemas. Re-run:
+**PostgreSQL "no schema has been selected to create in":** Make sure that `.env` has correct `PG_APP_SCHEMA` and `PG_SHARED_SCHEMA` values. (`python3 app_config.py` shows the values that the app uses.) The database user must have permission to make schemas. Then do this command again:
 ```bash
 python3 init_db.py
 ```
 
-**PostgreSQL connection refused:** Check that PostgreSQL is running, the host/port/credentials in `.env` (`PG_*`) are correct, and `pg_hba.conf` allows connections from the app server.
+**PostgreSQL connection refused:** Make sure that PostgreSQL operates and that the host, port and credentials in `.env` (`PG_*`) are correct. Make sure that `pg_hba.conf` lets the app server connect.
 
-**"The database is temporarily unavailable" (HTTP 503):** the app logs `PostgreSQL connection FAILED: …` with the driver's reason. Check the `PG_*` credentials in `.env` (`python3 app_config.py`) and PostgreSQL server status. There is no fallback database, so nothing runs against stale data while PG is down, and scheduled jobs log that they skipped.
+**"The database is temporarily not available" (HTTP 503):** The app writes `PostgreSQL connection FAILED: …` to the log, with the cause from the driver. Examine the `PG_*` credentials in `.env` (`python3 app_config.py`) and the status of the PostgreSQL server. There is no fallback database. Thus, while PG is down, nothing operates with earlier data. The scheduled jobs write to the log that they stopped.
 
-**Login rate limiting:** After 15 failed login attempts per minute from an IP, further attempts return HTTP 429. Wait 60 seconds or restart the app.
+**Login rate limiting:** After 15 login tries that are not successful in one minute from one IP address, the app gives HTTP 429. Wait 60 seconds or restart the app.
 
 ---
 
 ### AI / AI node
 
-AI problems show in Settings → AI (the **AI node** checklist, **Servers** table, **Test this server** and **Test node**), in Settings → AI → **History**, and in the app's log. Start with:
+You can see AI problems in these locations:
+- Settings → AI (the **AI node** checklist, the **Servers** table, **Test this server** and **Test node**).
+- Settings → AI → **History**.
+- The log of the app.
+
+Start with these commands:
 
 ```bash
 cd <app dir> && venv/bin/python app_config.py     # OLLAMA_URL / OLLAMA_MODEL / AI_NODE_* overrides in effect (secret masked)
 journalctl -u 321theater | grep -E 'CONFIG_INVALID|AI_'
 ```
 
-The node's own log stays on the node: `journalctl -u 321ai-node` there.
+The node keeps its log on the node. On the node, use `journalctl -u 321ai-node`.
 
-**Reading the AI node checklist** (Settings → AI, *Node status from this server*; it is what the server that answered your click sees):
+**How to read the AI node checklist** (Settings → AI, *Node status from this server*). The checklist shows how the server that answered your click sees the node:
 
 | Line | Meaning / what to do |
 |---|---|
-| *No AI node configured* | **Use the AI node** is off or the settings are empty; or this is a TEST_MODE server without its own `AI_NODE_*`; or this server's `.env` `AI_NODE_*` set is partial or invalid (log: `CONFIG_INVALID key=AI_NODE source=env`). "(settings incomplete or invalid …)" = `CONFIG_INVALID key=AI_NODE source=settings` in the log |
-| *Not used on this server* | This server's `.env` has `AI_NODE_URL=off` |
-| *AI is turned off — the node is not checked* | Tick **Enable AI** |
-| ✗ *Not reachable from this server (code)* | See the codes below. Jobs use this server's own Ollama meanwhile |
-| ✗ *Model … is NOT on the node yet* | **Pull on AI node** (the model must be in the node's `NODE_MODELS`) |
-| ✗ *Not loaded in memory* | Fine, but the first job waits while the node loads it: **Load now** |
-| *Loaded in memory: unknown* | The node runs an older `ai_node` without `/api/ps`: update the node |
-| ✓ *Loaded in memory and ready* (MB, unloads in N min) | Ready; Ollama unloads an idle model after its keep-alive time |
+| *No AI node configured* | One of these conditions: **Use the AI node** is off or the settings are empty. Or this is a TEST_MODE server without `AI_NODE_*` in its `.env`. Or the `AI_NODE_*` set in the `.env` of this server is not full or not correct (log: `CONFIG_INVALID key=AI_NODE source=env`). "(settings incomplete or invalid …)" = `CONFIG_INVALID key=AI_NODE source=settings` in the log |
+| *Not used on this server* | The `.env` of this server has `AI_NODE_URL=off` |
+| *AI is turned off — the node is not checked* | Select **Enable AI** |
+| ✗ *Not reachable from this server (code)* | Refer to the codes below. Until the node is available, jobs use the Ollama of this server |
+| ✗ *Model … is NOT on the node yet* | Click **Pull on AI node** (the model must be in `NODE_MODELS` on the node) |
+| ✗ *Not loaded in memory* | This is correct, but the first job waits while the node loads the model. Click **Load now** |
+| *Loaded in memory: unknown* | The node has an earlier `ai_node` without `/api/ps`. Update the node |
+| ✓ *Loaded in memory and ready* (MB, unloads in N min) | The model is prepared. Ollama unloads an idle model after its keep-alive time |
 
-**Failover.** A call goes to the node first while the node answers with its model, and moves to the server's own Ollama only when nothing reached a model (unreachable, `cert_mismatch`, `node_unauthorized`, `node_busy`, the node's Ollama down, model not allowed / not on the node). When the node was only the last resort (its last check failed), a call can also move from this server's Ollama to the node (`from=local`). The job's AI History shows each try ("(AI node)" / "(this server)"), and the log has `AI_FAILOVER`. A timeout or a bad answer after the model started is never retried elsewhere. A server with no local model and a dead node takes no jobs; another server may.
+**Failover.** A call goes to the node first while the node answers with its model. It goes to the Ollama of the server only when no model got the call (unreachable, `cert_mismatch`, `node_unauthorized`, `node_busy`, the Ollama of the node is down, the model is not permitted / not on the node). Sometimes the node is only the last alternative (because its last check was not successful). Then a call can also go from the Ollama of this server to the node (`from=local`). The AI History of the job shows each try ("(AI node)" / "(this server)"), and the log has `AI_FAILOVER`. If a timeout or an incorrect answer occurs after the model started, the app does not try the call again on a different side. A server with no local model and a node that is down gets no jobs. A different server can possibly get them.
 
-**AI lines in the app's log** (ids, codes, timings and model names only: never prompts, documents or answers):
+**AI lines in the log of the app** (only ids, codes, times and model names, not the text of prompts, files or answers):
 
 | Line | Meaning |
 |---|---|
-| `AI_JOB_START job= kind= via=node\|local model=` | A server started a job, and where the first call goes |
-| `AI_JOB_DONE … secs= model= [failovers=N]` | Finished; `model` is what really answered |
-| `AI_JOB_FAILED … err= secs= model= [failovers=N]` | Failed with that code; a failed pull adds Ollama's own reason (`ollama='…'`) |
-| `AI_JOB_CANCELLED` | Cancelled by a person |
-| `AI_CALL_FAILED job= code=` | One call of a weekly run failed (that show gets the fallback line) |
-| `AI_FAILOVER job= from=node\|local code=` | Nothing reached a model on that side; the call moved to the next one — usually node → this server's Ollama, `from=local` when the node was only the last resort (first per job, then at most once a minute) |
-| `AI_NODE_UP` / `AI_NODE_DOWN err=` / `AI_NODE_MODEL has_model=` / `AI_NODE_REMOVED` | This server's view of the node changed (each worker checks, so a change may be logged once per worker); a server that starts with the node down logs `AI_NODE_DOWN` once |
-| `AI_LOCAL_UP` / `AI_LOCAL_DOWN` / `AI_LOCAL_MODEL` | The same for this server's own Ollama (only where Ollama is installed) |
-| `AI_MODEL_PULL_QUEUED` / `AI_MODEL_LOAD_QUEUED … target=node\|local by=` | Someone pressed Pull / Load |
-| `AI_MODEL_PULLED` / `AI_MODEL_LOADED` | That model job finished |
-| `AI_NODE_TEST ok= err= by=` | Someone pressed **Test node** |
-| `CONFIG_INVALID key=AI_NODE source=env\|settings reason=…` | The node settings can't be used (that server then uses no node) |
+| `AI_JOB_START job= kind= via=node\|local model=` | A server started a job. It also shows where the first call goes |
+| `AI_JOB_DONE … secs= model= [failovers=N]` | The job is complete. `model` is the model that answered |
+| `AI_JOB_FAILED … err= secs= model= [failovers=N]` | The job stopped with that code. If a pull is not successful, the line adds the cause that Ollama gives (`ollama='…'`) |
+| `AI_JOB_CANCELLED` | A person canceled the job |
+| `AI_CALL_FAILED job= code=` | One call of a weekly job was not successful (that show gets the fallback line) |
+| `AI_FAILOVER job= from=node\|local code=` | No model on that side got the call. The call went to the next side. Usually this is from the node to the Ollama of this server. `from=local` shows that the node was only the last alternative. (The log shows the first failover for each job, then a maximum of one each minute.) |
+| `AI_NODE_UP` / `AI_NODE_DOWN err=` / `AI_NODE_MODEL has_model=` / `AI_NODE_REMOVED` | The status of the node, as this server sees it, changed. Each worker does a check, thus the log can show a change one time for each worker. When a server starts while the node is down, it writes `AI_NODE_DOWN` one time |
+| `AI_LOCAL_UP` / `AI_LOCAL_DOWN` / `AI_LOCAL_MODEL` | The same for the Ollama of this server (only where Ollama is installed) |
+| `AI_MODEL_PULL_QUEUED` / `AI_MODEL_LOAD_QUEUED … target=node\|local by=` | A person clicked Pull / Load |
+| `AI_MODEL_PULLED` / `AI_MODEL_LOADED` | That model job is complete |
+| `AI_NODE_TEST ok= err= by=` | A person clicked **Test node** |
+| `CONFIG_INVALID key=AI_NODE source=env\|settings reason=…` | The app cannot use the node settings (that server then uses no node) |
 
-**Pull refused: "Ollama refused the download: …"** — the text after the colon is Ollama's own reason (unknown model name, no internet on that box, disk full …). For **Pull on AI node** also check the model is in `NODE_MODELS` (else `node_model_not_allowed`). "Another model download or load is already running for that server" means one model job runs per server at a time: wait for it in the progress list.
+**Pull refused: "Ollama refused the download: …"** — The text after the colon is the cause that Ollama gives (unknown model name, no internet on that box, the disk is full, or a different cause). For **Pull on AI node**, also make sure that the model is in `NODE_MODELS` (if not, `node_model_not_allowed`). The message "Another model download or load is already running for that server" tells that only one model job can operate on a server at a time. Wait for it in the progress list.
 
-**AI jobs stay queued, then fail with "No server with the AI model took this job" (`no_ai_server`):** no running server has a working Ollama (or AI node) with the model. Check the **Servers** table: on a server without the node, install Ollama there (`sudo bash install.sh --with-ollama`) and press **Pull model**; with a node, see the node entries below. `ai_busy` ("The AI was busy with other work for too long") means a capable server exists but every AI slot stayed taken; try again later or raise the concurrent sessions in Settings → AI. A job whose server goes silent for 6 minutes is handed to another server once, then marked interrupted.
+**AI jobs stay in the queue, then stop with "No server with the AI model took this job" (`no_ai_server`):** No server that operates has an Ollama (or AI node) with the model that operates correctly. Look at the **Servers** table:
+- On a server without the node, install Ollama on that server (`sudo bash install.sh --with-ollama`) and click **Pull model**.
+- With a node, refer to the node entries below.
 
-**A server's AI node column shows — although a node is set up:** with AI on, — means that server uses no node: its `.env` has `AI_NODE_URL=off`, it is a test server without `AI_NODE_URL=shared` (or its own `AI_NODE_*`) — its node panel says so —, or its node settings can't be used. A server whose `.env` sets only some of the three `AI_NODE_*` keys uses **no** node (not even the shared one) and only its own Ollama; `app_config.py` prints `WARNING: only … of the three AI_NODE_* keys are set — this server uses NO AI node (not even the one in Settings → AI) until all three are set, or all three are removed.` Invalid values (in `.env` or in Settings) show as a log line, once per value:
+`ai_busy` ("The AI did other work for too long") tells that a server can do the job, but all AI slots stayed in use. Try again after some time, or increase the concurrent sessions in Settings → AI. If the server of a job does not answer for 6 minutes, a different server gets the job one time. After that, the app marks the job as interrupted.
+
+**The AI node column of a server shows —, but a node is set up:** If AI is on, — tells that the server uses no node. One of these conditions is true:
+- Its `.env` has `AI_NODE_URL=off`.
+- It is a test server without `AI_NODE_URL=shared` (or without `AI_NODE_*` in its `.env`). Its node panel tells this.
+- The app cannot use its node settings.
+
+If the `.env` of a server sets only some of the three `AI_NODE_*` keys, the server uses **no** node (also not the shared node). It uses only the Ollama on its machine. `app_config.py` shows `WARNING: only … of the three AI_NODE_* keys are set — this server uses NO AI node (not even the one in Settings → AI) until all three are set, or all three are removed.` Values that are not correct (in `.env` or in Settings) show as a log line, one time for each value:
 
 ```
 CONFIG_INVALID key=AI_NODE source=env reason=AI_NODE_SECRET_must_be_at_least_32_characters_
 ```
 
-The rules: the URL is `https://address:port` with no path, the secret is at least 32 characters, the fingerprint is 64 hex digits (colons allowed). Settings → AI refuses bad values when you save; for `.env`, fix it and `sudo systemctl restart 321theater` (`.env` is read only at start). Other `CONFIG_INVALID` lines: `key=OLLAMA_URL reason=not_localhost` (`OLLAMA_URL` must be on this machine; it's ignored), `key=OLLAMA_MODEL reason=bad_name` (the shared local model is used instead) and `key=AI_NODE_MODEL reason=bad_name` (the Node model from Settings is used).
+The rules:
+- The URL is `https://address:port` with no path.
+- The secret has a minimum of 32 characters.
+- The fingerprint has 64 hex digits (colons are permitted).
 
-**Test node / Test this server says `cert_mismatch`:** the node's certificate isn't the one saved in Settings → AI (or the server's `AI_NODE_CERT_SHA256`): it was rotated, or the address points at another box. Nothing was sent. Get the current fingerprint on the node with `openssl x509 -in /etc/321ai-node/node.crt -noout -fingerprint -sha256`, paste it into the AI node panel, **Test node**, **Save** (or update `.env` and restart where a server overrides it).
+Settings → AI refuses incorrect values when you save. For `.env`, correct the value and do `sudo systemctl restart 321theater`. (The app reads `.env` only when it starts.) Other `CONFIG_INVALID` lines:
+- `key=OLLAMA_URL reason=not_localhost`: `OLLAMA_URL` must be on this machine. The app ignores it.
+- `key=OLLAMA_MODEL reason=bad_name`: the app uses the shared local model.
+- `key=AI_NODE_MODEL reason=bad_name`: the app uses the Node model from Settings.
 
-**`node_unauthorized`:** the saved secret (or `AI_NODE_SECRET`) differs from the node's `NODE_SECRET`, or the clocks are more than 60 s apart. Run `timedatectl` on both machines (`System clock synchronized: yes`); `sudo bash ai_node/install.sh --show-secret` on the node prints the secret.
+**Test node / Test this server shows `cert_mismatch`:** The certificate of the node is not the certificate in Settings → AI (or in `AI_NODE_CERT_SHA256` of the server). Possibly it was rotated, or the address points to a different box. The server sent nothing. Do these steps:
+1. On the node, get the fingerprint at this time with `openssl x509 -in /etc/321ai-node/node.crt -noout -fingerprint -sha256`.
+2. Paste it into the AI node panel.
+3. Click **Test node**.
+4. Click **Save**.
 
-**`unreachable`:** the node is down, the address / port / firewall is wrong, or this server's IP isn't in the node's `NODE_ALLOW_IPS` (every app server talks to the node itself, so each one must be listed; one missing server shows Down in its own AI node column while the others are fine). On the node:
+If a server overrides the node in `.env`, update `.env` on that server and restart that server.
+
+**`node_unauthorized`:** The saved secret (or `AI_NODE_SECRET`) is different from `NODE_SECRET` on the node, or the clocks are more than 60 s apart. Do `timedatectl` on the two machines (`System clock synchronized: yes`). On the node, `sudo bash ai_node/install.sh --show-secret` shows the secret.
+
+**`unreachable`:** The node is down, the address / port / firewall is incorrect, or the IP address of this server is not in `NODE_ALLOW_IPS` on the node. Each app server talks to the node directly, thus the list must have each server. If one server is not on the list, that server shows Down in its AI node column, but the other servers are correct. On the node:
 
 ```bash
 sudo systemctl status 321ai-node
 journalctl -u 321ai-node -n 100     # CONFIG_INVALID = it won't start; REFUSED ip=… reason=not_allowed = add that IP
 ```
 
-The node won't start while `NODE_ALLOW_IPS` is empty (since 3.61.1) or while `NODE_SECRET` is shorter than 32 characters.
+The node does not start while `NODE_ALLOW_IPS` is empty (since 3.61.1) or while `NODE_SECRET` has fewer than 32 characters.
 
-**`ollama_unreachable` / "model is not installed" / `node_ollama_http_404`:** the node is up but its Ollama isn't, or the model isn't pulled there. On the node: `systemctl status ollama`, `journalctl -u ollama`; then **Pull on AI node** (the model must be listed in the node's `NODE_MODELS`, otherwise it's refused with `node_model_not_allowed`). Meanwhile calls fail over to servers' own Ollama.
+**`ollama_unreachable` / "model is not installed" / `node_ollama_http_404`:** The node operates, but its Ollama does not operate, or the node did not pull the model. On the node, do `systemctl status ollama` and `journalctl -u ollama`. Then click **Pull on AI node**. (The model must be in `NODE_MODELS` on the node. If not, the node refuses it with `node_model_not_allowed`.) Until you correct the problem, calls go to the Ollama on the app servers (failover).
 
-The full list of node error codes, and how to rotate the certificate or secret, is in `ai_node/README.md`.
+`ai_node/README.md` gives the full list of node error codes, and the procedure to rotate the certificate or the secret.
 
 ## Transition Notes (ShowAdvance → 321Theater)
 
-The git repository and codebase were previously named **ShowAdvance**. The rename to **321Theater** is in progress. For the current transition period:
+The earlier name of the git repository and the codebase was **ShowAdvance**. The change of the name to **321Theater** is in progress. For the transition time:
 
-- The **service name** on new installs is `321theater` (old installs still use `showadvance` — both are auto-detected)
-- The legacy **SQLite file** `advance.db` is no longer used (3.0.0+) and can be deleted
-- The **PostgreSQL database** is named `321theater` with schemas `theater321` (app data) and `shared` (user/auth data)
-- The **syslog app name** is `321Theater` since 3.6.3 (it used to be a `showadvance:` prefix on the message text). Point any syslog filters at the app name
-- The **folder** should be cloned as `321theater/` on new servers (`git clone <url> 321theater`)
-- Internal table names are generic (`shows`, `asset_types`, etc.) and require no renaming
-- The `shared` schema is designed for future multi-app use — other apps can share the same user/auth system by connecting to the same database and setting their `search_path` to include the `shared` schema
+- The **service name** on new installs is `321theater`. Earlier installs continue to use `showadvance`. The app finds the two names automatically.
+- The app does not use the legacy **SQLite file** `advance.db` (3.0.0 and newer versions). You can delete it.
+- The name of the **PostgreSQL database** is `321theater`, with the schemas `theater321` (app data) and `shared` (user and sign-in data).
+- The **syslog app name** is `321Theater` since 3.6.3. (Before, it was a `showadvance:` prefix on the message text.) Set your syslog filters to the app name.
+- On new servers, clone the **folder** as `321theater/` (`git clone <url> 321theater`).
+- The internal table names are general (`shows`, `asset_types`, and other names). It is not necessary to change them.
+- The `shared` schema is for use by more than one app in the future. Other apps can share the same user and sign-in system. To do this, they connect to the same database and add the `shared` schema to their `search_path`.
 
 ---
 

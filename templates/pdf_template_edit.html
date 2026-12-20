@@ -14,7 +14,7 @@
         oninput="markDirty()"
         onblur="renamePdfTemplate(this.textContent.trim())">{{ template.name }}</h1>
     <p class="page-sub" style="margin-top:4px">
-      Drag on the page to place a field; click a field to edit or delete it.
+      To add a field, drag on the page. To edit or delete a field, click it.
     </p>
   </div>
   <div class="pdf-tpl-toolbar">
@@ -27,7 +27,7 @@
   <div class="pdf-builder-sidebar">
     <h3 style="font-size:11px;letter-spacing:.06em;color:var(--text-muted);margin:0 0 8px">FIELDS</h3>
     <ol id="pdf-field-list" class="pdf-field-list">
-      <li class="pdf-field-empty">No fields placed yet.</li>
+      <li class="pdf-field-empty">There are no fields on the page.</li>
     </ol>
     <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:12px">
       <label style="font-size:11px;color:var(--text-dim);letter-spacing:.05em">DEFAULT NEW-FIELD TYPE</label>
@@ -41,14 +41,14 @@
       </select>
     </div>
     <p class="field-hint" style="font-size:10px;color:var(--text-dim);margin-top:14px">
-      Drag a corner to resize. Changes auto-save.
+      To change the size, drag a corner. The system saves changes automatically.
     </p>
     <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:12px">
       <button type="button" class="btn btn-sm btn-ghost" onclick="openAdvanceKeyList()" style="width:100%;font-size:11px">
         View advance field keys
       </button>
       <p class="field-hint" style="font-size:10px;color:var(--text-dim);margin-top:6px">
-        <strong>Pull from advance</strong> pre-fills a field from the show's advance.
+        <strong>Pull from advance</strong> fills a field with the value from the Advance Sheet of the show.
       </p>
     </div>
   </div>
@@ -122,7 +122,7 @@ async function _loadAdvanceFields() {
 
 function openAdvanceKeyList() {
   if (!_advanceFields.length) {
-    alert('No advance fields available (or still loading).');
+    alert('No Advance Sheet fields are available. Possibly, they did not load at this time.');
     return;
   }
   const rows = _advanceFields.map(f =>
@@ -297,7 +297,7 @@ function _previewMarkup(f) {
 function renderFieldList() {
   const list = document.getElementById('pdf-field-list');
   if (!_fields.length) {
-    list.innerHTML = '<li class="pdf-field-empty">No fields placed yet.</li>';
+    list.innerHTML = '<li class="pdf-field-empty">There are no fields on the page.</li>';
     return;
   }
   list.innerHTML = _fields.map((f, i) => `
@@ -425,10 +425,10 @@ async function saveTemplateFields(isAuto) {
       renderFieldList();
       _showSaveToast(isAuto ? 'Auto-saved' : 'Saved');
     } else {
-      document.getElementById('pdf-save-status').textContent = j.error || 'Save failed.';
+      document.getElementById('pdf-save-status').textContent = j.error || 'The save was not successful.';
     }
   } catch (e) {
-    document.getElementById('pdf-save-status').textContent = 'Network error — will retry on next change.';
+    document.getElementById('pdf-save-status').textContent = 'Network error. The system will try again at the next change.';
   }
 }
 

@@ -379,7 +379,7 @@ function _showOtherSavedBanner(savedAt) {
     time = savedDate.toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'});
   }
   banner.innerHTML = `
-    <span>⚠ Someone else saved this form${time ? ' at ' + time : ''}. Reload to see their changes.</span>
+    <span>⚠ A different user saved this form${time ? ' at ' + time : ''}. Reload the page to see their changes.</span>
     <div style="display:flex;gap:8px">
       <button class="btn btn-xs btn-primary" data-role="reload">Reload</button>
       <button class="btn btn-xs btn-ghost" data-role="dismiss">Dismiss</button>
@@ -599,7 +599,7 @@ function scheduleSave() {
       ? e.target : null;
     if (!overlay) return;
     if (overlay.dataset.dirty === '1' && !overlay.dataset.noDirtyGuard) {
-      if (!window.confirm('You have unsaved changes in this dialog. Discard them?')) {
+      if (!window.confirm('This dialog has changes that are not saved. Discard them?')) {
         e.stopImmediatePropagation();
         e.preventDefault();
         return;
@@ -841,7 +841,7 @@ window.ToolsMenu = (function () {
     });
     const last = panel.lastElementChild;
     if (last && last.classList.contains('tools-menu-sep')) last.remove();
-    if (!flat.length && !panel.firstChild) addNote(panel, 'Nothing to do here yet.');
+    if (!flat.length && !panel.firstChild) addNote(panel, 'No actions here at this time.');
     return flat;
   }
 
@@ -1527,8 +1527,8 @@ async function _saveFieldMap(url, collect, getBase, bumpSeq) {
       showSaveToast('✓ Saved');
       setTimeout(() => setSaveStatus('', ''), 3000);
     } else {
-      setSaveStatus('error', '✗ Save failed');
-      showSaveToast('✗ Save failed', 'error');
+      setSaveStatus('error', '✗ Not saved');
+      showSaveToast('✗ Not saved', 'error');
     }
   } catch(e) {
     setSaveStatus('error', '✗ Network error');
@@ -1866,7 +1866,7 @@ function _applyDarkDays() {
       if (!note) {
         note = document.createElement('div');
         note.className = 'sched-dark-note';
-        note.textContent = 'Dark day: this day and its rows are left off the printed schedule.';
+        note.textContent = 'Dark day: the printed schedule does not show this day and its rows.';
         pane.querySelector('.form-section-header')?.insertAdjacentElement('afterend', note);
       }
     } else if (note) note.remove();
@@ -1893,18 +1893,18 @@ function _schedRO() {
 
 ToolsMenu.register('sched-tab', () => {
   const defs = [{label: 'Import from another show…',
-                 title: 'Copy another show\'s production schedule into this one',
+                 title: 'Copy the production schedule of a different show into this show',
                  onSelect: () => openSchedImport()}];
   if (window.CAN_EDIT_SCHED_TEMPLATES) {
     defs.push({label: 'Save day as template…',
-               title: 'Save a day of this schedule as a reusable template',
+               title: 'Save a day of this schedule as a template that you can use again',
                onSelect: () => openSaveSchedTemplate()});
   }
   defs.push({separator: true});
   // Schedule PDF (3.81.0): a draft look writes nothing; Issue versions it.
   const sp = window.SCHED_PDF;
   if (sp && sp.showId) {
-    defs.push({label: 'View draft PDF', title: 'The schedule as it stands now, marked DRAFT. No version is issued.',
+    defs.push({label: 'View draft PDF', title: 'The schedule at this time, marked DRAFT. The app does not issue a version.',
                onSelect: () => window.open(`/shows/${sp.showId}/export/schedule/draft.pdf`, '_blank', 'noopener')});
     if (sp.canIssue && typeof issueSchedulePdf === 'function') {
       defs.push({label: 'Issue PDF…', title: 'Issue the next version of the production schedule',
@@ -1912,7 +1912,7 @@ ToolsMenu.register('sched-tab', () => {
     }
     defs.push({separator: true});
   }
-  defs.push({label: 'History', title: 'Past versions of this schedule and what changed',
+  defs.push({label: 'History', title: 'Earlier versions of this schedule and the changes',
              onSelect: () => openHistory('schedule')});
   return defs;
 });
@@ -1942,7 +1942,7 @@ ToolsMenu.register('sched-day', (wrap) => {
     : [];
   if (others.length) {
     defs.push({group: 'Copy from day', items: others.map(o => ({
-      label: o.label, title: 'Replace this day\'s rows with a copy of that day\'s',
+      label: o.label, title: 'Replace the rows of this day with a copy of the rows of that day',
       onSelect: () => copySchedDay(o.key, key)}))});
   }
   defs.push({separator: true});
@@ -1951,7 +1951,7 @@ ToolsMenu.register('sched-day', (wrap) => {
                title: 'Insert a SHOW START row for each performance on this day',
                onSelect: () => pullAdvanceTime(key, times)});
   }
-  defs.push({label: 'Sort by time', title: 'Sort rows by start time',
+  defs.push({label: 'Sort by time', title: 'Sort the rows by start time',
              onSelect: () => sortSchedRowsByTime(key)});
   return defs;
 });
@@ -1976,7 +1976,7 @@ function _buildPaneHeader(d, dayNum, totalDays) {
       </div>`;
   }
   const dark = (totalDays > 1 && d.perf_date && !d.orphan) ? `
-      <label class="sched-dark-toggle" title="Leave this day off the printed production schedule">
+      <label class="sched-dark-toggle" title="Do not include this day on the printed production schedule">
         <input type="checkbox" class="sched-meta sched-dark" data-key="dark_day:${_esc(d.date_key)}"
                ${d.dark ? 'checked' : ''} ${_schedRO() ? 'disabled' : ''}> Dark day — omit from print
       </label>` : '';
@@ -2008,8 +2008,8 @@ function _setOrphanNote(pane, d) {
   if (note || !sec) return;
   note = document.createElement('div');
   note.className = 'sched-orphan-note';
-  note.innerHTML = `<strong>${_esc(d.perf_date || d.date_key)} is outside this show's dates.</strong>
-    These rows don't print. Copy them to another day (that day's Tools → Copy from day) or delete them.`;
+  note.innerHTML = `<strong>${_esc(d.perf_date || d.date_key)} is not in the dates of this show.</strong>
+    The app does not print these rows. Copy them to a different day (Tools → Copy from day on that day) or delete them.`;
   sec.querySelector('.form-section-header')?.insertAdjacentElement('afterend', note);
 }
 
@@ -2128,7 +2128,7 @@ function switchSchedDay(dayKey, btn) {
 
 /* Copy all rows from sourceKey day into targetKey day */
 function copySchedDay(sourceKey, targetKey) {
-  if (!confirm('Replace this day\'s rows with a copy from the selected day?')) return;
+  if (!confirm('Replace the rows of this day with a copy from the selected day?')) return;
   const src = document.getElementById(`schedule-rows-${sourceKey}`);
   const tgt = document.getElementById(`schedule-rows-${targetKey}`);
   if (!src || !tgt) return;
@@ -2210,7 +2210,7 @@ function _confirmTemplateApply(existingCount) {
       <div style="background:var(--bg-card);color:var(--text);padding:18px 20px;border-radius:6px;max-width:440px;border:1px solid var(--border);box-shadow:0 10px 40px rgba(0,0,0,0.4)">
         <h3 style="margin:0 0 8px;font-size:14px;letter-spacing:0.5px">APPLY TEMPLATE</h3>
         <p style="margin:0 0 16px;font-size:13px;line-height:1.45;color:var(--text-dim,#aaa)">
-          This day already has <strong>${existingCount}</strong> ${existingCount === 1 ? 'row' : 'rows'}.
+          This day has <strong>${existingCount}</strong> ${existingCount === 1 ? 'row' : 'rows'}.
           Replace them with the template, or add the template rows after them?
         </p>
         <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap">
@@ -2341,8 +2341,8 @@ function _schedModal(title, bodyHtml, footHtml, width) {
 
 function openSchedImport() {
   const ov = _schedModal('Import schedule from another show', `
-      <p class="text-dim" style="margin:0;font-size:12px">Pick a show, then choose which of its days
-        go onto which day here. Nothing is saved until you press Import.</p>
+      <p class="text-dim" style="margin:0;font-size:12px">Select a show. Then, for each of its days, select the day here that gets its rows.
+        The app saves nothing until you click Import.</p>
       <input type="search" class="field-input" data-q placeholder="Search shows by name or venue…">
       <div data-list class="sched-import-list"><p class="text-dim">Loading…</p></div>`,
     `<button type="button" class="btn btn-ghost" data-close>Cancel</button>`, 620);
@@ -2358,7 +2358,7 @@ function openSchedImport() {
       if (my !== seq) return;   // a newer search is already showing
       if (!d.success) throw new Error(d.error || 'failed');
       if (!d.shows.length) {
-        list.innerHTML = '<p class="text-dim">No other show with a production schedule matches.</p>';
+        list.innerHTML = '<p class="text-dim">No other show with a production schedule agrees with the search.</p>';
         return;
       }
       list.innerHTML = d.shows.map(sh => `
@@ -2368,7 +2368,7 @@ function openSchedImport() {
           <span class="text-dim">${sh.row_count} row${sh.row_count === 1 ? '' : 's'}</span>
         </button>`).join('');
     } catch (e) {
-      list.innerHTML = '<p class="text-dim">Could not load shows.</p>';
+      list.innerHTML = '<p class="text-dim">Cannot load the shows.</p>';
     }
   }
   q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 250); });
@@ -2387,12 +2387,12 @@ async function _schedImportPick(srcId) {
     d = await r.json();
     if (!d.success) throw new Error(d.error || 'failed');
   } catch (e) {
-    alert('Could not load that show\'s schedule.');
+    alert('Cannot load the schedule of that show.');
     return;
   }
   const targets = _schedEditorDays();
   const real = targets.filter(t => !t.pane.querySelector('.sched-orphan-note'));
-  const opts = (sel) => ['<option value="">Don\'t import</option>'].concat(targets.map((t, i) =>
+  const opts = (sel) => ['<option value="">Do not import</option>'].concat(targets.map((t, i) =>
     `<option value="${i}" ${i === sel ? 'selected' : ''}>${_esc(t.label)}</option>`)).join('');
   const rowsHtml = d.days.map((sd, i) => {
     const def = real[i] ? targets.indexOf(real[i]) : -1;
@@ -2434,11 +2434,11 @@ async function _schedImportPick(srcId) {
         const ti = parseInt(sel.value, 10);
         plan.set(ti, (plan.get(ti) || []).concat(d.days[parseInt(sel.dataset.src, 10)].rows));
       });
-      if (!plan.size) { alert('Choose at least one day to import.'); return; }
+      if (!plan.size) { alert('Select one or more days to import.'); return; }
       if (mode === 'replace') {
         const hit = [...plan.keys()].filter(ti => _schedDayRows(targets[ti].pane).length);
         if (hit.length && !confirm(`Replace the existing rows on ${hit.map(ti => targets[ti].label).join(', ')}? ` +
-                                   'The current version stays in History.')) return;
+                                   'The version at this time stays in History.')) return;
       }
       let n = 0;
       plan.forEach((rows, ti) => {
@@ -2475,9 +2475,9 @@ function openSaveSchedTemplate() {
   const ov = _schedModal('Save day as template', `
       ${dayPick}
       <label class="field-label">Template name</label>
-      <input type="text" class="field-input" data-name maxlength="120" placeholder="e.g. Orchestra concert — single day">
-      <p class="text-dim" style="margin:0;font-size:12px">Anyone can apply it from a day's Tools → Templates.
-        Using an existing name replaces that template.</p>`,
+      <input type="text" class="field-input" data-name maxlength="120" placeholder="For example: Orchestra concert — one day">
+      <p class="text-dim" style="margin:0;font-size:12px">All users can apply it from Tools → Templates on a day.
+        If you use the name of a template that exists, this template replaces it.</p>`,
     `<button type="button" class="btn btn-ghost" data-close>Cancel</button>
      <button type="button" class="btn btn-primary" data-go>Save template</button>`, 480);
   const nameEl = ov.querySelector('[data-name]');
@@ -2506,7 +2506,7 @@ function openSaveSchedTemplate() {
       ov.remove();
       showSaveToast(`✓ Template “${name}” saved (${rows.length} rows)`);
     } catch (e) {
-      alert('Could not save the template: ' + e.message);
+      alert('Cannot save the template: ' + e.message);
     }
   });
 }
@@ -2699,7 +2699,7 @@ function _schedClearedBanner() {
   div.id = 'sched-conflict-banner';
   div.className = 'sched-conflict-banner';
   div.innerHTML = `
-    <div><strong>Schedule not cleared.</strong> The saved rows will reappear here in a moment.</div>
+    <div><strong>Schedule not cleared.</strong> The saved rows will come back into view here in a short time.</div>
     <div class="sched-conflict-actions">
       <button type="button" class="btn btn-sm btn-primary" data-act="reload">Reload</button>
     </div>`;
@@ -2772,7 +2772,7 @@ async function _saveScheduleNow(opts) {
     let send = true;
     if (!p.hasText && p.baseHadText) {
       if (!_schedClearDeclined &&
-          confirm('This removes EVERY row from the production schedule. Save it empty?')) {
+          confirm('This removes ALL rows from the production schedule. Save it empty?')) {
         payload.allow_clear = true;
       } else {
         send = false;
@@ -2847,8 +2847,8 @@ async function _saveScheduleNow(opts) {
       // No JSON refusal (a gateway 502/504 page): the server may still have
       // committed — treat like a lost response.
       if (payload.ops && !d.error) _schedResyncNeeded = true;
-      setSaveStatus('error', '✗ Save failed');
-      showSaveToast('✗ ' + (d.error || 'Save failed'), 'error');
+      setSaveStatus('error', '✗ Not saved');
+      showSaveToast('✗ ' + (d.error || 'Not saved'), 'error');
     }
   } catch(e) {
     // The server may have committed before the response was lost: re-adopt
@@ -2872,7 +2872,7 @@ function _schedServerRow(r) {
       <td><input type="text" class="sched-cell" value="${_esc(r.end_time)}" readonly tabindex="-1"></td>
       <td><input type="text" class="sched-cell" value="${_esc(r.description)}" readonly tabindex="-1"></td>
       <td><input type="text" class="sched-cell" value="${_esc(r.notes)}" readonly tabindex="-1"></td>
-      ${_schedRO() ? '' : '<td><span class="piano-sched-lock" title="Managed by Piano Tuning">🎹</span></td>'}`;
+      ${_schedRO() ? '' : '<td><span class="piano-sched-lock" title="Piano Tuning controls this row">🎹</span></td>'}`;
     return tr;
   }
   const tr = _schedNewRow(r);
@@ -3152,7 +3152,7 @@ function _schedDayPmBar(iso) {
   const sel = document.createElement('select');
   sel.className = 'field-input field-input-sm sched-daypm-select';
   sel.id = 'sched-daypm-' + iso;
-  sel.title = "PM on duty this day (blank = the show's PM). Same as Day PM on the Labor Requests tab.";
+  sel.title = "PM on duty this day (blank = the PM of the show). This is the same value as Day PM on the Labor Requests tab.";
   sel.disabled = !window.SCHED_DAY_PM_EDIT;
   lab.htmlFor = sel.id;
   const contact = document.createElement('span');
@@ -3761,21 +3761,21 @@ async function saveSchedField() {
     advance_field_key: modal.querySelector('[name="advance_field_key"]').value.trim(),
     show_in_contacts:  !!modal.querySelector('[name="show_in_contacts"]')?.checked,
   };
-  if (!data.label) { alert('Label is required.'); return; }
+  if (!data.label) { alert('A label is necessary.'); return; }
   if (!_editSchedFieldId) {
     const fk = modal.querySelector('[name="field_key"]').value.trim();
-    if (!fk) { alert('Field key is required for new fields.'); return; }
+    if (!fk) { alert('A new field must have a field key.'); return; }
     data.field_key = fk;
   }
   const url = _editSchedFieldId
     ? `/settings/schedule-meta-fields/${_editSchedFieldId}/edit`
     : `/settings/schedule-meta-fields/add`;
-  await _settingsPost(url, 'Save failed.', data, () => { closeSchedFieldModal(); location.reload(); });
+  await _settingsPost(url, 'Not saved.', data, () => { closeSchedFieldModal(); location.reload(); });
 }
 
 async function deleteSchedField(fid) {
-  if (!confirm('Remove this schedule field?\n\nNew shows won\'t have it. Shows that already have a value keep showing it (page and PDF), so no data is lost. You can restore it from "Retired schedule fields".')) return;
-  await _retirePost(`/settings/schedule-meta-fields/${fid}/delete`, 'Remove failed.');
+  if (!confirm('Remove this schedule field?\n\nNew shows will not have it. Shows that have a value continue to show it (page and PDF). Thus, no data goes away. You can restore it from "Retired schedule fields".')) return;
+  await _retirePost(`/settings/schedule-meta-fields/${fid}/delete`, 'Not removed.');
 }
 
 /* ── Retire / restore / delete permanently (3.87.0) ───────────────
@@ -3802,25 +3802,25 @@ async function _retirePost(url, failMsg, body, onSuccess) {
   if (window.READONLY_VIEW) return;
   return _settingsPost(url, failMsg, body, onSuccess);
 }
-function restoreField(fid) { return _retirePost(`/settings/form-fields/${fid}/restore`, 'Restore failed.'); }
-function restoreSection(sid) { return _retirePost(`/settings/form-sections/${sid}/restore`, 'Restore failed.'); }
-function restoreSchedField(fid) { return _retirePost(`/settings/schedule-meta-fields/${fid}/restore`, 'Restore failed.'); }
+function restoreField(fid) { return _retirePost(`/settings/form-fields/${fid}/restore`, 'Not restored.'); }
+function restoreSection(sid) { return _retirePost(`/settings/form-sections/${sid}/restore`, 'Not restored.'); }
+function restoreSchedField(fid) { return _retirePost(`/settings/schedule-meta-fields/${fid}/restore`, 'Not restored.'); }
 function purgeField(fid) {
-  if (!confirm('Delete this retired field permanently?\n\nNo show has a value for it. This cannot be undone, and its field key becomes free for a new field.')) return;
-  return _retirePost(`/settings/form-fields/${fid}/purge`, 'Delete failed.');
+  if (!confirm('Delete this retired field permanently?\n\nNo show has a value for it. You cannot undo this. A new field can then use its field key.')) return;
+  return _retirePost(`/settings/form-fields/${fid}/purge`, 'Not deleted.');
 }
 function purgeSection(sid) {
-  if (!confirm('Delete this retired, empty section permanently? This cannot be undone.')) return;
-  return _retirePost(`/settings/form-sections/${sid}/purge`, 'Delete failed.');
+  if (!confirm('Delete this retired, empty section permanently? You cannot undo this.')) return;
+  return _retirePost(`/settings/form-sections/${sid}/purge`, 'Not deleted.');
 }
 async function recoverField(key, kind) {
   if (window.READONLY_VIEW || !key) return;
   const url = kind === 'schedule' ? '/settings/schedule-meta-fields/recover' : '/settings/form-fields/recover';
-  return _retirePost(url, 'Recover failed.', {field_key: key});
+  return _retirePost(url, 'Not recovered.', {field_key: key});
 }
 function purgeSchedField(fid) {
-  if (!confirm('Delete this retired schedule field permanently?\n\nNo show has a value for it. This cannot be undone.')) return;
-  return _retirePost(`/settings/schedule-meta-fields/${fid}/purge`, 'Delete failed.');
+  if (!confirm('Delete this retired schedule field permanently?\n\nNo show has a value for it. You cannot undo this.')) return;
+  return _retirePost(`/settings/schedule-meta-fields/${fid}/purge`, 'Not deleted.');
 }
 
 /* ── Field Add/Edit Modal ─────────────────────────────────────── */
@@ -4003,12 +4003,12 @@ async function saveField() {
   const url = _editFieldId
     ? `/settings/form-fields/${_editFieldId}/edit`
     : `/settings/form-fields/add`;
-  await _settingsPost(url, 'Save failed.', data, () => { closeFieldModal(); location.reload(); });
+  await _settingsPost(url, 'Not saved.', data, () => { closeFieldModal(); location.reload(); });
 }
 
 async function deleteField(fid) {
-  if (!confirm('Remove this field from the form?\n\nNew shows won\'t have it. Shows that already have a value keep showing it (page and PDF), so no data is lost. You can restore it from "Retired fields".')) return;
-  await _retirePost(`/settings/form-fields/${fid}/delete`, 'Remove failed.');
+  if (!confirm('Remove this field from the form?\n\nNew shows will not have it. Shows that have a value continue to show it (page and PDF). Thus, no data goes away. You can restore it from "Retired fields".')) return;
+  await _retirePost(`/settings/form-fields/${fid}/delete`, 'Not removed.');
 }
 
 /* ── Section Add/Edit Modal ──────────────────────────────────── */
@@ -4065,12 +4065,12 @@ async function saveSection() {
   const url = _editSectionId
     ? `/settings/form-sections/${_editSectionId}/edit`
     : `/settings/form-sections/add`;
-  await _settingsPost(url, 'Save failed.', data, () => { closeSectionModal(); location.reload(); });
+  await _settingsPost(url, 'Not saved.', data, () => { closeSectionModal(); location.reload(); });
 }
 
 async function deleteSection(sid) {
-  if (!confirm('Remove this section and its fields from the form?\n\nNew shows won\'t have it. Shows that already have values in it keep showing them (page and PDF), so no data is lost. You can restore it from "Retired fields".')) return;
-  await _retirePost(`/settings/form-sections/${sid}/delete`, 'Remove failed.');
+  if (!confirm('Remove this section and its fields from the form?\n\nNew shows will not have it. Shows that have values in it continue to show them (page and PDF). Thus, no data goes away. You can restore it from "Retired fields".')) return;
+  await _retirePost(`/settings/form-sections/${sid}/delete`, 'Not removed.');
 }
 
 /* ── Schedule Template Editor (Settings) ─────────────────────── */
@@ -4135,7 +4135,7 @@ function closeSchedTemplateModal() {
 async function saveSchedTemplate() {
   if (window.READONLY_VIEW) return;
   const name = document.getElementById('sched-tmpl-name').value.trim();
-  if (!name) { alert('Template name is required.'); return; }
+  if (!name) { alert('A template name is necessary.'); return; }
   const rows = [];
   document.querySelectorAll('#sched-tmpl-rows .schedule-row').forEach(tr => {
     rows.push(_schedCells(tr, '.tmpl-cell'));
@@ -4143,13 +4143,13 @@ async function saveSchedTemplate() {
   const url = _editSchedTmplId
     ? `/settings/schedule-templates/${_editSchedTmplId}/edit`
     : '/settings/schedule-templates/add';
-  await _settingsPost(url, 'Save failed.', {name, rows}, () => { closeSchedTemplateModal(); location.reload(); });
+  await _settingsPost(url, 'Not saved.', {name, rows}, () => { closeSchedTemplateModal(); location.reload(); });
 }
 
 async function deleteSchedTemplate(tid) {
   if (window.READONLY_VIEW) return;
   if (!confirm('Delete this template?')) return;
-  await _retirePost(`/settings/schedule-templates/${tid}/delete`, 'Delete failed.');
+  await _retirePost(`/settings/schedule-templates/${tid}/delete`, 'Not deleted.');
 }
 
 /* ── Labor Day Preset editor (Settings → Job Positions) ──────────
@@ -4191,8 +4191,8 @@ async function loadLaborPresets() {
   try {
     const presets = await (await fetch('/api/labor-presets')).json();
     if (!presets.length) {
-      el.innerHTML = '<p class="text-dim" style="font-size:12px">No presets yet.' +
-        (ro ? '' : ' Use + New Preset to add one.') + '</p>';
+      el.innerHTML = '<p class="text-dim" style="font-size:12px">No presets at this time.' +
+        (ro ? '' : ' Click + New Preset to add one.') + '</p>';
       return;
     }
     el.innerHTML = presets.map(p => `
@@ -4206,7 +4206,7 @@ async function loadLaborPresets() {
         </div>
       </div>`).join('');
   } catch (_) {
-    el.innerHTML = '<p class="text-dim" style="font-size:12px">Failed to load presets.</p>';
+    el.innerHTML = '<p class="text-dim" style="font-size:12px">Cannot load the presets.</p>';
   }
 }
 
@@ -4271,7 +4271,7 @@ function closeLaborPresetModal() {
 async function saveLaborPreset() {
   if (window.READONLY_VIEW) return;
   const name = document.getElementById('labor-preset-name').value.trim();
-  if (!name) { alert('Preset name is required.'); return; }
+  if (!name) { alert('A preset name is necessary.'); return; }
   const rows = [];
   let bad = null;   // the first time cell that isn't a time
   document.querySelectorAll('#labor-preset-rows .labor-preset-row').forEach(tr => {
@@ -4300,10 +4300,10 @@ async function saveLaborPreset() {
   });
   if (bad) {
     bad.focus();
-    alert(`"${bad.value.trim()}" isn't a time — use HH:MM (24-hour), or clear it.`);
+    alert(`"${bad.value.trim()}" is not a time. Use HH:MM (24-hour), or clear it.`);
     return;
   }
-  if (!rows.length) { alert('Add at least one position.'); return; }
+  if (!rows.length) { alert('Add one or more positions.'); return; }
   const url = _editLaborPresetId
     ? `/settings/labor-presets/${_editLaborPresetId}/edit`
     : '/settings/labor-presets/add';
@@ -4315,14 +4315,14 @@ async function saveLaborPreset() {
     });
     const d = await resp.json();
     if (d.success) { closeLaborPresetModal(); loadLaborPresets(); }
-    else alert(d.error || 'Save failed.');
+    else alert(d.error || 'Not saved.');
   } catch (e) { alert('Network error.'); }
 }
 
 async function deleteLaborPreset(pid) {
   if (window.READONLY_VIEW) return;
-  if (!confirm('Delete this preset? Shows it was applied to keep their labor lines.')) return;
-  await _retirePost(`/settings/labor-presets/${pid}/delete`, 'Delete failed.', undefined, () => loadLaborPresets());
+  if (!confirm('Delete this preset? The shows that used it keep their labor lines.')) return;
+  await _retirePost(`/settings/labor-presets/${pid}/delete`, 'Not deleted.', undefined, () => loadLaborPresets());
 }
 
 /* ── Server Settings (port change + live restart) ────────────── */
@@ -4358,7 +4358,7 @@ async function saveServerSettings(form) {
       if (attempts > 40) {  // 40 s timeout
         clearInterval(poll);
         if (msg) {
-          msg.textContent = '⚠ Timeout. Navigate manually to port ' + d.new_port;
+          msg.textContent = '⚠ Timeout. Go manually to port ' + d.new_port;
           msg.className = 'field-msg field-msg-error';
         }
         return;
@@ -4377,7 +4377,7 @@ async function saveServerSettings(form) {
   } else {
     // Not a systemd service — just show confirmation
     if (msg) {
-      msg.textContent = '✓ ' + (d.message || 'Saved. Restart the service to apply.');
+      msg.textContent = '✓ ' + (d.message || 'Saved. Restart the service to apply the change.');
       msg.className = 'field-msg field-msg-success';
       setTimeout(() => { msg.textContent = ''; msg.className = 'field-msg'; }, 6000);
     }
@@ -4418,7 +4418,7 @@ async function runManualBackup(btn) {
     loadBackupStatus();
     showSaveToast('✓ Backup created');
   } else {
-    showSaveToast('✗ Backup failed: ' + (d.error||'Unknown error'), 'error');
+    showSaveToast('✗ The backup was not successful: ' + (d.error||'Unknown error'), 'error');
   }
 }
 
@@ -4429,7 +4429,7 @@ async function loadBackupStatus() {
     const container = document.getElementById(`backup-list-${kind}`);
     if (!container) continue;
     if (!data[kind] || !data[kind].length) {
-      container.innerHTML = '<p class="text-dim" style="padding:10px">No backups yet.</p>';
+      container.innerHTML = '<p class="text-dim" style="padding:10px">No backups at this time.</p>';
       continue;
     }
     container.innerHTML = data[kind].map(f => `
@@ -4556,8 +4556,8 @@ async function _loadNotifPanel() {
     const markAll = document.getElementById('notif-mark-all');
     if (markAll) markAll.disabled = !(j.unread > 0);
     if (!j.notifications || !j.notifications.length) {
-      list.innerHTML = '<div class="inbox-empty">No notifications yet.<div class="inbox-empty-sub">@mentions, asset approvals, piano requests'
-        + (list.dataset.tasks === '1' ? ', advance changes and task updates' : ' and advance changes') + ' show up here.</div></div>';
+      list.innerHTML = '<div class="inbox-empty">No notifications at this time.<div class="inbox-empty-sub">@mentions, asset approvals, piano requests'
+        + (list.dataset.tasks === '1' ? ', advance changes and task updates' : ' and advance changes') + ' show here.</div></div>';
     } else {
       list.innerHTML = j.notifications.map(n => {
         const cls = n.read_at ? 'notif-item' : 'notif-item unread';
@@ -4581,7 +4581,7 @@ async function _loadNotifPanel() {
       else badge.hidden = true;
     }
   } catch (e) {
-    list.innerHTML = '<div class="notif-empty">Unable to load notifications.</div>';
+    list.innerHTML = '<div class="notif-empty">Cannot load the notifications.</div>';
   }
 }
 
@@ -4707,7 +4707,7 @@ async function openPdfFormFiller(fieldKey, label) {
     const r = await fetch(`/shows/${SHOW_ID}/pdf-form/${encodeURIComponent(fieldKey)}/data`,
                           {credentials: 'same-origin'});
     if (!r.ok) {
-      let msg = 'Failed to load.';
+      let msg = 'Cannot load the PDF.';
       try { const d = await r.json(); if (d && d.error) msg = String(d.error); } catch (_) {}
       if (bodyEl && seq === _pdfFillerSeq) {
         const div = document.createElement('div');
@@ -4916,7 +4916,7 @@ async function savePdfFormFiller(isAuto) {
       const chip = document.querySelector(`[data-pdf-status="${fieldKey}"]`);
       if (chip) chip.innerHTML = '<span class="pdf-chip pdf-chip-draft">Draft saved</span>';
     } else {
-      if (status) status.textContent = j.error || 'Save failed.';
+      if (status) status.textContent = j.error || 'Not saved.';
     }
   } catch (e) {
     console.warn('savePdfFormFiller error:', e);
@@ -4941,7 +4941,7 @@ async function toggleShowMode(btn, showId) {
       const label = btn.querySelector('.show-mode-label');
       if (label) label.textContent = j.show_mode === 'event' ? 'Event Mode' : 'Show Mode';
     } else {
-      alert(j.error || 'Failed to update show mode.');
+      alert(j.error || 'Cannot update the show mode.');
     }
   } catch (e) {
     alert('Network error.');
@@ -4954,8 +4954,8 @@ async function toggleShowMode(btn, showId) {
 // availability and the timeline). Reloads so every badge is right.
 async function toggleShowCancelled(btn, showId) {
   const next = btn.dataset.isCancelled !== '1';
-  if (next && !confirm('Mark this show as cancelled (it never happened)?\n\nIt will be left out of ' +
-                       'reports, asset availability and the timeline. Nothing is deleted; you can undo this.')) return;
+  if (next && !confirm('Mark this show as canceled (it did not occur)?\n\nThe app will not include it in ' +
+                       'reports, asset availability and the timeline. The app does not delete data. You can undo this.')) return;
   btn.disabled = true;
   try {
     const r = await fetch(`/shows/${showId}/cancelled`, {
@@ -4966,7 +4966,7 @@ async function toggleShowCancelled(btn, showId) {
     });
     const j = await r.json().catch(() => ({}));
     if (j.success) { location.reload(); return; }
-    alert(j.error || 'Failed to update the cancelled flag.');
+    alert(j.error || 'Cannot update the canceled flag.');
   } catch (e) {
     alert('Network error.');
   }
@@ -4990,7 +4990,7 @@ async function toggleShowTestMode(btn, showId, reload) {
       btn.textContent = next ? 'Unmark test' : 'Mark as test';
       if (reload) { location.reload(); return; }
     } else {
-      alert(j.error || 'Failed to update test flag.');
+      alert(j.error || 'Cannot update the test flag.');
     }
   } catch (e) {
     alert('Network error.');
@@ -5065,7 +5065,7 @@ function renderComments(comments, stickEnd) {
   const visible = comments.filter(c => !c.deleted_at);
   const deleted = comments.filter(c => c.deleted_at);
   if (!visible.length && !deleted.length) {
-    list.innerHTML = '<p class="text-dim" style="padding:28px;text-align:center;margin:0">No comments yet.</p>';
+    list.innerHTML = '<p class="text-dim" style="padding:28px;text-align:center;margin:0">No comments at this time.</p>';
     return;
   }
   const isAdmin = typeof IS_ADMIN !== 'undefined' && IS_ADMIN;
@@ -5106,7 +5106,7 @@ function renderComments(comments, stickEnd) {
         <div class="comment-bubble" style="${isDeleted ? 'opacity:.6' : ''}">
           <div class="comment-header">
             <strong>${_esc(c.author)}</strong>
-            ${c.via_message !== undefined ? `<span class="comment-via-msg" title="Sent as a message that is also posted to this show's comments">✉ message${c.via_message ? ' to ' + _esc(c.via_message) : ''}</span>` : ''}
+            ${c.via_message !== undefined ? `<span class="comment-via-msg" title="Sent as a message. The app also posted it to the comments of this show.">✉ message${c.via_message ? ' to ' + _esc(c.via_message) : ''}</span>` : ''}
             <span class="comment-time">${dt}${editedIndicator}</span>
             <span style="margin-left:auto;display:flex;gap:4px;align-items:center">${actions.join('')}</span>
           </div>
@@ -5179,7 +5179,7 @@ async function saveEditComment(cid) {
     if (d.success) {
       await loadComments();
     } else {
-      alert(d.error || 'Edit failed.');
+      alert(d.error || 'Not changed.');
     }
   } catch(_) {
     alert('Network error.');
@@ -5192,7 +5192,7 @@ async function restoreComment(cid) {
     const resp = await fetch(`/shows/${SHOW_ID}/comments/${cid}/restore`, {method: 'POST'});
     const d = await resp.json();
     if (d.success) await loadComments();
-    else alert(d.error || 'Restore failed.');
+    else alert(d.error || 'Not restored.');
   } catch(_) {
     alert('Network error.');
   }
@@ -5202,19 +5202,19 @@ async function showCommentVersions(cid) {
   try {
     const resp = await fetch(`/shows/${SHOW_ID}/comments/${cid}/versions`);
     const versions = await resp.json();
-    if (!versions.length) { alert('No edit history for this comment.'); return; }
+    if (!versions.length) { alert('This comment has no edit history.'); return; }
     const lines = versions.map((v, i) =>
       `[${i+1}] ${fmtDate(v.edited_at)} by ${v.edited_by}:\n${v.body}`
     ).join('\n\n---\n\n');
-    const choice = prompt(`Comment edit history (${versions.length} versions):\n\n${lines}\n\nEnter version number to restore (or cancel):`);
+    const choice = prompt(`Comment edit history (${versions.length} versions):\n\n${lines}\n\nEnter the number of the version to restore (or cancel):`);
     if (!choice) return;
     const idx = parseInt(choice) - 1;
-    if (isNaN(idx) || idx < 0 || idx >= versions.length) { alert('Invalid version number.'); return; }
+    if (isNaN(idx) || idx < 0 || idx >= versions.length) { alert('The version number is not correct.'); return; }
     if (!confirm(`Restore to version ${idx+1}?`)) return;
     const resp2 = await fetch(`/shows/${SHOW_ID}/comments/${cid}/versions/${versions[idx].id}/restore`, {method:'POST'});
     const d = await resp2.json();
     if (d.success) await loadComments();
-    else alert(d.error || 'Version restore failed.');
+    else alert(d.error || 'The version is not restored.');
   } catch(_) {
     alert('Network error.');
   }
@@ -5279,7 +5279,7 @@ async function submitComment() {
       hideMentionDropdown();
       await loadComments(true);
     } else {
-      alert(d.error || 'Failed to post comment.');
+      alert(d.error || 'Cannot post the comment.');
     }
   } catch(_) {
     alert('Network error.');
@@ -5293,7 +5293,7 @@ async function deleteComment(cid) {
   const resp = await fetch(`/shows/${SHOW_ID}/comments/${cid}/delete`, {method:'POST'});
   const d = await resp.json();
   if (d.success) loadComments();
-  else alert(d.error || 'Delete failed.');
+  else alert(d.error || 'Not deleted.');
 }
 
 /* @mention autocomplete ───────────────────────────────────────── */
@@ -5406,7 +5406,7 @@ function renderAttachments(files) {
   const list = document.getElementById('attachments-list');
   if (!list) return;
   if (!files.length) {
-    list.innerHTML = '<p class="text-dim" style="font-size:12px;margin:0">No files attached yet.</p>';
+    list.innerHTML = '<p class="text-dim" style="font-size:12px;margin:0">No attached files at this time.</p>';
     return;
   }
   list.innerHTML = files.map(f => {
@@ -5420,7 +5420,7 @@ function renderAttachments(files) {
       ? `<button class="btn btn-xs btn-ghost" onclick="moveAttachment(${f.id})" title="Move to another show">⇄</button>`
       : '';
     const delBtn = _canEditFiles()
-      ? `<button class="btn btn-xs btn-danger-ghost" onclick="deleteAttachment(${f.id})" title="Remove (an admin can restore it)">×</button>`
+      ? `<button class="btn btn-xs btn-danger-ghost" onclick="deleteAttachment(${f.id})" title="Remove (an admin can restore the file)">×</button>`
       : '';
     return `
       <div class="attachment-item">
@@ -5521,17 +5521,17 @@ function uploadFile(file) {
     },
     onDone: d => {
       finish();
-      if (!d) { alert('Upload failed.'); return; }
+      if (!d) { alert('Not uploaded.'); return; }
       if (d.success) {
         loadAttachments();
         showSaveToast('✓ File attached');
       } else {
-        alert(d.error || 'Upload failed.');
+        alert(d.error || 'Not uploaded.');
       }
     },
     onError: () => {
       finish();
-      alert('Network error during upload.');
+      alert('A network error occurred during the upload.');
     },
   });
 }
@@ -5553,7 +5553,7 @@ async function loadAdvFieldFiles(wrap) {
       const desc = f.description ? ` <span class="text-dim">— ${_esc(f.description)}</span>` : '';
       const delBtn = _canEditFiles()
         ? `<button class="btn btn-xs btn-danger-ghost" style="margin-left:auto"
-                onclick="deleteAdvFieldFile(${f.id}, this)" title="Remove (an admin can restore it)">×</button>`
+                onclick="deleteAdvFieldFile(${f.id}, this)" title="Remove (an admin can restore the file)">×</button>`
         : '';
       return `<li style="display:flex;align-items:center;gap:8px;padding:3px 0">
         <span>${_fileIcon(f.mime_type)}</span>
@@ -5585,7 +5585,7 @@ function uploadAdvField(input) {
     onDone: d => {
       input.value = '';
       if (!d) {
-        if (status) { status.textContent = '✗ Upload failed'; status.style.color = 'var(--danger)'; }
+        if (status) { status.textContent = '✗ Not uploaded'; status.style.color = 'var(--danger)'; }
         return;
       }
       if (d.success) {
@@ -5597,7 +5597,7 @@ function uploadAdvField(input) {
         if (typeof loadAttachments === 'function') loadAttachments();
         setTimeout(() => { if (status) status.textContent = ''; }, 2500);
       } else {
-        if (status) { status.textContent = '✗ ' + (d.error || 'Upload failed'); status.style.color = 'var(--danger)'; }
+        if (status) { status.textContent = '✗ ' + (d.error || 'Not uploaded'); status.style.color = 'var(--danger)'; }
       }
     },
     onError: () => {
@@ -5624,7 +5624,7 @@ async function _archiveAttachment(aid) {
     const r = await fetch(`/shows/${SHOW_ID}/attachments/${aid}/delete`, {method: 'POST'});
     d = await r.json().catch(() => ({}));
   } catch (_) { alert('Network error.'); return false; }
-  if (!d.success) alert(d.error || 'Delete failed.');
+  if (!d.success) alert(d.error || 'Not deleted.');
   return !!d.success;
 }
 
@@ -5633,7 +5633,7 @@ function initAdvFileFields() {
 }
 
 async function deleteAttachment(aid) {
-  if (!confirm('Remove this attachment? An admin can restore it from Settings → File Manager.')) return;
+  if (!confirm('Remove this file? An admin can restore it from Settings → File Manager.')) return;
   if (await _archiveAttachment(aid)) loadAttachments();
 }
 
@@ -5642,7 +5642,7 @@ async function moveAttachment(aid) {
   let shows = [];
   try { shows = await (await fetch('/api/shows')).json(); } catch (e) { shows = []; }
   shows = (shows || []).filter(s => String(s.id) !== String(SHOW_ID));
-  if (!shows.length) { alert('No other shows to move this file to.'); return; }
+  if (!shows.length) { alert('There are no other shows to move this file to.'); return; }
   const opts = shows.map(s =>
     `<option value="${s.id}">${_esc(s.name)}${s.show_date ? ' — ' + s.show_date : ''}${s.status === 'archived' ? ' (archived)' : ''}</option>`
   ).join('');
@@ -5675,10 +5675,10 @@ async function moveAttachment(aid) {
         body: JSON.stringify({ target_show_id: parseInt(target, 10) })
       });
       const d = await resp.json();
-      if (!d.success) { alert(d.error || 'Move failed.'); return; }
+      if (!d.success) { alert(d.error || 'Not moved.'); return; }
       close();
       loadAttachments();
-    } catch (e) { alert('Move failed.'); }
+    } catch (e) { alert('Not moved.'); }
   });
 }
 
@@ -5876,7 +5876,7 @@ function _bindScheduleTimeParsing() {
         } else {
           statusEl.textContent = d.retired
             ? `✗ field_key belongs to a retired field: "${d.conflict || ''}"`
-            : `✗ field_key already used by: "${d.conflict || 'another field'}"`;
+            : `✗ A different field uses this field_key: "${d.conflict || 'a different field'}"`;
           statusEl.style.color = 'var(--danger, #f44336)';
         }
       }).catch(() => {});
@@ -6079,7 +6079,7 @@ async function runAiExtract() {
 
   if (!hasFile && !attachId) {
     msgEl.style.display = '';
-    msgEl.textContent = 'Upload a document or pick an existing attachment.';
+    msgEl.textContent = 'Upload a file or select an attached file.';
     msgEl.style.color = 'var(--danger, #f44336)';
     return;
   }
@@ -6176,15 +6176,15 @@ async function _aiWaitJob(jobId, log) {
     let j;
     try {
       const r = await fetch(`/api/ai/jobs/${encodeURIComponent(jobId)}`, {headers: {'X-Requested-With': 'XMLHttpRequest'}});
-      if (r.status === 404) return {success: false, error: 'The AI job is no longer available.'};
+      if (r.status === 404) return {success: false, error: 'The AI job is not available at this time.'};
       j = await r.json();
     } catch (e) { continue; }          // a blip — keep waiting
     if (j.stage && j.stage !== lastStage) { lastStage = j.stage; if (log) log(j.stage); }
     if (j.status === 'done' && j.result) return Object.assign({success: true}, j.result);
-    if (['error', 'cancelled', 'interrupted'].includes(j.status)) return {success: false, error: j.message || 'The AI job failed.'};
+    if (['error', 'cancelled', 'interrupted'].includes(j.status)) return {success: false, error: j.message || 'The AI job was not successful.'};
   }
   try { await fetch(`/api/ai/jobs/${encodeURIComponent(jobId)}/cancel`, {method: 'POST', headers: {'X-Requested-With': 'XMLHttpRequest'}}); } catch (e) {}
-  return {success: false, error: 'The AI model took too long.'};
+  return {success: false, error: 'The AI model did not reply in the permitted time.'};
 }
 
 function _showAiSuggestions(data) {
@@ -6200,7 +6200,7 @@ function _showAiSuggestions(data) {
   header.textContent = `Document: ${data.document}  ·  Model: ${data.model}  ·  ${count} field${count !== 1 ? 's' : ''} found`;
 
   if (!count) {
-    list.innerHTML = '<p style="font-size:13px;color:var(--text-dim)">No fields found in this document. Check that fields have AI hints in Settings → Form Fields.</p>';
+    list.innerHTML = '<p style="font-size:13px;color:var(--text-dim)">The AI found no fields in this file. Make sure that the fields have AI hints in Settings → Form Fields.</p>';
     if (applyBtn) applyBtn.disabled = true;
     return;
   }
@@ -6220,7 +6220,7 @@ function _showAiSuggestions(data) {
 
 async function applyAiSuggestions() {
   const checks = document.querySelectorAll('.ai-suggestion-check:checked');
-  if (!checks.length) { alert('No fields selected.'); return; }
+  if (!checks.length) { alert('Select one or more fields.'); return; }
 
   const applyBtn = document.getElementById('ai-apply-btn');
   if (applyBtn) applyBtn.disabled = true;
@@ -6257,7 +6257,7 @@ async function applyAiSuggestions() {
         setTimeout(() => { if (statusEl.textContent.startsWith('AI')) statusEl.textContent = ''; }, 3000);
       }
     } else {
-      alert('Apply failed: ' + (d.error || 'Unknown error'));
+      alert('Cannot apply: ' + (d.error || 'Unknown error'));
       if (applyBtn) applyBtn.disabled = false;
     }
   } catch(e) {
@@ -6279,7 +6279,7 @@ async function loadReadReceipts() {
     const resp = await fetch(`/shows/${SHOW_ID}/reads`);
     const reads = await resp.json();
     if (!reads.length) {
-      container.innerHTML = '<span class="text-dim" style="font-size:12px">No one has opened the advance sheet yet.</span>';
+      container.innerHTML = '<span class="text-dim" style="font-size:12px">No person opened the Advance Sheet at this time.</span>';
       return;
     }
     container.innerHTML = reads.map(r => {
@@ -6757,7 +6757,7 @@ function pwRulesBind(newId, confirmId, rulesId, onChange) {
     if (reloadTimer) { clearInterval(reloadTimer); reloadTimer = null; }
     const msg = toast && toast.querySelector('[data-role="msg"]');
     if (msg) msg.innerHTML =
-      'Auto-reload cancelled. Copy any unsaved work, then reload to sign back in.';
+      'Auto-reload canceled. Copy the work that is not saved, then reload the page to sign in again.';
   }
 
   /* ── UI ────────────────────────────────────────────────────────── */
@@ -6792,7 +6792,7 @@ function pwRulesBind(newId, confirmId, rulesId, onChange) {
           <div class="session-toast-body">
             <div class="session-toast-title">Secure access expiring</div>
             <div class="session-toast-msg" data-role="msg">Your email-code access ends in
-              <b data-role="count"></b>. Save your work; you'll need a new code to continue.</div>
+              <b data-role="count"></b>. Save your work. You must get a new code to continue.</div>
           </div>
           <button type="button" class="session-toast-btn" data-role="act">Get new code</button>
           <button type="button" class="session-toast-x" data-role="dismiss" aria-label="Dismiss">×</button>`;
@@ -6830,14 +6830,14 @@ function pwRulesBind(newId, confirmId, rulesId, onChange) {
     const el = ensureToast();
     el._swMode = 'dead';
     const why = which === 'gateway'
-      ? 'Your secure access (email code) has expired.'
-      : 'Your sign-in session has ended.';
+      ? 'Your secure access (email code) expired.'
+      : 'Your sign-in session ended.';
     el.innerHTML = `
       <div class="session-toast-icon">⛔</div>
       <div class="session-toast-body">
         <div class="session-toast-title">Session ended</div>
         <div class="session-toast-msg" data-role="msg">${why}
-          Reloading in <b id="sw-reload-count">${RELOAD_GRACE_S}</b>s to sign back in.</div>
+          The page reloads in <b id="sw-reload-count">${RELOAD_GRACE_S}</b>s. Then you can sign in again.</div>
       </div>
       <button type="button" class="session-toast-btn" data-role="act">Reload now</button>
       <button type="button" class="session-toast-x" data-role="dismiss"
@@ -7006,7 +7006,7 @@ function pwRulesBind(newId, confirmId, rulesId, onChange) {
     const groups = extraGroups(extra);
     if (!res.length) {
       // "No shows match" would be wrong above a group that did match.
-      if (!groups.length) note(isTag(q) ? `No shows tagged ${q}.` : `No shows match “${q}”.`);
+      if (!groups.length) note(isTag(q) ? `No shows tagged ${q}.` : `No shows found for “${q}”.`);
     } else {
       const h = document.createElement('div');
       h.className = 'nav-sr-head';
@@ -7109,13 +7109,13 @@ function pwRulesBind(newId, confirmId, rulesId, onChange) {
         signal});
       const data = await r.json().catch(() => null);
       if (my !== seq || input.value.trim() !== q) return;
-      if (!r.ok || !data || data.success === false) { note((data && data.error) || 'Search failed — try again.', true); show(); return; }
+      if (!r.ok || !data || data.success === false) { note((data && data.error) || 'The search was not successful. Try again.', true); show(); return; }
       const extra = await extraP;
       if (my !== seq || input.value.trim() !== q) return;
       render(q, data, extra);
     } catch (e) {
       if (e && e.name === 'AbortError') return;
-      if (my === seq) { note('Search failed — try again.', true); show(); }
+      if (my === seq) { note('The search was not successful. Try again.', true); show(); }
     }
   }
   input.addEventListener('input', () => {
@@ -7178,29 +7178,29 @@ function pwRulesBind(newId, confirmId, rulesId, onChange) {
 // The server checks the gear on the show's dates once it counts; a shortage
 // comes back as needs_override (asset approvers only), which we confirm once.
 async function confirmTentativeShow(id, btn, done) {
-  if (!confirm('Confirm this show?\n\nIt becomes an ordinary show: everyone sees it on the Shows board, ' +
-               'Home and reports, its labor requests reach the Labor Scheduler and its gear takes ' +
-               'inventory. This can\'t be undone here.')) return;
+  if (!confirm('Confirm this show?\n\nIt becomes a usual show. All users see it on the Shows board, ' +
+               'Home and reports. Its labor requests go to the Labor Scheduler. Its gear uses ' +
+               'inventory. You cannot undo this here.')) return;
   const send = async (override) => {
     const r = await fetch('/shows/' + id + '/tentative/confirm', {
       method: 'POST',
       headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'},
       body: JSON.stringify(override ? {override_availability: true} : {}),
     });
-    return r.json().catch(() => ({error: 'Confirm failed (' + r.status + ').'}));
+    return r.json().catch(() => ({error: 'Not confirmed (' + r.status + ').'}));
   };
   if (btn) btn.disabled = true;
   try {
     let d = await send(false);
     if (!d.success && d.needs_override) {
-      if (confirm((d.shortages || []).join('\n') + '\n\nConfirm anyway and over-book this gear?')) {
+      if (confirm((d.shortages || []).join('\n') + '\n\nConfirm the show and over-book this gear?')) {
         d = await send(true);
       } else { return; }
     }
-    if (!d.success) { alert(d.error || 'Confirm failed.'); return; }
+    if (!d.success) { alert(d.error || 'Not confirmed.'); return; }
     if (typeof done === 'function') done(d); else location.reload();
   } catch (e) {
-    alert('Confirm failed.');
+    alert('Not confirmed.');
   } finally {
     if (btn) btn.disabled = false;
   }
@@ -7209,8 +7209,8 @@ window.confirmTentativeShow = confirmTentativeShow;
 
 // Follower schedule (3.79.0): "Detach" — the copy becomes this show's own.
 async function detachScheduleFollow(id, btn) {
-  if (!confirm('Detach this production schedule?\n\nIt keeps the rows it has now, but stops ' +
-               'following the other show: from now on it is edited here.')) return;
+  if (!confirm('Detach this production schedule?\n\nIt keeps the rows that it has at this time. But it stops ' +
+               'the copy from the other show. From this time on, you edit it here.')) return;
   if (btn) btn.disabled = true;
   try {
     const r = await fetch('/shows/' + id + '/schedule-follow/detach', {
@@ -7219,9 +7219,9 @@ async function detachScheduleFollow(id, btn) {
       body: '{}',
     });
     const d = await r.json().catch(() => ({}));
-    if (!d.success) { alert(d.error || 'Detach failed.'); return; }
+    if (!d.success) { alert(d.error || 'Not detached.'); return; }
     location.reload();
-  } catch (e) { alert('Detach failed.'); }
+  } catch (e) { alert('Not detached.'); }
   finally { if (btn) btn.disabled = false; }
 }
 window.detachScheduleFollow = detachScheduleFollow;

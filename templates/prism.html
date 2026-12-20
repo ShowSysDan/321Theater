@@ -13,7 +13,7 @@
   <div>
     <h1 class="page-title">Prism Sync</h1>
     <p class="page-sub">
-      Pulls the building schedule from Prism into a staging area.
+      Pulls the schedule of the building from Prism into a staging area.
       {% if settings.prism_enabled == '1' %}
         <span style="font-size:10px;background:rgba(34,197,94,.12);color:var(--green);padding:2px 7px;border-radius:3px;letter-spacing:.06em">ENABLED</span>
       {% else %}
@@ -22,12 +22,12 @@
     </p>
   </div>
   <div style="display:flex;gap:8px;flex-wrap:wrap">
-    <button class="btn btn-ghost" title="Fetch the next 7 days live and show the raw request and response. Changes nothing."
+    <button class="btn btn-ghost" title="Gets the next 7 days live and shows the raw request and response. Does not change data."
             onclick="rawApiFetch(this)">Raw API Fetch</button>
     <button class="btn btn-ghost" onclick="testConnection(this)">Test Connection</button>
     <button class="btn btn-primary" id="sync-now-btn" onclick="syncNow(this)"
             {% if settings.prism_enabled != '1' or not has_token %}disabled
-            title="Enable the module and set an API token first"{% endif %}>
+            title="First, enable the module and set an API token"{% endif %}>
       ⟳ Sync Now
     </button>
   </div>
@@ -37,7 +37,7 @@
 <div class="form-section" style="border-left:3px solid var(--accent)">
   <div class="form-section-body">
     <p class="text-dim" style="font-size:12px;margin:0">
-      Syncing only stages events. Shows are created only when you click <em>Import selected</em>.
+      A sync only stages events. The app adds shows only when you click <em>Import selected</em>.
     </p>
   </div>
 </div>
@@ -51,61 +51,61 @@
   <div class="form-section-body" id="prism-help" style="display:none;font-size:12.5px;line-height:1.55">
 
     <p style="margin:0 0 10px"><strong>Syncing.</strong>
-      <em>Sync Now</em> (or the daily auto-sync) stages every Prism event from today through the
-      lookahead below. Re-syncing updates existing rows by Prism event ID, never duplicates them.
-      Past events drop out of view with "Hide past".</p>
+      <em>Sync Now</em> (or the daily auto-sync) stages all Prism events from today to the end of the
+      lookahead below. A new sync updates the rows that are in the list by Prism event ID. It does not make duplicate rows.
+      If "Hide past" is on, past events go out of view.</p>
 
-    <p style="margin:0 0 6px"><strong>Every staged event is in exactly one state:</strong></p>
+    <p style="margin:0 0 6px"><strong>Each staged event has one status only:</strong></p>
     <table class="data-table" style="margin-bottom:10px">
       <tr>
         <td style="white-space:nowrap"><span style="font-size:10px;background:rgba(34,197,94,.12);color:var(--green);padding:2px 7px;border-radius:3px;letter-spacing:.06em">NEW</span></td>
-        <td class="text-dim">Found in Prism, not acted on yet. Your to-review queue.</td>
+        <td class="text-dim">Found in Prism, with no action at this time. These are the events that you must examine.</td>
       </tr>
       <tr>
         <td style="white-space:nowrap"><span style="font-size:10px;background:rgba(255,176,46,.12);color:var(--accent);padding:2px 7px;border-radius:3px;letter-spacing:.06em">IMPORTED</span></td>
-        <td class="text-dim">A 321T show was created from it (linked in the State column). If Prism changes
-            it later, it gets a CHANGED IN PRISM badge so you can update the show by hand.</td>
+        <td class="text-dim">The app made a 321T show from this event (linked in the State column). If Prism changes
+            the event after the import, the event gets a CHANGED IN PRISM badge. Then you can update the show manually.</td>
       </tr>
       <tr>
         <td style="white-space:nowrap"><span style="font-size:10px;background:rgba(148,163,184,.12);color:var(--text-muted);padding:2px 7px;border-radius:3px;letter-spacing:.06em">IGNORED</span></td>
-        <td class="text-dim">Dismissed. Kept in staging so it doesn't come back as NEW on the next sync.</td>
+        <td class="text-dim">Dismissed. The app keeps the event in staging. Thus, the event does not come back as NEW on the next sync.</td>
       </tr>
     </table>
 
     <p style="margin:0 0 10px"><strong>The buttons.</strong>
-      <em>Import selected → 321T</em> creates a show per selected event: name, venue, one
-      performance per Prism date and time, and the Prism status tag. Events already imported or
-      matching an existing show's name + date are skipped. ·
+      <em>Import selected → 321T</em> adds one show for each selected event: name, venue, one
+      performance for each Prism date and time, and the Prism status tag. The import does not include
+      events that are imported before, or events with the same name + date as a show in the app. ·
       <em>Ignore</em> moves selected events to IGNORED. ·
-      <em>Restore to New</em> undoes Ignore; it never touches shows.</p>
+      <em>Restore to New</em> undoes Ignore. It does not change shows.</p>
 
     <p style="margin:0 0 10px"><strong>Prism status tag on shows.</strong>
       Imported shows show their Prism status (<span class="prism-tag prism-tag-hold">HOLD</span>,
       <span class="prism-tag prism-tag-confirmed">CONFIRMED</span>, …) on their show cards. Each sync
-      keeps this tag current; it's the only thing a sync changes on a show.</p>
+      updates this tag. A sync changes only this tag on a show.</p>
 
     <p style="margin:0 0 10px"><strong>Auto-import (optional).</strong>
-      With <em>Auto-import new events</em> on, every sync also imports each upcoming NEW event,
-      as if you selected them all and clicked Import. Hidden venues are skipped, and likely
-      duplicates (same name + date) are ignored. Leave it off to import by hand.</p>
+      If <em>Auto-import new events</em> is on, each sync also imports each upcoming NEW event.
+      The result is the same as when you select all events and click Import. The import does not include hidden venues.
+      It ignores possible duplicates (same name + date). To import manually, keep this setting off.</p>
 
     <p style="margin:0 0 10px"><strong>Venues &amp; Stages panel.</strong>
-      Lists every venue and stage Prism reports, including pseudo-venues like "Holidays".
-      Unchecking <em>Visible</em> hides that venue's events, moves its NEW events to IGNORED, and
-      ignores its future events. Recheck it to undo. To bring hidden events back, tick
-      <em>Show hidden venues</em>, select them, and click <em>Restore to New</em>.</p>
+      Lists all venues and stages from Prism, with pseudo-venues such as "Holidays".
+      If you clear <em>Visible</em>, the app hides the events of that venue, moves its NEW events to IGNORED, and
+      ignores its future events. To undo, select <em>Visible</em> again. To show hidden events again, select
+      <em>Show hidden venues</em>. Then select the events and click <em>Restore to New</em>.</p>
 
     <p style="margin:0 0 10px"><strong>Badges.</strong>
       <span style="font-size:9px;background:rgba(245,158,11,.15);color:#f59e0b;padding:1px 5px;border-radius:3px">CHANGED IN PRISM</span>
-      = Prism changed this event after import; review the linked show. ·
+      = Prism changed this event after the import. Examine the linked show. ·
       <span style="font-size:9px;background:rgba(239,68,68,.15);color:var(--red);padding:1px 5px;border-radius:3px">NOT IN LAST SYNC</span>
-      = the most recent sync didn't return this event (possibly cancelled or moved in Prism).</p>
+      = the last sync did not get this event (possibly canceled or moved in Prism).</p>
 
     <p style="margin:0"><strong>Troubleshooting.</strong>
-      <em>Test Connection</em> checks the setup and fetches venues live.
+      <em>Test Connection</em> examines the setup and gets venues live.
       <em>Raw API Fetch</em> shows the raw request and response for the next 7 days.
-      Each Sync History run has a debug log, and the <em>{ }</em> button on an event shows its raw
-      Prism data. Server setup is in <code>prism_bridge/README.md</code>.</p>
+      Each sync in Sync History has a debug log. The <em>{ }</em> button on an event shows its raw
+      Prism data. The server setup is in <code>prism_bridge/README.md</code>.</p>
   </div>
 </div>
 
@@ -140,7 +140,7 @@
         </div>
         <div class="text-dim" style="margin-top:4px">Window: {{ last_ok.window_start }} → {{ last_ok.window_end }}</div>
       {% else %}
-        <div class="text-dim">Never synced. Configure below, then click <em>Sync Now</em>.</div>
+        <div class="text-dim">No sync at this time. Do the setup below, then click <em>Sync Now</em>.</div>
       {% endif %}
     </div>
   </div>
@@ -152,10 +152,10 @@
         <div>Daily at <strong>{{ '%02d:00'|format(settings.prism_sync_hour|int) }}</strong>,
              looking <strong>{{ settings.prism_lookahead_days }}</strong> days out.</div>
         <div class="text-dim" style="margin-top:4px">
-          Runs on one server{% if is_leader %} (this one){% endif %}; skipped if today's scheduled sync already succeeded.
+          Operates on one server{% if is_leader %} (this one){% endif %}. If the scheduled sync of today was successful, the app does not sync again.
         </div>
       {% else %}
-        <div class="text-dim">Off — syncs only happen when you click <em>Sync Now</em>.</div>
+        <div class="text-dim">Off — the app syncs only when you click <em>Sync Now</em>.</div>
       {% endif %}
     </div>
   </div>
@@ -166,7 +166,7 @@
       <div><span style="color:var(--green);font-weight:600">{{ counts.get('new', 0) }}</span> new ·
            <span style="color:var(--accent);font-weight:600">{{ counts.get('imported', 0) }}</span> imported ·
            <span class="text-dim">{{ counts.get('ignored', 0) }} ignored</span></div>
-      <div class="text-dim" style="margin-top:4px">Re-syncs update events in place, never duplicate them.</div>
+      <div class="text-dim" style="margin-top:4px">A new sync updates the events. It does not make duplicates.</div>
     </div>
   </div>
 </div>
@@ -188,7 +188,7 @@
           <input type="checkbox" name="prism_auto_sync_enabled" value="1" {% if settings.prism_auto_sync_enabled == '1' %}checked{% endif %}>
           Auto-sync daily
         </label>
-        <label class="checkbox-label" title="Each sync also imports every upcoming NEW event as a 321T show. Hidden venues are skipped.">
+        <label class="checkbox-label" title="Each sync also imports each upcoming NEW event as a 321T show. The import does not include hidden venues.">
           <input type="checkbox" name="prism_auto_import_enabled" value="1" {% if settings.prism_auto_import_enabled == '1' %}checked{% endif %}>
           Auto-import new events
         </label>
@@ -198,7 +198,7 @@
         <div class="field-group" style="flex:2;min-width:260px">
           <label class="field-label">API token</label>
           <input type="password" name="prism_token" class="field-input" autocomplete="new-password"
-                 placeholder="{% if has_token %}•••••••• saved — leave blank to keep{% else %}Paste token from Prism → Settings → Developer{% endif %}">
+                 placeholder="{% if has_token %}•••••••• saved — to keep, make no entry{% else %}Paste token from Prism → Settings → Developer{% endif %}">
           {% if has_token %}
           <label class="checkbox-label" style="font-size:11px;margin-top:4px">
             <input type="checkbox" name="prism_token_clear" value="1"> Clear stored token
@@ -260,8 +260,8 @@
   <div class="form-section-body no-pad" id="venue-panel" style="display:none">
     <div style="padding:10px 14px 0">
       <p class="text-dim" style="font-size:12px;margin:0">
-        Every venue and stage Prism reports. Uncheck <em>Visible</em> to hide and ignore a venue's
-        events (e.g. "Holidays"). Imported events aren't affected, and you can undo it.
+        All venues and stages from Prism. To hide and ignore the events of a venue (for example, "Holidays"), clear <em>Visible</em>.
+        This does not change imported events. You can undo it.
       </p>
     </div>
     <table class="data-table">
@@ -295,7 +295,7 @@
         {% endfor %}
         {% if not venue_filter %}
         <tr><td colspan="5" class="text-dim" style="text-align:center;padding:18px">
-          Nothing catalogued yet — run a sync to pull venues and events from Prism.
+          There are no venues or events at this time. Do a sync to pull venues and events from Prism.
         </td></tr>
         {% endif %}
       </tbody>
@@ -323,14 +323,14 @@
       <label class="checkbox-label" style="font-size:12px">
         <input type="checkbox" id="hide-past" checked onchange="filterEvents()"> Hide past
       </label>
-      <label class="checkbox-label" style="font-size:12px" title="Temporarily include events from venues you've hidden in the Venues &amp; Stages panel">
+      <label class="checkbox-label" style="font-size:12px" title="For a short time, include events from the venues that you hid in the Venues &amp; Stages panel">
         <input type="checkbox" id="show-hidden-venues" onchange="filterEvents()"> Show hidden venues
       </label>
       <span style="flex:1"></span>
       <span id="sel-count" class="text-dim" style="font-size:12px"></span>
-      <button class="btn btn-sm btn-primary" title="Create a normal 321T show (with performances) from each selected event"
+      <button class="btn btn-sm btn-primary" title="Add a usual 321T show (with performances) from each selected event"
               onclick="importSelected(this)">Import selected → 321T</button>
-      <button class="btn btn-sm btn-ghost" title="Dismiss selected events so they don't show as NEW again"
+      <button class="btn btn-sm btn-ghost" title="Dismiss selected events. Then they do not show as NEW again."
               onclick="setStateSelected('ignored', this)">Ignore</button>
       <button class="btn btn-sm btn-ghost" title="Move selected IGNORED events back to NEW"
               onclick="setStateSelected('new', this)">Restore to New</button>
@@ -359,18 +359,18 @@
             data-venues="{{ e.venue_tokens|map('lower')|join('|') }}"
             data-search="{{ (e.name ~ ' ' ~ (e.venue_name or '') ~ ' ' ~ (e.stage_names or '') ~ ' ' ~ (e.tour_name or '') ~ ' ' ~ (e.first_date or ''))|lower }}">
           <td><input type="checkbox" class="row-check" value="{{ e.id }}" onchange="updateSelCount()"
-                     {% if e.import_state == 'imported' %}disabled title="Already imported"{% endif %}></td>
+                     {% if e.import_state == 'imported' %}disabled title="Imported before"{% endif %}></td>
           <td>
             <span style="font-weight:500">{{ e.name }}</span>
             {% if e.tour_name %}<div class="text-dim" style="font-size:11px">{{ e.tour_name }}</div>{% endif %}
             <span class="text-dim" style="font-size:10px">Prism #{{ e.prism_event_id }}</span>
             {% if e.missing_in_prism and not e.is_past %}
             <span style="font-size:9px;background:rgba(239,68,68,.15);color:var(--red);padding:1px 5px;border-radius:3px;margin-left:4px"
-                  title="Was not returned by the most recent sync — possibly cancelled or moved in Prism">NOT IN LAST SYNC</span>
+                  title="The last sync did not get this event — possibly canceled or moved in Prism">NOT IN LAST SYNC</span>
             {% endif %}
             {% if e.changed_since_import %}
             <span style="font-size:9px;background:rgba(245,158,11,.15);color:#f59e0b;padding:1px 5px;border-radius:3px;margin-left:4px"
-                  title="Prism changed this event after it was imported — review the 321T show">CHANGED IN PRISM</span>
+                  title="Prism changed this event after the import — examine the 321T show">CHANGED IN PRISM</span>
             {% endif %}
           </td>
           <td>
@@ -395,14 +395,14 @@
             {% endif %}
           </td>
           <td style="text-align:right">
-            <button class="btn btn-xs btn-ghost" title="View raw Prism payload (debug)"
+            <button class="btn btn-xs btn-ghost" title="See the raw Prism payload (debug)"
                     onclick="showRaw({{ e.id }})">{ }</button>
           </td>
         </tr>
         {% endfor %}
         {% if not events %}
         <tr><td colspan="8" class="text-dim" style="text-align:center;padding:24px">
-          Nothing staged yet — run a sync to pull events from Prism.
+          No staged events at this time. Do a sync to pull events from Prism.
         </td></tr>
         {% endif %}
       </tbody>
@@ -452,7 +452,7 @@
         </tr>
         {% endfor %}
         {% if not history %}
-        <tr><td colspan="8" class="text-dim" style="text-align:center;padding:18px">No syncs yet.</td></tr>
+        <tr><td colspan="8" class="text-dim" style="text-align:center;padding:18px">No syncs at this time.</td></tr>
         {% endif %}
       </tbody>
     </table>
@@ -499,7 +499,7 @@ function toggleVenue(label, visible) {
       showResult('Could not save venue visibility: ' + (data.error || 'unknown error'), true);
     } else if (data.ignored_now) {
       showResult('Venue hidden — ' + data.ignored_now + ' staged NEW event(s) moved to Ignored. '
-                 + 'Reload the page to refresh state badges.');
+                 + 'To update the status badges, load the page again.');
     }
   }, 600);
 }
@@ -567,7 +567,7 @@ async function postJSON(url, payload) {
 async function syncNow(btn) {
   btn.disabled = true;
   const old = btn.textContent;
-  btn.textContent = 'Syncing… (this can take a minute)';
+  btn.textContent = 'Syncing… (possibly one minute)';
   const {ok, data} = await postJSON('{{ url_for('prism_sync_now') }}');
   if (ok && data.ok) {
     showResult('Sync complete: ' + data.fetched + ' fetched, ' + data.new + ' new'
@@ -578,7 +578,7 @@ async function syncNow(btn) {
                + '. Reloading…');
     setTimeout(() => location.reload(), 1200);
   } else {
-    showResult('Sync failed: ' + (data.error || 'unknown error'), true);
+    showResult('The sync was not successful: ' + (data.error || 'unknown error'), true);
     btn.disabled = false;
     btn.textContent = old;
   }
@@ -594,7 +594,7 @@ async function testConnection(btn) {
   if (data.log && data.log.length) lines.push('', 'Bridge exchange:', ...data.log);
   showResult(lines.join('\n'), !data.api_ok);
   const tr = document.getElementById('test-result');
-  tr.textContent = data.api_ok ? '✓ ' + data.api_detail : '✗ ' + (data.api_detail || 'test failed');
+  tr.textContent = data.api_ok ? '✓ ' + data.api_detail : '✗ ' + (data.api_detail || 'test not successful');
   tr.style.color = data.api_ok ? 'var(--green)' : 'var(--red)';
   btn.disabled = false;
   btn.textContent = old;
@@ -613,7 +613,7 @@ async function rawApiFetch(btn) {
   if (data.log && data.log.length) parts.push('', 'BRIDGE EXCHANGE', data.log.join('\n'));
   if (data.ok) {
     parts.push('', 'RESPONSE — ' + data.event_count + ' event(s)'
-               + (data.response_truncated ? ' (display truncated at 80 KB)' : ''));
+               + (data.response_truncated ? ' (display cut at 80 KB)' : ''));
     parts.push(data.response);
   } else {
     parts.push('', 'ERROR', data.error || 'unknown');
@@ -628,12 +628,12 @@ async function rawApiFetch(btn) {
 
 async function importSelected(btn) {
   const ids = selectedIds();
-  if (!ids.length) { showResult('Select at least one event first.', true); return; }
-  if (!confirm('Create ' + ids.length + ' show(s) in 321Theater from the selected Prism events?')) return;
+  if (!ids.length) { showResult('First, select a minimum of one event.', true); return; }
+  if (!confirm('Add ' + ids.length + ' show(s) in 321Theater from the selected Prism events?')) return;
   btn.disabled = true;
   const {ok, data} = await postJSON('{{ url_for('prism_import') }}', {ids});
   btn.disabled = false;
-  if (!ok) { showResult('Import failed: ' + (data.error || 'unknown error'), true); return; }
+  if (!ok) { showResult('The import was not successful: ' + (data.error || 'unknown error'), true); return; }
   const msgs = (data.results || []).map(r => (r.ok ? '✓ ' : '✗ ') + r.msg);
   showResult('Imported ' + data.created + ' of ' + ids.length + ':\n' + msgs.join('\n'),
              data.created !== ids.length);
@@ -642,11 +642,11 @@ async function importSelected(btn) {
 
 async function setStateSelected(state, btn) {
   const ids = selectedIds();
-  if (!ids.length) { showResult('Select at least one event first.', true); return; }
+  if (!ids.length) { showResult('First, select a minimum of one event.', true); return; }
   btn.disabled = true;
   const {ok, data} = await postJSON('{{ url_for('prism_set_state') }}', {ids, state});
   btn.disabled = false;
-  if (!ok) { showResult('Failed: ' + (data.error || 'unknown error'), true); return; }
+  if (!ok) { showResult('Not successful: ' + (data.error || 'unknown error'), true); return; }
   showResult('Marked ' + data.updated + ' event(s) as ' + state + '. Reloading…');
   setTimeout(() => location.reload(), 900);
 }

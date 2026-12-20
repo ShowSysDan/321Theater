@@ -11,13 +11,13 @@
   <div>
     <h1 class="page-title">Asset Manager</h1>
     <p class="page-sub">{{ 'Browse' if readonly_view else 'Manage' }} inventory categories, item types, and individual units
-      {%- if readonly_view %}<span class="rv-badge" title="This account is read-only: everything can be viewed and exported, nothing can be changed">VIEW ONLY</span>{% endif %}</p>
+      {%- if readonly_view %}<span class="rv-badge" title="This account is read-only: you can see and export all data, but you cannot change it">VIEW ONLY</span>{% endif %}</p>
   </div>
   <div class="header-actions" style="align-items:center">
     <a href="/assets/retired" class="btn btn-ghost btn-sm">Retired Archive</a>
-    <a href="/assets/db-tools" class="btn btn-ghost btn-sm" title="Fix orphaned types, duplicates, and broken references the finder can't reach">DB Tools</a>
+    <a href="/assets/db-tools" class="btn btn-ghost btn-sm" title="Repair types without a parent, duplicates and broken references that the finder cannot get to">DB Tools</a>
     <button class="btn btn-ghost btn-sm" onclick="openWarehouseModal()">Warehouse Locations</button>
-    <button class="btn btn-ghost btn-sm" onclick="openCompanyRatesList()" title="Every asset with special Performance Company pricing">Company Rates</button>
+    <button class="btn btn-ghost btn-sm" onclick="openCompanyRatesList()" title="All assets with special Performance Company prices">Company Rates</button>
     <button id="overbooked-btn" class="btn btn-ghost btn-sm" onclick="openOverbookedModal()" style="display:none">⚠ Overbooked</button>
     <button class="btn btn-primary rv-hide" onclick="openCategoryModal()">+ New Category</button>
   </div>
@@ -32,7 +32,7 @@
     </div>
     <div class="modal-body" style="max-height:60vh;overflow:auto">
       <p style="color:var(--text-dim);font-size:12px;margin:0 0 12px">
-        From today on; past dates clear themselves.
+        From today. The list clears dates before today automatically.
       </p>
       <div id="overbooked-list">
         <p style="color:var(--text-dim);font-size:12px">Loading…</p>
@@ -50,7 +50,7 @@
     </div>
     <div class="modal-body" style="overflow:auto">
       <p style="color:var(--text-dim);font-size:12px;margin:0 0 10px">
-        Every asset with special Performance Company pricing. A rate applies when a line's rental starts within its period. {{ 'View' if readonly_view else 'Edit' }} opens the asset's rates.
+        All assets with special Performance Company prices. A rate applies when the rental of a line starts in the period of the rate. {{ 'View' if readonly_view else 'Edit' }} opens the rates of the asset.
       </p>
       <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:10px">
         <select id="crl-company" class="field-input field-input-sm" style="width:auto;min-width:160px" onchange="renderCompanyRatesList()"></select>
@@ -109,17 +109,17 @@
     <option value="cost-desc">Highest cost</option>
     <option value="cost-asc">Lowest cost</option>
   </select>
-  <label class="checkbox-label" style="font-size:12px;cursor:pointer;white-space:nowrap" title="Show retired types and units inline">
+  <label class="checkbox-label" style="font-size:12px;cursor:pointer;white-space:nowrap" title="Show retired types and units in the list">
     <input type="checkbox" id="show-retired-toggle" onchange="toggleShowRetired(this.checked)">
     Show retired
   </label>
-  <button id="bulk-edit-btn" class="btn btn-ghost btn-sm rv-hide" onclick="enterBulkEdit()" title="Choose which types are hidden from the show-page picker. Hidden types can still be added from Approvals.">✎ Hide from picker…</button>
+  <button id="bulk-edit-btn" class="btn btn-ghost btn-sm rv-hide" onclick="enterBulkEdit()" title="Select the types to hide from the picker on the show page. You can continue to add hidden types from Approvals.">✎ Hide from picker…</button>
 </div>
 
 {# ── Bulk Edit Toolbar (only visible in bulk-edit mode) ── #}
 <div id="bulk-edit-toolbar" style="display:none;margin-bottom:12px;padding:8px 12px;background:rgba(245,127,32,.10);border:1px solid rgba(245,127,32,.4);border-radius:4px;align-items:center;gap:10px;flex-wrap:wrap">
   <strong style="font-size:12px;color:var(--accent)">BULK EDIT · HIDE FROM ADVANCE PICKER</strong>
-  <span style="font-size:11px;color:var(--text-dim)">Checked types can only be added from Approvals. A category / group cascades; <span style="font-style:italic">—</span> = mixed.</span>
+  <span style="font-size:11px;color:var(--text-dim)">You can add ticked types only from Approvals. A category or group applies to all items in it. <span style="font-style:italic">—</span> = mixed.</span>
   <span id="bulk-edit-counter" style="margin-left:auto;font-size:11px;color:var(--text-dim)">0 pending</span>
   <button class="btn btn-sm btn-ghost" onclick="cancelBulkEdit()">Cancel</button>
   <button id="bulk-edit-save-btn" class="btn btn-sm btn-primary" onclick="saveBulkEdit()" disabled>Save</button>
@@ -163,7 +163,7 @@
   <div class="finder-col" style="flex:1;min-width:340px">
     <div class="finder-col-hdr" id="detail-col-hdr">DETAILS</div>
     <div id="finder-detail" class="finder-col-body" style="display:flex;flex-direction:column">
-      <p class="finder-empty" style="margin:auto;padding:40px 20px">Select a type to view details</p>
+      <p class="finder-empty" style="margin:auto;padding:40px 20px">Select a type to see its details</p>
     </div>
   </div>
 
@@ -210,13 +210,13 @@
       <input type="hidden" id="cat-edit-id">
       <div class="field-group">
         <label class="field-label">CATEGORY NAME</label>
-        <input type="text" id="cat-name" class="field-input" placeholder="e.g. Video, Audio, Lighting">
+        <input type="text" id="cat-name" class="field-input" placeholder="For example: Video, Audio, Lighting">
       </div>
       {# 3.93.0: an External Rentals category holds priced vendor items, not
          inventory (no units / show lines / systems / company rates). #}
       <label class="te-check" style="margin-top:10px">
         <input type="checkbox" id="cat-external">
-        <span><strong>External rentals</strong><small>Priced vendor items, not inventory — they feed show estimates and the Assets tab's External Rental dialog.</small></span>
+        <span><strong>External rentals</strong><small>Vendor items with a price. They are not inventory. Show estimates and the External Rental dialog of the Assets tab use them.</small></span>
       </label>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
         <button class="btn btn-ghost" onclick="closeCatModal()">Cancel</button>
@@ -245,7 +245,7 @@
             <div class="te-grid">
               <div class="field-group te-span">
                 <label class="field-label" for="type-name">Item name <span class="te-req">*</span></label>
-                <input type="text" id="type-name" class="field-input" placeholder="e.g. Laser Projector">
+                <input type="text" id="type-name" class="field-input" placeholder="For example: Laser Projector">
               </div>
               <div class="field-group">
                 <label class="field-label" for="type-category">Category <span class="te-req">*</span></label>
@@ -253,16 +253,16 @@
               </div>
               <div class="field-group">
                 <label class="field-label" for="type-parent">Group</label>
-                <select id="type-parent" class="field-input"><option value="">— None (stands on its own) —</option></select>
-                <p class="te-help" id="type-parent-help" style="margin:4px 0 0">Blank = a standalone item, not a folder.</p>
+                <select id="type-parent" class="field-input"><option value="">— None (not in a group) —</option></select>
+                <p class="te-help" id="type-parent-help" style="margin:4px 0 0">Blank = an item that is not in a group, not a folder.</p>
               </div>
               <div class="field-group">
                 <label class="field-label" for="type-manufacturer">Manufacturer</label>
-                <input type="text" id="type-manufacturer" class="field-input" placeholder="e.g. Christie">
+                <input type="text" id="type-manufacturer" class="field-input" placeholder="For example: Christie">
               </div>
               <div class="field-group">
                 <label class="field-label" for="type-model">Model</label>
-                <input type="text" id="type-model" class="field-input" placeholder="e.g. Crimson+3DLP">
+                <input type="text" id="type-model" class="field-input" placeholder="For example: Crimson+3DLP">
               </div>
             </div>
           </section>
@@ -275,12 +275,12 @@
                 <select id="type-location" class="field-input"><option value="">— None —</option></select>
               </div>
               <div class="field-group te-inv-only">
-                <label class="field-label" for="type-reserve">Reserve count <span class="te-opt">spares held back</span></label>
+                <label class="field-label" for="type-reserve">Reserve count <span class="te-opt">spares that you keep back</span></label>
                 <input type="number" id="type-reserve" class="field-input" value="0" min="0">
               </div>
               <div class="field-group">
                 <label class="field-label" for="type-supplier-name" id="type-supplier-label">Supplier / vendor</label>
-                <input type="text" id="type-supplier-name" class="field-input" placeholder="e.g. B&amp;H Photo">
+                <input type="text" id="type-supplier-name" class="field-input" placeholder="For example: B&amp;H Photo">
               </div>
               <div class="field-group">
                 <label class="field-label" for="type-supplier-contact" id="type-supplier-contact-label">Supplier contact</label>
@@ -293,17 +293,17 @@
             <h3 class="te-title">Options</h3>
             <div class="te-checks">
               <label class="te-check te-inv-only"><input type="checkbox" id="type-consumable" onchange="onConsumableChange()">
-                <span><strong>Consumable</strong><small>Billed once per item (used up), not per day or week.</small></span></label>
+                <span><strong>Consumable</strong><small>Billed one time for each item (used up), not for each day or week.</small></span></label>
               <label class="te-check te-inv-only"><input type="checkbox" id="type-track-qty" checked>
-                <span><strong>Track by quantity</strong><small>Count units for availability and overbooking.</small></span></label>
+                <span><strong>Track by quantity</strong><small>Count the units for availability and overbooking.</small></span></label>
               <label class="te-check te-inv-only"><input type="checkbox" id="type-allow-unit-selection">
-                <span><strong>Allow unit selection</strong><small>A PM can pin a specific unit (e.g. by serial number).</small></span></label>
+                <span><strong>Allow unit selection</strong><small>A PM can pin a specified unit (for example, by serial number).</small></span></label>
               <label class="te-check te-inv-only"><input type="checkbox" id="type-is-system" onchange="onTypeClassChange()">
-                <span><strong>System</strong><small>Contains component types.</small></span></label>
+                <span><strong>System</strong><small>Has part types.</small></span></label>
               <label class="te-check te-inv-only"><input type="checkbox" id="type-is-package" onchange="onTypeClassChange()">
                 <span><strong>Package</strong><small>A bundle / quote line.</small></span></label>
               <label class="te-check"><input type="checkbox" id="type-hide-from-pm">
-                <span><strong>Hide from advance picker</strong><small class="te-inv-only">Only asset managers can add it to a show; once added the line is fully visible.</small><small class="te-ext-only">Only asset managers see it in the external-rental pickers (estimates, External Rental dialog).</small></span></label>
+                <span><strong>Hide from advance picker</strong><small class="te-inv-only">Only asset managers can add it to a show. After they add it, all users can see the line.</small><small class="te-ext-only">Only asset managers can see it in the external-rental pickers (estimates, External Rental dialog).</small></span></label>
             </div>
           </section>
 
@@ -341,7 +341,7 @@
                 </select>
               </div>
             </div>
-            <p class="te-help">Not inventory: no units, availability or company rates. The cost is qty × rate (× days, or × started weeks) on an estimate and in the External Rental dialog.</p>
+            <p class="te-help">This is not inventory. It has no units, availability or company rates. On an estimate and in the External Rental dialog, the cost is qty × rate (× days, or × started weeks).</p>
           </section>
 
           {# Notes (3.93.0): every item — what it includes, what a price
@@ -350,8 +350,8 @@
           <section class="te-section">
             <h3 class="te-title">Notes</h3>
             <div class="field-group">
-              <label class="te-field-hint" for="type-ext-desc"><span class="te-ext-only">What the vendor item includes and what the price assumes</span><span class="te-inv-only">What it includes, how it's used — PMs see this when adding it</span></label>
-              <textarea id="type-ext-desc" class="field-input" rows="3" maxlength="4000" placeholder="e.g. Roughly 16:9 wall, 50' wide — allows for processing and a video wall tech"></textarea>
+              <label class="te-field-hint" for="type-ext-desc"><span class="te-ext-only">The items that the vendor item includes, and the conditions of the price</span><span class="te-inv-only">What it includes and how to use it. PMs see this when they add it</span></label>
+              <textarea id="type-ext-desc" class="field-input" rows="3" maxlength="4000" placeholder="For example: about 16:9 wall, 50' wide — includes processing and a video wall tech"></textarea>
             </div>
           </section>
 
@@ -367,7 +367,7 @@
                 <input type="number" id="type-weekly-cost" class="field-input" value="0" min="0" step="0.01">
               </div>
             </div>
-            <p class="te-help" id="type-weekly-help">Whole weeks bill weekly, leftover days daily (capped at a week). Daily rate 0 = weekly only.</p>
+            <p class="te-help" id="type-weekly-help">Full weeks bill at the weekly rate. The days that stay bill at the daily rate (one week maximum). Daily rate 0 = weekly only.</p>
           </section>
 
           {# Performance Company special rates (3.8.0) — a show whose advance
@@ -378,9 +378,9 @@
               <h3 class="te-title">Company rates</h3>
               <button type="button" class="btn btn-sm btn-ghost rv-hide" onclick="addCompanyRateRow()">+ Add company rate</button>
             </div>
-            <p class="te-help" style="margin-top:0">Used when the show's <strong>Performance Company</strong> matches; periods by rental start, can't overlap. Existing lines keep their price until <em>Re-price</em>.</p>
+            <p class="te-help" style="margin-top:0">The app uses this rate when the <strong>Performance Company</strong> of the show is this company. The rental start selects the period. Periods cannot overlap. Lines on shows keep their price until <em>Re-price</em>.</p>
             <div id="type-company-rates"></div>
-            <div id="type-company-rates-empty" class="te-empty">No special rates — shows use the standard pricing.</div>
+            <div id="type-company-rates-empty" class="te-empty">No special rates. Shows use the standard prices.</div>
           </section>
         </div>
       </div>
@@ -417,7 +417,7 @@
       <input type="hidden" id="maint-item-id">
       <div class="field-group">
         <label class="field-label">REASON</label>
-        <input type="text" id="maint-reason" class="field-input" placeholder="e.g. Lamp replacement">
+        <input type="text" id="maint-reason" class="field-input" placeholder="For example: Lamp replacement">
       </div>
       <div class="field-group">
         <label class="field-label">NOTES</label>
@@ -783,7 +783,7 @@ function _bulkCheckboxHtml(scope, id, state) {
   const checked = state === 'checked' ? 'checked' : '';
   return `<input type="checkbox" class="bulk-cb" data-scope="${scope}" data-id="${id}" ${checked} ${indet ? 'data-indet="1"' : ''}
                  onclick="event.stopPropagation();onBulkCheckbox(this)"
-                 title="${state === 'mixed' ? 'Mixed — at least one descendant differs. Click to hide all from the advance picker.' : (state === 'checked' ? 'All hidden from advance picker (manager-only adds). Click to expose to PMs.' : 'All visible in the advance picker. Click to hide all (manager-only adds).')}"
+                 title="${state === 'mixed' ? 'Mixed: one or more items below this are different. Click to hide all from the advance picker.' : (state === 'checked' ? 'All are hidden from the advance picker (only managers can add them). Click to show them to PMs.' : 'PMs can see all in the advance picker. Click to hide all (only managers can add them).')}"
                  style="flex-shrink:0;margin-right:4px;cursor:pointer;accent-color:var(--accent);width:14px;height:14px">`;
 }
 
@@ -848,7 +848,7 @@ window.enterBulkEdit = function() {
 };
 
 window.cancelBulkEdit = function() {
-  if (_pendingHide.size && !confirm(`Discard ${_pendingHide.size} pending change${_pendingHide.size === 1 ? '' : 's'}?`)) return;
+  if (_pendingHide.size && !confirm(`Discard ${_pendingHide.size} change${_pendingHide.size === 1 ? '' : 's'} that you did not save?`)) return;
   _bulkEditMode = false;
   _pendingHide.clear();
   document.getElementById('bulk-edit-toolbar').style.display = 'none';
@@ -872,7 +872,7 @@ window.saveBulkEdit = async function() {
     });
     const d = await r.json();
     if (!r.ok || !d.success) {
-      alert(d.error || 'Bulk save failed');
+      alert(d.error || 'The bulk save was not successful');
       if (btn) { btn.disabled = false; btn.textContent = 'Save'; }
       return;
     }
@@ -919,7 +919,7 @@ function renderSystemsList() {
   const active  = _allTypes.filter(t => (t.is_system || t.is_package) && !t.is_retired);
   const retired = _allTypes.filter(t => (t.is_system || t.is_package) &&  t.is_retired);
   if (!active.length && !retired.length) {
-    el.innerHTML = '<p class="finder-empty">No systems or packages yet.' + (_RO ? '' : '<br>Use + New to create one.') + '</p>';
+    el.innerHTML = '<p class="finder-empty">No systems or packages at this time.' + (_RO ? '' : '<br>Use + New to make one.') + '</p>';
     return;
   }
   const row = (t) => {
@@ -961,7 +961,7 @@ window.showSystemDetail = async function(typeId) {
         ? `$${Number(t.rental_cost||0).toFixed(2)}/day · $${Number(t.weekly_rate).toFixed(2)}/wk`
         : `$${Number(t.rental_cost||0).toFixed(2)}/day`);
   const companyRateLabel = t.company_rate_count
-    ? ` <span title="Special rates for ${t.company_rate_count} Performance Compan${t.company_rate_count === 1 ? 'y' : 'ies'} — Edit to view" style="font-size:10px;color:var(--text-dim);font-weight:400">+ ${t.company_rate_count} company rate${t.company_rate_count === 1 ? '' : 's'}</span>`
+    ? ` <span title="Special rates for ${t.company_rate_count} Performance Compan${t.company_rate_count === 1 ? 'y' : 'ies'} — click Edit to see them" style="font-size:10px;color:var(--text-dim);font-weight:400">+ ${t.company_rate_count} company rate${t.company_rate_count === 1 ? '' : 's'}</span>`
     : '';
   const detail = document.getElementById('systems-detail');
   detail.style.display = 'flex';
@@ -1041,7 +1041,7 @@ function renderFinderCats() {
   const c = document.getElementById('finder-cats');
   if (!c) return;
   if (_categories.length === 0) {
-    c.innerHTML = '<p class="finder-empty">No categories yet.' + (_RO ? '' : '<br>Click + New Category above.') + '</p>';
+    c.innerHTML = '<p class="finder-empty">No categories at this time.' + (_RO ? '' : '<br>Click + New Category above.') + '</p>';
     return;
   }
   c.innerHTML = _categories.map(cat => {
@@ -1054,7 +1054,7 @@ function renderFinderCats() {
       ${bulkCb}
       <svg viewBox="0 0 16 16" fill="currentColor" width="13" height="13" style="flex-shrink:0;opacity:.5"><path d="M1.5 3A1.5 1.5 0 013 1.5h3.879a1.5 1.5 0 011.06.44l.622.621A1.5 1.5 0 009.621 3H13A1.5 1.5 0 0114.5 4.5v8A1.5 1.5 0 0113 14H3a1.5 1.5 0 01-1.5-1.5V3z"/></svg>
       <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(cat.name)}</span>
-      ${cat.is_external_rental ? '<span class="cat-ext-badge" title="External rentals — priced vendor items, not inventory">EXT</span>' : ''}
+      ${cat.is_external_rental ? '<span class="cat-ext-badge" title="External rentals: vendor items with a price, not inventory">EXT</span>' : ''}
       <span style="font-size:10px;opacity:.5;flex-shrink:0">${cnt}</span>
       ${_RO ? '' : `<div class="cat-actions">
         <button class="btn btn-xs btn-ghost" style="padding:1px 5px" onclick="event.stopPropagation();openCategoryModal(${cat.id},'${escJsAttr(cat.name)}')">✎</button>
@@ -1078,7 +1078,7 @@ window.selectCat = function(catId) {
   document.getElementById('finder-types').innerHTML = '<p class="finder-empty">Select a group</p>';
   document.getElementById('types-col-label').textContent = 'TYPES';
   document.getElementById('add-type-btn').style.display = 'none';
-  document.getElementById('finder-detail').innerHTML = '<p class="finder-empty" style="margin:auto;padding:40px 20px">Select a type to view details</p>';
+  document.getElementById('finder-detail').innerHTML = '<p class="finder-empty" style="margin:auto;padding:40px 20px">Select a type to see its details</p>';
   document.getElementById('detail-col-hdr').textContent = 'DETAILS';
 };
 
@@ -1105,7 +1105,7 @@ function renderFinderGroups() {
   if (addBtn) addBtn.style.display = '';
 
   if (parents.length === 0) {
-    c.innerHTML = '<p class="finder-empty">No groups yet.</p>';
+    c.innerHTML = '<p class="finder-empty">No groups at this time.</p>';
     return;
   }
 
@@ -1121,11 +1121,11 @@ function renderFinderGroups() {
     // its own (3.95.0) — the ◈ mark the Types column uses for items.
     const icon = childCount > 0
       ? `<svg viewBox="0 0 16 16" fill="currentColor" width="13" height="13" style="flex-shrink:0;opacity:.5"><path d="M1.5 3A1.5 1.5 0 013 1.5h3.879a1.5 1.5 0 011.06.44l.622.621A1.5 1.5 0 009.621 3H13A1.5 1.5 0 0114.5 4.5v8A1.5 1.5 0 0113 14H3a1.5 1.5 0 01-1.5-1.5V3z"/></svg>`
-      : `<span title="An item on its own (no group)" style="width:13px;flex-shrink:0;opacity:.6;font-size:12px;text-align:center">◈</span>`;
+      : `<span title="An item that is not in a group" style="width:13px;flex-shrink:0;opacity:.6;font-size:12px;text-align:center">◈</span>`;
     return `<div class="finder-cat-row${active}" onclick="selectGroup(${p.id})" style="${isRetired?'opacity:.45':''}">
       ${bulkCb}
       ${icon}
-      <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}${childCount === 0 && _overbooked.has(p.id) ? `<span title="Overbooked: ${Number(_overbooked.get(p.id).peak_over)} over on ${esc(_overbooked.get(p.id).peak_date)}" style="color:#FC8181;margin-left:4px">⚠</span>` : ''}</span>
+      <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}${childCount === 0 && _overbooked.has(p.id) ? `<span title="Overbooked: ${Number(_overbooked.get(p.id).peak_over)} too many on ${esc(_overbooked.get(p.id).peak_date)}" style="color:#FC8181;margin-left:4px">⚠</span>` : ''}</span>
       <span style="font-size:10px;opacity:.5;flex-shrink:0">${countLabel}</span>
       <span style="color:var(--text-dim);font-size:14px;flex-shrink:0">›</span>
     </div>`;
@@ -1140,7 +1140,7 @@ window.selectGroup = function(parentId) {
   _viewingComponentOf = null;
   renderFinderGroups();
   renderFinderTypes();
-  document.getElementById('finder-detail').innerHTML = '<p class="finder-empty" style="margin:auto;padding:40px 20px">Select a type to view details</p>';
+  document.getElementById('finder-detail').innerHTML = '<p class="finder-empty" style="margin:auto;padding:40px 20px">Select a type to see its details</p>';
   document.getElementById('detail-col-hdr').textContent = 'DETAILS';
   // An item standing on its own: open it straight away.
   if (!_allTypes.some(t => t.parent_type_id === parentId)) selectType(parentId);
@@ -1235,7 +1235,7 @@ function renderFinderTypes() {
       ${thumb}
       <div style="flex:1;min-width:0">
         <div style="font-size:12.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${nameStyle}">
-          ${esc(t.name)}${kitBadge}${_overbooked.has(t.id) ? `<span title="Overbooked: ${Number(_overbooked.get(t.id).peak_over)} over on ${esc(_overbooked.get(t.id).peak_date)}" style="color:#FC8181;margin-left:4px">⚠</span>` : ''}
+          ${esc(t.name)}${kitBadge}${_overbooked.has(t.id) ? `<span title="Overbooked: ${Number(_overbooked.get(t.id).peak_over)} too many on ${esc(_overbooked.get(t.id).peak_date)}" style="color:#FC8181;margin-left:4px">⚠</span>` : ''}
         </div>
         <div style="font-size:10px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
           ${isSystem ? 'System' :`${t.item_count} units`}${t.manufacturer ? ' · '+esc(t.manufacturer) : ''}${pathLabel}
@@ -1294,7 +1294,7 @@ window.selectType = async function(typeId, opts) {
         ? `$${Number(t.rental_cost||0).toFixed(2)}/day · $${Number(t.weekly_rate).toFixed(2)}/wk`
         : `$${Number(t.rental_cost||0).toFixed(2)}/day`);
   const companyRateLabel = t.company_rate_count
-    ? ` <span title="Special rates for ${t.company_rate_count} Performance Compan${t.company_rate_count === 1 ? 'y' : 'ies'} — Edit to view" style="font-size:10px;color:var(--text-dim);font-weight:400">+ ${t.company_rate_count} company rate${t.company_rate_count === 1 ? '' : 's'}</span>`
+    ? ` <span title="Special rates for ${t.company_rate_count} Performance Compan${t.company_rate_count === 1 ? 'y' : 'ies'} — click Edit to see them" style="font-size:10px;color:var(--text-dim);font-weight:400">+ ${t.company_rate_count} company rate${t.company_rate_count === 1 ? '' : 's'}</span>`
     : '';
 
   const hdrName = t.name.length > 24 ? t.name.slice(0,24)+'…' : t.name;
@@ -1332,7 +1332,7 @@ window.selectType = async function(typeId, opts) {
     </div>`;
 
   const calBtn = (isSystem || isExt) ? '' :
-    `<button class="btn btn-sm btn-ghost" onclick="openAvailabilityCalendar(${t.id})" title="View availability calendar" style="margin-left:auto">📅 Calendar</button>`;
+    `<button class="btn btn-sm btn-ghost" onclick="openAvailabilityCalendar(${t.id})" title="Open the availability calendar" style="margin-left:auto">📅 Calendar</button>`;
 
   const partOfSection = (isSystem || isExt) ? '' :
     `<div id="type-part-of" style="display:none;margin-top:10px;padding:8px 10px;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:12px">
@@ -1454,13 +1454,13 @@ async function loadAndRenderComponents(systemTypeId) {
     _systemMembersCache[systemTypeId] = members;
     el.innerHTML = renderMembersHTML(members, systemTypeId);
   } catch(e) {
-    el.innerHTML = '<p class="finder-empty">Error loading components.</p>';
+    el.innerHTML = '<p class="finder-empty">Error: the parts did not load.</p>';
   }
 }
 
 function renderMembersHTML(members, systemTypeId) {
   if (!members.length) {
-    return '<p class="finder-empty">No components assigned yet.' + (_RO ? '' : '<br>Use + Add to assign types as components.') + '</p>';
+    return '<p class="finder-empty">No parts at this time.' + (_RO ? '' : '<br>Use + Add to add types as parts.') + '</p>';
   }
   return members.map(c => {
     const thumb = `<div style="width:28px;height:28px;border-radius:4px;background:var(--border);display:flex;align-items:center;justify-content:center;font-size:13px;color:var(--text-dim);flex-shrink:0">◈</div>`;
@@ -1475,7 +1475,7 @@ function renderMembersHTML(members, systemTypeId) {
       </div>
       <label style="display:flex;align-items:center;gap:5px;flex-shrink:0;margin-right:6px"
              onclick="event.stopPropagation()"
-             title="How many of this component the system includes (taken from inventory when the system is booked)">
+             title="The quantity of this part in the system (the app takes them from inventory when a show books the system)">
         <span style="font-size:9.5px;font-weight:700;letter-spacing:.06em;color:var(--text-dim)">QTY</span>
         <input type="number" min="1" step="1" value="${qty}"
                class="field-input field-input-sm" style="width:56px;text-align:center"
@@ -1502,12 +1502,12 @@ window.returnToSystem = async function() {
 };
 
 window.removeComponentFromSystem = async function(componentId, systemId) {
-  if (_RO || !confirm('Remove this component from the system?')) return;
+  if (_RO || !confirm('Remove this part from the system?')) return;
   const r = await fetch(`/settings/asset-types/${systemId}/members/${componentId}`, {
     method: 'DELETE',
     headers: {'X-Requested-With':'XMLHttpRequest'}
   });
-  if (!r.ok) { alert('Error removing component'); return; }
+  if (!r.ok) { alert('Error: the part was not removed'); return; }
   delete _systemMembersCache[systemId];
   await loadAndRenderComponents(systemId);
 };
@@ -1521,7 +1521,7 @@ window.updateComponentQuantity = async function(componentId, systemId, value, in
     headers: {'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},
     body: JSON.stringify({ quantity: qty })
   });
-  if (!r.ok) { alert('Error updating quantity'); return; }
+  if (!r.ok) { alert('Error: the quantity did not update'); return; }
   if (inputEl) inputEl.value = qty;
   // Keep the cache in sync so a re-render shows the saved value.
   const members = _systemMembersCache[systemId];
@@ -1569,7 +1569,7 @@ window.renderCompPickerList = function() {
     (t.category_name||'').toLowerCase().includes(q)
   );
   if (!eligible.length) {
-    c.innerHTML = '<p class="finder-empty">No eligible types found.</p>';
+    c.innerHTML = '<p class="finder-empty">No applicable types.</p>';
     return;
   }
   c.innerHTML = eligible.map(t => {
@@ -1592,7 +1592,7 @@ window.assignTypeAsComponent = async function(typeId, sysId) {
     headers: {'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},
     body: JSON.stringify({ component_type_id: typeId })
   });
-  if (!r.ok) { alert('Error assigning component'); return; }
+  if (!r.ok) { alert('Error: the part was not added'); return; }
   _compPickerExistingIds.add(typeId);
   delete _systemMembersCache[sysId];
   closeCompPicker();
@@ -1635,7 +1635,7 @@ function _renderObLine() {
   if (!t) { el.style.display = 'none'; el.innerHTML = ''; return; }
   const seen = new Set();
   const shows = (t.shows || []).filter(s => !seen.has(s.show_id) && seen.add(s.show_id));
-  el.innerHTML = `⚠ ${Number(t.peak_over)} over on <a href="javascript:void(0)" onclick="openAvailabilityCalendar(${Number(t.type_id)}, '${esc(t.peak_date)}')" style="color:inherit;text-decoration:underline" title="Open the availability calendar">${esc(t.peak_date)}</a>`
+  el.innerHTML = `⚠ ${Number(t.peak_over)} too many on <a href="javascript:void(0)" onclick="openAvailabilityCalendar(${Number(t.type_id)}, '${esc(t.peak_date)}')" style="color:inherit;text-decoration:underline" title="Open the availability calendar">${esc(t.peak_date)}</a>`
     + (shows.length ? ' — ' + shows.map(_obShowLink).join(', ') : '');
   el.style.display = '';
 }
@@ -1689,7 +1689,7 @@ window.openCompanyRatesList = async function() {
     if (!r.ok) throw new Error(r.status);
     _crlRows = (await r.json()).rates || [];
   } catch (e) {
-    body.innerHTML = '<tr><td colspan="7" style="color:#e53e3e">Couldn\'t load company rates.</td></tr>';
+    body.innerHTML = '<tr><td colspan="7" style="color:#e53e3e">The company rates did not load.</td></tr>';
     return;
   }
   const sel = document.getElementById('crl-company');
@@ -1706,7 +1706,7 @@ window.renderCompanyRatesList = function() {
   document.getElementById('crl-count').textContent = `${rows.length} of ${_crlRows.length}`;
   const body = document.getElementById('crl-body');
   if (!rows.length) {
-    body.innerHTML = `<tr><td colspan="7" style="color:var(--text-dim);text-align:center;padding:18px">${_crlRows.length ? 'No rates match these filters.' : 'No assets have special company pricing yet.' + (_RO ? '' : ' Add rates from an asset type\'s Edit dialog.')}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="7" style="color:var(--text-dim);text-align:center;padding:18px">${_crlRows.length ? 'No rates agree with these filters.' : 'No assets have special company prices at this time.' + (_RO ? '' : ' Add rates in the Edit dialog of an asset type.')}</td></tr>`;
     return;
   }
   body.innerHTML = rows.map(r => `
@@ -1741,7 +1741,7 @@ window.openOverbookedModal = async function() {
     const d = await r.json();
     const list = d.overbooked || [];
     if (!list.length) {
-      listEl.innerHTML = '<p style="color:var(--text-dim);font-size:13px;text-align:center;padding:24px">Nothing is overbooked from today on. ✓<br><span style="font-size:11px">Past overbookings clear themselves.</span></p>';
+      listEl.innerHTML = '<p style="color:var(--text-dim);font-size:13px;text-align:center;padding:24px">Nothing is overbooked from today. ✓<br><span style="font-size:11px">The list clears overbookings before today automatically.</span></p>';
       return;
     }
     listEl.innerHTML = list.map(t => {
@@ -1766,7 +1766,7 @@ window.openOverbookedModal = async function() {
       </div>`;
     }).join('');
   } catch (e) {
-    listEl.innerHTML = '<p style="color:#FC8181;font-size:12px">Failed to load overbooked list.</p>';
+    listEl.innerHTML = '<p style="color:#FC8181;font-size:12px">The overbooked list did not load.</p>';
   }
 };
 
@@ -1824,9 +1824,9 @@ function renderAvailCalendar() {
     }
     const tip = qty > 0
       ? (cls === ' overbooked'
-          ? `⚠ OVERBOOKED — ${qty} booked / ${usable} usable (${qty - usable} over)`
+          ? `⚠ OVERBOOKED — ${qty} booked / ${usable} usable (${qty - usable} too many)`
           : cls === ' overbooked-past'
-          ? `Was overbooked (past, no longer flagged) — ${qty} booked / ${usable} usable`
+          ? `Overbooked on a day before today (not flagged at this time) — ${qty} booked / ${usable} usable`
           : `${qty} booked${usable>0?' / '+usable+' usable':''}`)
       : 'Available';
     html += `<div class="avail-cal-day${cls}${isToday}" onclick="showAvailDayDetail('${ds}')" title="${tip}">${d}</div>`;
@@ -1848,17 +1848,17 @@ window.showAvailDayDetail = function(dateStr) {
       const cur = (s.locked_price !== undefined && s.locked_price !== null) ? Number(s.locked_price) : null;
       const orig = (s.original_locked_price !== undefined && s.original_locked_price !== null) ? Number(s.original_locked_price) : null;
       const priceLabel = cur !== null
-        ? `<span style="color:var(--text-dim);font-size:10px;flex-shrink:0" title="Current locked unit price">$${cur.toFixed(2)}</span>`
+        ? `<span style="color:var(--text-dim);font-size:10px;flex-shrink:0" title="The locked unit price at this time">$${cur.toFixed(2)}</span>`
         : '';
       const isOverridden = (cur !== null && orig !== null && Math.abs(cur - orig) >= 0.005);
       const origLabel = isOverridden
-        ? `<span style="color:#F59E0B;font-size:10px;flex-shrink:0" title="This price has been overridden from its add-time value of $${orig.toFixed(2)}">(orig $${orig.toFixed(2)})</span>`
+        ? `<span style="color:#F59E0B;font-size:10px;flex-shrink:0" title="A person changed this price from its value when it was added ($${orig.toFixed(2)})">(orig $${orig.toFixed(2)})</span>`
         : '';
       const resetBtn = (orig === null)
         ? '' // No original recorded — nothing to restore to
         : (isOverridden
-            ? (_RO ? '' : `<button class="btn btn-xs btn-ghost" style="padding:1px 6px;font-size:10px;flex-shrink:0" title="Restore this line's price to its add-time value ($${orig.toFixed(2)}). Rate-card changes don't affect existing rentals." onclick="resetShowAssetPrice(${s.show_id}, ${s.id}, this)">↻ Restore $${orig.toFixed(2)}</button>`)
-            : `<span style="color:var(--text-dim);font-size:10px;flex-shrink:0;font-style:italic" title="This line is already at its original price.">— at original —</span>`);
+            ? (_RO ? '' : `<button class="btn btn-xs btn-ghost" style="padding:1px 6px;font-size:10px;flex-shrink:0" title="Restore the price of this line to its value when it was added ($${orig.toFixed(2)}). Rate-card changes do not change the rentals on shows." onclick="resetShowAssetPrice(${s.show_id}, ${s.id}, this)">↻ Restore $${orig.toFixed(2)}</button>`)
+            : `<span style="color:var(--text-dim);font-size:10px;flex-shrink:0;font-style:italic" title="This line has its initial price at this time.">— at original —</span>`);
       return `<div style="padding:4px 0;border-bottom:1px solid var(--border);font-size:12px;display:flex;gap:8px;align-items:baseline;flex-wrap:wrap">
         <span style="font-weight:500;flex:1;min-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(s.show_name)}</span>
         <span style="color:var(--accent);flex-shrink:0">×${s.quantity}</span>
@@ -1882,7 +1882,7 @@ window.resetShowAssetPrice = async function(showId, saId, btn) {
     });
     const d = await r.json();
     if (!r.ok || !d.success) {
-      alert(d.error || 'Failed to reset price');
+      alert(d.error || 'The price reset was not successful');
       btn.textContent = orig;
       btn.disabled = false;
       return;
@@ -1924,7 +1924,7 @@ function renderItemsList() {
   if (!container) return;
 
   if (_currentItems.length === 0) {
-    container.innerHTML = '<p style="color:var(--text-dim);font-size:12px;text-align:center;padding:20px">No units yet.' + (_RO ? '' : ' Use + Add above.') + '</p>';
+    container.innerHTML = '<p style="color:var(--text-dim);font-size:12px;text-align:center;padding:20px">No units at this time.' + (_RO ? '' : ' Use + Add above.') + '</p>';
     if (countLabel) countLabel.textContent = '';
     return;
   }
@@ -2028,7 +2028,7 @@ window.selectItem = async function(itemId) {
           </div>
           <div class="field-group">
             <label class="field-label">YEAR PURCHASED</label>
-            <input type="number" id="detail-year" class="field-input" value="${item.year_purchased||''}" placeholder="e.g. 2021" min="1900" max="2099" oninput="updateDepreciationCalc()">
+            <input type="number" id="detail-year" class="field-input" value="${item.year_purchased||''}" placeholder="For example: 2021" min="1900" max="2099" oninput="updateDepreciationCalc()">
           </div>
           <div class="field-group">
             <label class="field-label">PURCHASE VALUE ($)</label>
@@ -2036,7 +2036,7 @@ window.selectItem = async function(itemId) {
           </div>
           <div class="field-group">
             <label class="field-label">DEPRECIATION (years)</label>
-            <input type="number" id="detail-depreciation-years" class="field-input" value="${item.depreciation_years||''}" placeholder="e.g. 5" min="1" oninput="updateDepreciationCalc()">
+            <input type="number" id="detail-depreciation-years" class="field-input" value="${item.depreciation_years||''}" placeholder="For example: 5" min="1" oninput="updateDepreciationCalc()">
           </div>
           <div class="field-group">
             <label class="field-label">WARRANTY EXPIRES</label>
@@ -2150,7 +2150,7 @@ window.saveItemDetail = async function() {
     method:'PUT', headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},
     body: JSON.stringify(payload)
   });
-  if (!r.ok) { alert('Save failed'); return; }
+  if (!r.ok) { alert('The save was not successful'); return; }
   await loadItems();
   await selectItem(parseInt(id));
 };
@@ -2163,7 +2163,7 @@ async function loadLogEntries(itemId) {
   const c = document.getElementById('log-entries-list');
   if (!c) return;
   if (!entries.length) {
-    c.innerHTML = '<p style="color:var(--text-dim);font-size:12px;text-align:center;padding:16px">No log entries yet.</p>';
+    c.innerHTML = '<p style="color:var(--text-dim);font-size:12px;text-align:center;padding:16px">No log entries at this time.</p>';
     return;
   }
   c.innerHTML = entries.map(e => `
@@ -2194,7 +2194,7 @@ window.addLogEntry = async function() {
       body,
     })
   });
-  if (!r.ok) { alert('Error saving entry'); return; }
+  if (!r.ok) { alert('Error: the entry was not saved'); return; }
   document.getElementById('log-body-inp').value = '';
   await loadLogEntries(parseInt(itemId));
 };
@@ -2220,7 +2220,7 @@ window.addItems = async function() {
 };
 
 window.retireItem = async function(id) {
-  if (_RO || !confirm('Retire this unit? Its history is kept.')) return;
+  if (_RO || !confirm('Retire this unit? The app keeps its history.')) return;
   await fetch(`/settings/asset-items/${id}`, {method:'DELETE',headers:{'X-Requested-With':'XMLHttpRequest'}});
   await loadItems();
   await selectItem(id);
@@ -2272,7 +2272,7 @@ window.saveCat = async function() {
   const id = document.getElementById('cat-edit-id').value;
   const name = document.getElementById('cat-name').value.trim();
   const ext = document.getElementById('cat-external').checked ? 1 : 0;
-  if (!name) { alert('Name required'); return; }
+  if (!name) { alert('A name is necessary'); return; }
   const r = await fetch(id ? `/settings/asset-categories/${id}` : '/settings/asset-categories', {
     method: id ? 'PUT' : 'POST',
     headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},
@@ -2290,7 +2290,7 @@ window.saveCat = async function() {
   if (id && _selectedTypeId) selectType(_selectedTypeId, {inSystemContext: !!_viewingComponentOf});
 };
 window.deleteCategory = async function(id) {
-  if (_RO || !confirm('Delete this category and all its types? This cannot be undone.')) return;
+  if (_RO || !confirm('Delete this category and all its types? You cannot undo this.')) return;
   await fetch(`/settings/asset-categories/${id}`, {method:'DELETE',headers:{'X-Requested-With':'XMLHttpRequest'}});
   const i = _categories.findIndex(c => c.id == id);
   if (i >= 0) _categories.splice(i, 1);
@@ -2305,7 +2305,7 @@ window.deleteCategory = async function(id) {
     document.getElementById('finder-types').innerHTML = '<p class="finder-empty">Select a group</p>';
     document.getElementById('types-col-label').textContent = 'TYPES';
     document.getElementById('add-type-btn').style.display = 'none';
-    document.getElementById('finder-detail').innerHTML = '<p class="finder-empty" style="margin:auto;padding:40px 20px">Select a type to view details</p>';
+    document.getElementById('finder-detail').innerHTML = '<p class="finder-empty" style="margin:auto;padding:40px 20px">Select a type to see its details</p>';
     document.getElementById('detail-col-hdr').textContent = 'DETAILS';
   }
   renderFinderCats();
@@ -2324,15 +2324,15 @@ function _fillParentOptions(id, keep) {
     const cur = _allTypes.find(t => String(t.id) === String(keep));
     if (cur) opts.unshift(cur);
   }
-  parentSel.innerHTML = '<option value="">— None (stands on its own) —</option>' +
+  parentSel.innerHTML = '<option value="">— None (not in a group) —</option>' +
     opts.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
   parentSel.value = keep && opts.some(t => String(t.id) === String(keep)) ? String(keep) : '';
   // A group that already holds items stays a group (a third level can't be shown).
   const holds = id && _allTypes.some(t => t.parent_type_id == id);
   parentSel.disabled = !!holds || _RO;
   document.getElementById('type-parent-help').textContent = holds
-    ? 'This is a group (items sit under it), so it stays at the top of its category.'
-    : 'Blank = a standalone item, not a folder.';
+    ? 'This is a group (it has items below it). Thus it stays at the top of its category.'
+    : 'Blank = an item that is not in a group, not a folder.';
 }
 
 window.openTypeModal = async function(id, defaultCatId, defaultParentId) {
@@ -2444,7 +2444,7 @@ async function _loadCompanyRates(typeId) {
     _companyOptions = d.companies || [];
     (d.rates || []).forEach(rt => addCompanyRateRow(rt));
   } catch (e) {
-    host.innerHTML = '<div style="font-size:11px;color:#e53e3e">Couldn\'t load company rates.</div>';
+    host.innerHTML = '<div style="font-size:11px;color:#e53e3e">The company rates did not load.</div>';
     host.dataset.loadFailed = '1';
     return;
   }
@@ -2460,7 +2460,7 @@ window.addCompanyRateRow = function(rt) {
   rt = rt || {company: '', rental_cost: 0, weekly_rate: 0, start_month: '', end_month: ''};
   const host = document.getElementById('type-company-rates');
   if (!_companyOptions.length && !rt.company) {
-    alert('No Performance Companies to pick from. Add them under Settings → Arts Groups first.');
+    alert('There are no Performance Companies to select. First, add them in Settings → Arts Groups.');
     return;
   }
   const opts = _companyOptions.slice();
@@ -2485,9 +2485,9 @@ window.addCompanyRateRow = function(rt) {
       <label class="cr-field cr-weekly-wrap" style="${isConsumable ? 'visibility:hidden' : ''}">Weekly rate ($/week)
         <input type="number" class="field-input cr-weekly" min="0" step="0.01" value="${Number(rt.weekly_rate || 0).toFixed(2)}"></label>
       <label class="cr-field">From (month)
-        <input type="month" class="field-input cr-start" placeholder="YYYY-MM" value="${esc(rt.start_month || '')}" title="First month this rate applies — blank = no start"></label>
+        <input type="month" class="field-input cr-start" placeholder="YYYY-MM" value="${esc(rt.start_month || '')}" title="The first month of this rate — blank = no start"></label>
       <label class="cr-field">Through (month)
-        <input type="month" class="field-input cr-end" placeholder="YYYY-MM" value="${esc(rt.end_month || '')}" title="Last month this rate applies — blank = ongoing"></label>
+        <input type="month" class="field-input cr-end" placeholder="YYYY-MM" value="${esc(rt.end_month || '')}" title="The last month of this rate — blank = no end"></label>
     </div>`;
   _roLockFields(row);
   host.appendChild(row);
@@ -2564,7 +2564,7 @@ window.saveType = async function() {
   if (!_ext && !document.getElementById('type-company-rates').dataset.loadFailed) {
     payload.company_rates = _collectCompanyRates();
   }
-  if (!payload.name || !payload.category_id) { alert('Name and category required'); return; }
+  if (!payload.name || !payload.category_id) { alert('A name and a category are necessary'); return; }
   const url = id ? `/settings/asset-types/${id}` : '/settings/asset-types';
   const r = await fetch(url, {method: id?'PUT':'POST', headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'}, body: JSON.stringify(payload)});
   const data = await r.json();
@@ -2610,7 +2610,7 @@ window.saveType = async function() {
 };
 
 window.retireType = async function(id) {
-  if (_RO || !confirm('Retire this item type and all its active units? History is kept.')) return;
+  if (_RO || !confirm('Retire this item type and all its active units? The app keeps the history.')) return;
   const r = await fetch(`/settings/asset-types/${id}`, {method:'DELETE',headers:{'X-Requested-With':'XMLHttpRequest'}});
   if (!r.ok) { const d = await r.json(); alert(d.error || 'Error'); return; }
   await loadTypes();
@@ -2620,7 +2620,7 @@ window.retireType = async function(id) {
   if (_selectedTypeId == id) {
     _selectedTypeId = null;
     _selectedItemId = null;
-    document.getElementById('finder-detail').innerHTML = '<p class="finder-empty" style="margin:auto;padding:40px 20px">Type retired. Select another type.</p>';
+    document.getElementById('finder-detail').innerHTML = '<p class="finder-empty" style="margin:auto;padding:40px 20px">Type retired. Select a different type.</p>';
     document.getElementById('detail-col-hdr').textContent = 'DETAILS';
   }
 };
@@ -2642,7 +2642,7 @@ window.closeWarehouseModal = function() { document.getElementById('warehouse-mod
 function renderLocations() {
   const c = document.getElementById('locations-list');
   if (!_locationsArr.length) {
-    c.innerHTML = '<p style="color:var(--text-dim);font-size:12px;text-align:center;padding:12px">No locations yet.</p>';
+    c.innerHTML = '<p style="color:var(--text-dim);font-size:12px;text-align:center;padding:12px">No locations at this time.</p>';
     return;
   }
   c.innerHTML = _locationsArr.map(l => `

@@ -196,8 +196,8 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Asset Approvals</h1>
-    <p class="page-sub">Review and sign off on gear reservations for upcoming shows
-      {%- if readonly_view %}<span class="rv-badge" title="This account is read-only: everything can be viewed, nothing can be changed">VIEW ONLY</span>{% endif %}</p>
+    <p class="page-sub">Examine the asset reservations of the next shows and give approval
+      {%- if readonly_view %}<span class="rv-badge" title="This account is read-only: you can see all data, but you cannot change it">VIEW ONLY</span>{% endif %}</p>
   </div>
 </div>
 
@@ -211,16 +211,16 @@
     <input type="date" id="range-end" class="field-input" value="{{ range_end }}" style="width:160px">
   </div>
   <button class="btn btn-primary btn-sm" onclick="applyRange()">Apply</button>
-  <div class="approvals-presets" title="Reset the window to start from today">
-    <button class="btn btn-ghost btn-sm" onclick="presetRange(-21)" title="Last 21 days, including archived shows, for cost adjustments">↻ Past 3 weeks</button>
-    <button class="btn btn-ghost btn-sm" onclick="presetRange(21)" title="Today through today + 21 days">↻ Today + 3 weeks</button>
-    <button class="btn btn-ghost btn-sm" onclick="presetRange(42)" title="Today through today + 42 days">↻ Today + 6 weeks</button>
+  <div class="approvals-presets" title="Reset the period to start from today">
+    <button class="btn btn-ghost btn-sm" onclick="presetRange(-21)" title="The last 21 days, with archived shows, to correct costs">↻ Past 3 weeks</button>
+    <button class="btn btn-ghost btn-sm" onclick="presetRange(21)" title="Today to today + 21 days">↻ Today + 3 weeks</button>
+    <button class="btn btn-ghost btn-sm" onclick="presetRange(42)" title="Today to today + 42 days">↻ Today + 6 weeks</button>
   </div>
-  <div class="approvals-pager" title="Shift the window forward / back by its current span">
+  <div class="approvals-pager" title="Move the period forward or back by its length">
     <button class="btn btn-ghost btn-sm" onclick="shiftRange(-1)" title="Previous window">« Prev</button>
     <button class="btn btn-ghost btn-sm" onclick="shiftRange(+1)" title="Next window">Next »</button>
   </div>
-  <label class="approvals-hide-empty" title="Hide shows that have no assets or external rentals requested yet">
+  <label class="approvals-hide-empty" title="Hide shows that have no assets or external rentals at this time">
     <input type="checkbox" id="hide-empty" onchange="toggleHideEmpty()"> Hide shows with no requests
   </label>
   <div class="approvals-pager">
@@ -231,7 +231,7 @@
     <span><span class="dot ok"></span>Approved</span>
     <span><span class="dot pending"></span>Pending</span>
     <span><span class="dot empty"></span>No requests</span>
-    <span title="Load-in date has passed{% if not readonly_view %} — still editable for last-second cost adjustments{% endif %}"><span class="dot past"></span>Past show</span>
+    <span title="The load-in date is before today{% if not readonly_view %} — you can continue to edit it to correct costs at the last minute{% endif %}"><span class="dot past"></span>Past show</span>
   </div>
 </div>
 
@@ -258,7 +258,7 @@
       {% if s.venue %}&nbsp;·&nbsp;{{ s.venue }}{% endif %}
     </span>
     {% if s.is_past %}
-      <span class="appr-show-badge past" title="Load-in date has passed{% if not readonly_view %} — still editable for last-second cost adjustments{% endif %}">Past</span>
+      <span class="appr-show-badge past" title="The load-in date is before today{% if not readonly_view %} — you can continue to edit it to correct costs at the last minute{% endif %}">Past</span>
     {% endif %}
     {% if s.assets_approved %}
       <span class="appr-show-badge approved" title="Approved{% if s.approver_name %} by {{ s.approver_name }}{% endif %}{% if s.assets_approved_at %} on {{ s.assets_approved_at }}{% endif %}">
@@ -275,14 +275,14 @@
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
       <a href="{{ url_for('show_page', show_id=s.id, tab='assets') }}" class="btn btn-ghost btn-xs" target="_blank">Open show ↗</a>
       {% if not readonly_view %}
-      <span class="text-dim" style="font-size:11px">Change prices inline to override for this show only.</span>
+      <span class="text-dim" style="font-size:11px">Change a price on the line to change it for this show only.</span>
       <div class="appr-show-actions">
         <button class="btn btn-xs btn-ghost"  onclick="openAddAsset({{ s.id }}, '{{ s.rental_win_start }}', '{{ s.rental_win_end }}')">+ Add Asset</button>
         <button class="btn btn-xs btn-ghost"  onclick="openAddExternal({{ s.id }})">+ External Rental</button>
         {% if s.assets_approved %}
         <button class="btn btn-xs btn-ghost"  onclick="unapproveShow({{ s.id }})">Unapprove</button>
         {% else %}
-        <button class="btn btn-xs btn-primary" onclick="approveShow({{ s.id }})" {% if not s.has_any %}disabled title="No assets requested"{% endif %}>✓ Approve</button>
+        <button class="btn btn-xs btn-primary" onclick="approveShow({{ s.id }})" {% if not s.has_any %}disabled title="No assets on this show"{% endif %}>✓ Approve</button>
         {% endif %}
       </div>
       {% endif %}
@@ -309,7 +309,7 @@
         {% set is_override = (orig_price is not none) and ((a.locked_price|float) != (orig_price|float)) %}
         <tr data-sa-id="{{ a.id }}" data-qty="{{ a.quantity or 1 }}" data-type-id="{{ a.asset_type_id }}">
           <td class="text-dim">{{ a.category_name }}</td>
-          <td class="appr-item-cell">{{ a.type_name }}{% if a.asset_item_id %} <span class="unit-pin-badge" title="Pinned to this specific unit">UNIT {{ a.unit_barcode or ('#' ~ a.asset_item_id) }}</span>{% endif %}{% if a.manufacturer or a.model %}<br><span class="text-dim" style="font-size:10px">{{ a.manufacturer }} {{ a.model }}</span>{% endif %}</td>
+          <td class="appr-item-cell">{{ a.type_name }}{% if a.asset_item_id %} <span class="unit-pin-badge" title="Pinned to this unit">UNIT {{ a.unit_barcode or ('#' ~ a.asset_item_id) }}</span>{% endif %}{% if a.manufacturer or a.model %}<br><span class="text-dim" style="font-size:10px">{{ a.manufacturer }} {{ a.model }}</span>{% endif %}</td>
           <td style="text-align:right">{{ a.quantity or 1 }}</td>
           <td class="text-dim" style="white-space:nowrap">
             <input type="date" class="field-input appr-date-input" data-field="rental_start"
@@ -318,7 +318,7 @@
                    {% if s.rental_win_start %}min="{{ s.rental_win_start }}"{% endif %}
                    {% if s.rental_win_end %}max="{{ s.rental_win_end }}"{% endif %}
                    {% if readonly_view %}readonly title="Rental start"{% else %}
-                   title="Rental start — bounded to the show's engagement (First Call → Final Out)"
+                   title="Rental start — must be in the engagement of the show (First Call → Final Out)"
                    onchange="saveRentalDates(this, {{ s.id }}, {{ a.id }})"{% endif %}>
             →
             <input type="date" class="field-input appr-date-input" data-field="rental_end"
@@ -327,7 +327,7 @@
                    {% if s.rental_win_start %}min="{{ s.rental_win_start }}"{% endif %}
                    {% if s.rental_win_end %}max="{{ s.rental_win_end }}"{% endif %}
                    {% if readonly_view %}readonly title="Rental end"{% else %}
-                   title="Rental end — bounded to the show's engagement (First Call → Final Out)"
+                   title="Rental end — must be in the engagement of the show (First Call → Final Out)"
                    onchange="saveRentalDates(this, {{ s.id }}, {{ a.id }})"{% endif %}>
           </td>
           <td style="text-align:right;white-space:nowrap">
@@ -338,11 +338,11 @@
                    data-add-time-price="{{ '%.2f' | format(orig_price or 0) if orig_price is not none else '' }}"
                    {% if readonly_view %}readonly title="Unit price for this show{% if is_override %} (overridden){% endif %}"{% else %}
                    onchange="savePrice(this, {{ s.id }}, {{ a.id }})"
-                   title="Unit price override for this show only"{% endif %}>
+                   title="A different unit price for this show only"{% endif %}>
             {% if not readonly_view %}
             <button class="btn btn-xs btn-ghost appr-restore-btn"
                     style="margin-left:4px;padding:1px 6px;font-size:10px;{% if not is_override %}display:none{% endif %}"
-                    title="Restore the price set when this line was added (${{ '%.2f' | format(orig_price or 0) }})"
+                    title="Restore the price from when this line was added (${{ '%.2f' | format(orig_price or 0) }})"
                     onclick="restorePrice(this, {{ s.id }}, {{ a.id }})">↻</button>
             {% endif %}
           </td>
@@ -359,7 +359,7 @@
     </table>
     </div>
     {% else %}
-    <div class="appr-empty-note">No house assets requested for this show.</div>
+    <div class="appr-empty-note">No house assets on this show.</div>
     {% endif %}
 
     <div class="appr-sub-head" style="margin-top:14px"><span>◈</span> EXTERNAL RENTALS</div>
@@ -400,7 +400,7 @@
 </div>
 
 <div id="appr-hide-empty-note" class="appr-empty-note" style="display:none;margin-top:12px">
-  No show in this window has requests yet. Clear “Hide shows with no requests” to see them.
+  No show in this period has requests at this time. Clear “Hide shows with no requests” to see them.
 </div>
 
 {% endif %}
@@ -438,7 +438,7 @@
         <select id="appr-add-unit" class="field-input" onchange="onApprUnitChange()">
           <option value="">Any available unit (from pool)</option>
         </select>
-        <div style="font-size:10px;color:var(--text-dim);margin-top:2px">Pin a specific unit; it's removed from the pool for these dates.</div>
+        <div style="font-size:10px;color:var(--text-dim);margin-top:2px">Pin a unit. The app removes it from the pool for these dates.</div>
       </div>
       <div class="form-grid" style="grid-template-columns:1fr 1fr;gap:10px">
         <div class="field-group">
@@ -446,9 +446,9 @@
           <input type="number" id="appr-add-qty" class="field-input" value="1" min="1" oninput="updateApprAddState()">
         </div>
         <div class="field-group">
-          <label class="field-label" title="Filled from the rate card. You can override it; the price is locked to this line when added.">UNIT PRICE</label>
+          <label class="field-label" title="The value comes from the rate card. You can change it. When you add the line, the price is locked to the line.">UNIT PRICE</label>
           <input type="text" id="appr-add-price" class="field-input" placeholder="0.00">
-          <div style="font-size:10px;color:var(--text-dim);margin-top:2px">From the rate card · editable · locked when added</div>
+          <div style="font-size:10px;color:var(--text-dim);margin-top:2px">From the rate card · you can edit it · locked when added</div>
           <div id="appr-add-rate-note" style="display:none;font-size:10px;color:#2F855A;font-weight:600;margin-top:2px"></div>
         </div>
         <div class="field-group">
@@ -466,7 +466,7 @@
       </div>
       <div id="appr-avail-info" style="margin-top:10px;font-size:12px;color:var(--text-dim)"></div>
       <div id="appr-overbook-warning" style="display:none;margin-top:8px;padding:10px 12px;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.4);border-radius:var(--radius);font-size:12px;color:#F59E0B">
-        <strong>⚠ Availability Override</strong> — adding this overbooks the asset. Only proceed if you're authorized to override.
+        <strong>⚠ Availability Override</strong> — this addition overbooks the asset. Continue only if you have the authority to overbook.
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
         <button class="btn btn-ghost" onclick="closeApprAssetAdd()">Cancel</button>
@@ -486,7 +486,7 @@
         {# Optional pre-fill from the external-rental catalog (3.93.0). #}
         <div class="field-group">
           <label class="field-label">DESCRIPTION</label>
-          <input type="text" id="ext-desc" class="field-input" required placeholder="e.g. 4-way dimmer rental from Vendor Co.">
+          <input type="text" id="ext-desc" class="field-input" required placeholder="For example: 4-way dimmer rental from Vendor Co.">
         </div>
         <div class="field-group">
           <label class="field-label">COST ($)</label>
@@ -656,7 +656,7 @@ async function _flagOverbooked() {
         const chip = document.createElement('span');
         chip.className = 'appr-ob-chip';
         const own = String(t.type_id) === tr.dataset.typeId;
-        chip.textContent = `⚠ ${own ? '' : t.type_name + ' '}${t.peak_over} over on ${_apprShortDate(t.peak_date)}`;
+        chip.textContent = `⚠ ${own ? '' : t.type_name + ' '}${t.peak_over} too many on ${_apprShortDate(t.peak_date)}`;
         const others = [...new Set((t.shows || [])
           .filter(b => String(b.show_id) !== card.dataset.showId)
           .map(b => b.show_name || ('Show #' + b.show_id)))];
@@ -669,7 +669,7 @@ async function _flagOverbooked() {
       const badge = card.querySelector('.appr-show-head .appr-show-badge:not(.past)');
       const dot = document.createElement('span');
       dot.className = 'appr-ob-dot';
-      dot.title = 'Overbooked line(s) in this show';
+      dot.title = 'This show has overbooked lines';
       if (badge) badge.after(dot);
     }
   });
@@ -678,14 +678,14 @@ async function approveShow(showId) {
   if (window.READONLY_VIEW) return;   // read-only account: never write
   const r = await fetch(`/shows/${showId}/assets/approve`, {method: 'POST'});
   const d = await r.json();
-  if (!r.ok) { alert(d.error || 'Approval failed'); return; }
+  if (!r.ok) { alert(d.error || 'The approval was not successful'); return; }
   location.reload();
 }
 async function unapproveShow(showId) {
   if (window.READONLY_VIEW) return;   // read-only account: never write
-  if (!confirm('Revoke approval for this show?')) return;
+  if (!confirm('Remove the approval of this show?')) return;
   const r = await fetch(`/shows/${showId}/assets/unapprove`, {method: 'POST'});
-  if (!r.ok) { alert('Unapprove failed'); return; }
+  if (!r.ok) { alert('Unapprove was not successful'); return; }
   location.reload();
 }
 async function savePrice(input, showId, saId) {
@@ -697,7 +697,7 @@ async function savePrice(input, showId, saId) {
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({locked_price: newPrice}),
   });
-  if (!r.ok) { alert('Price save failed'); input.value = input.dataset.original; return; }
+  if (!r.ok) { alert('The price was not saved'); input.value = input.dataset.original; return; }
   input.dataset.original = newPrice.toFixed(2);
   // Update line total + override styling + restore-button visibility
   const tr = input.closest('tr');
@@ -737,7 +737,7 @@ async function saveRentalDates(input, showId, saId) {
   });
   const d = await r.json().catch(() => ({}));
   if (!r.ok) {
-    alert(d.error || 'Rental period save failed');
+    alert(d.error || 'The rental period was not saved');
     revert();
     return;
   }
@@ -764,7 +764,7 @@ async function restorePrice(btn, showId, saId) {
   const tr = btn.closest('tr');
   const input = tr.querySelector('.appr-price-input');
   const addTime = parseFloat(input.dataset.addTimePrice);
-  if (isNaN(addTime)) { alert('No original price recorded for this line.'); return; }
+  if (isNaN(addTime)) { alert('There is no initial price for this line.'); return; }
   btn.disabled = true;
   const orig = btn.textContent;
   btn.textContent = '…';
@@ -775,7 +775,7 @@ async function restorePrice(btn, showId, saId) {
     });
     const d = await r.json();
     if (!r.ok || !d.success) {
-      alert(d.error || 'Restore failed');
+      alert(d.error || 'The restore was not successful');
       btn.textContent = orig;
       btn.disabled = false;
       return;
@@ -795,16 +795,16 @@ async function restorePrice(btn, showId, saId) {
 }
 async function removeAsset(showId, saId) {
   if (window.READONLY_VIEW) return;   // read-only account: never write
-  if (!confirm('Remove this asset from the show? This will reset approval.')) return;
+  if (!confirm('Remove this asset from the show? This resets the approval.')) return;
   const r = await fetch(`/shows/${showId}/assets/${saId}`, {method: 'DELETE'});
-  if (!r.ok) { alert('Remove failed'); return; }
+  if (!r.ok) { alert('The remove was not successful'); return; }
   location.reload();
 }
 async function removeExternal(showId, erId) {
   if (window.READONLY_VIEW) return;   // read-only account: never write
-  if (!confirm('Remove this external rental? This will reset approval.')) return;
+  if (!confirm('Remove this external rental? This resets the approval.')) return;
   const r = await fetch(`/shows/${showId}/external-rentals/${erId}`, {method: 'DELETE'});
-  if (!r.ok) { alert('Remove failed'); return; }
+  if (!r.ok) { alert('The remove was not successful'); return; }
   location.reload();
 }
 // ── Add Asset to Show (Approvals) ────────────────────────────────
@@ -1032,7 +1032,7 @@ async function _refreshApprAvailability() {
     if (seq !== _apprAvailSeq) return; // superseded by a newer date change
     _apprAvailData = av;
     if (av.unlimited) {
-      availDiv.textContent = 'Consumable — unlimited stock.';
+      availDiv.textContent = 'Consumable — no stock limit.';
     } else {
       const avClass = av.available > 2 ? 'color:#48BB78' : (av.available > 0 ? 'color:#FBBF24' : 'color:#FC8181');
       availDiv.innerHTML =
@@ -1127,7 +1127,7 @@ async function submitApprAsset() {
   // The overbook warning is showing → this add is a deliberate override.
   const warn = document.getElementById('appr-overbook-warning');
   const overriding = !!(warn && warn.style.display !== 'none');
-  if (overriding && !confirm('This will overbook the asset for these dates. Add it anyway?')) return;
+  if (overriding && !confirm('This overbooks the asset for these dates. Do you want to add it?')) return;
 
   const btn = document.getElementById('appr-add-submit-btn');
   btn.disabled = true;
@@ -1143,7 +1143,7 @@ async function submitApprAsset() {
   btn.disabled = false;
   if (!r.ok) {
     const e = await r.json();
-    alert(e.error || 'Failed to add asset');
+    alert(e.error || 'The asset was not added');
     return;
   }
   closeApprAssetAdd();
@@ -1169,7 +1169,7 @@ async function submitExt(ev) {
   const f = document.getElementById('ext-pdf').files[0];
   if (f) fd.append('pdf', f);
   const r = await fetch(`/shows/${showId}/external-rentals`, {method: 'POST', body: fd});
-  if (!r.ok) { alert('Add failed'); return; }
+  if (!r.ok) { alert('The addition was not successful'); return; }
   closeExt();
   location.reload();
 }

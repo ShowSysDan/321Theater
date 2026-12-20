@@ -20,9 +20,9 @@
     <a href="{{ url_for('tags_index') }}" class="back-link">← All tags</a>
     <h1 class="page-title tag-page-title">#{{ tag }}</h1>
     <p class="page-sub">
-      {% if total and capped %}{{ total_all }} mentions · newest {{ total }} shown, in {{ groups|length }} show{{ '' if groups|length == 1 else 's' }} · click a line to open the show there
-      {% elif total %}{{ total }} mention{{ '' if total == 1 else 's' }} in {{ groups|length }} show{{ '' if groups|length == 1 else 's' }} · newest first · click a line to open the show there
-      {% else %}No show mentions #{{ tag }} right now{% endif %}
+      {% if total and capped %}{{ total_all }} uses · the newest {{ total }} show here, in {{ groups|length }} show{{ '' if groups|length == 1 else 's' }} · to open the show at a line, click the line
+      {% elif total %}{{ total }} use{{ '' if total == 1 else 's' }} in {{ groups|length }} show{{ '' if groups|length == 1 else 's' }} · newest first · to open the show at a line, click the line
+      {% else %}No show uses #{{ tag }} at this time{% endif %}
     </p>
   </div>
   <div class="header-actions">
@@ -38,7 +38,7 @@
       <a class="show-card-name tag-group-name" href="{{ g.url }}">{{ g.name }}</a>
       {% if g.status == 'archived' %}<span class="past-badge" title="Archived show">ARCHIVED</span>{% endif %}
       {% if g.is_event %}<span class="event-badge" title="Event mode">EVENT</span>{% endif %}
-      {% if g.is_test %}<span class="test-badge" title="Test / demo — excluded from reports">TEST</span>{% endif %}
+      {% if g.is_test %}<span class="test-badge" title="Test / demo. Reports do not include it.">TEST</span>{% endif %}
       <div class="show-meta tag-group-meta"><span class="mono">{{ g.dates_label }}</span>{% if g.venue %} · {{ g.venue }}{% endif %}{% if g.company %} · {{ g.company }}{% endif %}</div>
     </div>
     <ul class="tag-occ-list">
@@ -56,7 +56,7 @@
 </div>
 {% else %}
 <div class="empty-state">
-  <p>Nothing is tagged <span class="mono">#{{ tag }}</span> right now.<br>
+  <p>No item has the tag <span class="mono">#{{ tag }}</span> at this time.<br>
     <a href="{{ url_for('tags_index') }}">See all tags →</a></p>
 </div>
 {% endif %}

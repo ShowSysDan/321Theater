@@ -22,7 +22,7 @@
         <p class="phead-context"><span id="tl-context" aria-live="polite">&nbsp;</span> <span id="tl-status" class="tl-status" role="status"></span></p>
       </div>
     </div>
-    <div class="tl-nav" role="group" aria-label="Choose a day">
+    <div class="tl-nav" role="group" aria-label="Select a day">
       <button type="button" class="btn btn-ghost btn-sm" id="tl-prev" title="Previous day" aria-label="Previous day">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="14" height="14" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
       </button>
@@ -30,19 +30,19 @@
       <button type="button" class="btn btn-ghost btn-sm" id="tl-next" title="Next day" aria-label="Next day">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="14" height="14" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
       </button>
-      <input type="date" id="tl-date" class="field-input field-input-sm" aria-label="Pick a day" min="2000-01-01" max="2100-12-31">
+      <input type="date" id="tl-date" class="field-input field-input-sm" aria-label="Select a day" min="2000-01-01" max="2100-12-31">
     </div>
   </div>
   <div class="tl-toolbar">
     <div class="dash-venue-pills tl-venues" id="tl-venues" role="group" aria-label="Filter by venue"></div>
     <div class="find-seg tl-show-seg" id="tl-show" role="group" aria-label="Show on the timeline">
       <button type="button" class="find-seg-btn active" data-show="all" aria-pressed="true" title="Production schedule and crew">All</button>
-      <button type="button" class="find-seg-btn" data-show="sched" aria-pressed="false" title="Production schedule rows only">Schedule</button>
-      <button type="button" class="find-seg-btn" data-show="crew" aria-pressed="false" title="Crew shifts only (with Overhead &amp; Project Crew)">Crew</button>
+      <button type="button" class="find-seg-btn" data-show="sched" aria-pressed="false" title="Only production schedule rows">Schedule</button>
+      <button type="button" class="find-seg-btn" data-show="crew" aria-pressed="false" title="Only crew shifts (with Overhead &amp; Project Crew)">Crew</button>
     </div>
     <div class="tl-zoom" role="group" aria-label="Zoom">
-      <button type="button" class="btn btn-ghost btn-sm" id="tl-zoom-out" title="Zoom out (less height per hour)" aria-label="Zoom out">−</button>
-      <button type="button" class="btn btn-ghost btn-sm" id="tl-zoom-in" title="Zoom in (more height per hour)" aria-label="Zoom in">+</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="tl-zoom-out" title="Zoom out (less height for each hour)" aria-label="Zoom out">−</button>
+      <button type="button" class="btn btn-ghost btn-sm" id="tl-zoom-in" title="Zoom in (more height for each hour)" aria-label="Zoom in">+</button>
     </div>
     <div class="tl-legend" aria-hidden="true">
       <span><i class="tl-key tl-key-sched"></i>Schedule</span>
@@ -58,7 +58,7 @@
 <div id="tl-root" class="tl-root" data-initial-date="{{ initial_date }}">
   <div id="tl-empty" class="empty-state tl-empty" hidden>
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="44" height="44" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
-    <p id="tl-empty-text">Nothing on the schedule for this day.</p>
+    <p id="tl-empty-text">There is nothing on the schedule for this day.</p>
     <p class="tl-empty-links"><a href="{{ url_for('dashboard') }}">See all shows →</a></p>
   </div>
   <div id="tl-scroll" class="tl-scroll" aria-label="Day timeline" hidden></div>

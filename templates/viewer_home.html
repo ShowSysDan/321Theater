@@ -11,7 +11,7 @@
   <div>
     <h1 class="page-title">Documents</h1>
     <p class="page-sub">
-      You're viewing documents only.
+      You can see documents only.
       {% if venues_allow %}
         Venues: <strong>{{ venues_allow|join(', ') }}</strong>.
       {% else %}
@@ -70,12 +70,12 @@
           {% endfor %}
         </tbody>
       </table>
-      <p class="viewer-venue-empty text-dim" style="display:none;font-size:12px;padding:10px 14px">No matching shows in this venue.</p>
+      <p class="viewer-venue-empty text-dim" style="display:none;font-size:12px;padding:10px 14px">No shows in this venue agree with your search.</p>
     </div>
   </div>
   {% endfor %}
 
-  <p id="viewer-no-results" class="text-dim" style="display:none;font-size:13px;padding:24px 0">No shows match your search.</p>
+  <p id="viewer-no-results" class="text-dim" style="display:none;font-size:13px;padding:24px 0">No shows agree with your search.</p>
 {% endif %}
 {% endblock %}
 

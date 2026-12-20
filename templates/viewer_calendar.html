@@ -111,7 +111,7 @@ a.dash-cal-show-chip:hover { filter: brightness(1.15); }
       {% else %}
         All venues.
       {% endif %}
-      Load-in, show, and load-out days for the shows you can access.
+      Load-in, show and load-out days for the shows that you can open.
     </p>
   </div>
 </div>
@@ -174,12 +174,12 @@ async function loadCalendar() {
   const to   = document.getElementById('cal-to').value;
   const status = document.getElementById('cal-status');
   const container = document.getElementById('cal-container');
-  if (!from || !to) { status.textContent = 'Pick both dates.'; return; }
-  if (from > to)    { status.textContent = 'From date is after To date.'; return; }
+  if (!from || !to) { status.textContent = 'Select the two dates.'; return; }
+  if (from > to)    { status.textContent = 'The From date is after the To date.'; return; }
   status.textContent = 'Loading…';
   try {
     const r = await fetch(`/viewer/shows-calendar?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
-    if (!r.ok) { status.textContent = 'Failed to load.'; container.innerHTML = ''; return; }
+    if (!r.ok) { status.textContent = 'The calendar did not load.'; container.innerHTML = ''; return; }
     const data = await r.json();
     const calDaysData = {};
     let totalShows = 0;
@@ -189,7 +189,7 @@ async function loadCalendar() {
       ? `${totalShows} show day${totalShows === 1 ? '' : 's'} in range`
       : 'No shows in this range.';
   } catch (e) {
-    status.textContent = 'Error loading calendar.';
+    status.textContent = 'An error occurred. The calendar did not load.';
     container.innerHTML = '';
     console.error(e);
   }

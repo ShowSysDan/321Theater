@@ -498,14 +498,14 @@ class Snapshot:
     def _read_error_detail(self, e):
         if isinstance(e, (gzip.BadGzipFile, zlib.error)):
             if not _quick_health(self.path, self.backend):
-                return ('the file does not start with gzip data, so it was '
-                        'corrupted when it was WRITTEN (e.g. two processes '
-                        'writing the same backup file, or a partial copy)')
-            return ('the gzip stream breaks partway through the file — the '
-                    'backup was corrupted when it was written')
+                return ('the file does not start with gzip data. Thus, the damage '
+                        'occurred when the system WROTE the file (for example, two processes '
+                        'wrote the same backup file, or a copy is not complete)')
+            return ('the gzip stream stops in the middle of the file. The damage '
+                    'occurred when the system wrote the backup')
         if isinstance(e, EOFError):
-            return ('the file ends mid-stream — it is truncated, or the '
-                    'backup job is writing it right now; try again in a minute')
+            return ('the file stops in the middle of the stream. The file is not complete, or the '
+                    'backup job writes it at this time. Try again in 1 minute')
         return f'{type(e).__name__}: {e}'
 
 
@@ -761,7 +761,7 @@ def _plan_table(db, snap, schema, table, restore_keys=None, delete_keys=None,
     # An UNLISTED table gets the very answer an unknown table name gets.
     meta = None if _unlisted(table) else snap.scan().get((schema, table))
     if meta is None:
-        return None, f'table {table} not present in snapshot'
+        return None, f'table {table} is not in the snapshot'
     keep = None
     if where_show_id is not None:
         # Filter while streaming (the Python filter below stays as a backstop).
@@ -769,11 +769,11 @@ def _plan_table(db, snap, schema, table, restore_keys=None, delete_keys=None,
     snap_cols, snap_rows = snap.read_table(schema, table, keep)
     live_cols = _live_columns(db, schema, table)
     if not live_cols:
-        return None, f'table {table} not present in live database'
+        return None, f'table {table} is not in the live database'
     _, live_rows = _read_live_table(db, schema, table, where_show_id)
     pk_cols = _pk_for(meta, [c for c in snap_cols if c in live_cols])
     if not pk_cols:
-        return None, f'table {table} has no usable primary key'
+        return None, f'table {table} has no primary key that the system can use'
 
     common = [c for c in snap_cols if c in live_cols]
     snap_maps = {}
@@ -800,7 +800,7 @@ def _plan_table(db, snap, schema, table, restore_keys=None, delete_keys=None,
     for k in (restore_keys or []):
         sm = snap_maps.get(k)
         if sm is None:
-            return None, f'row {k} no longer exists in the snapshot view of {table}'
+            return None, f'row {k} is not in the snapshot view of {table}'
         row = {c: sm.get(c) for c in common}
         lm = live_maps.get(k)
         if lm is None:
@@ -822,7 +822,7 @@ def _plan_table(db, snap, schema, table, restore_keys=None, delete_keys=None,
         if lm is None:
             continue  # already gone — nothing to do
         if k in restore_set:
-            return None, f'row {k} in {table} is marked both restore and delete'
+            return None, f'row {k} in {table} has a restore mark and a delete mark'
         entry['deletes'].append({
             'key': k,
             'pk': {c: _norm(lm.get(c)) for c in pk_cols},
@@ -851,17 +851,17 @@ def _build_plan(db, snap, payload):
         if schema not in _live_schemas(db):
             # Same answer as an unknown table: the dump holds every schema
             # in the database, this tool only acts on this app's.
-            return None, f'table {table} not present in snapshot'
+            return None, f'table {table} is not in the snapshot'
         # (An UNLISTED table falls through to _plan_table's "not present in
         # snapshot" — saying "not restorable" would confirm that it exists.)
         if table in RESTORE_BLOCKED and not _unlisted(table):
-            return None, f'table {table} is not restorable from snapshots'
+            return None, f'the system cannot restore table {table} from snapshots'
         restore_keys = payload.get('restore') or []
         delete_keys = payload.get('delete') or []
         if not restore_keys and not delete_keys:
             return None, 'nothing selected'
         if not all(isinstance(k, str) for k in restore_keys + delete_keys):
-            return None, 'malformed row keys'
+            return None, 'the row keys are not correct'
         entry, err = _plan_table(db, snap, schema, table,
                                  restore_keys=restore_keys, delete_keys=delete_keys)
         if err:
@@ -876,7 +876,7 @@ def _build_plan(db, snap, payload):
         scan = snap.scan()
         shows_key = _snapshot_shows_key(scan)
         if shows_key is None:
-            return None, 'snapshot contains no shows table'
+            return None, 'the snapshot has no shows table'
         schema = shows_key[0]
         entry, err = _plan_table(db, snap, schema, 'shows', where_show_id=show_id)
         if err:
@@ -884,7 +884,7 @@ def _build_plan(db, snap, payload):
         # Refuse to plan against a show id that exists in neither place.
         snap_has = bool(entry['inserts'] or entry['updates']) or _snapshot_has_show(snap, schema, show_id)
         if not snap_has:
-            return None, f'show {show_id} not found in this snapshot'
+            return None, f'show {show_id} is not in this snapshot'
         tables.append(entry)
         snap_tables = {t for (_, t) in scan}
         live = {t for (_, t) in _live_tables(db)}
@@ -902,7 +902,7 @@ def _build_plan(db, snap, payload):
     total = sum(len(t['inserts']) + len(t['updates']) + len(t['deletes'])
                 for t in tables)
     if total == 0:
-        return None, 'nothing to change — live data already matches the snapshot'
+        return None, 'nothing to change. The live data is the same as the snapshot'
     plan = {'mode': mode, 'tables': tables, 'hash': _plan_hash(tables),
             'total_changes': total}
     return plan, None
@@ -1017,7 +1017,7 @@ def _json_obj():
 
 
 def _snapshot_read_error(snap, e):
-    return _json_error(f'Could not read {snap.kind}/{snap.name}: {e}.', 422)
+    return _json_error(f'The system cannot read {snap.kind}/{snap.name}: {e}.', 422)
 
 
 def _open_snapshot_or_error():
@@ -1029,8 +1029,8 @@ def _open_snapshot_or_error():
     try:
         return Snapshot(kind or '', name or ''), None
     except (FileNotFoundError, ValueError):
-        return None, _json_error('Snapshot not found on this server (snapshots '
-                                 'are per-server; it may have been pruned).', 404)
+        return None, _json_error('The snapshot is not on this server. Each server '
+                                 'has its own snapshots, and old snapshots are deleted.', 404)
 
 
 def _page_view():
@@ -1095,34 +1095,33 @@ def _diff_view():
     schema = request.args.get('schema') or ''
     table = request.args.get('table') or ''
     if not _SAFE_IDENT_RE.match(schema) or not _SAFE_IDENT_RE.match(table):
-        return _json_error('Invalid table.')
+        return _json_error('The table is not correct.')
     if _unlisted(table) or schema not in _live_schemas(None):
         # Word for word the answer for a table that isn't in the snapshot.
-        return _json_error('Table not found in snapshot.', 404)
+        return _json_error('The table is not in the snapshot.', 404)
     if table in PRIVATE_TABLES:
-        return _json_error('This table holds private conversations and cannot be inspected.', 403)
+        return _json_error('This table has private conversations. You cannot examine it.', 403)
     try:
         meta = snap.scan().get((schema, table))
     except SnapshotReadError as e:
         return _snapshot_read_error(snap, e)
     if meta is None:
-        return _json_error('Table not found in snapshot.', 404)
+        return _json_error('The table is not in the snapshot.', 404)
     db = _d['get_db']()
     try:
         live_n = _live_count(db, schema, table)
         if (meta['rows'] or 0) + (live_n or 0) > 500_000:
-            return _json_error('This table is too large to diff in memory '
+            return _json_error('This table is too large to compare in memory '
                                f'({meta["rows"]:,} snapshot + {live_n:,} live '
-                               'rows). Inspect it with SQL tooling instead.')
+                               'rows). Use SQL tools to examine it.')
         if (meta.get('bytes') or 0) > _DIFF_MAX_SNAPSHOT_BYTES:
-            return _json_error('This table is too large to diff in memory '
+            return _json_error('This table is too large to compare in memory '
                                f'({meta["bytes"] // (1 << 20):,} MB in the '
-                               'snapshot, mostly stored file data). Inspect it '
-                               'with SQL tooling instead.')
+                               'snapshot, most of it file data). Use SQL tools to examine it.')
         snap_cols, snap_rows = snap.read_table(schema, table)
         live_cols = _live_columns(db, schema, table)
         if not live_cols:
-            return _json_error('Table not found in live database.', 404)
+            return _json_error('The table is not in the live database.', 404)
         _, live_rows = _read_live_table(db, schema, table)
         pk_cols = _pk_for(meta, [c for c in snap_cols if c in live_cols])
         diff = _diff_table(snap_cols, snap_rows, live_cols, live_rows, pk_cols)
@@ -1146,12 +1145,12 @@ def _shows_view():
         scan = snap.scan()
         shows_key = _snapshot_shows_key(scan)
         if shows_key is None:
-            return _json_error('Snapshot contains no shows table.', 404)
+            return _json_error('The snapshot has no shows table.', 404)
         cols, rows = snap.read_table(*shows_key)
     except SnapshotReadError as e:
         return _snapshot_read_error(snap, e)
     if not cols:
-        return _json_error('Could not read shows from snapshot.', 500)
+        return _json_error('The system cannot read the shows from the snapshot.', 500)
     idx = {c: i for i, c in enumerate(cols)}
     db = _d['get_db']()
     try:
@@ -1197,12 +1196,12 @@ def _preview_summary(plan):
     warnings = []
     for t in plan['tables']:
         if t['table'] == 'shows' and t['deletes']:
-            warnings.append('This plan DELETES a shows row — all of its child '
-                            'data cascades away with it.')
+            warnings.append('This plan DELETES a shows row. The system also deletes all of its child '
+                            'data.')
         if t['table'] == 'show_attachments' and t['inserts']:
-            warnings.append('Restoring show_attachments rows restores the '
-                            'database records only — if the underlying files '
-                            'were deleted from disk, those links will be broken.')
+            warnings.append('A restore of show_attachments rows restores only the '
+                            'database records. If the files '
+                            'are not on the disk, those links do not work.')
     return {'mode': plan['mode'], 'hash': plan['hash'],
             'total_changes': plan['total_changes'], 'tables': tables,
             'warnings': warnings}
@@ -1243,8 +1242,8 @@ def _apply_view():
         if perr:
             return _json_error(perr)
         if plan['hash'] != expected_hash:
-            return _json_error('The data changed after you previewed — nothing '
-                               'was written. Re-run the preview and try again.',
+            return _json_error('The data changed after the preview. The system wrote '
+                               'nothing. Do the preview again.',
                                409)
         if payload.get('mode') == 'show':
             plan['show_id'] = payload.get('show_id')
@@ -1265,8 +1264,8 @@ def _apply_view():
         except Exception as e:
             db.rollback()
             _d['app'].logger.exception('snapshot restore failed')
-            return _json_error('Restore failed and was rolled back. See the server '
-                               'log for details.', 500)
+            return _json_error('The restore failed and the system undid all changes. '
+                               'Refer to the server log for more data.', 500)
         syslog = _d.get('syslog_logger')
         if syslog:
             syslog.info(f'SNAPSHOT_RESTORE mode={plan["mode"]} '

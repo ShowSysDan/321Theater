@@ -10,7 +10,7 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Combined Invoice</h1>
-    <p class="page-sub">Bill several shows/events on one invoice</p>
+    <p class="page-sub">Put some shows/events on one invoice</p>
   </div>
   <button id="generate-btn" class="btn btn-primary" onclick="generatePdf()" disabled>
     Generate Combined Invoice
@@ -24,16 +24,16 @@
   </div>
   <div class="form-section-body" style="gap:10px">
     <p class="text-dim" style="font-size:12px;margin:0">
-      Pick the shows/events for this invoice. The PDF lists each show's costs with per-show totals
-      and a grand total, with rental PDFs attached.
+      Select the shows/events for this invoice. The PDF lists the costs of each show, a total for each show
+      and a grand total. The PDF also includes the rental PDFs.
     </p>
     <div id="sel-chips" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center"></div>
     <p id="sel-unsettled" style="display:none;margin:0;font-size:12px;color:#f59e0b"></p>
     <details id="ci-partial" class="ci-partial">
       <summary>Partial invoice — bill only a date range (optional)</summary>
       <p class="text-dim" style="font-size:12px;margin:8px 0">
-        Leave both dates empty to bill everything. With a range, each show bills only labor worked on those
-        dates and the gear days inside them (prorated). Back-to-back ranges add up to the full invoice.
+        To put all costs on the invoice, keep the two dates empty. If you set a range, the invoice for each show
+        includes only the labor on those dates and the asset days in the range (prorated). Back-to-back ranges add up to the full invoice.
       </p>
       <div class="pi-grid" style="max-width:520px">
         <label class="pi-field"><span>From</span>
@@ -60,7 +60,7 @@
   <div class="form-section-body no-pad">
     <div class="table-toolbar">
       <input type="text" id="show-search" class="field-input field-input-sm"
-             placeholder="Search by name, company, venue, or year…" oninput="filterShows()"
+             placeholder="Find by name, company, venue or year…" oninput="filterShows()"
              autocomplete="off" style="max-width:300px">
       <select id="venue-filter" class="field-input field-input-sm" onchange="filterShows()" style="max-width:180px">
         <option value="">All venues</option>
@@ -104,7 +104,7 @@
             <span style="font-weight:500">{{ s.name }}</span>
             {% if s.is_test %}
             <span style="font-size:9px;background:rgba(125,75,175,.25);color:#c9a6ec;padding:1px 5px;border-radius:3px;letter-spacing:.05em;margin-left:4px;vertical-align:middle"
-                  title="Test/demo show — excluded from reports">TEST</span>
+                  title="Test/demo show. Reports do not include it.">TEST</span>
             {% endif %}
           </td>
           <td class="text-dim">{{ s.company or '—' }}</td>
@@ -120,7 +120,7 @@
             {% endif %}
             {% if not s.labor_settled %}
             <span style="font-size:10px;background:rgba(245,158,11,.14);color:#f59e0b;padding:2px 7px;border-radius:3px;letter-spacing:.06em;margin-left:4px;white-space:nowrap"
-                  title="Labor not settled yet (Post-Show tab → Settle Now), so no labor will be billed for this show">NOT SETTLED</span>
+                  title="The labor is not settled (Post-Show tab → Settle Now). Thus, the invoice will not include labor for this show.">NOT SETTLED</span>
             {% endif %}
           </td>
         </tr>
@@ -128,7 +128,7 @@
       </tbody>
     </table>
     {% if not shows %}
-    <p class="text-dim" style="padding:16px">No shows yet.</p>
+    <p class="text-dim" style="padding:16px">There are no shows.</p>
     {% endif %}
   </div>
 </div>
@@ -151,7 +151,7 @@ function onCheck(cb) {
   if (cb.checked) {
     if (selected.size >= MAX_SHOWS) {
       cb.checked = false;
-      alert('A combined invoice can include at most ' + MAX_SHOWS + ' shows.');
+      alert('A combined invoice can include a maximum of ' + MAX_SHOWS + ' shows.');
       return;
     }
     selected.set(id, {name: cb.dataset.name, venue: cb.dataset.venue, date: cb.dataset.date,
@@ -182,7 +182,7 @@ function renderSelection() {
     const hint = document.createElement('span');
     hint.className = 'text-dim';
     hint.style.fontSize = '12px';
-    hint.textContent = 'Nothing selected yet — tick shows in the list below.';
+    hint.textContent = 'No shows are selected. Select shows in the list below.';
     wrap.appendChild(hint);
   } else {
     selected.forEach((s, id) => {
@@ -190,7 +190,7 @@ function renderSelection() {
       chip.style.cssText = 'display:inline-flex;align-items:center;gap:7px;background:var(--bg-hover);border:1px solid var(--border-light);border-radius:14px;padding:4px 6px 4px 11px;font-size:12px';
       const label = document.createElement('span');
       label.textContent = (s.unsettled ? '⚠ ' : '') + s.name + (s.date ? ' · ' + s.date : '') + (s.venue ? ' · ' + s.venue : '');
-      if (s.unsettled) label.title = 'Labor not settled yet — no labor will be billed for this show';
+      if (s.unsettled) label.title = 'The labor is not settled. The invoice will not include labor for this show.';
       const x = document.createElement('button');
       x.type = 'button';
       x.textContent = '×';
@@ -207,8 +207,8 @@ function renderSelection() {
   if (warn) {
     warn.style.display = unsettled ? '' : 'none';
     warn.textContent = unsettled
-      ? `⚠ ${unsettled} selected show${unsettled === 1 ? " hasn't" : "s haven't"} had labor settled yet — ` +
-        'no labor will be billed for them. Press Settle Now on the Post-Show tab first.'
+      ? `⚠ ${unsettled} selected show${unsettled === 1 ? " does" : "s do"} not have settled labor. ` +
+        'The invoice will not include labor for these shows. First, click Settle Now on the Post-Show tab.'
       : '';
   }
   document.getElementById('sel-count').textContent = selected.size ? (selected.size + ' selected') : '';
@@ -228,8 +228,8 @@ function generatePdf() {
   const t = document.getElementById('ci-to').value;
   const errEl = document.getElementById('ci-period-error');
   let msg = '';
-  if ((f && !t) || (!f && t)) msg = 'A partial invoice needs both a From and a To date.';
-  else if (f && t && f > t) msg = 'From must be on or before To.';
+  if ((f && !t) || (!f && t)) msg = 'For a partial invoice, enter a From date and a To date.';
+  else if (f && t && f > t) msg = 'The From date must be on or before the To date.';
   errEl.textContent = msg;
   errEl.style.display = msg ? '' : 'none';
   if (msg) { document.getElementById('ci-partial').open = true; return; }

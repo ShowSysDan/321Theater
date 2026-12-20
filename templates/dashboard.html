@@ -27,7 +27,7 @@
       </span>
       <div>
         <h1 class="page-title">{{ ('My Work' if my_work else 'My Shows') if my_shows else 'Shows' }}</h1>
-        <p class="phead-context">{{ today_label }}{% if _on_boards %} · <span class="mono">{{ _on_boards }}</span> on the boards today{% endif %}{% if my_shows %} · {% if my_work %}your shows, projects and tasks{% else %}where you're the PM or a covering PM{% endif %}{% endif %}</p>
+        <p class="phead-context">{{ today_label }}{% if _on_boards %} · <span class="mono">{{ _on_boards }}</span> on the boards today{% endif %}{% if my_shows %} · {% if my_work %}your shows, projects and tasks{% else %}where you are the PM or the PM for a day{% endif %}{% endif %}</p>
       </div>
     </div>
     {% if not my_shows and not restricted %}
@@ -37,7 +37,7 @@
     </a>
     {% elif my_shows and not restricted %}
     <a href="{{ url_for('new_show', tentative=1) }}" class="btn btn-ghost phead-cta phead-cta-draft"
-       title="A private draft — a show still being worked out before it is certain">
+       title="A private draft — a show that is not certain at this time">
       <span class="tentative-badge">TENTATIVE</span> <span class="phead-cta-label">New draft show</span>
     </a>
     {% endif %}
@@ -94,7 +94,7 @@
         </div>
         <div class="today-card-row" title="Production Manager">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="12" height="12"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-          <span>{% if t.pm %}{{ t.pm }}{% if t.pm_is_cover %} <span class="today-card-cover" title="Covering PM today">cover</span>{% endif %}{% else %}<em class="today-card-empty">No PM</em>{% endif %}</span>
+          <span>{% if t.pm %}{{ t.pm }}{% if t.pm_is_cover %} <span class="today-card-cover" title="The PM for today only">cover</span>{% endif %}{% else %}<em class="today-card-empty">No PM</em>{% endif %}</span>
         </div>
         {% if t.perf_times %}
         <div class="today-card-row time" title="Performance times">
@@ -138,13 +138,13 @@
      removes it; none left (or "All venues") = everything again. #}
   <div class="dash-venue-pills" id="dash-venue-pills" role="group" aria-label="Filter by venue">
     <button type="button" class="venue-pill venue-pill-all active" data-venue="" aria-pressed="true"
-            onclick="toggleVenue(this)" title="Show every venue">All venues</button>
+            onclick="toggleVenue(this)" title="Show all venues">All venues</button>
     {% for venue, _ in venue_groups %}
     <button type="button" class="venue-pill" data-venue="{{ venue }}" aria-pressed="false"
-            onclick="toggleVenue(this)" title="Show only {{ venue }} (click others to add them)">{{ venue }}</button>
+            onclick="toggleVenue(this)" title="Show only {{ venue }} (click other venues to add them)">{{ venue }}</button>
     {% endfor %}
   </div>
-  <div class="dash-layout-toggles" title="Show board layout (saved to your account)">
+  <div class="dash-layout-toggles" title="Show board layout (the app saves it to your account)">
     <label class="dash-layout-label">Layout</label>
     <select id="dash-layout-select" class="field-input field-input-sm" onchange="saveHomeLayout()" aria-label="Dashboard layout">
       <option value="columns" {% if home_layout == 'columns' %}selected{% endif %}>Columns (scroll)</option>
@@ -174,11 +174,11 @@
          data-is-test="{{ '1' if s.is_test else '0' }}">
         <div class="show-card-name">
           {{ s.name }}
-          {% if s.is_past %}<span class="past-badge" title="This show's dates have passed. It archives automatically on {{ s.archives_on_label }}.">PAST</span>{% endif %}
+          {% if s.is_past %}<span class="past-badge" title="The dates of this show are in the past. The app archives the show automatically on {{ s.archives_on_label }}.">PAST</span>{% endif %}
           {% if s.prism_status %}<span class="prism-tag prism-tag-{{ s.prism_status|lower|replace(' ', '') }}" title="Prism event status (synced from Prism)">{{ s.prism_status|upper }}</span>{% endif %}
           {% if s.show_mode == 'event' %}<span class="event-badge" title="Event mode">EVENT</span>{% endif %}
-          {% if s.is_test %}<span class="test-badge" title="Test / demo — excluded from reports">TEST</span>{% endif %}
-          {% if s.is_tentative %}<span class="tentative-badge" title="Tentative — a private draft only you (and admins{% if s.tentative_project %}, and the project's members{% endif %}) can see. Confirm it on the show page when it's real.">TENTATIVE</span>{% endif %}
+          {% if s.is_test %}<span class="test-badge" title="Test / demo — not included in reports">TEST</span>{% endif %}
+          {% if s.is_tentative %}<span class="tentative-badge" title="Tentative — a private draft that only you (and admins{% if s.tentative_project %}, and the members of the project{% endif %}) can see. When the show is certain, confirm it on the show page.">TENTATIVE</span>{% endif %}
         </div>
         {% if s.tentative_project %}<div class="show-card-dates text-dim">◇ {{ s.tentative_project }}</div>{% endif %}
         <div class="show-card-dates">
@@ -201,19 +201,19 @@
 </div>
 </div>{# end .venue-columns-wrap #}
 
-<p id="dash-no-results" class="text-dim" style="display:none;font-size:13px;padding:24px 0">No active shows match your search.{% if not my_shows %} <a id="dash-arch-link" href="{{ url_for('archived_shows_page') }}">Search the archive →</a>{% endif %} <a id="dash-search-link" href="/search">Search everything →</a></p>
+<p id="dash-no-results" class="text-dim" style="display:none;font-size:13px;padding:24px 0">No active shows agree with your search.{% if not my_shows %} <a id="dash-arch-link" href="{{ url_for('archived_shows_page') }}">Search the archive →</a>{% endif %} <a id="dash-search-link" href="/search">Search everything →</a></p>
 
 {% elif my_work %}
 {# My Work with no shows: one quiet line — the page goes on below. #}
-<p class="text-dim" style="font-size:13px;margin:8px 0 20px">No shows where you're the PM. <a href="{{ url_for('dashboard') }}">All shows →</a></p>
+<p class="text-dim" style="font-size:13px;margin:8px 0 20px">There are no shows where you are the PM. <a href="{{ url_for('dashboard') }}">All shows →</a></p>
 {% else %}
 <div class="empty-state">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" width="48" height="48"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
   {% if my_shows %}
-  <p>You're not the production manager or a covering PM on any active show.<br>
-    <span class="text-dim" style="font-size:13px">Matched by the contact linked to your account. <a href="{{ url_for('dashboard') }}">All shows →</a></span></p>
+  <p>You are not the production manager or the PM for a day on an active show.<br>
+    <span class="text-dim" style="font-size:13px">The app uses the contact that is linked to your account. <a href="{{ url_for('dashboard') }}">All shows →</a></span></p>
   {% else %}
-  <p>No active shows.{% if not restricted %} <a href="{{ url_for('new_show') }}">Create one →</a>{% endif %}</p>
+  <p>There are no active shows.{% if not restricted %} <a href="{{ url_for('new_show') }}">Add a show →</a>{% endif %}</p>
   {% endif %}
 </div>
 {% endif %}{% if my_work %}

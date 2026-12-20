@@ -73,15 +73,15 @@
     </div>
     <h1>The 3·2·1→Theater gateway is offline</h1>
     {{if eq .Req.Method "GET" "HEAD"}}
-    <p class="gate-sub">It&rsquo;s temporarily unavailable, usually because
-    of a short network outage. This page checks again every 30 seconds and
-    carries on by itself once the gateway is back.</p>
+    <p class="gate-sub">The gateway is temporarily unavailable. Usually, the cause
+    is a short network outage. This page tries again at intervals of 30 seconds. When the
+    gateway is online again, this page continues automatically.</p>
     <p class="gate-alt"><a href="">Try again now</a></p>
     {{else}}
-    <p class="gate-sub">It&rsquo;s temporarily unavailable, usually because
-    of a short network outage, so what you just submitted was
-    <strong>not</strong> delivered. Once the gateway is back, use your
-    browser&rsquo;s Back button and submit it again.</p>
+    <p class="gate-sub">The gateway is temporarily unavailable. Usually, the cause
+    is a short network outage. Thus, the data that you sent did
+    <strong>not</strong> get to the server. When the gateway is online again, click the
+    Back button of your browser. Then send the data again.</p>
     {{end}}
     <div class="gate-foot">
       <div class="gate-foot-org">Dr. Phillips Center for the Performing Arts</div>

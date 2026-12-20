@@ -83,7 +83,7 @@
   const MONTHS_LONG = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September',
                        'October', 'November', 'December'];
   const DOW = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
-  const EMPTY_TEXT = 'Nothing has dates yet — set a start or due date on a task, link a show, or add a marker.';
+  const EMPTY_TEXT = 'No item has dates at this time. Set a start or due date on a task, link a show, or add a marker.';
 
   // Row order. The comparators are PM.SORTS — shared with the Tasks tab so
   // the two can never drift apart (never copy them here). Same keys, same
@@ -259,7 +259,7 @@
     // into a control (projects.js's select() helper is private to that file).
     if (SORT_OPTS.length) {
       sortSel = el('select', 'field-input pm-g-sort');
-      attrs(sortSel, {'aria-label': 'Order the rows inside each group'});
+      attrs(sortSel, {'aria-label': 'Sort the rows in each group'});
       SORT_OPTS.forEach(o => {
         const opt = el('option', null, o[1]);
         opt.value = o[0];
@@ -271,8 +271,8 @@
     // What colours a bar: its status (the default, the legend's mapping) or
     // its group's colour.
     barsSel = el('select', 'field-input pm-g-sort pm-g-bars');
-    attrs(barsSel, {'aria-label': 'Colour the bars by'});
-    [['status', 'Bars: status colour'], ['group', 'Bars: group colour']].forEach(o => {
+    attrs(barsSel, {'aria-label': 'Color the bars by'});
+    [['status', 'Bars: status color'], ['group', 'Bars: group color']].forEach(o => {
       const opt = el('option', null, o[1]);
       opt.value = o[0];
       barsSel.appendChild(opt);
@@ -393,7 +393,7 @@
     if (barsBy === 'group') {
       // Bars wear their group's colour: status is the dot and the glyphs.
       const g = sw('pm-g-bar pm-st-todo pm-g-sw-grp');
-      item(g, 'Bar = its group’s colour');
+      item(g, 'Bar = its group’s color');
       item(sw('pm-g-dot pm-st-doing'), 'Dot = status');
       item(sw('pm-g-bar pm-st-blocked pm-g-sw-grp', '⊘'), 'Blocked');
       item(sw('pm-g-bar pm-st-done is-done pm-g-sw-grp', '✓'), 'Done (faded)');
@@ -604,7 +604,7 @@
       const g = el('span', null, '⚠');
       g.setAttribute('aria-hidden', 'true');
       confBtn.append(g, ' ' + plural(n, 'conflict'));
-      confBtn.title = 'Jump to ' + (n === 1 ? 'the task that starts' : 'the next task that starts') + ' before what it depends on finishes';
+      confBtn.title = 'Go to ' + (n === 1 ? 'the task that starts' : 'the next task that starts') + ' before the task that it depends on is complete';
     }
     paintLegend();
   }
@@ -715,9 +715,9 @@
 
     if (R.capped) {
       capNote.hidden = false;
-      capNote.textContent = 'Showing ' + monthYear(R.start) + ' – ' + monthYear(R.end) + ' only (the ' + ZOOMS[zoom].label +
-        ' view’s ' + ZOOMS[zoom].capText + ' limit)' +
-        (outside ? ' — ' + plural(outside, 'item') + ' outside it ' + (outside === 1 ? 'is' : 'are') + ' marked at the edge' : '') +
+      capNote.textContent = 'Shows only ' + monthYear(R.start) + ' – ' + monthYear(R.end) + ' (the ' + ZOOMS[zoom].label +
+        ' view has a ' + ZOOMS[zoom].capText + ' limit)' +
+        (outside ? ' — ' + plural(outside, 'item') + ' out of this range ' + (outside === 1 ? 'has' : 'have') + ' a mark at the edge' : '') +
         (zoom !== 'month' ? '. Zoom out to see more.' : '.');
     } else capNote.hidden = true;
 
@@ -782,7 +782,7 @@
       const a = el('a', 'pm-row-title no-prefetch', x.name);
       attrs(a, {href: '/shows/' + (+x.id), target: '_blank', rel: 'noopener'});
       main.appendChild(a);
-      r.append(main, el('span', 'pm-row-date', 'no date yet'));
+      r.append(main, el('span', 'pm-row-date', 'no date at this time'));
       rows.appendChild(r);
     });
     card.append(head, rows);
@@ -997,7 +997,7 @@
       l.appendChild(chip);
     });
     if (!markers.length && PM.can.edit) {
-      const hint = el('span', 'pm-g-nodate pm-g-mkhint', (isPhone() || !finePointer.matches ? 'Tap a date on this row to add a marker' : 'Click a date on this row to add a marker, or drag across dates for several days'));
+      const hint = el('span', 'pm-g-nodate pm-g-mkhint', (isPhone() || !finePointer.matches ? 'Tap a date on this row to add a marker' : 'Click a date on this row to add a marker. To add a marker for some days, drag across the dates'));
       hint.setAttribute('aria-hidden', 'true');
       l.appendChild(hint);
     }
@@ -1005,7 +1005,7 @@
     return row;
   }
   /* ── The Meetings row ────────────────────────────────────────────────── */
-  const MEETING_STATUS = {scheduled: 'Scheduled', held: 'Held', cancelled: 'Cancelled'};
+  const MEETING_STATUS = {scheduled: 'Scheduled', held: 'Held', cancelled: 'Canceled'};
   function meetingTitle(m) {
     const time = typeof PM.meetingTime === 'function' ? PM.meetingTime(m) : (m.start_time || '');
     return m.title + ' — ' + [PM.fmtDate(m.meeting_date), time, m.location].filter(Boolean).join(' · ') +
@@ -1082,8 +1082,8 @@
     if (g.kind === 'tasks' && g.color && g.name !== 'No group' && typeof PM.editGroupColor === 'function') {
       if (PM.can.edit) {
         const c = el('button', 'pm-gc-dot');
-        attrs(c, {type: 'button', 'data-gcolor': g.key, 'data-fk': 'c' + g.key, title: 'Group colour',
-                  'aria-label': 'Colour of the group ' + g.name});
+        attrs(c, {type: 'button', 'data-gcolor': g.key, 'data-fk': 'c' + g.key, title: 'Group color',
+                  'aria-label': 'Color of the group ' + g.name});
         name.appendChild(c);
       }
     }
@@ -1092,7 +1092,7 @@
       const conf = g.items.filter(t => t.conflict).length;
       if (conf) {
         const w = el('span', 'pm-glyph pm-glyph-warn', '⚠ ' + conf);
-        const label = plural(conf, 'task') + ' in this group ' + (conf === 1 ? 'starts' : 'start') + ' too early';
+        const label = plural(conf, 'task') + ' in this group ' + (conf === 1 ? 'starts' : 'start') + ' too soon';
         attrs(w, {title: label, 'aria-label': label, role: 'img'});
         name.appendChild(w);
       }
@@ -1113,7 +1113,7 @@
 
   function conflictText(t) {
     const names = (t.conflict_with || []).map(id => { const x = PM.taskById(id); return x ? '“' + x.title + '”' : null; }).filter(Boolean);
-    return 'Starts before ' + (names.length ? names.join(', ') : 'a task it depends on') + ' ' + (names.length > 1 ? 'finish' : 'finishes');
+    return 'Starts before ' + (names.length ? names.join(', ') : 'a task that it depends on') + ' ' + (names.length > 1 ? 'are complete' : 'is complete');
   }
   function barLabels(t, d, today) {
     const st = PM.STATUS[t.status] || PM.STATUS.todo;
@@ -1245,7 +1245,7 @@
     if (gm.off) {
       // A capped chart: this task lies wholly outside the drawn dates.
       const b = el('button', 'pm-g-off is-' + gm.off, gm.off === 'l' ? '◂ ' + fmtSpan(d.begin, d.finish) : fmtSpan(d.begin, d.finish) + ' ▸');
-      attrs(b, {type: 'button', 'data-open': t.id, 'data-fk': 'o' + t.id, title: t.title + ' — outside the dates drawn at this zoom'});
+      attrs(b, {type: 'button', 'data-open': t.id, 'data-fk': 'o' + t.id, title: t.title + ' — not in the dates that show at this zoom'});
       l.appendChild(b);
       barEls.delete(t.id);
     } else {
@@ -1269,7 +1269,7 @@
     if (x.is_tentative) name.appendChild(el('span', 'pm-badge pm-badge-tentative', 'Tentative'));
     const l = lane(W);
     if (!x.start) {
-      l.appendChild(el('span', 'pm-g-nodate', 'no date yet'));
+      l.appendChild(el('span', 'pm-g-nodate', 'no date at this time'));
     } else {
       const end = x.end || x.start;
       const gm = geom(x.start, end, false);
@@ -1328,7 +1328,7 @@
       attrs(b, {type: 'button', 'data-open': t.id, 'data-fk': 'd' + t.id, 'aria-label': 'Set dates for ' + t.title});
       l.appendChild(b);
     } else {
-      l.appendChild(el('span', 'pm-g-nodate', 'no dates yet'));
+      l.appendChild(el('span', 'pm-g-nodate', 'no dates at this time'));
     }
     row.append(name, l);
     return row;
@@ -1396,8 +1396,8 @@
       const g = svg('g', {class: 'pm-g-dep is-conflict' + (PM.can.edit ? ' can-review' : ''), 'data-review': a.id});
       const t = PM.taskById(a.id), dep = PM.taskById(a.dep);
       const title = svg('title');
-      title.textContent = (t ? '“' + t.title + '”' : 'This task') + ' starts before ' + (dep ? '“' + dep.title + '”' : 'what it depends on') +
-        ' finishes' + (PM.can.edit ? ' — click to review a shift' : '');
+      title.textContent = (t ? '“' + t.title + '”' : 'This task') + ' starts before ' + (dep ? '“' + dep.title + '”' : 'the task that it depends on') +
+        ' is complete' + (PM.can.edit ? ' — click to examine a shift' : '');
       g.appendChild(title);
       if (PM.can.edit) g.appendChild(svg('path', {class: 'pm-g-dep-hit', d: a.d}));
       g.appendChild(svg('path', {class: 'pm-g-dep-line', d: a.d}));
@@ -1411,7 +1411,7 @@
       // Everyone can hover it for the reason; only editors click to change it.
       const g = svg('g', {class: 'pm-g-dep is-ok' + (PM.can.edit ? ' can-review' : ''), 'data-overlap': a.id + ':' + a.dep});
       const title = svg('title');
-      title.textContent = (t ? '“' + t.title + '”' : 'This task') + ' overlaps ' + (dep ? '“' + dep.title + '”' : 'what it depends on') +
+      title.textContent = (t ? '“' + t.title + '”' : 'This task') + ' overlaps ' + (dep ? '“' + dep.title + '”' : 'the task that it depends on') +
         ' — accepted' + (ov && ov.by ? ' by ' + ov.by : '') + (ov && ov.note ? ': ' + ov.note : '');
       g.appendChild(title);
       g.appendChild(svg('path', {class: 'pm-g-dep-hit', d: a.d}));
@@ -1445,7 +1445,7 @@
     if (!R) return;
     const i = PM.diffDays(R.start, todayIso());
     if (i < 0 || i > R.days - 1) {
-      if (byUser) { PM.toast('Today is outside this timeline’s dates.'); scrollToX(i < 0 ? 0 : R.days * R.dw, true); }
+      if (byUser) { PM.toast('Today is not in the dates of this timeline.'); scrollToX(i < 0 ? 0 : R.days * R.dw, true); }
       else scroller.scrollLeft = 0;
       return;
     }

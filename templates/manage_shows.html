@@ -29,11 +29,11 @@
   </div>
   <div class="form-section-body" style="border-bottom:1px solid var(--border)">
     <p class="text-dim" style="font-size:12px;margin:0">
-      Private drafts (long advances, cost estimates, shows a project isn't sure of yet). Only the owner,
-      the project's members and admins see them; they are left out of the board, Home, reports, the
-      Labor Scheduler and asset availability. <strong>Confirm</strong> makes one an ordinary show.
-      <strong>Archive</strong> puts a draft away without deleting anything (its estimate, labor, gear,
-      files and history stay); find it again under <em>Archived drafts</em> and Restore it anytime.
+      Private drafts: long advances, cost estimates and shows that a project is not sure of at this time.
+      Only the owner, the project members and admins can see them. The board, Home, reports, the
+      Labor Scheduler and asset availability do not include them. <strong>Confirm</strong> makes a draft an ordinary show.
+      <strong>Archive</strong> puts a draft away and deletes nothing. Its estimate, labor, assets,
+      files and history stay. To find it again, look in <em>Archived drafts</em>. You can restore it at any time.
     </p>
     <div class="tent-toolbar">
       <select id="tent-filter" aria-label="Which drafts to list" class="field-input field-input-sm" onchange="filterTentative()" style="max-width:240px">
@@ -52,8 +52,8 @@
     <table class="data-table" id="tentative-table">
       <thead><tr>
         <th>Show</th><th>Venue</th><th>Date</th><th>Owner</th><th>Project</th>
-        <th style="text-align:center" title="Labor lines / gear lines drafted on it">Labor · Gear</th>
-        <th title="Newest save, estimate, labor / gear line, file or comment on it">Last activity</th>
+        <th style="text-align:center" title="Labor requests / asset lines in the draft">Labor · Gear</th>
+        <th title="The most recent save, estimate, labor request, asset line, file or comment in the draft">Last activity</th>
         {% if can_tentative %}<th style="text-align:right">Action</th>{% endif %}
       </tr></thead>
       <tbody>
@@ -70,7 +70,7 @@
                     data-was="{{ t.tentative_owner_id or '' }}" onchange="saveTentativeOwner(this, {{ t.id }})">
               {% if not t.tentative_owner_id %}<option value="">— nobody —</option>
               {% elif t.tentative_owner_id not in owner_choices|map(attribute='id')|list %}
-              <option value="{{ t.tentative_owner_id }}" selected disabled>{{ t.owner or '—' }} (can't sign in)</option>{% endif %}
+              <option value="{{ t.tentative_owner_id }}" selected disabled>{{ t.owner or '—' }} (cannot sign in)</option>{% endif %}
               {% for u in owner_choices %}
               <option value="{{ u.id }}" {% if u.id == t.tentative_owner_id %}selected{% endif %}>{{ u.name }}</option>
               {% endfor %}
@@ -94,18 +94,18 @@
             <button type="button" class="btn btn-xs btn-primary"
                     onclick="confirmTentativeShow({{ t.id }}, this, () => location.reload())">Confirm show</button>
             <button type="button" class="btn btn-xs btn-ghost" data-name="{{ t.name }}"
-                    title="Put the draft away: nothing is deleted, Restore brings it back"
+                    title="Put the draft away. This deletes nothing. Restore puts it back."
                     onclick="archiveDraft(this, {{ t.id }})">Archive</button>
             {% else %}
             <form method="post" action="{{ url_for('restore_show', show_id=t.id) }}" style="display:inline">
               <input type="hidden" name="next" value="{{ url_for('manage_shows') }}#tentative-shows">
-              <button class="btn btn-xs btn-ghost" title="Back to the active drafts (still tentative)">Restore</button>
+              <button class="btn btn-xs btn-ghost" title="Move the draft back to the active drafts. It stays tentative.">Restore</button>
             </form>
             {% endif %}
             <form method="post" action="{{ url_for('delete_show', show_id=t.id) }}" style="display:inline"
                   data-name="{{ t.name }}"
-                  onsubmit="return confirm('PERMANENTLY delete the tentative show “' + this.dataset.name + '” and everything on it (estimate, labor, gear, files, history)? This cannot be undone.\n\nArchive is the recommended way: it keeps the draft so it can be looked up or restored later. Press Cancel to keep it.')">
-              <button class="btn btn-xs btn-danger-ghost" title="Permanent. Archive is recommended instead.">Delete</button>
+                  onsubmit="return confirm('Delete the tentative show “' + this.dataset.name + '” and all its data (estimate, labor, assets, files, history) PERMANENTLY? You cannot undo this.\n\nWe recommend Archive. Archive keeps the draft. Then you can find it or restore it. To keep the draft, click Cancel.')">
+              <button class="btn btn-xs btn-danger-ghost" title="Permanent. We recommend Archive.">Delete</button>
             </form>
           </td>
           {% endif %}
@@ -130,8 +130,8 @@
   </div>
   <div class="form-section-body" style="border-bottom:1px solid var(--border)">
     <p class="text-dim" style="font-size:12px;margin:0">
-      Archiving hides a show from the board without deleting anything; you can restore it anytime.
-      Shows auto-archive after their last date and show as <strong>PAST</strong> until then.
+      Archive hides a show from the board and deletes nothing. You can restore the show at any time.
+      The system archives a show automatically after its last date. Until then, the board marks the show <strong>PAST</strong>.
     </p>
     <div id="auto-archive-setting" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px;font-size:12px">
       <label for="auto-archive-days" style="font-weight:600">Auto-archive shows</label>
@@ -167,7 +167,7 @@
              min="0" max="{{ stale_tentative_days_max }}" step="1" value="{{ stale_tentative_days }}"
              {% if user.role != 'admin' %}disabled title="Only an admin can change this"{% endif %}>
       <span>days</span>
-      <span class="text-dim">(not confirmed or touched; 0 = off)</span>
+      <span class="text-dim">(not confirmed or changed, 0 = off)</span>
       <label style="display:inline-flex;align-items:center;gap:4px">
         <input type="checkbox" id="stale-tentative-email" {% if stale_tentative_email %}checked{% endif %}
                {% if user.role != 'admin' %}disabled{% endif %}> also e-mail them
@@ -181,7 +181,7 @@
   <div class="form-section-body no-pad">
     <div class="table-toolbar">
       <input type="text" id="show-search" class="field-input field-input-sm"
-             placeholder="Search by name, venue, or year…" oninput="filterShows()"
+             placeholder="Find by name, venue or year…" oninput="filterShows()"
              autocomplete="off" style="max-width:280px">
       <select id="status-filter" class="field-input field-input-sm" onchange="filterShows()" style="max-width:160px">
         <option value="">All statuses</option>
@@ -209,7 +209,7 @@
             <a href="{{ url_for('show_page', show_id=s.id) }}" style="font-weight:500">{{ s.name }}</a>
             {% if s.is_test %}
             <span style="font-size:9px;background:rgba(125,75,175,.25);color:#c9a6ec;padding:1px 5px;border-radius:3px;letter-spacing:.05em;margin-left:4px;vertical-align:middle"
-                  title="Test/demo show — excluded from reports">TEST</span>
+                  title="Test/demo show. Reports do not include it.">TEST</span>
             {% endif %}
           </td>
           <td class="text-dim">{{ s.venue or '—' }}</td>
@@ -222,7 +222,7 @@
             <span style="font-size:10px;background:rgba(239,68,68,.12);color:var(--red);padding:2px 7px;border-radius:3px;letter-spacing:.06em">ARCHIVED</span>
             {% if s.is_cancelled %}
             <span style="font-size:10px;background:rgba(180,83,42,.18);color:var(--orange-text, #d97a3f);padding:2px 7px;border-radius:3px;letter-spacing:.06em;margin-left:4px"
-                  title="Cancelled: didn't happen. Left out of reports, asset availability and the timeline.">CANCELLED</span>
+                  title="Canceled: the show did not occur. Reports, asset availability and the day timeline do not include it.">CANCELLED</span>
             {% endif %}
             {% else %}
             <span style="font-size:10px;background:rgba(34,197,94,.12);color:var(--green);padding:2px 7px;border-radius:3px;letter-spacing:.06em">ACTIVE</span>
@@ -236,15 +236,15 @@
           {% if can_write %}
           <td style="text-align:right;white-space:nowrap">
             {% if can_clone %}
-            <button type="button" class="btn btn-xs btn-ghost" title="Make a new show from this one — you pick the new dates first"
+            <button type="button" class="btn btn-xs btn-ghost" title="Make a new show from this show. First, you select the new dates."
                     onclick="openCloneShow({{ s.id }})">Clone</button>
             {% endif %}
             <button type="button" class="btn btn-xs btn-ghost" data-is-test="{{ '1' if s.is_test else '0' }}"
-                    title="Test / demo shows are left out of reports"
+                    title="Reports do not include test / demo shows"
                     onclick="toggleShowTestMode(this, {{ s.id }}, true)">{{ 'Unmark test' if s.is_test else 'Mark as test' }}</button>
             {% if s.status == 'archived' %}
             <button type="button" class="btn btn-xs btn-ghost" data-is-cancelled="{{ '1' if s.is_cancelled else '0' }}"
-                    title="The show didn't happen: leave it out of reports, asset availability and the timeline"
+                    title="The show did not occur. Remove it from reports, asset availability and the day timeline."
                     onclick="toggleShowCancelled(this, {{ s.id }})">{{ 'Unmark cancelled' if s.is_cancelled else 'Mark as cancelled' }}</button>
             <form method="post" action="{{ url_for('restore_show', show_id=s.id) }}" style="display:inline">
               <input type="hidden" name="next" value="{{ url_for('manage_shows') }}">
@@ -264,7 +264,7 @@
       </tbody>
     </table>
     {% if not shows %}
-    <p class="text-dim" style="padding:16px">No shows yet.</p>
+    <p class="text-dim" style="padding:16px">There are no shows.</p>
     {% endif %}
   </div>
 </div>
@@ -314,12 +314,12 @@ async function saveAutoArchiveDays(btn) {
     });
     const d = await r.json();
     msg.textContent = d.success
-      ? `✓ Saved — shows archive ${d.days} day${d.days === 1 ? '' : 's'} after their last date. Reloading…`
-      : (d.error || 'Save failed');
+      ? `✓ Saved. Shows archive ${d.days} day${d.days === 1 ? '' : 's'} after their last date. Reloading…`
+      : (d.error || 'The save was not successful');
     msg.style.color = d.success ? 'var(--accent)' : 'var(--danger)';
     if (d.success) setTimeout(() => location.reload(), 900);
   } catch (e) {
-    msg.textContent = 'Save failed'; msg.style.color = 'var(--danger)';
+    msg.textContent = 'The save was not successful'; msg.style.color = 'var(--danger)';
   } finally {
     btn.disabled = false;
   }
@@ -337,11 +337,11 @@ async function saveScheduleAutoIssueDays(btn) {
     });
     const d = await r.json();
     msg.textContent = d.success
-      ? (d.days ? `✓ Saved: issued ${d.days} day${d.days === 1 ? '' : 's'} before the first show date.` : '✓ Saved: automatic issue is off.')
-      : (d.error || 'Save failed');
+      ? (d.days ? `✓ Saved. The system issues the schedule ${d.days} day${d.days === 1 ? '' : 's'} before the first show date.` : '✓ Saved. Automatic issue is off.')
+      : (d.error || 'The save was not successful');
     msg.style.color = d.success ? 'var(--accent)' : 'var(--danger)';
   } catch (e) {
-    msg.textContent = 'Save failed'; msg.style.color = 'var(--danger)';
+    msg.textContent = 'The save was not successful'; msg.style.color = 'var(--danger)';
   } finally {
     btn.disabled = false;
   }
@@ -360,12 +360,12 @@ async function saveStaleTentative(btn) {
     });
     const d = await r.json().catch(() => ({}));
     msg.textContent = d.success
-      ? (d.days ? `✓ Saved: admins hear about drafts idle ${d.days} day${d.days === 1 ? '' : 's'}${d.email ? ' (bell + e-mail)' : ' (bell)'}.`
-                : '✓ Saved: the reminder is off.')
-      : (d.error || 'Save failed');
+      ? (d.days ? `✓ Saved. Admins get a reminder about drafts idle ${d.days} day${d.days === 1 ? '' : 's'}${d.email ? ' (bell + e-mail)' : ' (bell)'}.`
+                : '✓ Saved. The reminder is off.')
+      : (d.error || 'The save was not successful');
     msg.style.color = d.success ? 'var(--accent)' : 'var(--danger)';
   } catch (e) {
-    msg.textContent = 'Save failed'; msg.style.color = 'var(--danger)';
+    msg.textContent = 'The save was not successful'; msg.style.color = 'var(--danger)';
   } finally {
     btn.disabled = false;
   }
@@ -397,13 +397,13 @@ async function _archiveDrafts(ids, staleOnly) {
     body: JSON.stringify({show_ids: ids, stale_only: !!staleOnly}),
   });
   const d = await r.json().catch(() => ({}));
-  if (!d.success) throw new Error(d.error || 'Archive failed');
+  if (!d.success) throw new Error(d.error || 'The archive was not successful');
   return d.archived || [];
 }
 
 async function archiveDraft(btn, id) {
-  if (!confirm('Archive the draft “' + btn.dataset.name + '”?\n\nNothing is deleted: its estimate, ' +
-               'labor, gear, files and history stay. Find it under Archived drafts and Restore it anytime.')) return;
+  if (!confirm('Archive the draft “' + btn.dataset.name + '”?\n\nThis deletes nothing. Its estimate, ' +
+               'labor, assets, files and history stay. You can find it in Archived drafts and restore it at any time.')) return;
   btn.disabled = true;
   const msg = document.getElementById('tent-archive-msg');
   try {
@@ -419,9 +419,9 @@ async function archiveStaleDrafts(btn) {
                    .map(tr => Number(tr.dataset.id));
   if (!ids.length) return;
   if (!confirm('Archive all ' + ids.length + ' idle draft' + (ids.length === 1 ? '' : 's') + '?\n\n' +
-               'Nothing is deleted: each keeps its estimate, labor, gear, files and history, ' +
-               'and can be restored from Archived drafts. A draft someone touched since this page ' +
-               'loaded is left alone.')) return;
+               'This deletes nothing. Each draft keeps its estimate, labor, assets, files and history. ' +
+               'You can restore each draft from Archived drafts. If a person changed a draft after this page ' +
+               'loaded, the system does not archive that draft.')) return;
   btn.disabled = true;
   const msg = document.getElementById('tent-archive-msg');
   try {
@@ -445,16 +445,16 @@ async function saveTentativeOwner(sel, id) {
     });
     const d = await r.json().catch(() => ({}));
     if (d.success) { sel.dataset.was = sel.value; msg.textContent = '✓'; msg.style.color = 'var(--accent)'; }
-    else { sel.value = sel.dataset.was; msg.textContent = d.error || 'Save failed'; msg.style.color = 'var(--danger)'; }
+    else { sel.value = sel.dataset.was; msg.textContent = d.error || 'The save was not successful'; msg.style.color = 'var(--danger)'; }
   } catch (e) {
-    sel.value = sel.dataset.was; msg.textContent = 'Save failed'; msg.style.color = 'var(--danger)';
+    sel.value = sel.dataset.was; msg.textContent = 'The save was not successful'; msg.style.color = 'var(--danger)';
   } finally { sel.disabled = false; }
 }
 
 function confirmArchive(form) {
   return confirm('Archive “' + form.dataset.name + '”?\n\n' +
-                 'It will be hidden from the Shows board. Nothing is deleted, ' +
-                 'and you can restore it here anytime.');
+                 'The Shows board will not show it. This deletes nothing. ' +
+                 'You can restore it here at any time.');
 }
 
 {% if can_clone %}
@@ -543,7 +543,7 @@ function _renderCloneForm() {
     const st = _el('input', {type: 'date', class: 'field-input', id: 'clone-start', required: ''});
     stL.appendChild(st);
     stL.appendChild(_el('span', {class: 'text-dim', style: 'font-weight:400;font-size:11px'},
-                        'The original starts ' + s.anchor + '. Every date below moves with it.'));
+                        'The initial show starts ' + s.anchor + '. All dates below move with it.'));
     st.addEventListener('change', () => _cloneApplyStart(st.value));
     grid.appendChild(stL);
     const kept = _el('span', {class: 'text-dim', id: 'clone-kept', style: 'flex-basis:100%;font-size:11px;display:none'});
@@ -576,9 +576,9 @@ function _renderCloneForm() {
   copy.appendChild(_el('div', {style: 'font-size:12px;font-weight:600;margin-bottom:6px'}, 'Also copy (dates move with the show)'));
   const c = s.counts || {};
   [['schedule', 'Production schedule', (c.schedule || 0) + ' row(s)'],
-   ['labor', 'Labor requests + Day PMs', (c.labor || 0) + ' line(s) — no technicians assigned'],
+   ['labor', 'Labor requests + Day PMs', (c.labor || 0) + ' line(s), with no technicians'],
    ['assets', 'Gear', (c.assets || 0) + ' asset line(s), ' + (c.rentals || 0) +
-     ' external rental(s) — re-priced, units unpinned, needs approval again']]
+     ' external rental(s). The system calculates the price again, unpins the units and sets the assets to approval again.']]
     .forEach(([key, label, sub]) => {
       const l = _el('label');
       const cb = _el('input', {type: 'checkbox', 'data-copy': key});
@@ -591,7 +591,7 @@ function _renderCloneForm() {
     });
   body.appendChild(copy);
   body.appendChild(_el('p', {class: 'text-dim clone-note'},
-    'Always copied: advance sheet fields, venue & tech notes, sign-in names. Never copied: ' +
+    'The clone always copies: Advance Sheet fields, venue & tech notes, sign-in names. The clone does not copy: ' +
     'comments, files, PDF exports, history, piano tunings, post-show notes and settlement.'));
   body.appendChild(_el('p', {class: 'field-msg field-msg-error', id: 'clone-msg', style: 'display:none'}));
 
@@ -638,7 +638,7 @@ function _cloneApplyStart(startIso) {
   if (lo.dataset.touched) kept++;
   const note = document.getElementById('clone-kept');
   if (note) {
-    note.textContent = kept ? kept + ' date(s) you edited by hand were kept as you set them.' : '';
+    note.textContent = kept ? kept + ' date(s) that you edited by hand stay as you set them.' : '';
     note.style.display = kept ? '' : 'none';
   }
 }
@@ -649,7 +649,7 @@ async function submitCloneShow(btn, override) {
   const msg = document.getElementById('clone-msg');
   const say = t => { msg.textContent = t; msg.style.display = ''; };
   const start = document.getElementById('clone-start');
-  if (start && !start.value) { say('Pick the new start date first.'); start.focus(); return; }
+  if (start && !start.value) { say('Select the new start date first.'); start.focus(); return; }
   const perfs = [];
   document.querySelectorAll('#clone-perfs .clone-perf').forEach(row => {
     perfs.push({date: row.querySelector('input[type=date]').value,
@@ -675,16 +675,16 @@ async function submitCloneShow(btn, override) {
       body: JSON.stringify(payload),
     });
     let d = {};
-    try { d = await r.json(); } catch (e) { d = {error: 'Clone failed (' + r.status + ').'}; }
+    try { d = await r.json(); } catch (e) { d = {error: 'The clone was not successful (' + r.status + ').'}; }
     if (r.status === 409 && d.needs_override) {
       btn.disabled = false;
       _cloneAskOverride(btn, d.shortages || []);
       return;
     }
-    if (!r.ok || !d.success) { say(d.error || 'Clone failed.'); btn.disabled = false; return; }
+    if (!r.ok || !d.success) { say(d.error || 'The clone was not successful.'); btn.disabled = false; return; }
     _cloneDone(d);
   } catch (e) {
-    say('Clone failed — check your connection.');
+    say('The clone was not successful. Examine your connection.');
     btn.disabled = false;
   }
 }
@@ -695,12 +695,12 @@ async function submitCloneShow(btn, override) {
 function _cloneAskOverride(btn, shortages) {
   const msg = document.getElementById('clone-msg');
   msg.replaceChildren(_el('div', {style: 'font-weight:600'},
-    'Nothing was created. This gear isn\'t available on the new dates:'));
+    'The system did not make the show. These assets are not available on the new dates:'));
   const ul = _el('ul', {class: 'clone-warn'});
   shortages.forEach(w => ul.appendChild(_el('li', null, w)));
   msg.appendChild(ul);
   msg.appendChild(_el('div', null,
-    'Change the dates, untick Gear, or book it anyway (logged as an availability override).'));
+    'Change the dates or clear Gear. Or, click Book anyway. The system records this as an availability override.'));
   msg.style.display = '';
   const f = document.getElementById('clone-show-footer');
   f.querySelectorAll('.clone-extra').forEach(b => b.remove());
@@ -725,11 +725,11 @@ function _cloneDone(d) {
   body.replaceChildren();
   const c = d.copied || {};
   body.appendChild(_el('p', {class: 'field-msg field-msg-success', style: 'margin:0'},
-    'New show created: ' + (c.performances || 0) + ' performance(s), ' + (c.schedule || 0) +
+    'The system made the new show: ' + (c.performances || 0) + ' performance(s), ' + (c.schedule || 0) +
     ' schedule row(s), ' + (c.labor || 0) + ' labor line(s), ' + (c.assets || 0) +
     ' asset line(s), ' + (c.rentals || 0) + ' external rental(s).'));
   if (d.warnings && d.warnings.length) {
-    body.appendChild(_el('div', {style: 'font-size:12px;font-weight:600'}, 'Check on the new show:'));
+    body.appendChild(_el('div', {style: 'font-size:12px;font-weight:600'}, 'Examine these items on the new show:'));
     const ul = _el('ul', {class: 'clone-warn'});
     d.warnings.forEach(w => ul.appendChild(_el('li', null, w)));
     body.appendChild(ul);
