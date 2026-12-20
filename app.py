@@ -1069,7 +1069,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.97.0'
+APP_VERSION = '3.97.1'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -23560,6 +23560,20 @@ def api_position_categories():
     return jsonify([dict(c) for c in cats])
 
 
+def _position_category_dup(db, name, exclude_id=None):
+    """Another Job Position category already called `name` (case and
+    spacing ignored)? Takes a transaction lock first so two saves of the
+    same new name can't both pass. Returns that category's name or None."""
+    db.execute("SELECT pg_advisory_xact_lock(hashtext('position_categories:name'))")
+    key = ' '.join(name.split()).casefold()
+    for r in db.execute(
+            'SELECT id, name FROM position_categories '
+            'WHERE COALESCE(is_venue, 0) = 0').fetchall():
+        if r['id'] != exclude_id and ' '.join((r['name'] or '').split()).casefold() == key:
+            return r['name']
+    return None
+
+
 @app.route('/settings/position-categories/add', methods=['POST'])
 @scheduler_required
 def add_position_category():
@@ -23568,6 +23582,11 @@ def add_position_category():
     if not name:
         return jsonify({'success': False, 'error': 'Name is required.'}), 400
     db = get_db()
+    dup = _position_category_dup(db, name)
+    if dup is not None:
+        db.close()
+        return jsonify({'success': False,
+                        'error': f'A category called "{dup}" already exists.'}), 409
     max_order = db.execute('SELECT MAX(sort_order) FROM position_categories').fetchone()[0] or 0
     cur = db.execute(
         'INSERT INTO position_categories (name, sort_order) VALUES (%s, %s) RETURNING id',
@@ -23590,6 +23609,11 @@ def edit_position_category(cid):
     if not name:
         return jsonify({'success': False, 'error': 'Name is required.'}), 400
     db = get_db()
+    dup = _position_category_dup(db, name, exclude_id=cid)
+    if dup is not None:
+        db.close()
+        return jsonify({'success': False,
+                        'error': f'A category called "{dup}" already exists.'}), 409
     before = _snapshot_row(db, 'position_categories', cid)
     db.execute('UPDATE position_categories SET name=%s WHERE id=%s', (name, cid))
     after = _snapshot_row(db, 'position_categories', cid)
