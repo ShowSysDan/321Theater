@@ -94,11 +94,25 @@ GUEST = 'guest_review'        # the guest-survey review pass (3.63.0)
 # transcript is kept (_NO_TX_KINDS). Its own prompt version, like GUEST.
 PM_ACTION = 'pm_action_items'
 PM_PROMPT_VERSION = 1
-KINDS_INFER = ('extract', WEEKLY, GUEST, PM_ACTION)
+# Settings → AI → Chat (3.96.0): one admin's own conversation with the local
+# Ollama or the AI node. The text lives in ai_chat_messages (per user, private:
+# no admin sees another's); the job carries {target} only and keeps NO
+# transcript. A 'local' chat runs on the Ollama of the server the person is
+# signed in to (target_host), a 'node' chat on the AI node — never failed over
+# to the other side (the person picked it).
+CHAT = 'ai_chat'
+_CHAT_TEXT_MAX = 8000         # one message typed
+_CHAT_KEEP = 400              # messages kept per person (oldest dropped)
+_CHAT_CTX_MSGS = 40           # newest messages sent to the model (node cap: 50)
+_CHAT_CTX_CHARS = 24000       # ... and at most this much text
+_CHAT_SYSTEM = ('You are a helpful assistant inside 321Theater, a production-management tool '
+                'for a performing arts center. Answer clearly and briefly. Plain text; short '
+                'lists are fine.')
+KINDS_INFER = ('extract', WEEKLY, GUEST, PM_ACTION, CHAT)
 # Kinds whose model calls are never recorded in transcript_json (Settings →
 # AI → History would not list them anyway, but the column is in every
 # backup): the meeting notes the model read are a project's private text.
-_NO_TX_KINDS = (PM_ACTION,)
+_NO_TX_KINDS = (PM_ACTION, CHAT)
 PROMPT_VERSION = 8          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 guest; 3.66.4 strict guest technical; 3.74.0 PM / guest sources; 3.86.0 short issue titles
 # The guest-comment classifier has its OWN version from 3.74.0: it is stamped
 # on every comment (ai_prompt_version) and an older stamp means "read it
@@ -582,6 +596,12 @@ def heartbeat_state():
                    nna=1 if nd.get('not_allowed') else 0,
                    nmodel=(nd.get('model') or '')[:200],
                    nld=1 if nd.get('loaded') else 0,
+                   # what is loaded on the node right now (3.96.0; names only)
+                   nps=[str(x)[:80] for x in (nd.get('running_models') or [])][:6]
+                       if nd.get('running_models') is not None else None,
+                   # installed there (3.96.0; first few names, + count in nn)
+                   nin=[str(x)[:80] for x in (nd.get('models') or [])][:6],
+                   nn=len(nd.get('models') or []),
                    nver=(nd.get('version') or '')[:40], nerr=(nd.get('err') or '')[:40],
                    # Settings → Cluster lists the node as a member (3.88.0):
                    # its host name, node-script version, probe time, and
@@ -631,6 +651,7 @@ def cluster_nodes(peers):
             n = nodes.setdefault(key, {
                 'host': host, 'address': cfg, 'running': False, 'has_model': False,
                 'not_allowed': False, 'loaded': False, 'models': set(),
+                'running_models': None, 'installed': set(), 'installed_count': 0,
                 'ollama_version': '', 'node_version': '', 'checked_at': None,
                 'ms': None, 'servers': []})
             up = bool(doc.get('nrun'))
@@ -645,6 +666,16 @@ def cluster_nodes(peers):
                 n['node_version'] = n['node_version'] or str(doc.get('nnv') or '')[:16]
                 if isinstance(doc.get('nms'), int):
                     n['ms'] = doc['nms'] if n['ms'] is None else min(n['ms'], doc['nms'])
+                # Loaded now / installed (3.96.0): the FRESHEST probe wins,
+                # so a model that was unloaded drops off at the next check.
+                if isinstance(doc.get('nps'), list) and (
+                        n['running_models'] is None or (at and (n.get('_ps_at') is None or at > n['_ps_at']))):
+                    n['running_models'] = [str(x)[:80] for x in doc['nps']][:6]
+                    n['_ps_at'] = at
+                if isinstance(doc.get('nin'), list):
+                    n['installed'].update(str(x)[:80] for x in doc['nin'][:6])
+                    if isinstance(doc.get('nn'), int):
+                        n['installed_count'] = max(n['installed_count'], doc['nn'])
             n['host'] = n['host'] or host
             n['not_allowed'] = n['not_allowed'] or bool(doc.get('nna'))
             if doc.get('nmodel'):
@@ -656,6 +687,8 @@ def cluster_nodes(peers):
     out = []
     for n in nodes.values():
         n['models'] = sorted(n['models'])
+        n['installed'] = sorted(n['installed'])
+        n.pop('_ps_at', None)
         n['servers'].sort(key=lambda x: (x['hostname'], x['ip']))
         at = n['checked_at']
         n['checked_at'] = at.isoformat() if hasattr(at, 'isoformat') else None
@@ -946,7 +979,7 @@ def _recover():
             "UPDATE ai_jobs SET status='error', error_code=%s, stage='Not started', message=%s, "
             " finished_at=NOW(), payload_json=NULL "
             "WHERE status='queued' AND test_mode=%s AND ("
-            " (kind IN ('extract', 'pm_action_items') AND queued_at < NOW() - %s::interval) OR "
+            " (kind IN ('extract', 'pm_action_items', 'ai_chat') AND queued_at < NOW() - %s::interval) OR "
             " (kind='weekly_postshow' AND queued_at < NOW() - %s::interval "
             # Behind a live weekly run it is only waiting its turn: a busy
             # week has no time cap (3.79.3), so never expire it meanwhile.
@@ -971,7 +1004,7 @@ _CLAIM_SQL = (
     "            AND cancel_requested=0 AND {where} "
     # Interactive kinds first: AI Extract and meeting action items are
     # someone waiting on a page.
-    "            ORDER BY (kind IN ('extract', 'pm_action_items')) DESC, id "
+    "            ORDER BY (kind IN ('extract', 'pm_action_items', 'ai_chat')) DESC, id "
     "            LIMIT 1 FOR UPDATE SKIP LOCKED) "
     f"RETURNING {_JOB_COLS}")
 
@@ -1013,9 +1046,17 @@ def claim(infer_ok, pull_ok):
             wk = db.execute("SELECT COUNT(*) AS n FROM ai_sessions WHERE status='running' "
                             "AND kind=%s AND test_mode = %s", (WEEKLY, _tm())).fetchone()['n']
             kinds = (list(KINDS_INFER) if int(wk or 0) < weekly_slot_limit()
-                     else ['extract', GUEST, PM_ACTION])
-            row = db.execute(_CLAIM_SQL.format(where='kind = ANY(%s)'),
-                             (HOST, _d['instance_id'], model(), _tm(), kinds)).fetchone()
+                     else ['extract', GUEST, PM_ACTION, CHAT])
+            # A chat names its side: 'local' = the Ollama of the server it
+            # was sent from (target_host), 'node' = the AI node.
+            nd = st.get('node') or {}
+            chat_reach = (['local'] if _ready(st, local_model()) else []) + \
+                (['node'] if _node() and _ready(nd, node_model()) else [])
+            row = db.execute(_CLAIM_SQL.format(
+                where="kind = ANY(%s) AND (kind <> 'ai_chat' OR ("
+                      "payload_json::jsonb->>'target' = ANY(%s) AND "
+                      "(payload_json::jsonb->>'target' = 'node' OR target_host = %s)))"),
+                (HOST, _d['instance_id'], model(), _tm(), kinds, chat_reach, HOST)).fetchone()
             if not row:
                 if WEEKLY not in kinds:
                     db.execute("UPDATE ai_jobs SET stage=%s WHERE status='queued' AND test_mode=%s "
@@ -1297,8 +1338,11 @@ def _run_job(job):
     try:
         with _d['app'].app_context():
             first = (_targets() or [(None, '')])[0]
+            via = 'node' if first[0] and oc.is_node(first[0]) else 'local'
+            if job['kind'] == CHAT:     # a chat goes where the person sent it
+                via = 'node' if '"node"' in (job.get('payload_json') or '') else 'local'
             _log().info(f"AI_JOB_START job={job['id']} kind={job['kind']} host={HOST} "
-                        f"via={'node' if first[0] and oc.is_node(first[0]) else 'local'} "
+                        f"via={via} "
                         f"model={job.get('model') or first[1]}")
             if job['kind'] == 'extract':
                 _exec_extract(job)
@@ -1310,6 +1354,8 @@ def _run_job(job):
                 _exec_guest_review(job, t0)
             elif job['kind'] == PM_ACTION:
                 _exec_pm_action_items(job, t0)
+            elif job['kind'] == CHAT:
+                _exec_chat(job)
             else:
                 _finish(job, 'error', error_code='unknown_kind', message='Unknown job.')
             # One closing line for every finished job (ids, codes, timings only).
@@ -1441,7 +1487,7 @@ def _job_view(job_id):
     # A meeting's action-item job is read only through its project's own
     # route (/api/projects/<pid>/meetings/<mid>/ai, behind the membership
     # check): ai_module knows nothing about who may read a project.
-    if not r or r['kind'] in (WEEKLY, PM_ACTION) or r['test_mode'] != _tm():
+    if not r or r['kind'] in (WEEKLY, PM_ACTION, CHAT) or r['test_mode'] != _tm():
         abort(404)
     is_admin = session.get('user_role') == 'admin'
     mine = r['requested_by'] == uid
@@ -3672,7 +3718,7 @@ def hourly_trim(db):
                "AND test_mode=%s AND finished_at < NOW() - INTERVAL '1 hour'", (tm,))
     # pm_action_items: the suggestions live on pm_meetings; the job row is
     # only the queue entry (the meeting tolerates a missing one).
-    db.execute("DELETE FROM ai_jobs WHERE kind IN ('extract', 'pull_model', 'pm_action_items') "
+    db.execute("DELETE FROM ai_jobs WHERE kind IN ('extract', 'pull_model', 'pm_action_items', 'ai_chat') "
                "AND test_mode=%s "
                "AND status NOT IN ('queued', 'running') AND created_at < NOW() - INTERVAL '7 days'", (tm,))
     db.execute("DELETE FROM ai_jobs WHERE kind='weekly_postshow' AND test_mode=%s "
@@ -4176,6 +4222,176 @@ def _email_save_view():
 
 # ── wiring ────────────────────────────────────────────────────────────────────
 
+# ── Settings → AI → Chat (3.96.0) ────────────────────────────────────────────
+
+def _chat_sides():
+    """What this server can offer the chat right now: {local, node} each
+    {ok, model, host}. 'local' is THIS machine's Ollama."""
+    st = local_state()
+    nd = st.get('node') or {}
+    fresh = time.time() - (st.get('checked') or 0) <= _PROBE_FRESH_S
+    nb = _node()
+    return {
+        'local': {'ok': bool(fresh and _ready(st, local_model())), 'model': local_model(),
+                  'host': HOST},
+        'node': {'ok': bool(fresh and nb and _ready(nd, node_model())),
+                 'model': node_model() if nb else '', 'host': node_host_name() if nb else '',
+                 'configured': bool(nb)},
+    }
+
+
+def _exec_chat(job):
+    try:
+        target = (json.loads(job['payload_json'] or '{}') or {}).get('target')
+    except (ValueError, TypeError, AttributeError):
+        target = None
+    if target not in ('local', 'node'):
+        _finish(job, 'error', error_code='bad_payload', stage='Failed', message='Unknown job.')
+        return
+    uid = job['requested_by']
+    db = _d['get_db']()
+    try:
+        rows = db.execute(
+            "SELECT role, content FROM ai_chat_messages WHERE user_id=%s "
+            "AND role IN ('user', 'assistant') ORDER BY id DESC LIMIT %s",
+            (uid, _CHAT_CTX_MSGS)).fetchall()
+    finally:
+        db.close()          # never hold a connection across a model call
+    msgs, size = [], 0
+    for r in rows:          # newest first, until the text budget runs out
+        c = r['content'] or ''
+        if msgs and size + len(c) > _CHAT_CTX_CHARS:
+            break
+        size += len(c)
+        msgs.append({'role': r['role'], 'content': c[-_CHAT_CTX_CHARS:]})
+    msgs.reverse()
+    while msgs and msgs[0]['role'] != 'user':
+        msgs.pop(0)
+    if not msgs:
+        _finish(job, 'error', error_code='gone', stage='Failed',
+                message='The conversation was cleared.')
+        return
+    base = _node() if target == 'node' else local_url()
+    if not base:
+        raise oc.OllamaUnavailable('unreachable')
+    mdl = node_model() if target == 'node' else local_model()
+    _progress(job, stage='Thinking')
+    raw = oc.chat(base, mdl, [{'role': 'system', 'content': _CHAT_SYSTEM}] + msgs, fmt=None,
+                  options={'temperature': 0.6}, deadline_s=300, first_byte_s=240,
+                  max_bytes=65536, should_cancel=_canceller(job), num_ctx=window_for(base)[0])
+    job['_via'] = {target: 1}
+    job['_models'] = [mdl]
+    text = (raw or '').strip() or '(no answer)'
+    db = _d['get_db']()
+    try:
+        # Written only while this worker still owns the job and nobody
+        # pressed Clear (which cancels it) — the answer is never added to a
+        # conversation that was cleared meanwhile.
+        if _guard_update(db, job, "stage='Answered'", []):
+            db.rollback()
+            raise _Cancelled()
+        db.execute("INSERT INTO ai_chat_messages (user_id, role, content, target, model) "
+                   "VALUES (%s, 'assistant', %s, %s, %s)", (uid, text[:65536], target, mdl[:200]))
+        db.commit()
+    finally:
+        db.close()
+    _finish(job, 'done', stage='Done', result_json=json.dumps({'chars': len(text)}))
+
+
+def _chat_job(db, uid):
+    r = db.execute(
+        "SELECT id, status, stage, message, created_at::timestamptz AS created_at FROM ai_jobs "
+        "WHERE kind=%s AND requested_by=%s AND test_mode=%s ORDER BY id DESC LIMIT 1",
+        (CHAT, uid, _tm())).fetchone()
+    if not r:
+        return None
+    return {'id': r['id'], 'status': r['status'], 'stage': r['stage'] or '',
+            'message': r['message'] or '', 'at': _d['ts_out'](r['created_at']),
+            'live': r['status'] in ('queued', 'running')}
+
+
+def _chat_state_view():
+    if not enabled():
+        abort(404)
+    uid = session.get('user_id')
+    db = _d['get_db']()
+    try:
+        rows = db.execute(
+            "SELECT id, role, content, target, model, created_at::timestamptz AS created_at "
+            "FROM ai_chat_messages WHERE user_id=%s ORDER BY id DESC LIMIT 200", (uid,)).fetchall()
+        job = _chat_job(db, uid)
+    finally:
+        db.close()
+    msgs = [{'id': r['id'], 'role': r['role'], 'content': r['content'] or '',
+             'target': r['target'] or '', 'model': r['model'] or '',
+             'at': _d['ts_out'](r['created_at'])} for r in reversed(rows)]
+    return jsonify({'messages': msgs, 'job': job, 'sides': _chat_sides()})
+
+
+def _chat_send_view():
+    if not enabled():
+        abort(404)
+    body = _d['json_obj']()
+    text = body.get('text') if isinstance(body.get('text'), str) else ''
+    text = text.strip()
+    target = body.get('target')
+    if target not in ('local', 'node'):
+        return jsonify({'success': False, 'error': 'Pick this server or the AI node.'}), 400
+    if not text:
+        return jsonify({'success': False, 'error': 'Type a message first.'}), 400
+    if len(text) > _CHAT_TEXT_MAX:
+        return jsonify({'success': False,
+                        'error': f'That message is too long ({_CHAT_TEXT_MAX} characters at most).'}), 400
+    side = _chat_sides()[target]
+    if not side['ok']:
+        return jsonify({'success': False, 'error': (
+            f'The AI node is not ready with its model right now.' if target == 'node' else
+            f'This server ({HOST}) has no Ollama ready with its model.')}), 409
+    uid = session.get('user_id')
+    db = _d['get_db']()
+    try:
+        # One answer at a time per person (serialized on the user).
+        db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', (f'ai_chat:{uid}',))
+        live = db.execute("SELECT 1 FROM ai_jobs WHERE kind=%s AND requested_by=%s AND test_mode=%s "
+                          "AND status IN ('queued', 'running')", (CHAT, uid, _tm())).fetchone()
+        if live:
+            db.rollback()
+            return jsonify({'success': False, 'error': 'Wait for the answer first.'}), 409
+        db.execute("INSERT INTO ai_chat_messages (user_id, role, content, target, model) "
+                   "VALUES (%s, 'user', %s, %s, %s)", (uid, text, target, side['model'][:200]))
+        db.execute("DELETE FROM ai_chat_messages WHERE user_id=%s AND id NOT IN ("
+                   "SELECT id FROM ai_chat_messages WHERE user_id=%s ORDER BY id DESC LIMIT %s)",
+                   (uid, uid, _CHAT_KEEP))
+        jid = enqueue(db, CHAT, requested_by=uid, target_host=HOST if target == 'local' else None,
+                      payload={'target': target}, model_name=side['model'][:200],
+                      stage='Waiting for the AI')
+        db.commit()
+    finally:
+        db.close()
+    kick()
+    # Ids and sizes only — never the text.
+    _log().info(f'AI_CHAT_SEND job={jid} by={uid} target={target} chars={len(text)}')
+    return jsonify({'success': True, 'job_id': jid})
+
+
+def _chat_clear_view():
+    if not enabled():
+        abort(404)
+    uid = session.get('user_id')
+    db = _d['get_db']()
+    try:
+        db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', (f'ai_chat:{uid}',))
+        db.execute("UPDATE ai_jobs SET cancel_requested=1 WHERE kind=%s AND requested_by=%s "
+                   "AND test_mode=%s AND status IN ('queued', 'running')", (CHAT, uid, _tm()))
+        n = db.execute("DELETE FROM ai_chat_messages WHERE user_id=%s RETURNING id",
+                       (uid,)).fetchall()
+        db.commit()
+    finally:
+        db.close()
+    _log().info(f'AI_CHAT_CLEAR by={uid} messages={len(n)}')
+    return jsonify({'success': True})
+
+
 def register(app, **deps):
     """deps: get_db, get_app_setting, syslog_logger,
     login_required, admin_required, test_mode, am_i_leader, json_obj, ts_out,
@@ -4207,6 +4423,10 @@ def register(app, **deps):
                      admin(_history_job_view))
     app.add_url_rule('/settings/ai/probe', 'ai_settings_probe', admin(_probe_now_view), methods=['POST'])
     app.add_url_rule('/settings/ai/pull', 'ai_settings_pull', admin(_pull_view), methods=['POST'])
+    app.add_url_rule('/settings/ai/chat', 'ai_chat_state', admin(_chat_state_view))
+    app.add_url_rule('/settings/ai/chat', 'ai_chat_send', admin(_chat_send_view), methods=['POST'])
+    app.add_url_rule('/settings/ai/chat/clear', 'ai_chat_clear', admin(_chat_clear_view),
+                     methods=['POST'])
     app.add_url_rule('/settings/ai/weekly-email', 'ai_weekly_email_get', admin(_email_get_view))
     app.add_url_rule('/settings/ai/weekly-email', 'ai_weekly_email_save', admin(_email_save_view),
                      methods=['POST'])

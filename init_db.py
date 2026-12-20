@@ -2003,6 +2003,19 @@ CREATE TABLE IF NOT EXISTS ai_weekly_email_log (
     sent_at      TIMESTAMP
 );
 
+-- Settings → AI → Chat (3.96.0): each admin's OWN conversation with the
+-- local Ollama or the AI node. Private: never in audit, syslog or snapshots.
+CREATE TABLE IF NOT EXISTS ai_chat_messages (
+    id         SERIAL PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role       TEXT NOT NULL,
+    content    TEXT NOT NULL DEFAULT '',
+    target     TEXT,
+    model      TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_user ON ai_chat_messages(user_id, id);
+
 -- ── Cluster Heartbeat (multi-server leader election) ──────────────────────────
 
 CREATE TABLE IF NOT EXISTS cluster_instances (

@@ -854,6 +854,22 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   `cluster_instances.ai_state` / `ai_checked_at` (Python utcnow, like
   last_seen) and never probes inline. Settings → AI → Servers and the
   Cluster table's AI column read it.
+  3.96.0: the node block also carries `nps` (the node's LOADED models from
+  its `ps` route; None = unknown), `nin` / `nn` (installed names / count);
+  `cluster_nodes()` takes `nps` from the FRESHEST probe (so an unload drops
+  off) — the AI NODE row shows "Running: …", never the configured name
+  (`nmodel` falls back to the local model).
+- **Settings → AI → Chat (3.96.0)** — kind `ai_chat`, `ai_chat_messages`
+  (per user, PRIVATE: no admin bypass, snapshot PRIVATE_TABLES +
+  RESTORE_BLOCKED, never audit / syslog text / AI History; `_NO_TX_KINDS`;
+  `_job_view` 404s it). Payload `{target}` only: 'local' = the Ollama of the
+  server it was SENT from (`target_host`), 'node' = the AI node; the claim's
+  `chat_reach` filter sends it only to a worker that can reach that side,
+  and `_exec_chat` calls `oc.chat` on that side directly — never a failover.
+  One live chat job per user (advisory lock `ai_chat:<uid>`); Clear cancels
+  it and the executor writes the answer only while it still owns the job and
+  no cancel is set (same transaction). Routes `/settings/ai/chat[/clear]`
+  (admin, 404 while AI is off).
 - **Every AI call is an `ai_jobs` row** (kinds extract / weekly_postshow /
   pull_model), claimed `FOR UPDATE SKIP LOCKED` by `ai_module.claim()` only in
   a worker whose OWN probe passes (`local_ok`) — a server without Ollama

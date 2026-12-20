@@ -91,6 +91,8 @@ RESTORE_BLOCKED = {
     'file_migration_runs',
     # Private conversations (chat_module, 3.47.0)
     'chat_threads', 'chat_participants', 'chat_messages',
+    # Each admin's own AI chat (3.96.0)
+    'ai_chat_messages',
     # Guest survey comments (3.62.0): a restore writes a before/after image of
     # every row it touches into audit_log, and the rule for this data is that
     # a guest's words never reach the audit log. Undoing a wrong import is
@@ -105,7 +107,7 @@ RESTORE_BLOCKED = {
 # to read other people's messages or see who writes to whom — they are left
 # out of the table list and the diff view refuses them. (They are also in
 # RESTORE_BLOCKED, so no restore path can touch them.)
-PRIVATE_TABLES = {'chat_threads', 'chat_participants', 'chat_messages'}
+PRIVATE_TABLES = {'chat_threads', 'chat_participants', 'chat_messages', 'ai_chat_messages'}
 
 # The tables of the optional, per-user-access module (projects_module, 3.49.0).
 # Private like the conversations above — and, beyond that, UNLISTED: to an

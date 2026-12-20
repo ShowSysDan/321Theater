@@ -523,6 +523,9 @@ def probe(base, model, node=None):
         st['has_model'] = model_matches(model, names)
         try:
             loaded = ps(base, node=node)
+            # Every model loaded there NOW (3.96.0) — the Cluster page shows
+            # what really runs on the node, not only the configured model.
+            st['running_models'] = [m['name'] for m in loaded][:8]
             hit = next((m for m in loaded if model_matches(model, [m['name']])), None)
             st['loaded'] = bool(hit)
             st['loaded_until'] = hit['expires_at'] if hit else ''

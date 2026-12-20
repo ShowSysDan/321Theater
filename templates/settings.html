@@ -1232,6 +1232,14 @@
     .ai-cmd { display: flex; gap: 8px; align-items: center; margin: 6px 0; flex-wrap: wrap; }
     .ai-cmd code { font-family: var(--font-mono); font-size: 11.5px; padding: 4px 8px; border-radius: 4px; background: var(--bg-hover); word-break: break-all; }
     .ai-people { max-height: 180px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+    .aic-log { max-height: 420px; min-height: 80px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .aic-msg { max-width: 85%; padding: 7px 11px; border-radius: 10px; white-space: pre-wrap; word-wrap: break-word; font-size: 13px; line-height: 1.45; }
+    .aic-msg.user { align-self: flex-end; background: color-mix(in srgb, #F57F20 20%, transparent); }
+    .aic-msg.assistant { align-self: flex-start; background: var(--bg-hover); }
+    .aic-meta { display: block; font-size: 10.5px; color: var(--text-dim); margin-top: 3px; }
+    .aic-empty { color: var(--text-dim); font-size: 12.5px; margin: auto; }
+    .aic-compose { display: flex; gap: 8px; align-items: flex-end; }
+    .aic-compose textarea { flex: 1; resize: vertical; }
     .ai-people label { display: flex; gap: 6px; align-items: center; font-size: 12.5px; padding: 2px 0; }
   </style>
   <div class="form-section">
@@ -1402,6 +1410,24 @@
         <span id="ws-email-msg" class="field-msg" style="display:none"></span>
       </div>
       <div id="ws-email-log" class="field-hint" style="margin-top:10px"></div>
+    </div>
+  </div>
+
+  <div class="form-section">
+    <div class="form-section-header"><span class="section-icon">◈</span> MY AI CHAT
+      <span class="ml-auto" style="display:flex;gap:6px;align-items:center">
+        <select id="aic-target" class="field-input field-input-sm" style="width:auto" title="Where your messages are answered"></select>
+        <button class="btn btn-ghost btn-xs" type="button" id="aic-clear" onclick="aiChatClear()">Clear history</button>
+      </span>
+    </div>
+    <div class="form-section-body">
+      <p class="field-hint" style="margin:0 0 8px;font-size:12px">Your own conversation — other admins can’t see it. Clear history deletes it for good.</p>
+      <div id="aic-log" class="aic-log" aria-live="polite"></div>
+      <div id="aic-status" class="field-hint" style="min-height:18px;margin:6px 0"></div>
+      <div class="aic-compose">
+        <textarea id="aic-text" class="field-input" rows="2" maxlength="8000" placeholder="Ask something… (Enter sends, Shift+Enter new line)"></textarea>
+        <button class="btn btn-primary btn-sm" type="button" id="aic-send" onclick="aiChatSend()">Send</button>
+      </div>
     </div>
   </div>
 
@@ -3165,7 +3191,7 @@ function switchSettingsTab(name) {
   if (name === 'messages')      { loadMessages(); loadMaintNotices(); }
   if (name === 'update')        { detectService(); loadUpdateOnline(); }
   if (name === 'branding')      loadVenueBranding();
-  if (name === 'ai')            loadAiHistory();
+  if (name === 'ai')            { loadAiHistory(); aiChatLoad(); }
   if (name === 'cluster')       startClusterPolling(); else stopClusterPolling();
 }
 // Old name kept for any caller that still uses it.
@@ -4873,6 +4899,14 @@ function _clusterNodeRows(d) {
     const ver = [n.node_version ? 'node v' + n.node_version : '', n.ollama_version ? 'Ollama ' + n.ollama_version : '']
       .filter(Boolean).join(' · ') || '—';
     const models = (n.models || []).join(', ');
+    // What really runs on the node (3.96.0): the models loaded there now,
+    // from the freshest server check; the configured model is only the one
+    // this cluster asks for.
+    const run = n.running_models;
+    const runTxt = !n.running ? '' : (run == null ? 'loaded models unknown (older node)'
+                 : (run.length ? 'Running: ' + run.join(', ') : 'Nothing loaded'));
+    const inst = (n.installed || []).join(', ') + (n.installed_count > (n.installed || []).length ? ` +${n.installed_count - n.installed.length} more` : '');
+    const tip = [runTxt, models ? 'Configured model: ' + models : '', inst ? 'Installed: ' + inst : ''].filter(Boolean).join('\n');
     return `<tr>
       <td class="text-dim" title="Reached by:\n${_esc(reach)}">${up}/${all} servers reach it</td>
       <td title="${_esc(n.address ? 'Configured address: ' + n.address : '')}">${_esc(n.host || n.address || '(unknown host)')}</td>
@@ -4881,7 +4915,7 @@ function _clusterNodeRows(d) {
       <td class="text-dim" style="font-size:11px">—</td>
       <td class="text-dim" style="font-size:11px" title="When a server last checked the node">${_fmtRelTime(n.checked_at)}${n.ms != null ? ' · ' + _esc(n.ms) + ' ms' : ''}</td>
       <td class="text-dim" style="font-size:11px">${_esc(ver)}</td>
-      <td style="font-size:11px" title="${_esc(models ? 'Model: ' + models : '')}">${ai}</td>
+      <td style="font-size:11px" title="${_esc(tip)}">${ai}${runTxt ? '<div class="text-dim" style="margin-top:2px">' + _esc(runTxt) + '</div>' : ''}</td>
       <td>${roleBadge}</td>
     </tr>`;
   }).join('');
@@ -6923,6 +6957,114 @@ function _aihResult(j) {
   if (j.status !== 'done' && j.message) t += ': ' + j.message;
   return t;
 }
+// ── My AI chat (3.96.0): this admin's own conversation; text via textContent only.
+const AIC = {count: -1, lastId: 0, poll: null, sending: false, live: false};
+function _aicTargetPref() { try { return localStorage.getItem('aiChat.target') || ''; } catch (e) { return ''; } }
+function _aicFillTargets(sides) {
+  const sel = document.getElementById('aic-target');
+  if (!sel || !sides) return;
+  const cur = sel.value || _aicTargetPref();
+  const opts = [['local', 'This server' + (sides.local.host ? ' (' + sides.local.host + ')' : ''), sides.local],
+                ['node', 'AI node' + (sides.node.host ? ' (' + sides.node.host + ')' : ''), sides.node]];
+  sel.textContent = '';
+  for (const [v, label, side] of opts) {
+    if (v === 'node' && !side.configured) continue;
+    const o = document.createElement('option');
+    o.value = v;
+    o.textContent = label + (side.model ? ' · ' + side.model : '') + (side.ok ? '' : ' — not ready');
+    o.disabled = !side.ok;
+    sel.appendChild(o);
+  }
+  const pick = Array.from(sel.options).find(o => o.value === cur && !o.disabled)
+            || Array.from(sel.options).find(o => !o.disabled) || sel.options[0];
+  if (pick) sel.value = pick.value;
+}
+function _aicDraw(msgs) {
+  const log = document.getElementById('aic-log');
+  if (!log) return;
+  const last = msgs.length ? msgs[msgs.length - 1].id : 0;
+  if (msgs.length === AIC.count && last === AIC.lastId) return;
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40 || AIC.count < 0;
+  AIC.count = msgs.length; AIC.lastId = last;
+  log.textContent = '';
+  if (!msgs.length) {
+    const e = document.createElement('div'); e.className = 'aic-empty';
+    e.textContent = 'No messages yet.'; log.appendChild(e); return;
+  }
+  for (const m of msgs) {
+    const b = document.createElement('div');
+    b.className = 'aic-msg ' + (m.role === 'user' ? 'user' : 'assistant');
+    b.textContent = m.content;
+    if (m.role !== 'user') {
+      const meta = document.createElement('span'); meta.className = 'aic-meta';
+      meta.textContent = (m.target === 'node' ? 'AI node' : 'This server') + (m.model ? ' · ' + m.model : '');
+      b.appendChild(meta);
+    }
+    log.appendChild(b);
+  }
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+function _aicStatus(job, lastMsg) {
+  const st = document.getElementById('aic-status');
+  AIC.live = !!(job && job.live);
+  document.getElementById('aic-send').disabled = AIC.live || AIC.sending;
+  if (!st) return;
+  if (AIC.live) { st.textContent = '… ' + (job.stage || 'Waiting for the AI'); st.style.color = ''; return; }
+  // A failed answer: shown only while it is the newest thing in the chat.
+  if (job && (job.status === 'error' || job.status === 'interrupted') && lastMsg && lastMsg.role === 'user') {
+    st.textContent = '⚠ ' + (job.message || 'The AI did not answer. Try again.'); st.style.color = 'var(--danger, #e5484d)'; return;
+  }
+  st.textContent = ''; st.style.color = '';
+}
+async function aiChatLoad() {
+  if (!document.getElementById('aic-log')) return;
+  try {
+    const r = await fetch('/settings/ai/chat');
+    if (!r.ok) { document.getElementById('aic-status').textContent = r.status === 404 ? 'Turn on AI above to chat.' : 'Could not load the chat.'; return; }
+    const d = await r.json();
+    _aicFillTargets(d.sides);
+    _aicDraw(d.messages || []);
+    _aicStatus(d.job, (d.messages || []).slice(-1)[0]);
+  } catch (e) { return; }
+  clearTimeout(AIC.poll);
+  if (AIC.live) AIC.poll = setTimeout(() => {
+    const pane = document.getElementById('stab-ai');
+    if (pane && pane.offsetParent !== null && !document.hidden) aiChatLoad();
+    else AIC.poll = setTimeout(aiChatLoad, 5000);
+  }, 1500);
+}
+async function aiChatSend() {
+  const ta = document.getElementById('aic-text');
+  const text = (ta.value || '').trim();
+  const target = document.getElementById('aic-target').value;
+  if (!text || AIC.sending || AIC.live) return;
+  AIC.sending = true; document.getElementById('aic-send').disabled = true;
+  const st = document.getElementById('aic-status');
+  try {
+    const r = await fetch('/settings/ai/chat', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                body: JSON.stringify({text, target})});
+    const d = await r.json().catch(() => ({}));
+    if (d.success) { ta.value = ''; try { localStorage.setItem('aiChat.target', target); } catch (e) {} }
+    else { st.textContent = '⚠ ' + (d.error || 'Not sent.'); st.style.color = 'var(--danger, #e5484d)'; }
+  } catch (e) { st.textContent = '⚠ Network error — not sent.'; }
+  AIC.sending = false;
+  aiChatLoad();
+}
+async function aiChatClear() {
+  if (!confirm('Clear your whole AI chat history? This cannot be undone.')) return;
+  try {
+    const r = await fetch('/settings/ai/chat/clear', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+    if (!r.ok) throw new Error();
+  } catch (e) { document.getElementById('aic-status').textContent = '⚠ Could not clear.'; return; }
+  AIC.count = -1;
+  aiChatLoad();
+}
+document.addEventListener('keydown', e => {
+  if (e.target && e.target.id === 'aic-text' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault(); aiChatSend();
+  }
+});
+
 async function loadAiHistory() {
   const tb = document.querySelector('#ai-hist-table tbody');
   if (!tb) return;
