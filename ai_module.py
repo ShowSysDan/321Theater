@@ -3449,9 +3449,14 @@ def build_pdf(res, show_assets=False):
 def email_settings():
     try:
         rec = json.loads(_setting('weekly_summary_email_recipients', '[]') or '[]')
-        rec = [int(x) for x in rec if str(x).isdigit()][:200]
+        rec = [int(x) for x in rec if str(x).isdigit()][:_REC_MAX]
     except (ValueError, TypeError):
         rec = []
+    try:
+        grp = json.loads(_setting('weekly_summary_email_groups', '[]') or '[]')
+        grp = [g for g in _group_keys() if isinstance(grp, list) and g in grp]
+    except (ValueError, TypeError):
+        grp = []
 
     def _int(k, d, lo, hi):
         try:
@@ -3462,12 +3467,22 @@ def email_settings():
     return {'enabled': _setting('weekly_summary_email_enabled', '0') == '1',
             'day': _int('weekly_summary_email_day', 0, 0, 6),
             'hour': _int('weekly_summary_email_hour', 7, 0, 23), 'recipients': rec,
+            # 3.98.0: whole member groups (admin / staff / user / viewer) —
+            # read at SEND time, so people added to a group later get it.
+            'groups': grp,
             # 3.85.0: hold the week until that week's guest survey export has
             # been imported (and the AI has finished reading it), at most
             # wait_hours past the send time - then it goes anyway.
             'wait_guest': _setting('weekly_summary_email_wait_guest', '0') == '1',
             'wait_hours': _int('weekly_summary_email_wait_hours', WAIT_HOURS_DEFAULT,
                                1, WAIT_HOURS_MAX)}
+
+
+_REC_MAX = 1000             # individually picked recipients kept
+
+
+def _group_keys():
+    return [k for k, _ in (_d.get('audience_groups') or ())]
 
 
 WAIT_HOURS_DEFAULT = 36     # Monday 07:00 send -> Tuesday 19:00 at the latest
@@ -3493,12 +3508,23 @@ def _guest_ready(db, end):
     return not live
 
 
-def _recipient_rows(db, ids):
-    if not ids:
+def _recipient_rows(db, ids, groups=()):
+    """Who the weekly e-mail goes to (3.98.0): every reachable account
+    (not locked, approved, e-mail confirmed — app.py _audience_people)
+    picked by name OR in a picked member group, with a usable address;
+    one row per address."""
+    ids, groups = set(ids or ()), set(groups or ())
+    if not ids and not groups:
         return []
-    return db.execute(f"SELECT u.id, u.email FROM users u WHERE u.id = ANY(%s) "
-                      f"AND COALESCE(u.email, '') <> '' AND {_d['recipient_sql']()}",
-                      (list(ids),)).fetchall()
+    seen, out = set(), []
+    for p in _d['audience_people'](db):
+        if not p['email'] or (p['id'] not in ids and p['group'] not in groups):
+            continue
+        if p['email'].lower() in seen:
+            continue
+        seen.add(p['email'].lower())
+        out.append({'id': p['id'], 'email': p['email']})
+    return out
 
 
 def weekly_email_tick(now=None):
@@ -3601,14 +3627,17 @@ def _send_weekly(period_end, job_id):
         db = _d['get_db']()
         try:
             row = db.execute('SELECT result_json FROM ai_jobs WHERE id=%s', (job_id,)).fetchone()
-            rec = _recipient_rows(db, email_settings()['recipients'])
+            es = email_settings()
+            rec = _recipient_rows(db, es['recipients'], es['groups'])
         finally:
             db.close()
         emails = sorted({r['email'] for r in rec})
         if not row or not row['result_json']:
             msg = 'Summary missing.'
         elif not emails:
-            msg = 'No recipient may view Reports.'
+            es_ = email_settings()
+            msg = ('No recipients selected.' if not es_['recipients'] and not es_['groups']
+                   else 'No recipient has an e-mail address.')
         else:
             res = json.loads(row['result_json'])
             with _d['app'].app_context():
@@ -3642,7 +3671,8 @@ def _send_weekly(period_end, job_id):
                     facts=[('Week', ctx['period']), ('Shows', str(ctx['counts'].get('shows', 0))),
                            ('Performances', str(ctx['counts'].get('performances', 0)))],
                     blocks=blocks, button=('Open Reports', _d['mail_url']('/reports?tab=weekly')),
-                    note='AI-assisted draft. Verify against each show’s Post-Show tab.')
+                    note='AI-assisted draft. Verify against each show’s Post-Show tab. '
+                         'The Reports link needs Reports access.')
                 ok, smsg = _d['send_email'](
                     f"Weekly post-show summary · {ctx['period']}", emails, text, html,
                     attachments=[{'filename': pdf_filename(res.get('start'), period_end), 'data': pdf,
@@ -4146,14 +4176,17 @@ def _pull_view():
 def _email_get_view():
     db = _d['get_db']()
     try:
-        people = db.execute(f"SELECT u.id, COALESCE(NULLIF(u.display_name, ''), u.username) AS name, "
-                            f"COALESCE(u.email, '') <> '' AS has_email FROM users u "
-                            f"WHERE {_d['recipient_sql']()} ORDER BY 2").fetchall()
+        people = _d['audience_people'](db)
     finally:
         db.close()
+    counts = {}
+    for p in people:
+        counts[p['group']] = counts.get(p['group'], 0) + 1
     return jsonify({'settings': email_settings(),
-                    'people': [{'id': p['id'], 'name': p['name'], 'has_email': bool(p['has_email'])}
-                               for p in people]})
+                    'groups': [{'key': k, 'label': lbl, 'count': counts.get(k, 0)}
+                               for k, lbl in _d['audience_groups']],
+                    'people': [{'id': p['id'], 'name': p['name'], 'group': p['group'],
+                                'has_email': bool(p['email'])} for p in people]})
 
 
 def _email_save_view():
@@ -4183,7 +4216,7 @@ def _email_save_view():
         vals['weekly_summary_email_wait_hours'] = str(v)
     if 'recipients' in body:
         rec = body.get('recipients')
-        if not isinstance(rec, list) or len(rec) > 200:
+        if not isinstance(rec, list) or len(rec) > _REC_MAX:
             return jsonify({'success': False, 'error': 'Invalid recipient list.'}), 400
         ids = []
         for x in rec:
@@ -4193,16 +4226,18 @@ def _email_save_view():
                 return jsonify({'success': False, 'error': 'Invalid recipient list.'}), 400
         db = _d['get_db']()
         try:
-            ok = {r['id'] for r in db.execute(
-                f"SELECT u.id FROM users u WHERE u.id = ANY(%s) AND {_d['recipient_sql']()}",
-                (ids,)).fetchall()}
+            ok = {p['id'] for p in _d['audience_people'](db)}
         finally:
             db.close()
-        bad = [i for i in ids if i not in ok]
-        if bad:
-            return jsonify({'success': False,
-                            'error': 'Only people who can open Reports can receive the summary.'}), 400
-        vals['weekly_summary_email_recipients'] = json.dumps(sorted(set(ids)))
+        # A picked account that was since locked / removed is dropped
+        # quietly (the page may be older than that change); the send
+        # re-checks anyway.
+        vals['weekly_summary_email_recipients'] = json.dumps(sorted({i for i in ids if i in ok}))
+    if 'groups' in body:
+        grp = body.get('groups')
+        if not isinstance(grp, list) or any(g not in _group_keys() for g in grp):
+            return jsonify({'success': False, 'error': 'Invalid group list.'}), 400
+        vals['weekly_summary_email_groups'] = json.dumps([g for g in _group_keys() if g in grp])
     if not vals:
         return jsonify({'success': False, 'error': 'Nothing to save.'}), 400
     db = _d['get_db']()
@@ -4401,7 +4436,8 @@ def register(app, **deps):
     asset_totals_period, labor_cost_period, get_accessible_shows,
     calc_post_show_labor_cost, unsettled_show_ids, pm_contacts_many,
     module_enabled, wp_font_config, get_logo_for_venue, get_venue_pdf_colors,
-    mail, mail_url, send_email, recipient_sql, postnotes_internal_keys,
+    mail, mail_url, send_email, recipient_sql, audience_people, audience_groups,
+    postnotes_internal_keys,
     instance_id, log_audit, app_dir."""
     _d.update(deps, app=app)
     login, admin = deps['login_required'], deps['admin_required']

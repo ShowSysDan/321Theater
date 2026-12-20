@@ -971,8 +971,13 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
 - **Weekly e-mail** (off by default): `weekly_email_tick` is leader-gated,
   claims the week in `ai_weekly_email_log` (INSERT … ON CONFLICT DO NOTHING)
   before enqueueing, delivers on queued → sending (the claim), recipients
-  re-checked with `_saved_report_recipient_sql`, only via `_mail` +
-  `_send_email`, never labor $. **Wait for guest comments (3.85.0):** the
+  re-checked AT SEND (3.98.0: any account app.py `_audience_people` lists —
+  not locked, approved, e-mail confirmed — picked by id in
+  `weekly_summary_email_recipients` OR in a group of
+  `weekly_summary_email_groups` (AUDIENCE_GROUPS keys, read at send so new
+  members get it); one copy per address), only via `_mail` +
+  `_send_email`, never labor or rental $ (recipients need not have Reports
+  access). **Wait for guest comments (3.85.0):** the
   week's row is inserted `waiting` and CLAIMED by `UPDATE … WHERE
   status='waiting' RETURNING` once `_guest_ready()` (a guest_survey_imports
   row after the week's end AND no live guest_review job; true when the

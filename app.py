@@ -1069,7 +1069,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.97.1'
+APP_VERSION = '3.98.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -38149,6 +38149,27 @@ def _audience_member_rows(db):
     """).fetchall()
 
 
+def _audience_people(db):
+    """Every reachable account (the audience-group rule above) with its
+    group, display name and a usable e-mail ('' when none) — the weekly
+    summary e-mail's recipient picker and send (3.98.0)."""
+    out = []
+    for r in db.execute("""
+        SELECT id, COALESCE(NULLIF(display_name, ''), username) AS name, role,
+               is_document_viewer, COALESCE(email, '') AS email
+          FROM users
+         WHERE COALESCE(is_locked, 0) = 0
+           AND COALESCE(pending_approval, 0) = 0
+           AND COALESCE(email_confirmed, 1) = 1
+         ORDER BY 2
+    """).fetchall():
+        addr = r['email'].strip()
+        out.append({'id': r['id'], 'name': r['name'] or '',
+                    'group': _audience_group_of(r['role'], r['is_document_viewer']),
+                    'email': addr if _EMAIL_ADDR_RE.match(addr) else ''})
+    return out
+
+
 def _audience_emails(db, groups):
     """De-duplicated addresses of every reachable account in `groups`."""
     groups = set(_clean_audience(groups))
@@ -42560,6 +42581,8 @@ ai_module.register(
     mail_url=_mail_url,
     send_email=_send_email,
     recipient_sql=_saved_report_recipient_sql,
+    audience_people=_audience_people,
+    audience_groups=AUDIENCE_GROUPS,
     postnotes_internal_keys=_POSTNOTES_INTERNAL_KEYS,
     instance_id=_CLUSTER_INSTANCE_ID,
     log_audit=log_audit,
