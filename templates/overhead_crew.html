@@ -327,7 +327,6 @@
         <label for="oh-to">To</label>
         <input type="date" id="oh-to" class="field-input">
       </div>
-      <button type="button" class="btn btn-primary" onclick="window.__overhead.load()">Load</button>
       <span id="oh-status" class="text-dim" style="font-size:12px"></span>
     </div>
   </div>
@@ -337,15 +336,14 @@
 <div class="form-section oh-summary" id="oh-summary-section">
   <div class="form-section-header" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
     <span class="section-icon">◈</span>
-    <button class="oh-summary-toggle" onclick="window.__overhead.toggleSummary()">
+    <button class="oh-summary-toggle" onclick="window.__overhead.toggleSummary()"
+            title="Range = the From / To dates. Lifetime = every day ever logged.">
       Project Hour Totals <span id="oh-summary-arrow" style="margin-left:4px">▼</span>
     </button>
-    <span class="text-dim" style="font-size:11px;margin-left:auto">
-      Range = the From / To dates. Lifetime = every day ever logged.
-    </span>
   </div>
   <div class="form-section-body" id="oh-summary-body" style="display:none">
     <div id="oh-summary-table-wrap"></div>
+    <div class="text-dim" style="font-size:11px;margin-top:8px">Range = the From / To dates. Lifetime = every day ever logged.</div>
   </div>
 </div>
 
@@ -633,10 +631,35 @@
     } catch(e) { return iso; }
   }
   function setDefaultRange() {
+    // ?from=&to= in the URL (kept there by load()) wins over the default.
+    const qs = new URLSearchParams(location.search);
+    const qf = qs.get('from'), qt = qs.get('to');
+    if (_isoOk(qf) && _isoOk(qt) && qf <= qt) {
+      document.getElementById('oh-from').value = qf;
+      document.getElementById('oh-to').value = qt;
+      return;
+    }
     const today = new Date();
     const future = new Date(today.getTime() + 60 * 24 * 60 * 60 * 1000);
     document.getElementById('oh-from').value = fmtDate(today);
     document.getElementById('oh-to').value = fmtDate(future);
+  }
+  function _isoOk(v) {
+    if (!v || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+    const [y, m, d] = v.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    return y >= 1900 && dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+  }
+  // Load as soon as both dates are valid (From <= To); debounced so typing
+  // a date doesn't fire a load per keystroke.
+  let _rangeTimer = null;
+  function onRangeChange() {
+    clearTimeout(_rangeTimer);
+    _rangeTimer = setTimeout(() => {
+      const f = document.getElementById('oh-from').value;
+      const t = document.getElementById('oh-to').value;
+      if (_isoOk(f) && _isoOk(t) && f <= t) load();
+    }, 300);
   }
   function fmtHours(n) {
     if (!n) return '0.00h';
@@ -1117,6 +1140,12 @@
     const status = document.getElementById('oh-status');
     if (!from || !to) { status.textContent = 'Pick both dates.'; return; }
     status.textContent = 'Loading…';
+    try {
+      const u = new URL(location.href);
+      u.searchParams.set('from', from);
+      u.searchParams.set('to', to);
+      history.replaceState(history.state, '', u.pathname + u.search + u.hash);
+    } catch (e) { /* URL state is a convenience */ }
     try {
       await Promise.all([loadPositions(), loadCrew(), loadProjects(true)]);
       const r = await fetch(`/api/overhead-crew/list?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
@@ -1857,6 +1886,8 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     setDefaultRange();
+    document.getElementById('oh-from').addEventListener('change', onRangeChange);
+    document.getElementById('oh-to').addEventListener('change', onRangeChange);
     load();
   });
 })();

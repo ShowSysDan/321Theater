@@ -3,7 +3,8 @@
   © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
   MIT Licensed — see LICENSE for details.
 
-  Show page → Estimate & Budget tab (3.92.0). Draws GET /shows/<id>/estimate
+  Show page → Budget & Estimate tab (3.92.0; two zones since 3.94.1:
+  the live budget on top, the estimate builder below). Draws GET /shows/<id>/estimate
   (which also carries the show's budget + progress) and sends small writes
   (estimates_module.py); the server computes every amount, total and
   progress figure — nothing here does money math beyond formatting. Every
@@ -14,7 +15,10 @@
   redraws. Writes go out one at a time (`send`'s queue) with the rev current
   when each is sent — never dropped. Every editable control has a stable
   data-fk + data-orig so a redraw keeps focus and anything typed (posted on
-  blur). DOM is built with textContent only.
+  blur). DOM is built with textContent only. "Built from" (3.95.0): the
+  tech rider files (FormData upload through the same write queue; Remove =
+  archive, kept under "Removed") and the Programming description (a
+  one-field edit like the notes); the server decides `basis`.
 */
 (function () {
   'use strict';
@@ -29,6 +33,7 @@
   let S = null;            // last state from the server
   let T = null;            // templates (blocks, external-rental catalog, positions)
   let CATALOG = null;      // asset types for the catalog picker
+  let ADD_MODE = null;     // add-bar mode on this page (a click also saves it per browser)
   let loaded = false, pending = 0, seq = 0;
   let queue = Promise.resolve();   // writes, one at a time
 
@@ -178,15 +183,21 @@
       try { keep.sel = [a.selectionStart, a.selectionEnd]; } catch (e) { /* number inputs */ }
     }
     root.textContent = '';
+    // Two zones, top to bottom: the LIVE budget the show is tracked
+    // against, then the estimate builder (a planning tool that only
+    // reaches the budget when locked / pulled live / "From the estimate").
     root.appendChild(renderBudget());
+    const zone = el('section', {class: 'est-zone est-zone-builder', 'aria-label': 'Estimate builder'}, renderBuilderIntro());
+    root.appendChild(zone);
     const est = S.estimate;
-    if (!est) { root.appendChild(renderEmpty()); restoreFocus(keep); reapplyAll(keep); return; }
+    if (!est) { zone.appendChild(renderEmpty()); restoreFocus(keep); reapplyAll(keep); return; }
     const draft = est.status === 'draft';
     const edit = CAN_EDIT && S.can_edit && draft;
-    root.appendChild(renderHead(est, draft));
-    if (edit) root.appendChild(renderAdd());
-    root.appendChild(renderLines(edit));
-    root.appendChild(renderBottom(est, edit));
+    zone.appendChild(renderHead(est, draft));
+    zone.appendChild(renderBasis(est, edit));
+    if (edit) zone.appendChild(renderAdd());
+    zone.appendChild(renderLines(edit));
+    zone.appendChild(renderBottom(est, edit));
     restoreFocus(keep);
     reapplyAll(keep);
   }
@@ -225,18 +236,22 @@
 
   function renderBudget() {
     const B = S.budget, edit = CAN_EDIT && S.can_edit;
-    const card = el('div', {class: 'est-card est-budget'});
+    const card = el('section', {class: 'est-card est-budget est-zone est-zone-live', 'aria-label': 'Live budget'});
     const acts = el('div', {class: 'est-actions'});
     const head = el('div', {class: 'est-budget-head'},
-      el('div', {class: 'est-budget-title'}, el('span', {class: 'est-card-h', text: 'Production budget'}),
-        B ? el('span', {class: 'est-chip' + (B.source === 'estimate' ? ' est-chip-est' : ''),
-                        text: B.source === 'estimate' ? 'from the estimate' : 'entered'}) : null),
+      el('div', {class: 'est-zone-main'},
+        el('div', {class: 'est-zone-title'},
+          el('span', {class: 'est-badge est-badge-live', text: 'LIVE'}),
+          el('span', {text: 'Show budget'}),
+          B ? el('span', {class: 'est-chip' + (B.source === 'estimate' ? ' est-chip-est' : ''),
+                          text: B.source === 'estimate' ? 'taken from the estimate' : 'entered by hand'}) : null),
+        el('div', {class: 'est-zone-sub text-dim', text:
+          'What this show is tracked against; progress fills in from labor, gear and rentals.'})),
       acts);
     card.appendChild(head);
     if (!B) {
       card.appendChild(el('p', {class: 'text-dim est-sub', text:
-        'No budget yet. Put in the production budget — a total, or labor / gear / rentals / other — ' +
-        'even when the number came from elsewhere, and this tab shows the show\'s progress toward it as it gets advanced.'}));
+        'No budget yet. Enter a total or per-kind amounts.'}));
       if (edit) {
         acts.appendChild(el('button', {class: 'btn btn-primary btn-sm', type: 'button',
           onclick: () => bwrite('PUT', '', {})}, 'Set a budget'));
@@ -333,14 +348,22 @@
     return box;
   }
 
+  function renderBuilderIntro() {
+    return el('div', {class: 'est-zone-head'},
+      el('div', {class: 'est-zone-title'},
+        el('span', {class: 'est-badge est-badge-tool', text: 'PLANNING'}),
+        el('span', {text: 'Estimate builder'})),
+      el('div', {class: 'est-zone-sub text-dim', text:
+        'A rough quote with no dates. It books nothing and never reaches an invoice. ' +
+        'Locking it (or confirming the show) fills the budget unless it was typed in by hand.'}));
+  }
+
   function renderEmpty() {
     const box = el('div', {class: 'est-empty'},
-      el('h3', {text: 'No estimate yet'}),
-      el('p', {class: 'text-dim', text:
-        'Build a rough cost estimate from labor blocks (e.g. IATSE 7 LX / Carp / 2 Fly × hours × days), ' +
-        'external rentals and catalog gear — no dates, times or venue needed. When the show goes live the ' +
-        'numbers are locked as quoted and compared with the show as it gets advanced.'}));
+      el('h3', {text: 'No estimate yet'}));
     if (CAN_EDIT && S.can_edit) {
+      box.appendChild(el('p', {class: 'text-dim est-sub', text:
+        'Attach the rider or paste the Programming description once started.'}));
       box.appendChild(el('button', {class: 'btn btn-primary', type: 'button',
         onclick: () => write('POST', '', {})}, 'Start an estimate'));
     }
@@ -353,8 +376,8 @@
       ? el('span', {class: 'est-badge est-badge-draft', text: 'DRAFT'})
       : el('span', {class: 'est-badge est-badge-locked', text: 'LOCKED'});
     const sub = draft
-      ? (S.show.tentative ? 'A working estimate. Pulling the show live locks these numbers as quoted.'
-                          : 'A working estimate. Lock it when the numbers are agreed.')
+      ? (S.show.tentative ? 'Pulling the show live locks these numbers as quoted.'
+                          : 'Lock when the numbers are agreed.')
       : `Locked as quoted${est.locked_at ? ' on ' + when(est.locked_at) : ''}${est.locked_by ? ' by ' + est.locked_by : ''}. ` +
         'These numbers stay as they are — adjust the show itself as it gets advanced.';
     const acts = el('div', {class: 'est-actions'});
@@ -379,12 +402,125 @@
     }
     return el('div', {class: 'est-head'},
       el('div', {class: 'est-head-main'},
-        el('div', {class: 'est-head-title'}, status, el('span', {text: 'Show estimate'})),
+        el('div', {class: 'est-head-title'}, status, el('span', {text: draft ? 'Working estimate' : 'Quoted estimate'})),
         el('div', {class: 'est-head-sub text-dim', text: sub})),
       el('div', {class: 'est-head-total'},
         el('div', {class: 'est-total-label', text: draft ? 'Estimated total' : 'Quoted total'}),
         el('div', {class: 'est-total-amount', text: money(draft ? t.total : (est.locked_total != null ? est.locked_total : t.total))})),
       acts);
+  }
+
+  // ── built from (3.95.0): the tech rider, else Programming's description ──
+  const BASIS_TEXT = {
+    rider: 'Built from the tech rider',
+    description: 'Built from the Programming description',
+  };
+  let uploading = false;
+  function fileSize(n) {
+    n = Number(n || 0);
+    if (n >= 1048576) return (n / 1048576).toFixed(1) + ' MB';
+    if (n >= 1024) return Math.round(n / 1024) + ' KB';
+    return n + ' B';
+  }
+  function docRow(d, edit) {
+    const link = el('a', {class: 'no-prefetch est-doc-name', href: `${BASE}/documents/${d.id}/download`,
+      download: '', title: 'Download'}, d.file_name);
+    const meta = [fileSize(d.file_size), 'uploaded ' + when(d.uploaded_at) + (d.uploaded_by ? ' by ' + d.uploaded_by : '')];
+    if (d.removed) meta.push('removed ' + when(d.removed_at) + (d.removed_by ? ' by ' + d.removed_by : ''));
+    const row = el('li', {class: 'est-doc' + (d.removed ? ' est-doc-removed' : '')},
+      el('div', {class: 'est-doc-main'}, link, el('div', {class: 'text-dim est-sub', text: meta.join(' · ')})));
+    const acts = el('div', {class: 'est-actions'},
+      el('a', {class: 'btn btn-ghost btn-sm no-prefetch', href: `${BASE}/documents/${d.id}/download`, download: ''}, 'Download'));
+    if (edit && !d.removed) {
+      acts.appendChild(el('button', {class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => {
+        if (confirm(`Remove “${d.file_name}” from this estimate? It is kept (listed under Removed) so the record of what the estimate was built from stays.`))
+          write('POST', `/documents/${d.id}/archive`, {});
+      }}, 'Remove'));
+    }
+    row.appendChild(acts);
+    return row;
+  }
+  function uploadDoc(file) {
+    const lim = S.doc_limits || {};
+    if (lim.max_bytes && file.size > lim.max_bytes) {
+      alert(`That file is too large (max ${Math.floor(lim.max_bytes / 1048576)} MB).`);
+      return;
+    }
+    uploading = true; pending++; seq++;
+    render();
+    const run = queue.then(async () => {
+      const fd = new FormData();
+      fd.append('file', file);
+      try {
+        const r = await fetch(`${BASE}/documents`, {method: 'POST', headers: {'X-Requested-With': 'XMLHttpRequest'}, body: fd});
+        const d = await r.json().catch(() => ({}));
+        if (d.state) S = d.state;
+        if (!r.ok) alert(d.error || (r.status === 413 ? 'That file is too large.' : 'The upload failed — please try again.'));
+      } catch (e) {
+        alert('Could not reach the server.');
+      }
+    }).finally(() => { pending--; uploading = false; render(); });
+    queue = run.catch(() => null);
+  }
+  function renderBasis(est, edit) {
+    const card = el('div', {class: 'est-card est-basis', 'aria-label': 'What this estimate is built from'},
+      el('div', {class: 'est-card-h', text: 'Built from'}));
+    const b = S.basis;
+    card.appendChild(b
+      ? el('div', {class: 'est-basis-status est-basis-ok', text: BASIS_TEXT[b] || ''})
+      : el('div', {class: 'est-basis-status est-basis-warn', text: edit
+          ? 'Not recorded yet — attach the rider or paste the Programming description.'
+          : 'Not recorded — no tech rider attached and no Programming description.' +
+            (est.status === 'locked' ? ' Reopen the estimate to add it.' : '')}));
+    // Rider documents
+    const docs = S.documents || [], gone = S.documents_removed || [];
+    const sec = el('div', {class: 'est-basis-sec'}, el('div', {class: 'est-f-l', text: 'Tech rider'}));
+    if (docs.length) {
+      const ul = el('ul', {class: 'est-docs'});
+      for (const d of docs) ul.appendChild(docRow(d, edit));
+      sec.appendChild(ul);
+    } else if (b) {
+      // With nothing recorded the banner above already says so.
+      sec.appendChild(el('div', {class: 'text-dim est-sub', text: 'No rider attached.'}));
+    }
+    if (edit) {
+      const inp = el('input', {type: 'file', class: 'est-doc-input',
+        accept: '.pdf,.doc,.docx,.xlsx,.xls,.ods,.csv,.txt,.png,.jpg,.jpeg'});
+      inp.addEventListener('change', () => { const f = inp.files && inp.files[0]; if (f) uploadDoc(f); });
+      const types = S.doc_limits && S.doc_limits.types ? 'Accepts ' + S.doc_limits.types + '.' : '';
+      const btn = el('button', {class: 'btn btn-ghost btn-sm', type: 'button', disabled: uploading, title: types,
+        onclick: () => inp.click()}, uploading ? 'Uploading…' : (docs.length ? '+ Attach a revision' : '+ Attach the rider'));
+      const short = el('span', {class: 'text-dim est-sub', text: 'PDF, Word, Excel, text or image'});
+      if (types) short.title = types;
+      sec.appendChild(el('div', {class: 'est-add-row est-doc-add'}, btn, inp, short));
+    }
+    if (gone.length) {
+      const det = el('details', {class: 'est-docs-removed'},
+        el('summary', {class: 'text-dim est-sub', text: `Removed (${gone.length})`}));
+      const ul = el('ul', {class: 'est-docs'});
+      for (const d of gone) ul.appendChild(docRow(d, false));
+      det.appendChild(ul);
+      sec.appendChild(det);
+    }
+    card.appendChild(sec);
+    // Programming description
+    const dsec = el('div', {class: 'est-basis-sec'});
+    const label = 'Show description (from Programming)';
+    const hint = 'No rider? Paste the description the estimate was built against.';
+    if (edit) {
+      const ta = el('textarea', {class: 'field-input est-notes est-basis-desc', rows: '4', maxlength: '20000',
+        placeholder: hint, 'data-fk': 'e:basis_description', 'data-orig': est.basis_description || ''});
+      ta.value = est.basis_description || '';
+      ta.addEventListener('change', () => write('PUT', '', fieldBody('basis_description', ta)));
+      dsec.append(el('label', {class: 'est-f'}, el('span', {class: 'est-f-l', text: label}), ta));
+    } else {
+      dsec.appendChild(el('div', {class: 'est-f-l', text: label}));
+      dsec.appendChild(est.basis_description
+        ? el('div', {class: 'est-notes-ro', text: est.basis_description})
+        : el('div', {class: 'text-dim est-sub', text: 'None.'}));
+    }
+    card.appendChild(dsec);
+    return card;
   }
 
   // ── add bar ────────────────────────────────────────────────────────
@@ -394,10 +530,9 @@
     const tabs = el('div', {class: 'est-add-tabs', role: 'tablist'});
     const body = el('div', {class: 'est-add-body'});
     const modes = [['block', 'Labor block'], ['rental', 'External rental'], ['catalog', 'Catalog gear'], ['custom', 'Custom line']];
-    let mode = sessionStorage.getItem('est.addMode') || 'block';
+    const valid = m => modes.some(x => x[0] === m);
     function show(m) {
-      mode = m;
-      try { sessionStorage.setItem('est.addMode', m); } catch (_) {}
+      ADD_MODE = m;
       tabs.querySelectorAll('button').forEach(b => b.classList.toggle('active', b.dataset.m === m));
       body.textContent = '';
       body.appendChild(el('span', {class: 'text-dim', text: 'Loading…'}));
@@ -405,10 +540,24 @@
       build(est).then(n => { body.textContent = ''; body.appendChild(n); });
     }
     for (const [m, label] of modes) {
-      tabs.appendChild(el('button', {type: 'button', class: 'est-add-tab', 'data-m': m, onclick: () => show(m)}, label));
+      tabs.appendChild(el('button', {type: 'button', class: 'est-add-tab', 'data-m': m, onclick: () => {
+        try { localStorage.setItem('est.addMode', m); } catch (_) {}
+        show(m);
+      }}, label));
     }
     box.append(tabs, body);
-    show(modes.some(x => x[0] === mode) ? mode : 'block');
+    let saved = null;
+    try { saved = localStorage.getItem('est.addMode'); } catch (_) {}
+    if (valid(ADD_MODE)) show(ADD_MODE);
+    else if (valid(saved)) show(saved);
+    else {
+      // First visit: open the first mode that has something to add.
+      body.appendChild(el('span', {class: 'text-dim', text: 'Loading…'}));
+      loadTemplates().then(t => {
+        if (!box.isConnected) return;
+        show((t.blocks || []).length ? 'block' : (t.rentals || []).length ? 'rental' : 'catalog');
+      }, () => show('catalog'));
+    }
     return box;
   }
 
@@ -686,6 +835,8 @@
     const card = el('div', {class: 'est-card est-compare'},
       el('div', {class: 'est-card-h', text: est.status === 'locked' ? 'Estimate vs the show now' : 'The show so far'}),
       el('p', {class: 'text-dim est-sub', text:
+        (c.labor_basis === 'settled' ? 'Now = settled labor actuals' : 'Now = Labor tab estimate (settled actuals once settled)') +
+        ' + billed gear + rentals.', title:
         (c.labor_basis === 'settled' ? 'Now = the settled labor actuals' : 'Now = the Labor tab\'s labor estimate') +
         ', billed in-house gear and external rentals (incl. piano tunings billed on the invoice), as the show is advanced.'}));
     const tbl = el('table', {class: 'est-totals'},
@@ -711,26 +862,48 @@
     if (t.contingency) tbl.appendChild(el('tr', {}, el('td', {text: 'Contingency'}), el('td', {class: 'num', text: money(t.contingency)}), el('td', {class: 'num text-dim', text: 'not tracked'}), el('td')));
     if (untracked) tbl.appendChild(el('tr', {class: 'est-tsub'}, el('td', {text: 'Estimate total'}), el('td', {class: 'num', text: money(t.total)}), el('td'), el('td')));
     card.appendChild(tbl);
-    const rentals = S.lines.filter(l => l.kind === 'rental').length;
-    if (est.status === 'locked' && rentals) {
-      if (est.rentals_copied_at) {
-        card.appendChild(el('p', {class: 'text-dim est-sub', text: `External rentals copied to the Assets tab on ${when(est.rentals_copied_at)}.`}));
+    // 3.95.0: a locked estimate's IN-HOUSE gear (catalog items with no
+    // external designation) can be copied to the show's real gear list,
+    // once — each line through the ordinary Assets-tab add (show dates,
+    // availability, pricing, approval). External rentals never copy: on a
+    // show they are always the real vendor PDF.
+    const gearN = S.lines.filter(l => l.kind === 'gear' && l.asset_type_id).length;
+    if (est.status === 'locked' && gearN) {
+      if (est.gear_copied_at) {
+        card.appendChild(el('p', {class: 'text-dim est-sub', text: `Gear copied to the Assets tab on ${when(est.gear_copied_at)}.`}));
       } else if (CAN_EDIT && S.can_edit) {
         card.appendChild(el('div', {class: 'est-add-row'},
-          el('button', {type: 'button', class: 'btn btn-ghost btn-sm', onclick: async () => {
-            if (!confirm(`Copy the estimate's ${rentals} external rental line(s) to the Assets tab at the estimated cost? ` +
-                         'A line already on the Assets tab under the same description is skipped. You can edit them there as the show gets advanced.')) return;
-            const d2 = await write('POST', '/copy-rentals', {});
-            if (d2) {
-              const sk = d2.skipped || [];
-              alert(`${d2.copied || 0} external rental(s) added to the Assets tab.` +
-                    (sk.length ? `\n\nAlready on the Assets tab, not copied again:\n• ${sk.slice(0, 20).join('\n• ')}` +
-                                 (sk.length > 20 ? `\n…and ${sk.length - 20} more` : '') : ''));
-            }
-          }}, 'Copy rentals to the Assets tab')));
+          el('button', {type: 'button', class: 'btn btn-ghost btn-sm', onclick: copyGear}, 'Copy gear to the Assets tab')));
       }
     }
     return card;
+  }
+
+  async function copyGear(ev) {
+    const btn = ev && ev.currentTarget;
+    const n = S.lines.filter(l => l.kind === 'gear' && l.asset_type_id).length;
+    if (!confirm(`Add the estimate's ${n} in-house gear line(s) to the Assets tab over the show's dates? ` +
+                 'Each goes through the normal add: availability is checked, priced from the rate card and the gear needs asset approval. ' +
+                 'External rentals are not copied — add the vendor quote there.')) return;
+    if (btn) btn.disabled = true;
+    try {
+      const d = await write('POST', '/copy-gear', {});
+      if (!d || !d.gear) return;
+      const ok = [], bad = [];
+      for (const g of d.gear) {
+        try {
+          const r = await fetch(`/shows/${SID}/assets`, {method: 'POST', headers: H,
+            body: JSON.stringify({asset_type_id: g.asset_type_id, quantity: g.quantity})});
+          const j = await r.json().catch(() => ({}));
+          if (r.ok && j.success !== false) ok.push(g.label);
+          else bad.push(`${g.label}: ${j.error || 'could not be added'}`);
+        } catch (e) { bad.push(`${g.label}: network error`); }
+      }
+      if (!ok.length) await write('POST', '/copy-gear', {release: d.claim});
+      alert(`${ok.length} gear line(s) added to the Assets tab.` +
+            (bad.length ? `\n\nNot added (add them on the Assets tab):\n• ${bad.slice(0, 20).join('\n• ')}` : '') +
+            (!ok.length ? '\n\nNothing was added, so you can try again.' : ''));
+    } finally { if (btn) btn.disabled = false; }
   }
 
   // ── pull live (tentative show → confirm) ───────────────────────────

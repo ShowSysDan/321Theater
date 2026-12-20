@@ -160,9 +160,15 @@
 {# ── USERS ─────────────────────────────────────────────────────────────────── #}
 <div id="stab-users" class="stab-pane" style="display:none">
   <div class="form-section">
-    <div class="form-section-header"><span class="section-icon">◈</span> USER ACCOUNTS</div>
+    <div class="form-section-header" style="display:flex;align-items:center;gap:10px">
+      <span><span class="section-icon">◈</span> USER ACCOUNTS</span>
+      <span class="section-count ml-auto text-dim">{{ users|length }} user{{ '' if users|length == 1 else 's' }}</span>
+      {% if user.role == 'admin' %}
+      <button type="button" class="btn btn-sm btn-primary" id="add-user-toggle" aria-expanded="false" aria-controls="add-user-panel" onclick="toggleAddUserPanel()">+ Add User</button>
+      {% endif %}
+    </div>
     {% if user.role == 'admin' %}
-    <div class="form-section-body" style="border-bottom:1px solid var(--border)">
+    <div class="form-section-body" id="add-user-panel" style="border-bottom:1px solid var(--border);display:none">
       <h3 class="sub-section-label">ADD USER</h3>
       <form id="add-user-form" method="post" action="{{ url_for('add_user') }}" class="form-row align-end" style="flex-wrap:wrap;gap:10px" onsubmit="return handleAddUserSubmit(this)">
         <div class="field-group" style="min-width:120px;flex:1">
@@ -178,7 +184,7 @@
           <input type="email" name="email" class="field-input" placeholder="jsmith@example.com">
         </div>
         <div class="field-group" style="min-width:130px;flex:1">
-          <label class="field-label">PASSWORD * <span style="font-size:10px;color:var(--text-dim)">(8+ chars, uppercase + punctuation)</span></label>
+          <label class="field-label">PASSWORD * <span style="font-size:10px;color:var(--text-dim)">(8+, uppercase, punctuation)</span></label>
           <input type="password" name="password" class="field-input" required minlength="8" placeholder="Temporary password">
         </div>
         <div class="field-group" style="min-width:160px;flex:1">
@@ -192,11 +198,16 @@
         </div>
         <input type="hidden" name="is_readonly" id="add-user-is-readonly" value="0">
         <button type="submit" class="btn btn-primary" style="align-self:flex-end">Add User</button>
+        <button type="button" class="btn btn-ghost" style="align-self:flex-end" onclick="toggleAddUserPanel(false)">Cancel</button>
       </form>
     </div>
     {% endif %}
+    <div class="form-section-body" style="padding-bottom:8px">
+      <input type="search" id="users-filter" class="field-input" placeholder="Find user…" aria-label="Find user" autocomplete="off" style="max-width:320px" oninput="filterUsersTable()">
+      <span id="users-filter-none" class="text-dim text-sm" style="margin-left:8px" hidden>No user matches.</span>
+    </div>
     <div class="form-section-body no-pad">
-      <table class="data-table">
+      <table class="data-table" id="users-table">
         <thead><tr><th>DISPLAY NAME</th><th>USERNAME</th><th>ROLE</th><th>CREATED</th><th>LAST ACTIVE</th><th>ACTIONS</th></tr></thead>
         <tbody>
           {% for u in users %}
@@ -796,7 +807,7 @@
     <div class="form-section-header"><span class="section-icon">◈</span> SYSLOG SETTINGS</div>
     <div class="form-section-body">
       <p class="text-dim" style="font-size:12px;margin-bottom:4px">
-        Send the app's event lines — and the Audit Log, on by default (see below) — to a remote syslog server over UDP. Changes reach every server within a minute.
+        Sends event lines to a UDP syslog server; every server picks up changes within a minute.
       </p>
       <form onsubmit="event.preventDefault(); saveSyslogSettings(this)" style="max-width:440px">
         <div class="field-group">
@@ -814,7 +825,7 @@
                    style="margin-right:6px;accent-color:var(--accent)">
             SEND THE AUDIT LOG TOO
           </label>
-          <p class="field-hint" style="font-size:11px">On by default. Every Audit Log entry is also written as one <code>AUDIT</code> line once it is saved: entry #, action, record (e.g. <code>labor_request:123</code>), show #, user, IP and the <em>names</em> of the fields involved, or <code>change=none</code> for a save that changed nothing. Only field names are sent — never values or record text; those stay in Settings → Audit Log. The lines reach the syslog server only while <strong>Enable syslog</strong> is on; turning this off also keeps them out of the server's own log.</p>
+          <p class="field-hint" style="font-size:11px">Adds one <code>AUDIT</code> line per Audit Log entry: action, record, show, user and changed field names, never values. Needs <strong>Enable syslog</strong>.</p>
         </div>
         <div class="field-group">
           <label class="field-label">SYSLOG HOST</label>
@@ -846,21 +857,17 @@
           <p class="field-hint" style="font-size:11px">BSD suits most syslog servers. If yours shows these lines with no app name, try IETF.</p>
         </div>
         <div class="syslog-save-msg field-msg"></div>
-        <button type="submit" class="btn btn-primary">Save Syslog Settings</button>
+        <button type="submit" class="btn btn-primary">Save</button>
       </form>
 
       <div style="margin-top:24px">
-        <h4 class="sub-section-label">EVENTS LOGGED</h4>
-        <p class="text-dim" style="font-size:12px;margin-top:8px">
-          Sign-in and sessions (LOGIN, LOGIN_FAIL, LOGOUT, SESSION_EXPIRED / EXTEND / HARVEST),
-          background jobs (scheduled e-mails, auto-archive, schedule auto-issue, backups, Prism, Spot, AI),
-          file storage, e-mail delivery errors, cluster and startup checks, and Undo
-          (AUDIT_UNDO / AUDIT_UNDO_REFUSED). With <strong>Send the audit log too</strong> on,
-          every Audit Log entry — show creates and edits, advance / schedule / post-show saves,
-          labor lines, gear, comments, files, settings and user changes — is added as an
-          <code>AUDIT</code> line (field names only, never values). Lines are codes and ids;
-          document text, comments, messages and AI text are never sent.
-        </p>
+        <details class="syslog-what">
+          <summary class="sub-section-label" style="cursor:pointer">What gets logged</summary>
+          <p class="text-dim" style="font-size:12px;margin-top:8px">
+            Sign-ins and sessions, background jobs, file storage, e-mail errors, cluster / startup checks, Undo, and
+            (with the option above) every Audit Log entry. Codes and ids only, never document text, comments, messages or AI text.
+          </p>
+        </details>
       </div>
     </div>
   </div>
@@ -1152,7 +1159,7 @@
     <div class="form-section-header"><span class="section-icon">◈</span> FEATURE MODULES</div>
     <div class="form-section-body">
       <p class="text-dim" style="font-size:12px;margin:0 0 14px">
-        Turn optional features on or off; changes apply right away. A module that's off is hidden, but its data is kept.
+        Changes apply at once. Turning a module off hides it and keeps its data.
       </p>
       <div id="modules-list">
         <p class="text-dim" style="font-size:12px;margin:0">Loading...</p>
@@ -1232,12 +1239,23 @@
     .ai-cmd { display: flex; gap: 8px; align-items: center; margin: 6px 0; flex-wrap: wrap; }
     .ai-cmd code { font-family: var(--font-mono); font-size: 11.5px; padding: 4px 8px; border-radius: 4px; background: var(--bg-hover); word-break: break-all; }
     .ai-people { max-height: 180px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+    .aic-log { max-height: 420px; min-height: 80px; overflow-y: auto; border: 1px solid var(--border); border-radius: 8px; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+    .aic-msg { max-width: 85%; padding: 7px 11px; border-radius: 10px; white-space: pre-wrap; word-wrap: break-word; font-size: 13px; line-height: 1.45; }
+    .aic-msg.user { align-self: flex-end; background: color-mix(in srgb, #F57F20 20%, transparent); }
+    .aic-msg.assistant { align-self: flex-start; background: var(--bg-hover); }
+    .aic-meta { display: block; font-size: 10.5px; color: var(--text-dim); margin-top: 3px; }
+    .aic-empty { color: var(--text-dim); font-size: 12.5px; margin: auto; }
+    .aic-compose { display: flex; gap: 8px; align-items: flex-end; }
+    .aic-compose textarea { flex: 1; resize: vertical; }
+    .ai-fold > summary { cursor: pointer; list-style-position: inside; }
+    .ai-fold > summary .sub-section-label { display: inline; }
+    .ai-fold[open] > summary { margin-bottom: 8px; }
     .ai-people label { display: flex; gap: 6px; align-items: center; font-size: 12.5px; padding: 2px 0; }
   </style>
   <div class="form-section">
     <div class="form-section-header"><span class="section-icon">◈</span> AI EXTRACTION (OLLAMA)</div>
     <div class="form-section-body" style="max-width:600px">
-      <p class="field-hint" style="margin-bottom:16px">An Ollama model fills in fields that have an AI Hint from uploaded documents, and writes the weekly post-show summary in Reports. Each server uses the <strong>AI node</strong> (a shared GPU box, set up below) when there is one, and the Ollama on its <strong>own machine</strong> otherwise — including whenever the node can't be reached. Servers with neither leave AI work to those that have one.</p>
+      <p class="field-hint" style="margin-bottom:16px">Fills in AI-Hint fields from uploaded documents and writes the weekly post-show summary. Uses the AI node when one is set up, otherwise this server's own Ollama.</p>
       <div class="field-group">
         <label class="checkbox-label">
           <input type="checkbox" id="ollama-enabled" {% if ai_settings.ollama_enabled == '1' %}checked{% endif %}
@@ -1267,8 +1285,9 @@
       </div>
 
       <hr style="border:none;border-top:1px solid var(--border);margin:20px 0">
-      <h3 class="sub-section-label">AI NODE (SHARED GPU BOX)</h3>
-      <p class="field-hint">One GPU box running <code>ai_node/</code> can answer for every server on this database. Fill in what <code>ai_node/install.sh</code> printed on the node, test it, then save. Every server uses it within a minute; a server whose <code>.env</code> sets <code>AI_NODE_*</code> uses its own values instead, and <code>AI_NODE_URL=off</code> keeps a server off the node. If the node can't be reached, each server uses its own Ollama (when it has one). Each server's IP must be listed in <code>NODE_ALLOW_IPS</code> on the node.</p>
+      <details id="ai-node-details" class="ai-fold"{% if not (ai_settings.ai_node_enabled == '1' and ai_settings.ai_node_url) %} open{% endif %}>
+      <summary><span class="sub-section-label">AI NODE (SHARED GPU BOX)</span> <span id="ai-node-sum" class="text-dim" style="font-size:12px"></span></summary>
+      <p class="field-hint">Paste what <code>ai_node/install.sh</code> printed, test, then save. A server's <code>.env</code> <code>AI_NODE_*</code> overrides this.</p>
       <div class="field-group">
         <label class="checkbox-label"><input type="checkbox" id="ai-node-enabled" {% if ai_settings.ai_node_enabled == '1' %}checked{% endif %}> Use the AI node</label>
       </div>
@@ -1308,6 +1327,7 @@
           <button class="btn btn-ghost btn-xs" type="button" id="ai-node-load-btn" style="display:none" onclick="aiNodeAction('load', this)">Load now</button>
         </div>
       </div>
+      </details>
 
       <hr style="border:none;border-top:1px solid var(--border);margin:20px 0">
       <h3 class="sub-section-label">SERVERS</h3>
@@ -1321,9 +1341,11 @@
       <div id="ai-servers-note" class="field-msg field-msg-error" style="display:none;margin-top:8px"></div>
       <div id="ai-pull-status" class="field-hint" style="margin-top:8px"></div>
       <div id="ai-install" class="ai-install" style="display:none">
-        <div class="field-hint"><strong>Install Ollama on a server</strong>: run this on that server as an administrator. It installs Ollama (local access only) and starts it:</div>
+        <details class="ai-fold"><summary class="field-hint"><strong>Install Ollama on a server</strong></summary>
+        <div class="field-hint">Run this on that server as an administrator. It installs Ollama (local access only) and starts it:</div>
         <div class="ai-cmd"><code id="ai-install-cmd"></code><button class="btn btn-ghost btn-xs" type="button" onclick="aiCopy('ai-install-cmd', this)">Copy</button></div>
         <div class="field-hint">Then pull the model with the <em>Pull model</em> button above, or on the server: <code id="ai-pull-cmd"></code></div>
+        </details>
       </div>
 
       <hr style="border:none;border-top:1px solid var(--border);margin:20px 0">
@@ -1355,9 +1377,7 @@
           <option value="{{ v }}"{% if (ai_num_ctx or 'auto') == v %} selected{% endif %}>{{ l }}</option>
           {% endfor %}
         </select>
-        <p class="field-hint">How much text the model reads at once. A bigger window fits longer documents but uses more GPU memory.
-          On the AI node it is capped by <code>NODE_MAX_CTX</code> in the node's <code>/etc/321ai-node/node.env</code> (raise it to use more);
-          on a server's own Ollama it is capped at 32,768. The node status above shows the window in use.</p>
+        <p class="field-hint">Bigger fits longer documents but needs more GPU memory. Capped by the node's <code>NODE_MAX_CTX</code>, or 32,768 on a server's own Ollama.</p>
       </div>
       <div style="margin-top:4px">
         <span id="ai-live-status" style="font-size:11px;color:var(--text-dim)"></span>
@@ -1402,6 +1422,24 @@
         <span id="ws-email-msg" class="field-msg" style="display:none"></span>
       </div>
       <div id="ws-email-log" class="field-hint" style="margin-top:10px"></div>
+    </div>
+  </div>
+
+  <div class="form-section">
+    <div class="form-section-header"><span class="section-icon">◈</span> MY AI CHAT
+      <span class="ml-auto" style="display:flex;gap:6px;align-items:center">
+        <select id="aic-target" class="field-input field-input-sm" style="width:auto" title="Where your messages are answered"></select>
+        <button class="btn btn-ghost btn-xs" type="button" id="aic-clear" onclick="aiChatClear()">Clear history</button>
+      </span>
+    </div>
+    <div class="form-section-body">
+      <p class="field-hint" style="margin:0 0 8px;font-size:12px">Your own conversation — other admins can’t see it. Clear history deletes it for good.</p>
+      <div id="aic-log" class="aic-log" aria-live="polite"></div>
+      <div id="aic-status" class="field-hint" style="min-height:18px;margin:6px 0"></div>
+      <div class="aic-compose">
+        <textarea id="aic-text" class="field-input" rows="2" maxlength="8000" placeholder="Ask something… (Enter sends, Shift+Enter new line)"></textarea>
+        <button class="btn btn-primary btn-sm" type="button" id="aic-send" onclick="aiChatSend()">Send</button>
+      </div>
     </div>
   </div>
 
@@ -1564,24 +1602,87 @@
   <p class="rv-note"><span class="rv-badge">VIEW ONLY</span>Your account is read-only: you can look up positions, categories and presets, but not change them.</p>
   {% endif %}
 
-  <div class="positions-grid" style="display:grid;grid-template-columns:280px 1fr;gap:24px;align-items:start">
+  <div class="positions-grid" style="display:grid;grid-template-columns:minmax(0,1fr) 320px;gap:24px;align-items:start">
 
-    {# Left: venues (read-only) + categories (editable) #}
-    <div style="display:flex;flex-direction:column;gap:16px">
-
-      <div class="form-section">
-        <div class="form-section-header"><span class="section-icon">◈</span> VENUES</div>
-        <div class="form-section-body no-pad">
-          <p class="text-dim" style="font-size:11px;padding:8px 12px 4px">Auto-synced from show data.</p>
-          <ul style="list-style:none;margin:0;padding:0 0 8px">
-            {% for v in distinct_venues %}
-            <li style="padding:5px 14px;font-size:13px;border-bottom:1px solid var(--border-subtle,var(--border))">{{ v }}</li>
-            {% else %}
-            <li style="padding:12px 14px;font-size:12px;color:var(--text-dim)">No venues found in show data yet.</li>
-            {% endfor %}
-          </ul>
-        </div>
+    {# Left: positions (the main table) #}
+    <div class="form-section">
+      <div class="form-section-header">
+        <span class="section-icon">◈</span> JOB POSITIONS
+        <span class="section-count ml-auto text-dim">{{ job_positions|length }}</span>
       </div>
+      {% if not readonly_view %}
+      <div class="form-section-body" style="border-bottom:1px solid var(--border)">
+        <h3 class="sub-section-label">ADD POSITION</h3>
+        <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">
+          <div class="field-group" style="flex:1;min-width:140px;margin:0">
+            <label class="field-label">VENUE</label>
+            <select id="new-pos-venue" class="field-input">
+              <option value="">— All Venues —</option>
+              {% for v in distinct_venues %}
+              <option value="{{ v }}">{{ v }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field-group" style="flex:1;min-width:130px;margin:0">
+            <label class="field-label">CATEGORY</label>
+            <select id="new-pos-cat" class="field-input">
+              <option value="">— Uncategorized —</option>
+              {% for cat in position_categories %}
+              <option value="{{ cat.id }}">{{ cat.name }}</option>
+              {% endfor %}
+            </select>
+          </div>
+          <div class="field-group" style="flex:2;min-width:160px;margin:0">
+            <label class="field-label">POSITION NAME</label>
+            <input type="text" id="new-pos-name" class="field-input" placeholder="e.g. A1, Lighting Designer...">
+          </div>
+          <div class="field-group" style="margin:0">
+            <label class="field-label">RATE ($/hr)</label>
+            <input type="number" id="new-pos-rate" class="field-input" placeholder="—" step="0.01" min="0" style="width:90px">
+          </div>
+          <button class="btn btn-primary" onclick="addPosition()" style="align-self:flex-end">Add</button>
+        </div>
+        <div style="margin-top:8px;display:flex;align-items:center;gap:6px">
+          <input type="checkbox" id="new-pos-training" style="margin:0">
+          <label for="new-pos-training" style="font-size:12px;color:var(--text-dim);cursor:pointer"
+                 title="Training / class only — track in Skill Tracker, hide from labor requests &amp; scheduler">
+            Training / class only (Skill Tracker only)
+          </label>
+        </div>
+        <div id="pos-msg" class="field-msg" style="display:none;margin-top:6px"></div>
+      </div>
+      {% endif %}
+      <div class="form-section-body no-pad">
+        <table class="data-table" id="positions-table">
+          <thead><tr><th>POSITION NAME</th><th>VENUE</th><th>CATEGORY</th><th style="text-align:right">RATE</th><th style="width:80px">TYPE</th>{% if not readonly_view %}<th style="width:70px">ACTIONS</th>{% endif %}</tr></thead>
+          <tbody id="positions-tbody">
+            {% for pos in job_positions %}
+            <tr data-pid="{{ pos.id }}" data-training="{{ '1' if pos.is_training else '0' }}">
+              <td id="pos-name-{{ pos.id }}">{{ pos.name }}</td>
+              <td class="text-dim" id="pos-venue-{{ pos.id }}" data-venue="{{ pos.venue or '' }}">{{ pos.venue or 'All' }}</td>
+              <td class="text-dim" id="pos-cat-{{ pos.id }}" data-cat-id="{{ pos.category_id or '' }}">{{ pos.category_name or '—' }}</td>
+              <td id="pos-rate-{{ pos.id }}" style="text-align:right" class="mono text-dim">{% if pos.override_rate is not none and pos.override_rate != '' %}${{ '%.2f' | format(pos.override_rate) }}/hr{% else %}—{% endif %}</td>
+              <td id="pos-type-{{ pos.id }}">{% if pos.is_training %}<span class="pos-training-badge">Training</span>{% else %}<span class="text-dim">Show</span>{% endif %}</td>
+              {% if not readonly_view %}
+              <td>
+                <div class="action-btns">
+                  <button class="btn btn-xs btn-ghost" onclick="editPosition(this)">✎</button>
+                  <button class="btn btn-xs btn-danger-ghost" onclick="deletePosition({{ pos.id }})">×</button>
+                </div>
+              </td>
+              {% endif %}
+            </tr>
+            {% else %}
+            <tr id="pos-empty"><td colspan="{{ 5 if readonly_view else 6 }}" class="text-dim" style="text-align:center;padding:16px">No positions yet.</td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+
+    {# Right: categories, labor day presets, venues (read-only) #}
+    <div style="display:flex;flex-direction:column;gap:16px;min-width:0">
 
       <div class="form-section">
         <div class="form-section-header">
@@ -1622,102 +1723,42 @@
         </div>
       </div>
 
-    </div>
 
-    {# Right: positions #}
-    <div class="form-section">
-      <div class="form-section-header">
-        <span class="section-icon">◈</span> JOB POSITIONS
-        <span class="section-count ml-auto text-dim">{{ job_positions|length }}</span>
-      </div>
-      {% if not readonly_view %}
-      <div class="form-section-body" style="border-bottom:1px solid var(--border)">
-        <h3 class="sub-section-label">ADD POSITION</h3>
-        <div style="display:flex;gap:8px;align-items:flex-end;flex-wrap:wrap">
-          <div class="field-group" style="flex:1;min-width:140px;margin:0">
-            <label class="field-label">VENUE</label>
-            <select id="new-pos-venue" class="field-input">
-              <option value="">— All Venues —</option>
-              {% for v in distinct_venues %}
-              <option value="{{ v }}">{{ v }}</option>
-              {% endfor %}
-            </select>
+      {# ── Labor day presets (scheduler+ — matches the preset routes' guard) ──── #}
+      {% if user.role in ('admin', 'staff') or user.is_scheduler %}
+      <div class="form-section">
+        <div class="form-section-header">
+          <span class="section-icon">◈</span> LABOR DAY PRESETS
+          {% if not readonly_view %}
+          <div class="action-btns ml-auto">
+            <button class="btn btn-sm btn-ghost" onclick="openLaborPresetModal(null)">+ New Preset</button>
           </div>
-          <div class="field-group" style="flex:1;min-width:130px;margin:0">
-            <label class="field-label">CATEGORY</label>
-            <select id="new-pos-cat" class="field-input">
-              <option value="">— Uncategorized —</option>
-              {% for cat in position_categories %}
-              <option value="{{ cat.id }}">{{ cat.name }}</option>
-              {% endfor %}
-            </select>
-          </div>
-          <div class="field-group" style="flex:2;min-width:160px;margin:0">
-            <label class="field-label">POSITION NAME</label>
-            <input type="text" id="new-pos-name" class="field-input" placeholder="e.g. A1, Lighting Designer...">
-          </div>
-          <div class="field-group" style="margin:0">
-            <label class="field-label">RATE ($/hr)</label>
-            <input type="number" id="new-pos-rate" class="field-input" placeholder="—" step="0.01" min="0" style="width:90px">
-          </div>
-          <button class="btn btn-primary" onclick="addPosition()" style="align-self:flex-end">Add</button>
+          {% endif %}
         </div>
-        <div style="margin-top:8px;display:flex;align-items:center;gap:6px">
-          <input type="checkbox" id="new-pos-training" style="margin:0">
-          <label for="new-pos-training" style="font-size:12px;color:var(--text-dim);cursor:pointer">
-            Training / class only — track in Skill Tracker, hide from labor requests &amp; scheduler
-          </label>
+        <div class="form-section-body" style="gap:10px">
+          <p class="text-dim" style="font-size:12px">Standing crew calls you can apply to any labor day in one click.</p>
+          <div id="labor-preset-list"><p class="text-dim" style="font-size:12px">Loading…</p></div>
         </div>
-        <div id="pos-msg" class="field-msg" style="display:none;margin-top:6px"></div>
       </div>
       {% endif %}
-      <div class="form-section-body no-pad">
-        <table class="data-table" id="positions-table">
-          <thead><tr><th>POSITION NAME</th><th>VENUE</th><th>CATEGORY</th><th style="text-align:right">RATE</th><th style="width:80px">TYPE</th>{% if not readonly_view %}<th style="width:70px">ACTIONS</th>{% endif %}</tr></thead>
-          <tbody id="positions-tbody">
-            {% for pos in job_positions %}
-            <tr data-pid="{{ pos.id }}" data-training="{{ '1' if pos.is_training else '0' }}">
-              <td id="pos-name-{{ pos.id }}">{{ pos.name }}</td>
-              <td class="text-dim" id="pos-venue-{{ pos.id }}" data-venue="{{ pos.venue or '' }}">{{ pos.venue or 'All' }}</td>
-              <td class="text-dim" id="pos-cat-{{ pos.id }}" data-cat-id="{{ pos.category_id or '' }}">{{ pos.category_name or '—' }}</td>
-              <td id="pos-rate-{{ pos.id }}" style="text-align:right" class="mono text-dim">{% if pos.override_rate is not none and pos.override_rate != '' %}${{ '%.2f' | format(pos.override_rate) }}/hr{% else %}—{% endif %}</td>
-              <td id="pos-type-{{ pos.id }}">{% if pos.is_training %}<span class="pos-training-badge">Training</span>{% else %}<span class="text-dim">Show</span>{% endif %}</td>
-              {% if not readonly_view %}
-              <td>
-                <div class="action-btns">
-                  <button class="btn btn-xs btn-ghost" onclick="editPosition(this)">✎</button>
-                  <button class="btn btn-xs btn-danger-ghost" onclick="deletePosition({{ pos.id }})">×</button>
-                </div>
-              </td>
-              {% endif %}
-            </tr>
+
+      {# Venues: read-only, from show data — folded (3.96 sweep). #}
+      <details class="form-section pos-venues">
+        <summary class="form-section-header" style="cursor:pointer"><span class="section-icon">◈</span> VENUES ({{ distinct_venues|length }}) · <span class="text-dim" style="text-transform:none;letter-spacing:0">from show data</span></summary>
+        <div class="form-section-body no-pad">
+          <ul style="list-style:none;margin:0;padding:0 0 8px">
+            {% for v in distinct_venues %}
+            <li style="padding:5px 14px;font-size:13px;border-bottom:1px solid var(--border-subtle,var(--border))">{{ v }}</li>
             {% else %}
-            <tr id="pos-empty"><td colspan="{{ 5 if readonly_view else 6 }}" class="text-dim" style="text-align:center;padding:16px">No positions yet.</td></tr>
+            <li style="padding:12px 14px;font-size:12px;color:var(--text-dim)">No venues found in show data yet.</li>
             {% endfor %}
-          </tbody>
-        </table>
-      </div>
+          </ul>
+        </div>
+      </details>
+
     </div>
 
   </div>
-
-  {# ── Labor day presets (scheduler+ — matches the preset routes' guard) ──── #}
-  {% if user.role in ('admin', 'staff') or user.is_scheduler %}
-  <div class="form-section" style="margin-top:24px">
-    <div class="form-section-header">
-      <span class="section-icon">◈</span> LABOR DAY PRESETS
-      {% if not readonly_view %}
-      <div class="action-btns ml-auto">
-        <button class="btn btn-sm btn-ghost" onclick="openLaborPresetModal(null)">+ New Preset</button>
-      </div>
-      {% endif %}
-    </div>
-    <div class="form-section-body" style="gap:10px">
-      <p class="text-dim" style="font-size:12px">Standing crew calls you can apply to any labor day in one click.</p>
-      <div id="labor-preset-list"><p class="text-dim" style="font-size:12px">Loading…</p></div>
-    </div>
-  </div>
-  {% endif %}
 </div>
 {% endif %}
 
@@ -2065,16 +2106,25 @@
     </div>
   </div>
 
-  {# Advance Sheet auto-email #}
+  {# Scheduled PDF emails: send hour, Advance Sheet and the two Production
+     Schedule sends, with the next-run preview. Its Save posts only these keys. #}
   <div class="form-section mt-lg">
-    <div class="form-section-header"><span class="section-icon">◈</span> ADVANCE SHEET — AUTO EMAIL</div>
+    <div class="form-section-header"><span class="section-icon">◈</span> SCHEDULED PDF EMAILS</div>
     <div class="form-section-body">
       <p class="text-dim text-sm" style="margin-bottom:12px">
-        Email the Advance Sheet PDF to its recipients a set number of days before the show.
+        Sent once per show, at the send hour, the set number of days before.
       </p>
       <div class="form-row cols-3">
         <div class="field-group">
-          <label class="field-label">ENABLE AUTO-SEND</label>
+          <label class="field-label">SEND HOUR (24H, SERVER TIME)</label>
+          <input type="number" id="pdf_email_send_hour" class="field-input" min="0" max="23"
+                 value="{{ pdf_email_settings.pdf_email_send_hour }}" placeholder="6">
+          <span class="field-hint">e.g. 6 = 6:00 AM.</span>
+        </div>
+      </div>
+      <div class="form-row cols-3">
+        <div class="field-group">
+          <label class="field-label">ADVANCE SHEET</label>
           <select id="advance_email_enabled" class="field-input">
             <option value="0" {% if pdf_email_settings.advance_email_enabled != '1' %}selected{% endif %}>Disabled</option>
             <option value="1" {% if pdf_email_settings.advance_email_enabled == '1' %}selected{% endif %}>Enabled</option>
@@ -2086,20 +2136,9 @@
                  value="{{ pdf_email_settings.advance_email_days_before }}" placeholder="7">
         </div>
       </div>
-    </div>
-  </div>
-
-  {# Production Schedule auto-email (two configurable sends) #}
-  <div class="form-section mt-lg">
-    <div class="form-section-header"><span class="section-icon">◈</span> PRODUCTION SCHEDULE — AUTO EMAIL</div>
-    <div class="form-section-body">
-      <p class="text-dim text-sm" style="margin-bottom:12px">
-        Auto-send the Production Schedule PDF up to twice before the show.
-      </p>
-      <h3 class="sub-section-label" style="margin-bottom:8px">FIRST SEND</h3>
       <div class="form-row cols-3">
         <div class="field-group">
-          <label class="field-label">ENABLE</label>
+          <label class="field-label">PRODUCTION SCHEDULE — 1ST SEND</label>
           <select id="schedule_email_enabled_1" class="field-input">
             <option value="0" {% if pdf_email_settings.schedule_email_enabled_1 != '1' %}selected{% endif %}>Disabled</option>
             <option value="1" {% if pdf_email_settings.schedule_email_enabled_1 == '1' %}selected{% endif %}>Enabled</option>
@@ -2111,10 +2150,9 @@
                  value="{{ pdf_email_settings.schedule_email_days_1 }}" placeholder="10">
         </div>
       </div>
-      <h3 class="sub-section-label" style="margin-top:12px;margin-bottom:8px">SECOND SEND</h3>
       <div class="form-row cols-3">
         <div class="field-group">
-          <label class="field-label">ENABLE</label>
+          <label class="field-label">PRODUCTION SCHEDULE — 2ND SEND</label>
           <select id="schedule_email_enabled_2" class="field-input">
             <option value="0" {% if pdf_email_settings.schedule_email_enabled_2 != '1' %}selected{% endif %}>Disabled</option>
             <option value="1" {% if pdf_email_settings.schedule_email_enabled_2 == '1' %}selected{% endif %}>Enabled</option>
@@ -2126,6 +2164,18 @@
                  value="{{ pdf_email_settings.schedule_email_days_2 }}" placeholder="1">
         </div>
       </div>
+      <div style="margin-top:8px">
+        <button class="btn btn-primary" onclick="savePdfEmailSettings('schedule')">Save</button>
+        <p id="pdf-email-msg" class="text-dim text-sm mt-sm" style="display:none;margin-top:6px"></p>
+      </div>
+      <div style="margin-top:16px;padding-top:12px;border-top:1px solid var(--border)">
+        <div style="display:flex;align-items:center;gap:10px;margin-bottom:8px">
+          <h3 class="sub-section-label" style="margin:0">NEXT SCHEDULED SEND</h3>
+          <button class="btn btn-sm btn-ghost" style="margin-left:auto" onclick="loadPdfEmailPreview()">Refresh</button>
+        </div>
+        <div id="pdf-email-preview" class="text-dim text-sm">Loading…</div>
+        <p class="field-hint" style="margin-top:10px">Based on saved settings and what's already been sent.</p>
+      </div>
     </div>
   </div>
 
@@ -2135,7 +2185,7 @@
     <div class="form-section-body">
       <p class="text-dim text-sm" style="margin-bottom:12px">
         Email and notify schedulers when an upcoming show has <strong>no labor requested yet</strong>.
-        Each alert goes out once, at the send hour below.
+        Each alert goes out once, at the send hour (Scheduled PDF emails, above).
       </p>
       <div class="form-row cols-3">
         <div class="field-group">
@@ -2159,7 +2209,8 @@
         </div>
       </div>
       <div style="margin-top:8px">
-        <button class="btn btn-primary" onclick="savePdfEmailSettings()">Save Labor Alerts</button>
+        <button class="btn btn-primary" onclick="savePdfEmailSettings('labor')">Save</button>
+        <p id="pdf-email-labor-msg" class="text-dim text-sm mt-sm" style="display:none;margin-top:6px"></p>
       </div>
     </div>
   </div>
@@ -2206,40 +2257,9 @@
       </div>
 
       <div style="margin-top:12px">
-        <button class="btn btn-primary" onclick="savePdfEmailSettings()">Save Message Content</button>
+        <button class="btn btn-primary" onclick="savePdfEmailSettings('content')">Save</button>
         <p id="pdf-email-content-msg" class="text-dim text-sm mt-sm" style="display:none;margin-top:6px"></p>
       </div>
-    </div>
-  </div>
-
-  {# Shared send time #}
-  <div class="form-section mt-lg">
-    <div class="form-section-header"><span class="section-icon">◈</span> SCHEDULED SEND TIME</div>
-    <div class="form-section-body">
-      <div class="form-row cols-3">
-        <div class="field-group">
-          <label class="field-label">SEND HOUR (24H, SERVER TIME)</label>
-          <input type="number" id="pdf_email_send_hour" class="field-input" min="0" max="23"
-                 value="{{ pdf_email_settings.pdf_email_send_hour }}" placeholder="6">
-          <span class="field-hint">Automated emails send at this hour each day (e.g. 6 = 6:00 AM)</span>
-        </div>
-      </div>
-      <div style="margin-top:8px">
-        <button class="btn btn-primary" onclick="savePdfEmailSettings()">Save Email Schedule</button>
-        <p id="pdf-email-msg" class="text-dim text-sm mt-sm" style="display:none;margin-top:6px"></p>
-      </div>
-    </div>
-  </div>
-
-  {# Next scheduled send — preview of what the next automated run will do. #}
-  <div class="form-section mt-lg">
-    <div class="form-section-header" style="display:flex;align-items:center;gap:10px">
-      <span class="section-icon">◈</span> NEXT SCHEDULED SEND
-      <button class="btn btn-sm btn-ghost" style="margin-left:auto" onclick="loadPdfEmailPreview()">Refresh</button>
-    </div>
-    <div class="form-section-body">
-      <div id="pdf-email-preview" class="text-dim text-sm">Loading…</div>
-      <p class="field-hint" style="margin-top:10px">Based on saved settings and what's already been sent.</p>
     </div>
   </div>
 
@@ -2377,6 +2397,7 @@
 
 {# ── MY ACCOUNT ────────────────────────────────────────────────────────────── #}
 <div id="stab-account" class="stab-pane" style="display:none">
+  <p class="text-dim text-sm" style="margin:0 0 12px">Theme: the &#9728; / &#9790; button in the sidebar footer. Name and email: ask an admin.</p>
   <div class="form-section">
     <div class="form-section-header"><span class="section-icon">◈</span> CHANGE PASSWORD</div>
     <div class="form-section-body">
@@ -3165,7 +3186,7 @@ function switchSettingsTab(name) {
   if (name === 'messages')      { loadMessages(); loadMaintNotices(); }
   if (name === 'update')        { detectService(); loadUpdateOnline(); }
   if (name === 'branding')      loadVenueBranding();
-  if (name === 'ai')            loadAiHistory();
+  if (name === 'ai')            { loadAiHistory(); aiChatLoad(); }
   if (name === 'cluster')       startClusterPolling(); else stopClusterPolling();
 }
 // Old name kept for any caller that still uses it.
@@ -3427,6 +3448,30 @@ function openEditUser(id, name, email, role, isReadonly, isScheduler, isAssetMan
   document.getElementById('edit-user-modal').style.display = 'flex';
 }
 function closeEditUser() { document.getElementById('edit-user-modal').style.display = 'none'; }
+
+function toggleAddUserPanel(open) {
+  const panel = document.getElementById('add-user-panel');
+  const btn = document.getElementById('add-user-toggle');
+  if (!panel) return;
+  if (open === undefined) open = panel.style.display === 'none';
+  panel.style.display = open ? '' : 'none';
+  if (btn) btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open) { const f = panel.querySelector('input[name="username"]'); if (f) f.focus(); }
+}
+
+// Client-side filter over the user list: name, username, role / badges, email.
+function filterUsersTable() {
+  const q = (document.getElementById('users-filter').value || '').trim().toLowerCase();
+  let any = false;
+  document.querySelectorAll('#users-table tbody tr').forEach(tr => {
+    const eb = tr.querySelector('[data-edit-user]');
+    const hay = (tr.textContent + ' ' + (eb ? eb.dataset.email : '')).toLowerCase();
+    const hit = !q || hay.indexOf(q) !== -1;
+    tr.style.display = hit ? '' : 'none';
+    if (hit) any = true;
+  });
+  document.getElementById('users-filter-none').hidden = any;
+}
 
 function handleAddUserSubmit(form) {
   const roleSelect = document.getElementById('add-user-role');
@@ -4873,6 +4918,14 @@ function _clusterNodeRows(d) {
     const ver = [n.node_version ? 'node v' + n.node_version : '', n.ollama_version ? 'Ollama ' + n.ollama_version : '']
       .filter(Boolean).join(' · ') || '—';
     const models = (n.models || []).join(', ');
+    // What really runs on the node (3.96.0): the models loaded there now,
+    // from the freshest server check; the configured model is only the one
+    // this cluster asks for.
+    const run = n.running_models;
+    const runTxt = !n.running ? '' : (run == null ? 'loaded models unknown (older node)'
+                 : (run.length ? 'Running: ' + run.join(', ') : 'Nothing loaded'));
+    const inst = (n.installed || []).join(', ') + (n.installed_count > (n.installed || []).length ? ` +${n.installed_count - n.installed.length} more` : '');
+    const tip = [runTxt, models ? 'Configured model: ' + models : '', inst ? 'Installed: ' + inst : ''].filter(Boolean).join('\n');
     return `<tr>
       <td class="text-dim" title="Reached by:\n${_esc(reach)}">${up}/${all} servers reach it</td>
       <td title="${_esc(n.address ? 'Configured address: ' + n.address : '')}">${_esc(n.host || n.address || '(unknown host)')}</td>
@@ -4881,7 +4934,7 @@ function _clusterNodeRows(d) {
       <td class="text-dim" style="font-size:11px">—</td>
       <td class="text-dim" style="font-size:11px" title="When a server last checked the node">${_fmtRelTime(n.checked_at)}${n.ms != null ? ' · ' + _esc(n.ms) + ' ms' : ''}</td>
       <td class="text-dim" style="font-size:11px">${_esc(ver)}</td>
-      <td style="font-size:11px" title="${_esc(models ? 'Model: ' + models : '')}">${ai}</td>
+      <td style="font-size:11px" title="${_esc(tip)}">${ai}${runTxt ? '<div class="text-dim" style="margin-top:2px">' + _esc(runTxt) + '</div>' : ''}</td>
       <td>${roleBadge}</td>
     </tr>`;
   }).join('');
@@ -5808,37 +5861,39 @@ async function testSmtp() {
   msg.textContent = d.success ? '✓ ' + d.message : '✗ ' + d.message;
 }
 
-async function savePdfEmailSettings() {
-  const data = {
-    pdf_email_send_hour:       document.getElementById('pdf_email_send_hour').value,
-    advance_email_enabled:     document.getElementById('advance_email_enabled').value,
-    advance_email_days_before: document.getElementById('advance_email_days_before').value,
-    schedule_email_enabled_1:  document.getElementById('schedule_email_enabled_1').value,
-    schedule_email_days_1:     document.getElementById('schedule_email_days_1').value,
-    schedule_email_enabled_2:  document.getElementById('schedule_email_enabled_2').value,
-    schedule_email_days_2:     document.getElementById('schedule_email_days_2').value,
-    pdf_email_subject_template: document.getElementById('pdf_email_subject_template').value,
-    pdf_email_body_template:    document.getElementById('pdf_email_body_template').value,
-    no_labor_alert_enabled:     document.getElementById('no_labor_alert_enabled').value,
-    no_labor_alert_days_1:      document.getElementById('no_labor_alert_days_1').value,
-    no_labor_alert_days_2:      document.getElementById('no_labor_alert_days_2').value,
-  };
-  const resp = await fetch('/settings/pdf-emails', {
-    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
-  });
-  const d = await resp.json();
-  // Both the schedule and message-content sections share this save handler;
-  // light up whichever inline indicators are present.
-  const msgs = ['pdf-email-msg', 'pdf-email-content-msg']
-    .map(id => document.getElementById(id)).filter(Boolean);
-  msgs.forEach(m => {
+// Each card's Save posts ONLY its own keys (the route writes only keys sent).
+const _PDF_EMAIL_GROUPS = {
+  schedule: { msg: 'pdf-email-msg', keys: ['pdf_email_send_hour',
+    'advance_email_enabled', 'advance_email_days_before',
+    'schedule_email_enabled_1', 'schedule_email_days_1',
+    'schedule_email_enabled_2', 'schedule_email_days_2'] },
+  labor: { msg: 'pdf-email-labor-msg', keys: ['no_labor_alert_enabled',
+    'no_labor_alert_days_1', 'no_labor_alert_days_2'] },
+  content: { msg: 'pdf-email-content-msg', keys: ['pdf_email_subject_template',
+    'pdf_email_body_template'] },
+};
+async function savePdfEmailSettings(group) {
+  const g = _PDF_EMAIL_GROUPS[group] || _PDF_EMAIL_GROUPS.schedule;
+  const data = {};
+  g.keys.forEach(k => { data[k] = document.getElementById(k).value; });
+  const m = document.getElementById(g.msg);
+  let d;
+  try {
+    const resp = await fetch('/settings/pdf-emails', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
+    });
+    d = await resp.json();
+  } catch (e) {
+    d = { success: false, error: "Couldn't reach the server." };
+  }
+  if (m) {
     m.style.display = 'block';
     m.textContent = d.success ? '✓ Saved.' : '✗ ' + (d.error || 'Error');
-  });
+  }
   if (d.success) {
     showSaveToast('✓ Email settings saved');
-    setTimeout(() => { msgs.forEach(m => { m.style.display = 'none'; }); }, 3000);
-    loadPdfEmailPreview();
+    if (m) setTimeout(() => { m.style.display = 'none'; }, 3000);
+    if (group === 'schedule') loadPdfEmailPreview();
   }
 }
 
@@ -6366,6 +6421,18 @@ function aiNodeRender(d) {
   const box = document.getElementById('ai-node-checks');
   if (!box) return;
   const n = d.ai_node || {};
+  // Folded panel's one-word status; a problem opens it (never auto-closes).
+  const sum = document.getElementById('ai-node-sum'), det = document.getElementById('ai-node-details');
+  if (sum) {
+    let st, bad = false;
+    if (!n.base) { st = n.source === 'env-off' ? 'off on this server' : 'not set up'; bad = n.source !== 'env-off' && !n.test_mode_skips_shared; }
+    else if (!(d.local || {}).enabled) st = 'AI is off';
+    else if (!n.running) { st = 'not reachable'; bad = true; }
+    else if (!n.has_model || n.not_allowed) { st = 'model not ready'; bad = true; }
+    else st = 'ready';
+    sum.textContent = '— ' + st;
+    if (bad && det) det.open = true;
+  }
   const src = document.getElementById('ai-node-source');
   if (src) src.textContent = n.source === 'env' ? '— this server uses AI_NODE_* from its .env'
     : n.source === 'env-off' ? '— this server is kept off the node (AI_NODE_URL=off in its .env)'
@@ -6923,6 +6990,119 @@ function _aihResult(j) {
   if (j.status !== 'done' && j.message) t += ': ' + j.message;
   return t;
 }
+// ── My AI chat (3.96.0): this admin's own conversation; text via textContent only.
+const AIC = {count: -1, lastId: 0, poll: null, sending: false, live: false};
+function _aicTargetPref() { try { return localStorage.getItem('aiChat.target') || ''; } catch (e) { return ''; } }
+function _aicFillTargets(sides) {
+  const sel = document.getElementById('aic-target');
+  if (!sel || !sides) return;
+  const cur = sel.value || _aicTargetPref();
+  const opts = [['local', 'This server' + (sides.local.host ? ' (' + sides.local.host + ')' : ''), sides.local],
+                ['node', 'AI node' + (sides.node.host ? ' (' + sides.node.host + ')' : ''), sides.node]];
+  sel.textContent = '';
+  for (const [v, label, side] of opts) {
+    if (v === 'node' && !side.configured) continue;
+    const o = document.createElement('option');
+    o.value = v;
+    o.textContent = label + (side.model ? ' · ' + side.model : '') + (side.ok ? '' : ' — not ready');
+    o.disabled = !side.ok;
+    sel.appendChild(o);
+  }
+  const pick = Array.from(sel.options).find(o => o.value === cur && !o.disabled)
+            || Array.from(sel.options).find(o => !o.disabled) || sel.options[0];
+  if (pick) sel.value = pick.value;
+}
+function _aicDraw(msgs) {
+  const log = document.getElementById('aic-log');
+  if (!log) return;
+  const last = msgs.length ? msgs[msgs.length - 1].id : 0;
+  if (msgs.length === AIC.count && last === AIC.lastId) return;
+  const atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 40 || AIC.count < 0;
+  AIC.count = msgs.length; AIC.lastId = last;
+  log.textContent = '';
+  if (!msgs.length) {
+    const e = document.createElement('div'); e.className = 'aic-empty';
+    e.textContent = 'No messages yet.'; log.appendChild(e); return;
+  }
+  for (const m of msgs) {
+    const b = document.createElement('div');
+    b.className = 'aic-msg ' + (m.role === 'user' ? 'user' : 'assistant');
+    b.textContent = m.content;
+    if (m.role !== 'user') {
+      const meta = document.createElement('span'); meta.className = 'aic-meta';
+      meta.textContent = (m.target === 'node' ? 'AI node' : 'This server') + (m.model ? ' · ' + m.model : '');
+      b.appendChild(meta);
+    }
+    log.appendChild(b);
+  }
+  if (atBottom) log.scrollTop = log.scrollHeight;
+}
+function _aicStatus(job, lastMsg) {
+  const st = document.getElementById('aic-status');
+  AIC.live = !!(job && job.live);
+  document.getElementById('aic-send').disabled = AIC.live || AIC.sending;
+  if (!st) return;
+  if (AIC.live) { st.textContent = '… ' + (job.stage || 'Waiting for the AI'); st.style.color = ''; return; }
+  // A failed answer: shown only while it is the newest thing in the chat.
+  if (job && (job.status === 'error' || job.status === 'interrupted') && lastMsg && lastMsg.role === 'user') {
+    st.textContent = '⚠ ' + (job.message || 'The AI did not answer. Try again.'); st.style.color = 'var(--danger, #e5484d)'; return;
+  }
+  st.textContent = ''; st.style.color = '';
+}
+async function aiChatLoad() {
+  if (!document.getElementById('aic-log')) return;
+  try {
+    const r = await fetch('/settings/ai/chat');
+    if (!r.ok) { document.getElementById('aic-status').textContent = r.status === 404 ? 'Turn on AI above to chat.' : 'Could not load the chat.'; return; }
+    const d = await r.json();
+    if (d.off) {
+      document.getElementById('aic-status').textContent = 'Turn on AI above to chat.';
+      document.getElementById('aic-send').disabled = true;
+      return;
+    }
+    _aicFillTargets(d.sides);
+    _aicDraw(d.messages || []);
+    _aicStatus(d.job, (d.messages || []).slice(-1)[0]);
+  } catch (e) { return; }
+  clearTimeout(AIC.poll);
+  if (AIC.live) AIC.poll = setTimeout(() => {
+    const pane = document.getElementById('stab-ai');
+    if (pane && pane.offsetParent !== null && !document.hidden) aiChatLoad();
+    else AIC.poll = setTimeout(aiChatLoad, 5000);
+  }, 1500);
+}
+async function aiChatSend() {
+  const ta = document.getElementById('aic-text');
+  const text = (ta.value || '').trim();
+  const target = document.getElementById('aic-target').value;
+  if (!text || AIC.sending || AIC.live) return;
+  AIC.sending = true; document.getElementById('aic-send').disabled = true;
+  const st = document.getElementById('aic-status');
+  try {
+    const r = await fetch('/settings/ai/chat', {method: 'POST', headers: {'Content-Type': 'application/json'},
+                                                body: JSON.stringify({text, target})});
+    const d = await r.json().catch(() => ({}));
+    if (d.success) { ta.value = ''; try { localStorage.setItem('aiChat.target', target); } catch (e) {} }
+    else { st.textContent = '⚠ ' + (d.error || 'Not sent.'); st.style.color = 'var(--danger, #e5484d)'; }
+  } catch (e) { st.textContent = '⚠ Network error — not sent.'; }
+  AIC.sending = false;
+  aiChatLoad();
+}
+async function aiChatClear() {
+  if (!confirm('Clear your whole AI chat history? This cannot be undone.')) return;
+  try {
+    const r = await fetch('/settings/ai/chat/clear', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
+    if (!r.ok) throw new Error();
+  } catch (e) { document.getElementById('aic-status').textContent = '⚠ Could not clear.'; return; }
+  AIC.count = -1;
+  aiChatLoad();
+}
+document.addEventListener('keydown', e => {
+  if (e.target && e.target.id === 'aic-text' && e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault(); aiChatSend();
+  }
+});
+
 async function loadAiHistory() {
   const tb = document.querySelector('#ai-hist-table tbody');
   if (!tb) return;

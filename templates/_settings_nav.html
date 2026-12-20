@@ -20,7 +20,7 @@
 {%- set S = url_for('settings') -%}
 {{- caller([
   ('You', [
-    ('account', 'My Account', S ~ '#account', true, true, 'Your name, password, theme and notifications.', 'profile password theme notifications email'),
+    ('account', 'My Account', S ~ '#account', true, true, 'Your password and email notifications.', 'profile password notifications email theme'),
   ]),
   ('People', [
     ('users', 'Users', S ~ '#users', true, true, 'Accounts, roles and permissions.', 'accounts roles permissions lock password reset'),
@@ -34,7 +34,7 @@
     ('fields', 'Form Fields', S ~ '#fields', true, ca, 'Advance and schedule fields, day templates, PDF form templates.', 'advance schedule template pdf form'),
     ('arts-groups', 'Arts Groups', S ~ '#arts-groups', true, ca, 'The arts group / company list.', 'company companies'),
     ('positions', 'Job Positions', S ~ '#positions', true, crew, 'Labor positions, rates and labor day presets.', 'labor rates presets pay'),
-    ('estimate-templates', 'Estimate Templates', url_for('estimate_templates_page') if module_enabled('estimates') else '#', false, (ca or crew or admin or session.get('is_asset_manager')) and not session.get('is_document_viewer') and module_enabled('estimates'), 'Labor blocks and rental packages for show estimates.', 'estimate quote iatse crew package rental video wall projector'),
+    ('estimate-templates', 'Estimate Templates', url_for('estimate_templates_page') if module_enabled('estimates') else '#', false, admin and not session.get('is_document_viewer') and module_enabled('estimates'), 'Labor blocks for show estimates (admins only).', 'estimate quote iatse crew package rental video wall projector'),
     ('pdf', 'PDF Designer', url_for('pdf_designer_page'), false, ca, 'Layout of the advance, schedule and post-show PDFs.', 'paperwork layout sections'),
     ('branding', 'Branding & Paperwork', S ~ '#branding', true, admin, 'Logos, venue colors, WiFi defaults, PDF time format.', 'logo venue colors wifi time format'),
   ]),
@@ -44,6 +44,9 @@
   ]),
   ('Features', [
     ('modules', 'Modules', S ~ '#modules', true, admin, 'Turn optional features on or off.', 'piano spot sound prism sign-in security inbox guest survey'),
+    ('projects-access', 'Projects Access', '/settings/projects', false, admin, 'Who can use Projects; every project, for support.', 'projects access owner support'),
+    ('spot', 'Spot Sound Levels', url_for('spot_settings_page'), false, admin, 'Spot connection and venue sensors.', 'sound db decibel sensor spot'),
+    ('prism', 'Prism Sync', url_for('prism_page'), false, admin, 'Prism FM schedule sync and import.', 'prism import sync building schedule'),
     ('ai', 'AI', S ~ '#ai', true, admin, 'Local AI for AI Extract and the weekly summary.', 'ollama weekly summary extract model'),
     ('dashboards', 'Dashboards', S ~ '#dashboards', true, admin, 'Public dashboards and their links.', 'public link'),
     ('nav', 'Sidebar Editor', url_for('nav_editor_page'), false, admin, 'Order and grouping of the main sidebar.', 'navigation menu sidebar'),
@@ -175,6 +178,21 @@
   setTop(); window.addEventListener('resize', setTop);
   var cur = document.querySelector('#snav-list .snav-item.active');
   if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+  // Fade the list's bottom edge while more items sit below the fold.
+  var list = document.getElementById('snav-list');
+  function setFade() {
+    if (!list) return;
+    list.classList.toggle('can-scroll',
+      list.scrollHeight > list.clientHeight + 1 &&
+      list.scrollTop + list.clientHeight < list.scrollHeight - 2);
+  }
+  if (list) {
+    list.addEventListener('scroll', setFade, { passive: true });
+    window.addEventListener('resize', setFade);
+    if (find) find.addEventListener('input', setFade);
+    if (showBtn) showBtn.addEventListener('click', setFade);
+    setFade();
+  }
 })();
 </script>
 {%- endmacro %}

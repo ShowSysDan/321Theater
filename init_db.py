@@ -2003,6 +2003,19 @@ CREATE TABLE IF NOT EXISTS ai_weekly_email_log (
     sent_at      TIMESTAMP
 );
 
+-- Settings → AI → Chat (3.96.0): each admin's OWN conversation with the
+-- local Ollama or the AI node. Private: never in audit, syslog or snapshots.
+CREATE TABLE IF NOT EXISTS ai_chat_messages (
+    id         SERIAL PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role       TEXT NOT NULL,
+    content    TEXT NOT NULL DEFAULT '',
+    target     TEXT,
+    model      TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_user ON ai_chat_messages(user_id, id);
+
 -- ── Cluster Heartbeat (multi-server leader election) ──────────────────────────
 
 CREATE TABLE IF NOT EXISTS cluster_instances (
@@ -2845,11 +2858,13 @@ CREATE TABLE IF NOT EXISTS show_estimates (
     days              INTEGER DEFAULT 1,
     contingency_pct   DOUBLE PRECISION DEFAULT 0,
     notes             TEXT DEFAULT '',
+    basis_description TEXT DEFAULT '',
     rev               INTEGER DEFAULT 0,
     locked_at         TIMESTAMP,
     locked_by         INTEGER REFERENCES users(id) ON DELETE SET NULL,
     locked_total      DOUBLE PRECISION,
     rentals_copied_at TIMESTAMP,
+    gear_copied_at TIMESTAMP,
     created_by        INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at        TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_by        INTEGER REFERENCES users(id) ON DELETE SET NULL,
@@ -2882,6 +2897,28 @@ CREATE TABLE IF NOT EXISTS show_estimate_lines (
     sort_order    INTEGER DEFAULT 0,
     created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+-- What an estimate was built from (3.95.0): the show's tech rider (and its
+-- revisions). Removing one ARCHIVES it (deleted_at / deleted_by, DB bytes
+-- gzipped in place, S3 object kept), never destroys it: these say what the
+-- estimate was built against. Keyed by show (the estimate is one per show).
+-- Bytes are file_store kind estimate_files.
+CREATE TABLE IF NOT EXISTS estimate_documents (
+    id             SERIAL PRIMARY KEY,
+    show_id        INTEGER NOT NULL REFERENCES shows(id) ON DELETE CASCADE,
+    file_name      TEXT DEFAULT '',
+    mime_type      TEXT DEFAULT '',
+    file_size      INTEGER DEFAULT 0,
+    file_data      BYTEA,
+    s3_key         TEXT DEFAULT NULL,
+    content_sha256 TEXT DEFAULT NULL,
+    is_compressed  INTEGER NOT NULL DEFAULT 0,
+    uploaded_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    uploaded_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    deleted_at     TIMESTAMP DEFAULT NULL,
+    deleted_by     INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_estimate_documents_show ON estimate_documents(show_id);
+
 CREATE INDEX IF NOT EXISTS idx_show_estimate_lines_show ON show_estimate_lines(show_id);
 CREATE INDEX IF NOT EXISTS idx_show_estimate_lines_estimate ON show_estimate_lines(estimate_id);
 
@@ -3050,6 +3087,10 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         # External-rental catalog in the Asset Manager (3.93.0): a category
         # flag + the priced vendor-item fields on its types.
         f'ALTER TABLE "{app_schema}".asset_categories ADD COLUMN IF NOT EXISTS is_external_rental INTEGER DEFAULT 0',
+        # What an estimate was built from (3.95.0): the Programming
+        # department's show description when there is no tech rider.
+        f"ALTER TABLE \"{app_schema}\".show_estimates ADD COLUMN IF NOT EXISTS basis_description TEXT DEFAULT ''",
+        f"ALTER TABLE \"{app_schema}\".show_estimates ADD COLUMN IF NOT EXISTS gear_copied_at TIMESTAMP",
         f'ALTER TABLE "{app_schema}".asset_types ADD COLUMN IF NOT EXISTS ext_rate DOUBLE PRECISION DEFAULT 0',
         f"ALTER TABLE \"{app_schema}\".asset_types ADD COLUMN IF NOT EXISTS ext_rate_basis TEXT DEFAULT 'flat'",
         f"ALTER TABLE \"{app_schema}\".asset_types ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''",

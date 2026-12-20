@@ -1069,7 +1069,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.94.0'
+APP_VERSION = '3.97.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -1352,51 +1352,35 @@ APP_MODULES = [
     {
         'key': 'security_signin',
         'name': 'Security Sign-In Sheets',
-        'description': 'Per-show personnel list that prints as the sign-in '
-                       'sheet at the security desk (show page → Export & Files).',
+        'description': 'Per-show personnel list that prints as the security desk sign-in sheet.',
         'default': '1',
         'settings_endpoint': None,      # lives on each show page
     },
     {
         'key': 'piano_tuning',
         'name': 'Piano Tuning',
-        'description': 'PMs request piano tunings from the show page (Advance '
-                       'tab); the piano tuning manager works the running list, '
-                       'schedules them onto the production schedule and records '
-                       'the cost on the show (billed on its invoices only when '
-                       'the manager chooses to).',
+        'description': 'PMs request tunings on the Advance tab; the piano manager schedules them and records the cost.',
         'default': '1',
         'settings_endpoint': 'piano_tuning_page',
     },
     {
         'key': 'messages',
         'name': 'Messages',
-        'description': 'Private conversations between users from the floating '
-                       'inbox button: tag a show, optionally post the '
-                       'conversation to that show\'s comments, notes to self '
-                       'and reminders. Off = the inbox shows notifications only; '
-                       'conversations are kept.',
+        'description': 'Private conversations and reminders from the inbox button. Off = notifications only; conversations are kept.',
         'default': '1',
         'settings_endpoint': None,
     },
     {
         'key': 'spot',
         'name': 'Spot Sound Levels',
-        'description': 'After each performance, pulls the dB levels from Spot '
-                       'for the venue\'s linked sensors into the Post Show tab '
-                       'and files Spot\'s PDF report under the show\'s Files. '
-                       'Set up on its settings page.',
+        'description': "Pulls each performance's dB levels and PDF from Spot into the Post Show tab.",
         'default': '0',
         'settings_endpoint': 'spot_settings_page',
     },
     {
         'key': 'guest_comments',
         'name': 'Guest Survey Comments',
-        'description': 'The weekly guest-survey export: files each technical '
-                       'comment under the show it was about (Post Show tab), '
-                       'reports on them (Reports \u2192 Guest Comments) and '
-                       'feeds them to the AI weekly summary. Upload the CSV on '
-                       'its settings page.',
+        'description': 'Files technical comments from the weekly guest survey under their shows, in Reports and the weekly summary.',
         'default': '0',
         'settings_endpoint': 'guest_comments_settings_page',
     },
@@ -1408,10 +1392,7 @@ APP_MODULES = [
         # readers still supports hiding an entry; nothing uses it now.)
         'key': 'projects',
         'name': 'Projects',
-        'description': 'Private project workspaces — tasks, a timeline, '
-                       'budgets, files, notes and linked shows. Only the people '
-                       'given access on its settings page can see or use it; '
-                       'a project is seen only by the people on it.',
+        'description': 'Private project workspaces: tasks, timeline, budget, files, notes. Only people given access can use it.',
         'default': '0',
         'settings_endpoint': 'pm_settings',
     },
@@ -1421,10 +1402,7 @@ APP_MODULES = [
         # Off = its routes 404 and every surface hides; knobs are kept.
         'key': 'readiness',
         'name': 'Show Readiness (beta)',
-        'description': 'The "how ready is this show" score: Settings \u2192 '
-                       'Readiness and the readiness figures on the Shows by '
-                       'Venue dashboard widget (admins only). Off hides both; '
-                       'the scoring settings are kept.',
+        'description': 'A how-ready score per upcoming show (admins only).',
         'default': '1',
         'settings_endpoint': None,      # its page IS the feature (Settings menu)
     },
@@ -1433,15 +1411,7 @@ APP_MODULES = [
         # with no dates / venue yet, locked when the show goes live.
         'key': 'estimates',
         'name': 'Show Estimates & Budgets',
-        'description': 'Rough cost estimates built from labor blocks (e.g. '
-                       'IATSE 7 LX / Carp / 2 Fly \u00d7 hours \u00d7 days), '
-                       'external rentals from the Asset Manager catalog and in-house catalog gear — on any show, even one '
-                       'with no dates or venue yet — and a production budget per '
-                       'show (a total, or labor / gear / rentals / other) with '
-                       'progress toward it (the Estimate & Budget tab and the '
-                       'Estimates & Budgets page). Going live locks the numbers as '
-                       'quoted, seeds the budget from them and compares them with '
-                       'the show as it is advanced.',
+        'description': 'Rough cost estimates and a production budget per show; going live locks the quote. Admins only for now.',
         'default': '1',
         'settings_endpoint': 'estimate_templates_page',
     },
@@ -1453,8 +1423,7 @@ APP_INTEGRATIONS = [
     {
         'key': 'prism',
         'name': 'Prism Sync',
-        'description': 'Pulls the building schedule from Prism FM into a staging '
-                       'area for import. Enabled / disabled on its own page.',
+        'description': 'Stages the Prism FM building schedule for import.',
         'settings_endpoint': 'prism_page',
     },
 ]
@@ -2990,6 +2959,16 @@ def _viewer_gate():
 # widen who sees an item, and nav visibility never substitutes for the
 # permission decorator on the route itself.
 
+
+def _estimates_access():
+    """Show Estimates & Budgets are ADMIN ONLY for now (3.94.2, the owner's
+    call): module on AND role admin AND not a document viewer. Read-only
+    admins may look (every write route still refuses them). The module's
+    routes apply the same rule (estimates_module._is_admin) — keep the two
+    equal. Going live still locks / seeds an estimate whoever confirms."""
+    return (module_enabled('estimates') and session.get('user_role') == 'admin'
+            and not session.get('is_document_viewer'))
+
 def _nav_audience_ok(audience):
     """Session-aware visibility predicate for nav_layout audiences. Mirrors
     the role checks the hardcoded sidebar used before it was data-driven."""
@@ -3008,7 +2987,7 @@ def _nav_audience_ok(audience):
     if audience == 'piano_manager':
         return _is_piano_manager() and module_enabled('piano_tuning')
     if audience == 'estimates':
-        return not session.get('is_document_viewer') and module_enabled('estimates')
+        return _estimates_access()
     if audience == 'labor_scheduler':
         # Share the route guard's predicate (scheduler_required) so the nav
         # link and page access can never disagree — is_labor_scheduler alone
@@ -4954,6 +4933,8 @@ _TENTATIVE_LAST_ACTIVITY_SQL = '''GREATEST(s.created_at, s.updated_at, s.last_sa
         (SELECT MAX(x.updated_at) FROM advance_data x WHERE x.show_id = s.id),
         (SELECT MAX(x.updated_at) FROM show_estimates x WHERE x.show_id = s.id),
         (SELECT MAX(x.created_at) FROM show_estimate_lines x WHERE x.show_id = s.id),
+        (SELECT MAX(GREATEST(x.uploaded_at, x.deleted_at)) FROM estimate_documents x
+          WHERE x.show_id = s.id),
         (SELECT MAX(GREATEST(x.created_at, x.scheduled_at)) FROM labor_requests x
           WHERE x.show_id = s.id),
         (SELECT MAX(x.created_at) FROM show_assets x WHERE x.show_id = s.id),
@@ -9393,7 +9374,7 @@ def new_show():
         # before the show has a date, time or room); others keep the old
         # default until the advance names one.
         venue     = request.form.get('venue', '' if tentative else "Judson's Live")
-        with_estimate = request.form.get('estimate') == '1' and module_enabled('estimates')
+        with_estimate = request.form.get('estimate') == '1' and _estimates_access()
 
         db = get_db()
         cur = db.execute("""
@@ -9433,7 +9414,7 @@ def new_show():
 
     return render_template('new_show.html', user=get_current_user(),
                            tentative_default=request.args.get('tentative') == '1',
-                           estimates_enabled=module_enabled('estimates'),
+                           estimates_enabled=_estimates_access(),
                            estimate_default=request.args.get('estimate') == '1')
 
 
@@ -9467,7 +9448,7 @@ def show_page(show_id):
     security_signin_enabled = module_enabled('security_signin')
     if tab == 'security' and not security_signin_enabled:
         tab = 'advance'   # module switched off — its tab/pane doesn't render
-    estimates_enabled = module_enabled('estimates')
+    estimates_enabled = _estimates_access()
     if tab == 'estimate' and not estimates_enabled:
         tab = 'advance'
     db = get_db()
@@ -14671,6 +14652,9 @@ def toggle_show_mode(show_id):
 #     show_estimates / show_estimate_lines (3.92.0: an estimate is the quote
 #     of record for the show it was made for), show_budgets (a production
 #     budget belongs to the show it was set for).
+#     estimate_documents (3.95.0: the rider the ORIGINAL estimate was built
+#     against; estimates are never cloned, so neither is what they were
+#     built from).
 #     show_external_labor (3.92.0: a vendor's labor bill + its paperwork for
 #     the dates that were really worked, never a copy of them).
 #
@@ -15670,7 +15654,8 @@ def merge_shows(keeper_id):
                              (SELECT field_key FROM pdf_submissions WHERE show_id = %s)""",
                    (keeper_id, source_id, keeper_id))
         # The cost estimate (3.92.0): the keeper's own wins; the duplicate's
-        # moves over only when the keeper has none.
+        # moves over only when the keeper has none. Its rider files (3.95.0)
+        # always move — archived when the keeper keeps its own estimate.
         estimates_module.on_show_merge(db, keeper_id, source_id)
         # 4. Advance fill-blanks — scalar columns on the shows row.
         sets, params = [], []
@@ -16818,6 +16803,7 @@ _UNDO_REF_NAMES = {
     'show_performances': ('performance', 'performances'),
     'show_external_rentals': ('external rental', 'external rentals'),
     'show_external_labor': ('external labor line', 'external labor lines'),
+    'estimate_documents': ('estimate rider', 'estimate riders'),
     'schedule_rows': ('schedule row', 'schedule rows'),
     'piano_tunings': ('piano tuning', 'piano tunings'),
     'contacts': ('contact', 'contacts'),
@@ -25994,6 +25980,7 @@ def labor_overview():
                            active_day=active_day,
                            overnight_running=bool(active_day and active_day < today),
                            today_iso=today_iso,
+                           can_schedule=_can_schedule_labor(),
                            is_viewer=bool(session.get('is_document_viewer')))
 
 
@@ -28619,10 +28606,12 @@ def _external_rental_catalog(db):
 @app.route('/api/external-rental-catalog', methods=['GET'])
 @login_required
 def external_rental_catalog_api():
-    """The external-rental catalog for the Assets tab / Approvals pre-fill
-    and the Estimate tab (picker-level fields only)."""
-    if session.get('is_document_viewer'):
-        abort(403)
+    """The external-rental catalog (picker-level fields only). ESTIMATES
+    ONLY since 3.95.0 (the owner's call): the Assets tab / Approvals no longer
+    offer it — an external rental there is always the real vendor PDF — so
+    it follows the estimates rule (admins, module on)."""
+    if not _estimates_access():
+        abort(404)
     db = get_db()
     try:
         return jsonify(_external_rental_catalog(db))
@@ -30338,7 +30327,13 @@ def _find_overbooked_types(db):
 
     Returns a list of dicts: {type_id, type_name, category_name, usable,
     peak_qty, peak_over, peak_dates: [start, end], shows: [...]}.
+
+    Only TODAY ONWARD counts (3.95.0, the owner's call: an overbooking in
+    the past doesn't matter any more, so it clears itself): a booking that
+    ended before today is left out and one that started earlier counts
+    from today. The data is never changed.
     """
+    today = date.today()
     type_rows = db.execute("""
         SELECT at.id, at.name, at.reserve_count, at.is_system, at.is_package,
                at.is_consumable, at.track_quantity,
@@ -30374,10 +30369,14 @@ def _find_overbooked_types(db):
         # Direct lines for this type PLUS indirect demand from any System that
         # includes it as a component (see _component_demand). Keep only bookings
         # with a real date range.
-        bookings = [
-            b for b in demand.get(t['id'], [])
-            if b['rental_start'] and b['rental_end']
-        ]
+        bookings = []
+        for b in demand.get(t['id'], []):
+            bs, be = _as_date(b['rental_start']), _as_date(b['rental_end'])
+            if not bs or not be or be < today:
+                continue
+            b = dict(b)
+            b['rental_start'], b['rental_end'] = max(bs, today), be
+            bookings.append(b)
         if not bookings:
             continue
 
@@ -31114,8 +31113,12 @@ def show_assets_list(show_id):
         av = avail_cache.get((r['asset_type_id'], r['rental_start'], r['rental_end'])) or {}
         d['_avail_available'] = av.get('available')
         d['_avail_unlimited'] = bool(av.get('unlimited'))
+        # A line whose rental ended before today is history: its old
+        # overbooking no longer matters (3.95.0) and is not flagged.
+        _re = _as_date(r['rental_end'])
         d['_avail_overbooked'] = (
-            not av.get('unlimited')
+            not (_re and _re < date.today())
+            and not av.get('unlimited')
             and av.get('available') is not None
             and av.get('available') < 0
         )
@@ -42420,7 +42423,7 @@ def _estimate_rental_totals(db, show_ids):
 
 
 def _estimate_current_figures(db, show_id):
-    """The show as it stands, for the Estimate & Budget tab's "estimate vs
+    """The show as it stands, for the Budget & Estimate tab's "estimate vs
     now" and budget progress: labor from the SETTLEMENT engine once the
     show's labor is settled (what the Final Invoice bills), else the labor
     estimate engine (what the Labor tab and labor estimate PDF show to anyone
@@ -42472,6 +42475,9 @@ estimates_module.register(
     safe_content_disposition=_safe_content_disposition,
     external_catalog=lambda db: _external_rental_catalog(db),
     is_external_type=lambda db, tid: _is_external_type(db, tid),
+    upload_max=_get_upload_max,
+    file_store=file_store,
+    s3_storage=s3_storage,
 )
 
 

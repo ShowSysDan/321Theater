@@ -182,7 +182,9 @@
     <a href="{{ url_for('labor_scheduler_no_labor') }}" class="btn btn-ghost"
        title="Active shows that have no labor requested yet">Shows without labor</a>
     {% if not sched_view_only %}
-    <button class="btn btn-primary" onclick="window.__scheduler.saveAll()">Save All</button>
+    <button type="button" id="sched-retry-btn" class="btn btn-ghost" style="display:none"
+            title="Every change saves as you go. This re-sends any line whose save failed."
+            onclick="window.__scheduler.saveAll()">Retry unsaved</button>
     {% endif %}
   </div>
 </div>
@@ -199,7 +201,6 @@
           <label for="sched-to" style="font-size:10px;letter-spacing:.06em;font-weight:700;text-transform:uppercase;color:var(--text-dim)">To</label>
           <input type="date" id="sched-to" class="field-input" style="width:148px">
         </div>
-        <button type="button" class="btn btn-primary" style="align-self:flex-end" onclick="loadScheduler()">Load</button>
       </div>
       <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
         <button type="button" class="btn btn-ghost btn-sm" onclick="window.__scheduler.shiftWeek(-1)" title="Jump back one work week (Mon–Sun)">← Prev Week</button>
@@ -299,10 +300,36 @@
   }
 
   function setDefaultRange() {
+    // ?from=&to= in the URL (kept there by loadScheduler) wins over the default.
+    const qs = new URLSearchParams(location.search);
+    const qf = qs.get('from'), qt = qs.get('to');
+    if (_isoOk(qf) && _isoOk(qt) && qf <= qt) {
+      document.getElementById('sched-from').value = qf;
+      document.getElementById('sched-to').value = qt;
+      return;
+    }
     const today = new Date();
     const twoWeeks = new Date(today.getTime() + 14 * 24 * 60 * 60 * 1000);
     document.getElementById('sched-from').value = fmtDate(today);
     document.getElementById('sched-to').value = fmtDate(twoWeeks);
+  }
+
+  function _isoOk(v) {
+    if (!v || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+    const [y, m, d] = v.split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    return y >= 1900 && dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d;
+  }
+  // Load as soon as both dates are valid (From <= To); debounced so typing
+  // a date doesn't fire a load per keystroke.
+  let _rangeTimer = null;
+  function onRangeChange() {
+    clearTimeout(_rangeTimer);
+    _rangeTimer = setTimeout(() => {
+      const f = document.getElementById('sched-from').value;
+      const t = document.getElementById('sched-to').value;
+      if (_isoOk(f) && _isoOk(t) && f <= t) loadScheduler();
+    }, 300);
   }
 
   /* ── Week navigation (work week = Mon–Sun) ──────────────────────────
@@ -629,7 +656,7 @@
       </span>
       <input type="text" class="field-input field-input-sm sched-day-notes"
              value="${escapeHtml(dayInfo.day_notes || '')}" ${_ro} ${RO && !dayInfo.day_notes ? 'style="display:none"' : ''}
-             placeholder="${RO ? '' : 'Day notes — shown on the Labor Overview &amp; here'}"
+             placeholder="${RO ? '' : 'Day notes'}"
              title="Notes for this show on this day only"
              onchange="window.__scheduler.onDayNotesChange(this)">
       ${RO ? '' : `<button class="btn btn-ghost btn-sm" style="white-space:nowrap" onclick="window.__scheduler.addRow(this, ${show.show_id})">+ Add Line</button>`}
@@ -645,7 +672,7 @@
       <thead>
         <tr>
           <th style="width:52px;text-align:center" title="Scheduled — counts toward staffing">SCHED ✓</th>
-          <th style="width:58px;text-align:center;line-height:1.05" title="Training shift — an extra person learning the position; doesn't replace the staffed tech">IN<br>TRAINING</th>
+          <th style="width:58px;text-align:center;line-height:1.05" title="Training shift: not billed, no overtime hours">TRAINING</th>
           <th style="min-width:160px">POSITION</th>
           <th style="width:72px">IN</th>
           <th style="width:78px;white-space:nowrap" title="Lunch 1 — start (S) over end (E)">LUNCH 1</th>
@@ -691,7 +718,7 @@
       notesBox.innerHTML = `
         <label class="sched-notes-label">Show Labor Notes</label>
         <textarea class="field-input sched-show-notes" data-show-id="${show.show_id}" ${_ro}
-                  placeholder="${RO ? 'No show labor notes.' : 'Notes from the show — split shifts, task lists, scheduling nuance.'}"
+                  placeholder="${RO ? 'No show labor notes.' : 'Show notes for the scheduler'}"
                   onblur="window.__scheduler.saveShowNotes(this)" rows="2">${escapeHtml(show.show_labor_notes || '')}</textarea>
       `;
       section.appendChild(notesBox);
@@ -767,7 +794,7 @@
         <thead>
           <tr>
             <th style="width:52px;text-align:center" title="Scheduled — counts toward staffing">SCHED ✓</th>
-            <th style="width:58px;text-align:center;line-height:1.05" title="Training shift — an extra person learning the position; doesn't replace the staffed tech">IN<br>TRAINING</th>
+            <th style="width:58px;text-align:center;line-height:1.05" title="Training shift: not billed, no overtime hours">TRAINING</th>
             <th style="width:110px">DATE</th>
             <th style="min-width:160px">POSITION</th>
             <th style="width:72px">IN</th>
@@ -819,6 +846,12 @@
       return;
     }
     status.textContent = 'Loading…';
+    try {
+      const u = new URL(location.href);
+      u.searchParams.set('from', from);
+      u.searchParams.set('to', to);
+      history.replaceState(history.state, '', u.pathname + u.search + u.hash);
+    } catch (e) { /* URL state is a convenience */ }
     try {
       await Promise.all([loadCrew(), loadPositions(), LaborDays.pmNames()]);
       let url = `/api/labor-scheduler?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`;
@@ -875,14 +908,21 @@
       rid  = rowOrId;
       base = '/api/labor-scheduler';
     }
-    const r = await fetch(`${base}/${rid}`, {
-      method: 'PUT',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(payload),
-    });
+    let r;
+    try {
+      r = await fetch(`${base}/${rid}`, {
+        method: 'PUT',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify(payload),
+      });
+    } catch (e) {
+      _showRetry(true);   // a network failure is a failed save too
+      throw e;
+    }
     if (!r.ok) {
       const d = await r.json().catch(() => ({}));
       showSaveToast('✗ ' + ((d && typeof d.error === 'string' && d.error) || 'Save failed'), 'error');
+      _showRetry(true);
       return null;
     }
     showSaveToast('✓ Saved');
@@ -1114,6 +1154,12 @@
     } catch(e) { showSaveToast('✗ Network error', 'error'); }
   }
 
+  // "Retry unsaved" appears only after a line's save failed.
+  function _showRetry(on) {
+    const b = document.getElementById('sched-retry-btn');
+    if (b) b.style.display = on ? '' : 'none';
+  }
+
   async function saveAll() {
     const rows = document.querySelectorAll('#scheduler-results tr[data-rid]');
     if (!rows.length) { showSaveToast('Nothing to save'); return; }
@@ -1131,6 +1177,7 @@
       });
       if (r.ok) { ok++; tr._schedBase = vals; } else fail++;
     }
+    _showRetry(!!fail);
     if (fail) showSaveToast(`✗ ${fail} failed, ${ok} saved`, 'error');
     else if (!ok) showSaveToast('✓ Everything is already saved');
     else showSaveToast(`✓ ${ok} row${ok === 1 ? '' : 's'} saved`);
@@ -1288,6 +1335,8 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     setDefaultRange();
+    document.getElementById('sched-from').addEventListener('change', onRangeChange);
+    document.getElementById('sched-to').addEventListener('change', onRangeChange);
     loadScheduler();
   });
 })();

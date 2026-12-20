@@ -15,9 +15,12 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Estimates &amp; Budgets{% if readonly_view %}<span class="rv-badge">VIEW ONLY</span>{% endif %}</h1>
-    <p class="page-sub">Rough show cost estimates — built from labor blocks, external rentals and catalog gear, before a show has dates or a venue. Going live locks the numbers as quoted. A show's production budget — typed in, or taken from its estimate — shows how the show is tracking against it.</p>
+    <p class="page-sub">Rough cost before a show has dates; locked when it goes live. Budgets track the show against a target.</p>
   </div>
   <div class="header-actions">
+    {% if session.get('user_role') == 'admin' and not session.get('is_document_viewer') %}
+    <a href="{{ url_for('estimate_templates_page') }}" class="btn btn-ghost btn-sm" title="Settings → Estimate Templates: the labor blocks estimates are built from">Templates</a>
+    {% endif %}
     {% if can_create %}
     <a href="{{ url_for('new_show', tentative=1, estimate=1) }}" class="btn btn-primary btn-sm">+ New estimate</a>
     {% endif %}
@@ -41,6 +44,7 @@
         <tr>
           <th>Show</th>
           <th>Status</th>
+          <th title="What the estimate was built from: the tech rider, or the Programming department's show description">Built from</th>
           <th class="num">Labor</th>
           <th class="num">Gear</th>
           <th class="num">Rentals</th>
@@ -50,7 +54,7 @@
           <th>Updated</th>
         </tr>
       </thead>
-      <tbody id="est-list-body"><tr><td colspan="9" class="text-dim">Loading…</td></tr></tbody>
+      <tbody id="est-list-body"><tr><td colspan="10" class="text-dim">Loading…</td></tr></tbody>
     </table>
   </div>
 </div>
@@ -60,7 +64,7 @@
 (function () {
   const body = document.getElementById('est-list-body');
   let rows = [], status = 'all';
-  const COLS = 9;
+  const COLS = 10;
   let limits = {progress: 200, labor: 50};
   const money = v => '$' + Number(v || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
   function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
@@ -96,6 +100,13 @@
         st.appendChild(el('span', 'text-dim est-sub', 'Budget only'));
       }
       tr.appendChild(st);
+      // What the estimate was built from (3.95.0).
+      const bf = el('td');
+      if (!r.has_estimate) bf.appendChild(el('span', 'text-dim', '—'));
+      else if (r.basis === 'rider') bf.appendChild(el('span', 'est-basis-tag', 'Rider'));
+      else if (r.basis === 'description') bf.appendChild(el('span', 'est-basis-tag', 'Description'));
+      else { const n = el('span', 'text-dim', '—'); n.title = 'Not recorded: no rider attached and no Programming description'; bf.appendChild(n); }
+      tr.appendChild(bf);
       if (r.has_estimate) {
         tr.appendChild(el('td', 'num', money(r.labor)));
         tr.appendChild(el('td', 'num', money(r.gear + r.other)));
@@ -151,7 +162,10 @@
     .then(r => r.ok ? r.json() : Promise.reject())
     .then(d => {
       rows = d.estimates || []; limits = d.limits || limits;
-      document.getElementById('est-list-caption').textContent =
+      const cap = document.getElementById('est-list-caption');
+      cap.textContent = 'Progress = labor + in-house gear + external rentals so far vs the budget. ' +
+        `Large lists show labor for the newest ${limits.labor} only.`;
+      cap.title =
         'Progress = actual to date against the overall budget: labor (settled actuals once the labor is settled, ' +
         'else the scheduled crew estimate) + billed in-house gear + external rentals (piano lines apart); Other has no actual. ' +
         `Worked out for the ${limits.progress} most recently updated budgets, labor for the newest ${limits.labor} of them — ` +

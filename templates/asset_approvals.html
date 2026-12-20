@@ -116,6 +116,16 @@
   border-top: 1px solid var(--border);
 }
 .appr-show.collapsed .appr-show-body { display: none; }
+/* Overbooked flags (display only; data from /api/asset-types/overbooked). */
+.appr-ob-chip {
+  display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 8px;
+  font-size: 10px; font-weight: 700; white-space: nowrap;
+  color: #FC8181; background: rgba(197,48,48,0.12); border: 1px solid rgba(197,48,48,0.4);
+}
+.appr-ob-dot {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  background: #e53e3e; flex-shrink: 0;
+}
 .appr-show-actions {
   display: flex;
   gap: 6px;
@@ -213,6 +223,10 @@
   <label class="approvals-hide-empty" title="Hide shows that have no assets or external rentals requested yet">
     <input type="checkbox" id="hide-empty" onchange="toggleHideEmpty()"> Hide shows with no requests
   </label>
+  <div class="approvals-pager">
+    <button type="button" class="btn btn-ghost btn-sm" onclick="expandAllShows(true)">Expand all</button>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="expandAllShows(false)">Collapse all</button>
+  </div>
   <div class="approvals-legend">
     <span><span class="dot ok"></span>Approved</span>
     <span><span class="dot pending"></span>Pending</span>
@@ -293,9 +307,9 @@
       {% for a in s.assets %}
         {% set orig_price = a.original_locked_price %}
         {% set is_override = (orig_price is not none) and ((a.locked_price|float) != (orig_price|float)) %}
-        <tr data-sa-id="{{ a.id }}" data-qty="{{ a.quantity or 1 }}">
+        <tr data-sa-id="{{ a.id }}" data-qty="{{ a.quantity or 1 }}" data-type-id="{{ a.asset_type_id }}">
           <td class="text-dim">{{ a.category_name }}</td>
-          <td>{{ a.type_name }}{% if a.asset_item_id %} <span class="unit-pin-badge" title="Pinned to this specific unit">UNIT {{ a.unit_barcode or ('#' ~ a.asset_item_id) }}</span>{% endif %}{% if a.manufacturer or a.model %}<br><span class="text-dim" style="font-size:10px">{{ a.manufacturer }} {{ a.model }}</span>{% endif %}</td>
+          <td class="appr-item-cell">{{ a.type_name }}{% if a.asset_item_id %} <span class="unit-pin-badge" title="Pinned to this specific unit">UNIT {{ a.unit_barcode or ('#' ~ a.asset_item_id) }}</span>{% endif %}{% if a.manufacturer or a.model %}<br><span class="text-dim" style="font-size:10px">{{ a.manufacturer }} {{ a.model }}</span>{% endif %}</td>
           <td style="text-align:right">{{ a.quantity or 1 }}</td>
           <td class="text-dim" style="white-space:nowrap">
             <input type="date" class="field-input appr-date-input" data-field="rental_start"
@@ -470,7 +484,6 @@
       <div class="modal-body">
         <input type="hidden" id="ext-show-id" value="">
         {# Optional pre-fill from the external-rental catalog (3.93.0). #}
-        <div id="ext-catalog" class="erc-host" hidden></div>
         <div class="field-group">
           <label class="field-label">DESCRIPTION</label>
           <input type="text" id="ext-desc" class="field-input" required placeholder="e.g. 4-way dimmer rental from Vendor Co.">
@@ -589,12 +602,78 @@ document.addEventListener('DOMContentLoaded', () => {
   if (cb) cb.checked = hideEmpty;
   _applyHideEmpty(hideEmpty);
 
-  const set = _getExpandedSet();
-  if (!set.size) return;
-  document.querySelectorAll('.appr-show').forEach(card => {
-    if (set.has(card.dataset.showId)) card.classList.remove('collapsed');
-  });
+  // No saved state this session: open the pending shows when there are few.
+  let saved = null;
+  try { saved = sessionStorage.getItem(_APPR_EXPANDED_KEY); } catch (_) {}
+  if (saved === null) {
+    const pending = document.querySelectorAll('.appr-show.is-pending');
+    if (pending.length && pending.length <= 5) pending.forEach(card => card.classList.remove('collapsed'));
+  } else {
+    const set = _getExpandedSet();
+    document.querySelectorAll('.appr-show').forEach(card => {
+      if (set.has(card.dataset.showId)) card.classList.remove('collapsed');
+    });
+  }
+  _flagOverbooked();
 });
+function expandAllShows(open) {
+  const cards = [...document.querySelectorAll('.appr-show')]
+    .filter(card => card.offsetParent !== null);   // skip ones the filter hid
+  cards.forEach(card => card.classList.toggle('collapsed', !open));
+  const set = _getExpandedSet();
+  cards.forEach(card => open ? set.add(card.dataset.showId) : set.delete(card.dataset.showId));
+  try { sessionStorage.setItem(_APPR_EXPANDED_KEY, JSON.stringify([...set])); } catch (_) {}
+}
+// Overbooked lines (today onward): a chip on each line booked at a type's
+// peak, and a dot on its show's header. Display only — approving and the
+// override rules are unchanged.
+function _apprShortDate(iso) {
+  const m = /^\d{4}-(\d{2})-(\d{2})$/.exec(iso || '');
+  return m ? `${Number(m[1])}/${Number(m[2])}` : String(iso || '');
+}
+async function _flagOverbooked() {
+  let list;
+  try {
+    const r = await fetch('/api/asset-types/overbooked', {headers: {'X-Requested-With': 'XMLHttpRequest'}});
+    if (!r.ok) return;
+    list = (await r.json()).overbooked || [];
+  } catch (_) { return; }
+  // show_assets line id → [{type, shows on it at the peak}]
+  const byLine = new Map();
+  list.forEach(t => (t.shows || []).forEach(b => {
+    if (!byLine.has(String(b.id))) byLine.set(String(b.id), []);
+    byLine.get(String(b.id)).push({t, b});
+  }));
+  document.querySelectorAll('.appr-show').forEach(card => {
+    let flagged = false;
+    card.querySelectorAll('tr[data-sa-id]').forEach(tr => {
+      const hits = (byLine.get(tr.dataset.saId) || [])
+        .filter(h => String(h.b.show_id) === card.dataset.showId);
+      const cell = tr.querySelector('.appr-item-cell');
+      if (!hits.length || !cell) return;
+      flagged = true;
+      hits.forEach(({t}) => {
+        const chip = document.createElement('span');
+        chip.className = 'appr-ob-chip';
+        const own = String(t.type_id) === tr.dataset.typeId;
+        chip.textContent = `⚠ ${own ? '' : t.type_name + ' '}${t.peak_over} over on ${_apprShortDate(t.peak_date)}`;
+        const others = [...new Set((t.shows || [])
+          .filter(b => String(b.show_id) !== card.dataset.showId)
+          .map(b => b.show_name || ('Show #' + b.show_id)))];
+        chip.title = `${t.type_name}: ${t.peak_qty} booked / ${t.usable} usable on ${t.peak_date}`
+          + (others.length ? ` — also on ${others.join(', ')}` : '');
+        cell.appendChild(chip);
+      });
+    });
+    if (flagged) {
+      const badge = card.querySelector('.appr-show-head .appr-show-badge:not(.past)');
+      const dot = document.createElement('span');
+      dot.className = 'appr-ob-dot';
+      dot.title = 'Overbooked line(s) in this show';
+      if (badge) badge.after(dot);
+    }
+  });
+}
 async function approveShow(showId) {
   if (window.READONLY_VIEW) return;   // read-only account: never write
   const r = await fetch(`/shows/${showId}/assets/approve`, {method: 'POST'});
@@ -1078,8 +1157,6 @@ function openAddExternal(showId) {
   document.getElementById('ext-cost').value = '';
   document.getElementById('ext-pdf').value = '';
   document.getElementById('ext-modal').style.display = 'flex';
-  if (window.ExtRentalCatalog) ExtRentalCatalog.mount(document.getElementById('ext-catalog'),
-    document.getElementById('ext-desc'), document.getElementById('ext-cost'));
 }
 function closeExt() { document.getElementById('ext-modal').style.display = 'none'; }
 async function submitExt(ev) {

@@ -51,7 +51,12 @@
         </div>
         <button type="button" class="btn btn-ghost btn-sm" onclick="rptRun()" title="Run this tab again with the current filters">Refresh</button>
         <button type="button" class="btn btn-ghost btn-sm" onclick="rptPdf()" title="This tab as a PDF, with the current filters">PDF</button>
-        <button type="button" class="btn btn-ghost btn-sm" onclick="rptSavedOpen()" title="Save this tab and its filters, reopen a saved report, send one or pin it to a dashboard">Saved reports <span id="rs-count" class="rpt-more-count"></span></button>
+        {# Saved ▾ (ToolsMenu 'rpt-saved'): a click on a name opens it;
+           Save current view… / Manage… open the Saved reports dialog. #}
+        <div class="tools-menu" data-tools="rpt-saved">
+          <button type="button" class="btn btn-ghost btn-sm tools-menu-btn" aria-haspopup="menu" aria-expanded="false" title="Open a saved report, save this tab and its filters, or manage saved reports"><span class="tools-menu-label">Saved</span> <span id="rs-count" class="rpt-more-count"></span><span class="tools-menu-busy" hidden></span><span class="tools-menu-caret" aria-hidden="true">▾</span></button>
+          <div class="tools-menu-panel" role="menu" aria-label="Saved reports" hidden></div>
+        </div>
       </div>
     </div>
     {# Saved reports (3.48.0): which saved report is on screen, if any. #}
@@ -494,6 +499,9 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
   const num = (v, d = 0) => (v === null || v === undefined) ? '—' : Number(v).toLocaleString(undefined, {maximumFractionDigits: d});
   const TABS = Array.from(document.querySelectorAll('.rpt-tab')).map(b => b.dataset.tab);
   let _tab = new URLSearchParams(location.search).get('tab');
+  // No ?tab= (the sidebar link): reopen the last tab used on this device,
+  // only if this account still has that tab's button.
+  if (!_tab) { try { _tab = localStorage.getItem('reports.lastTab'); } catch (e) {} }
   if (!TABS.includes(_tab)) _tab = TABS[0];
   let _seq = 0;
   const _tables = {};   // id -> {cols, rows, sortKey, asc, onRow}
@@ -1066,6 +1074,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       try { strip.scrollTo({left: Math.max(0, left), behavior: 'smooth'}); } catch (e) { strip.scrollLeft = Math.max(0, left); }
     }
     try { const u = new URL(location.href); u.searchParams.set('tab', tab); history.replaceState(null, '', u); } catch (e) {}
+    try { localStorage.setItem('reports.lastTab', tab); } catch (e) {}
     rptLoad();
   }
   document.querySelectorAll('.rpt-tab').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)));
@@ -2051,7 +2060,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     const res = applyView(r.view);
     if (!res.ok) {
       warn([]); RS.active = null; RS.listCheck = null; paintBar();
-      const text = `“${r.name}”${r.sent_by_name ? ` (from ${r.sent_by_name})` : ''} is a ${ALL_TAB_LABEL[r.view.tab] || r.view.tab} report, which your account can't open. You can delete it under Saved reports.`;
+      const text = `“${r.name}”${r.sent_by_name ? ` (from ${r.sent_by_name})` : ''} is a ${ALL_TAB_LABEL[r.view.tab] || r.view.tab} report, which your account can't open. You can delete it under Saved ▾ → Manage…`;
       if (document.getElementById('rs-modal').style.display !== 'none') msg(text, true);
       else { const w = document.getElementById('rs-warn'); w.hidden = false; w.textContent = text; }
       try { const u = new URL(location.href); u.searchParams.delete('saved'); history.replaceState(null, '', u); } catch (e) {}
@@ -2091,6 +2100,22 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     try { await loadSaved(); drawSaved(); } catch (e) { msg(e.message, true); }
     const nm = document.getElementById('rs-name'); if (!nm.value) nm.focus();
   };
+  if (window.ToolsMenu) ToolsMenu.register('rpt-saved', () => {
+    const weekly = _tab === 'weekly';
+    const items = RS.list.map(r => ({
+      label: r.name,
+      title: describe(r.view) + (r.sent_by_name ? ` · from ${r.sent_by_name}` : ''),
+      onSelect: () => { openSaved(r); },
+    }));
+    return [
+      {group: 'Saved reports', items, empty: RS.loaded ? 'Nothing saved yet.' : 'Loading…'},
+      {separator: true},
+      {label: 'Save current view…', onSelect: () => rptSavedOpen(), disabled: weekly,
+       title: weekly ? 'Weekly summaries cannot be saved as reports' : 'Name this tab and its filters'},
+      {label: 'Manage…', onSelect: () => rptSavedOpen(), disabled: weekly,
+       title: 'Rename, send, delete or add a saved report to a dashboard'},
+    ];
+  });
   window.rptSavedCloseModal = function() { document.getElementById('rs-modal').style.display = 'none'; };
   let _rsSaving = false;
   window.rptSavedSave = async function() {

@@ -14,10 +14,6 @@
       {%- if readonly_view %}<span class="rv-badge" title="This account is read-only: everything can be viewed and exported, nothing can be changed">VIEW ONLY</span>{% endif %}</p>
   </div>
   <div class="header-actions" style="align-items:center">
-    <label class="checkbox-label" style="font-size:12px;cursor:pointer" title="Show retired types and units inline">
-      <input type="checkbox" id="show-retired-toggle" onchange="toggleShowRetired(this.checked)">
-      Show Retired
-    </label>
     <a href="/assets/retired" class="btn btn-ghost btn-sm">Retired Archive</a>
     <a href="/assets/db-tools" class="btn btn-ghost btn-sm" title="Fix orphaned types, duplicates, and broken references the finder can't reach">DB Tools</a>
     <button class="btn btn-ghost btn-sm" onclick="openWarehouseModal()">Warehouse Locations</button>
@@ -36,7 +32,7 @@
     </div>
     <div class="modal-body" style="max-height:60vh;overflow:auto">
       <p style="color:var(--text-dim);font-size:12px;margin:0 0 12px">
-        Asset types booked beyond their usable units on at least one day.
+        From today on; past dates clear themselves.
       </p>
       <div id="overbooked-list">
         <p style="color:var(--text-dim);font-size:12px">Loading…</p>
@@ -113,7 +109,11 @@
     <option value="cost-desc">Highest cost</option>
     <option value="cost-asc">Lowest cost</option>
   </select>
-  <button id="bulk-edit-btn" class="btn btn-ghost btn-sm rv-hide" onclick="enterBulkEdit()" title="Choose which types are hidden from the show-page picker. Hidden types can still be added from Approvals.">✎ Bulk: Hide from Advance Picker</button>
+  <label class="checkbox-label" style="font-size:12px;cursor:pointer;white-space:nowrap" title="Show retired types and units inline">
+    <input type="checkbox" id="show-retired-toggle" onchange="toggleShowRetired(this.checked)">
+    Show retired
+  </label>
+  <button id="bulk-edit-btn" class="btn btn-ghost btn-sm rv-hide" onclick="enterBulkEdit()" title="Choose which types are hidden from the show-page picker. Hidden types can still be added from Approvals.">✎ Hide from picker…</button>
 </div>
 
 {# ── Bulk Edit Toolbar (only visible in bulk-edit mode) ── #}
@@ -252,8 +252,9 @@
                 <select id="type-category" class="field-input"><option value="">— Select —</option></select>
               </div>
               <div class="field-group">
-                <label class="field-label" for="type-parent">Parent type <span class="te-opt">optional</span></label>
-                <select id="type-parent" class="field-input"><option value="">— None —</option></select>
+                <label class="field-label" for="type-parent">Group</label>
+                <select id="type-parent" class="field-input"><option value="">— None (stands on its own) —</option></select>
+                <p class="te-help" id="type-parent-help" style="margin:4px 0 0">Blank = a standalone item, not a folder.</p>
               </div>
               <div class="field-group">
                 <label class="field-label" for="type-manufacturer">Manufacturer</label>
@@ -349,7 +350,7 @@
           <section class="te-section">
             <h3 class="te-title">Notes</h3>
             <div class="field-group">
-              <label class="field-label" for="type-ext-desc">Notes <span class="te-opt te-ext-only">what the vendor item includes and what the price assumes</span><span class="te-opt te-inv-only">what it includes, how it's used — PMs see these when adding it</span></label>
+              <label class="te-field-hint" for="type-ext-desc"><span class="te-ext-only">What the vendor item includes and what the price assumes</span><span class="te-inv-only">What it includes, how it's used — PMs see this when adding it</span></label>
               <textarea id="type-ext-desc" class="field-input" rows="3" maxlength="4000" placeholder="e.g. Roughly 16:9 wall, 50' wide — allows for processing and a video wall tech"></textarea>
             </div>
           </section>
@@ -377,10 +378,9 @@
               <h3 class="te-title">Company rates</h3>
               <button type="button" class="btn btn-sm btn-ghost rv-hide" onclick="addCompanyRateRow()">+ Add company rate</button>
             </div>
-            <p class="te-help" style="margin-top:0">Used when a show's <strong>Performance Company</strong> matches. <strong>From / Through</strong> (by rental start, blank = open) set when a rate applies; periods can't overlap.</p>
+            <p class="te-help" style="margin-top:0">Used when the show's <strong>Performance Company</strong> matches; periods by rental start, can't overlap. Existing lines keep their price until <em>Re-price</em>.</p>
             <div id="type-company-rates"></div>
             <div id="type-company-rates-empty" class="te-empty">No special rates — shows use the standard pricing.</div>
-            <p class="te-help">Existing show lines keep their price until <em>Re-price</em> on the show's Assets tab.</p>
           </section>
         </div>
       </div>
@@ -490,6 +490,7 @@
 .te-card .field-input { font-size: 14px; }
 .te-req { color: var(--accent); }
 .te-opt { font-size: 11.5px; color: var(--text-muted); font-weight: 400; margin-left: 4px; }
+.te-field-hint { display: block; font-size: 11.5px; color: var(--text-muted); margin-bottom: 4px; }
 .te-help { font-size: 12.5px; line-height: 1.5; color: var(--text-dim); margin: 10px 0 0; }
 .te-empty { font-size: 13px; color: var(--text-dim); padding: 10px 0 2px; }
 .te-checks { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 14px; }
@@ -612,6 +613,7 @@ html.readonly-view .te-check { cursor: default; }
 .avail-cal-day.overbooked { background:rgba(197,48,48,.45); color:#fff; font-weight:700; cursor:pointer; outline:1px solid #FC8181; }
 .avail-cal-day.overbooked:hover { background:rgba(197,48,48,.6); }
 .avail-cal-day.overbooked::after { content:"!"; font-size:9px; margin-left:2px; }
+.avail-cal-day.overbooked-past { background:rgba(160,160,170,.22); color:var(--text-dim); cursor:pointer; outline:1px dashed rgba(160,160,170,.55); }
 .avail-cal-day.empty-cell { opacity:0; }
 .comp-back-bar { padding:8px 14px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:8px; flex-shrink:0; background:var(--bg); }
 </style>
@@ -1113,11 +1115,17 @@ function renderFinderGroups() {
     const isRetired = !!p.is_retired;
     // Show direct children count or own item count
     const countLabel = childCount > 0 ? childCount : (p.item_count || 0);
-    const bulkCb = _bulkCheckboxHtml('group', p.id, _groupHideState(p.id));
+    const bulkCb = childCount > 0 ? _bulkCheckboxHtml('group', p.id, _groupHideState(p.id))
+                                  : _bulkCheckboxHtml('type', p.id, _typeHideState(p));
+    // Folder only when something sits under it; otherwise it is an item on
+    // its own (3.95.0) — the ◈ mark the Types column uses for items.
+    const icon = childCount > 0
+      ? `<svg viewBox="0 0 16 16" fill="currentColor" width="13" height="13" style="flex-shrink:0;opacity:.5"><path d="M1.5 3A1.5 1.5 0 013 1.5h3.879a1.5 1.5 0 011.06.44l.622.621A1.5 1.5 0 009.621 3H13A1.5 1.5 0 0114.5 4.5v8A1.5 1.5 0 0113 14H3a1.5 1.5 0 01-1.5-1.5V3z"/></svg>`
+      : `<span title="An item on its own (no group)" style="width:13px;flex-shrink:0;opacity:.6;font-size:12px;text-align:center">◈</span>`;
     return `<div class="finder-cat-row${active}" onclick="selectGroup(${p.id})" style="${isRetired?'opacity:.45':''}">
       ${bulkCb}
-      <svg viewBox="0 0 16 16" fill="currentColor" width="13" height="13" style="flex-shrink:0;opacity:.5"><path d="M1.5 3A1.5 1.5 0 013 1.5h3.879a1.5 1.5 0 011.06.44l.622.621A1.5 1.5 0 009.621 3H13A1.5 1.5 0 0114.5 4.5v8A1.5 1.5 0 0113 14H3a1.5 1.5 0 01-1.5-1.5V3z"/></svg>
-      <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span>
+      ${icon}
+      <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}${childCount === 0 && _overbooked.has(p.id) ? `<span title="Overbooked: ${Number(_overbooked.get(p.id).peak_over)} over on ${esc(_overbooked.get(p.id).peak_date)}" style="color:#FC8181;margin-left:4px">⚠</span>` : ''}</span>
       <span style="font-size:10px;opacity:.5;flex-shrink:0">${countLabel}</span>
       <span style="color:var(--text-dim);font-size:14px;flex-shrink:0">›</span>
     </div>`;
@@ -1134,6 +1142,8 @@ window.selectGroup = function(parentId) {
   renderFinderTypes();
   document.getElementById('finder-detail').innerHTML = '<p class="finder-empty" style="margin:auto;padding:40px 20px">Select a type to view details</p>';
   document.getElementById('detail-col-hdr').textContent = 'DETAILS';
+  // An item standing on its own: open it straight away.
+  if (!_allTypes.some(t => t.parent_type_id === parentId)) selectType(parentId);
 };
 
 // ── Types Column (leaf types: parent_type_id = selectedParentTypeId) ──────────
@@ -1174,8 +1184,11 @@ function renderFinderTypes() {
   } else if (_selectedParentTypeId) {
     types = _allTypes.filter(t => t.parent_type_id === _selectedParentTypeId && !t.is_system && !t.is_package);
     const parent = _allTypes.find(t => t.id === _selectedParentTypeId);
+    // A top-level entry with nothing under it is an ITEM standing on its own
+    // (3.95.0): list it here so its details are reachable.
+    if (!types.length && parent) types = [parent];
     if (lbl) lbl.textContent = parent ? parent.name.toUpperCase() : 'TYPES';
-    if (addBtn) { addBtn.style.display = ''; addBtn.onclick = () => openTypeModal(null, _selectedCatId); }
+    if (addBtn) { addBtn.style.display = ''; addBtn.onclick = () => openTypeModal(null, _selectedCatId, _selectedParentTypeId); }
   } else {
     c.innerHTML = '<p class="finder-empty">Select a group</p>';
     if (lbl) lbl.textContent = 'TYPES';
@@ -1198,7 +1211,7 @@ function renderFinderTypes() {
   }
 
   if (types.length === 0) {
-    c.innerHTML = '<p class="finder-empty">No types in this group.</p>';
+    c.innerHTML = '<p class="finder-empty">No items in this group.</p>';
     return;
   }
 
@@ -1222,7 +1235,7 @@ function renderFinderTypes() {
       ${thumb}
       <div style="flex:1;min-width:0">
         <div style="font-size:12.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${nameStyle}">
-          ${esc(t.name)}${kitBadge}
+          ${esc(t.name)}${kitBadge}${_overbooked.has(t.id) ? `<span title="Overbooked: ${Number(_overbooked.get(t.id).peak_over)} over on ${esc(_overbooked.get(t.id).peak_date)}" style="color:#FC8181;margin-left:4px">⚠</span>` : ''}
         </div>
         <div style="font-size:10px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
           ${isSystem ? 'System' :`${t.item_count} units`}${t.manufacturer ? ' · '+esc(t.manufacturer) : ''}${pathLabel}
@@ -1379,6 +1392,7 @@ window.selectType = async function(typeId, opts) {
           <div style="font-size:15px;font-weight:600;line-height:1.3">${esc(t.name)}${kitBadge}${retiredBadge}</div>
           ${brandModel ? `<div style="font-size:12px;color:var(--text-dim);margin-top:3px">${esc(brandModel)}</div>` : ''}
           <div style="font-size:12px;color:var(--accent);margin-top:4px;font-weight:500">${rateLabel}${companyRateLabel}</div>
+          <div id="type-ob-line" data-type-id="${t.id}" style="display:none;font-size:11.5px;color:#FC8181;margin-top:3px;font-weight:600"></div>
           ${t.storage_location ? `<div style="font-size:11px;color:var(--text-dim);margin-top:2px">📦 ${esc(t.storage_location)}</div>` : ''}
         </div>
       </div>
@@ -1392,6 +1406,7 @@ window.selectType = async function(typeId, opts) {
     </div>
     ${unitsSection}
   `;
+  _renderObLine();
 
   if (isExt) {
     _currentTypeId = typeId;
@@ -1588,10 +1603,12 @@ window.assignTypeAsComponent = async function(typeId, sysId) {
 let _availData = null, _availTypeId = null;
 let _availYear = new Date().getFullYear(), _availMonth = new Date().getMonth();
 
-window.openAvailabilityCalendar = async function(typeId) {
+window.openAvailabilityCalendar = async function(typeId, atDate) {
   _availTypeId = typeId;
   _availYear = new Date().getFullYear();
   _availMonth = new Date().getMonth();
+  const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(atDate || '');
+  if (m) { _availYear = Number(m[1]); _availMonth = Number(m[2]) - 1; }
   const t = _allTypes.find(x => x.id === typeId);
   document.getElementById('avail-modal-title').textContent = 'Availability' + (t ? ' — ' + t.name : '');
   document.getElementById('avail-modal').style.display = 'flex';
@@ -1603,11 +1620,34 @@ window.openAvailabilityCalendar = async function(typeId) {
 window.closeAvailModal = function() { document.getElementById('avail-modal').style.display = 'none'; };
 
 // ── Overbooked Modal ──────────────────────────────────────────────────────────
+// type_id → the /api/asset-types/overbooked entry (today onward). Display
+// only: marks the finder row and the detail pane, never blocks anything.
+let _overbooked = new Map();
+// Show links land on the line itself (tags.js ?focus=asset:<line id>).
+function _obShowLink(s) {
+  const href = `/shows/${encodeURIComponent(s.show_id)}?tab=assets` + (s.id ? `&focus=asset:${encodeURIComponent(s.id)}` : '');
+  return `<a href="${href}" class="no-prefetch" style="color:var(--accent);text-decoration:none">${esc(s.show_name || 'Show #' + s.show_id)}</a>`;
+}
+function _renderObLine() {
+  const el = document.getElementById('type-ob-line');
+  if (!el) return;
+  const t = _overbooked.get(Number(el.dataset.typeId));
+  if (!t) { el.style.display = 'none'; el.innerHTML = ''; return; }
+  const seen = new Set();
+  const shows = (t.shows || []).filter(s => !seen.has(s.show_id) && seen.add(s.show_id));
+  el.innerHTML = `⚠ ${Number(t.peak_over)} over on <a href="javascript:void(0)" onclick="openAvailabilityCalendar(${Number(t.type_id)}, '${esc(t.peak_date)}')" style="color:inherit;text-decoration:underline" title="Open the availability calendar">${esc(t.peak_date)}</a>`
+    + (shows.length ? ' — ' + shows.map(_obShowLink).join(', ') : '');
+  el.style.display = '';
+}
 async function refreshOverbookedBadge() {
   try {
     const r = await fetch('/api/asset-types/overbooked', {headers:{'X-Requested-With':'XMLHttpRequest'}});
     if (!r.ok) return;
     const d = await r.json();
+    _overbooked = new Map((d.overbooked || []).map(t => [t.type_id, t]));
+    renderFinderGroups();
+    renderFinderTypes();
+    _renderObLine();
     const btn = document.getElementById('overbooked-btn');
     if (!btn) return;
     const n = (d.overbooked || []).length;
@@ -1701,13 +1741,13 @@ window.openOverbookedModal = async function() {
     const d = await r.json();
     const list = d.overbooked || [];
     if (!list.length) {
-      listEl.innerHTML = '<p style="color:var(--text-dim);font-size:13px;text-align:center;padding:24px">No overbooked asset types. ✓</p>';
+      listEl.innerHTML = '<p style="color:var(--text-dim);font-size:13px;text-align:center;padding:24px">Nothing is overbooked from today on. ✓<br><span style="font-size:11px">Past overbookings clear themselves.</span></p>';
       return;
     }
     listEl.innerHTML = list.map(t => {
       const showsHtml = (t.shows || []).map(s =>
         `<li style="margin:2px 0">
-          <a href="/shows/${s.show_id}?tab=assets" style="color:var(--accent);text-decoration:none">${esc(s.show_name||'Show #'+s.show_id)}</a>
+          ${_obShowLink(s)}
           <span style="color:var(--text-dim);font-size:11px"> — qty ${s.quantity}, ${s.rental_start} → ${s.rental_end}</span>
         </li>`
       ).join('');
@@ -1718,7 +1758,8 @@ window.openOverbookedModal = async function() {
             <span style="font-size:11px;color:var(--text-dim);margin-left:6px">${esc(t.category_name||'')}</span>
           </div>
           <div style="font-size:11px;color:#FC8181;font-weight:700">
-            Peak ${t.peak_qty} / ${t.usable} usable · <strong>${t.peak_over} over</strong> on ${t.peak_date}
+            Peak ${t.peak_qty} / ${t.usable} usable · <strong>${t.peak_over} over</strong> on ${esc(t.peak_date)}
+            <a href="javascript:void(0)" onclick="closeOverbookedModal();openAvailabilityCalendar(${Number(t.type_id)}, '${esc(t.peak_date)}')" style="margin-left:6px;color:var(--accent);font-weight:600;text-decoration:none">Calendar</a>
           </div>
         </div>
         <ul style="margin:8px 0 0;padding-left:18px;font-size:12px">${showsHtml}</ul>
@@ -1777,13 +1818,15 @@ function renderAvailCalendar() {
     const isToday = ds === today ? ' today' : '';
     let cls = '';
     if (!unlimited && qty > 0) {
-      if (qty > usable && usable >= 0)        cls = ' overbooked';
+      if (qty > usable && usable >= 0)        cls = ds < today ? ' overbooked-past' : ' overbooked';
       else if (qty >= usable && usable > 0)   cls = ' full';
       else                                    cls = ' booked';
     }
     const tip = qty > 0
       ? (cls === ' overbooked'
           ? `⚠ OVERBOOKED — ${qty} booked / ${usable} usable (${qty - usable} over)`
+          : cls === ' overbooked-past'
+          ? `Was overbooked (past, no longer flagged) — ${qty} booked / ${usable} usable`
           : `${qty} booked${usable>0?' / '+usable+' usable':''}`)
       : 'Available';
     html += `<div class="avail-cal-day${cls}${isToday}" onclick="showAvailDayDetail('${ds}')" title="${tip}">${d}</div>`;
@@ -2269,7 +2312,30 @@ window.deleteCategory = async function(id) {
 };
 
 // ── Type Modal ────────────────────────────────────────────────────────────────
-window.openTypeModal = async function(id, defaultCatId) {
+// Group picker (3.95.0): top-level, non-kit types of the chosen category —
+// the two levels the browser shows. The current value is always kept as an
+// option so an older, deeper link is never silently dropped on save.
+function _fillParentOptions(id, keep) {
+  const parentSel = document.getElementById('type-parent');
+  const cat = document.getElementById('type-category').value;
+  const opts = _allTypes.filter(t => String(t.category_id) === String(cat) && !t.parent_type_id
+                                     && !t.is_system && !t.is_package && (!id || t.id != id));
+  if (keep && !opts.some(t => String(t.id) === String(keep))) {
+    const cur = _allTypes.find(t => String(t.id) === String(keep));
+    if (cur) opts.unshift(cur);
+  }
+  parentSel.innerHTML = '<option value="">— None (stands on its own) —</option>' +
+    opts.map(t => `<option value="${t.id}">${esc(t.name)}</option>`).join('');
+  parentSel.value = keep && opts.some(t => String(t.id) === String(keep)) ? String(keep) : '';
+  // A group that already holds items stays a group (a third level can't be shown).
+  const holds = id && _allTypes.some(t => t.parent_type_id == id);
+  parentSel.disabled = !!holds || _RO;
+  document.getElementById('type-parent-help').textContent = holds
+    ? 'This is a group (items sit under it), so it stays at the top of its category.'
+    : 'Blank = a standalone item, not a folder.';
+}
+
+window.openTypeModal = async function(id, defaultCatId, defaultParentId) {
   if (_RO && !id) return;  // view only: opens an existing type's details, never a new one
   document.getElementById('type-edit-id').value = id || '';
   document.getElementById('type-modal-title').textContent = id ? (_RO ? 'Item Type' : 'Edit Item Type') : 'New Item Type';
@@ -2279,11 +2345,7 @@ window.openTypeModal = async function(id, defaultCatId) {
   const catSel = document.getElementById('type-category');
   catSel.innerHTML = '<option value="">— Select —</option>' +
     _categories.map(c => `<option value="${c.id}">${esc(c.name)}${c.is_external_rental ? ' (external rentals)' : ''}</option>`).join('');
-  catSel.onchange = _syncTypeLayout;
-
-  const parentSel = document.getElementById('type-parent');
-  parentSel.innerHTML = '<option value="">— None —</option>' +
-    _allTypes.filter(t => !id || t.id != id).map(t => `<option value="${t.id}">${esc(t.category_name)} › ${esc(t.name)}</option>`).join('');
+  catSel.onchange = () => { _syncTypeLayout(); _fillParentOptions(id, document.getElementById('type-parent').value); };
 
   const locSel = document.getElementById('type-location');
   locSel.innerHTML = '<option value="">— None —</option>' +
@@ -2294,7 +2356,7 @@ window.openTypeModal = async function(id, defaultCatId) {
     if (t) {
       document.getElementById('type-name').value = t.name;
       catSel.value = t.category_id;
-      parentSel.value = t.parent_type_id || '';
+      _fillParentOptions(id, t.parent_type_id || '');
       document.getElementById('type-manufacturer').value = t.manufacturer || '';
       document.getElementById('type-model').value = t.model || '';
       locSel.value = t.storage_location || '';
@@ -2319,7 +2381,7 @@ window.openTypeModal = async function(id, defaultCatId) {
   } else {
     document.getElementById('type-name').value = '';
     if (defaultCatId) catSel.value = defaultCatId;
-    parentSel.value = '';
+    _fillParentOptions(null, defaultParentId || '');
     document.getElementById('type-manufacturer').value = '';
     document.getElementById('type-model').value = '';
     locSel.value = '';

@@ -330,6 +330,11 @@ in threaded workers).
   hidden with « (localStorage `settings.navHidden`), the menu folds into
   the one-line "Settings [jump ▾]" select above the content.
 - "God Mode" is labelled **Who's Online** (pane key stays `godmode`).
+- 3.97.0: Features group also lists `projects-access` (/settings/projects),
+  `spot`, `prism` — those pages call `settings_nav_open('<own key>')`.
+  Settings → Email: each card's Save posts ONLY its keys
+  (`savePdfEmailSettings(group)`, `_PDF_EMAIL_GROUPS`); the route writes only
+  keys it receives — keep both.
 
 ## Settings → About 321Theater + server dependencies (3.50.0)
 - `/settings/about` (`about_page`, `templates/about.html`, admin) is a shell;
@@ -429,6 +434,9 @@ apps. For a 321Theater access change, use this app's own flags instead
   labor rate ONLY — per-crew billable extras (parking), including the
   fold-into-rate "hidden" mode, ride on OT hours at 1× and must never be
   multiplied. Training shifts neither bill nor accrue OT hours.
+- Labor Scheduler / Overhead (3.97.0): load on date change (debounced, valid
+  dates, From ≤ To — no Load button) and keep `?from=&to=` in the URL
+  (`history.replaceState`); `setDefaultRange()` reads it first.
 - The Post-Show tab's on-page total is reconciled against
   `GET /shows/<id>/post-show-labor/cost` (server math) — don't reintroduce a
   JS-only total.
@@ -690,11 +698,12 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   writing S3 settings. The secret key is write-only in the UI (blank keeps).
 
 ## File redundancy S3 <-> PostgreSQL (file_store.py, 3.1.0)
-- A stored file = a row in one of seven tables, each with a bytes column AND
+- A stored file = a row in one of eight tables, each with a bytes column AND
   an S3 key column (`file_store.KINDS`: show_attachments.file_data/s3_key,
   export_log.pdf_data/s3_key, asset_types.photo/photo_s3_key,
   show_external_rentals.pdf_data/s3_key, show_external_labor.file_data/s3_key
-  — kind `labor_files`, 3.93.0, pdf_templates.pdf_data/s3_key,
+  — kind `labor_files`, 3.93.0, estimate_documents.file_data/s3_key — kind
+  `estimate_files`, 3.95.0, pdf_templates.pdf_data/s3_key,
   pm_file_versions.file_data/s3_key — kind `module_files`, 3.49.0) plus
   `content_sha256` (hash of the UNCOMPRESSED content). A row can have either
   copy or both. Don't add a central file table without being asked; the
@@ -853,6 +862,22 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   `cluster_instances.ai_state` / `ai_checked_at` (Python utcnow, like
   last_seen) and never probes inline. Settings → AI → Servers and the
   Cluster table's AI column read it.
+  3.96.0: the node block also carries `nps` (the node's LOADED models from
+  its `ps` route; None = unknown), `nin` / `nn` (installed names / count);
+  `cluster_nodes()` takes `nps` from the FRESHEST probe (so an unload drops
+  off) — the AI NODE row shows "Running: …", never the configured name
+  (`nmodel` falls back to the local model).
+- **Settings → AI → Chat (3.96.0)** — kind `ai_chat`, `ai_chat_messages`
+  (per user, PRIVATE: no admin bypass, snapshot PRIVATE_TABLES +
+  RESTORE_BLOCKED, never audit / syslog text / AI History; `_NO_TX_KINDS`;
+  `_job_view` 404s it). Payload `{target}` only: 'local' = the Ollama of the
+  server it was SENT from (`target_host`), 'node' = the AI node; the claim's
+  `chat_reach` filter sends it only to a worker that can reach that side,
+  and `_exec_chat` calls `oc.chat` on that side directly — never a failover.
+  One live chat job per user (advisory lock `ai_chat:<uid>`); Clear cancels
+  it and the executor writes the answer only while it still owns the job and
+  no cancel is set (same transaction). Routes `/settings/ai/chat[/clear]`
+  (admin, 404 while AI is off).
 - **Every AI call is an `ai_jobs` row** (kinds extract / weekly_postshow /
   pull_model), claimed `FOR UPDATE SKIP LOCKED` by `ai_module.claim()` only in
   a worker whose OWN probe passes (`local_ok`) — a server without Ollama
@@ -2582,9 +2607,16 @@ in full. Module key `projects`, default OFF.
 - ONE `estimates_module.register(app, **deps)`; never imports app.py. Owns
   `estimate_labor_blocks` / `_rows` (templates; `estimate_packages` was
   retired in 3.93.0 — rental templates are the External Rentals catalog,
-  Settings → Estimate Templates; edit = admin / content admin / asset
-  manager / labor scheduler, read-only non-admins view) and
+  Settings → Estimate Templates) and
   `show_estimates` (one per show) / `show_estimate_lines`.
+- **ADMIN ONLY for now (3.94.2, the owner's call)** — estimates, budgets,
+  templates, the /estimates page, the Budget & Estimate tab, the nav item and
+  the new-show "Start with a cost estimate" option: role admin and not a
+  document viewer (read-only admins view only). app.py `_estimates_access()`
+  (UI / nav audience `estimates` / new show) and `estimates_module._is_admin`
+  (route guard → 404) must stay EQUAL; a new estimate / budget surface uses
+  one of them, never `module_enabled('estimates')` alone. Going live still
+  locks / seeds the estimate whoever confirms (no estimate UI involved).
 - A line is a COPY: rate, hours, days, basis are stored on it; template /
   position / asset ids are plain refs (no FK). Applying a template never
   links back; editing a template never re-prices an estimate. `amount` is
@@ -2598,14 +2630,38 @@ in full. Module key `projects`, default OFF.
 - Go-live: `_confirm_tentative_show` calls `estimates_module.lock()`
   (locked_total = total then) and `_confirm_postcheck` calls
   `unlock_rollback()` when it puts the show back to tentative. Lock by hand
-  only for ordinary shows; reopen = admin. `copy-rentals` (locked, ONCE,
-  `rentals_copied_at`) inserts rental lines into `show_external_rentals` +
-  `_reset_asset_approval`; labor / gear are never copied (no dates).
+  only for ordinary shows; reopen = admin. `copy-gear` (3.95.0, the
+  owner's call; locked, ONCE): the server only CLAIMS (`gear_copied_at`
+  under the row lock; `{release: claim}` undoes a claim that added nothing)
+  and returns the in-house gear lines; the BROWSER adds each through the
+  ordinary `POST /shows/<id>/assets` (show window, availability, pricing,
+  approval) — never a server-side booking path. Rental lines never copy
+  (the old `copy-rentals` route is gone; `rentals_copied_at` is history);
+  labor never copies.
   `current` on the tab = dep `current_figures` (app.py
   `_estimate_current_figures`: `_calc_labor_cost_for_show`, gear and
   rental totals from `_report_rental_totals`) — never fork that math.
-- Merge: `on_show_merge` moves the duplicate's estimate when the keeper has
-  none. Clone never copies. Tables are in snapshot SHOW_CHILD_TABLES.
+- **Built from (3.95.0)** — what the estimate was built against: rider
+  documents `estimate_documents` (per show, file_store kind
+  `estimate_files`, S3 prefix `estimate-docs/`) and
+  `show_estimates.basis_description` (Programming's show description, ≤
+  20000). State `basis` = rider | description | None; the "Built from" card
+  sits right under the estimate head; the PDF prints it. Upload =
+  pre-check (closed) → S3 (unique key, nothing open) → one transaction
+  re-checking the estimate under its row lock (a refused / failed insert
+  deletes the object). Remove = ARCHIVE (deleted_at / by, DB copy gzipped,
+  S3 kept), NEVER destroyed — no purge route; removed ones stay listed and
+  downloadable. Downloads always as attachments (`DOC_MIMES` decided by
+  project_docs.sniff). Both refused (409) while LOCKED and for read-only;
+  admin only. Audit ESTIMATE_DOC_UPLOAD (metadata only) /
+  ESTIMATE_DOC_ARCHIVE; description via SHOW_ESTIMATE_EDIT. Not in
+  find_module.
+- Merge: `on_show_merge` moves the duplicate's estimate when the keeper
+  has none. Its rider documents ALWAYS move (the purge's FK cascade would
+  destroy them): live with the estimate, else archived first
+  (`_archive_live_docs`). Discarding a draft estimate archives the show's
+  live riders too (riders are per show, so a later estimate must not read
+  as built from them). Clone never copies. Tables are in snapshot SHOW_CHILD_TABLES.
   Tentative visibility comes from `can_access_show` (tentative-aware);
   `/api/estimates` skips tentative shows the viewer can't see
   (`tentative_visible`).
@@ -2627,9 +2683,25 @@ in full. Module key `projects`, default OFF.
   query or write path must do the same. A category / type may switch sides
   only while `_type_inventory_use()` is empty — edit route, audit Undo and DB
   Tools (cross-check + type merge) all enforce it.
-- Consumers: `/api/external-rental-catalog` (show page External rental
-  dialog + Approvals prefill via app.js `window.ExtRentalCatalog`), estimates
-  `rental_type_id` lines (dep `external_catalog`). Prefill is a COPY.
+- **ESTIMATES ONLY (3.95.0, the owner's call):** the catalog is used only by
+  estimates (`rental_type_id` lines, dep `external_catalog`; the line is a
+  COPY). The show Assets tab's External rental dialog and Approvals have NO
+  catalog picker — an external rental on a show is always the real vendor
+  quote / PDF, typed in — and `/api/external-rental-catalog` follows
+  `_estimates_access()` (404 otherwise). Never put a catalog prefill back on
+  the Assets tab / Approvals. A locked estimate copies only its in-house GEAR
+  lines to the show (see "Show estimates" → copy-gear), never its rentals.
+- **Overbooked = today onward (3.95.0):** `_find_overbooked_types` drops
+  bookings that ended before today and counts the rest from today; a show's
+  gear line whose rental ended before today is never `_avail_overbooked`; the
+  Asset Manager calendar greys past overbooked days (`.overbooked-past`).
+  Past overbookings clear themselves — no dismiss table, data never changed.
+- **Asset Manager groups (3.95.0):** a top-level type with no children is an
+  ITEM on its own (◈ in the Groups column, opens its details), a folder only
+  when something sits under it; the type dialog's **Group** picker lists
+  top-level non-kit types of the chosen category (current value always kept)
+  and is locked for a type that already has children; the Types column's
+  + Add presets the selected group.
 - `asset_types.description` = **Notes** for EVERY type (`_asset_notes`, ≤
   4000): Asset Manager, the Add Asset browser (PMs see it — escaped), copied
   onto estimate gear lines. Partial edit: only written when the key is sent.

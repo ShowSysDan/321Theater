@@ -407,7 +407,7 @@ function _initMobileTableScroll() {
       if (t.closest('.m-scroll') || t.closest('.modal-overlay')) return;
       const box = t.parentElement;
       if (!box) return;
-      const labor = t.matches('.lo-table, .sched-day-block table, #labor-days-container table, .labor-day-table, .oh-summary-table, .rpt-table');
+      const labor = t.matches('.lo-table, .sched-day-block table, #labor-days-container table, .labor-day-table, .oh-summary-table, .rpt-table, #schedule-form .schedule-table');
       const ov = getComputedStyle(box).overflowX;
       if (ov === 'auto' || ov === 'scroll') {                 // already a scroller:
         if (labor) t.classList.add('m-wide');                  // just stop the table squeezing
@@ -471,7 +471,7 @@ async function switchTab(name) {
       markAdvanceRead();
     } else {
       _pollHeartbeat();
-      if (name === 'comments') loadComments();
+      if (name === 'comments') loadComments(true);
       if (name === 'export')   { loadAttachments(); loadReadReceipts(); }
       if (name === 'assets' && typeof loadAssetsTab === 'function') loadAssetsTab();
       if (name === 'security' && typeof loadSecurityTab === 'function') loadSecurityTab();
@@ -2054,6 +2054,8 @@ function _buildDayPane(d, dayNum, totalDays) {
 
 function _syncDayTabs(form, days) {
   let container = form.querySelector('.sched-day-tabs');
+  const tabsRow = form.querySelector('.sched-tabs-row');
+  if (tabsRow) tabsRow.classList.toggle('has-day-tabs', days.length > 1);
   if (days.length <= 1) {
     if (container) container.style.display = 'none';
     // Single day: make the one server pane visible; hide any orphans so the
@@ -2073,7 +2075,8 @@ function _syncDayTabs(form, days) {
     container.className = 'sched-day-tabs';
     container.style.cssText = 'display:flex;gap:6px;padding:0 0 0 0;margin-bottom:0';
     const firstPane = form.querySelector('.sched-day-pane');
-    if (firstPane) firstPane.parentElement.insertBefore(container, firstPane);
+    if (tabsRow) tabsRow.insertBefore(container, tabsRow.firstChild);
+    else if (firstPane) firstPane.parentElement.insertBefore(container, firstPane);
   } else {
     container.style.display = 'flex';
   }
@@ -2287,8 +2290,8 @@ function _schedNewRow(r) {
   tr.className = 'schedule-row';
   tr.innerHTML = `
     <td class="drag-col"><span class="row-drag-handle" title="Drag to reorder">⠿</span></td>
-    <td><input type="text" class="sched-cell" maxlength="40" placeholder="15:00" value="${_esc(r.start_time || '')}"></td>
-    <td><input type="text" class="sched-cell" maxlength="40" placeholder="16:00" value="${_esc(r.end_time || '')}"></td>
+    <td><input type="text" class="sched-cell" maxlength="40" placeholder="15:00" title="After midnight? Type 1+00:30" value="${_esc(r.start_time || '')}"></td>
+    <td><input type="text" class="sched-cell" maxlength="40" placeholder="16:00" title="After midnight? Type 1+00:30" value="${_esc(r.end_time || '')}"></td>
     <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Description" value="${_esc(r.description || '')}"></td>
     <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Notes" value="${_esc(r.notes || '')}"></td>
     <td><button type="button" class="row-del-btn" onclick="removeRow(this)">×</button></td>`;
@@ -4397,8 +4400,8 @@ async function saveSyslogSettings(form) {
   const msg = form.querySelector('.syslog-save-msg');
   if (msg) {
     msg.textContent = d.success ? '✓ Saved' : ('Error: ' + (d.error||'Unknown'));
-    msg.className = 'field-msg ' + (d.success ? 'field-msg-success' : 'field-msg-error');
-    setTimeout(() => { msg.textContent=''; msg.className='field-msg'; }, 3000);
+    msg.className = 'syslog-save-msg field-msg ' + (d.success ? 'field-msg-success' : 'field-msg-error');
+    setTimeout(() => { msg.textContent=''; msg.className='syslog-save-msg field-msg'; }, 3000);
   }
   if (d.success) showSaveToast('✓ Syslog settings saved');
 }
@@ -5040,14 +5043,14 @@ function initComments() {
   });
 }
 
-async function loadComments() {
+async function loadComments(stickEnd) {
   if (!SHOW_ID) return;
   const list = document.getElementById('comments-list');
   if (!list) return;
   try {
     const resp = await fetch(`/shows/${SHOW_ID}/comments`);
     const comments = await resp.json();
-    renderComments(comments);
+    renderComments(comments, !!stickEnd);
     const badge = document.getElementById('comments-count-badge');
     if (badge) {
       badge.textContent = comments.length;
@@ -5056,7 +5059,7 @@ async function loadComments() {
   } catch(_) {}
 }
 
-function renderComments(comments) {
+function renderComments(comments, stickEnd) {
   const list = document.getElementById('comments-list');
   if (!list) return;
   const visible = comments.filter(c => !c.deleted_at);
@@ -5093,7 +5096,8 @@ function renderComments(comments) {
     if (isDeleted && isAdmin) {
       actions.push(`<button class="btn btn-ghost" style="font-size:.75em;padding:2px 6px" onclick="restoreComment(${c.id})">Restore</button>`);
     }
-    if (isAdmin) {
+    // History only where there is more than one version (edited or deleted).
+    if (isAdmin && (c.edited_at || isDeleted)) {
       actions.push(`<button class="btn btn-ghost" style="font-size:.75em;padding:2px 6px" onclick="showCommentVersions(${c.id})" title="Version history">History</button>`);
     }
     return `
@@ -5134,12 +5138,17 @@ function renderComments(comments) {
     }
   }
   if (focus) {
-    list.scrollTop = 0;
     focus.classList.add('comment-focus');
     focus.scrollIntoView({block: 'center'});
     setTimeout(() => focus.classList.remove('comment-focus'), 3000);
-  } else {
-    list.scrollTop = list.scrollHeight;
+  } else if (stickEnd && list.offsetParent) {
+    // The thread scrolls with the page (sticky composer): stick to the
+    // newest comment by bringing the card's end — list bottom + composer —
+    // into view — only on opening the tab / posting, so an edit / delete /
+    // restore of an older comment keeps the reader's place. Skipped while
+    // the tab is hidden.
+    const box = list.closest('.comments-container') || list;
+    box.scrollIntoView({block: 'end'});
   }
 }
 let _commentFocusPending = true;
@@ -5268,7 +5277,7 @@ async function submitComment() {
     if (d.success) {
       input.value = '';
       hideMentionDropdown();
-      await loadComments();
+      await loadComments(true);
     } else {
       alert(d.error || 'Failed to post comment.');
     }
@@ -7281,87 +7290,3 @@ window.embedFlush = function () {
   send();
 })();
 
-// ── External-rental catalog pre-fill (3.93.0) ────────────────────────────────
-// The Assets tab's and Approvals' "Add External Rental" dialogs offer an
-// optional picker over the Asset Manager's external-rental catalog
-// (GET /api/external-rental-catalog). Picking an item + qty + days fills the
-// Description ("Name — Vendor") and Cost; both stay editable and the POST is
-// the unchanged form. DOM via textContent only.
-window.ExtRentalCatalog = (function () {
-  let cache = null, inflight = null;
-  const BASIS = {flat: 'flat', day: 'per day', week: 'per week'};
-  function load() {
-    if (cache) return Promise.resolve(cache);
-    if (!inflight) {
-      inflight = fetch('/api/external-rental-catalog', {headers: {'X-Requested-With': 'XMLHttpRequest'}})
-        .then(r => (r.ok ? r.json() : []))
-        .then(d => (cache = Array.isArray(d) ? d : []))
-        .catch(() => [])
-        .finally(() => { inflight = null; });
-    }
-    return inflight;
-  }
-  // Same rule as estimates_module.line_amount for flat / day / week.
-  function cost(item, qty, days) {
-    const q = Math.max(0, parseInt(qty, 10) || 0);
-    const d = Math.max(1, parseInt(days, 10) || 1);
-    const rate = Number(item.rate) || 0;
-    const mult = item.rate_basis === 'day' ? d : item.rate_basis === 'week' ? Math.ceil(d / 7) : 1;
-    return Math.round(q * rate * mult * 100) / 100;
-  }
-  function mk(tag, attrs, text) {
-    const n = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (k === 'class') n.className = v; else n.setAttribute(k, v);
-    }
-    if (text != null) n.textContent = text;
-    return n;
-  }
-  // host: an empty element inside the dialog; descEl / costEl: its inputs.
-  async function mount(host, descEl, costEl) {
-    if (!host) return;
-    const seq = (host._ercSeq = (host._ercSeq || 0) + 1);
-    host.textContent = '';
-    host.hidden = true;
-    const list = await load();
-    if (seq !== host._ercSeq || !list.length) return;
-    const lab = mk('label', {class: 'field-label'}, 'FROM THE CATALOG (optional)');
-    const sel = mk('select', {class: 'field-input erc-pick'});
-    sel.appendChild(new Option('— or type your own below —', ''));
-    const groups = new Map();
-    list.forEach(it => {
-      const g = it.category + (it.group ? ' › ' + it.group : '');
-      if (!groups.has(g)) groups.set(g, []);
-      groups.get(g).push(it);
-    });
-    for (const [g, items] of groups) {
-      const og = mk('optgroup', {label: g});
-      items.forEach(it => og.appendChild(new Option(
-        `${it.name}${it.vendor ? ' (' + it.vendor + ')' : ''} — $${(Number(it.rate) || 0).toFixed(2)} ${BASIS[it.rate_basis] || it.rate_basis}`,
-        String(it.id))));
-      sel.appendChild(og);
-    }
-    const qty = mk('input', {type: 'number', class: 'field-input', min: '1', max: '999', step: '1', value: '1', 'aria-label': 'Quantity'});
-    const days = mk('input', {type: 'number', class: 'field-input', min: '1', max: '366', step: '1', value: '1', 'aria-label': 'Days'});
-    const row = mk('div', {class: 'erc-row'});
-    const f = (t, input) => { const w = mk('label', {class: 'erc-f'}); w.appendChild(mk('span', {class: 'erc-l'}, t)); w.appendChild(input); return w; };
-    row.append(f('Qty', qty), f('Days', days));
-    const hint = mk('p', {class: 'field-hint erc-hint'});
-    const fill = () => {
-      const it = list.find(x => String(x.id) === sel.value);
-      days.disabled = !it || it.rate_basis === 'flat';
-      if (!it) { hint.textContent = ''; return; }
-      descEl.value = it.name + (it.vendor ? ' — ' + it.vendor : '');
-      costEl.value = cost(it, qty.value, days.value).toFixed(2);
-      hint.textContent = (it.description ? it.description + ' · ' : '') +
-        'Description and cost stay editable.';
-    };
-    sel.addEventListener('change', fill);
-    qty.addEventListener('input', () => { if (sel.value) fill(); });
-    days.addEventListener('input', () => { if (sel.value) fill(); });
-    days.disabled = true;
-    host.append(lab, sel, row, hint);
-    host.hidden = false;
-  }
-  return {load, mount, cost};
-})();

@@ -12,8 +12,12 @@ plain 404 and the show page has no Estimate tab. Data is always kept.
 
 The model
 ---------
-* Templates (Settings → Estimate Templates; admins, content admins, labor
-  schedulers and asset managers edit, a read-only account only looks):
+* ADMIN ONLY for now (3.94.2, the owner's call): every route here 404s for
+  anyone but role admin (not a document viewer; read-only admins view, their
+  writes are refused) — `_is_admin()` in the guard, kept EQUAL to app.py
+  `_estimates_access()` (tab, nav item, new-show option). Going live still
+  locks / seeds an estimate whoever confirms the show.
+* Templates (Settings → Estimate Templates; admins only):
     - LABOR BLOCKS  `estimate_labor_blocks` + `estimate_labor_block_rows` —
       a named crew (e.g. "IATSE 7 LX / Carp / 2 Fly": job position ×
       quantity rows) with default hours per day and days.
@@ -54,9 +58,13 @@ The model
   read-only, `locked_total` keeps the quoted total; an admin may reopen. The
   tab then compares the estimate with the show as the PM advances it
   (labor estimate, in-house gear, external rentals — the same engines the
-  show's own estimates / invoices use, `current_figures`). "Copy rentals to
-  the Assets tab" (once, after the lock) turns the rental lines into
-  ordinary external rentals at the estimated cost for the PM to adjust. A
+  show's own estimates / invoices use, `current_figures`). "Copy gear to
+  the Assets tab" (3.95.0; once, after the lock) adds the IN-HOUSE gear
+  lines to the show's real gear — the server only claims it
+  (`gear_copied_at`), the browser adds each line through the ordinary
+  POST /shows/<id>/assets. External-rental lines never copy (on a show an
+  external rental is always the real vendor PDF); `rentals_copied_at` is
+  legacy history. A
   confirm the gear post-check rolls back unlocks again (`unlock_rollback`).
 * Visibility: whoever can open the show (a tentative show's estimate is as
   private as the show — app.py's tentative guard 404s the show routes);
@@ -64,6 +72,32 @@ The model
   keeper's estimate and moves the duplicate's only when the keeper has none
   (`on_show_merge`); a delete cascades. Clone never copies an estimate.
 * Logging: audit SHOW_ESTIMATE_* (show-level actions), syslog verbs + ids.
+* BUILT FROM (3.95.0, the owner's ask: "so we know what the estimate was
+  generated against"). Two records, both shown in a "Built from" card on the
+  builder and printed on the estimate PDF; `basis` in the state = 'rider'
+  (a live rider document) | 'description' | None (not recorded):
+    - RIDER DOCUMENTS `estimate_documents` (per show, several: a rider and
+      its revisions), file_store kind `estimate_files`. Upload = three
+      steps with NO transaction open across S3 (`_doc_upload`): pre-check
+      (closed) → S3 under a key unique to this upload → one transaction that
+      re-checks the estimate under its row lock and inserts; a refused /
+      failed insert deletes the object it just uploaded. Types decided by
+      the bytes (project_docs.sniff, `DOC_MIMES`); downloads are always
+      attachments. Remove = ARCHIVE (`deleted_at` / `deleted_by`, a DB copy
+      gzipped in place, the S3 object kept) — NEVER destroyed: no purge
+      route, and a show delete leaves the S3 objects like every other show
+      file. Removed ones stay listed (collapsed) and downloadable.
+    - `show_estimates.basis_description` — the Programming department's
+      show description, when there is no tech rider (≤ BASIS_DESC_MAX). A
+      one-field PUT /estimate edit like the notes (per-field base, 409 on
+      drift).
+  Both are refused (409) while the estimate is LOCKED (lock / go-live
+  leaves them as they are; reopen to change) and for read-only accounts;
+  uploads need an estimate. Admin only like everything here. Audit
+  ESTIMATE_DOC_UPLOAD (metadata, never bytes) / ESTIMATE_DOC_ARCHIVE /
+  SHOW_ESTIMATE_EDIT; syslog verbs + ids + byte counts. A merge always moves
+  the duplicate's riders (archived when the keeper keeps its own
+  estimate); discarding a draft archives the show's live riders. Not in find_module.
 
 Show budgets
 ------------
@@ -96,11 +130,15 @@ Show budgets
   it; delete cascades.
 """
 
+import gzip
+import hashlib
 import json
 import math
+import secrets
 from datetime import date, timedelta
 
-from flask import abort, jsonify, render_template, request, session, url_for
+from flask import abort, has_request_context, jsonify, make_response, render_template, request, session, url_for
+from werkzeug.utils import secure_filename
 
 _d = {}
 
@@ -121,6 +159,23 @@ HOURS_MAX = 24
 DAYS_MAX = 366
 RATE_MAX = 10_000_000
 CONTINGENCY_MAX = 100
+
+# What an estimate was built from (3.95.0).
+BASIS_DESC_MAX = 20000          # the Programming description, characters
+DOCS_MAX = 100                  # rider documents per show (live + removed)
+# Accepted rider types (the bytes decide, project_docs.sniff — the client's
+# MIME type is never trusted). Served only as downloads.
+DOC_MIMES = frozenset({
+    'application/pdf',
+    'application/msword',
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    'application/vnd.ms-excel',
+    'application/vnd.oasis.opendocument.spreadsheet',
+    'text/csv', 'text/plain', 'image/png', 'image/jpeg',
+})
+DOC_TYPES_TEXT = ('a PDF, a Word document (.doc, .docx), a spreadsheet (.xlsx, .xls, .ods, '
+                  '.csv), a text file or a PNG / JPEG image')
 
 
 class Refuse(Exception):
@@ -441,13 +496,10 @@ def _is_admin():
 
 def _templates_rights():
     """(can_view, can_edit) for Settings → Estimate Templates."""
-    role = session.get('user_role')
-    ok = bool(role == 'admin' or session.get('is_content_admin') or session.get('is_asset_manager')
-              or _d['can_schedule_labor']())
-    if session.get('is_document_viewer'):
-        ok = False
-    edit = ok and not (session.get('is_readonly') and role != 'admin')
-    return ok, edit
+    # Admins only (3.94.2); admins are exempt from read-only here, as on
+    # every other Settings page.
+    ok = _is_admin()
+    return ok, ok
 
 
 def _ts(v):
@@ -488,6 +540,37 @@ def _lines(db, show_id):
     return out
 
 
+def basis_of(has_rider, description):
+    """What an estimate was built from: 'rider' (a live rider document),
+    else 'description' (the Programming description is filled), else None
+    (not recorded)."""
+    if has_rider:
+        return 'rider'
+    if str(description or '').strip():
+        return 'description'
+    return None
+
+
+_DOC_COLS = (
+    "d.id, d.file_name, d.mime_type, d.file_size, "
+    "d.uploaded_at::timestamptz AS uploaded_at, d.deleted_at::timestamptz AS deleted_at, "
+    "COALESCE(NULLIF(TRIM(u.display_name), ''), u.username) AS uploaded_by_name, "
+    "COALESCE(NULLIF(TRIM(x.display_name), ''), x.username) AS deleted_by_name")
+
+
+def _docs(db, show_id):
+    """The show's rider documents, newest first (live and removed)."""
+    rows = db.execute(
+        f"SELECT {_DOC_COLS} FROM estimate_documents d "
+        "LEFT JOIN users u ON u.id = d.uploaded_by LEFT JOIN users x ON x.id = d.deleted_by "
+        "WHERE d.show_id = %s ORDER BY d.uploaded_at DESC, d.id DESC", (show_id,)).fetchall()
+    return [{'id': r['id'], 'file_name': r['file_name'] or 'rider',
+             'mime_type': r['mime_type'] or '', 'file_size': int(r['file_size'] or 0),
+             'uploaded_at': _ts(r['uploaded_at']), 'uploaded_by': r['uploaded_by_name'],
+             'removed': r['deleted_at'] is not None, 'removed_at': _ts(r['deleted_at']),
+             'removed_by': r['deleted_by_name']} for r in rows]
+
+
 def _state(db, show_id):
     """Everything the Estimate tab draws (read-only)."""
     show = _show_row(db, show_id)
@@ -517,7 +600,14 @@ def _state(db, show_id):
             'rev': est['rev'] or 0, 'locked_at': _ts(est['locked_at']), 'locked_by': who,
             'locked_total': (float(est['locked_total']) if est['locked_total'] is not None else None),
             'rentals_copied_at': _ts(est['rentals_copied_at']),
-            'updated_at': _ts(est['updated_at'])}
+            'gear_copied_at': _ts(est['gear_copied_at']),
+            'updated_at': _ts(est['updated_at']),
+            'basis_description': est['basis_description'] or ''}
+        docs = _docs(db, show_id)
+        out['documents'] = [d for d in docs if not d['removed']]
+        out['documents_removed'] = [d for d in docs if d['removed']]
+        out['basis'] = basis_of(bool(out['documents']), est['basis_description'])
+        out['doc_limits'] = {'max_bytes': _d['upload_max'](), 'types': DOC_TYPES_TEXT}
         out['lines'] = lines
         out['totals'] = totals(lines, est['contingency_pct'])
         if est['status'] == 'locked' or s['has_dates']:
@@ -761,6 +851,17 @@ def on_show_merge(db, keeper_id, source_id):
                    (keeper_id, source_id))
         db.execute('UPDATE show_estimate_lines SET show_id = %s WHERE show_id = %s',
                    (keeper_id, source_id))
+        # What it was built from goes with it (live riders stay live).
+        db.execute('UPDATE estimate_documents SET show_id = %s WHERE show_id = %s',
+                   (keeper_id, source_id))
+    else:
+        # The keeper keeps its own estimate, so the duplicate's riders must
+        # not become its basis — but they are never destroyed either (the
+        # purge's FK cascade would take them): archive them, then move them
+        # to the keeper, where they are listed under "Removed".
+        _archive_live_docs(db, source_id, session.get('user_id') if has_request_context() else None)
+        db.execute('UPDATE estimate_documents SET show_id = %s WHERE show_id = %s',
+                   (keeper_id, source_id))
     if not db.execute('SELECT 1 FROM show_budgets WHERE show_id = %s', (keeper_id,)).fetchone():
         db.execute('UPDATE show_budgets SET show_id = %s WHERE show_id = %s',
                    (keeper_id, source_id))
@@ -814,6 +915,10 @@ def _estimate_create(show_id):
         db.close()
 
 
+# Header fields a PUT /estimate may change (each checked against its own base).
+_HEAD_KEYS = ('days', 'contingency_pct', 'notes', 'basis_description')
+
+
 def _estimate_update(show_id):
     g = _show_guard(show_id, write=True)
     if g:
@@ -823,8 +928,8 @@ def _estimate_update(show_id):
     try:
         try:
             est = _write_start(db, show_id, data, per_field=data.get('apply_days') is not True)
-            _base_check(est, data, ('days', 'contingency_pct', 'notes'), 'estimate')
-            audit_before = {k: est[k] for k in ('days', 'contingency_pct', 'notes')}
+            _base_check(est, data, _HEAD_KEYS, 'estimate')
+            audit_before = {k: est[k] for k in _HEAD_KEYS}
             line_days_old, line_days_new = {}, {}
             sets, params = [], []
             if 'days' in data:
@@ -837,6 +942,12 @@ def _estimate_update(show_id):
             if 'notes' in data:
                 sets.append('notes = %s')
                 params.append(text(data['notes'], LIMITS['notes'], 'Notes'))
+            if 'basis_description' in data:
+                # What the estimate was built against when there is no tech
+                # rider (3.95.0). Kept as typed (line breaks too).
+                sets.append('basis_description = %s')
+                params.append(text(data['basis_description'], BASIS_DESC_MAX,
+                                   'The show description'))
             if sets:
                 params.append(est['id'])
                 db.execute(f"UPDATE show_estimates SET {', '.join(sets)} WHERE id = %s", params)
@@ -856,7 +967,7 @@ def _estimate_update(show_id):
             # "Use these days on every line" lists each line whose days moved.
             _audit_save(db, 'SHOW_ESTIMATE_EDIT', 'show_estimate', est['id'], show_id=show_id,
                         before=dict(audit_before, line_days=line_days_old),
-                        after=dict({k: now[k] for k in ('days', 'contingency_pct', 'notes')},
+                        after=dict({k: now[k] for k in _HEAD_KEYS},
                                    line_days=line_days_new),
                         detail=(f'days applied to {len(line_days_new)} line(s)'
                                 if data.get('apply_days') is True else None))
@@ -884,9 +995,15 @@ def _estimate_delete(show_id):
         gone['lines'] = [dict(r) for r in db.execute(
             'SELECT * FROM show_estimate_lines WHERE estimate_id = %s ORDER BY id',
             (est['id'],)).fetchall()]
+        # Riders are per show, not per estimate: archive the live ones so a
+        # later estimate never reads as built from them (kept, downloadable
+        # under "Removed").
+        riders = _archive_live_docs(db, show_id, session['user_id'])
+        gone['riders_archived'] = riders
         db.execute('DELETE FROM show_estimates WHERE id = %s', (est['id'],))
         _audit(db, 'SHOW_ESTIMATE_DELETE', 'show_estimate', est['id'], show_id=show_id,
-               before=gone, detail=f"draft discarded with {len(gone['lines'])} line(s)")
+               before=gone, detail=f"draft discarded with {len(gone['lines'])} line(s)"
+                                   + (f', {len(riders)} rider file(s) archived' if riders else ''))
         db.commit()
         _log(f'SHOW_ESTIMATE_DELETE show_id={show_id} id={est["id"]} by={_user()}')
         return _respond_state(db, show_id)
@@ -1186,10 +1303,17 @@ def _estimate_reopen(show_id):
         db.close()
 
 
-def _copy_rentals(show_id):
-    """Once, after the lock: every External-rental line becomes an ordinary
-    external rental on the show (description + cost as estimated) for the PM
-    to adjust. Nothing else is copied: labor and gear need dates."""
+def _copy_gear(show_id):
+    """Once, after the lock: CLAIM copying the in-house gear lines (catalog
+    gear with an asset type) to the show's real gear list (3.95.0, the
+    owner's call). Only the claim happens here — `gear_copied_at` is set
+    under the estimate row lock so two presses can't both copy — and the
+    lines come back for the BROWSER to add one by one through the ordinary
+    Assets-tab add (POST /shows/<id>/assets: the show's rental window,
+    availability, pricing, asset approval). There is never a second,
+    server-side booking path. External-rental lines are never copied: an
+    external rental on a show is always the real vendor PDF.
+    `{release: <claim>}` undoes a claim that added nothing."""
     g = _show_guard(show_id, write=True)
     if g:
         return g
@@ -1200,50 +1324,38 @@ def _copy_rentals(show_id):
             est = _write_start(db, show_id, data, need_draft=False)
             if est['status'] != 'locked':
                 raise Refuse('Lock the estimate (go live) first.', 409)
-            if est['rentals_copied_at']:
-                raise Refuse('The rentals were already copied to the Assets tab.', 409)
-            rentals = [l for l in _lines(db, show_id) if l['kind'] == 'rental']
-            if not rentals:
-                raise Refuse('This estimate has no external rentals.')
+            rel = data.get('release')
+            if rel is not None:
+                cur = _ts(est['gear_copied_at'])
+                if not cur or str(rel) != cur:
+                    raise Refuse('Nothing to undo.', 409)
+                db.execute('UPDATE show_estimates SET gear_copied_at = NULL WHERE id = %s', (est['id'],))
+                _touch(db, est['id'])
+                _audit(db, 'SHOW_ESTIMATE_GEAR_COPY', 'show_estimate', est['id'], show_id=show_id,
+                       before={'gear_copied_at': cur}, after={'gear_copied_at': None},
+                       detail='no gear line could be added — copy released')
+                db.commit()
+                _log(f'SHOW_ESTIMATE_GEAR_COPY_RELEASE show_id={show_id} by={_user()}')
+                return _respond_state(db, show_id)
+            if est['gear_copied_at']:
+                raise Refuse('The gear was already copied to the Assets tab.', 409)
+            gear = [l for l in _lines(db, show_id) if l['kind'] == 'gear' and l['asset_type_id']]
+            if not gear:
+                raise Refuse('This estimate has no in-house gear lines.')
         except Refuse as e:
             return _conflict(db, show_id, e)
-        start = db.execute('SELECT COALESCE(MAX(sort_order), 0) AS n FROM show_external_rentals '
-                           'WHERE show_id = %s', (show_id,)).fetchone()['n']
-        # Rentals already on the Assets tab (added by hand / from the
-        # catalog) under the same description are skipped, not doubled.
-        fold = lambda v: ' '.join(str(v or '').split()).lower()
-        have = {fold(r['description']) for r in db.execute(
-            'SELECT description FROM show_external_rentals '
-            'WHERE show_id = %s AND piano_tuning_id IS NULL', (show_id,)).fetchall()}
-        copied, skipped, copied_ids = 0, [], []
-        for l in rentals:
-            desc = (l['label'] + (f' — {l["vendor"]}' if l['vendor'] else ''))[:500]
-            if fold(desc) in have or fold(l['label']) in have:
-                skipped.append(desc)
-                continue
-            have.add(fold(desc))
-            copied += 1
-            er_id = db.execute(
-                'INSERT INTO show_external_rentals (show_id, description, cost, sort_order) '
-                'VALUES (%s, %s, %s, %s) RETURNING id',
-                (show_id, desc, l['amount'], start + copied)).fetchone()['id']
-            copied_ids.append(er_id)
-            # The same create row a hand-added rental gets (Undo-able).
-            _audit(db, 'EXTERNAL_RENTAL_ADD', 'show_external_rental', er_id, show_id=show_id,
-                   after=_snap(db, 'show_external_rentals', er_id),
-                   detail=f'{desc} · ${float(l["amount"] or 0):,.2f} (copied from the estimate)')
-        db.execute('UPDATE show_estimates SET rentals_copied_at = CURRENT_TIMESTAMP WHERE id = %s',
-                   (est['id'],))
+        row = db.execute('UPDATE show_estimates SET gear_copied_at = CURRENT_TIMESTAMP '
+                         'WHERE id = %s RETURNING gear_copied_at', (est['id'],)).fetchone()
         _touch(db, est['id'])
-        _audit(db, 'SHOW_ESTIMATE_RENTALS_COPY', 'show_estimate', est['id'],
-               show_id=show_id, after={'external_rental_ids': copied_ids, 'skipped': skipped},
-               detail=f'count={copied} skipped={len(skipped)}')
-        if copied:
-            _d['reset_asset_approval'](db, show_id, 'estimate_rentals_copied')
+        claim = _ts(row['gear_copied_at'])
+        _audit(db, 'SHOW_ESTIMATE_GEAR_COPY', 'show_estimate', est['id'], show_id=show_id,
+               before={'gear_copied_at': None}, after={'gear_copied_at': claim},
+               detail=f'lines={len(gear)} (each added through the Assets tab, logged there)')
         db.commit()
-        _log(f'SHOW_ESTIMATE_RENTALS_COPY show_id={show_id} count={copied} '
-             f'skipped={len(skipped)} by={_user()}')
-        return _respond_state(db, show_id, {'copied': copied, 'skipped': skipped})
+        _log(f'SHOW_ESTIMATE_GEAR_COPY show_id={show_id} lines={len(gear)} by={_user()}')
+        out = [{'line_id': l['id'], 'asset_type_id': l['asset_type_id'], 'label': l['label'],
+                'quantity': max(1, int(round(float(l['quantity'] or 1))))} for l in gear]
+        return _respond_state(db, show_id, {'claim': claim, 'gear': out})
     finally:
         db.close()
 
@@ -1282,6 +1394,221 @@ def _estimate_pdf(show_id):
     _log(f'SHOW_ESTIMATE_PDF show_id={show_id} by={_user()}')
     return resp
 
+
+
+# ── What the estimate was built from: rider documents (3.95.0) ──────────────
+# The show's tech rider (and its revisions), file_store kind
+# 'estimate_files'. Upload is three steps with no transaction open across S3:
+# check the request (short read, closed) → upload the bytes to S3 under a key
+# unique to this upload → ONE transaction that re-checks the estimate (row
+# lock: exists, still a draft) and inserts the row. A refused or failed
+# insert deletes the object it just uploaded. Remove = ARCHIVE (deleted_at /
+# deleted_by, a DB copy gzipped in place, the S3 object KEPT) — these record
+# what the estimate was built against, so nothing here destroys a file.
+
+def _doc_check(f):
+    """(data, name, mime) for an accepted upload, else Refuse."""
+    import project_docs as _pd
+    max_size = int(_d['upload_max']())
+    data = f.read(max_size + 1)
+    if len(data) > max_size:
+        raise Refuse(f'File too large (max {max_size // (1024 * 1024)} MB).', 413)
+    if not data:
+        raise Refuse('The file is empty.')
+    name = (secure_filename(f.filename or '') or 'rider')[:200]
+    mime = (_pd.sniff(data, f.filename or name, f.mimetype or '') or {}).get('mime') or ''
+    if mime not in DOC_MIMES:
+        raise Refuse(f'That file type is not accepted. Upload {DOC_TYPES_TEXT}.')
+    return data, name, mime
+
+
+def _doc_estimate(db, show_id, lock=False):
+    """The estimate row a rider write needs (exists, still a draft)."""
+    est = _est_row(db, show_id, lock=lock)
+    if not est:
+        raise Refuse('Start the estimate first, then attach the rider.', 404)
+    if est['status'] != 'draft':
+        raise Refuse('This estimate is locked: what it was built from can no longer change. '
+                     'An admin can reopen it.', 409)
+    return est
+
+
+def _doc_meta(db, did):
+    """The audit image of a rider row: metadata only, never bytes."""
+    r = db.execute('SELECT id, show_id, file_name, mime_type, file_size, content_sha256, s3_key, '
+                   'uploaded_by, uploaded_at, deleted_at, deleted_by '
+                   'FROM estimate_documents WHERE id = %s', (did,)).fetchone()
+    return dict(r) if r else None
+
+
+def _s3_delete(key, show_id, why):
+    try:
+        _d['s3_storage'].delete_file(key)
+    except Exception as e:
+        _d['syslog_logger'].error(f'S3_DELETE_FAILED table=estimate_documents show_id={show_id} '
+                                  f'reason={why} error={type(e).__name__}')
+
+
+def _archive_live_docs(db, show_id, uid):
+    """Archive every live rider of a show (gzip a DB copy in place, keep
+    S3). Caller holds the transaction and commits. Returns [{id, file_name}]
+    of the rows archived (metadata only)."""
+    rows = db.execute('SELECT id, file_name, file_data, is_compressed FROM estimate_documents '
+                      'WHERE show_id = %s AND deleted_at IS NULL ORDER BY id FOR UPDATE',
+                      (show_id,)).fetchall()
+    for r in rows:
+        if r['file_data'] is not None and not r['is_compressed']:
+            raw = bytes(r['file_data'])
+            packed = gzip.compress(raw)
+            if len(packed) < len(raw):
+                db.execute('UPDATE estimate_documents SET file_data = %s, is_compressed = 1 '
+                           'WHERE id = %s', (packed, r['id']))
+    if rows:
+        db.execute('UPDATE estimate_documents SET deleted_at = CURRENT_TIMESTAMP, '
+                   'deleted_by = %s WHERE show_id = %s AND deleted_at IS NULL',
+                   (uid, show_id))
+    return [{'id': r['id'], 'file_name': r['file_name']} for r in rows]
+
+
+def _doc_upload(show_id):
+    g = _show_guard(show_id, write=True)
+    if g:
+        return g
+    f = request.files.get('file')
+    if not f or not f.filename:
+        return jsonify({'success': False, 'error': 'Choose a file to attach.'}), 400
+    try:
+        data, name, mime = _doc_check(f)
+    except Refuse as e:
+        return _refuse(e)
+    # 1. Cheap pre-check (no lock, closed again before any S3 work).
+    db = _db()
+    try:
+        try:
+            _doc_estimate(db, show_id)
+        except Refuse as e:
+            return _conflict(db, show_id, e)
+    finally:
+        db.close()
+    # 2. S3 with nothing open. The key is unique to this upload.
+    fs, s3 = _d['file_store'], _d['s3_storage']
+    sha = fs.sha256_hex(data)
+    s3_key = None
+    if s3.is_configured():
+        key = f'estimate-docs/{show_id}/{sha[:12]}-{secrets.token_hex(4)}/{name}'
+        try:
+            s3.upload_file(key, data, mime)
+            s3_key = key
+        except Exception as e:
+            _d['syslog_logger'].warning(f'S3_UPLOAD_FAILED table=estimate_documents '
+                                        f'show_id={show_id} error={type(e).__name__}')
+    # 3. One short transaction: re-check under the estimate row lock, insert.
+    blob = data if (s3_key is None or fs.keep_db_copy()) else None
+    db = _db()
+    try:
+        try:
+            est = _doc_estimate(db, show_id, lock=True)
+            n = db.execute('SELECT COUNT(*) AS n FROM estimate_documents WHERE show_id = %s',
+                           (show_id,)).fetchone()['n']
+            if n >= DOCS_MAX:
+                raise Refuse(f'This show already has {DOCS_MAX} rider files.')
+            did = db.execute(
+                'INSERT INTO estimate_documents (show_id, file_name, mime_type, file_size, '
+                'file_data, s3_key, content_sha256, uploaded_by) '
+                'VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id',
+                (show_id, name, mime, len(data), blob, s3_key, sha,
+                 session['user_id'])).fetchone()['id']
+            _audit(db, 'ESTIMATE_DOC_UPLOAD', 'estimate_document', did, show_id=show_id,
+                   after=_doc_meta(db, did),
+                   detail=f'{name} · {len(data):,} bytes (estimate #{est["id"]})')
+            db.commit()
+        except Refuse as e:
+            if s3_key:
+                _s3_delete(s3_key, show_id, 'refused')
+            return _conflict(db, show_id, e)
+        except Exception:
+            db.rollback()
+            if s3_key:
+                _s3_delete(s3_key, show_id, 'insert_failed')
+            raise
+        _log(f'ESTIMATE_DOC_UPLOAD show_id={show_id} id={did} bytes={len(data)} '
+             f"store={'s3' if s3_key else 'db'} by={_user()}")
+        return _respond_state(db, show_id)
+    finally:
+        db.close()
+
+
+def _doc_archive(show_id, did):
+    """Remove a rider from the estimate = archive it (never destroyed)."""
+    g = _show_guard(show_id, write=True)
+    if g:
+        return g
+    db = _db()
+    try:
+        try:
+            _doc_estimate(db, show_id, lock=True)
+            row = db.execute('SELECT id, file_name, file_data, is_compressed, deleted_at '
+                             'FROM estimate_documents WHERE id = %s AND show_id = %s FOR UPDATE',
+                             (did, show_id)).fetchone()
+            if not row:
+                raise Refuse('That file is no longer on this estimate — the tab has been '
+                             'reloaded.', 409)
+            if row['deleted_at'] is not None:
+                raise Refuse('That file was already removed — the tab has been reloaded.', 409)
+        except Refuse as e:
+            return _conflict(db, show_id, e)
+        before = _doc_meta(db, did)
+        if row['file_data'] is not None and not row['is_compressed']:
+            raw = bytes(row['file_data'])
+            packed = gzip.compress(raw)
+            if len(packed) < len(raw):
+                db.execute('UPDATE estimate_documents SET file_data = %s, is_compressed = 1 '
+                           'WHERE id = %s', (packed, did))
+        db.execute('UPDATE estimate_documents SET deleted_at = CURRENT_TIMESTAMP, '
+                   'deleted_by = %s WHERE id = %s', (session['user_id'], did))
+        # An edit of the row (3.94.0 rule): only the fields that changed,
+        # old → new; the file is named in the detail (metadata, never bytes).
+        _audit_save(db, 'ESTIMATE_DOC_ARCHIVE', 'estimate_document', did, show_id=show_id,
+                    before=before, after=_doc_meta(db, did),
+                    detail=f"{row['file_name'] or 'rider'} · {before.get('file_size') or 0:,} bytes · "
+                           f"sha256 {(before.get('content_sha256') or '')[:12]} removed (archived, kept)")
+        db.commit()
+        _log(f'ESTIMATE_DOC_ARCHIVE show_id={show_id} id={did} by={_user()}')
+        return _respond_state(db, show_id)
+    finally:
+        db.close()
+
+
+def _doc_download(show_id, did):
+    """A rider, live or removed — always as an attachment (never rendered)."""
+    if not _d['can_access_show'](session['user_id'], show_id):
+        abort(403)
+    fs = _d['file_store']
+    db = _db()
+    try:
+        row = db.execute(
+            f"SELECT id, s3_key, file_name, mime_type, is_compressed, "
+            f"{fs.in_db_col('estimate_files')} FROM estimate_documents "
+            "WHERE id = %s AND show_id = %s", (did, show_id)).fetchone()
+    finally:
+        db.close()
+    if not row:
+        abort(404)
+    try:
+        data = fs.read_bytes('estimate_files', row)
+    except fs.FileMissing:
+        abort(404)
+    except fs.FileUnavailable as e:
+        _d['syslog_logger'].error(f'ESTIMATE_DOC_DOWNLOAD_FAILED show_id={show_id} id={did} '
+                                  f'error={type(e).__name__}')
+        abort(503)
+    mime = (row['mime_type'] or '').lower()
+    resp = make_response(data)
+    resp.headers['Content-Type'] = mime if mime in DOC_MIMES else 'application/octet-stream'
+    resp.headers['Content-Disposition'] = _d['safe_content_disposition'](
+        row['file_name'] or 'rider', inline=False)
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
+    return resp
 
 
 # ── Show budget routes ───────────────────────────────────────────────────────
@@ -1487,6 +1814,8 @@ def _list_api():
     try:
         rows = db.execute("""
             SELECT s.id AS show_id, e.id AS est_id, e.status, e.contingency_pct, e.locked_total,
+                   COALESCE(BTRIM(e.basis_description), '') <> '' AS has_desc,
+                   COALESCE(dc.n, 0) AS rider_n,
                    e.updated_at::timestamptz AS updated_at, e.locked_at::timestamptz AS locked_at,
                    b.id AS budget_id, b.total AS b_total, b.labor AS b_labor, b.gear AS b_gear,
                    b.rental AS b_rental, b.other AS b_other, b.source AS b_source,
@@ -1507,6 +1836,8 @@ def _list_api():
                                 SUM(amount) FILTER (WHERE kind NOT IN ('labor', 'gear', 'rental')) AS other,
                                 COUNT(*) AS n
                            FROM show_estimate_lines GROUP BY show_id) l ON l.show_id = s.id
+              LEFT JOIN (SELECT show_id, COUNT(*) AS n FROM estimate_documents
+                          WHERE deleted_at IS NULL GROUP BY show_id) dc ON dc.show_id = s.id
              WHERE e.id IS NOT NULL OR b.id IS NOT NULL
              ORDER BY GREATEST(e.updated_at, b.updated_at) DESC NULLS LAST, s.id DESC
              LIMIT 1000""").fetchall()
@@ -1539,6 +1870,8 @@ def _list_api():
                         'total': tot if has_est else None,
                         'locked_total': (float(r['locked_total']) if r['locked_total'] is not None
                                          else None),
+                        'basis': (basis_of(int(r['rider_n']) > 0, 'x' if r['has_desc'] else '')
+                                  if has_est else None),
                         'budget': bud, 'progress': None, 'labor_known': False,
                         'updated_at': _ts(max((t for t in (r['updated_at'], r['b_updated_at'])
                                                if t is not None), default=None)),
@@ -1737,7 +2070,7 @@ def register(app, **deps):
     safe_content_disposition, external_catalog (db → the external-rental
     catalog the CURRENT viewer may pick from: [{id, name, category, group,
     vendor, description, rate, rate_basis}]), is_external_type (db, type id
-    → bool)."""
+    → bool), upload_max (→ bytes), file_store, s3_storage (the modules)."""
     _d.update(deps, app=app)
     login = deps['login_required']
     on = deps['module_enabled']
@@ -1746,7 +2079,10 @@ def register(app, **deps):
     def guard(view):
         @wraps(view)
         def wrapped(*a, **kw):
-            if not on('estimates'):
+            # Admins only for now (3.94.2, the owner's call): everyone else
+            # gets the same 404 as with the module off. Keep in step with
+            # app.py _estimates_access().
+            if not on('estimates') or not _is_admin():
                 abort(404)
             return view(*a, **kw)
         return login(wrapped)
@@ -1768,9 +2104,15 @@ def register(app, **deps):
          ('DELETE',))
     rule('/shows/<int:show_id>/estimate/lock', 'estimate_lock', _estimate_lock, ('POST',))
     rule('/shows/<int:show_id>/estimate/reopen', 'estimate_reopen', _estimate_reopen, ('POST',))
-    rule('/shows/<int:show_id>/estimate/copy-rentals', 'estimate_copy_rentals', _copy_rentals,
+    rule('/shows/<int:show_id>/estimate/copy-gear', 'estimate_copy_gear', _copy_gear,
          ('POST',))
     rule('/shows/<int:show_id>/estimate.pdf', 'estimate_pdf', _estimate_pdf)
+    rule('/shows/<int:show_id>/estimate/documents', 'estimate_doc_upload', _doc_upload,
+         ('POST',))
+    rule('/shows/<int:show_id>/estimate/documents/<int:did>/archive', 'estimate_doc_archive',
+         _doc_archive, ('POST',))
+    rule('/shows/<int:show_id>/estimate/documents/<int:did>/download', 'estimate_doc_download',
+         _doc_download)
     rule('/shows/<int:show_id>/budget', 'show_budget_get', _budget_get)
     rule('/shows/<int:show_id>/budget', 'show_budget_put', _budget_put, ('PUT',))
     rule('/shows/<int:show_id>/budget', 'show_budget_delete', _budget_delete, ('DELETE',))
