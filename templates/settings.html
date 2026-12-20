@@ -1251,6 +1251,14 @@
     .ai-fold > summary .sub-section-label { display: inline; }
     .ai-fold[open] > summary { margin-bottom: 8px; }
     .ai-people label { display: flex; gap: 6px; align-items: center; font-size: 12.5px; padding: 2px 0; }
+    .ai-people { max-height: 260px; }
+    .ai-people .ws-grp-head { font-size: 10.5px; font-weight: 600; letter-spacing: .06em; color: var(--text-dim); text-transform: uppercase; margin: 8px 0 2px; }
+    .ai-people .ws-grp-head:first-child { margin-top: 2px; }
+    .ai-people .ws-via { color: var(--text-dim); font-size: 11px; }
+    .ws-groups { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+    .ws-groups label { display: flex; gap: 6px; align-items: center; font-size: 12.5px; }
+    .ws-people-bar { display: flex; gap: 6px; align-items: center; margin-bottom: 6px; flex-wrap: wrap; }
+    .ws-people-bar input { flex: 1 1 160px; max-width: 260px; }
   </style>
   <div class="form-section">
     <div class="form-section-header"><span class="section-icon">◈</span> AI EXTRACTION (OLLAMA)</div>
@@ -1385,7 +1393,7 @@
 
       <hr style="border:none;border-top:1px solid var(--border);margin:20px 0">
       <h3 class="sub-section-label">WEEKLY POST-SHOW SUMMARY EMAIL</h3>
-      <p class="field-hint">At the chosen day and hour, a summary of the previous 7 days is emailed once, with the PDF, to the people below. Labor and rental dollars are never included, and only people with access to Reports receive it.</p>
+      <p class="field-hint">At the chosen day and hour, a summary of the previous 7 days is emailed once, with the PDF, to the groups and people below (locked, pending and unconfirmed accounts are skipped; one copy per address). Labor and rental dollars are never included.</p>
       <div class="field-group">
         <label class="checkbox-label"><input type="checkbox" id="ws-email-enabled"> Send the weekly summary</label>
       </div>
@@ -1414,8 +1422,19 @@
         <span id="ws-email-deadline" class="field-hint"></span>
       </div>
       <div class="field-group">
-        <label class="field-label">RECIPIENTS</label>
+        <label class="field-label">SEND TO WHOLE GROUPS</label>
+        <div id="ws-email-groups" class="ws-groups"><span class="text-dim">Loading…</span></div>
+        <p class="field-hint">Everyone in a ticked group gets it, including people added to the group later.</p>
+      </div>
+      <div class="field-group">
+        <label class="field-label">AND THESE PEOPLE</label>
+        <div class="ws-people-bar">
+          <input type="search" id="ws-email-find" class="field-input field-input-sm" placeholder="Find person…" autocomplete="off">
+          <button type="button" class="btn btn-xs btn-ghost" onclick="wsPeopleAll(true)">Select all</button>
+          <button type="button" class="btn btn-xs btn-ghost" onclick="wsPeopleAll(false)">Clear</button>
+        </div>
         <div id="ws-email-people" class="ai-people"><span class="text-dim">Loading…</span></div>
+        <p class="field-hint" id="ws-email-count"></p>
       </div>
       <div style="display:flex;gap:8px;align-items:center">
         <button class="btn btn-primary btn-sm" type="button" onclick="saveWeeklyEmail()">Save</button>
@@ -6625,18 +6644,75 @@ async function loadWeeklyEmail() {
   }
   wh.value = String(st.wait_hours);
   wsWaitToggle();
+  _wsData = d;
+  _wsGroups = new Set(st.groups || []);
+  _wsPicked = new Set(st.recipients || []);
+  const gb = document.getElementById('ws-email-groups');
+  gb.replaceChildren();
+  (d.groups || []).forEach(g => {
+    const l = document.createElement('label');
+    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.value = g.key; cb.checked = _wsGroups.has(g.key);
+    cb.addEventListener('change', () => { cb.checked ? _wsGroups.add(g.key) : _wsGroups.delete(g.key); wsDrawPeople(); });
+    const t = document.createElement('span'); t.textContent = g.label + ' (' + g.count + ')';
+    l.append(cb, t);
+    if (g.key === 'viewer') { l.title = 'Document viewers can\'t open Reports; the e-mail is all they see of the summary.'; }
+    gb.appendChild(l);
+  });
+  wsDrawPeople();
+}
+let _wsData = null, _wsGroups = new Set(), _wsPicked = new Set();
+function _wsVisible(p) {
+  const q = (document.getElementById('ws-email-find').value || '').trim().toLowerCase();
+  return !q || p.name.toLowerCase().includes(q);
+}
+function wsDrawPeople() {
+  const d = _wsData; if (!d) return;
   const box = document.getElementById('ws-email-people');
   box.replaceChildren();
-  const chosen = new Set(st.recipients);
-  if (!d.people.length) { const s = document.createElement('span'); s.className = 'text-dim'; s.textContent = 'Nobody can open Reports yet.'; box.appendChild(s); }
-  d.people.forEach(p => {
-    const l = document.createElement('label');
-    const cb = document.createElement('input'); cb.type = 'checkbox'; cb.value = p.id; cb.checked = chosen.has(p.id);
-    const t = document.createElement('span'); t.textContent = p.name + (p.has_email ? '' : ' (no e-mail address)');
-    if (!p.has_email) t.className = 'text-dim';
-    l.append(cb, t); box.appendChild(l);
+  if (!d.people.length) { const s = document.createElement('span'); s.className = 'text-dim'; s.textContent = 'No active accounts.'; box.appendChild(s); }
+  let shown = 0;
+  (d.groups || []).forEach(g => {
+    const members = d.people.filter(p => p.group === g.key && _wsVisible(p));
+    if (!members.length) return;
+    const h = document.createElement('div'); h.className = 'ws-grp-head'; h.textContent = g.label; box.appendChild(h);
+    members.forEach(p => {
+      shown++;
+      const viaGroup = _wsGroups.has(p.group);
+      const l = document.createElement('label');
+      const cb = document.createElement('input'); cb.type = 'checkbox'; cb.value = p.id;
+      cb.checked = viaGroup || _wsPicked.has(p.id); cb.disabled = viaGroup;
+      cb.addEventListener('change', () => { cb.checked ? _wsPicked.add(p.id) : _wsPicked.delete(p.id); wsCount(); });
+      const t = document.createElement('span'); t.textContent = p.name + (p.has_email ? '' : ' (no e-mail address)');
+      if (!p.has_email) t.className = 'text-dim';
+      l.append(cb, t);
+      if (viaGroup) { const v = document.createElement('span'); v.className = 'ws-via'; v.textContent = '· via group'; l.appendChild(v); }
+      box.appendChild(l);
+    });
   });
+  if (d.people.length && !shown) { const s = document.createElement('span'); s.className = 'text-dim'; s.textContent = 'Nobody matches.'; box.appendChild(s); }
+  wsCount();
 }
+function wsPeopleAll(on) {
+  if (!_wsData) return;
+  // Acts on the people the find box shows (all of them when it is empty).
+  _wsData.people.forEach(p => {
+    if (!_wsVisible(p) || _wsGroups.has(p.group)) return;
+    on ? _wsPicked.add(p.id) : _wsPicked.delete(p.id);
+  });
+  wsDrawPeople();
+}
+function wsCount() {
+  const el = document.getElementById('ws-email-count'); if (!el || !_wsData) return;
+  const to = _wsData.people.filter(p => _wsGroups.has(p.group) || _wsPicked.has(p.id));
+  const mail = to.filter(p => p.has_email).length;
+  el.textContent = to.length
+    ? 'Goes to ' + mail + (mail === 1 ? ' account' : ' accounts') + (to.length > mail ? ' (' + (to.length - mail) + ' without an e-mail address skipped)' : '') + '; accounts sharing an address get one copy.'
+    : 'Nobody picked yet.';
+}
+(function () {
+  const f = document.getElementById('ws-email-find');
+  if (f) f.addEventListener('input', wsDrawPeople);
+})();
 const _WS_DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 function wsWaitToggle() {
   const on = document.getElementById('ws-email-wait-guest').checked;
@@ -6653,12 +6729,17 @@ function wsWaitToggle() {
 });
 async function saveWeeklyEmail() {
   const msg = document.getElementById('ws-email-msg');
-  const recipients = Array.from(document.querySelectorAll('#ws-email-people input:checked')).map(c => parseInt(c.value, 10));
+  // Individually picked people (kept even while hidden by the find box or
+  // covered by a ticked group, so unticking the group keeps them).
+  const recipients = Array.from(_wsPicked);
+  const groups = Array.from(_wsGroups);
   const body = {enabled: document.getElementById('ws-email-enabled').checked,
                 day: parseInt(document.getElementById('ws-email-day').value, 10),
                 hour: parseInt(document.getElementById('ws-email-hour').value, 10),
                 wait_guest: document.getElementById('ws-email-wait-guest').checked,
-                wait_hours: parseInt(document.getElementById('ws-email-wait-hours').value, 10), recipients};
+                wait_hours: parseInt(document.getElementById('ws-email-wait-hours').value, 10)};
+  // Never post an empty list from a page whose picker hasn't loaded.
+  if (_wsData) { body.recipients = recipients; body.groups = groups; }
   msg.style.display = '';
   try {
     const r = await fetch('/settings/ai/weekly-email', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
