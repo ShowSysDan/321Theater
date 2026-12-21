@@ -12,7 +12,7 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Show Readiness <span class="rd-beta">BETA</span></h1>
-    <p class="page-sub">How ready each upcoming show is. Only admins see these scores for now.</p>
+    <p class="page-sub">How prepared each upcoming show is. At this time, only admins see these scores.</p>
   </div>
 </div>
 {{ settings_nav_open('readiness') }}
@@ -61,7 +61,7 @@
 <details class="form-section rd-settings" id="rd-settings">
   <summary class="form-section-header"><span class="section-icon">◈</span> SCORING SETTINGS</summary>
   <div class="form-section-body">
-    <p class="text-dim about-note"><strong>Preview</strong> re-scores the shows above without saving; <strong>Save</strong> keeps the changes. A weight of 0 turns that part off.</p>
+    <p class="text-dim about-note"><strong>Preview</strong> calculates the scores of the shows above again, but does not save the changes. <strong>Save</strong> keeps the changes. A weight of 0 turns that part off.</p>
     <form id="rd-form" autocomplete="off" novalidate>
       <h3 class="rd-h3">Weights</h3>
       <div class="rd-grid" id="rd-weights"></div>
@@ -69,7 +69,7 @@
       <div class="rd-grid" id="rd-adv"></div>
       <h3 class="rd-h3">Schedule &amp; labor</h3>
       <div class="rd-grid" id="rd-sched"></div>
-      <h3 class="rd-h3">Penalties <span class="text-dim rd-h3-sub">points taken off per problem</span></h3>
+      <h3 class="rd-h3">Penalties <span class="text-dim rd-h3-sub">points removed for each problem</span></h3>
       <div class="rd-grid" id="rd-pen"></div>
       <p class="rd-form-msg" id="rd-form-msg" role="status"></p>
       <div class="rd-actions">
@@ -120,7 +120,7 @@
     if (!p) return null;
     const cls = {'On track': 'ok', 'Behind': 'warn', 'At risk': 'error', 'In progress': 'info'}[p.label] || 'info';
     const s = el('span', 'about-pill about-pill-' + cls + ' rd-pace', p.label);
-    if (p.target != null) s.title = 'Pace guide: about ' + p.target + '% by now (display only — it never changes the score)';
+    if (p.target != null) s.title = 'Pace guide: about ' + p.target + '% at this time (only for display — it does not change the score)';
     return s;
   }
 
@@ -133,7 +133,7 @@
     $('rd-count').textContent = list.length + ' show' + (list.length === 1 ? '' : 's') +
       (d && d.truncated ? ' (first ' + list.length + ' only)' : '');
     if (!list.length) {
-      const tr = el('tr'), td = el('td', 'text-dim', 'No upcoming shows match.');
+      const tr = el('tr'), td = el('td', 'text-dim', 'No upcoming shows agree with the filter.');
       td.colSpan = 11; tr.appendChild(td); tb.appendChild(tr);
       return;
     }
@@ -229,7 +229,7 @@
         (r.penalty_raw > r.penalty ? ' (capped from ' + r.penalty_raw + ')' : '') : '') + ' = ' + (r.score == null ? '—' : r.score + '%')));
       if (r.scheduler_floor != null) {
         hm.appendChild(el('div', 'text-dim rd-math',
-          'Scheduling-gap penalty reduced: partly scheduled never scores below not scheduled at all (' + r.scheduler_floor + '%).'));
+          'Scheduling-gap penalty decreased: a show that is partly scheduled does not get a lower score than a show with no schedule (' + r.scheduler_floor + '%).'));
       }
     }
     head.appendChild(hm);
@@ -296,7 +296,7 @@
 
     // Issues
     const iss = r.issues || [];
-    box.appendChild(el('div', 'field-label rd-label', iss.length ? 'What to fix' : 'Nothing flagged'));
+    box.appendChild(el('div', 'field-label rd-label', iss.length ? 'What to correct' : 'Nothing flagged'));
     if (iss.length) {
       const ul = el('ul', 'rd-issues');
       iss.forEach(i => {
@@ -357,35 +357,35 @@
     const knobs = readForm();
     if (!knobs) return;
     const my = ++S.seq;
-    msg('Working…');
+    msg('Calculating…');
     try {
       const r = await fetch('/settings/readiness/preview', {method: 'POST', credentials: 'same-origin',
         headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json'},
         body: JSON.stringify(Object.assign({knobs}, listArgs()))});
       const d = await r.json().catch(() => ({}));
       if (my !== S.seq) return;
-      if (!r.ok || !d.success) { msg(d.error || ('Preview failed (HTTP ' + r.status + ')'), true); return; }
+      if (!r.ok || !d.success) { msg(d.error || ('The preview was not successful (HTTP ' + r.status + ')'), true); return; }
       S.preview = d; $('rd-preview-banner').hidden = false;
-      msg('Preview shown above — not saved.');
+      msg('The preview shows above — the app did not save it.');
       drawList(); refreshOpen();
-    } catch (e) { if (my === S.seq) msg('Preview failed: ' + e.message, true); }
+    } catch (e) { if (my === S.seq) msg('The preview was not successful: ' + e.message, true); }
   }
   async function save(reset) {
     const body = reset ? {reset: true} : {knobs: readForm()};
     if (!reset && !body.knobs) return;
-    if (reset && !confirm('Put every readiness setting back to its default?')) return;
+    if (reset && !confirm('Set all readiness settings back to their default values?')) return;
     msg('Saving…');
     try {
       const r = await fetch('/settings/readiness/config', {method: 'POST', credentials: 'same-origin',
         headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest', 'Accept': 'application/json'},
         body: JSON.stringify(body)});
       const d = await r.json().catch(() => ({}));
-      if (!r.ok || !d.success) { msg(d.error || ('Save failed (HTTP ' + r.status + ')'), true); return; }
+      if (!r.ok || !d.success) { msg(d.error || ('The save was not successful (HTTP ' + r.status + ')'), true); return; }
       S.formDirty = false;
       fillForm(d.knobs);
       msg(reset ? 'Defaults restored.' : (d.changed.length ? 'Saved (' + d.changed.length + ' change' + (d.changed.length === 1 ? '' : 's') + ').' : 'Saved — nothing changed.'));
       load(false);
-    } catch (e) { msg('Save failed: ' + e.message, true); }
+    } catch (e) { msg('The save was not successful: ' + e.message, true); }
   }
 
   // ── Settings form ───────────────────────────────────────────────────
@@ -398,7 +398,7 @@
     'rd-sched': [['sched_min_rows', 'Schedule rows for a full day'],
                  ['labor_cue_keys', 'Labor question field keys, in order: load-in, show call, load-out', 'keys'],
                  ['labor_day_floor', 'Labor credit with some days covered', '%'],
-                 ['labor_grace_days', 'Expect labor from this many days out'],
+                 ['labor_grace_days', 'Labor is necessary from this many days out'],
                  ['window_days', 'Default list window (days)']],
   };
   function buildForm() {
@@ -444,19 +444,19 @@
       if (inp.value.trim() === '' || !isFinite(n)) { bad = bad || inp; return; }
       out[inp.dataset.key] = inp.dataset.pct ? n / 100 : n;
     });
-    if (bad) { msg('Fill in every number.', true); bad.focus(); return null; }
+    if (bad) { msg('Fill in all numbers.', true); bad.focus(); return null; }
     // Range check here so the message speaks the form's units (percent).
     for (const inp of document.querySelectorAll('#rd-form input[type=number][data-key]')) {
       const n = Number(inp.value), lo = Number(inp.min), hi = Number(inp.max);
       if (n < lo || n > hi || (inp.step === '1' && n !== Math.round(n))) {
         const lbl = inp.closest('label').querySelector('.field-label').textContent;
-        msg(lbl + ': use ' + (inp.step === '1' ? 'a whole number ' : '') + 'from ' + lo + ' to ' + hi + (inp.dataset.pct ? ' (%)' : '') + '.', true);
+        msg(lbl + ': use ' + (inp.step === '1' ? 'an integer ' : '') + 'from ' + lo + ' to ' + hi + (inp.dataset.pct ? ' (%)' : '') + '.', true);
         inp.focus();
         return null;
       }
     }
     const wsum = ['w_advance', 'w_schedule', 'w_labor', 'w_crew', 'w_gear'].reduce((a, k) => a + (out[k] || 0), 0);
-    if (wsum <= 0) { msg('At least one weight must be above 0.', true); return null; }
+    if (wsum <= 0) { msg('Minimum one weight must be more than 0.', true); return null; }
     return out;
   }
   function msg(t, err) { const m = $('rd-form-msg'); m.textContent = t || ''; m.classList.toggle('rd-err', !!err); }

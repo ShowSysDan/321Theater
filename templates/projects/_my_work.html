@@ -45,7 +45,7 @@
       {% endfor %}
     </div>
     {% else %}
-    <p class="text-dim" style="font-size:13px;margin:0">No projects yet. <a href="/projects">Start one →</a></p>
+    <p class="text-dim" style="font-size:13px;margin:0">There are no projects. <a href="/projects">Start one →</a></p>
     {% endif %}
   </section>
 
@@ -55,7 +55,7 @@
     {% if _meetings %}
     {# Upcoming meetings first, in the same card style as the tasks: the
        next two weeks, soonest first. #}
-    <p class="pm-mw-intro text-dim">Meetings you are invited to in the next two weeks.</p>
+    <p class="pm-mw-intro text-dim">Meetings in the next two weeks that you are an attendee of.</p>
     <div class="form-section">
       <div class="pm-list" aria-label="Upcoming meetings">
         {% for m in _meetings %}
@@ -78,19 +78,19 @@
             <span class="pm-mw-due-rel">{{ m.date_rel }}</span>
           </span>
         </a>
-        {% if _join %}<a class="pm-badge pm-badge-accent no-prefetch" href="{{ _join }}" target="_blank" rel="noopener noreferrer" title="Join the Teams meeting (opens Teams)" style="text-decoration:none;font-weight:600;margin-left:auto">Join</a></div>{% endif %}
+        {% if _join %}<a class="pm-badge pm-badge-accent no-prefetch" href="{{ _join }}" target="_blank" rel="noopener noreferrer" title="Join the Teams meeting. This opens Teams." style="text-decoration:none;font-weight:600;margin-left:auto">Join</a></div>{% endif %}
         {% endfor %}
       </div>
     </div>
     {% endif %}
     {% if _tasks %}
-    <p class="pm-mw-intro text-dim">Open tasks assigned to you — overdue first, then by due date.</p>
+    <p class="pm-mw-intro text-dim">Open tasks that you must do. Overdue tasks are first, then the sequence is by due date.</p>
     <ul class="pm-mw-legend" aria-label="How to read this list">
       <li><span class="pm-pill pm-st-todo">To do</span><span class="pm-pill pm-st-doing">In progress</span><span class="pm-pill pm-st-blocked">Blocked</span> status</li>
-      <li><span class="pm-mw-k">Due</span> the date the task should be finished</li>
-      <li><span class="pm-mw-k is-over">Overdue</span> past its due date and not done</li>
-      <li><span class="pm-mw-k">Starts</span> work hasn’t begun yet</li>
-      <li><span class="pm-glyph pm-glyph-ms" aria-hidden="true">◆</span> milestone (a one-day task) · <span class="pm-glyph pm-glyph-ms" aria-hidden="true">◆</span> <span class="pm-mw-k">Key date</span> a point inside the task</li>
+      <li><span class="pm-mw-k">Due</span> the date when the task must be complete</li>
+      <li><span class="pm-mw-k is-over">Overdue</span> after its due date and not done</li>
+      <li><span class="pm-mw-k">Starts</span> the work did not start at this time</li>
+      <li><span class="pm-glyph pm-glyph-ms" aria-hidden="true">◆</span> milestone (a one-day task) · <span class="pm-glyph pm-glyph-ms" aria-hidden="true">◆</span> <span class="pm-mw-k">Key date</span> a point in the task</li>
     </ul>
     <div class="form-section">
       <div class="pm-list">
@@ -122,7 +122,7 @@
       </div>
     </div>
     {% else %}
-    <p class="text-dim" style="font-size:13px;margin:0">Nothing assigned to you right now.</p>
+    <p class="text-dim" style="font-size:13px;margin:0">There are no tasks for you at this time.</p>
     {% endif %}
   </section>
   {% endif %}

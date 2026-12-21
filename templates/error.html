@@ -26,8 +26,8 @@
   <div class="error-code">403</div>
   <div class="error-title">Access Denied</div>
   <div class="error-description">
-    You don't have permission to view this page or do this action.
-    If that seems wrong, contact your administrator.
+    You do not have permission to see this page or do this action.
+    If you think that this is incorrect, speak to your administrator.
   </div>
 
   {% elif code == 404 %}
@@ -42,7 +42,7 @@
   <div class="error-code">404</div>
   <div class="error-title">Page Not Found</div>
   <div class="error-description">
-    This page doesn't exist or has moved. Check the address or go back.
+    There is no page at this address, or the page moved. Examine the address. Or, go back.
   </div>
 
   {% elif code == 500 %}
@@ -54,8 +54,8 @@
   <div class="error-code">500</div>
   <div class="error-title">Server Error</div>
   <div class="error-description">
-    Something went wrong on our end. Try again in a moment; if it keeps
-    happening, contact your administrator.
+    An error occurred on the server. Try again in a short time. If the error
+    occurs again, speak to your administrator.
   </div>
 
   {% else %}
@@ -181,15 +181,15 @@
     {% if code == 403 %}
     <div style="font-size:clamp(48px,8vw,72px);font-weight:900;color:var(--accent,#E8980E);line-height:1;margin-bottom:10px">403</div>
     <div style="font-size:1.2rem;font-weight:600;color:#DCE1EE;margin-bottom:10px">Access Denied</div>
-    <div style="color:#818FA4;max-width:380px;margin:0 auto 24px;line-height:1.6">You don't have permission to view this page.</div>
+    <div style="color:#818FA4;max-width:380px;margin:0 auto 24px;line-height:1.6">You do not have permission to see this page.</div>
     {% elif code == 404 %}
     <div style="font-size:clamp(48px,8vw,72px);font-weight:900;color:var(--accent,#E8980E);line-height:1;margin-bottom:10px">404</div>
     <div style="font-size:1.2rem;font-weight:600;color:#DCE1EE;margin-bottom:10px">Page Not Found</div>
-    <div style="color:#818FA4;max-width:380px;margin:0 auto 24px;line-height:1.6">The page you're looking for doesn't exist.</div>
+    <div style="color:#818FA4;max-width:380px;margin:0 auto 24px;line-height:1.6">There is no page at this address.</div>
     {% elif code == 500 %}
     <div style="font-size:clamp(48px,8vw,72px);font-weight:900;color:#EF4444;line-height:1;margin-bottom:10px">500</div>
     <div style="font-size:1.2rem;font-weight:600;color:#DCE1EE;margin-bottom:10px">Server Error</div>
-    <div style="color:#818FA4;max-width:380px;margin:0 auto 24px;line-height:1.6">Something went wrong. Please try again.</div>
+    <div style="color:#818FA4;max-width:380px;margin:0 auto 24px;line-height:1.6">An error occurred. Try again.</div>
     {% else %}
     <div style="font-size:clamp(48px,8vw,72px);font-weight:900;color:var(--accent,#E8980E);line-height:1;margin-bottom:10px">{{ code }}</div>
     <div style="font-size:1.2rem;font-weight:600;color:#DCE1EE;margin-bottom:10px">{{ message }}</div>

@@ -10,8 +10,8 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Retired Assets</h1>
-    <p class="page-sub">Retired equipment and its full history, kept permanently and read-only
-      {%- if readonly_view %}<span class="rv-badge" title="This account is read-only: everything can be viewed, nothing can be changed">VIEW ONLY</span>{% endif %}</p>
+    <p class="page-sub">Retired assets and all their history. The app keeps them for all time, as read-only
+      {%- if readonly_view %}<span class="rv-badge" title="This account is read-only: you can see all data, but you cannot change it">VIEW ONLY</span>{% endif %}</p>
   </div>
   <div class="header-actions">
     <a href="/assets" class="btn btn-ghost btn-sm">← Asset Manager</a>
@@ -21,7 +21,7 @@
 {% if not retired_types and not standalone_items %}
 <div style="text-align:center;padding:60px 0;color:var(--text-dim)">
   <div style="font-size:32px;margin-bottom:12px">◈</div>
-  <div style="font-size:14px">No retired assets yet.</div>
+  <div style="font-size:14px">No retired assets at this time.</div>
 </div>
 {% endif %}
 
@@ -177,7 +177,7 @@ async function toggleTypeUnits(typeId) {
       const r = await fetch(`/settings/asset-types/${typeId}/items?show_retired=1`, {headers:{'X-Requested-With':'XMLHttpRequest'}});
       const items = await r.json();
       if (items.length === 0) {
-        container.innerHTML = '<p style="color:var(--text-dim);font-size:11px">No units on record.</p>';
+        container.innerHTML = '<p style="color:var(--text-dim);font-size:11px">No units in the records.</p>';
         return;
       }
       const condLabel = {excellent:'Excellent',good:'Good',fair:'Fair',poor:'Poor',retired:'Retired'};

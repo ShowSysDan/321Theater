@@ -67,7 +67,7 @@
     if (!cat) return '';
     const required = !!cat.required;
     const visibleAttr = required || sec.visible !== false ? 'checked' : '';
-    const disabledVisAttr = required ? 'disabled title="Required — cannot be hidden"' : '';
+    const disabledVisAttr = required ? 'disabled title="Necessary. You cannot hide this section."' : '';
     const labelDefault = cat.default_label || sec.key;
     const labelVal = sec.label || '';
     const fontHtml = fontSizeOptions(sec.font_size_pt);
@@ -221,7 +221,7 @@
   // ── api ────────────────────────────────────────────────────────
   async function loadType(pdfType) {
     if (!window.PD_ENABLED_TYPES.includes(pdfType)) {
-      elEdit.innerHTML = '<div class="pd-empty-msg">This PDF type is not yet enabled.</div>';
+      elEdit.innerHTML = '<div class="pd-empty-msg">This PDF type is not enabled at this time.</div>';
       return;
     }
     currentType = pdfType;
@@ -237,7 +237,7 @@
       refreshPreview();
       setStatus('');
     } catch (e) {
-      setStatus('Failed to load: ' + e.message, 'error');
+      setStatus('Cannot load the layout: ' + e.message, 'error');
     }
   }
 
@@ -258,13 +258,13 @@
       refreshPreview();
       setStatus('Saved', 'success');
     } catch (e) {
-      setStatus('Save failed: ' + e.message, 'error');
+      setStatus('The save was not successful: ' + e.message, 'error');
     }
   }
 
   async function resetLayout() {
     if (!currentType) return;
-    if (!confirm(`Reset the ${currentType} layout to defaults? This can't be undone.`)) return;
+    if (!confirm(`Set the ${currentType} layout back to the default values? You cannot undo this.`)) return;
     setStatus('Resetting…');
     try {
       const res = await fetch(`/admin/pdf-designer/${currentType}/reset`, {
@@ -278,7 +278,7 @@
       await loadType(currentType);
       setStatus('Reset', 'success');
     } catch (e) {
-      setStatus('Reset failed: ' + e.message, 'error');
+      setStatus('The reset was not successful: ' + e.message, 'error');
     }
   }
 

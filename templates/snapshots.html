@@ -16,7 +16,7 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">DB Snapshots</h1>
-    <p class="page-sub">Inspect a backup, see what changed, and recover pieces of it.</p>
+    <p class="page-sub">Examine a backup, see the changes, and restore parts of it.</p>
   </div>
 </div>
 {{ settings_nav_open('snapshots') }}
@@ -25,10 +25,10 @@
 {# ── Snapshot list ─────────────────────────────────────────────────────────── #}
 <div class="form-section" style="margin-bottom:1.5rem">
   <div class="form-section-header"><span class="section-icon">◈</span> SNAPSHOTS ON THIS SERVER
-    <span class="text-dim" style="font-weight:400;font-size:.78rem;margin-left:.6rem">hourly = last 24 · daily = last 30 · each app server keeps its own copies</span>
+    <span class="text-dim" style="font-weight:400;font-size:.78rem;margin-left:.6rem">hourly = last 24 · daily = last 30 · each app server keeps its copies</span>
   </div>
   {% if not snapshots %}
-  <div class="empty-state"><p>No snapshots yet. A backup is taken at the top of every hour.</p></div>
+  <div class="empty-state"><p>There are no snapshots at this time. The server makes a backup at the start of each hour.</p></div>
   {% else %}
   <table class="data-table" style="font-size:.85rem">
     <thead><tr>
@@ -51,7 +51,7 @@
           <button class="btn btn-primary btn-sm" onclick="openSnapshot('{{ s.kind }}','{{ s.name }}')">Inspect</button>
           {% else %}
           <span style="color:var(--red);font-size:.78rem"
-                title="This file was corrupted when it was written and can't be inspected or restored.">⚠ corrupt</span>
+                title="This file became corrupt when the server wrote it. You cannot examine or restore this file.">⚠ corrupt</span>
           {% endif %}
         </td>
       </tr>
@@ -111,7 +111,7 @@
       {# Per-show restore #}
       <div id="view-shows" style="display:none">
         <p class="text-dim" style="font-size:.85rem;margin-bottom:.75rem">
-          Roll one show (all its data) back to this snapshot, or bring back a deleted show.
+          Restore one show (all its data) to this snapshot, or restore a deleted show.
         </p>
         <div id="shows-loading" class="text-dim">Reading shows…</div>
         <div id="shows-picker" style="display:none;max-width:640px">
@@ -137,8 +137,8 @@
       <div id="preview-content" style="font-size:.85rem"></div>
       <label style="display:flex;gap:.5rem;align-items:flex-start;font-size:.85rem;margin-top:.5rem">
         <input type="checkbox" id="confirm-check" style="margin-top:2px">
-        <span>I understand this overwrites live data with the snapshot values.
-              Every change is logged in the Audit Log.</span>
+        <span>I know that this restore writes the snapshot values over the live data.
+              The Audit Log records each change.</span>
       </label>
     </div>
     <div class="modal-footer">
@@ -221,10 +221,10 @@ async function loadTables() {
       ? `<span style="color:var(--accent)">${t.live_rows - t.snap_rows > 0 ? '+' : ''}${t.live_rows - t.snap_rows} rows</span>` : '';
     let badge = '';
     if (!t.in_snapshot) badge = '<span class="text-dim">not in snapshot</span>';
-    else if (!t.in_live) badge = '<span style="color:var(--red)">missing from live</span>';
+    else if (!t.in_live) badge = '<span style="color:var(--red)">not in live</span>';
     else if (t.system) badge = '<span class="text-dim">system</span>';
     if (!t.restorable && t.in_snapshot && t.in_live)
-      badge += ' <span class="text-dim" title="This table can be inspected but never written from here">inspect-only</span>';
+      badge += ' <span class="text-dim" title="You can examine this table, but you cannot write to it from this page">inspect-only</span>';
     tr.innerHTML =
       `<td style="font-family:var(--font-mono,monospace)">${esc(t.table)}</td>` +
       `<td style="text-align:right">${t.snap_rows === null ? '—' : t.snap_rows.toLocaleString()}</td>` +
@@ -270,11 +270,11 @@ function renderDiff(d) {
   document.getElementById('diff-summary').textContent =
     `${d.changed_total} changed · ${d.removed_total} removed from live · ${d.added_total} added since · ${d.same_total} identical`;
   const warns = [];
-  if (!d.keyed_by) warns.push('No usable primary key — showing set differences only; row restore is unavailable for this table.');
-  if (d.capped) warns.push('Long lists are truncated to the first 400 rows per bucket.');
+  if (!d.keyed_by) warns.push('This table has no usable primary key. The list shows only the set differences. You cannot restore rows of this table.');
+  if (d.capped) warns.push('Long lists show only the first 400 rows of each bucket.');
   if (d.snap_only_columns.length) warns.push('Columns only in snapshot (ignored): ' + d.snap_only_columns.join(', '));
-  if (d.live_only_columns.length) warns.push('Columns added since snapshot (kept as-is on restore): ' + d.live_only_columns.join(', '));
-  if (d.blocked) warns.push('This table is inspect-only — restore is intentionally blocked for it.');
+  if (d.live_only_columns.length) warns.push('Columns added after the snapshot (a restore does not change them): ' + d.live_only_columns.join(', '));
+  if (d.blocked) warns.push('This table is inspect-only. The app does not let you restore this table.');
   document.getElementById('diff-warnings').innerHTML = warningsHTML(warns);
 
   const canPick = DIFF.keyed && DIFF.restorable && !d.blocked;
@@ -310,7 +310,7 @@ function renderDiff(d) {
     s.appendChild(div);
   };
 
-  section('CHANGED SINCE SNAPSHOT', 'check a row to restore its snapshot values', d.changed, 'restore', e => {
+  section('CHANGED SINCE SNAPSHOT', 'select a row to restore its snapshot values', d.changed, 'restore', e => {
     const pk = Object.entries(e.pk || {}).map(([c, v]) => `${esc(c)}=${esc(v)}`).join(', ');
     const fields = e.fields.map(f =>
       `<div style="overflow-wrap:anywhere"><span style="font-family:var(--font-mono,monospace)">${esc(f.column)}</span>:
@@ -318,17 +318,17 @@ function renderDiff(d) {
          <span style="color:var(--green,#40c878)">${fmtVal(f.snapshot)}</span></div>`).join('');
     return `<div><strong>${esc(pk)}</strong></div>${fields}`;
   });
-  section('REMOVED FROM LIVE', 'rows in the snapshot that no longer exist — check to re-insert', d.removed, 'restore', e => {
+  section('REMOVED FROM LIVE', 'rows in the snapshot that are not in the live data — select to insert again', d.removed, 'restore', e => {
     const pk = e.key ? `<strong>key ${esc(e.key)}</strong> ` : '';
     return pk + rowDetails(e.row);
   });
-  section('ADDED SINCE SNAPSHOT', 'rows created after the snapshot — check only if you want them DELETED', d.added, 'delete', e => {
+  section('ADDED SINCE SNAPSHOT', 'rows added after the snapshot — select only to DELETE them', d.added, 'delete', e => {
     const pk = e.key ? `<strong>key ${esc(e.key)}</strong> ` : '';
     return pk + rowDetails(e.row);
   });
 
   if (!d.changed.length && !d.removed.length && !d.added.length)
-    s.innerHTML = '<div class="empty-state"><p>No differences — live data matches this snapshot.</p></div>';
+    s.innerHTML = '<div class="empty-state"><p>No differences — the live data is the same as this snapshot.</p></div>';
 
   document.getElementById('diff-actions').style.display = canPick ? 'flex' : 'none';
   updateSelCount();

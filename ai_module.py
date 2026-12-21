@@ -970,11 +970,11 @@ def _recover():
         # A capable server exists → the job is only waiting for a free slot
         # (other jobs are running): give it longer, and say so if it expires.
         if any_capable(db, 'infer'):
-            code, msg, ext, wk = ('ai_busy', 'The AI was busy with other work for too long. '
-                                  'Try again in a few minutes.', '15 minutes', '120 minutes')
+            code, msg, ext, wk = ('ai_busy', 'The AI did other work for too long. '
+                                  'Try again after some minutes.', '15 minutes', '120 minutes')
         else:
-            code, msg, ext, wk = ('no_ai_server', 'No server with the AI model took this job. '
-                                  'Check Settings → AI.', '3 minutes', '30 minutes')
+            code, msg, ext, wk = ('no_ai_server', 'No server with the AI model started this job. '
+                                  'Examine Settings → AI.', '3 minutes', '30 minutes')
         gone += [dict(r, code=code) for r in db.execute(
             "UPDATE ai_jobs SET status='error', error_code=%s, stage='Not started', message=%s, "
             " finished_at=NOW(), payload_json=NULL "
@@ -1316,19 +1316,19 @@ def _finish(job, status, **cols):
 
 
 _ERR_TEXT = {
-    'unreachable': 'The AI service stopped answering on the server doing this.',
+    'unreachable': 'The AI service on the server for this job stopped its answers.',
     'deadline': 'The AI model took too long.', 'read_timeout': 'The AI model took too long.',
-    'first_byte': 'The AI model took too long to start answering (busy or still loading).',
-    'reset': 'The AI service dropped the connection. Try again.',
-    'truncated': 'The AI answer was cut off before it finished. Try again.',
+    'first_byte': 'The AI model took too long to start its answer (busy, or it continues to load).',
+    'reset': 'The AI service closed the connection. Try again.',
+    'truncated': 'The AI answer stopped before it was complete. Try again.',
     'not_found': 'The AI model is not installed on that server.',
-    'too_large': 'The AI answer ran past its size limit (the model lost its place — usually a prompt longer than its context window).', 'bad_json': 'The AI returned an unparseable response. Try again or use a different model.',
+    'too_large': 'The AI answer is more than its size limit. Usually, the cause is a prompt that is longer than the context window of the model.', 'bad_json': 'The system cannot read the AI response. Try again or use a different model.',
     # AI node (3.61.0)
-    'cert_mismatch': 'The AI node’s certificate does not match AI_NODE_CERT_SHA256 — nothing was sent.',
+    'cert_mismatch': 'The certificate of the AI node does not agree with AI_NODE_CERT_SHA256. The system sent nothing.',
     'node_busy': 'The AI node was busy for too long. Try again.',
-    'ollama_unreachable': 'The AI node is up but its Ollama is not answering.',
-    'node_unauthorized': 'The AI node refused the request (AI_NODE_SECRET differs, or the clocks are more than a minute apart).',
-    'node_model_not_allowed': 'The AI node does not allow this model (NODE_MODELS on the node).',
+    'ollama_unreachable': 'The AI node operates, but its Ollama does not answer.',
+    'node_unauthorized': 'The AI node did not accept the request (AI_NODE_SECRET is different, or the clocks have a difference of more than one minute).',
+    'node_model_not_allowed': 'The AI node does not permit this model (NODE_MODELS on the node).',
     'node_ollama_http_404': 'The AI model is not installed on the AI node.',
 }
 
@@ -1443,7 +1443,7 @@ def enqueue_extract(show_id, user_id, messages, fields, document, field_count):
     limit = slot_limit()
     if count_active() >= limit:
         return {'success': False,
-                'error': f'All {limit} AI processing slots are busy. Please try again in a moment.'}, 429
+                'error': f'All {limit} AI processing slots are busy. Try again in a short time.'}, 429
     db = _d['get_db']()
     try:
         if not any_capable(db, 'infer'):
@@ -1460,9 +1460,9 @@ def enqueue_extract(show_id, user_id, messages, fields, document, field_count):
 
 def _unreachable_text():
     if session.get('user_role') == 'admin':
-        return (f"No server can reach the AI model right now (this server: {HOST}). "
-                "See Settings → AI.")
-    return 'The AI service is not available right now. Ask an administrator to check Settings → AI.'
+        return (f"At this time, no server can connect to the AI model (this server: {HOST}). "
+                "Refer to Settings → AI.")
+    return 'The AI service is not available at this time. Tell an administrator to examine Settings → AI.'
 
 
 def _job_out(r, with_result=False):
@@ -2756,7 +2756,7 @@ def _exec_guest_review(job, t0):
     gcm = _guest_module()
     if gcm is None:
         _finish(job, 'error', error_code='module_off', stage='Failed',
-                message='Guest comments are switched off.')
+                message='Guest comments are off.')
         return
     import guest_survey
     areas = set(guest_survey.CATEGORY_ORDER)
@@ -2982,9 +2982,9 @@ def _weekly_start_view():
         return jsonify({'error': str(e)}), 400
     start, end = weekly_window(end, start)
     if end > date.today():
-        return jsonify({'error': 'The week can’t end after today.'}), 400
+        return jsonify({'error': 'The end of the week cannot be after today.'}), 400
     if start > end or (end - start).days >= MAX_RANGE_DAYS:
-        return jsonify({'error': f'Pick a range of 1–{MAX_RANGE_DAYS} days.'}), 400
+        return jsonify({'error': f'Select a range of 1–{MAX_RANGE_DAYS} days.'}), 400
     force = bool(body.get('force'))
     wl = 1 if _d['can_report_labor']() else 0
     uid = session.get('user_id')
@@ -2992,7 +2992,7 @@ def _weekly_start_view():
     try:
         ids, facts, digests, counts, h = build_inputs(db, start, end, wl, _access())
         if not ids:
-            return jsonify({'error': 'No shows took place in that range.'}), 400
+            return jsonify({'error': 'No shows occurred in that range.'}), 400
         db.execute("SELECT pg_advisory_xact_lock(hashtext('ai_jobs:weekly'))")
         if not force:
             r = db.execute("SELECT id FROM ai_jobs WHERE kind=%s AND status='done' AND input_hash=%s "
@@ -3022,16 +3022,16 @@ def _weekly_start_view():
                           "AND status IN ('queued', 'running')", (WEEKLY, _tm())).fetchone()['n']
         if live >= MAX_LIVE_WEEKLY:
             db.rollback()
-            return jsonify({'error': 'Summaries are already being generated — try again shortly.'}), 409
+            return jsonify({'error': 'Summaries are in progress at this time. Try again in a short time.'}), 409
         if session.get('user_role') != 'admin' and db.execute(
                 "SELECT 1 FROM ai_jobs WHERE kind=%s AND test_mode=%s AND requested_by=%s "
                 "AND status IN ('queued', 'running') LIMIT 1", (WEEKLY, _tm(), uid)).fetchone():
             db.rollback()
-            return jsonify({'error': 'You already have a summary being generated — '
-                                     'wait for it to finish.'}), 409
+            return jsonify({'error': 'The system makes a summary for you at this time. '
+                                     'Wait until it is complete.'}), 409
         if not any_capable(db, 'infer'):
             db.rollback()
-            return jsonify({'error': 'No server can reach the AI service right now.'}), 503
+            return jsonify({'error': 'At this time, no server can connect to the AI service.'}), 503
         if force:
             payload['fresh'] = True
         jid = enqueue(db, WEEKLY, requested_by=uid, period=(start, end), with_labor=wl,
@@ -3566,8 +3566,8 @@ def _weekly_email_work(now):
             if wait:
                 go = _guest_ready(db, end)
                 if not go and now >= slot + wait:
-                    go, note = True, ('Sent without that week\u2019s guest comments: '
-                                      'none were imported by the deadline.')
+                    go, note = True, ('Sent without the guest comments of that week. '
+                                      'No comments were imported before the deadline.')
                 elif not go:         # shown under the settings; written once
                     wm = _wait_msg(slot + wait)
                     db.execute("UPDATE ai_weekly_email_log SET message=%s WHERE period_end=%s "
@@ -3617,7 +3617,7 @@ def _weekly_email_work(now):
 
 
 def _wait_msg(deadline):
-    return ('Waiting for that week\u2019s guest comments (import + AI review); sends anyway at '
+    return ('The email waits for the guest comments of that week (import + AI review). The system sends it without them at '
             + deadline.strftime('%Y-%m-%d %H:%M') + '.')
 
 
@@ -3680,7 +3680,7 @@ def _send_weekly(period_end, job_id):
                     error_context={'purpose': 'weekly_summary', 'triggered_by': 'schedule'})
             n = len(emails)
             status = 'sent' if ok else 'failed'
-            msg = '' if ok else 'Sending failed (see Email Send Errors).'
+            msg = '' if ok else 'The send was not successful (refer to Email Send Errors).'
     except Exception as e:
         msg = 'Sending failed.'
         _log().error(f'AI_WEEKLY_EMAIL_FAILED job={job_id} err={type(e).__name__}')
@@ -3853,7 +3853,7 @@ def _exec_pm_action_items(job, t0):
     pm = _pm_meetings_module()
     if pm is None:
         _finish(job, 'error', error_code='module_off', stage='Failed',
-                message='Projects is switched off.')
+                message='Projects is off.')
         return
     try:
         p = json.loads(job['payload_json'] or '{}')
@@ -3868,7 +3868,7 @@ def _exec_pm_action_items(job, t0):
         db.close()          # never hold a connection across a model call
     if not src or not (src.get('text') or '').strip():
         _finish(job, 'error', error_code='gone', stage='Failed',
-                message='The meeting or its notes are no longer there.')
+                message='A user deleted the meeting or its notes.')
         return
     tokens = {m['token']: int(m['id']) for m in src.get('members') or ()}
     people = '\n'.join(f"{m['token']} = {m.get('name') or 'member'}"
@@ -4105,7 +4105,7 @@ def _probe_now_view():
 
 def _pull_view():
     if not enabled():
-        return jsonify({'success': False, 'error': 'Turn AI on first.'}), 400
+        return jsonify({'success': False, 'error': 'Turn on AI first.'}), 400
     body = _d['json_obj']()
     target = 'node' if body.get('target') == 'node' else 'local'
     action = 'load' if body.get('action') == 'load' else 'pull'
@@ -4119,16 +4119,16 @@ def _pull_view():
         nd = local_state().get('node') or {}
         if not _node() or not nd.get('running'):
             return jsonify({'success': False,
-                            'error': 'This server cannot reach the AI node right now.'}), 409
+                            'error': 'At this time, this server cannot connect to the AI node.'}), 409
         name = node_model()
         allowed = nd.get('allowed')
         if action == 'pull' and isinstance(allowed, list) and \
                 not (allowed and any(_node_allows(name, a) for a in allowed)):
             # Say it BEFORE queueing (the node would refuse it anyway).
             return jsonify({'success': False, 'error': (
-                f'The AI node only downloads models listed in NODE_MODELS, and {name} is not '
-                f'there{" (it is empty)" if not allowed else ""}. On the node: add it to NODE_MODELS '
-                f'in /etc/321ai-node/node.env, then sudo systemctl restart 321ai-node.')}), 409
+                f'The AI node downloads only the models in NODE_MODELS, and {name} is not '
+                f'in the list{" (the list is empty)" if not allowed else ""}. On the node, add the model to NODE_MODELS '
+                f'in /etc/321ai-node/node.env. Then run sudo systemctl restart 321ai-node.')}), 409
     db = _d['get_db']()
     try:
         if target == 'local':
@@ -4149,7 +4149,7 @@ def _pull_view():
                     break
             if not running:
                 return jsonify({'success': False,
-                                'error': 'Ollama is not running on that server.'}), 409
+                                'error': 'Ollama does not operate on that server.'}), 409
         r = db.execute("SELECT id, payload_json FROM ai_jobs WHERE kind='pull_model' AND target_host=%s "
                        "AND test_mode=%s AND status IN ('queued', 'running') ORDER BY id LIMIT 1",
                        (host, _tm())).fetchone()
@@ -4158,8 +4158,8 @@ def _pull_view():
             pl = _pull_payload(r['payload_json'])
             if (pl.get('target') or 'local') == target and (pl.get('action') or 'pull') == action:
                 return jsonify({'success': True, 'job_id': r['id'], 'existing': True})
-            return jsonify({'success': False, 'error': 'Another model download or load is already '
-                                                       'running for that server — try again when it finishes.'}), 409
+            return jsonify({'success': False, 'error': 'A different model download or load is in progress '
+                                                       'for that server. Try again when it is complete.'}), 409
         jid = enqueue(db, KIND_PULL, requested_by=session.get('user_id'), target_host=host,
                       model_name=name, payload={'target': target, 'action': action},
                       stage=f"{'Waiting to load' if action == 'load' else 'Waiting'} on "
@@ -4199,9 +4199,9 @@ def _email_save_view():
             try:
                 v = int(body.get(k))
             except (TypeError, ValueError):
-                return jsonify({'success': False, 'error': f'Invalid {k}.'}), 400
+                return jsonify({'success': False, 'error': f'The {k} is not correct.'}), 400
             if not lo <= v <= hi:
-                return jsonify({'success': False, 'error': f'Invalid {k}.'}), 400
+                return jsonify({'success': False, 'error': f'The {k} is not correct.'}), 400
             vals[f'weekly_summary_email_{k}'] = str(v)
     if 'wait_guest' in body:
         vals['weekly_summary_email_wait_guest'] = '1' if body.get('wait_guest') in (True, 1, '1') else '0'
@@ -4212,18 +4212,18 @@ def _email_save_view():
             v = 0
         if not 1 <= v <= WAIT_HOURS_MAX:
             return jsonify({'success': False,
-                            'error': f'Hold for 1 to {WAIT_HOURS_MAX} hours.'}), 400
+                            'error': f'The wait must be 1 to {WAIT_HOURS_MAX} hours.'}), 400
         vals['weekly_summary_email_wait_hours'] = str(v)
     if 'recipients' in body:
         rec = body.get('recipients')
         if not isinstance(rec, list) or len(rec) > _REC_MAX:
-            return jsonify({'success': False, 'error': 'Invalid recipient list.'}), 400
+            return jsonify({'success': False, 'error': 'The recipient list is not correct.'}), 400
         ids = []
         for x in rec:
             try:
                 ids.append(int(x))
             except (TypeError, ValueError):
-                return jsonify({'success': False, 'error': 'Invalid recipient list.'}), 400
+                return jsonify({'success': False, 'error': 'The recipient list is not correct.'}), 400
         db = _d['get_db']()
         try:
             ok = {p['id'] for p in _d['audience_people'](db)}
@@ -4236,7 +4236,7 @@ def _email_save_view():
     if 'groups' in body:
         grp = body.get('groups')
         if not isinstance(grp, list) or any(g not in _group_keys() for g in grp):
-            return jsonify({'success': False, 'error': 'Invalid group list.'}), 400
+            return jsonify({'success': False, 'error': 'The group list is not correct.'}), 400
         vals['weekly_summary_email_groups'] = json.dumps([g for g in _group_keys() if g in grp])
     if not vals:
         return jsonify({'success': False, 'error': 'Nothing to save.'}), 400
@@ -4373,17 +4373,17 @@ def _chat_send_view():
     text = text.strip()
     target = body.get('target')
     if target not in ('local', 'node'):
-        return jsonify({'success': False, 'error': 'Pick this server or the AI node.'}), 400
+        return jsonify({'success': False, 'error': 'Select this server or the AI node.'}), 400
     if not text:
         return jsonify({'success': False, 'error': 'Type a message first.'}), 400
     if len(text) > _CHAT_TEXT_MAX:
         return jsonify({'success': False,
-                        'error': f'That message is too long ({_CHAT_TEXT_MAX} characters at most).'}), 400
+                        'error': f'That message is too long (maximum {_CHAT_TEXT_MAX} characters).'}), 400
     side = _chat_sides()[target]
     if not side['ok']:
         return jsonify({'success': False, 'error': (
-            f'The AI node is not ready with its model right now.' if target == 'node' else
-            f'This server ({HOST}) has no Ollama ready with its model.')}), 409
+            f'At this time, the AI node and its model are not prepared.' if target == 'node' else
+            f'This server ({HOST}) has no Ollama with a prepared model.')}), 409
     uid = session.get('user_id')
     db = _d['get_db']()
     try:

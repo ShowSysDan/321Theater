@@ -11,7 +11,7 @@
   <div>
     <a href="{{ url_for('search_page') }}" class="back-link">← Search</a>
     <h1 class="page-title">Tags</h1>
-    <p class="page-sub">Every <span class="mono">#tag</span> used in shows. Type <span class="mono">#</span> and a word anywhere to add one.</p>
+    <p class="page-sub">All <span class="mono">#tags</span> in shows. To add a tag, type <span class="mono">#</span> and a word in a text field.</p>
   </div>
 </div>
 
@@ -28,19 +28,19 @@
   <span class="text-dim find-count"><span id="tags-visible" class="mono">{{ tags|length }}</span> of <span class="mono">{{ total }}</span> tags</span>
 </div>
 {% if total > tags|length %}
-<p class="text-dim find-cap-note" id="tags-cap-note" data-default="Showing the {{ tags|length }} most used of {{ total }} tags — the filter searches all of them.">Showing the {{ tags|length }} most used of {{ total }} tags — the filter searches all of them.</p>
+<p class="text-dim find-cap-note" id="tags-cap-note" data-default="The {{ tags|length }} most used of {{ total }} tags. The filter searches all tags.">The {{ tags|length }} most used of {{ total }} tags. The filter searches all tags.</p>
 {% endif %}
 
 <div class="tag-cloud" id="tag-cloud" data-total="{{ total }}">
   {% for t in tags %}
   <a class="tag-pill" href="{{ url_for('tag_page', tag=t.tag) }}" data-tag="{{ t.tag }}" data-n="{{ t.n }}" data-i="{{ loop.index0 }}"
-     title="{{ t.n }} mention{{ '' if t.n == 1 else 's' }} in {{ t.shows }} show{{ '' if t.shows == 1 else 's' }}">#{{ t.tag }} <span class="tag-pill-count">{{ t.n }}</span></a>
+     title="{{ t.n }} use{{ '' if t.n == 1 else 's' }} in {{ t.shows }} show{{ '' if t.shows == 1 else 's' }}">#{{ t.tag }} <span class="tag-pill-count">{{ t.n }}</span></a>
   {% endfor %}
 </div>
-<p id="tags-none" class="text-dim" style="display:none;font-size:13px;padding:16px 0">No tags match.</p>
+<p id="tags-none" class="text-dim" style="display:none;font-size:13px;padding:16px 0">No tags agree with the filter.</p>
 {% else %}
 <div class="empty-state">
-  <p>No tags yet.<br><span class="text-dim" style="font-size:13px">Write <span class="mono">#something</span> in any show text box to add one.</span></p>
+  <p>There are no tags.<br><span class="text-dim" style="font-size:13px">To add a tag, write <span class="mono">#something</span> in a text field of a show.</span></p>
 </div>
 {% endif %}
 {% endblock %}
@@ -102,7 +102,7 @@
           const shown = pills.filter(p => !p.hidden).length + extras.length;
           const matched = Math.max(+d.matched || 0, shown);
           counts(matched, false);
-          if (shown < matched) note('Showing ' + shown + ' of ' + matched + ' matching tags — keep typing to narrow it.');
+          if (shown < matched) note(shown + ' of ' + matched + ' tags that agree with the filter. To make the list shorter, type more letters.');
         })
         .catch(() => { if (my === seq) counts(pills.filter(p => !p.hidden).length, false); });
     }, 250);

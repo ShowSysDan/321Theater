@@ -12,7 +12,7 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Performance</h1>
-    <p class="page-sub">Per-page response times and database query timing.</p>
+    <p class="page-sub">Response times for each page and time of database queries.</p>
   </div>
 </div>
 {{ settings_nav_open('performance') }}
@@ -29,7 +29,7 @@
 <div id="perf-reset" class="form-section" style="display:none;margin-bottom:1.25rem">
   <div class="form-section-header"><span class="section-icon">◈</span> RESET PERFORMANCE STATS</div>
   <div class="form-section-body">
-    <p class="text-dim" style="margin:0 0 .6rem;font-size:.85rem">Deletes all performance stats for the chosen days so you can measure from a clean slate. Logged in the Audit Log.</p>
+    <p class="text-dim" style="margin:0 0 .6rem;font-size:.85rem">Deletes all performance stats for the selected days. Then you can measure from zero. The Audit Log records this deletion.</p>
     <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap">
       <input type="date" id="perf-reset-from" class="field-input field-input-sm" value="{{ today }}" style="width:140px">
       <span class="text-dim">–</span>
@@ -66,7 +66,7 @@
     {% for h in range(24) %}<option value="{{ h }}" {{ 'selected' if h == h_to }}>{{ '%02d'|format(h) }}:59</option>{% endfor %}
   </select>
   <button class="btn btn-primary btn-sm">Show</button>
-  <span class="text-dim" style="font-size:.78rem">Hourly detail is kept 90 days.</span>
+  <span class="text-dim" style="font-size:.78rem">The app keeps hourly detail for 90 days.</span>
 </form>
 {% endif %}
 
@@ -87,7 +87,7 @@
     </span>
   </div>
   <div class="form-section-body" style="padding:.5rem 1rem;font-size:.78rem">
-    <span class="text-dim">Captures requests from every server while this page is open, stopping {{ (live_ttl // 60) }} min after you close it. Kept 2 days.</span>
+    <span class="text-dim">Records the requests from all servers while this page is open. The capture stops {{ (live_ttl // 60) }} min after you close this page. The app keeps these records for 2 days.</span>
     <span id="perf-live-stats" style="float:right"></span>
   </div>
   <div class="perf-live-wrap">
@@ -105,8 +105,8 @@
 {% else %}
 {% if not pages %}
 <div class="empty-state">
-  <p>No performance data recorded for this {{ 'window' if view == 'day' else 'period' }} yet.</p>
-  <p class="text-dim" style="font-size:.85rem">Stats are saved about once a minute — check back shortly.</p>
+  <p>There is no performance data for this {{ 'window' if view == 'day' else 'period' }} at this time.</p>
+  <p class="text-dim" style="font-size:.85rem">The app saves stats about one time each minute. Look again in a short time.</p>
 </div>
 {% else %}
 
@@ -122,7 +122,7 @@
   </div>
   <div class="perf-tile">
     <div class="perf-tile-value">{{ '%.0f'|format(summary.avg_db_ms) }} <span class="perf-unit">ms</span></div>
-    <div class="perf-tile-label">Avg DB time per request</div>
+    <div class="perf-tile-label">Avg DB time for each request</div>
   </div>
   <div class="perf-tile">
     <div class="perf-tile-value">{{ '%.0f'|format(summary.db_share) }}<span class="perf-unit">%</span></div>
@@ -248,7 +248,7 @@
   </table>
   {% else %}
   <div class="form-section-body">
-    <p class="text-dim" style="margin:0">No queries over the threshold in this period. 🎉</p>
+    <p class="text-dim" style="margin:0">No queries are more than the threshold in this period. 🎉</p>
   </div>
   {% endif %}
 </div>
@@ -385,13 +385,13 @@ async function perfReset(scope) {
   if (scope === 'range') {
     body.from = document.getElementById('perf-reset-from').value;
     body.to = document.getElementById('perf-reset-to').value;
-    if (!body.from || !body.to) { alert('Pick both dates.'); return; }
+    if (!body.from || !body.to) { alert('Select the two dates.'); return; }
     if (!confirm(`Delete all performance stats from ${body.from} to ${body.to}?`)) return;
-  } else if (!confirm('Delete ALL collected performance stats? This cannot be undone.')) return;
+  } else if (!confirm('Delete ALL collected performance stats? You cannot undo this deletion.')) return;
   const r = await fetch('{{ url_for('performance_reset') }}', {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body) });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok || !d.success) { alert(d.error || 'Reset failed.'); return; }
+  if (!r.ok || !d.success) { alert(d.error || 'The reset was not successful.'); return; }
   const n = Object.values(d.deleted || {}).reduce((a, b) => a + b, 0);
   alert(`Deleted ${n.toLocaleString()} rows.`);
   location.reload();
@@ -426,7 +426,7 @@ async function perfReset(scope) {
   function render(newIds) {
     const shown = rows.filter(visible);
     if (!shown.length) {
-      body.innerHTML = `<tr><td colspan="10" class="text-dim">${rows.length ? 'No captured requests match the filter.' : 'Waiting for requests…'}</td></tr>`;
+      body.innerHTML = `<tr><td colspan="10" class="text-dim">${rows.length ? 'No captured requests agree with the filter.' : 'Waiting for requests…'}</td></tr>`;
     } else {
       body.innerHTML = shown.slice().reverse().map(r => {
         const t = parseServerTime(r.at);
@@ -470,7 +470,7 @@ async function perfReset(scope) {
           if (!paused) render(new Set(d.rows.map(x => x.id)));
         } else if (!rows.length) render();
       }
-    } catch (e) { stateEl.textContent = 'feed unreachable — retrying'; }
+    } catch (e) { stateEl.textContent = 'cannot get to the feed — trying again'; }
     timer = setTimeout(poll, document.hidden ? 10000 : 2000);
   }
   pauseBtn.addEventListener('click', () => {

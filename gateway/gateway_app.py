@@ -619,12 +619,12 @@ def gate_login():
         if _rate_limited(ip):
             log.info('GATE_OTP_FAIL ip=%s reason=local-throttle', ip)
             return render_template('gate_email.html', next=next_url,
-                                   error='Too many requests — wait a minute '
+                                   error='There are too many requests. Wait 1 minute '
                                          'and try again.'), 429
         email = (request.form.get('email') or '').strip().lower()
         if not email or '@' not in email or len(email) > 254:
             return render_template('gate_email.html', next=next_url,
-                                   error='Enter a valid email address.')
+                                   error='Enter a correct email address.')
         # Fire the request; the response is identical whether or not the
         # email has an account, and we proceed to the code page regardless
         # — unless the request never left the VPS (see UplinkDown).
@@ -635,8 +635,8 @@ def gate_login():
             log.warning('GATE_OTP_UNSENT ip=%s reason=uplink-down', ip)
             return render_template(
                 'gate_email.html', next=next_url, email=email,
-                error='No code was sent: the 3·2·1→Theater gateway is '
-                      'offline right now. Please try again in a few '
+                error='The system did not send a code. The 3·2·1→Theater gateway is '
+                      'offline at this time. Try again in a few '
                       'minutes.'), 503
         token = _pending_signer.dumps({'e': email, 'n': next_url})
         resp = make_response(redirect('/__gate/code'))
@@ -660,7 +660,7 @@ def gate_code():
         if _rate_limited(ip):
             log.info('GATE_OTP_FAIL ip=%s reason=local-throttle', ip)
             return render_template('gate_code.html', email=email,
-                                   error='Too many attempts — wait a minute '
+                                   error='There are too many attempts. Wait 1 minute '
                                          'and try again.'), 429
         code = (request.form.get('code') or '').strip().replace(' ', '')
         try:
@@ -674,10 +674,10 @@ def gate_code():
             log.warning('GATE_OTP_UNCHECKED ip=%s reason=uplink-down', ip)
             return render_template(
                 'gate_code.html', email=email,
-                error='Your code couldn’t be checked: the 3·2·1→Theater '
-                      'gateway is offline right now. Try again in a few '
-                      'minutes (a code stays valid for 10 minutes after it '
-                      'was sent).'), 503
+                error='The system cannot examine your code. The 3·2·1→Theater '
+                      'gateway is offline at this time. Try again in a few '
+                      'minutes. A code is good for 10 minutes after the '
+                      'system sends it.'), 503
         if result and result.get('valid'):
             log.info('GATE_OTP_OK ip=%s', ip)
             token = _session_signer.dumps({'e': email, 'v': 1})
@@ -689,7 +689,7 @@ def gate_code():
         # and a fail2ban-friendly log line.
         log.info('GATE_OTP_FAIL ip=%s', ip)
         return render_template('gate_code.html', email=email,
-                               error='That code is invalid or has expired.')
+                               error='That code is not correct or it is too old.')
     return render_template('gate_code.html', email=email, error=None)
 
 

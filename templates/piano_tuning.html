@@ -9,13 +9,13 @@
 {% block content %}
 <div class="page-header">
   <div>
-    <h1 class="page-title">Piano Tuning{% if readonly_view %}<span class="rv-badge" title="Read-only account: you can view tunings, vendors and paperwork, but not change them">VIEW ONLY</span>{% endif %}</h1>
-    <p class="page-sub">Tunings requested from shows, plus {% if readonly_view %}<strong>🏠 House</strong>{% else %}house{% endif %} tunings. Times go on the show's schedule, costs on its Assets tab and in Reports.</p>
+    <h1 class="page-title">Piano Tuning{% if readonly_view %}<span class="rv-badge" title="Read-only account: you can see tunings, vendors and paperwork, but you cannot change them">VIEW ONLY</span>{% endif %}</h1>
+    <p class="page-sub">Tunings requested from shows, plus {% if readonly_view %}<strong>🏠 House</strong>{% else %}house{% endif %} tunings. Times go on the schedule of the show. Costs go on its Assets tab and in Reports.</p>
   </div>
   <div class="header-actions">
     {% if user and user.role == 'admin' %}<a href="{{ url_for('settings') }}#modules" class="btn btn-ghost btn-sm">← Modules</a>{% endif %}
     <button type="button" class="btn btn-ghost btn-sm" onclick="pvOpen()">Vendors</button>
-    <button type="button" class="btn btn-ghost btn-sm" onclick="pcOpen()" id="pc-btn" title="How tunings get marked Completed">Completion: <span id="pc-label">…</span></button>
+    <button type="button" class="btn btn-ghost btn-sm" onclick="pcOpen()" id="pc-btn" title="How the app marks tunings Completed">Completion: <span id="pc-label">…</span></button>
     {# Read-only account (readonly_view): every write control on this page is
        hidden (.rv-hide) or read-only, and the JS write paths stand down (RO). #}
     <button type="button" class="btn btn-primary btn-sm rv-hide" onclick="ptOpenHouse()">+ Add House Tuning</button>
@@ -100,7 +100,7 @@
           <input type="text" id="pt-req-time" class="field-input" maxlength="5" placeholder="14:00">
         </div>
         <div class="field-group" style="grid-column:span 2;background:var(--bg);border:1px solid var(--border);border-radius:6px;padding:10px 12px">
-          <div style="font-size:10.5px;font-weight:700;letter-spacing:.06em;color:var(--text-dim);margin-bottom:8px">TUNING TIME<span class="pt-show-only"> — goes on the show's production schedule</span></div>
+          <div style="font-size:10.5px;font-weight:700;letter-spacing:.06em;color:var(--text-dim);margin-bottom:8px">TUNING TIME<span class="pt-show-only"> — goes on the production schedule of the show</span></div>
           <div style="display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:8px">
             <label style="font-size:10px;color:var(--text-dim)">DATE<input type="date" id="pt-date" class="field-input"></label>
             <label style="font-size:10px;color:var(--text-dim)">START<input type="text" id="pt-start" class="field-input" maxlength="5" placeholder="09:00"></label>
@@ -108,13 +108,13 @@
         </div>
         <div class="field-group">
           <label class="field-label">COST ($)</label>
-          <input type="text" id="pt-cost" class="field-input" inputmode="decimal" placeholder="Vendor's typical price fills in">
+          <input type="text" id="pt-cost" class="field-input" inputmode="decimal" placeholder="The usual price of the vendor goes here">
         </div>
         <div class="field-group pt-show-only" id="pt-bill-group" style="grid-column:span 2">
           <label style="display:flex;gap:8px;align-items:flex-start;font-size:12px;cursor:pointer">
             <input type="checkbox" id="pt-bill" style="margin-top:2px"{% if readonly_view %} disabled{% endif %}>
             <span><strong>Bill on the show's invoices</strong>
-              <span class="text-dim" style="display:block;font-size:11px;line-height:1.4">Leave off (normal) to keep the cost on the Assets tab and in Reports only. Tick to also charge it on the Asset Estimate and Final / Combined Invoice.</span></span>
+              <span class="text-dim" style="display:block;font-size:11px;line-height:1.4">Usually, keep this box clear. Then the cost is only on the Assets tab and in Reports. Tick the box to also bill it on the Asset Estimate and Final / Combined Invoice.</span></span>
           </label>
         </div>
         <div class="field-group" id="pt-paper-group">
@@ -131,7 +131,7 @@
           <textarea id="pt-mgr-notes" class="field-input field-textarea" rows="2" maxlength="4000" placeholder="Vendor confirmation, PO number…"></textarea>
         </div>
       </div>
-      <p class="text-dim pt-show-only" style="font-size:11px;margin:8px 0 0;line-height:1.45"><strong>Scheduled</strong> = sent to the vendor (setting a tuning date does this); the requester is emailed. Cancelling removes the schedule row, cost line and paperwork.</p>
+      <p class="text-dim pt-show-only" style="font-size:11px;margin:8px 0 0;line-height:1.45"><strong>Scheduled</strong> = sent to the vendor. A tuning date also does this. The app sends an e-mail to the requester. A cancellation removes the schedule row, cost line and paperwork.</p>
     </div>
     <div class="modal-footer">
       <a id="pt-show-link" class="btn btn-ghost" href="#" style="margin-right:auto">Open show →</a>
@@ -152,10 +152,10 @@
       <label class="pc-opt"><input type="radio" name="pc-mode" value="manual">
         <span><strong>Manual</strong><br><span class="text-dim">A tuning stays Scheduled until you mark it Completed.</span></span></label>
       <label class="pc-opt"><input type="radio" name="pc-mode" value="auto">
-        <span><strong>Automatic</strong><br><span class="text-dim">A <em>Scheduled</em> tuning is marked Completed by itself
+        <span><strong>Automatic</strong><br><span class="text-dim">The app marks a <em>Scheduled</em> tuning Completed automatically
         <input type="number" id="pc-days" class="field-input field-input-sm" min="0" max="60" step="1" style="width:64px;display:inline-block"> day(s)
-        after the show's last day (a house tuning: after its tuning date; a tuning dated after the show waits for its own date).
-        Requests not yet sent to the vendor are never completed automatically. You can still mark one completed by hand.</span></span></label>
+        after the last day of the show. For a house tuning, the count starts after its tuning date. If the tuning date is after the show, the count starts after the tuning date.
+        The app does not complete requests that are not sent to the vendor. You can also mark a tuning completed by hand.</span></span></label>
       <p class="text-dim" id="pc-due" style="font-size:12px;margin:10px 0 0"></p>
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
         <button type="button" class="btn btn-ghost btn-sm" onclick="pcClose()">Close</button>
@@ -240,7 +240,7 @@
       if (!r.ok) throw new Error(r.status);
       d = await r.json();
     } catch (e) {
-      if (seq === _seq) body.innerHTML = '<tr><td colspan="9" style="color:#e53e3e">Couldn\'t load the list.</td></tr>';
+      if (seq === _seq) body.innerHTML = '<tr><td colspan="9" style="color:#e53e3e">The list did not load.</td></tr>';
       return;
     }
     if (seq !== _seq) return;
@@ -264,7 +264,7 @@
       [t.show_name, t.piano, t.vendor, t.production_manager, t.requested_by_name, t.purpose, t.show_id ? '' : 'house']
         .some(v => String(v || '').toLowerCase().includes(q)));
     if (!rows.length) {
-      body.innerHTML = `<tr><td colspan="9" class="text-dim">${_rows.length ? 'No tunings match your search.' : 'No piano tunings here.'}</td></tr>`;
+      body.innerHTML = `<tr><td colspan="9" class="text-dim">${_rows.length ? 'No tunings agree with your search.' : 'No piano tunings here.'}</td></tr>`;
       return;
     }
     body.innerHTML = rows.map(t => `
@@ -272,8 +272,8 @@
         <td><span class="piano-status piano-status-${esc(t.status)}">${esc(t.status_label)}</span>${t.cancel_pending ? `<div class="piano-cancel-flag" style="margin-top:4px" title="${esc(t.cancel_request_note || '')}">⚠ Cancellation requested</div>${t.cancel_request_note ? `<div class="sub" style="white-space:pre-wrap;max-width:180px">${esc(t.cancel_request_note)}</div>` : ''}` : ''}</td>
         <td>${t.show_id ? `<a href="/shows/${t.show_id}?tab=advance">${esc(t.show_name)}</a>
           <div class="sub">${esc(t.show_venue || '')}${t.production_manager ? ' · PM ' + esc(t.production_manager) : ''}</div>`
-          : `<span class="piano-house-tag" title="Not tied to a show">🏠 House</span> ${esc(t.purpose || 'Maintenance')}`}</td>
-        <td>${esc(t.piano) || '—'}${t.piano_on_show === false && t.status !== 'cancelled' ? '<div class="piano-warn" style="margin-left:0" title="The show hasn\'t added this piano on its Assets tab.">⚠ not on show\'s Assets tab</div>' : ''}${t.piano_on_show === 'other_unit' && t.status !== 'cancelled' ? '<div class="piano-warn" style="margin-left:0" title="The show books this model, but not this specific unit.">⚠ unit not pinned on Assets tab' + (RO ? '' : ' <button type="button" class="btn btn-xs btn-ghost" onclick="ptPinUnit(' + t.id + ')" title="Make the show\'s Assets line for this model name this unit (S/N)">Pin unit</button>') + '</div>' : ''}</td>
+          : `<span class="piano-house-tag" title="Not for a show">🏠 House</span> ${esc(t.purpose || 'Maintenance')}`}</td>
+        <td>${esc(t.piano) || '—'}${t.piano_on_show === false && t.status !== 'cancelled' ? '<div class="piano-warn" style="margin-left:0" title="The show did not add this piano on its Assets tab.">⚠ not on show\'s Assets tab</div>' : ''}${t.piano_on_show === 'other_unit' && t.status !== 'cancelled' ? '<div class="piano-warn" style="margin-left:0" title="The show booked this model, but not this unit.">⚠ unit not pinned on Assets tab' + (RO ? '' : ' <button type="button" class="btn btn-xs btn-ghost" onclick="ptPinUnit(' + t.id + ')" title="Put this unit (S/N) on the Assets line of the show for this model">Pin unit</button>') + '</div>' : ''}</td>
         <td style="white-space:nowrap">${esc(t.requested_date || '')} ${esc(t.requested_time || '')}</td>
         <td style="white-space:nowrap">${t.tuning_date ? `${esc(t.tuning_date)} ${esc(t.tuning_start || '')}` : '—'}</td>
         <td>${esc(t.vendor) || '—'}</td>
@@ -282,9 +282,9 @@
         <td><div style="display:flex;flex-direction:column;gap:4px;align-items:stretch">
           ${RO ? `<button type="button" class="btn btn-xs btn-ghost" onclick="ptOpen(${t.id})">View</button>` : `
           ${t.cancel_pending ? `<button type="button" class="btn btn-xs btn-ghost" style="color:#e53e3e" onclick="ptCancelTuning(${t.id})">Cancel tuning</button>
-            <button type="button" class="btn btn-xs btn-ghost" onclick="ptDeclineCancel(${t.id})" title="It can't be cancelled — the requester is emailed">Decline cancel</button>` : ''}
-          ${t.status === 'requested' ? `<button type="button" class="btn btn-xs btn-ghost" onclick="ptQuick(${t.id},'seen')" title="Let the requester know you've seen it and are working on it">Mark seen</button>` : ''}
-          ${t.status === 'requested' || t.status === 'seen' ? `<button type="button" class="btn btn-xs btn-ghost" onclick="ptQuick(${t.id},'scheduled')" title="Sent to the vendor">Mark scheduled</button>` : ''}
+            <button type="button" class="btn btn-xs btn-ghost" onclick="ptDeclineCancel(${t.id})" title="You cannot cancel it — the app sends an e-mail to the requester">Decline cancel</button>` : ''}
+          ${t.status === 'requested' ? `<button type="button" class="btn btn-xs btn-ghost" onclick="ptQuick(${t.id},'seen')" title="Tell the requester that you saw it and started work on it">Mark seen</button>` : ''}
+          ${t.status === 'requested' || t.status === 'seen' ? `<button type="button" class="btn btn-xs btn-ghost" onclick="ptQuick(${t.id},'scheduled')" title="You sent it to the vendor">Mark scheduled</button>` : ''}
           ${t.status === 'scheduled' ? `<button type="button" class="btn btn-xs btn-ghost" onclick="ptQuick(${t.id},'completed')">Completed</button>` : ''}
           <button type="button" class="btn btn-xs btn-primary" onclick="ptOpen(${t.id})">Manage</button>`}
         </div></td>
@@ -363,7 +363,7 @@
       units.push({id: keep, label: (storedName || '').split(' · ')[1] || `unit #${keep}`, status: ''});
     }
     row.style.display = units.length ? '' : 'none';
-    sel.innerHTML = '<option value="">Any unit (not specific)</option>' + units.map(u =>
+    sel.innerHTML = '<option value="">Any unit (not specified)</option>' + units.map(u =>
       `<option value="${u.id}">${esc(u.label)}${u.status && u.status !== 'available' ? ' — ' + esc(u.status) : ''}</option>`).join('');
     sel.value = keep && units.some(u => u.id === keep) ? String(keep) : '';
   };
@@ -373,9 +373,9 @@
     const usel = document.getElementById('pt-unit');
     const saved = _pianos.length && pick.value && pick.value === pick.dataset.orig && usel.value === (usel.dataset.orig || '');
     const msg = !saved ? ''
-      : pick.dataset.onShow === '0' ? "⚠ This piano isn't on the show's Assets tab — ask the PM to add it so it's reserved."
-      : pick.dataset.onShow === 'unit' ? (RO ? "⚠ The show books this model, but this unit (S/N) isn't pinned on its Assets tab."
-                                            : "⚠ The show books this model, but this unit (S/N) isn't pinned on its Assets tab — pin it so the right instrument is reserved.")
+      : pick.dataset.onShow === '0' ? "⚠ This piano is not on the Assets tab of the show. Tell the PM to add it, to reserve it."
+      : pick.dataset.onShow === 'unit' ? (RO ? "⚠ The show booked this model, but this unit (S/N) is not pinned on its Assets tab."
+                                            : "⚠ The show booked this model, but this unit (S/N) is not pinned on its Assets tab. Pin it to reserve the correct instrument.")
       : '';
     warn.style.display = msg ? '' : 'none';
     warn.textContent = msg;
@@ -385,7 +385,7 @@
     host.innerHTML = t.paperwork_filename
       ? `<a href="/shows/${t.show_id}/external-rentals/${t.er_id}/pdf" target="_blank">📄 ${esc(t.paperwork_filename)}</a>
          ${RO ? '' : '<button type="button" class="btn btn-xs btn-ghost" style="color:#e53e3e" onclick="ptRemovePaper()">Remove</button>'}`
-      : '<span class="text-dim">None attached</span>';
+      : '<span class="text-dim">No attached file</span>';
   }
   // A completed tuning's entry in the unit's service record (3.19.0).
   function _ptSvcRender(t) {
@@ -393,9 +393,9 @@
     const missing = t && t.status === 'completed' && !t.service_log_unit && _pianos.length > 0;
     el.className = 'pt-svc' + (missing ? ' pt-svc-missing' : '');
     el.textContent = !t || t.status !== 'completed' ? ''
-      : t.service_log_unit ? `🔧 Logged in the service record of ${t.service_log_unit} (Assets → unit → Log).`
-      : missing ? (RO ? "⚠ Not in a service record — no unit (S/N) is set for this tuning."
-                      : "⚠ Not in a service record — pick the unit (S/N) that was tuned and Save to log it.")
+      : t.service_log_unit ? `🔧 Recorded in the service record of ${t.service_log_unit} (Assets → unit → Log).`
+      : missing ? (RO ? "⚠ Not in a service record — this tuning has no unit (S/N)."
+                      : "⚠ Not in a service record — select the unit (S/N) that the vendor tuned, then click Save to record it.")
       : '';
     el.style.display = el.textContent ? '' : 'none';
   }
@@ -410,7 +410,7 @@
     const r = await fetch(`/piano-tunings/${id}/paperwork`, {method: 'POST', headers: {'X-Requested-With': 'XMLHttpRequest'}, body: fd});
     const d = await r.json().catch(() => ({}));
     inp.value = '';
-    if (!r.ok) { alert(d.error || 'Upload failed.'); return; }
+    if (!r.ok) { alert(d.error || 'The upload was not successful.'); return; }
     const t = _rows.find(x => x.id == id);
     if (t) { t.er_id = d.er_id; t.paperwork_filename = d.paperwork_filename; _ptPaperRender(t); }
     load();
@@ -419,7 +419,7 @@
     if (RO || !confirm('Remove the paperwork from this tuning?')) return;
     const id = document.getElementById('pt-id').value;
     const r = await fetch(`/piano-tunings/${id}/paperwork`, {method: 'DELETE', headers: H});
-    if (!r.ok) { alert('Could not remove the paperwork.'); return; }
+    if (!r.ok) { alert('The paperwork was not removed.'); return; }
     const t = _rows.find(x => x.id == id);
     if (t) { t.paperwork_filename = null; _ptPaperRender(t); }
     load();
@@ -436,7 +436,7 @@
     if (RO) return false;
     const r = await fetch(`/piano-tunings/${id}`, {method: 'PUT', headers: H, body: JSON.stringify(payload)});
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) { alert(d.error || 'Could not save.'); return false; }
+    if (!r.ok) { alert(d.error || 'The save was not successful.'); return false; }
     return true;
   }
 
@@ -453,13 +453,13 @@
       if (g) g.style.display = on ? 'none' : '';
     });
     if (on && t) document.getElementById('pt-show').textContent =
-      `House tuning — not tied to a show${t.requested_by_name ? ' · added by ' + t.requested_by_name : ''}`;
+      `House tuning — not for a show${t.requested_by_name ? ' · added by ' + t.requested_by_name : ''}`;
   }
   window.ptOpenHouse = function() {
     if (RO) return;
     document.getElementById('pt-id').value = '';
     document.getElementById('pt-title').textContent = 'Add House Tuning';
-    document.getElementById('pt-show').textContent = 'Not tied to a show (maintenance, a rehearsal, a recording…). Its cost appears only in Reports → Piano Tuning.';
+    document.getElementById('pt-show').textContent = 'Not for a show (maintenance, a rehearsal, a recording or other work). Its cost shows only in Reports → Piano Tuning.';
     Object.values(F).forEach(el => { document.getElementById(el).value = ''; });
     document.getElementById('pt-status').value = 'scheduled';
     document.getElementById('pt-status').dataset.orig = '';
@@ -501,14 +501,14 @@
     if (house) payload.purpose = document.getElementById('pt-purpose').value.trim();
     if (!id) {           // new house tuning
       delete payload.requested_date; delete payload.requested_time;
-      if (_pianos.length && !payload.piano_asset_type_id) { alert('Pick the piano.'); return; }
-      if (!payload.tuning_date) { alert('Pick the tuning date.'); return; }
+      if (_pianos.length && !payload.piano_asset_type_id) { alert('Select the piano.'); return; }
+      if (!payload.tuning_date) { alert('Select the tuning date.'); return; }
       const btn = document.getElementById('pt-save');
       btn.disabled = true;
       try {
         const r = await fetch('/api/piano-tunings', {method: 'POST', headers: H, body: JSON.stringify(payload)});
         const d = await r.json().catch(() => ({}));
-        if (!r.ok) { alert(d.error || 'Could not add the tuning.'); return; }
+        if (!r.ok) { alert(d.error || 'The tuning was not added.'); return; }
         ptClose(); load();
       } finally { btn.disabled = false; }
       return;
@@ -521,7 +521,7 @@
     else payload.base_status = document.getElementById('pt-status').dataset.orig;
     const cur = _rows.find(x => x.id == id);
     if (payload.status === 'cancelled' && cur && cur.paperwork_filename
-        && !confirm('Cancelling also removes its charge and paperwork from the show. Continue?')) return;
+        && !confirm('The cancellation also removes its charge and paperwork from the show. Continue?')) return;
     const btn = document.getElementById('pt-save');
     btn.disabled = true;
     try {
@@ -546,7 +546,7 @@
           <button type="button" class="btn btn-xs btn-ghost" onclick="pvEdit(${v.id})">Edit</button>
           <button type="button" class="btn btn-xs btn-ghost" onclick="pvArchive(${v.id}, ${v.is_active ? 0 : 1})">${v.is_active ? 'Archive' : 'Restore'}</button>`}
         </td>
-      </tr>`).join('') : `<tr><td colspan="5" class="text-dim">${RO ? 'No vendors yet.' : 'No vendors yet — add one below.'}</td></tr>`;
+      </tr>`).join('') : `<tr><td colspan="5" class="text-dim">${RO ? 'No vendors at this time.' : 'No vendors at this time — add one below.'}</td></tr>`;
   }
   window.pvOpen = function() { pvEdit(null); document.getElementById('pv-modal').style.display = 'flex'; pvLoad(); };
   window.pvClose = function() { document.getElementById('pv-modal').style.display = 'none'; load(); };
@@ -568,14 +568,14 @@
                      typical_price: document.getElementById('pv-price').value,
                      contact: document.getElementById('pv-contact').value,
                      notes: document.getElementById('pv-notes').value};
-    if (!payload.name) { alert('Vendor name is required.'); return; }
+    if (!payload.name) { alert('The vendor name is necessary.'); return; }
     const btn = document.getElementById('pv-save');
     btn.disabled = true;
     try {
       const r = await fetch(id ? `/api/piano-vendors/${id}` : '/api/piano-vendors',
                             {method: id ? 'PUT' : 'POST', headers: H, body: JSON.stringify(payload)});
       const d = await r.json().catch(() => ({}));
-      if (!r.ok) { alert(d.error || 'Could not save the vendor.'); return; }
+      if (!r.ok) { alert(d.error || 'The vendor was not saved.'); return; }
       pvEdit(null);
       pvLoad();
     } finally { btn.disabled = false; }
@@ -583,20 +583,20 @@
   window.pvArchive = async function(id, active) {
     if (RO) return;
     const r = await fetch(`/api/piano-vendors/${id}`, {method: 'PUT', headers: H, body: JSON.stringify({is_active: active})});
-    if (!r.ok) { alert('Could not update the vendor.'); return; }
+    if (!r.ok) { alert('The vendor did not update.'); return; }
     pvLoad();
   };
 
   window.ptCancelTuning = async function(id) {
     if (RO) return;
     const t = _rows.find(x => x.id === id);
-    if (!confirm('Cancel this tuning? Its schedule row, charge' + (t && t.paperwork_filename ? ' and paperwork' : '') + ' are removed from the show.')) return;
+    if (!confirm('Cancel this tuning? The app removes its schedule row, charge' + (t && t.paperwork_filename ? ' and paperwork' : '') + ' from the show.')) return;
     if (await put(id, {status: 'cancelled', base_status: t ? t.status : ''})) load();
   };
   window.ptDeclineCancel = async function(id) {
-    if (RO || !confirm("Decline the cancellation request? The tuning stays on and the requester is emailed.")) return;
+    if (RO || !confirm("Decline the cancellation request? The tuning stays, and the app sends an e-mail to the requester.")) return;
     const r = await fetch(`/piano-tunings/${id}/cancel-request`, {method: 'DELETE', headers: H});
-    if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || 'Could not decline.'); return; }
+    if (!r.ok) { const d = await r.json().catch(() => ({})); alert(d.error || 'The decline was not successful.'); return; }
     load();
   };
 
@@ -605,7 +605,7 @@
     if (RO) return;
     const r = await fetch(`/piano-tunings/${id}/pin-unit`, {method: 'POST', headers: H, body: '{}'});
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) { alert(d.error || 'Could not pin the unit.'); return; }
+    if (!r.ok) { alert(d.error || 'The unit was not pinned.'); return; }
     load();
   };
 
@@ -626,8 +626,8 @@
   function pcDue(d) {
     const el = document.getElementById('pc-due');
     if (!el || !d) return;
-    el.textContent = d.due ? `${d.due} scheduled tuning${d.due === 1 ? ' is' : 's are'} already past that — automatic mode completes ${d.due === 1 ? 'it' : 'them'} within the hour.`
-                           : 'No scheduled tuning is past that yet.';
+    el.textContent = d.due ? `${d.due} scheduled tuning${d.due === 1 ? ' is' : 's are'} after that limit at this time. Automatic mode completes ${d.due === 1 ? 'it' : 'them'} in the next hour.`
+                           : 'No scheduled tuning is after that limit at this time.';
   }
   window.pcOpen = async function() {
     const d = await pcLoad();
@@ -651,7 +651,7 @@
     const body = {mode: m ? m.value : 'manual', days: parseInt(document.getElementById('pc-days').value, 10)};
     const r = await fetch('/api/piano-tunings/settings', {method: 'POST', headers: H, body: JSON.stringify(body)});
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) { alert(d.error || 'Could not save.'); return; }
+    if (!r.ok) { alert(d.error || 'The save was not successful.'); return; }
     _pc = {mode: d.mode, days: d.days}; pcPaint(); pcClose();
   };
   pcLoad().then(d => { if (d) { _pc = d; pcPaint(); } });

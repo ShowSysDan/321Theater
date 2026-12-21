@@ -166,14 +166,14 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
         try:
             dt = datetime.fromisoformat(str(v).strip().replace('Z', '+00:00'))
         except ValueError:
-            return None, 'Unreadable reminder time.'
+            return None, 'The system cannot read the reminder time.'
         if dt.tzinfo is None:
-            return None, 'Unreadable reminder time.'
+            return None, 'The system cannot read the reminder time.'
         now = datetime.now(timezone.utc)
         if dt < now - timedelta(minutes=2):
-            return None, 'Pick a reminder time in the future.'
+            return None, 'Select a reminder time in the future.'
         if dt > now + timedelta(days=REMIND_MAX_DAYS):
-            return None, 'That reminder is too far away (two years at most).'
+            return None, 'That reminder is too far in the future (maximum two years).'
         return dt, None
 
     def _clean_body(v):
@@ -181,7 +181,7 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
         if not body:
             return None, 'Write a message first.'
         if len(body) > BODY_MAX:
-            return None, f'Message too long (max {BODY_MAX} characters).'
+            return None, f'The message is too long (maximum {BODY_MAX} characters).'
         return body, None
 
     def _member(db, tid, uid, lock=False):
@@ -459,22 +459,22 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
         except (TypeError, ValueError):
             return _err('Unreadable recipients.')
         if len(others) > MAX_RECIPIENTS:
-            return _err(f'A conversation can have at most {MAX_RECIPIENTS} other people.')
+            return _err(f'A conversation can have a maximum of {MAX_RECIPIENTS} other persons.')
         want_public = bool(data.get('post_to_comments'))
         if want_public and not show_id:
-            return _err('Tag a show to post the message to its comments.')
+            return _err('To post the message to the comments of a show, tag the show.')
         if want_public and not _can_comment():
-            return _err('Your account is read-only, so it cannot post to show comments.', 403)
+            return _err('Your account is read-only. Thus, it cannot post to show comments.', 403)
         db = get_db()
         try:
             if _too_fast(db, uid):
-                return _err('You are sending messages very quickly — wait a minute.', 429)
+                return _err('You send messages too quickly. Wait one minute.', 429)
             if others:
                 ok = {r['id'] for r in db.execute(
                     f'SELECT u.id FROM users u WHERE u.id = ANY(%s) AND {_ACTIVE_USER_SQL}',
                     (others,)).fetchall()}
                 if ok != set(others):
-                    return _err('One of those people can no longer receive messages.', 409)
+                    return _err('One of those persons cannot receive messages at this time.', 409)
             show = None
             if show_id is not None:
                 # A tentative (draft) show is private to its owner / project:
@@ -503,7 +503,7 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
             created = False
             if t is None:
                 if show and show['status'] != 'active':
-                    return _err('Only an active show or event can be tagged on a new conversation.', 409)
+                    return _err('You can tag only an active show or event on a new conversation.', 409)
                 tid = db.execute(
                     'INSERT INTO chat_threads (show_id, member_key, post_to_comments, created_by) '
                     'VALUES (%s, %s, %s, %s) RETURNING id',
@@ -515,8 +515,8 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
             elif bool(t['post_to_comments']) and t['show_id'] and not want_public:
                 # The writer believes this is private; the thread publishes.
                 db.rollback()
-                return _err('Your conversation with these people about this show already posts '
-                            'to the show’s comments. Open it to continue there, or turn that '
+                return _err('Your conversation with these persons about this show posts '
+                            'to the comments of the show at this time. Open it to continue there, or turn that '
                             'off first.', 409, thread_id=t['id'], reason='thread_is_public')
             elif want_public and not t['post_to_comments']:
                 _set_comments_mode(db, t, uid, name, True)
@@ -614,21 +614,21 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
             if not t:
                 return _err('Conversation not found.', 404)
             if _too_fast(db, uid):
-                return _err('You are sending messages very quickly — wait a minute.', 429)
+                return _err('You send messages too quickly. Wait one minute.', 429)
             public = bool(t['post_to_comments']) and bool(t['show_id'])
             # What the sender's screen said. A mismatch means the switch moved
             # (or this tab is stale): refuse, the client re-reads and asks.
             if 'post_to_comments' not in data or bool(data.get('post_to_comments')) != public:
                 db.rollback()
-                return _err('This conversation now posts to the show’s comments — check the banner, '
+                return _err('This conversation posts to the comments of the show at this time. Read the banner, '
                             'then send again.' if public else
-                            'This conversation no longer posts to the show’s comments — your message '
-                            'would stay private. Check, then send again.',
+                            'This conversation does not post to the comments of the show at this time. Your message '
+                            'will stay private. Read the banner, then send again.',
                             409, reason='comments_mode_changed', post_to_comments=public)
             if public and not _can_comment():
                 db.rollback()
-                return _err('This conversation posts to the show’s comments and your account is '
-                            'read-only, so you can’t send here.', 403)
+                return _err('This conversation posts to the comments of the show, and your account is '
+                            'read-only. Thus, you cannot send here.', 403)
             mid = _insert_message(db, t, uid, _my_name(db, uid), body, remind_at=remind_at)
             db.commit()
         finally:
@@ -652,9 +652,9 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
             if not t:
                 return _err('Conversation not found.', 404)
             if not t['show_id']:
-                return _err('This conversation has no show tagged, so there are no comments to post to.', 409)
+                return _err('This conversation has no tagged show. Thus, there are no comments to post to.', 409)
             if on and not _can_comment():
-                return _err('Your account is read-only, so it cannot post to show comments.', 403)
+                return _err('Your account is read-only. Thus, it cannot post to show comments.', 403)
             if bool(t['post_to_comments']) != on:
                 _set_comments_mode(db, t, uid, _my_name(db, uid), on)
                 db.commit()

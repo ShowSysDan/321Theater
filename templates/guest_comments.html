@@ -35,8 +35,8 @@
 #}
 <div class="page-header">
   <div>
-    <h1 class="page-title">Guest Comments{% if view_only %}<span class="rv-badge" title="This account is read-only: you can look at everything, but not import or change anything">VIEW ONLY</span>{% endif %}</h1>
-    <p class="page-sub">Technical comments from the weekly guest survey, filed under the shows they are about.
+    <h1 class="page-title">Guest Comments{% if view_only %}<span class="rv-badge" title="This account is read-only: you can look at all data, but you cannot import or change data">VIEW ONLY</span>{% endif %}</h1>
+    <p class="page-sub">Technical comments from the weekly guest survey, filed under the applicable shows.
       <span class="gc-mod {{ 'on' if module_on else 'off' }}">{{ 'MODULE ON' if module_on else 'MODULE OFF' }}</span>
     </p>
   </div>
@@ -49,7 +49,7 @@
 
 {% if not module_on %}
 <div class="gc-note gc-note-warn" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-  <span><strong>Guest Comments is off</strong>: comments don't show on shows or in Reports. You can still set up venues and import.</span>
+  <span><strong>Guest Comments is off</strong>: comments do not show on shows or in Reports. You can set up venues and import at this time.</span>
   <button type="button" class="btn btn-primary btn-sm" onclick="moduleTurnOn(this, 'guest_comments')">Turn module on</button>
 </div>
 <script>
@@ -66,7 +66,7 @@ function moduleTurnOn(btn, key) {
     })
     .catch(function () {
       btn.disabled = false;
-      if (typeof showSaveToast === 'function') showSaveToast("Couldn't turn the module on.", 'error');
+      if (typeof showSaveToast === 'function') showSaveToast("Could not turn the module on.", 'error');
     });
 }
 </script>
@@ -84,15 +84,15 @@ function moduleTurnOn(btn, key) {
 <details class="gc-help">
   <summary>How this works</summary>
   <ol>
-    <li><strong>Import</strong> the weekly Guest Experience CSV. Weeks overlap — a comment already stored is skipped,
-      so uploading the same week twice changes nothing. Names, e-mails, IP addresses and locations are never read,
-      and phone numbers or addresses typed into an answer are masked.</li>
-    <li><strong>The AI reads every comment</strong> (on the AI node or this server's own model). Comments that aren't about sound, lighting, video, sightlines or effects are
-      <strong>deleted</strong>; only technical ones are kept. It also places comments the name match couldn't.</li>
-    <li><strong>Each comment is filed under its show</strong> — same venue, same date, same name. When two shows fit
-      or none does, it waits under <em>Needs a show</em> for you. Nothing is guessed.</li>
-    <li><strong>Where they show up:</strong> the show's Post Show tab, Reports → Guest Comments, and the AI weekly
-      summary. They don't print on the Post-Show Notes PDF.</li>
+    <li><strong>Import</strong> the weekly Guest Experience CSV. Weeks overlap. The import does not include a comment that the app keeps at this time.
+      Thus, if you upload the same week two times, nothing changes. The app does not read names, e-mails, IP addresses or locations.
+      It masks phone numbers or addresses that a guest typed into an answer.</li>
+    <li><strong>The AI reads each comment</strong> (on the AI node or the model of this server). The app <strong>deletes</strong> comments that are not about sound, lighting, video, sightlines or effects.
+      It keeps only technical comments. The AI also puts comments on shows when the name match cannot.</li>
+    <li><strong>The app files each comment under its show</strong> — same venue, same date, same name. If two shows agree with the comment,
+      or no show agrees, the comment waits in <em>Needs a show</em> for you. The app does not guess.</li>
+    <li><strong>Where the comments show:</strong> the Post Show tab of the show, Reports → Guest Comments, and the AI weekly
+      summary. They do not print on the Post-Show Notes PDF.</li>
   </ol>
 </details>
 
@@ -110,12 +110,12 @@ function moduleTurnOn(btn, key) {
     <div class="form-section-header"><span class="section-icon">⇪</span> IMPORT THE WEEKLY EXPORT</div>
     <div class="form-section-body">
       {% if view_only %}
-      <p class="rv-note"><span class="rv-badge">VIEW ONLY</span>Your account is read-only: you can look at everything, but not import a file.</p>
+      <p class="rv-note"><span class="rv-badge">VIEW ONLY</span>Your account is read-only: you can look at all data, but you cannot import a file.</p>
       {% else %}
-      <p class="gc-lead">Drop the CSV, press <strong>Check file</strong> to see what's in it (nothing is stored yet), then <strong>Import</strong>.</p>
+      <p class="gc-lead">Put the CSV here. To see the contents, click <strong>Check file</strong> (the app does not keep the file at this time). Then click <strong>Import</strong>.</p>
       <div id="gc-drop" class="upload-zone" style="margin-bottom:10px">
-        <span class="upload-zone-hint">Drop the .csv export here, or
-          <label class="btn btn-sm btn-ghost" for="gc-file" style="cursor:pointer;margin-left:4px">choose a file</label></span>
+        <span class="upload-zone-hint">Put the .csv export here, or
+          <label class="btn btn-sm btn-ghost" for="gc-file" style="cursor:pointer;margin-left:4px">select a file</label></span>
         <input type="file" id="gc-file" accept=".csv,.txt,text/csv,text/plain" style="display:none">
         <div id="gc-filename" class="text-dim" style="font-size:12px;margin-top:8px"></div>
       </div>
@@ -148,13 +148,13 @@ function moduleTurnOn(btn, key) {
       <span class="gc-count" id="gc-unmatched-count"></span>
       {% if not view_only %}
       <div class="ml-auto"><button class="btn btn-sm btn-ghost" type="button" onclick="gcRematch(this)"
-        title="Try the automatic match again — after you've mapped a venue or added the show">⟳ Match again</button></div>
+        title="Do the automatic match again — after you map a venue or add the show">⟳ Match again</button></div>
       {% endif %}
     </div>
     <div class="form-section-body">
-      <p class="gc-lead">These technical comments couldn't be matched to exactly one show — usually the venue name
-        isn't mapped yet (see <a href="#" data-go="setup">Setup</a>), the show isn't in 321Theater, or two shows
-        played that day. Pick the show and press <strong>Assign</strong>, or <strong>Hide</strong> it.</p>
+      <p class="gc-lead">The app could not match these technical comments to one show. Usual causes: the venue name
+        is not mapped (see <a href="#" data-go="setup">Setup</a>), the show is not in 321Theater, or two shows
+        played that day. Select the show and click <strong>Assign</strong>, or click <strong>Hide</strong>.</p>
       <div id="gc-unmatched"><p class="text-dim" style="font-size:12px;margin:0">Loading…</p></div>
     </div>
   </div>
@@ -163,7 +163,7 @@ function moduleTurnOn(btn, key) {
     <summary class="form-section-header"><span class="section-icon">◌</span> HIDDEN COMMENTS
       <span class="gc-count" id="gc-hidden-count"></span></summary>
     <div class="form-section-body">
-      <p class="gc-lead">Kept, but left out of shows, reports and the weekly summary. Unhide one you hid by mistake.</p>
+      <p class="gc-lead">The app keeps these comments, but does not show them on shows, reports or the weekly summary. If you hid a comment by mistake, unhide it.</p>
       <div id="gc-hidden"></div>
     </div>
   </details>
@@ -178,20 +178,20 @@ function moduleTurnOn(btn, key) {
       <div class="ml-auto" id="gc-ai-undo-all"></div>
     </div>
     <div class="form-section-body">
-      <p class="gc-lead">Comments the AI found technical when the keyword filter didn't, and comments it placed on a
-        show. <strong>Undo</strong> puts back the keyword answer. Comments it found <em>not</em> technical are deleted
-        from the app — the spreadsheet below still lists them.</p>
+      <p class="gc-lead">Comments that the AI found technical when the keyword filter did not, and comments that the AI put on a
+        show. <strong>Undo</strong> puts back the keyword answer. The app deletes comments that the AI found <em>not</em> technical.
+        The spreadsheet below continues to list them.</p>
       <div class="gc-csv" id="gc-csv">
         <span class="gc-csv-l">Kept / discarded CSV</span>
         <button type="button" class="btn btn-xs btn-ghost" data-csv="ai=last_run"
-                title="Every comment the newest AI review read: Kept or Discarded, what the keywords and the AI said, and why">Last AI run</button>
+                title="Each comment that the last AI review read: Kept or Discarded, the result from the keywords and the AI, and why">Last AI run</button>
         <button type="button" class="btn btn-xs btn-ghost" data-csv="ai=reviewed">Everything the AI read</button>
         <button type="button" class="btn btn-xs btn-ghost" data-csv="result=discarded"
-                title="Every discarded comment (by the AI, or by the keyword filter while the AI was off)">Discarded only</button>
+                title="Each discarded comment (by the AI, or by the keyword filter when the AI was off)">Discarded only</button>
         <span class="text-dim gc-csv-msg" id="gc-csv-msg" role="status"></span>
       </div>
       <div id="gc-ai-changes-section"><div id="gc-ai-changes"></div></div>
-      <p class="text-dim" id="gc-ai-changes-empty" style="font-size:12px;margin:0">Nothing yet — the AI hasn't changed anything.</p>
+      <p class="text-dim" id="gc-ai-changes-empty" style="font-size:12px;margin:0">Nothing at this time — the AI did not change data.</p>
     </div>
   </div>
 </section>
@@ -235,7 +235,7 @@ function moduleTurnOn(btn, key) {
         <span id="gc-b-count" class="text-dim" style="font-size:12px"></span>
         <span class="ml-auto"></span>
         <button type="button" class="btn btn-sm btn-ghost" id="gc-b-csv" style="display:none"
-                title="These comments as a CSV (Kept), with what the keyword filter and the AI said">Export CSV</button>
+                title="These comments as a CSV (Kept), with the results from the keyword filter and the AI">Export CSV</button>
         {% if not view_only %}
         <button type="button" class="btn btn-sm btn-ghost" id="gc-b-del-sel" disabled>Delete selected</button>
         <button type="button" class="btn btn-sm btn-ghost" id="gc-b-del-all" disabled style="color:var(--red)">Delete all matching</button>
@@ -255,8 +255,8 @@ function moduleTurnOn(btn, key) {
         <span id="gc-b-page" class="text-dim" style="font-size:12px"></span>
         <button type="button" class="btn btn-sm btn-secondary" id="gc-b-next" disabled>Older →</button>
       </div>
-      <p class="text-dim" style="font-size:11.5px;margin:6px 0 0">Deleting is permanent. To keep a comment but leave it
-        out of reports, use Hide under <em>Needs a show</em> instead.</p>
+      <p class="text-dim" style="font-size:11.5px;margin:6px 0 0">A deletion is permanent. To keep a comment but remove it
+        from reports, use Hide in <em>Needs a show</em>.</p>
     </div>
   </div>
 
@@ -278,8 +278,8 @@ function moduleTurnOn(btn, key) {
   <div class="form-section">
     <div class="form-section-header"><span class="section-icon">◇</span> VENUE NAMES</div>
     <div class="form-section-body no-pad">
-      <p class="gc-lead" style="margin:10px 14px">The survey spells venues its own way. Point each one at the
-        321Theater venue, or choose <em>Ignore this venue</em> for things that aren't venues (EVENT PARKING). Applies to
+      <p class="gc-lead" style="margin:10px 14px">The survey has different names for venues. Link each survey venue to the
+        321Theater venue. For items that are not venues (EVENT PARKING), select <em>Ignore this venue</em>. This setting applies to
         the next import and the next <em>Match again</em>.</p>
       <div style="overflow-x:auto">
         <table class="data-table" style="font-size:12px;min-width:560px">
@@ -307,8 +307,8 @@ function moduleTurnOn(btn, key) {
   <div class="form-section gc-danger">
     <div class="form-section-header"><span class="section-icon">⚠</span> START OVER</div>
     <div class="form-section-body">
-      <p class="gc-lead">Deletes <strong>every</strong> guest comment and the import history, so the next import starts
-        from nothing. Venue names are kept.</p>
+      <p class="gc-lead">Deletes <strong>all</strong> guest comments and the import history. Thus, the next import starts
+        from zero. The app keeps the venue names.</p>
       <button type="button" class="btn btn-sm btn-danger" id="gc-reset">Delete all guest comments…</button>
     </div>
   </div>
@@ -367,7 +367,7 @@ function moduleTurnOn(btn, key) {
   async function postJSON(url, body) {
     const r = await fetch(url, {method: 'POST', headers: J, body: JSON.stringify(body || {})});
     const d = await r.json().catch(() => ({}));
-    if (!d.success) throw new Error(d.error || 'That did not work.');
+    if (!d.success) throw new Error(d.error || 'The action was not successful.');
     return d;
   }
 
@@ -511,7 +511,7 @@ function moduleTurnOn(btn, key) {
   function renderResult(d, imported) {
     const box = clear(document.getElementById('gc-result'));
     const head = css(el('div'), 'font-size:13px;font-weight:600;margin-bottom:6px');
-    head.textContent = imported ? '✓ Imported.' : 'Here is what the file holds — nothing is stored until you press Import.';
+    head.textContent = imported ? '✓ Imported.' : 'This is the content of the file. The app does not keep data until you click Import.';
     box.appendChild(head);
 
     const line = css(el('div', 'text-dim'), 'font-size:12px;margin-bottom:8px');
@@ -558,7 +558,7 @@ function moduleTurnOn(btn, key) {
     meta.appendChild(el('span', 'text-dim', [s.date, s.venue, s.question].filter(Boolean).join(' · ')));
     meta.appendChild(pill(s.sentiment || 'neutral', SENT[s.sentiment]));
     if (s.is_technical) meta.appendChild(pill((s.areas || []).join(', ') || 'TECHNICAL', 'var(--accent)'));
-    if (!s.is_new) meta.appendChild(pill('already had it'));
+    if (!s.is_new) meta.appendChild(pill('in the app before'));
     row.appendChild(meta);
     row.appendChild(css(el('div', null, s.text || ''), 'font-size:12.5px;margin:3px 0 2px;white-space:pre-wrap'));
     const why = el('div', 'text-dim');
@@ -668,7 +668,7 @@ function moduleTurnOn(btn, key) {
     });
     const hide = el('button', 'btn btn-sm btn-ghost', 'Hide');
     hide.type = 'button';
-    hide.title = 'Keep the response but leave it out of every report and the weekly summary';
+    hide.title = 'Keep the response, but remove it from all reports and the weekly summary';
     hide.addEventListener('click', async () => {
       hide.disabled = true;
       try {
@@ -715,7 +715,7 @@ function moduleTurnOn(btn, key) {
       sel.appendChild(o);
     });
     if (m.venue_name && ((DATA && DATA.venues) || []).indexOf(m.venue_name) < 0) {
-      const o = el('option', null, m.venue_name + ' (no shows yet)');
+      const o = el('option', null, m.venue_name + ' (no shows at this time)');
       o.value = m.venue_name;
       sel.appendChild(o);
     }
@@ -766,17 +766,17 @@ function moduleTurnOn(btn, key) {
     if (!RO) {
       const del = el('button', 'btn btn-xs btn-ghost', 'Delete');
       del.type = 'button';
-      del.title = 'Remove the comments this run brought in. Anything you put on a show by hand is kept.';
+      del.title = 'Remove the comments from this import. The app keeps the comments that you put on a show manually.';
       del.addEventListener('click', async () => {
-        if (!confirm('Remove the ' + (i.comments_new || 0) + ' comment(s) this import brought in?\n' +
-                     'Comments you put on a show by hand or hid are kept.')) return;
+        if (!confirm('Remove the ' + (i.comments_new || 0) + ' comment(s) from this import?\n' +
+                     'The app keeps the comments that you put on a show manually or hid.')) return;
         // A clean slate: the ones a person decided about can go too.
-        const everything = confirm('Also delete the ones you put on a show by hand or hid?\n\n' +
-                                   'OK = delete everything this import brought in.\nCancel = keep those.');
+        const everything = confirm('Also delete the comments that you put on a show manually or hid?\n\n' +
+                                   'OK = delete all comments from this import.\nCancel = keep those comments.');
         del.disabled = true;
         try {
           const d = await postJSON('/settings/guest-comments/imports/' + i.id + '/delete', {everything});
-          toast('Removed ' + d.deleted + (d.kept ? ', kept ' + d.kept + ' (set by hand or hidden — see Browse & delete)' : ''));
+          toast('Removed ' + d.deleted + (d.kept ? ', kept ' + d.kept + ' (set manually or hidden — see Browse & delete)' : ''));
           gcLoad();
         } catch (e) { alert(e.message); del.disabled = false; }
       });
@@ -857,7 +857,7 @@ function moduleTurnOn(btn, key) {
       // which is a complete answer and not a failure.
       const line = css(el('div', 'text-dim'), 'font-size:12px');
       line.appendChild(document.createTextNode(
-        'The AI review is off, so the keyword filter alone decides which comments are technical (the rest are discarded at import) — '));
+        'The AI review is off. Thus, only the keyword filter finds the technical comments (the import discards the other comments) — '));
       const a = el('a', null, 'turn it on in Settings → AI');
       a.href = AI_SETTINGS_URL;
       line.appendChild(a);
@@ -897,8 +897,8 @@ function moduleTurnOn(btn, key) {
     box.appendChild(track);
 
     box.appendChild(css(el('div', 'text-dim', queued
-      ? 'It starts as soon as an AI slot is free. You can close this tab — it runs on the server, not in this page.'
-      : 'You can close this tab — it runs on the server, not in this page. Come back and this panel says what it changed.'),
+      ? 'It starts when an AI slot is free. You can close this tab — the review operates on the server, not in this page.'
+      : 'You can close this tab — the review operates on the server, not in this page. When you come back, this panel shows the changes.'),
       'font-size:11.5px'));
   }
 
@@ -908,11 +908,11 @@ function moduleTurnOn(btn, key) {
     const bits = [];
     if (ai.reviewed) bits.push('read ' + ai.reviewed + ' comment' + (ai.reviewed === 1 ? '' : 's'));
     if (ai.promoted) bits.push(ai.promoted + ' made technical');
-    if (ai.ai_matched) bits.push(ai.ai_matched + ' placed on a show');
+    if (ai.ai_matched) bits.push(ai.ai_matched + ' put on a show');
     if (ai.discarded) bits.push(ai.discarded + ' non-technical discarded');
     const line = css(el('div'), 'font-size:12px');
     line.textContent = bits.length ? ('The AI has ' + bits.join(' · ') + '.')
-                                   : 'The AI has not read any of these comments yet.';
+                                   : 'The AI did not read these comments at this time.';
     box.appendChild(line);
 
     const when = ai.last_at ? parseServerTime(ai.last_at) : null;
@@ -934,14 +934,14 @@ function moduleTurnOn(btn, key) {
     // are the comments the keyword filter is known to miss.
     const waiting = [];
     if (ai.pending_review) {
-      waiting.push(ai.pending_review + ' comment' + (ai.pending_review === 1 ? '' : 's') + ' it has never read');
+      waiting.push(ai.pending_review + ' comment' + (ai.pending_review === 1 ? '' : 's') + ' that it did not read');
     }
     if (ai.pending_match) {
-      waiting.push(ai.pending_match + ' still without a show');
+      waiting.push(ai.pending_match + ' without a show');
     }
     if (waiting.length) {
       box.appendChild(css(el('div', 'text-dim',
-        waiting.join(' · ') + (RO ? '.' : ' — press Review with AI.')), 'font-size:11.5px;margin-top:4px'));
+        waiting.join(' · ') + (RO ? '.' : ' — click Review with AI.')), 'font-size:11.5px;margin-top:4px'));
     }
   }
 
@@ -956,24 +956,24 @@ function moduleTurnOn(btn, key) {
       if (r.classified) n.push(r.classified + ' read');
       if (r.promoted) n.push(r.promoted + ' made technical');
       if (r.discarded) n.push(r.discarded + ' non-technical discarded');
-      if (r.matched) n.push(r.matched + ' placed on a show');
+      if (r.matched) n.push(r.matched + ' put on a show');
       const what = n.length ? ': ' + n.join(', ') + '.'
-        : ((job.partial || r.partial) ? ' before it could read anything (the AI gave no usable answer).'
-                                      : ', with nothing left to change.');
+        : ((job.partial || r.partial) ? ' before it read a comment (the AI gave no usable answer).'
+                                      : ', with no more changes.');
       if (job.partial || r.partial) {
         text = 'The review stopped before the end' + what +
-               (RO ? ' The rest is still to read.' : ' Press Review with AI to carry on.');
+               (RO ? ' The AI did not read the other comments.' : ' To continue, click Review with AI.');
         colour = 'var(--orange-text)';
       } else {
-        text = 'The review finished' + what;
+        text = 'The review is complete' + what;
         colour = 'var(--green)';
       }
     } else if (job.status === 'cancelled') {
-      text = 'The review was cancelled. What it had already read is kept.';
+      text = 'The review was canceled. The app keeps the results of the comments that the AI read.';
       colour = 'var(--text-dim)';
     } else {
-      text = (job.message || 'The review did not finish.') +
-             ' What it had already read is kept.';
+      text = (job.message || 'The review did not complete.') +
+             ' The app keeps the results of the comments that the AI read.';
       colour = 'var(--red)';
     }
     const wrap = css(el('div'), 'margin-bottom:5px');
@@ -985,9 +985,9 @@ function moduleTurnOn(btn, key) {
 
   // Where the model calls of a run went (3.66.1): the AI node, this server's
   // own Ollama, or both — and, when a call left the node, the reason code.
-  const FALLBACK_WHY = {node_busy: 'the AI node was busy', ollama_unreachable: 'the AI node could not reach its model',
-                        unreachable: 'the AI node did not answer', cert_mismatch: 'the AI node’s certificate did not match',
-                        node_unauthorized: 'the AI node refused the signature', node_model_not_allowed: 'the AI node does not allow that model',
+  const FALLBACK_WHY = {node_busy: 'the AI node was busy', ollama_unreachable: 'the AI node could not get to its model',
+                        unreachable: 'the AI node did not answer', cert_mismatch: 'the certificate of the AI node was not correct',
+                        node_unauthorized: 'the AI node refused the signature', node_model_not_allowed: 'the AI node does not let you use that model',
                         node_bad_model: 'the AI node does not have that model', node_ollama_http_404: 'the AI node does not have that model'};
   function ranOnText(r) {
     const via = (r && r.via) || null;
@@ -996,16 +996,16 @@ function moduleTurnOn(btn, key) {
     if (!n && !l) return '';
     const calls = k => k + ' call' + (k === 1 ? '' : 's');
     let t;
-    if (n && !l) t = 'Ran on the AI node (' + calls(n) + ').';
-    else if (l && !n) t = 'Ran on this server’s own model (' + calls(l) + ')' + (r.node_configured ? ', not the AI node' : '') + '.';
-    else t = 'Ran on the AI node (' + calls(n) + ') and this server’s own model (' + calls(l) + ').';
+    if (n && !l) t = 'Operated on the AI node (' + calls(n) + ').';
+    else if (l && !n) t = 'Operated on the model of this server (' + calls(l) + ')' + (r.node_configured ? ', not the AI node' : '') + '.';
+    else t = 'Operated on the AI node (' + calls(n) + ') and the model of this server (' + calls(l) + ').';
     // Codes are 'node:<code>' / 'local:<code>' (which side failed); older runs have a bare code.
     const fb = Object.keys((r && r.fallback) || {});
     const offNode = fb.filter(c => c.indexOf('local:') !== 0).map(c => c.replace(/^node:/, ''));
     const offLocal = fb.filter(c => c.indexOf('local:') === 0);
-    if (offNode.length) t += ' Moved off the node because ' + offNode.map(c => FALLBACK_WHY[c] || c).join(', ') + '.';
-    if (offLocal.length) t += ' This server’s own model did not answer, so the AI node took over.';
-    if (!fb.length && l && r.node_configured) t += ' The AI node was not ready when the run started (Settings → AI shows its state).';
+    if (offNode.length) t += ' Moved from the node because ' + offNode.map(c => FALLBACK_WHY[c] || c).join(', ') + '.';
+    if (offLocal.length) t += ' The model of this server did not answer. Thus, the AI node did the work.';
+    if (!fb.length && l && r.node_configured) t += ' The AI node was not prepared when the review started (Settings → AI shows its condition).';
     return t;
   }
 
@@ -1014,8 +1014,8 @@ function moduleTurnOn(btn, key) {
     b.type = 'button';
     b.disabled = !!live;
     b.title = live
-      ? 'A review is already running.'
-      : 'Read the comments the AI has not seen, then try to place the ones left without a show.';
+      ? 'A review is in progress.'
+      : 'Read the comments that the AI did not see. Then try to put the comments without a show on a show.';
     b.addEventListener('click', () => gcReview(b));
     return b;
   }
@@ -1027,8 +1027,8 @@ function moduleTurnOn(btn, key) {
     if (!ai.pending_review && !ai.pending_match) {
       // Nothing is waiting, so the only useful thing left is to read it all
       // again — what you press after changing the model or the prompt.
-      if (!confirm('The AI has read every comment already.\n\n' +
-                   'Read them all again with the model as it is set now?')) return;
+      if (!confirm('The AI read all comments before.\n\n' +
+                   'Read all comments again with the model that is set at this time?')) return;
       body = {redo: true};
     }
     btn.disabled = true;
@@ -1043,15 +1043,15 @@ function moduleTurnOn(btn, key) {
           drawAi(d.job || {id: d.ai_job_id, status: 'queued', stage: '', done: 0, total: 0});
           return;
         }
-        alert(d.error || 'That did not work.');
+        alert(d.error || 'The action was not successful.');
         btn.disabled = false;
         return;
       }
-      toast(body.redo ? 'Reading every comment again' : 'The AI review is queued');
+      toast(body.redo ? 'The AI reads all comments again' : 'The AI review is queued');
       AI_END = null;
       drawAi({id: d.ai_job_id, status: 'queued', stage: '', done: 0, total: 0});
     } catch (e) {
-      alert('That did not work.');
+      alert('The action was not successful.');
       btn.disabled = false;
     }
   };
@@ -1099,8 +1099,8 @@ function moduleTurnOn(btn, key) {
     const undo = el('button', 'btn btn-xs btn-ghost', 'Undo');
     undo.type = 'button';
     undo.title = placed
-      ? 'Take this comment off that show — it goes back to the list below — and forget the AI\'s verdict on it'
-      : 'Forget what the AI decided about this one and keep the keyword answer';
+      ? 'Remove this comment from that show (it goes back to the list below), and remove the verdict of the AI'
+      : 'Remove the verdict of the AI on this comment and keep the keyword answer';
     undo.addEventListener('click', async () => {
       undo.disabled = true;
       try {
@@ -1118,12 +1118,12 @@ function moduleTurnOn(btn, key) {
   function aiUndoAllButton() {
     const b = el('button', 'btn btn-sm btn-ghost', 'Undo all AI');
     b.type = 'button';
-    b.title = 'Forget every AI verdict and unpick every show the AI chose. The keyword answers come back; ' +
-              'comments the AI already deleted do not.';
+    b.title = 'Remove all AI verdicts and all show selections by the AI. The keyword answers come back. ' +
+              'Comments that the AI deleted before do not come back.';
     b.addEventListener('click', async () => {
-      if (!confirm('Forget everything the AI decided?\n\n' +
-                   'Every comment goes back to the keyword answer and the shows the AI picked are ' +
-                   'unpicked. Shows you picked by hand are kept.')) return;
+      if (!confirm('Remove all verdicts of the AI?\n\n' +
+                   'Each comment goes back to the keyword answer. The app removes the shows that the AI selected. ' +
+                   'The app keeps the shows that you selected manually.')) return;
       b.disabled = true;
       try {
         const d = await postJSON('/settings/guest-comments/ai-clear', {all: true});
@@ -1209,7 +1209,7 @@ function moduleTurnOn(btn, key) {
     document.getElementById('gc-t-ai-label').textContent = aiOn ? 'Waiting for the AI' : 'Unreviewed (Match again discards)';
     document.getElementById('gc-t-ai-tile').dataset.go = aiOn ? 'import' : 'needs';
     tile('gc-t-span', (s.first_date && s.last_date)
-      ? (s.first_date === s.last_date ? s.first_date : s.first_date + ' → ' + s.last_date) : 'Nothing yet');
+      ? (s.first_date === s.last_date ? s.first_date : s.first_date + ' → ' + s.last_date) : 'Nothing at this time');
     document.getElementById('gc-t-needs-tile').classList.toggle('gc-tile-hot', !!s.unmatched);
     document.getElementById('gc-t-ai-tile').classList.toggle('gc-tile-warm', !!s.pending_ai);
     setBadge('gc-badge-needs', s.unmatched || 0);
@@ -1219,7 +1219,7 @@ function moduleTurnOn(btn, key) {
       list.length ? (list.length + (DATA.unmatched_capped ? '+ shown' : ' waiting')) : '';
     clear(un);
     if (!list.length) {
-      un.appendChild(css(el('p', 'text-dim', '✓ Every technical comment is filed under a show.'), 'font-size:12.5px;margin:0'));
+      un.appendChild(css(el('p', 'text-dim', '✓ All technical comments are filed under a show.'), 'font-size:12.5px;margin:0'));
     } else {
       // A week with a venue nobody has mapped yet can leave 150 comments
       // here, and drawing them all made the page 20 000 pixels tall. Show a
@@ -1248,11 +1248,11 @@ function moduleTurnOn(btn, key) {
     hid.forEach(c => hbox.appendChild(hiddenRow(c)));
 
     clear(vt);
-    if (!(DATA.mapping || []).length) emptyRow(vt, 5, 'No venues yet — import a file first.');
+    if (!(DATA.mapping || []).length) emptyRow(vt, 5, 'There are no venues at this time — first, import a file.');
     else DATA.mapping.forEach(m => vt.appendChild(venueRow(m)));
 
     clear(it);
-    if (!(DATA.imports || []).length) emptyRow(it, 11, 'Nothing imported yet.');
+    if (!(DATA.imports || []).length) emptyRow(it, 11, 'Nothing imported at this time.');
     else DATA.imports.forEach(i => it.appendChild(importRow(i)));
 
     // Last, and from the server's own view of the job: this is the call that
@@ -1284,7 +1284,7 @@ function moduleTurnOn(btn, key) {
     return p.toString();
   }
   function howText(c) {
-    if (!c.show_id) return c.match_method === 'manual' ? 'No show (by hand)' : 'No show';
+    if (!c.show_id) return c.match_method === 'manual' ? 'No show (set manually)' : 'No show';
     return HOW[c.match_method] || 'Automatic';
   }
   function bRow(c) {
@@ -1321,7 +1321,7 @@ function moduleTurnOn(btn, key) {
       const del = el('button', 'btn btn-xs btn-ghost', 'Delete');
       del.type = 'button';
       del.addEventListener('click', async () => {
-        if (!confirm('Delete this comment for good?')) return;
+        if (!confirm('Delete this comment permanently?')) return;
         del.disabled = true;
         try {
           await postJSON('/settings/guest-comments/delete', {ids: [c.id]});
@@ -1365,7 +1365,7 @@ function moduleTurnOn(btn, key) {
       B.offset = d.offset; B.total = d.total; B.page = d.page; B.rows = d.comments || [];
       B.f = f; B.sig = d.sig || ''; B.loading = false;
       clear(body);
-      if (!B.rows.length) emptyRow(body, RO ? 6 : 7, B.total ? 'Nothing on this page.' : 'No comments match these filters.');
+      if (!B.rows.length) emptyRow(body, RO ? 6 : 7, B.total ? 'Nothing on this page.' : 'No comments agree with these filters.');
       B.rows.forEach(c => body.appendChild(bRow(c)));
       const last = Math.min(B.offset + B.rows.length, B.total);
       $('gc-b-count').textContent = B.total + ' comment' + (B.total === 1 ? '' : 's') + ' match';
@@ -1403,7 +1403,7 @@ function moduleTurnOn(btn, key) {
     catch (e) { clear(tb); emptyRow(tb, 8, 'Could not load.'); return; }
     $('gc-b-summary').textContent = d.total + ' comment' + (d.total === 1 ? '' : 's') + ' · ' +
       d.shows.length + (d.shows_capped ? '+' : '') + ' show' + (d.shows.length === 1 ? '' : 's') +
-      (d.leftover ? ' · ' + d.leftover + ' left over from deleted imports' : '');
+      (d.leftover ? ' · ' + d.leftover + ' from deleted imports' : '');
     // Show + import pickers keep their choice across a refresh.
     // ?show=<id> (the show page's Manage link) picks the show ONCE, on the
     // first load; after that the picker's own value is the only truth.
@@ -1426,7 +1426,7 @@ function moduleTurnOn(btn, key) {
     d.imports.forEach(i => { const o = el('option', null, '#' + i.id + ' ' + (i.filename || '')); o.value = String(i.id); imp.appendChild(o); });
     imp.value = Array.from(imp.options).some(o => o.value === ikeep) ? ikeep : '';
     clear(tb);
-    if (!d.shows.length) { emptyRow(tb, 8, 'No comments are on a show yet.'); return; }
+    if (!d.shows.length) { emptyRow(tb, 8, 'No comments are on a show at this time.'); return; }
     d.shows.forEach(s => {
       const tr = el('tr');
       const nm = el('td'), a = el('a', 'no-prefetch', s.name || ('Show #' + s.show_id));
@@ -1469,7 +1469,7 @@ function moduleTurnOn(btn, key) {
     });
     $('gc-b-del-sel').addEventListener('click', async e => {
       const ids = Array.from(B.sel);
-      if (!ids.length || !confirm('Delete ' + ids.length + ' comment' + (ids.length === 1 ? '' : 's') + ' for good?')) return;
+      if (!ids.length || !confirm('Delete ' + ids.length + ' comment' + (ids.length === 1 ? '' : 's') + ' permanently?')) return;
       e.target.disabled = true;
       let n = 0;
       try {
@@ -1486,7 +1486,7 @@ function moduleTurnOn(btn, key) {
     });
     $('gc-b-del-all').addEventListener('click', async e => {
       const n = B.total;
-      if (!n || !confirm('Delete all ' + n + ' comment' + (n === 1 ? '' : 's') + ' that match these filters, for good?')) return;
+      if (!n || !confirm('Delete all ' + n + ' comment' + (n === 1 ? '' : 's') + ' that agree with these filters, permanently?')) return;
       e.target.disabled = true;
       try {
         if (!B.f || !B.sig || B.loading) { e.target.disabled = false; return; }
@@ -1498,7 +1498,7 @@ function moduleTurnOn(btn, key) {
       } catch (err) { alert(err.message); bLoad(B.offset); }
     });
     $('gc-reset').addEventListener('click', async e => {
-      const typed = prompt('This deletes EVERY guest comment and the import history (the venue map is kept).\n\nType DELETE to confirm.');
+      const typed = prompt('This deletes ALL guest comments and the import history (the app keeps the venue map).\n\nType DELETE to confirm.');
       if (typed !== 'DELETE') { if (typed !== null) alert('Nothing was deleted.'); return; }
       e.target.disabled = true;
       try {

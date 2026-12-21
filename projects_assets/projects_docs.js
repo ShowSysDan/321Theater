@@ -163,12 +163,12 @@
       PM.api('GET', '/files/' + (+fid) + '/compare?a=' + (+a.value) + '&b=' + (+b.value)).then(j => {
         if (my !== seq) return;
         clear(out);
-        if (!j.available) { out.appendChild(h('p', {class: 'pm-banner pm-banner-warn', text: j.reason || 'These versions can’t be compared.'})); return; }
+        if (!j.available) { out.appendChild(h('p', {class: 'pm-banner pm-banner-warn', text: j.reason || 'The app cannot compare these versions.'})); return; }
         const sum = j.same ? 'No text changes between version ' + j.a.version + ' and version ' + j.b.version + '.'
           : [j.changed ? plural(j.changed, 'paragraph') + ' changed' : '', j.added ? plural(j.added, 'paragraph') + ' added' : '',
              j.removed ? plural(j.removed, 'paragraph') + ' removed' : ''].filter(Boolean).join(' · ');
         out.appendChild(h('p', {class: 'pm-cmp-sum'}, h('strong', {text: 'Version ' + j.a.version + ' → ' + j.b.version + ': '}), sum));
-        if (j.truncated) out.appendChild(h('p', {class: 'pm-note', text: 'These files are long: only the first part of each was compared.'}));
+        if (j.truncated) out.appendChild(h('p', {class: 'pm-note', text: 'These files are long. The app compared only the first part of each file.'}));
         const box = h('div', {class: 'pm-cmp-body'});
         (j.blocks || []).forEach(bk => {
           if (bk.t === 'eq' && bk.skipped) { box.appendChild(h('div', {class: 'pm-cmp-skip', text: '⋯ ' + plural(bk.skipped, 'unchanged paragraph') + ' ⋯'})); return; }
@@ -191,7 +191,7 @@
     b.addEventListener('change', run);
     d.body.append(
       h('div', {class: 'form-row cols-2'}, field('From', a), field('To', b)),
-      h('p', {class: 'pm-note', text: 'Compares the words in each version (Word, PDF, text and e-mail files). Formatting, images and layout changes are not shown — open each version to see those.'}),
+      h('p', {class: 'pm-note', text: 'Compares the words in each version (Word, PDF, text and e-mail files). The app does not show changes to formatting, images and layout. To see them, open each version.'}),
       out);
     d.footer.appendChild(h('button', {type: 'button', class: 'btn btn-primary', text: 'Close', onclick: () => d.close()}));
     run();
@@ -240,7 +240,7 @@
         if (!alive || my !== seq) return;
         const mine = (j.files || []).filter(f => f.task_id === tid);
         clear(list);
-        if (!mine.length) list.appendChild(h('p', {class: 'pm-empty', text: 'No files on this task yet.' + (canUpload() ? ' Upload a draft any time to show progress.' : '')}));
+        if (!mine.length) list.appendChild(h('p', {class: 'pm-empty', text: 'No files on this task at this time.' + (canUpload() ? ' To show progress, upload a draft at any time.' : '')}));
         mine.forEach(f => {
           const c = f.current || {};
           list.appendChild(h('div', {class: 'pm-row pm-tf-row'},
@@ -320,7 +320,7 @@
           await page.render({canvasContext: canvas.getContext('2d'), viewport: vp,
                              transform: ratio !== 1 ? [ratio, 0, 0, ratio, 0, 0] : null}).promise;
         } catch (e) {
-          if (!dead) holder.textContent = 'This page could not be drawn.';
+          if (!dead) holder.textContent = 'The app cannot show this page.';
         }
       }
       io = new IntersectionObserver(entries => {
@@ -357,16 +357,16 @@
     const dl = h('datalist', {id: listId}, knownFolders.map(f => h('option', {value: f})));
     const bo = h('input', {type: 'checkbox', checked: !!file.budget_only});
     d.body.append(field('Name', title, {required: true}),
-                  field('Folder', folder, {hint: 'Type a new name to make a folder; leave it empty for none.'}), dl);
+                  field('Folder', folder, {hint: 'To make a folder, type a new name. For no folder, keep it empty.'}), dl);
     if (PM.can.budget) {
       d.body.append(h('label', {class: 'pm-check'}, bo, 'Budget only'),
-                    h('p', {class: 'pm-note', text: 'A budget-only file is visible only to people who can see the budget.'}));
+                    h('p', {class: 'pm-note', text: 'Only persons who can see the budget can see a budget-only file.'}));
     }
     const save = h('button', {type: 'button', class: 'btn btn-primary', text: 'Save'});
     const go = () => {
       const ch = {};
       const t = title.value.trim(), f = folder.value.trim();
-      if (!t) { PM.toast('Give the file a name.', true); title.focus(); return; }
+      if (!t) { PM.toast('Enter a name for the file.', true); title.focus(); return; }
       if (t !== (file.title || '')) ch.title = t;
       if (f !== (file.folder || '')) ch.folder = f;
       if (PM.can.budget && bo.checked !== !!file.budget_only) ch.budget_only = bo.checked;
@@ -385,7 +385,7 @@
 
   function archiveFile(file) {
     if (!PM.can.edit) return Promise.resolve(false);
-    return PM.confirm('Archive “' + file.title + '”? It leaves the list; an editor can restore it from Archived.', 'Archive').then(ok => {
+    return PM.confirm('Archive “' + file.title + '”? It goes out of the list. An editor can restore it from Archived.', 'Archive').then(ok => {
       if (!ok) return false;
       return PM.api('DELETE', '/files/' + file.id).then(resp => { PM.toast('✓ Archived'); return wrote(resp, true).then(() => true); },
                                                        e => { say(e); return false; });
@@ -398,7 +398,7 @@
   }
   function purgeFile(file) {
     if (!PM.can.manage) return Promise.resolve(false);
-    return PM.confirm('Delete “' + file.title + '”, all its versions and its comments for good? It cannot be restored.',
+    return PM.confirm('Delete “' + file.title + '”, all its versions and its comments permanently? You cannot restore it.',
                       'Delete forever').then(ok => {
       if (!ok) return false;
       return PM.api('POST', '/files/' + file.id + '/purge').then(resp => { PM.toast('✓ Deleted for good'); return wrote(resp, true).then(() => true); },
@@ -409,8 +409,8 @@
   // a proxy's bare 413 has no JSON body).
   function uploadOne(fd, onProgress) {
     return PM.upload('/files', fd, onProgress).catch(e => {
-      if (e && e.status === 0 && e.http === 413) e.message = 'File too large for this server.';
-      else if (e && e.status === -1) e.message = 'The upload did not finish — check your connection (or the file is too large).';
+      if (e && e.status === 0 && e.http === 413) e.message = 'The file is too large for this server.';
+      else if (e && e.status === -1) e.message = 'The upload did not complete. Make sure that your connection operates (or the file is possibly too large).';
       throw e;
     });
   }
@@ -469,7 +469,7 @@
     // never dropped silently. Nothing else in the drawer is unsaved input.
     function askClose() {
       if (!thread || !thread.hasDraft()) return Promise.resolve(true);
-      return PM.choose('Your comment hasn’t been posted yet.',
+      return PM.choose('Your comment is not posted.',
         [{label: 'Keep editing', value: null}, {label: 'Discard', value: 'discard', kind: 'danger'},
          {label: 'Post comment', value: 'post', kind: 'primary'}]).then(v => {
         if (v === 'discard') return true;
@@ -496,7 +496,7 @@
       // (read-only account, archived project): the file's archive is not
       // what is stopping them, and restoring it would not help.
       clear(composerSlot).appendChild((live || !PM.can.comment) ? thread.composer
-        : h('p', {class: 'pm-note', text: 'This file is archived — restore it to add a comment.'}));
+        : h('p', {class: 'pm-note', text: 'This file is archived. To add a comment, restore it.'}));
     }
 
     async function load(vid) {
@@ -509,7 +509,7 @@
         if (!alive || my !== seq) return;
         if (!det) {
           d.close();
-          PM.toast(e.status === 404 ? 'That item no longer exists.' : e.message, true);
+          PM.toast(e.status === 404 ? 'That item was deleted.' : e.message, true);
         } else say(e);
         return;
       }
@@ -531,7 +531,7 @@
         h('div', {class: 'pm-fd-meta-main'},
           h('div', {class: 'pm-fd-name', text: v.filename}),
           h('div', {class: 'pm-row-sub', text: [fmtSize(v.size), 'version ' + v.version, byWhen(v.uploaded_by, v.at)].filter(Boolean).join(' · ')})),
-        f.budget_only ? h('span', {class: 'pm-badge pm-badge-warn', text: 'Budget only', title: 'Visible only to people who can see the budget'}) : null,
+        f.budget_only ? h('span', {class: 'pm-badge pm-badge-warn', text: 'Budget only', title: 'Only persons who can see the budget can see this file'}) : null,
         f.archived ? h('span', {class: 'pm-badge pm-badge-muted', text: 'Archived'}) : null));
       if (det.versions.length > 1) {
         const sel = select(det.versions.map(x => ({value: x.id,
@@ -544,7 +544,7 @@
       clear(notices);
       if (!isCurrent) {
         notices.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'status'},
-          h('span', null, h('strong', {text: 'A newer version exists.'}), ' You are looking at version ' + v.version + '.'),
+          h('span', null, h('strong', {text: 'There is a newer version.'}), ' You see version ' + v.version + '.'),
           h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Open the current version',
                        onclick: () => { autoTried = false; load(f.current_version_id); }})));
       }
@@ -658,8 +658,8 @@
         timer = setTimeout(again, 3000);
       } else {
         row.appendChild(h('span', {text: st === 'error'
-          ? (quiet ? 'The text of this file could not be read, so search will not find it.' : 'The text of this file could not be read.')
-          : (quiet ? 'Still reading this file’s text.' : 'Still reading this file.')}));
+          ? (quiet ? 'The app cannot read the text of this file. Thus, the search will not find it.' : 'The app cannot read the text of this file.')
+          : (quiet ? 'The app continues to read the text of this file.' : 'The app continues to read this file.')}));
         row.appendChild(h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Try again', onclick: e => {
           const btn = e.currentTarget;
           // Only editors may re-queue; everyone may look again.
@@ -679,7 +679,7 @@
 
     function noPreview(box, v, text) {
       box.appendChild(h('div', {class: 'pm-fd-none'},
-        h('p', {text: text || 'No preview for this kind of file.'}),
+        h('p', {text: text || 'No preview for this type of file.'}),
         h('a', {class: 'btn btn-primary btn-sm no-prefetch', href: fileUrl(fid, v.id, 'download'), text: 'Download'})));
     }
     function textBlock(box, label) {
@@ -687,7 +687,7 @@
       if (label) box.appendChild(h('span', {class: 'pm-section-label', text: label}));
       // textContent ONLY: a file's text may hold markup characters.
       box.appendChild(h('pre', {class: 'pm-fd-text', tabIndex: 0, text: det.text}));
-      if (det.text_more) box.appendChild(h('p', {class: 'pm-note', text: 'This is the first part — download the file for the rest.'}));
+      if (det.text_more) box.appendChild(h('p', {class: 'pm-note', text: 'This is the first part. To see the remaining text, download the file.'}));
     }
 
     function drawView(v) {
@@ -698,17 +698,17 @@
       if (det.email) { drawMail(v); return; }
       if (kind === 'email') {
         if (reading(v, view)) return;
-        noPreview(view, v, 'This Outlook message can’t be previewed here. Download it to open it in your mail program.');
+        noPreview(view, v, 'The app cannot show a preview of this Outlook message here. To open it in your mail program, download it.');
         return;
       }
       if (kind === 'pdf') {
         stopPdf = showPdf(view, {url: fileUrl(fid, v.id, 'download') + '?inline=1'}, d.body,
-                          () => noPreview(view, v, 'This PDF could not be shown here.'));
+                          () => noPreview(view, v, 'The app cannot show this PDF here.'));
         reading(v, view, true);
         return;
       }
       if (kind === 'office') {
-        const wait = h('p', {class: 'pm-fd-wait', role: 'status', text: 'Preparing preview… this can take a little while the first time.'});
+        const wait = h('p', {class: 'pm-fd-wait', role: 'status', text: 'Preparing preview… The first time can take some time.'});
         view.appendChild(wait);
         const my = seq;
         // Ask first (a JSON 404 = no preview) so pdf.js only ever gets a PDF.
@@ -739,7 +739,7 @@
       }
       if (kind === 'image') {
         const img = h('img', {class: 'pm-fd-img', alt: det.file.title, src: fileUrl(fid, v.id, 'download') + '?inline=1'});
-        img.addEventListener('error', () => { img.remove(); noPreview(view, v, 'This image can’t be shown here.'); });
+        img.addEventListener('error', () => { img.remove(); noPreview(view, v, 'The app cannot show this image here.'); });
         view.appendChild(img);
         return;
       }
@@ -780,7 +780,7 @@
       drawContact();
       if (det.text) {
         view.appendChild(h('pre', {class: 'pm-fd-text pm-mail-body', tabIndex: 0, text: det.text}));
-        if (det.text_more) view.appendChild(h('p', {class: 'pm-note', text: 'This is the first part of the message — download the file for the rest.'}));
+        if (det.text_more) view.appendChild(h('p', {class: 'pm-note', text: 'This is the first part of the message. To see the remaining text, download the file.'}));
       } else {
         view.appendChild(h('p', {class: 'pm-note', text: 'This message has no text.'}));
       }
@@ -831,7 +831,7 @@
       if (v === 0) return {text: 'On estimate', over: false};
       return v < 0 ? {text: 'Over by ' + PM.money(-v), over: true} : {text: PM.money(v) + ' under', over: false};
     }
-    const VAR_HINT = 'Estimate minus the larger of committed and paid; — until there is an estimate and a committed or paid amount';
+    const VAR_HINT = 'Estimate minus the larger of committed and paid. The value is — until there is an estimate and a committed or paid amount';
     // Every cell carries its column name (phones stack the cells) and an
     // explicit role (restyling a table must not cost it its semantics).
     function varianceCell(v) {
@@ -863,12 +863,12 @@
       // Budget limits (3.76.0): the overall budget + one budget per category.
       limBox = h('div', {class: 'form-section-body pm-b-limbody'});
       limAddBtn = h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: '+ Category', data: {fk: 'limadd'},
-                               title: 'Budget a category, with or without lines in it yet', onclick: () => categoryDialog(null)});
+                               title: 'Give a budget to a category, with or without lines in it', onclick: () => categoryDialog(null)});
       limSec = h('div', {class: 'form-section pm-b-limsec', hidden: true},
         h('div', {class: 'form-section-header'}, h('span', {text: 'Budget summary'}),
           h('span', {class: 'pm-h-actions'},
             h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: 'History', data: {fk: 'limhist'},
-                         title: 'Every change to the overall and category budgets', onclick: () => limitHistoryDialog()}),
+                         title: 'All changes to the overall and category budgets', onclick: () => limitHistoryDialog()}),
             limAddBtn)),
         limBox);
       pane.append(limSec, statsBox,
@@ -931,10 +931,10 @@
       const mail = s.file_kind === 'email';
       const name = s.file_missing ? (s.file_title ? s.file_title + ' (file removed)' : 'File removed') : (s.file_title || 'File');
       const b = h('button', {type: 'button', class: 'pm-chip pm-b-src' + (s.file_missing ? ' is-missing' : ''), data: {fk: 's' + s.id},
-        title: s.file_missing ? 'This file is no longer in the project'
-                              : name + (s.newer_version ? ' — opens the version this number came from; a newer version exists' : ''),
+        title: s.file_missing ? 'This file is not in the project at this time'
+                              : name + (s.newer_version ? ' — opens the version that this number came from. There is a newer version' : ''),
         onclick: () => {
-          if (s.file_missing) { PM.toast('That file is no longer in the project.', true); return; }
+          if (s.file_missing) { PM.toast('That file is not in the project at this time.', true); return; }
           openFile(s.file_id, {version: s.version_id});
         }},
         glyph(mail ? '✉' : '📄', mail ? 'E-mail' : 'File'), h('span', {class: 'pm-chip-text', text: name}),
@@ -960,7 +960,7 @@
       (l.sources || []).forEach(s => srcs.appendChild(sourceChip(s)));
       if (editable) {
         srcs.appendChild(h('button', {type: 'button', class: 'pm-chip pm-b-addsrc', text: '+ Source', data: {fk: 'as' + l.id},
-                                      title: 'Say where this number came from', onclick: () => addSource(l)}));
+                                      title: 'Write the source of this number', onclick: () => addSource(l)}));
       } else if (!(l.sources || []).length) {
         srcs.appendChild(h('span', {class: 'pm-note', text: 'No sources'}));
       }
@@ -984,7 +984,7 @@
       const hrs = v => (v == null || !isFinite(+v)) ? '—'
         : (Math.round(+v * 100) / 100).toLocaleString('en-US', {maximumFractionDigits: 2}) + ' h';
       if (c.has_bucket === false) {
-        clear(crewBox).appendChild(h('p', {class: 'pm-note', text: 'No crew requested yet. Request crew on the Crew tab; scheduled technicians’ hours show here, and their cost for people with labor report access.'}));
+        clear(crewBox).appendChild(h('p', {class: 'pm-note', text: 'No crew requests at this time. Request crew on the Crew tab. The hours of scheduled technicians show here. Persons with labor report access also see their cost.'}));
         return;
       }
       // can_dollars is the server's rule; an amount it did not send is never shown.
@@ -997,8 +997,8 @@
         money ? stat('Actual', PM.money(c.actual), 'Worked, at pay rate') : null);
       clear(crewBox).append(stats,
         h('p', {class: 'pm-note', text: money
-          ? 'Technicians the scheduler assigned to this project’s crew requests. Not part of the totals above.'
-          : 'Technicians the scheduler assigned to this project’s crew requests. Crew dollars appear for people with Reports access to labor.'}));
+          ? 'Technicians that the scheduler gave to the crew requests of this project. Not part of the totals above.'
+          : 'Technicians that the scheduler gave to the crew requests of this project. Persons with Reports access to labor see the crew dollars.'}));
     }
 
     function draw() {
@@ -1015,12 +1015,12 @@
           stat('Variance (vs committed/paid)', tv ? tv.text : '—',
                tv ? (nv === lines.length ? 'All lines' : nv + ' of ' + lines.length + ' lines') : 'Needs an estimate and a committed or paid amount',
                tv && tv.over),
-          stat('Remaining to pay', PM.money(toPay(t, lines)), 'Committed, not paid yet'));
+          stat('Remaining to pay', PM.money(toPay(t, lines)), 'Committed, not paid at this time'));
         statsBox.title = VAR_HINT;
         clear(tableBox);
         if (!lines.length) {
-          tableBox.appendChild(h('div', {class: 'pm-empty'}, 'No budget lines yet.',
-            h('span', {class: 'pm-empty-sub', text: 'A line is one cost: what you expect, what is committed and what was actually paid.'}),
+          tableBox.appendChild(h('div', {class: 'pm-empty'}, 'No budget lines at this time.',
+            h('span', {class: 'pm-empty-sub', text: 'A line is one cost: the expected cost, the committed cost and the paid cost.'}),
             canBudgetEdit() ? h('div', null, h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: 'Add the first line', data: {fk: 'add1'},
                                                          onclick: () => lineDialog(null)})) : null));
           return;
@@ -1065,7 +1065,7 @@
     function focusTarget() {
       if (!target || !data) return;
       const row = document.getElementById('pm-b-line-' + target);
-      if (!row) { PM.toast('That item no longer exists.', true); target = null; return; }
+      if (!row) { PM.toast('That item was deleted.', true); target = null; return; }
       row.scrollIntoView({block: 'center', behavior: 'auto'});
       clearTimeout(targetTimer);
       const id = target;
@@ -1083,7 +1083,7 @@
       const items = [{label: canBudgetEdit() ? 'Edit…' : 'Details…', onSelect: () => lineDialog(l)}];
       if (canBudgetEdit()) items.push({label: 'Add source…', onSelect: () => addSource(l)});
       if (canBudgetEdit() || +l.worksheet_count > 0) {
-        items.push({label: canBudgetEdit() ? 'Worksheet…' : 'Worksheet', title: 'Show the work behind this line (qty × units × rate)',
+        items.push({label: canBudgetEdit() ? 'Worksheet…' : 'Worksheet', title: 'Show the calculation of this line (qty × units × rate)',
                     onSelect: () => worksheetDialog(l)});
       }
       items.push({label: 'History…', onSelect: () => historyDialog(l)});
@@ -1160,7 +1160,7 @@
           editable
             ? h('button', {type: 'button', class: 'pm-b-setbtn v', data: {fk: 'limtotal'},
                            text: isNum(total) ? PM.money(total) : 'Set overall budget',
-                           title: isNum(total) ? 'Change the overall budget' : 'Put in the overall budget once you know it',
+                           title: isNum(total) ? 'Change the overall budget' : 'Enter the overall budget when you know it',
                            onclick: () => totalDialog()})
             : h('span', {class: 'v', text: isNum(total) ? PM.money(total) : 'Not set'}),
           h('span', {class: 's', text: 'The whole project'}),
@@ -1168,24 +1168,24 @@
         limBox.appendChild(h('div', {class: 'pm-b-stats pm-b-limstats'},
           totalStat,
           stat('Allocated to categories', PM.money(allocated), plural(cats.filter(c => isNum(c.budget_amount)).length, 'category', 'categories') + ' budgeted'),
-          stat('Unallocated', isNum(unalloc) ? PM.money(unalloc) : '—', isNum(unalloc) ? (unalloc < 0 ? 'Categories add up to more than the total' : 'Not given to a category') : 'Needs an overall budget', isNum(unalloc) && unalloc < 0),
+          stat('Unallocated', isNum(unalloc) ? PM.money(unalloc) : '—', isNum(unalloc) ? (unalloc < 0 ? 'The total of the categories is more than the overall budget' : 'Not given to a category') : 'Needs an overall budget', isNum(unalloc) && unalloc < 0),
           stat('Estimated', PM.money(t.estimate || 0), 'All lines'),
           stat('Forecast', PM.money(isNum(t.forecast) ? t.forecast : 0), 'Larger of committed and paid'),
           stat('Remaining', isNum(remaining) ? PM.money(remaining) : '—', isNum(remaining) ? (remaining < 0 ? 'Over the overall budget' : 'Budget minus forecast') : 'Needs an overall budget', isNum(remaining) && remaining < 0)));
         if (estOver && isNum(t.estimate)) {
           limBox.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'status'},
             h('span', null, h('strong', {text: 'Over the overall budget.'}),
-              ' Estimates are ' + PM.money(+t.estimate - +total) + ' above ' + PM.money(total) + ' (nothing committed or paid yet).')));
+              ' Estimates are ' + PM.money(+t.estimate - +total) + ' above ' + PM.money(total) + ' (no committed or paid cost at this time).')));
         }
         if (isNum(total) && isNum(t.allocated) && +t.allocated > +total + 0.004) {
           limBox.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'status'},
             h('span', null, h('strong', {text: 'Allocated is more than the overall budget.'}),
-              ' The category budgets add up to ' + PM.money(t.allocated) + ', ' + PM.money(t.allocated - total) + ' above ' + PM.money(total) + '.')));
+              ' The total of the category budgets is ' + PM.money(t.allocated) + ', ' + PM.money(t.allocated - total) + ' above ' + PM.money(total) + '.')));
         }
         if (!cats.length) {
           limBox.appendChild(h('p', {class: 'pm-note', text: editable
-            ? 'No categories yet. Add a category to give it a budget — before or after its lines exist.'
-            : 'No categories yet.'}));
+            ? 'No categories at this time. Add a category to give it a budget. You can do this before or after you add its lines.'
+            : 'No categories at this time.'}));
           return;
         }
         const col = (text, cls) => h('th', {scope: 'col', role: 'columnheader', class: cls || null, text});
@@ -1219,7 +1219,7 @@
         table.appendChild(body);
         limBox.appendChild(h('div', {class: 'pm-scroll-x pm-b-scroll', tabIndex: -1}, table));
         if (editable && real.length) {
-          limBox.appendChild(h('p', {class: 'pm-note', text: 'Click a budget to change it. A category’s budget is only a limit — it is never billed.'}));
+          limBox.appendChild(h('p', {class: 'pm-note', text: 'Click a budget to change it. The budget of a category is only a limit. The app does not bill it.'}));
         }
       });
     }
@@ -1248,7 +1248,7 @@
         if (done) return;
         let amount;
         try { amount = parseMoney(input, 'Budget'); } catch (e) { PM.toast(e.message, true); input.focus(); return; }
-        if (amount != null && amount < 0) { PM.toast('A budget can’t be negative.', true); input.focus(); return; }
+        if (amount != null && amount < 0) { PM.toast('A budget cannot be negative.', true); input.focus(); return; }
         if (amount === base) { finish(true); return; }
         input.disabled = true;
         const call = c.id != null
@@ -1288,8 +1288,8 @@
           && String(c0.id) !== path.split('/').pop();
         const cur = e && e.status === 409 && method !== 'POST' && !other ? curAmount(c0) : undefined;
         if (cur === undefined) { say(e); throw e; }
-        return PM.choose('Someone changed ' + what + ' to ' + (isNum(cur) ? PM.money(cur) : '“not set”') + ' while you were editing. '
-                         + 'Yours is ' + (isNum(body.amount) ? PM.money(body.amount) : '“not set”') + '.',
+        return PM.choose('A different person changed ' + what + ' to ' + (isNum(cur) ? PM.money(cur) : '“not set”') + ' while you edited it. '
+                         + 'Your value is ' + (isNum(body.amount) ? PM.money(body.amount) : '“not set”') + '.',
           [{label: 'Load theirs', value: 'theirs'}, {label: 'Keep mine', value: 'mine', kind: 'primary'}]).then(v => {
           if (v === 'mine') return attempt(cur == null ? null : +cur);
           return false;
@@ -1305,18 +1305,18 @@
       const d = PM.dialog({title: 'Overall budget'});
       const amt = h('input', {type: 'text', class: 'field-input pm-b-money', maxLength: 20, autocomplete: 'off', inputmode: 'decimal',
                               placeholder: '0.00', value: moneyIn(base)});
-      const why = h('input', {type: 'text', class: 'field-input', maxLength: 4000, autocomplete: 'off', placeholder: 'e.g. Approved by the client'});
+      const why = h('input', {type: 'text', class: 'field-input', maxLength: 4000, autocomplete: 'off', placeholder: 'For example: Approved by the client'});
       d.body.append(
-        h('p', {class: 'pm-desc', text: 'The total the project may spend. Category budgets are allocated out of it; it is a limit, never billed.'}),
-        field('Overall budget', amt, {hint: 'Leave empty to clear it.'}),
-        field('Why? (optional)', why, {hint: 'Kept with the change in the budget history.'}),
-        h('p', {class: 'pm-note', text: 'Allocated to categories now: ' + PM.money(isNum(t.allocated) ? t.allocated : 0)}));
+        h('p', {class: 'pm-desc', text: 'The maximum total that the project can spend. The category budgets come from it. It is a limit. The app does not bill it.'}),
+        field('Overall budget', amt, {hint: 'To clear it, keep it empty.'}),
+        field('Why? (optional)', why, {hint: 'The budget history keeps this with the change.'}),
+        h('p', {class: 'pm-note', text: 'Allocated to categories at this time: ' + PM.money(isNum(t.allocated) ? t.allocated : 0)}));
       const save = h('button', {type: 'button', class: 'btn btn-primary', text: 'Save'});
       const go = () => {
         if (!canBudgetEdit()) return;
         let amount;
         try { amount = parseMoney(amt, 'Overall budget'); } catch (e) { PM.toast(e.message, true); amt.focus(); return; }
-        if (amount != null && amount < 0) { PM.toast('A budget can’t be negative.', true); amt.focus(); return; }
+        if (amount != null && amount < 0) { PM.toast('A budget cannot be negative.', true); amt.focus(); return; }
         if (amount === base) { d.close(); return; }
         const body = {amount};
         if (why.value.trim()) body.note = why.value.trim();
@@ -1338,23 +1338,23 @@
       const d = PM.dialog({title: isNew ? 'New budget category' : 'Budget category'});
       const base = cat && isNum(cat.budget_amount) ? +cat.budget_amount : null;
       const name = h('input', {type: 'text', class: 'field-input', maxLength: 120, autocomplete: 'off', value: (cat && cat.name) || '',
-                               placeholder: 'e.g. Consumables', readOnly: !!(cat && cat.id == null)});
+                               placeholder: 'For example: Consumables', readOnly: !!(cat && cat.id == null)});
       const amt = h('input', {type: 'text', class: 'field-input pm-b-money', maxLength: 20, autocomplete: 'off', inputmode: 'decimal',
                               placeholder: '0.00', value: moneyIn(base)});
       const why = h('input', {type: 'text', class: 'field-input', maxLength: 4000, autocomplete: 'off'});
       d.body.append(
-        field('Name', name, {required: true, hint: isNew ? 'Lines with this category (any capitalisation) count toward it.'
-                                                         : 'Renaming also renames the category on its lines.'}),
-        field('Budget', amt, {hint: 'Leave empty for no budget yet.'}),
-        field('Why? (optional)', why, {hint: 'Kept with a budget change in the budget history.'}));
+        field('Name', name, {required: true, hint: isNew ? 'Lines with this category (with all types of capitalization) count in it.'
+                                                         : 'A new name also changes the category on its lines.'}),
+        field('Budget', amt, {hint: 'For no budget at this time, keep it empty.'}),
+        field('Why? (optional)', why, {hint: 'The budget history keeps this with a budget change.'}));
       const save = h('button', {type: 'button', class: 'btn btn-primary', text: isNew ? 'Add category' : 'Save'});
       const go = () => {
         if (!canBudgetEdit()) return;
         const nm = name.value.trim();
-        if (!nm) { PM.toast('Give the category a name.', true); name.focus(); return; }
+        if (!nm) { PM.toast('Enter a name for the category.', true); name.focus(); return; }
         let amount;
         try { amount = parseMoney(amt, 'Budget'); } catch (e) { PM.toast(e.message, true); amt.focus(); return; }
-        if (amount != null && amount < 0) { PM.toast('A budget can’t be negative.', true); amt.focus(); return; }
+        if (amount != null && amount < 0) { PM.toast('A budget cannot be negative.', true); amt.focus(); return; }
         const body = {};
         if (isNew) { body.name = nm; body.amount = amount; }
         else {
@@ -1381,7 +1381,7 @@
 
     function deleteCategory(cat) {
       if (!canBudgetEdit() || cat.id == null) return;
-      PM.confirm('Remove the budget category “' + cat.name + '”? Its budget goes; its lines keep their category and amounts.', 'Remove').then(ok => {
+      PM.confirm('Remove the budget category “' + cat.name + '”? The app removes its budget. Its lines keep their category and amounts.', 'Remove').then(ok => {
         if (!ok) return;
         PM.api('DELETE', '/budget/categories/' + cat.id, {base: isNum(cat.budget_amount) ? +cat.budget_amount : null}).then(resp => {
           PM.toast('✓ Category removed');
@@ -1429,7 +1429,7 @@
         clear(box);
         const rows = Array.isArray(j) ? j : (j.history || j.rows || []);
         if (!rows.length) {
-          box.appendChild(h('p', {class: 'pm-empty', text: 'No budget has been set yet.'}));
+          box.appendChild(h('p', {class: 'pm-empty', text: 'No budget is set at this time.'}));
           return;
         }
         rows.forEach(r => {
@@ -1501,14 +1501,14 @@
       if (!PM.can.budget || !line) return;
       const editable = canBudgetEdit();
       const d = PM.dialog({title: 'Worksheet — ' + line.description, xl: true, noDirtyGuard: !editable,
-                           askClose: editable ? () => (dirty ? PM.confirm('Your worksheet changes aren’t saved. Discard them?', 'Discard') : true) : undefined});
+                           askClose: editable ? () => (dirty ? PM.confirm('Your worksheet changes are not saved. Discard them?', 'Discard') : true) : undefined});
       d.el.classList.add('pm-b-wsdlg');
       let rows = [], base = [], token = '', positions = [], payload = null, dirty = false, saving = false;
       const box = h('div', {class: 'pm-b-ws'}, h('p', {class: 'pm-loading', role: 'status', text: 'Loading…'}));
       d.body.appendChild(box);
       const totalEl = h('span', {class: 'pm-b-ws-totv', 'aria-live': 'polite'});
       const fromCb = h('input', {type: 'checkbox', disabled: !editable});
-      const why = h('input', {type: 'text', class: 'field-input', maxLength: 4000, autocomplete: 'off', placeholder: 'e.g. Crew plan v2', readOnly: !editable});
+      const why = h('input', {type: 'text', class: 'field-input', maxLength: 4000, autocomplete: 'off', placeholder: 'For example: Crew plan v2', readOnly: !editable});
       const estNote = h('p', {class: 'pm-note'});
       const addRowBtn = editable ? h('button', {type: 'button', class: 'btn btn-ghost btn-sm', text: '+ Row', onclick: () => addRow()}) : null;
       const save = editable ? h('button', {type: 'button', class: 'btn btn-primary', text: 'Save', disabled: true}) : null;
@@ -1521,8 +1521,8 @@
         totalEl.textContent = PM.money(t);
         const est = line.estimate;
         estNote.textContent = fromCb.checked
-          ? 'Saving sets this line’s estimate to ' + PM.money(t) + (isNum(est) && Math.abs(+est - t) > 0.004 ? ' (now ' + PM.money(est) + ').' : '.')
-          : 'This line’s estimate stays ' + (isNum(est) ? PM.money(est) : 'empty') + (fromCb.checked === !!line.from_worksheet ? '.' : ' (switching it off keeps the current estimate).');
+          ? 'Save sets the estimate of this line to ' + PM.money(t) + (isNum(est) && Math.abs(+est - t) > 0.004 ? ' (at this time ' + PM.money(est) + ').' : '.')
+          : 'The estimate of this line stays ' + (isNum(est) ? PM.money(est) : 'empty') + (fromCb.checked === !!line.from_worksheet ? '.' : ' (if you set it off, the estimate stays the same).');
       }
 
       function rowEl(r, i) {
@@ -1605,12 +1605,12 @@
         clear(tbody);
         if (!rows.length) {
           tbody.appendChild(h('tr', {role: 'row'}, h('td', {class: 'pm-note pm-b-ws-empty', role: 'cell', colSpan: editable ? 9 : 8,
-            text: editable ? 'No rows yet. Add one per thing you count — e.g. Stagehand · 4 × 10 hours × $38.50.' : 'This worksheet has no rows.'})));
+            text: editable ? 'No rows at this time. Add one row for each item that you count. For example: Stagehand · 4 × 10 hours × $38.50.' : 'This worksheet has no rows.'})));
         }
         rows.forEach((r, i) => tbody.appendChild(rowEl(r, i)));
         if (addRowBtn) {
           addRowBtn.disabled = rows.length >= WS_MAX;
-          addRowBtn.title = rows.length >= WS_MAX ? 'A worksheet holds at most ' + WS_MAX + ' rows' : '';
+          addRowBtn.title = rows.length >= WS_MAX ? 'A worksheet holds a maximum of ' + WS_MAX + ' rows' : '';
         }
         syncTotal();
         if (focusRow != null && focusKey) {
@@ -1665,7 +1665,7 @@
             h('td', {class: 'pm-b-num pm-b-ws-amt', role: 'cell'}, totalEl),
             h('td', {role: 'cell', colSpan: editable ? 2 : 1}))));
         clear(box).append(
-          h('p', {class: 'pm-note', text: 'Each row: qty × units × rate. A blank qty or units counts as 1; a row without a rate has no amount.'}),
+          h('p', {class: 'pm-note', text: 'Each row: qty × units × rate. A blank qty or units counts as 1. A row without a rate has no amount.'}),
           // Its own sideways scroll box: on a phone the grid scrolls, the dialog doesn't.
           h('div', {class: 'pm-scroll-x pm-b-ws-scroll', tabIndex: -1}, table),
           h('datalist', {id: listId}, WS_UNITS.map(u => h('option', {value: u}))),
@@ -1673,7 +1673,7 @@
           h('div', {class: 'pm-b-ws-opts'},
             h('label', {class: 'pm-check'}, fromCb, 'Use worksheet total as this line’s estimate'),
             estNote,
-            editable ? field('Why? (optional)', why, {hint: 'Kept with an estimate change in the line’s history.'}) : null));
+            editable ? field('Why? (optional)', why, {hint: 'The history of the line keeps this with an estimate change.'}) : null));
         fromCb.addEventListener('change', () => { if (!editable) return; syncTotal(); touch(); });
       }
 
@@ -1693,12 +1693,12 @@
         if (!canBudgetEdit() || saving) return;
         const badAt = rows.findIndex(r => ['qty', 'units'].some(k => Number.isNaN(wsNum(r[k]))) || Number.isNaN(wsNum(r.rate, true)));
         if (badAt >= 0) {
-          PM.toast('Row ' + (badAt + 1) + ': qty and units must be numbers from 0 to 1,000,000,000 (up to 4 decimals); rate an amount of 0 or more (up to 2 decimals).', true);
+          PM.toast('Row ' + (badAt + 1) + ': qty and units must be numbers from 0 to 1,000,000,000 (maximum 4 decimals). The rate must be 0 or more (maximum 2 decimals).', true);
           const n = tbody.querySelector('tr:nth-child(' + (badAt + 1) + ') .is-invalid');
           if (n) n.focus();
           return;
         }
-        if (rows.length > WS_MAX) { PM.toast('A worksheet holds at most ' + WS_MAX + ' rows.', true); return; }
+        if (rows.length > WS_MAX) { PM.toast('A worksheet holds a maximum of ' + WS_MAX + ' rows.', true); return; }
         const b = body();
         if (why.value.trim()) b.note = why.value.trim();
         saving = true;
@@ -1718,7 +1718,7 @@
       }
       // Someone saved this worksheet since it was opened here.
       function conflict(cur) {
-        PM.choose('Someone changed this worksheet while you were editing it. Load theirs replaces your rows with the saved ones; Keep mine saves yours over them.',
+        PM.choose('A different person changed this worksheet while you edited it. Load theirs replaces your rows with the saved rows. Keep mine saves your rows over them.',
           [{label: 'Load theirs', value: 'theirs'}, {label: 'Keep mine', value: 'mine', kind: 'primary'}]).then(v => {
           if (!v) return;
           const fetchCur = cur ? Promise.resolve(cur) : PM.api('GET', '/budget/lines/' + line.id + '/worksheet');
@@ -1756,7 +1756,7 @@
       const raw = input.value.replace(/[$,\s]/g, '').replace(/^−/, '-');
       if (raw === '') return null;
       if (!/^-?(\d+(\.\d{0,2})?|\.\d{1,2})$/.test(raw)) {
-        const err = new Error(label + ' is not a valid amount.');
+        const err = new Error(label + ' is not a correct amount.');
         err.input = input;
         throw err;
       }
@@ -1776,7 +1776,7 @@
       const mk = (val, max, extra) => h('input', Object.assign({type: 'text', class: 'field-input', maxLength: max, autocomplete: 'off',
                                                                 readOnly: !editable, value: val || ''}, extra || {}));
       const f = {
-        category: mk(line && line.category, 120, {list: listId, placeholder: 'e.g. Production'}),
+        category: mk(line && line.category, 120, {list: listId, placeholder: 'For example: Production'}),
         description: mk(line && line.description, 10000),
         estimate: mk(moneyIn(line && line.estimate), 20, {inputmode: 'decimal', placeholder: '0.00', class: 'field-input pm-b-money',
                                                           readOnly: !editable || fromWs}),
@@ -1788,7 +1788,7 @@
                         group: g.name || 'No group', items: g.tasks.map(t => ({value: t.id, label: t.title}))}))),
                      line && line.task_id, {disabled: !editable}),
         notes: h('textarea', {class: 'field-input field-textarea', rows: 3, maxLength: 10000, readOnly: !editable}),
-        why: mk('', 4000, {placeholder: 'e.g. Revised quote from the vendor'}),
+        why: mk('', 4000, {placeholder: 'For example: Revised quote from the vendor'}),
       };
       f.notes.value = (line && line.notes) || '';
       d.body.append(
@@ -1796,7 +1796,7 @@
         h('div', {class: 'form-row cols-2'}, field('Category', f.category), field('Contact', f.contact)),
         h('datalist', {id: listId}, cats.map(c => h('option', {value: c}))),
         h('div', {class: 'form-row cols-3'},
-          field('Estimate', f.estimate, {hint: fromWs ? 'From its worksheet — edit the worksheet or switch it off' : 'What you expect it to cost'}),
+          field('Estimate', f.estimate, {hint: fromWs ? 'From its worksheet. Edit the worksheet or set it off' : 'The cost that you expect'}),
           field('Committed', f.committed, {hint: 'Signed or ordered'}),
           field('Actual', f.actual, {hint: 'Paid so far'})),
         field('Task', f.task),
@@ -1805,17 +1805,17 @@
         const n = +line.worksheet_count || 0;
         d.body.appendChild(h('div', {class: 'pm-b-wsline'},
           h('span', {class: 'pm-note', text: n ? 'Worksheet: ' + plural(n, 'row') + (fromWs ? ' — the estimate is its total.' : '.')
-                                                : 'No worksheet yet — show the work behind this number (qty × units × rate).'}),
+                                                : 'No worksheet at this time. Show the calculation of this number (qty × units × rate).'}),
           h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: n ? 'Open worksheet' : 'Start a worksheet',
                        onclick: () => { d.ask().then(closed => { if (closed) worksheetDialog(line); }); }})));
       }
       if (!isNew && editable) {
-        d.body.appendChild(field('Why are you changing it? (optional)', f.why, {hint: 'Kept with the change in this line’s history.'}));
+        d.body.appendChild(field('Why are you changing it? (optional)', f.why, {hint: 'The history of this line keeps this with the change.'}));
       }
       if (!isNew) {
         const v = variance(line.variance);
         if (v && v.over) d.body.prepend(h('div', {class: 'pm-banner pm-banner-warn', role: 'status'},
-          h('span', null, h('strong', {text: v.text + '.'}), ' What is committed or paid is above the estimate.')));
+          h('span', null, h('strong', {text: v.text + '.'}), ' The committed or paid cost is more than the estimate.')));
       }
 
       const save = h('button', {type: 'button', class: 'btn btn-primary', text: isNew ? 'Add line' : 'Save'});
@@ -1830,7 +1830,7 @@
                contact_id: f.contact.value ? +f.contact.value : null, task_id: f.task.value ? +f.task.value : null,
                notes: f.notes.value.trim()};
         } catch (e) { PM.toast(e.message, true); if (e.input) e.input.focus(); return; }
-        if (!v.description) { PM.toast('Give the line a description.', true); f.description.focus(); return; }
+        if (!v.description) { PM.toast('Enter a description for the line.', true); f.description.focus(); return; }
         let call;
         if (isNew) call = PM.api('POST', '/budget/lines', v);
         else {
@@ -1868,7 +1868,7 @@
 
     function deleteLine(line) {
       if (!canBudgetEdit()) return Promise.resolve(false);
-      return PM.confirm('Delete the budget line “' + line.description + '”? Its sources and history go with it. It cannot be restored.', 'Delete').then(ok => {
+      return PM.confirm('Delete the budget line “' + line.description + '”? The app also deletes its sources and history. You cannot restore it.', 'Delete').then(ok => {
         if (!ok) return false;
         return PM.api('DELETE', '/budget/lines/' + line.id).then(resp => {
           PM.toast('✓ Line deleted');
@@ -1896,7 +1896,7 @@
         clear(box);
         const rows = j.history || [];
         if (!rows.length) {
-          box.appendChild(h('p', {class: 'pm-empty', text: 'Nothing has changed since this line was added.'}));
+          box.appendChild(h('p', {class: 'pm-empty', text: 'No changes after a person added this line.'}));
           return;
         }
         rows.forEach(r => {
@@ -1913,7 +1913,7 @@
     /* ── Sources ─────────────────────────────────────────────────────────── */
     function removeSource(s) {
       if (!canBudgetEdit()) return Promise.resolve(false);
-      return PM.confirm(s.kind === 'file' ? 'Remove this source from the line? The file itself stays in Files.' : 'Remove this source from the line?', 'Remove').then(ok => {
+      return PM.confirm(s.kind === 'file' ? 'Remove this source from the line? The file stays in Files.' : 'Remove this source from the line?', 'Remove').then(ok => {
         if (!ok) return false;
         return PM.api('DELETE', '/budget/sources/' + s.id).then(resp => { PM.toast('✓ Source removed'); wrote(resp); load(); return true; },
                                                                 e => { say(e); return false; });
@@ -1951,7 +1951,7 @@
         if (!files) { pickList.appendChild(h('p', {class: 'pm-loading', role: 'status', text: 'Loading…'})); return; }
         const needle = filter.value.trim().toLowerCase();
         const list = files.filter(x => !needle || (x.title + ' ' + (x.current ? x.current.filename : '') + ' ' + x.folder).toLowerCase().indexOf(needle) >= 0);
-        if (!list.length) { pickList.appendChild(h('p', {class: 'pm-empty', text: files.length ? 'No files match.' : 'This project has no files yet.'})); return; }
+        if (!list.length) { pickList.appendChild(h('p', {class: 'pm-empty', text: files.length ? 'No files agree with the search.' : 'This project has no files at this time.'})); return; }
         list.forEach(x => {
           const on = picked === x.id;
           pickList.appendChild(h('button', {type: 'button', class: 'pm-row' + (on ? ' is-picked' : ''), role: 'option', 'aria-selected': on ? 'true' : 'false',
@@ -1970,16 +1970,16 @@
         clear(body);
         if (mode === 'upload') {
           body.append(field('File', fileIn),
-            h('div', {class: 'pm-banner', role: 'note'}, h('span', {text: 'Added to Files as “Budget only” — visible only to people who can see the budget.'})),
+            h('div', {class: 'pm-banner', role: 'note'}, h('span', {text: 'Added to Files as “Budget only”. Only persons who can see the budget can see it.'})),
             prog);
         } else if (mode === 'file') {
-          body.append(filter, pickList, h('p', {class: 'pm-note', text: 'The line keeps the version that is current now, even if the file gets a newer one later.'}));
+          body.append(filter, pickList, h('p', {class: 'pm-note', text: 'The line keeps the version of the file at this time. If the file gets a newer version, the line does not change.'}));
           if (!files) PM.api('GET', '/files').then(j => { files = j.files || []; drawPick(); }, e => { files = []; drawPick(); say(e); });
           drawPick();
         } else if (mode === 'note') {
-          body.append(field('Label', label, {hint: 'e.g. Phone quote, 12 Nov'}), field('Note', text));
+          body.append(field('Label', label, {hint: 'For example: Phone quote, 12 Nov'}), field('Note', text));
         } else {
-          body.append(field('Label', label, {hint: 'Shown on the chip instead of the address'}), field('Link', url, {required: true}));
+          body.append(field('Label', label, {hint: 'The chip shows this text, not the address'}), field('Link', url, {required: true}));
         }
         d.focusFirst();
       }
@@ -1997,7 +1997,7 @@
         if (!canBudgetEdit()) return;
         if (mode === 'upload') {
           const f0 = fileIn.files && fileIn.files[0];
-          if (!f0) { PM.toast('Choose a file to upload.', true); fileIn.focus(); return; }
+          if (!f0) { PM.toast('Select a file to upload.', true); fileIn.focus(); return; }
           const fd = new FormData();
           fd.append('file', f0);
           fd.append('line_id', String(line.id));
@@ -2036,8 +2036,8 @@
         if (!shows) {
           const n = PM.state.shows.length;
           add(showsBox, [
-            h('p', {class: 'pm-note', text: n ? 'Costs of the linked shows (assets, external rentals, piano and labor), read from each show. They aren’t added to this budget.'
-                                              : 'No shows are linked to this project. Link one on the Overview tab to see its costs here.'}),
+            h('p', {class: 'pm-note', text: n ? 'Costs of the linked shows (assets, external rentals, piano and labor), from each show. The app does not add them to this budget.'
+                                              : 'No shows are linked to this project. To see the costs of a show here, link it on the Overview tab.'}),
             showsErr ? h('p', {class: 'pm-note pm-b-err', role: 'alert', text: showsErr}) : null,
             n ? h('div', null, h('button', {type: 'button', class: 'btn btn-ghost btn-sm', data: {fk: 'ls'},
                                             text: 'Show costs from ' + plural(n, 'linked show'), onclick: loadShows})) : null]);
@@ -2048,11 +2048,11 @@
         const hidden = ['assets', 'labor', 'piano'].filter(k => !can[k]);
         if (!cols.length) {
           // Everything is hidden from this person: say why, show no numbers.
-          showsBox.appendChild(h('p', {class: 'pm-note', text: 'Show costs appear for people with Reports access to assets, labor or piano.'}));
+          showsBox.appendChild(h('p', {class: 'pm-note', text: 'Persons with Reports access to assets, labor or piano see the show costs.'}));
           return;
         }
         if (!shows.shows.length) {
-          showsBox.appendChild(h('p', {class: 'pm-note', text: 'No linked shows that you can open.'}));
+          showsBox.appendChild(h('p', {class: 'pm-note', text: 'There are no linked shows that you can open.'}));
         } else {
           const cell = (s, c) => {
             const v = s[c[0]];
@@ -2074,10 +2074,10 @@
         if (hidden.length) {
           const names = {assets: 'assets and external rentals', labor: 'labor', piano: 'piano'};
           showsBox.appendChild(h('p', {class: 'pm-note', text: 'Not shown: ' + hidden.map(k => names[k]).join(', ') +
-            ' — those figures need Reports access you don’t have.'}));
+            ' — you must have Reports access to see those figures.'}));
         }
         showsBox.appendChild(h('div', {class: 'pm-b-showsfoot'},
-          h('span', {class: 'pm-note', text: 'Labor actual appears once a show is settled. These figures are not part of the totals above.'}),
+          h('span', {class: 'pm-note', text: 'The labor actual shows after a person settles the show. These figures are not part of the totals above.'}),
           h('button', {type: 'button', class: 'btn btn-ghost btn-xs', text: 'Refresh', data: {fk: 'lsr'}, onclick: loadShows})));
       });
     }
@@ -2088,9 +2088,9 @@
     // PDF's POST (projects_docs_module._routes_invoice) — never in a URL,
     // never in localStorage.
     const INV_BASIS = [
-      ['estimate', 'Estimate', 'Each line’s estimate. Shows at their labor estimate.'],
-      ['forecast', 'Forecast (larger of committed / paid)', 'Each line’s committed or paid amount, whichever is larger. Shows at settled labor, else the labor estimate.'],
-      ['actual', 'Actual (paid so far)', 'What was actually paid on each line. Shows bill labor only once settled.']];
+      ['estimate', 'Estimate', 'The estimate of each line. Shows at their labor estimate.'],
+      ['forecast', 'Forecast (larger of committed / paid)', 'The larger of the committed and paid costs of each line. Shows at settled labor, if not, the labor estimate.'],
+      ['actual', 'Actual (paid so far)', 'The paid cost of each line. Shows bill labor only after settlement.']];
     const INV_DEFAULT = {quote: 'estimate', invoice: 'actual'};
     function invoiceDialog() {
       if (!PM.can.budget) return;
@@ -2103,7 +2103,7 @@
       const typed = () => textNow() !== printed && textNow() !== '\u0000\u0000';
       const d = PM.dialog({title: 'Invoice / quote', wide: true, noDirtyGuard: true,
                            askClose: () => typed()
-                             ? PM.confirm('Close and lose the number, bill-to and notes you typed? They are not saved anywhere.', 'Discard')
+                             ? PM.confirm('Close and discard the number, bill-to and notes that you typed? The app does not save them.', 'Discard')
                              : Promise.resolve(true)});
       const today = typeof window.localTodayIso === 'function' ? window.localTodayIso() : '';
       const o = {doc: 'quote', basis: 'estimate', scope: 'all', group: 'category', rule: 'finish',
@@ -2141,7 +2141,7 @@
       const unCb = h('input', {type: 'checkbox', checked: o.unassigned});
       unCb.addEventListener('change', () => { o.unassigned = unCb.checked; refresh(); });
       const showsHelp = h('p', {class: 'pm-note'});
-      num = h('input', {type: 'text', class: 'field-input', maxLength: 60, autocomplete: 'off', placeholder: 'e.g. 2026-014'});
+      num = h('input', {type: 'text', class: 'field-input', maxLength: 60, autocomplete: 'off', placeholder: 'For example: 2026-014'});
       billTo = h('textarea', {class: 'field-input field-textarea', rows: 3, maxLength: 4000});
       notes = h('textarea', {class: 'field-input field-textarea', rows: 3, maxLength: 4000});
       const preview = h('div', {class: 'pm-b-iprev', role: 'status', 'aria-live': 'polite'});
@@ -2180,7 +2180,7 @@
                 h('span', {class: 'pm-row-sub', style: 'display:block', text: span(t)}))));
           });
         });
-        if (!any) pick.appendChild(h('p', {class: 'pm-empty', text: PM.state.tasks.length ? 'No tasks match.' : 'This project has no tasks yet.'}));
+        if (!any) pick.appendChild(h('p', {class: 'pm-empty', text: PM.state.tasks.length ? 'No tasks agree with the search.' : 'This project has no tasks at this time.'}));
         countPick();
       }
       function countPick() {
@@ -2194,17 +2194,17 @@
         if (o.scope === 'tasks') {
           scopeBox.append(h('div', {class: 'pm-b-ipick-head'}, filter, pickCount), pick, unRow);
           drawPick();
-          showsHelp.textContent = 'Shows: linked shows created from or linked to a picked task.';
+          showsHelp.textContent = 'Shows: linked shows made from or linked to a selected task.';
         } else if (o.scope === 'range') {
           scopeBox.append(h('div', {class: 'form-row cols-3'}, field('From', from), field('To', to), field('A task or show counts when it', ruleSel)),
-            h('p', {class: 'pm-note', text: 'A task runs from its start to its due date; tasks and shows with no dates are left out. ' +
-              'For back-to-back invoices, use “Finishes in the range” — it never bills anything twice.'}),
+            h('p', {class: 'pm-note', text: 'A task goes from its start date to its due date. The app does not include tasks and shows with no dates. ' +
+              'For back-to-back invoices, use “Finishes in the range”. It does not bill an item two times.'}),
             unRow,
-            h('p', {class: 'pm-note', text: 'Budget lines without a task have no date: if included, they’re billed again on every range invoice.'}));
+            h('p', {class: 'pm-note', text: 'Budget lines without a task have no date. If you include them, the app bills them again on each range invoice.'}));
           showsHelp.textContent = 'Shows: linked shows whose dates (load-in to load-out and performances) meet the same rule.';
         } else {
-          scopeBox.appendChild(h('p', {class: 'pm-note', text: 'Every budget line, with or without a task.'}));
-          showsHelp.textContent = 'Shows: every linked show you can open.';
+          scopeBox.appendChild(h('p', {class: 'pm-note', text: 'All budget lines, with or without a task.'}));
+          showsHelp.textContent = 'Shows: all linked shows that you can open.';
         }
       }
 
@@ -2218,9 +2218,9 @@
         return q;
       }
       function ready() {
-        if (o.scope === 'tasks' && !o.tasks.size) return 'Pick at least one task.';
+        if (o.scope === 'tasks' && !o.tasks.size) return 'Select one or more tasks.';
         if (o.scope === 'range') {
-          if (!o.start && !o.end) return 'Give the range a start or an end date.';
+          if (!o.start && !o.end) return 'Enter a start or an end date for the range.';
           if (o.start && o.end && o.end < o.start) return 'The range ends before it starts.';
         }
         return '';
@@ -2245,7 +2245,7 @@
         box.appendChild(h('div', {class: 'pm-b-ihead'}, h('strong', {text: j.doc_label}), ' · ', j.scope_text, ' · ', j.basis_label));
         const groups = h('div', {class: 'pm-b-igroups'});
         (j.groups || []).forEach(g => groups.appendChild(row(g.name, plural(g.lines.length, 'line') + (g.sub ? ' · ' + g.sub : ''), g.total_text)));
-        if (!(j.groups || []).length) groups.appendChild(h('p', {class: 'pm-note', text: 'No budget lines in this selection.'}));
+        if (!(j.groups || []).length) groups.appendChild(h('p', {class: 'pm-note', text: 'This selection has no budget lines.'}));
         box.appendChild(groups);
         box.appendChild(row('Budget lines', plural(j.line_count, 'line'), j.lines_total_text, 'is-sub'));
         if (j.include_shows) {
@@ -2327,7 +2327,7 @@
       q = h('input', {type: 'search', class: 'field-input', placeholder: 'Filter files…', 'aria-label': 'Filter files', autocomplete: 'off'});
       q.addEventListener('input', draw);
       archBtn = h('button', {type: 'button', class: 'pm-toggle', 'aria-pressed': 'false', text: 'Archived', data: {fk: 'arch'},
-                             title: 'Show the files that were archived', onclick: () => { archived = !archived; files = null; draw(); load(); }});
+                             title: 'Show the archived files', onclick: () => { archived = !archived; files = null; draw(); load(); }});
       picker = h('input', {type: 'file', multiple: true, hidden: true, 'aria-hidden': 'true', tabIndex: -1});
       picker.addEventListener('change', () => { enqueue(picker.files, ''); picker.value = ''; });
       verPicker = h('input', {type: 'file', hidden: true, 'aria-hidden': 'true', tabIndex: -1});
@@ -2372,7 +2372,7 @@
         e.preventDefault();
         const g = e.target.closest ? e.target.closest('.pm-f-group') : null;
         endDrag();
-        if (!dropOk()) { PM.toast(archived ? 'Leave the Archived view to upload.' : 'You have view-only access to this project.', true); return; }
+        if (!dropOk()) { PM.toast(archived ? 'To upload, go out of the Archived view.' : 'You have view-only access to this project.', true); return; }
         enqueue(e.dataTransfer.files, g ? (g.dataset.folder || '') : '');
       });
     }
@@ -2458,14 +2458,14 @@
       const c = f.current || {};
       const opener = h('button', {type: 'button', class: 'pm-f-title', text: f.title, data: {fk: 'f' + f.id}, onclick: () => openFile(f.id)});
       const tags = h('span', {class: 'pm-f-tags'});
-      if (f.budget_only) tags.appendChild(h('span', {class: 'pm-badge pm-badge-warn', text: 'Budget only', title: 'Visible only to people who can see the budget'}));
+      if (f.budget_only) tags.appendChild(h('span', {class: 'pm-badge pm-badge-warn', text: 'Budget only', title: 'Only persons who can see the budget can see this file'}));
       if (f.versions > 1) tags.appendChild(h('span', {class: 'pm-badge', text: f.versions + ' versions'}));
       const ftask = f.task_id != null ? PM.taskById(f.task_id) : null;
       if (ftask) tags.appendChild(h('span', {class: 'pm-badge pm-badge-accent', text: 'Task: ' + (ftask.title.length > 40 ? ftask.title.slice(0, 39) + '…' : ftask.title),
         title: 'Delivered on the task “' + ftask.title + '”'}));
       if ((f.used_by_lines || []).length) tags.appendChild(h('span', {class: 'pm-badge pm-badge-accent', text: 'Budget source',
         title: 'A budget line cites this file'}));
-      if (c.extract_status === 'error') tags.appendChild(h('span', {class: 'pm-badge pm-badge-muted', text: 'Text not read', title: 'Search will not find this file’s text — open it to try again'}));
+      if (c.extract_status === 'error') tags.appendChild(h('span', {class: 'pm-badge pm-badge-muted', text: 'Text not read', title: 'The search will not find the text of this file. To try again, open it'}));
       // The row grid is fixed at five columns: the count goes in `tags`,
       // never as a new child of .pm-f-row. Same glyph as a task's.
       if (f.comment_count) tags.appendChild(h('span', {class: 'pm-glyph', role: 'img', text: '💬 ' + f.comment_count,
@@ -2500,17 +2500,17 @@
         clear(listBox);
         if (archived) {
           listBox.appendChild(h('p', {class: 'rv-note'}, h('span', {class: 'pm-badge pm-badge-muted', text: 'Archived'}),
-            ' Files that were archived. Restore one to bring it back' + (PM.can.manage ? ', or delete it for good.' : '; only the owner can delete one for good.')));
+            ' Archived files. Restore a file to put it back' + (PM.can.manage ? ', or delete it permanently.' : '. Only the owner can delete a file permanently.')));
         }
         if (!files.length) {
           listBox.appendChild(h('div', {class: 'form-section'}, h('div', {class: 'pm-empty'},
-            archived ? 'Nothing is archived.' : 'No files yet.',
-            (!archived && PM.can.edit) ? h('span', {class: 'pm-empty-sub', text: 'Upload quotes, drawings, contracts or e-mails (.eml / .msg) — or drop them anywhere on this tab.'}) : null,
+            archived ? 'There are no archived files.' : 'No files at this time.',
+            (!archived && PM.can.edit) ? h('span', {class: 'pm-empty-sub', text: 'Upload quotes, drawings, contracts or e-mails (.eml / .msg). You can also drop them on this tab.'}) : null,
             (!archived && PM.can.edit) ? h('div', null, h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: 'Upload files', data: {fk: 'up1'},
                                                                     onclick: () => picker.click()})) : null)));
           return;
         }
-        if (!list.length) { listBox.appendChild(h('p', {class: 'pm-empty', text: 'No files match that filter.'})); return; }
+        if (!list.length) { listBox.appendChild(h('p', {class: 'pm-empty', text: 'No files agree with that filter.'})); return; }
         // By folder: no folder first, then folders A→Z (the server's order).
         const groups = [], at = {};
         list.forEach(f => {
@@ -2541,9 +2541,9 @@
           {label: 'Rename / move…', onSelect: () => renameDialog(f, () => load())});
         if (PM.can.budget) {
           items.push({label: f.budget_only ? 'Show to everyone on the project' : 'Make budget only',
-            title: f.budget_only ? 'Everyone on the project will see this file' : 'Only people who can see the budget will see this file',
+            title: f.budget_only ? 'All members of the project will see this file' : 'Only persons who can see the budget will see this file',
             onSelect: () => PM.api('PUT', '/files/' + f.id, {budget_only: !f.budget_only}).then(resp => {
-              PM.toast(f.budget_only ? '✓ Visible to everyone on the project' : '✓ Budget only');
+              PM.toast(f.budget_only ? '✓ All members of the project can see it' : '✓ Budget only');
               wrote(resp);
               load();
             }, say)});
@@ -2585,7 +2585,7 @@
               there = (j.files || []).some(f => f.id === want);
             } catch (e) { there = false; }
           }
-          if (there) openFile(want, {comment}); else PM.toast('That item no longer exists.', true);
+          if (there) openFile(want, {comment}); else PM.toast('That item was deleted.', true);
         });
       },
     };
@@ -2925,7 +2925,7 @@
       else if (n.gone) { text = 'Not saved — the note was deleted'; cls = 'is-bad'; }
       else if (n.saving) { text = 'Saving…'; cls = 'is-busy'; }
       else if (n.error) { text = 'Not saved'; cls = 'is-bad'; }
-      else if (n.dirty) { text = 'Not saved yet'; cls = 'is-busy'; }
+      else if (n.dirty) { text = 'Not saved'; cls = 'is-busy'; }
       statusEl.textContent = text;
       statusEl.className = 'pm-n-status ' + cls;
     }
@@ -2935,7 +2935,7 @@
       clear(metaEl);
       metaEl.appendChild(h('span', {text: 'Last edited by ' + byWhen(n.updated_name || 'someone', n.updated_at)}));
       if (n.behind) metaEl.appendChild(h('span', {class: 'pm-n-behind', role: 'status',
-        text: n.behind + ' has saved a newer text — it loads when you click away from the note.'}));
+        text: n.behind + ' saved a newer text. It loads when you click out of the note.'}));
     }
     function closeSelf(why) {
       cur = null;
@@ -2955,19 +2955,19 @@
         : (n.conflict && n.meetingId ? h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Keep mine', onclick: e => busy(e.currentTarget, keepMine())}) : null);
       if (n.conflict) {
         bannerBox.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'alert'},
-          h('span', null, h('strong', {text: (n.conflict.updated_name || 'Someone else') + ' changed this note'}),
-            ' ' + (fmtWhen(n.conflict.updated_at) ? 'at ' + fmtWhen(n.conflict.updated_at) : '') + '. Your changes are not saved — choose which text to keep.'),
+          h('span', null, h('strong', {text: (n.conflict.updated_name || 'A different person') + ' changed this note'}),
+            ' ' + (fmtWhen(n.conflict.updated_at) ? 'at ' + fmtWhen(n.conflict.updated_at) : '') + '. Your changes are not saved. Select the text to keep.'),
           h('button', {type: 'button', class: 'btn btn-sm btn-primary', text: 'Load theirs', onclick: e => busy(e.currentTarget, loadTheirs())}),
           keep()));
       } else if (n.gone) {
         bannerBox.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'alert'},
-          h('span', null, h('strong', {text: 'This note was deleted.'}), ' Your text is still here.'),
+          h('span', null, h('strong', {text: 'This note was deleted.'}), ' Your text stays here.'),
           keep(),
           h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Close it', onclick: () => closeSelf('closed')})));
       } else if (n.error) {
         bannerBox.appendChild(h('div', {class: 'pm-banner pm-banner-warn', role: 'alert'},
           h('span', null, h('strong', {text: n.tooLong ? 'This note is too long.' : 'Not saved.'}),
-            n.tooLong ? ' Shorten it or move part into another note — your text is still here and saves once it fits.' : ' ' + n.error),
+            n.tooLong ? ' Make it shorter or move part of it into a different note. Your text stays here. It saves when it fits.' : ' ' + n.error),
           n.tooLong ? null : h('button', {type: 'button', class: 'btn btn-sm btn-ghost', text: 'Try again', onclick: () => save()})));
       }
     }
@@ -3139,7 +3139,7 @@
           await PM.api('DELETE', '/notes/' + made.note.id).catch(() => {});
           throw e;
         }
-        PM.toast('✓ Your text was saved as “' + title + '”');
+        PM.toast('✓ The app saved your text as “' + title + '”');
         if (cur !== n) return;
         if (n.gone) closeSelf('closed');
         else await loadTheirs();
@@ -3154,7 +3154,7 @@
       const n = cur;
       if (!n || !n.conflict || !mayWrite()) return;
       const ok = await PM.confirm('Put your text back? ' + (n.conflict.updated_name || 'The other') +
-                                  '’s text is kept under Versions.', 'Keep mine');
+                                  '’s text stays in Versions.', 'Keep mine');
       if (!ok || cur !== n || !n.conflict) return;
       n.rev = n.conflict.rev;
       n.conflict = null;
@@ -3170,7 +3170,7 @@
       if (n.editable && stillDirty()) await flush();
       if (cur !== n) return true;
       if (n.editable && stillDirty()) {
-        const ok = await PM.confirm('This note has changes that could not be saved. Leave it and lose them?', 'Discard changes');
+        const ok = await PM.confirm('The app cannot save some changes to this note. Go from it and discard them?', 'Discard changes');
         if (!ok) return false;
       }
       clearTimeout(n.timer);
@@ -3179,7 +3179,7 @@
     function deleteNote() {
       const n = cur;
       if (!n || !PM.can.edit || n.meetingId || !opts.onDelete) return;
-      PM.confirm('Delete the note “' + (n.title || 'Untitled') + '”? It cannot be restored.', 'Delete').then(ok => {
+      PM.confirm('Delete the note “' + (n.title || 'Untitled') + '”? You cannot restore it.', 'Delete').then(ok => {
         if (!ok || cur !== n) return;
         clearTimeout(n.timer);
         PM.api('DELETE', '/notes/' + n.id).then(resp => {
@@ -3281,7 +3281,7 @@
       const back = () => { savedRange = range; restoreSel(); };
       const go = () => {
         const v = typedUrl(url.value);
-        if (!v) { msg.textContent = 'That is not a link this note can hold — use http://, https:// or an e-mail address.'; msg.classList.add('pm-b-err'); url.focus(); return; }
+        if (!v) { msg.textContent = 'This note cannot hold that link. Use http://, https:// or an e-mail address.'; msg.classList.add('pm-b-err'); url.focus(); return; }
         d.close();
         back();
         if (old && old.isConnected) old.setAttribute('href', v);
@@ -3348,7 +3348,7 @@
         const cell = blockOf(['TD', 'TH']);
         if (!cell) return;
         const at = cell.cellIndex, table = cell.closest('table');
-        if (table.rows[0] && table.rows[0].cells.length >= 12) { PM.toast('A table here can have at most 12 columns.', true); return; }
+        if (table.rows[0] && table.rows[0].cells.length >= 12) { PM.toast('A table here can have a maximum of 12 columns.', true); return; }
         Array.from(table.rows).forEach(r => {
           const c = emptyCell(r.parentNode.tagName === 'THEAD' ? 'th' : 'td');
           if (r.cells[at]) r.cells[at].after(c); else r.appendChild(c);
@@ -3575,7 +3575,7 @@
     async function makeTask(extra) {
       if (!cur || !PM.can.edit) return;
       const sel = selection();
-      if (!sel || !sel.text) { PM.toast('Select a line of the notes first.', true); return; }
+      if (!sel || !sel.text) { PM.toast('First, select a line of the notes.', true); return; }
       await flush();
       const one = sel.text.replace(/\s+/g, ' ').trim();
       const title = one.length > 200 ? one.slice(0, 199).trimEnd() + '…' : one;
@@ -3612,7 +3612,7 @@
       if (e.clientX < last.right + 2 || e.clientY < last.top - 4 || e.clientY > last.bottom + 4) return;
       e.preventDefault();
       const id = +el.getAttribute('data-task');
-      if (PM.taskById(id)) PM.openTask(id); else PM.toast('That task no longer exists.', true);
+      if (PM.taskById(id)) PM.openTask(id); else PM.toast('That task was deleted.', true);
     }
 
     /* ── Building the editor for a note ──────────────────────────────────── */
@@ -3686,7 +3686,7 @@
         h('a', {class: 'btn btn-ghost btn-sm no-prefetch', href: base + '/note.pdf', target: '_blank', rel: 'noopener', text: 'PDF',
                 title: 'Export this note as a PDF', onclick: e => exportTo(e, 'pdf')}),
         h('a', {class: 'btn btn-ghost btn-sm no-prefetch', href: base + '/download/docx', text: 'Word',
-                title: 'Export this note as a Word document', onclick: e => exportTo(e, 'docx')}),
+                title: 'Export this note as a Word file', onclick: e => exportTo(e, 'docx')}),
         // A meeting's notes are deleted with the meeting (the server refuses here).
         (opts.onDelete && !compact && !meetingId && PM.can.edit) ? h('button', {type: 'button', class: 'btn btn-danger-ghost btn-sm', text: 'Delete', onclick: deleteNote}) : null);
       root.appendChild(h('div', {class: 'pm-n-top'}, backBtn, titleIn, compact ? h('span', {class: 'pm-n-grow'}) : null, statusEl, acts));
@@ -3824,13 +3824,13 @@
         const d = PM.dialog({title: 'Versions — ' + (n.title || 'Untitled'), wide: true, noDirtyGuard: true});
         d.el.classList.add('pm-n-vdlg');
         const list = h('div', {class: 'pm-list pm-n-vlist'}, h('p', {class: 'pm-loading', role: 'status', text: 'Loading…'}));
-        const view = h('div', {class: 'pm-n-vview'}, h('p', {class: 'pm-note', text: 'Pick a version to read it.'}));
+        const view = h('div', {class: 'pm-n-vview'}, h('p', {class: 'pm-note', text: 'Select a version to read it.'}));
         d.body.append(h('div', {class: 'pm-n-vers'}, list, view));
         let picked = null, seq = 0;
         const restore = h('button', {type: 'button', class: 'btn btn-primary', text: 'Restore this version', disabled: true});
         restore.addEventListener('click', () => {
           if (!picked || !rightsNow(n.meetingId)) return;
-          PM.confirm('Restore this version? The text the note has now is kept as a version too, so you can go back.', 'Restore').then(ok => {
+          PM.confirm('Restore this version? The app also keeps the text of the note at this time as a version. Thus, you can go back.', 'Restore').then(ok => {
             if (!ok) return;
             busy(restore, PM.api('POST', '/notes/' + n.id + '/versions/' + picked + '/restore')).then(resp => {
               d.close();
@@ -3839,7 +3839,7 @@
               wrote(resp);
               if (opts.onCopied) opts.onCopied();          // the list re-reads (title / order)
             }, e => {
-              if (e.status === 409) PM.toast('The note changed while you were looking — close this and try again.', true); else say(e);
+              if (e.status === 409) PM.toast('The note changed while you looked at it. Close this and try again.', true); else say(e);
             });
           });
         });
@@ -3862,8 +3862,8 @@
           clear(list);
           const vs = j.versions || [];
           if (!vs.length) {
-            list.appendChild(h('p', {class: 'pm-empty', text: 'No earlier versions yet.'}));
-            clear(view).appendChild(h('p', {class: 'pm-note', text: 'While a note is edited, a version is kept every ten minutes and whenever someone else takes over. The newest 50 are kept.'}));
+            list.appendChild(h('p', {class: 'pm-empty', text: 'No earlier versions at this time.'}));
+            clear(view).appendChild(h('p', {class: 'pm-note', text: 'While a person edits a note, the app keeps a version each ten minutes. It also keeps a version when a different person starts to edit. The app keeps the newest 50.'}));
             return;
           }
           vs.forEach(v => {
@@ -3894,7 +3894,7 @@
       if (!n || n.editable === rightsNow(n.meetingId)) return;
       // My rights changed (role, archive). Rebuild only when nothing would be lost.
       if (!stillDirty()) rebuildFromServer();
-      else { n.error = 'You can no longer edit this — your last changes were not saved.'; n.tooLong = false; setStatus(); drawBanner(); }
+      else { n.error = 'You cannot edit this at this time. The app did not save your last changes.'; n.tooLong = false; setStatus(); drawBanner(); }
     }
 
     let readyResolve;
@@ -3954,7 +3954,7 @@
         readyResolve(api);
       }, e => {
         if (dead) return;
-        clear(root).appendChild(h('p', {class: 'pm-empty', role: 'alert', text: e.status === 404 ? 'That item no longer exists.' : e.message}));
+        clear(root).appendChild(h('p', {class: 'pm-empty', role: 'alert', text: e.status === 404 ? 'That item was deleted.' : e.message}));
         readyResolve(api);
       });
     }
@@ -4021,7 +4021,7 @@
       keepFocus(listBox, () => {
         clear(listBox);
         if (!notes.length) {
-          listBox.appendChild(h('div', {class: 'pm-empty'}, 'No notes yet.',
+          listBox.appendChild(h('div', {class: 'pm-empty'}, 'No notes at this time.',
             h('span', {class: 'pm-empty-sub', text: 'Meeting notes, site visits, decisions — kept with the project.'}),
             PM.can.edit ? h('div', null, h('button', {type: 'button', class: 'btn btn-primary btn-sm', text: 'Write the first note', data: {fk: 'new1'}, onclick: newNote})) : null));
           return;
@@ -4048,7 +4048,7 @@
     function drawEmptyEditor() {
       wrap.classList.remove('is-open');
       clear(edBox).appendChild(h('div', {class: 'pm-empty pm-n-none'},
-        !notes ? '' : notes.length ? 'Pick a note from the list.' : 'A note you write opens here.'));
+        !notes ? '' : notes.length ? 'Select a note from the list.' : 'A note that you write opens here.'));
     }
     function dropEditor() {
       if (ed) { const old = ed; ed = null; old.destroy(); }
@@ -4093,7 +4093,7 @@
       try { j = await PM.api('GET', '/notes/' + id); }
       catch (e) {
         if (my !== openSeq) return;
-        PM.toast(e.status === 404 ? 'That item no longer exists.' : e.message, true);
+        PM.toast(e.status === 404 ? 'That item was deleted.' : e.message, true);
         if (ed && ed.noteId === id) { dropEditor(); drawEmptyEditor(); }
         return;
       }
@@ -4134,7 +4134,7 @@
           if (want) {
             // The list knows whether it still exists: no need to ask for a note that is gone.
             if (!notes || notes.some(n => n.id === want)) openNote(want);
-            else PM.toast('That item no longer exists.', true);
+            else PM.toast('That item was deleted.', true);
           } else if (!ed && notes && notes.length && !isPhone()) openNote(notes[0].id);   // desktop: show the newest
         });
       },

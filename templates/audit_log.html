@@ -12,10 +12,10 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Audit Log</h1>
-    <p class="page-sub">Every recorded change, by people and scheduled jobs — {% if total is none %}search results{% else %}{{ total }} entries{% endif %}</p>
+    <p class="page-sub">All recorded changes, by persons and scheduled jobs — {% if total is none %}search results{% else %}{{ total }} entries{% endif %}</p>
   </div>
   <div style="display:flex;gap:8px;flex-wrap:wrap">
-    <a href="{{ url_for('settings') }}#godmode" class="btn btn-secondary" title="Who is signed in and what they're viewing right now">Who's Online</a>
+    <a href="{{ url_for('settings') }}#godmode" class="btn btn-secondary" title="Who is signed in and which pages they look at, at this time">Who's Online</a>
   </div>
 </div>
 {{ settings_nav_open('audit') }}
@@ -27,7 +27,7 @@
     <input type="search" id="aud-q" name="q" value="{{ filters.get('q', '') }}" maxlength="200"
            placeholder="Detail, user or show name" class="field-input">
     {% if q_bounded %}
-    <div class="text-dim aud-q-note">Searching the last {{ q_days }} days — set a From date to search further back.</div>
+    <div class="text-dim aud-q-note">The search looks at the last {{ q_days }} days. To find older entries, set a From date.</div>
     {% endif %}
   </div>
   <div class="field-group">
@@ -128,15 +128,15 @@
       <tr class="audit-row {% if has_view %}has-diff{% endif %}{% if e.no_change %} audit-row-nochange{% endif %}"
           data-id="{{ e.id }}">
         <td class="text-dim" style="white-space:nowrap">{{ (e.timestamp|string)[:19] if e.timestamp else '—' }}</td>
-        <td>{% if e.is_system %}<span class="aud-system" title="Written by a scheduled job or background task — no person signed in">System</span>{% else %}<strong>{{ e.display_name }}</strong>{% endif %}</td>
+        <td>{% if e.is_system %}<span class="aud-system" title="A scheduled job or background task wrote this entry. No person was signed in.">System</span>{% else %}<strong>{{ e.display_name }}</strong>{% endif %}</td>
         <td>
           <span class="action-badge action-{{ e.action.split('_')[0].lower() }}">{{ e.action }}</span>
-          {% if e.no_change %}<span class="audit-nochange" title="Saved, but nothing was different from what was already stored">No changes</span>{% endif %}
+          {% if e.no_change %}<span class="audit-nochange" title="Saved, but no value was different from the stored value">No changes</span>{% endif %}
         </td>
         <td class="text-dim audit-ent"{% if e.ent_title %} title="{{ e.ent_title }}"{% endif %}>
           {%- if e.entity_type and e.entity_id %}
           <a href="{{ url_for('audit_log_view', entity_type=e.entity_type, entity_id=e.entity_id) }}"
-             class="no-prefetch aud-ent-link" title="Every entry about {{ e.ent_kind }} #{{ e.entity_id }}">{{ e.ent_kind }} #{{ e.entity_id }}</a>
+             class="no-prefetch aud-ent-link" title="All entries about {{ e.ent_kind }} #{{ e.entity_id }}">{{ e.ent_kind }} #{{ e.entity_id }}</a>
           {%- elif e.entity_type %}{{ e.ent_kind }}{% endif %}
           {%- if e.ent_label %}
           <div class="audit-ent-name">
@@ -146,7 +146,7 @@
           {%- endif %}
         </td>
         <td>
-          {% if e.show_name %}<span class="text-dim">{% if e.show_id %}<a href="{{ url_for('audit_log_view', show_id=e.show_id) }}" class="no-prefetch aud-show-link" title="Every entry for this show">{{ e.show_name }}</a>{% else %}{{ e.show_name }}{% endif %}{% if e.show_deleted %} (deleted){% endif %} — </span>{% endif %}
+          {% if e.show_name %}<span class="text-dim">{% if e.show_id %}<a href="{{ url_for('audit_log_view', show_id=e.show_id) }}" class="no-prefetch aud-show-link" title="All entries for this show">{{ e.show_name }}</a>{% else %}{{ e.show_name }}{% endif %}{% if e.show_deleted %} (deleted){% endif %} — </span>{% endif %}
           {{ e.detail or '' }}
         </td>
         <td class="text-dim" style="font-size:.78rem">{{ e.ip_address or '—' }}</td>
@@ -154,7 +154,7 @@
           {% if e.undone_at %}
             <span class="audit-undone-badge" title="Undone at {{ e.undone_at }}">undone</span>
           {% elif e.undoable %}
-            <button type="button" class="btn-icon audit-undo-btn" title="Undo this action — shows what it will do first"
+            <button type="button" class="btn-icon audit-undo-btn" title="Undo this action — first, the app shows the result"
                     data-undo="{{ e.id }}">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" width="14" height="14">
                 <path d="M3 7v6h6"/><path d="M21 17a9 9 0 00-15-6.7L3 13"/>
@@ -177,7 +177,7 @@
             {% set cv = e.changes %}
             {% if cv %}
             <div class="aud-view-head">
-              {% if cv.mode == 'create' %}Created with these values
+              {% if cv.mode == 'create' %}Added with these values
               {% elif cv.mode == 'delete' %}Removed — the values it held
               {% else %}What changed{% endif %}
             </div>
@@ -250,7 +250,7 @@
 
 {% else %}
 <div class="empty-state">
-  <p>No audit log entries match your filters.</p>
+  <p>No audit log entries agree with your filters.</p>
 </div>
 {% endif %}
 
@@ -441,15 +441,15 @@ html[data-theme="light"] .aud-u-refuse { color: #b91c1c; }
         tr.appendChild(el('td', 'aud-before', f.now));
         tr.appendChild(el('td', 'aud-after', f.after_undo));
         tr.appendChild(el('td', 'aud-u-since',
-          f.changed_since ? 'Changed again since — Undo overwrites it'
-                          : (f.differs ? '' : 'Already this value')));
+          f.changed_since ? 'Changed again after this entry — Undo writes over it'
+                          : (f.differs ? '' : 'This value is set at this time')));
         return tr;
       });
       body.appendChild(table(['Field', 'Now', 'After undo', ''], rows));
     }
     if (p.row && p.row.length) {
       body.appendChild(el('div', 'aud-view-head',
-        p.kind === 'create' ? 'The row Undo deletes' : 'The row Undo re-creates'));
+        p.kind === 'create' ? 'The row Undo deletes' : 'The row Undo adds again'));
       const rows = p.row.map(f => {
         const tr = el('tr');
         tr.appendChild(el('td', 'aud-f', f.label));
@@ -473,7 +473,7 @@ html[data-theme="light"] .aud-u-refuse { color: #b91c1c; }
     const my = ++seq;
     cur = null;
     confirmBtn.disabled = true;
-    body.replaceChildren(el('div', 'text-dim', 'Working out what Undo would do…'));
+    body.replaceChildren(el('div', 'text-dim', 'Calculating the result of Undo…'));
     modal.hidden = false;
     try {
       const resp = await fetch('/admin/audit/' + encodeURIComponent(id) + '/undo/preview',
@@ -506,14 +506,14 @@ html[data-theme="light"] .aud-u-refuse { color: #b91c1c; }
       if (my !== seq) return;
       if (resp.ok && data.success) { window.location.reload(); return; }
       if (resp.status === 409 && data.preview) {
-        render(data.preview, data.error || 'The preview changed — check it again.');
+        render(data.preview, data.error || 'The preview changed — examine it again.');
         return;
       }
-      body.appendChild(el('div', 'aud-u-refuse', 'Undo failed: ' + (data.error || resp.statusText)));
+      body.appendChild(el('div', 'aud-u-refuse', 'Undo was not successful: ' + (data.error || resp.statusText)));
       confirmBtn.disabled = true;
     } catch (err) {
       if (my !== seq) return;
-      body.appendChild(el('div', 'aud-u-refuse', 'Undo failed: ' + err.message));
+      body.appendChild(el('div', 'aud-u-refuse', 'Undo was not successful: ' + err.message));
     }
   });
 })();

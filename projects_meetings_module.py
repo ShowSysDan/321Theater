@@ -394,7 +394,7 @@ def _valid_groups(db, pid, v, keep=()):
         if g not in out:
             out.append(g)
     if len(out) > _GROUPS_MAX:
-        raise _refuse(400, f'Pick at most {_GROUPS_MAX} task groups.')
+        raise _refuse(400, f'Select a maximum of {_GROUPS_MAX} task groups.')
     return out
 
 
@@ -417,13 +417,13 @@ def _valid_attendees(db, pid, v, keep_users=(), keep_contacts=()):
         if cid not in keep_contacts:
             core.live_contact(db, pid, cid)
     if len(users) + len(contacts) > core.limits['meeting_attendees']:
-        raise _refuse(400, f"A meeting can have at most {core.limits['meeting_attendees']} attendees.")
+        raise _refuse(400, f"A meeting can have a maximum of {core.limits['meeting_attendees']} attendees.")
     return {'users': users, 'contacts': contacts}
 
 
 def _check_times(start, end):
     if start and end and end < start:
-        raise _refuse(400, 'The meeting ends before it starts.')
+        raise _refuse(400, 'The end of the meeting is before its start.')
 
 
 def _fields(db, uid, pid, body, cur=None):
@@ -437,7 +437,7 @@ def _fields(db, uid, pid, body, cur=None):
     if cur is None or 'meeting_date' in body:
         d = core.parse_date(body.get('meeting_date'), 'Date')
         if d is None:
-            raise _refuse(400, 'Pick a date for the meeting.')
+            raise _refuse(400, 'Select a date for the meeting.')
         out['meeting_date'] = d
     if cur is None or 'start_time' in body:
         out['start_time'] = _time(body.get('start_time'), 'Start time')
@@ -473,7 +473,7 @@ def _agenda_in(db, pid, items, cap):
     if not isinstance(items, list):
         raise _refuse(400, 'The agenda must be a list.')
     if len(items) > cap:
-        raise _refuse(400, f'An agenda can have at most {cap} items.')
+        raise _refuse(400, f'An agenda can have a maximum of {cap} items.')
     out, seen = [], set()
     for it in items:
         if not isinstance(it, dict):
@@ -527,7 +527,7 @@ def _occurrences(freq, start, until=None, count=None):
             if y > 2200:
                 break
     if len(out) > cap:
-        raise _refuse(400, f'A series can have at most {cap} meetings. Pick an earlier end date.')
+        raise _refuse(400, f'A series can have a maximum of {cap} meetings. Select an earlier end date.')
     return out
 
 
@@ -542,10 +542,10 @@ def _repeat_in(body_repeat, start):
     count = None
     if until is not None:
         if until < start:
-            raise _refuse(400, 'The series ends before its first meeting.')
+            raise _refuse(400, 'The end of the series is before its first meeting.')
     else:
         if body_repeat.get('occurrences') in (None, ''):
-            raise _refuse(400, 'Say how many times the meeting repeats, or until when.')
+            raise _refuse(400, 'Type the number of meetings in the series, or the end date.')
         count = core.to_int(body_repeat.get('occurrences'), 'Number of meetings', 1,
                             core.limits['series_occurrences'])
     return freq, until, count, _occurrences(freq, start, until, count)
@@ -762,7 +762,7 @@ def _create(db, c, f, att, agenda, repeat):
     dates = repeat[3] if repeat else [f['meeting_date']]
     n = db.execute('SELECT COUNT(*) AS n FROM pm_meetings WHERE project_id = %s', (pid,)).fetchone()['n']
     if n + len(dates) > core.limits['meetings']:
-        raise _refuse(400, f"A project can have at most {core.limits['meetings']} meetings.")
+        raise _refuse(400, f"A project can have a maximum of {core.limits['meetings']} meetings.")
     groups = json.dumps(f['agenda_groups'])
     sid = None
     if repeat:
@@ -820,7 +820,7 @@ def _plan_groups(db, pid, groups_raw, window_raw, include_raw):
     attendee user ids = their assignees ∩ current members)."""
     groups = _valid_groups(db, pid, groups_raw)
     if not groups:
-        raise _refuse(400, 'Pick at least one task group.')
+        raise _refuse(400, 'Select at least one task group.')
     window = 0 if window_raw in (None, '') else core.to_int(window_raw, 'Days', 0, _WINDOW_MAX)
     if include_raw is None:
         include = ['all_open']
@@ -833,7 +833,7 @@ def _plan_groups(db, pid, groups_raw, window_raw, include_raw):
     else:
         raise _refuse(400, 'Rules must be a list.')
     if not include:
-        raise _refuse(400, 'Pick at least one rule.')
+        raise _refuse(400, 'Select at least one rule.')
     today = date.today()
     conf = _conflict_ids(db, pid) if 'conflict' in include else set()
     rows = db.execute(
@@ -950,10 +950,10 @@ def _routes_meetings(app):
         groups, tasks, who = _plan_groups(db, pid, body.get('groups'), flt.get('window_days'),
                                           flt.get('include'))
         if len(tasks) > core.limits['agenda_items']:
-            raise _refuse(400, f"That would put {len(tasks)} tasks on the agenda; the limit is "
-                               f"{core.limits['agenda_items']}. Narrow the rules.")
+            raise _refuse(400, f"This will put {len(tasks)} tasks on the agenda. The limit is "
+                               f"{core.limits['agenda_items']}. Make the rules more specific.")
         if len(who) > core.limits['meeting_attendees']:
-            raise _refuse(400, f"A meeting can have at most {core.limits['meeting_attendees']} attendees.")
+            raise _refuse(400, f"A meeting can have a maximum of {core.limits['meeting_attendees']} attendees.")
         raw = dict(body)
         if not isinstance(raw.get('title'), str) or not raw['title'].strip():
             raw['title'] = _default_title(groups)
@@ -1120,11 +1120,11 @@ def _routes_meetings(app):
             if not isinstance(base, list) or len(base) > core.limits['agenda_items'] or \
                     [b for b in base if not isinstance(b, int) or isinstance(b, bool)] or \
                     base != [r['id'] for r in cur]:
-                raise _refuse(409, 'The agenda changed while you were looking at it. '
-                                   'The current agenda is shown; try again.',
+                raise _refuse(409, 'The agenda changed while you looked at it. '
+                                   'The page shows the agenda as it is now. Try again.',
                               meeting=_meeting_full(db, pid, m))
             if len(items) > core.limits['agenda_items']:
-                raise _refuse(400, f"An agenda can have at most {core.limits['agenda_items']} items.")
+                raise _refuse(400, f"An agenda can have a maximum of {core.limits['agenda_items']} items.")
             plan = []           # [(id or None, task_id, text)]
             seen_ids, seen_tasks = set(), set()
             for it in items:
@@ -1146,7 +1146,7 @@ def _routes_meetings(app):
                 elif it.get('task_id') is not None:
                     t = core.live_task(db, pid, it.get('task_id'))
                     if t['id'] in seen_tasks:
-                        raise _refuse(400, 'That task is already on the agenda.')
+                        raise _refuse(400, 'That task is on the agenda at this time.')
                     seen_tasks.add(t['id'])
                     plan.append((None, t['id'], t['title']))
                 else:
@@ -1167,7 +1167,7 @@ def _routes_meetings(app):
                         plan.append((None, r['id'], r['title']))
                         added += 1
         if len(plan) > core.limits['agenda_items']:
-            raise _refuse(400, f"An agenda can have at most {core.limits['agenda_items']} items.")
+            raise _refuse(400, f"An agenda can have a maximum of {core.limits['agenda_items']} items.")
         if [(p[0], p[1], p[2]) for p in plan] == [(r['id'], r['task_id'], r['text'] or '') for r in cur]:
             return jsonify({'success': True, 'unchanged': True, 'rev': c.project['rev'],
                             'meeting': _meeting_full(db, pid, m)})
@@ -1208,7 +1208,7 @@ def _routes_meetings(app):
         if notes == stored:
             return jsonify({'success': True, 'unchanged': True, 'rev': c.project['rev'], 'notes': stored})
         if not isinstance(base, str) or base != stored:
-            raise _refuse(409, 'Someone else changed this note while you were typing.', current=stored)
+            raise _refuse(409, 'A different user changed this note while you typed.', current=stored)
         db.execute('UPDATE pm_meeting_agenda SET notes = %s WHERE id = %s AND project_id = %s AND meeting_id = %s',
                    (notes, aid, pid, mid))
         rev = core.touch(db, pid)
@@ -1237,7 +1237,7 @@ def _routes_meetings(app):
         count = db.execute('SELECT COUNT(*) AS n FROM pm_notes WHERE project_id = %s AND deleted_at IS NULL',
                            (pid,)).fetchone()['n']
         if count >= core.limits['notes']:
-            raise _refuse(400, f"This project has reached its limit of {core.limits['notes']} notes.")
+            raise _refuse(400, f"This project has the maximum of {core.limits['notes']} notes.")
         title = _title_with_date(m['title'] or 'Meeting', m['meeting_date'])
         try:
             nid = db.execute(
@@ -1377,7 +1377,7 @@ def _routes_ai(app):
         ai = _ai()
         m = _meeting_row(db, pid, mid, lock=True)
         if not _note_has_text(db, pid, mid):
-            raise _refuse(409, 'Write some meeting notes first.')
+            raise _refuse(409, 'Write the meeting notes first.')
         db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', (f'ai_jobs:pm_meeting:{int(mid)}',))
         if m['ai_job_id']:
             live = db.execute("SELECT id FROM ai_jobs WHERE id = %s AND kind = %s AND test_mode = %s "
@@ -1390,12 +1390,12 @@ def _routes_ai(app):
         if ai.count_active() >= ai.slot_limit():
             n = ai.slot_limit()
             raise _refuse(429, f"All {n} AI processing slot{'s are' if n != 1 else ' is'} busy. "
-                               'Try again in a minute.')
+                               'Try again after one minute.')
         if not ai.any_capable(db, 'infer'):
             try:
                 msg = ai._unreachable_text()
             except Exception:
-                msg = 'No server can run the AI model right now.'
+                msg = 'At this time, no server can operate the AI model.'
             raise _refuse(503, msg)
         jid = ai.enqueue(db, ai.PM_ACTION, requested_by=uid, payload={'pid': pid, 'mid': mid})
         db.execute('UPDATE pm_meetings SET ai_job_id = %s WHERE id = %s AND project_id = %s', (jid, mid, pid))

@@ -1069,7 +1069,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.98.0'
+APP_VERSION = '3.98.1'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -1352,35 +1352,35 @@ APP_MODULES = [
     {
         'key': 'security_signin',
         'name': 'Security Sign-In Sheets',
-        'description': 'Per-show personnel list that prints as the security desk sign-in sheet.',
+        'description': 'A list of personnel for each show. It prints as the sign-in sheet for the security desk.',
         'default': '1',
         'settings_endpoint': None,      # lives on each show page
     },
     {
         'key': 'piano_tuning',
         'name': 'Piano Tuning',
-        'description': 'PMs request tunings on the Advance tab; the piano manager schedules them and records the cost.',
+        'description': 'PMs send tuning requests on the Advance tab. The piano manager schedules the tunings and records the cost.',
         'default': '1',
         'settings_endpoint': 'piano_tuning_page',
     },
     {
         'key': 'messages',
         'name': 'Messages',
-        'description': 'Private conversations and reminders from the inbox button. Off = notifications only; conversations are kept.',
+        'description': 'Private conversations and reminders from the inbox button. If off, only notifications show. The system keeps the conversations.',
         'default': '1',
         'settings_endpoint': None,
     },
     {
         'key': 'spot',
         'name': 'Spot Sound Levels',
-        'description': "Pulls each performance's dB levels and PDF from Spot into the Post Show tab.",
+        'description': "Gets the dB levels and the PDF of each performance from Spot and puts them on the Post Show tab.",
         'default': '0',
         'settings_endpoint': 'spot_settings_page',
     },
     {
         'key': 'guest_comments',
         'name': 'Guest Survey Comments',
-        'description': 'Files technical comments from the weekly guest survey under their shows, in Reports and the weekly summary.',
+        'description': 'Puts technical comments from the weekly guest survey on their shows, in Reports and in the weekly summary.',
         'default': '0',
         'settings_endpoint': 'guest_comments_settings_page',
     },
@@ -1392,7 +1392,7 @@ APP_MODULES = [
         # readers still supports hiding an entry; nothing uses it now.)
         'key': 'projects',
         'name': 'Projects',
-        'description': 'Private project workspaces: tasks, timeline, budget, files, notes. Only people given access can use it.',
+        'description': 'Private project workspaces: tasks, timeline, budget, files, notes. Only users with access can use the module.',
         'default': '0',
         'settings_endpoint': 'pm_settings',
     },
@@ -1402,7 +1402,7 @@ APP_MODULES = [
         # Off = its routes 404 and every surface hides; knobs are kept.
         'key': 'readiness',
         'name': 'Show Readiness (beta)',
-        'description': 'A how-ready score per upcoming show (admins only).',
+        'description': 'A readiness score for each upcoming show (admins only).',
         'default': '1',
         'settings_endpoint': None,      # its page IS the feature (Settings menu)
     },
@@ -1411,7 +1411,7 @@ APP_MODULES = [
         # with no dates / venue yet, locked when the show goes live.
         'key': 'estimates',
         'name': 'Show Estimates & Budgets',
-        'description': 'Rough cost estimates and a production budget per show; going live locks the quote. Admins only for now.',
+        'description': 'Rough cost estimates and a production budget for each show. When the show goes live, the system locks the quote. Admins only at this time.',
         'default': '1',
         'settings_endpoint': 'estimate_templates_page',
     },
@@ -1423,7 +1423,7 @@ APP_INTEGRATIONS = [
     {
         'key': 'prism',
         'name': 'Prism Sync',
-        'description': 'Stages the Prism FM building schedule for import.',
+        'description': 'Prepares the Prism FM building schedule for import.',
         'settings_endpoint': 'prism_page',
     },
 ]
@@ -1528,7 +1528,7 @@ _ASSET_HAS_PHOTO_SQL = '(at.photo IS NOT NULL OR at.photo_s3_key IS NOT NULL) AS
 def _database_unavailable(e):
     """PostgreSQL down → 503 (not a generic 500), JSON for API callers."""
     app.logger.error(f'DB unavailable for {request.method} {request.path}: {e}')
-    msg = 'The database is temporarily unavailable. Please try again in a moment.'
+    msg = 'The database is temporarily not available. Try again in a short time.'
     if (request.is_json or request.path.startswith('/api/')
             or request.headers.get('X-Requested-With') == 'XMLHttpRequest'):
         return jsonify({'error': msg}), 503
@@ -2547,7 +2547,7 @@ def _client_error_text(e):
     a pointer to the server log instead; LAN users keep the detail for
     troubleshooting. The full exception is always logged by the caller."""
     if _connection_path() == 'gateway':
-        return 'details are in the server log'
+        return 'the server log has the details'
     return str(e)
 
 
@@ -2620,7 +2620,7 @@ def _refresh_session_roles():
                 session.clear()
                 if status_poll:
                     return None
-                flash('This account has been locked. Contact an administrator.', 'error')
+                flash('This account is locked. Contact an administrator.', 'error')
                 return redirect(url_for('login'))
             # Same for an account put back to "awaiting approval" (the
             # shared directory's pending_approval = refused sign-in).
@@ -2628,7 +2628,7 @@ def _refresh_session_roles():
                 session.clear()
                 if status_poll:
                     return None
-                flash('This account is awaiting approval. Contact an administrator.', 'error')
+                flash('This account waits for approval. Contact an administrator.', 'error')
                 return redirect(url_for('login'))
             if status_poll:
                 return None
@@ -3759,7 +3759,7 @@ def _send_email_smtp(subject, recipients, body_text=None, body_html=None,
         for addr, (code, why) in (e.recipients or {}).items():
             _log_email_error(addr, subject, f'{code} {why!r}',
                              smtp_code=str(code), **(error_context or {}))
-        return False, f'SMTP error: all recipients refused.'
+        return False, f'SMTP error: the server did not accept any recipient.'
     except smtplib.SMTPResponseException as e:
         app.logger.error(f'SMTP send failed: {e.smtp_code} {e.smtp_error}')
         _log_email_error(recipients, subject, str(e.smtp_error),
@@ -3817,7 +3817,7 @@ def _send_email_direct(subject, recipients, body_text=None, body_html=None,
             by_domain[addr.split('@')[1].lower()].append(addr)
 
     if not by_domain:
-        return False, 'No valid recipient addresses.'
+        return False, 'There is no correct recipient address.'
 
     def _deliver_to_domain(domain, addrs):
         """Run a full MX → SMTP delivery for one domain. Returns
@@ -4071,7 +4071,7 @@ def _send_email(subject, recipients, body_text=None, body_html=None,
             syslog_logger.info(f'TEST_MODE_EMAIL_SUPPRESSED recipients={len(dropped)} '
                                f'purpose={purpose or "-"}')
         if not kept:
-            return False, (f'Test mode: email not sent — this test server only emails '
+            return False, (f'Test mode: email not sent. This test server sends email only to '
                            f'admins ({len(dropped)} recipient(s) suppressed).')
         recipients = kept
         subject = f'{TEST_INSTANCE_TAG} {subject}'
@@ -4281,13 +4281,13 @@ def _send_pdf_email(show_id, pdf_type, triggered_by, exported_by_id=None, days_b
     try:
         if _is_tentative(db, show_id):
             # A tentative draft (3.79.0) is never mailed to the report list.
-            return False, 'Tentative show — confirm it before e-mailing its PDFs.', 0
+            return False, 'This is a tentative show. Confirm the show before you e-mail its PDFs.', 0
         recipients = _pdf_email_recipients(db, show_id, pdf_type)
     finally:
         db.close()
 
     if not recipients:
-        return False, 'No report recipients configured.', 0
+        return False, 'There are no report recipients in the settings.', 0
 
     # Build PDF bytes — run inside app context, no request context needed
     try:
@@ -4320,7 +4320,7 @@ def _send_pdf_email(show_id, pdf_type, triggered_by, exported_by_id=None, days_b
             syslog_logger.error(f"S3_PUSH_FAILED context=email_pdf show_id={show_id} type={pdf_type} error={e}")
 
     if not pdf_bytes:
-        return False, 'PDF generation produced no output.', 0
+        return False, 'The PDF is empty. The system did not make a PDF.', 0
 
     # Build email subject
     show_name  = show_dict.get('name', 'Show')
@@ -7407,16 +7407,16 @@ def _can_undo_audit_row(row):
     if not row:
         return False, 'Audit row not found'
     if row['entity_type'] not in UNDO_TABLE_MAP:
-        return False, f"Entity type '{row['entity_type']}' is not undoable"
+        return False, f"You cannot undo a change to the entity type '{row['entity_type']}'"
     kind = _classify_undo_action(row['action'], row['entity_type'])
     if kind is None:
-        return False, f"Action '{row['action']}' has no known reverse"
+        return False, f"The action '{row['action']}' has no known undo"
     if kind == 'create' and not row['entity_id']:
-        return False, 'No entity_id recorded — cannot target the created row'
+        return False, 'The audit row has no entity_id. Undo cannot find the new row'
     if kind == 'update' and not row['before_json']:
-        return False, 'No before-state recorded — cannot restore prior values'
+        return False, 'The audit row has no before-state. Undo cannot restore the previous values'
     if kind == 'delete' and not row['before_json']:
-        return False, 'No before-state recorded — cannot re-create deleted row'
+        return False, 'The audit row has no before-state. Undo cannot make the deleted row again'
     if row.get('undone_at'):
         return False, 'Already undone'
     return True, kind
@@ -7508,7 +7508,7 @@ def _login_route():
                 db.close()
                 syslog_logger.info(
                     f"LOGIN_BLOCKED_LOCKED user={username} ip={request.remote_addr}")
-                flash('This account has been locked. Contact an administrator.', 'error')
+                flash('This account is locked. Contact an administrator.', 'error')
                 return _render_login()
             # Accounts awaiting approval (pending_approval, set by the shared
             # user directory) are refused the same way, also only after a
@@ -7521,7 +7521,7 @@ def _login_route():
                 db.close()
                 syslog_logger.info(
                     f"LOGIN_BLOCKED_PENDING user={username} ip={request.remote_addr}")
-                flash('This account is awaiting approval. Contact an administrator.', 'error')
+                flash('This account waits for approval. Contact an administrator.', 'error')
                 return _render_login()
             # Update last_login + how they connected (internal vs VPS gateway)
             _cpath = _connection_path()
@@ -7579,7 +7579,7 @@ def _login_route():
                 f"LOGIN_FAIL ip={request.remote_addr} via={_connection_path()} "
                 f"user={re.sub(r'[^A-Za-z0-9._@+-]', '?', username)[:64]}")
         db.close()
-        flash('Invalid username or password.', 'error')
+        flash('The username or password is not correct.', 'error')
 
     return _render_login()
 
@@ -7733,7 +7733,7 @@ def _auth_handoff_start_route():
     key = (request.form.get('server') or '').strip()
     target = next((p for p in _handoff_peers() if p['key'] == key), None)
     if not target:
-        flash('That server is not available right now.', 'error')
+        flash('That server is not available at this time.', 'error')
         return redirect(_safe_local_path(request.form.get('next') or '') or url_for('index'))
     nxt = request.form.get('next') or ''
     nxt = (_safe_local_path(nxt) if len(nxt) <= 1000 else None) or '/'
@@ -7763,7 +7763,7 @@ def _auth_handoff_start_route():
 def _handoff_fail(reason):
     syslog_logger.warning(
         f"SESSION_HANDOFF_FAIL reason={reason} ip={request.remote_addr}")
-    flash('That sign-in link has expired or was already used. Please sign in.', 'error')
+    flash('That sign-in link expired, or a person used it before. Sign in.', 'error')
     resp = redirect(url_for('login'))
     resp.headers['Cache-Control'] = 'no-store'
     resp.headers['Referrer-Policy'] = 'no-referrer'
@@ -8433,7 +8433,7 @@ def admin_view_as():
     data = _json_obj()
     view_as = data.get('role', '')
     if not isinstance(view_as, str) or view_as not in _VIEW_AS_PROFILES:
-        return jsonify({'error': 'Invalid role'}), 400
+        return jsonify({'error': 'The role is not correct'}), 400
     # Save real values if not already saved
     if '_real_role' not in session:
         session['_real_role'] = session.get('user_role')
@@ -8505,7 +8505,7 @@ def force_change_password():
         db.close()
         session.pop('must_change_password', None)
         syslog_logger.info(f"FORCED_PASSWORD_CHANGE user_id={session['user_id']}")
-        flash('Password changed successfully.', 'success')
+        flash('Password changed.', 'success')
         return redirect(url_for('index'))
     return render_template('force_change_password.html', user=None)
 
@@ -9240,7 +9240,7 @@ def api_timeline():
     if raw:
         day = _tl_parse_date(raw)
         if not day:
-            return jsonify({'success': False, 'error': 'Invalid date.'}), 400
+            return jsonify({'success': False, 'error': 'The date is not correct.'}), 400
     else:
         day = date.today()
     accessible = get_accessible_shows(session['user_id'])
@@ -9316,12 +9316,12 @@ def save_home_layout_prefs():
     sets, params = [], []
     if layout is not None:
         if layout not in ('columns', 'stacked'):
-            return jsonify({'error': 'Invalid layout'}), 400
+            return jsonify({'error': 'The layout is not correct'}), 400
         sets.append('home_layout=%s')
         params.append(layout)
     if density is not None:
         if density not in ('normal', 'slim'):
-            return jsonify({'error': 'Invalid density'}), 400
+            return jsonify({'error': 'The density is not correct'}), 400
         sets.append('home_density=%s')
         params.append(density)
     if not sets:
@@ -9363,7 +9363,7 @@ def new_show():
     if request.method == 'POST':
         name = request.form.get('name', '').strip()
         if not name:
-            flash('Show name is required.', 'error')
+            flash('The show name is necessary.', 'error')
             return render_template('new_show.html', user=get_current_user())
 
         show_date = request.form.get('show_date') or None
@@ -9839,7 +9839,7 @@ def _labor_times(data, require_all=False):
             continue
         v = _labor_time(data.get(col))
         if v is None:
-            return None, f'"{label}" is not a time — use HH:MM (24-hour).'
+            return None, f'"{label}" is not a time. Use HH:MM (24-hour).'
         out[col] = v
     return out, None
 
@@ -10419,7 +10419,7 @@ def _schedule_legacy_rows_save(db, show_id, data):
             f"SCHEDULE_SAVE_CONFLICT show_id={show_id} by={session.get('username')} "
             f"base={base_rev} current={rev_now}")
         return jsonify({'success': False, 'conflict': True,
-                        'error': 'The production schedule was changed by someone else '
+                        'error': 'A different user changed the production schedule '
                                  'after this page loaded.',
                         'saved_by': (last['display_name'] or last['username'] or '') if last else '',
                         'saved_at': _ts_out(last['at']) if last else None,
@@ -10514,7 +10514,7 @@ def save_schedule(show_id):
             f"SCHEDULE_CLEAR_REFUSED show_id={show_id} by={session.get('username')} "
             f"rows={rows_before}")
         return jsonify({'success': False, 'refused_clear': True,
-                        'error': 'Refused to remove every row of the production schedule.'}), 409
+                        'error': 'The system did not remove all rows of the production schedule.'}), 409
 
     db.execute("""
         UPDATE shows SET updated_at=CURRENT_TIMESTAMP, last_saved_by=%s, last_saved_at=CURRENT_TIMESTAMP
@@ -10629,8 +10629,8 @@ def _follow_refusal(db, show_id):
                    (show_id,)).fetchone()
     if r and r['p']:
         return jsonify({'success': False, 'follows': True,
-                        'error': 'This production schedule follows another show — edit it there, '
-                                 'or Detach it first.'}), 409
+                        'error': 'This production schedule follows a different show. Edit it on that show, '
+                                 'or click Detach first.'}), 409
     return None
 
 
@@ -10646,7 +10646,7 @@ def _set_schedule_follow(db, follower_id, primary_id, offset=None):
     ValueError(message) on a refused link. Caller commits; the follower's
     previous schedule stays in its version history (a snapshot is taken)."""
     if follower_id == primary_id:
-        raise ValueError("A show can't follow its own schedule.")
+        raise ValueError("A show cannot follow its own schedule.")
     # Primary first, then the follower — the order every schedule save takes
     # (save the primary → `_sync_schedule_followers` locks each follower).
     db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (primary_id,))
@@ -10660,22 +10660,22 @@ def _set_schedule_follow(db, follower_id, primary_id, offset=None):
     # A draft's schedule must never be copied onto a show people can see
     # (or into another project's draft): the follower would publish it.
     if p['tent'] and (not f['tent'] or f['tproj'] != p['tproj']):
-        raise ValueError("A tentative show's schedule can only be followed by a tentative "
-                         "show of the same project.")
+        raise ValueError("Only a tentative show of the same project can follow the schedule "
+                         "of a tentative show.")
     if p['schedule_follows_show_id']:
-        raise ValueError('That schedule itself follows another show.')
+        raise ValueError('That schedule follows a different show.')
     if db.execute('SELECT 1 FROM shows WHERE schedule_follows_show_id = %s LIMIT 1',
                   (follower_id,)).fetchone():
-        raise ValueError('Other shows follow this one — it can\'t follow another.')
+        raise ValueError('Other shows follow this show. Thus, this show cannot follow a different show.')
     if offset is None:
         a, b = _show_first_date(db, primary_id), _show_first_date(db, follower_id)
         offset = (b - a).days if a and b else 0
     try:
         offset = int(offset)
     except (TypeError, ValueError):
-        raise ValueError('The gap must be a whole number of days.')
+        raise ValueError('The gap must be a number of full days.')
     if abs(offset) > 3660:
-        raise ValueError('The gap must be within ten years.')
+        raise ValueError('The gap must be ten years or less.')
     prev = db.execute('SELECT schedule_follows_show_id, schedule_follow_offset FROM shows WHERE id = %s',
                       (follower_id,)).fetchone()
     db.execute('UPDATE shows SET schedule_follows_show_id = %s, schedule_follow_offset = %s WHERE id = %s',
@@ -10740,7 +10740,7 @@ def schedule_follow_detach(show_id):
     try:
         db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (show_id,))
         if not _clear_schedule_follow(db, show_id):    # audits the detach
-            return jsonify({'success': False, 'error': 'This schedule is already its own.'}), 409
+            return jsonify({'success': False, 'error': 'This schedule does not follow a different show.'}), 409
         db.commit()
     finally:
         db.close()
@@ -10759,7 +10759,7 @@ def save_postnotes(show_id):
     get_show_or_404(show_id)
     data = _json_obj()
     if any(isinstance(v, (dict, list)) for v in data.values()):
-        return jsonify({'success': False, 'error': 'Invalid value.'}), 400
+        return jsonify({'success': False, 'error': 'The value is not correct.'}), 400
     db = get_db()
     audit_before = _form_audit_state(db, show_id, 'postnotes')
     for key, val in data.items():
@@ -13694,15 +13694,15 @@ def export_schedule(show_id):
     if not row:
         return _pdf_notice_page(
             'Production schedule not issued yet',
-            f"No version of the production schedule for {show.get('name') or 'this show'} "
-            "has been issued yet. It is issued automatically ahead of the show, or a "
-            "production manager can issue it from the show's Export tab.", 404)
+            f"There is no issued version of the production schedule for {show.get('name') or 'this show'} "
+            "at this time. The system issues it automatically before the show. A "
+            "production manager can also issue it from the Export tab of the show.", 404)
     try:
         data = file_store.read_bytes('exports', row)
     except file_store.FileMissing:
         return _pdf_notice_page(
             'Production schedule file missing',
-            f"The stored file for schedule v{row['version']} is missing. Ask a production "
+            f"The stored file for schedule v{row['version']} is missing. Tell a production "
             "manager to issue the schedule again.", 404)
     except file_store.FileUnavailable as e:
         app.logger.error(f"Download failed for schedule export_log {row['id']}: {e}")
@@ -13727,7 +13727,7 @@ def export_schedule_draft(show_id):
     if not pdf_bytes:
         app.logger.error(f"PDF_GENERATION_FAILED show_id={show_id} type=schedule_draft")
         return _pdf_notice_page('Draft could not be built',
-                                'The draft PDF could not be generated. Try again in a moment.', 500)
+                                'The system could not make the draft PDF. Try again in a short time.', 500)
     resp = make_response(pdf_bytes)
     resp.headers['Content-Type'] = 'application/pdf'
     # inline: opens in the browser's PDF viewer for a quick look.
@@ -13745,12 +13745,12 @@ def issue_schedule(show_id):
     if not can_access_show(session['user_id'], show_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     if session.get('is_readonly'):
-        return jsonify({'success': False, 'error': 'Read-only accounts can\'t issue the schedule.'}), 403
+        return jsonify({'success': False, 'error': 'Read-only accounts cannot issue the schedule.'}), 403
     get_show_or_404(show_id)
     _html, version, _show, pdf_bytes, log_id, is_new = _build_schedule_pdf(show_id)
     if not pdf_bytes or not log_id:
         app.logger.error(f"PDF_GENERATION_FAILED show_id={show_id} type=schedule_issue")
-        return jsonify({'success': False, 'error': 'The schedule PDF could not be generated.'}), 500
+        return jsonify({'success': False, 'error': 'The system could not make the schedule PDF.'}), 500
     if is_new:
         _push_export_to_s3_async(show_id, 'schedule', version, pdf_bytes, log_id, 'schedule_issue')
     _audit_schedule_issue('SCHEDULE_ISSUE', show_id, version, is_new, log_id)
@@ -13878,7 +13878,7 @@ def email_pdf(show_id, pdf_type):
     Settings → Email → Email Send Errors.
     """
     if pdf_type not in ('advance', 'schedule', 'postnotes'):
-        return jsonify({'success': False, 'error': 'Invalid PDF type.'}), 400
+        return jsonify({'success': False, 'error': 'The PDF type is not correct.'}), 400
     if not can_access_show(session['user_id'], show_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     if session.get('is_readonly'):
@@ -13888,8 +13888,8 @@ def email_pdf(show_id, pdf_type):
     _db = get_db()
     try:
         if _is_tentative(_db, show_id):
-            return jsonify({'success': False, 'error': 'This is a tentative show — confirm it '
-                            'before e-mailing its PDFs to the distribution list.'}), 409
+            return jsonify({'success': False, 'error': 'This is a tentative show. Confirm the show '
+                            'before you e-mail its PDFs to the distribution list.'}), 409
     finally:
         _db.close()
     triggered_by = session.get('username') or session.get('user_display') or 'user'
@@ -13903,8 +13903,8 @@ def email_pdf(show_id, pdf_type):
     return jsonify({
         'success': True,
         'queued':  True,
-        'message': ('Email queued. Delivery happens in the background — any '
-                    'failures will appear in Settings → Email → Email Send Errors.'),
+        'message': ('The email is in the queue. The system sends it in the background. If a send '
+                    'is not successful, it shows in Settings → Email → Email Send Errors.'),
         'recipients': None,
     }), 202
 
@@ -14315,7 +14315,7 @@ def _save_days_setting(key, max_days, default=None):
     try:
         days = int(data.get('days'))
     except (TypeError, ValueError):
-        return None, (jsonify({'success': False, 'error': 'Enter a whole number of days.'}), 400)
+        return None, (jsonify({'success': False, 'error': 'Type a number of full days.'}), 400)
     if not 0 <= days <= max_days:
         return None, (jsonify({'success': False,
                                'error': f'Days must be between 0 and {max_days}.'}), 400)
@@ -14369,7 +14369,7 @@ def save_stale_tentative_settings():
     try:
         days = int(data.get('days'))
     except (TypeError, ValueError):
-        return jsonify({'success': False, 'error': 'Enter a whole number of days.'}), 400
+        return jsonify({'success': False, 'error': 'Type a number of full days.'}), 400
     if not 0 <= days <= STALE_TENTATIVE_DAYS_MAX:
         return jsonify({'success': False,
                         'error': f'Days must be between 0 and {STALE_TENTATIVE_DAYS_MAX}.'}), 400
@@ -14417,7 +14417,7 @@ def archive_tentative_shows():
             days = _stale_tentative_days()
             if days <= 0:
                 return jsonify({'success': False,
-                                'error': 'The idle-draft reminder is off (0 days).'}), 400
+                                'error': 'The reminder for idle drafts is off (0 days).'}), 400
             ids = [r['id'] for r in _stale_tentative_rows(db, days, ids=ids)]
         archived = []
         if ids:
@@ -14482,9 +14482,9 @@ def archive_show(show_id):
     db.commit(); db.close()
     syslog_logger.info(f"SHOW_ARCHIVE show_id={show_id} cancelled={int(cancelled)} "
                        f"by={session.get('username')}")
-    flash('Show archived and marked CANCELLED (it was archived before its show date): '
-          'it is left out of reports and the timeline. Unmark it on the show page if '
-          'it did happen.' if cancelled else 'Show archived.', 'success')
+    flash('Show archived and marked CANCELLED, because you archived it before its show date. '
+          'Reports and the timeline do not include it. If the show did occur, remove the mark '
+          'on the show page.' if cancelled else 'Show archived.', 'success')
     return _redirect_after_show_action()
 
 
@@ -14559,8 +14559,8 @@ def toggle_show_cancelled(show_id):
         if not exists:
             return jsonify({'success': False, 'error': 'Show not found.'}), 404
         return jsonify({'success': False,
-                        'error': 'Only an archived show can be marked cancelled. '
-                                 'Archive it first.'}), 409
+                        'error': 'You can mark only an archived show as canceled. '
+                                 'Archive the show first.'}), 409
     log_audit_save(db, 'SHOW_CANCELLED_FLAG', 'show', show_id, show_id=show_id,
                    before=before, after={'is_cancelled': val}, detail=f'is_cancelled={val}')
     db.commit(); db.close()
@@ -14743,15 +14743,15 @@ def _clone_shortages(db, windows, when='on the new dates'):
                 short_lines[r['new_sa_id']] = r
                 if r['asset_type_id'] not in short:
                     short.add(r['asset_type_id'])
-                    shortages.append(f'"{r["type_name"]}" is over-booked by '
-                                     f'{-a["available"]} {when}.')
+                    shortages.append(f'"{r["type_name"]}" has more bookings than units: '
+                                     f'{-a["available"]} too many {when}.')
             if r['is_system'] or r['is_package']:
                 for sh in _system_component_shortages(
                         db, r['asset_type_id'], r['quantity'] or 1, ws, we,
                         back_out_system_qty=r['quantity'] or 1):
                     short_lines[r['new_sa_id']] = r
                     shortages.append(f'"{r["type_name"]}": component '
-                                     f'"{sh["component_name"]}" is short {when}.')
+                                     f'"{sh["component_name"]}" does not have sufficient units {when}.')
     return shortages, short_lines
 
 
@@ -14778,9 +14778,9 @@ def clone_show(show_id):
     bad = lambda msg: (jsonify({'success': False, 'error': msg}), 400)
     name = ' '.join(str(data.get('name') or '').split())
     if not name:
-        return bad('The new show needs a name.')
+        return bad('Type a name for the new show.')
     if len(name) > 200:
-        return bad('The name is too long (200 characters at most).')
+        return bad('The name is too long (maximum 200 characters).')
     copy = data.get('copy') if isinstance(data.get('copy'), dict) else {}
     want = {}
     for k in ('schedule', 'labor', 'assets'):
@@ -14800,7 +14800,7 @@ def clone_show(show_id):
     if not isinstance(raw_perfs, list):
         return bad('performances must be a list.')
     if len(raw_perfs) > _CLONE_MAX_PERFS:
-        return bad(f'At most {_CLONE_MAX_PERFS} performances.')
+        return bad(f'The maximum is {_CLONE_MAX_PERFS} performances.')
     try:
         start = _clone_date(data.get('start_date'), 'The new start date')
         load_in = _clone_date(data.get('load_in_date'), 'First Call (load-in)')
@@ -14808,11 +14808,11 @@ def clone_show(show_id):
         perfs = []
         for i, p in enumerate(raw_perfs, 1):
             if not isinstance(p, dict):
-                return bad(f'Performance {i} is not valid.')
+                return bad(f'Performance {i} is not correct.')
             pd = _clone_date(p.get('date'), f'Performance {i} date')
             pt = p.get('time')
             if pt is not None and not isinstance(pt, str):
-                return bad(f'Performance {i} time is not valid.')
+                return bad(f'The time of performance {i} is not correct.')
             pt = _normalize_perf_time(pt)[:40]
             try:
                 src = int(p['src_id']) if p.get('src_id') not in (None, '') else None
@@ -14835,7 +14835,7 @@ def clone_show(show_id):
         anchor = _as_date(info['anchor'])
         if anchor and not start:
             db.close()
-            return bad('Pick the new start date.')
+            return bad('Select the new start date.')
         offset = timedelta(days=(start - anchor).days) if (anchor and start) else timedelta(0)
         src_perfs = {p['id']: _as_date(p['date']) for p in info['performances']
                      if p['id'] is not None}
@@ -14994,10 +14994,10 @@ def clone_show(show_id):
             hand_kept = 0
             for r in lines:
                 if r['is_retired']:
-                    warnings.append(f'Skipped "{r["type_name"]}": the item is retired.')
+                    warnings.append(f'Not copied: "{r["type_name"]}". The item is retired.')
                     continue
                 if r['is_external']:
-                    warnings.append(f'Skipped "{r["type_name"]}": it is an external rental, '
+                    warnings.append(f'Not copied: "{r["type_name"]}". It is an external rental, '
                                     'not inventory.')
                     continue
                 rs = _as_date(r['rental_start'])
@@ -15045,7 +15045,7 @@ def clone_show(show_id):
                 db.close()
                 return jsonify({'success': False, 'needs_override': True,
                                 'shortages': shortages,
-                                'error': 'Some gear is not available on the new dates.'}), 409
+                                'error': 'Some assets are not available on the new dates.'}), 409
             for sa_id, r in short_lines.items():
                 log_audit(db, 'ASSET_ADDED_TO_SHOW', 'show_asset', sa_id, show_id=new_id,
                           detail=f"type_id={r['asset_type_id']} qty={r['quantity'] or 1} "
@@ -15108,8 +15108,8 @@ def clone_show(show_id):
                     f"short={len(post_short)} by={session.get('username')}")
                 return jsonify({'success': False, 'needs_override': True,
                                 'shortages': post_short,
-                                'error': 'Some gear was just booked by someone else and is '
-                                         'not available on the new dates.'}), 409
+                                'error': 'A different user booked some assets at the same time. '
+                                         'These assets are not available on the new dates.'}), 409
         except Exception as e:
             try: db.rollback()
             except Exception: pass
@@ -15135,7 +15135,7 @@ def bulk_archive_shows():
     raw_ids = data.get('show_ids') or []
     ids = [int(x) for x in raw_ids if str(x).strip().lstrip('-').isdigit()]
     if not ids:
-        return jsonify({'success': False, 'error': 'No show_ids provided.'}), 400
+        return jsonify({'success': False, 'error': 'The request has no show_ids.'}), 400
     db = get_db()
     placeholders = ','.join('%s' for _ in ids)
     rows = db.execute(
@@ -15173,11 +15173,11 @@ def bulk_delete_shows():
     raw_ids = data.get('show_ids') or []
     ids = [int(x) for x in raw_ids if str(x).strip().lstrip('-').isdigit()]
     if not ids:
-        return jsonify({'success': False, 'error': 'No show_ids provided.'}), 400
+        return jsonify({'success': False, 'error': 'The request has no show_ids.'}), 400
     confirm = (data.get('confirm') or '').strip().upper()
     if confirm != 'DELETE':
         return jsonify({'success': False,
-                        'error': 'Bulk delete requires confirm="DELETE".'}), 400
+                        'error': 'To delete more than one show, send confirm="DELETE".'}), 400
     db = get_db()
     placeholders = ','.join('%s' for _ in ids)
     rows = db.execute(
@@ -15343,7 +15343,7 @@ def _show_gear_shortages(db, show_id):
                 (r['asset_item_id'], show_id, ws, we)).fetchone()
             if c:
                 clashes.append(f'Unit {c["barcode"] or "#" + str(r["asset_item_id"])} '
-                               f'("{r["type_name"]}") is already booked for "{c["name"]}".')
+                               f'("{r["type_name"]}") has a booking for "{c["name"]}" at this time.')
     shortages, _ = _clone_shortages(db, windows, when='on its dates')
     return shortages, clashes
 
@@ -15374,24 +15374,24 @@ def _confirm_tentative_show(db, show_id, override):
     if not show:
         return False, {'success': False, 'error': 'Show not found.'}, 404
     if not show['t']:
-        return False, {'success': False, 'error': 'This show is already confirmed.'}, 409
+        return False, {'success': False, 'error': 'This show is confirmed. You cannot confirm it again.'}, 409
     if show['st'] != 'active':
         # An archived draft (e.g. the idle-draft archive) would go live
         # archived / cancelled, off the board.
         return False, {'success': False,
-                       'error': 'This draft is archived — restore it first.'}, 409
+                       'error': 'This draft is archived. Restore it first.'}, 409
     db.execute('UPDATE shows SET is_tentative = 0, tentative_owner_id = NULL, '
                'tentative_project_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = %s', (show_id,))
     shortages, clashes = _show_gear_shortages(db, show_id)
     if clashes:
         return False, {'success': False, 'error': ' '.join(clashes) +
-                       ' Pick another unit on the Assets tab first.'}, 409
+                       ' Select a different unit on the Assets tab first.'}, 409
     can_override = _is_asset_authority()
     if shortages and not (override and can_override):
         return False, {'success': False, 'needs_override': can_override, 'shortages': shortages,
-                       'error': 'Not enough gear on this show\'s dates: ' + ' '.join(shortages)
-                       + ('' if can_override else ' Ask an asset manager to confirm it, or '
-                          'change the gear first.')}, 409
+                       'error': 'There are not sufficient assets on the dates of this show: ' + ' '.join(shortages)
+                       + ('' if can_override else ' Tell an asset manager to confirm the show, or '
+                          'change the assets first.')}, 409
     sd = _as_date(show['show_date'])
     if db.execute('SELECT 1 FROM show_assets WHERE show_id = %s LIMIT 1', (show_id,)).fetchone():
         _reset_asset_approval(db, show_id, 'show_confirmed')
@@ -15450,7 +15450,7 @@ def _confirm_postcheck(show_id, payload):
     msg = ' '.join(clashes or shortages)
     return {'success': False, 'needs_override': bool(shortages and not clashes),
             'shortages': shortages,
-            'error': 'Someone booked the same gear at the same moment — the show is still '
+            'error': 'A different user booked the same assets at the same time. The show stays '
                      'tentative. ' + msg}, 409
 
 
@@ -15491,14 +15491,14 @@ def tentative_show_owner(show_id):
     try:
         uid = int(_json_obj().get('user_id'))
     except (TypeError, ValueError):
-        return jsonify({'success': False, 'error': 'Pick a person.'}), 400
+        return jsonify({'success': False, 'error': 'Select a person.'}), 400
     db = get_db()
     try:
         u = db.execute("SELECT id, COALESCE(NULLIF(display_name, ''), username) AS name FROM users "
                        "WHERE id = %s AND COALESCE(is_locked, 0) = 0 AND COALESCE(pending_approval, 0) = 0 "
                        "AND COALESCE(is_document_viewer, 0) = 0", (uid,)).fetchone()
         if not u:
-            return jsonify({'success': False, 'error': "That person can't own a show."}), 400
+            return jsonify({'success': False, 'error': "That person cannot own a show."}), 400
         before = _show_audit_cols(db, show_id, ('tentative_owner_id',))
         row = db.execute('UPDATE shows SET tentative_owner_id = %s, updated_at = CURRENT_TIMESTAMP '
                          'WHERE id = %s AND COALESCE(is_tentative, 0) = 1 RETURNING id',
@@ -15538,9 +15538,9 @@ def merge_shows_preview(keeper_id):
     try:
         source_id = int(request.args.get('source', ''))
     except (TypeError, ValueError):
-        return jsonify({'success': False, 'error': 'A duplicate show is required.'}), 400
+        return jsonify({'success': False, 'error': 'Select the duplicate show.'}), 400
     if source_id == keeper_id:
-        return jsonify({'success': False, 'error': 'Pick two different shows.'}), 400
+        return jsonify({'success': False, 'error': 'Select two different shows.'}), 400
     db = get_db()
     keeper = db.execute('SELECT * FROM shows WHERE id=%s', (keeper_id,)).fetchone()
     source = db.execute('SELECT * FROM shows WHERE id=%s', (source_id,)).fetchone()
@@ -15592,11 +15592,11 @@ def merge_shows(keeper_id):
     try:
         source_id = int(data.get('source_id'))
     except (TypeError, ValueError):
-        return jsonify({'success': False, 'error': 'A duplicate show is required.'}), 400
+        return jsonify({'success': False, 'error': 'Select the duplicate show.'}), 400
     if (data.get('confirm') or '').strip().upper() != 'MERGE':
         return jsonify({'success': False, 'error': 'Type MERGE to confirm.'}), 400
     if source_id == keeper_id:
-        return jsonify({'success': False, 'error': 'Pick two different shows.'}), 400
+        return jsonify({'success': False, 'error': 'Select two different shows.'}), 400
     db = get_db()
     keeper = db.execute('SELECT * FROM shows WHERE id=%s', (keeper_id,)).fetchone()
     source = db.execute('SELECT * FROM shows WHERE id=%s', (source_id,)).fetchone()
@@ -15731,9 +15731,9 @@ def move_attachment(show_id, aid):
     try:
         target_id = int(data.get('target_show_id'))
     except (TypeError, ValueError):
-        return jsonify({'success': False, 'error': 'A target show is required.'}), 400
+        return jsonify({'success': False, 'error': 'Select a target show.'}), 400
     if target_id == show_id:
-        return jsonify({'success': False, 'error': 'That file is already on this show.'}), 400
+        return jsonify({'success': False, 'error': 'That file is on this show at this time.'}), 400
     db = get_db()
     att = db.execute('SELECT id FROM show_attachments WHERE id=%s AND show_id=%s',
                      (aid, show_id)).fetchone()
@@ -15818,10 +15818,10 @@ def s3_settings_save():
     data = _json_obj()
     source = (data.get('source') or 'ini').strip().lower()
     if source not in ('ini', 'gui'):
-        return jsonify({'success': False, 'error': "source must be 'ini' or 'gui'."}), 400
+        return jsonify({'success': False, 'error': "The source must be 'ini' or 'gui'."}), 400
     endpoints = data.get('endpoints') or []
     if not isinstance(endpoints, list):
-        return jsonify({'success': False, 'error': 'endpoints must be a list.'}), 400
+        return jsonify({'success': False, 'error': 'The endpoints must be a list.'}), 400
     cleaned = []
     for e in endpoints[:4]:   # two gateways today; a little headroom, no more
         e = str(e).strip().rstrip('/')
@@ -15829,14 +15829,14 @@ def s3_settings_save():
             continue
         if not (e.startswith('http://') or e.startswith('https://')):
             return jsonify({'success': False,
-                            'error': f'Endpoint must be an http(s) URL: {e}'}), 400
+                            'error': f'An endpoint must be an http(s) URL: {e}'}), 400
         cleaned.append(e)
     access_key = (data.get('access_key') or '').strip()
     secret_key = (data.get('secret_key') or '').strip()
     bucket = (data.get('bucket') or '').strip() or '321theater'
     if source == 'gui' and not cleaned:
         return jsonify({'success': False,
-                        'error': 'GUI mode needs at least one endpoint URL.'}), 400
+                        'error': 'GUI mode must have a minimum of one endpoint URL.'}), 400
     db = get_db()
     before = _settings_values(db, ['s3_config_source', 's3_endpoints', 's3_access_key',
                                    's3_secret_key', 's3_bucket'])
@@ -16093,7 +16093,7 @@ def _audit_entity_labels(db, entries):
                 e['ent_label'] = snap + ' (deleted)'
                 e['ent_title'] = f'{snap}\nThis row no longer exists — name taken from the entry\'s snapshot.'
             elif key[0] in _AUDIT_ENTITY_SPECS:
-                e['ent_title'] = 'This row no longer exists.'
+                e['ent_title'] = 'This row was deleted.'
 
 
 def _audit_rowset(v):
@@ -16714,7 +16714,7 @@ def performance_reset():
         d_from = _perf_parse_date(data.get('from'))
         d_to = _perf_parse_date(data.get('to'))
         if not d_from or not d_to:
-            return jsonify({'success': False, 'error': 'Pick a from and to date.'}), 400
+            return jsonify({'success': False, 'error': 'Select a from and to date.'}), 400
         if d_to < d_from:
             d_from, d_to = d_to, d_from
     else:
@@ -16940,9 +16940,9 @@ def _undo_fk_check(db, table, values):
             nulled.append(fk['col'])
             continue
         if fk['col'] == 'show_id':
-            return f"Can't undo: the show it belongs to (#{v}) has been deleted.", nulled
-        return (f"Can't undo: the {_audit_field_label(fk['col']).lower()} it points to "
-                f"(#{v}) no longer exists.", nulled)
+            return f"Cannot undo: a user deleted the show of this row (#{v}).", nulled
+        return (f"Cannot undo: the {_audit_field_label(fk['col']).lower()} it points to "
+                f"(#{v}) was deleted.", nulled)
     return None, nulled
 
 
@@ -16998,11 +16998,11 @@ def _undo_plan(db, row):
     try:
         eid = int(row['entity_id'])
     except (TypeError, ValueError):
-        raise _UndoRefused(400, 'No usable entity id recorded — cannot target the row')
+        raise _UndoRefused(400, 'The audit row has no usable entity id. Undo cannot find the row')
     before = _audit_json_dict(row['before_json'])
     after = _audit_json_dict(row['after_json'])
     if kind in ('update', 'delete') and not before:
-        raise _UndoRefused(400, 'No before-state recorded — nothing to put back')
+        raise _UndoRefused(400, 'The audit row has no before-state. There is nothing to put back')
     name = f'{_undo_entity_label(etype)} #{eid}'
     plan = {'kind': kind, 'table': table, 'entity_type': etype, 'entity_id': eid,
             'name': name, 'desc': '', 'fields': [], 'row': None, 'set': {},
@@ -17060,8 +17060,8 @@ def _undo_plan(db, row):
                 in_use = list(in_use or []) + [('form_fields', _n)]
         if in_use:
             used = ', '.join(_undo_ref_text(t, n) for t, n in in_use)
-            refuse(409, f"Can't undo: {name} is still used by {used}. Deleting it would also "
-                        f"delete or unlink those records — remove them first.")
+            refuse(409, f"Cannot undo: {name} has these uses at this time: {used}. If you delete it, the system also "
+                        f"deletes or unlinks those records. Remove them first.")
 
     elif kind == 'update':
         if cur is None:
@@ -17077,7 +17077,7 @@ def _undo_plan(db, row):
         if not row['action'].endswith(('_RETIRE', '_RESTORE')):
             cols = [c for c in cols if c != 'retired_at']
         if not cols:
-            refuse(400, 'No matching columns to restore')
+            refuse(400, 'There are no applicable columns to restore')
             return plan
         plan['set'] = {c: before[c] for c in cols}
         refs = _audit_resolve_refs(db, [(c, v) for c in cols for v in (cur[c], before[c])])
@@ -17104,13 +17104,13 @@ def _undo_plan(db, row):
                 refuse(403, 'Read-only access.')
             twin = _arts_group_same_key(db, before['name'], eid)
             if twin:
-                refuse(409, f"Can't undo: \"{twin['name']}\" already exists — use Merge "
+                refuse(409, f"Cannot undo: \"{twin['name']}\" is in the list at this time. Use Merge "
                             f"into… in Settings → Arts Groups.")
             plan['ag_rename'] = (cur['name'], before['name'])
             plan['effects'].append(
-                f"Every use of \"{cur['name']}\" on shows (advance answers, schedule "
-                f"fields, rate cards, priced gear lines) is renamed back to "
-                f"\"{before['name']}\", like the rename did.")
+                f"Undo renames each use of \"{cur['name']}\" on shows (advance answers, schedule "
+                f"fields, rate cards, priced asset lines) back to "
+                f"\"{before['name']}\", the same as the rename did.")
         if table == 'asset_categories' and 'is_external_rental' in cols:
             # The edit route's inventory / external boundary holds for undo
             # too: a flip back is refused once the category's types were used
@@ -17123,14 +17123,14 @@ def _undo_plan(db, row):
                     'SELECT id FROM asset_types WHERE category_id = %s', (eid,)).fetchall()]
                 use = _type_inventory_use(db, tids)
                 if any(use.values()):
-                    refuse(409, "Can't undo: " + _inventory_use_text(use, 'This category')
-                           + ' — it can only switch between inventory and external rentals '
-                             'while its items have none of these.')
+                    refuse(409, "Cannot undo: " + _inventory_use_text(use, 'This category')
+                           + '. It can change between inventory and external rentals '
+                             'only when its items have none of these.')
         if table in ('labor_requests', 'overhead_labor_requests') and 'scheduled_crew_member_id' in cols:
             r_ = _archived_crew_refusal(db, before['scheduled_crew_member_id'],
                                         cur['scheduled_crew_member_id'])
             if r_:
-                refuse(409, "Can't undo: " + r_)
+                refuse(409, "Cannot undo: " + r_)
         if table == 'overhead_labor_requests' and 'group_id' in cols:
             r_ = _undo_oh_group_gone(db, before['group_id'])
             if r_:
@@ -17170,7 +17170,7 @@ def _undo_plan(db, row):
             if table in ('labor_requests', 'overhead_labor_requests'):
                 r_ = _archived_crew_refusal(db, values.get('scheduled_crew_member_id'))
                 if r_:
-                    refuse(409, "Can't undo: " + r_)
+                    refuse(409, "Cannot undo: " + r_)
             if table == 'post_show_labor' and values.get('source_request_id'):
                 # Re-sync / Settle Now pull a request whose line is gone as a
                 # NEW line: putting the old one back too would bill the shift
@@ -17180,9 +17180,9 @@ def _undo_plan(db, row):
                     'source_request_id = %s AND id <> %s ORDER BY id LIMIT 1 FOR UPDATE',
                     (values.get('show_id'), values['source_request_id'], eid)).fetchone()
                 if twin:
-                    refuse(409, f"Can't undo: labor request #{values['source_request_id']} "
-                                f"has been pulled into the settlement again (line "
-                                f"#{twin['id']}) — delete that line first, or keep it.")
+                    refuse(409, f"Cannot undo: labor request #{values['source_request_id']} "
+                                f"is in the settlement again (line "
+                                f"#{twin['id']}). Delete that line first, or keep it.")
             if table == 'labor_requests':
                 _undo_plan_relink(db, plan, before, values)
     return plan
@@ -17194,9 +17194,8 @@ def _undo_oh_group_gone(db, gid):
     if gid in (None, '') or db.execute(
             'SELECT 1 FROM overhead_labor_groups WHERE id = %s', (gid,)).fetchone():
         return None
-    return (f"Can't undo: the day group the line was in (#{gid}) was removed — a "
-            f"project's crew group goes when its last line does. Add the line again "
-            f"instead.")
+    return (f"Cannot undo: the day group of the line (#{gid}) was removed. The system removes "
+            f"the crew group of a project when its last line is removed. Add the line again.")
 
 
 def _undo_crew_group_id(db, gid):
@@ -17219,9 +17218,9 @@ def _undo_plan_relink(db, plan, before, values):
         # Recorded before the delete routes kept settlement_lines: can't tell.
         if sid and _post_show_settlement(db, sid):
             plan['warnings'].append(
-                "This show's labor is settled. If this request was in the settlement, its "
-                "line was unlinked when it was deleted — a Re-sync would then add it a "
-                "second time. Check the Post-Show tab after undoing.")
+                "The labor of this show is settled. If this request was in the settlement, the system "
+                "unlinked its line when you deleted the request. Thus, a Re-sync can add it a "
+                "second time. After the undo, examine the Post-Show tab.")
         return
     ids = [int(i) for i in (before.get('settlement_lines') or [])
            if isinstance(i, int) or str(i).isdigit()]
@@ -17236,7 +17235,7 @@ def _undo_plan_relink(db, plan, before, values):
         plan['effects'].append(
             f"Its settlement line{'s' if n != 1 else ''} "
             f"({', '.join('#' + str(i) for i in plan['relink_psl'])}) "
-            f"{'are' if n != 1 else 'is'} linked back to it, so a Re-sync won't add it again.")
+            f"{'are' if n != 1 else 'is'} linked back to it. Thus, a Re-sync will not add it again.")
 
 
 def _undo_token(plan):
@@ -17268,14 +17267,14 @@ def _undo_execute(db, plan):
                                      note=f'Arts group rename undone: {old} → {new}')
             txt = _arts_group_counts_text(c)
             effects.append(f'Renamed back on {txt}.' if txt else
-                           'No show uses the name, so nothing else changes.')
+                           'No show uses the name. Thus, nothing else changes.')
         # The restore routes' rule holds for undo too (3.87.1): the form shows
         # ONE Piano Tuning panel, so never end with two live ones.
         if table in ('form_fields', 'form_sections') and db.execute(
                 "SELECT COUNT(*) AS n FROM form_fields WHERE field_type='piano_tuning' AND "
                 + _ff_live_sql()).fetchone()['n'] > 1:
-            return effects, ("Can't undo: the form would have two Piano Tuning fields — "
-                             "remove one of them first."), None, None
+            return effects, ("Cannot undo: the form will have two Piano Tuning fields. "
+                             "Remove one of them first."), None, None
         if plan['drop_group']:
             _pm_crew_drop_empty_group(db, plan['drop_group'])
         return effects, None, {c: cur.get(c) for c in cols}, dict(plan['set'])
@@ -17298,10 +17297,10 @@ def _undo_sentence(plan):
     if plan['kind'] == 'create':
         return f'Undo will delete {what}.'
     if plan['kind'] == 'delete':
-        return f'Undo will re-create {what} with the values it had when it was deleted.'
+        return f'Undo will make {what} again, with the values it had when you deleted it.'
     n = sum(1 for f in plan['fields'] if f['differs'])
     if not n:
-        return f'{what} already holds the values from before this change — Undo would change nothing.'
+        return f'{what} has the values from before this change at this time. Undo will change nothing.'
     return f"Undo will put back {n} field{'s' if n != 1 else ''} on {what}."
 
 
@@ -17350,7 +17349,7 @@ def _undo_preview_payload(db, log_id):
         except Exception as ex:
             syslog_logger.warning(f"AUDIT_UNDO_PREVIEW_FAILED log_id={log_id} "
                                   f"err={type(ex).__name__}")
-            plan['refusal'] = f'Undo would fail: {_client_error_text(ex)[:300]}'
+            plan['refusal'] = f'Undo will not be successful: {_client_error_text(ex)[:300]}'
         finally:
             db.rollback()
     else:
@@ -17416,8 +17415,8 @@ def audit_undo(log_id):
         if not expected or expected != _undo_token(plan):
             db.rollback()
             fresh = _undo_preview_payload(db, log_id)
-            return _refuse(409, 'What this undo would do has changed since the preview '
-                                'was opened — check it again before confirming.',
+            return _refuse(409, 'The result of this undo changed after you opened the preview. '
+                                'Examine the preview again before you confirm.',
                            stale=True, preview=fresh)
         effects, refusal, undo_before, undo_after = _undo_execute(db, plan)
         if refusal:
@@ -17789,7 +17788,7 @@ def delete_contact(cid):
         db.close()
         return jsonify({
             'success': False,
-            'error': 'This contact is linked to a user account. '
+            'error': 'This contact has a link to a user account. '
                      'Delete the user (or unlink the user) first.'
         }), 400
     if not before:      # already gone: no fake delete on record
@@ -17821,7 +17820,7 @@ def _validate_password(pw):
     if not any(c.isupper() for c in pw):
         problems.append('include an uppercase letter')
     if not any(not c.isalnum() and not c.isspace() for c in pw):
-        problems.append('include a punctuation mark (e.g. ! @ # . -)')
+        problems.append('include a punctuation mark (for example ! @ # . -)')
     if problems:
         return 'Password must ' + ', '.join(problems) + '.'
     return None
@@ -17858,7 +17857,7 @@ def add_user():
     display  = request.form.get('display_name','').strip() or username
     role     = request.form.get('role','user')
     if not username or not password:
-        flash('Username and password are required.', 'error')
+        flash('The username and password are necessary.', 'error')
         return redirect(url_for('settings') + '#users')
     pw_err = _validate_password(password)
     if pw_err:
@@ -17881,7 +17880,7 @@ def add_user():
         flash(f'User "{username}" created.', 'success')
         syslog_logger.info(f"USER_CREATE username={username} role={role} by={session.get('username')}")
     except DBIntegrityError:
-        flash('Username already exists.', 'error')
+        flash('A user with that username is in the list at this time.', 'error')
     db.close()
     return redirect(url_for('settings') + '#users')
 
@@ -17933,14 +17932,14 @@ def edit_user(uid):
     viewer_doc_types_json = json.dumps(viewer_doc_types_list) if viewer_doc_types_list else None
 
     if role not in ('user', 'staff', 'admin'):
-        return jsonify({'success': False, 'error': 'Invalid role'}), 400
+        return jsonify({'success': False, 'error': 'The role is not correct'}), 400
     # Guard against admin self-lockout: a doc-viewer cannot reach the settings
     # page (the _viewer_gate redirects them to /viewer), so flipping it on
     # yourself locks you out of the admin UI permanently.
     if is_document_viewer and uid == session.get('user_id'):
         return jsonify({'success': False,
-                        'error': "You can't make your own account a document viewer — "
-                                 "you'd be locked out of admin."}), 400
+                        'error': "You cannot make your own account a document viewer. "
+                                 "If you do, you cannot open the admin pages."}), 400
     db = get_db()
     row = _user_audit_row(db, uid)
     if not row:
@@ -18008,7 +18007,7 @@ def edit_user(uid):
 @admin_required
 def delete_user(uid):
     if uid == session['user_id']:
-        return jsonify({'success': False, 'error': "You can't delete your own account."})
+        return jsonify({'success': False, 'error': "You cannot delete your own account."})
     db = get_db()
     row = _user_audit_row(db, uid)
     if not row:     # already gone: nothing to delete, no fake audit row
@@ -18067,7 +18066,7 @@ def toggle_user_lock(uid):
     Body: {"locked": true|false}. If omitted, the current state is toggled."""
     if uid == session.get('user_id'):
         return jsonify({'success': False,
-                        'error': "You can't lock your own account."}), 400
+                        'error': "You cannot lock your own account."}), 400
     data = _json_obj()
     db = get_db()
     row = db.execute('SELECT username, is_locked FROM users WHERE id=%s', (uid,)).fetchone()
@@ -18317,7 +18316,7 @@ def add_form_field():
     field_key  = data.get('field_key','').strip().lower().replace(' ','_')
     label      = data.get('label','').strip()
     if not section_id or not field_key or not label:
-        return jsonify({'success': False, 'error': 'section_id, field_key, and label required.'}), 400
+        return jsonify({'success': False, 'error': 'The section_id, field_key, and label are necessary.'}), 400
 
     vals = _form_field_values(data)
 
@@ -18326,11 +18325,11 @@ def add_form_field():
                       (section_id,)).fetchone() if str(section_id).isdigit() else None
     if not _sec or _sec['retired_at']:
         db.close()
-        return jsonify({'success': False, 'error': 'Pick a section that is on the form.'}), 400
+        return jsonify({'success': False, 'error': 'Select a section that is on the form.'}), 400
     if data.get('field_type') == 'piano_tuning' and _live_piano_field_exists(db):
         db.close()
-        return jsonify({'success': False, 'error': 'The form already has a Piano Tuning field — '
-                        'move that one instead (only one panel can show).'}), 400
+        return jsonify({'success': False, 'error': 'The form has a Piano Tuning field at this time. '
+                        'Move that field (only one panel can show).'}), 400
     # Put it at the end of the section
     max_order = db.execute(
         'SELECT MAX(sort_order) FROM form_fields WHERE section_id=%s', (section_id,)
@@ -18348,9 +18347,8 @@ def add_form_field():
         syslog_logger.info(f"FIELD_ADD key={field_key} by={session.get('username')}")
         return jsonify({'success': True, 'id': fid})
     except DBIntegrityError:
-        return jsonify({'success': False, 'error': f'field_key "{field_key}" already exists '
-                        f'(a retired field keeps its key — restore it from Retired fields '
-                        f'instead).'}), 400
+        return jsonify({'success': False, 'error': f'field_key "{field_key}" is in use at this time '
+                        f'(a retired field keeps its key. Restore that field from Retired fields).'}), 400
     finally:
         db.close()
 
@@ -18363,8 +18361,8 @@ def edit_form_field(fid):
     db = get_db()
     if data.get('field_type') == 'piano_tuning' and _live_piano_field_exists(db, exclude_id=fid):
         db.close()
-        return jsonify({'success': False, 'error': 'The form already has a Piano Tuning field — '
-                        'only one panel can show.'}), 400
+        return jsonify({'success': False, 'error': 'The form has a Piano Tuning field at this time. '
+                        'Only one panel can show.'}), 400
     before = _snapshot_row(db, 'form_fields', fid)
     if not before:
         db.close()
@@ -18376,7 +18374,7 @@ def edit_form_field(fid):
                       (_sid,)).fetchone() if str(_sid or '').isdigit() else None
     if not _sec or (_sec['retired_at'] and str(_sid) != str(before.get('section_id'))):
         db.close()
-        return jsonify({'success': False, 'error': 'Pick a section that is on the form.'}), 400
+        return jsonify({'success': False, 'error': 'Select a section that is on the form.'}), 400
     # A type change into / out of a type that stores its data elsewhere (or
     # draws no value at all) would hide what shows already hold (3.87.1):
     # refuse it while any show has data — add a new field instead.
@@ -18386,9 +18384,9 @@ def edit_form_field(fid):
             and _adv_key_data_counts(db, [before.get('field_key')]).get(before.get('field_key'))):
         db.close()
         return jsonify({'success': False, 'error':
-                        'Shows already hold data for this field, so it can\'t change to or from '
-                        'a file upload, PDF form, notes or piano tuning field — that would hide '
-                        'their data. Retire this field and add a new one instead.'}), 409
+                        'Shows have data for this field. Thus, it cannot change to or from '
+                        'a file upload, PDF form, notes or piano tuning field, because the change will hide '
+                        'their data. Retire this field and add a new field.'}), 409
     # Safety net: if this is a pdf_form field and the payload didn't include
     # a usable template id (key missing, blank, or 0), DON'T overwrite the
     # existing binding with NULL. A client-side race could submit blank
@@ -18559,7 +18557,7 @@ def recover_form_field():
     try:
         db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('form_field_recover',))
         if db.execute('SELECT 1 FROM form_fields WHERE field_key=%s', (key,)).fetchone():
-            return jsonify({'success': False, 'error': 'That key already has a field.'}), 409
+            return jsonify({'success': False, 'error': 'That key has a field at this time.'}), 409
         long_text = db.execute(
             "SELECT 1 FROM advance_data WHERE field_key=%s AND (field_value LIKE %s "
             "OR LENGTH(field_value) > 120) LIMIT 1", (key, '%\n%')).fetchone()
@@ -18613,7 +18611,7 @@ def recover_sched_meta_field():
     try:
         db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('sched_field_recover',))
         if db.execute('SELECT 1 FROM schedule_meta_fields WHERE field_key=%s', (key,)).fetchone():
-            return jsonify({'success': False, 'error': 'That key already has a field.'}), 409
+            return jsonify({'success': False, 'error': 'That key has a field at this time.'}), 409
         long_text = db.execute(
             "SELECT 1 FROM schedule_meta WHERE field_key=%s AND (field_value LIKE %s "
             "OR LENGTH(field_value) > 120) LIMIT 1", (key, '%\n%')).fetchone()
@@ -18636,9 +18634,9 @@ def _adv_retire_refusal(db, keys):
     """Why these advance keys can't be retired, or None."""
     prot = sorted(k for k in keys if k in _ADV_PROTECTED_KEYS)
     if prot:
-        return (f"{', '.join(prot)} can't be removed — the app itself uses "
+        return (f"You cannot remove {', '.join(prot)}, because the app uses "
                 f"{'it' if len(prot) == 1 else 'them'} (show name / dates / venue, "
-                f"My Shows and PM cards, company rates). Edit the label instead.")
+                f"My Shows and PM cards, company rates). Edit the label.")
     mirrors = db.execute(
         'SELECT label FROM schedule_meta_fields WHERE advance_field_key = ANY(%s) '
         'AND retired_at IS NULL ORDER BY sort_order, id', (list(keys),)).fetchall()
@@ -18692,11 +18690,11 @@ def restore_form_field(fid):
                          (before['section_id'],)).fetchone()
         if sec and sec['retired_at']:
             return jsonify({'success': False, 'error': f"Its section \"{sec['label']}\" is "
-                            f"retired — restore the section first."}), 409
+                            f"retired. Restore the section first."}), 409
         if before.get('field_type') == 'piano_tuning' and _live_piano_field_exists(
                 db, exclude_id=fid):
-            return jsonify({'success': False, 'error': 'The form already has a Piano Tuning '
-                            'field — only one panel can show.'}), 409
+            return jsonify({'success': False, 'error': 'The form has a Piano Tuning '
+                            'field at this time. Only one panel can show.'}), 409
         db.execute('UPDATE form_fields SET retired_at = NULL WHERE id=%s', (fid,))
         after = _snapshot_row(db, 'form_fields', fid)
         log_audit_save(db, 'FIELD_RESTORE', 'form_field', fid,
@@ -18729,8 +18727,8 @@ def purge_form_field(fid):
         n = _adv_key_data_counts(db, [key]).get(key, 0)
         if n:
             return jsonify({'success': False, 'shows_with_data': n,
-                            'error': f'{n} show(s) still hold a value for this field — it '
-                                     f'stays (retired) so their data keeps showing.'}), 409
+                            'error': f'{n} show(s) have a value for this field. The field '
+                                     f'stays (retired), and the shows continue to show their data.'}), 409
         log_audit(db, 'FIELD_DELETE', 'form_field', fid, before=before,
                   detail=before.get('label') or key)
         db.execute('DELETE FROM form_fields WHERE id=%s', (fid,))
@@ -18851,7 +18849,7 @@ def upload_pdf_template():
         max_mb = max_size // (1024 * 1024)
         return jsonify({'success': False, 'error': f'PDF too large (max {max_mb} MB).'}), 413
     if not raw[:4] == b'%PDF':
-        return jsonify({'success': False, 'error': 'File does not look like a PDF.'}), 400
+        return jsonify({'success': False, 'error': 'The file is not a PDF.'}), 400
     if not name:
         name = (f.filename or 'Untitled PDF').rsplit('.', 1)[0]
     page_count = _count_pdf_pages(raw)
@@ -19034,8 +19032,8 @@ def delete_pdf_template(tid):
             'error': 'In use by form fields: '
                      + ', '.join(r['field_key'] + (' (retired)' if r['retired_at'] else '')
                                  for r in refs)
-                     + '. Re-point those fields first. A retired field keeps its template '
-                       'so shows that filled the form can still open it.'
+                     + '. Set those fields to a different template first. A retired field keeps its template, '
+                       'so that shows that filled the form can open it.'
         }), 400
     before = _snapshot_row(db, 'pdf_templates', tid)
     s3_key = before.get('s3_key') if before else None
@@ -19368,7 +19366,7 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
         syslog_logger.error('PDF_STAMP_LIB_MISSING module=fitz')
         raise PdfStampLibraryMissing(
             'PDF stamping library (PyMuPDF / fitz) is not installed on this server. '
-            'Ask the admin to run: source venv/bin/activate && pip install -r requirements.txt'
+            'Tell the admin to run: source venv/bin/activate && pip install -r requirements.txt'
         )
 
     advance_values = advance_values or {}
@@ -19493,7 +19491,7 @@ def add_form_section():
     section_key = data.get('section_key','').strip().lower().replace(' ','_')
     label = data.get('label','').strip()
     if not section_key or not label:
-        return jsonify({'success': False, 'error': 'section_key and label required.'}), 400
+        return jsonify({'success': False, 'error': 'The section_key and label are necessary.'}), 400
     db = get_db()
     max_order = db.execute('SELECT MAX(sort_order) FROM form_sections').fetchone()[0] or 0
     asset_cat_raw = data.get('asset_category_id')
@@ -19514,7 +19512,7 @@ def add_form_section():
         syslog_logger.info(f"SECTION_ADD id={sid} label={label!r} by={session.get('username')}")
         return jsonify({'success': True, 'id': sid})
     except DBIntegrityError:
-        return jsonify({'success': False, 'error': f'section_key "{section_key}" already exists.'}), 400
+        return jsonify({'success': False, 'error': f'section_key "{section_key}" is in use at this time.'}), 400
     finally:
         db.close()
 
@@ -19565,8 +19563,8 @@ def delete_form_section(sid):
             (sid,)).fetchall()]
         why = _adv_retire_refusal(db, live_keys)
         if why:
-            return jsonify({'success': False, 'error': 'This section holds a field that must '
-                            'stay on the form — move it to another section first. ' + why}), 409
+            return jsonify({'success': False, 'error': 'This section has a field that must '
+                            'stay on the form. Move the field to a different section first. ' + why}), 409
         db.execute('UPDATE form_sections SET retired_at = NOW() WHERE id=%s AND retired_at IS NULL',
                    (sid,))
         if live_keys:
@@ -19595,8 +19593,8 @@ def restore_form_section(sid):
                           WHERE f.section_id = %s AND f.field_type = 'piano_tuning'
                             AND f.retired_at IS NULL""", (sid,)).fetchone() and \
                 _live_piano_field_exists(db, exclude_section=sid):
-            return jsonify({'success': False, 'error': 'This section holds a Piano Tuning field '
-                            'and the form already has one — remove one of them first.'}), 409
+            return jsonify({'success': False, 'error': 'This section has a Piano Tuning field, '
+                            'and the form has one at this time. Remove one of them first.'}), 409
         db.execute('UPDATE form_sections SET retired_at = NULL WHERE id=%s', (sid,))
         after = _snapshot_row(db, 'form_sections', sid)
         log_audit_save(db, 'SECTION_RESTORE', 'form_section', sid,
@@ -19624,9 +19622,9 @@ def purge_form_section(sid):
         n = db.execute('SELECT COUNT(*) AS n FROM form_fields WHERE section_id=%s',
                        (sid,)).fetchone()['n']
         if n:
-            return jsonify({'success': False, 'error': f'The section still holds {n} field(s). '
-                            'Delete those permanently first (possible only for fields no show '
-                            'has a value for).'}), 409
+            return jsonify({'success': False, 'error': f'The section has {n} field(s) at this time. '
+                            'Delete those fields permanently first. You can do this only for fields '
+                            'that have no value on a show.'}), 409
         log_audit(db, 'SECTION_DELETE', 'form_section', sid, before=before,
                   detail=before.get('label') or before.get('section_key'))
         db.execute('DELETE FROM form_sections WHERE id=%s', (sid,))
@@ -19705,7 +19703,7 @@ def pdf_designer_catalog(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
     if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return jsonify({'error': 'pdf type not enabled yet'}), 404
+        return jsonify({'error': 'This PDF type is not enabled at this time'}), 404
     return jsonify({'pdf_type': pdf_type, 'catalog': _pdf_designer_catalog(pdf_type)})
 
 
@@ -19715,7 +19713,7 @@ def pdf_designer_layout_get(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
     if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return jsonify({'error': 'pdf type not enabled yet'}), 404
+        return jsonify({'error': 'This PDF type is not enabled at this time'}), 404
     catalog = _pdf_designer_catalog(pdf_type)
     raw = get_app_setting(f'pdf_layout_{pdf_type}', '')
     layout = pdf_layouts._parse_or_default(raw, catalog, pdf_type)
@@ -19738,7 +19736,7 @@ def pdf_designer_layout_save(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
     if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return jsonify({'error': 'pdf type not enabled yet'}), 404
+        return jsonify({'error': 'This PDF type is not enabled at this time'}), 404
     payload = request.get_json(force=True, silent=True)
     if payload is None:
         return jsonify({'error': 'invalid JSON body'}), 400
@@ -19763,7 +19761,7 @@ def pdf_designer_layout_reset(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
     if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return jsonify({'error': 'pdf type not enabled yet'}), 404
+        return jsonify({'error': 'This PDF type is not enabled at this time'}), 404
     key = f'pdf_layout_{pdf_type}'
     before_obj = _app_setting_json(key)
     db = get_db()
@@ -19780,13 +19778,13 @@ def pdf_designer_preview(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
     if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return ('PDF type not enabled yet', 404)
+        return ('This PDF type is not enabled at this time', 404)
     try:
         show_id = int(request.args.get('show_id', '0'))
     except (TypeError, ValueError):
         show_id = 0
     if show_id <= 0:
-        return ('show_id query param required', 400)
+        return ('The show_id query parameter is necessary', 400)
 
     db = get_db()
     try:
@@ -19916,7 +19914,7 @@ def add_sched_meta_field():
     field_key = data.get('field_key', '').strip().lower().replace(' ', '_')
     label = data.get('label', '').strip()
     if not field_key or not label:
-        return jsonify({'success': False, 'error': 'field_key and label required.'}), 400
+        return jsonify({'success': False, 'error': 'The field_key and label are necessary.'}), 400
     db = get_db()
     max_order = db.execute('SELECT MAX(sort_order) FROM schedule_meta_fields').fetchone()[0] or 0
     try:
@@ -19937,8 +19935,8 @@ def add_sched_meta_field():
         syslog_logger.info(f"SCHED_FIELD_ADD id={fid} key={field_key} by={session.get('username')}")
         return jsonify({'success': True, 'id': fid})
     except DBIntegrityError:
-        return jsonify({'success': False, 'error': f'field_key "{field_key}" already exists '
-                        f'(a retired field keeps its key — restore it instead).'}), 400
+        return jsonify({'success': False, 'error': f'field_key "{field_key}" is in use at this time '
+                        f'(a retired field keeps its key. Restore that field).'}), 400
     finally:
         db.close()
 
@@ -20035,8 +20033,8 @@ def purge_sched_meta_field(fid):
         n = _sched_key_data_counts(db, [key]).get(key, 0)
         if n:
             return jsonify({'success': False, 'shows_with_data': n,
-                            'error': f'{n} show(s) still hold a value for this field — it '
-                                     f'stays (retired) so their data keeps showing.'}), 409
+                            'error': f'{n} show(s) have a value for this field. The field '
+                                     f'stays (retired), and the shows continue to show their data.'}), 409
         log_audit(db, 'SCHED_FIELD_DELETE', 'schedule_meta_field', fid, before=before,
                   detail=before.get('label') or key)
         db.execute('DELETE FROM schedule_meta_fields WHERE id=%s', (fid,))
@@ -20064,7 +20062,7 @@ def save_server_settings():
     import time as _time_mod
     now = _time_mod.time()
     if now - _last_port_change < 30:
-        return jsonify({'success': False, 'error': 'Port was changed recently. Wait 30 seconds.'}), 429
+        return jsonify({'success': False, 'error': 'A user changed the port a short time ago. Wait 30 seconds.'}), 429
     data = _json_obj()
     port_str = str(data.get('app_port', '5400')).strip()
     try:
@@ -20072,7 +20070,7 @@ def save_server_settings():
         if not (1024 <= port_val <= 65535):
             return jsonify({'success': False, 'error': 'Port must be between 1024 and 65535.'}), 400
     except ValueError:
-        return jsonify({'success': False, 'error': 'Invalid port number.'}), 400
+        return jsonify({'success': False, 'error': 'The port number is not correct.'}), 400
 
     db = get_db()
     before = _settings_values(db, ['app_port'])
@@ -20111,7 +20109,7 @@ def save_server_settings():
         'new_port': port_val,
         'restarting': svc_active,
         'message': (
-            f'Port changed to {port_val}. Service is restarting...'
+            f'Port changed to {port_val}. The service restarts.'
             if svc_active else
             f'Port set to {port_val}. Restart the service to apply.'
         )
@@ -20125,24 +20123,24 @@ def save_syslog_settings():
     # Validate syslog host — block metadata/link-local to prevent exfiltration
     syslog_host = data.get('syslog_host', '')
     if syslog_host and _is_blocked_host(syslog_host):
-        return jsonify({'success': False, 'error': 'Invalid syslog host.'}), 400
+        return jsonify({'success': False, 'error': 'The syslog host is not correct.'}), 400
     # Validate port range
     try:
         syslog_port = int(data.get('syslog_port', 514))
         if not (1 <= syslog_port <= 65535):
             raise ValueError
     except (ValueError, TypeError):
-        return jsonify({'success': False, 'error': 'Invalid syslog port.'}), 400
+        return jsonify({'success': False, 'error': 'The syslog port is not correct.'}), 400
     # Validate facility against known values
     valid_facilities = [f'LOG_LOCAL{i}' for i in range(8)] + [
         'LOG_USER', 'LOG_DAEMON', 'LOG_SYSLOG', 'LOG_AUTH']
     if data.get('syslog_facility') and data['syslog_facility'] not in valid_facilities:
-        return jsonify({'success': False, 'error': 'Invalid syslog facility.'}), 400
+        return jsonify({'success': False, 'error': 'The syslog facility is not correct.'}), 400
     if data.get('syslog_format') and data['syslog_format'] not in SYSLOG_FORMATS:
-        return jsonify({'success': False, 'error': 'Invalid syslog message format.'}), 400
+        return jsonify({'success': False, 'error': 'The syslog message format is not correct.'}), 400
     db = get_db()
     if 'syslog_audit' in data and str(data['syslog_audit']) not in ('0', '1'):
-        return jsonify({'success': False, 'error': 'Invalid audit forwarding value.'}), 400
+        return jsonify({'success': False, 'error': 'The audit forwarding value is not correct.'}), 400
     _sl_keys = ('syslog_host', 'syslog_port', 'syslog_facility', 'syslog_enabled',
                 'syslog_format', 'syslog_audit')
     before = _settings_values(db, [k for k in _sl_keys if k in data])
@@ -20186,12 +20184,12 @@ def manual_backup():
         if not run_hourly_backup(manual=True):
             # Another worker on this server is mid-backup (the host lock):
             # nothing was written, so don't claim success.
-            return jsonify({'success': False, 'error': 'A backup is already running on '
-                            'this server. Try again in a minute.'}), 409
-        return jsonify({'success': True, 'message': 'Backup created successfully.'})
+            return jsonify({'success': False, 'error': 'A backup is in progress on '
+                            'this server. Try again after one minute.'}), 409
+        return jsonify({'success': True, 'message': 'Backup made.'})
     except Exception as e:
         app.logger.error(f'Backup failed: {e}')
-        return jsonify({'success': False, 'error': 'Backup failed. Check server logs.'}), 500
+        return jsonify({'success': False, 'error': 'The backup was not successful. Examine the server logs.'}), 500
 
 
 @app.route('/settings/backups/download/<kind>/<filename>')
@@ -20846,7 +20844,7 @@ def apply_labor_preset(show_id, pid):
     try:
         wd = date.fromisoformat(str(data.get('work_date') or '').strip()).isoformat()
     except ValueError:
-        return jsonify({'success': False, 'error': 'Invalid work_date.'}), 400
+        return jsonify({'success': False, 'error': 'The work_date is not correct.'}), 400
     db = get_db()
     preset = db.execute('SELECT * FROM labor_presets WHERE id=%s', (pid,)).fetchone()
     if not preset:
@@ -21354,7 +21352,7 @@ def arts_groups_add():
                         'primary_contact_name': pc_name, 'primary_contact_email': pc_email,
                         'primary_contact_phone': pc_phone, 'notes': notes})
     except DBIntegrityError:
-        return jsonify({'success': False, 'error': f'"{name}" already exists.'}), 400
+        return jsonify({'success': False, 'error': f'"{name}" is in the list at this time.'}), 400
     finally:
         db.close()
 
@@ -21407,8 +21405,8 @@ def arts_groups_edit(gid):
             twin = _arts_group_same_key(db, name, gid)
             if twin:
                 return jsonify({'success': False, 'error':
-                                f'"{twin["name"]}" already exists. Use Merge into… to '
-                                f'combine the two groups.'}), 409
+                                f'"{twin["name"]}" is in the list at this time. Use Merge into… to '
+                                f'put the two groups together.'}), 409
         before = _snapshot_row(db, 'arts_groups', gid)
         db.execute(
             'UPDATE arts_groups SET name=%s, primary_contact_name=%s, '
@@ -21438,8 +21436,8 @@ def arts_groups_edit(gid):
         return jsonify({'success': True, 'renamed': renamed, 'counts': counts,
                         'summary': _arts_group_counts_text(counts) if counts else ''})
     except DBIntegrityError:
-        return jsonify({'success': False, 'error': f'"{name}" already exists. Use Merge into… '
-                                                   f'to combine the two groups.'}), 400
+        return jsonify({'success': False, 'error': f'"{name}" is in the list at this time. Use Merge into… '
+                                                   f'to put the two groups together.'}), 400
     finally:
         db.close()
 
@@ -21525,9 +21523,9 @@ def arts_groups_merge(gid):
     try:
         into = int(data.get('into'))
     except (TypeError, ValueError):
-        return jsonify({'success': False, 'error': 'Pick the group to merge into.'}), 400
+        return jsonify({'success': False, 'error': 'Select the group to merge into.'}), 400
     if into == gid:
-        return jsonify({'success': False, 'error': "A group can't be merged into itself."}), 400
+        return jsonify({'success': False, 'error': "A group cannot be merged into itself."}), 400
     db = get_db()
     try:
         rows = _arts_group_lock(db, [gid, into])
@@ -21727,8 +21725,8 @@ def arts_groups_delete(gid):
             usage = _arts_group_usage(db, row['name'])
             if usage['in_use']:
                 return jsonify({'success': False, 'in_use': True, 'usage': usage,
-                                'error': 'This group is still in use — move its uses to '
-                                         'another group, or delete it anyway.'}), 409
+                                'error': 'Shows use this group at this time. Move its uses to '
+                                         'a different group. Or delete the group, and the shows keep the name as plain text.'}), 409
         before = _snapshot_row(db, 'arts_groups', gid)
         _contacts = [dict(r) for r in db.execute(
             'SELECT * FROM arts_group_contacts WHERE arts_group_id=%s ORDER BY id',
@@ -21758,7 +21756,7 @@ def _logo_file_to_data_url(f):
     mime = f.content_type or 'image/png'
     if mime not in _ALLOWED_LOGO_MIMES:
         return None, (jsonify({'success': False,
-                               'error': 'Unsupported image type. Allowed: PNG, JPEG, GIF, WebP.'}), 400)
+                               'error': 'The system cannot use this image type. Permitted: PNG, JPEG, GIF, WebP.'}), 400)
     return f'data:{mime};base64,' + base64.b64encode(data).decode(), None
 
 
@@ -21791,7 +21789,7 @@ def save_logo():
         # WeasyPrint would fetch an http:// or file:// URL from the server (3.29.0).
         if data_uri and not re.match(r'^data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$', data_uri):
             return jsonify({'success': False,
-                            'error': 'Unsupported image type. Allowed: PNG, JPEG, GIF, WebP.'}), 400
+                            'error': 'The system cannot use this image type. Permitted: PNG, JPEG, GIF, WebP.'}), 400
         if len(data_uri) > 3 * 1024 * 1024:
             return jsonify({'success': False, 'error': 'Logo too large (max 2 MB).'}), 413
         logo_data = data_uri
@@ -22333,7 +22331,7 @@ def test_database_connection():
     """Test the PostgreSQL connection described by .env (PG_*) / db_config.ini."""
     settings = db_adapter.read_db_settings()
     if not db_adapter.is_configured(settings):
-        return jsonify({'success': False, 'message': f'PostgreSQL is not configured: set PG_* in {app_config.ENV_PATH} (see .env.example).'})
+        return jsonify({'success': False, 'message': f'PostgreSQL is not configured. Set PG_* in {app_config.ENV_PATH} (refer to .env.example).'})
     ok, err = db_adapter.test_postgres_connection(
         host=settings.get('pg_host', 'localhost'),
         port=settings.get('pg_port', 5432),
@@ -22344,7 +22342,7 @@ def test_database_connection():
         shared_schema=settings.get('pg_shared_schema', db_adapter.DEFAULT_SHARED_SCHEMA),
     )
     if ok:
-        return jsonify({'success': True, 'message': 'Connected to PostgreSQL successfully.'})
+        return jsonify({'success': True, 'message': 'Connected to PostgreSQL.'})
     app.logger.warning(f'PostgreSQL test failed: {err}')
     return jsonify({'success': False, 'message': err or 'PostgreSQL connection failed.'})
 
@@ -22395,21 +22393,21 @@ def _ai_node_settings_from(data, vals):
             fp = ollama_client.normalize_fingerprint(f)
             if not fp:
                 return ('The certificate fingerprint must be the 64-hex-digit SHA-256 fingerprint '
-                        '(colons allowed) that ai_node/install.sh printed.')
+                        'from ai_node/install.sh (colons are permitted).')
             vals['ai_node_cert_sha256'] = fp
         else:
             vals['ai_node_cert_sha256'] = ''
     sec = data.get('ai_node_secret')
     if isinstance(sec, str) and sec.strip():
         if len(sec.strip()) < 32 or len(sec) > 512 or any(c.isspace() for c in sec.strip()):
-            return 'The AI node secret must be at least 32 characters, with no spaces (NODE_SECRET on the node).'
+            return 'The AI node secret must have a minimum of 32 characters, with no spaces (NODE_SECRET on the node).'
         vals['ai_node_secret'] = sec.strip()
     elif data.get('ai_node_secret_clear') is True:
         vals['ai_node_secret'] = ''
     if 'ai_node_model' in data:
         m = data.get('ai_node_model') if isinstance(data.get('ai_node_model'), str) else ''
         if m.strip() and not ollama_client.valid_model(m):
-            return 'Model names are letters, digits and . _ : / - (up to 200), e.g. llama3.1:8b.'
+            return 'Model names are letters, digits and . _ : / - (maximum 200), for example llama3.1:8b.'
         vals['ai_node_model'] = m.strip()
     # Turning the node ON needs all three pieces (saved or in this save).
     if vals.get('ai_node_enabled') == '1' or (
@@ -22419,7 +22417,7 @@ def _ai_node_settings_from(data, vals):
         if not all(eff.values()):
             missing = [n for k, n in (('ai_node_url', 'URL'), ('ai_node_secret', 'secret'),
                                       ('ai_node_cert_sha256', 'certificate fingerprint')) if not eff[k]]
-            return 'To use the AI node, fill in its ' + ', '.join(missing) + '.'
+            return 'To use the AI node, fill in these fields: ' + ', '.join(missing) + '.'
     return ''
 
 
@@ -22439,7 +22437,7 @@ def save_ai_settings():
         m = data.get('ollama_model')
         if not ollama_client.valid_model(m if isinstance(m, str) else ''):
             return jsonify({'success': False, 'error': 'Model names are letters, digits and . _ : / - '
-                                                       '(up to 200), e.g. llama3.2 or mistral:7b.'}), 400
+                                                       '(maximum 200), for example llama3.2 or mistral:7b.'}), 400
         vals['ollama_model'] = m.strip()
     if 'ai_max_sessions' in data:
         try:
@@ -22452,13 +22450,13 @@ def save_ai_settings():
     if 'ai_num_ctx' in data:
         v = str(data.get('ai_num_ctx') or '').strip().lower()
         if v not in ai_module.CTX_CHOICES:
-            return jsonify({'success': False, 'error': 'Pick Auto or one of the listed window sizes.'}), 400
+            return jsonify({'success': False, 'error': 'Select Auto or one of the listed window sizes.'}), 400
         vals['ai_num_ctx'] = v
     if 'ai_system_prompt' in data:
         p = data.get('ai_system_prompt')
         if not isinstance(p, str) or len(p) > _AI_PROMPT_MAX:
             return jsonify({'success': False,
-                            'error': f'The system prompt is limited to {_AI_PROMPT_MAX} characters.'}), 400
+                            'error': f'The system prompt can have a maximum of {_AI_PROMPT_MAX} characters.'}), 400
         vals['ai_system_prompt'] = p
     # AI node, shared by every server on this database (3.61.1). A server's
     # .env AI_NODE_* still wins for that server (AI_NODE_URL=off opts out).
@@ -22507,20 +22505,20 @@ def test_ai_connection():
     if not ok:
         return jsonify({'success': False, 'message': msg})
     if not ollama_client.valid_model(model):
-        return jsonify({'success': False, 'message': 'Enter a valid model name.'})
+        return jsonify({'success': False, 'message': 'Type a correct model name.'})
     host = socket.gethostname()
     st = ollama_client.probe(norm, model.strip())
     lines, models = [], st['models']
     if not st['running']:
         local_ok = False
         lines.append('Local Ollama: ' + ('not installed.' if not st['installed']
-                                         else 'installed but not answering — is the service running?'))
+                                         else 'installed but it does not answer. Make sure that the service operates.'))
     else:
         ver = f" (Ollama {st['version']})" if st['version'] else ''
         local_ok = st['has_model']
         lines.append(f'Local Ollama: connected{ver}. ' + (
             f'Model "{model}" is installed.' if st['has_model']
-            else f'Model "{model}" is not installed — use "Pull model".'))
+            else f'Model "{model}" is not installed. Use "Pull model".'))
     node_ok = None
     nb = ai_module._node()
     if nb:
@@ -22533,10 +22531,10 @@ def test_ai_connection():
         else:
             lines.append(f'AI node: connected. ' + (
                 f'Model "{nm}" is installed.' if ns['has_model']
-                else f'Model "{nm}" is not on the node — "Pull on AI node" (it must be in NODE_MODELS).'))
+                else f'Model "{nm}" is not on the node. Use "Pull on AI node" (the model must be in NODE_MODELS).'))
             models = models or ns['models']
         if node_ok and not local_ok:
-            lines.append('If the node becomes unreachable, this server has no local model to fall back on.')
+            lines.append('If this server cannot connect to the node, this server has no local model to use.')
     elif ai_module.node_source() == 'env-off':
         lines.append('AI node: not used on this server (AI_NODE_URL=off in its .env).')
     return jsonify({'success': bool(local_ok or node_ok), 'message': f'{host}: ' + ' '.join(lines),
@@ -22546,12 +22544,12 @@ def test_ai_connection():
 
 def _ai_node_hint(code):
     return {
-        'cert_mismatch': 'The node\'s certificate does not match the fingerprint — nothing was sent.',
-        'unreachable': 'Check the node is running, its address and port, the firewall, and that '
-                       'this server\'s IP is in NODE_ALLOW_IPS on the node.',
-        'node_unauthorized': 'Wrong secret, or the clocks differ by more than a minute (NTP).',
-        'ollama_unreachable': 'The node is up but its own Ollama is not answering.',
-    }.get(code, 'Check the URL, secret and fingerprint, and NODE_ALLOW_IPS on the node.')
+        'cert_mismatch': 'The certificate of the node does not agree with the fingerprint. The system sent nothing.',
+        'unreachable': 'Make sure that the node operates. Examine its address and port and the firewall. Make sure that '
+                       'the IP address of this server is in NODE_ALLOW_IPS on the node.',
+        'node_unauthorized': 'The secret is incorrect, or the clocks have a difference of more than one minute (NTP).',
+        'ollama_unreachable': 'The node operates, but the Ollama of the node does not answer.',
+    }.get(code, 'Examine the URL, secret and fingerprint, and NODE_ALLOW_IPS on the node.')
 
 
 @app.route('/settings/ai/node/test', methods=['POST'])
@@ -22573,12 +22571,12 @@ def test_ai_node():
         saved_fp = get_app_setting('ai_node_cert_sha256', '')
         if not (ok_u and saved_url and norm == saved_url and saved_fp
                 and ollama_client.normalize_fingerprint(fp) == saved_fp):
-            return jsonify({'success': False, 'message': 'Type the secret to test a node other than '
-                                                         'the saved one (URL or fingerprint changed).'})
+            return jsonify({'success': False, 'message': 'To do a test of a node that is not the saved node, '
+                                                         'type the secret (the URL or fingerprint changed).'})
         sec = get_app_setting('ai_node_secret', '')
     m = m.strip() or ai_module.local_model()
     if not ollama_client.valid_model(m):
-        return jsonify({'success': False, 'message': 'Enter a valid model name.'})
+        return jsonify({'success': False, 'message': 'Type a correct model name.'})
     ok, msg, cfg = ollama_client.make_node(url, sec, fp)
     if not ok:
         return jsonify({'success': False, 'message': msg.replace('AI_NODE_URL', 'The URL')})
@@ -22594,14 +22592,14 @@ def test_ai_node():
     if TEST_MODE and ai_module.node_source() not in ('env', 'settings'):
         # The test passed, but this test server's JOBS won't use the shared
         # node until its .env opts in (3.61.2 — it used to say nothing).
-        note = (' Note: this is a TEST server — its AI jobs ignore the node in Settings and run on '
-                'its own Ollama. To use the node here, add AI_NODE_URL=shared to this server\'s .env '
-                'and restart it.')
+        note = (' Note: this is a TEST server. Its AI jobs do not use the node in Settings. They operate on '
+                'the Ollama of this server. To use the node here, add AI_NODE_URL=shared to the .env of this server '
+                'and restart the server.')
     return jsonify({'success': True, 'models': ns['models'],
                     'message': f'{host} → AI node: connected{ver}. ' + (
                         f'Model "{m}" is installed.' if ns['has_model']
-                        else f'Model "{m}" is not on the node yet — save, then "Pull on AI node" '
-                             '(it must be listed in NODE_MODELS).') + note})
+                        else f'Model "{m}" is not on the node at this time. Save, then use "Pull on AI node" '
+                             '(the model must be in NODE_MODELS).') + note})
 
 
 # ─── SMTP / PDF Email Settings ────────────────────────────────────────────────
@@ -22634,7 +22632,7 @@ def test_smtp_connection():
     try:
         port = int(data.get('smtp_port') or 587)
     except (TypeError, ValueError):
-        return jsonify({'success': False, 'message': 'Invalid SMTP port.'})
+        return jsonify({'success': False, 'message': 'The SMTP port is not correct.'})
     user     = data.get('smtp_user', '')
     password = data.get('smtp_pass', '')
     if not password:
@@ -22647,15 +22645,15 @@ def test_smtp_connection():
     from_addr = data.get('smtp_from') or user
     to_addr   = data.get('test_to') or user
     if not host:
-        return jsonify({'success': False, 'message': 'SMTP host is required.'})
+        return jsonify({'success': False, 'message': 'The SMTP host is necessary.'})
     # Block SSRF — prevent connecting to cloud metadata or link-local addresses
     if _is_blocked_host(host):
-        return jsonify({'success': False, 'message': 'Invalid SMTP host.'})
+        return jsonify({'success': False, 'message': 'The SMTP host is not correct.'})
     # Validate email addresses to prevent header injection / open relay abuse
     if from_addr and not _EMAIL_ADDR_RE.match(from_addr):
-        return jsonify({'success': False, 'message': 'Invalid from address.'})
+        return jsonify({'success': False, 'message': 'The from address is not correct.'})
     if to_addr and not _EMAIL_ADDR_RE.match(to_addr):
-        return jsonify({'success': False, 'message': 'Invalid test recipient address.'})
+        return jsonify({'success': False, 'message': 'The address of the test recipient is not correct.'})
     server = None
     try:
         if use_tls:
@@ -22677,10 +22675,10 @@ def test_smtp_connection():
             syslog_logger.info(f"SMTP_TEST to={to_addr} by={session.get('username')}")
             return jsonify({'success': True, 'message': f'Test email sent to {to_addr}.'})
         server.quit()
-        return jsonify({'success': True, 'message': 'Connected successfully (no test email sent).'})
+        return jsonify({'success': True, 'message': 'Connected (the system did not send a test email).'})
     except Exception as e:
         app.logger.warning(f'SMTP test failed: {e}')
-        return jsonify({'success': False, 'message': 'SMTP connection failed. Check host, port, and credentials.'})
+        return jsonify({'success': False, 'message': 'The SMTP connection was not successful. Examine the host, port, and credentials.'})
     finally:
         if server is not None:
             try:
@@ -22717,7 +22715,7 @@ def test_email_provider():
     data = request.get_json(force=True) or {}
     to_addr = data.get('test_to', '').strip()
     if not to_addr:
-        return jsonify({'success': False, 'message': 'Test recipient address is required.'})
+        return jsonify({'success': False, 'message': 'The address of the test recipient is necessary.'})
     success, message = _send_email(
         subject='3·2·1→THEATER Email Test',
         recipients=[to_addr],
@@ -22742,50 +22740,50 @@ def test_email_provider():
 # what to do). First match wins; matched on the SMTP code, then the text.
 _EMAIL_ERROR_RULES = (
     (r'TEST MODE', None, 'Not sent — test server',
-     'This server runs in TEST_MODE, so it only emails admins. Nothing is wrong with the address.'),
-    (r'SMTP not configured', None, 'Email isn\'t set up',
-     'No SMTP server is configured. Fill in Settings → Email → provider settings, then resend.'),
+     'This server operates in TEST_MODE. Thus, it sends email only to admins. The address is correct.'),
+    (r'SMTP not configured', None, 'Email is not set up',
+     'There is no SMTP server in the settings. Fill in Settings → Email → provider settings. Then resend.'),
     (r'auth|535|534|530 5\.7\.0|Username and Password not accepted', ('535', '534', '530'),
      'The mail server rejected our login',
-     'The SMTP username or password in Settings → Email is wrong or expired (or the account '
-     'needs an app password). Fix the login, send a test, then resend.'),
+     'The SMTP username or password in Settings → Email is incorrect or expired. Or the account '
+     'must have an app password. Correct the login. Send a test. Then resend.'),
     (r'quota|mailbox full|over quota|insufficient storage', ('552', '452'),
      'Recipient\'s mailbox is full',
-     'Their mailbox has no room. They need to clear space; resending later usually works.'),
+     'The mailbox of the recipient has no space. The recipient must clear space. A resend after some time usually operates correctly.'),
     (r'user unknown|unknown user|no such user|does not exist|not exist|invalid recipient|'
      r'recipient address rejected|address rejected|mailbox unavailable|5\.1\.1|5\.1\.0',
      ('550', '551', '553'), 'The address was rejected',
-     'The recipient\'s mail server says this address doesn\'t exist or won\'t take mail. '
-     'Check the spelling on their contact / user record, then resend to the corrected address.'),
+     'The mail server of the recipient tells that this address is not correct or does not accept mail. '
+     'Make sure that the spelling on the contact / user record is correct. Then resend to the corrected address.'),
     (r'spam|blocked|block list|blacklist|policy|SPF|DKIM|DMARC|reputation|5\.7\.', ('554', '571'),
      'Rejected as spam or by policy',
-     'The receiving server refused the message on policy grounds (spam filter, SPF/DKIM/DMARC, '
-     'or our sending IP is blocked). This is usually for IT: check the sending domain\'s DNS '
-     'records, or use the SMTP relay instead of direct delivery.'),
+     'The server of the recipient did not accept the message because of a policy (spam filter, SPF/DKIM/DMARC, '
+     'or a block on our IP address). Usually, IT must do the repair. Examine the DNS records of the sending domain, '
+     'or use the SMTP relay, not direct delivery.'),
     (r'All MX hosts failed|No MX|NXDOMAIN|no answer|dns', None,
-     'Couldn\'t reach the recipient\'s mail servers',
-     'Direct delivery couldn\'t connect to any of the domain\'s mail servers. Many networks '
-     'block outbound port 25 — the SMTP relay provider is more reliable. Also check the domain '
-     'is spelled right.'),
-    (r'timed out|timeout', None, 'The mail server didn\'t answer in time',
-     'The connection timed out — a network or firewall problem, or the server is overloaded. '
-     'Resending later usually works; if it keeps happening, check the host and port.'),
+     'Could not reach the recipient\'s mail servers',
+     'Direct delivery could not connect to a mail server of the domain. Many networks '
+     'block outbound port 25. The SMTP relay provider is more reliable. Also make sure that the spelling '
+     'of the domain is correct.'),
+    (r'timed out|timeout', None, 'The mail server did not answer in time',
+     'The connection timed out. The cause can be a network or firewall problem, or a server with too much load. '
+     'A resend after some time usually operates correctly. If the problem continues, examine the host and port.'),
     (r'refused|unreachable|Name or service not known|getaddrinfo|nodename|No route', None,
-     'Couldn\'t connect to the mail server',
-     'The SMTP host or port in Settings → Email can\'t be reached from this server. Check the '
-     'host name, port and any firewall between them.'),
+     'Could not connect to the mail server',
+     'This server cannot connect to the SMTP host or port in Settings → Email. Examine the '
+     'host name, the port and all firewalls between the two servers.'),
     (r'CERTIFICATE_VERIFY_FAILED|certificate verify failed|hostname mismatch|doesn\'t match',
      None, 'Mail server certificate not trusted',
-     'The mail server\'s certificate didn\'t check out, so nothing was sent. The SMTP host in '
-     'Settings → Email must be the name on its certificate (e.g. smtp.fastmail.com, not an IP '
-     'address or alias). If the host is right, update this server\'s CA certificates '
+     'The certificate of the mail server is not correct. Thus, the system sent nothing. The SMTP host in '
+     'Settings → Email must be the name on its certificate (for example, smtp.fastmail.com, not an IP '
+     'address or alias). If the host is correct, update the CA certificates of this server '
      '(apt upgrade ca-certificates).'),
     (r'SSL|TLS|certificate|handshake|wrong version number', None, 'Secure connection failed',
-     'The encrypted connection to the mail server failed. Port 587 uses STARTTLS (TLS on); '
-     'port 465 uses SSL. Check the TLS setting matches the port.'),
+     'The encrypted connection to the mail server was not successful. Port 587 uses STARTTLS (TLS on). '
+     'Port 465 uses SSL. Make sure that the TLS setting agrees with the port.'),
     (r'', ('421', '450', '451'), 'Temporary failure',
-     'The receiving server asked us to try again later (greylisting or a busy server). '
-     'Resending in a few minutes usually works.'),
+     'The server of the recipient told us to try again after some time (greylisting or a busy server). '
+     'A resend after some minutes usually operates correctly.'),
 )
 
 
@@ -22802,8 +22800,8 @@ def _email_error_explain(code, msg):
     if code.startswith('4'):
         return {'title': 'Temporary failure', 'detail': _EMAIL_ERROR_RULES[-1][3]}
     return {'title': 'Send failed',
-            'detail': 'The mail server reported an error (below). If the address looks right, '
-                      'try a resend; if it fails the same way, the raw error is what IT needs.'}
+            'detail': 'The mail server sent an error (below). If the address is correct, '
+                      'try a resend. If the resend is not successful, give the raw error to IT.'}
 
 
 _EMAIL_PURPOSE_LABELS = {
@@ -22924,11 +22922,11 @@ def _email_message_detail(db, mid):
                             'data:image/png;base64,' + base64.b64encode(logo).decode())
     why_not = None
     if m['sensitive']:
-        why_not = ('This email carried a sign-in code or a password/confirmation link, so its '
-                   'content was never kept and it can\'t be resent. Ask them to request a new one.')
+        why_not = ('This email had a sign-in code or a password/confirmation link. Thus, the system did not '
+                   'keep its content, and you cannot resend it. Tell the recipient to get a new one.')
     elif m['body_purged_at']:
-        why_not = (f'The content was removed after {_email_body_retention_days()} days, '
-                   f'so it can\'t be resent.')
+        why_not = (f'The system removed the content after {_email_body_retention_days()} days. '
+                   f'Thus, you cannot resend it.')
     return {'id': m['id'], 'created_at': _ts_out(m['created_at']), 'subject': m['subject'],
             'purpose': m['purpose'], 'show_id': m['show_id'],
             'body_html': html, 'body_text': m['body_text'] or '',
@@ -22988,10 +22986,10 @@ def email_message_resend(mid):
     to = [t.strip() for t in re.split(r'[,;\s]+', str(data.get('to') or '')) if t.strip()]
     bad = [t for t in to if not _EMAIL_ADDR_RE.match(t)]
     if not to or bad:
-        return jsonify({'error': 'Enter valid email address(es)'
+        return jsonify({'error': 'Type correct email address(es)'
                                  + (f": {', '.join(bad[:3])}" if bad else '.')}), 400
     if len(to) > 20:
-        return jsonify({'error': 'Resend to at most 20 addresses at a time.'}), 400
+        return jsonify({'error': 'Resend to a maximum of 20 addresses at one time.'}), 400
     try:
         log_id = int(data['log_id']) if data.get('log_id') else None
     except (TypeError, ValueError):
@@ -23003,7 +23001,7 @@ def email_message_resend(mid):
         return jsonify({'error': 'Message not found'}), 404
     if m['sensitive'] or m['body_purged_at'] or not (m['body_text'] or m['body_html']):
         db.close()
-        return jsonify({'error': 'This email\'s content wasn\'t kept, so it can\'t be resent.'}), 409
+        return jsonify({'error': 'The system did not keep the content of this email. Thus, you cannot resend it.'}), 409
     atts = [{'filename': a['filename'], 'mimetype': a['mimetype'],
              'data': gzip.decompress(bytes(a['data_gz']))}
             for a in db.execute('SELECT filename, mimetype, data_gz FROM email_message_attachments '
@@ -23040,7 +23038,7 @@ def email_retention_save():
     except (TypeError, ValueError):
         days = 0
     if days not in EMAIL_RETENTION_CHOICES:
-        return jsonify({'error': 'Pick one of the listed periods.'}), 400
+        return jsonify({'error': 'Select one of the listed periods.'}), 400
     db = get_db()
     before = _settings_values(db, ['email_body_retention_days'])
     old = before['email_body_retention_days'] or '60'
@@ -23435,7 +23433,7 @@ def _ai_extract_impl(show_id):
     # Check Ollama is enabled
     ollama_enabled = get_app_setting('ollama_enabled', '0')
     if ollama_enabled != '1':
-        return jsonify({'success': False, 'error': 'AI extraction is not enabled. Enable it in Settings → AI.'}), 400
+        return jsonify({'success': False, 'error': 'AI Extract is not enabled. Enable it in Settings → AI.'}), 400
 
 
     # Get document text
@@ -23459,10 +23457,10 @@ def _ai_extract_impl(show_id):
         try:
             file_bytes = file_store.read_bytes('attachments', row)
         except file_store.FileMissing:
-            return jsonify({'success': False, 'error': 'Attachment has no stored file.'}), 404
+            return jsonify({'success': False, 'error': 'There is no stored copy of the attached file.'}), 404
         except file_store.FileUnavailable as e:
             app.logger.error(f"AI extract: read failed for attachment {attachment_id}: {e}")
-            return jsonify({'success': False, 'error': 'File storage is unavailable right now. Try again shortly.'}), 503
+            return jsonify({'success': False, 'error': 'File storage is not available at this time. Try again in a short time.'}), 503
         mime = row['mime_type']
         fname = row['filename']
     elif uploaded_file and uploaded_file.filename:
@@ -23478,22 +23476,22 @@ def _ai_extract_impl(show_id):
     # bomb in a spreadsheet used to be parsed inside this web worker.
     if len(file_bytes) > _AI_EXTRACT_MAX_BYTES:
         return jsonify({'success': False, 'error':
-                        f'That document is too large for AI Extract (limit '
+                        f'That file is too large for AI Extract (limit '
                         f'{_AI_EXTRACT_MAX_BYTES // (1024 * 1024)} MB).'}), 413
     if (fname or '').lower().endswith('.doc'):
-        return jsonify({'success': False, 'error': 'Legacy .doc format is not supported. Please save as .docx and re-upload.'}), 400
+        return jsonify({'success': False, 'error': 'The system cannot read the old .doc format. Save the file as .docx and upload it again.'}), 400
     import project_docs as _pd
     doc_text, _info, ok = _pd.extract_isolated(file_bytes, fname or 'document', mime or '',
                                                env=app_config.child_env())
     if not ok:
         syslog_logger.warning(f"AI_EXTRACT_READ_FAILED show={show_id} user={session.get('user_id')}")
         return jsonify({'success': False, 'error':
-                        'Could not read that document (damaged, password-protected or too '
-                        'complex). Try saving it as PDF or .docx.'}), 422
+                        'The system could not read that file (damaged, password-protected or too '
+                        'complex). Save it as PDF or .docx and try again.'}), 422
     doc_text = doc_text or ''
 
     if not doc_text.strip():
-        return jsonify({'success': False, 'error': 'No readable text found in document.'}), 400
+        return jsonify({'success': False, 'error': 'The system did not find text that it can read in the file.'}), 400
 
     # Load form fields with ai_hint
     db = get_db()
@@ -23506,7 +23504,7 @@ def _ai_extract_impl(show_id):
     db.close()
 
     if not field_rows:
-        return jsonify({'success': False, 'error': 'No fields have AI hints configured. Add hints in Settings → Form Fields.'}), 400
+        return jsonify({'success': False, 'error': 'No field has an AI hint. Add hints in Settings → Form Fields.'}), 400
 
     field_map = {r['field_key']: {'label': r['label'], 'hint': r['ai_hint']} for r in field_rows}
     field_schema = {k: v['hint'] for k, v in field_map.items()}
@@ -23580,13 +23578,13 @@ def add_position_category():
     data = request.get_json(force=True) or {}
     name = data.get('name', '').strip()
     if not name:
-        return jsonify({'success': False, 'error': 'Name is required.'}), 400
+        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     db = get_db()
     dup = _position_category_dup(db, name)
     if dup is not None:
         db.close()
         return jsonify({'success': False,
-                        'error': f'A category called "{dup}" already exists.'}), 409
+                        'error': f'A category with the name "{dup}" is in the list at this time.'}), 409
     max_order = db.execute('SELECT MAX(sort_order) FROM position_categories').fetchone()[0] or 0
     cur = db.execute(
         'INSERT INTO position_categories (name, sort_order) VALUES (%s, %s) RETURNING id',
@@ -23607,13 +23605,13 @@ def edit_position_category(cid):
     data = request.get_json(force=True) or {}
     name = data.get('name', '').strip()
     if not name:
-        return jsonify({'success': False, 'error': 'Name is required.'}), 400
+        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     db = get_db()
     dup = _position_category_dup(db, name, exclude_id=cid)
     if dup is not None:
         db.close()
         return jsonify({'success': False,
-                        'error': f'A category called "{dup}" already exists.'}), 409
+                        'error': f'A category with the name "{dup}" is in the list at this time.'}), 409
     before = _snapshot_row(db, 'position_categories', cid)
     db.execute('UPDATE position_categories SET name=%s WHERE id=%s', (name, cid))
     after = _snapshot_row(db, 'position_categories', cid)
@@ -23653,13 +23651,13 @@ def _job_override_rate(raw):
     if raw in (None, ''):
         return None, None
     if isinstance(raw, bool):
-        return None, 'Invalid override rate.'
+        return None, 'The override rate is not correct.'
     try:
         rate = float(raw)
     except (TypeError, ValueError):
-        return None, 'Invalid override rate.'
+        return None, 'The override rate is not correct.'
     if not math.isfinite(rate):
-        return None, 'Invalid override rate.'
+        return None, 'The override rate is not correct.'
     return rate, None
 
 
@@ -23669,7 +23667,7 @@ def add_job_position():
     data = request.get_json(force=True) or {}
     name = data.get('name', '').strip()
     if not name:
-        return jsonify({'success': False, 'error': 'Name is required.'}), 400
+        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     category_id = data.get('category_id') or None
     venue = (data.get('venue') or '').strip() or None
     is_training = 1 if data.get('is_training') else 0
@@ -23697,7 +23695,7 @@ def edit_job_position(pid):
     data = request.get_json(force=True) or {}
     name = data.get('name', '').strip()
     if not name:
-        return jsonify({'success': False, 'error': 'Name is required.'}), 400
+        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     category_id = data.get('category_id') or None
     venue = (data.get('venue') or '').strip() or None
     override_rate, rate_err = _job_override_rate(data.get('override_rate'))
@@ -23954,11 +23952,11 @@ def save_show_labor_day(show_id):
     if not isinstance(data, dict) or any(
             k in data and data[k] is not None and not isinstance(data[k], str)
             for k in ('work_date', 'cover_pm', 'day_notes')):
-        return jsonify({'success': False, 'error': 'Invalid request.'}), 400
+        return jsonify({'success': False, 'error': 'The request is not correct.'}), 400
     try:
         wd = date.fromisoformat((data.get('work_date') or '').strip()).isoformat()
     except ValueError:
-        return jsonify({'success': False, 'error': 'Invalid work_date.'}), 400
+        return jsonify({'success': False, 'error': 'The work_date is not correct.'}), 400
     db = get_db()
     # NO KEY UPDATE: serializes the day savers without blocking FK inserts
     # that reference the show (presence polls, labor rows).
@@ -23986,7 +23984,7 @@ def save_show_labor_day(show_id):
                 (show_id,)).fetchone()['n'] >= _LABOR_DAYS_MAX_PER_SHOW:
             db.close()
             return jsonify({'success': False,
-                            'error': f'A show can hold a Day PM / notes on at most '
+                            'error': f'A show can have a Day PM / notes on a maximum of '
                                      f'{_LABOR_DAYS_MAX_PER_SHOW} days.'}), 400
         db.execute("""
             INSERT INTO show_labor_days
@@ -24218,14 +24216,14 @@ def add_labor_request(show_id):
         return r
     data = request.get_json(force=True, silent=True)
     if not isinstance(data, dict):
-        return jsonify({'success': False, 'error': 'Invalid request.'}), 400
+        return jsonify({'success': False, 'error': 'The request is not correct.'}), 400
     times, err = _labor_times(data, require_all=True)
     if err:
         return jsonify({'success': False, 'error': err}), 400
     try:
         work_date = _labor_work_date(data.get('work_date'))
     except ValueError:
-        return jsonify({'success': False, 'error': 'Invalid work date.'}), 400
+        return jsonify({'success': False, 'error': 'The work date is not correct.'}), 400
     db = get_db()
     rid = _insert_labor_request(db, show_id, data, times, work_date,
                                 notes=(data.get('notes') or '').strip())
@@ -24246,7 +24244,7 @@ def update_labor_request(show_id, rid):
         return r
     data = request.get_json(force=True, silent=True)
     if not isinstance(data, dict):
-        return jsonify({'success': False, 'error': 'Invalid request.'}), 400
+        return jsonify({'success': False, 'error': 'The request is not correct.'}), 400
     # Times must read as HH:MM (or blank) — free text is refused, never stored.
     times, err = _labor_times(data)
     if err:
@@ -24254,7 +24252,7 @@ def update_labor_request(show_id, rid):
     try:
         work_date = _labor_work_date(data.get('work_date'))
     except ValueError:
-        return jsonify({'success': False, 'error': 'Invalid work date.'}), 400
+        return jsonify({'success': False, 'error': 'The work date is not correct.'}), 400
     # Only the columns the request carries (3.32.0). Writing every column
     # blanked `notes` on every show-page save (the page never sends it — the
     # Labor Scheduler owns it) and let a stale tab put back old times/names.
@@ -24285,7 +24283,7 @@ def update_labor_request(show_id, rid):
     if not cur.rowcount:
         db.close()
         return jsonify({'success': False, 'deleted': True,
-                        'error': 'This request was removed by someone else.'}), 404
+                        'error': 'A different user removed this request.'}), 404
     _audit_labor_save(db, 'LABOR_REQUEST_EDIT', 'labor_requests', 'labor_request',
                       rid, before, show_id=show_id, keys=list(vals))
     db.commit()
@@ -24347,20 +24345,20 @@ def reorder_labor_requests(show_id):
     if (not isinstance(ids, list) or len(ids) > _LABOR_REORDER_MAX
             or not all(type(i) is int and 0 < i < 2 ** 31 for i in ids)
             or len(set(ids)) != len(ids)):
-        return jsonify({'success': False, 'error': 'Invalid request list.'}), 400
+        return jsonify({'success': False, 'error': 'The request list is not correct.'}), 400
     stale = {'success': False, 'stale': True,
-             'error': 'The labor requests on this day changed since this page loaded '
-                      '(someone added, removed or moved one). The list will reload — '
-                      'then sort again.'}
+             'error': 'The labor requests on this day changed after this page loaded '
+                      '(a user added, removed or moved one). The list will load again. '
+                      'Then sort again.'}
     if 'work_date' not in data:
         # A page loaded before per-day sorting posts the whole show's order,
         # which would put back a stale order on every other day.
-        return jsonify(dict(stale, error='This page is out of date — reload it, '
+        return jsonify(dict(stale, error='This page is out of date. Load the page again, '
                                          'then sort again.')), 409
     try:
         wd = _as_date(_labor_work_date(data.get('work_date')))
     except ValueError:
-        return jsonify({'success': False, 'error': 'Invalid work date.'}), 400
+        return jsonify({'success': False, 'error': 'The work date is not correct.'}), 400
     db = get_db()
     try:
         # Lock the show's rows (in id order, so two sorts can't deadlock).
@@ -25499,7 +25497,7 @@ def add_post_show_labor(show_id):
     try:
         work_date = _labor_work_date(data.get('work_date'))
     except ValueError:
-        return jsonify({'success': False, 'error': 'Invalid work date.'}), 400
+        return jsonify({'success': False, 'error': 'The work date is not correct.'}), 400
     db = get_db()
     position_id = data.get('position_id') or None
     if position_id:
@@ -25524,11 +25522,11 @@ def add_post_show_labor(show_id):
         if not manual_hours or manual_hours <= 0:
             db.close()
             return jsonify({'success': False,
-                            'error': 'Added hours require an hours figure greater than 0.'}), 400
+                            'error': 'For added hours, the hours must be more than 0.'}), 400
         if not notes:
             db.close()
             return jsonify({'success': False,
-                            'error': 'Added hours require a justification.'}), 400
+                            'error': 'For added hours, a justification is necessary.'}), 400
     rate = data.get('pay_rate_snapshot')
     if rate in (None, ''):
         rate = _resolve_labor_rate(db, position_id, crew_member_id)
@@ -25583,13 +25581,13 @@ def update_post_show_labor(show_id, pid):
             v = _labor_time(data.get(f))
             if v is None:
                 return jsonify({'success': False,
-                                'error': f'"{_LABOR_TIME_LABELS[f]}" is not a time — use HH:MM (24-hour).'}), 400
+                                'error': f'"{_LABOR_TIME_LABELS[f]}" is not a time. Use HH:MM (24-hour).'}), 400
             psl_times[f] = v
     if 'work_date' in data:
         try:
             psl_work_date = _labor_work_date(data.get('work_date'))
         except ValueError:
-            return jsonify({'success': False, 'error': 'Invalid work date.'}), 400
+            return jsonify({'success': False, 'error': 'The work date is not correct.'}), 400
     db = get_db()
     existing = db.execute(
         'SELECT id, is_added_hours, position_id, crew_member_id '
@@ -26017,7 +26015,7 @@ def api_labor_scheduler_list():
     date_from = (request.args.get('from') or '').strip()
     date_to   = (request.args.get('to') or '').strip()
     if not date_from or not date_to:
-        return jsonify({'error': 'from and to dates required'}), 400
+        return jsonify({'error': 'The from and to dates are necessary'}), 400
 
     db = get_db()
     accessible = get_accessible_shows(session['user_id'])
@@ -26212,11 +26210,11 @@ def api_labor_scheduler_update(rid):
         return jsonify({'success': False, 'error': 'Read-only access.'}), 403
     data = request.get_json(force=True, silent=True)
     if not isinstance(data, dict):
-        return jsonify({'success': False, 'error': 'Invalid request.'}), 400
+        return jsonify({'success': False, 'error': 'The request is not correct.'}), 400
     try:
         work_date = _labor_work_date(data.get('work_date'))
     except ValueError:
-        return jsonify({'success': False, 'error': 'Invalid work date.'}), 400
+        return jsonify({'success': False, 'error': 'The work date is not correct.'}), 400
     db = get_db()
     row = db.execute(
         'SELECT show_id, scheduled_crew_member_id, ' + ', '.join(_LABOR_TIME_LABELS) +
@@ -26239,7 +26237,7 @@ def api_labor_scheduler_update(rid):
             pid = _strict_int_or_none(data.get('position_id'))
         except ValueError:
             db.close()
-            return jsonify({'success': False, 'error': 'Invalid position.'}), 400
+            return jsonify({'success': False, 'error': 'The position is not correct.'}), 400
         updates.append('position_id=%s')
         params.append(pid)
         detail_parts.append(f"position_id={pid}")
@@ -26256,7 +26254,7 @@ def api_labor_scheduler_update(rid):
             cmid = _strict_int_or_none(data.get('scheduled_crew_member_id'))
         except ValueError:
             db.close()
-            return jsonify({'success': False, 'error': 'Invalid technician.'}), 400
+            return jsonify({'success': False, 'error': 'The technician is not correct.'}), 400
         refusal = _archived_crew_refusal(db, cmid, row['scheduled_crew_member_id'])
         if refusal:
             db.close()
@@ -26279,7 +26277,7 @@ def api_labor_scheduler_update(rid):
             if val is None:
                 db.close()
                 return jsonify({'success': False,
-                                'error': f'"{label}" is not a time — use HH:MM (24-hour).'}), 400
+                                'error': f'"{label}" is not a time. Use HH:MM (24-hour).'}), 400
         updates.append(f'{field}=%s')
         params.append(val)
         detail_parts.append(f"{field}={val}")
@@ -26362,7 +26360,7 @@ def api_labor_scheduler_add():
     """Add a new labor request from the scheduler view."""
     data = request.get_json(force=True, silent=True)
     if not isinstance(data, dict):
-        return jsonify({'success': False, 'error': 'Invalid request.'}), 400
+        return jsonify({'success': False, 'error': 'The request is not correct.'}), 400
     show_id = data.get('show_id')
     if not show_id:
         return jsonify({'success': False, 'error': 'show_id required'}), 400
@@ -26374,7 +26372,7 @@ def api_labor_scheduler_add():
     try:
         work_date = _labor_work_date(data.get('work_date'))
     except ValueError:
-        return jsonify({'success': False, 'error': 'Invalid work date.'}), 400
+        return jsonify({'success': False, 'error': 'The work date is not correct.'}), 400
     db = get_db()
     rid = _insert_labor_request(db, show_id, data, times, work_date)
     snap = _snapshot_row(db, 'labor_requests', rid)
@@ -26410,13 +26408,13 @@ def api_labor_scheduler_create_show():
     data = request.get_json(force=True) or {}
     name = (data.get('name') or '').strip()
     if not name:
-        return jsonify({'success': False, 'error': 'Show name is required.'}), 400
+        return jsonify({'success': False, 'error': 'The show name is necessary.'}), 400
     if len(name) > 200:
         return jsonify({'success': False, 'error': 'Show name is too long.'}), 400
     try:
         show_date = _labor_work_date(data.get('show_date'))   # ISO date or None
     except ValueError:
-        return jsonify({'success': False, 'error': 'Invalid show date.'}), 400
+        return jsonify({'success': False, 'error': 'The show date is not correct.'}), 400
     show_time = _normalize_perf_time(data.get('show_time', ''))
     venue     = (data.get('venue') or '').strip() or "Judson's Live"
     if len(venue) > 120:
@@ -26739,7 +26737,7 @@ def api_overhead_list():
     date_from = (request.args.get('from') or '').strip()
     date_to   = (request.args.get('to') or '').strip()
     if not date_from or not date_to:
-        return jsonify({'error': 'from and to dates required'}), 400
+        return jsonify({'error': 'The from and to dates are necessary'}), 400
 
     db = get_db()
     groups = db.execute(
@@ -26875,14 +26873,14 @@ def api_overhead_projects_add():
     data = request.get_json(force=True) or {}
     payload = _project_payload(data)
     if not payload['name']:
-        return jsonify({'success': False, 'error': 'Project name is required.'}), 400
+        return jsonify({'success': False, 'error': 'The project name is necessary.'}), 400
     db = get_db()
     existing = db.execute(
         'SELECT id FROM overhead_projects WHERE LOWER(name) = LOWER(%s)', (payload['name'],)
     ).fetchone()
     if existing:
         db.close()
-        return jsonify({'success': False, 'error': 'A project with that name already exists.'}), 409
+        return jsonify({'success': False, 'error': 'A project with that name is in the list at this time.'}), 409
     pid = _insert_overhead_project(db, payload)
     log_audit(db, 'OVERHEAD_PROJECT_ADD', 'overhead_project', pid,
               after=_snapshot_row(db, 'overhead_projects', pid), detail=payload['name'])
@@ -26901,7 +26899,7 @@ def api_overhead_projects_update(pid):
     data = request.get_json(force=True) or {}
     payload = _project_payload(data)
     if not payload['name']:
-        return jsonify({'success': False, 'error': 'Project name is required.'}), 400
+        return jsonify({'success': False, 'error': 'The project name is necessary.'}), 400
     db = get_db()
     row = db.execute('SELECT id FROM overhead_projects WHERE id=%s', (pid,)).fetchone()
     if not row:
@@ -26914,7 +26912,7 @@ def api_overhead_projects_update(pid):
     ).fetchone()
     if dup:
         db.close()
-        return jsonify({'success': False, 'error': 'Another project already uses that name.'}), 409
+        return jsonify({'success': False, 'error': 'A different project uses that name.'}), 409
     # A project's crew bucket: lock the project first (crew_lock), then write.
     crew_pid = projects_module.crew_lock(db, overhead_project_id=pid)
     before = _snapshot_row(db, 'overhead_projects', pid)
@@ -27106,7 +27104,7 @@ def api_overhead_group_add():
     data = request.get_json(force=True) or {}
     wd = _parse_iso_date(data.get('work_date'))
     if not wd:
-        return jsonify({'success': False, 'error': 'Valid work_date is required.'}), 400
+        return jsonify({'success': False, 'error': 'A correct work_date is necessary.'}), 400
     db = get_db()
 
     project_id = data.get('project_id') or None
@@ -27213,7 +27211,7 @@ def api_overhead_group_update(gid):
         if 'work_date' in data:
             wd = _parse_iso_date(data.get('work_date'))
             if not wd:
-                return jsonify({'success': False, 'error': 'Invalid work_date.'}), 400
+                return jsonify({'success': False, 'error': 'The work_date is not correct.'}), 400
             updates.append('work_date=%s'); params.append(wd.isoformat())
             # Cascade work_date to all requests under this group so the running list
             # stays consistent if the group's date is changed.
@@ -27364,7 +27362,7 @@ def api_overhead_request_update(rid):
         db.close()
         return jsonify({
             'success': False,
-            'error': 'Only labor schedulers can change the SCHED checkbox or assign technicians.',
+            'error': 'Only labor schedulers can change the SCHED checkbox or give shifts to technicians.',
         }), 403
 
     # A line in a project's crew bucket: project row first, then the write.
@@ -27387,7 +27385,7 @@ def api_overhead_request_update(rid):
             pid = _strict_int_or_none(data.get('position_id'))
         except ValueError:
             db.close()
-            return jsonify({'success': False, 'error': 'Invalid position.'}), 400
+            return jsonify({'success': False, 'error': 'The position is not correct.'}), 400
         updates.append('position_id=%s'); params.append(pid)
         detail_parts.append(f'pos={pid}')
     for f in ('in_time', 'out_time',
@@ -27415,7 +27413,7 @@ def api_overhead_request_update(rid):
             cmid = _strict_int_or_none(data.get('scheduled_crew_member_id'))
         except ValueError:
             db.close()
-            return jsonify({'success': False, 'error': 'Invalid technician.'}), 400
+            return jsonify({'success': False, 'error': 'The technician is not correct.'}), 400
         refusal = _archived_crew_refusal(db, cmid, row['scheduled_crew_member_id'])
         if refusal:
             db.close()
@@ -27592,18 +27590,18 @@ def _template_payload_from_request(data):
     try:
         position_id = _strict_int_or_none(data.get('position_id'))
     except ValueError:
-        raise ValueError('Invalid position.')
+        raise ValueError('The position is not correct.')
     try:
         quantity = max(1, _strict_int_or_none(data.get('quantity')) or 1)
     except ValueError:
-        raise ValueError('Invalid quantity.')
+        raise ValueError('The quantity is not correct.')
     dates = {}
     for key, label in (('start_date', 'start'), ('end_date', 'end')):
         raw = data.get(key)
         if raw:
             dv = _parse_iso_date(raw)
             if dv is None:
-                raise ValueError(f'Invalid {label} date.')
+                raise ValueError(f'The {label} date is not correct.')
             dates[key] = dv.isoformat()
         else:
             dates[key] = None
@@ -27646,7 +27644,7 @@ def api_overhead_templates_add():
     except ValueError as e:
         return jsonify({'success': False, 'error': str(e)}), 400
     if not payload['name']:
-        return jsonify({'success': False, 'error': 'Template name is required.'}), 400
+        return jsonify({'success': False, 'error': 'The template name is necessary.'}), 400
     db = get_db()
     cols = list(payload.keys()) + ['sort_order']
     vals = list(payload.values()) + [_max_sort_order(db, 'overhead_labor_templates')]
@@ -27677,7 +27675,7 @@ def api_overhead_templates_update(tid):
     except ValueError as e:
         return jsonify({'success': False, 'error': str(e)}), 400
     if not payload['name']:
-        return jsonify({'success': False, 'error': 'Template name is required.'}), 400
+        return jsonify({'success': False, 'error': 'The template name is necessary.'}), 400
     db = get_db()
     row = db.execute('SELECT id FROM overhead_labor_templates WHERE id=%s FOR UPDATE',
                      (tid,)).fetchone()
@@ -27751,9 +27749,9 @@ def api_overhead_templates_generate():
     df = _parse_iso_date(data.get('from'))
     dt = _parse_iso_date(data.get('to'))
     if not df or not dt:
-        return jsonify({'success': False, 'error': 'Valid from + to dates required.'}), 400
+        return jsonify({'success': False, 'error': 'Correct from + to dates are necessary.'}), 400
     if dt < df:
-        return jsonify({'success': False, 'error': 'to must be on or after from.'}), 400
+        return jsonify({'success': False, 'error': 'The to date must be on or after the from date.'}), 400
 
     only_id = data.get('template_id')
     db = get_db()
@@ -27992,9 +27990,9 @@ def add_pay_rate_level():
     except (TypeError, ValueError):
         rate = None
     if rate is None or not math.isfinite(rate):
-        return jsonify({'success': False, 'error': 'Invalid hourly rate.'}), 400
+        return jsonify({'success': False, 'error': 'The hourly rate is not correct.'}), 400
     if not name:
-        return jsonify({'success': False, 'error': 'Name is required.'}), 400
+        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     include_est = 0 if data.get('include_in_estimate') is False else 1
     db = get_db()
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM pay_rate_levels').fetchone()[0]
@@ -28021,9 +28019,9 @@ def edit_pay_rate_level(lid):
     except (TypeError, ValueError):
         rate = None
     if rate is None or not math.isfinite(rate):
-        return jsonify({'success': False, 'error': 'Invalid hourly rate.'}), 400
+        return jsonify({'success': False, 'error': 'The hourly rate is not correct.'}), 400
     if not name:
-        return jsonify({'success': False, 'error': 'Name is required.'}), 400
+        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     db = get_db()
     before = _snapshot_row(db, 'pay_rate_levels', lid)
     db.execute('UPDATE pay_rate_levels SET name=%s, hourly_rate=%s WHERE id=%s', (name, rate, lid))
@@ -28108,7 +28106,7 @@ def add_crew_member():
     data = request.get_json(force=True) or {}
     name = data.get('name', '').strip()
     if not name:
-        return jsonify({'success': False, 'error': 'Name is required.'}), 400
+        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     rate_level_id = data.get('rate_level_id') or None
     db = get_db()
     max_order = db.execute('SELECT MAX(sort_order) FROM crew_members').fetchone()[0] or 0
@@ -28139,7 +28137,7 @@ def edit_crew_member(mid):
     data = request.get_json(force=True) or {}
     name = data.get('name', '').strip()
     if not name:
-        return jsonify({'success': False, 'error': 'Name is required.'}), 400
+        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     db = get_db()
     rate_level_id = data.get('rate_level_id') or None
     before = _snapshot_row(db, 'crew_members', mid)
@@ -28282,8 +28280,8 @@ def delete_crew_member(mid):
         syslog_logger.info(f"TECHNICIAN_DELETE_REFUSED id={mid} lines={used} "
                            f"by={session.get('username')}")
         return jsonify({'success': False,
-                        'error': f"{before['name']} is on {used} labor line(s), so they can't "
-                                 "be deleted. Archive them instead: their skills and work "
+                        'error': f"{before['name']} is on {used} labor line(s). Thus, you cannot "
+                                 "delete this technician. Archive the technician: their skills and work "
                                  "history stay available."}), 409
     _quals = [dict(r) for r in db.execute(
         'SELECT position_id, status FROM crew_qualifications WHERE crew_member_id=%s '
@@ -28309,7 +28307,7 @@ def toggle_crew_qualification():
     crew_member_id = data.get('crew_member_id')
     position_id = data.get('position_id')
     if not crew_member_id or not position_id:
-        return jsonify({'success': False, 'error': 'crew_member_id and position_id required.'}), 400
+        return jsonify({'success': False, 'error': 'The crew_member_id and position_id are necessary.'}), 400
     try:
         status = int(data.get('status'))
     except (TypeError, ValueError):
@@ -28389,9 +28387,9 @@ def add_labor_billable_item():
     except (TypeError, ValueError):
         cost = None
     if cost is None or not math.isfinite(cost):
-        return jsonify({'success': False, 'error': 'Invalid cost per crew.'}), 400
+        return jsonify({'success': False, 'error': 'The cost per crew is not correct.'}), 400
     if not name:
-        return jsonify({'success': False, 'error': 'Name is required.'}), 400
+        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     db = get_db()
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM labor_billable_items').fetchone()[0]
     cur = db.execute(
@@ -28416,9 +28414,9 @@ def edit_labor_billable_item(bid):
     except (TypeError, ValueError):
         cost = None
     if cost is None or not math.isfinite(cost):
-        return jsonify({'success': False, 'error': 'Invalid cost per crew.'}), 400
+        return jsonify({'success': False, 'error': 'The cost per crew is not correct.'}), 400
     if not name:
-        return jsonify({'success': False, 'error': 'Name is required.'}), 400
+        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     db = get_db()
     before = _snapshot_row(db, 'labor_billable_items', bid)
     db.execute('UPDATE labor_billable_items SET name=%s, cost_per_crew=%s WHERE id=%s',
@@ -28477,7 +28475,7 @@ def warehouse_location_add():
         return jsonify(result), 201
     except DBIntegrityError:
         db.close()
-        return jsonify({'error': 'Location name already exists'}), 409
+        return jsonify({'error': 'A location with that name is in the list at this time'}), 409
 
 
 @app.route('/settings/warehouse-locations/<int:loc_id>', methods=['PUT'])
@@ -28499,7 +28497,7 @@ def warehouse_location_edit(loc_id):
         return jsonify({'success': True})
     except DBIntegrityError:
         db.close()
-        return jsonify({'error': 'Location name already exists'}), 409
+        return jsonify({'error': 'A location with that name is in the list at this time'}), 409
 
 
 @app.route('/settings/warehouse-locations/<int:loc_id>', methods=['DELETE'])
@@ -28526,7 +28524,7 @@ def warehouse_location_delete(loc_id):
 # helpers below — a NEW reader of asset_types as inventory must too.
 EXT_RATE_BASES = ('flat', 'day', 'week')
 _EXT_DESC_MAX = 4000   # asset_types.description = the item's Notes (every type, 3.93.0)
-_EXT_TYPE_REFUSAL = 'That is an external rental — add it under External Rentals.'
+_EXT_TYPE_REFUSAL = 'That is an external rental. Add it under External Rentals.'
 
 
 def _inv_cat_sql(cat_alias='ac'):
@@ -28649,15 +28647,15 @@ def _ext_type_fields(data):
     try:
         rate = float(data.get('ext_rate') or 0)
     except (TypeError, ValueError):
-        raise ValueError('Invalid rate')
+        raise ValueError('The rate is not correct')
     if not math.isfinite(rate) or rate < 0 or rate > 10_000_000:
-        raise ValueError('Invalid rate')
+        raise ValueError('The rate is not correct')
     basis = data.get('ext_rate_basis') or 'flat'
     if basis not in EXT_RATE_BASES:
-        raise ValueError('Pick flat, per day or per week.')
+        raise ValueError('Select flat, per day or per week.')
     desc = str(data.get('description') or '').strip()
     if len(desc) > _EXT_DESC_MAX:
-        raise ValueError(f'Description is too long (at most {_EXT_DESC_MAX} characters).')
+        raise ValueError(f'The description is too long (maximum {_EXT_DESC_MAX} characters).')
     return rate, basis, desc
 
 
@@ -28721,8 +28719,8 @@ def asset_category_edit(cat_id):
                 db.rollback()
                 db.close()
                 return jsonify({'error': _inventory_use_text(use, 'This category') +
-                                ' — it can only switch between inventory and external '
-                                'rentals while its items have none of these.'}), 409
+                                '. It can change between inventory and external '
+                                'rentals only when its items have none of these.'}), 409
     before = _snapshot_row(db, 'asset_categories', cat_id)
     db.execute('UPDATE asset_categories SET name=%s, is_external_rental=%s WHERE id=%s',
                (name, ext, cat_id))
@@ -28744,7 +28742,7 @@ def asset_category_delete(cat_id):
     ).fetchone()[0]
     if type_count > 0:
         db.close()
-        return jsonify({'error': f'Cannot delete: this category still has {type_count} item type(s). Retire all types first.'}), 400
+        return jsonify({'error': f'You cannot delete this category. It has {type_count} item type(s). Retire all types first.'}), 400
     before = _snapshot_row(db, 'asset_categories', cat_id)
     row = db.execute('SELECT name FROM asset_categories WHERE id=%s', (cat_id,)).fetchone()
     db.execute('DELETE FROM asset_categories WHERE id=%s', (cat_id,))
@@ -28858,9 +28856,9 @@ def _asset_type_numbers(data):
         wr = float(data.get('weekly_rate') or 0)
         res = int(data.get('reserve_count') or 0)
     except (TypeError, ValueError):
-        raise ValueError('Invalid rate or reserve count')
+        raise ValueError('The rate or reserve count is not correct')
     if not (math.isfinite(rc) and math.isfinite(wr)):
-        raise ValueError('Invalid rate or reserve count')
+        raise ValueError('The rate or reserve count is not correct')
     return rc, wr, res
 
 
@@ -28891,7 +28889,7 @@ def _asset_notes(data):
     every type has them (3.93.0); ValueError with a plain message."""
     desc = str(data.get('description') or '').strip()
     if len(desc) > _EXT_DESC_MAX:
-        raise ValueError(f'Notes are too long (at most {_EXT_DESC_MAX} characters).')
+        raise ValueError(f'The notes are too long (maximum {_EXT_DESC_MAX} characters).')
     return desc
 
 
@@ -28902,7 +28900,7 @@ def asset_type_add():
     name = (data.get('name') or '').strip()
     category_id = data.get('category_id')
     if not name or not category_id:
-        return jsonify({'error': 'Name and category required'}), 400
+        return jsonify({'error': 'The name and category are necessary'}), 400
     try:
         rental_cost, weekly_rate, reserve_count = _asset_type_numbers(data)
     except ValueError as e:
@@ -28911,7 +28909,7 @@ def asset_type_add():
     ext = _is_external_category(db, category_id, lock=True)
     if ext is None:
         db.close()
-        return jsonify({'error': 'Pick a category'}), 400
+        return jsonify({'error': 'Select a category'}), 400
     try:
         f = _asset_type_flag_values(data, ext)
     except ValueError as e:
@@ -28984,13 +28982,13 @@ def asset_type_edit(type_id):
         pid = int(raw_pid) if raw_pid not in (None, '', 'null', 0) else None
         cid = int(data.get('category_id')) if data.get('category_id') not in (None, '') else None
     except (TypeError, ValueError):
-        return jsonify({'error': 'Invalid category or group'}), 400
+        return jsonify({'error': 'The category or group is not correct'}), 400
     if cid is None:
         return jsonify({'error': 'Category required'}), 400
     db = get_db()
     if pid is not None and (pid == type_id or _dbt_parent_cycle(db, type_id, pid)):
         db.close()
-        return jsonify({'error': 'That group would create a cycle.'}), 400
+        return jsonify({'error': 'That group will make a cycle.'}), 400
     cur = db.execute('SELECT t.id, COALESCE(c.is_external_rental, 0) AS x FROM asset_types t '
                      'JOIN asset_categories c ON c.id = t.category_id '
                      'WHERE t.id = %s FOR UPDATE OF t', (type_id,)).fetchone()
@@ -29007,8 +29005,8 @@ def asset_type_edit(type_id):
             db.rollback()
             db.close()
             return jsonify({'error': _inventory_use_text(use, 'This item') +
-                            ' — it can only move between inventory and external rentals '
-                            'while it has none of these.'}), 409
+                            '. It can move between inventory and external rentals '
+                            'only when it has none of these.'}), 409
     if ext and data.get('company_rates'):
         db.rollback()
         db.close()
@@ -29149,19 +29147,19 @@ def _save_company_rates(db, type_id, rates):
         if not (math.isfinite(daily) and math.isfinite(weekly)):
             return f'Invalid rate for "{company}".'
         if daily < 0 or weekly < 0:
-            return f'Rates for "{company}" can\'t be negative.'
+            return f'Rates for "{company}" cannot be negative.'
         try:
             start = _rate_month(r.get('start_month'))
             end = _rate_month(r.get('end_month'))
         except ValueError:
-            return f'Invalid month for "{company}" — use the month picker (YYYY-MM).'
+            return f'The month for "{company}" is not correct. Use the month picker (YYYY-MM).'
         if start and end and end < start:
             return f'"{company}": the end month is before the start month.'
         lo, hi = start or date.min, _month_last_day(end) if end else date.max
         for olo, ohi in periods.get(_company_key(company), ()):
             if lo <= ohi and olo <= hi:
-                return (f'"{company}" has overlapping rate periods — give each one '
-                        f'its own months (leave a month blank for open-ended).')
+                return (f'"{company}" has rate periods that overlap. Give each period '
+                        f'different months. For an open-ended period, keep a month blank.')
         periods.setdefault(_company_key(company), []).append((lo, hi))
         clean.append((company, daily, weekly, start, end))
     key = lambda c: (c[0], c[3] or date.min, c[4] or date.max, c[1], c[2])
@@ -29179,8 +29177,8 @@ def _save_company_rates(db, type_id, rates):
     known |= {_company_key(b[0]) for b in before}
     for c in clean:
         if _company_key(c[0]) not in known:
-            return (f'"{c[0]}" is no longer a Performance Company (renamed or merged in '
-                    f'Arts Groups?) — reload the page and pick it again.')
+            return (f'"{c[0]}" is not a Performance Company at this time (possibly renamed or merged in '
+                    f'Arts Groups). Load the page again and select the company again.')
     db.execute('DELETE FROM asset_company_rates WHERE asset_type_id=%s', (type_id,))
     for company, daily, weekly, start, end in clean:
         db.execute('INSERT INTO asset_company_rates '
@@ -29533,11 +29531,11 @@ def asset_type_member_add(type_id):
     try:
         quantity = max(1, int(data.get('quantity') or 1))
     except (TypeError, ValueError):
-        return jsonify({'error': 'Invalid quantity'}), 400
+        return jsonify({'error': 'The quantity is not correct'}), 400
     try:
         component_id = int(component_id)
     except (TypeError, ValueError):
-        return jsonify({'error': 'Invalid component_type_id'}), 400
+        return jsonify({'error': 'The component_type_id is not correct'}), 400
     if component_id == type_id:
         return jsonify({'error': 'A system cannot contain itself.'}), 400
     db = get_db()
@@ -29571,7 +29569,7 @@ def asset_type_member_add(type_id):
     except Exception as e:
         app.logger.warning(f'asset_type_member_add type_id={type_id} component={component_id}: {e}')
         db.close()
-        return jsonify({'error': 'Could not add that component.'}), 400
+        return jsonify({'error': 'The system could not add that component.'}), 400
     log_audit(db, 'ASSET_MEMBER_ADD', 'asset_type', type_id,
               detail=f'component={component_id} qty={quantity}')
     db.commit()
@@ -29603,7 +29601,7 @@ def asset_type_member_set_quantity(type_id, component_id):
     try:
         quantity = max(1, int(data.get('quantity')))
     except (TypeError, ValueError):
-        return jsonify({'error': 'Invalid quantity'}), 400
+        return jsonify({'error': 'The quantity is not correct'}), 400
     db = get_db()
     cur = db.execute("""
         UPDATE asset_type_system_members SET quantity=%s
@@ -29750,7 +29748,7 @@ def asset_item_log_add(item_id):
     if not log_date:
         log_date = date.today().isoformat()
     elif not re.match(r'^\d{4}-\d{2}-\d{2}$', log_date):
-        return jsonify({'error': 'Invalid log_date format; use YYYY-MM-DD'}), 400
+        return jsonify({'error': 'The log_date format is not correct. Use YYYY-MM-DD'}), 400
     db = get_db()
     new_log_id = db.execute("""
         INSERT INTO asset_logs (asset_item_id, user_id, log_date, log_type, body)
@@ -30193,8 +30191,8 @@ def _format_shortage_error(system_name, shortages):
         f"{s['component_name']} (need {s['needed']}, {s['available']} available)"
         for s in shortages
     )
-    return (f'Not enough inventory to place "{system_name}" for these dates — '
-            f'short on: {parts}.')
+    return (f'There is not sufficient inventory for "{system_name}" on these dates. '
+            f'Not sufficient: {parts}.')
 
 
 def _compute_locked_price(daily_rate, weekly_rate, rental_start, rental_end,
@@ -31056,16 +31054,16 @@ def _clean_rental_dates(db, show_id, rental_start, rental_end):
     d_start = _as_date(rental_start)
     d_end = _as_date(rental_end)
     if rental_start and not d_start:
-        return None, None, 'Invalid rental start date.'
+        return None, None, 'The rental start date is not correct.'
     if rental_end and not d_end:
-        return None, None, 'Invalid rental end date.'
+        return None, None, 'The rental end date is not correct.'
     if d_start and d_end and d_start > d_end:
-        return None, None, 'Rental start must be on or before rental end.'
+        return None, None, 'The rental start must be on or before the rental end.'
     win_start, win_end = _show_rental_window(db, show_id)
     if win_start and win_end:
         if (d_start and d_start < win_start) or (d_end and d_end > win_end):
             return None, None, (
-                f"Rental period must stay within the show's engagement "
+                f"The rental period must stay in the dates of the show "
                 f'{win_start.isoformat()} → {win_end.isoformat()} '
                 f'(First Call → Final Out on the advance page).')
     return (d_start.isoformat() if d_start else None,
@@ -31213,7 +31211,7 @@ def show_asset_add(show_id):
     except (TypeError, ValueError):
         asset_item_id = None
     if not asset_type_id or quantity < 1:
-        return jsonify({'error': 'asset_type_id and quantity required'}), 400
+        return jsonify({'error': 'The asset_type_id and quantity are necessary'}), 400
 
     db = get_db()
     if _is_external_type(db, asset_type_id, lock=True):
@@ -31240,26 +31238,26 @@ def show_asset_add(show_id):
     if asset_item_id is not None:
         if not type_row or not type_row['allow_unit_selection']:
             db.close()
-            return jsonify({'error': 'This asset type does not allow specific unit selection.'}), 400
+            return jsonify({'error': 'For this asset type, you cannot select a specified unit.'}), 400
         item_row = db.execute(
             'SELECT id, asset_type_id, status, barcode FROM asset_items WHERE id=%s',
             (asset_item_id,)
         ).fetchone()
         if not item_row or item_row['asset_type_id'] != asset_type_id:
             db.close()
-            return jsonify({'error': 'Selected unit does not belong to this asset type.'}), 400
+            return jsonify({'error': 'The selected unit is not a unit of this asset type.'}), 400
         if item_row['status'] == 'retired':
             db.close()
-            return jsonify({'error': 'Selected unit is retired and cannot be booked.'}), 400
+            return jsonify({'error': 'The selected unit is retired. You cannot book it.'}), 400
         if item_row['status'] == 'maintenance':
             db.close()
-            return jsonify({'error': 'Selected unit is in maintenance and cannot be booked.'}), 400
+            return jsonify({'error': 'The selected unit is in maintenance. You cannot book it.'}), 400
         conflict = _unit_clash(db, asset_item_id, rental_start, rental_end)
         if conflict:
             unit_label = item_row['barcode'] or f'#{asset_item_id}'
             db.close()
             return jsonify({
-                'error': f'Unit {unit_label} is already booked for "{conflict["show_name"]}" '
+                'error': f'Unit {unit_label} has a booking for "{conflict["show_name"]}" '
                          f'({conflict["rental_start"]} → {conflict["rental_end"]}).',
             }), 409
         quantity = 1
@@ -31324,7 +31322,7 @@ def show_asset_add(show_id):
             type_name = type_name['name'] if type_name else f'Type #{asset_type_id}'
             db.close()
             return jsonify({
-                'error': f'Not enough units available for "{type_name}" \u2014 '
+                'error': f'There are not sufficient units of "{type_name}". '
                          f'{max(0, remaining)} unit{"" if remaining == 1 else "s"} available, '
                          f'{quantity} requested.',
                 'available': remaining,
@@ -31381,9 +31379,9 @@ def show_asset_add(show_id):
         available_after_rollback = post_avail['available'] + quantity
         db.close()
         return jsonify({
-            'error': f'Not enough units available for "{type_name}" — '
+            'error': f'There are not sufficient units of "{type_name}". '
                      f'{max(0, available_after_rollback)} unit{"" if available_after_rollback == 1 else "s"} available, '
-                     f'{quantity} requested. (Another user may have just booked this asset.)',
+                     f'{quantity} requested. (Possibly, a different user booked this asset at the same time.)',
             'available': available_after_rollback,
             'requested': quantity,
         }), 409
@@ -31410,7 +31408,7 @@ def show_asset_add(show_id):
             db.close()
             return jsonify({
                 'error': _format_shortage_error(sys_name, post_shortages) +
-                         ' (Another user may have just booked one of these.)',
+                         ' (Possibly, a different user booked one of these at the same time.)',
                 'shortages': post_shortages,
             }), 409
 
@@ -31494,7 +31492,7 @@ def show_asset_edit(show_id, sa_id):
             quantity = max(1, int(data.get('quantity') or 1))
         except (TypeError, ValueError):
             db.close()
-            return jsonify({'error': 'Invalid quantity'}), 400
+            return jsonify({'error': 'The quantity is not correct'}), 400
     else:
         quantity = existing['quantity']
 
@@ -31553,7 +31551,7 @@ def show_asset_edit(show_id, sa_id):
                           else f"#{existing['asset_item_id']}")
             db.close()
             return jsonify({
-                'error': f'Unit {unit_label} is already booked for "{conflict["show_name"]}" '
+                'error': f'Unit {unit_label} has a booking for "{conflict["show_name"]}" '
                          f'({conflict["rental_start"]} → {conflict["rental_end"]}).',
             }), 409
 
@@ -31585,7 +31583,7 @@ def show_asset_edit(show_id, sa_id):
                 type_name = type_name_row['name'] if type_name_row else f"Type #{existing['asset_type_id']}"
                 db.close()
                 return jsonify({
-                    'error': f'Not enough units available for "{type_name}" — '
+                    'error': f'There are not sufficient units of "{type_name}". '
                              f'{max(0, remaining_excl_self)} unit{"" if remaining_excl_self == 1 else "s"} available, '
                              f'{quantity} requested.',
                     'available': remaining_excl_self,
@@ -31646,9 +31644,9 @@ def show_asset_edit(show_id, sa_id):
         headroom = (restored_avail.get('available') or 0) + (existing['quantity'] if restored_avail and not restored_avail.get('unlimited') else 0)
         db.close()
         return jsonify({
-            'error': f'Not enough units available for "{type_name}" — '
+            'error': f'There are not sufficient units of "{type_name}". '
                      f'{max(0, headroom)} unit{"" if headroom == 1 else "s"} available, '
-                     f'{quantity} requested. (Another user may have just booked this asset.)',
+                     f'{quantity} requested. (Possibly, a different user booked this asset at the same time.)',
             'available': headroom,
             'requested': quantity,
         }), 409
@@ -31673,7 +31671,7 @@ def show_asset_edit(show_id, sa_id):
             db.close()
             return jsonify({
                 'error': _format_shortage_error(sys_name, post_shortages) +
-                         ' (Another user may have just booked one of these.)',
+                         ' (Possibly, a different user booked one of these at the same time.)',
                 'shortages': post_shortages,
             }), 409
 
@@ -31815,7 +31813,7 @@ def show_asset_reset_price(show_id, sa_id):
     original = row['original_locked_price']
     if original is None:
         db.close()
-        return jsonify({'error': 'No original price recorded for this line.'}), 409
+        return jsonify({'error': 'There is no recorded initial price for this line.'}), 409
     new_price = float(original)
     if abs(new_price - old_price) < 0.005:
         log_audit(db, 'ASSET_PRICE_RESET', 'show_asset', sa_id, show_id=show_id,
@@ -31863,7 +31861,7 @@ def external_rental_add(show_id):
     try:
         cost = float(request.form.get('cost') or 0)
     except (TypeError, ValueError):
-        return jsonify({'error': 'Invalid cost'}), 400
+        return jsonify({'error': 'The cost is not correct'}), 400
     db = get_db()
     pdf_bytes = None
     pdf_filename = ''
@@ -31925,7 +31923,7 @@ def external_rental_update(show_id, er_id):
         cost = float(request.form.get('cost') or 0)
     except (TypeError, ValueError):
         db.close()
-        return jsonify({'error': 'Invalid cost'}), 400
+        return jsonify({'error': 'The cost is not correct'}), 400
     audit_before = _snapshot_row(db, 'show_external_rentals', er_id)
 
     db.execute(
@@ -32072,7 +32070,7 @@ def _ext_labor_file_check(f, max_size=None):
           or (kind.get('kind') == 'text' and mime == 'text/csv'))
     if not ok:
         return None, None, None, (jsonify({'success': False, 'error':
-            f'That file type is not accepted. Upload {_EXT_LABOR_TYPES_TEXT}.'}), 400)
+            f'The system does not accept that file type. Upload {_EXT_LABOR_TYPES_TEXT}.'}), 400)
     return data, name, mime, None
 
 
@@ -32092,23 +32090,23 @@ def _ext_labor_fields():
     if not description:
         return bad('Description required.')
     if len(description) > _EXT_LABOR_DESC_MAX:
-        return bad(f'Description is too long (max {_EXT_LABOR_DESC_MAX} characters).')
+        return bad(f'The description is too long (maximum {_EXT_LABOR_DESC_MAX} characters).')
     vendor = ' '.join((request.form.get('vendor') or '').split())
     if len(vendor) > _EXT_LABOR_VENDOR_MAX:
-        return bad(f'Vendor is too long (max {_EXT_LABOR_VENDOR_MAX} characters).')
+        return bad(f'The vendor is too long (maximum {_EXT_LABOR_VENDOR_MAX} characters).')
     raw_date = (request.form.get('work_date') or '').strip()
     work_date = None
     if raw_date:
         if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', raw_date) or _as_date(raw_date) is None:
-            return bad('Date must be YYYY-MM-DD, or left blank.')
+            return bad('The date must be YYYY-MM-DD, or blank.')
         work_date = _as_date(raw_date)
     raw_cost = (request.form.get('cost') or '').strip().replace('$', '').replace(',', '')
     try:
         cost = float(raw_cost or 0)
     except (TypeError, ValueError):
-        return bad('Invalid cost.')
+        return bad('The cost is not correct.')
     if cost != cost or cost < 0 or cost > _EXT_LABOR_COST_MAX:
-        return bad('Cost must be a number from 0 up.')
+        return bad('The cost must be a number of 0 or more.')
     return {'description': description, 'vendor': vendor, 'work_date': work_date,
             'cost': round(cost, 2)}, None
 
@@ -32128,9 +32126,9 @@ def _ext_labor_date_refusal(db, show_id, work_date):
     if not span or min(span) <= work_date <= max(span):
         return None
     return jsonify({'success': False, 'error':
-        f'The work date must fall within the show\'s run ({min(span).isoformat()} to '
-        f'{max(span).isoformat()}) — the day the crew worked, not the invoice date. '
-        'Leave it blank if the bill covers the whole run.'}), 400
+        f'The work date must be in the dates of the show ({min(span).isoformat()} to '
+        f'{max(span).isoformat()}). Use the day of the work, not the invoice date. '
+        'If the invoice is for all the dates of the show, keep the work date blank.'}), 400
 
 
 _EXT_LABOR_LIST_COLS = ("id, show_id, description, vendor, work_date, cost, file_name, "
@@ -32256,7 +32254,7 @@ def external_labor_update(show_id, xid):
         current = _ext_labor_row(db, show_id, xid)
         db.close()
         return jsonify({'success': False, 'conflict': True, 'item': current,
-                        'error': 'Someone else changed this line since you opened it.'}), 409
+                        'error': 'A different user changed this line after you opened it.'}), 409
     if vals['work_date'] != _as_date(row['work_date']):
         refusal = _ext_labor_date_refusal(db, show_id, vals['work_date'])
         if refusal:
@@ -32316,8 +32314,8 @@ def external_labor_delete(show_id, xid):
         current = _ext_labor_row(db, show_id, xid)
         db.close()
         return jsonify({'success': False, 'conflict': True, 'item': current,
-                        'error': 'Someone else changed this line since you loaded it — '
-                                 'check it and remove it again if you still mean to.'}), 409
+                        'error': 'A different user changed this line after you loaded it. '
+                                 'Examine the line. If it is necessary, remove it again.'}), 409
     audit_before = _snapshot_row(db, 'show_external_labor', xid)
     row = db.execute('DELETE FROM show_external_labor WHERE id=%s AND show_id=%s '
                      'RETURNING s3_key, description', (xid, show_id)).fetchone()
@@ -32457,7 +32455,7 @@ def external_labor_read_total(show_id):
         return err
     if not _XL_READ_SLOTS.acquire(blocking=False):
         return jsonify({'success': False,
-                        'error': 'Busy reading another file — try again shortly.'}), 503
+                        'error': 'The system reads a different file at this time. Try again in a short time.'}), 503
     try:
         text, _info, ok = _pd.extract_isolated(data, name, mime, env=app_config.child_env())
     finally:
@@ -32465,7 +32463,7 @@ def external_labor_read_total(show_id):
     if not ok:
         syslog_logger.warning(f"EXTERNAL_LABOR_READ_FAILED show_id={show_id} by={session.get('username')}")
         return jsonify({'success': True, 'suggested_total': None,
-                        'note': 'Could not read that file.'})
+                        'note': 'The system could not read that file.'})
     if mime == 'text/csv':
         # The child returned the CSV as plain text: split its cells (quoted
         # "1,234.56" stays one cell) into the tab-separated rows the finder
@@ -32481,7 +32479,7 @@ def external_labor_read_total(show_id):
                        f"found={'1' if value is not None else '0'} by={session.get('username')}")
     if value is None:
         return jsonify({'success': True, 'suggested_total': None,
-                        'note': 'No total found in that file.'})
+                        'note': 'The system did not find a total in that file.'})
     return jsonify({'success': True, 'suggested_total': value, 'found_on': found_on})
 
 
@@ -32677,8 +32675,8 @@ def show_assets_approve(show_id):
         return jsonify({'error': 'Show not found'}), 404
     if row['is_tentative']:
         db.close()
-        return jsonify({'error': 'This is a tentative show: its gear is a draft and '
-                                 'books nothing. Confirm the show first.'}), 409
+        return jsonify({'error': 'This is a tentative show. Its assets are a draft and '
+                                 'do not make bookings. Confirm the show first.'}), 409
     snapshot = _compute_asset_snapshot_hash(db, show_id)
     approved_state = _asset_approval_state(db, show_id)
     db.execute("""
@@ -32788,7 +32786,7 @@ def show_asset_price_override(show_id, sa_id):
     except (TypeError, ValueError):
         return jsonify({'error': 'locked_price required'}), 400
     if not math.isfinite(new_price) or new_price < 0:
-        return jsonify({'error': 'Invalid price'}), 400
+        return jsonify({'error': 'The price is not correct'}), 400
     db = get_db()
     row = db.execute('SELECT locked_price FROM show_assets WHERE id=%s AND show_id=%s',
                      (sa_id, show_id)).fetchone()
@@ -33141,7 +33139,7 @@ def _dbt_coerce(db, col, kind, val, row_id=None):
             if tid == row_id:
                 raise ValueError('a type cannot be its own parent')
             if row_id is not None and _dbt_parent_cycle(db, row_id, tid):
-                raise ValueError(f'type {tid} is a descendant of this type — that parent would create a cycle')
+                raise ValueError(f'type {tid} is a descendant of this type. That parent will make a cycle')
         return tid
     if kind == 'fk_item_null':
         if val in (None, '', 'null'):
@@ -33159,7 +33157,7 @@ def _dbt_cross_check(db, table, row_id, before, clean):
     merged.update(clean)
     if table == 'show_assets':
         if int(merged.get('quantity') or 0) < 1:
-            raise ValueError('quantity must be at least 1')
+            raise ValueError('The quantity must be 1 or more')
         item_id = merged.get('asset_item_id')
         if item_id:
             item = db.execute('SELECT asset_type_id FROM asset_items WHERE id=%s',
@@ -33167,7 +33165,7 @@ def _dbt_cross_check(db, table, row_id, before, clean):
             if item and item['asset_type_id'] != merged.get('asset_type_id'):
                 raise ValueError(
                     f"unit {item_id} belongs to asset_type_id {item['asset_type_id']}, "
-                    f"not {merged.get('asset_type_id')} — clear the pin or pick a matching unit")
+                    f"not {merged.get('asset_type_id')}. Clear the pin or select a unit of the same type")
             if int(merged.get('quantity') or 1) != 1:
                 raise ValueError('unit-pinned lines must keep quantity 1')
     elif table == 'asset_items':
@@ -33186,8 +33184,8 @@ def _dbt_cross_check(db, table, row_id, before, clean):
             use = _type_inventory_use(db, [row_id])
             if any(use.values()):
                 raise ValueError(_inventory_use_text(use, 'This item') +
-                                 ' — it can only move between inventory and external '
-                                 'rentals while it has none of these.')
+                                 '. It can move between inventory and external '
+                                 'rentals only when it has none of these.')
 
 
 @app.route('/assets/db-tools')
@@ -33266,7 +33264,7 @@ def asset_dbt_update(table, row_id):
     if not cfg:
         return jsonify({'error': 'Unknown table'}), 404
     if not cfg['editable'] or cfg.get('composite'):
-        return jsonify({'error': 'This table is not editable here'}), 400
+        return jsonify({'error': 'You cannot edit this table here'}), 400
     data = request.get_json() or {}
     updates = data.get('updates') or {}
     if not isinstance(updates, dict) or not updates:
@@ -33323,7 +33321,7 @@ def asset_dbt_delete(table, row_id):
     if not cfg:
         return jsonify({'error': 'Unknown table'}), 404
     if cfg.get('composite'):
-        return jsonify({'error': 'Use the unlink action for system members'}), 400
+        return jsonify({'error': 'For system members, use the unlink action'}), 400
     force = request.args.get('force') == '1'
 
     db = get_db()
@@ -33345,8 +33343,8 @@ def asset_dbt_delete(table, row_id):
         n_children = _count('SELECT COUNT(*) FROM asset_types WHERE parent_type_id=%s', (row_id,))
         n_items = _count('SELECT COUNT(*) FROM asset_items WHERE asset_type_id=%s', (row_id,))
         if n_shows:
-            blockers.append(f'{n_shows} show line(s) reference this type — merge it into another '
-                            'type or retire it instead; deleting would erase show rental history')
+            blockers.append(f'{n_shows} show line(s) refer to this type. Merge it into a different '
+                            'type or retire it. If you delete it, the system removes the rental history of the shows')
         if n_children:
             blockers.append(f'{n_children} child type(s) use this row as their group — '
                             'use "Move children" first')
@@ -33442,10 +33440,10 @@ def asset_dbt_reassign_children(type_id):
             return jsonify({'error': f'asset_types id {new_parent_id} does not exist'}), 400
         if parent['parent_type_id']:
             db.close()
-            return jsonify({'error': 'New parent is itself a child — pick a top-level group'}), 400
+            return jsonify({'error': 'The new parent is a child. Select a top-level group'}), 400
         if parent['is_retired']:
             db.close()
-            return jsonify({'error': 'New parent is retired — children would stay unreachable'}), 400
+            return jsonify({'error': 'The new parent is retired. You cannot get to its children'}), 400
 
     cur = db.execute('UPDATE asset_types SET parent_type_id=%s WHERE parent_type_id=%s',
                      (new_parent_id, type_id))
@@ -33485,15 +33483,15 @@ def asset_dbt_merge_type(src_id):
                             (src_id,)).fetchone()[0]
     if n_children:
         db.close()
-        return jsonify({'error': f'Source still has {n_children} child type(s) — '
-                                 'use "Move children" first'}), 409
+        return jsonify({'error': f'The source has {n_children} child type(s) at this time. '
+                                 'Use "Move children" first'}), 409
     # Units, show lines and system links never cross the inventory /
     # external-rental boundary (the Asset Manager's move rule).
     if (_is_external_type(db, src_id, lock=True)
             != _is_external_type(db, target_id, lock=True)):
         db.close()
         return jsonify({'error': 'One of these is an external rental and the other is '
-                                 'inventory — they cannot be merged.'}), 409
+                                 'inventory. You cannot merge them.'}), 409
 
     show_ids = [r['show_id'] for r in db.execute(
         'SELECT DISTINCT show_id FROM show_assets WHERE asset_type_id=%s', (src_id,)).fetchall()]
@@ -33556,10 +33554,10 @@ def asset_dbt_integrity():
                            'count': 0, 'rows': []})
 
     add('group_and_asset', 'Group rows that also look like assets', 'warn',
-        'Parentless types with children act as the tree\'s "group" folders, but these also carry '
-        'asset data (manufacturer, model, pricing, units or show lines) — usually a type created '
-        'without a group that other types were later parented under. Clean the asset fields off '
-        'the row to make it a pure group, or move its children and merge/delete it.',
+        'Types with children and no parent are the "group" folders of the tree. But these types also have '
+        'asset data (manufacturer, model, pricing, units or show lines). Usually, a user made the type '
+        'without a group, and then put other types under it. Clear the asset fields of '
+        'the row to make it only a group. Or move its children, then merge or delete it.',
         'asset_types', """
         SELECT t.id, t.name, t.manufacturer, t.model, t.rental_cost,
                ac.name AS category_name,
@@ -33578,8 +33576,8 @@ def asset_dbt_integrity():
         ORDER BY t.id LIMIT 200""")
 
     add('external_as_inventory', 'External rentals used as inventory', 'error',
-        'Types in an External Rentals category (priced vendor items, not inventory) that still '
-        'have units, show lines, system / package links or company rates — usually a type moved '
+        'Types in an External Rentals category (priced vendor items, not inventory) that continue to '
+        'have units, show lines, system / package links or company rates. Usually, a user moved the type '
         'there with the raw editor. Move it back to an inventory category, or clear those rows.',
         'asset_types', """
         SELECT t.id, t.name, ac.name AS category_name,
@@ -33599,8 +33597,8 @@ def asset_dbt_integrity():
         ORDER BY t.id LIMIT 200""")
 
     add('dup_names', 'Duplicate type names within a category', 'warn',
-        'Active types sharing a name inside the same category. Often one is real and the other is '
-        'a stray created by mistake — merge the stray into the real one to keep history.',
+        'Active types with the same name in the same category. Frequently, one type is correct and a user '
+        'made the other type by mistake. Merge the incorrect type into the correct type to keep the history.',
         'asset_types', """
         SELECT t.id, t.name, t.manufacturer, t.model, t.parent_type_id,
                ac.name AS category_name,
@@ -33616,9 +33614,9 @@ def asset_dbt_integrity():
         ORDER BY LOWER(t.name), t.id LIMIT 200""")
 
     add('standalone_types', 'Types not in any group', 'info',
-        'Active types with no group and no children. They render as empty groups in the finder '
-        'and are directly pickable on shows — fine if intentional, limbo if not. Assign a '
-        'parent_type_id to file them under a group.',
+        'Active types with no group and no children. The finder shows them as empty groups, '
+        'and you can select them directly on shows. If this is not intentional, give each type a '
+        'parent_type_id to put it under a group.',
         'asset_types', """
         SELECT t.id, t.name, t.manufacturer, t.model, t.rental_cost,
                ac.name AS category_name,
@@ -33632,8 +33630,8 @@ def asset_dbt_integrity():
         ORDER BY t.id LIMIT 200""")
 
     add('child_of_retired', 'Active types under a retired group', 'warn',
-        'These types are active but their group is retired, so they are unreachable in the '
-        'finder tree. Move them to a live group or retire them too.',
+        'These types are active, but their group is retired. Thus, you cannot get to them in the '
+        'finder tree. Move them to a live group or retire them also.',
         'asset_types', """
         SELECT t.id, t.name, t.manufacturer, t.model, t.parent_type_id,
                pt.name AS parent_name, ac.name AS category_name
@@ -33644,8 +33642,8 @@ def asset_dbt_integrity():
         ORDER BY t.id LIMIT 200""")
 
     add('dangling_parent', 'Types pointing at a missing parent', 'error',
-        'parent_type_id references a row that no longer exists (legacy SQLite data could get '
-        'here; PostgreSQL enforces the FK). Clear or fix the parent.',
+        'parent_type_id refers to a row that was deleted. Only old SQLite data can cause this, '
+        'because PostgreSQL enforces the FK. Clear or correct the parent.',
         'asset_types', """
         SELECT t.id, t.name, t.parent_type_id, ac.name AS category_name
         FROM asset_types t
@@ -33655,8 +33653,8 @@ def asset_dbt_integrity():
         ORDER BY t.id LIMIT 200""")
 
     add('missing_category', 'Types with a missing category', 'error',
-        'category_id is null or references a deleted category — these rows are invisible in '
-        'most asset screens (they inner-join categories). Point them at a real category.',
+        'category_id is null or refers to a deleted category. Most asset screens do not show these rows '
+        '(the screens inner-join categories). Set each row to a category that is in the list.',
         'asset_types', """
         SELECT t.id, t.name, t.category_id, t.parent_type_id, t.is_retired
         FROM asset_types t
@@ -33665,8 +33663,8 @@ def asset_dbt_integrity():
         ORDER BY t.id LIMIT 200""")
 
     add('avail_on_retired_type', 'Available units under retired types', 'warn',
-        'Units still marked available although their whole type is retired — normally retiring '
-        'a type retires its units too. Retire the units or un-retire the type.',
+        'Units marked available, but their type is retired. Usually, when you retire '
+        'a type, the system retires its units also. Retire the units or un-retire the type.',
         'asset_items', """
         SELECT i.id, i.barcode, i.status, i.asset_type_id, t.name AS type_name
         FROM asset_items i
@@ -33675,7 +33673,7 @@ def asset_dbt_integrity():
         ORDER BY i.id LIMIT 200""")
 
     add('orphan_items', 'Units pointing at a missing type', 'error',
-        'asset_type_id references a type row that no longer exists. Repoint or delete the unit.',
+        'asset_type_id refers to a type row that was deleted. Set the unit to a different type or delete the unit.',
         'asset_items', """
         SELECT i.id, i.barcode, i.status, i.asset_type_id
         FROM asset_items i
@@ -33684,7 +33682,7 @@ def asset_dbt_integrity():
         ORDER BY i.id LIMIT 200""")
 
     add('orphan_show_assets', 'Show lines with broken references', 'error',
-        'show_assets rows whose show or asset type no longer exists.',
+        'show_assets rows with a show or asset type that was deleted.',
         'show_assets', """
         SELECT sa.id, sa.show_id, sa.asset_type_id, sa.quantity, sa.locked_price,
                s.name AS show_name, t.name AS type_name
@@ -33695,7 +33693,7 @@ def asset_dbt_integrity():
         ORDER BY sa.id LIMIT 200""")
 
     add('dangling_members', 'System member links with problems', 'warn',
-        'Membership rows where either side is missing or retired. Unlink them from the row '
+        'Membership rows with a side that is missing or retired. Unlink them with the row '
         'actions in the System Members table.',
         'asset_type_system_members', """
         SELECT m.system_type_id, m.component_type_id,
@@ -33709,10 +33707,10 @@ def asset_dbt_integrity():
         ORDER BY m.system_type_id LIMIT 200""")
 
     add('system_with_children', 'Systems/packages that are also groups', 'warn',
-        'These types are flagged as a system/package but ALSO have child types parented under '
-        'them, so they double as a group folder and can surface in the regular Assets browser '
-        'instead of staying on the Systems & Packages tab. Open the asset_types row and either '
-        'clear the system/package flag or re-parent its children.',
+        'These types have the system/package flag, but they ALSO have child types under '
+        'them. Thus, they are also a group folder, and they can show in the usual Assets browser, '
+        'not only on the Systems & Packages tab. Open the asset_types row. Then '
+        'clear the system/package flag or move its children to a different parent.',
         'asset_types', """
         SELECT t.id, t.name, t.is_system, t.is_package,
                ac.name AS category_name,
@@ -33725,10 +33723,10 @@ def asset_dbt_integrity():
         ORDER BY t.id LIMIT 200""")
 
     add('nested_system_members', 'Components that are themselves systems', 'warn',
-        'Membership rows whose component is itself a system/package. Nested systems are not '
-        'expanded, so they deduct NOTHING from inventory when the parent system is placed on a '
-        'show. Unlink them from the System Members table and add the underlying component types '
-        'directly (the picker now blocks this, but older data may still have it).',
+        'Membership rows with a component that is also a system/package. The system does not expand nested systems. '
+        'Thus, they deduct NOTHING from inventory when you put the parent system on a '
+        'show. Unlink them in the System Members table and add the component types of the nested system '
+        'directly. The picker prevents this at this time, but older data can have it.',
         'asset_type_system_members', """
         SELECT m.system_type_id, m.component_type_id,
                st.name AS system_name, ct.name AS component_name,
@@ -33740,9 +33738,9 @@ def asset_dbt_integrity():
         ORDER BY m.system_type_id LIMIT 200""")
 
     add('empty_system', 'Systems/packages with no components', 'info',
-        'Active systems/packages with no component types assigned. They carry their own price '
-        'but deduct nothing from inventory — fine if intentional, otherwise add the components '
-        'they should pull (with quantities) on the Systems & Packages tab.',
+        'Active systems/packages with no component types. They have a price, '
+        'but they deduct nothing from inventory. If this is not intentional, add their components '
+        '(with quantities) on the Systems & Packages tab.',
         'asset_types', """
         SELECT t.id, t.name, t.is_system, t.is_package, t.rental_cost,
                ac.name AS category_name
@@ -33900,14 +33898,14 @@ def _invoice_period_from_request():
         return None, None
     d_from, d_to = _as_date(raw_from), _as_date(raw_to)
     if not d_from or not d_to or len(raw_from) != 10 or len(raw_to) != 10:
-        return None, 'A partial invoice needs a valid From and To date (YYYY-MM-DD).'
+        return None, 'A partial invoice must have a correct From and To date (YYYY-MM-DD).'
     if d_from > d_to:
         return None, 'The partial invoice From date must be on or before the To date.'
     if (d_to - d_from).days > _INVOICE_PERIOD_MAX_DAYS:
         return None, 'The partial invoice date range is too long.'
     raw_u = (request.args.get('undated') or '').strip()
     if raw_u not in ('', '0', '1'):
-        return None, 'Invalid undated option.'
+        return None, 'The undated option is not correct.'
     return InvoicePeriod(d_from, d_to, None if raw_u == '' else raw_u == '1'), None
 
 
@@ -34502,11 +34500,11 @@ def combined_invoice_pdf():
         return perr, 400
     ids = _parse_show_ids_param(request.args.get('shows', ''))
     if ids is None:
-        return 'Invalid show list.', 400
+        return 'The show list is not correct.', 400
     if not ids:
-        return 'Pick at least one show.', 400
+        return 'Select at least one show.', 400
     if len(ids) > MAX_COMBINED_INVOICE_SHOWS:
-        return f'Too many shows — the limit is {MAX_COMBINED_INVOICE_SHOWS}.', 400
+        return f'Too many shows. The limit is {MAX_COMBINED_INVOICE_SHOWS}.', 400
     for sid in ids:
         if not can_access_show(session['user_id'], sid):
             abort(403)
@@ -34768,15 +34766,15 @@ def _piano_on_show(show_id, type_id, unit_id, booked, pinned, unpinnable=frozens
 
 
 _PIANO_PIN_REASONS = {
-    'no_unit': 'This tuning names no unit (S/N) — pick the unit first.',
-    'not_allowed': "This piano model doesn't allow unit selection, so the Assets line "
-                   "can't name an S/N. Turn on \"Allow unit selection\" for it in the Asset Manager.",
-    'unit_unavailable': "That unit is retired or in maintenance, so it can't be booked.",
-    'not_booked': "This piano isn't on the show's Assets tab — add it there first.",
-    'component_only': 'The show books this piano only inside a system/package, which '
-                      "can't name a unit. Ask the asset manager.",
-    'all_pinned': "Every line for this model on the Assets tab already names a different unit.",
-    'unit_conflict': 'That unit is already booked on another show for these dates.',
+    'no_unit': 'This tuning does not have a unit (S/N). Select the unit first.',
+    'not_allowed': "This piano model does not let you select a unit. Thus, the Assets line "
+                   "cannot have an S/N. In the Asset Manager, turn on \"Allow unit selection\" for the model.",
+    'unit_unavailable': "That unit is retired or in maintenance. Thus, you cannot book it.",
+    'not_booked': "This piano is not on the Assets tab of the show. Add it there first.",
+    'component_only': 'The show books this piano only in a system/package. A system/package '
+                      "cannot have a unit. Speak to the asset manager.",
+    'all_pinned': "Each line for this model on the Assets tab has a different unit at this time.",
+    'unit_conflict': 'That unit has a booking on a different show for these dates.',
 }
 
 _piano_pin_guard = threading.local()
@@ -34983,7 +34981,7 @@ def _piano_resolve(db, vals, require, cur=None):
     match = next((p for p in pianos if p['id'] == tid), None)
     if has_t or require:
         if not match:
-            return 'Pick the piano from the list.'
+            return 'Select the piano from the list.'
         tname = match['name']
     else:
         # Only the unit changed; the stored model may since have been retired.
@@ -34996,7 +34994,7 @@ def _piano_resolve(db, vals, require, cur=None):
                           (uid,)).fetchone()
         stored = bool(cur) and uid == cur['piano_asset_item_id'] and not has_t
         if not stored and (not unit or unit['asset_type_id'] != tid or unit['status'] == 'retired'):
-            return "Pick the piano's unit (S/N) from the list."
+            return "Select the piano's unit (S/N) from the list."
     vals['piano'] = tname + (f' · {_piano_unit_label(unit)}' if unit else '')
     return None
 
@@ -35139,7 +35137,7 @@ def _sync_piano_schedule_rows(db, show_id):
             WHERE sr.id = o.id AND sr.sort_order IS DISTINCT FROM o.n''', (show_id,))
 
 
-_PIANO_ER_LOCKED = ('This line comes from Piano Tuning — the piano tuning manager '
+_PIANO_ER_LOCKED = ('This line comes from Piano Tuning. The piano tuning manager '
                     'changes its cost and paperwork on the Piano Tuning page.')
 
 
@@ -35393,9 +35391,9 @@ def _piano_clean(data, fields):
             try:
                 out[k] = int(v) if v not in (None, '') else None
             except (TypeError, ValueError):
-                return None, {'piano_asset_type_id': 'Pick the piano from the list.',
-                              'piano_asset_item_id': "Pick the piano's unit (S/N) from the list."
-                              }.get(k, 'Pick the vendor from the list.')
+                return None, {'piano_asset_type_id': 'Select the piano from the list.',
+                              'piano_asset_item_id': "Select the piano's unit (S/N) from the list."
+                              }.get(k, 'Select the vendor from the list.')
         elif k in ('requested_time', 'tuning_start'):
             out[k] = _normalize_perf_time(str(v or ''))[:20]
         elif k == 'bill_on_invoice':
@@ -35410,7 +35408,7 @@ def _piano_clean(data, fields):
                 except ValueError:
                     return None, 'Cost must be a number.'
                 if c < 0:
-                    return None, "Cost can't be negative."
+                    return None, "Cost cannot be negative."
                 out[k] = c
         else:
             limit = 4000 if k in ('notes', 'manager_notes') else 300
@@ -35494,7 +35492,7 @@ def show_piano_tuning_create(show_id):
     if err:
         return jsonify({'error': err}), 400
     if not vals.get('requested_date'):
-        return jsonify({'error': 'Pick the date the piano needs tuning.'}), 400
+        return jsonify({'error': 'Select the date the piano needs tuning.'}), 400
     db = get_db()
     show = db.execute('SELECT name, COALESCE(is_tentative, 0) AS is_tentative '
                       'FROM shows WHERE id=%s', (show_id,)).fetchone()
@@ -35504,8 +35502,8 @@ def show_piano_tuning_create(show_id):
     if show['is_tentative']:
         # A request bells the piano manager: nothing goes out for a draft.
         db.close()
-        return jsonify({'error': 'This is a tentative show. Confirm it before '
-                                 'requesting a piano tuning.'}), 409
+        return jsonify({'error': 'This is a tentative show. Confirm the show before '
+                                 'you send a piano tuning request.'}), 409
     if vals.get('piano_asset_type_id') and not vals.get('piano_asset_item_id'):
         # "Any unit" where only one unit can be meant → name it (3.34.0), so
         # the S/N reaches the request, its schedule row and the reservation.
@@ -35604,8 +35602,8 @@ def piano_tuning_update(tid):
         if not editor:
             return _denied('no_access', 'Access denied', 403)
         if cur['status'] not in ('requested', 'seen'):
-            return _denied('not_requested', 'This request is already with the piano tuning '
-                                            'manager — use Request cancellation, or ask them '
+            return _denied('not_requested', 'The piano tuning manager has this request at this time. '
+                                            'Use Request cancellation, or tell the manager '
                                             'to change it.', 409)
         if any(k in data for k in _PIANO_MANAGER_FIELDS) or \
                 data.get('status') not in (None, 'requested', 'cancelled'):
@@ -35616,8 +35614,8 @@ def piano_tuning_update(tid):
             "SELECT 1 FROM show_external_rentals WHERE piano_tuning_id=%s "
             "AND COALESCE(pdf_filename, '') <> ''", (tid,)).fetchone()
         if cur['cost'] is not None or (cur['vendor'] or '').strip() or has_paper:
-            return _denied('manager_working', 'The piano tuning manager is already working '
-                                              'on this request — use Request cancellation.', 409)
+            return _denied('manager_working', 'The piano tuning manager does work '
+                                              'on this request at this time. Use Request cancellation.', 409)
     vals, err = _piano_clean(data, _PIANO_REQUEST_FIELDS + (_PIANO_MANAGER_FIELDS if manager else ()))
     # The piano / vendor already stored is accepted as-is (it may since have
     # been retired, re-categorised or archived, or be a 3.9 free-text value):
@@ -35651,7 +35649,7 @@ def piano_tuning_update(tid):
             v = db.execute('SELECT name FROM piano_vendors WHERE id=%s',
                            (vals['piano_vendor_id'],)).fetchone()
             if not v:
-                err = 'Pick the vendor from the list.'
+                err = 'Select the vendor from the list.'
             else:
                 vals['vendor'] = v['name']
     if err:
@@ -35669,7 +35667,7 @@ def piano_tuning_update(tid):
             db.close()
             return jsonify({'error': 'This tuning was changed to "'
                             + PIANO_STATUS_LABELS.get(_now, _now)
-                            + '" since you opened it. Reload the page and try again.',
+                            + '" after you opened it. Load the page again and try again.',
                             'current_status': _now}), 409
     status = data.get('status', cur['status'])
     if status == 'sent':
@@ -35681,7 +35679,7 @@ def piano_tuning_update(tid):
         return jsonify({'error': 'Unknown status'}), 400
     if 'requested_date' in vals and not vals['requested_date']:
         db.close()
-        return jsonify({'error': 'Pick the date the piano needs tuning.'}), 400
+        return jsonify({'error': 'Select the date the piano needs tuning.'}), 400
     # The manager putting a tuning date in moves a request to Scheduled.
     tuning_date = vals['tuning_date'] if 'tuning_date' in vals else cur['tuning_date']
     if manager and tuning_date and status in ('requested', 'seen') and 'status' not in data:
@@ -35928,14 +35926,14 @@ def piano_tuning_settings():
         data = _json_obj()
         mode = data.get('mode')
         if mode not in PIANO_COMPLETE_MODES:
-            return jsonify({'success': False, 'error': 'Pick Manual or Automatic.'}), 400
+            return jsonify({'success': False, 'error': 'Select Manual or Automatic.'}), 400
         try:
             days = int(data.get('days'))
         except (TypeError, ValueError):
             days = -1
         if not 0 <= days <= PIANO_COMPLETE_DAYS_MAX:
             return jsonify({'success': False, 'error':
-                            f'Days must be a whole number from 0 to {PIANO_COMPLETE_DAYS_MAX}.'}), 400
+                            f'Days must be a number of full days from 0 to {PIANO_COMPLETE_DAYS_MAX}.'}), 400
         before = _piano_complete_settings()
         db = get_db()
         try:
@@ -36044,7 +36042,7 @@ def piano_tuning_house_create():
     if err:
         return jsonify({'error': err}), 400
     if not vals.get('tuning_date'):
-        return jsonify({'error': 'Pick the tuning date.'}), 400
+        return jsonify({'error': 'Select the tuning date.'}), 400
     status = data.get('status') or 'scheduled'
     if status not in ('requested', 'scheduled', 'completed'):
         return jsonify({'error': 'Unknown status'}), 400
@@ -36055,7 +36053,7 @@ def piano_tuning_house_create():
         v = db.execute('SELECT name FROM piano_vendors WHERE id=%s',
                        (vals['piano_vendor_id'],)).fetchone()
         if not v:
-            err = 'Pick the vendor from the list.'
+            err = 'Select the vendor from the list.'
         else:
             vals['vendor'] = v['name']
     if err:
@@ -36105,7 +36103,7 @@ def _piano_vendor_list(db, include_inactive=False):
 def _piano_vendor_clean(data):
     name = ' '.join(str(data.get('name') or '').split())[:200]
     if not name:
-        return None, 'Vendor name is required.'
+        return None, 'The vendor name is necessary.'
     price = str(data.get('typical_price') if data.get('typical_price') is not None else '')
     price = price.strip().replace('$', '').replace(',', '')
     if price:
@@ -36114,7 +36112,7 @@ def _piano_vendor_clean(data):
         except ValueError:
             return None, 'Typical price must be a number.'
         if price < 0:
-            return None, "Typical price can't be negative."
+            return None, "Typical price cannot be negative."
     else:
         price = None
     return {'name': name, 'typical_price': price,
@@ -36145,7 +36143,7 @@ def piano_vendor_create():
     if db.execute('SELECT 1 FROM piano_vendors WHERE LOWER(name) = LOWER(%s)',
                   (vals['name'],)).fetchone():
         db.close()
-        return jsonify({'error': f'"{vals["name"]}" is already on the list.'}), 409
+        return jsonify({'error': f'"{vals["name"]}" is on the list at this time.'}), 409
     vid = db.execute('INSERT INTO piano_vendors (name, typical_price, contact, notes) '
                      'VALUES (%s, %s, %s, %s) RETURNING id',
                      (vals['name'], vals['typical_price'], vals['contact'],
@@ -36187,7 +36185,7 @@ def piano_vendor_update(vid):
         if db.execute('SELECT 1 FROM piano_vendors WHERE LOWER(name) = LOWER(%s) AND id <> %s',
                       (vals['name'], vid)).fetchone():
             db.close()
-            return jsonify({'error': f'"{vals["name"]}" is already on the list.'}), 409
+            return jsonify({'error': f'"{vals["name"]}" is on the list at this time.'}), 409
         db.execute('UPDATE piano_vendors SET name=%s, typical_price=%s, contact=%s, notes=%s '
                    'WHERE id=%s', (vals['name'], vals['typical_price'], vals['contact'],
                                    vals['notes'], vid))
@@ -36237,7 +36235,7 @@ def piano_tuning_pin_unit(tid):
         return jsonify({'success': True, 'already': True})
     syslog_logger.info(f"PIANO_UNIT_PIN_REFUSED id={tid} show_id={show_id} reason={reason} "
                        f"by={session.get('username')}")
-    return jsonify({'error': _PIANO_PIN_REASONS.get(reason, "Couldn't pin the unit."),
+    return jsonify({'error': _PIANO_PIN_REASONS.get(reason, "Could not pin the unit."),
                     'reason': reason}), 409
 
 
@@ -36272,7 +36270,7 @@ def piano_tuning_cancel_request(tid):
         return jsonify({'error': 'Access denied'}), 403
     if t['status'] not in PIANO_OPEN_STATUSES:
         db.close()
-        return jsonify({'error': 'This tuning is already ' + PIANO_STATUS_LABELS.get(
+        return jsonify({'error': 'The status of this tuning is ' + PIANO_STATUS_LABELS.get(
             t['status'], t['status']).lower() + '.'}), 409
     who = session.get('display_name') or session.get('username') or 'Someone'
     if request.method == 'POST':
@@ -36377,7 +36375,7 @@ def piano_tuning_paperwork_upload(tid):
         abort(404)
     f = request.files.get('pdf')
     if not f or not f.filename:
-        return jsonify({'error': 'Choose a PDF to upload.'}), 400
+        return jsonify({'error': 'Select a PDF to upload.'}), 400
     data = f.read()
     if not data.startswith(b'%PDF'):
         return jsonify({'error': 'Paperwork must be a PDF.'}), 400
@@ -36393,8 +36391,8 @@ def piano_tuning_paperwork_upload(tid):
         return jsonify({'error': 'This tuning is cancelled.'}), 409
     if t['show_id'] is None:
         db.close()
-        return jsonify({'error': "A house tuning has no show to attach paperwork to — "
-                                 "note the invoice number in Manager notes."}), 409
+        return jsonify({'error': "A house tuning has no show for the paperwork. "
+                                 "Write the invoice number in Manager notes."}), 409
     er = db.execute('SELECT id, s3_key, pdf_filename, content_sha256 FROM show_external_rentals '
                     'WHERE piano_tuning_id=%s ORDER BY id LIMIT 1', (tid,)).fetchone()
     # The file it replaces, if any (3.94.0): name + hash, never bytes.
@@ -36563,7 +36561,7 @@ def _run_update_steps(service_name):
                            cwd=os.path.dirname(os.path.abspath(__file__)))
         changed = [f.strip() for f in r.stdout.split('\n') if f.strip()]
         if not changed:
-            _update_log('Already up to date — no changes to apply.')
+            _update_log('The app is up to date. There are no changes to apply.')
             _update_state['phase'] = 'done'
             return
 
@@ -36620,7 +36618,7 @@ def _run_update_steps(service_name):
                 raise RuntimeError(f'Service not active after restart: {r2.stdout.strip()}')
             _update_log(f'Service {service_name} is active.')
         else:
-            _update_log('No systemd service detected — please restart the app manually.')
+            _update_log('The system did not find a systemd service. Restart the app manually.')
 
         _update_state['phase'] = 'done'
         _update_log('Update complete!')
@@ -36683,13 +36681,13 @@ def update_apply():
     # Only a plain systemd unit name (argv, never a shell — but an
     # option-looking '--…' would still be parsed by systemctl).
     if service_name is not None and not isinstance(service_name, str):
-        return jsonify({'error': 'Invalid service name'}), 400
+        return jsonify({'error': 'The service name is not correct'}), 400
     if service_name and (not re.fullmatch(r'[A-Za-z0-9@_.:-]+', service_name)
                          or service_name.startswith('-')):
-        return jsonify({'error': 'Invalid service name'}), 400
+        return jsonify({'error': 'The service name is not correct'}), 400
     with _update_lock:
         if _update_state['running']:
-            return jsonify({'error': 'Update already in progress'}), 409
+            return jsonify({'error': 'An update is in progress at this time'}), 409
         _update_state.update({'running': True, 'log': [], 'phase': 'starting', 'error': None})
     try:
         service_name = service_name or _detect_service_name()
@@ -36766,7 +36764,7 @@ _SYSTEM_PROGRAMS = (
      'packages': ('libreoffice-core', 'libreoffice-writer', 'libreoffice-calc', 'libreoffice-impress',
                   'libreoffice-common'),
      'purpose': 'Turns Word / Excel / PowerPoint / RTF uploads into PDF pages (advance PDFs, document previews)',
-     'missing': 'Office files are listed as "not embedded" instead of converted.'},
+     'missing': 'The system does not change Office files to PDF. It lists them as "not embedded".'},
     {'key': 'pg_dump', 'name': 'PostgreSQL client (pg_dump)', 'binary': 'pg_dump', 'level': 'error',
      'packages': (), 'pattern': 'postgresql-client-[0-9]*',
      'purpose': 'Hourly and daily database backups',
@@ -36779,18 +36777,18 @@ _SYSTEM_PROGRAMS = (
      'missing': 'PDFs cannot be built.'},
     {'key': 'prlimit', 'name': 'prlimit (util-linux)', 'binary': 'prlimit', 'level': 'warn',
      'packages': ('util-linux',), 'purpose': 'Caps the CPU time of LibreOffice conversions',
-     'missing': 'LibreOffice runs without a CPU limit (the timeout still stops it).'},
+     'missing': 'LibreOffice operates without a CPU limit (the timeout continues to stop it).'},
     {'key': 'git', 'name': 'git', 'binary': 'git', 'level': 'info',
      'packages': ('git',), 'purpose': 'Settings → Updates (in-app updates)',
-     'missing': 'In-app updates are unavailable; update with git pull.'},
+     'missing': 'In-app updates are not available. Update with git pull.'},
     {'key': 'ollama', 'name': 'Ollama (local AI)', 'binary': 'ollama', 'level': 'info',
      'packages': (), 'purpose': 'AI Extract and the weekly post-show summary (runs on this server only, '
      'bound to 127.0.0.1)',
-     'missing': 'This server takes no AI jobs; another server with Ollama can. Install with '
+     'missing': 'This server does not do AI jobs. A different server with Ollama can do them. Install with '
                 'sudo bash install.sh --with-ollama.'},
     {'key': 'node', 'name': 'Node.js', 'binary': 'node', 'level': 'info',
      'packages': ('nodejs',), 'purpose': 'Prism Sync only',
-     'missing': 'Only needed for Prism Sync.'},
+     'missing': 'Necessary only for Prism Sync.'},
 )
 
 
@@ -36866,7 +36864,7 @@ def _about_build():
                'process_started': datetime.fromtimestamp(_PROCESS_STARTED).astimezone().isoformat(),
                'test_mode': TEST_MODE}
     if not svc_name:
-        problem('info', 'Could not tell which systemd service runs the app (started by hand?).')
+        problem('info', 'The system could not find the systemd service of the app (possibly started manually).')
     elif svc.get('active') and svc['active'] != 'active':
         problem('warn', f"Service {svc_name} reports {svc['active']}.")
 
@@ -36907,10 +36905,10 @@ def _about_build():
     py = system_info.python_packages(_REQUIREMENTS_PATH, _PY_PURPOSES)
     for p in py:
         if p['status'] == 'missing':
-            problem('error', f"Python package {p['name']} is not installed — run sudo bash install.sh.")
+            problem('error', f"Python package {p['name']} is not installed. Run sudo bash install.sh.")
         elif p['status'] == 'old':
             problem('error', f"Python package {p['name']} {p['installed']} is older than required "
-                             f"({p['spec']}) — run sudo bash install.sh.")
+                             f"({p['spec']}). Run sudo bash install.sh.")
 
     # System programs + Debian's pending updates
     apt = system_info.apt_upgradable(env)
@@ -36940,8 +36938,8 @@ def _about_build():
         if spec['key'] == 'pg_dump' and found and version and server_major:
             try:
                 if int(version.split('.')[0]) < server_major:
-                    row['note'] = (f'pg_dump {version} is older than the PostgreSQL {server_major} server — '
-                                   'backups will fail. Install postgresql-client-' + str(server_major) + '.')
+                    row['note'] = (f'pg_dump {version} is older than the PostgreSQL {server_major} server. '
+                                   'Backups will not be successful. Install postgresql-client-' + str(server_major) + '.')
                     problem('error', row['note'])
             except ValueError:
                 pass
@@ -36962,16 +36960,16 @@ def _about_build():
             problem('warn', f"{apt['security']} security update(s) waiting for this server.")
         age = apt['lists_age_s'] if apt['lists_age_s'] is not None else auto.get('lists_stamp_s')
         if age is None:
-            problem('info', "Can't tell when the package lists were last refreshed, so “no updates waiting” "
-                            'may be out of date.')
+            problem('info', "The system cannot find when the package lists were last updated. Thus, “no updates waiting” "
+                            'can be out of date.')
         elif age > 3 * 86400:
-            problem('warn', f'The package lists are {age // 86400} days old — pending updates may be missing '
-                            'from this page (the daily apt timer may be off).')
+            problem('warn', f'The package lists are {age // 86400} days old. Possibly, this page does not show all pending updates '
+                            '(the daily apt timer can be off).')
         if not auto['installed']:
-            problem('warn', 'Automatic security updates (unattended-upgrades) are not installed — '
-                            'run sudo bash install.sh.')
+            problem('warn', 'Automatic security updates (unattended-upgrades) are not installed. '
+                            'Run sudo bash install.sh.')
         elif not auto['enabled']:
-            problem('warn', 'unattended-upgrades is installed but switched off '
+            problem('warn', 'unattended-upgrades is installed but turned off '
                             '(APT::Periodic::Unattended-Upgrade).')
     order = {'error': 0, 'warn': 1, 'info': 2}
     problems.sort(key=lambda p: order[p['level']])
@@ -37484,9 +37482,9 @@ def _register_route():
         score    = _form_int('captcha_score')
 
         if score < 1:
-            error = 'Please complete the mini-game challenge first.'
+            error = 'Complete the mini-game challenge first.'
         elif not username or not email or not password:
-            error = 'All fields are required.'
+            error = 'All fields are necessary.'
         elif password != confirm:
             error = 'Passwords do not match.'
         elif _validate_password(password):
@@ -37494,10 +37492,10 @@ def _register_route():
         elif not re.match(r'^[a-z0-9_.-]{3,32}$', username):
             error = 'Username: 3-32 characters, letters/numbers/._- only.'
         elif len(email) > 254 or not _EMAIL_RE.match(email):
-            error = 'Enter a valid email address.'
+            error = 'Type a correct email address.'
         elif len(display_name) > 80 or re.search(r'[<>\x00-\x1f\x7f]', display_name):
             # Shown to admins before anyone has vetted the account (3.29.0).
-            error = 'Display name: up to 80 characters, no < or >.'
+            error = 'Display name: maximum 80 characters, no < or >.'
         else:
             db = get_db()
             existing = db.execute('SELECT id FROM users WHERE username=%s', (username,)).fetchone()
@@ -37566,11 +37564,11 @@ def _register_route():
                             pass
                         db.close()
                         return render_template('register.html',
-                                               success='Registration submitted! Check your email to confirm, then wait for admin approval.',
+                                               success='Registration sent. Open your email and confirm the address. Then wait for admin approval.',
                                                user=None)
                     except Exception as exc:
                         app.logger.error(f'Registration error: {exc}')
-                        error = 'Registration failed due to a server error. Please try again.'
+                        error = 'Registration was not successful because of a server error. Try again.'
                     finally:
                         try:
                             db.close()
@@ -37598,19 +37596,19 @@ def confirm_email(token):
     ).fetchone()
     if not reg:
         db.close()
-        return render_template('register.html', error='Invalid or expired confirmation link.', user=None)
+        return render_template('register.html', error='The confirmation link is not correct or expired.', user=None)
     token_expires = _as_dt(reg['token_expires'])
     if not token_expires or token_expires < datetime.utcnow():
         db.execute('DELETE FROM user_pending_registration WHERE id=%s', (reg['id'],))
         db.commit()
         db.close()
-        return render_template('register.html', error='Confirmation link expired. Please register again.', user=None)
+        return render_template('register.html', error='The confirmation link expired. Register again.', user=None)
     db.execute('UPDATE user_pending_registration SET email_confirmed=1 WHERE id=%s', (reg['id'],))
     db.commit()
     syslog_logger.info(f'EMAIL_CONFIRMED username={reg["username"]}')
     db.close()
     return render_template('register.html',
-                           success='Email confirmed! Your account is now awaiting admin approval.',
+                           success='Email confirmed. Your account waits for admin approval.',
                            user=None)
 
 
@@ -37634,7 +37632,7 @@ def approve_registration(reg_id):
     data = request.get_json(force=True) or {}
     role = data.get('role', 'user')
     if role not in ('user', 'staff', 'admin'):   # same list as edit_user
-        return jsonify({'error': 'Invalid role'}), 400
+        return jsonify({'error': 'The role is not correct'}), 400
     db = get_db()
     reg = db.execute('SELECT * FROM user_pending_registration WHERE id=%s', (reg_id,)).fetchone()
     if not reg:
@@ -37675,7 +37673,7 @@ def approve_registration(reg_id):
         return jsonify({'success': True})
     except DBIntegrityError:
         db.close()
-        return jsonify({'error': 'Username already exists'}), 409
+        return jsonify({'error': 'A user with that username is in the list at this time'}), 409
 
 
 @app.route('/settings/pending-registrations/<int:reg_id>/deny', methods=['POST'])
@@ -37714,9 +37712,9 @@ def _forgot_password_route():
         identifier = request.form.get('identifier', '').strip()
         score = _form_int('captcha_score')
         if score < 1:
-            error = 'Please complete the mini-game challenge first.'
+            error = 'Complete the mini-game challenge first.'
         elif not identifier:
-            error = 'Enter your username or email.'
+            error = 'Type your username or email.'
         else:
             db = get_db()
             # Username is exact (as at login); e-mail is case-insensitive
@@ -37787,7 +37785,7 @@ def reset_password(token):
     if not rec or not expires or expires < datetime.utcnow():
         db.close()
         return render_template('forgot_password.html',
-                               error='This reset link has expired or already been used.', user=None)
+                               error='This reset link expired, or a person used it before.', user=None)
     error = None
     if request.method == 'POST':
         password = request.form.get('password', '')
@@ -37809,7 +37807,7 @@ def reset_password(token):
             db.commit()
             syslog_logger.info(f'PASSWORD_RESET_COMPLETE user={user_row["username"] if user_row else rec["user_id"]}')
             db.close()
-            flash('Password reset successfully. You can now log in.', 'success')
+            flash('Password reset. You can log in at this time.', 'success')
             return redirect(url_for('login'))
     db.close()
     return render_template('forgot_password.html', token=token, reset_mode=True, error=error, user=None)
@@ -37907,7 +37905,7 @@ def _message_audience_from(data):
         return None, None
     groups = _clean_audience(data.get('audience'))
     if not groups:
-        return None, 'Pick at least one audience group.'
+        return None, 'Select at least one audience group.'
     return _banner_audience_value(groups), None
 
 
@@ -38421,7 +38419,7 @@ def _maint_deliver(kind, row, body_html, recipients, subject, high_priority, pur
     own before the SMTP round-trips."""
     if not recipients:
         return {'total': 0, 'sent': 0, 'failed': 0,
-                'errors': ['No recipients: nobody in the selected groups has an email address.']}
+                'errors': ['No recipients: no person in the selected groups has an email address.']}
     sender = session.get('display_name') or session.get('username') or 'an administrator'
     text, html_body = _maint_email(kind, row, body_html, sender)
     return _maint_send(subject, recipients, text, html_body, bool(high_priority), purpose)
@@ -38443,18 +38441,18 @@ def maintenance_notice_save(notice_id=None):
         return jsonify({'error': 'Title required'}), 400
     audience = _clean_audience(data.get('audience'))
     if not audience:
-        return jsonify({'error': 'Pick at least one audience group.'}), 400
+        return jsonify({'error': 'Select at least one audience group.'}), 400
     extra_text = (data.get('extra_recipients') or '').strip()
     extra, bad = _parse_extra_recipients(extra_text)
     if bad:
-        return jsonify({'error': 'Not a valid email address: ' + ', '.join(bad[:5])}), 400
+        return jsonify({'error': 'This email address is not correct: ' + ', '.join(bad[:5])}), 400
     try:
         w_start = _maint_parse_dt(data.get('window_start'))
         w_end = _maint_parse_dt(data.get('window_end'))
     except (TypeError, ValueError):
-        return jsonify({'error': 'Invalid maintenance window date/time.'}), 400
+        return jsonify({'error': 'The date/time of the maintenance window is not correct.'}), 400
     if w_start and w_end and w_end < w_start:
-        return jsonify({'error': 'The window ends before it starts.'}), 400
+        return jsonify({'error': 'The end of the window is before its start.'}), 400
     body_html = _sanitize_html((data.get('body_html') or '').strip())
     subject = (data.get('email_subject') or '').strip()[:200]
     high_priority = 1 if data.get('high_priority') else 0
@@ -38470,8 +38468,8 @@ def maintenance_notice_save(notice_id=None):
             return jsonify({'error': 'Not found'}), 404
         if before['completed_at'] and (send_email or post_banner):
             db.close()
-            return jsonify({'error': 'This notice is already marked complete — '
-                                     'use Work Complete to resend the completion email.'}), 409
+            return jsonify({'error': 'This notice is marked complete. To send the '
+                                     'completion email again, use Work Complete.'}), 409
         db.execute("""
             UPDATE maintenance_notices
                SET title=%s, body_html=%s, window_start=%s, window_end=%s,
@@ -38561,11 +38559,11 @@ def maintenance_notice_complete(notice_id):
     post_banner = bool(data.get('post_banner'))
     audience = _clean_audience(data.get('audience'))
     if (send_email or post_banner) and not audience:
-        return jsonify({'error': 'Pick at least one audience group.'}), 400
+        return jsonify({'error': 'Select at least one audience group.'}), 400
     extra_text = (data.get('extra_recipients') or '').strip()
     extra, bad = _parse_extra_recipients(extra_text)
     if bad:
-        return jsonify({'error': 'Not a valid email address: ' + ', '.join(bad[:5])}), 400
+        return jsonify({'error': 'This email address is not correct: ' + ', '.join(bad[:5])}), 400
     body_html = _sanitize_html((data.get('body_html') or '').strip())
     subject = (data.get('subject') or '').strip()[:200]
     high_priority = 1 if data.get('high_priority') else 0
@@ -38699,12 +38697,12 @@ def _shows_calendar_range_error(date_from, date_to):
         d_from = _date.fromisoformat(date_from) if date_from else None
         d_to = _date.fromisoformat(date_to) if date_to else None
     except (TypeError, ValueError):
-        return 'Invalid date'
+        return 'The date is not correct'
     if d_from and d_to:
         if d_to < d_from:
-            return 'Pick a from date on or before the to date.'
+            return 'Select a from date on or before the to date.'
         if (d_to - d_from).days > _SHOWS_CAL_MAX_DAYS:
-            return f'Pick a range of at most {_SHOWS_CAL_MAX_DAYS} days.'
+            return f'Select a range of a maximum of {_SHOWS_CAL_MAX_DAYS} days.'
     return None
 
 
@@ -38851,9 +38849,9 @@ def api_dashboard_venue_overview():
     d_from = _as_date(request.args.get('from') or '')
     d_to = _as_date(request.args.get('to') or '')
     if not d_from or not d_to or d_to < d_from:
-        return jsonify({'error': 'Pick a from and to date (from on or before to).'}), 400
+        return jsonify({'error': 'Select a from and to date (from on or before to).'}), 400
     if (d_to - d_from).days > _VENUE_OV_MAX_DAYS:
-        return jsonify({'error': f'Pick a range of at most {_VENUE_OV_MAX_DAYS} days.'}), 400
+        return jsonify({'error': f'Select a range of a maximum of {_VENUE_OV_MAX_DAYS} days.'}), 400
     full = _dashboard_full_access()
     db = get_db()
     try:
@@ -39044,9 +39042,9 @@ def api_dashboard_asset_calendar():
         cur = _date.fromisoformat(date_from)
         end = _date.fromisoformat(date_to)
     except ValueError:
-        return jsonify({'error': 'Invalid date'}), 400
+        return jsonify({'error': 'The date is not correct'}), 400
     if end < cur or (end - cur).days > _VENUE_OV_MAX_DAYS:
-        return jsonify({'error': f'Pick a range of at most {_VENUE_OV_MAX_DAYS} days '
+        return jsonify({'error': f'Select a range of a maximum of {_VENUE_OV_MAX_DAYS} days '
                                  '(from on or before to).'}), 400
 
     db = get_db()
@@ -39274,10 +39272,10 @@ def dashboards_list():
 def dashboard_create():
     data = _json_obj()
     if not data:
-        return jsonify({'success': False, 'error': 'Expected a JSON object.'}), 400
+        return jsonify({'success': False, 'error': 'The request must be a JSON object.'}), 400
     if data.get('is_public') and session.get('is_readonly'):
         # A public link is readable with no sign-in at all (3.29.0).
-        return jsonify({'success': False, 'error': 'Read-only accounts can\'t publish a public dashboard.'}), 403
+        return jsonify({'success': False, 'error': 'Read-only accounts cannot publish a public dashboard.'}), 403
     name = (data.get('name') or 'My Dashboard').strip()
     slug = secrets.token_urlsafe(12) if data.get('is_public') else None
     config = data.get('config', {})
@@ -39332,10 +39330,10 @@ def dashboard_edit(dash_id):
     if not data:
         # A missing / non-object body must not reset the dashboard to defaults.
         db.close()
-        return jsonify({'success': False, 'error': 'Expected a JSON object.'}), 400
+        return jsonify({'success': False, 'error': 'The request must be a JSON object.'}), 400
     if data.get('is_public') and not d['is_public'] and session.get('is_readonly'):
         db.close()
-        return jsonify({'success': False, 'error': 'Read-only accounts can\'t publish a public dashboard.'}), 403
+        return jsonify({'success': False, 'error': 'Read-only accounts cannot publish a public dashboard.'}), 403
     slug = d['public_slug']
     if data.get('is_public') and not slug:
         slug = secrets.token_urlsafe(12)
@@ -40128,7 +40126,7 @@ def report_item_shows():
     tids = _report_id_list('type_ids', 'type_id')
     uids = _report_id_list('unit_ids', 'unit_id')
     if not tids:
-        return jsonify({'error': 'Pick an item.'}), 400
+        return jsonify({'error': 'Select an item.'}), 400
     d_from, d_to, _v, _c = _report_filters()
     db = get_db()
     picked = db.execute('SELECT id, name FROM asset_types WHERE id = ANY(%s) ORDER BY name',
@@ -40564,7 +40562,7 @@ def report_advance_field():
     try:
         f = next((r for r in _report_adv_fields(db) if r['field_key'] == key), None)
         if not f:
-            return jsonify({'error': 'Pick an advance field.'}), 400
+            return jsonify({'error': 'Select an advance field.'}), 400
         shows = _report_shows(db)
         stored = {r['show_id']: r for r in db.execute(
             'SELECT show_id, field_value, updated_at::timestamptz AS updated_at FROM advance_data '
@@ -41802,7 +41800,7 @@ def _saved_report_clean_view(raw):
     short strings. With a preset the from/to are dropped (the preset is
     resolved when the report is opened, so "This year" stays this year)."""
     if not isinstance(raw, dict):
-        return None, 'Unreadable report view.'
+        return None, 'The system cannot read the report view.'
     tab = str(raw.get('tab') or '')
     if tab not in _SAVED_RPT_TABS:
         return None, 'Unknown report tab.'
@@ -42004,7 +42002,7 @@ def saved_reports_create():
     data = _json_obj()
     name = _saved_report_name(data.get('name'))
     if not name:
-        return jsonify({'error': 'Give the report a name.'}), 400
+        return jsonify({'error': 'Type a name for the report.'}), 400
     view, err = _saved_report_clean_view(data.get('view'))
     if err:
         return jsonify({'error': err}), 400
@@ -42019,8 +42017,8 @@ def saved_reports_create():
         n = db.execute('SELECT COUNT(*) AS n FROM saved_reports WHERE user_id = %s '
                        'AND sent_by IS NULL', (uid,)).fetchone()['n']
         if n >= _SAVED_RPT_MAX_PER_USER:
-            return jsonify({'error': f'You have {_SAVED_RPT_MAX_PER_USER} saved reports — '
-                                     'delete one first.'}), 409
+            return jsonify({'error': f'You have {_SAVED_RPT_MAX_PER_USER} saved reports. '
+                                     'Delete one first.'}), 409
         rid = db.execute(
             'INSERT INTO saved_reports (user_id, name, tab, view_json) VALUES (%s, %s, %s, %s) '
             'RETURNING id', (uid, name, view['tab'], json.dumps(view))).fetchone()['id']
@@ -42067,7 +42065,7 @@ def saved_reports_edit(rid):
         if 'name' in data:
             name = _saved_report_name(data.get('name'))
             if not name:
-                return jsonify({'error': 'Give the report a name.'}), 400
+                return jsonify({'error': 'Type a name for the report.'}), 400
             sets.append('name = %s'); args.append(name)
         if 'view' in data:
             view, err = _saved_report_clean_view(data.get('view'))
@@ -42127,9 +42125,9 @@ def saved_reports_send(rid):
     except (TypeError, ValueError):
         return jsonify({'error': 'Unreadable recipients.'}), 400
     if not to:
-        return jsonify({'error': 'Pick who to send it to.'}), 400
+        return jsonify({'error': 'Select who to send it to.'}), 400
     if len(to) > _SAVED_RPT_SEND_MAX:
-        return jsonify({'error': f'Send to at most {_SAVED_RPT_SEND_MAX} people at a time.'}), 400
+        return jsonify({'error': f'Send to a maximum of {_SAVED_RPT_SEND_MAX} persons at one time.'}), 400
     db = get_db()
     try:
         row = db.execute(f'SELECT {_SAVED_RPT_COLS} FROM saved_reports '
@@ -42140,7 +42138,7 @@ def saved_reports_send(rid):
             f'SELECT u.id FROM users u WHERE u.id = ANY(%s) AND {_saved_report_recipient_sql()}',
             (to,)).fetchall()]
         if len(ok) != len(to):
-            return jsonify({'error': 'One of those people can no longer open Reports.'}), 409
+            return jsonify({'error': 'One of those persons cannot open Reports at this time.'}), 409
         me = db.execute("SELECT COALESCE(NULLIF(TRIM(display_name), ''), username) AS n "
                         'FROM users WHERE id = %s', (uid,)).fetchone()
         my_name = (me['n'] if me else '') or 'Someone'
@@ -42225,7 +42223,7 @@ def saved_reports_to_dashboard(rid):
             try:
                 did = int(data.get('dashboard_id'))
             except (TypeError, ValueError):
-                return jsonify({'error': 'Pick a dashboard.'}), 400
+                return jsonify({'error': 'Select a dashboard.'}), 400
             d = db.execute('SELECT id, layout, config_json FROM asset_dashboards '
                            'WHERE id = %s AND user_id = %s FOR UPDATE', (did, uid)).fetchone()
             if not d:
@@ -42280,7 +42278,7 @@ def saved_reports_widget(rid):
         db.close()
     if not row or not (mine or shared):
         # One answer for "deleted" and "not yours": ids can't be probed.
-        return jsonify({'error': 'This saved report is no longer available.'}), 404
+        return jsonify({'error': 'This saved report is not available at this time.'}), 404
     view = _saved_report_view(row)
     q = _saved_report_query(view)
     q['report'] = view['tab']
@@ -42373,7 +42371,7 @@ def _asset_reports_rows(db, asset_type_id, asset_category_id):
 @app.errorhandler(403)
 def forbidden(e):
     return render_template('error.html', code=403,
-                           message="You don't have permission to do that.",
+                           message="You do not have permission to do that.",
                            user=get_current_user()), 403
 
 
@@ -42965,10 +42963,10 @@ def _pm_crew_bucket_candidates(db):
 
 def _pm_crew_bucket_name(name):
     if not isinstance(name, str) or not name.strip():
-        raise ValueError('Give the crew bucket a name.')
+        raise ValueError('Type a name for the crew bucket.')
     name = ' '.join(name.split())
     if len(name) > _PM_CREW_NAME_MAX:
-        raise ValueError(f'The crew bucket name can be at most {_PM_CREW_NAME_MAX} characters.')
+        raise ValueError(f'The name of the crew bucket can have a maximum of {_PM_CREW_NAME_MAX} characters.')
     return name
 
 
@@ -42979,11 +42977,11 @@ def _pm_crew_bucket_create(db, pid, name, uid):
     overhead work. Linking an existing one is crew_bucket_link, on purpose."""
     name = _pm_crew_bucket_name(name)
     if _pm_crew_bucket(db, pid):
-        raise ValueError('This project already has a crew bucket.')
+        raise ValueError('This project has a crew bucket at this time.')
     if db.execute('SELECT 1 FROM overhead_projects WHERE LOWER(name) = LOWER(%s)',
                   (name,)).fetchone():
-        raise ValueError('An overhead project with that name already exists. '
-                         'Choose another name, or use the existing one.')
+        raise ValueError('An overhead project with that name is in the list. '
+                         'Select a different name, or use that project.')
     try:
         oh_id = db.execute("""
             INSERT INTO overhead_projects (name, archived, sort_order, created_by, pm_project_id)
@@ -42991,8 +42989,8 @@ def _pm_crew_bucket_create(db, pid, name, uid):
         """, (name, _max_sort_order(db, 'overhead_projects'), uid, int(pid))).fetchone()['id']
     except DBIntegrityError:
         # The same name (or a bucket for this project) committed in between.
-        raise ValueError('An overhead project with that name already exists. '
-                         'Choose another name, or use the existing one.')
+        raise ValueError('An overhead project with that name is in the list. '
+                         'Select a different name, or use that project.')
     # The bucket is an ordinary overhead project record (3.94.0): audited like
     # one. Detail = ids only.
     log_audit(db, 'OVERHEAD_PROJECT_ADD', 'overhead_project', oh_id,
@@ -43005,22 +43003,22 @@ def _pm_crew_bucket_link(db, pid, oh_id, uid):
     try:
         oh_id = int(oh_id)
     except (TypeError, ValueError):
-        raise ValueError('Pick an overhead project.')
+        raise ValueError('Select an overhead project.')
     if _pm_crew_bucket(db, pid):
-        raise ValueError('This project already has a crew bucket.')
+        raise ValueError('This project has a crew bucket at this time.')
     r = db.execute('SELECT id, archived, pm_project_id FROM overhead_projects WHERE id = %s '
                    'FOR UPDATE', (oh_id,)).fetchone()
     if not r:
-        raise ValueError('That overhead project no longer exists.')
+        raise ValueError('That overhead project was deleted.')
     if r['pm_project_id'] is not None:
-        raise ValueError('That overhead project is already the crew bucket of another project.')
+        raise ValueError('That overhead project is the crew bucket of a different project.')
     if r['archived']:
         raise ValueError('That overhead project is archived.')
     try:
         db.execute('UPDATE overhead_projects SET pm_project_id = %s WHERE id = %s',
                    (int(pid), oh_id))
     except DBIntegrityError:
-        raise ValueError('This project already has a crew bucket.')
+        raise ValueError('This project has a crew bucket at this time.')
     log_audit(db, 'OVERHEAD_PROJECT_EDIT', 'overhead_project', oh_id,
               before={'pm_project_id': None}, after={'pm_project_id': int(pid)},
               detail=f'linked as crew bucket #{oh_id}')
@@ -43133,7 +43131,7 @@ def _pm_crew_fields(db, fields, partial):
         v = fields.get('work_date')
         wd = v if isinstance(v, date) else (_parse_iso_date(v) if isinstance(v, str) else None)
         if not wd:
-            raise ValueError('Pick a work date.')
+            raise ValueError('Select a work date.')
         out['work_date'] = wd.isoformat()
     if has('position_id'):
         v = fields.get('position_id')
@@ -43143,9 +43141,9 @@ def _pm_crew_fields(db, fields, partial):
             try:
                 v = int(v)
             except (TypeError, ValueError):
-                raise ValueError('Pick a position.')
+                raise ValueError('Select a position.')
             if not db.execute('SELECT 1 FROM job_positions WHERE id = %s', (v,)).fetchone():
-                raise ValueError('That position no longer exists.')
+                raise ValueError('That position was deleted.')
             out['position_id'] = v
     times, err = _labor_times({k: fields.get(k) for k in _PM_CREW_TIME_KEYS if has(k)})
     if err:
@@ -43222,10 +43220,10 @@ def _pm_crew_drop_empty_group(db, gid):
 def _pm_crew_add(db, pid, fields, uid):
     bucket = _pm_crew_bucket(db, pid)
     if not bucket:
-        raise ValueError('Set up a crew bucket first.')
+        raise ValueError('Make a crew bucket first.')
     if bucket['archived']:
-        raise ValueError('The crew bucket is archived in Overhead & Project Crew — '
-                         'ask a scheduler to restore it.')
+        raise ValueError('The crew bucket is archived in Overhead & Project Crew. '
+                         'Tell a scheduler to restore it.')
     f = _pm_crew_fields(db, fields, partial=False)
     task_id, gname = _pm_crew_task(fields)
     gid = _pm_crew_group(db, bucket['id'], f['work_date'], task_id, gname, uid)

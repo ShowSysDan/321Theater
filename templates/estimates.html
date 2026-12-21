@@ -15,11 +15,11 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Estimates &amp; Budgets{% if readonly_view %}<span class="rv-badge">VIEW ONLY</span>{% endif %}</h1>
-    <p class="page-sub">Rough cost before a show has dates; locked when it goes live. Budgets track the show against a target.</p>
+    <p class="page-sub">An approximate cost before a show has dates. The estimate locks when the show goes live. A budget compares the costs of the show with a target.</p>
   </div>
   <div class="header-actions">
     {% if session.get('user_role') == 'admin' and not session.get('is_document_viewer') %}
-    <a href="{{ url_for('estimate_templates_page') }}" class="btn btn-ghost btn-sm" title="Settings → Estimate Templates: the labor blocks estimates are built from">Templates</a>
+    <a href="{{ url_for('estimate_templates_page') }}" class="btn btn-ghost btn-sm" title="Settings → Estimate Templates: the labor blocks that you use to make estimates">Templates</a>
     {% endif %}
     {% if can_create %}
     <a href="{{ url_for('new_show', tentative=1, estimate=1) }}" class="btn btn-primary btn-sm">+ New estimate</a>
@@ -34,7 +34,7 @@
     <button type="button" class="btn btn-sm btn-ghost" data-status="locked">Locked</button>
     <button type="button" class="btn btn-sm btn-ghost" data-status="budget">With a budget</button>
   </div>
-  <input type="search" id="est-search" class="field-input field-input-sm" placeholder="Search show or venue…" autocomplete="off">
+  <input type="search" id="est-search" class="field-input field-input-sm" placeholder="Find show or venue…" autocomplete="off">
 </div>
 
 <div class="form-section">
@@ -44,7 +44,7 @@
         <tr>
           <th>Show</th>
           <th>Status</th>
-          <th title="What the estimate was built from: the tech rider, or the Programming department's show description">Built from</th>
+          <th title="The source of the estimate: the tech rider, or the show description from the Programming department">Built from</th>
           <th class="num">Labor</th>
           <th class="num">Gear</th>
           <th class="num">Rentals</th>
@@ -79,7 +79,7 @@
       (!q || (r.name + ' ' + r.venue).toLowerCase().includes(q)));
     body.textContent = '';
     if (!list.length) {
-      const tr = el('tr'); const td = el('td', 'text-dim', rows.length ? 'Nothing matches.' : 'No estimates or budgets yet.');
+      const tr = el('tr'); const td = el('td', 'text-dim', rows.length ? 'No items agree with the filter.' : 'There are no estimates or budgets.');
       td.colSpan = COLS; tr.appendChild(td); body.appendChild(tr); return;
     }
     for (const r of list) {
@@ -89,7 +89,7 @@
       t1.appendChild(a);
       if (r.tentative) t1.appendChild(el('span', 'tentative-badge est-tag', 'TENTATIVE'));
       if (r.is_test) t1.appendChild(el('span', 'est-tag text-dim', 'test'));
-      const meta = [r.venue || 'No venue yet', r.show_date ? r.show_date : 'no date yet', r.show_status === 'archived' ? 'archived' : ''].filter(Boolean).join(' · ');
+      const meta = [r.venue || 'No venue', r.show_date ? r.show_date : 'no date', r.show_status === 'archived' ? 'archived' : ''].filter(Boolean).join(' · ');
       t1.appendChild(el('div', 'text-dim est-sub', meta + (r.has_estimate ? ` · ${r.lines} line${r.lines === 1 ? '' : 's'}` : '')));
       tr.appendChild(t1);
       const st = el('td');
@@ -105,7 +105,7 @@
       if (!r.has_estimate) bf.appendChild(el('span', 'text-dim', '—'));
       else if (r.basis === 'rider') bf.appendChild(el('span', 'est-basis-tag', 'Rider'));
       else if (r.basis === 'description') bf.appendChild(el('span', 'est-basis-tag', 'Description'));
-      else { const n = el('span', 'text-dim', '—'); n.title = 'Not recorded: no rider attached and no Programming description'; bf.appendChild(n); }
+      else { const n = el('span', 'text-dim', '—'); n.title = 'Not recorded: there is no attached rider and no Programming description'; bf.appendChild(n); }
       tr.appendChild(bf);
       if (r.has_estimate) {
         tr.appendChild(el('td', 'num', money(r.labor)));
@@ -131,7 +131,7 @@
     const td = el('td');
     const b = r.budget, p = r.progress;
     if (!b || b.overall == null) { td.appendChild(el('span', 'text-dim', '—')); return td; }
-    if (!p) { td.appendChild(el('span', 'text-dim est-sub', 'not worked out (older budget)')); return td; }
+    if (!p) { td.appendChild(el('span', 'text-dim est-sub', 'not calculated (earlier budget)')); return td; }
     const o = p.overall;
     if (o.actual == null) {
       const a = r.actual || {};
@@ -163,16 +163,16 @@
     .then(d => {
       rows = d.estimates || []; limits = d.limits || limits;
       const cap = document.getElementById('est-list-caption');
-      cap.textContent = 'Progress = labor + in-house gear + external rentals so far vs the budget. ' +
-        `Large lists show labor for the newest ${limits.labor} only.`;
+      cap.textContent = 'Progress = labor + in-house gear + external rentals to this date, compared with the budget. ' +
+        `In large lists, only the newest ${limits.labor} show labor.`;
       cap.title =
-        'Progress = actual to date against the overall budget: labor (settled actuals once the labor is settled, ' +
-        'else the scheduled crew estimate) + billed in-house gear + external rentals (piano lines apart); Other has no actual. ' +
-        `Worked out for the ${limits.progress} most recently updated budgets, labor for the newest ${limits.labor} of them — ` +
-        'older rows show gear + rentals only; open the show for the full figures.';
+        'Progress = the costs to this date, compared with the overall budget. Labor is the settled cost after the labor is settled. ' +
+        'Before that, labor is the estimate of the scheduled crew. The costs also include billed in-house gear and external rentals (not piano lines). Other has no cost. ' +
+        `The system calculates progress for the ${limits.progress} most recently updated budgets, and labor for the newest ${limits.labor} of them. ` +
+        'Earlier rows show gear + rentals only. For the full figures, open the show.';
       render();
     })
-    .catch(() => { body.textContent = ''; const tr = el('tr'); const td = el('td', 'text-dim', "Couldn't load the list."); td.colSpan = COLS; tr.appendChild(td); body.appendChild(tr); });
+    .catch(() => { body.textContent = ''; const tr = el('tr'); const td = el('td', 'text-dim', "The system could not load the list."); td.colSpan = COLS; tr.appendChild(td); body.appendChild(tr); });
 })();
 </script>
 {% endblock %}

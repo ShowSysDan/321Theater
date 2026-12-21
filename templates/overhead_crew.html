@@ -301,8 +301,8 @@
 {% set CAN_EDIT = can_edit %}
 <div class="page-header">
   <div>
-    <h1 class="page-title">Overhead &amp; Project Crew{% if not CAN_EDIT %}<span class="rv-badge" title="Read-only account: you can view this schedule, its projects and templates, but not change them">VIEW ONLY</span>{% endif %}</h1>
-    <p class="page-sub">Labor requests not tied to a show, soonest first.</p>
+    <h1 class="page-title">Overhead &amp; Project Crew{% if not CAN_EDIT %}<span class="rv-badge" title="Read-only account: you can see this schedule, its projects and templates, but you cannot change them">VIEW ONLY</span>{% endif %}</h1>
+    <p class="page-sub">Labor requests that are not for a show, with the nearest date first.</p>
   </div>
   <div class="header-actions">
     {# Projects / Recurring Templates open read-only for a view-only account
@@ -337,13 +337,13 @@
   <div class="form-section-header" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
     <span class="section-icon">◈</span>
     <button class="oh-summary-toggle" onclick="window.__overhead.toggleSummary()"
-            title="Range = the From / To dates. Lifetime = every day ever logged.">
+            title="Range = the From / To dates. Lifetime = all days in the records.">
       Project Hour Totals <span id="oh-summary-arrow" style="margin-left:4px">▼</span>
     </button>
   </div>
   <div class="form-section-body" id="oh-summary-body" style="display:none">
     <div id="oh-summary-table-wrap"></div>
-    <div class="text-dim" style="font-size:11px;margin-top:8px">Range = the From / To dates. Lifetime = every day ever logged.</div>
+    <div class="text-dim" style="font-size:11px;margin-top:8px">Range = the From / To dates. Lifetime = all days in the records.</div>
   </div>
 </div>
 
@@ -359,7 +359,7 @@
     </div>
     <div class="modal-body">
       <div class="oh-help">
-        Edits here apply to every sub-group that doesn't override them.
+        Edits here apply to each sub-group that does not have a different value.
       </div>
       <div id="oh-proj-list" class="oh-tpl-list" style="margin-top:14px"></div>
       {% if CAN_EDIT %}
@@ -371,7 +371,7 @@
         <div class="oh-proj-form">
           <div class="field-group" style="grid-column:1/-1">
             <label>Project Name *</label>
-            <input type="text" id="oh-proj-name" class="field-input" placeholder="e.g. Capital Project — Mainstage">
+            <input type="text" id="oh-proj-name" class="field-input" placeholder="For example: Capital Project — Mainstage">
           </div>
           <div class="field-group">
             <label>Client / Department</label>
@@ -431,7 +431,7 @@
     </div>
     <div class="modal-body">
       <div class="oh-help">
-        Templates generate labor requests on chosen weekdays (e.g. <em>2× Overhead Tech, Mon–Fri, 8:00–17:00</em>).
+        Templates make labor requests on the weekdays that you select (for example, <em>2× Overhead Tech, Mon–Fri, 8:00–17:00</em>).
       </div>
       <div id="oh-tpl-list" class="oh-tpl-list" style="margin-top:14px"></div>
       {% if CAN_EDIT %}
@@ -443,7 +443,7 @@
         <div class="oh-tpl-form">
           <div class="field-group" style="grid-column:1/-1">
             <label>Template Name *</label>
-            <input type="text" id="oh-tpl-name" class="field-input" placeholder="e.g. Mon-Fri Overhead Techs">
+            <input type="text" id="oh-tpl-name" class="field-input" placeholder="For example: Mon-Fri Overhead Techs">
           </div>
           <div class="field-group">
             <label>Project (sub-group)</label>
@@ -542,9 +542,9 @@
       <div id="oh-addgrp-newproj-wrap" style="display:none">
         <div class="field-group">
           <label>New Project Name *</label>
-          <input type="text" id="oh-addgrp-newname" class="field-input" placeholder="e.g. Capital Project — Mainstage">
+          <input type="text" id="oh-addgrp-newname" class="field-input" placeholder="For example: Capital Project — Mainstage">
         </div>
-        <p class="oh-help">Creates a new project. Edit its details later under <strong>Projects</strong>.</p>
+        <p class="oh-help">Makes a new project. You can edit its details after this in <strong>Projects</strong>.</p>
       </div>
       <div class="modal-footer" style="margin-top:14px;padding-top:14px;border-top:1px solid var(--border)">
         <button class="btn btn-ghost"   onclick="window.__overhead.closeAddGroup()">Cancel</button>
@@ -595,7 +595,7 @@
     tag.className = 'pm-proj-tag';
     if (link) {
       tag.href = '/projects/' + pid + '?tab=crew';
-      tag.title = 'Open this project’s Crew tab';
+      tag.title = 'Open the Crew tab of this project';
     } else {
       tag.title = 'Requested from the project “' + pm.name + '”';
     }
@@ -797,7 +797,7 @@
     // SCHED checkbox + Scheduled Tech are *display only* on this page —
     // those fields are owned by the labor scheduler workflow.
     tr.innerHTML = `
-      <td style="text-align:center" title="Set by the labor scheduler">
+      <td style="text-align:center" title="The labor scheduler sets this">
         <input type="checkbox" class="oh-check" ${req.is_scheduled ? 'checked' : ''} disabled>
       </td>
       <td>
@@ -835,7 +835,7 @@
           <select class="field-input field-input-sm oh-req-name"
                   ${CAN_EDIT ? '' : 'disabled'}></select>
         </div>
-        <div class="oh-stack-row oh-scheduled-tech" title="Set by the labor scheduler">
+        <div class="oh-stack-row oh-scheduled-tech" title="The labor scheduler sets this">
           <span class="oh-stack-tag">SCHED</span>
           <span class="oh-tech-readout">${escapeHtml(req.scheduled_crew_name || '—')}</span>
         </div>
@@ -940,7 +940,7 @@
     // Combined Contact line. Per-instance values override the project's defaults
     // (blank = inherit from the linked project).
     const contactPlaceholder = hasProject
-      ? (group.project_contact_name || group.project_contact_email || 'inherits from project')
+      ? (group.project_contact_name || group.project_contact_email || 'from the project')
       : 'Contact (name / email / phone)';
 
     wrap.innerHTML = `
@@ -949,13 +949,13 @@
           ${colorSwatch}
           <span class="oh-group-name-text">${escapeHtml(projectName)}</span>
           ${group.client_name ? `<span class="client-tag">· ${escapeHtml(group.client_name)}</span>` : ''}
-          ${hasProject ? '' : '<span class="oh-pill" title="This sub-group is not linked to a project">no project</span>'}
+          ${hasProject ? '' : '<span class="oh-pill" title="This sub-group has no link to a project">no project</span>'}
           ${group.pm_project && group.name && group.name !== projectName ? `<span class="client-tag">· ${escapeHtml(group.name)}</span>` : ''}
           <span class="pm-proj-slot" data-i="0"></span>
         </div>
         ${CAN_EDIT ? `
         <button class="btn btn-xs btn-ghost"
-                onclick="window.__overhead.changeGroupProject(this)" title="Change project link">↺ Project</button>
+                onclick="window.__overhead.changeGroupProject(this)" title="Link to a different project">↺ Project</button>
         ` : ''}
         <div class="oh-group-totals">
           <strong class="oh-group-lines">0</strong> lines
@@ -968,7 +968,7 @@
         </div>
         ${CAN_EDIT ? `
         <button class="btn btn-xs btn-ghost"
-                onclick="window.__overhead.toggleQuickFill(this)" title="Set times for every line in this sub-group">▾ Quick Fill</button>
+                onclick="window.__overhead.toggleQuickFill(this)" title="Set the times for all lines in this sub-group">▾ Quick Fill</button>
         <button class="btn btn-xs btn-ghost" onclick="window.__overhead.addRequest(this)">+ Add Labor Line</button>
         <button class="btn btn-xs btn-ghost"
                 onclick="window.__overhead.changeGroupDate(this)"
@@ -1018,11 +1018,11 @@
         <table class="data-table">
           <thead>
             <tr>
-              <th style="width:36px;text-align:center" title="Set by the labor scheduler">✓</th>
+              <th style="width:36px;text-align:center" title="The labor scheduler sets this">✓</th>
               <th style="min-width:160px">POSITION</th>
               <th style="width:72px">IN</th>
-              <th style="width:72px;white-space:nowrap" title="Lunch 1 — start (S) over end (E)">LUNCH 1</th>
-              <th style="width:72px;white-space:nowrap" title="Lunch 2 — start (S) over end (E)">LUNCH 2</th>
+              <th style="width:72px;white-space:nowrap" title="Lunch 1 — start (S) above end (E)">LUNCH 1</th>
+              <th style="width:72px;white-space:nowrap" title="Lunch 2 — start (S) above end (E)">LUNCH 2</th>
               <th style="width:72px">OUT</th>
               <th style="width:60px;text-align:right">HOURS</th>
               <th style="min-width:170px">TECH</th>
@@ -1082,7 +1082,7 @@
                 onclick="window.__overhead.openAddGroup('${day.work_date}')">+ Sub-group</button>
         <button class="btn btn-sm btn-danger-ghost"
                 onclick="window.__overhead.deleteDay(this, '${day.work_date}')"
-                title="Delete every sub-group on this date">Delete Day</button>
+                title="Delete all sub-groups on this date">Delete Day</button>
       </div>
       ` : ''}
     `;
@@ -1138,7 +1138,7 @@
     const from = document.getElementById('oh-from').value;
     const to   = document.getElementById('oh-to').value;
     const status = document.getElementById('oh-status');
-    if (!from || !to) { status.textContent = 'Pick both dates.'; return; }
+    if (!from || !to) { status.textContent = 'Select the two dates.'; return; }
     status.textContent = 'Loading…';
     try {
       const u = new URL(location.href);
@@ -1149,7 +1149,7 @@
     try {
       await Promise.all([loadPositions(), loadCrew(), loadProjects(true)]);
       const r = await fetch(`/api/overhead-crew/list?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
-      if (!r.ok) { status.textContent = 'Failed to load.'; return; }
+      if (!r.ok) { status.textContent = 'The data did not load.'; return; }
       const data = await r.json();
       render(data.days || []);
       recomputeAllTotals();
@@ -1163,7 +1163,7 @@
       // Refresh project summary numbers (range + lifetime)
       loadProjectSummary();
     } catch (e) {
-      status.textContent = 'Error loading data.';
+      status.textContent = 'Error: the data did not load.';
       console.error(e);
     }
   }
@@ -1202,11 +1202,11 @@
     const to   = document.getElementById('oh-to').value;
     wrap.innerHTML = '<div class="text-dim" style="font-size:12px;padding:6px">Loading…</div>';
     const r = await fetch(`/api/overhead-crew/project-stats?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
-    if (!r.ok) { wrap.innerHTML = '<div class="text-dim">Failed to load.</div>'; return; }
+    if (!r.ok) { wrap.innerHTML = '<div class="text-dim">The data did not load.</div>'; return; }
     const data = await r.json();
     const rows = data.projects || [];
     if (!rows.length) {
-      wrap.innerHTML = '<div class="oh-empty">No projects yet.</div>';
+      wrap.innerHTML = '<div class="oh-empty">No projects at this time.</div>';
       return;
     }
     let totals = { rh:0, rc:0, lh:0, lc:0, rl:0, ll:0 };
@@ -1295,7 +1295,7 @@
     const gid = groupEl.dataset.groupId;
     const res = await putJSON(`/api/overhead-crew/groups/${gid}`, payload);
     if (res && res.success) showSaveToast('✓ Saved');
-    else showSaveToast('✗ Save failed', 'error');
+    else showSaveToast('✗ The save was not successful', 'error');
   }
   async function saveRequest(tr, payload) {
     const rid = tr.dataset.rid;
@@ -1312,7 +1312,7 @@
       recomputeDayTotals(tr.closest('.oh-day'));
       showSaveToast('✓ Saved');
     } else {
-      showSaveToast('✗ Save failed', 'error');
+      showSaveToast('✗ The save was not successful', 'error');
     }
   }
 
@@ -1320,7 +1320,7 @@
 
   function addDayPrompt() {
     const today = localTodayIso();
-    const date = prompt('Work date for the new day (YYYY-MM-DD):', today);
+    const date = prompt('Enter the work date for the new day (YYYY-MM-DD):', today);
     if (!date) return;
     openAddGroup(date.trim());
   }
@@ -1357,7 +1357,7 @@
     }
     const res = await postJSON('/api/overhead-crew/groups', payload);
     if (!res || !res.success) {
-      alert('Failed to add sub-group: ' + ((res && res.error) || 'unknown'));
+      alert('The sub-group was not added: ' + ((res && res.error) || 'unknown'));
       return;
     }
     // Make sure the visible range covers the new date
@@ -1374,9 +1374,9 @@
     const groupEl = btn.closest('.oh-group');
     const gid = groupEl.dataset.groupId;
     await loadProjects(true);
-    const opts = ['(none)'].concat(_projects.filter(p => !p.archived).map(p => p.name)).concat(['(create new project…)']);
+    const opts = ['(none)'].concat(_projects.filter(p => !p.archived).map(p => p.name)).concat(['(make a new project…)']);
     const choice = prompt(
-      'Change project for this sub-group. Type one of:\n\n' +
+      'Change the project of this sub-group. Type one of these numbers:\n\n' +
       opts.map((o,i) => `${i}: ${o}`).join('\n') + '\n\nEnter the number:',
       ''
     );
@@ -1386,7 +1386,7 @@
     if (idx === 0) {
       await putJSON(`/api/overhead-crew/groups/${gid}`, { project_id: null });
     } else if (idx === opts.length - 1) {
-      const newName = prompt('New project name:', '');
+      const newName = prompt('Enter the new project name:', '');
       if (!newName || !newName.trim()) return;
       await putJSON(`/api/overhead-crew/groups/${gid}`, { project_name: newName.trim() });
     } else {
@@ -1404,7 +1404,7 @@
     if (!confirm(`Delete this sub-group and its ${reqCount} labor line${reqCount===1?'':'s'}?`)) return;
     const res = await delJSON(`/api/overhead-crew/groups/${gid}`);
     if (!res || !res.success) {
-      alert('Delete failed: ' + ((res && res.error) || 'unknown'));
+      alert('The delete was not successful: ' + ((res && res.error) || 'unknown'));
       return;
     }
     await load();
@@ -1421,7 +1421,7 @@
     const workDate = dayEl.dataset.workDate;
     const projName = groupEl.querySelector('.oh-group-name-text')?.textContent || 'this sub-group';
     const newDate = prompt(
-      `Move "${projName}" from ${dayLabel(workDate)} (${workDate}) to which date? (YYYY-MM-DD)`,
+      `Move "${projName}" from ${dayLabel(workDate)} (${workDate}). Enter the new date (YYYY-MM-DD):`,
       workDate
     );
     if (newDate === null) return;
@@ -1433,7 +1433,7 @@
     if (trimmed === workDate) return;
     const res = await putJSON(`/api/overhead-crew/groups/${gid}`, { work_date: trimmed });
     if (!res || !res.success) {
-      showSaveToast('✗ Failed to move sub-group', 'error');
+      showSaveToast('✗ The sub-group did not move', 'error');
       return;
     }
     // Make sure the visible range covers the new date so the moved group shows up.
@@ -1465,7 +1465,7 @@
     const gid = groupEl.dataset.groupId;
     const res = await postJSON('/api/overhead-crew/requests', { group_id: parseInt(gid) });
     if (!res || !res.success) {
-      alert('Failed to add labor line: ' + ((res && res.error) || 'unknown'));
+      alert('The labor line was not added: ' + ((res && res.error) || 'unknown'));
       return;
     }
     // The server returns the new row with hours_planned / effective_rate already
@@ -1482,7 +1482,7 @@
     if (!confirm('Remove this labor line?')) return;
     const res = await delJSON(`/api/overhead-crew/requests/${rid}`);
     if (!res || !res.success) {
-      alert('Delete failed: ' + ((res && res.error) || 'unknown'));
+      alert('The delete was not successful: ' + ((res && res.error) || 'unknown'));
       return;
     }
     const groupEl = tr.closest('.oh-group');
@@ -1517,7 +1517,7 @@
     const b2sV  = qfBox.querySelector('.oh-qf-b2start')?.value.trim() || '';
     const b2eV  = qfBox.querySelector('.oh-qf-b2end')?.value.trim()   || '';
     if (!inV && !outV && !bsV && !beV && !b2sV && !b2eV) {
-      alert('Enter at least one time in Quick Fill before applying.');
+      alert('Enter one or more times in Quick Fill before you apply it.');
       return;
     }
     const targets = Array.from(groupEl.querySelectorAll('tbody tr[data-rid]'));
@@ -1552,7 +1552,7 @@
     }
     recomputeGroupTotals(groupEl);
     recomputeDayTotals(groupEl.closest('.oh-day'));
-    if (fail) showSaveToast(`✗ ${fail} failed, ${ok} updated`, 'error');
+    if (fail) showSaveToast(`✗ ${fail} not successful, ${ok} updated`, 'error');
     else      showSaveToast(`✓ Applied to ${ok} line${ok===1?'':'s'}`);
   }
 
@@ -1573,7 +1573,7 @@
     const r = await fetch('/api/overhead-crew/projects?include_archived=1');
     const projs = await r.json();
     if (!projs.length) {
-      list.innerHTML = '<div class="oh-empty">No projects yet.' + (CAN_EDIT ? ' Click <strong>+ New Project</strong>.' : '') + '</div>';
+      list.innerHTML = '<div class="oh-empty">No projects at this time.' + (CAN_EDIT ? ' Click <strong>+ New Project</strong>.' : '') + '</div>';
       return;
     }
     list.innerHTML = '';
@@ -1643,14 +1643,14 @@
       project_notes: document.getElementById('oh-proj-notes').value,
       archived:      !document.getElementById('oh-proj-active').checked,
     };
-    if (!payload.name) { alert('Project name is required.'); return; }
+    if (!payload.name) { alert('The project name is necessary.'); return; }
     const url = _editingProjectId
       ? `/api/overhead-crew/projects/${_editingProjectId}`
       : '/api/overhead-crew/projects';
     const fn = _editingProjectId ? putJSON : postJSON;
     const res = await fn(url, payload);
     if (!res || !res.success) {
-      alert('Save failed: ' + ((res && res.error) || 'unknown'));
+      alert('The save was not successful: ' + ((res && res.error) || 'unknown'));
       return;
     }
     cancelProjectForm();
@@ -1659,9 +1659,9 @@
     await loadProjectsToList();
   }
   async function archiveProject(pid) {
-    if (!confirm('Archive this project? Existing sub-groups keep their data.')) return;
+    if (!confirm('Archive this project? Its sub-groups keep their data.')) return;
     const res = await delJSON(`/api/overhead-crew/projects/${pid}`);
-    if (!res || !res.success) { alert('Archive failed.'); return; }
+    if (!res || !res.success) { alert('The archive was not successful.'); return; }
     await loadProjects(true);
     await loadProjectsToList();
   }
@@ -1682,7 +1682,7 @@
     const r = await fetch('/api/overhead-crew/templates');
     const tpls = await r.json();
     if (!tpls.length) {
-      list.innerHTML = '<div class="oh-empty">No templates yet.' + (CAN_EDIT ? ' Click <strong>+ New Template</strong>.' : '') + '</div>';
+      list.innerHTML = '<div class="oh-empty">No templates at this time.' + (CAN_EDIT ? ' Click <strong>+ New Template</strong>.' : '') + '</div>';
       return;
     }
     list.innerHTML = '';
@@ -1785,16 +1785,16 @@
       default_group_name:     document.getElementById('oh-tpl-project').value.trim() || 'Overhead',
       is_active:              document.getElementById('oh-tpl-active').checked,
     };
-    if (!payload.name) { alert('Template name is required.'); return; }
+    if (!payload.name) { alert('The template name is necessary.'); return; }
     const url = _editingTemplateId
       ? `/api/overhead-crew/templates/${_editingTemplateId}`
       : '/api/overhead-crew/templates';
     const fn = _editingTemplateId ? putJSON : postJSON;
     const res = await fn(url, payload);
-    if (!res || !res.success) { alert('Save failed: ' + ((res && res.error) || 'unknown')); return; }
+    if (!res || !res.success) { alert('The save was not successful: ' + ((res && res.error) || 'unknown')); return; }
     cancelTemplateForm();
     if (res.pruned) {
-      showSaveToast(`✓ Saved · removed ${res.pruned} upcoming line${res.pruned === 1 ? '' : 's'} outside the new range`);
+      showSaveToast(`✓ Saved · removed ${res.pruned} future line${res.pruned === 1 ? '' : 's'} that are not in the new range`);
     } else {
       showSaveToast('✓ Template saved');
     }
@@ -1804,40 +1804,40 @@
     if (res.pruned) await load();
   }
   async function deleteTemplate(tid) {
-    if (!confirm('Delete this recurring template? Already-generated requests stay.')) return;
+    if (!confirm('Delete this recurring template? The requests that it made stay.')) return;
     const res = await delJSON(`/api/overhead-crew/templates/${tid}`);
-    if (!res || !res.success) { alert('Delete failed.'); return; }
+    if (!res || !res.success) { alert('The delete was not successful.'); return; }
     await loadTemplates();
   }
   async function runTemplate(tid) {
     const fromVal = document.getElementById('oh-from').value;
     const toVal   = document.getElementById('oh-to').value;
-    if (!fromVal || !toVal) { alert('Set the From / To filter first.'); return; }
-    if (!confirm(`Generate this template's labor lines for matching weekdays between ${fromVal} and ${toVal}?`)) return;
+    if (!fromVal || !toVal) { alert('First, set the From / To filter.'); return; }
+    if (!confirm(`Make the labor lines of this template for its weekdays from ${fromVal} to ${toVal}?`)) return;
     const res = await postJSON('/api/overhead-crew/templates/generate', {
       template_id: tid, from: fromVal, to: toVal,
     });
-    if (!res || !res.success) { alert('Generate failed.'); return; }
-    alert(`Generated ${res.requests_created} labor line(s)` +
+    if (!res || !res.success) { alert('The lines were not made.'); return; }
+    alert(`Made ${res.requests_created} labor line(s)` +
           (res.groups_created ? ` and ${res.groups_created} new sub-group(s)` : '') +
-          (res.skipped ? ` (skipped ${res.skipped} duplicate(s))` : ''));
+          (res.skipped ? ` (did not make ${res.skipped} duplicate(s))` : ''));
     closeTemplateMgr();
     await load();
   }
   async function promptGenerate() {
     const fromVal = document.getElementById('oh-from').value;
     const toVal   = document.getElementById('oh-to').value;
-    if (!fromVal || !toVal) { alert('Set the From / To filter first.'); return; }
+    if (!fromVal || !toVal) { alert('First, set the From / To filter.'); return; }
     if (!confirm(
-      `Generate labor lines from every active recurring template ` +
-      `for matching weekdays between ${fromVal} and ${toVal}?\n\n` +
-      `Lines that already exist (same date, position and times) are skipped.`
+      `Make labor lines from all active recurring templates ` +
+      `for their weekdays from ${fromVal} to ${toVal}?\n\n` +
+      `The app does not make a line if there is a line with the same date, position and times.`
     )) return;
     const res = await postJSON('/api/overhead-crew/templates/generate', { from: fromVal, to: toVal });
-    if (!res || !res.success) { alert('Generate failed.'); return; }
-    alert(`Generated ${res.requests_created} labor line(s)` +
+    if (!res || !res.success) { alert('The lines were not made.'); return; }
+    alert(`Made ${res.requests_created} labor line(s)` +
           (res.groups_created ? ` and ${res.groups_created} new sub-group(s)` : '') +
-          (res.skipped ? ` (skipped ${res.skipped} duplicate(s))` : ''));
+          (res.skipped ? ` (did not make ${res.skipped} duplicate(s))` : ''));
     await load();
   }
 

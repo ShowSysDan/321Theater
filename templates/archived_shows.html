@@ -29,7 +29,7 @@
 <div class="dash-toolbar">
   <div class="dash-search-wrap">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15" class="dash-search-icon"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-    <input type="text" id="arch-search" class="dash-search-input" placeholder="Search archived shows — name, venue, Arts Group…" autocomplete="off" autofocus>
+    <input type="text" id="arch-search" class="dash-search-input" placeholder="Find archived shows: name, venue, Arts Group…" autocomplete="off" autofocus>
     <button id="arch-clear" class="dash-clear-btn" type="button" style="display:none" title="Clear">×</button>
   </div>
   <div style="display:flex;align-items:center;gap:6px;flex-shrink:0">
@@ -50,7 +50,7 @@
   <div class="show-card archived{% if s.show_mode == 'event' %} show-card-event{% endif %}" data-search="{{ (s.name ~ ' ' ~ (s.venue or '') ~ ' ' ~ (s.company or ''))|lower }}"
        data-date="{{ s.show_date or '' }}" data-venue="{{ s.venue or 'Unassigned' }}">
     <a class="show-card-link-overlay" href="{{ url_for('show_page', show_id=s.id, tab='advance') }}"></a>
-    <div class="show-card-name">{{ s.name }}{% if s.is_test %} <span class="test-instance-badge" style="font-size:9px">TEST</span>{% endif %}{% if s.is_cancelled %} <span class="past-badge" title="Cancelled: didn't happen. Left out of reports and the timeline.">CANCELLED</span>{% endif %}</div>
+    <div class="show-card-name">{{ s.name }}{% if s.is_test %} <span class="test-instance-badge" style="font-size:9px">TEST</span>{% endif %}{% if s.is_cancelled %} <span class="past-badge" title="Canceled: the show did not occur. Reports and the day timeline do not include it.">CANCELLED</span>{% endif %}</div>
     <div class="show-card-dates">
       <div>{{ s.show_date or 'No date' }}</div>
       <div class="show-meta" style="margin-top:2px">{{ s.venue or '—' }}{% if s.company %} · {{ s.company }}{% endif %}</div>
@@ -63,7 +63,7 @@
       </form>
       {% endif %}
       {% if user.role == 'admin' %}
-      <form method="post" action="{{ url_for('delete_show', show_id=s.id) }}" style="display:inline" onsubmit="return confirm('Permanently delete this show and all its data?')">
+      <form method="post" action="{{ url_for('delete_show', show_id=s.id) }}" style="display:inline" onsubmit="return confirm('Delete this show and all its data permanently?')">
         <button class="btn btn-sm btn-danger-ghost">Delete</button>
       </form>
       {% endif %}
@@ -71,10 +71,10 @@
   </div>
   {% endfor %}
 </div>
-<p id="arch-none" class="text-dim" style="display:none;font-size:13px;padding:24px 0">No archived shows match.</p>
+<p id="arch-none" class="text-dim" style="display:none;font-size:13px;padding:24px 0">No archived shows agree with the filter.</p>
 {% else %}
 <div class="empty-state">
-  <p>No archived shows yet.</p>
+  <p>There are no archived shows.</p>
 </div>
 {% endif %}
 {% endblock %}

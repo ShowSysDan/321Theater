@@ -243,7 +243,7 @@ def _base_check(row, data, keys, what):
         return False
     for k, v in base.items():
         if k in keys and k in data and base_differs(row[k], v):
-            raise Refuse(f'Someone else changed this {what} — it has been reloaded.', 409)
+            raise Refuse(f'A different user changed this {what}. The tab loaded it again.', 409)
     return True
 
 
@@ -666,16 +666,16 @@ def _budget_rev_check(b, data):
     seen = data.get('rev')
     if seen is None:
         if b is not None:
-            raise Refuse('Someone else set a budget for this show — it has been reloaded.', 409)
+            raise Refuse('A different user set a budget for this show. The tab loaded it again.', 409)
         return
     try:
         seen = int(seen)
     except (TypeError, ValueError):
         seen = -1
     if b is None:
-        raise Refuse('This budget was removed — the tab has been reloaded.', 409)
+        raise Refuse('A user removed this budget. The tab loaded again.', 409)
     if seen != (b['rev'] or 0):
-        raise Refuse('Someone else changed this budget — it has been reloaded.', 409)
+        raise Refuse('A different user changed this budget. The tab loaded it again.', 409)
 
 
 def _budget_insert(db, show_id, vals, source, user_id):
@@ -729,7 +729,7 @@ def _write_start(db, show_id, data, need_draft=True, per_field=False):
     instead). Returns the row."""
     est = _est_row(db, show_id, lock=True)
     if not est:
-        raise Refuse('This show has no estimate yet.', 404)
+        raise Refuse('This show has no estimate at this time.', 404)
     if per_field and isinstance(data.get('base'), dict):
         pass
     elif 'rev' in data and data.get('rev') is not None:
@@ -738,9 +738,9 @@ def _write_start(db, show_id, data, need_draft=True, per_field=False):
         except (TypeError, ValueError):
             seen = -1
         if seen != (est['rev'] or 0):
-            raise Refuse('Someone else changed this estimate — it has been reloaded.', 409)
+            raise Refuse('A different user changed this estimate. The tab loaded it again.', 409)
     if need_draft and est['status'] != 'draft':
-        raise Refuse('This estimate is locked: the show went live with these numbers.', 409)
+        raise Refuse('This estimate is locked. The show went live with these numbers.', 409)
     return est
 
 
@@ -1041,14 +1041,14 @@ def _new_lines(db, data, est):
         bid = num(data['block_id'], 1, 2**31 - 1, 'Labor block', integer=True)
         blk = db.execute('SELECT * FROM estimate_labor_blocks WHERE id = %s', (bid,)).fetchone()
         if not blk:
-            raise Refuse('That labor block no longer exists.', 404)
+            raise Refuse('That labor block was deleted.', 404)
         hours = num(data.get('hours'), 0.25, HOURS_MAX, 'Hours per day',
                     blank=float(blk['default_hours'] or 10))
         mult = num(data.get('multiplier'), 1, 20, 'Crews', integer=True, blank=1)
         rows = db.execute('SELECT position_id, quantity FROM estimate_labor_block_rows '
                           'WHERE block_id = %s ORDER BY sort_order, id', (bid,)).fetchall()
         if not rows:
-            raise Refuse('That labor block has no positions yet.')
+            raise Refuse('That labor block has no positions at this time.')
         pmap = _position_map(db)
         # Each application is its own group: a block applied twice (load-in,
         # load-out) gets "Name #2", so "✕ block" and its total cover one crew.
@@ -1077,7 +1077,7 @@ def _new_lines(db, data, est):
         tid = num(data['rental_type_id'], 1, 2**31 - 1, 'External rental', integer=True)
         t = next((x for x in _d['external_catalog'](db) if x['id'] == tid), None)
         if not t:
-            raise Refuse('Pick the external rental from the catalog.', 404)
+            raise Refuse('Select the external rental from the catalog.', 404)
         return [{'kind': 'rental', 'asset_type_id': tid, 'label': t['name'],
                  'vendor': (t['vendor'] or '')[:LIMITS['vendor']],
                  'quantity': num(data.get('quantity'), 0, QTY_MAX, 'Quantity', integer=True, blank=1),
@@ -1087,14 +1087,14 @@ def _new_lines(db, data, est):
     if data.get('asset_type_id') is not None:
         tid = num(data['asset_type_id'], 1, 2**31 - 1, 'Item', integer=True)
         if _d['is_external_type'](db, tid):
-            raise Refuse('That is an external rental — add it as an External rental.')
+            raise Refuse('That is an external rental. Add it as an External rental.')
         t = db.execute('SELECT id, name, rental_cost, weekly_rate, '
                        "COALESCE(description, '') AS notes, "
                        'COALESCE(is_consumable, 0) AS consumable, '
                        'COALESCE(hide_from_pm, 0) AS hidden, COALESCE(is_retired, 0) AS retired '
                        'FROM asset_types WHERE id = %s', (tid,)).fetchone()
         if not t or t['retired'] or (t['hidden'] and not _d['is_asset_authority']()):
-            raise Refuse('Pick the item from the catalog.', 404)
+            raise Refuse('Select the item from the catalog.', 404)
         return [{'kind': 'gear', 'asset_type_id': tid, 'label': t['name'],
                  'quantity': num(data.get('quantity'), 0, QTY_MAX, 'Quantity', integer=True, blank=1),
                  'days': days, 'rate': float(t['rental_cost'] or 0),
@@ -1103,7 +1103,7 @@ def _new_lines(db, data, est):
                  'note': (t['notes'] or '')[:LIMITS['note']]}]
     kind = data.get('kind')
     if kind not in KINDS:
-        raise Refuse('Pick what kind of line this is.')
+        raise Refuse('Select what kind of line this is.')
     l = {'kind': kind, 'label': text(data.get('label'), LIMITS['label'], 'Description',
                                      required=True),
          'vendor': text(data.get('vendor'), LIMITS['vendor'], 'Vendor'),
@@ -1116,7 +1116,7 @@ def _new_lines(db, data, est):
         if pid not in (None, ''):
             p = pmap.get(num(pid, 1, 2**31 - 1, 'Position', integer=True))
             if not p:
-                raise Refuse('Pick the position from the list.')
+                raise Refuse('Select the position from the list.')
             l['position_id'] = int(pid)
         l['hours'] = num(data.get('hours'), 0.25, HOURS_MAX, 'Hours per day', blank=10)
         l['rate'] = num(data.get('rate'), 0, RATE_MAX, 'Rate', blank=(p['rate'] if p else None))
@@ -1125,7 +1125,7 @@ def _new_lines(db, data, est):
         l['rate'] = num(data.get('rate'), 0, RATE_MAX, 'Rate')
         basis = data.get('rate_basis') or 'flat'
         if basis not in BASES:
-            raise Refuse('Pick flat, per day or per week.')
+            raise Refuse('Select flat, per day or per week.')
         l['rate_basis'] = basis
     return [l]
 
@@ -1143,7 +1143,7 @@ def _lines_add(show_id):
             n = db.execute('SELECT COUNT(*) AS n FROM show_estimate_lines WHERE show_id = %s',
                            (show_id,)).fetchone()['n']
             if n + len(new) > LIMITS['lines']:
-                raise Refuse(f'An estimate holds at most {LIMITS["lines"]} lines.')
+                raise Refuse(f'An estimate can have a maximum of {LIMITS["lines"]} lines.')
             for l in new:
                 new_id = _insert_line(db, show_id, est['id'], l)
                 _audit(db, 'SHOW_ESTIMATE_LINE_ADD', 'show_estimate_line', new_id,
@@ -1171,7 +1171,7 @@ def _line_update(show_id, lid):
             r = db.execute('SELECT * FROM show_estimate_lines WHERE id = %s AND show_id = %s',
                            (lid, show_id)).fetchone()
             if not r:
-                raise Refuse('That line was removed — the estimate has been reloaded.', 409)
+                raise Refuse('A user removed that line. The estimate loaded again.', 409)
             _base_check(r, data, ('label', 'vendor', 'note', 'section', 'quantity', 'days',
                                   'hours', 'rate', 'weekly_rate', 'rate_basis'), 'line')
             l = dict(r)
@@ -1195,7 +1195,7 @@ def _line_update(show_id, lid):
                 l['weekly_rate'] = num(data['weekly_rate'], 0, RATE_MAX, 'Weekly rate', blank=0)
             if 'rate_basis' in data and l['kind'] != 'labor' and l['rate_basis'] in BASES:
                 if data['rate_basis'] not in BASES:
-                    raise Refuse('Pick flat, per day or per week.')
+                    raise Refuse('Select flat, per day or per week.')
                 l['rate_basis'] = data['rate_basis']
             amt, _ot = _amount(l)
             db.execute(
@@ -1258,7 +1258,7 @@ def _estimate_lock(show_id):
             _write_start(db, show_id, data)
             show = _show_row(db, show_id)
             if show['is_tentative']:
-                raise Refuse('Pull the show live (confirm it) to lock its estimate.', 409)
+                raise Refuse('To lock the estimate, make the show live (confirm it).', 409)
             info = lock(db, show_id, session['user_id'], reason='manual')
         except Refuse as e:
             return _conflict(db, show_id, e)
@@ -1338,10 +1338,10 @@ def _copy_gear(show_id):
                 _log(f'SHOW_ESTIMATE_GEAR_COPY_RELEASE show_id={show_id} by={_user()}')
                 return _respond_state(db, show_id)
             if est['gear_copied_at']:
-                raise Refuse('The gear was already copied to the Assets tab.', 409)
+                raise Refuse('The assets were copied to the Assets tab before.', 409)
             gear = [l for l in _lines(db, show_id) if l['kind'] == 'gear' and l['asset_type_id']]
             if not gear:
-                raise Refuse('This estimate has no in-house gear lines.')
+                raise Refuse('This estimate has no in-house asset lines.')
         except Refuse as e:
             return _conflict(db, show_id, e)
         row = db.execute('UPDATE show_estimates SET gear_copied_at = CURRENT_TIMESTAMP '
@@ -1418,7 +1418,7 @@ def _doc_check(f):
     name = (secure_filename(f.filename or '') or 'rider')[:200]
     mime = (_pd.sniff(data, f.filename or name, f.mimetype or '') or {}).get('mime') or ''
     if mime not in DOC_MIMES:
-        raise Refuse(f'That file type is not accepted. Upload {DOC_TYPES_TEXT}.')
+        raise Refuse(f'The system does not accept that file type. Upload {DOC_TYPES_TEXT}.')
     return data, name, mime
 
 
@@ -1426,9 +1426,9 @@ def _doc_estimate(db, show_id, lock=False):
     """The estimate row a rider write needs (exists, still a draft)."""
     est = _est_row(db, show_id, lock=lock)
     if not est:
-        raise Refuse('Start the estimate first, then attach the rider.', 404)
+        raise Refuse('Start the estimate first. Then attach the rider.', 404)
     if est['status'] != 'draft':
-        raise Refuse('This estimate is locked: what it was built from can no longer change. '
+        raise Refuse('This estimate is locked. Thus, you cannot change the items it was built from. '
                      'An admin can reopen it.', 409)
     return est
 
@@ -1476,7 +1476,7 @@ def _doc_upload(show_id):
         return g
     f = request.files.get('file')
     if not f or not f.filename:
-        return jsonify({'success': False, 'error': 'Choose a file to attach.'}), 400
+        return jsonify({'success': False, 'error': 'Select a file to attach.'}), 400
     try:
         data, name, mime = _doc_check(f)
     except Refuse as e:
@@ -1511,7 +1511,7 @@ def _doc_upload(show_id):
             n = db.execute('SELECT COUNT(*) AS n FROM estimate_documents WHERE show_id = %s',
                            (show_id,)).fetchone()['n']
             if n >= DOCS_MAX:
-                raise Refuse(f'This show already has {DOCS_MAX} rider files.')
+                raise Refuse(f'This show has the maximum of {DOCS_MAX} rider files.')
             did = db.execute(
                 'INSERT INTO estimate_documents (show_id, file_name, mime_type, file_size, '
                 'file_data, s3_key, content_sha256, uploaded_by) '
@@ -1551,10 +1551,10 @@ def _doc_archive(show_id, did):
                              'FROM estimate_documents WHERE id = %s AND show_id = %s FOR UPDATE',
                              (did, show_id)).fetchone()
             if not row:
-                raise Refuse('That file is no longer on this estimate — the tab has been '
-                             'reloaded.', 409)
+                raise Refuse('That file is not on this estimate at this time. The tab '
+                             'loaded again.', 409)
             if row['deleted_at'] is not None:
-                raise Refuse('That file was already removed — the tab has been reloaded.', 409)
+                raise Refuse('A user removed that file before. The tab loaded again.', 409)
         except Refuse as e:
             return _conflict(db, show_id, e)
         before = _doc_meta(db, did)
@@ -1664,7 +1664,7 @@ def _budget_put(show_id):
             if b is None:
                 row = _budget_insert(db, show_id, dict(vals, notes=notes or ''), 'manual', uid)
                 if not row:
-                    raise Refuse('Someone else set a budget for this show — it has been reloaded.',
+                    raise Refuse('A different user set a budget for this show. The tab loaded it again.',
                                  409)
                 bid, changed = row['id'], vals
                 verb = 'created'
@@ -1721,7 +1721,7 @@ def _budget_delete(show_id):
         try:
             b = _budget_row(db, show_id, lock=True)
             if b is None:
-                raise Refuse('This show has no budget — the tab has been reloaded.', 409)
+                raise Refuse('This show has no budget. The tab loaded again.', 409)
             _budget_rev_check(b, data)
         except Refuse as e:
             return _conflict(db, show_id, e)
@@ -1752,7 +1752,7 @@ def _budget_from_estimate(show_id):
             b = _budget_row(db, show_id, lock=True)
             _budget_rev_check(b, data)
             if b is not None and data.get('replace') is not True:
-                raise Refuse('This show already has a budget.', 409)
+                raise Refuse('This show has a budget at this time.', 409)
             vals = _estimate_budget_values(db, show_id)
             if vals is None:
                 raise Refuse('This show has no estimate to copy from.', 409)
@@ -1760,7 +1760,7 @@ def _budget_from_estimate(show_id):
             if b is None:
                 row = _budget_insert(db, show_id, vals, 'estimate', uid)
                 if not row:
-                    raise Refuse('Someone else set a budget for this show — it has been reloaded.',
+                    raise Refuse('A different user set a budget for this show. The tab loaded it again.',
                                  409)
                 bid = row['id']
             else:
@@ -1956,17 +1956,17 @@ def _block_clean(db, data):
     name = text(data.get('name'), LIMITS['name'], 'Name', required=True)
     rows_in = data.get('rows')
     if not isinstance(rows_in, list) or not rows_in:
-        raise Refuse('Add at least one position.')
+        raise Refuse('Add a minimum of one position.')
     if len(rows_in) > LIMITS['block_rows']:
-        raise Refuse(f'A block holds at most {LIMITS["block_rows"]} positions.')
+        raise Refuse(f'A block can have a maximum of {LIMITS["block_rows"]} positions.')
     valid = {r['id'] for r in db.execute('SELECT id FROM job_positions').fetchall()}
     rows = []
     for r in rows_in:
         if not isinstance(r, dict):
-            raise Refuse('Bad position row.')
+            raise Refuse('A position row is not correct.')
         pid = num(r.get('position_id'), 1, 2**31 - 1, 'Position', integer=True)
         if pid not in valid:
-            raise Refuse('Pick each position from the list.')
+            raise Refuse('Select each position from the list.')
         rows.append((pid, num(r.get('quantity'), 1, QTY_MAX, 'Quantity', integer=True)))
     return {'name': name, 'notes': text(data.get('notes'), LIMITS['note'], 'Notes'),
             'default_hours': num(data.get('default_hours'), 0.25, HOURS_MAX, 'Hours per day',
@@ -2009,7 +2009,7 @@ def _block_save(bid=None):
             else:
                 if not db.execute('SELECT 1 FROM estimate_labor_blocks WHERE id = %s FOR UPDATE',
                                   (bid,)).fetchone():
-                    raise Refuse('That block no longer exists.', 404)
+                    raise Refuse('That block was deleted.', 404)
                 blk_before = _block_audit(db, bid)
                 db.execute('UPDATE estimate_labor_blocks SET name = %s, notes = %s, '
                            'default_hours = %s, default_days = %s, updated_at = CURRENT_TIMESTAMP '

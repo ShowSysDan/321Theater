@@ -12,7 +12,7 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">About 321Theater</h1>
-    <p class="page-sub">This server, the service running the app, and everything it depends on.</p>
+    <p class="page-sub">This server, the service that operates the app, and all the items that the app uses.</p>
   </div>
   <div class="about-head-actions">
     <button type="button" class="btn btn-ghost" id="about-refresh">Check again</button>
@@ -20,7 +20,7 @@
 </div>
 {{ settings_nav_open('about') }}
 
-<p class="text-dim about-checked" id="about-checked" role="status">Checking this server… (a few seconds)</p>
+<p class="text-dim about-checked" id="about-checked" role="status">Checking this server… (some seconds)</p>
 
 <div class="form-section" id="about-summary-card">
   <div class="form-section-header"><span class="section-icon">◈</span> STATUS</div>
@@ -43,8 +43,8 @@
   <div class="form-section">
     <div class="form-section-header"><span class="section-icon">◈</span> AUTOMATIC UPDATES</div>
     <div class="form-section-body"><dl class="about-kv" id="about-auto"></dl>
-      <p class="text-dim about-note">With <strong>unattended-upgrades</strong> on, Debian installs security updates (LibreOffice included) automatically;
-        <code>sudo bash install.sh</code> turns it on. This page never changes the server.</p>
+      <p class="text-dim about-note">If <strong>unattended-upgrades</strong> is on, Debian installs security updates (LibreOffice included) automatically.
+        <code>sudo bash install.sh</code> turns it on. This page does not change the server.</p>
     </div>
   </div>
 </div>
@@ -52,7 +52,7 @@
 <div class="form-section">
   <div class="form-section-header"><span class="section-icon">◈</span> SYSTEM PROGRAMS</div>
   <div class="form-section-body">
-    <p class="text-dim about-note">Programs the app runs, with their Debian package versions. "Update waiting" comes from this server's package lists.</p>
+    <p class="text-dim about-note">Programs that the app uses, with their Debian package versions. "Update waiting" comes from this server's package lists.</p>
     <div class="about-scroll"><table class="data-table about-table" id="about-programs">
       <thead><tr><th>Program</th><th>Used for</th><th>Installed</th><th>Status</th></tr></thead><tbody></tbody>
     </table></div>
@@ -62,7 +62,7 @@
 <div class="form-section">
   <div class="form-section-header"><span class="section-icon">◈</span> PYTHON PACKAGES (VENV)</div>
   <div class="form-section-body">
-    <p class="text-dim about-note">Packages from <code>requirements.txt</code>, checked in the app's virtual environment. Run <code>sudo bash install.sh</code> to fix a missing or too-old one.</p>
+    <p class="text-dim about-note">Packages from <code>requirements.txt</code>, examined in the virtual environment of the app. If a package is not installed or is too old, enter the command <code>sudo bash install.sh</code>.</p>
     <div class="about-scroll"><table class="data-table about-table" id="about-python">
       <thead><tr><th>Package</th><th>Used for</th><th>Required</th><th>Installed</th><th>Status</th></tr></thead><tbody></tbody>
     </table></div>
@@ -103,7 +103,7 @@
   function draw(d) {
     // Status
     const sum = clear($('about-summary'));
-    if (!d.problems.length) sum.appendChild(el('p', 'about-ok', '✓ Everything this page checks is in order.'));
+    if (!d.problems.length) sum.appendChild(el('p', 'about-ok', '✓ All items that this page examines are correct.'));
     else {
       const ul = el('ul', 'about-problems');
       d.problems.forEach(p => { const li = el('li', 'about-problem-' + p.level); li.appendChild(pill(p.level, p.level === 'error' ? 'Needs action' : p.level === 'warn' ? 'Check' : 'Note')); li.appendChild(document.createTextNode(' ' + p.text)); ul.appendChild(li); });
@@ -208,14 +208,14 @@
   async function load(refresh) {
     const my = ++seq, btn = $('about-refresh');
     btn.disabled = true;
-    $('about-checked').textContent = 'Checking this server… (a few seconds)';
+    $('about-checked').textContent = 'Checking this server… (some seconds)';
     try {
       const r = await fetch('/settings/about/data' + (refresh ? '?refresh=1' : ''), {credentials: 'same-origin', cache: 'no-store', headers: {'Accept': 'application/json'}});
       if (!r.ok) throw new Error('HTTP ' + r.status);
       const d = await r.json();
       if (my === seq) draw(d);
     } catch (e) {
-      if (my === seq) $('about-checked').textContent = 'Could not check this server right now (' + e.message + ').';
+      if (my === seq) $('about-checked').textContent = 'Could not examine this server at this time (' + e.message + ').';
     } finally {
       if (my === seq) btn.disabled = false;
     }

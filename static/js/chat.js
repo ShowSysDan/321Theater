@@ -235,7 +235,7 @@
       if (seq !== S.listSeq || S.threadsLoaded) return;
       var list = $('inbox-thread-list');
       clear(list);
-      list.appendChild(el('div', 'inbox-empty', 'Unable to load messages.'));
+      list.appendChild(el('div', 'inbox-empty', 'Cannot load the messages.'));
     }
   }
   function threadRow(t) {
@@ -290,8 +290,8 @@
     $('inbox-group-btn').setAttribute('aria-pressed', S.groupByShow ? 'true' : 'false');
     if (!rows.length) {
       var empty = el('div', 'inbox-empty');
-      empty.appendChild(el('div', null, S.threads.length ? 'No conversation matches.' : 'No messages yet.'));
-      if (!S.threads.length) empty.appendChild(el('div', 'inbox-empty-sub', 'Use + New to message someone, or write yourself a note with a reminder.'));
+      empty.appendChild(el('div', null, S.threads.length ? 'No conversation agrees with the search.' : 'No messages at this time.'));
+      if (!S.threads.length) empty.appendChild(el('div', 'inbox-empty-sub', 'Click + New to send a message to a person. You can also write a note to self with a reminder.'));
       list.appendChild(empty);
       return;
     }
@@ -409,9 +409,9 @@
     var t = S.thread, ban = $('inbox-public-banner');
     ban.hidden = !publicNow();
     if (publicNow()) {
-      $('inbox-public-text').textContent = 'Every message sent here'
-        + (t.is_self ? '' : ' — yours and theirs —') + ' is also posted to the comments of “' + t.show.name
-        + '”. Anyone with access to the show can read it.';
+      $('inbox-public-text').textContent = 'The app also posts each message in this conversation'
+        + (t.is_self ? '' : ' (yours and theirs)') + ' to the comments of “' + t.show.name
+        + '”. All users with access to the show can read it.';
     }
   }
   function drawThread(stick) {
@@ -464,7 +464,7 @@
       }
       box.appendChild(msgNode(m, t));
     });
-    if (!S.msgs.length) box.appendChild(el('div', 'inbox-empty', 'No messages yet.'));
+    if (!S.msgs.length) box.appendChild(el('div', 'inbox-empty', 'No messages at this time.'));
     drawDue();
     paintComposer();
     if (stick) toBottom();
@@ -486,7 +486,7 @@
     foot.appendChild(el('span', 'inbox-msg-time', when(m.created_at)));
     if (m.in_comments) {
       var pub = el('span', 'inbox-public-chip', 'in show comments');
-      pub.title = 'This message was also posted to the show’s comments';
+      pub.title = 'The app also posted this message to the show’s comments';
       foot.appendChild(pub);
     }
     if (m.mine) {
@@ -507,7 +507,7 @@
       // (tagged with this show) — nothing is sent to anyone.
       var rb = el('button', 'inbox-link-btn inbox-remind-idle', '⏰ Remind me');
       rb.type = 'button';
-      rb.title = 'Save a private note to self that reminds you at the time you pick';
+      rb.title = 'Save a private note to self. The note tells you at the time that you select.';
       rb.addEventListener('click', function () {
         pickTime(rb.closest('.inbox-msg'), function (iso) { remindOther(m, t, iso); });
       });
@@ -554,7 +554,7 @@
         await send(null);
       }
       flash('⏰ Reminder saved in Notes to self' + (tagged ? ' (about “' + tagged.name + '”)' : '')
-        + ', ' + when(iso, true) + '. Nothing was sent to anyone.');
+        + ', ' + when(iso, true) + '. The app did not send it to other persons.');
       pollStatus();
     } catch (e) { flash(e.message); }
   }
@@ -605,9 +605,9 @@
   function roNote(people, sep) {
     if (!people.length) return '';
     var names = people.map(function (p) { return p.name; });
-    return sep + joinWith(names, 'and') + ' can read this conversation but, with '
-      + (names.length > 1 ? 'read-only accounts' : 'a read-only account')
-      + ', can’t reply while it posts to comments.';
+    return sep + joinWith(names, 'and') + ' can read this conversation. But '
+      + (names.length > 1 ? 'their accounts are read-only' : 'that account is read-only')
+      + '. Thus, they cannot reply while the conversation posts to comments.';
   }
   async function setCommentsMode(on) {
     var t = S.thread;
@@ -615,12 +615,12 @@
     var others = t.members.filter(function (m) { return m.id !== ME; }).map(function (m) { return m.name; }).join(', ');
     var msg = on
       ? 'Post this conversation to the comments of “' + t.show.name + '”?\n\n'
-        + 'From now on, EVERY message sent here' + (others ? ' — by you or ' + others : '')
-        + ' — is also posted to that show’s comments, where anyone with access to the show can read it.\n\n'
-        + 'Earlier messages stay private.' + (others ? ' ' + others + ' will see a notice in the conversation.' : '')
+        + 'From this time on, the app also posts EACH message in this conversation' + (others ? ' (from you or ' + others + ')' : '')
+        + ' to the comments of the show. All users with access to the show can read it.\n\n'
+        + 'Earlier messages stay private.' + (others ? ' ' + others + ' will see a message about this in the conversation.' : '')
         + roNote(t.members.filter(function (m) { return m.id !== ME && m.read_only; }), '\n\n')
-      : 'Stop posting this conversation to the comments of “' + t.show.name + '”?\n\n'
-        + 'New messages will be private again. Comments already posted stay on the show.';
+      : 'Stop the posts of this conversation to the comments of “' + t.show.name + '”?\n\n'
+        + 'New messages will be private again. Comments that the app posted before stay on the show.';
     if (!window.confirm(msg)) return;
     try {
       await api('/api/chat/threads/' + t.id + '/comments-mode', {on: on});
@@ -659,7 +659,7 @@
     note.hidden = !pub;
     if (pub) {
       note.textContent = blocked
-        ? 'This conversation posts to show comments. Your account is read-only, so you can read but not send.'
+        ? 'This conversation posts to show comments. Your account is read-only. Thus, you can read but not send.'
         : 'Posting to the comments of “' + t.show.name + '”';
     }
     $('inbox-input').placeholder = t.is_self ? 'Note to self…' : 'Message…';
@@ -678,8 +678,8 @@
     if (_draftPub !== null && _draftPub !== publicNow()) {
       _draftPub = publicNow();
       flash(publicNow()
-        ? 'Not sent — this conversation now posts to the show’s comments. Check the banner, then send again.'
-        : 'Not sent — this conversation no longer posts to the show’s comments. Send again to send it privately.');
+        ? 'Not sent. This conversation posts to the show’s comments at this time. Read the banner, then send again.'
+        : 'Not sent. This conversation does not post to the show’s comments at this time. Send again to send it privately.');
       return;
     }
     S.sending = true; paintComposer();
@@ -732,7 +732,7 @@
     var row = el('div', 'inbox-timepick');
     var done = function (d) {
       if (!d || isNaN(d)) return;
-      if (d.getTime() < Date.now() - 60000) { flash('Pick a time in the future.'); return; }
+      if (d.getTime() < Date.now() - 60000) { flash('Select a time in the future.'); return; }
       row.remove();
       flush();
       cb(d.toISOString());
@@ -792,7 +792,7 @@
       chip.appendChild(x);
       chips.appendChild(chip);
     });
-    $('inbox-c-to').placeholder = c.to.length ? 'Add another person…' : 'Name — or leave empty for a note to self';
+    $('inbox-c-to').placeholder = c.to.length ? 'Add one more person…' : 'Name (keep empty for a note to self)';
     $('inbox-c-self').hidden = c.to.length > 0;
     var sh = $('inbox-c-show-chip');
     clear(sh);
@@ -811,26 +811,26 @@
     if (!canPub) { c.pub = false; $('inbox-c-pub').checked = false; }
     $('inbox-c-pub-row').classList.toggle('disabled', !canPub);
     $('inbox-c-pub-hint').textContent = !c.show ? 'Tag a show first.'
-      : (panel.dataset.canComment === '1' ? '' : 'Read-only accounts can’t post comments.');
+      : (panel.dataset.canComment === '1' ? '' : 'Read-only accounts cannot post comments.');
     var ex = existingThread(c);
     var cont = $('inbox-c-continue');
     cont.hidden = !ex;
     if (ex) {
-      cont.textContent = (ex.is_self ? 'This is added to your notes to self' : 'This continues your conversation with ' + fullTitle(ex))
+      cont.textContent = (ex.is_self ? 'The app adds this to your notes to self' : 'This continues your conversation with ' + fullTitle(ex))
         + (ex.show ? ' about “' + ex.show.name + '”' : '')
         + (ex.last_at ? ' (last message ' + when(ex.last_at, true) + ')' : '') + '.'
-        + (ex.post_to_comments && !c.pub ? ' That conversation posts to the show’s comments, so it opens for you to review before anything is sent.' : '');
+        + (ex.post_to_comments && !c.pub ? ' That conversation posts to the show’s comments. Thus, it opens for you to examine before the app sends a message.' : '');
     }
     var warn = $('inbox-c-pub-warn');
     warn.hidden = !c.pub;
     if (c.pub) {
       var names = c.to.map(function (p) { return p.name; });
-      warn.textContent = 'Public: this message — and every reply'
-        + (names.length ? ' from ' + joinWith(names, 'or') : '') + ' in this conversation — will be posted to the comments of “'
-        + c.show.name + '”, where anyone with access to the show can read it. '
-        + (names.length ? joinWith(names, 'and') + ' will see a notice at the top of the conversation.' : '');
+      warn.textContent = 'Public: the app will post this message and each reply'
+        + (names.length ? ' from ' + joinWith(names, 'or') : '') + ' in this conversation to the comments of “'
+        + c.show.name + '”. All users with access to the show can read them. '
+        + (names.length ? joinWith(names, 'and') + ' will see a message about this at the top of the conversation.' : '');
       var more = (ex && !ex.post_to_comments
-        ? 'That conversation is private now. Sending this makes it post to comments from here on (earlier messages stay private).' : '')
+        ? 'That conversation is private at this time. If you send this message, the conversation posts to comments from this time on. Earlier messages stay private.' : '')
         + roNote(c.to.filter(function (p) { return p.read_only; }), ex && !ex.post_to_comments ? ' ' : '');
       if (more) warn.appendChild(el('span', 'inbox-warn-more', more));
     }
@@ -902,7 +902,7 @@
       $('inbox-c-to').value = '';
       hideSug(); paintCompose();
       $('inbox-c-to').focus();
-    }, S.people ? 'No one by that name.' : 'Loading…');
+    }, S.people ? 'No person has that name.' : 'Loading…');
   }
   var _showSeq = 0, _showTimer = null;
   function showSug() {
@@ -919,7 +919,7 @@
           S.compose.show = {id: s.id, name: s.name};
           $('inbox-c-show').value = '';
           hideSug(); paintCompose();
-        }, 'No active show or event matches.');
+        }, 'No active show or event agrees with the search.');
       } catch (e) {}
     }, 180);
   }
@@ -928,7 +928,7 @@
     if (!c || S.sending) return;
     var body = $('inbox-c-body').value.trim();
     if (!body) { flash('Write a message first.'); $('inbox-c-body').focus(); return; }
-    if ($('inbox-c-to').value.trim()) { flash('Pick the person from the list, or clear the To box.'); $('inbox-c-to').focus(); return; }
+    if ($('inbox-c-to').value.trim()) { flash('Select the person from the list, or clear the To box.'); $('inbox-c-to').focus(); return; }
     S.sending = true;
     $('inbox-c-send').disabled = true;
     try {
@@ -952,7 +952,7 @@
         $('inbox-c-send').disabled = false;
         await openThread(e.data.thread_id, true, true);
         if (S.thread && S.thread.id === e.data.thread_id) setReminder(keepRemind);
-        flash('Not sent — this conversation posts to the show’s comments. Check the banner, then send again.');
+        flash('Not sent. This conversation posts to the show’s comments. Read the banner, then send again.');
         return;
       }
       flash(e.message);

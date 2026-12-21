@@ -127,14 +127,14 @@
     }).then(r => {
       const ct = r.headers.get('Content-Type') || '';
       if (ct.indexOf('application/json') < 0) {
-        throw new Error(r.ok ? 'Your session may have ended. Reload to sign in again.'
-                             : 'Could not load the day (HTTP ' + r.status + ').');
+        throw new Error(r.ok ? 'Your session possibly ended. Reload the page to sign in again.'
+                             : 'Cannot load the day (HTTP ' + r.status + ').');
       }
       return r.json().then(j => ({ ok: r.ok, j: j }));
     }).then(res => {
       if (seq !== fetchSeq) return;
       lastFetch = Date.now();
-      if (!res.ok || !res.j || !res.j.success) throw new Error((res.j && res.j.error) || 'Could not load the day.');
+      if (!res.ok || !res.j || !res.j.success) throw new Error((res.j && res.j.error) || 'Cannot load the day.');
       setStatus('');
       const sig = JSON.stringify(res.j);
       if (sig === dataSig && !opts.force) { updateNow(); return; }
@@ -144,7 +144,7 @@
     }).catch(err => {
       if (seq !== fetchSeq || (err && err.name === 'AbortError')) return;
       lastFetch = Date.now();
-      setStatus((err && err.message) || 'Could not load the day.', true);
+      setStatus((err && err.message) || 'Cannot load the day.', true);
       // A failed day change must not leave the previous day's grid under the
       // new date (a failed refresh of the SAME day keeps the last good view).
       if (!dayShown()) {
@@ -152,7 +152,7 @@
         hideTip();
         // nor its venue chips
         renderVenueChips();
-        showEmpty('Couldn’t load this day. Retrying shortly.');
+        showEmpty('Cannot load this day. The app will try again in a short time.');
         renderContext();
       }
     });
@@ -321,8 +321,8 @@
 
     const lanes = visibleLanes();
     if (!lanes.length) {
-      let msg = 'Nothing on the schedule for ' + data.label + '.';
-      if (n && selVenues.size) msg = 'Nothing at the selected venue' + (selVenues.size === 1 ? '' : 's') + ' on ' + data.label + '.';
+      let msg = 'The schedule is empty for ' + data.label + '.';
+      if (n && selVenues.size) msg = 'No items at the selected venue' + (selVenues.size === 1 ? '' : 's') + ' on ' + data.label + '.';
       showEmpty(msg);
       return;
     }
@@ -577,7 +577,7 @@
       const nm = el('span', 'tl-lh-pmname', s.pm.name);
       nm.title = [s.pm.name, s.pm.title, s.pm.phone, s.pm.email].filter(Boolean).join(' · ');
       pm.appendChild(nm);
-      if (s.pm.is_cover) pm.appendChild(badge('tl-cover', 'cover', 'Covering PM for this day'));
+      if (s.pm.is_cover) pm.appendChild(badge('tl-cover', 'cover', 'Cover PM for this day'));
       // No call / email buttons (3.44.2, the user's call): the PM's phone
       // and email are in the name's tooltip.
     } else {
@@ -983,7 +983,7 @@
         n.classList.toggle('tl-done-scroll', fold);
       });
       const wb = l.bodyEl && l.bodyEl.querySelector('.tl-wrap-body');
-      if (wb) wb.title = 'Ends ' + hhmm(l.lastEnd) + ' — click to scroll up to it';
+      if (wb) wb.title = 'Ends ' + hhmm(l.lastEnd) + ' — click to scroll up to the last item';
       if (l.headEl) l.headEl.title = fold ? (l.kind === 'oh' ? 'Overhead & Project Crew' : l.show.name) + ' — ends ' + hhmm(l.lastEnd) : '';
     });
     if (!folding.length && !unfolding.length) return;
@@ -1084,7 +1084,7 @@
       b.type = 'button';
       b.dataset.venue = v;
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
-      b.title = on ? 'Showing ' + v + ' — click to drop it' : 'Show only ' + v + ' (click more venues to add them)';
+      b.title = on ? v + ' is shown. Click to remove it.' : 'Show only ' + v + '. Click more venues to add them.';
       b.appendChild(el('span', 'tl-pill-count', String(counts.get(v))));
       venuesEl.appendChild(b);
     });
@@ -1132,7 +1132,7 @@
       }
       tipLine('tl-tip-main', it.position + ' — ' + it.tech);
       const state = it.tech_state === 'unfilled' ? 'Unfilled'
-        : (it.tech_state === 'requested' ? 'Requested (not scheduled yet)' : (it.scheduled ? 'Scheduled' : 'Not confirmed'));
+        : (it.tech_state === 'requested' ? 'Requested (not scheduled at this time)' : (it.scheduled ? 'Scheduled' : 'Not confirmed'));
       tipLine('tl-tip-flag', state + (it.training ? ' · training shift' : ''));
       tipLine('tl-tip-time', 'In ' + it.start_label + (it.open_end ? ' (no out time)' : ' → Out ' + it.end_label));
       (it.breaks || []).forEach((b, i) => tipLine('tl-tip-notes', 'Lunch' + ((it.breaks.length > 1) ? ' ' + (i + 1) : '') + ' ' + b.label));

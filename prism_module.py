@@ -236,7 +236,7 @@ def _bridge_call(script_name, args=None, *, settings, timeout=None, debug_sink=N
     bridge_dir = _bridge_dir(settings)
     script_path = os.path.join(bridge_dir, script_name)
     if not os.path.isfile(script_path):
-        raise PrismBridgeError(f'Bridge script not found: {script_path}')
+        raise PrismBridgeError(f'The bridge script is not in the system: {script_path}')
 
     node_timeout = timeout or _node_timeout(settings)
 
@@ -258,8 +258,8 @@ def _bridge_call(script_name, args=None, *, settings, timeout=None, debug_sink=N
     except FileNotFoundError:
         note('✗ node executable not found')
         raise PrismBridgeError(
-            'node executable not found — install Node.js ≥ 18 on this server '
-            '(see prism_bridge/README.md)')
+            'The node program is not on this server. Install Node.js 18 or later on this server '
+            '(refer to prism_bridge/README.md)')
 
     elapsed = time.monotonic() - t0
     stderr_txt = (result.stderr or '').strip()
@@ -287,7 +287,7 @@ def _bridge_call(script_name, args=None, *, settings, timeout=None, debug_sink=N
         return json.loads(stdout)
     except json.JSONDecodeError as exc:
         note(f'✗ stdout is not JSON: {stdout[:300]}')
-        raise PrismBridgeError(f'Could not parse {script_name} output as JSON: {exc}',
+        raise PrismBridgeError(f'The system cannot read the {script_name} output as JSON: {exc}',
                                detail={'stdout': stdout[:2000]})
 
 
@@ -312,7 +312,7 @@ def environment_check(settings, *, db=None):
         node_ver = (r.stdout or r.stderr or '').strip()
         add('Node.js', r.returncode == 0, node_ver or 'no output')
     except FileNotFoundError:
-        add('Node.js', False, 'node not found on PATH — install Node.js ≥ 18')
+        add('Node.js', False, 'The node program is not on PATH. Install Node.js 18 or later.')
     except Exception as e:
         add('Node.js', False, str(e))
 
@@ -328,7 +328,7 @@ def environment_check(settings, *, db=None):
 
     add('API token', bool(settings.get('prism_token')),
         'configured' if settings.get('prism_token')
-        else 'not set — generate one in Prism → Settings → Developer '
+        else 'not set. Make one in Prism → Settings → Developer '
              '(scopes: read-events, read-venues)')
 
     db_ok, db_detail = True, 'PostgreSQL'
@@ -443,13 +443,13 @@ def run_prism_sync(trigger='manual', triggered_by=''):
                'auto_imported': 0, 'status_synced': 0, 'error': ''}
 
     if not _sync_lock.acquire(blocking=False):
-        summary['error'] = 'A sync is already running in this worker.'
+        summary['error'] = 'A sync runs in this worker at this time.'
         return summary
     try:
         try:
             db = _d['get_db']()
         except Exception as e:
-            summary['error'] = f'Could not open a database connection: {e}'
+            summary['error'] = f'The system cannot open a database connection: {e}'
             _log(f'Prism sync aborted — {summary["error"]}', error=True)
             return summary
         try:
@@ -459,10 +459,10 @@ def run_prism_sync(trigger='manual', triggered_by=''):
             try:
                 settings = get_prism_settings(db)
                 if settings['prism_enabled'] != '1':
-                    summary['error'] = 'Prism module is disabled in settings.'
+                    summary['error'] = 'The Prism module is off in the settings.'
                     return summary
                 if not settings['prism_token']:
-                    summary['error'] = 'No Prism API token configured.'
+                    summary['error'] = 'There is no Prism API token in the settings.'
                     return summary
 
                 # Cross-worker guard: bail if another instance has a live run.
@@ -482,7 +482,7 @@ def run_prism_sync(trigger='manual', triggered_by=''):
                 ).fetchone()
                 if running and running['n']:
                     db.commit()
-                    summary['error'] = 'A sync is already running on another instance.'
+                    summary['error'] = 'A sync runs on a different instance at this time.'
                     return summary
 
                 try:
@@ -513,7 +513,7 @@ def run_prism_sync(trigger='manual', triggered_by=''):
                 log_id = summary['log_id'] = cur.fetchone()['id']
                 db.commit()
             except Exception as e:
-                summary['error'] = f'Sync preflight failed: {e}'
+                summary['error'] = f'The sync preflight check failed: {e}'
                 try:
                     db.rollback()
                 except Exception:
@@ -810,7 +810,7 @@ def import_staged_events(db, ids, user_id, username, auto=False):
     for eid in ids:
         row = db.execute('SELECT * FROM prism_events WHERE id=%s', (eid,)).fetchone()
         if row is None:
-            results.append({'id': eid, 'ok': False, 'msg': 'staged event not found'})
+            results.append({'id': eid, 'ok': False, 'msg': 'The staged event is not in the system.'})
             continue
         label = f"#{row['prism_event_id']} {row['name']}"
         if row['import_state'] == 'imported' and row['imported_show_id']:
@@ -838,12 +838,12 @@ def import_staged_events(db, ids, user_id, username, auto=False):
                 "  WHERE perf_date=%s))",
                 (row['name'], first_date, first_date)).fetchone()
             if dup:
-                msg = (f'{label}: a show with this name and date already '
-                       f'exists (show {dup["id"]}) — skipped')
+                msg = (f'{label}: a show with this name and date is in the system '
+                       f'(show {dup["id"]}). The system did not import it')
                 if auto:
                     db.execute("UPDATE prism_events SET import_state='ignored' "
                                "WHERE id=%s", (eid,))
-                    msg += ' and auto-ignored (Restore to New to retry)'
+                    msg += '. The system ignored the event (select Restore to New to try again)'
                 results.append({'id': eid, 'ok': False, 'msg': msg})
                 continue
 
@@ -1058,11 +1058,11 @@ def _test_view():
                 if isinstance(venues, list) else []
             out['api_ok'] = True
             out['api_detail'] = (f'Fetched {len(venues)} venue(s): ' + ', '.join(names)) \
-                if isinstance(venues, list) else 'Unexpected response shape'
+                if isinstance(venues, list) else 'The response does not have the expected shape'
         except PrismBridgeError as e:
             out['api_detail'] = str(e)
     else:
-        out['api_detail'] = 'Environment checks failed — fix the items above first.'
+        out['api_detail'] = 'Environment checks failed. Repair the items above first.'
     return jsonify(out)
 
 
@@ -1078,9 +1078,9 @@ def _debug_fetch_view():
     finally:
         db.close()
     if settings['prism_enabled'] != '1':
-        return jsonify({'ok': False, 'error': 'Prism module is disabled in settings.'})
+        return jsonify({'ok': False, 'error': 'The Prism module is off in the settings.'})
     if not settings['prism_token']:
-        return jsonify({'ok': False, 'error': 'No Prism API token configured.'})
+        return jsonify({'ok': False, 'error': 'There is no Prism API token in the settings.'})
 
     body = request.get_json(silent=True) or {}
     try:
@@ -1172,7 +1172,7 @@ def _venue_visibility_view():
     data = request.get_json(silent=True) or {}
     names = data.get('hidden')
     if not isinstance(names, list) or len(names) > 300:
-        return jsonify({'error': 'hidden must be a list of names (max 300)'}), 400
+        return jsonify({'error': 'hidden must be a list of names (maximum 300)'}), 400
     clean, seen = [], set()
     for n in names:
         s = str(n).strip()[:200]
@@ -1242,7 +1242,7 @@ def _import_view():
     if not ids:
         return jsonify({'error': 'ids[] required'}), 400
     if len(ids) > 200:
-        return jsonify({'error': 'Too many events in one import (max 200).'}), 400
+        return jsonify({'error': 'There are too many events in one import (maximum 200).'}), 400
     user = _d['get_current_user']()
     db = _d['get_db']()
     try:
@@ -1250,7 +1250,7 @@ def _import_view():
         db.commit()
     except Exception as e:
         db.rollback()
-        return jsonify({'error': f'Import failed, nothing was created: {e}'}), 500
+        return jsonify({'error': f'The import failed. The system made no records: {e}'}), 500
     finally:
         db.close()
     return jsonify({'ok': True, 'results': results,

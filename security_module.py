@@ -233,20 +233,20 @@ def _parse_names_payload():
         f = request.files['file']
         raw = f.read(MAX_PARSE_BYTES + 1)
         if len(raw) > MAX_PARSE_BYTES:
-            return None, 'File too large (512 KB max).'
+            return None, 'The file is too large (maximum 512 KB).'
         try:
             text = raw.decode('utf-8-sig')
         except UnicodeDecodeError:
             try:
                 text = raw.decode('latin-1')
             except Exception:
-                return None, 'Could not read that file as text/CSV.'
+                return None, 'The system cannot read that file as text or CSV.'
         return _parse_names_csv(text), None
 
     data = _json_obj()
     text = str(data.get('text') or '')
     if len(text) > MAX_PARSE_BYTES:
-        return None, 'Pasted text too large (512 KB max).'
+        return None, 'The pasted text is too large (maximum 512 KB).'
     return _parse_names_text(text), None
 
 
@@ -286,7 +286,7 @@ def _names_save_view(show_id):
     names = [n for n in (_clean_name(x) for x in raw) if n]
     if len(names) > MAX_NAMES:
         return jsonify({'success': False,
-                        'error': f'Too many names (max {MAX_NAMES}).'}), 400
+                        'error': f'There are too many names (maximum {MAX_NAMES}).'}), 400
 
     db = _d['get_db']()
     merged = False
@@ -305,8 +305,8 @@ def _names_save_view(show_id):
                 merged = True
                 if len(names) > MAX_NAMES:
                     return jsonify({'success': False,
-                                    'error': f'Together with names saved by someone else this would be '
-                                             f'{len(names)} names — the sheet holds {MAX_NAMES}.'}), 409
+                                    'error': f'With the names that a different user saved, there would be '
+                                             f'{len(names)} names. The sheet holds {MAX_NAMES}.'}), 409
         db.execute('DELETE FROM security_signin_names WHERE show_id=%s', (show_id,))
         for i, name in enumerate(names):
             db.execute(

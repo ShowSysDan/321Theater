@@ -181,12 +181,12 @@ def normalize_base_url(raw):
     if not s:
         return ''
     if len(s) > 500 or any(ord(c) < 33 for c in s):
-        raise ValueError('URL contains spaces or control characters.')
+        raise ValueError('The URL has spaces or control characters.')
     p = urllib.parse.urlsplit(s)
     if p.scheme not in ('http', 'https') or not p.hostname:
         raise ValueError('Use an http:// or https:// URL with a host name.')
     if p.username or p.password or p.query or p.fragment:
-        raise ValueError('Leave credentials, query and fragment out of the URL.')
+        raise ValueError('Do not put credentials, a query or a fragment in the URL.')
     path = p.path.rstrip('/')
     if path.endswith('/api/v1'):
         path = path[:-len('/api/v1')]
@@ -211,7 +211,7 @@ def spot_call(base_url, api_key, path, params=None, want='json'):
     """GET {base}/api/v1{path}. Returns parsed JSON, or (bytes, filename) for
     want='pdf'. Raises SpotError."""
     if not base_url or not api_key:
-        raise SpotError('Spot URL or API key not set.', 'Spot is not configured.')
+        raise SpotError('The Spot URL or API key is not set.', 'Spot is not set up.')
     url = base_url + '/api/v1' + path
     if params:
         url += '?' + urllib.parse.urlencode(params)
@@ -233,17 +233,17 @@ def spot_call(base_url, api_key, path, params=None, want='json'):
                 msg += f': {str(err)[:300]}'
         except Exception:
             pass
-        public = ('Spot rejected the API key.' if e.code == 401
+        public = ('Spot did not accept the API key.' if e.code == 401
                   else 'Spot returned an error.')
         raise SpotError(msg, public, e.code) from None
     except (urllib.error.URLError, OSError, ValueError) as e:
         reason = getattr(e, 'reason', e)
-        raise SpotError(f'Cannot reach Spot: {reason}', 'Spot is unreachable.') from None
+        raise SpotError(f'The system cannot connect to Spot: {reason}', 'The system cannot connect to Spot.') from None
     if len(body) > cap:
-        raise SpotError('Spot response too large.')
+        raise SpotError('The Spot response is too large.')
     if want == 'pdf':
         if ctype != 'application/pdf' or not body.startswith(b'%PDF'):
-            raise SpotError(f'Expected a PDF from Spot, got {ctype}.')
+            raise SpotError(f'The system expected a PDF from Spot, but it got {ctype}.')
         return body
     try:
         return json.loads(body)
@@ -390,7 +390,7 @@ def plan(db, cfg, *, show_id=None, start_date=None, end_date=None, mapping=None)
             'problem': None,
         }
         if start is None:
-            item['problem'] = 'No performance time (HH:MM) in the advance.'
+            item['problem'] = 'The advance has no performance time (HH:MM).'
         else:
             end = _schedule_end(sched_by_show.get(r['show_id'], []),
                                 r['perf_id'], r['d'], start)
@@ -398,8 +398,8 @@ def plan(db, cfg, *, show_id=None, start_date=None, end_date=None, mapping=None)
             item['end'] = end or start + default_len
             item['due_at'] = item['end'] + grace
         if not item['monitors'] and not item['problem']:
-            item['problem'] = ('No Spot sensors linked to this venue.' if r['venue']
-                               else 'Show has no venue.')
+            item['problem'] = ('This venue has no Spot sensors.' if r['venue']
+                               else 'The show has no venue.')
         out.append(item)
     return out
 
@@ -485,7 +485,7 @@ def capture(item, cfg, *, by='auto', user_id=None):
     finally:
         db.close()
     if not row:
-        return False, 'Already being pulled — try again in a moment.'
+        return False, 'The system gets this data at this time. Try again in a short time.'
     cap_id, old_aid = row['id'], row['attachment_id']
 
     # 2) Ask Spot.
@@ -500,7 +500,7 @@ def capture(item, cfg, *, by='auto', user_id=None):
     try:
         stats = _call(cfg, '/stats', params)
         if not isinstance(stats, dict):
-            raise SpotError('Unexpected /stats response from Spot.')
+            raise SpotError('The /stats response from Spot is not as expected.')
         mons = [{'id': m.get('id'), 'name': m.get('name'), 'unit': m.get('unit'),
                  'location': m.get('location'), 'stats': _slim_stats(m.get('stats'))}
                 for m in (stats.get('monitors') or []) if isinstance(m, dict)]
@@ -556,8 +556,8 @@ def capture(item, cfg, *, by='auto', user_id=None):
     log.info(f"SPOT_CAPTURE show_id={item['show_id']} perf={item['perf_key']} "
              f"status={status} monitors={len(mons)} pdf={'yes' if pdf else 'no'} by={by}")
     if status == 'no_data':
-        return False, 'Spot has no readings for this performance yet.'
-    return True, 'Sound levels pulled from Spot.'
+        return False, 'Spot has no readings for this performance at this time.'
+    return True, 'The system got the sound levels from Spot.'
 
 
 def _fail(cap_id, item, detail, by):
@@ -801,7 +801,7 @@ def _pull_item(show_id, perf_key):
         return None, cfg, (jsonify({'success': False, 'error': item['problem']}), 409)
     if datetime.now(_tz(cfg)) < item['end']:
         return None, cfg, (jsonify({'success': False,
-                                    'error': "This performance hasn't ended yet."}), 409)
+                                    'error': 'This performance is not finished.'}), 409)
     return item, cfg, None
 
 
@@ -813,13 +813,13 @@ def _show_pull_view(show_id):
     perf_key = str((request.get_json(silent=True) or {}).get('perf_key') or '')
     item, cfg, err = _pull_item(show_id, perf_key)
     if not is_configured(cfg):
-        return jsonify({'success': False, 'error': 'Spot is not configured.'}), 409
+        return jsonify({'success': False, 'error': 'Spot is not set up.'}), 409
     if err:
         return err
     now = datetime.now(_tz(cfg))
     c = item['capture']
     if c and c['captured_at'] and (now - c['captured_at']).total_seconds() < MANUAL_PULL_COOLDOWN:
-        return jsonify({'success': False, 'error': 'Just pulled — wait a minute.'}), 429
+        return jsonify({'success': False, 'error': 'The system got this data a short time ago. Wait 1 minute.'}), 429
     ok, msg = capture(item, cfg, by=session.get('username') or 'user',
                       user_id=session.get('user_id'))
     return jsonify({'success': ok, 'message': msg, 'error': None if ok else msg})
@@ -857,7 +857,7 @@ def _settings_save_view():
     key = str(data.get('spot_api_key') or '').strip()
     if key:
         if len(key) > 200 or not re.fullmatch(r'[\x21-\x7e]+', key):
-            return jsonify({'success': False, 'error': 'API key looks malformed.'}), 400
+            return jsonify({'success': False, 'error': 'The API key is not correct.'}), 400
         updates['spot_api_key'] = key
     if data.get('clear_api_key'):
         updates['spot_api_key'] = ''
@@ -886,7 +886,7 @@ def _settings_save_view():
         except (TypeError, ValueError):
             v = -1
         if not 0.5 <= v <= 60:
-            return jsonify({'success': False, 'error': 'Minimum step must be 0.5–60 dB.'}), 400
+            return jsonify({'success': False, 'error': 'The minimum step must be 0.5–60 dB.'}), 400
         updates['spot_detect_min_step'] = f'{v:g}'
     db = _d['get_db']()
     try:
@@ -924,7 +924,7 @@ def _settings_test_view():
     if not key:
         if url != cfg['spot_base_url']:
             return jsonify({'success': False, 'error':
-                            'Type the API key to test a URL that is not saved yet.'})
+                            'To test a URL that is not saved, type the API key.'})
         key = cfg['spot_api_key']
     try:
         info = spot_call(url, key, '/')
@@ -981,13 +981,13 @@ def _mapping_save_view():
         try:
             mid = int(m.get('id'))
         except (TypeError, ValueError, AttributeError):
-            return jsonify({'success': False, 'error': 'Bad monitor id.'}), 400
+            return jsonify({'success': False, 'error': 'The monitor id is not correct.'}), 400
         if mid <= 0 or mid in seen:
             continue
         seen.add(mid)
         mons.append((mid, str(m.get('name') or '')[:200], str(m.get('unit') or '')[:40]))
     if len(mons) > MAX_MONITORS:
-        return jsonify({'success': False, 'error': f'At most {MAX_MONITORS} sensors per venue.'}), 400
+        return jsonify({'success': False, 'error': f'A maximum of {MAX_MONITORS} sensors for each venue.'}), 400
     try:
         ref = int(data['ref']) if data.get('ref') not in (None, '') else None
     except (TypeError, ValueError):
@@ -1060,7 +1060,7 @@ def _admin_pull_view():
     try:
         show_id = int(data.get('show_id'))
     except (TypeError, ValueError):
-        return jsonify({'success': False, 'error': 'Bad show id.'}), 400
+        return jsonify({'success': False, 'error': 'The show id is not correct.'}), 400
     perf_key = str(data.get('perf_key') or '')
     item, cfg, err = _pull_item(show_id, perf_key)
     if err:

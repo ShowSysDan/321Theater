@@ -347,7 +347,7 @@
 {% set can_edit = can_edit and not readonly_view %}
 <div class="page-header">
   <div>
-    <h1 class="page-title">Skill Tracker{% if readonly_view %}<span class="rv-badge" title="Read-only account: you can view qualifications but not change them">VIEW ONLY</span>{% endif %}</h1>
+    <h1 class="page-title">Skill Tracker{% if readonly_view %}<span class="rv-badge" title="Read-only account: you can see qualifications but you cannot change them">VIEW ONLY</span>{% endif %}</h1>
     <p class="page-sub">Who is qualified for each position.</p>
   </div>
   <div class="header-actions">
@@ -359,14 +359,14 @@
 {% if not all_positions %}
 <div class="form-section">
   <div class="form-section-body" style="text-align:center;padding:32px">
-    <p class="text-dim">No job positions have been configured yet.</p>
+    <p class="text-dim">There are no job positions at this time.</p>
     <a href="{{ url_for('settings') }}#positions" class="btn btn-primary" style="margin-top:12px">Go to Settings → Job Positions</a>
   </div>
 </div>
 {% elif not members %}
 <div class="form-section">
   <div class="form-section-body" style="text-align:center;padding:32px">
-    <p class="text-dim">No technicians have been added yet.</p>
+    <p class="text-dim">There are no technicians at this time.</p>
     <a href="{{ url_for('settings') }}#technicians" class="btn btn-primary" style="margin-top:12px">Go to Settings → Technicians</a>
   </div>
 </div>
@@ -449,7 +449,7 @@
           <button class="btn btn-xs btn-ghost"
                   data-name="{{ m.name }}"
                   onclick="openEditModal(this)"
-                  title="View qualifications and training notes" style="flex-shrink:0">View</button>
+                  title="See qualifications and training notes" style="flex-shrink:0">View</button>
           {% endif %}
         </div>
       </td>
@@ -504,7 +504,7 @@
     <div class="crew-notes-section" style="padding:0 18px 18px">
       <label for="modal-training-notes">Training notes</label>
       {% if can_edit %}
-      <textarea id="modal-training-notes" placeholder="Training progress — e.g. 'Audio console class 2 of 5 done, next session 6/3'"></textarea>
+      <textarea id="modal-training-notes" placeholder="Training progress — for example, 'Audio console class 2 of 5 done, next session 6/3'"></textarea>
       {% else %}
       <textarea id="modal-training-notes" readonly placeholder="No training notes."></textarea>
       {% endif %}
@@ -623,7 +623,7 @@ function openEditModal(btn) {
             item.dataset.status = String(prev);
             _applyStatusClass(item, prev);
             if (gridDot) _applyStatusClass(gridDot, prev);
-            showSaveToast('✗ ' + (d.error || 'Save failed'), 'error');
+            showSaveToast('✗ ' + (d.error || 'The save was not successful'), 'error');
             return;
           }
           // Sync row data attrs so filter/sort sees fresh values.

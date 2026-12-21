@@ -110,8 +110,8 @@ _NOTE_PDF_MAX_TAGS = 24_000      # see pm_note_pdf (≈ 12,000 elements, a few s
 _LONG_RUN = re.compile(r'(?:[^\s<>&]|&#?\w{1,10};){60}(?=[^\s<>&]|&#?\w{1,10};)')
 _TEXT_SPAN = re.compile(r'>([^<]+)')
 
-_WS_OWNS_ESTIMATE = ('This estimate comes from its worksheet \u2014 edit the worksheet '
-                     'or switch it off.')
+_WS_OWNS_ESTIMATE = ('This estimate comes from its worksheet. Edit the worksheet, '
+                     'or turn it off.')
 _WS_NUM_MAX = 1e9               # a worksheet quantity / unit count
 _CATEGORIES_MAX = 200           # budget category rows per project
 _MONEY = (('estimate', 'Estimate'), ('committed', 'Committed'), ('actual', 'Actual'))
@@ -500,7 +500,7 @@ def _line_fields(db, pid, body, cur=None):
         if k in body:
             out[k] = core.clean_text(body[k], core.caps[cap], label, line=line)
     if (cur is None or 'description' in out) and not out.get('description'):
-        raise _refuse(400, 'Give the line a description.')
+        raise _refuse(400, 'Type a description for the line.')
     for k, label in _MONEY:
         if k in body:
             try:
@@ -580,7 +580,7 @@ def _routes_budget(app):
         n = db.execute('SELECT COUNT(*) AS n, COALESCE(MAX(sort_order), 0) AS top FROM pm_budget_lines '
                        'WHERE project_id = %s AND deleted_at IS NULL', (pid,)).fetchone()
         if n['n'] >= core.limits['budget_lines']:
-            raise _refuse(400, f"This project has reached its limit of "
+            raise _refuse(400, f"This project has the maximum of "
                                f"{core.limits['budget_lines']} budget lines.")
         lid = db.execute(
             'INSERT INTO pm_budget_lines (project_id, category, description, estimate, committed, '
@@ -693,11 +693,11 @@ def _routes_budget(app):
             vid = f['current_version_id']
             if db.execute('SELECT 1 FROM pm_budget_sources WHERE line_id = %s AND project_id = %s '
                           'AND file_id = %s AND version_id = %s', (lid, pid, fid, vid)).fetchone():
-                raise _refuse(400, 'That file is already a source of this line.')
+                raise _refuse(400, 'That file is a source of this line at this time.')
         elif kind == 'note':
             text = core.clean_text(body.get('body'), core.caps['comment'], 'Note')
             if not text and not label:
-                raise _refuse(400, 'Write the note.')
+                raise _refuse(400, 'Write the note first.')
         else:
             url = _clean_url(body.get('url'))
         _source_room(db, pid, lid)
@@ -748,7 +748,7 @@ def _source_room(db, pid, lid):
     n = db.execute('SELECT COUNT(*) AS n FROM pm_budget_sources WHERE line_id = %s AND project_id = %s',
                    (lid, pid)).fetchone()['n']
     if n >= core.limits['sources_per_line']:
-        raise _refuse(400, f"A budget line can have at most {core.limits['sources_per_line']} sources.")
+        raise _refuse(400, f"A budget line can have a maximum of {core.limits['sources_per_line']} sources.")
 
 
 def _linked_show_ids(db, uid, pid):
@@ -795,13 +795,13 @@ def _limit_amount(body, key='amount', label='Budget'):
 def _limit_base(body, current, current_payload):
     """The base check: `base` must be in the body and equal what is stored."""
     if 'base' not in body:
-        raise _refuse(400, 'Reload the page and try again.')
+        raise _refuse(400, 'Load the page again and try again.')
     try:
         base = core.money(body.get('base'), 'Base')
     except OverflowError:
         base = float('nan')
     if base != _num(current):
-        raise _refuse(409, 'Someone else changed this budget while you were editing it.',
+        raise _refuse(409, 'A different user changed this budget while you edited it.',
                       current=current_payload)
 
 
@@ -876,11 +876,11 @@ def _routes_limits(app):
         note = core.clean_text(body.get('note'), core.caps['comment'], 'Note')
         clash = _category_clash(db, pid, name)
         if clash:
-            raise _refuse(409, 'That category already exists.', current=_category_out(clash))
+            raise _refuse(409, 'That category is in the list at this time.', current=_category_out(clash))
         n = db.execute('SELECT COUNT(*) AS n, COALESCE(MAX(sort_order), 0) AS top '
                        'FROM pm_budget_categories WHERE project_id = %s', (pid,)).fetchone()
         if n['n'] >= _CATEGORIES_MAX:
-            raise _refuse(400, f'This project has reached its limit of {_CATEGORIES_MAX} budget categories.')
+            raise _refuse(400, f'This project has the maximum of {_CATEGORIES_MAX} budget categories.')
         cid = db.execute(
             'INSERT INTO pm_budget_categories (project_id, name, budget_amount, sort_order, '
             'created_by, updated_by) VALUES (%s, %s, %s, %s, %s, %s) RETURNING id',
@@ -913,7 +913,7 @@ def _routes_limits(app):
             if name != cur['name']:
                 clash = _category_clash(db, pid, name, cid)
                 if clash:
-                    raise _refuse(409, 'Another category already has that name.',
+                    raise _refuse(409, 'A different category has that name.',
                                   current=_category_out(clash))
                 new['name'] = name
         if 'amount' in body:
@@ -993,7 +993,7 @@ def _routes_limits(app):
                           'ORDER BY sort_order, id', (pid,)).fetchall()
         cur_ids = [r['id'] for r in rows]
         if len(set(ids)) != len(ids) or set(ids) != set(cur_ids):
-            raise _refuse(409, 'The categories changed — reload and try again.',
+            raise _refuse(409, 'The categories changed. Load the page again and try again.',
                           current=cur_ids)
         if ids == cur_ids:
             return jsonify(dict(_limits_out(db, pid), success=True, unchanged=True,
@@ -1135,7 +1135,7 @@ def _ws_clean_rows(raw, cur_by_id, position_ids):
     if not isinstance(raw, list):
         raise _refuse(400, 'Bad request.')
     if len(raw) > _ws_limit():
-        raise _refuse(400, f'A worksheet can have at most {_ws_limit()} rows.')
+        raise _refuse(400, f'A worksheet can have a maximum of {_ws_limit()} rows.')
     out, seen = [], set()
     for i, r in enumerate(raw, 1):
         if not isinstance(r, dict):
@@ -1158,7 +1158,7 @@ def _ws_clean_rows(raw, cur_by_id, position_ids):
         except OverflowError:
             raise _refuse(400, f'Rate (row {i}) is not a valid amount.')
         if v['rate'] is not None and v['rate'] < 0:
-            raise _refuse(400, f'Rate (row {i}) can’t be negative.')
+            raise _refuse(400, f'The rate (row {i}) cannot be negative.')
         pos = r.get('position_id')
         if pos in (None, '', 0):
             v['position_id'] = None
@@ -1166,11 +1166,11 @@ def _ws_clean_rows(raw, cur_by_id, position_ids):
             pos = core.to_int(pos, f'Position (row {i})')
             # A position that has since been removed survives an unchanged save.
             if pos not in position_ids and not (rid and cur_by_id[rid]['position_id'] == pos):
-                raise _refuse(400, f'That position (row {i}) no longer exists.')
+                raise _refuse(400, f'That position (row {i}) was deleted.')
             v['position_id'] = pos
         a = _ws_amount(v)
         if a is not None and a > 1e12:
-            raise _refuse(400, f'Row {i} comes to more than this module can hold.')
+            raise _refuse(400, f'The total of row {i} is more than the maximum of this module.')
         out.append(v)
     return out
 
@@ -1218,7 +1218,7 @@ def _routes_worksheet(app):
         cur_ids = [r['id'] for r in cur]
         base = body.get('base')
         if not isinstance(base, list) or len(base) > max(_ws_limit(), len(cur_ids)):
-            raise _refuse(400, 'Reload the page and try again.')
+            raise _refuse(400, 'Load the page again and try again.')
         token = body.get('token')
         if [core.to_int(x, 'Base') for x in base] != cur_ids or token != _ws_token(cur, line):
             raise _refuse(409, 'Someone else changed this worksheet while you were editing it.',
@@ -1231,7 +1231,7 @@ def _routes_worksheet(app):
         why = core.clean_text(body.get('note'), core.caps['comment'], 'Reason')
         total = _ws_total(rows)
         if total > 1e12:
-            raise _refuse(400, 'The worksheet total is more than this module can hold.')
+            raise _refuse(400, 'The worksheet total is more than the maximum of this module.')
         keep = {r['id'] for r in rows if r['id']}
         rows_same = ([r['id'] for r in rows] == cur_ids
                      and all(_ws_same(cur_by_id[r['id']], r) for r in rows))
@@ -1343,7 +1343,7 @@ def _read(db, v):
     except fs.FileMissing:
         raise _refuse(404, _NOT_FOUND)
     except fs.FileUnavailable:
-        raise _refuse(503, 'The file store is not reachable right now. Try again shortly.')
+        raise _refuse(503, 'The system cannot connect to the file store at this time. Try again in a short time.')
 
 
 def _files_out(db, c, archived=False, fid=None):
@@ -1556,7 +1556,7 @@ def _warn(line):
         pass
 
 
-_TASK_FILE_BUDGET = "A task's file can't be budget-only (everyone on the task works with it)."
+_TASK_FILE_BUDGET = "The file of a task cannot be budget-only (all persons on the task use it)."
 
 
 def _upload_ctx(db, pid, line_id=None, file_id=None, task_id=None, lock=False):
@@ -1623,13 +1623,13 @@ def _store(db, pid, data, filename, claimed_mime, *, title='', folder='', file_i
         f = _file(db, c, file_id, lock=True, code=400)
         fid = f['id']
         if task_id is not None and f['task_id'] != task_id:
-            raise _refuse(400, 'That file belongs to a different task.')
+            raise _refuse(400, 'That file is the file of a different task.')
         if line is not None and f['task_id'] is not None:
             raise _refuse(400, _TASK_FILE_BUDGET)
         n = db.execute('SELECT COUNT(*) AS n FROM pm_file_versions WHERE file_id = %s '
                        'AND project_id = %s AND preview_of IS NULL', (fid, pid)).fetchone()['n']
         if n >= _MAX_VERSIONS:
-            raise _refuse(400, f'A file can have at most {_MAX_VERSIONS} versions.')
+            raise _refuse(400, f'A file can have a maximum of {_MAX_VERSIONS} versions.')
         if budget_only and not f['budget_only']:
             _make_budget_only(db, pid, fid)
         budget_only = budget_only or int(f['budget_only'] or 0)
@@ -1638,7 +1638,7 @@ def _store(db, pid, data, filename, claimed_mime, *, title='', folder='', file_i
         n = db.execute('SELECT COUNT(*) AS n FROM pm_files WHERE project_id = %s AND deleted_at IS NULL',
                        (pid,)).fetchone()['n']
         if n >= core.limits['files']:
-            raise _refuse(400, f"This project has reached its limit of {core.limits['files']} files.")
+            raise _refuse(400, f"This project has the maximum of {core.limits['files']} files.")
         shown = title or filename
         fid = db.execute(
             'INSERT INTO pm_files (project_id, title, folder, budget_only, created_by, task_id) '
@@ -1870,7 +1870,7 @@ def _routes_files(app):
         db.rollback()
         up = request.files.get('file')
         if up is None:
-            raise _refuse(400, 'Choose a file to upload.')
+            raise _refuse(400, 'Select a file to upload.')
         data = up.read(mx + 1)
         if len(data) > mx:
             raise _too_large(mx)
@@ -1966,7 +1966,7 @@ def _routes_files(app):
         for k in ('a', 'b'):
             raw = request.args.get(k) or ''
             if not re.fullmatch(r'\d{1,10}', raw):
-                raise _refuse(400, 'Pick two versions to compare.')
+                raise _refuse(400, 'Select two versions to compare.')
             ids.append(int(raw))
         va, vb = (_version(db, f, i, extra=', v.extracted_text, v.email_json') for i in ids)
         if va['version'] > vb['version']:
@@ -1976,11 +1976,11 @@ def _routes_files(app):
         for v in (va, vb):
             if (v['extract_status'] or '') == '':
                 return jsonify(dict(head, available=False,
-                                    reason=f"Version {v['version']} is still being read. Try again in a moment."))
+                                    reason=f"The system continues to read version {v['version']}. Try again in a short time."))
             if not (v['extracted_text'] or '').strip():
                 return jsonify(dict(head, available=False,
-                                    reason=f"No text could be read from version {v['version']} "
-                                           "(a scan, an image or an unsupported type), so it can't be compared."))
+                                    reason=f"The system could not read text from version {v['version']} "
+                                           "(a scan, an image or a type that it cannot read). Thus, you cannot compare it."))
         out = _text_diff(_compare_text(va), _compare_text(vb))
         return jsonify(dict(head, available=True, **out))
 
@@ -2009,7 +2009,7 @@ def _routes_files(app):
         if new.get('task_id') is not None and int(new.get('budget_only', f['budget_only']) or 0):
             raise _refuse(400, _TASK_FILE_BUDGET)
         if 'budget_only' in new and not c.can_budget:
-            raise _refuse(403, 'Only people who can see the budget can change that.')
+            raise _refuse(403, 'Only persons who can see the budget can change that.')
         if not new:
             return jsonify({'success': True, 'unchanged': True, 'rev': c.project['rev'],
                             'file': _files_out(db, c, fid=fid)[0]})
@@ -2079,7 +2079,7 @@ def _routes_files(app):
         n = db.execute('SELECT COUNT(*) AS n FROM pm_files WHERE project_id = %s AND deleted_at IS NULL',
                        (pid,)).fetchone()['n']
         if n >= core.limits['files']:
-            raise _refuse(400, f"This project has reached its limit of {core.limits['files']} files.")
+            raise _refuse(400, f"This project has the maximum of {core.limits['files']} files.")
         for r in db.execute(
                 'SELECT id FROM pm_file_versions WHERE file_id = %s AND project_id = %s '
                 'AND file_data IS NOT NULL AND COALESCE(is_compressed, 0) = 1', (fid, pid)).fetchall():
@@ -2249,7 +2249,7 @@ _PREVIEW_BUSY = set()
 _PREVIEW_FAILED = {}             # version id -> time.monotonic() of the failure
 _PREVIEW_FAIL_TTL = 600
 _PREVIEW_FAILED_MAX = 2000
-_PREVIEW_BUSY_MSG = 'The preview is being prepared — try again in a moment.'
+_PREVIEW_BUSY_MSG = 'The system prepares the preview. Try again in a short time.'
 
 
 def _office_preview(db, pid, fid, v):
@@ -2372,7 +2372,7 @@ def _note_html_in(v):
     try:
         out.encode('utf-8')
     except UnicodeEncodeError:      # a lone surrogate: PostgreSQL can't store it
-        raise _refuse(400, 'Note has unreadable characters.')
+        raise _refuse(400, 'The note has characters that the system cannot read.')
     return out
 
 
@@ -2448,7 +2448,7 @@ def _note_write_ctx(db, pid, nid):
 
 
 def _conflict(n):
-    return _refuse(409, 'Someone else changed this note.', current={
+    return _refuse(409, 'A different user changed this note.', current={
         'rev': n['rev'], 'title': n['title'], 'body_html': _safe_html(n['body_html']),
         'updated_name': n['updated_name'] or '', 'updated_at': core.ts(n['updated_tz'])})
 
@@ -2483,7 +2483,7 @@ def _routes_notes(app):
         n = db.execute('SELECT COUNT(*) AS n FROM pm_notes WHERE project_id = %s AND deleted_at IS NULL',
                        (pid,)).fetchone()['n']
         if n >= core.limits['notes']:
-            raise _refuse(400, f"This project has reached its limit of {core.limits['notes']} notes.")
+            raise _refuse(400, f"This project has the maximum of {core.limits['notes']} notes.")
         nid = db.execute(
             'INSERT INTO pm_notes (project_id, title, updated_by, updated_name, created_by) '
             'VALUES (%s, %s, %s, %s, %s) RETURNING id', (pid, title, uid, c.name, uid)).fetchone()['id']
@@ -2557,8 +2557,8 @@ def _routes_notes(app):
         c = core.ctx(db, pid, 'edit', lock=True)
         n = _note(db, pid, nid)
         if n['meeting_id']:
-            raise _refuse(409, "These are a meeting's notes — delete the meeting instead "
-                               '(its notes then stay as an ordinary note).')
+            raise _refuse(409, "These are the notes of a meeting. Delete the meeting. "
+                               'Then its notes stay as a usual note.')
         db.execute('UPDATE pm_notes SET deleted_at = CURRENT_TIMESTAMP WHERE id = %s AND project_id = %s',
                    (nid, pid))
         rev = core.touch(db, pid)
@@ -2641,7 +2641,7 @@ def _routes_notes(app):
         # (<br>, empty cells) held a worker thread for over a minute. Word
         # export has no such cost, so it is the way out for those.
         if body.count('<') > _NOTE_PDF_MAX_TAGS:
-            raise _refuse(413, 'This note has too many lines and cells to print as a PDF — use Word instead.')
+            raise _refuse(413, 'This note has too many lines and cells for a PDF. Use Word.')
         # A long run with no break opportunity makes WeasyPrint's line
         # breaking quadratic (100k characters: ~40 s of one thread). Offer a
         # break every 60 characters (_LONG_RUN), in TEXT only: the sanitizer's
@@ -3080,7 +3080,7 @@ def _inv_opts(db, pid, src):
     if scope == 'tasks':
         raw = (src.get('tasks') or '').strip()
         if not raw:
-            raise _refuse(400, 'Pick at least one task.')
+            raise _refuse(400, 'Select at least one task.')
         if not _INV_ID_LIST.match(raw):
             raise _refuse(400, 'The task list is not valid.')
         ids = sorted({core.to_int(x, 'Task') for x in raw.split(',')})
@@ -3088,15 +3088,15 @@ def _inv_opts(db, pid, src):
             'SELECT id FROM pm_tasks WHERE project_id = %s AND deleted_at IS NULL AND id = ANY(%s::int[])',
             (pid, ids)).fetchall()}
         if len(live) != len(ids):
-            raise _refuse(400, 'A task you picked is no longer on this project.')
+            raise _refuse(400, 'A task that you selected is not on this project at this time.')
         o['tasks'] = ids
     elif scope == 'range':
         o['start'] = core.parse_date(src.get('start') or None, 'From')
         o['end'] = core.parse_date(src.get('end') or None, 'To')
         if not o['start'] and not o['end']:
-            raise _refuse(400, 'Give the range a start or an end date.')
+            raise _refuse(400, 'Type a start date or an end date for the range.')
         if o['start'] and o['end'] and o['end'] < o['start']:
-            raise _refuse(400, 'The range ends before it starts.')
+            raise _refuse(400, 'The end of the range is before its start.')
     return o
 
 

@@ -758,7 +758,7 @@ def _api_search_view():
         except ValueError:
             editor = 0
         if not 0 < editor < 2 ** 31:
-            return jsonify({'success': False, 'error': 'Invalid editor.'}), 400
+            return jsonify({'success': False, 'error': 'The editor is not correct.'}), 400
 
     if bad_tags and not tags:
         # Only non-tags were asked for: say so rather than listing everything.

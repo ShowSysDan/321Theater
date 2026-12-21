@@ -31,10 +31,10 @@
         <input type="password" id="pw-confirm" class="field-input" autocomplete="new-password">
       </div>
       <ul class="pw-rules" id="pw-rules" style="margin-bottom:14px">
-        <li data-rule="len">At least 8 characters</li>
-        <li data-rule="upper">At least one uppercase letter</li>
-        <li data-rule="punct">At least one punctuation mark (e.g. ! @ # . -)</li>
-        <li data-rule="match">Both passwords match</li>
+        <li data-rule="len">Minimum of 8 characters</li>
+        <li data-rule="upper">Minimum of one uppercase letter</li>
+        <li data-rule="punct">Minimum of one punctuation mark (for example ! @ # . -)</li>
+        <li data-rule="match">The two passwords are the same</li>
       </ul>
       <div id="pw-msg" class="field-msg" style="display:none"></div>
       <button class="btn btn-primary" id="pw-submit" onclick="changePassword()" disabled>Change Password</button>
@@ -61,7 +61,7 @@ async function changePassword() {
     body: JSON.stringify({current_password:current, new_password:newpw})
   });
   const data = await resp.json();
-  showMsg(msg, data.success ? 'Password changed successfully.' : data.error,
+  showMsg(msg, data.success ? 'The password is changed.' : data.error,
           data.success ? 'success' : 'error');
   if (data.success) {
     ['pw-current','pw-new','pw-confirm'].forEach(id => document.getElementById(id).value = '');

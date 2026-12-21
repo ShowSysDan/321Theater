@@ -27,7 +27,7 @@
   <div>
     <h1 class="page-title">Projects</h1>
     <p class="page-sub">
-      Private projects with tasks, a timeline, budgets, files and notes. Only people checked below can use it.
+      Private projects with tasks, a timeline, budgets, files and notes. Only the users that you select below can use Projects.
       <span id="pma-pill" class="pma-pill" hidden></span>
     </p>
   </div>
@@ -46,7 +46,7 @@
 <div id="pma-off-note" class="form-section" style="border-left:3px solid var(--red)" hidden>
   <div class="form-section-body">
     <p style="font-size:12.5px;margin:0">
-      Projects is <strong>off</strong> for everyone. Existing projects are kept.
+      Projects is <strong>off</strong> for all users. The system keeps the projects that you made before.
     </p>
   </div>
 </div>
@@ -57,12 +57,12 @@
   </div>
   <div class="form-section-body">
     <p class="pma-note">
-      Checked people can create projects and be added to others'. Each project is visible to its members, and to
-      administrators for support (the Projects list below). Unchecking keeps
-      their project memberships (check again to restore) and clears their project notifications.
+      Selected users can make projects. Other users can add them to their projects. The members of a project and
+      administrators (for support, in the Projects list below) can see the project. If you clear a user, the system keeps
+      their project memberships (select the user again to restore them). The system also clears their project notifications.
     </p>
-    <input type="search" id="pma-filter" class="field-input" placeholder="Filter by name, username or role…" aria-label="Filter people" autocomplete="off" style="max-width:360px">
-    <div id="pma-users" class="pma-users" role="group" aria-label="People with access"><p class="pma-note">Loading…</p></div>
+    <input type="search" id="pma-filter" class="field-input" placeholder="Filter by name, username or role…" aria-label="Filter users" autocomplete="off" style="max-width:360px">
+    <div id="pma-users" class="pma-users" role="group" aria-label="Users with access"><p class="pma-note">Loading…</p></div>
   </div>
 </div>
 
@@ -72,9 +72,9 @@
   </div>
   <div class="form-section-body">
     <p class="pma-note">
-      Every project, most recently changed first. <strong>Open</strong> lets you into a project to help its members —
-      as an administrator you can change what an editor can, but not its members or settings.
-      <strong>Change owner</strong> hands a project to anyone with Projects access (the old owner stays as an editor).
+      All projects. The most recently changed project is first. Use <strong>Open</strong> to go into a project and help its members.
+      As an administrator, you can change the same items as an editor. You cannot change the members or the settings of the project.
+      <strong>Change owner</strong> gives a project to a user with Projects access. The previous owner stays as an editor.
     </p>
     <input type="search" id="pma-pfilter" class="field-input" placeholder="Filter by project, owner or status…" aria-label="Filter projects" autocomplete="off" style="max-width:360px">
     <div id="pma-projects" class="pma-projects"><p class="pma-note">Loading…</p></div>
@@ -90,7 +90,7 @@
   <div class="form-section-header"><span>Projects with no members</span></div>
   <div class="form-section-body">
     <p class="pma-note">
-      Every member's account was deleted. Deleting one removes it and its files for good.
+      The accounts of all members of these projects are deleted. If you delete a project, the system removes the project and its files permanently.
     </p>
     <div id="pma-orphans"></div>
   </div>
@@ -167,12 +167,12 @@ html.mobile-view #pma-filter { max-width: none !important; }
     if (body !== undefined) { opt.headers['Content-Type'] = 'application/json'; opt.body = JSON.stringify(body); }
     return fetch(API + path, opt).then(function (r) {
       var ct = r.headers.get('Content-Type') || '';
-      if (ct.indexOf('application/json') < 0) throw new Error('Your session ended — reload the page.');
+      if (ct.indexOf('application/json') < 0) throw new Error('Your session ended. Load the page again.');
       return r.json().then(function (j) {
-        if (!r.ok) throw new Error((j && j.error) || 'Something went wrong.');
+        if (!r.ok) throw new Error((j && j.error) || 'An error occurred.');
         return j;
       });
-    }, function () { throw new Error("Can't reach the server."); });
+    }, function () { throw new Error("The page cannot connect to the server."); });
   }
 
   function renderSwitch() {
@@ -200,7 +200,7 @@ html.mobile-view #pma-filter { max-width: none !important; }
     box.textContent = '';
     $('pma-count').textContent = users.filter(function (u) { return u.has_access; }).length + ' of ' + users.length;
     if (!shown.length) {
-      box.appendChild(el('p', 'pma-note', users.length ? 'Nobody matches that filter.' : 'No accounts can be given access yet.'));
+      box.appendChild(el('p', 'pma-note', users.length ? 'No user agrees with that filter.' : 'There are no accounts that can get access at this time.'));
       return;
     }
     shown.forEach(function (u) {
@@ -252,11 +252,11 @@ html.mobile-view #pma-filter { max-width: none !important; }
     var box = $('pma-status');
     box.textContent = '';
     box.appendChild(statusLine(!!data.msg_support, 'Reading Outlook .msg emails',
-      'uploaded .msg files are opened and searched like .eml ones.',
-      'the extract-msg package is not installed; .msg files can still be uploaded and downloaded.'));
+      'the system opens uploaded .msg files and searches them the same as .eml files.',
+      'the extract-msg package is not installed. You can continue to upload and download .msg files.'));
     box.appendChild(statusLine(!!data.office_preview, 'Previewing Office documents',
-      'Word / Excel / PowerPoint files are shown as PDF.',
-      'LibreOffice is not installed; Office files can still be uploaded and downloaded.'));
+      'the system shows Word / Excel / PowerPoint files as PDF.',
+      'LibreOffice is not installed. You can continue to upload and download Office files.'));
   }
 
   function renderOrphans() {
@@ -271,9 +271,9 @@ html.mobile-view #pma-filter { max-width: none !important; }
       b.type = 'button';
       b.addEventListener('click', function () {
         // The server wants the literal word, typed by a person.
-        var typed = window.prompt('Delete project #' + o.id + ' and its files for good?\nType DELETE to confirm.');
+        var typed = window.prompt('Delete project #' + o.id + ' and its files permanently?\nTo continue, type DELETE.');
         if (typed === null) return;
-        if (typed.trim() !== 'DELETE') { toast('Not deleted — type DELETE to confirm.', true); return; }
+        if (typed.trim() !== 'DELETE') { toast('Not deleted. To delete, type DELETE.', true); return; }
         b.disabled = true;
         call('POST', '/orphans/' + encodeURIComponent(o.id) + '/delete', {confirm: 'DELETE'}).then(function () {
           toast('✓ Deleted');
@@ -304,7 +304,7 @@ html.mobile-view #pma-filter { max-width: none !important; }
     $('pma-pcount').textContent = String(list.length);
     box.textContent = '';
     if (!shown.length) {
-      box.appendChild(el('p', 'pma-note', list.length ? 'No project matches that filter.' : 'No projects yet.'));
+      box.appendChild(el('p', 'pma-note', list.length ? 'No project agrees with that filter.' : 'There are no projects.'));
       return;
     }
     shown.forEach(function (p) {
@@ -330,7 +330,7 @@ html.mobile-view #pma-filter { max-width: none !important; }
       } else {
         b.setAttribute('aria-disabled', 'true');
         b.classList.add('is-disabled');
-        b.title = 'Switch the module on first.';
+        b.title = 'Turn the module on first.';
       }
       row.appendChild(b);
       var ob = el('button', 'btn btn-sm btn-ghost', 'Change owner');
@@ -351,7 +351,7 @@ html.mobile-view #pma-filter { max-width: none !important; }
     sel.setAttribute('aria-label', 'New owner of ' + p.name);
     var people = ((data && data.users) || []).filter(function (u) { return u.has_access; });
     var first = document.createElement('option');
-    first.value = ''; first.textContent = people.length ? 'Pick the new owner…' : 'Nobody has Projects access yet';
+    first.value = ''; first.textContent = people.length ? 'Select the new owner…' : 'No user has Projects access';
     sel.appendChild(first);
     people.forEach(function (u) {
       var o = document.createElement('option');
@@ -365,13 +365,13 @@ html.mobile-view #pma-filter { max-width: none !important; }
     cancel.type = 'button';
     cancel.addEventListener('click', function () { panel.parentNode.removeChild(panel); btn.focus(); });
     save.addEventListener('click', function () {
-      if (!sel.value) { toast('Pick a person first.', true); sel.focus(); return; }
+      if (!sel.value) { toast('Select a user first.', true); sel.focus(); return; }
       var who = sel.options[sel.selectedIndex].textContent;
       if (!window.confirm('Make ' + who + ' the owner of “' + p.name + '”?\n' +
                           (p.owner_name ? p.owner_name + ' stays on the project as an editor.' : ''))) return;
       save.disabled = true;
       call('POST', '/projects/' + parseInt(p.id, 10) + '/owner', {user_id: parseInt(sel.value, 10)}).then(function (j) {
-        toast(j.unchanged ? 'They are already the owner.' : '✓ Owner changed');
+        toast(j.unchanged ? 'This user is the owner at this time.' : '✓ Owner changed');
         loadProjects();
       }, function (e) { save.disabled = false; toast(e.message, true); });
     });
@@ -408,7 +408,7 @@ html.mobile-view #pma-filter { max-width: none !important; }
   $('pma-toggle').addEventListener('click', function () {
     if (!data || busy) return;
     var want = !data.enabled;
-    if (!want && !window.confirm('Turn Projects off for everyone? Nothing is deleted.')) return;
+    if (!want && !window.confirm('Turn Projects off for all users? This deletes nothing.')) return;
     busy = true;
     $('pma-toggle').disabled = true;
     call('POST', '/module', {enabled: want}).then(function (j) {

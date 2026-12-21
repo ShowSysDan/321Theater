@@ -147,7 +147,7 @@
   <div class="lo-week-range">
     {{ week_start.strftime('%a, %b %-d') }} → {{ week_end.strftime('%a, %b %-d, %Y') }}
     {% if overnight_running %}
-    <span class="lo-week-sub">Starting yesterday — an overnight shift is still on</span>
+    <span class="lo-week-sub">From yesterday — an overnight shift continues to be on</span>
     {% elif active_day %}
     <span class="lo-week-sub">Next 7 days</span>
     {% elif rolling %}
@@ -233,12 +233,12 @@
             {%- if _pmp.member and not is_viewer and (_pmp.id is integer) %}
             <a class="pm-proj-tag" href="/projects/{{ _pmp.id }}?tab=crew" title="Open this project’s Crew tab"><span class="pm-proj-tag-k">Project</span><span class="pm-proj-tag-n">{{ _pmp.name }}</span></a>
             {%- else %}
-            <span class="pm-proj-tag" title="Requested from the project “{{ _pmp.name }}”"><span class="pm-proj-tag-k">Project</span><span class="pm-proj-tag-n">{{ _pmp.name }}</span></span>
+            <span class="pm-proj-tag" title="Labor request from the project “{{ _pmp.name }}”"><span class="pm-proj-tag-k">Project</span><span class="pm-proj-tag-n">{{ _pmp.name }}</span></span>
             {%- endif %}
           {%- endif %}
         </td>
         <td class="lo-venue">{{ r.venue }}</td>
-        <td>{{ r.position }}{% if r.is_training_shift %}<span class="lo-training-badge" title="Training shift — shadowing/learning, doesn't replace the staffed tech">Training</span>{% endif %}</td>
+        <td>{{ r.position }}{% if r.is_training_shift %}<span class="lo-training-badge" title="Training shift — the technician learns and does not replace the scheduled technician">Training</span>{% endif %}</td>
         <td class="lo-time {% if not r.in_time %}empty{% endif %}">{{ r.in_time or '—' }}</td>
         <td class="lo-time {% if not r.break_start %}empty{% endif %}">{{ r.break_start or '—' }}</td>
         <td class="lo-time {% if not r.break_end %}empty{% endif %}">{{ r.break_end or '—' }}</td>
@@ -248,7 +248,7 @@
         <td class="lo-tech {% if not r.tech %}unscheduled{% endif %}">
           {{ r.tech or 'unassigned' }}
         </td>
-        <td class="lo-pm">{{ r.pm }}{% if r.pm_is_cover %}<span class="lo-cover-badge" title="Covering PM for this day (differs from the show's main PM)">day</span>{% endif %}</td>
+        <td class="lo-pm">{{ r.pm }}{% if r.pm_is_cover %}<span class="lo-cover-badge" title="The PM for this day only (a different person from the primary PM of the show)">day</span>{% endif %}</td>
       </tr>
       {% endfor %}
     </tbody>

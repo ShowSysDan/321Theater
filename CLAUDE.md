@@ -17,6 +17,19 @@ Full rules live in README.md → "Version Numbering". Do not skip this — the
 version shows in every page's sidebar footer and is how the user verifies a
 deploy actually took.
 
+## EVERY text change: write it in Simplified Technical English (3.98.1)
+All text people read in the app (help, hints, tooltips that are sentences,
+confirm / alert / toast text, flash and JSON error / success messages) and
+README.md (all but the Version history entries before 3.98.1) follow
+ASD-STE100 Issue 9. `STE_STYLE.md` is the house guide: scope, the rules,
+this app's glossary of technical nouns / verbs, and the word table that
+`python3 tools/check_ste.py <files>` reads (static; a guide with false
+positives on labels and code). Labels (buttons, tabs, headings, column
+names) are kept as they are. Out of scope for now: PDF templates (a text
+change cuts a new export version of every show), e-mail bodies, AI prompts,
+log / audit text, code comments, this file. New Version history entries are
+written in STE too.
+
 ## EVERY schema change: update DB_SCHEMA.md in the same commit
 `DB_SCHEMA.md` documents every table and column (purpose, type / default /
 FK, and a note on what it holds, allowed values, what NULL / 0 / 1 mean).

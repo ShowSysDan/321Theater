@@ -24,13 +24,13 @@
   ]),
   ('People', [
     ('users', 'Users', S ~ '#users', true, true, 'Accounts, roles and permissions.', 'accounts roles permissions lock password reset'),
-    ('registrations', 'Registrations', S ~ '#registrations', true, admin, 'Account requests waiting for approval.', 'pending sign up approve'),
+    ('registrations', 'Registrations', S ~ '#registrations', true, admin, 'Account requests that wait for approval.', 'pending sign up approve'),
     ('contacts', 'Contacts', S ~ '#contacts', true, ca, 'The contact directory: PMs, recipients, show contacts.', 'directory pm phone recipients'),
-    ('technicians', 'Technicians', S ~ '#technicians', true, crew, 'Crew members and their skills.', 'crew skills qualifications archive'),
+    ('technicians', 'Technicians', S ~ '#technicians', true, crew, 'Technicians and their skills.', 'crew skills qualifications archive'),
   ]),
   ('Shows & Paperwork', [
     ('shows', 'Shows', url_for('manage_shows'), false, staff, 'Show list, archive, clone.', 'archive restore clone cancel auto-archive'),
-    ('merge', 'Merge Duplicates', url_for('merge_shows_page'), false, admin, 'Combine two copies of the same show.', 'duplicate'),
+    ('merge', 'Merge Duplicates', url_for('merge_shows_page'), false, admin, 'Merge two copies of the same show.', 'duplicate'),
     ('fields', 'Form Fields', S ~ '#fields', true, ca, 'Advance and schedule fields, day templates, PDF form templates.', 'advance schedule template pdf form'),
     ('arts-groups', 'Arts Groups', S ~ '#arts-groups', true, ca, 'The arts group / company list.', 'company companies'),
     ('positions', 'Job Positions', S ~ '#positions', true, crew, 'Labor positions, rates and labor day presets.', 'labor rates presets pay'),
@@ -43,18 +43,18 @@
     ('messages', 'Site Messages', S ~ '#messages', true, admin, 'Banners and maintenance notices.', 'banner maintenance notice announcement'),
   ]),
   ('Features', [
-    ('modules', 'Modules', S ~ '#modules', true, admin, 'Turn optional features on or off.', 'piano spot sound prism sign-in security inbox guest survey'),
-    ('projects-access', 'Projects Access', '/settings/projects', false, admin, 'Who can use Projects; every project, for support.', 'projects access owner support'),
+    ('modules', 'Modules', S ~ '#modules', true, admin, 'Enable or disable optional functions.', 'piano spot sound prism sign-in security inbox guest survey'),
+    ('projects-access', 'Projects Access', '/settings/projects', false, admin, 'The users who can use Projects. All projects, for support.', 'projects access owner support'),
     ('spot', 'Spot Sound Levels', url_for('spot_settings_page'), false, admin, 'Spot connection and venue sensors.', 'sound db decibel sensor spot'),
     ('prism', 'Prism Sync', url_for('prism_page'), false, admin, 'Prism FM schedule sync and import.', 'prism import sync building schedule'),
     ('ai', 'AI', S ~ '#ai', true, admin, 'Local AI for AI Extract and the weekly summary.', 'ollama weekly summary extract model'),
     ('dashboards', 'Dashboards', S ~ '#dashboards', true, admin, 'Public dashboards and their links.', 'public link'),
     ('nav', 'Sidebar Editor', url_for('nav_editor_page'), false, admin, 'Order and grouping of the main sidebar.', 'navigation menu sidebar'),
-    ('readiness', 'Readiness (beta)', url_for('readiness_page'), false, admin and module_enabled('readiness'), 'How ready each upcoming show is.', 'score scoring'),
+    ('readiness', 'Readiness (beta)', url_for('readiness_page'), false, admin and module_enabled('readiness'), 'The readiness of each show in the future.', 'score scoring'),
     ('guest_comments', 'Guest Comments', url_for('guest_comments_settings_page'), false, admin, 'The weekly guest-survey export, its venue names and the comments without a show.', 'survey qualtrics guest comments venue import technical'),
   ]),
   ('Activity', [
-    ('audit', 'Audit Log', url_for('audit_log_view'), false, admin, 'Every change, who made it and the old → new values, with undo.', 'history undo changes no changes who changed'),
+    ('audit', 'Audit Log', url_for('audit_log_view'), false, admin, 'All changes, the user who made each change and the previous → new values, with undo.', 'history undo changes no changes who changed'),
     ('godmode', "Who's Online", S ~ '#godmode', true, admin, 'Who is signed in and which pages they have open.', 'god mode sessions online active'),
     ('performance', 'Performance', url_for('performance_view'), false, admin, 'Page and database timing.', 'speed slow queries timing'),
   ]),
@@ -62,10 +62,10 @@
     ('syslog', 'Server & Logs', S ~ '#syslog', true, admin, 'Server settings and syslog forwarding.', 'syslog logging public url audit'),
     ('update', 'Updates', S ~ '#update', true, admin, 'Check for and install app updates.', 'git pull upgrade version'),
     ('backups', 'Backups', S ~ '#backups', true, admin, 'Hourly and daily database backups.', 'backup dump'),
-    ('snapshots', 'DB Snapshots', url_for('snapshots_page'), false, admin, 'Look inside a backup and restore rows or a whole show.', 'restore recover backup'),
+    ('snapshots', 'DB Snapshots', url_for('snapshots_page'), false, admin, 'Look in a backup and restore rows or a full show.', 'restore recover backup'),
     ('files', 'Files', S ~ '#files', true, admin, 'Upload limit, file manager, archived files.', 'attachments storage purge upload'),
     ('database', 'Database', S ~ '#database', true, admin, 'Database status and file storage (S3).', 'postgres postgresql s3 seaweedfs storage'),
-    ('cluster', 'Cluster', S ~ '#cluster', true, admin, 'The servers sharing this database.', 'servers leader instances'),
+    ('cluster', 'Cluster', S ~ '#cluster', true, admin, 'The servers that use this database.', 'servers leader instances'),
     ('about', 'About', url_for('about_page'), false, admin, 'This server, the service and its dependencies.', 'version packages dependencies'),
   ]),
 ]) -}}
@@ -96,7 +96,7 @@
       {%- endif %}
     {%- endfor %}
     {%- endcall %}
-      <div class="snav-none" id="snav-none" hidden>No setting matches.</div>
+      <div class="snav-none" id="snav-none" hidden>No setting found.</div>
     </div>
   </nav>
   <div class="settings-main">

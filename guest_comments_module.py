@@ -946,10 +946,10 @@ def _read_upload():
     f = request.files.get('file')
     name = ' '.join(str((f.filename if f else '') or '').replace('\\', '/').split('/')[-1].split())
     if f is None or not name:
-        return None, '', 'Choose the CSV export to read.'
+        return None, '', 'Select the CSV export to read.'
     name = name[:200]
     if not name.lower().endswith(UPLOAD_EXTENSIONS):
-        return None, name, ('Upload the .csv export Qualtrics gives you '
+        return None, name, ('Upload the export file from Qualtrics '
                             '(.csv or .txt).')
     raw = f.read(MAX_UPLOAD_BYTES + 1)
     if len(raw) > MAX_UPLOAD_BYTES:
@@ -1055,7 +1055,7 @@ def _read_and_parse():
     if not parsed['ok']:
         return None, None, (jsonify({'success': False, 'problems': parsed['problems'],
                                      'error': (parsed['problems'] or
-                                               ['Nothing could be read from that file.'])[0]}), 400)
+                                               ['The system cannot read data from that file.'])[0]}), 400)
     return parsed, filename, None
 
 
@@ -1089,11 +1089,11 @@ def _queue_review():
     side is doing. So everything here is caught and reported as one line on
     the page. Privacy: the log gets the exception TYPE, never its text."""
     if not enabled():
-        return None, 'Guest Survey Comments is switched off.'
+        return None, 'Guest Survey Comments is off.'
     try:
         ai = _ai_module()
         if not ai.enabled():
-            return None, 'AI is switched off, so nothing will be re-read.'
+            return None, 'AI is off. The system does not read the comments again.'
         db = _d['get_db']()
         try:
             jid = ai.enqueue_guest_review(db, session.get('user_id'))
@@ -1104,7 +1104,7 @@ def _queue_review():
         return jid, ''
     except Exception as e:
         _d['syslog_logger'].warning(f'GUEST_COMMENT_AI_QUEUE_FAILED err={type(e).__name__}')
-        return None, 'The AI review could not be queued.'
+        return None, 'The system cannot put the AI review in the queue.'
 
 
 def _import_view():
@@ -1267,7 +1267,7 @@ def _browse_where(src):
     g = lambda k: str(src.get(k) if src.get(k) is not None else '').strip()
     q = g('q')
     if len(q) > MAX_Q:
-        return None, None, f'Search for at most {MAX_Q} characters.'
+        return None, None, f'Search for a maximum of {MAX_Q} characters.'
     if '\x00' in q:
         return None, None, 'Bad search.'
     if q:
@@ -1502,8 +1502,8 @@ def _export_view():
                  ORDER BY x.show_date NULLS LAST, x.response_id, x.field_key LIMIT %s""",
             tuple(dargs) + (MAX_EXPORT + 1,)).fetchall()
         if len(kept) + len(gone) > MAX_EXPORT:
-            return jsonify({'success': False, 'error': f'More than {MAX_EXPORT} comments match — '
-                                                       'narrow the dates or filters.'}), 400
+            return jsonify({'success': False, 'error': f'More than {MAX_EXPORT} comments match. '
+                                                       'Make the dates or filters more specific.'}), 400
         _d['log_audit'](db, 'GUEST_COMMENT_EXPORT', 'guest_comment', None,
                         detail=f'kept={len(kept)} discarded={len(gone)} ai={scope or "any"} '
                                f'result={result or "any"} filters={_filter_keys(request.args)}')
@@ -1557,7 +1557,7 @@ def _ids_from(data):
         return None, which
     if len(raw) > MAX_IDS:
         return None, (jsonify({'success': False,
-                               'error': f'At most {MAX_IDS} comments at a time.'}), 400)
+                               'error': f'A maximum of {MAX_IDS} comments at one time.'}), 400)
     ids = sorted({i for i in (_int(x) for x in raw) if i is not None})
     if not ids:
         return None, which
@@ -1604,10 +1604,10 @@ def _delete_matching_view():
         return jsonify({'success': False, 'error': err}), 400
     expected = _int(body.get('expected'))
     if expected is None or expected < 1:
-        return jsonify({'success': False, 'error': 'Nothing to delete.'}), 400
+        return jsonify({'success': False, 'error': 'There is nothing to delete.'}), 400
     sig = body.get('sig')
     if not isinstance(sig, str) or len(sig) != 32:
-        return jsonify({'success': False, 'error': 'Load the list again before deleting.'}), 400
+        return jsonify({'success': False, 'error': 'Load the list again before you delete.'}), 400
     db = _d['get_db']()
     try:
         ids = sorted(r['id'] for r in db.execute(
@@ -1620,8 +1620,8 @@ def _delete_matching_view():
                             'error': f'Those filters now match {len(ids)} comment'
                                      f"{'' if len(ids) == 1 else 's'}"
                                      + (f', not {expected}' if len(ids) != expected else
-                                        ', but not the same ones you were shown')
-                                     + ' — look again before deleting.'}), 409
+                                        ', but they are not the comments on your screen')
+                                     + '. Examine the list again before you delete.'}), 409
         n = len(db.execute('DELETE FROM guest_comments WHERE id = ANY(%s) RETURNING id',
                            (ids,)).fetchall())
         _d['log_audit'](db, 'GUEST_COMMENT_DELETE', 'guest_comment', None,
@@ -1641,7 +1641,7 @@ def _reset_view():
     if refused:
         return refused
     if _body().get('confirm') != 'DELETE':
-        return jsonify({'success': False, 'error': 'Type DELETE to confirm.'}), 400
+        return jsonify({'success': False, 'error': 'Type DELETE to make sure.'}), 400
     db = _d['get_db']()
     try:
         n = len(db.execute('DELETE FROM guest_comments RETURNING id').fetchall())
@@ -1677,7 +1677,7 @@ def _assign_view():
     raw_show = data.get('show_id')
     show_id = None if raw_show in (None, '', 'none') else _int(raw_show)
     if raw_show not in (None, '', 'none') and show_id is None:
-        return jsonify({'success': False, 'error': 'Bad show id.'}), 400
+        return jsonify({'success': False, 'error': 'The show id is not correct.'}), 400
     db = _d['get_db']()
     try:
         prev = db.execute('SELECT show_id, match_method FROM guest_comments WHERE id = %s',
@@ -1687,7 +1687,7 @@ def _assign_view():
         if show_id is not None and not db.execute(
                 'SELECT 1 FROM shows WHERE id = %s AND COALESCE(is_tentative, 0) = 0',
                 (show_id,)).fetchone():
-            return jsonify({'success': False, 'error': 'That show no longer exists.'}), 404
+            return jsonify({'success': False, 'error': 'That show is not in the system.'}), 404
         note = ('assigned by hand' if show_id is not None else 'left unmatched by hand')
         db.execute("UPDATE guest_comments SET show_id = %s, match_method = 'manual', "
                    'match_note = %s WHERE id = %s', (show_id, note, cid))
@@ -1887,11 +1887,11 @@ def _review_view():
     if refused:
         return refused
     if not enabled():
-        return jsonify({'success': False, 'error': 'Switch Guest Survey Comments on '
-                                                   'first (Settings → Modules).'}), 404
+        return jsonify({'success': False, 'error': 'First, set Guest Survey Comments to on '
+                                                   '(Settings → Modules).'}), 404
     if not _ai_enabled():
         return jsonify({'success': False,
-                        'error': 'AI is switched off (Settings → AI).'}), 404
+                        'error': 'AI is off (Settings → AI).'}), 404
     redo = _body().get('redo') in (True, 1, '1', 'true', 'on')
     ai = _ai_module()
     db = _d['get_db']()
@@ -1900,7 +1900,7 @@ def _review_view():
         if live:
             # One review at a time: a second would read the same comments and
             # hold a second AI slot for nothing.
-            return jsonify({'success': False, 'error': 'A review is already running.',
+            return jsonify({'success': False, 'error': 'A review runs at this time.',
                             'ai_job_id': live['id'], 'job': _job_json(live)}), 409
         # Redo is done HERE, by forgetting the verdicts, rather than by a flag
         # on the job: a comment with no verdict is a comment to read, so the
@@ -1961,7 +1961,7 @@ def _venue_map_view():
     data = _body()
     key = guest_survey.venue_key(data.get('survey_venue'))[:200]
     if not key:
-        return jsonify({'success': False, 'error': 'Which survey venue?'}), 400
+        return jsonify({'success': False, 'error': 'Select the survey venue.'}), 400
     venue = ' '.join(str(data.get('venue_name') or '').split())[:200]
     ignored = 1 if data.get('is_ignored') in (True, 1, '1', 'true', 'on') else 0
     drop = bool(data.get('delete')) or (not venue and not ignored)

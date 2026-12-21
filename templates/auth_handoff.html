@@ -22,11 +22,11 @@
 
     {% if step == 'confirm' %}
       <p style="margin:0 0 10px">Continue on this server as <strong>{{ name }}</strong>{% if username and username != name %} ({{ username }}){% endif %}?</p>
-      {% if from_host %}<p style="margin:0 0 10px;font-size:12px;color:var(--text-dim)">Requested from {{ from_host }}.</p>{% endif %}
+      {% if from_host %}<p style="margin:0 0 10px;font-size:12px;color:var(--text-dim)">The request came from {{ from_host }}.</p>{% endif %}
       {% if other %}
-        <div class="flash flash-warning" style="display:block">You are signed in on this server as <strong>{{ other }}</strong>. Continuing signs {{ other }} out here.</div>
+        <div class="flash flash-warning" style="display:block">You are signed in on this server as <strong>{{ other }}</strong>. If you continue, the system signs {{ other }} out of this server.</div>
       {% endif %}
-      <p style="margin:0 0 14px;font-size:12px;color:var(--text-dim)">If you did not just pick “Switch server” yourself, choose Cancel.</p>
+      <p style="margin:0 0 14px;font-size:12px;color:var(--text-dim)">If you did not select “Switch server” a short time before, click Cancel.</p>
       <form method="post" action="{{ url_for('auth_handoff') }}" class="login-form">
         <input type="hidden" name="t" value="{{ token }}">
         <button type="submit" name="action" value="confirm" class="btn btn-primary btn-full">Continue as {{ name }}</button>
@@ -37,7 +37,7 @@
         <input type="hidden" name="t" id="handoff-t" value="">
       </form>
       <p id="handoff-msg" style="margin:0 0 12px">Opening this server…</p>
-      <noscript><p>This page needs JavaScript. <a href="{{ url_for('login') }}">Sign in</a> instead.</p></noscript>
+      <noscript><p>This page must have JavaScript. Use the <a href="{{ url_for('login') }}">Sign in</a> page.</p></noscript>
       <p><a href="{{ url_for('login') }}" style="font-size:12px;color:var(--text-muted)">Sign in instead</a></p>
       <script>
       (function () {
@@ -45,7 +45,7 @@
         try { history.replaceState(null, '', location.pathname); } catch (e) {}
         if (!m) {
           document.getElementById('handoff-msg').textContent =
-            'That sign-in link is incomplete or has expired. Please sign in.';
+            'That sign-in link is not complete or it expired. Sign in again.';
           return;
         }
         document.getElementById('handoff-t').value = m[1];

@@ -10,25 +10,25 @@
 <div class="page-header">
   <div>
     <h1 class="page-title">Asset DB Tools</h1>
-    <p class="page-sub">Direct, audited access to the asset tables, for fixing rows the Asset Manager can't reach
-      {%- if readonly_view %}<span class="rv-badge" title="This account is read-only: everything can be viewed, nothing can be changed">VIEW ONLY</span>{% endif %}</p>
+    <p class="page-sub">Direct access to the asset tables, with an audit record. Use it to repair rows that the Asset Manager cannot get to
+      {%- if readonly_view %}<span class="rv-badge" title="This account is read-only: you can see all data, but you cannot change it">VIEW ONLY</span>{% endif %}</p>
   </div>
   <div class="header-actions" style="align-items:center">
     <a href="/assets" class="btn btn-ghost btn-sm">← Asset Manager</a>
     {% if user and user.role == 'admin' %}{# /admin/audit is admin-only — a link would 403 for anyone else #}
-    <a href="/admin/audit" class="btn btn-ghost btn-sm" title="Every change here is logged and can be undone from the Audit Log">Audit Log</a>
+    <a href="/admin/audit" class="btn btn-ghost btn-sm" title="The Audit Log records each change on this page. You can undo it from the Audit Log">Audit Log</a>
     {% endif %}
   </div>
 </div>
 
 <div style="background:rgba(245,127,32,.08);border:1px solid rgba(245,127,32,.35);border-radius:6px;padding:10px 14px;margin-bottom:16px;font-size:12px;line-height:1.5">
   <strong style="color:var(--accent)">How the tree works:</strong>
-  Categories → Groups → Types. A group is an <code>asset_types</code> row with no parent; types point to it with
-  <code>parent_type_id</code>. Every edit is <strong>audited</strong> and can be undone from the Audit Log.
+  Categories → Groups → Types. A group is an <code>asset_types</code> row with no parent. Types refer to it with
+  <code>parent_type_id</code>. The Audit Log <strong>records</strong> each edit. You can undo it from the Audit Log.
 </div>
 {% if readonly_view %}
 <div style="background:rgba(74,85,104,.14);border:1px solid rgba(74,85,104,.5);border-radius:6px;padding:10px 14px;margin-bottom:16px;font-size:12px;line-height:1.5">
-  <strong>View only.</strong> You can run the integrity scan and browse every table, but not edit rows.
+  <strong>View only.</strong> You can do the integrity scan and browse all tables, but you cannot edit rows.
 </div>
 {% endif %}
 
@@ -49,7 +49,7 @@
   <div class="form-section-header" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
     <span class="section-icon">▦</span> {{ 'BROWSE' if readonly_view else 'BROWSE &amp; EDIT' }}
     <select id="dbt-table" class="field-input" style="width:230px;padding:5px 8px;font-size:12px" onchange="switchTable(this.value)"></select>
-    <input type="text" id="dbt-search" class="field-input" placeholder="Search name / barcode… or exact id"
+    <input type="text" id="dbt-search" class="field-input" placeholder="Search name / barcode… or an id"
            style="flex:1;min-width:180px;padding:5px 8px;font-size:12px" oninput="onSearchInput()">
     <span id="dbt-counter" style="font-size:11px;color:var(--text-dim);white-space:nowrap"></span>
     <button class="btn btn-xs btn-ghost" onclick="pageMove(-1)" id="dbt-prev" disabled>‹ Prev</button>
@@ -74,7 +74,7 @@
       <div id="dbt-edit-error" class="dbt-error" style="display:none"></div>
     </div>
     <div class="modal-footer">
-      <span id="dbt-edit-changes" class="dbt-changes">No changes yet</span>
+      <span id="dbt-edit-changes" class="dbt-changes">No changes at this time</span>
       <span style="flex:1"></span>
       <button class="btn btn-ghost btn-sm" onclick="closeEditModal()">Cancel</button>
       <button id="dbt-edit-save" class="btn btn-primary btn-sm" onclick="saveEdit()" disabled>Save Changes</button>
@@ -105,13 +105,13 @@
 <div id="dbt-merge-modal" class="modal-overlay dbt-modal" style="display:none" onclick="if(event.target===this)closeMergeModal()">
   <div class="modal-card" role="dialog" aria-modal="true" style="width:580px;max-width:94vw">
     <div class="modal-header">
-      <span>Merge a duplicate type into another</span>
+      <span>Merge a duplicate type into a different type</span>
       <button type="button" class="modal-close" onclick="closeMergeModal()" aria-label="Close">×</button>
     </div>
     <div class="modal-body">
       <div id="dbt-merge-src" style="font-size:13px"></div>
       <p class="dbt-help" style="margin:0;padding:0">
-        Every unit, show line and kit membership of this type moves onto the type you pick, then this (duplicate) type is deleted.
+        All units, show lines and kit memberships of this type move to the type that you select. Then the app deletes this (duplicate) type.
       </p>
       <label style="font-size:12px;font-weight:600">Merge into
         <input type="text" id="dbt-merge-filter" class="field-input" placeholder="Type to filter the list…" style="width:100%;margin:4px 0" oninput="renderMergeTargets(this.value)">
@@ -130,7 +130,7 @@
 <div id="dbt-children-modal" class="modal-overlay dbt-modal" style="display:none" onclick="if(event.target===this)closeChildrenModal()">
   <div class="modal-card" role="dialog" aria-modal="true" style="width:580px;max-width:94vw">
     <div class="modal-header">
-      <span>Move child types to another group</span>
+      <span>Move child types to a different group</span>
       <button type="button" class="modal-close" onclick="closeChildrenModal()" aria-label="Close">×</button>
     </div>
     <div class="modal-body">
@@ -320,22 +320,22 @@ const COLS = {
 
 // What each table is, in plain words, and what the search box matches (3.88.0).
 const TABLE_INFO = {
-  asset_types:      {name: 'Asset types', help: 'One row per kind of gear (a model, a group heading, a system or a package). Rates, category and group live here.',
-                     search: 'Search by name, manufacturer or model… or type an exact ID number'},
-  asset_items:      {name: 'Units', help: 'One row per physical unit of a type — its barcode / serial number, status and condition.',
-                     search: 'Search by barcode / serial or type name… or an exact unit ID'},
-  show_assets:      {name: 'Show gear lines', help: 'Each line of gear booked on a show: type, quantity, rental dates and the locked price.',
-                     search: 'Search by show or type name… or an exact line ID'},
+  asset_types:      {name: 'Asset types', help: 'One row for each type of asset (a model, a group heading, a system or a package). This table holds the rates, category and group.',
+                     search: 'Search by name, manufacturer or model… or type an ID number'},
+  asset_items:      {name: 'Units', help: 'One row for each physical unit of a type — its barcode / serial number, status and condition.',
+                     search: 'Search by barcode / serial or type name… or a unit ID'},
+  show_assets:      {name: 'Show gear lines', help: 'Each asset line booked on a show: type, quantity, rental dates and the locked price.',
+                     search: 'Search by show or type name… or a line ID'},
   asset_categories: {name: 'Categories', help: 'The top-level categories (left column of the Asset Manager).',
-                     search: 'Search by name… or an exact ID'},
-  warehouse_locations: {name: 'Warehouse locations', help: 'Where gear is stored.',
-                     search: 'Search by name… or an exact ID'},
-  asset_logs:       {name: 'Unit logs', help: 'Notes and service entries written against a unit.',
-                     search: 'Search by text, type name or barcode… or an exact ID'},
-  asset_maintenance:{name: 'Maintenance', help: 'Units taken out of service for repair, and when they came back.',
-                     search: 'Search by reason or notes… or an exact ID'},
-  asset_type_system_members: {name: 'System / package contents', help: 'Which component types make up each system or package.',
-                     search: 'Search by system or component name… or an exact system ID'},
+                     search: 'Search by name… or an ID'},
+  warehouse_locations: {name: 'Warehouse locations', help: 'The storage locations of assets.',
+                     search: 'Search by name… or an ID'},
+  asset_logs:       {name: 'Unit logs', help: 'Notes and service entries for a unit.',
+                     search: 'Search by text, type name or barcode… or an ID'},
+  asset_maintenance:{name: 'Maintenance', help: 'Units that went out of service for repair, and when they came back.',
+                     search: 'Search by reason or notes… or an ID'},
+  asset_type_system_members: {name: 'System / package contents', help: 'The part types of each system or package.',
+                     search: 'Search by system or part name… or a system ID'},
 };
 
 // Friendly labels for the edit dialog; the real column name is shown small
@@ -360,15 +360,15 @@ function fieldLabel(col) { return FIELD_LABELS[col] || col.replace(/_/g, ' ').re
 
 // Field labels/help for the edit modal (fallback: column name)
 const FIELD_HELP = {
-  parent_type_id: 'Group this type sits under. Empty = top level (it becomes a group once it has children).',
+  parent_type_id: 'The group of this type. Empty = top level (it becomes a group when it has children).',
   category_id: 'Top-level category (left column of the finder).',
-  hide_from_pm: 'Hide from the show-page picker (still addable from Approvals).',
-  is_retired: 'Removes it from pickers but keeps its history. retired_at is set automatically.',
-  asset_item_id: 'Pin this show line to a specific unit (forces quantity 1).',
-  container_item_id: 'ID of the case/container item this unit lives in.',
-  system_type_id: 'System this unit is allocated to (system types only).',
-  track_quantity: 'Count individual units for availability math.',
-  reserve_count: 'Units held back as spares when computing availability.',
+  hide_from_pm: 'Hide from the picker on the show page (you can continue to add it from Approvals).',
+  is_retired: 'Removes it from pickers but keeps its history. The app sets retired_at automatically.',
+  asset_item_id: 'Pin this show line to a specified unit (sets quantity to 1).',
+  container_item_id: 'ID of the case/container item that holds this unit.',
+  system_type_id: 'The system that has this unit (system types only).',
+  track_quantity: 'Count each unit to calculate availability.',
+  reserve_count: 'Units that the app keeps back as spares when it calculates availability.',
 };
 
 // ── Init ──────────────────────────────────────────────────────────────────────
@@ -417,7 +417,7 @@ window.jumpTo = function(t, id) {
 function applyTableInfo() {
   const info = TABLE_INFO[_table] || {};
   document.getElementById('dbt-table-help').textContent = info.help || '';
-  document.getElementById('dbt-search').placeholder = info.search || 'Search… or an exact ID';
+  document.getElementById('dbt-search').placeholder = info.search || 'Search… or an ID';
   // Keep the address shareable / reload-safe (no history entries).
   try {
     const u = new URL(location.href);
@@ -473,7 +473,7 @@ async function loadRows() {
   const params = new URLSearchParams({limit: _limit, offset: _offset});
   if (_q) params.set('q', _q);
   const r = await fetch('/assets/db-tools/api/rows/' + _table + '?' + params, {headers: HDRS});
-  if (!r.ok) { wrap.innerHTML = '<p style="color:#e53e3e;font-size:12px;padding:8px 12px">Failed to load rows.</p>'; return; }
+  if (!r.ok) { wrap.innerHTML = '<p style="color:#e53e3e;font-size:12px;padding:8px 12px">The rows did not load.</p>'; return; }
   const data = await r.json();
   _rows = data.rows; _total = data.total;
   renderRows();
@@ -493,7 +493,7 @@ function renderRows() {
 
   if (!_rows.length) {
     wrap.innerHTML = '<p style="color:var(--text-dim);font-size:12px;padding:8px 12px">' +
-      (_q ? 'Nothing matches “' + esc(_q) + '”. Try part of a name, or an exact ID number.' : 'No rows.') + '</p>';
+      (_q ? 'Nothing agrees with “' + esc(_q) + '”. Try part of a name, or an ID number.' : 'No rows.') + '</p>';
     return;
   }
   let html = '<table style="width:100%;border-collapse:collapse;font-size:12px;min-width:900px"><thead><tr>' +
@@ -510,9 +510,9 @@ function renderRows() {
     } else {
       if (editable) actions += '<button class="btn btn-xs btn-ghost" onclick="openEdit(' + i + ')">✎ Edit</button> ';
       if (_table === 'asset_types') {
-        actions += '<button class="btn btn-xs btn-ghost" onclick="openMerge(' + i + ')" title="Fold this duplicate into another type">⇄ Merge</button> ';
+        actions += '<button class="btn btn-xs btn-ghost" onclick="openMerge(' + i + ')" title="Merge this duplicate into a different type">⇄ Merge</button> ';
         if (row.ref_children > 0) {
-          actions += '<button class="btn btn-xs btn-ghost" onclick="openChildrenMove(' + i + ')" title="Move its child types to a different group">⤵ Move children</button> ';
+          actions += '<button class="btn btn-xs btn-ghost" onclick="openChildrenMove(' + i + ')" title="Move the child types of this type to a different group">⤵ Move children</button> ';
         }
       }
       actions += '<button class="btn btn-xs btn-ghost" style="color:#e53e3e" onclick="openDelete(' + i + ')">✕</button>';
@@ -592,8 +592,8 @@ function refreshEditChanges() {
   if (!_editRow) return;
   const n = Object.keys(pendingEdits()).length;
   const el = document.getElementById('dbt-edit-changes');
-  el.textContent = n ? n + ' change' + (n > 1 ? 's' : '') + ' — every save is in the Audit Log and can be undone'
-                     : 'No changes yet';
+  el.textContent = n ? n + ' change' + (n > 1 ? 's' : '') + ' — the Audit Log records each save, and you can undo it'
+                     : 'No changes at this time';
   el.classList.toggle('has', n > 0);
   document.getElementById('dbt-edit-save').disabled = n === 0;
 }
@@ -630,12 +630,12 @@ window.saveEdit = async function() {
   const data = await r.json();
   if (!r.ok) {
     const err = document.getElementById('dbt-edit-error');
-    err.textContent = data.error || 'Save failed';
+    err.textContent = data.error || 'The save was not successful';
     err.style.display = '';
     return;
   }
   closeEditModal();
-  toast('Row updated — change is in the audit log');
+  toast('Row updated — the audit log has the change');
   await Promise.all([loadRows(), loadCaches()]);
   runIntegrity();
 };
@@ -647,8 +647,8 @@ window.openDelete = function(i) {
   const label = _delRow.name || _delRow.barcode || _delRow.type_name || ('row #' + _delRow.id);
   const info = TABLE_INFO[_table] || {};
   document.getElementById('dbt-del-summary').innerHTML =
-    'Permanently delete <strong>' + esc(label) + '</strong> (#' + esc(_delRow.id) + ') from ' + esc(info.name || _table) + '.' +
-    '<div style="font-size:12px;color:var(--text-dim);margin-top:6px">An admin can restore it from the Audit Log, but when the history matters, <strong>Retire</strong> or <strong>Edit</strong> it instead.</div>';
+    'Delete for all time: <strong>' + esc(label) + '</strong> (#' + esc(_delRow.id) + ') from ' + esc(info.name || _table) + '.' +
+    '<div style="font-size:12px;color:var(--text-dim);margin-top:6px">An admin can restore it from the Audit Log. But if the history is important, <strong>Retire</strong> or <strong>Edit</strong> it, and do not delete it.</div>';
   document.getElementById('dbt-del-info').innerHTML = '';
   document.getElementById('dbt-del-btn').style.display = '';
   document.getElementById('dbt-del-force-btn').style.display = 'none';
@@ -671,14 +671,14 @@ window.confirmDelete = async function(force) {
       document.getElementById('dbt-del-btn').style.display = 'none';
       document.getElementById('dbt-del-force-btn').style.display = 'none';
     } else if (data.forceable) {
-      info.innerHTML = '<div style="color:var(--accent);font-weight:600;margin-bottom:4px">This will also:</div>' +
+      info.innerHTML = '<div style="color:var(--accent);font-weight:600;margin-bottom:4px">This also does these steps:</div>' +
         data.forceable.map(b => '· ' + esc(b)).join('<br>');
       document.getElementById('dbt-del-btn').style.display = 'none';
       document.getElementById('dbt-del-force-btn').style.display = '';
     }
     return;
   }
-  if (!r.ok) { document.getElementById('dbt-del-info').textContent = data.error || 'Delete failed'; return; }
+  if (!r.ok) { document.getElementById('dbt-del-info').textContent = data.error || 'The delete was not successful'; return; }
   closeDelModal();
   toast('Row deleted');
   await Promise.all([loadRows(), loadCaches()]);
@@ -701,7 +701,7 @@ window.openMerge = function(i) {
   _mergeSrc = _rows[i];
   document.getElementById('dbt-merge-src').innerHTML =
     'Source: <strong>#' + _mergeSrc.id + ' ' + esc(_mergeSrc.name) + '</strong>' +
-    (_mergeSrc.ref_children > 0 ? ' ' + badge(_mergeSrc.ref_children + ' CHILDREN — move them first', '#e53e3e') : '') +
+    (_mergeSrc.ref_children > 0 ? ' ' + badge(_mergeSrc.ref_children + ' CHILDREN — move them before the merge', '#e53e3e') : '') +
     '<div style="font-size:11px;color:var(--text-dim);margin-top:2px">' +
     refPill('units', _mergeSrc.ref_items) + refPill('show lines', _mergeSrc.ref_show_lines, 'rgba(245,127,32,.25)') +
     refPill('memberships', _mergeSrc.ref_members) + '</div>';
@@ -718,7 +718,7 @@ window.confirmMerge = async function() {
   const targetId = parseInt(document.getElementById('dbt-merge-target').value, 10);
   if (!targetId) {
     const err = document.getElementById('dbt-merge-error');
-    err.textContent = 'Pick the type to merge into first.'; err.style.display = '';
+    err.textContent = 'First, select the type to merge into.'; err.style.display = '';
     return;
   }
   const r = await fetch('/assets/db-tools/api/asset-types/' + _mergeSrc.id + '/merge', {
@@ -727,11 +727,11 @@ window.confirmMerge = async function() {
   const data = await r.json();
   if (!r.ok) {
     const err = document.getElementById('dbt-merge-error');
-    err.textContent = data.error || 'Merge failed'; err.style.display = '';
+    err.textContent = data.error || 'The merge was not successful'; err.style.display = '';
     return;
   }
   closeMergeModal();
-  toast('Merged — ' + data.moved_items + ' unit(s), ' + data.moved_lines + ' show line(s) repointed');
+  toast('Merged — ' + data.moved_items + ' unit(s) and ' + data.moved_lines + ' show line(s) moved to the new type');
   await Promise.all([loadRows(), loadCaches()]);
   runIntegrity();
 };
@@ -761,7 +761,7 @@ window.confirmChildrenMove = async function() {
   const data = await r.json();
   if (!r.ok) {
     const err = document.getElementById('dbt-children-error');
-    err.textContent = data.error || 'Move failed'; err.style.display = '';
+    err.textContent = data.error || 'The move was not successful'; err.style.display = '';
     return;
   }
   closeChildrenModal();
@@ -794,7 +794,7 @@ window.runIntegrity = async function() {
   const body = document.getElementById('integrity-body');
   body.innerHTML = '<p style="color:var(--text-dim);font-size:12px;padding:8px 12px">Scanning…</p>';
   const r = await fetch('/assets/db-tools/api/integrity', {headers: HDRS});
-  if (!r.ok) { body.innerHTML = '<p style="color:#e53e3e;font-size:12px;padding:8px 12px">Scan failed.</p>'; return; }
+  if (!r.ok) { body.innerHTML = '<p style="color:#e53e3e;font-size:12px;padding:8px 12px">The scan was not successful.</p>'; return; }
   const data = await r.json();
   document.getElementById('integrity-summary').textContent =
     data.problems ? data.problems + ' row(s) flagged' : 'no problems found';
@@ -815,7 +815,7 @@ window.runIntegrity = async function() {
       '<span style="flex:1"></span><span style="color:var(--text-dim);font-size:11px">details</span></div>' +
       '<div id="icheck-' + idx + '" style="display:' + (open ? '' : 'none') + ';padding:2px 12px 10px 12px">' +
       '<p style="font-size:11px;color:var(--text-dim);margin:0 0 6px">' + esc(c.description) + '</p>' +
-      (c.count ? rowsHtml : '<p style="font-size:11px;color:var(--text-dim);margin:0">Nothing found — all good.</p>') +
+      (c.count ? rowsHtml : '<p style="font-size:11px;color:var(--text-dim);margin:0">No problems found.</p>') +
       '</div></div>';
   }).join('');
 };
