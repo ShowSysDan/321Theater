@@ -39,8 +39,9 @@ The rules (keep every one):
   codes only). Extract payloads/results are cleared when done / within the
   hour; weekly results are kept (re-download never re-runs the model).
 * Weekly summary: labor $ only for viewers with labor-report permission (a
-  run is created with_labor=1 only for them, and a with_labor run is 404 for
-  everyone else); $ and headcounts are never sent to the model; amounts,
+  manual run is created with_labor=1 only for them, and a with_labor run is
+  404 for everyone else; the e-mail's run is with_labor=1 and each recipient
+  gets the PDF their own access allows, 3.98.2); $ and headcounts are never sent to the model; amounts,
   e-mails, phone numbers and known names are scrubbed before the model sees
   text. A run has 3 min per show with notes + 5 min for the weekly call
   (at least 30 min, no cap; no show cap since 3.79.3): past it the rest falls back (partial),
@@ -49,7 +50,8 @@ The rules (keep every one):
 * Rental $ (3.58.0): every weekly run's facts carry billed in-house gear and
   external rentals per show (app.py `_report_rental_totals`, the Reports'
   own reader). Never sent to the model; the PDF prints them only when the
-  VIEWER may see asset $ (`can_report_assets`), never in the e-mail.
+  VIEWER may see asset $ (`can_report_assets`; for an e-mail recipient,
+  `_money_access`, 3.98.2).
 * Transcripts (3.58.0): every model call (`_chat`) is recorded on the job
   (`transcript_json`: what was sent, the answer, time, error) for Settings →
   AI → History, admin only. Trimmed after _TX_KEEP_DAYS, dropped by
@@ -3423,7 +3425,7 @@ def build_pdf(res, show_assets=False):
     """One-page Letter PDF from a stored result (no model call, nothing
     written). Condenses in up to three steps, then lets the show table
     continue on page 2 — never drops anything. show_assets: print rental $
-    (the viewer may see asset $; never for the weekly e-mail)."""
+    (the viewer may see asset $; for the weekly e-mail, the recipient may)."""
     from weasyprint import HTML
     db = _d['get_db']()
     try:
@@ -3524,7 +3526,41 @@ def _recipient_rows(db, ids, groups=()):
             continue
         seen.add(p['email'].lower())
         out.append({'id': p['id'], 'email': p['email']})
+    acc = _money_access(db, [r['id'] for r in out])
+    for r in out:
+        r['labor'], r['assets'] = acc.get(r['id'], (False, False))
     return out
+
+
+_LABOR_FACT_KEYS = ('labor_total', 'labor_hours', 'labor_total_wk', 'labor_hours_wk')
+
+
+def _money_access(db, user_ids):
+    """{user_id: (labor, assets)} — what each e-mail recipient may see in
+    the PDF (3.98.2). The same rules as app.py _can_report_labor
+    (_can_schedule_labor: admin / staff role or the per-user scheduler
+    flag) and _can_report_assets (admin / staff — content admin — or the
+    asset-manager flag), read from the users row because no session exists
+    at send time. Unknown ids: no money."""
+    if not user_ids:
+        return {}
+    out = {}
+    for r in db.execute('SELECT id, role, COALESCE(is_scheduler, 0) AS sch, '
+                        'COALESCE(is_asset_manager, 0) AS am FROM users WHERE id = ANY(%s)',
+                        (list(user_ids),)).fetchall():
+        staff = r['role'] in ('admin', 'staff')
+        out[r['id']] = (staff or bool(r['sch']), staff or bool(r['am']))
+    return out
+
+
+def _money_view(res, labor):
+    """A copy of a stored result for a reader WITHOUT labor access: the
+    labor $ / hours facts are removed, not only hidden (3.98.2)."""
+    if labor or not res.get('with_labor'):
+        return res
+    facts = {k: {fk: fv for fk, fv in (f or {}).items() if fk not in _LABOR_FACT_KEYS}
+             for k, f in (res.get('facts') or {}).items()}
+    return dict(res, with_labor=False, facts=facts)
 
 
 def weekly_email_tick(now=None):
@@ -3578,7 +3614,10 @@ def _weekly_email_work(now):
             if got:
                 if note:
                     _log().info(f'AI_WEEKLY_EMAIL_NO_GUEST end={end.isoformat()}')
-                ids, facts, digests, counts, h = build_inputs(db, start, end, 0, None)
+                # 3.98.2: with labor, as a manual run by a labor viewer is —
+                # _send_weekly gives each recipient only the $ their own
+                # access allows (_money_access / _money_view).
+                ids, facts, digests, counts, h = build_inputs(db, start, end, 1, None)
                 if ids == []:
                     db.execute("UPDATE ai_weekly_email_log SET status='skipped', "
                                "message='No shows that week.' WHERE period_end=%s", (end,))
@@ -3586,12 +3625,12 @@ def _weekly_email_work(now):
                     mh = model_hash(start, end, facts, digests, counts)
                     payload = {'start': start.isoformat(), 'end': end.isoformat(),
                                'facts': facts, 'digests': digests, 'counts': counts}
-                    jid = enqueue(db, WEEKLY, requested_by=None, period=(start, end), with_labor=0,
+                    jid = enqueue(db, WEEKLY, requested_by=None, period=(start, end), with_labor=1,
                                   auto=1, input_hash=h, show_ids=ids, payload=payload,
                                   model_hash=mh)
                     src = _reusable_result(db, mh)
                     if src:          # someone already generated this week: no model work
-                        _complete_from(db, jid, src, payload, 0)
+                        _complete_from(db, jid, src, payload, 1)
                     db.execute("UPDATE ai_weekly_email_log SET status='queued', job_id=%s "
                                "WHERE period_end=%s", (jid, end))
                     _log().info(f'AI_WEEKLY_EMAIL_QUEUED job={jid} shows={len(ids)} '
@@ -3640,8 +3679,12 @@ def _send_weekly(period_end, job_id):
                    else 'No recipient has an e-mail address.')
         else:
             res = json.loads(row['result_json'])
+            # 3.98.2: one send for each (labor, assets) access level, so a
+            # recipient gets the money that Reports would show them.
+            levels = {}
+            for r in rec:
+                levels.setdefault((bool(r.get('labor')), bool(r.get('assets'))), set()).add(r['email'])
             with _d['app'].app_context():
-                pdf = build_pdf(res)
                 ctx = _pdf_context(res)
                 wk = res.get('week') or {}
                 blocks = []
@@ -3673,12 +3716,19 @@ def _send_weekly(period_end, job_id):
                     blocks=blocks, button=('Open Reports', _d['mail_url']('/reports?tab=weekly')),
                     note='AI-assisted draft. Verify against each show’s Post-Show tab. '
                          'The Reports link needs Reports access.')
-                ok, smsg = _d['send_email'](
-                    f"Weekly post-show summary · {ctx['period']}", emails, text, html,
-                    attachments=[{'filename': pdf_filename(res.get('start'), period_end), 'data': pdf,
-                                  'mimetype': 'application/pdf'}],
-                    error_context={'purpose': 'weekly_summary', 'triggered_by': 'schedule'})
-            n = len(emails)
+                ok, sent = True, 0
+                for (lab, ast), group in sorted(levels.items()):
+                    view = _money_view(res, lab)
+                    pdf = build_pdf(view, show_assets=ast)
+                    g_ok, _smsg = _d['send_email'](
+                        f"Weekly post-show summary · {ctx['period']}", sorted(group), text, html,
+                        attachments=[{'filename': pdf_filename(res.get('start'), period_end, lab),
+                                      'data': pdf, 'mimetype': 'application/pdf'}],
+                        error_context={'purpose': 'weekly_summary', 'triggered_by': 'schedule'})
+                    if g_ok:
+                        sent += len(group)
+                    ok = ok and g_ok
+            n = sent
             status = 'sent' if ok else 'failed'
             msg = '' if ok else 'The send was not successful (refer to Email Send Errors).'
     except Exception as e:
