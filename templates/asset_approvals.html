@@ -251,6 +251,7 @@
      data-has-any="{{ 1 if s.has_any else 0 }}">
   <div class="appr-show-head" onclick="toggleShow(this)">
     <span class="appr-show-name">{{ s.name }}</span>
+    {% if s.internal %}<span class="internal-tag" title="Internal arts group: the value of our gear is savings, not income">Internal</span>{% endif %}
     <span class="appr-show-meta">
       {% if s.load_in_date %}First Call {{ s.load_in_date }}{% endif %}
       {% if s.load_out_date %}&nbsp;→&nbsp;Final Out {{ s.load_out_date }}{% endif %}
@@ -269,7 +270,7 @@
     {% else %}
       <span class="appr-show-badge empty">No requests</span>
     {% endif %}
-    <span class="appr-show-total">{% if s.total %}${{ '%.2f' | format(s.total) }}{% else %}—{% endif %}</span>
+    <span class="appr-show-total">{% if s.internal and s.total %}{% if s.assets_total %}Savings ${{ '%.2f' | format(s.assets_total) }}{% endif %}{% if s.externals_total %}{% if s.assets_total %} · {% endif %}External ${{ '%.2f' | format(s.externals_total) }}{% endif %}{% elif s.total %}${{ '%.2f' | format(s.total) }}{% else %}—{% endif %}</span>
   </div>
   <div class="appr-show-body">
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">

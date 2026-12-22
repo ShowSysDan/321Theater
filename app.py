@@ -1069,7 +1069,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.98.2'
+APP_VERSION = '3.99.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -16772,7 +16772,7 @@ _AUDIT_FIELD_LABELS = {
     'is_training_shift': 'Training shift', 'show_id': 'Show',
     'sort_order': 'Order', 'start_time': 'Start', 'end_time': 'End',
     'field_value': 'Value', 'sched_crew_name': 'Scheduled technician',
-    'settlement_lines': 'Settlement lines',
+    'settlement_lines': 'Settlement lines', 'is_internal': 'Internal',
 }
 
 # Id columns the views name (one = ANY query per table for a whole page).
@@ -17058,6 +17058,11 @@ def _undo_plan(db, row):
                             (eid,)).fetchone()['n']
             if _n:
                 in_use = list(in_use or []) + [('form_fields', _n)]
+        elif table == 'arts_groups' and cur.get('is_internal') and _arts_group_usage(db, cur['name'])['in_use']:
+            # Same rule as arts_groups_delete (3.99.0).
+            refuse(409, 'Cannot undo: this group is internal and shows use it. If you delete it, its shows lose '
+                        'the Internal mark on all reports. Move its shows to a different group first. '
+                        'Or clear Internal on this group.')
         if in_use:
             used = ', '.join(_undo_ref_text(t, n) for t, n in in_use)
             refuse(409, f"Cannot undo: {name} has these uses at this time: {used}. If you delete it, the system also "
@@ -17519,7 +17524,8 @@ def settings():
     # each group's primary contact (it read '—' for everyone without these).
     arts_groups = [dict(r) for r in db3.execute(
         'SELECT id, name, sort_order, primary_contact_name, primary_contact_email, '
-        'primary_contact_phone FROM arts_groups ORDER BY sort_order, name'
+        'primary_contact_phone, COALESCE(is_internal, 0) AS is_internal '
+        'FROM arts_groups ORDER BY sort_order, name'
     ).fetchall()] if _is_ca else []
 
     # Job positions data for settings tab — visible to content admins AND schedulers
@@ -18306,6 +18312,88 @@ def _form_field_values(data):
                               if alert_contacts else None),
         'pdf_template_id': int(pdf_tid) if pdf_tid and str(pdf_tid).strip().isdigit() else None,
     }
+
+
+def _condition_catalog():
+    """What the condition checker / builder knows about the LIVE form
+    (3.99.0, static/js/form_conditions.js): every field with its condition,
+    its options' conditions and the answers it can have (`choices`, None =
+    free text), plus the two built-in dates and the retired / schedule keys,
+    so a condition that names one can be explained. Read-only."""
+    contacts, groups = get_contacts_by_dept(), []
+    db = get_db()
+    try:
+        groups = [r['name'] for r in db.execute(
+            'SELECT name FROM arts_groups ORDER BY sort_order, name').fetchall()]
+    finally:
+        db.close()
+
+    def _choices(f):
+        t = f['field_type']
+        if t == 'yes_no':
+            return ['-', 'Yes', 'No']
+        if t == 'checkbox':
+            return ['true', 'false']
+        if t == 'select':
+            return [str((o.get('value') if isinstance(o, dict) else o) or '') for o in f['options']]
+        if t == 'contact_dropdown':
+            return ['', '-'] + [c['name'] for c in contacts.get(f.get('contact_dept') or '', [])]
+        if t == 'arts_group_dropdown':
+            return [''] + groups
+        return None
+    fields = [{'id': None, 'key': k, 'label': lb, 'type': 'date', 'section': 'ENGAGEMENT',
+               'cond': '', 'options': [], 'choices': None, 'multi': False, 'retired': False}
+              for k, lb in (('load_in_date', 'FIRST CALL'), ('load_out_date', 'FINAL OUT'))]
+    for sec in get_form_fields_for_template(include_retired=True):
+        for f in sec['fields']:
+            fields.append({
+                'id': f['id'], 'key': f['field_key'], 'label': f['label'] or f['field_key'],
+                'type': f['field_type'] or 'text', 'section': sec['label'],
+                'cond': f.get('conditional_show_when') or '',
+                'options': [{'value': str(o.get('value') or ''), 'cond': o.get('show_when') or ''}
+                            if isinstance(o, dict) else {'value': str(o), 'cond': ''}
+                            for o in f['options']] if f['field_type'] == 'select' else [],
+                'choices': _choices(f),
+                'multi': f['field_type'] == 'select' and bool(f.get('allow_multi')),
+                'retired': bool(f['retired'])})
+    return {'fields': fields,
+            'schedule': [{'key': f['field_key'], 'label': f['label'] or f['field_key'],
+                          'adv': f.get('advance_field_key') or ''}
+                         for f in get_schedule_meta_fields()]}
+
+
+@app.route('/settings/form-fields/conditions-data')
+@content_admin_required
+def form_conditions_data():
+    return jsonify(_condition_catalog())
+
+
+@app.route('/settings/form-fields/preview')
+@content_admin_required
+def form_preview_page():
+    """The advance form and the production-schedule form as a new, empty show
+    gets them (3.99.0). The same partials and scripts as the show page, with
+    no show behind them (SHOW_ID stays null), so nothing here can save.
+    ?embed=1 = without the app chrome, for the phone-size frame."""
+    db = get_db()
+    try:
+        arts_groups = [dict(r) for r in db.execute(
+            'SELECT id, name FROM arts_groups ORDER BY sort_order, name').fetchall()]
+        templates = [dict(r) for r in db.execute(
+            'SELECT id, name FROM schedule_templates ORDER BY sort_order, name').fetchall()]
+    finally:
+        db.close()
+    return render_template('form_preview.html',
+                           user=get_current_user(),
+                           embed=request.args.get('embed') == '1',
+                           form_sections=get_form_fields_for_template(),
+                           sched_meta_fields=get_schedule_meta_fields(),
+                           condition_catalog=_condition_catalog(),
+                           sched_templates=templates, arts_groups=arts_groups,
+                           contacts_by_dept=get_contacts_by_dept(),
+                           show={'id': 0}, advance_data={}, schedule_meta={}, adv_legacy={},
+                           pdf_form_status={}, restricted=False, can_edit_advance=True,
+                           piano_tuning_enabled=module_enabled('piano_tuning'))
 
 
 @app.route('/settings/form-fields/add', methods=['POST'])
@@ -21294,7 +21382,8 @@ def _arts_group_lock(db, ids):
     """Lock these arts_groups rows (id order) → {id: row}."""
     return {r['id']: r for r in db.execute(
         'SELECT id, name, primary_contact_name, primary_contact_email, primary_contact_phone, '
-        'notes FROM arts_groups WHERE id = ANY(%s) ORDER BY id FOR UPDATE',
+        'notes, COALESCE(is_internal, 0) AS is_internal '
+        'FROM arts_groups WHERE id = ANY(%s) ORDER BY id FOR UPDATE',
         (sorted(set(ids)),)).fetchall()}
 
 
@@ -21317,7 +21406,8 @@ def arts_groups_list():
     try:
         rows = db.execute(
             'SELECT id, name, sort_order, primary_contact_name, primary_contact_email, '
-            'primary_contact_phone, notes FROM arts_groups ORDER BY sort_order, name'
+            'primary_contact_phone, notes, COALESCE(is_internal, 0) AS is_internal '
+            'FROM arts_groups ORDER BY sort_order, name'
         ).fetchall()
         return jsonify({'arts_groups': [dict(r) for r in rows]})
     finally:
@@ -21335,13 +21425,15 @@ def arts_groups_add():
     pc_email = (data.get('primary_contact_email') or '').strip()
     pc_phone = (data.get('primary_contact_phone') or '').strip()
     notes    = (data.get('notes') or '').strip()
+    internal = 1 if data.get('is_internal') else 0
     db = get_db()
     try:
         max_order = db.execute('SELECT MAX(sort_order) FROM arts_groups').fetchone()[0] or 0
         cur = db.execute(
             'INSERT INTO arts_groups (name, sort_order, primary_contact_name, '
-            'primary_contact_email, primary_contact_phone, notes) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id',
-            (name, max_order + 10, pc_name, pc_email, pc_phone, notes)
+            'primary_contact_email, primary_contact_phone, notes, is_internal) '
+            'VALUES (%s,%s,%s,%s,%s,%s,%s) RETURNING id',
+            (name, max_order + 10, pc_name, pc_email, pc_phone, notes, internal)
         )
         gid = cur.fetchone()['id']
         log_audit(db, 'ARTS_GROUP_ADD', 'arts_group', gid, detail=name,
@@ -21350,7 +21442,8 @@ def arts_groups_add():
         syslog_logger.info(f"ARTS_GROUP_ADD id={gid} name={name!r} by={session.get('username')}")
         return jsonify({'success': True, 'id': gid, 'name': name,
                         'primary_contact_name': pc_name, 'primary_contact_email': pc_email,
-                        'primary_contact_phone': pc_phone, 'notes': notes})
+                        'primary_contact_phone': pc_phone, 'notes': notes,
+                        'is_internal': internal})
     except DBIntegrityError:
         return jsonify({'success': False, 'error': f'"{name}" is in the list at this time.'}), 400
     finally:
@@ -21364,7 +21457,8 @@ def arts_groups_get(gid):
     try:
         row = db.execute(
             'SELECT id, name, sort_order, primary_contact_name, primary_contact_email, '
-            'primary_contact_phone, notes FROM arts_groups WHERE id=%s', (gid,)
+            'primary_contact_phone, notes, COALESCE(is_internal, 0) AS is_internal '
+            'FROM arts_groups WHERE id=%s', (gid,)
         ).fetchone()
         if not row:
             return jsonify({'success': False, 'error': 'Not found.'}), 404
@@ -21408,10 +21502,16 @@ def arts_groups_edit(gid):
                                 f'"{twin["name"]}" is in the list at this time. Use Merge into… to '
                                 f'put the two groups together.'}), 409
         before = _snapshot_row(db, 'arts_groups', gid)
+        # Internal (3.99.0): written only when sent — a Settings tab opened
+        # before the upgrade must not clear it.
+        internal = cur_row['is_internal']
+        if 'is_internal' in data:
+            internal = 1 if data.get('is_internal') else 0
         db.execute(
             'UPDATE arts_groups SET name=%s, primary_contact_name=%s, '
-            'primary_contact_email=%s, primary_contact_phone=%s, notes=%s WHERE id=%s',
-            (name, pc_name, pc_email, pc_phone, notes, gid)
+            'primary_contact_email=%s, primary_contact_phone=%s, notes=%s, is_internal=%s '
+            'WHERE id=%s',
+            (name, pc_name, pc_email, pc_phone, notes, internal, gid)
         )
         counts = None
         if renamed:
@@ -21448,14 +21548,16 @@ def arts_groups_usage(gid):
     """Where a group is used (delete / merge preview). Read-only."""
     db = get_db()
     try:
-        row = db.execute('SELECT id, name FROM arts_groups WHERE id=%s', (gid,)).fetchone()
+        row = db.execute('SELECT id, name, COALESCE(is_internal, 0) AS is_internal '
+                         'FROM arts_groups WHERE id=%s', (gid,)).fetchone()
         if not row:
             return jsonify({'success': False, 'error': 'Not found.'}), 404
         usage = _arts_group_usage(db, row['name'])
         usage['contacts'] = db.execute(
             'SELECT COUNT(*) AS n FROM arts_group_contacts WHERE arts_group_id=%s',
             (gid,)).fetchone()['n']
-        return jsonify({'success': True, 'id': gid, 'name': row['name'], 'usage': usage})
+        return jsonify({'success': True, 'id': gid, 'name': row['name'],
+                        'is_internal': row['is_internal'], 'usage': usage})
     finally:
         db.close()
 
@@ -21515,7 +21617,9 @@ def arts_groups_merge(gid):
     by e-mail, or by name when no e-mail, are skipped), blank primary-contact
     fields fill from the source, the source's notes are appended, every use
     of the source name becomes the target name (_arts_group_reassign), and
-    the source is deleted. Not undoable from the Audit Log (multi-table)."""
+    the source is deleted. The target keeps its own Internal setting
+    (3.99.0): the person chose the group to keep, and the dialog says when
+    the two differ. Not undoable from the Audit Log (multi-table)."""
     if session.get('is_readonly'):
         # Rewrites show data (see arts_groups_edit): read-only admins too.
         return jsonify({'success': False, 'error': 'Read-only access.'}), 403
@@ -21727,6 +21831,13 @@ def arts_groups_delete(gid):
                 return jsonify({'success': False, 'in_use': True, 'usage': usage,
                                 'error': 'Shows use this group at this time. Move its uses to '
                                          'a different group. Or delete the group, and the shows keep the name as plain text.'}), 409
+        if row['is_internal'] and _arts_group_usage(db, row['name'])['in_use']:
+            # 3.99.0: the shows would keep the name as plain text but lose the
+            # Internal mark, and their past savings would read as income.
+            return jsonify({'success': False, 'error':
+                            'This group is internal and shows use it. If you delete it, its shows '
+                            'lose the Internal mark on all reports. Move its uses to a different '
+                            'group. Or clear Internal on this group first.'}), 409
         before = _snapshot_row(db, 'arts_groups', gid)
         _contacts = [dict(r) for r in db.execute(
             'SELECT * FROM arts_group_contacts WHERE arts_group_id=%s ORDER BY id',
@@ -30239,6 +30350,32 @@ def _company_key(name):
     return ' '.join(str(name or '').split()).lower()
 
 
+def _internal_company_keys(db):
+    """Comparison keys of the arts groups marked Internal (3.99.0,
+    arts_groups.is_internal). Any row with the key counts: the name is UNIQUE
+    on its exact text only, so a variant spelling can have a second row."""
+    return {_company_key(r['name']) for r in db.execute(
+        'SELECT name FROM arts_groups WHERE COALESCE(is_internal, 0) = 1').fetchall()} - {''}
+
+
+def _internal_show_ids(db, show_ids):
+    """The shows (of these ids) whose arts group is internal (3.99.0). The
+    group is the Reports' one: the advance answer, else the legacy
+    shows.performance_company. Read live, never stored on a show; it changes
+    how gear value is NAMED (savings, not income), never an amount or an
+    invoice."""
+    ids = [int(i) for i in show_ids or []]
+    keys = _internal_company_keys(db) if ids else set()
+    if not keys:
+        return set()
+    return {r['id'] for r in db.execute("""
+        SELECT s.id, COALESCE(NULLIF(TRIM(ad.field_value), ''),
+                              NULLIF(TRIM(s.performance_company), ''), '') AS company
+          FROM shows s
+          LEFT JOIN advance_data ad ON ad.show_id = s.id AND ad.field_key = 'performance_company'
+         WHERE s.id = ANY(%s)""", (ids,)).fetchall() if _company_key(r['company']) in keys}
+
+
 def _performance_company_options(db, include_rates=True):
     """Companies an asset manager can attach special rates to: the Arts
     Groups list (what the arts_group_dropdown Performance Company field picks
@@ -30623,6 +30760,7 @@ def assets_availability_bulk():
         """, ([sr['id'] for sr in shows_raw],)).fetchall():
             d = dict(a)
             assets_by_show.setdefault(d.pop('_show_id'), []).append(d)
+    internal = _internal_show_ids(db, list(assets_by_show))
     by_show = []
     for sr in shows_raw:
         assets = assets_by_show.get(sr['id'], [])
@@ -30630,6 +30768,7 @@ def assets_availability_bulk():
             by_show.append({
                 'id':       sr['id'],
                 'name':     sr['name'],
+                'internal': sr['id'] in internal,
                 'show_date': str(sr['show_date']) if sr['show_date'] else None,
                 'assets':   [{k: (str(v) if hasattr(v, 'isoformat') else v) for k, v in a.items()} for a in assets],
             })
@@ -31155,6 +31294,7 @@ def show_assets_list(show_id):
         assets_out.append(d)
 
     win_start, win_end = _show_rental_window(db, show_id)
+    internal = show_id in _internal_show_ids(db, [show_id])
     db.close()
     on_default = {k: _company_rate_on(v, win_start) for k, v in company_rates.items()}
     return jsonify({
@@ -31164,6 +31304,8 @@ def show_assets_list(show_id):
         # effect on the default rental start; company_rate_periods has every
         # dated card, [{…}], for a start date picked in the modal (3.19.0).
         'performance_company': company,
+        # Internal arts group (3.99.0): the tab names the gear value savings.
+        'is_internal': internal,
         'company_rates': {str(k): _company_rate_json(v) for k, v in on_default.items() if v},
         'company_rate_periods': {str(k): [_company_rate_json(c) for c in v]
                                  for k, v in company_rates.items()},
@@ -32578,7 +32720,9 @@ def asset_approvals():
             d = dict(r)
             ext_by_show.setdefault(d.pop('show_id'), []).append(d)
         windows = _show_rental_windows(db, show_ids)
+    internal = _internal_show_ids(db, show_ids)
     for s in shows:
+        s['internal']         = s['id'] in internal
         assets = assets_by_show.get(s['id'], [])
         ext = ext_by_show.get(s['id'], [])
         s['assets']           = [_normalize_row_dates(dict(r)) for r in assets]
@@ -39544,6 +39688,7 @@ def _report_shows(db, keep_undated=False):
         WHERE COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_cancelled, 0) = 0
           AND COALESCE(s.is_tentative, 0) = 0
     """).fetchall()
+    internal_keys = _internal_company_keys(db)
     out = {}
     for r in rows:
         eff = _as_date(r['eff_date'])
@@ -39567,6 +39712,9 @@ def _report_shows(db, keep_undated=False):
                         'start': a.isoformat() if a else None, 'end': b.isoformat() if b else None,
                         'extends': extends,
                         'company': (r['company'] or '').strip(), 'company_key': key,
+                        # Internal arts group (3.99.0): the marker every report
+                        # shows, and what makes its gear savings, not income.
+                        'internal': key in internal_keys,
                         'settled': bool(r['labor_settled_at'])}
     if out:
         keep = _report_drill_show_ids(db, list(out))
@@ -39635,6 +39783,19 @@ def _report_company_names(db):
     """{company_key: display name} from the Arts Groups list."""
     return {_company_key(r['name']): r['name']
             for r in db.execute('SELECT name FROM arts_groups').fetchall()}
+
+
+def _has_internal(shows):
+    """Any internal show in this set (a report prints savings columns then)."""
+    return any(s['internal'] for s in shows.values())
+
+
+def _gear_kind(show):
+    """What a show's in-house gear $ is (3.99.0): 'savings' on an internal
+    show (no gear had to be rented for it), else 'income'. The two are never
+    summed into one figure; the older JSON keys `assets` / `revenue` hold the
+    income part only."""
+    return 'savings' if show['internal'] else 'income'
 
 
 def _rental_days(start, end):
@@ -39754,6 +39915,8 @@ def reports_page():
         "SELECT DISTINCT TRIM(venue) AS venue FROM shows "
         "WHERE COALESCE(TRIM(venue), '') <> '' ORDER BY 1").fetchall()]
     companies = _performance_company_options(db)
+    _ikeys = _internal_company_keys(db)
+    internal_companies = [c for c in companies if _company_key(c) in _ikeys]
     asset_categories = [dict(r) for r in db.execute(
         f"SELECT id, name FROM asset_categories ac WHERE {_inv_cat_sql('ac')} "
         'ORDER BY sort_order, name').fetchall()]
@@ -39780,6 +39943,7 @@ def reports_page():
         adv_sections[-1][1].append({'key': r['field_key'], 'label': r['label'] or r['field_key']})
     db.close()
     return render_template('reports.html', venues=venues, companies=companies,
+                           internal_companies=internal_companies,
                            asset_categories=asset_categories, asset_types=asset_types,
                            positions=positions, techs=techs, shows=shows, adv_sections=adv_sections,
                            can_assets=_can_report_assets(), can_labor=_can_report_labor(),
@@ -39814,7 +39978,8 @@ def _report_range_extends(db):
     d_from, d_to, _v, _c = _report_filters()
     if not d_from and not d_to:
         return []
-    return sorted(({'id': s['id'], 'name': s['name'], 'start': s['start'], 'end': s['end']}
+    return sorted(({'id': s['id'], 'name': s['name'], 'start': s['start'], 'end': s['end'],
+                    'internal': s['internal']}
                    for s in _report_shows(db).values() if s['extends']),
                   key=lambda x: (x['start'] or '', (x['name'] or '').lower()))
 
@@ -39830,7 +39995,7 @@ def report_overview():
     by_venue, by_month, by_status = {}, {}, {}
     for s in shows.values():
         v = s['venue'] or 'Unassigned'
-        by_venue.setdefault(v, {'venue': v, 'shows': 0, 'assets': 0.0, 'external': 0.0,
+        by_venue.setdefault(v, {'venue': v, 'shows': 0, 'assets': 0.0, 'savings': 0.0, 'external': 0.0,
                                 'labor': 0.0, 'piano': 0.0})['shows'] += 1
         m = (s['date'] or '')[:7] or 'Undated'
         by_month[m] = by_month.get(m, 0) + 1
@@ -39840,16 +40005,20 @@ def report_overview():
     # One query gives both the external and the piano totals per show.
     ext = _report_externals(db, ids) if (can_a or can_p) else {}
     if can_a:
-        a_tot = 0.0
+        # `assets` = income only; gear on internal shows is `savings`.
+        a_tot = {'income': 0.0, 'savings': 0.0}
         for r in _report_asset_lines(db, ids):
             amt = float(r['locked_price'] or 0) * int(r['quantity'] or 1)
-            a_tot += amt
-            by_venue[shows[r['show_id']]['venue'] or 'Unassigned']['assets'] += amt
+            kind = _gear_kind(shows[r['show_id']])
+            a_tot[kind] += amt
+            by_venue[shows[r['show_id']]['venue'] or 'Unassigned'][
+                'assets' if kind == 'income' else 'savings'] += amt
         e_tot = 0.0
         for sid, (e, _p) in ext.items():
             e_tot += e
             by_venue[shows[sid]['venue'] or 'Unassigned']['external'] += e
-        totals.update(assets=round(a_tot, 2), external=round(e_tot, 2))
+        totals.update(assets=round(a_tot['income'], 2), savings=round(a_tot['savings'], 2),
+                      external=round(e_tot, 2))
     if _can_report_labor():
         labor = _report_labor_billed(db, shows)
         for sid, amt in labor.items():
@@ -39864,17 +40033,95 @@ def report_overview():
     db.close()
     venues = sorted(by_venue.values(), key=lambda v: (-v['shows'], v['venue']))
     for v in venues:
-        for k in ('assets', 'external', 'labor', 'piano'):
+        for k in ('assets', 'savings', 'external', 'labor', 'piano'):
             v[k] = round(v[k], 2)
     show_list = sorted(({'id': s['id'], 'name': s['name'], 'date': s['date'], 'venue': s['venue'],
-                         'company': s['company'], 'status': s['status'] or 'active',
+                         'company': s['company'], 'internal': s['internal'],
+                         'status': s['status'] or 'active',
                          'settled': s['settled']} for s in shows.values()),
                        key=lambda s: s['date'] or '', reverse=True)
     return jsonify({'totals': totals, 'by_venue': venues, 'shows': show_list,
                     'by_month': [{'month': k, 'shows': by_month[k]} for k in sorted(by_month)],
-                    'by_status': by_status,
+                    'by_status': by_status, 'has_internal': _has_internal(shows),
                     'show': {'assets': _can_report_assets(), 'labor': _can_report_labor(),
                              'piano': _can_report_piano()}})
+
+
+@app.route('/api/reports/income-savings')
+@reports_required
+def report_income_savings():
+    """Income & Savings (3.99.0): the value of in-house gear per show, arts
+    group, venue and month — INCOME on ordinary shows, SAVINGS on shows of an
+    internal arts group (no gear had to be rented for them) — beside the
+    external rentals, which are a cost on every show. The three are never
+    added together. Whole-show figures, as on the other tabs; with a From
+    and a To date each row also has the part inside those dates (`*_in`,
+    _report_rental_totals_period: gear by rental day, external rentals with
+    the show's first day)."""
+    denied = _report_need(_can_report_assets)
+    if denied:
+        return denied
+    d_from, d_to, _v, _c = _report_filters()
+    db = get_db()
+    try:
+        shows = _report_shows(db)
+        names = _report_company_names(db)
+        whole = _report_rental_totals(db, list(shows))
+        ranged = bool(d_from and d_to and d_to >= d_from)
+        inside = _report_rental_totals_period(db, list(shows), d_from, d_to) if ranged else {}
+    finally:
+        db.close()
+    keys = ('income', 'savings', 'external') + (
+        ('income_in', 'savings_in', 'external_in') if ranged else ())
+    totals = {'shows': len(shows), 'internal_shows': sum(1 for s in shows.values() if s['internal']),
+              **{k: 0.0 for k in keys}}
+    rows, groups, venues, months = [], {}, {}, {}
+    for sid, s in shows.items():
+        gear, ext = whole.get(sid, (0.0, 0.0))
+        gear_in, ext_in = inside.get(sid, (0.0, 0.0))
+        kind = _gear_kind(s)
+        vals = {k: 0.0 for k in keys}
+        vals[kind], vals['external'] = gear, ext
+        if ranged:
+            vals[kind + '_in'], vals['external_in'] = gear_in, ext_in
+        ck = s['company_key']
+        for bucket, key, seed in (
+                (groups, ck, {'name': names.get(ck) or s['company'] or '(No company)',
+                              'internal': s['internal']}),
+                (venues, s['venue'] or 'Unassigned', {'venue': s['venue'] or 'Unassigned'}),
+                (months, (s['date'] or '')[:7] or 'Undated',
+                 {'month': (s['date'] or '')[:7] or 'Undated'})):
+            b = bucket.setdefault(key, {**seed, 'shows': 0, 'internal_shows': 0,
+                                        **{k: 0.0 for k in keys}})
+            b['shows'] += 1
+            b['internal_shows'] += 1 if s['internal'] else 0
+            for k in keys:
+                b[k] += vals[k]
+        for k in keys:
+            totals[k] += vals[k]
+        if any(vals.values()):
+            # The kind that does not apply to the show is None, never $0.
+            other = 'income' if s['internal'] else 'savings'
+            rows.append({'id': sid, 'name': s['name'], 'date': s['date'], 'venue': s['venue'],
+                         'company': s['company'], 'internal': s['internal'],
+                         **{k: None if k in (other, other + '_in') else round(v, 2)
+                            for k, v in vals.items()}})
+
+    def _out(bucket):
+        out = [{k: round(v, 2) if isinstance(v, float) else v for k, v in b.items()}
+               for b in bucket.values()]
+        return [b for b in out if any(b[k] for k in keys)]
+    rows.sort(key=lambda r: (r['date'] or '', r['name'] or ''), reverse=True)
+    totals = {k: round(v, 2) if isinstance(v, float) else v for k, v in totals.items()}
+    return jsonify({
+        'totals': totals, 'ranged': ranged, 'shows': rows,
+        # The in-range columns say something only when they differ.
+        'in_differs': ranged and any(totals[k] != totals[k + '_in']
+                                     for k in ('income', 'savings', 'external')),
+        'groups': sorted(_out(groups), key=lambda g: (
+            -max(g['income'], g['savings']), -g['external'], g['name'].lower())),
+        'venues': sorted(_out(venues), key=lambda v: v['venue'].lower()),
+        'months': sorted(_out(months), key=lambda m: m['month'])})
 
 
 @app.route('/api/reports/arts-groups')
@@ -39889,14 +40136,15 @@ def report_arts_groups():
     db = get_db()
     shows = _report_shows(db)
     names = _report_company_names(db)
+    internal_keys = _internal_company_keys(db)
     groups = {}
 
     def _g(key, raw):
         return groups.setdefault(key, {
             'key': key, 'name': names.get(key) or raw or '(No company)',
-            'is_arts_group': key in names, 'shows': 0, 'rental_shows': set(),
-            'lines': 0, 'units': 0, 'unit_days': 0, 'assets': 0.0, 'external': 0.0,
-            'piano': 0.0, 'labor': 0.0, 'last_date': None, '_types': {}})
+            'is_arts_group': key in names, 'internal': key in internal_keys, 'shows': 0, 'rental_shows': set(),
+            'lines': 0, 'units': 0, 'unit_days': 0, 'assets': 0.0, 'savings': 0.0,
+            'external': 0.0, 'piano': 0.0, 'labor': 0.0, 'last_date': None, '_types': {}})
     for s in shows.values():
         g = _g(s['company_key'], s['company'])
         g['shows'] += 1
@@ -39910,7 +40158,7 @@ def report_arts_groups():
         g['lines'] += 1
         g['units'] += qty
         g['unit_days'] += qty * _rental_days(r['rental_start'], r['rental_end'])
-        g['assets'] += float(r['locked_price'] or 0) * qty
+        g['savings' if s['internal'] else 'assets'] += float(r['locked_price'] or 0) * qty
         g['_types'][r['type_name']] = g['_types'].get(r['type_name'], 0) + 1
     for sid, (e, p) in _report_externals(db, list(shows)).items():
         g = groups[shows[sid]['company_key']]
@@ -39925,12 +40173,15 @@ def report_arts_groups():
         top = sorted(g.pop('_types').items(), key=lambda kv: (-kv[1], kv[0]))[:3]
         g['rental_shows'] = len(g['rental_shows'])
         g['top_types'] = [{'name': n, 'lines': c} for n, c in top]
-        for k in ('assets', 'external', 'piano', 'labor'):
+        for k in ('assets', 'savings', 'external', 'piano', 'labor'):
             g[k] = round(g[k], 2)
+        # Savings are never part of the total (nobody pays them).
         g['total'] = round(g['assets'] + g['external'] + g['piano'] + g['labor'], 2)
         out.append(g)
-    out.sort(key=lambda g: (g['key'] == '', -g['total'], -g['shows'], g['name'].lower()))
-    return jsonify({'groups': out, 'labor_included': _can_report_labor()})
+    out.sort(key=lambda g: (g['key'] == '', -g['total'], -g['savings'], -g['shows'],
+                            g['name'].lower()))
+    return jsonify({'groups': out, 'labor_included': _can_report_labor(),
+                    'has_internal': _has_internal(shows)})
 
 
 @app.route('/api/reports/arts-groups/detail')
@@ -39943,35 +40194,37 @@ def report_arts_group_detail():
     key = _company_key(request.args.get('group') or '')
     db = get_db()
     shows = {sid: s for sid, s in _report_shows(db).items() if s['company_key'] == key}
-    types, per_show = {}, {sid: {'lines': 0, 'assets': 0.0} for sid in shows}
+    types, per_show = {}, {sid: {'lines': 0, 'assets': 0.0, 'savings': 0.0} for sid in shows}
     for r in _report_asset_lines(db, list(shows)):
         qty = int(r['quantity'] or 1)
         amt = float(r['locked_price'] or 0) * qty
         t = types.setdefault(r['asset_type_id'], {
             'type_id': r['asset_type_id'], 'type': r['type_name'],
             'category': r['category_name'], 'lines': 0, 'shows': set(), 'units': 0,
-            'unit_days': 0, 'revenue': 0.0, 'company_rate_lines': 0})
+            'unit_days': 0, 'revenue': 0.0, 'savings': 0.0, 'company_rate_lines': 0})
         t['lines'] += 1
         t['shows'].add(r['show_id'])
         t['units'] += qty
         t['unit_days'] += qty * _rental_days(r['rental_start'], r['rental_end'])
-        t['revenue'] += amt
+        internal = shows[r['show_id']]['internal']
+        t['savings' if internal else 'revenue'] += amt
         if r['rate_company']:
             t['company_rate_lines'] += 1
         per_show[r['show_id']]['lines'] += 1
-        per_show[r['show_id']]['assets'] += amt
+        per_show[r['show_id']]['savings' if internal else 'assets'] += amt
     db.close()
     tlist = []
     for t in types.values():
         t['shows'] = len(t['shows'])
-        t['revenue'] = round(t['revenue'], 2)
+        t['revenue'], t['savings'] = round(t['revenue'], 2), round(t['savings'], 2)
         tlist.append(t)
-    tlist.sort(key=lambda t: (-t['lines'], -t['revenue'], t['type'].lower()))
+    tlist.sort(key=lambda t: (-t['lines'], -max(t['revenue'], t['savings']), t['type'].lower()))
     slist = sorted(({**s, **{k: (round(v, 2) if isinstance(v, float) else v)
                              for k, v in per_show[sid].items()}}
                     for sid, s in shows.items()),
                    key=lambda s: s['date'] or '', reverse=True)
-    return jsonify({'types': tlist, 'shows': slist})
+    return jsonify({'types': tlist, 'shows': slist, 'internal': _has_internal(shows),
+                    'has_internal': _has_internal(shows)})
 
 
 @app.route('/api/reports/asset-types')
@@ -39997,7 +40250,7 @@ def report_asset_types():
         'type_id': r['id'], 'type': r['name'], 'category': r['category_name'],
         'is_system': bool(r['is_system'] or r['is_package']),
         'units_owned': int(r['units'] or 0), 'lines': 0, 'shows': set(), 'units': 0,
-        'unit_days': 0, 'revenue': 0.0, 'last_used': None, 'companies': set()}
+        'unit_days': 0, 'revenue': 0.0, 'savings': 0.0, 'last_used': None, 'companies': set()}
         for r in db.execute("""
             SELECT at.id, at.name, at.is_system, at.is_package, ac.name AS category_name,
                    (SELECT COUNT(*) FROM asset_items ai WHERE ai.asset_type_id = at.id
@@ -40015,7 +40268,8 @@ def report_asset_types():
         t['shows'].add(r['show_id'])
         t['units'] += qty
         t['unit_days'] += qty * _rental_days(r['rental_start'], r['rental_end'])
-        t['revenue'] += float(r['locked_price'] or 0) * qty
+        t['savings' if shows[r['show_id']]['internal'] else 'revenue'] += \
+            float(r['locked_price'] or 0) * qty
         d = shows[r['show_id']]['date']
         if d and (not t['last_used'] or d > t['last_used']):
             t['last_used'] = d
@@ -40027,7 +40281,7 @@ def report_asset_types():
     for t in types.values():
         t['shows'] = len(t['shows'])
         t['companies'] = len(t['companies'])
-        t['revenue'] = round(t['revenue'], 2)
+        t['revenue'], t['savings'] = round(t['revenue'], 2), round(t['savings'], 2)
         t['utilization'] = (round(100.0 * t['unit_days'] / (t['units_owned'] * span), 1)
                             if span and t['units_owned'] else None)
         out.append(t)
@@ -40036,7 +40290,9 @@ def report_asset_types():
                     'totals': {'items': len(out), 'lines': sum(t['lines'] for t in out),
                                'units': sum(t['units'] for t in out),
                                'unit_days': sum(t['unit_days'] for t in out),
-                               'revenue': round(sum(t['revenue'] for t in out), 2)}})
+                               'revenue': round(sum(t['revenue'] for t in out), 2),
+                               'savings': round(sum(t['savings'] for t in out), 2)},
+                    'has_internal': _has_internal(shows)})
 
 
 @app.route('/api/reports/asset-units')
@@ -40055,7 +40311,7 @@ def report_asset_units():
     db = get_db()
     shows = _report_shows(db)
     items = {r['id']: {**dict(r), 'bookings': 0, 'unit_days': 0, 'last_show': None,
-                       'last_date': None, 'tunings': 0, 'last_tuned': None}
+                       'last_date': None, 'last_internal': False, 'tunings': 0, 'last_tuned': None}
              for r in db.execute("""
                  SELECT ai.id, ai.barcode, ai.status, ai.condition, ai.year_purchased,
                         (SELECT COUNT(*) FROM asset_maintenance m WHERE m.asset_item_id = ai.id) AS maintenance,
@@ -40087,6 +40343,7 @@ def report_asset_units():
             d = shows[r['show_id']]['date']
             if d and (not it['last_date'] or d > it['last_date']):
                 it['last_date'], it['last_show'] = d, shows[r['show_id']]['name']
+                it['last_internal'] = shows[r['show_id']]['internal']
         else:
             qty = int(r['quantity'] or 1)
             pooled['lines'] += 1
@@ -40185,16 +40442,17 @@ def report_item_shows():
 
     def _bucket(**kw):
         return dict(kw, lines=0, shows=set(), units=0, unit_days=0, revenue=0.0,
-                    last_date=None, last_show='')
+                    savings=0.0, last_date=None, last_show='', last_internal=False)
 
     def _add(bk, x):
         bk['lines'] += 1
         bk['shows'].add(x['show_id'])
         bk['units'] += x['quantity']
         bk['unit_days'] += x['quantity'] * x['days']
-        bk['revenue'] += x['total'] or 0
+        bk['savings' if x['internal'] else 'revenue'] += x['total'] or 0
         if x['date'] and (not bk['last_date'] or x['date'] > bk['last_date']):
             bk['last_date'], bk['last_show'] = x['date'], x['show']
+            bk['last_internal'] = x['internal']
 
     # Per-unit rows exist up front so a unit that never went out still lists
     # (idle gear is half the point); a retired unit only when it was used.
@@ -40212,7 +40470,8 @@ def report_item_shows():
         price = float(r['locked_price']) if r['locked_price'] is not None else None
         x = {
             'show_id': sh['id'], 'show': sh['name'], 'date': sh['date'], 'venue': sh['venue'],
-            'company': sh['company'], 'status': sh['status'] or 'active',
+            'company': sh['company'], 'internal': sh['internal'],
+            'status': sh['status'] or 'active',
             'item': r['type_name'],
             'unit': ((r['unit_barcode'] or '').strip() or f"#{r['asset_item_id']}")
                     if r['asset_item_id'] else '',
@@ -40236,7 +40495,7 @@ def report_item_shows():
 
     def _done(bk, per_units=1):
         bk['shows'] = len(bk['shows'])
-        bk['revenue'] = round(bk['revenue'], 2)
+        bk['revenue'], bk['savings'] = round(bk['revenue'], 2), round(bk['savings'], 2)
         # Share of the date range the unit was out (needs both dates).
         bk['utilization'] = (round(100.0 * bk['unit_days'] / (per_units * span), 1)
                              if span and per_units else None)
@@ -40259,10 +40518,13 @@ def report_item_shows():
     companies = {}
     for x in out:
         k = x['company'] or '(No company)'
-        c = companies.setdefault(k, {'company': k, 'shows': set(), 'lines': 0, 'units': 0, 'revenue': 0.0})
+        c = companies.setdefault(k, {
+            'company': k, 'internal': x['internal'], 'shows': set(), 'lines': 0, 'units': 0,
+            'revenue': 0.0, 'savings': 0.0})
         c['shows'].add(x['show_id']); c['lines'] += 1; c['units'] += x['quantity']
-        c['revenue'] += x['total'] or 0
-    by_company = sorted(({**c, 'shows': len(c['shows']), 'revenue': round(c['revenue'], 2)}
+        c['savings' if x['internal'] else 'revenue'] += x['total'] or 0
+    by_company = sorted(({**c, 'shows': len(c['shows']), 'revenue': round(c['revenue'], 2),
+                          'savings': round(c['savings'], 2)}
                          for c in companies.values()), key=lambda c: (-c['shows'], c['company']))
     # A picked item whose group is also picked is already in that group:
     # "Projectors", not "3 items (Projector 10K, Projector 20K Laser, Projectors)".
@@ -40282,11 +40544,14 @@ def report_item_shows():
                                       'type_id': u['asset_type_id'], 'status': u['status'] or ''}
                                      for u in units.values()],
                     'lines': out, 'by_unit': by_unit, 'by_item': by_item,
-                    'by_company': by_company,
+                    'by_company': by_company, 'has_internal': _has_internal(shows),
                     'totals': {'shows': len({x['show_id'] for x in out}), 'lines': len(out),
                                'units': sum(x['quantity'] for x in out),
                                'unit_days': sum(x['quantity'] * x['days'] for x in out),
-                               'revenue': round(sum(x['total'] or 0 for x in out), 2),
+                               'revenue': round(sum(x['total'] or 0 for x in out
+                                                    if not x['internal']), 2),
+                               'savings': round(sum(x['total'] or 0 for x in out
+                                                    if x['internal']), 2),
                                'last': out[0]['date'] if out else None}})
 
 
@@ -40475,7 +40740,8 @@ def report_piano():
         else:
             gk = sh.get('company_key') or ''
             glabel = names.get(gk) or sh.get('company') or '(No company)'
-        _bump(groups, gk, 'group', glabel, live, cost, r['cost'] is not None, st)
+        _bump(groups, gk, 'group', glabel, live, cost, r['cost'] is not None, st)[
+            'internal'] = bool(sh.get('internal'))
         _bump(people, r['requester'] or '(unknown)', 'requester', r['requester'] or '(unknown)',
               live, cost, r['cost'] is not None, st)
         d = _as_date(r['tuning_date']) or _as_date(r['requested_date'])
@@ -40604,7 +40870,8 @@ def report_advance_field():
         if q and not any(q in v.lower() for v in vals):
             continue
         rows.append({'id': sid, 'name': s['name'], 'date': s['date'], 'venue': s['venue'],
-                     'company': s['company'], 'status': s['status'] or 'active',
+                     'company': s['company'], 'internal': s['internal'],
+                     'status': s['status'] or 'active',
                      'value': ', '.join(vals),
                      'updated': _ts_out(r['updated_at']) if r and vals else None})
     rows.sort(key=lambda x: (x['date'] or '', x['name'] or ''))
@@ -40767,7 +41034,8 @@ def report_missing_info():
         if want in _MISSING_KEYS and want not in i['missing']:
             continue
         rows.append({'id': sid, 'name': s['name'], 'date': s['date'], 'venue': s['venue'],
-                     'company': s['company'], 'status': s['status'] or 'active',
+                     'company': s['company'], 'internal': s['internal'],
+                     'status': s['status'] or 'active',
                      'kind': i['kind'], 'times': i['times'], 'performances': i['performances'],
                      'schedule_rows': i['schedule_rows'], 'pm': i['pm'],
                      'missing': ', '.join(_MISSING_LABELS[k] for k in i['missing']),
@@ -40832,6 +41100,7 @@ def report_sound():
     try:
         shows = _report_shows(db)
         caps = spot_module.captures_for_report(db, list(shows))
+        internal_keys = _internal_company_keys(db)
         field = None
         answers = {}
         if group.startswith('field:'):
@@ -40893,7 +41162,8 @@ def report_sound():
                 d = None
             rows.append({
                 'show_id': sh['id'], 'show': sh['name'], 'date': c['date'], 'time': c['time'],
-                'venue': sh['venue'], 'company': sh['company'], 'perf_key': c['perf_key'],
+                'venue': sh['venue'], 'company': sh['company'], 'internal': sh['internal'],
+                'perf_key': c['perf_key'],
                 'sensor_id': mid, 'sensor': name, 'location': (m.get('location') or '').strip(),
                 'unit': unit, 'minutes': c['minutes'], 'detected': c['detected'],
                 'leq': leq, 'avg': _f(st.get('avg')), 'max': peak, 'max_at': max_at,
@@ -40915,13 +41185,20 @@ def report_sound():
                  'company': r['company'] or '(No company)', 'show': r['show'],
                  'month': r['_month'], 'weekday': r['_weekday'], 'hour': r['_hour']}[group]]
 
+    # Only a show or its arts group can be internal; a venue or month can't.
+    marks = (field['field_key'] == 'performance_company') if field else group in ('company', 'show')
+
     # Levels in different units (dBA / dBC) are never averaged together.
     groups = {}
     for r in rows:
         for k in _keys(r):
             g = groups.setdefault((k, r['unit']), {
                 'group': k, 'unit': r['unit'], 'perfs': set(), 'shows': set(), 'leqs': [],
-                'peaks': [], 'over': 0, 'peak_over': 0, 'minutes': 0, '_wd': r['_wd']})
+                'peaks': [], 'over': 0, 'peak_over': 0, 'minutes': 0, '_wd': r['_wd'],
+                'internal': False})
+            # A company answer is judged by its own name, not by its shows.
+            if marks and (_company_key(k) in internal_keys if field else r['internal']):
+                g['internal'] = True
             g['perfs'].add(r['perf_key']); g['shows'].add(r['show_id'])
             if r['leq'] is not None:
                 g['leqs'].append(r['leq'])
@@ -40939,7 +41216,8 @@ def report_sound():
             'high_leq': max(g['leqs']) if g['leqs'] else None,
             'avg_peak': round(sum(g['peaks']) / len(g['peaks']), 1) if g['peaks'] else None,
             'high_peak': max(g['peaks']) if g['peaks'] else None,
-            'over': g['over'], 'peak_over': g['peak_over'], '_wd': g['_wd']})
+            'over': g['over'], 'peak_over': g['peak_over'], '_wd': g['_wd'],
+            **({'internal': g['internal']} if marks else {})})
     if group == 'weekday':
         by_group.sort(key=lambda g: (g['_wd'], g['unit']))
     elif group in ('month', 'hour'):
@@ -40967,6 +41245,7 @@ def report_sound():
             'high_leq': max(leqs) if leqs and len(units) == 1 else None,
             'high_peak': loudest['max'] if loudest and len(units) == 1 else None,
             'high_peak_show': loudest['show'] if loudest and len(units) == 1 else None,
+            'high_peak_internal': bool(loudest and len(units) == 1 and loudest['internal']),
             'unit': units[0] if len(units) == 1 else None,
             'over': sum(1 for r in rows if r['over']) if limit is not None else None,
             'peak_over': sum(1 for r in rows if r['peak_over']) if peak_limit is not None else None}})
@@ -41050,6 +41329,7 @@ def report_guest_comments():
         if sids:
             names = {r['id']: (r['name'] or '') for r in db.execute(
                 'SELECT id, name FROM shows WHERE id = ANY(%s)', (sids,)).fetchall()}
+        internal = _internal_show_ids(db, sids)
     finally:
         db.close()
 
@@ -41080,7 +41360,7 @@ def report_guest_comments():
         if c['show_id']:
             sh = by_show.setdefault(c['show_id'], {
                 'show_id': c['show_id'], 'show': names.get(c['show_id']) or c['show'],
-                'date': c['date'], 'venue': c['venue'], 'total': 0,
+                'internal': c['show_id'] in internal, 'date': c['date'], 'venue': c['venue'], 'total': 0,
                 'positive': 0, 'negative': 0, 'other': 0})
             sh[bucket] += 1
             sh['total'] += 1
@@ -41100,13 +41380,16 @@ def report_guest_comments():
         'by_show': sorted(by_show.values(), key=lambda s: (s['date'] or '', s['show'])),
         'rows': [{'date': c['date'], 'venue': c['venue'],
                   'show': names.get(c['show_id']) or c['show'],
-                  'show_id': c['show_id'] or 0, 'question': c['field_label'],
+                  'show_id': c['show_id'] or 0, 'internal': c['show_id'] in internal,
+                  'question': c['field_label'],
                   'sentiment': c['sentiment'],
                   'areas': ', '.join(c['areas']), 'keywords': ', '.join(c['keywords']),
                   'matched': 'Yes' if c['show_id'] else 'No', 'text': c['text']}
                  for c in rows],
         'subject': guest_survey.subject_line(span_from, span_to, title),
-        'email_text': guest_survey.report_text(rows, span_from, span_to, title),
+        'email_text': guest_survey.report_text(
+            [dict(c, show=(names.get(c['show_id']) or c['show'] or '') + _RPT_INTERNAL_MARK)
+             if c['show_id'] in internal else c for c in rows], span_from, span_to, title),
     })
 
 
@@ -41155,6 +41438,7 @@ def report_labor_lines():
                 continue
             sh = shows[r['show_id']]
             row = {'show_id': r['show_id'], 'show': sh['name'], 'company': sh['company'],
+                   'internal': sh['internal'],
                    'venue': sh['venue'], 'date': _as_date(r['work_date']).isoformat()
                    if r['work_date'] else sh['date'],
                    'position': r['position'] or '(No position)',
@@ -41185,6 +41469,7 @@ def report_labor_lines():
             sh = shows[r['show_id']]
             hrs = _settle_line_hours(r)
             rows.append({'show_id': r['show_id'], 'show': sh['name'], 'company': sh['company'],
+                         'internal': sh['internal'],
                          'venue': sh['venue'], 'date': _as_date(r['work_date']).isoformat()
                          if r['work_date'] else sh['date'],
                          'position': r['position'] or '(No position)', 'tech': '',
@@ -41271,7 +41556,7 @@ def report_breaks():
                 sh = shows[r['show_id']]
                 out.append({
                     'show_id': r['show_id'], 'show': sh['name'], 'company': sh['company'],
-                    'date': _as_date(r['work_date']).isoformat() if r['work_date'] else sh['date'],
+                    'internal': sh['internal'], 'date': _as_date(r['work_date']).isoformat() if r['work_date'] else sh['date'],
                     'position': r['position'] or '(No position)',
                     'tech': r['worked_by'] or r['sched_crew_name'] or '',
                     'lunch': n, 'kind': kind,
@@ -41286,7 +41571,10 @@ def report_breaks():
         g = {}
         for x in out:
             b = g.setdefault(x[key], {key: x[key], 'exceptions': 0, 'not_taken': 0,
-                                      'shorter': 0, 'longer': 0, 'net_min': 0})
+                                      'shorter': 0, 'longer': 0, 'net_min': 0,
+                                      'internal': False})
+            if key == 'show' and x['internal']:
+                b['internal'] = True
             b['exceptions'] += 1
             b['not_taken'] += x['kind'] == 'Not taken'
             b['shorter'] += x['kind'] == 'Shorter'
@@ -41342,7 +41630,8 @@ def report_variance():
             continue
         diff = round(act - est, 2)
         out.append({'show_id': sid, 'show': sh['name'], 'date': sh['date'], 'venue': sh['venue'],
-                    'company': sh['company'], 'estimate': round(est, 2), 'settled': round(act, 2),
+                    'company': sh['company'], 'internal': sh['internal'],
+                    'estimate': round(est, 2), 'settled': round(act, 2),
                     'diff': diff, 'diff_pct': round(100.0 * diff / est, 1) if est else None,
                     'est_hours': round(est_hours.get(sid, 0.0), 2),
                     'act_hours': round(act_hours.get(sid, 0.0), 2),
@@ -41388,21 +41677,42 @@ def _rpt_fmt(v, f):
 _RPT_SHOW_COLS = [('name', 'Show', 't'), ('date', 'Date', 't'), ('venue', 'Venue', 't'),
                   ('company', 'Arts Group', 't'), ('status', 'Status', 't'),
                   ('settled', 'Labor settled', 'b')]
+# The in-range columns print only when they differ (_rpt_assemble).
+_RPT_INCOME_COLS = [('income', 'Asset income', 'm'), ('savings', 'Asset savings', 'm'),
+                    ('external', 'External cost', 'm'), ('income_in', 'Income in dates', 'm'),
+                    ('savings_in', 'Savings in dates', 'm'), ('external_in', 'External in dates', 'm')]
 _RPT_PDF = {
     'overview': ('Overview', 'report_overview', [
         ('Shows', 'totals.shows', 'i'), ('Labor settled', 'totals.settled', 'i'),
-        ('Asset rentals', 'totals.assets', 'm'), ('External costs', 'totals.external', 'm'),
+        ('Asset income', 'totals.assets', 'm'),
+        ('Asset savings (internal)', 'totals.savings', 'm'), ('External costs', 'totals.external', 'm'),
         ('Labor billed (settled)', 'totals.labor', 'm'), ('Piano tunings', 'totals.piano', 'm')], [
         ('By venue', 'by_venue', [('venue', 'Venue', 't'), ('shows', 'Shows', 'i'),
-                                  ('assets', 'Assets', 'm'), ('external', 'External', 'm'),
+                                  ('assets', 'Asset income', 'm'),
+                                  ('savings', 'Asset savings', 'm'), ('external', 'External', 'm'),
                                   ('labor', 'Labor (settled)', 'm'), ('piano', 'Piano', 'm')]),
         ('Shows by month', 'by_month', [('month', 'Month', 't'), ('shows', 'Shows', 'i')]),
         ('Matching shows', 'shows', _RPT_SHOW_COLS)]),
+    'income': ('Income & savings', 'report_income_savings', [
+        ('Shows', 'totals.shows', 'i'), ('Internal shows', 'totals.internal_shows', 'i'),
+        ('Asset income', 'totals.income', 'm'),
+        ('Asset savings (internal)', 'totals.savings', 'm'),
+        ('External rental cost', 'totals.external', 'm'),
+        ('Income in these dates', 'totals.income_in', 'm'),
+        ('Savings in these dates', 'totals.savings_in', 'm'),
+        ('External in these dates', 'totals.external_in', 'm')], [
+        ('By show', 'shows', [('name', 'Show', 't'), ('date', 'Date', 't'), ('venue', 'Venue', 't'),
+                              ('company', 'Arts Group', 't')] + _RPT_INCOME_COLS),
+        ('By month', 'months', [('month', 'Month', 't'), ('shows', 'Shows', 'i')] + _RPT_INCOME_COLS),
+        ('By Arts Group', 'groups', [('name', 'Arts Group', 't'),
+                                     ('shows', 'Shows', 'i')] + _RPT_INCOME_COLS),
+        ('By venue', 'venues', [('venue', 'Venue', 't'), ('shows', 'Shows', 'i')] + _RPT_INCOME_COLS)]),
     'groups': ('Arts Groups', 'report_arts_groups', [], [
         ('Arts Groups', 'groups', [('name', 'Arts Group', 't'), ('shows', 'Shows', 'i'),
                                    ('rental_shows', 'Shows w/ rentals', 'i'),
                                    ('lines', 'Rental lines', 'i'), ('units', 'Units', 'i'),
-                                   ('unit_days', 'Unit-days', 'i'), ('assets', 'Assets', 'm'),
+                                   ('unit_days', 'Unit-days', 'i'), ('assets', 'Asset income', 'm'),
+                                   ('savings', 'Asset savings', 'm'),
                                    ('external', 'External', 'm'), ('piano', 'Piano', 'm'),
                                    ('labor', 'Labor (settled)', 'm'), ('total', 'Total', 'm'),
                                    ('last_date', 'Last show', 't')])]),
@@ -41411,10 +41721,11 @@ _RPT_PDF = {
                                    ('lines', 'Times rented', 'i'), ('shows', 'Shows', 'i'),
                                    ('units', 'Units', 'i'), ('unit_days', 'Unit-days', 'i'),
                                    ('company_rate_lines', 'At company rate', 'i'),
-                                   ('revenue', 'Revenue', 'm')]),
+                                   ('revenue', 'Income', 'm'), ('savings', 'Savings', 'm')]),
         ('Shows', 'shows', [('name', 'Show', 't'), ('date', 'Date', 't'), ('venue', 'Venue', 't'),
                             ('status', 'Status', 't'), ('lines', 'Rental lines', 'i'),
-                            ('assets', 'Assets', 'm')])]),
+                            ('assets', 'Asset income', 'm'),
+                            ('savings', 'Asset savings', 'm')])]),
     'assets': ('Asset usage', 'report_asset_types', [], [
         ('Asset usage by item', 'types', [('type', 'Item', 't'), ('category', 'Category', 't'),
                                           ('lines', 'Times rented', 'i'), ('shows', 'Shows', 'i'),
@@ -41422,7 +41733,8 @@ _RPT_PDF = {
                                           ('unit_days', 'Unit-days', 'i'),
                                           ('units_owned', 'Units owned', 'i'),
                                           ('utilization', 'Utilization', 'p'),
-                                          ('revenue', 'Revenue', 'm'), ('last_used', 'Last used', 't')])]),
+                                          ('revenue', 'Income', 'm'), ('savings', 'Savings', 'm'),
+                                          ('last_used', 'Last used', 't')])]),
     'asset_units': ('Asset units', 'report_asset_units', [
         ('Pool bookings', 'pooled.lines', 'i'), ('Pool unit-days', 'pooled.unit_days', 'i')], [
         ('Individual units', 'units', [('barcode', 'Unit / barcode', 't'), ('status', 'Status', 't'),
@@ -41436,7 +41748,8 @@ _RPT_PDF = {
     'items': ('Item history', 'report_item_shows', [
         ('Shows', 'totals.shows', 'i'), ('Rental lines', 'totals.lines', 'i'),
         ('Units out', 'totals.units', 'i'), ('Unit-days', 'totals.unit_days', 'i'),
-        ('Revenue', 'totals.revenue', 'm'), ('Last show', 'totals.last', 't')], [
+        ('Income', 'totals.revenue', 'm'), ('Savings (internal)', 'totals.savings', 'm'),
+        ('Last show', 'totals.last', 't')], [
         ('Every show that rented it', 'lines', [('date', 'Show date', 't'), ('show', 'Show', 't'),
                                                 ('company', 'Arts Group', 't'), ('venue', 'Venue', 't'),
                                                 ('item', 'Item', 't'), ('unit', 'Unit', 't'),
@@ -41447,16 +41760,17 @@ _RPT_PDF = {
                                       ('status', 'Status', 't'), ('lines', 'Times rented', 'i'),
                                       ('shows', 'Shows', 'i'), ('unit_days', 'Days rented', 'i'),
                                       ('utilization', 'Utilization', 'p'),
-                                      ('revenue', 'Income', 'm'),
+                                      ('revenue', 'Income', 'm'), ('savings', 'Savings', 'm'),
                                       ('last_date', 'Last out', 't'), ('last_show', 'Last show', 't')]),
         ('Usage by item', 'by_item', [('item', 'Item', 't'), ('units_owned', 'Units owned', 'i'),
                                       ('lines', 'Times rented', 'i'), ('shows', 'Shows', 'i'),
                                       ('units', 'Units out', 'i'), ('unit_days', 'Unit-days', 'i'),
                                       ('utilization', 'Utilization', 'p'),
-                                      ('revenue', 'Income', 'm'), ('last_date', 'Last out', 't')]),
+                                      ('revenue', 'Income', 'm'), ('savings', 'Savings', 'm'),
+                                      ('last_date', 'Last out', 't')]),
         ('By Arts Group', 'by_company', [('company', 'Arts Group', 't'), ('shows', 'Shows', 'i'),
                                          ('lines', 'Lines', 'i'), ('units', 'Units', 'i'),
-                                         ('revenue', 'Revenue', 'm')])]),
+                                         ('revenue', 'Income', 'm'), ('savings', 'Savings', 'm')])]),
     'sound': ('Sound levels', 'report_sound', [
         ('Performances', 'totals.performances', 'i'), ('Shows', 'totals.shows', 'i'),
         ('Average Leq', 'totals.avg_leq', 'h'), ('Loudest Leq', 'totals.high_leq', 'h'),
@@ -41496,7 +41810,8 @@ _RPT_PDF = {
                                    ('sentiment', 'Sentiment', 't'), ('areas', 'Area', 't'),
                                    ('keywords', 'Keywords', 't'), ('text', 'Comment', 't')])]),
     'rentals': ('Rental lines', 'asset_reports_data', [
-        ('Revenue', 'total_revenue', 'm'), ('Line items', 'count', 'i')], [
+        ('Income', 'total_revenue', 'm'), ('Savings (internal)', 'total_savings', 'm'),
+        ('Line items', 'count', 'i')], [
         ('Rental lines', 'rows', [('show_name', 'Show', 't'), ('show_date', 'Date', 't'),
                                   ('venue', 'Venue', 't'), ('performance_company', 'Arts Group', 't'),
                                   ('category_name', 'Category', 't'), ('type_name', 'Item', 't'),
@@ -41590,6 +41905,23 @@ _RPT_PDF = {
 _RPT_PDF_ROW_CAP = 3000
 
 
+# The column that carries a row's Internal mark (3.99.0): the show, else the
+# arts group. `last_internal` marks the "Last show" column of a usage table.
+_RPT_INTERNAL_COLS = ('show', 'show_name', 'name', 'group', 'company', 'performance_company')
+_RPT_INTERNAL_MARK = ' [Internal]'
+
+
+def _rpt_shown(data, key, col):
+    """False for a column / card that says nothing in this result (3.99.0):
+    savings where no show is internal, in-range figures equal to the whole."""
+    k = col.rsplit('.', 1)[-1]
+    if k.endswith('_in') and key == 'income':
+        return bool(data.get('in_differs'))
+    if k in ('savings', 'total_savings') and key != 'income':
+        return bool(data.get('has_internal'))
+    return True
+
+
 def _rpt_path(d, path):
     for k in path.split('.'):
         if not isinstance(d, dict):
@@ -41606,7 +41938,9 @@ def _rpt_filter_summary(db):
         out.append(f"Dates: {a.get('from') or 'any'} – {a.get('to') or 'any'}")
     for k, label in (('venue', 'Venue'), ('company', 'Arts Group')):
         if a.get(k):
-            out.append(f'{label}: {a.get(k)[:120]}')
+            mark = (_RPT_INTERNAL_MARK if k == 'company'
+                    and _company_key(a.get(k)) in _internal_company_keys(db) else '')
+            out.append(f'{label}: {a.get(k)[:120]}{mark}')
     f = _report_drill()
     lookups = (('show', 'Show', 'shows'), ('has_type', 'Has item', 'asset_types'),
                ('type_id', 'Item', 'asset_types'),
@@ -41668,7 +42002,8 @@ def _rpt_assemble(key, row_cap):
         return resp, None      # the view's own 403 / 400
     data = resp.get_json() or {}
     if key == 'group_detail':
-        title = f"Arts Group — {(request.args.get('group_name') or request.args.get('group') or '(No company)')[:120]}"
+        title = f"Arts Group — {(request.args.get('group_name') or request.args.get('group') or '(No company)')[:120]}" \
+                + (_RPT_INTERNAL_MARK if data.get('internal') else '')
     elif key == 'items' and data.get('item'):
         title = f"Item history — {data['item']}" + (f" · Unit {data['unit']}" if data.get('unit') else '')
     elif key == 'advance' and data.get('field'):
@@ -41676,15 +42011,22 @@ def _rpt_assemble(key, row_cap):
     elif key == 'asset_units' and request.args.get('type_name'):
         title = f"Asset units — {request.args.get('type_name')[:120]}"
     cards = [(label, _rpt_fmt(_rpt_path(data, path), f)) for label, path, f in card_spec
-             if _rpt_path(data, path) is not None]
+             if _rpt_path(data, path) is not None and _rpt_shown(data, key, path)]
     tables = []
     for t_title, rows_key, cols in table_spec:
         rows = data.get(rows_key) or []
+        cols = [c for c in cols if _rpt_shown(data, key, c[0])]
+        mark_col = next((k for k in _RPT_INTERNAL_COLS if any(k == c[0] for c in cols)), None)
+
+        def _cell(r, k, f):
+            marked = r.get('internal') if k == mark_col else (
+                r.get('last_internal') if k == 'last_show' else False)
+            return _rpt_fmt(r.get(k), f) + (_RPT_INTERNAL_MARK if marked else '')
         tables.append({'title': t_title, 'total': len(rows),
                        'cols': [((data.get('group_label') or label)
                                  if (key == 'sound' and _k == 'group') else label, f in 'imhp')
                                 for _k, label, f in cols],
-                       'rows': [[_rpt_fmt(r.get(k), f) for k, _l, f in cols]
+                       'rows': [[_cell(r, k, f) for k, _l, f in cols]
                                 for r in rows[:row_cap]]})
     db = get_db()
     try:
@@ -41692,7 +42034,7 @@ def _rpt_assemble(key, row_cap):
         extends = [] if key in _RPT_NO_RANGE_NOTE else _report_range_extends(db)
     finally:
         db.close()
-    range_note = [f"{x['name']} ({_rpt_span_text(x['start'], x['end'])})" for x in extends]
+    range_note = [f"{x['name']}{_RPT_INTERNAL_MARK if x['internal'] else ''} ({_rpt_span_text(x['start'], x['end'])})" for x in extends]
     return None, {'title': title, 'cards': cards, 'tables': tables, 'filters': filters,
                   'range_note': range_note}
 
@@ -41777,7 +42119,7 @@ def report_render():
 # send a copy to other users and pin it to one of their own dashboards.
 # A view is DATA about which filters to apply — opening it runs the normal
 # report endpoints under the OPENER's own permissions, never the saver's.
-_SAVED_RPT_TABS = ('overview', 'advance', 'missing', 'groups', 'assets', 'items', 'rentals', 'labor',
+_SAVED_RPT_TABS = ('overview', 'income', 'advance', 'missing', 'groups', 'assets', 'items', 'rentals', 'labor',
                    'lines', 'breaks', 'variance', 'piano', 'sound',
                    'guest')                                            # each is an _RPT_PDF key
 _SAVED_RPT_PRESETS = ('month', 'year', '12m', 'next12', 'all')
@@ -41939,7 +42281,7 @@ def _saved_report_recipient_sql():
 
 
 # The report area a saved-report tab needs (missing = any Reports user).
-_SAVED_RPT_TAB_AREA = {'groups': 'assets', 'assets': 'assets', 'items': 'assets', 'rentals': 'assets',
+_SAVED_RPT_TAB_AREA = {'income': 'assets', 'groups': 'assets', 'assets': 'assets', 'items': 'assets', 'rentals': 'assets',
                        'labor': 'labor', 'lines': 'labor', 'breaks': 'labor', 'variance': 'labor',
                        'piano': 'piano'}
 _SAVED_RPT_AREA_LABEL = (('assets', 'Assets'), ('labor', 'Labor'), ('piano', 'Piano'))
@@ -42337,9 +42679,7 @@ def _asset_reports_rows(db, asset_type_id, asset_category_id):
                at.id as asset_type_id, at.name as type_name, at.manufacturer, at.model,
                ac.id as category_id, ac.name as category_name,
                s.id as show_id, s.name as show_name, s.show_date, s.venue,
-               (sa.quantity * sa.locked_price) as line_total,
-               (SELECT field_value FROM advance_data
-                WHERE show_id=s.id AND field_key='performance_company') as performance_company
+               (sa.quantity * sa.locked_price) as line_total
         FROM show_assets sa
         JOIN asset_types at ON at.id = sa.asset_type_id
         JOIN asset_categories ac ON ac.id = at.category_id
@@ -42349,7 +42689,10 @@ def _asset_reports_rows(db, asset_type_id, asset_category_id):
         ORDER BY s.show_date DESC NULLS LAST, ac.name, at.name
     """, params).fetchall()
 
-    total_revenue = sum(r['line_total'] or 0 for r in rows)
+    # Income and savings (gear on internal shows) are separate totals (3.99.0).
+    def _total(internal):
+        return round(sum(r['line_total'] or 0 for r in rows
+                         if shows[r['show_id']]['internal'] == internal), 2)
     return jsonify({
         # ISO dates for the table and the CSV export (was HTTP-date text).
         # show_start / show_end / extends (3.90.0): the show's whole run, and
@@ -42357,11 +42700,16 @@ def _asset_reports_rows(db, asset_type_id, asset_category_id):
         # whole show's, not only the days inside it).
         'rows': [_normalize_row_dates({**dict(r), 'unit': (r['unit_barcode'] or f"#{r['asset_item_id']}")
                                        if r['asset_item_id'] else '',
+                                       # The show set's arts group, so the name
+                                       # and the Internal mark always agree.
+                                       'performance_company': shows[r['show_id']]['company'],
+                                       'internal': shows[r['show_id']]['internal'],
                                        'show_start': shows.get(r['show_id'], {}).get('start'),
                                        'show_end': shows.get(r['show_id'], {}).get('end'),
                                        'extends': shows.get(r['show_id'], {}).get('extends', False)})
                  for r in rows],
-        'total_revenue': total_revenue,
+        'total_revenue': _total(False), 'total_savings': _total(True),
+        'has_internal': _has_internal(shows),
         'count': len(rows),
     })
 
@@ -42566,6 +42914,7 @@ ai_module.register(
     can_report_assets=_can_report_assets,
     asset_totals=_report_rental_totals,
     asset_totals_period=_report_rental_totals_period,
+    internal_show_ids=_internal_show_ids,
     labor_cost_period=_report_labor_cost_period,
     get_accessible_shows=get_accessible_shows,
     calc_post_show_labor_cost=_calc_post_show_labor_cost,
@@ -42814,8 +43163,10 @@ def _pm_show_figures(db, show_ids):
     ids = [r['id'] for r in rows]
     shows = {r['id']: {'show_id': r['id'], 'name': r['name'],
                        **{k: (0.0 if can[gate[k]] else None) for k in keys},
-                       'settled': False} for r in rows}
+                       'internal': False, 'settled': False} for r in rows}
     if ids:
+        for sid in _internal_show_ids(db, ids):
+            shows[sid]['internal'] = True
         for sid in set(ids) - set(_unsettled_show_ids(db, ids)):
             shows[sid]['settled'] = True
     if ids and can['assets']:
@@ -42866,6 +43217,14 @@ def _pm_show_figures(db, show_ids):
         for s in shows.values():
             if s[k] is not None:
                 s[k] = round(s[k], 2)
+    # Display split of `assets` (3.99.0): income, or savings on an internal
+    # show. `assets` stays the whole gear value (the project invoice bills it).
+    for s in shows.values():
+        s['assets_income'] = None if s['internal'] else s['assets']
+        s['assets_savings'] = s['assets'] if s['internal'] else None
+    for k in ('assets_income', 'assets_savings'):
+        totals[k] = (round(float(sum(s[k] or 0 for s in shows.values())), 2)
+                     if can['assets'] else None)
     return {'can': can, 'shows': [shows[i] for i in ids], 'totals': totals}
 
 

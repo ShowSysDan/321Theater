@@ -1452,6 +1452,9 @@ function bindAdvanceForm() {
       }
       hidden.value = v;
       showSelect(v);
+      // No change event comes from here: conditions + schedule mirrors by hand.
+      evaluateAllConditionals();
+      _syncScheduleMirrors();
       scheduleSave();
     };
 
@@ -3416,6 +3419,42 @@ function _normalizeCondPunct(s) {
     .replace(/[‘’ʼ]/g, "'")
     .replace(/[“”]/g, '"');
 }
+/* THE parser of a show-when condition (3.99.0): the evaluator below, the
+   checker / builder in Settings (form_conditions.js) and the form preview all
+   read it, so what they say is what the form does.
+   → [{raw, key, op: 'is' | 'not' | null, values: []}]; clauses are joined by
+   '&&' and ALL must be true. '=' = the value is one of the list, '!=' = it is
+   none of them; a comma always splits. op null = no '=' in it: skipped. */
+function parseShowWhen(cond) {
+  return _normalizeCondPunct(cond).split('&&').map(c => c.trim()).filter(Boolean).map(raw => {
+    const neq = raw.indexOf('!='), eq = raw.indexOf('=');
+    if (eq === -1) return {raw, key: '', op: null, values: []};
+    const at = neq !== -1 ? neq : eq;
+    return {raw, key: raw.slice(0, at).trim(), op: neq !== -1 ? 'not' : 'is',
+            values: raw.slice(at + (neq !== -1 ? 2 : 1)).split(',').map(v => v.trim()).filter(Boolean)};
+  });
+}
+/* The control that holds a trigger's value. Never a bare [data-key] lookup:
+   a form section, a multi-select list and the arts-group picker carry
+   data-key on a <div> too, which has no value — conditions on those fields
+   could never be true until 3.99.0. */
+function _condTrigger(key) {
+  const k = CSS.escape(key);
+  return document.querySelector(`#advance-form .adv-field[data-key="${k}"]`)
+      || document.querySelector(`input[data-key="${k}"], select[data-key="${k}"], textarea[data-key="${k}"]`);
+}
+/* The answers a trigger holds now: one value, or each pick of a multi-select
+   (stored as a JSON list). '=' is true when ANY pick is in the list. */
+function _condValues(trigger) {
+  const v = _advFieldValue(trigger);
+  if (trigger.closest('.multi-check-list')) {
+    let a;
+    try { a = JSON.parse(v || '[]'); } catch (_) { a = v ? [v] : []; }
+    if (!Array.isArray(a)) a = a == null || a === '' ? [] : [a];
+    return a.length ? a.map(_normalizeCondPunct) : [''];
+  }
+  return [_normalizeCondPunct(v)];
+}
 /* True when the trigger field now differs from what the server holds
    (`_advBaseline`), i.e. someone changed it on this page. Before the
    baseline exists (page load) nothing counts as changed. */
@@ -3429,35 +3468,17 @@ function _evaluateAllConditionalsImpl() {
   // reset them in a second pass.
   const _affectedSelects = new Set();
   document.querySelectorAll('[data-show-when]').forEach(el => {
-    const cond = _normalizeCondPunct(el.dataset.showWhen);
-    // One or more clauses joined by '&&' — ALL must match (AND). Each
-    // clause: '!=' negates ('show unless trigger equals any of these');
-    // '=' is the default (show when trigger equals one of these).
-    const clauses = cond.split('&&').map(c => c.trim()).filter(Boolean);
     let matches = true;
     let evaluated = false;
     let edited = false;   // a trigger was changed on THIS page (3.87.1)
-    for (const clause of clauses) {
-      let key, rhs, invert;
-      const neq = clause.indexOf('!=');
-      if (neq !== -1) {
-        key = clause.slice(0, neq).trim();
-        rhs = clause.slice(neq + 2);
-        invert = true;
-      } else {
-        const eq = clause.indexOf('=');
-        if (eq === -1) continue;
-        key = clause.slice(0, eq).trim();
-        rhs = clause.slice(eq + 1);
-        invert = false;
-      }
-      const allowed = rhs.split(',').map(v => v.trim()).filter(Boolean);
-      const trigger = document.querySelector(`[data-key="${CSS.escape(key)}"]`);
+    for (const {key, op, values} of parseShowWhen(el.dataset.showWhen)) {
+      if (!op) continue;
+      const trigger = _condTrigger(key);
       if (!trigger) continue;
       evaluated = true;
       if (_condTriggerEdited(trigger, key)) edited = true;
-      const currentVal = _normalizeCondPunct(_advFieldValue(trigger));
-      const ok = invert ? !allowed.includes(currentVal) : allowed.includes(currentVal);
+      const hit = _condValues(trigger).some(v => values.includes(v));
+      const ok = op === 'not' ? !hit : hit;
       if (!ok) { matches = false; break; }
     }
     // No parseable clause with a live trigger → leave the element alone
@@ -3546,7 +3567,7 @@ function toggleSection(header) {
   const section = header.closest('.form-section');
   section.classList.toggle('collapsed');
   const key = section.dataset.key;
-  if (key) {
+  if (key && SHOW_ID != null) {   // the form preview must not change the user's shows
     localStorage.setItem('adv_sec_' + key,
       section.classList.contains('collapsed') ? 'closed' : 'open');
   }
@@ -3865,6 +3886,8 @@ function openFieldModal(fid, sectionId) {
   if (keyEl) { keyEl.readOnly = !!fid; keyEl.style.opacity = fid ? '0.5' : ''; }
   modal.style.display = '';
   _toggleFieldTypeOptions(modal.querySelector('[name="field_type"]')?.value);
+  // What the conditions do + the condition builder (form_conditions.js).
+  if (window.FormCond) window.FormCond.openInModal(modal);
 }
 
 function _populateFieldModal(field) {
@@ -3912,6 +3935,7 @@ function _populateFieldModal(field) {
   const notesEl = modal.querySelector('[name="notes_content"]');
   if (notesEl) notesEl.value = field.notes_content || '';
   _toggleFieldTypeOptions(field.field_type);
+  if (window.FormCond) window.FormCond.refreshModal();
 }
 
 function _toggleFieldTypeOptions(type) {

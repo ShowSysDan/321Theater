@@ -1,0 +1,241 @@
+{#
+  3·2·1→Theater
+  © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
+  MIT Licensed — see LICENSE for details.
+#}
+{% extends "base.html" %}
+{% block title %}Form Preview — 3·2·1→Theater{% endblock %}
+{% block main_class %} settings-shell{% endblock %}
+
+{% block content %}
+{# Settings → Form Fields → Preview (3.99.0). The show page's own partials and
+   its own app.js bindings, with no show: SHOW_ID stays null, so saveAdvance()
+   does nothing and no poll runs. Controls that open a request / file / PDF
+   for a show are stopped in the script below. #}
+{% from "_settings_nav.html" import settings_nav_open, settings_nav_close with context %}
+{% from "_adv_form.html" import adv_form_sections with context %}
+{% from "_sched_fields.html" import sched_meta_field %}
+{% if not embed %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Form Preview</h1>
+    <p class="page-sub">The forms as a new, empty show gets them.</p>
+  </div>
+  <div class="ml-auto">
+    <a class="btn btn-ghost btn-sm" href="{{ url_for('settings') }}#fields">← Form Fields</a>
+  </div>
+</div>
+{{ settings_nav_open('fields') }}
+{% endif %}
+
+<div class="fp-bar">
+  {% if not embed %}
+  <div class="tab-nav" style="margin:0">
+    <button type="button" class="tab-btn active" data-fp-tab="advance">Advance Sheet</button>
+    <button type="button" class="tab-btn" data-fp-tab="schedule">Production Schedule</button>
+  </div>
+  {% endif %}
+  <div class="fp-tools">
+    <span class="fp-note"><strong>Preview.</strong> The app does not save what you enter here.</span>
+    <label class="checkbox-label" id="fp-reveal-l"><input type="checkbox" id="fp-reveal"> Show hidden fields</label>
+    <span id="fp-count" class="text-dim" aria-live="polite"></span>
+    <button type="button" class="btn btn-ghost btn-xs" id="fp-reset">Clear answers</button>
+    {% if not embed %}<button type="button" class="btn btn-ghost btn-xs" id="fp-phone">Phone view</button>{% endif %}
+  </div>
+</div>
+
+<div id="fp-advance">
+<form id="advance-form" autocomplete="off" onsubmit="return false">
+  <div class="form-section">
+    <div class="form-section-header"><span class="section-icon">◈</span> ENGAGEMENT</div>
+    <div class="form-section-body">
+      <div class="form-row cols-2">
+        <div class="field-group"><label class="field-label">FIRST CALL</label>
+          <input type="date" class="field-input adv-field" data-key="load_in_date"></div>
+        <div class="field-group"><label class="field-label">FINAL OUT</label>
+          <input type="date" class="field-input adv-field" data-key="load_out_date"></div>
+      </div>
+      <p class="fp-fixed">All shows have this section and the show dates &amp; times. You cannot change them in Form Fields.</p>
+    </div>
+  </div>
+  {{ adv_form_sections(form_sections) }}
+</form>
+{% if not form_sections %}<p class="text-dim">The form has no sections. Add them in Settings → Form Fields.</p>{% endif %}
+</div>
+
+<div id="fp-schedule" hidden>
+<form id="schedule-form" autocomplete="off" onsubmit="return false">
+  {% set _tech = sched_meta_fields | rejectattr('show_in_contacts') | list %}
+  {% set _contacts = sched_meta_fields | selectattr('show_in_contacts') | list %}
+  <div class="form-section">
+    <div class="form-section-header"><span class="section-icon">◈</span> VENUE &amp; TECH INFO</div>
+    <div class="form-section-body">
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px">
+        {% for f in _tech %}{{ sched_meta_field(f, schedule_meta, advance_data, restricted) }}{% else %}
+        <p class="text-dim" style="font-size:12px;grid-column:1/-1">There are no fields. Add fields in Settings → Form Fields → Schedule Fields.</p>
+        {% endfor %}
+        {% for label, m in [('FIRST CALL', 'load_in'), ('FINAL OUT', 'load_out')] %}
+        <div class="field-group"><label class="field-label">{{ label }}</label>
+          <div class="field-input sched-adv-mirror" data-mirror-type="{{ m }}" style="background:var(--bg-hover);color:var(--text-muted);cursor:default">—</div>
+          <p class="field-hint" style="font-size:10px;color:var(--text-muted);margin-top:3px">From Advance Sheet</p></div>
+        {% endfor %}
+      </div>
+      <p class="fp-fixed">A “From Advance Sheet” field shows the answer that you enter on the Advance Sheet tab of this preview.</p>
+    </div>
+  </div>
+  <div class="form-section">
+    <div class="form-section-header"><span class="section-icon">◈</span> TIMELINE — SAMPLE DAY
+      <div class="action-btns ml-auto">
+        <select id="fp-tpl" class="field-input field-input-sm" aria-label="Day template">
+          <option value="">Empty day</option>
+          {% for t in sched_templates %}<option value="{{ t.id }}">{{ t.name }}</option>{% endfor %}
+        </select>
+      </div>
+    </div>
+    <div class="form-section-body no-pad" style="overflow-x:auto">
+      <table class="schedule-table">
+        <thead><tr><th style="width:100px">START</th><th style="width:100px">END</th><th>DESCRIPTION</th><th style="width:160px">NOTES</th></tr></thead>
+        <tbody id="fp-rows"></tbody>
+      </table>
+    </div>
+  </div>
+  <div class="form-section">
+    <div class="form-section-header"><span class="section-icon">◈</span> SHOW CONTACTS</div>
+    <div class="form-section-body">
+      <h3 class="sub-section-label">ARTIST / TOUR CONTACTS</h3>
+      <div class="form-row cols-2">
+        {% for f in _contacts %}{{ sched_meta_field(f, schedule_meta, advance_data, restricted) }}{% else %}
+        <p class="text-dim" style="font-size:12px;grid-column:1/-1">There are no artist / tour contact fields.</p>
+        {% endfor %}
+      </div>
+      <p class="fp-fixed">The show page also has the contacts of the venue here. They come from the Advance Sheet.</p>
+    </div>
+  </div>
+</form>
+</div>
+{% if not embed %}{{ settings_nav_close() }}
+
+<div id="fp-phone-modal" class="modal-overlay" style="display:none" role="dialog" aria-modal="true" aria-label="Phone view">
+  <div class="fp-phone">
+    <div class="fp-phone-h"><strong>Phone view</strong><button type="button" class="modal-close" id="fp-phone-x" aria-label="Close">×</button></div>
+    <iframe id="fp-frame" title="The form on a phone"></iframe>
+  </div>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/form_conditions.js') }}"></script>
+<script>
+(function () {
+  const $ = id => document.getElementById(id);
+  const form = $('advance-form');
+  FormCond.setCatalog({{ condition_catalog | tojson }});
+
+  // Buttons that need a real show (requests, files, PDFs, a new arts group).
+  // Capture phase: stopped before their own handlers.
+  const STOP = '.adv-piano-block, .adv-pdf-form-block, .adv-file-upload';
+  form.addEventListener('click', e => {
+    const b = e.target.closest('button, a, label.adv-file-pick');
+    if (!b || !b.closest(STOP)) return;
+    e.preventDefault(); e.stopPropagation();
+    showSaveToast('This button operates only on a show.');
+  }, true);
+  const pl = $('piano-tuning-list');
+  if (pl) pl.textContent = 'The tuning requests of the show are here.';
+
+  bindAdvanceForm();
+
+  // ── Hidden fields: how many, and why ──
+  const items = Array.from(form.querySelectorAll('[data-show-when]')).filter(el => el.tagName !== 'OPTION');
+  const wraps = items.filter(el => !el.classList.contains('multi-check-item'));
+  const labelOf = el => { const f = el.querySelector('.adv-field[data-key]'); return f ? f.dataset.key : ''; };
+  wraps.forEach(el => {
+    const why = document.createElement('div');
+    why.className = 'fp-why';
+    why.textContent = FormCond.oneLine(FormCond.analyze(el.dataset.showWhen, {kind: 'field', key: labelOf(el)}));
+    el.appendChild(why);
+  });
+  function refresh() {
+    evaluateAllConditionals();
+    _syncScheduleMirrors();
+    const n = wraps.filter(el => el.style.display === 'none').length;
+    $('fp-count').textContent = wraps.length ? `${n} of ${wraps.length} conditional fields are hidden` : 'No field has a condition';
+  }
+  // After app.js's own listeners (yes/no toggles change without an event).
+  ['change', 'input', 'click'].forEach(t => form.addEventListener(t, () => setTimeout(refresh, 0)));
+  $('fp-reveal').addEventListener('change', e => form.classList.toggle('fp-reveal', e.target.checked));
+  $('fp-reset').addEventListener('click', () => location.reload());
+  refresh();
+
+  // ── Tabs (the hash, so a link and the phone frame can open either) ──
+  let tab = 'advance';
+  function show(name) {
+    tab = name === 'schedule' ? 'schedule' : 'advance';
+    $('fp-advance').hidden = tab !== 'advance';
+    $('fp-schedule').hidden = tab !== 'schedule';
+    ['fp-reveal-l', 'fp-count'].forEach(i => { $(i).style.display = tab === 'advance' ? '' : 'none'; });
+    document.querySelectorAll('[data-fp-tab]').forEach(b => {
+      b.classList.toggle('active', b.dataset.fpTab === tab);
+      b.setAttribute('aria-pressed', b.dataset.fpTab === tab ? 'true' : 'false');
+    });
+  }
+  document.querySelectorAll('[data-fp-tab]').forEach(b => b.addEventListener('click', () => {
+    history.replaceState(null, '', '#' + b.dataset.fpTab);
+    show(b.dataset.fpTab);
+  }));
+  window.addEventListener('hashchange', () => show(location.hash.slice(1)));
+  show(location.hash.slice(1));
+
+  // ── Sample day ──
+  let templates = null;
+  async function drawDay() {
+    const id = $('fp-tpl').value;
+    let rows = [{}, {}, {}];
+    if (id) {
+      try {
+        if (!templates) {
+          const r = await fetch('/api/schedule-templates', {headers: {'X-Requested-With': 'XMLHttpRequest'}});
+          if (!r.ok) throw new Error();
+          templates = await r.json();
+        }
+        rows = (templates.find(t => String(t.id) === id) || {}).rows || [];
+      } catch (_) { showSaveToast('The app could not load the day template.'); }
+      if ($('fp-tpl').value !== id) return;
+    }
+    $('fp-rows').replaceChildren(...rows.map(row => {
+      const tr = document.createElement('tr');
+      tr.className = 'schedule-row';
+      [['start_time', '15:00'], ['end_time', '16:00'], ['description', 'Description'], ['notes', 'Notes']].forEach(([k, ph]) => {
+        const td = document.createElement('td'), i = document.createElement('input');
+        i.type = 'text'; i.className = 'sched-cell'; i.placeholder = ph; i.value = row[k] || '';
+        td.appendChild(i); tr.appendChild(td);
+      });
+      return tr;
+    }));
+  }
+  $('fp-tpl').addEventListener('change', drawDay);
+  drawDay();
+
+  // ── Phone view: the same page in mobile mode (its CSS is per document) ──
+  if ($('fp-phone')) {
+    const m = $('fp-phone-modal');
+    const close = () => { m.style.display = 'none'; $('fp-frame').removeAttribute('src'); $('fp-phone').focus(); };
+    $('fp-phone').addEventListener('click', () => {
+      $('fp-frame').src = location.pathname + '?embed=1&site=mobile#' + tab;
+      m.style.display = '';
+      $('fp-phone-x').focus();
+    });
+    $('fp-phone-x').addEventListener('click', close);
+    // Keys in the frame do not reach this page (same origin, so listen there).
+    $('fp-frame').addEventListener('load', () => {
+      try {
+        $('fp-frame').contentWindow.document.addEventListener('keydown', e => { if (e.key === 'Escape') close(); });
+      } catch (_) {}
+    });
+    m.addEventListener('click', e => { if (e.target === m) close(); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && m.style.display !== 'none') close(); });
+  }
+})();
+</script>
+{% endblock %}

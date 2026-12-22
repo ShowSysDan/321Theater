@@ -2044,7 +2044,11 @@
           return;
         }
         const can = shows.can || {};
-        const cols = SHOW_COLS.filter(c => can[c[2]]);
+        // Gear on an internal arts group's show is savings, not income: its
+        // own column, never one total (3.99.0).
+        const split = (shows.shows || []).some(s => s.internal);
+        const cols = SHOW_COLS.flatMap(c => split && c[0] === 'assets'
+          ? [['assets_income', 'Asset income', 'assets'], ['assets_savings', 'Asset savings', 'assets']] : [c]).filter(c => can[c[2]]);
         const hidden = ['assets', 'labor', 'piano'].filter(k => !can[k]);
         if (!cols.length) {
           // Everything is hidden from this person: say why, show no numbers.
@@ -2056,6 +2060,7 @@
         } else {
           const cell = (s, c) => {
             const v = s[c[0]];
+            if (v == null && (c[0] === 'assets_income' || c[0] === 'assets_savings')) return h('td', {class: 'pm-b-num pm-b-na', text: '—'});
             if (v == null) {
               const why = c[0] === 'labor_actual' && !s.settled ? 'Not settled' : 'Not available';
               return h('td', {class: 'pm-b-num pm-b-na', text: why});
@@ -2065,7 +2070,7 @@
           const table = h('table', {class: 'data-table pm-b-table pm-b-shows'},
             h('thead', null, h('tr', null, h('th', {scope: 'col', text: 'Show'}), cols.map(c => h('th', {scope: 'col', class: 'pm-b-num', text: c[1]})))),
             h('tbody', null, shows.shows.map(s => h('tr', null,
-              h('th', {scope: 'row'}, h('a', {href: '/shows/' + (+s.show_id), target: '_blank', rel: 'noopener', text: s.name})),
+              h('th', {scope: 'row'}, h('a', {href: '/shows/' + (+s.show_id), target: '_blank', rel: 'noopener', text: s.name}), s.internal ? h('span', {class: 'internal-tag', text: 'Internal'}) : null),
               cols.map(c => cell(s, c))))),
             h('tfoot', null, h('tr', {class: 'pm-b-total'}, h('th', {scope: 'row', text: 'Total'}),
               cols.map(c => num(shows.totals ? shows.totals[c[0]] : null)))));
