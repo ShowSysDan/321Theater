@@ -586,6 +586,14 @@ def _get_pool(settings):
     return p if max_idle > 0 else None
 
 
+def close_idle_connections():
+    """Close this process's idle pooled connections (the Gunicorn parent does
+    this before it forks: it never runs a query again)."""
+    p = _pool
+    if p is not None and p.pid == os.getpid():
+        p.drain()
+
+
 def connect(settings=None):
     """Open a DBConnection to PostgreSQL. Raises DatabaseUnavailable when PG
     is unconfigured or unreachable — there is no fallback database.

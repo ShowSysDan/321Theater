@@ -2034,6 +2034,14 @@ CREATE TABLE IF NOT EXISTS cluster_instances (
 
 CREATE INDEX IF NOT EXISTS idx_cluster_instances_last_seen ON cluster_instances(last_seen);
 
+-- Sign-in rate limit counters (3.101.0, rate_store.py): one count for all
+-- workers and servers. Expired rows are trimmed by the hourly maintenance.
+CREATE TABLE IF NOT EXISTS rate_limits (
+    key         TEXT PRIMARY KEY,
+    hits        INTEGER NOT NULL DEFAULT 0,
+    expires_at  TIMESTAMPTZ NOT NULL
+);
+
 -- "Switch server" hand-off tokens (3.56.0). One row per click: only the
 -- SHA-256 of the 256-bit token is stored, it lives 60 s (DB clock), is
 -- redeemable once and only on the server whose CLUSTER_SELF_URL it names.

@@ -115,14 +115,7 @@
   <div class="form-section" style="margin:0">
     <div class="form-section-header"><span class="section-icon">⚙</span> ENVIRONMENT</div>
     <div class="form-section-body" style="font-size:12px">
-      {% for c in env_checks %}
-      <div style="display:flex;gap:8px;align-items:baseline;margin-bottom:5px">
-        {% if c.ok %}<span style="color:var(--green)">✓</span>{% else %}<span style="color:var(--red)">✗</span>{% endif %}
-        <div><strong>{{ c.name }}</strong>
-          <div class="text-dim" style="font-size:11px;word-break:break-word">{{ c.detail }}</div>
-        </div>
-      </div>
-      {% endfor %}
+      <div id="env-checks" class="text-dim">Checking…</div>
       <div id="test-result" class="text-dim" style="font-size:11px;margin-top:6px"></div>
     </div>
   </div>
@@ -583,6 +576,36 @@ async function syncNow(btn) {
     btn.textContent = old;
   }
 }
+
+// The environment check starts Node on the server, so the page asks for it
+// after it opens (a hover on the menu link loads the page only).
+(async function loadEnvChecks() {
+  const box = document.getElementById('env-checks');
+  let env = null;
+  try {
+    const r = await fetch('{{ url_for('prism_env') }}');
+    if (r.ok) env = (await r.json()).env;
+  } catch (e) { /* below */ }
+  if (!env) { box.textContent = 'The app could not do the environment check. Load the page again.'; return; }
+  box.textContent = '';
+  box.className = '';
+  env.forEach(c => {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:8px;align-items:baseline;margin-bottom:5px';
+    const mark = document.createElement('span');
+    mark.textContent = c.ok ? '✓' : '✗';
+    mark.style.color = c.ok ? 'var(--green)' : 'var(--red)';
+    const body = document.createElement('div'), name = document.createElement('strong');
+    name.textContent = c.name;
+    const detail = document.createElement('div');
+    detail.className = 'text-dim';
+    detail.style.cssText = 'font-size:11px;word-break:break-word';
+    detail.textContent = c.detail;
+    body.append(name, detail);
+    row.append(mark, body);
+    box.appendChild(row);
+  });
+})();
 
 async function testConnection(btn) {
   btn.disabled = true;

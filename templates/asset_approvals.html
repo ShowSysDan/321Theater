@@ -380,7 +380,7 @@
         <tr data-er-id="{{ r.id }}">
           <td>{{ r.description }}</td>
           <td class="appr-line-total">${{ '%.2f' | format(r.cost or 0) }}</td>
-          <td>{% if r.has_pdf %}<a href="{{ url_for('external_rental_pdf', show_id=s.id, er_id=r.id) }}" target="_blank" class="btn btn-xs btn-ghost">View</a>{% else %}<span class="text-dim">—</span>{% endif %}</td>
+          <td>{% if r.has_pdf %}<a href="{{ url_for('external_rental_pdf', show_id=s.id, er_id=r.id) }}" target="_blank" class="btn btn-xs btn-ghost no-prefetch">View</a>{% else %}<span class="text-dim">—</span>{% endif %}</td>
           {% if not readonly_view %}
           <td>
             <button class="btn btn-xs btn-danger-ghost" title="Remove external rental"

@@ -82,6 +82,7 @@ from flask import abort, jsonify, render_template, session, Response
 import app_config
 import db_adapter
 import ollama_client as oc
+import server_unit
 
 _d = {}
 HOST = socket.gethostname()
@@ -166,6 +167,12 @@ class _Lost(Exception):
 
 def _log():
     return _d['syslog_logger']
+
+
+def set_instance_id(v):
+    """This worker's own id (3.101.0: set after the fork). Every job claim is
+    guarded by it, so two workers must never share one."""
+    _d['instance_id'] = v
 
 
 def _tm():
@@ -518,9 +525,9 @@ def _probe_refresh():
 
 def _log_transitions(prev, st):
     """Syslog when this server's own Ollama or its AI node stops / starts
-    answering, or the model goes missing / comes back (codes only). Each
-    worker probes, so a change can be logged once per worker."""
-    if not st.get('enabled'):
+    answering, or the model goes missing / comes back (codes only). Every
+    worker probes; only the server's lead worker writes the line (3.101.0)."""
+    if not st.get('enabled') or not server_unit.is_lead():
         return
     first = not prev.get('checked') or not prev.get('enabled')
     def _side(name, a, b):
@@ -1689,14 +1696,16 @@ _WS_WEEK_PROMPT = (
 
 _RETRY_MSG = 'Your previous answer was not valid JSON for the schema. Answer again with JSON only.'
 
-_EMAIL_RE = re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}')
+_EMAIL_RE = re.compile(r'[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,24}')
 _PHONE_RE = re.compile(r'(?<![\w])(?:\+?1[\s.\-]?)?(?:\(\d{3}\)|\d{3})[\s.\-]?\d{3}[\s.\-]?\d{4}(?![\w])')
 _MENTION_RE = re.compile(r'(?<![\w@])@[A-Za-z][\w.\-]*')
 _CTRL_RE = re.compile(r'[\x00-\x08\x0b-\x1f\x7f]')
 _MONEY_RE = re.compile(r'[$€£]\s?\d')
+# A number with "dollars" after it: matched only from the start of its run of
+# digits and commas (a match from each digit made a long run very slow).
 _AMOUNT_RE = re.compile(
     r'(?:[$€£]|\b(?:USD|EUR|GBP)\s?)\s?\d[\d,]*(?:\.\d+)?(?:\s?(?:[kKmM]|million|thousand)\b)?'
-    r'|\b\d[\d,]*(?:\.\d+)?\s?(?:[kKmM]\s?)?(?:dollars|bucks|usd|euros?)\b', re.I)
+    r'|(?<![\d,]),*\d[\d,]*(?:\.\d+)?\s?(?:[kKmM]\s?)?(?:dollars|bucks|usd|euros?)\b', re.I)
 _SEVERITIES = ('high', 'medium', 'low')
 _CATEGORIES = ('equipment', 'safety', 'house', 'crew', 'client', 'schedule', 'other')
 

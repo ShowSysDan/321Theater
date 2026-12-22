@@ -145,13 +145,14 @@ function _showSaveToast(msg) {
   toast._hide = setTimeout(() => toast.classList.remove('show'), 1600);
 }
 
+let _templateName = {{ (template.name or '')|tojson }}.trim();
 async function renamePdfTemplate(name) {
-  if (!name) return;
-  await fetch(RENAME_URL, {
+  if (!name || name === _templateName) return;
+  if (await fetchOk(RENAME_URL, {
     method: 'POST',
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({name, description: ''})
-  });
+    body: JSON.stringify({name})
+  })) _templateName = name;
 }
 
 async function loadPdf() {

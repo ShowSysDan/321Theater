@@ -187,6 +187,7 @@ def _parse_names_csv(text):
     Header row containing a name-ish column ('name', or 'first'+'last') picks
     the column(s); with no header, two-column rows are joined 'first last',
     otherwise the first non-empty cell wins."""
+    # NULs and one endless cell are csv.Error: the caller answers 400.
     rows = [r for r in csv.reader(io.StringIO(text)) if any(c.strip() for c in r)]
     if not rows:
         return []
@@ -241,7 +242,10 @@ def _parse_names_payload():
                 text = raw.decode('latin-1')
             except Exception:
                 return None, 'The system cannot read that file as text or CSV.'
-        return _parse_names_csv(text), None
+        try:
+            return _parse_names_csv(text), None
+        except csv.Error:
+            return None, 'The CSV file is not correct.'
 
     data = _json_obj()
     text = str(data.get('text') or '')

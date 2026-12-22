@@ -911,7 +911,6 @@ def _page_view():
     db = _d['get_db']()
     try:
         settings = get_prism_settings(db)
-        env = environment_check(settings, db=db)
 
         last_ok = db.execute(
             "SELECT * FROM prism_sync_log WHERE status='ok' "
@@ -926,11 +925,19 @@ def _page_view():
 
         last_ok_started = str(last_ok['started_at']) if last_ok else None
         rows = db.execute("""
-            SELECT e.*, s.name AS show_name_321
-            FROM prism_events e
-            LEFT JOIN shows s ON s.id = e.imported_show_id
-            ORDER BY e.first_date ASC NULLS LAST, e.name
-            LIMIT 5000
+            SELECT * FROM (
+                -- Named columns: raw_json / dates_json are not on this page and
+                -- are most of the row. Past the limit, the oldest events go.
+                SELECT e.id, e.prism_event_id, e.name, e.event_status, e.first_date,
+                       e.last_date, e.venue_name, e.stage_names, e.tour_name,
+                       e.number_of_shows, e.is_rental, e.import_state, e.imported_show_id,
+                       e.imported_at, e.first_seen_at, e.last_synced_at, e.last_changed_at,
+                       s.name AS show_name_321
+                FROM prism_events e
+                LEFT JOIN shows s ON s.id = e.imported_show_id
+                ORDER BY COALESCE(e.last_date, e.first_date) DESC NULLS FIRST, e.id
+                LIMIT 5000) x
+            ORDER BY x.first_date ASC NULLS LAST, x.name
         """).fetchall()
 
         hidden = _hidden_set(settings)
@@ -1018,7 +1025,6 @@ def _page_view():
             user=_d['get_current_user'](),
             settings=settings,
             has_token=bool(settings.get('prism_token')),
-            env_checks=env,
             events=events,
             counts=counts,
             history=hist,
@@ -1033,6 +1039,28 @@ def _page_view():
         db.close()
 
 
+_env_cache = {}
+_ENV_CACHE_S = 300
+
+
+def _env_view():
+    """The environment check for the /prism page (3.101.0). It starts two Node
+    programs, so the page asks for it after it opens: a hover on the menu
+    link must not start them. Cached for a few minutes per worker."""
+    db = _d['get_db']()
+    try:
+        settings = get_prism_settings(db)
+    finally:
+        db.close()
+    key = (settings.get('prism_bridge_dir'), bool(settings.get('prism_token')))
+    hit = _env_cache.get(key)
+    if hit is None or time.monotonic() - hit[0] > _ENV_CACHE_S or not all(c['ok'] for c in hit[1]):
+        hit = (time.monotonic(), environment_check(settings))
+        _env_cache.clear()
+        _env_cache[key] = hit
+    return jsonify({'env': hit[1]})
+
+
 def _sync_now_view():
     user = _d['get_current_user']()
     summary = run_prism_sync(trigger='manual',
@@ -1045,9 +1073,9 @@ def _test_view():
     db = _d['get_db']()
     try:
         settings = get_prism_settings(db)
-        env = environment_check(settings, db=db)
     finally:
         db.close()
+    env = environment_check(settings)
     log_lines = []
     out = {'env': env, 'api_ok': False, 'api_detail': '', 'log': log_lines}
     if all(c['ok'] for c in env):
@@ -1289,6 +1317,7 @@ def register(app, **deps):
     admin = deps['admin_required']
 
     app.add_url_rule('/prism', 'prism_page', admin(_page_view))
+    app.add_url_rule('/prism/environment', 'prism_env', admin(_env_view))
     app.add_url_rule('/prism/sync', 'prism_sync_now', admin(_sync_now_view),
                      methods=['POST'])
     app.add_url_rule('/prism/test', 'prism_test', admin(_test_view),

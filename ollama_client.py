@@ -379,7 +379,12 @@ def _open(base, path, payload=None, timeout=5.0, read_timeout=None, node=None):
 
 
 def _read_capped(resp, cap):
-    data = resp.read(cap + 1)
+    try:
+        data = resp.read(cap + 1)
+    except (socket.timeout, TimeoutError):
+        raise OllamaTimeout('read_timeout')
+    except (OSError, http.client.HTTPException):
+        raise OllamaError('reset')
     if len(data) > cap:
         raise OllamaTooLarge('too_large')
     return data
@@ -561,6 +566,8 @@ def _iter_lines(resp, deadline, max_bytes, should_cancel=None):
             line = resp.readline(_LINE_MAX + 1)
         except (socket.timeout, TimeoutError):
             raise OllamaTimeout('read_timeout')
+        except (OSError, http.client.HTTPException):
+            raise OllamaError('reset')      # the caller falls back for this call only
         if not line:
             return
         if len(line) > _LINE_MAX:

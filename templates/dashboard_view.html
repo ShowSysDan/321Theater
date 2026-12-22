@@ -641,7 +641,7 @@ function buildWidgetEl(idx, wtype) {
     searchInput.style.cssText = 'width:100%';
     searchInput.placeholder = 'Search asset type…';
 
-    const initType = ASSET_TYPES.find(t => t.id == w.asset_type_id) || ASSET_TYPES[0];
+    const initType = ASSET_TYPES.find(t => t.id == w.asset_type_id) || (w.asset_type_id ? null : ASSET_TYPES[0]);
     if (initType) searchInput.value = (initType.category_name ? initType.category_name + ' · ' : '') + initType.name;
 
     const drop = document.createElement('div');
@@ -2265,7 +2265,7 @@ async function confirmAddWidget() {
   const newW = { type: wtype };
   if (wtype === 'asset_calendar' && ASSET_TYPES.length > 0) newW.asset_type_id = ASSET_TYPES[0].id;
   _currentWidgets.push(newW);
-  await saveWidgets();
+  if (!await saveWidgets()) { _currentWidgets.pop(); return; }
   const idx = _currentWidgets.length - 1;
   const container = document.getElementById('widgets-container');
   const el = buildWidgetEl(idx, wtype);
@@ -2280,28 +2280,30 @@ async function removeWidget(idx) {
     return;
   }
   if (!confirm('Remove this widget?')) return;
-  _currentWidgets.splice(idx, 1);
-  await saveWidgets();
+  const [gone] = _currentWidgets.splice(idx, 1);
+  if (!await saveWidgets()) { _currentWidgets.splice(idx, 0, gone); return; }
   // Re-render all widgets
   renderWidgets();
 }
 
 async function saveWidgets() {
-  if (!CAN_EDIT) return;   // owner only; a public / shared view changes nothing
-  await fetch(`/dashboards/${DASH_ID}`, {
+  if (!CAN_EDIT) return false;   // owner only; a public / shared view changes nothing
+  // Only what this page changes: the name and Public / Private belong to the
+  // dashboard's settings, and may have changed since the page loaded.
+  const ok = await fetchOk(`/dashboards/${DASH_ID}`, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
-      name:      document.title.split('—')[0].trim(),
       layout:    _currentWidgets[0]?.type || 'combined',
-      is_public: {{ 'true' if dash.is_public else 'false' }},
       config:    { widgets: _currentWidgets },
       // The saved-report widgets this page knows of: the server keeps one
       // that was pinned from the Reports page after this page loaded.
       base_saved: _knownSaved,
     }),
   });
+  if (!ok) return false;
   _knownSaved = _savedIds(_currentWidgets);
+  return true;
 }
 
 function renderWidgets() {

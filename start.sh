@@ -12,7 +12,9 @@ PORT=$(cd "${APP_DIR}" && "${VENV}/bin/python" -c \
 
 echo "[321theater] Starting on port ${PORT}"
 
+# gunicorn.conf.py loads the app once and forks the workers from it.
 exec "${VENV}/bin/gunicorn" \
+    --config "${APP_DIR}/gunicorn.conf.py" \
     --workers 4 \
     --threads 4 \
     --bind "0.0.0.0:${PORT}" \

@@ -539,18 +539,53 @@ function initShow(showId, initialTab, myUserId) {
   });
 }
 
+/* A change request whose answer is only "done" or "refused": the answer (or
+   true) when the server accepted it. Otherwise it shows the server's reason and is false —
+   so a refused delete never disappears from the list. */
+async function fetchOk(url, opts) {
+  let r;
+  try { r = await fetch(url, opts); }
+  catch (e) { alert('The app could not connect to the server. Try again.'); return false; }
+  const d = await r.json().catch(() => null);
+  if (r.redirected) {           // to the sign-in page
+    alert('You are signed out. Load the page again and sign in.');
+    return false;
+  }
+  if (r.ok) return d || true;
+  alert((d && d.error) || 'The server refused this change (' + r.status + ').');
+  return false;
+}
+
+/* A show tab in the background polls every 30 s (inside the 45 s presence
+   window), not every 2–3 s: each poll writes to the database. It polls at
+   once when it is shown again. */
+const _pollLast = {};
+function _pollDue(kind) {
+  const now = Date.now();
+  if (document.hidden && now - (_pollLast[kind] || 0) < 28000) return false;
+  _pollLast[kind] = now;
+  return true;
+}
+
 function _startSync() {
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) return;
+    if (activeTab === 'advance') _pollAdvanceSync();
+    else if (activeTab === 'schedule' && typeof _pollScheduleSync === 'function') _pollScheduleSync();
+    else if (activeTab === 'postnotes') _pollPostNotesSync();
+  });
   // Advance tab: 2-second field-level sync poll. Below 2 s the returns
   // vanish — saves are debounced 1.5 s, so edits can't propagate faster than
   // that anyway — while the per-poll presence UPSERT + prune write on the
   // server doubles. Keep it at 2000 unless that trade-off changes.
   _syncInterval = setInterval(() => {
-    if (activeTab === 'advance') _pollAdvanceSync();
+    if (activeTab === 'advance' && _pollDue('advance')) _pollAdvanceSync();
   }, 2000);
 
   // Schedule + Post-Show notes merge other people's saves live (3.32.0).
   // 3 s: a cheap hash check when nothing changed.
   _liveSyncInterval = setInterval(() => {
+    if (!_pollDue('live')) return;
     if (activeTab === 'schedule' && typeof _pollScheduleSync === 'function') _pollScheduleSync();
     if (activeTab === 'postnotes') _pollPostNotesSync();
   }, 3000);
@@ -4750,14 +4785,15 @@ async function openPdfFormFiller(fieldKey, label) {
     const values = data.submission.values || {};
     const advance = data.advance_values || {};
     const todayIso = localTodayIso();
+    const defaults = {};
     for (const f of (data.template.fields || [])) {
       const hasStored = Object.prototype.hasOwnProperty.call(values, f.name)
                         && values[f.name] !== '' && values[f.name] !== null;
       if (!hasStored && f.source_key && advance[f.source_key] !== undefined) {
-        values[f.name] = advance[f.source_key];
+        values[f.name] = defaults[f.name] = advance[f.source_key];
       }
       if (!hasStored && f.type === 'today' && !values[f.name]) {
-        values[f.name] = todayIso;
+        values[f.name] = defaults[f.name] = todayIso;
       }
     }
     _pdfFillerState = {
@@ -4765,6 +4801,8 @@ async function openPdfFormFiller(fieldKey, label) {
       field_key: fieldKey,
       fields: data.template.fields || [],
       values: values,
+      changes: {},          // boxes edited here and not saved yet
+      defaults: defaults,   // pre-filled boxes: the server fills only an empty one
       pdf_url: data.pdf_url,
     };
     if (downloadEl) {
@@ -4859,7 +4897,7 @@ function _makePdfFillerInput(f, current) {
     }
     function update() {
       const v = {text: txt.value.trim(), font: sel.value};
-      _pdfFillerState.values[f.name] = v;
+      _pdfFillerSet(f.name, v);
       preview.textContent = v.text;
       preview.className = 'pdf-sig-preview sig-font-' + v.font;
       _scheduleFillerAutoSave();
@@ -4877,7 +4915,7 @@ function _makePdfFillerInput(f, current) {
     el.type = 'checkbox';
     el.checked = (current === true || current === '1' || current === 'true' || current === 'on');
     el.addEventListener('change', () => {
-      _pdfFillerState.values[f.name] = el.checked;
+      _pdfFillerSet(f.name, el.checked);
       _scheduleFillerAutoSave();
     });
   } else if (f.type === 'multiline') {
@@ -4885,7 +4923,7 @@ function _makePdfFillerInput(f, current) {
     el.value = current ?? '';
     el.style.fontSize = ((f.font_size || 9) * 1.1) + 'px';
     el.addEventListener('input', () => {
-      _pdfFillerState.values[f.name] = el.value;
+      _pdfFillerSet(f.name, el.value);
       _scheduleFillerAutoSave();
     });
   } else {
@@ -4896,7 +4934,7 @@ function _makePdfFillerInput(f, current) {
     el.value = current ?? '';
     el.style.fontSize = ((f.font_size || 10) * 1.1) + 'px';
     el.addEventListener('input', () => {
-      _pdfFillerState.values[f.name] = el.value;
+      _pdfFillerSet(f.name, el.value);
       _scheduleFillerAutoSave();
     });
   }
@@ -4904,6 +4942,10 @@ function _makePdfFillerInput(f, current) {
   el.className = 'pdf-filler-input';
   wrap.appendChild(el);
   return wrap;
+}
+
+function _pdfFillerSet(name, value) {
+  _pdfFillerState.values[name] = _pdfFillerState.changes[name] = value;
 }
 
 function _scheduleFillerAutoSave() {
@@ -4921,7 +4963,9 @@ async function savePdfFormFiller(isAuto) {
   // open looks broken in the console.
   const showId    = _pdfFillerState.show_id;
   const fieldKey  = _pdfFillerState.field_key;
-  const valuesSnap = JSON.parse(JSON.stringify(_pdfFillerState.values));
+  // Only the boxes changed here: another person can have this form open.
+  const state = _pdfFillerState;
+  const sent = Object.assign({}, state.changes);
   const status = document.getElementById('pdf-filler-status');
   if (status) status.textContent = 'Saving…';
   try {
@@ -4931,11 +4975,12 @@ async function savePdfFormFiller(isAuto) {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         credentials: 'same-origin',
-        body: JSON.stringify({values: valuesSnap})
+        body: JSON.stringify({changes: sent, defaults: state.defaults})
       }
     );
     const j = await r.json();
     if (j.success) {
+      for (const k in sent) if (state.changes[k] === sent[k]) delete state.changes[k];
       if (status) status.textContent = 'Saved.';
       const chip = document.querySelector(`[data-pdf-status="${fieldKey}"]`);
       if (chip) chip.innerHTML = '<span class="pdf-chip pdf-chip-draft">Draft saved</span>';
@@ -6532,7 +6577,11 @@ function pwRulesBind(newId, confirmId, rulesId, onChange) {
       which has no secure-context requirement. Chrome serves a link-prefetched
       page from cache without revalidation for its first use within 5 min
       (deliveryType 'cache'), so the staleness guard covers both mechanisms.
-      Safari supports neither and simply navigates normally.
+      Safari supports neither. There, a fetch() with the same "Purpose:
+      prefetch" header fills the HTTP cache when a finger or the pointer
+      reaches a link. Whether Safari then uses that copy for the page is its
+      own decision, so the next page checks: after three copies that were not
+      used, this browser stops asking (localStorage 'pf.unused').
 
    The exclusion list mirrors the speculationrules block in base.html — keep
    the two in sync. */
@@ -6575,14 +6624,34 @@ function pwRulesBind(newId, confirmId, rulesId, onChange) {
       window.HTMLScriptElement && HTMLScriptElement.supports &&
       HTMLScriptElement.supports('speculationrules')) return;
   const probe = document.createElement('link');
-  if (!probe.relList || !probe.relList.supports || !probe.relList.supports('prefetch')) return;
+  const byLink = !!(probe.relList && probe.relList.supports && probe.relList.supports('prefetch'));
+  let unused = 0;
+  if (!byLink) {
+    try {
+      unused = Number(localStorage.getItem('pf.unused')) || 0;
+      const last = JSON.parse(sessionStorage.getItem('pf.last') || 'null');
+      sessionStorage.removeItem('pf.last');
+      const nav = performance.getEntriesByType('navigation')[0];
+      if (last && nav && nav.type === 'navigate' && last.u === location.href.split('#')[0] &&
+          Date.now() - last.t < 25000) {
+        const used = nav.transferSize === 0 && nav.decodedBodySize > 0;
+        unused = used ? 0 : unused + 1;
+        localStorage.setItem('pf.unused', unused);
+      }
+    } catch (_) { return; }
+    if (unused >= 3) return;
+  }
 
   // Mirrors the href_matches exclusions in base.html's speculationrules block.
   const EXCLUDE = [
     /^\/logout$/, /^\/login/, /^\/static\//, /^\/api\//,
     /\/export(\/|$)/, /\.pdf$/, /\/pdf$/, /\/download(\/|$)/,
   ];
-  const prefetched = new Set();
+  // url → [time, its <link>]. The server marks a copy fresh for 30 s
+  // (_prefetch_cache_window), so a later hover loads it again.
+  const PREFETCH_FRESH_MS = 30500;
+  const prefetched = new Map();
+  const isFresh = (u) => prefetched.has(u) && Date.now() - prefetched.get(u)[0] < PREFETCH_FRESH_MS;
   let hoverTimer = null;
 
   document.addEventListener('pointerover', (e) => {
@@ -6593,22 +6662,34 @@ function pwRulesBind(newId, confirmId, rulesId, onChange) {
     let url;
     try { url = new URL(a.href, location.href); } catch (_) { return; }
     if (url.origin !== location.origin) return;
-    if (prefetched.has(url.href) || EXCLUDE.some(re => re.test(url.pathname))) return;
+    url.hash = '';
+    if (isFresh(url.href) || EXCLUDE.some(re => re.test(url.pathname))) return;
     clearTimeout(hoverTimer);
     // Short dwell so sweeping the cursor across the sidebar doesn't fire a
     // server-rendered page request per link.
     hoverTimer = setTimeout(() => {
-      if (prefetched.has(url.href)) return;
-      prefetched.add(url.href);
+      if (isFresh(url.href)) return;
+      if (!byLink) {
+        prefetched.set(url.href, [Date.now(), null]);
+        try { sessionStorage.setItem('pf.last', JSON.stringify({ u: url.href, t: Date.now() })); } catch (_) {}
+        fetch(url.href, { credentials: 'same-origin', headers: { Purpose: 'prefetch' } })
+          .then(r => r.text()).catch(() => {});
+        return;
+      }
+      const old = prefetched.get(url.href);
+      if (old && old[1]) old[1].remove();
       const link = document.createElement('link');
       link.rel = 'prefetch';
       link.href = url.href;
       link.as = 'document';
       document.head.appendChild(link);
+      prefetched.set(url.href, [Date.now(), link]);
     }, 80);
   }, { passive: true });
 
-  document.addEventListener('pointerout', () => clearTimeout(hoverTimer), { passive: true });
+  // Also ends the wait when a finger that landed on a link starts to scroll.
+  ['pointerout', 'pointercancel'].forEach(ev =>
+    document.addEventListener(ev, () => clearTimeout(hoverTimer), { passive: true }));
 })();
 
 /* ═══════════════════════════════════════════════════════════════════

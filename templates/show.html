@@ -3295,7 +3295,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
 
   window.removeAsset = async function(saId) {
     if (!confirm('Remove this asset from the show?')) return;
-    await fetch(`/shows/${SHOW_ID}/assets/${saId}`, {
+    await fetchOk(`/shows/${SHOW_ID}/assets/${saId}`, {
       method: 'DELETE',
       headers: {'X-Requested-With':'XMLHttpRequest'}
     });
@@ -3303,7 +3303,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
   };
 
   window.toggleAssetHidden = async function(saId, isHidden) {
-    await fetch(`/shows/${SHOW_ID}/assets/${saId}/toggle-hidden`, {
+    await fetchOk(`/shows/${SHOW_ID}/assets/${saId}/toggle-hidden`, {
       method: 'POST',
       headers: {'X-Requested-With':'XMLHttpRequest'}
     });
@@ -3494,7 +3494,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
 
   window.removeExternalRental = async function(erId) {
     if (!confirm('Remove this external rental?')) return;
-    await fetch(`/shows/${SHOW_ID}/external-rentals/${erId}`, {
+    await fetchOk(`/shows/${SHOW_ID}/external-rentals/${erId}`, {
       method: 'DELETE',
       headers: {'X-Requested-With':'XMLHttpRequest'}
     });

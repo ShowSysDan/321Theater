@@ -666,6 +666,7 @@
     return (Math.round(parseFloat(n) * 100) / 100).toFixed(2) + 'h';
   }
   function fmtCost(n) {
+    if (n == null) return '—';      // not shown to this account
     if (!n) return '$0.00';
     return '$' + (Math.round(parseFloat(n) * 100) / 100).toFixed(2);
   }
@@ -908,7 +909,10 @@
     if (o <= i) o += 24 * 60;
     let mins = o - i;
     for (const [a, b] of [[bs, be], [b2s, b2e]]) {
-      const aM = parse(a), bM = parse(b);
+      const aM = parse(a);
+      let bM = parse(b);
+      // Across midnight on an overnight shift (same rule as _calc_hours).
+      if (aM != null && bM != null && bM < aM && aM >= i && bM + 24 * 60 <= o) bM += 24 * 60;
       if (aM != null && bM != null && bM > aM) mins -= (bM - aM);
     }
     return Math.max(0, mins / 60);
@@ -1210,6 +1214,7 @@
       return;
     }
     let totals = { rh:0, rc:0, lh:0, lc:0, rl:0, ll:0 };
+    const noCost = rows.some(p => p.range_cost_planned == null);
     const tbody = rows.map((p, pi) => {
       totals.rh += parseFloat(p.range_hours_planned || 0);
       totals.rc += parseFloat(p.range_cost_planned  || 0);
@@ -1256,7 +1261,7 @@
             <td class="num">${totals.rl} / ${totals.ll}</td>
             <td class="num">${fmtHours(totals.rh)} / ${fmtHours(totals.lh)}</td>
             <td class="num">—</td>
-            <td class="num">${fmtCost(totals.rc)} / ${fmtCost(totals.lc)}</td>
+            <td class="num">${fmtCost(noCost ? null : totals.rc)} / ${fmtCost(noCost ? null : totals.lc)}</td>
           </tr>
         </tfoot>
       </table>

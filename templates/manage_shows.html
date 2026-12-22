@@ -739,7 +739,7 @@ function _cloneDone(d) {
   const cancel = f.querySelector('.btn-ghost');
   cancel.textContent = 'Stay here';
   _clone.done = true;
-  const open = _el('a', {class: 'btn btn-primary clone-extra no-prefetch', href: d.url}, 'Open the new show');
+  const open = _el('a', {class: 'btn btn-primary clone-extra', href: d.url}, 'Open the new show');
   f.appendChild(open);
 }
 {% endif %}

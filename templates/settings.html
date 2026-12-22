@@ -3783,7 +3783,7 @@ async function saveArtsGroupModal() {
   const internalBox = document.getElementById('ag-modal-internal');
   if (!internalBox.disabled) payload.is_internal = internalBox.checked;
 
-  const gid = _agEditingGid;
+  const gid = _agEditingGid, contacts = _agExtraContacts;
   const url = gid ? `/settings/arts-groups/${gid}/edit` : '/settings/arts-groups/add';
   const resp = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
   const d = await resp.json();
@@ -3791,19 +3791,26 @@ async function saveArtsGroupModal() {
   const renameNote = (gid && d.renamed && d.summary) ? `Renamed — the app updated ${d.summary}.` : '';
 
   const resolvedGid = gid || d.id;
+  // The dialog can show a different group now (closed during a slow save).
+  const here = () => _agExtraContacts === contacts;
+  if (here()) _agEditingGid = resolvedGid;      // a second Save edits this group
 
   // Handle extra contacts for existing or newly created group
+  let contactsOk = true;
   if (resolvedGid) {
-    for (const c of _agExtraContacts) {
+    for (const c of contacts) {
+      if (!contactsOk) break;      // the reason is on the screen; the dialog stays open
       if (c._deleted && c.id) {
-        await fetch(`/settings/arts-groups/${resolvedGid}/contacts/${c.id}/delete`, {method:'POST'});
+        contactsOk = await fetchOk(`/settings/arts-groups/${resolvedGid}/contacts/${c.id}/delete`, {method:'POST'});
+        if (contactsOk) c.id = null;
       } else if (c._new && !c._deleted) {
-        await fetch(`/settings/arts-groups/${resolvedGid}/contacts/add`, {
+        contactsOk = await fetchOk(`/settings/arts-groups/${resolvedGid}/contacts/add`, {
           method:'POST', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({name: c.name, email: c.email, phone: c.phone})
         });
+        if (contactsOk) { c.id = contactsOk.id; c._new = false; }
       } else if (c.id && !c._deleted) {
-        await fetch(`/settings/arts-groups/${resolvedGid}/contacts/${c.id}/edit`, {
+        contactsOk = await fetchOk(`/settings/arts-groups/${resolvedGid}/contacts/${c.id}/edit`, {
           method:'POST', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({name: c.name, email: c.email, phone: c.phone})
         });
@@ -3811,6 +3818,7 @@ async function saveArtsGroupModal() {
     }
   }
 
+  if (!contactsOk || !here()) return;
   closeArtsGroupModal();
   if (renameNote) alert(renameNote);
   location.reload();
@@ -5053,7 +5061,7 @@ function _clusterAiLabel(a) {
 function startClusterPolling() {
   loadClusterStatus();
   if (_clusterPollHandle) clearInterval(_clusterPollHandle);
-  _clusterPollHandle = setInterval(loadClusterStatus, 5000);
+  _clusterPollHandle = setInterval(() => { if (!document.hidden) loadClusterStatus(); }, 5000);
 }
 
 function stopClusterPolling() {
@@ -6978,14 +6986,14 @@ async function editMsg(id) {
 
 async function dismissAllMsg(id) {
   if (!confirm('Deactivate this message for all users?')) return;
-  await fetch(`/settings/messages/${id}/dismiss-all`, { method:'POST' });
+  if (!await fetchOk(`/settings/messages/${id}/dismiss-all`, { method:'POST' })) return;
   loadMessages();
   showSaveToast('Message deactivated');
 }
 
 async function deleteMsg(id) {
   if (!confirm('Delete this message?')) return;
-  await fetch(`/settings/messages/${id}`, { method:'DELETE' });
+  if (!await fetchOk(`/settings/messages/${id}`, { method:'DELETE' })) return;
   document.getElementById('msg-row-'+id)?.remove();
   showSaveToast('Message deleted');
 }

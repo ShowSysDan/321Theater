@@ -169,6 +169,7 @@
              j.removed ? plural(j.removed, 'paragraph') + ' removed' : ''].filter(Boolean).join(' · ');
         out.appendChild(h('p', {class: 'pm-cmp-sum'}, h('strong', {text: 'Version ' + j.a.version + ' → ' + j.b.version + ': '}), sum));
         if (j.truncated) out.appendChild(h('p', {class: 'pm-note', text: 'These files are long. The app compared only the first part of each file.'}));
+        if (j.timed_out) out.appendChild(h('p', {class: 'pm-note', text: 'These versions have too many differences for a full comparison. Some lines that did not change can show as removed and added.'}));
         const box = h('div', {class: 'pm-cmp-body'});
         (j.blocks || []).forEach(bk => {
           if (bk.t === 'eq' && bk.skipped) { box.appendChild(h('div', {class: 'pm-cmp-skip', text: '⋯ ' + plural(bk.skipped, 'unchanged paragraph') + ' ⋯'})); return; }

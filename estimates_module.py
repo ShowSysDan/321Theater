@@ -1453,16 +1453,20 @@ def _archive_live_docs(db, show_id, uid):
     """Archive every live rider of a show (gzip a DB copy in place, keep
     S3). Caller holds the transaction and commits. Returns [{id, file_name}]
     of the rows archived (metadata only)."""
-    rows = db.execute('SELECT id, file_name, file_data, is_compressed FROM estimate_documents '
+    rows = db.execute('SELECT id, file_name, is_compressed, (file_data IS NOT NULL) AS in_db '
+                      'FROM estimate_documents '
                       'WHERE show_id = %s AND deleted_at IS NULL ORDER BY id FOR UPDATE',
                       (show_id,)).fetchall()
     for r in rows:
-        if r['file_data'] is not None and not r['is_compressed']:
-            raw = bytes(r['file_data'])
+        if r['in_db'] and not r['is_compressed']:
+            # One file in memory at a time (3.101.0).
+            raw = bytes(db.execute('SELECT file_data FROM estimate_documents WHERE id = %s',
+                                   (r['id'],)).fetchone()['file_data'])
             packed = gzip.compress(raw)
             if len(packed) < len(raw):
                 db.execute('UPDATE estimate_documents SET file_data = %s, is_compressed = 1 '
                            'WHERE id = %s', (packed, r['id']))
+            del raw, packed
     if rows:
         db.execute('UPDATE estimate_documents SET deleted_at = CURRENT_TIMESTAMP, '
                    'deleted_by = %s WHERE show_id = %s AND deleted_at IS NULL',

@@ -1408,6 +1408,7 @@ def _files_out(db, c, archived=False, fid=None):
 _CMP_MAX_CHARS = 400_000
 _CMP_MAX_LINES = 5000
 _CMP_CONTEXT = 2
+_CMP_SECONDS = 4.0               # then the rest shows as removed + added
 _CMP_WORD_PAIR_MAX = 2000        # characters of a paragraph pair worth a word diff
 
 
@@ -1431,12 +1432,28 @@ def _cmp_lines(text):
     return lines[:_CMP_MAX_LINES], cut
 
 
-def _word_diff(a, b):
-    """[[op, text]] for one changed paragraph pair: op '=' / '-' / '+'."""
+class _CompareTooSlow(Exception):
+    pass
+
+
+def _timed_matcher(a, b, deadline):
+    """difflib's matcher, stopped at `deadline`: two long files that repeat a
+    few lines take minutes (3.101.0)."""
     import difflib
+
+    class Timed(difflib.SequenceMatcher):
+        def find_longest_match(self, *args, **kw):
+            if time.monotonic() > deadline:
+                raise _CompareTooSlow()
+            return super().find_longest_match(*args, **kw)
+    return Timed(None, a, b, autojunk=False)
+
+
+def _word_diff(a, b, deadline):
+    """[[op, text]] for one changed paragraph pair: op '=' / '-' / '+'."""
     wa, wb = re.findall(r'\S+|\s+', a), re.findall(r'\S+|\s+', b)
     out = []
-    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, wa, wb, autojunk=False).get_opcodes():
+    for tag, i1, i2, j1, j2 in _timed_matcher(wa, wb, deadline).get_opcodes():
         if tag == 'equal':
             out.append(['=', ''.join(wa[i1:i2])])
             continue
@@ -1452,12 +1469,39 @@ def _text_diff(text_a, text_b):
     {t: 'eq', lines, skipped?} | {t: 'del'|'add', lines} | {t: 'chg', words}
     (one paragraph rewritten). Plain data; the page builds it with
     textContent."""
-    import difflib
     a, cut_a = _cmp_lines(text_a)
     b, cut_b = _cmp_lines(text_b)
     blocks, added, removed, changed = [], 0, 0, 0
-    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
-    ops = sm.get_opcodes()
+    deadline = time.monotonic() + _CMP_SECONDS
+    # Only the part between the first and the last difference is compared.
+    head = 0
+    while head < min(len(a), len(b)) and a[head] == b[head]:
+        head += 1
+    tail = 0
+    while tail < min(len(a), len(b)) - head and a[-1 - tail] == b[-1 - tail]:
+        tail += 1
+    timed_out = False
+    ma, mb = a[head:len(a) - tail], b[head:len(b) - tail]
+    try:
+        mid = _timed_matcher(ma, mb, deadline).get_opcodes()
+    except _CompareTooSlow:
+        # Line by line when the lengths agree, else one block. The page says so.
+        timed_out = True
+        mid = ([('equal' if ma[i] == mb[i] else 'replace', i, i + 1, i, i + 1)
+                for i in range(len(ma))] if len(ma) == len(mb)
+               else [('replace', 0, len(ma), 0, len(mb))])
+    ops = ([('equal', 0, head, 0, head)] if head else []) + [
+        (op, i1 + head, i2 + head, j1 + head, j2 + head) for op, i1, i2, j1, j2 in mid]
+    if tail:
+        ops.append(('equal', len(a) - tail, len(a), len(b) - tail, len(b)))
+    # Equal runs that meet at a seam are one run.
+    joined = []
+    for op in ops:
+        if joined and op[0] == 'equal' and joined[-1][0] == 'equal':
+            joined[-1] = ('equal', joined[-1][1], op[2], joined[-1][3], op[4])
+        else:
+            joined.append(op)
+    ops = joined
     for n, (tag, i1, i2, j1, j2) in enumerate(ops):
         if tag == 'equal':
             run = a[i1:i2]
@@ -1476,8 +1520,13 @@ def _text_diff(text_a, text_b):
         old, new = a[i1:i2], b[j1:j2]
         if tag == 'replace' and len(old) == len(new):
             for x, y in zip(old, new):
-                if len(x) + len(y) <= _CMP_WORD_PAIR_MAX:
-                    blocks.append({'t': 'chg', 'words': _word_diff(x, y)})
+                try:
+                    words = (_word_diff(x, y, deadline)
+                             if len(x) + len(y) <= _CMP_WORD_PAIR_MAX else None)
+                except _CompareTooSlow:
+                    words = None
+                if words:
+                    blocks.append({'t': 'chg', 'words': words})
                     changed += 1
                 else:
                     blocks.append({'t': 'del', 'lines': [x]})
@@ -1492,7 +1541,7 @@ def _text_diff(text_a, text_b):
             blocks.append({'t': 'add', 'lines': new})
             added += len(new)
     return {'blocks': blocks, 'added': added, 'removed': removed, 'changed': changed,
-            'truncated': cut_a or cut_b, 'same': not (added or removed or changed)}
+            'truncated': cut_a or cut_b, 'timed_out': timed_out, 'same': not (added or removed or changed)}
 
 
 # ─── Files: storing ───────────────────────────────────────────────────────────
@@ -1681,6 +1730,7 @@ def _make_budget_only(db, pid, fid):
     db.execute('UPDATE pm_files SET budget_only = 1 WHERE id = %s AND project_id = %s', (fid, pid))
     db.execute("UPDATE pm_activity SET entity = 'budget_source', entity_id = NULL "
                "WHERE project_id = %s AND entity = 'file' AND entity_id = %s", (pid, fid))
+    core.withdraw_budget(db, pid)
 
 
 def _finish_store(db, s, data):
@@ -1981,7 +2031,9 @@ def _routes_files(app):
                 return jsonify(dict(head, available=False,
                                     reason=f"The system could not read text from version {v['version']} "
                                            "(a scan, an image or a type that it cannot read). Thus, you cannot compare it."))
-        out = _text_diff(_compare_text(va), _compare_text(vb))
+        texts = _compare_text(va), _compare_text(vb)
+        db.close()      # no connection is held while the texts are compared
+        out = _text_diff(*texts)
         return jsonify(dict(head, available=True, **out))
 
     @app.route('/api/projects/<int:pid>/files/<int:fid>', methods=['PUT'], endpoint='pm_file_update')

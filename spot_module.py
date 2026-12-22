@@ -67,6 +67,7 @@ SPOT_MAPPING_SAVE, SPOT_JOB.
 
 import json
 import re
+import http.client
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -236,7 +237,7 @@ def spot_call(base_url, api_key, path, params=None, want='json'):
         public = ('Spot did not accept the API key.' if e.code == 401
                   else 'Spot returned an error.')
         raise SpotError(msg, public, e.code) from None
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
         reason = getattr(e, 'reason', e)
         raise SpotError(f'The system cannot connect to Spot: {reason}', 'The system cannot connect to Spot.') from None
     if len(body) > cap:
@@ -510,6 +511,11 @@ def capture(item, cfg, *, by='auto', user_id=None):
     except SpotError as e:
         _fail(cap_id, item, str(e), by)
         return False, e.public
+    except Exception as e:
+        # Anything else would leave the row 'running' and never count as a try.
+        _fail(cap_id, item, f'unexpected answer: {type(e).__name__}', by)
+        _d['app'].logger.exception(f"Spot capture failed for {item['perf_key']}")
+        return False, 'Spot returned an error.'
 
     # 3) Store.
     status = 'captured' if has_data else 'no_data'

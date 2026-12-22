@@ -43,13 +43,13 @@ echo ""
 # ── Python check ──────────────────────────────────────────────────────────────
 step "Checking Python 3..."
 if ! command -v python3 &>/dev/null; then
-    error "python3 not found. Install Python 3.9+ and re-run this script."
+    error "python3 not found. Install Python 3.11+ and re-run this script."
 fi
 PY_VER=$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')
 PY_MAJOR=$(echo "$PY_VER" | cut -d. -f1)
 PY_MINOR=$(echo "$PY_VER" | cut -d. -f2)
-if [ "$PY_MAJOR" -lt 3 ] || { [ "$PY_MAJOR" -eq 3 ] && [ "$PY_MINOR" -lt 9 ]; }; then
-    error "Python 3.9+ is required (found $PY_VER)."
+if [ "$PY_MAJOR" -lt 3 ] || { [ "$PY_MAJOR" -eq 3 ] && [ "$PY_MINOR" -lt 11 ]; }; then
+    error "Python 3.11+ is required (found $PY_VER)."
 fi
 info "Found Python $PY_VER at $(command -v python3)"
 

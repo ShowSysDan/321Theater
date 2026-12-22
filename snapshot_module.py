@@ -86,7 +86,7 @@ RESTORE_BLOCKED = {
     'ai_jobs', 'ai_weekly_email_log',
     'audit_log', 'email_send_log', 'email_outbox_log', 'export_log',
     'email_messages', 'email_message_attachments',
-    'cluster_instances', 'perf_page_stats', 'perf_slow_queries',
+    'cluster_instances', 'rate_limits', 'perf_page_stats', 'perf_slow_queries',
     'perf_hourly_stats', 'perf_request_log',
     'file_migration_runs',
     # Private conversations (chat_module, 3.47.0)
@@ -620,7 +620,14 @@ def _norm(v):
     if isinstance(v, bool):
         return 't' if v else 'f'
     if isinstance(v, datetime):
-        return v.isoformat(sep=' ')
+        # COPY text drops the zeros at the end of the microseconds.
+        s = v.isoformat(sep=' ')
+        if v.tzinfo is None:
+            return s.rstrip('0') if v.microsecond else s
+        # … and writes a whole-hour zone as +00.
+        head, zone = s[:-6], s[-6:]
+        head = head.rstrip('0') if v.microsecond else head
+        return head + (zone[:-3] if zone.endswith(':00') else zone)
     if isinstance(v, (date, dt_time)):
         return v.isoformat()
     if isinstance(v, (int, float, Decimal)):
@@ -644,6 +651,10 @@ def _values_equal(a, b):
     if na == nb:
         return True
     if na is None or nb is None:
+        return False
+    # Numbers only (3.101.0): the live value says what the column is. A TEXT
+    # column that changed from '007' to '7' did change.
+    if isinstance(b, bool) or not isinstance(b, (int, float, Decimal)):
         return False
     try:
         return Decimal(na) == Decimal(nb)
@@ -928,12 +939,45 @@ def _snapshot_has_show(snap, schema, show_id):
 
 # ─── Restore apply ────────────────────────────────────────────────────────────
 
+_HEX_BYTES_RE = re.compile(r'\\x(?:[0-9a-fA-F]{2})*')
+
+
+def _audit_copy(row):
+    """A row for the audit log: file bytes as a size, never as data."""
+    return {k: (f'(file, {(len(v) - 2) // 2} bytes)'
+                if isinstance(v, str) and v.startswith('\\x') and _HEX_BYTES_RE.fullmatch(v) else v)
+            for k, v in (row or {}).items()}
+
+
 def _apply_plan(db, plan, snap):
     """Execute a plan inside the caller's transaction. Raises on any anomaly
     (caller rolls back). Returns per-table counts for the response."""
     log_audit = _d['log_audit']
     audit_rows_logged = 0
     counts = []
+
+    # Deletes first, children before parents: a parent's delete cascades to
+    # its children, and a row that was deleted and made again since the
+    # snapshot holds the unique key its old copy needs (3.101.0).
+    for t in reversed(plan['tables']):
+        schema, table, pk_cols = t['schema'], t['table'], t['pk']
+        q = _qtable(db, schema, table)
+        pk_where = ' AND '.join(f'{_qi(c)} = %s' for c in pk_cols)
+        for de in t['deletes']:
+            cur = db.execute(f'DELETE FROM {q} WHERE {pk_where}',
+                             [de['pk'][c] for c in pk_cols])
+            if cur.rowcount != 1:
+                raise RuntimeError(
+                    f'{table}: delete matched {cur.rowcount} rows for key '
+                    f'{de["key"]} — data changed underneath, aborting')
+            if audit_rows_logged < AUDIT_ROW_CAP:
+                log_audit(db, 'SNAPSHOT_ROW_DELETE', 'snapshot_restore',
+                          entity_id=de['key'],
+                          show_id=plan.get('show_id'),
+                          before=_audit_copy(de['before']),
+                          detail=f'{table}: removed (row absent in '
+                                 f'{snap.kind}/{snap.name})')
+                audit_rows_logged += 1
 
     for t in plan['tables']:
         schema, table, pk_cols = t['schema'], t['table'], t['pk']
@@ -955,7 +999,7 @@ def _apply_plan(db, plan, snap):
                 log_audit(db, 'SNAPSHOT_ROW_UPDATE', 'snapshot_restore',
                           entity_id=u['key'],
                           show_id=plan.get('show_id'),
-                          before=u['before'], after=u['row'],
+                          before=_audit_copy(u['before']), after=_audit_copy(u['row']),
                           detail=f'{table}: restored from {snap.kind}/{snap.name}')
                 audit_rows_logged += 1
 
@@ -969,24 +1013,8 @@ def _apply_plan(db, plan, snap):
                 log_audit(db, 'SNAPSHOT_ROW_INSERT', 'snapshot_restore',
                           entity_id=ins['key'],
                           show_id=plan.get('show_id'),
-                          after=ins['row'],
+                          after=_audit_copy(ins['row']),
                           detail=f'{table}: restored from {snap.kind}/{snap.name}')
-                audit_rows_logged += 1
-
-        for de in t['deletes']:
-            cur = db.execute(f'DELETE FROM {q} WHERE {pk_where}',
-                             [de['pk'][c] for c in pk_cols])
-            if cur.rowcount != 1:
-                raise RuntimeError(
-                    f'{table}: delete matched {cur.rowcount} rows for key '
-                    f'{de["key"]} — data changed underneath, aborting')
-            if audit_rows_logged < AUDIT_ROW_CAP:
-                log_audit(db, 'SNAPSHOT_ROW_DELETE', 'snapshot_restore',
-                          entity_id=de['key'],
-                          show_id=plan.get('show_id'),
-                          before=de['before'],
-                          detail=f'{table}: removed (row absent in '
-                                 f'{snap.kind}/{snap.name})')
                 audit_rows_logged += 1
 
         # Re-sync the id sequence so resurrected rows can't collide with
