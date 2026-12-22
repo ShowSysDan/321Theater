@@ -169,6 +169,7 @@
              j.removed ? plural(j.removed, 'paragraph') + ' removed' : ''].filter(Boolean).join(' · ');
         out.appendChild(h('p', {class: 'pm-cmp-sum'}, h('strong', {text: 'Version ' + j.a.version + ' → ' + j.b.version + ': '}), sum));
         if (j.truncated) out.appendChild(h('p', {class: 'pm-note', text: 'These files are long. The app compared only the first part of each file.'}));
+        if (j.timed_out) out.appendChild(h('p', {class: 'pm-note', text: 'These versions have too many differences for a full comparison. Some lines that did not change can show as removed and added.'}));
         const box = h('div', {class: 'pm-cmp-body'});
         (j.blocks || []).forEach(bk => {
           if (bk.t === 'eq' && bk.skipped) { box.appendChild(h('div', {class: 'pm-cmp-skip', text: '⋯ ' + plural(bk.skipped, 'unchanged paragraph') + ' ⋯'})); return; }
@@ -2254,7 +2255,7 @@
         box.appendChild(groups);
         box.appendChild(row('Budget lines', plural(j.line_count, 'line'), j.lines_total_text, 'is-sub'));
         if (j.include_shows) {
-          (j.shows || []).forEach(s => box.appendChild(row(s.name, [s.dates, s.labor_note].filter(Boolean).join(' · '), s.total_text, 'is-show')));
+          (j.shows || []).forEach(s => box.appendChild(row(s.name, [s.dates, s.labor_note, s.savings_note].filter(Boolean).join(' · '), s.total_text, 'is-show')));
           const ns = (j.shows || []).length;
           box.appendChild(row('Show costs', ns ? plural(ns, 'show') : 'no linked show in this selection', j.shows_total_text, 'is-sub'));
         }

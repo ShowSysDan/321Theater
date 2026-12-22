@@ -143,7 +143,7 @@
     <tbody>
       {% for s in inv.shows %}
       <tr>
-        <td>{{ s.name }}<div class="muted">{{ s.dates }}{% if s.venue %} · {{ s.venue }}{% endif %}{% if s.labor_note %} · {{ s.labor_note }}{% endif %}</div></td>
+        <td>{{ s.name }}<div class="muted">{{ s.dates }}{% if s.venue %} · {{ s.venue }}{% endif %}{% if s.labor_note %} · {{ s.labor_note }}{% endif %}{% if s.savings_note %} · {{ s.savings_note }}{% endif %}</div></td>
         {% if inv.show_cols.assets %}<td class="num">{{ s.assets_text }}</td><td class="num">{{ s.external_text }}</td>{% endif %}
         {% if inv.show_cols.piano %}<td class="num">{{ s.piano_text }}</td>{% endif %}
         {% if inv.show_cols.labor %}<td class="num">{{ s.labor_text }}</td>{% endif %}

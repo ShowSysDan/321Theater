@@ -400,10 +400,14 @@
   <div class="modal-card" style="max-width:440px;max-height:90vh;display:flex;flex-direction:column">
     <div class="modal-header">Warehouse Locations<button onclick="closeWarehouseModal()" class="modal-close">×</button></div>
     <div class="modal-body" style="overflow-y:auto;flex:1">
+      {% if user.role == 'admin' %}
       <div class="rv-hide" style="display:flex;gap:8px;margin-bottom:12px">
         <input type="text" id="new-location-name" class="field-input" placeholder="New location name…" style="flex:1">
         <button class="btn btn-primary btn-sm" onclick="addLocation()">Add</button>
       </div>
+      {% else %}
+      <p class="text-dim" style="font-size:12px;margin:0 0 12px">Only an admin can add or delete a location.</p>
+      {% endif %}
       <div id="locations-list"></div>
     </div>
   </div>
@@ -623,6 +627,7 @@ html.readonly-view .te-check { cursor: default; }
 // readonly_view): the page is browse-only — write controls aren't rendered
 // (static ones carry .rv-hide) and every write function returns early.
 const _RO = window.READONLY_VIEW === true;
+const _LOC_EDIT = !_RO && {{ (user.role == 'admin')|tojson }};
 // View only: the fields under `root` stay readable (text can be selected and
 // copied) but can't change — selects / checkboxes / file pickers disabled.
 function _roLockFields(root) {
@@ -1626,7 +1631,7 @@ let _overbooked = new Map();
 // Show links land on the line itself (tags.js ?focus=asset:<line id>).
 function _obShowLink(s) {
   const href = `/shows/${encodeURIComponent(s.show_id)}?tab=assets` + (s.id ? `&focus=asset:${encodeURIComponent(s.id)}` : '');
-  return `<a href="${href}" class="no-prefetch" style="color:var(--accent);text-decoration:none">${esc(s.show_name || 'Show #' + s.show_id)}</a>`;
+  return `<a href="${href}" style="color:var(--accent);text-decoration:none">${esc(s.show_name || 'Show #' + s.show_id)}</a>`;
 }
 function _renderObLine() {
   const el = document.getElementById('type-ob-line');
@@ -2201,7 +2206,7 @@ window.addLogEntry = async function() {
 
 window.deleteLogEntry = async function(logId) {
   if (_RO || !confirm('Delete this log entry?')) return;
-  await fetch(`/settings/asset-logs/${logId}`, {method:'DELETE',headers:{'X-Requested-With':'XMLHttpRequest'}});
+  await fetchOk(`/settings/asset-logs/${logId}`, {method:'DELETE',headers:{'X-Requested-With':'XMLHttpRequest'}});
   const itemId = document.getElementById('detail-item-id')?.value;
   if (itemId) await loadLogEntries(parseInt(itemId));
 };
@@ -2210,10 +2215,10 @@ window.addItems = async function() {
   if (_RO) return;
   const count = parseInt(document.getElementById('add-items-count')?.value) || 1;
   const barcode = document.getElementById('add-item-barcode')?.value.trim() || '';
-  await fetch(`/settings/asset-types/${_currentTypeId}/items`, {
+  if (!await fetchOk(`/settings/asset-types/${_currentTypeId}/items`, {
     method:'POST', headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},
     body: JSON.stringify({count, barcode})
-  });
+  })) return;
   const el = document.getElementById('add-item-barcode');
   if (el) el.value = '';
   await loadItems();
@@ -2221,7 +2226,7 @@ window.addItems = async function() {
 
 window.retireItem = async function(id) {
   if (_RO || !confirm('Retire this unit? The app keeps its history.')) return;
-  await fetch(`/settings/asset-items/${id}`, {method:'DELETE',headers:{'X-Requested-With':'XMLHttpRequest'}});
+  await fetchOk(`/settings/asset-items/${id}`, {method:'DELETE',headers:{'X-Requested-With':'XMLHttpRequest'}});
   await loadItems();
   await selectItem(id);
 };
@@ -2238,17 +2243,17 @@ window.closeMaintModal = function() { document.getElementById('maint-modal').sty
 window.submitMaintenance = async function() {
   if (_RO) return;
   const id = document.getElementById('maint-item-id').value;
-  await fetch(`/settings/asset-items/${id}/maintenance`, {
+  if (!await fetchOk(`/settings/asset-items/${id}/maintenance`, {
     method:'POST', headers:{'Content-Type':'application/json','X-Requested-With':'XMLHttpRequest'},
     body: JSON.stringify({reason:document.getElementById('maint-reason').value.trim(), notes:document.getElementById('maint-notes').value.trim()})
-  });
+  })) return;
   closeMaintModal();
   await loadItems();
   await selectItem(parseInt(id));
 };
 window.resolveMaintenance = async function(itemId) {
   if (_RO || !confirm('Mark this unit as back in service?')) return;
-  await fetch(`/settings/asset-items/${itemId}/maintenance/resolve`, {method:'POST',headers:{'X-Requested-With':'XMLHttpRequest'}});
+  await fetchOk(`/settings/asset-items/${itemId}/maintenance/resolve`, {method:'POST',headers:{'X-Requested-With':'XMLHttpRequest'}});
   await loadItems();
   await selectItem(itemId);
 };
@@ -2290,8 +2295,8 @@ window.saveCat = async function() {
   if (id && _selectedTypeId) selectType(_selectedTypeId, {inSystemContext: !!_viewingComponentOf});
 };
 window.deleteCategory = async function(id) {
-  if (_RO || !confirm('Delete this category and all its types? You cannot undo this.')) return;
-  await fetch(`/settings/asset-categories/${id}`, {method:'DELETE',headers:{'X-Requested-With':'XMLHttpRequest'}});
+  if (_RO || !confirm('Delete this category? You cannot undo this.')) return;
+  if (!await fetchOk(`/settings/asset-categories/${id}`, {method:'DELETE',headers:{'X-Requested-With':'XMLHttpRequest'}})) return;
   const i = _categories.findIndex(c => c.id == id);
   if (i >= 0) _categories.splice(i, 1);
   _allTypes = _allTypes.filter(t => t.category_id !== id);
@@ -2634,7 +2639,8 @@ window.retireTypeFromModal = function() {
 // ── Warehouse Locations ───────────────────────────────────────────────────────
 let _locationsArr = [..._locations];
 window.openWarehouseModal = async function() {
-  document.getElementById('new-location-name').value = '';
+  const box = document.getElementById('new-location-name');      // admins only
+  if (box) box.value = '';
   renderLocations();
   document.getElementById('warehouse-modal').style.display = 'flex';
 };
@@ -2648,12 +2654,12 @@ function renderLocations() {
   c.innerHTML = _locationsArr.map(l => `
     <div style="display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--border)">
       <span style="flex:1;font-size:13px">${esc(l.name)}</span>
-      ${_RO ? '' : `<button class="btn btn-xs btn-ghost" style="color:#e53e3e" onclick="deleteLocation(${l.id})">✕</button>`}
+      ${!_LOC_EDIT ? '' : `<button class="btn btn-xs btn-ghost" style="color:#e53e3e" onclick="deleteLocation(${l.id})">✕</button>`}
     </div>
   `).join('');
 }
 window.addLocation = async function() {
-  if (_RO) return;
+  if (!_LOC_EDIT) return;
   const name = document.getElementById('new-location-name').value.trim();
   if (!name) return;
   const r = await fetch('/settings/warehouse-locations', {
@@ -2668,9 +2674,10 @@ window.addLocation = async function() {
   document.getElementById('new-location-name').value = '';
   renderLocations();
 };
+// Adding and deleting a location is for admins only (the routes' rule).
 window.deleteLocation = async function(id) {
-  if (_RO) return;
-  await fetch(`/settings/warehouse-locations/${id}`, {method:'DELETE',headers:{'X-Requested-With':'XMLHttpRequest'}});
+  if (!_LOC_EDIT) return;
+  if (!await fetchOk(`/settings/warehouse-locations/${id}`, {method:'DELETE',headers:{'X-Requested-With':'XMLHttpRequest'}})) return;
   _locationsArr = _locationsArr.filter(l => l.id !== id);
   renderLocations();
 };

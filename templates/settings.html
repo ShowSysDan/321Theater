@@ -643,7 +643,7 @@
       <p class="text-dim" style="font-size:12px;margin-bottom:12px">
         Touring companies, artists and arts organizations. When a person types a new name in an Advance Sheet, the app adds it automatically.
         {% if not readonly_view %}When you rename a group, the app renames it on all shows and rate cards. <strong>Merge</strong> puts a duplicate into a different group.{% endif %}
-        For an <strong>internal</strong> group, Reports show the value of our gear as savings, not income.
+        For an <strong>internal</strong> group, Reports show the value of our gear as savings, not income. Invoices list the gear with no charge.
       </p>
       <table class="data-table" id="arts-groups-table">
         <thead><tr>
@@ -705,7 +705,7 @@
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer">
           <input type="checkbox" id="ag-modal-internal" style="margin-top:3px;accent-color:var(--accent)">
           <span><strong>Internal group</strong>
-            <span class="text-dim" style="display:block;font-size:12px;margin-top:2px">Its shows have an Internal mark on all reports. The value of our gear on those shows is savings, because no rental was necessary. It is not income. External rentals stay a cost. This applies to past shows also. Prices and invoices do not change.</span></span>
+            <span class="text-dim" style="display:block;font-size:12px;margin-top:2px">Its shows have an Internal mark on all reports. The value of our gear on those shows is savings, because no rental was necessary. It is not income. External rentals stay a cost. Invoices and estimate PDFs list our gear with its value, but do not charge it. The savings do not decrease labor or other costs. This applies to past shows also.</span></span>
         </label>
       </div>
 
@@ -3783,7 +3783,7 @@ async function saveArtsGroupModal() {
   const internalBox = document.getElementById('ag-modal-internal');
   if (!internalBox.disabled) payload.is_internal = internalBox.checked;
 
-  const gid = _agEditingGid;
+  const gid = _agEditingGid, contacts = _agExtraContacts;
   const url = gid ? `/settings/arts-groups/${gid}/edit` : '/settings/arts-groups/add';
   const resp = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
   const d = await resp.json();
@@ -3791,19 +3791,26 @@ async function saveArtsGroupModal() {
   const renameNote = (gid && d.renamed && d.summary) ? `Renamed — the app updated ${d.summary}.` : '';
 
   const resolvedGid = gid || d.id;
+  // The dialog can show a different group now (closed during a slow save).
+  const here = () => _agExtraContacts === contacts;
+  if (here()) _agEditingGid = resolvedGid;      // a second Save edits this group
 
   // Handle extra contacts for existing or newly created group
+  let contactsOk = true;
   if (resolvedGid) {
-    for (const c of _agExtraContacts) {
+    for (const c of contacts) {
+      if (!contactsOk) break;      // the reason is on the screen; the dialog stays open
       if (c._deleted && c.id) {
-        await fetch(`/settings/arts-groups/${resolvedGid}/contacts/${c.id}/delete`, {method:'POST'});
+        contactsOk = await fetchOk(`/settings/arts-groups/${resolvedGid}/contacts/${c.id}/delete`, {method:'POST'});
+        if (contactsOk) c.id = null;
       } else if (c._new && !c._deleted) {
-        await fetch(`/settings/arts-groups/${resolvedGid}/contacts/add`, {
+        contactsOk = await fetchOk(`/settings/arts-groups/${resolvedGid}/contacts/add`, {
           method:'POST', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({name: c.name, email: c.email, phone: c.phone})
         });
+        if (contactsOk) { c.id = contactsOk.id; c._new = false; }
       } else if (c.id && !c._deleted) {
-        await fetch(`/settings/arts-groups/${resolvedGid}/contacts/${c.id}/edit`, {
+        contactsOk = await fetchOk(`/settings/arts-groups/${resolvedGid}/contacts/${c.id}/edit`, {
           method:'POST', headers:{'Content-Type':'application/json'},
           body: JSON.stringify({name: c.name, email: c.email, phone: c.phone})
         });
@@ -3811,6 +3818,7 @@ async function saveArtsGroupModal() {
     }
   }
 
+  if (!contactsOk || !here()) return;
   closeArtsGroupModal();
   if (renameNote) alert(renameNote);
   location.reload();
@@ -3941,8 +3949,8 @@ async function openArtsGroupMerge(gid, mode, usageResp, presetInto) {
     const o = sel.options[sel.selectedIndex];
     if (!o || !o.value || !!o.dataset.internal === !!u.is_internal) return '';
     return u.is_internal
-      ? `"${u.name}" is internal and "${o.dataset.name}" is not. On all reports, its shows lose the Internal mark, and the value of our gear on them changes from savings to income.`
-      : `"${o.dataset.name}" is internal and "${u.name}" is not. On all reports, its shows get the Internal mark, and the value of our gear on them changes from income to savings.`;
+      ? `"${u.name}" is internal and "${o.dataset.name}" is not. On all reports, its shows lose the Internal mark, and the value of our gear on them changes from savings to income. Invoices charge that gear again.`
+      : `"${o.dataset.name}" is internal and "${u.name}" is not. On all reports, its shows get the Internal mark, and the value of our gear on them changes from income to savings. Invoices do not charge that gear.`;
   };
   const intNote = _agEl('div', '', 'font-size:12px;font-weight:600;color:var(--orange-text, var(--accent))');
   const paintInt = () => { intNote.textContent = intDiff(); };
@@ -5053,7 +5061,7 @@ function _clusterAiLabel(a) {
 function startClusterPolling() {
   loadClusterStatus();
   if (_clusterPollHandle) clearInterval(_clusterPollHandle);
-  _clusterPollHandle = setInterval(loadClusterStatus, 5000);
+  _clusterPollHandle = setInterval(() => { if (!document.hidden) loadClusterStatus(); }, 5000);
 }
 
 function stopClusterPolling() {
@@ -6978,14 +6986,14 @@ async function editMsg(id) {
 
 async function dismissAllMsg(id) {
   if (!confirm('Deactivate this message for all users?')) return;
-  await fetch(`/settings/messages/${id}/dismiss-all`, { method:'POST' });
+  if (!await fetchOk(`/settings/messages/${id}/dismiss-all`, { method:'POST' })) return;
   loadMessages();
   showSaveToast('Message deactivated');
 }
 
 async function deleteMsg(id) {
   if (!confirm('Delete this message?')) return;
-  await fetch(`/settings/messages/${id}`, { method:'DELETE' });
+  if (!await fetchOk(`/settings/messages/${id}`, { method:'DELETE' })) return;
   document.getElementById('msg-row-'+id)?.remove();
   showSaveToast('Message deleted');
 }

@@ -100,11 +100,11 @@
   <tbody>
     {% for sec in sections %}
     <tr>
-      <td><strong>{{ sec.show.name }}</strong></td>
+      <td><strong>{{ sec.show.name }}</strong>{% if sec.gear_savings is not none %} <span class="badge">Internal</span>{% endif %}</td>
       <td class="text-dim">{{ sec.date_label or '—' }}</td>
       <td class="text-dim">{{ sec.show.venue or '—' }}</td>
       <td class="num">{% if sec.labor_settled %}${{ '%.2f' | format(sec.labor_total) }}{% else %}<span class="text-dim">not settled</span>{% endif %}</td>
-      <td class="num">${{ '%.2f' | format(sec.assets_subtotal) }}</td>
+      <td class="num">${{ '%.2f' | format(sec.assets_subtotal) }}{% if sec.gear_savings %}<br><span class="text-dim">savings ${{ '%.2f' | format(sec.gear_savings) }}</span>{% endif %}</td>
       <td class="num">${{ '%.2f' | format(sec.external_subtotal) }}</td>
       <td class="num"><strong>${{ '%.2f' | format(sec.show_total) }}</strong></td>
     </tr>
@@ -118,6 +118,9 @@
     </tr>
   </tbody>
 </table>
+{% if sections|selectattr('gear_savings')|list %}
+<p class="text-dim" style="margin:6px 0 0 0">Savings = the value of our gear on an internal show. It is information only. No total includes it.</p>
+{% endif %}
 
 <div class="grand-total">
   <span class="grand-total-label">Combined Total</span>
@@ -128,7 +131,7 @@
 <div style="page-break-before: always"></div>
 
 <div class="show-block">
-  <div class="show-name">{{ sec.show.name }}</div>
+  <div class="show-name">{{ sec.show.name }}{% if sec.gear_savings is not none %} <span class="badge">Internal</span>{% endif %}</div>
   <div class="show-meta">
     <span><strong>Show {{ loop.index }} of {{ sections|length }}</strong></span>
     {% if sec.date_label %}<span><strong>Date:</strong> {{ sec.date_label }}</span>{% endif %}
@@ -147,8 +150,8 @@
       <th>Item</th>
       <th class="num">Qty</th>
       <th>Rental Period</th>
-      <th class="num">Unit Price</th>
-      <th class="num">Line Total</th>
+      <th class="num">Unit {{ 'Value' if sec.gear_savings is not none else 'Price' }}</th>
+      <th class="num">{{ 'Value' if sec.gear_savings is not none else 'Line Total' }}</th>
     </tr>
   </thead>
   <tbody>
@@ -169,10 +172,21 @@
       <td class="num">${{ '%.2f' | format(a.billed_total if a.billed_total is defined else (a.locked_price or 0) * a.quantity) }}</td>
     </tr>
     {% endfor %}
+    {% if sec.gear_savings is not none %}
+    <tr class="total-row">
+      <td colspan="5" class="num">Asset Savings <span class="text-dim" style="font-weight:400">(information only, not in the total)</span></td>
+      <td class="num text-dim">${{ '%.2f' | format(sec.gear_savings) }}</td>
+    </tr>
+    <tr class="total-row">
+      <td colspan="5" class="num">Asset Charge</td>
+      <td class="num">${{ '%.2f' | format(sec.assets_subtotal) }}</td>
+    </tr>
+    {% else %}
     <tr class="total-row">
       <td colspan="5" class="num">Asset Rental Subtotal</td>
       <td class="num">${{ '%.2f' | format(sec.assets_subtotal) }}</td>
     </tr>
+    {% endif %}
   </tbody>
 </table>
 {% endif %}

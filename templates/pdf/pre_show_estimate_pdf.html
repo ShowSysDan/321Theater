@@ -85,7 +85,7 @@
   </div>
 
   <div class="show-block">
-    <div class="show-name">{{ show.name }}</div>
+    <div class="show-name">{{ show.name }}{% if gear_savings is not none %} <span class="badge">Internal</span>{% endif %}</div>
     <div class="show-meta">
       {% if show.show_date %}<span><strong>Date:</strong> {{ show.show_date | dowdate or show.show_date }}</span>{% endif %}
       {% if show.venue %}<span><strong>Venue:</strong> {{ show.venue }}</span>{% endif %}
@@ -186,8 +186,8 @@
         <th>Item</th>
         <th class="num">Qty</th>
         <th>Rental Period</th>
-        <th class="num">Unit Price</th>
-        <th class="num">Line Total</th>
+        <th class="num">Unit {{ 'Value' if gear_savings is not none else 'Price' }}</th>
+        <th class="num">{{ 'Value' if gear_savings is not none else 'Line Total' }}</th>
       </tr>
     </thead>
     <tbody>
@@ -233,7 +233,10 @@
     </tbody>
   </table>
   {% endif %}
-  <div class="subtotal-bar"><span>Assets Subtotal</span><span>${{ '%.2f' | format(assets_total) }}</span></div>
+  {% if gear_savings is not none and assets %}
+  <p class="text-dim" style="text-align:right;margin:6px 0 0 0">Asset Savings (information only, not in the total): ${{ '%.2f' | format(gear_savings) }}</p>
+  {% endif %}
+  <div class="subtotal-bar"><span>Assets Subtotal{% if gear_savings is not none %} (external costs only){% endif %}</span><span>${{ '%.2f' | format(assets_total) }}</span></div>
 
   <div class="grand-total">
     <span class="grand-total-label">Estimated Total</span>

@@ -70,6 +70,11 @@ import s3_storage
 
 _d = {}   # dependencies injected by register()
 
+
+def set_instance_id(v):
+    """host:pid of this worker (3.101.0: set after the fork)."""
+    _d['instance_id'] = v
+
 # ─── File kinds ────────────────────────────────────────────────────────────────
 # `meta` is the SELECT list used by the migration engine (never the blob): it
 # must yield show_id, name, mime, is_compressed, archived for every kind.

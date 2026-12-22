@@ -135,7 +135,7 @@ _ASSETS = {
     'projects.css': 'text/css', 'projects_gantt.css': 'text/css',
     'projects_docs.css': 'text/css', 'projects.js': 'text/javascript',
     'projects_gantt.js': 'text/javascript', 'projects_docs.js': 'text/javascript',
-    'projects_nav.js': 'text/javascript',
+    'projects_nav.js': 'text/javascript', 'projects_help.js': 'text/javascript',
     'projects_meetings.css': 'text/css', 'projects_meetings.js': 'text/javascript',
 }
 
@@ -713,12 +713,19 @@ def activity(db, c, verb, entity, entity_id, detail):
         (c['pid'], c['uid'], c['name'], verb, entity, entity_id, detail))
 
 
-def notify(db, pid, user_ids, code, link, key, actor_id=None, subject=''):
+def _budget_reader_sql(m='m', p='p'):
+    """ctx()'s can_budget for a member row, in SQL."""
+    return (f"({m}.role = 'owner' OR {p}.budget_visibility = 'members'"
+            f" OR ({p}.budget_visibility = 'editors' AND {m}.role = 'editor'))")
+
+
+def notify(db, pid, user_ids, code, link, key, actor_id=None, subject='', budget_only=False):
     """A bell notification (kind 'project') for `user_ids` ∩ CURRENT members
     of pid ∩ users who CURRENTLY have module access − the actor. Whoever the
     caller names, nobody outside the project (or without access) can receive
     one — the filter is here, not at the call sites. Never reads the session
-    (jobs pass no actor). Caller commits. Returns the ids notified.
+    (jobs pass no actor). `budget_only`: the subject is budget content, so
+    only members who see the budget are told. Caller commits. Returns the ids notified.
     title = the fixed text for `code` (+ ': ' + subject, i.e. a task title),
     body = the project's name (+ ' · by ' + the actor's name); neither is
     ever logged or put in an email subject."""
@@ -730,6 +737,7 @@ def notify(db, pid, user_ids, code, link, key, actor_id=None, subject=''):
               JOIN pm_projects p ON p.id = m.project_id
              WHERE m.project_id = %s AND m.user_id = ANY(%s::int[])
                AND {_access_sql('m.user_id')}
+               {'AND ' + _budget_reader_sql() if budget_only else ''}
              ORDER BY m.user_id FOR SHARE OF m""", (pid, want)).fetchall()
     ids = [r['user_id'] for r in rows]
     if ids:
@@ -832,19 +840,23 @@ def _purge_file_comments(db, pid, fid):
 
 
 def _withdraw_budget(db, pid):
-    """Budget notices ('pm:<pid>:b:<line>') held by anyone who may no longer
-    see the budget — after a change of owner, of a member's role or of the
-    project's budget visibility. Read ones too: the row names a budget line.
-    The rule is ctx()'s can_budget, in SQL."""
+    """Budget notices ('pm:<pid>:b:<line>'), and mentions in a comment on a
+    budget-only file, held by anyone who may no longer see the budget —
+    after a change of owner, of a member's role or of the project's budget
+    visibility, or when a file becomes budget-only. Read ones too: the row
+    names a budget line or the file. The rule is ctx()'s can_budget, in SQL."""
     db.execute(
-        """DELETE FROM notifications n
-            WHERE n.kind = 'project' AND n.field_key LIKE %s
+        f"""DELETE FROM notifications n
+            WHERE n.kind = 'project'
+              AND (n.field_key LIKE %s OR n.field_key IN (
+                   SELECT 'pm:' || c.project_id || ':c:' || c.id
+                     FROM pm_comments c JOIN pm_files f ON f.id = c.file_id
+                    WHERE c.project_id = %s AND f.budget_only = 1))
               AND NOT EXISTS (
                   SELECT 1 FROM pm_members m JOIN pm_projects p ON p.id = m.project_id
                    WHERE m.project_id = %s AND m.user_id = n.user_id
-                     AND (m.role = 'owner' OR p.budget_visibility = 'members'
-                          OR (p.budget_visibility = 'editors' AND m.role = 'editor')))""",
-        (f'pm:{int(pid)}:b:%', pid))
+                     AND {_budget_reader_sql()})""",
+        (f'pm:{int(pid)}:b:%', pid, pid))
 
 
 def _scrub(db, pid=None, user_id=None):
@@ -3515,7 +3527,8 @@ def _routes_comments(app):
         # @mentions: only members with access can be told (notify filters).
         who = set(_d['mention_user_ids'](db, text)) - {uid}
         notify(db, pid, who, 'mention', link_for(pid, tid, fid, cid), f'c:{cid}', actor_id=uid,
-               subject=(task['title'] if task else f['title'] if f else ''))
+               subject=(task['title'] if task else f['title'] if f else ''),
+               budget_only=bool(f and f['budget_only']))
         resp = {'success': True, 'rev': rev, 'comment': one(db, c, cid)}
         db.commit()
         syslog('PM_COMMENT_CREATE', pid, comment_id=cid,
@@ -3545,7 +3558,10 @@ def _routes_comments(app):
                    (f'pm:{pid}:c:{cid}', sorted(now)))
         fresh = now - set(_d['mention_user_ids'](db, cur['body'])) - {uid}
         notify(db, pid, fresh, 'mention', link_for(pid, cur['task_id'], cur['file_id'], cid),
-               f'c:{cid}', actor_id=uid, subject=cur['task_title'] or cur['file_title'] or '')
+               f'c:{cid}', actor_id=uid, subject=cur['task_title'] or cur['file_title'] or '',
+               budget_only=bool(cur['file_id'] and db.execute(
+                   'SELECT budget_only FROM pm_files WHERE id = %s AND project_id = %s',
+                   (cur['file_id'], pid)).fetchone()['budget_only']))
         resp = {'success': True, 'rev': rev, 'comment': one(db, c, cid)}
         db.commit()
         syslog('PM_COMMENT_EDIT', pid, comment_id=cid)
@@ -4920,6 +4936,7 @@ def register(app, **deps):
     _d.clear()
     _d.update(deps, app=app)
     core = types.SimpleNamespace(
+        withdraw_budget=_withdraw_budget,
         wrap=wrap, wrap_admin=wrap_admin, ctx=ctx, Refuse=Refuse, touch=touch,
         activity=activity, notify=notify, syslog=syslog, member_ids=member_ids,
         user_name=user_name, d=_d, clean_text=clean_text, parse_date=parse_date,

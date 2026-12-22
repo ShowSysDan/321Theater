@@ -54,7 +54,7 @@ Any change that adds, removes, renames or changes the meaning of a table or colu
 
 ## Contents
 
-- [Accounts, sessions, settings & system](#accounts-sessions-settings--system) (23 tables): [`active_sessions`](#active_sessions), [`app_sessions`](#app_sessions), [`app_settings`](#app_settings), [`audit_log`](#audit_log), [`cluster_instances`](#cluster_instances), [`gateway_otp_codes`](#gateway_otp_codes), [`maintenance_notices`](#maintenance_notices), [`notifications`](#notifications), [`password_reset_tokens`](#password_reset_tokens), [`perf_hourly_stats`](#perf_hourly_stats), [`perf_page_stats`](#perf_page_stats), [`perf_request_log`](#perf_request_log), [`perf_slow_queries`](#perf_slow_queries), [`saved_reports`](#saved_reports), [`session_handoffs`](#session_handoffs), [`site_message_dismissals`](#site_message_dismissals), [`site_message_views`](#site_message_views), [`site_messages`](#site_messages), [`user_clients`](#user_clients), [`user_notify_prefs`](#user_notify_prefs), [`user_pending_registration`](#user_pending_registration), [`user_presence`](#user_presence), [`users`](#users)
+- [Accounts, sessions, settings & system](#accounts-sessions-settings--system) (24 tables): [`active_sessions`](#active_sessions), [`app_sessions`](#app_sessions), [`app_settings`](#app_settings), [`audit_log`](#audit_log), [`cluster_instances`](#cluster_instances), [`gateway_otp_codes`](#gateway_otp_codes), [`maintenance_notices`](#maintenance_notices), [`notifications`](#notifications), [`password_reset_tokens`](#password_reset_tokens), [`perf_hourly_stats`](#perf_hourly_stats), [`perf_page_stats`](#perf_page_stats), [`perf_request_log`](#perf_request_log), [`perf_slow_queries`](#perf_slow_queries), [`rate_limits`](#rate_limits), [`saved_reports`](#saved_reports), [`session_handoffs`](#session_handoffs), [`site_message_dismissals`](#site_message_dismissals), [`site_message_views`](#site_message_views), [`site_messages`](#site_messages), [`user_clients`](#user_clients), [`user_notify_prefs`](#user_notify_prefs), [`user_pending_registration`](#user_pending_registration), [`user_presence`](#user_presence), [`users`](#users)
 - [Shows, advance forms, schedules & paperwork](#shows-advance-forms-schedules--paperwork) (30 tables): [`advance_data`](#advance_data), [`advance_reads`](#advance_reads), [`arts_group_contacts`](#arts_group_contacts), [`arts_groups`](#arts_groups), [`comment_versions`](#comment_versions), [`contacts`](#contacts), [`estimate_documents`](#estimate_documents), [`export_log`](#export_log), [`field_alert_state`](#field_alert_state), [`form_fields`](#form_fields), [`form_history`](#form_history), [`form_sections`](#form_sections), [`pdf_submissions`](#pdf_submissions), [`pdf_templates`](#pdf_templates), [`post_show_notes`](#post_show_notes), [`schedule_meta`](#schedule_meta), [`schedule_meta_fields`](#schedule_meta_fields), [`schedule_rows`](#schedule_rows), [`schedule_template_rows`](#schedule_template_rows), [`schedule_templates`](#schedule_templates), [`security_signin_names`](#security_signin_names), [`show_attachments`](#show_attachments), [`show_budgets`](#show_budgets), [`show_comments`](#show_comments), [`show_estimate_lines`](#show_estimate_lines), [`show_estimates`](#show_estimates), [`show_performances`](#show_performances), [`shows`](#shows), [`venue_colors`](#venue_colors), [`venue_logos`](#venue_logos)
 - [Labor: technicians, positions, requests & settlement](#labor-technicians-positions-requests--settlement) (19 tables): [`crew_members`](#crew_members), [`crew_qualifications`](#crew_qualifications), [`estimate_labor_block_rows`](#estimate_labor_block_rows), [`estimate_labor_blocks`](#estimate_labor_blocks), [`job_positions`](#job_positions), [`labor_billable_items`](#labor_billable_items), [`labor_preset_rows`](#labor_preset_rows), [`labor_presets`](#labor_presets), [`labor_requests`](#labor_requests), [`overhead_labor_groups`](#overhead_labor_groups), [`overhead_labor_requests`](#overhead_labor_requests), [`overhead_labor_templates`](#overhead_labor_templates), [`overhead_projects`](#overhead_projects), [`pay_rate_levels`](#pay_rate_levels), [`position_categories`](#position_categories), [`post_show_labor`](#post_show_labor), [`show_external_labor`](#show_external_labor), [`show_labor_billable_items`](#show_labor_billable_items), [`show_labor_days`](#show_labor_days)
 - [Assets (gear) & piano tuning](#assets-gear--piano-tuning) (13 tables): [`asset_categories`](#asset_categories), [`asset_company_rates`](#asset_company_rates), [`asset_dashboards`](#asset_dashboards), [`asset_items`](#asset_items), [`asset_logs`](#asset_logs), [`asset_maintenance`](#asset_maintenance), [`asset_type_system_members`](#asset_type_system_members), [`asset_types`](#asset_types), [`piano_tunings`](#piano_tunings), [`piano_vendors`](#piano_vendors), [`show_assets`](#show_assets), [`show_external_rentals`](#show_external_rentals), [`warehouse_locations`](#warehouse_locations)
@@ -326,6 +326,18 @@ Individual DB queries at or above `perf_slow_query_ms` (default 100 ms) during r
 | `path` | TEXT, default `''` | Request path. |
 | `duration_ms` | DOUBLE PRECISION, NOT NULL, default `0` | Query duration (ms). |
 | `sql_text` | TEXT, default `''` | SQL snippet (truncated). |
+
+### `rate_limits`
+
+*Schema:* app
+
+Counters of the sign-in rate limits (login, register, forgot password, server hand-off; `rate_store.py`). One count for all workers and servers. The hourly maintenance deletes expired rows. A snapshot restore never writes this table.
+
+| Column | Type | Notes |
+|---|---|---|
+| `key` | TEXT PK | Flask-Limiter's key: client IP + endpoint + the limit. |
+| `hits` | INTEGER, NOT NULL, default 0 | Requests counted in the current window. Starts again at the first request after `expires_at`. |
+| `expires_at` | TIMESTAMPTZ, NOT NULL | End of the current window (DB clock). |
 
 ### `saved_reports`
 
@@ -2062,7 +2074,7 @@ One row per recipient address that failed to deliver (bounce, invalid address, S
 
 *Schema:* app
 
-Dedup ledger for show emails: one row per successful advance / schedule PDF email and per no-labor alert trigger. `_plan_scheduled_emails` treats a (show, pdf_type, trigger days) with a 'scheduled' row as already sent, all-time, so a trigger never fires twice; superseded triggers are logged with recipient_count 0 so they don't fire later. Cascade-deleted with the show.
+Dedup ledger for show emails: one row per successful advance / schedule PDF email and per no-labor alert trigger. `_plan_scheduled_emails` treats a (show, pdf_type, trigger days) with a 'scheduled' row as already sent, all-time, so a trigger never fires twice; superseded triggers are logged with recipient_count 0 so they don't fire later. A row with recipient_count -1 is the CLAIM a job takes before it sends (3.101.0); it becomes the real count after the send. Cascade-deleted with the show.
 
 | Column | Type | Notes |
 |---|---|---|

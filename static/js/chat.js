@@ -309,7 +309,7 @@
       groups.forEach(function (g) {
         var h = el('div', 'inbox-group-head');
         if (g.show) {
-          var a = el('a', 'no-prefetch', g.show.name);
+          var a = el('a', '', g.show.name);
           a.href = '/shows/' + encodeURIComponent(g.show.id);
           h.appendChild(a);
           if (g.show.date) h.appendChild(el('span', 'inbox-group-date', g.show.date));
@@ -432,7 +432,7 @@
     meta.hidden = !t.show && o.length < 2;
     if (t.show) {
       meta.appendChild(el('span', 'inbox-meta-label', 'About'));
-      var a = el('a', 'inbox-show-chip no-prefetch', t.show.name);
+      var a = el('a', 'inbox-show-chip', t.show.name);
       a.href = '/shows/' + encodeURIComponent(t.show.id) + '?tab=comments';
       a.title = 'Open the show';
       meta.appendChild(a);

@@ -1301,7 +1301,7 @@ function moduleTurnOn(btn, key) {
     tr.appendChild(css(el('td', null, c.date || '—'), 'white-space:nowrap'));
     const st = el('td');
     if (c.show_id) {
-      const a = el('a', 'no-prefetch', c.show_name || ('Show #' + c.show_id));
+      const a = el('a', '', c.show_name || ('Show #' + c.show_id));
       a.href = '/shows/' + (+c.show_id) + '?tab=postnotes';
       st.appendChild(a);
       if (c.show_archived) st.appendChild(document.createTextNode(' (archived)'));
@@ -1429,7 +1429,7 @@ function moduleTurnOn(btn, key) {
     if (!d.shows.length) { emptyRow(tb, 8, 'No comments are on a show at this time.'); return; }
     d.shows.forEach(s => {
       const tr = el('tr');
-      const nm = el('td'), a = el('a', 'no-prefetch', s.name || ('Show #' + s.show_id));
+      const nm = el('td'), a = el('a', '', s.name || ('Show #' + s.show_id));
       a.href = '/shows/' + (+s.show_id) + '?tab=postnotes';
       nm.appendChild(a);
       if (s.archived) nm.appendChild(document.createTextNode(' (archived)'));

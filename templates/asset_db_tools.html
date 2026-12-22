@@ -265,7 +265,7 @@ const COLS = {
   ],
   show_assets: [
     {l: 'ID', f: r => r.id},
-    {l: 'Show', f: r => (r.show_name ? '<a href="/shows/' + Number(r.show_id) + '?tab=assets" class="no-prefetch" style="color:var(--text)">' + esc(r.show_name) + '</a>'
+    {l: 'Show', f: r => (r.show_name ? '<a href="/shows/' + Number(r.show_id) + '?tab=assets" style="color:var(--text)">' + esc(r.show_name) + '</a>'
                                      : badge('MISSING SHOW', '#e53e3e')) +
                         ' <span style="color:var(--text-dim)">#' + esc(r.show_id) + (r.show_date ? ' · ' + esc(String(r.show_date).slice(0,10)) : '') + '</span>'},
     {l: 'Type', f: r => (r.type_name ? esc(r.type_name) : badge('MISSING TYPE', '#e53e3e')) +

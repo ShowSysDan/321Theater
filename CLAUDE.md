@@ -273,8 +273,8 @@ LibreOffice fetch loopback URLs); neutralises RTF field / link control words
 profile); runs with a fresh profile seeded with `_LO_HARDENED_XCU`, TMPDIR in
 the work dir, `child_env()`, `prlimit` CPU / core limits, in its OWN process
 group killed on timeout / error (/usr/bin/soffice is a shell script —
-killing it alone orphaned soffice.bin at full CPU); at most `_LO_SLOTS` (2)
-per worker. Never call soffice any other way, and never `preexec_fn` (unsafe
+killing it alone orphaned soffice.bin at full CPU); at most `_LO_SLOTS` (3)
+per SERVER (3.101.0, `server_unit.HostSlots`). Never call soffice any other way, and never `preexec_fn` (unsafe
 in threaded workers).
 
 ## Form fields are RETIRED, never deleted (3.87.0) — no data loss, keep every rule
@@ -416,6 +416,19 @@ apps. For a 321Theater access change, use this app's own flags instead
   **leader-gated** via `am_i_leader()` (cluster heartbeat in `cluster_instances`)
   so only one worker fires side-effecting jobs. Jobs with external side effects
   (email/SMS) must start with `if not am_i_leader(): return`.
+- **One server, one unit (3.101.0) — keep it.** `gunicorn.conf.py` loads the
+  app ONCE (`preload_app`) and forks the workers; `THEATER_PRELOAD=0` = one
+  load per worker. So: nothing at module import may start a thread, keep a DB
+  connection or take a lock — per-worker things (scheduler, identity, syslog
+  handler) start in `app.start_runtime()` after the fork (`post_worker_init`, not
+  `post_fork`: a stop during start-up was lost), and the migration
+  runs once in the parent. SERVER work (start-up log lines, backups,
+  `STARTUP_DEPS`, upkeep) is gated on `server_unit.is_lead()` — an flock held
+  by one worker, taken over by the next when it dies. `am_i_leader()` = this
+  server is the cluster leader AND this worker is its lead. A start-up log
+  line outside `is_lead()` posts four times: don't. Limits that mean "per
+  server" use `server_unit.HostSlots`; sign-in limits count in PostgreSQL
+  (`rate_store.py`, table `rate_limits`, in-memory only while the DB is down).
 - `get_db()` is context-free (a pooled connection per call, never shared
   while checked out) — safe to call from background threads, not just
   request handlers.
@@ -1358,6 +1371,56 @@ UI behavior must be checked in BOTH modes** (append `?site=mobile` /
 `?site=desktop` to the URL to flip without a phone). New page chrome,
 modals, or wide tables usually need a companion rule in mobile.css. Do not
 gate features by view mode — mobile hides nothing; it only restyles.
+
+## Page weight, help, polling (3.101.0)
+- `_gzip_response` (after_request) compresses HTML / JSON / JS / CSS over 1 KB
+  for clients that accept gzip; static files keep their ETag / 304. Never gzip
+  twice, a stream or a range.
+- Help text lives in `static/js/help.js` (+ `projects_assets/projects_help.js`,
+  gated), loaded on the first `openHelp()`; base.html holds only the stub.
+  Never inline help tables in a template again (107 KB on every page).
+- Show-tab polls go through `_pollDue()`: a hidden tab polls every 30 s and at
+  once when it is shown again (45 s presence window). 2 s stays the floor.
+- `fetchOk(url, opts)` (app.js) = fetch that alerts the server's error and
+  returns false: use it wherever a refused write would otherwise look done.
+
+## Uploaded files in PDFs — every reader is bounded (3.101.0)
+- PDFs: `_pdf_reader(data)` (inflate budget per file), never `PdfReader()`
+  direct; owner-password files are decrypted (`_pdf_plain`) or listed. Text /
+  CSV / log: `_wrap_text_html` (character + line cap, zero-width breaks). Every SVG, long
+  text and large picture is laid out in `render_upload.py` (a child with CPU /
+  memory limits), never in the worker — a name filter on SVG tags can't work.
+  What can't be added is NAMED on a page (`_pdf_left_off_page`), never dropped
+  silently. Never `fitz.open()` an upload in the worker to
+  repair / decrypt it: `render_upload.repair` (PyMuPDF inflates without limit
+  and ignores filetype='pdf' for HTML / Office content). A file left out only
+  because the server was busy (`_PDF_LEFT_OUT`) makes the export not reusable.
+  `_pdf_extra_pages` proves each attachment alone (write + re-read)
+  before the merge: pdfrw reads lazily, and one damaged file took them all.
+- Office containers: `_office_zip_ok` (expanded size) before LibreOffice; the
+  .docx text fallback is `project_docs.extract_isolated`, never python-docx
+  in the worker.
+- `_store_show_attachment` uploads to S3 BEFORE the INSERT, with no show lock
+  held. Archive / purge select metadata only, never the bytes.
+- Invoices read paperwork with the DB open and convert / merge after
+  `db.close()`.
+
+## Bulk reads and claims (3.101.0)
+- Many shows in one report → `_show_rows_batched(ids)` around the labor
+  engines (same math, one query per table). Never loop an engine without it.
+- Hourly backups tick every 10 min and act on the AGE of the newest file, so a
+  new lead never skips one; other lead / leader jobs use cron, not interval.
+- A job that mails CLAIMS its rows first (`email_send_log` recipient_count -1,
+  or a conditional UPDATE … RETURNING); a crash after the claim means no mail,
+  never two.
+- Technician pay (`_hide_pay`, `pay_hidden`) and training notes leave the
+  server only for `_can_schedule_labor()`.
+- PDF forms save `{changes, defaults}` (merged under the row lock); `values`
+  = a page from before 3.101.0. The template snapshot counts only while
+  `submission.template_id` is the field's template.
+- Show merge: `_merge_day_data` / `_merge_schedule_split` keep the duplicate's
+  day PMs, notes and rows on days the keeper has not planned; `_merge_warnings`
+  names the rest in the preview. A new per-day table must join both.
 
 ## Hover preloading (Speculation Rules)
 Logged-in pages carry a `<script type="speculationrules">` block (base.html)
@@ -2784,8 +2847,15 @@ in full. Module key `projects`, default OFF.
 - In-house gear on an internal show = **savings**, else **income**. Existing
   keys (`assets`, `revenue`, `total_revenue`, …) mean INCOME only; `savings` /
   `total_savings` sit beside them and no total ever sums both. External
-  rentals, labor and piano stay costs / billed for every show. Billing engines
-  and invoices do NOT read the flag (the owner has not asked for it).
+  rentals, labor and piano stay costs / billed for every show.
+- **Invoices (3.100.0, the owner's call):** gear on an internal show is LISTED
+  with its value and charged $0. `_fetch_show_assets_and_externals` is the one
+  place that decides (assets_subtotal = the charge, 5th value `gear_savings` =
+  display only, None when not internal); savings are never subtracted from
+  labor / externals or put in any total. Same rule in the project invoice
+  (`_invoice`) and budget progress (`_estimate_rental_totals`). A new billing
+  read of gear must follow it. The builder estimate (`show_estimates`) does
+  not read the flag.
 - Every report row that names a show carries `internal` (`_report_shows()`
   sets it); reports.html draws the mark centrally (`table()`, CSV) and PDFs via
   `_rpt_assemble` (`_RPT_INTERNAL_MARK`). A new report tab / PDF spec / show
