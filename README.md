@@ -13,7 +13,7 @@
 
 ## Version Numbering
 
-**Current version: `3.98.2`**
+**Current version: `3.99.0`**
 
 This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
 
@@ -33,6 +33,7 @@ This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
  select MAJOR or MINOR from the effect of the change
 > - Always commit the version change in the same commit as the function or the correction
 Version history:
+- `3.99.0` — **Form preview, help with form conditions, internal arts groups, and asset savings apart from asset income.** (1) Settings → Form Fields has **Preview form**. It shows the Advance Sheet and the Production Schedule as a new, empty show gets them, from the same templates as the show page. The app does not save what you enter there. **Show hidden fields** shows each conditional field and why it is hidden. **Phone view** shows the form on a phone. (2) A new **Conditions** sub-tab lists all conditions on the advance form in plain words, by field or by trigger. It finds problems (an unknown key, an answer that the field does not have, `||`, two rules that do not agree) and gives a correction where it can. You can also paste a condition to examine it, or make one from lists. The field dialog has the same help. (3) An arts group can be **Internal** (Settings → Arts Groups → Edit). Its shows have an Internal mark on all reports, their PDFs and CSV files, the Assets tab and Asset Approvals. (4) The value of our gear on an internal show is **asset savings**, because no rental was necessary. It is not asset income. The new report **Income & Savings** shows the two figures apart, by show, month, arts group and venue. With From / To dates it also shows the part in those dates. The other reports, the project budget and the weekly summary PDF also keep them apart. External rentals stay a cost. Prices and invoices do not change. (5) Corrections: a condition that uses a multi-select field or an arts group field operates correctly (before, it was always false). A collapsible notes field obeys its condition. Schema: `arts_groups.is_internal` (the app adds it when it starts). Redeploy the **main app**.
 - `3.98.2` — **The automatic weekly post-show summary email now has the financials.** Before this change, the scheduled email made its summary without labor dollars and printed no rental dollars. A summary that you made on Reports → Weekly Summary had them. Thus the Monday email showed only the notes and guest comments. Now the scheduled run collects the labor dollars, as a manual run does. At the send, the app makes one PDF for each access level. Each recipient gets the labor and rental dollars that their own Reports access lets them see. A recipient without labor access gets a PDF without the labor figures. The app removes these figures from the data, and does not only hide them. The automatic run is now a run with labor. Thus, on Reports → Weekly Summary, only persons with labor access see it in the list. Redeploy the **main app**.
 - `3.98.1` — **The text in the app and in this README obeys ASD-STE100 Simplified Technical English (Issue 9).** This change includes the help panels, hints, tooltips, confirmation dialogs and toasts. It also includes the error and success messages from the server. They use approved words, short sentences and the active voice. Instructions use the imperative. The README sections after the Version history have the same changes. The README headings did not change, but two headings use American spelling: "Form Field Customization" and "Organization Logo". Labels (buttons, tabs, headings, column names) did not change. The earlier entries of this Version history are a record and did not change. New file `STE_STYLE.md` is the house guide: the scope, the rules, the glossary of this app and a table of words to replace. New tool `python3 tools/check_ste.py <files>` reads that table and shows each word that is not approved and each sentence that is too long. These items did not change: PDF paperwork (a change to the text makes a new version of the PDF of each show), e-mail text, AI prompts, and log and audit text. The code did not change: a token comparison of each changed Python and JavaScript file shows changes in text only. Redeploy the **main app**. Redeploy the **VPS gateway** also, because the messages of the sign-in gateway changed.
 - `3.98.0` — **Weekly summary e-mail: pick anyone, or whole groups.** Settings → AI → Weekly summary e-mail listed only people who could open Reports, so most users couldn't be picked. The recipient picker now lists every active account (not locked, approved, e-mail confirmed), grouped under Admins / Staff / Users / Doc Viewers, with a *Find person…* box and *Select all* / *Clear* (they act on the people the find box shows). New **Send to whole groups** ticks: everyone in a ticked group gets the e-mail, including people added to that group later (the group is read when the e-mail is sent); people a ticked group already covers show as ticked *via group*. A line under the list says how many people it goes to and how many are skipped for having no e-mail address. Each address gets one copy even when a person is both picked and in a group. Document viewers can be picked (the Doc Viewers group's tooltip notes they can't open Reports, so the e-mail is all they see); the e-mail still never carries labor or rental dollars, and its note now says the Reports link needs Reports access. The send log says *No recipients selected* when nobody is picked. Saved picks are kept, except accounts that are locked, pending approval or have an unconfirmed e-mail address — those are skipped at send and dropped on the next save. Redeploy: **main app** only.
@@ -1480,6 +1481,7 @@ Any person who can see one or more tabs can open the page. You see only the tabs
 |---|---|
 | Overview | Shows by venue, month and status. The money by area (assets, external costs, settled labor, piano). The list of shows that agree with the filters, and if their labor is settled |
 | Advance Fields | Select one field of the advance form. The tab shows the answer of each show that agrees with the filters. Use **Answer** (the answers, with the number of shows for each) or **Answer contains** to make the list shorter. List shows *With an answer*, *All* or *Not answered*. For example: Runner = Yes at one venue for a season. Notes, file-upload, PDF-form and piano fields are not in the list |
+| Income & Savings | Asset income (shows that are not internal) and asset savings (shows of an [internal arts group](#arts-groups)), always as two figures, with the external cost. By show, month, Arts Group and venue. With From / To dates, also the part in those dates |
 | Arts Groups | For each company: shows, rentals, the items that it rents most, and spend. Click a company to see its items and shows |
 | Assets | For each item: times rented, shows, Arts Groups, units out, unit-days, units owned, utilization, revenue, last use. Click an item to see its units and a link to its Item History |
 | Item History | Select one or more items (a group counts its child items). You can also select some of their units. The tab shows all shows that rented them, with dates, Arts Group and revenue, for each unit (also units with no rentals) and for each item |
@@ -1615,6 +1617,13 @@ contacts.
 Settings → Arts Groups. This page controls the list of touring companies and resident artists that `arts_group_dropdown` form fields use. When a user types a new value into one of these fields, the app adds the value to this list when the form saves.
 
 Each group keeps a primary contact (name, email, phone), notes, and more contacts if necessary (name / email / phone rows in the same Add/Edit dialog). The Audit Log records group and contact changes, and you can undo them there. Syslog records them as `ARTS_GROUP_*` / `ARTS_GROUP_CONTACT_*` actions. When you delete a group, the app also deletes its other contacts. You must have content-admin access to make changes.
+
+**Internal group** (3.99.0): select this in the Edit dialog for a group that is part of our organization.
+- Its shows have an **Internal** mark on all reports.
+- The value of our gear on its shows is **asset savings**, because no rental was necessary. It is not asset income. The reports do not add the two figures. External rentals stay a cost.
+- The mark applies to past shows also, because the reports read it from the group each time.
+- Prices and invoices do not change.
+- You cannot delete an internal group that shows use. First move its shows to a different group, or clear the mark.
 
 ### Users & Roles
 
@@ -1832,8 +1841,8 @@ When the app completes the clone, the dialog shows the number of performances, s
 
 ### Form Field Customization
 
-Settings → Form Fields (admin or content_admin). There are four sub-tabs:
-**Advance Fields**, **Schedule Fields**, **Day Templates** (refer to
+Settings → Form Fields (admin or content_admin). There are five sub-tabs:
+**Advance Fields**, **Schedule Fields**, **Conditions**, **Day Templates** (refer to
 [Schedule Day Templates](#schedule-day-templates)) and **PDF Form Templates →**
 (a different page, refer to [PDF Form Templates](#pdf-form-templates)).
 
@@ -1869,7 +1878,21 @@ Drag ⠿ to change the sequence.
 
 Field types: `text`, `textarea`, `date`, `time`, `number`, `yes_no`, `select`, `checkbox`, `contact_dropdown`, `arts_group_dropdown`, `file_upload`, `notes`, `pdf_form`, `piano_tuning`
 
-Conditional: `field_key=Value` (for example `runner_needed=Yes`)
+**Preview form** (3.99.0): opens the Advance Sheet and the Production Schedule as a new, empty show gets them. Enter answers to see the conditional fields show and hide. The app does not save them. **Show hidden fields** shows the hidden fields and why they are hidden. **Phone view** shows the form on a phone.
+
+**Conditions** (*conditional show-when*): `field_key=Value`, for example `runner_needed=Yes`.
+
+| Write | It is true when |
+|---|---|
+| `key=Yes` | the answer is Yes |
+| `key=A,B` | the answer is A or B |
+| `key!=A` | the answer is not A (no answer is also OK) |
+| `key1=A && key2=B` | the two rules are true |
+
+- There is no OR between two different fields. An answer that has a comma cannot be in a condition.
+- An option of a dropdown can have its own condition: `Option | key=Value`.
+- The **Conditions** sub-tab (3.99.0) tells you in plain words what each condition does and shows the problems. **Check a condition** examines a condition that you paste, or lets you make one from lists. The field dialog has the same help.
+- A condition only hides a field on the page. The field keeps its saved value, and the advance PDF prints that value.
 
 **Multi-select fields** have two more settings:
 - **Allow multiple selections**: the field shows as a checkbox popover, not as a dropdown with one selection. The app keeps the values as a JSON array.

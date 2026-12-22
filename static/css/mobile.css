@@ -644,3 +644,7 @@ html.mobile-view .est-budget-figs .est-bin { width: 100%; }
 html.mobile-view .est-budget-head .est-actions { width: 100%; }
 html.mobile-view .est-prog { max-width: none; }
 html.mobile-view .est-prog-top { flex-wrap: wrap; }
+
+/* Asset Approvals (3.99.0): "Savings $ · External $" of an internal show needs its own line */
+html.mobile-view .appr-show-head { flex-wrap: wrap; }
+html.mobile-view .appr-show-total { white-space: normal; }

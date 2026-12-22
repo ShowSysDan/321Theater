@@ -1,0 +1,22 @@
+{#
+  3·2·1→Theater
+  © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
+  MIT Licensed — see LICENSE for details.
+#}
+{# One schedule header field (Settings → Form Fields → Schedule Fields).
+   ONE copy, used by show.html and form_preview.html (3.99.0). #}
+{% macro sched_meta_field(f, schedule_meta, advance_data, restricted) %}
+        <div class="field-group" {% if f.width_hint == 'full' %}style="grid-column:1 / -1"{% endif %}>
+          <label class="field-label">{{ f.label }}{% if f.retired %} <span class="adv-retired-tag" title="An admin removed this field from the schedule template. The field shows here because this show has a value. If you clear the value, the field goes out of view.">Retired</span>{% endif %}</label>
+          {% if f.advance_field_key %}
+            <div class="field-input sched-adv-mirror" data-adv-key="{{ f.advance_field_key }}" data-meta-fallback="{{ schedule_meta.get(f.field_key, '') }}" style="background:var(--bg-hover);color:var(--text-muted);cursor:default">
+              {{ advance_data.get(f.advance_field_key, '') | multi or schedule_meta.get(f.field_key, '') or '—' }}
+            </div>
+            <p class="field-hint" style="font-size:10px;color:var(--text-muted);margin-top:3px">From Advance Sheet</p>
+          {% elif f.field_type == 'textarea' %}
+            <textarea class="field-input field-textarea sched-meta" data-key="{{ f.field_key }}" rows="3" {% if restricted %}disabled{% endif %}>{{ schedule_meta.get(f.field_key, '') }}</textarea>
+          {% else %}
+            <input type="text" class="field-input sched-meta" data-key="{{ f.field_key }}" value="{{ schedule_meta.get(f.field_key, '') }}" {% if restricted %}readonly{% endif %}>
+          {% endif %}
+        </div>
+{% endmacro %}

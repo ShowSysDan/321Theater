@@ -952,10 +952,11 @@ function renderByShow(data) {
   for (const show of byShow) {
     html += `<div class="form-section" style="margin-bottom:16px">
       <div class="form-section-header"><span class="section-icon">◈</span> ${escHtml(show.name).toUpperCase()}
+        ${show.internal ? '<span class="internal-tag" title="Internal arts group: the gear value is savings, not income">Internal</span>' : ''}
         ${show.show_date ? `<span class="text-dim" style="font-size:11px;font-weight:400;letter-spacing:0;text-transform:none;margin-left:8px">${show.show_date}</span>` : ''}
       </div>
       <div class="form-section-body no-pad"><table class="avail-table">
-      <thead><tr><th>CATEGORY</th><th>ITEM TYPE</th><th>QTY</th><th>UNIT PRICE</th><th>LINE TOTAL</th></tr></thead><tbody>`;
+      <thead><tr><th>CATEGORY</th><th>ITEM TYPE</th><th>QTY</th><th>UNIT PRICE</th><th>${show.internal ? 'SAVINGS' : 'LINE TOTAL'}</th></tr></thead><tbody>`;
     for (const item of show.assets || []) {
       html += `<tr>
         <td class="text-dim">${escHtml(item.category_name)}</td>

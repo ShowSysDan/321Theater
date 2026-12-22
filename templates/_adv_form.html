@@ -1,0 +1,293 @@
+{#
+  3·2·1→Theater
+  © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
+  MIT Licensed — see LICENSE for details.
+#}
+{# The advance form as drawn from its definition (Settings → Form Fields).
+   ONE copy, used by show.html and form_preview.html (3.99.0) — never fork it,
+   or the preview stops telling the truth. Import WITH context. #}
+
+{% macro piano_tuning_panel(label='Piano Tuning', show_when=None, help=None) %}
+  {# ── Piano Tuning (3.9.0; a form field type since 3.16.0) — requests for
+     this show. Only buttons live inside #advance-form (no inputs), so
+     nothing here triggers the advance autosave; the request dialog is
+     outside the form. #}
+  <div class="adv-piano-block adv-field-wrapper" id="piano-tuning-section" style="grid-column:span 12"
+       {% if show_when %}data-show-when="{{ show_when }}"{% endif %}>
+    <div class="adv-piano-head">
+      <div class="adv-piano-label"><span aria-hidden="true">🎹</span> {{ label }}</div>
+      <div style="display:flex;gap:6px;align-items:center;margin-left:auto">
+        <a href="{{ url_for('piano_tuning_page') }}" id="piano-manage-link" class="btn btn-sm btn-ghost" style="display:none">Piano Tuning list →</a>
+        {% if can_edit_advance %}
+        <button type="button" class="btn btn-sm btn-primary" onclick="openPianoRequest()">+ Request Tuning</button>
+        {% endif %}
+      </div>
+    </div>
+    {% if help %}<p class="field-hint" style="margin:0 0 8px">{{ help }}</p>{% endif %}
+    <div id="piano-tuning-list"><p class="text-dim" style="font-size:12px;margin:0">Loading…</p></div>
+  </div>
+{% endmacro %}
+
+{# ─── Dynamic field renderer ─────────────────────────────────────────────── #}
+{% macro render_adv_field(field, pns=None) %}
+{% set span = 'span 12' if field.width_hint == 'full'
+              else ('span 4' if field.width_hint == 'third'
+              else ('span 3' if field.width_hint == 'quarter'
+              else ('span 2' if field.width_hint == 'sixth'
+              else 'span 6'))) %}
+{# Read the raw value directly from advance_data — going through the adv()
+   macro auto-escapes HTML entities (apostrophes, ampersands, etc.) into
+   a Markup string, which then fails equality checks against unescaped
+   option values like "Judson's Live". #}
+{% set cur = advance_data.get(field.field_key, '') %}
+{% if cur is none %}{% set cur = '' %}{% endif %}
+{# Retire-not-delete (3.87.0): a retired field is only here because this show
+   holds a value for it. `_legacy` = the stored value the current definition
+   can no longer show (option removed, contact gone, type changed): it gets
+   an extra "(no longer an option)" choice or a "Saved value" note so the
+   value is never hidden or overwritten by a form edit. #}
+{% set _legacy = (adv_legacy | default({})).get(field.field_key) %}
+{% set _rtag %}{% if field.retired %} <span class="adv-retired-tag" title="An admin removed this field from the form. The field shows here because this show has a value. If you clear the value, the field goes out of view.">Retired</span>{% endif %}{% endset %}
+{% set _lnote %}{% if _legacy and not _legacy['items'] %}<p class="adv-legacy-note">Saved value: <span>{{ _legacy['value'] }}</span> <em>(the type of the field changed — the show keeps this value)</em></p>{% endif %}{% endset %}
+
+{% if field.field_type == 'notes' %}
+  {# 'notes' field type: read-only instructional block. Renders text + auto-linked
+     URLs from notes_content. Lives on screen only — never written to advance_data
+     and never printed on the PDF. #}
+  <div class="adv-notes-block adv-field-wrapper" style="grid-column:span 12"
+       {% if field.conditional_show_when %}data-show-when="{{ field.conditional_show_when }}"{% endif %}>
+    {% if field.label %}<div class="adv-notes-label">{{ field.label }}</div>{% endif %}
+    <div class="adv-notes-body">{{ (field.notes_content or '') | autolink | safe }}</div>
+  </div>
+
+{% elif field.field_type == 'piano_tuning' %}
+  {# 'piano_tuning' field type (3.16.0): the whole Piano Tuning request panel,
+     placed wherever an admin puts this field in Settings → Form Fields.
+     Screen only (never on the advance PDF, no value of its own). Renders
+     nothing while the module is off, and only the FIRST such field on the
+     form shows it (the panel's ids/JS are single-instance). #}
+  {% if piano_tuning_enabled and pns is not none and not pns.done %}
+    {% set pns.done = True %}
+    {{ piano_tuning_panel(field.label or 'Piano Tuning', field.conditional_show_when, field.help_text) }}
+  {% endif %}
+
+{% elif field.field_type == 'pdf_form' %}
+  {# 'pdf_form' field type: button that opens a popup with the bound PDF
+     template and positioned inputs for each placed field. Values save via
+     a separate endpoint; the export endpoint stamps them into the PDF. #}
+  <div class="adv-pdf-form-block adv-field-wrapper" style="grid-column:span 12"
+       {% if field.conditional_show_when %}data-show-when="{{ field.conditional_show_when }}"{% endif %}>
+    <div class="adv-pdf-form-row">
+      <div class="adv-pdf-form-meta">
+        <div class="adv-pdf-form-label">{{ field.label }}</div>
+        <div class="adv-pdf-form-status" data-pdf-status="{{ field.field_key }}">
+          {% set _pf_status = (pdf_form_status.get(field.field_key) if pdf_form_status is defined else '') %}
+          {% if _pf_status == 'submitted' %}
+          <span class="pdf-chip pdf-chip-ok">Filled</span>
+          {% elif _pf_status == 'draft' %}
+          <span class="pdf-chip pdf-chip-draft">Draft saved</span>
+          {% else %}
+          <span class="pdf-chip pdf-chip-empty">Not started</span>
+          {% endif %}
+        </div>
+      </div>
+      <div class="adv-pdf-form-actions">
+        <button type="button" class="btn btn-sm btn-primary"
+                data-field-key="{{ field.field_key }}" data-field-label="{{ field.label }}"
+                onclick="openPdfFormFiller(this.dataset.fieldKey, this.dataset.fieldLabel)"
+                {% if not field.pdf_template_id %}disabled title="No PDF template is selected at this time. Select one in Settings → Form Fields."{% endif %}>
+          {% if _pf_status %}Edit form →{% else %}Fill out form →{% endif %}
+        </button>
+        {% if field.pdf_template_id and _pf_status %}
+        <a class="btn btn-sm btn-ghost" target="_blank"
+           href="{{ url_for('pdf_form_export', show_id=show.id, field_key=field.field_key) }}">
+          Download filled PDF
+        </a>
+        {% endif %}
+      </div>
+    </div>
+  </div>
+
+{% elif field.field_type == 'checkbox' %}
+  <label class="checkbox-label adv-field-wrapper" style="grid-column:{{ span }}" {% if field.conditional_show_when %}data-show-when="{{ field.conditional_show_when }}"{% endif %}>
+    <input type="checkbox" class="adv-checkbox adv-field" data-key="{{ field.field_key }}"
+           {% if cur == 'true' %}checked{% endif %} {% if restricted %}disabled{% endif %}>
+    {{ field.label }}{{ _rtag }}
+  </label>
+  {% if _lnote|trim %}<div style="grid-column:{{ span }}">{{ _lnote }}</div>{% endif %}
+
+{% elif field.is_notes_field %}
+  <div class="notes-section" style="grid-column:span 12"{% if field.conditional_show_when %} data-show-when="{{ field.conditional_show_when }}"{% endif %}>
+    <button type="button" class="notes-toggle" onclick="toggleNotes(this)">▸ {{ field.label }}{{ _rtag }}</button>
+    <div class="notes-body hidden">
+      <textarea class="field-input field-textarea adv-field" data-key="{{ field.field_key }}"
+                rows="3" placeholder="{{ field.placeholder }}" {% if restricted %}disabled{% endif %}>{{ cur }}</textarea>
+    </div>
+  </div>
+
+{% else %}
+  {# Wrap in conditional div if needed #}
+  {% if field.conditional_show_when %}
+  <div class="conditional-block adv-field-wrapper" style="grid-column:{{ span }}" data-show-when="{{ field.conditional_show_when }}">
+  {% endif %}
+
+  <div class="field-group{% if not field.conditional_show_when %} adv-field-wrapper{% endif %}"
+       {% if not field.conditional_show_when %}style="grid-column:{{ span }}"{% endif %}>
+    <label class="field-label">{{ field.label }}{{ _rtag }}</label>
+
+    {% if field.field_type == 'yes_no' and field.display_as == 'toggle' %}
+      {% set sv = cur if cur and cur != '' else '-' %}
+      <div class="yn-slider{% if restricted %} yn-disabled{% endif %}">
+        <input type="hidden" class="adv-field" data-key="{{ field.field_key }}" value="{{ sv }}">
+        <div class="yn-track" data-val="{{ sv }}">
+          <span class="yn-label yn-label-no">NO</span>
+          <div class="yn-thumb"></div>
+          <span class="yn-label yn-label-yes">YES</span>
+        </div>
+      </div>
+      {% if _legacy %}<p class="adv-legacy-note">Saved value: <span>{{ _legacy['value'] }}</span> <em>(not an alternative on the form at this time — the show keeps it)</em></p>{% endif %}
+
+    {% elif field.field_type == 'yes_no' %}
+      <select class="field-input adv-field" data-key="{{ field.field_key }}" {% if restricted %}disabled{% endif %}>
+        <option value="-" {% if cur in ['-',''] %}selected{% endif %}>—</option>
+        <option value="Yes" {% if cur == 'Yes' %}selected{% endif %}>Yes</option>
+        <option value="No" {% if cur == 'No' %}selected{% endif %}>No</option>
+        {% if _legacy %}<option value="{{ cur }}" selected class="adv-legacy-opt">{{ cur }} (no longer an option)</option>{% endif %}
+      </select>
+
+    {% elif field.field_type == 'select' and field.allow_multi %}
+      <div class="multi-check-popover{% if restricted %} multi-check-disabled{% endif %}">
+        <button type="button" class="field-input multi-check-trigger" aria-haspopup="listbox" aria-expanded="false">
+          <span class="multi-check-summary">— Select —</span>
+          <span class="multi-check-caret" aria-hidden="true">▾</span>
+        </button>
+        <div class="multi-check-list{% if restricted %} multi-check-disabled{% endif %}" data-key="{{ field.field_key }}"{% if field.auto_select_visible %} data-auto-select-visible="1"{% endif %} hidden>
+          <input type="hidden" class="adv-field" data-key="{{ field.field_key }}" value="{{ cur|e }}">
+          {% for opt in field.options %}
+            {% set _opt_val = opt.value if opt is mapping else opt %}
+            {% set _opt_when = opt.show_when if opt is mapping else None %}
+          <label class="multi-check-item" {% if _opt_when %}data-show-when="{{ _opt_when }}"{% endif %}>
+            <input type="checkbox" value="{{ _opt_val }}" {% if restricted %}disabled{% endif %}>{{ _opt_val }}
+          </label>
+          {% endfor %}
+          {% for _li in (_legacy['items'] if _legacy else []) %}
+          <label class="multi-check-item multi-check-legacy" title="This value is not an alternative on the form at this time. The show keeps it. To remove it, clear the checkbox.">
+            <input type="checkbox" value="{{ _li }}" {% if restricted %}disabled{% endif %}>{{ _li }} <em class="adv-legacy-em">(no longer an option)</em>
+          </label>
+          {% endfor %}
+        </div>
+      </div>
+
+    {% elif field.field_type == 'select' %}
+      <select class="field-input adv-field" data-key="{{ field.field_key }}" {% if restricted %}disabled{% endif %}>
+        {% for opt in field.options %}
+          {# Each option is either a plain string or {"value": "...", "show_when": "field_key=value"}. #}
+          {% if opt is mapping %}
+          <option value="{{ opt.value }}"
+                  {% if opt.show_when %}data-show-when="{{ opt.show_when }}"{% endif %}
+                  {% if cur == opt.value %}selected{% endif %}>{{ opt.value }}</option>
+          {% else %}
+          <option value="{{ opt }}" {% if cur == opt %}selected{% endif %}>{{ opt }}</option>
+          {% endif %}
+        {% endfor %}
+        {% if _legacy %}<option value="{{ cur }}" selected class="adv-legacy-opt">{{ cur }} (no longer an option)</option>{% endif %}
+      </select>
+
+    {% elif field.field_type == 'contact_dropdown' %}
+      <select class="field-input adv-field" data-key="{{ field.field_key }}" {% if restricted %}disabled{% endif %}>
+        <option value="">— Select —</option>
+        <option value="-" {% if cur == '-' %}selected{% endif %}>N/A</option>
+        {% for c in contacts_by_dept.get(field.contact_dept, []) %}
+        <option value="{{ c.name }}" {% if cur == c.name %}selected{% endif %}>{{ c.name }}{% if c.title %} · {{ c.title }}{% endif %}</option>
+        {% endfor %}
+        {% if _legacy %}<option value="{{ cur }}" selected class="adv-legacy-opt">{{ cur }} (no longer listed)</option>{% endif %}
+      </select>
+
+    {% elif field.field_type == 'arts_group_dropdown' %}
+      {# Composite picker: a real <select> (so users see the native caret)
+         feeds a hidden .adv-field input. Choosing "+ Add new…" swaps in a
+         text input. New typed values are auto-created server-side on save. #}
+      {% set _ag_names = (arts_groups if arts_groups is defined else []) | map(attribute='name') | list %}
+      {% set _ag_is_custom = cur and cur not in _ag_names and cur != '-' %}
+      <div class="arts-group-picker" data-key="{{ field.field_key }}">
+        <input type="hidden" class="adv-field arts-group-value" data-key="{{ field.field_key }}" value="{{ cur }}">
+        <select class="field-input arts-group-select" {% if restricted %}disabled{% endif %}>
+          <option value="">— Select —</option>
+          {% for g in (arts_groups if arts_groups is defined else []) %}
+          <option value="{{ g.name }}" {% if cur == g.name %}selected{% endif %}>{{ g.name }}</option>
+          {% endfor %}
+          {% if _ag_is_custom %}
+          <option value="{{ cur }}" selected>{{ cur }}</option>
+          {% endif %}
+          {% if not restricted %}
+          <option value="__new__">+ Add new…</option>
+          {% endif %}
+        </select>
+        <div class="arts-group-new-row" style="display:none;margin-top:6px;gap:6px;align-items:center">
+          <input type="text" class="field-input arts-group-new-input" placeholder="New arts group name…" style="flex:1">
+          <button type="button" class="btn btn-sm btn-ghost arts-group-new-cancel">✕</button>
+        </div>
+      </div>
+      <p class="field-hint" style="font-size:10px;color:var(--text-muted);margin-top:3px">Select one. To add a new arts group, select <strong>+ Add new…</strong>.</p>
+
+    {% elif field.field_type == 'file_upload' %}
+      <div class="adv-file-upload" data-field-key="{{ field.field_key }}">
+        {% if not restricted %}
+        {% if not field.upload_button_only %}
+        <input type="text" class="field-input adv-file-desc" placeholder="{{ field.placeholder or 'Description (optional)' }}"
+               style="margin-bottom:6px;font-size:12px">
+        {% endif %}
+        <label class="btn btn-sm btn-ghost adv-file-pick" style="cursor:pointer;display:inline-flex;align-items:center;gap:4px">
+          <input type="file" class="adv-file-input" style="display:none"
+                 accept=".pdf,application/pdf,image/*,.doc,.docx,.txt"
+                 onchange="uploadAdvField(this)">
+          ⤴ Upload file
+        </label>
+        <span class="adv-file-status text-dim" style="font-size:11px;margin-left:8px"></span>
+        {% endif %}
+        <ul class="adv-file-list" style="list-style:none;padding:0;margin:6px 0 0;font-size:12px"></ul>
+      </div>
+      <p class="field-hint" style="font-size:10px;color:var(--text-muted);margin-top:3px">The app adds PDFs, images and Word files to the end of the advance PDF.</p>
+
+    {% elif field.field_type == 'textarea' %}
+      <textarea class="field-input field-textarea adv-field" data-key="{{ field.field_key }}"
+                rows="3" placeholder="{{ field.placeholder }}" {% if restricted %}disabled{% endif %}>{{ cur }}</textarea>
+
+    {% else %}
+      {# text / date / time / number. View only: text is readonly, not disabled,
+         so a value longer than the box can still be scrolled / selected. #}
+      <input type="{{ field.field_type }}" class="field-input adv-field"
+             data-key="{{ field.field_key }}"
+             value="{{ cur }}"
+             placeholder="{{ field.placeholder }}"
+             {% if restricted %}{{ 'readonly' if field.field_type == 'text' else 'disabled' }}{% endif %}>
+      {{ _lnote }}
+    {% endif %}
+  </div>
+
+  {% if field.conditional_show_when %}
+  </div>
+  {% endif %}
+{% endif %}
+{% endmacro %}
+
+{% macro adv_form_sections(form_sections) %}
+  {% set _piano_ns = namespace(done=False) %}
+  {% for section in form_sections %}
+  <div class="form-section{% if section.collapsible and section.default_open == 0 %} collapsed{% endif %}"
+       data-key="{{ section.section_key }}" data-default-open="{{ '0' if section.default_open == 0 else '1' }}">
+    <div class="form-section-header{% if section.collapsible %} collapsible{% endif %}"
+         {% if section.collapsible %}onclick="toggleSection(this)"{% endif %}>
+      <span class="section-icon">{{ section.icon }}</span> {{ section.label }}
+      {% if section.collapsible %}
+      <svg class="collapse-arrow" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="6 9 12 15 18 9"/></svg>
+      {% endif %}
+    </div>
+    <div class="form-section-body adv-form-grid">
+      {% for field in section.fields %}
+        {{ render_adv_field(field, _piano_ns) }}
+      {% endfor %}
+    </div>
+  </div>
+  {% endfor %}
+{% endmacro %}

@@ -2775,6 +2775,44 @@ in full. Module key `projects`, default OFF.
   would create a `_company_key` twin. `_save_company_rates` refuses a
   company that is neither a group / option nor already on that type.
 
+## Internal arts groups: income vs savings (3.99.0) — never add the two
+- `arts_groups.is_internal` is the ONLY flag; nothing is copied onto shows.
+  Read live by `_company_key` through `_internal_company_keys(db)` /
+  `_internal_show_ids(db, ids)` (so marking a group relabels past shows).
+  Merge: the TARGET's flag wins (the dialog warns). Edit without the key keeps
+  it. Delete refuses an internal group in use even with `anyway`.
+- In-house gear on an internal show = **savings**, else **income**. Existing
+  keys (`assets`, `revenue`, `total_revenue`, …) mean INCOME only; `savings` /
+  `total_savings` sit beside them and no total ever sums both. External
+  rentals, labor and piano stay costs / billed for every show. Billing engines
+  and invoices do NOT read the flag (the owner has not asked for it).
+- Every report row that names a show carries `internal` (`_report_shows()`
+  sets it); reports.html draws the mark centrally (`table()`, CSV) and PDFs via
+  `_rpt_assemble` (`_RPT_INTERNAL_MARK`). A new report tab / PDF spec / show
+  list must keep both.
+- `/api/reports/income-savings` (tab key `income`, assets gate): `*_in` = the
+  part inside From–To by the partial-invoice rules
+  (`_report_rental_totals_period`) — never a second proration.
+- Weekly PDF: `ai_module._fill_internal` stamps facts when the PDF is made;
+  never stored, never sent to the model.
+
+## Form preview + conditions (3.99.0) — one parser, one set of partials
+- The advance form body is `templates/_adv_form.html` (`adv_form_sections`,
+  `render_adv_field`, `piano_tuning_panel`; import `with context`), a schedule
+  meta field is `_sched_fields.html`. show.html AND form_preview.html use them;
+  never fork the markup.
+- app.js `parseShowWhen()` is THE condition parser (evaluator +
+  `static/js/form_conditions.js`), `_condValues()` THE reader of a trigger's
+  answer (multi-select = its picks). `FormCond.analyze()` must agree with
+  `evaluateAllConditionals()` for closed-choice triggers (fuzzed 1500
+  conditions × all answers); change both together and fuzz again.
+- `_condition_catalog()` (app.py) is the checker's data: keys, labels, types,
+  choices — no show data. Both routes are `@content_admin_required` GETs.
+- Preview = the show page's own bindings with `SHOW_ID` null: nothing saves or
+  polls. A new control in the partials that calls a show endpoint must be added
+  to the preview's `STOP` selector. Phone view = the same page in an iframe
+  (`?embed=1&site=mobile`).
+
 ## Idle tentative drafts (3.93.0) — archive, never delete
 - app_settings `stale_tentative_days` (default 365, 0 = off) +
   `stale_tentative_email`. Last activity = `_TENTATIVE_LAST_ACTIVITY_SQL`

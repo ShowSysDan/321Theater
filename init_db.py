@@ -722,7 +722,8 @@ CREATE TABLE IF NOT EXISTS arts_groups (
     primary_contact_email TEXT DEFAULT '',
     primary_contact_phone TEXT DEFAULT '',
     notes                 TEXT DEFAULT '',
-    created_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    created_at            TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    is_internal           INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS arts_group_contacts (
@@ -3256,6 +3257,8 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f"ALTER TABLE \"{app_schema}\".arts_groups ADD COLUMN IF NOT EXISTS primary_contact_email TEXT DEFAULT ''",
         f"ALTER TABLE \"{app_schema}\".arts_groups ADD COLUMN IF NOT EXISTS primary_contact_phone TEXT DEFAULT ''",
         f"ALTER TABLE \"{app_schema}\".arts_groups ADD COLUMN IF NOT EXISTS notes TEXT DEFAULT ''",
+        # Internal arts group (3.99.0): its shows' gear is savings, not income.
+        f"ALTER TABLE \"{app_schema}\".arts_groups ADD COLUMN IF NOT EXISTS is_internal INTEGER DEFAULT 0",
         f'''CREATE TABLE IF NOT EXISTS "{app_schema}".arts_group_contacts (
             id             SERIAL PRIMARY KEY,
             arts_group_id  INTEGER NOT NULL REFERENCES "{app_schema}".arts_groups(id) ON DELETE CASCADE,

@@ -614,6 +614,7 @@ Arts groups / performing companies list (Settings), feeding the arts_group_dropd
 | `primary_contact_phone` | TEXT, default `''` | Primary contact's phone. |
 | `notes` | TEXT, default `''` | Free-text notes. |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When created (DB clock). |
+| `is_internal` | INTEGER, default `0` | 1 = an internal group (3.99.0). In Reports the value of in-house gear on its shows is savings, never income, and each show has an Internal mark. 0 / NULL = not internal. A show gets it by name (`_company_key`: advance `performance_company`, else `shows.performance_company`), read live and never stored on the show. It never changes a price or an invoice. |
 
 *Keys / constraints:* `UNIQUE (name)`
 

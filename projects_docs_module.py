@@ -2937,14 +2937,21 @@ def _summary(db, c, uid):
         if show_ids:
             figs = core.d['show_figures'](db, show_ids)
             can = figs.get('can') or {}
-            cols = [(k, label) for k, label, gate in (
-                ('assets', 'Assets', 'assets'), ('external', 'External rentals', 'assets'),
+            # Gear on an internal arts group's show is savings (3.99.0): its
+            # own column, never in the Assets total.
+            split = any(s.get('internal') for s in figs.get('shows') or [])
+            gear = ((('assets_income', 'Asset income', 'assets'),
+                     ('assets_savings', 'Asset savings', 'assets'))
+                    if split else (('assets', 'Assets', 'assets'),))
+            cols = [(k, label) for k, label, gate in gear + (
+                ('external', 'External rentals', 'assets'),
                 ('piano', 'Piano', 'piano'), ('labor_estimate', 'Labor estimate', 'labor'),
                 ('labor_actual', 'Labor actual', 'labor')) if can.get(gate)]
             if cols and figs.get('shows'):
                 budget['figures'] = {
                     'cols': [label for _k, label in cols],
-                    'rows': [{'name': s['name'], 'settled': bool(s.get('settled')),
+                    'rows': [{'name': s['name'] + (' [Internal]' if s.get('internal') else ''),
+                              'settled': bool(s.get('settled')),
                               'cells': [_fmt_money(s.get(k)) for k, _l in cols]}
                              for s in figs['shows']],
                     # A column where no show has a figure yet (Labor actual

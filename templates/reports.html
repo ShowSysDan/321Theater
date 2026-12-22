@@ -37,7 +37,7 @@
         <label class="field-label">ARTS GROUP</label>
         <select id="rf-company" class="field-input">
           <option value="">All</option>
-          {% for c in companies %}<option value="{{ c }}">{{ c }}</option>{% endfor %}
+          {% for c in companies %}<option value="{{ c }}">{{ c }}{% if c in internal_companies %} (internal){% endif %}</option>{% endfor %}
         </select>
       </div>
       <div class="rpt-filter-actions">
@@ -123,6 +123,7 @@
   <button type="button" class="rpt-tab" data-tab="advance">Advance Fields</button>
   <button type="button" class="rpt-tab" data-tab="missing" title="Shows with no show date, show time, length, production schedule or PM">Missing Info</button>
   {% if can_assets %}
+  <button type="button" class="rpt-tab" data-tab="income" title="Gear income, gear savings on internal shows, and external rental cost">Income &amp; Savings</button>
   <button type="button" class="rpt-tab" data-tab="groups">Arts Groups</button>
   <button type="button" class="rpt-tab" data-tab="assets">Assets</button>
   <button type="button" class="rpt-tab" data-tab="items">Item History</button>
@@ -855,7 +856,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     _adv.field = f; _adv.q = _val('ra-q').trim(); _adv.include = _val('ra-include') || 'answered';
     rptLoad();
   };
-  const PDF_KEY = {missing: 'missing', advance: 'advance', items: 'items', overview: 'overview', groups: 'groups', assets: 'assets', rentals: 'rentals',
+  const PDF_KEY = {income: 'income', missing: 'missing', advance: 'advance', items: 'items', overview: 'overview', groups: 'groups', assets: 'assets', rentals: 'rentals',
                    labor: 'labor', lines: 'lines', breaks: 'breaks', variance: 'variance', piano: 'piano',
                    sound: 'sound', guest: 'guest'};
   function openPdf(report, extra) {
@@ -1088,8 +1089,16 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
 
   // ── table helper: sortable columns + CSV ──
   // col = {key, label, num?, fmt?(v,row) -> html, csv?(row) -> text, sub?(row) -> html}
+  // Internal arts groups (3.99.0): a row with `internal` gets the mark in its
+  // show column (else its arts-group column) on screen, and the CSV gets an
+  // Internal column. One place, so no table can forget it.
+  const INTERNAL_COLS = ['show', 'show_name', 'name', 'group', 'company', 'performance_company'];
+  const INTERNAL_TAG = ' <span class="internal-tag" title="Internal arts group: the value of our gear is savings, not income">Internal</span>';
+  const internalTag = on => on ? INTERNAL_TAG : '';
   function table(id, title, cols, rows, opts = {}) {
-    _tables[id] = {cols, rows, sortKey: opts.sortKey || null, asc: false, onRow: opts.onRow || null,
+    cols = cols.filter(Boolean);
+    const markKey = rows.some(r => 'internal' in r) ? (INTERNAL_COLS.find(k => cols.some(c => c.key === k)) || null) : null;
+    _tables[id] = {cols, rows, markKey, sortKey: opts.sortKey || null, asc: false, onRow: opts.onRow || null,
                    rowClass: opts.rowClass || null, title, q: ''};
     // A "find in table" box on any table long enough to need one (3.47.0):
     // narrows the rows shown — and the CSV — to those containing the text.
@@ -1108,7 +1117,8 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     if (!q) return t.rows.slice();
     const words = q.split(/\s+/);
     return t.rows.filter(r => {
-      const hay = t.cols.map(c => (c.csv ? c.csv(r) : r[c.key]) + ' ' + (c.sub ? String(c.sub(r)).replace(/<[^>]*>/g, '') : '')).join(' ').toLowerCase();
+      const hay = t.cols.map(c => (c.csv ? c.csv(r) : r[c.key]) + ' ' + (c.sub ? String(c.sub(r)).replace(/<[^>]*>/g, '') : '')).join(' ').toLowerCase()
+        + (t.markKey && r.internal ? ' internal' : '');
       return words.every(w => hay.includes(w));
     });
   }
@@ -1140,7 +1150,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     }
     el.innerHTML = `<thead><tr>${t.cols.map(c => `<th data-k="${c.key}" class="${c.num ? 'num' : ''}${t.sortKey === c.key ? ' sorted' + (t.asc ? ' asc' : '') : ''}">${esc(c.label)}</th>`).join('')}</tr></thead>
       <tbody>${rows.length ? rows.map((r, i) => `<tr data-i="${t.rows.indexOf(r)}" class="${t.onRow ? 'clickable ' : ''}${t.rowClass ? t.rowClass(r) : ''}">${t.cols.map(c =>
-        `<td class="${c.num ? 'num' : ''}${_wraps(c) ? ' wrap' : ''}">${c.fmt ? c.fmt(r[c.key], r) : esc(r[c.key] == null ? '—' : r[c.key])}${c.sub ? `<div class="sub">${c.sub(r)}</div>` : ''}</td>`).join('')}</tr>`).join('')
+        `<td class="${c.num ? 'num' : ''}${_wraps(c) ? ' wrap' : ''}">${c.fmt ? c.fmt(r[c.key], r) : esc(r[c.key] == null ? '—' : r[c.key])}${c.key === t.markKey ? internalTag(r.internal) : ''}${c.sub ? `<div class="sub">${c.sub(r)}</div>` : ''}</td>`).join('')}</tr>`).join('')
         : `<tr><td colspan="${t.cols.length}" class="text-dim">${t.q && t.q.trim() ? 'No row contains that text.' : 'Nothing for these filters.'}</td></tr>`}</tbody>`;
     el.querySelectorAll('th').forEach(th => th.addEventListener('click', () => {
       t.asc = t.sortKey === th.dataset.k ? !t.asc : false;
@@ -1157,8 +1167,8 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     const t = _tables[id];
     if (!t) return;
     const strip = h => String(h == null ? '' : h).replace(/<[^>]*>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'");
-    const lines = [t.cols.map(c => c.label)].concat(shownRows(t).map(r => t.cols.map(c =>
-      c.csv ? c.csv(r) : (c.num ? (r[c.key] == null ? '' : r[c.key]) : strip(r[c.key])))));
+    const lines = [t.cols.map(c => c.label).concat(t.markKey ? ['Internal'] : [])].concat(shownRows(t).map(r => t.cols.map(c =>
+      c.csv ? c.csv(r) : (c.num ? (r[c.key] == null ? '' : r[c.key]) : strip(r[c.key]))).concat(t.markKey ? [r.internal ? 'Yes' : 'No'] : [])));
     // Cells starting with = + - @ are prefixed so a spreadsheet never runs them as formulas.
     const cell = v => { let s = String(v == null ? '' : v); if (/^[=+\-@]/.test(s) && isNaN(Number(s))) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
     const blob = new Blob([lines.map(r => r.map(cell).join(',')).join('\n')], {type: 'text/csv'});
@@ -1220,7 +1230,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     try { d = await get('/api/reports/range-note?' + params()); } catch (e) { return ''; }
     const list = (d && d.shows) || [];
     if (!list.length) return '';
-    const item = x => `<li>${showLink(x.name, x.id)} <span class="text-dim">${esc(spanText(x.start, x.end))}</span></li>`;
+    const item = x => `<li>${showLink(x.name, x.id)}${internalTag(x.internal)} <span class="text-dim">${esc(spanText(x.start, x.end))}</span></li>`;
     const n = list.length;
     return `<div class="rpt-range-note" role="note"><strong>${n} show${n === 1 ? '' : 's'} also ha${n === 1 ? 's' : 've'} days that are not in these dates.</strong>
       Figures for a full show (gear, external rentals, settled labor) include those days.
@@ -1228,23 +1238,68 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         : `<details><summary>Show the ${n} shows</summary><ul>${list.map(item).join('')}</ul></details>`}</div>`;
   }
 
+  // The Savings column of a money table: only when the filters hold an
+  // internal show, so other reports stay as they were.
+  const savingsCol = (d, label) => d.has_internal ? [{key: 'savings', label: label || 'Savings', num: true, fmt: money}] : [];
+
   const LOADERS = {
+    // Income & Savings (3.99.0): gear value as income or savings, beside the
+    // external rental cost. Three figures that are never added together.
+    async income() {
+      const d = await get('/api/reports/income-savings?' + params());
+      const t = d.totals, inr = d.in_differs;
+      const na = v => v == null ? '<span class="sub">—</span>' : money(v);
+      const mcols = [
+        {key: 'income', label: 'Asset income', num: true, fmt: na},
+        {key: 'savings', label: 'Asset savings', num: true, fmt: na},
+        {key: 'external', label: 'External cost', num: true, fmt: na},
+        ...(inr ? [
+          {key: 'income_in', label: 'Income in dates', num: true, fmt: na},
+          {key: 'savings_in', label: 'Savings in dates', num: true, fmt: na},
+          {key: 'external_in', label: 'External in dates', num: true, fmt: na}] : []),
+      ];
+      return `<div class="rpt-range-note" role="note"><strong>Income and savings are two different figures. The app does not add them.</strong>
+          <ul><li><b>Asset income</b> = the value of our gear on shows that are not internal.</li>
+          <li><b>Asset savings</b> = the value of our gear on shows of an internal arts group. No gear rental was necessary for those shows.</li>
+          <li><b>External cost</b> = external rentals on all shows. It does not include piano tunings.</li></ul></div>`
+        + cards([
+          [money(t.income), inr ? 'Asset income (full shows)' : 'Asset income'],
+          [money(t.savings), inr ? 'Asset savings (full shows)' : 'Asset savings'],
+          [money(t.external), inr ? 'External cost (full shows)' : 'External cost'],
+          inr ? [money(t.income_in), 'Income in these dates'] : null,
+          inr ? [money(t.savings_in), 'Savings in these dates'] : null,
+          inr ? [money(t.external_in), 'External in these dates'] : null,
+          [`${num(t.internal_shows)} / ${num(t.shows)}`, 'Internal shows'],
+        ]) + table('t-inc-shows', 'By show', [
+          {key: 'name', label: 'Show', fmt: (v, r) => showLink(v, r.id)}, {key: 'date', label: 'Date'},
+          {key: 'venue', label: 'Venue'}, {key: 'company', label: 'Arts Group'}, ...mcols,
+        ], d.shows, {sortKey: 'date',
+          note: 'Only shows with gear or external rentals. An arts group is internal when a person marks it in Settings → Arts Groups.'
+            + (d.ranged ? ' “In dates” = gear for each rental day from From to To, and external rentals if the first day of the show is in those dates.' + (inr ? '' : ' For these filters, the figures in the dates are the same as the full figures.') : '')})
+        + table('t-inc-months', 'By month', [{key: 'month', label: 'Month'}, {key: 'shows', label: 'Shows', num: true}, ...mcols], d.months,
+          {note: 'The month of the show date.'})
+        + table('t-inc-groups', 'By Arts Group', [{key: 'name', label: 'Arts Group'}, {key: 'shows', label: 'Shows', num: true}, ...mcols], d.groups)
+        + table('t-inc-venues', 'By venue', [{key: 'venue', label: 'Venue'}, {key: 'shows', label: 'Shows', num: true},
+          {key: 'internal_shows', label: 'Internal shows', num: true}, ...mcols], d.venues);
+    },
     async overview() {
       const d = await get('/api/reports/overview?' + params());
       const t = d.totals, s = d.show;
+      // Savings are never in this total: nobody pays them.
       const money_total = (t.assets || 0) + (t.external || 0) + (t.labor || 0) + (t.piano || 0);
       const vcols = [{key: 'venue', label: 'Venue'}, {key: 'shows', label: 'Shows', num: true}];
-      if (s.assets) vcols.push({key: 'assets', label: 'Assets', num: true, fmt: money}, {key: 'external', label: 'External', num: true, fmt: money});
+      if (s.assets) vcols.push({key: 'assets', label: 'Asset income', num: true, fmt: money}, ...savingsCol(d, 'Asset savings'), {key: 'external', label: 'External', num: true, fmt: money});
       if (s.labor) vcols.push({key: 'labor', label: 'Labor (settled)', num: true, fmt: money});
       if (s.piano) vcols.push({key: 'piano', label: 'Piano', num: true, fmt: money});
       return cards([
         [num(t.shows), 'Shows'],
         s.labor ? [`${num(t.settled)} / ${num(t.shows)}`, 'Labor settled'] : null,
-        s.assets ? [money(t.assets), 'Asset rentals'] : null,
+        s.assets ? [money(t.assets), 'Asset income'] : null,
+        s.assets && d.has_internal ? [money(t.savings), 'Asset savings (internal shows)'] : null,
         s.assets ? [money(t.external), 'External costs'] : null,
         s.labor ? [money(t.labor), 'Labor billed (settled shows)'] : null,
         s.piano ? [money(t.piano), 'Piano tunings'] : null,
-        (s.assets && s.labor) ? [money(money_total), 'Total billed'] : null,
+        (s.assets && s.labor) ? [money(money_total), d.has_internal ? 'Total billed (savings not included)' : 'Total billed'] : null,
       ]) + table('t-venues', 'By venue', vcols, d.by_venue, {sortKey: 'shows'})
         + table('t-months', 'Shows by month', [{key: 'month', label: 'Month'}, {key: 'shows', label: 'Shows', num: true}], d.by_month)
         + table('t-status', 'Shows by status', [{key: 'status', label: 'Status'}, {key: 'shows', label: 'Shows', num: true}],
@@ -1268,7 +1323,8 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         {key: 'unit_days', label: 'Unit-days', num: true},
         {key: 'top', label: 'Rents most', fmt: (v, r) => r.top_types.map(x => `${esc(x.name)} <span class="sub">×${x.lines}</span>`).join('<br>') || '—',
          csv: r => r.top_types.map(x => `${x.name} x${x.lines}`).join('; ')},
-        {key: 'assets', label: 'Assets', num: true, fmt: money},
+        {key: 'assets', label: 'Asset income', num: true, fmt: money},
+        ...savingsCol(d, 'Asset savings'),
         {key: 'external', label: 'External', num: true, fmt: money},
         {key: 'piano', label: 'Piano', num: true, fmt: money},
       ];
@@ -1277,9 +1333,10 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       return cards([
         [num(g.filter(x => x.key).length), 'Companies with shows'],
         [num(g.reduce((a, x) => a + x.lines, 0)), 'Rental lines'],
-        [money(g.reduce((a, x) => a + x.assets, 0)), 'Asset revenue'],
+        [money(g.reduce((a, x) => a + x.assets, 0)), 'Asset income'],
+        d.has_internal ? [money(g.reduce((a, x) => a + x.savings, 0)), 'Asset savings (internal groups)'] : null,
       ]) + table('t-groups', 'Arts Groups', cols, g, {sortKey: 'total', onRow: groupDetail,
-        note: 'Click a row to see the rentals of that group and the shows. "Unit-days" = units × rental days. Labor counts only settled shows (Final Invoice figure).'});
+        note: 'Click a row to see the rentals of that group and the shows. "Unit-days" = units × rental days. Labor counts only settled shows (Final Invoice figure).' + (d.has_internal ? ' Total does not include asset savings.' : '')});
     },
     async assets() {
       const head = document.getElementById('rpt-assets-filters').innerHTML;
@@ -1299,7 +1356,8 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         {key: 'unit_days', label: 'Unit-days', num: true},
         {key: 'units_owned', label: 'Units owned', num: true},
         {key: 'utilization', label: 'Utilization', num: true, fmt: v => v == null ? '—' : `${v}%`},
-        {key: 'revenue', label: 'Revenue', num: true, fmt: money},
+        {key: 'revenue', label: 'Income', num: true, fmt: money},
+        ...savingsCol(d),
         {key: 'last_used', label: 'Last used'},
       ];
       const used = d.types.filter(t => t.lines);
@@ -1308,7 +1366,8 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         [num(d.types.length - used.length), 'Never rented in range'],
         [num(used.reduce((a, t) => a + t.lines, 0)), 'Rental lines'],
         [num(used.reduce((a, t) => a + t.unit_days, 0)), 'Days rented (unit-days)'],
-        [money(used.reduce((a, t) => a + t.revenue, 0)), 'Revenue'],
+        [money(used.reduce((a, t) => a + t.revenue, 0)), 'Income'],
+        d.has_internal ? [money(used.reduce((a, t) => a + t.savings, 0)), 'Savings (internal shows)'] : null,
       ]) + table('t-types', 'Asset usage by item', cols, d.types, {sortKey: 'lines', onRow: assetUnits,
         rowClass: r => r.lines ? '' : 'rpt-idle',
         note: (_assetSel.ids.length ? (_assetSel.mode === 'exclude' ? 'Not including the items selected above. ' : 'Only the items selected above. ') : '') + 'Click an item to see its units. ' + (d.range_days ? `Utilization = unit-days booked ÷ (units owned × ${d.range_days} days in range).` : 'Select a From and To date to see utilization.') + ' Dimmed rows had no rentals in the range.'});
@@ -1443,13 +1502,14 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       const tail = [
         {key: 'utilization', label: 'Utilization', num: true, fmt: v => v == null ? '—' : `${v}%`},
         {key: 'revenue', label: 'Income', num: true, fmt: money},
-        {key: 'last_date', label: 'Last out', sub: r => esc(r.last_show || '')},
+        ...savingsCol(d),
+        {key: 'last_date', label: 'Last out', sub: r => esc(r.last_show || '') + internalTag(r.last_internal)},
       ];
       const multi = d.by_item.length > 1;
       const what = `${itemsTitle(_item.types, d.item)}${d.unit ? ' · ' + (_item.units.length === 1 ? 'unit ' : '') + d.unit : ''}`;
       return head + cards([
         [num(t.shows), 'Shows'], [num(t.lines), 'Rental lines'], [num(t.units), 'Units out'],
-        [num(t.unit_days), 'Days rented (unit-days)'], [money(t.revenue), 'Income'], [esc(t.last || '—'), 'Last show'],
+        [num(t.unit_days), 'Days rented (unit-days)'], [money(t.revenue), 'Income'], d.has_internal ? [money(t.savings), 'Savings (internal shows)'] : null, [esc(t.last || '—'), 'Last show'],
       ]) + (d.by_unit.length ? table('t-items-unit', 'Usage by unit', [
         {key: 'item', label: 'Item'},
         {key: 'unit', label: 'Unit', sub: r => r.status && r.status !== 'available' ? esc(r.status) : ''},
@@ -1478,7 +1538,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         + table('t-items-co', 'By Arts Group', [
           {key: 'company', label: 'Arts Group'}, {key: 'shows', label: 'Shows', num: true},
           {key: 'lines', label: 'Lines', num: true}, {key: 'units', label: 'Units', num: true},
-          {key: 'revenue', label: 'Revenue', num: true, fmt: money},
+          {key: 'revenue', label: 'Income', num: true, fmt: money}, ...savingsCol(d),
         ], d.by_company, {sortKey: 'shows'});
     },
     async sound() {
@@ -1510,7 +1570,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         [num(t.performances), 'Performances measured'], [num(t.shows), 'Shows'],
         t.avg_leq != null ? [db(t.avg_leq) + u, 'Average level (Leq)'] : null,
         t.high_leq != null ? [db(t.high_leq) + u, 'Loudest performance (Leq)'] : null,
-        t.high_peak != null ? [db(t.high_peak) + u, 'Highest peak' + (t.high_peak_show ? ' — ' + t.high_peak_show : '')] : null,
+        t.high_peak != null ? [db(t.high_peak) + u, 'Highest peak' + (t.high_peak_show ? ' — ' + t.high_peak_show + (t.high_peak_internal ? ' [Internal]' : '') : '')] : null,
         lim ? [num(t.over), `Readings with Leq ≥ ${d.limit}`] : null,
         plim ? [num(t.peak_over), `Readings with a peak ≥ ${d.peak_limit}`] : null,
       ]) + table('t-sound-group', `Compared by ${d.group_label}`, [
@@ -1640,10 +1700,11 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         {key: 'line_total', label: 'Line total', num: true, fmt: money},
       ];
       const html = document.getElementById('rpt-rentals-filters').innerHTML + cards([
-        [money(d.total_revenue || 0), 'Revenue'], [num(rows.length), 'Line items'],
+        [money(d.total_revenue || 0), 'Income'], d.has_internal ? [money(d.total_savings || 0), 'Savings (internal shows)'] : null, [num(rows.length), 'Line items'],
         [num(new Set(rows.map(r => r.show_id)).size), 'Shows'],
         [num(new Set(rows.map(r => r.category_name)).size), 'Categories'],
-      ]) + table('t-rentals', 'Rental lines', cols, rows);
+      ]) + table('t-rentals', 'Rental lines', cols, rows,
+        d.has_internal ? {note: 'The line total of a show with the Internal mark is savings. All other line totals are income.'} : {});
       setTimeout(() => {
         const c = document.getElementById('rr-category'), t = document.getElementById('rr-type');
         if (c) c.value = keep.cat; rptRentalTypes(true); if (t) t.value = keep.type;
@@ -1851,11 +1912,11 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         {key: 'lines', label: 'Times rented', num: true}, {key: 'shows', label: 'Shows', num: true},
         {key: 'units', label: 'Units', num: true}, {key: 'unit_days', label: 'Unit-days', num: true},
         {key: 'company_rate_lines', label: 'At company rate', num: true},
-        {key: 'revenue', label: 'Revenue', num: true, fmt: money},
+        d.internal ? {key: 'savings', label: 'Savings', num: true, fmt: money} : {key: 'revenue', label: 'Income', num: true, fmt: money},
       ], d.types, {sortKey: 'lines'}) + table('m-gshows', `${g.name} — shows`, [
         {key: 'name', label: 'Show', fmt: (v, r) => showLink(v, r.id)}, {key: 'date', label: 'Date'},
         {key: 'venue', label: 'Venue'}, {key: 'status', label: 'Status'},
-        {key: 'lines', label: 'Rental lines', num: true}, {key: 'assets', label: 'Assets', num: true, fmt: money},
+        {key: 'lines', label: 'Rental lines', num: true}, d.internal ? {key: 'savings', label: 'Asset savings', num: true, fmt: money} : {key: 'assets', label: 'Asset income', num: true, fmt: money},
       ], d.shows, {sortKey: 'date'}), ['group_detail', {group: g.key || '', group_name: g.name}]);
     } catch (e) { modal(g.name, `<p style="color:#e53e3e">${esc(e.message)}</p>`); }
   }
@@ -1871,7 +1932,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         {key: 'status', label: 'Status'}, {key: 'condition', label: 'Condition'},
         {key: 'year_purchased', label: 'Year', num: true, fmt: v => v || '—'},
         {key: 'bookings', label: 'Pinned bookings', num: true}, {key: 'unit_days', label: 'Pinned days', num: true},
-        {key: 'last_show', label: 'Last show', sub: r => esc(r.last_date || '')},
+        {key: 'last_show', label: 'Last show', fmt: (v, r) => esc(v || '—') + internalTag(r.last_internal), sub: r => esc(r.last_date || '')},
         {key: 'maintenance', label: 'Maintenance', num: true}, {key: 'logs', label: 'Log entries', num: true},
         ...(d.units.some(u => u.tunings) ? [{key: 'tunings', label: 'Piano tunings', num: true}, {key: 'last_tuned', label: 'Last tuned'}] : []),
       ], d.units, {sortKey: 'bookings', onRow: x => rptOpenItem(t.type_id, x.id),
@@ -1892,7 +1953,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
   const RS = {list: [], dashboards: [], people: {}, active: null, loaded: false};
   const TAB_LABEL = {};
   document.querySelectorAll('.rpt-tab').forEach(b => { TAB_LABEL[b.dataset.tab] = b.textContent.trim(); });
-  const ALL_TAB_LABEL = {overview: 'Overview', advance: 'Advance Fields', missing: 'Missing Info', groups: 'Arts Groups', assets: 'Assets',
+  const ALL_TAB_LABEL = {overview: 'Overview', income: 'Income & Savings', advance: 'Advance Fields', missing: 'Missing Info', groups: 'Arts Groups', assets: 'Assets',
     items: 'Item History', rentals: 'Rental Lines', labor: 'Labor & Techs', lines: 'Labor Lines',
     breaks: 'Break Exceptions', variance: 'Estimate vs Settlement', piano: 'Piano Tuning', sound: 'Sound Levels',
     guest: 'Guest Comments'};
@@ -2199,7 +2260,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
   }
   // Which area of Reports a tab belongs to (the server says per person
   // whether they can open it: `can_open`).
-  const TAB_AREA = {groups: 'Assets', assets: 'Assets', items: 'Assets', rentals: 'Assets',
+  const TAB_AREA = {income: 'Assets', groups: 'Assets', assets: 'Assets', items: 'Assets', rentals: 'Assets',
     labor: 'Labor', lines: 'Labor', breaks: 'Labor', variance: 'Labor', piano: 'Piano Tuning'};
   function sendPanel(r) {
     const tab = r.view.tab;

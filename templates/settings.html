@@ -290,6 +290,7 @@
   <div class="tab-nav" style="margin-bottom:16px">
     <button class="tab-btn active" id="ftab-btn-advance" onclick="switchFieldsTab('advance')">Advance Fields</button>
     <button class="tab-btn" id="ftab-btn-schedule" onclick="switchFieldsTab('schedule')">Schedule Fields</button>
+    <button class="tab-btn" id="ftab-btn-conditions" onclick="switchFieldsTab('conditions')">Conditions</button>
     <button class="tab-btn" id="ftab-btn-templates" onclick="switchFieldsTab('templates')">Day Templates</button>
     <a class="tab-btn" href="{{ url_for('pdf_templates_list') }}" style="text-decoration:none">PDF Form Templates →</a>
   </div>
@@ -299,11 +300,12 @@
     <div class="form-section">
       <div class="form-section-header">
         <span class="section-icon">◈</span> ADVANCE FORM FIELDS
-        {% if not readonly_view %}
         <div class="action-btns ml-auto">
+          <a class="btn btn-sm btn-ghost" href="{{ url_for('form_preview_page') }}" title="See the advance form as a new show gets it, and try the conditions">Preview form</a>
+          {% if not readonly_view %}
           <button class="btn btn-sm btn-ghost" onclick="openSectionModal(null)">+ Add Section</button>
+          {% endif %}
         </div>
-        {% endif %}
       </div>
       <div class="form-section-body" style="gap:16px">
         {% if not readonly_view %}
@@ -453,16 +455,51 @@
     </div>
   </div>{# end ftab-advance #}
 
+  {# ── Conditions (3.99.0): what each condition does, drawn by
+     static/js/form_conditions.js from /settings/form-fields/conditions-data ── #}
+  <div id="ftab-conditions" class="ftab-pane" style="display:none">
+    <div class="form-section">
+      <div class="form-section-header"><span class="section-icon">◈</span> CHECK A CONDITION</div>
+      <div class="form-section-body">
+        <p class="text-dim" style="font-size:12px;margin:0">Paste or type a condition. The app tells you what it does and finds problems. You can also build a condition with <strong>+ Add a rule</strong>, then copy it. Nothing here changes the form.</p>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input type="text" id="fc-try" class="field-input fc-code" placeholder="Example: runner_needed=Yes && venue!=Walt Disney Theater" aria-label="Condition to check" autocorrect="off" autocapitalize="off" spellcheck="false">
+          <button type="button" class="btn btn-sm btn-ghost" id="fc-copy">Copy</button>
+        </div>
+        <div id="fc-try-host"></div>
+      </div>
+    </div>
+    <div class="form-section">
+      <div class="form-section-header"><span class="section-icon">◈</span> CONDITIONS ON THE ADVANCE FORM
+        <div class="action-btns ml-auto"><a class="btn btn-sm btn-ghost" href="{{ url_for('form_preview_page') }}">Preview form</a></div>
+      </div>
+      <div class="form-section-body">
+        <p class="text-dim" style="font-size:12px;margin:0">A condition hides or shows a field on the page. It does not delete data: a hidden field keeps its saved value, and the advance PDF prints that value.</p>
+        <div class="fc-bar">
+          <select id="fc-group" class="field-input field-input-sm" aria-label="Sort the list">
+            <option value="field">By field</option>
+            <option value="trigger">By the answer that controls them</option>
+          </select>
+          <input type="search" id="fc-find" class="field-input field-input-sm" placeholder="Find a field or condition…" aria-label="Find a field or condition">
+          <label class="checkbox-label"><input type="checkbox" id="fc-only"> Only problems</label>
+          <span id="fc-count" class="text-dim" style="font-size:12px"></span>
+        </div>
+        <div id="fc-list"><p class="text-dim" style="font-size:12px">Loading…</p></div>
+      </div>
+    </div>
+  </div>
+
   {# ── Page 2: Schedule Fields ──────────────────────────────────────────── #}
   <div id="ftab-schedule" class="ftab-pane" style="display:none">
     <div class="form-section">
       <div class="form-section-header">
         <span class="section-icon">◈</span> SCHEDULE TEMPLATE — VENUE &amp; TECH INFO
-        {% if not readonly_view %}
         <div class="action-btns ml-auto">
+          <a class="btn btn-sm btn-ghost" href="{{ url_for('form_preview_page') }}#schedule" title="See the production schedule form as a new show gets it">Preview form</a>
+          {% if not readonly_view %}
           <button class="btn btn-sm btn-ghost" onclick="openSchedFieldModal(null)">+ Add Field</button>
+          {% endif %}
         </div>
-        {% endif %}
       </div>
       <div class="form-section-body no-pad">
         <table class="field-editor-table">
@@ -606,6 +643,7 @@
       <p class="text-dim" style="font-size:12px;margin-bottom:12px">
         Touring companies, artists and arts organizations. When a person types a new name in an Advance Sheet, the app adds it automatically.
         {% if not readonly_view %}When you rename a group, the app renames it on all shows and rate cards. <strong>Merge</strong> puts a duplicate into a different group.{% endif %}
+        For an <strong>internal</strong> group, Reports show the value of our gear as savings, not income.
       </p>
       <table class="data-table" id="arts-groups-table">
         <thead><tr>
@@ -617,7 +655,7 @@
         <tbody id="arts-groups-tbody">
           {% for g in (arts_groups if arts_groups is defined else []) %}
           <tr data-id="{{ g.id }}">
-            <td><span class="arts-group-name" style="font-weight:600">{{ g.name }}</span></td>
+            <td><span class="arts-group-name" style="font-weight:600">{{ g.name }}</span>{% if g.is_internal %} <span class="internal-tag" title="Reports show the value of our gear on its shows as savings, not income">Internal</span>{% endif %}</td>
             <td class="text-dim" style="font-size:12px">{{ g.primary_contact_name or '—' }}</td>
             <td style="font-size:12px">
               {% if g.primary_contact_email %}<div class="text-dim">{{ g.primary_contact_email }}</div>{% endif %}
@@ -661,6 +699,14 @@
       <div class="field-group">
         <label class="field-label">GROUP NAME <span style="color:var(--danger)">*</span></label>
         <input type="text" id="ag-modal-name" class="field-input" placeholder="Example: Orlando Ballet">
+      </div>
+
+      <div class="field-group">
+        <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer">
+          <input type="checkbox" id="ag-modal-internal" style="margin-top:3px;accent-color:var(--accent)">
+          <span><strong>Internal group</strong>
+            <span class="text-dim" style="display:block;font-size:12px;margin-top:2px">Its shows have an Internal mark on all reports. The value of our gear on those shows is savings, because no rental was necessary. It is not income. External rentals stay a cost. This applies to past shows also. Prices and invoices do not change.</span></span>
+        </label>
       </div>
 
       <div style="border-top:1px solid var(--border);padding-top:14px">
@@ -2700,6 +2746,7 @@
             <code style="background:var(--bg-hover);padding:1px 4px;border-radius:3px">| venue!=Walt Disney Theater</code>,
             <code style="background:var(--bg-hover);padding:1px 4px;border-radius:3px">| runner_needed=Yes &amp;&amp; venue!=Walt Disney Theater</code>.
           </p>
+          <div id="fc-options-host"></div>
         </div>
         <div class="field-group" style="margin-top:4px">
           <label class="checkbox-label">
@@ -2800,6 +2847,7 @@
           </span>
         </label>
         <input type="text" name="conditional_show_when" class="field-input" placeholder="field_key=Value, field_key!=Value, or cond1 && cond2" autocorrect="off" autocapitalize="off" spellcheck="false" style="font-family:var(--font-mono);font-size:12px">
+        <div id="fc-field-host"></div>
       </div>
       <div class="form-row cols-2">
         <div class="field-group">
@@ -3135,6 +3183,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', filename='js/form_conditions.js') }}"></script>
 <script>
 /* ── Copy-to-clipboard helper (used by field-key cells) ─────────── */
 function copyToClipboard(text, el) {
@@ -3160,7 +3209,10 @@ function copyToClipboard(text, el) {
 
 /* ── Form Fields Sub-tab Switcher ──────────────────────────────── */
 function switchFieldsTab(name) {
-  ['advance','schedule','templates'].forEach(t => {
+  // Kept for this browser tab: a save reloads the page.
+  try { sessionStorage.setItem('settings.ftab', name); } catch (_) {}
+  if (name === 'conditions' && window.FormCond) window.FormCond.openList();
+  ['advance','schedule','conditions','templates'].forEach(t => {
     const pane = document.getElementById('ftab-' + t);
     const btn  = document.getElementById('ftab-btn-' + t);
     if (pane) pane.style.display = (t === name) ? '' : 'none';
@@ -3610,6 +3662,8 @@ function openArtsGroupAdd() {
   document.getElementById('ag-modal-gid').value = '';
   document.getElementById('ag-modal-name').value = '';
   document.getElementById('ag-modal-name').readOnly = false;
+  document.getElementById('ag-modal-internal').checked = false;
+  document.getElementById('ag-modal-internal').disabled = false;
   document.getElementById('ag-modal-pc-name').value = '';
   document.getElementById('ag-modal-pc-email').value = '';
   document.getElementById('ag-modal-pc-phone').value = '';
@@ -3637,12 +3691,18 @@ async function openArtsGroupEdit(gid) {
   if (ro) modal.querySelectorAll('input, textarea').forEach(i => { i.readOnly = true; i.placeholder = ''; });
   // Read-only admin: everything but the name (a rename rewrites show data).
   if (window.AG_NO_RENAME === true) document.getElementById('ag-modal-name').readOnly = true;
+  // readOnly does nothing on a checkbox. It stays off until the stored value
+  // is here, so a fast Save can never clear it.
+  const internalBox = document.getElementById('ag-modal-internal');
+  internalBox.disabled = true;
   modal.style.display = '';
   const resp = await fetch(`/settings/arts-groups/${gid}`);
   const d = await resp.json();
   if (!d.success) { alert('Could not load the group.'); closeArtsGroupModal(); return; }
   const g = d.group;
   document.getElementById('ag-modal-name').value = g.name || '';
+  internalBox.checked = !!g.is_internal;
+  internalBox.disabled = ro;
   document.getElementById('ag-modal-pc-name').value = g.primary_contact_name || '';
   document.getElementById('ag-modal-pc-email').value = g.primary_contact_email || '';
   document.getElementById('ag-modal-pc-phone').value = g.primary_contact_phone || '';
@@ -3720,6 +3780,8 @@ async function saveArtsGroupModal() {
     primary_contact_phone: document.getElementById('ag-modal-pc-phone').value.trim(),
     notes: document.getElementById('ag-modal-notes').value.trim(),
   };
+  const internalBox = document.getElementById('ag-modal-internal');
+  if (!internalBox.disabled) payload.is_internal = internalBox.checked;
 
   const gid = _agEditingGid;
   const url = gid ? `/settings/arts-groups/${gid}/edit` : '/settings/arts-groups/add';
@@ -3820,7 +3882,7 @@ async function openArtsGroupMerge(gid, mode, usageResp, presetInto) {
   const g = u.usage;
   body.replaceChildren();
   const head = _agEl('div', null, 'font-weight:600');
-  head.textContent = `"${u.name}"`;
+  head.textContent = `"${u.name}"` + (u.is_internal ? ' (internal)' : '');
   body.appendChild(head);
 
   const facts = [];
@@ -3854,8 +3916,10 @@ async function openArtsGroupMerge(gid, mode, usageResp, presetInto) {
   sel.appendChild(_agEl('option', '— pick a group —'));
   sel.options[0].value = '';
   list.filter(x => Number(x.id) !== Number(gid)).forEach(x => {
-    const o = _agEl('option', x.name);
+    const o = _agEl('option', x.name + (x.is_internal ? ' (internal)' : ''));
     o.value = String(x.id);
+    o.dataset.name = x.name;
+    o.dataset.internal = x.is_internal ? '1' : '';
     sel.appendChild(o);
   });
   if (presetInto) sel.value = String(presetInto);
@@ -3872,6 +3936,19 @@ async function openArtsGroupMerge(gid, mode, usageResp, presetInto) {
     'Then the app deletes this group. If the two groups have a rate for the same item in the same ' +
     'months, the app keeps the rate of the selected group. The asset prices do not change.',
     'font-size:12px;color:var(--text-dim)'));
+  // The selected group keeps its own Internal setting: say what that does.
+  const intDiff = () => {
+    const o = sel.options[sel.selectedIndex];
+    if (!o || !o.value || !!o.dataset.internal === !!u.is_internal) return '';
+    return u.is_internal
+      ? `"${u.name}" is internal and "${o.dataset.name}" is not. On all reports, its shows lose the Internal mark, and the value of our gear on them changes from savings to income.`
+      : `"${o.dataset.name}" is internal and "${u.name}" is not. On all reports, its shows get the Internal mark, and the value of our gear on them changes from income to savings.`;
+  };
+  const intNote = _agEl('div', '', 'font-size:12px;font-weight:600;color:var(--orange-text, var(--accent))');
+  const paintInt = () => { intNote.textContent = intDiff(); };
+  sel.addEventListener('change', paintInt);
+  paintInt();
+  if (!noMove) body.appendChild(intNote);
   const err = _agEl('div', '', 'color:var(--danger);font-size:12px');
   body.appendChild(err);
 
@@ -3881,8 +3958,9 @@ async function openArtsGroupMerge(gid, mode, usageResp, presetInto) {
   go.onclick = async () => {
     const into = sel.value;
     if (!into) { err.textContent = 'Select the group that gets its uses.'; return; }
-    const target = sel.options[sel.selectedIndex].textContent;
-    if (!confirm(`Merge "${u.name}" into "${target}"? Then the app deletes "${u.name}".`)) return;
+    const target = sel.options[sel.selectedIndex].dataset.name;
+    const diff = intDiff();
+    if (!confirm(`Merge "${u.name}" into "${target}"? Then the app deletes "${u.name}".` + (diff ? '\n\n' + diff : ''))) return;
     go.disabled = true;
     let d;
     try {
@@ -3895,7 +3973,11 @@ async function openArtsGroupMerge(gid, mode, usageResp, presetInto) {
     _agShowResult(`Merged "${u.name}" into "${target}".`, d);
   };
   foot.append(cancel);
-  if (mode === 'delete') {
+  // An internal group in use is not deleted "anyway" (the server refuses it):
+  // its shows would lose the Internal mark.
+  if (mode === 'delete' && u.is_internal) {
+    body.appendChild(_agEl('div', 'This group is internal. If you delete it, its shows lose the Internal mark on all reports. Move its uses to a different group, or clear Internal on this group first.', 'font-size:12px;color:var(--text-dim)'));
+  } else if (mode === 'delete') {
     const anyway = _agEl('button', 'Delete anyway'); anyway.className = 'btn btn-danger-ghost';
     anyway.title = 'Shows keep the previous name as plain text';
     anyway.onclick = async () => {

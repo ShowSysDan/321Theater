@@ -3188,7 +3188,9 @@ def _pdf_context(res, show_assets=False):
     facts, shows, week = res.get('facts') or {}, res.get('shows') or {}, res.get('week') or {}
     order = [str(i) for i in res.get('order') or []]
     wl = bool(res.get('with_labor'))
-    names = {int(k): (f.get('name') or f'Show #{k}') for k, f in facts.items()}
+    def mark(f):
+        return ' (Internal)' if f.get('internal') else ''
+    names = {int(k): (f.get('name') or f'Show #{k}') + mark(f) for k, f in facts.items()}
 
     def label(ids):
         return ', '.join(names.get(i, f'#{i}') for i in ids or [])
@@ -3205,6 +3207,7 @@ def _pdf_context(res, show_assets=False):
     gear_total, ext_total, billed_total = 0.0, 0.0, 0.0
     gear_total_full, ext_total_full, billed_total_full = 0.0, 0.0, 0.0
     labor_total_full, labor_hours_full = 0.0, 0.0
+    savings_total, savings_total_full = 0.0, 0.0
     # Week-share facts exist (runs from 3.91.0 on).
     has_wk = any('assets_in_wk' in (facts.get(k) or {}) or 'labor_total_wk' in (facts.get(k) or {})
                  for k in order)
@@ -3267,6 +3270,14 @@ def _pdf_context(res, show_assets=False):
         gin, gext = gin_full, gext_full
         if has_wk and 'assets_in_wk' in f:
             gin, gext = float(f.get('assets_in_wk') or 0), float(f.get('assets_ext_wk') or 0)
+        # In-house gear on an internal arts group's show is a saving (3.99.0):
+        # it leaves every billed figure and prints on its own.
+        internal = bool(f.get('internal'))
+        sav, sav_full = (gin, gin_full) if internal and show_assets else (0.0, 0.0)
+        if internal:
+            gin = gin_full = 0.0
+        savings_total += sav
+        savings_total_full += sav_full
         billed = (gin + gext if show_assets else 0.0) + (lab or 0.0)
         billed_full = (gin_full + gext_full if show_assets else 0.0) + (lab_full or 0.0)
         if show_assets:
@@ -3289,7 +3300,10 @@ def _pdf_context(res, show_assets=False):
             elif lab is None and not f.get('settled'):
                 unsettled_part = True
         rows.append({'billed': money(billed), 'billed_parts': parts, 'labor_unsettled': unsettled_part,
-                     'runs_past': runs_past(f),
+                     'runs_past': runs_past(f), 'internal': internal,
+                     'savings': money(sav) if round(sav_full, 2) or round(sav, 2) else '',
+                     'savings_full': (money(sav_full) if has_wk
+                                      and round(sav_full, 2) != round(sav, 2) else ''),
                      # The whole run's billing, printed small under the
                      # week's figure when the two differ (3.91.0).
                      'billed_full': (money(billed_full)
@@ -3315,7 +3329,7 @@ def _pdf_context(res, show_assets=False):
                      'sound': sound_cell(f),
                      'guest': guest_cell(f)})
     counts = res.get('counts') or {}
-    past_billed = [r for r in rows if r['runs_past'] and (r['billed'] != money(0) or r['billed_full'])]
+    past_billed = [r for r in rows if r['runs_past'] and (r['billed'] != money(0) or r['billed_full'] or r['savings'])]
 
     def full(week_v, full_v, fmt=money):
         """The whole-run figure for a tile, '' when it equals the week's."""
@@ -3331,6 +3345,9 @@ def _pdf_context(res, show_assets=False):
         'has_wk': has_wk,
         'gear_total_full': full(gear_total, gear_total_full),
         'ext_total_full': full(ext_total, ext_total_full),
+        'show_savings': any(r['savings'] for r in rows),
+        'savings_total': money(savings_total),
+        'savings_total_full': full(savings_total, savings_total_full),
         'billed_total_full': full(billed_total, billed_total_full),
         'labor_total_full': full(labor_total, labor_total_full),
         'labor_hours_full': full(labor_hours, labor_hours_full, lambda v: f'{v:,.1f}'),
@@ -3357,7 +3374,7 @@ def _pdf_context(res, show_assets=False):
             (i.get('source') in ('guest', 'both'))
             for i in [x for k in ('highlights', 'issues', 'patterns', 'recommendations')
                       for x in (week.get(k) or [])] + [x for r in rows for x in r['issues']]),
-        'sound_lines': [f"{r['name']}: {r['sound']['leq']} {r['sound']['unit']} Leq"
+        'sound_lines': [f"{r['name']}{mark(r)}: {r['sound']['leq']} {r['sound']['unit']} Leq"
                         + (f" (max {r['sound']['max']})" if r['sound']['max'] else '')
                         for r in rows if r['sound']],
         # Notes coverage: runs before 3.59.0 have no count — work it out.
@@ -3380,7 +3397,7 @@ def _unsettled_groups(rows):
         if r['settled']:
             continue
         v = (r['venue'] or '').split(' - ')[0].strip() or 'No venue'
-        groups.setdefault(v, []).append(r['name'])
+        groups.setdefault(v, []).append(r['name'] + (' (Internal)' if r.get('internal') else ''))
     out = [{'venue': v, 'n': len(ns), 'names': ns if len(ns) <= 4 else ns[:3],
             'more': 0 if len(ns) <= 4 else len(ns) - 3} for v, ns in groups.items()]
     out.sort(key=lambda g: (-g['n'], g['venue'].lower()))
@@ -3397,6 +3414,21 @@ def _src_tag(item, lead=False):
     if not lbl:
         return ''
     return f'{lbl} · ' if lead else f' · {lbl}'
+
+
+def _fill_internal(db, res):
+    """Mark the shows of an internal arts group (3.99.0): facts 'internal',
+    read LIVE each time a PDF is made, like every other report — never stored
+    in the run, never given to the model (so no stored summary is stale).
+    Their in-house gear prints as savings, not in the billed figures."""
+    facts = res.get('facts') or {}
+    ids = [int(k) for k, f in facts.items() if isinstance(f, dict) and str(k).isdigit()]
+    if not ids or 'internal_show_ids' not in _d:
+        return
+    internal = _d['internal_show_ids'](db, ids)
+    for k, f in facts.items():
+        if isinstance(f, dict) and str(k).isdigit():
+            f['internal'] = int(k) in internal
 
 
 def _fill_spans(db, res):
@@ -3430,6 +3462,7 @@ def build_pdf(res, show_assets=False):
     db = _d['get_db']()
     try:
         _fill_spans(db, res)
+        _fill_internal(db, res)
         ctx = _pdf_context(res, show_assets)
         venue = ctx['venues'][0] if len(ctx['venues']) == 1 else ''
         ctx['logo'] = _d['get_logo_for_venue'](db, venue)
@@ -3685,6 +3718,11 @@ def _send_weekly(period_end, job_id):
             for r in rec:
                 levels.setdefault((bool(r.get('labor')), bool(r.get('assets'))), set()).add(r['email'])
             with _d['app'].app_context():
+                db = _d['get_db']()
+                try:
+                    _fill_internal(db, res)
+                finally:
+                    db.close()
                 ctx = _pdf_context(res)
                 wk = res.get('week') or {}
                 blocks = []
@@ -4483,7 +4521,7 @@ def register(app, **deps):
     """deps: get_db, get_app_setting, syslog_logger,
     login_required, admin_required, test_mode, am_i_leader, json_obj, ts_out,
     as_date, can_view_reports, can_report_labor, can_report_assets, asset_totals,
-    asset_totals_period, labor_cost_period, get_accessible_shows,
+    asset_totals_period, internal_show_ids, labor_cost_period, get_accessible_shows,
     calc_post_show_labor_cost, unsettled_show_ids, pm_contacts_many,
     module_enabled, wp_font_config, get_logo_for_venue, get_venue_pdf_colors,
     mail, mail_url, send_email, recipient_sql, audience_people, audience_groups,
