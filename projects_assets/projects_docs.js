@@ -2254,7 +2254,7 @@
         box.appendChild(groups);
         box.appendChild(row('Budget lines', plural(j.line_count, 'line'), j.lines_total_text, 'is-sub'));
         if (j.include_shows) {
-          (j.shows || []).forEach(s => box.appendChild(row(s.name, [s.dates, s.labor_note].filter(Boolean).join(' · '), s.total_text, 'is-show')));
+          (j.shows || []).forEach(s => box.appendChild(row(s.name, [s.dates, s.labor_note, s.savings_note].filter(Boolean).join(' · '), s.total_text, 'is-show')));
           const ns = (j.shows || []).length;
           box.appendChild(row('Show costs', ns ? plural(ns, 'show') : 'no linked show in this selection', j.shows_total_text, 'is-sub'));
         }

@@ -3267,12 +3267,21 @@ def _invoice(db, c, uid, o):
                 else:
                     labor = f.get('labor_actual') if settled else f.get('labor_estimate')
                     labor_note = 'Settled labor' if settled else 'Labor estimate (not settled)'
-                parts = {'assets': f.get('assets'), 'external': f.get('external'),
+                # Our gear on an internal arts group's show is savings: shown,
+                # never charged and never taken off another cost (3.100.0).
+                savings = f.get('assets_savings') if f.get('internal') else None
+                gear = f.get('assets')
+                if f.get('internal') and gear is not None:
+                    gear = 0.0
+                parts = {'assets': gear, 'external': f.get('external'),
                          'piano': f.get('piano_billed'), 'labor': labor}
                 total = round(sum(v for v in parts.values() if v is not None), 2)
                 shows_total += total
                 shows_out.append({
-                    'id': f['show_id'], 'name': f['name'],
+                    'id': f['show_id'],
+                    'name': f['name'] + (' [Internal]' if f.get('internal') else ''),
+                    'savings_note': (f'Asset savings {_fmt_money(savings)} (not in the total)'
+                                     if savings else ''),
                     'dates': _inv_dates(b.get('start'), b.get('end')) or 'No date yet',
                     'venue': b.get('venue') or '',
                     **{k: v for k, v in parts.items()},

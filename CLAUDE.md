@@ -2784,8 +2784,15 @@ in full. Module key `projects`, default OFF.
 - In-house gear on an internal show = **savings**, else **income**. Existing
   keys (`assets`, `revenue`, `total_revenue`, …) mean INCOME only; `savings` /
   `total_savings` sit beside them and no total ever sums both. External
-  rentals, labor and piano stay costs / billed for every show. Billing engines
-  and invoices do NOT read the flag (the owner has not asked for it).
+  rentals, labor and piano stay costs / billed for every show.
+- **Invoices (3.100.0, the owner's call):** gear on an internal show is LISTED
+  with its value and charged $0. `_fetch_show_assets_and_externals` is the one
+  place that decides (assets_subtotal = the charge, 5th value `gear_savings` =
+  display only, None when not internal); savings are never subtracted from
+  labor / externals or put in any total. Same rule in the project invoice
+  (`_invoice`) and budget progress (`_estimate_rental_totals`). A new billing
+  read of gear must follow it. The builder estimate (`show_estimates`) does
+  not read the flag.
 - Every report row that names a show carries `internal` (`_report_shows()`
   sets it); reports.html draws the mark centrally (`table()`, CSV) and PDFs via
   `_rpt_assemble` (`_RPT_INTERNAL_MARK`). A new report tab / PDF spec / show

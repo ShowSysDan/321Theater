@@ -1069,7 +1069,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.99.0'
+APP_VERSION = '3.100.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -30361,9 +30361,10 @@ def _internal_company_keys(db):
 def _internal_show_ids(db, show_ids):
     """The shows (of these ids) whose arts group is internal (3.99.0). The
     group is the Reports' one: the advance answer, else the legacy
-    shows.performance_company. Read live, never stored on a show; it changes
-    how gear value is NAMED (savings, not income), never an amount or an
-    invoice."""
+    shows.performance_company. Read live, never stored on a show. Our own
+    gear on such a show is savings, not income, and no invoice or estimate
+    PDF charges it (3.100.0, _fetch_show_assets_and_externals); prices,
+    external rentals and labor do not change."""
     ids = [int(i) for i in show_ids or []]
     keys = _internal_company_keys(db) if ids else set()
     if not keys:
@@ -34147,7 +34148,12 @@ def _fetch_show_assets_and_externals(db, show_id, period=None):
     included only when its manager chose to bill it (_ER_BILLED_SQL, 3.47.0).
     With a `period` (partial invoice, 3.83.0) gear lines are prorated by day
     (_asset_line_period_bill: each kept line gains `billed_total` and
-    `bill_note`) and external rentals come only when period.undated."""
+    `bill_note`) and external rentals come only when period.undated.
+    Returns (assets, externals, assets_subtotal, external_subtotal,
+    gear_savings). assets_subtotal = what the invoice CHARGES for gear: 0 on
+    an internal arts group's show (3.100.0). gear_savings = the value of that
+    gear, for display only (None on every other show) — it is never
+    subtracted from, or added to, a total."""
     assets = db.execute("""
         SELECT sa.quantity, sa.locked_price, sa.rental_start, sa.rental_end, sa.notes,
                sa.asset_item_id, ai.barcode AS unit_barcode,
@@ -34177,10 +34183,13 @@ def _fetch_show_assets_and_externals(db, show_id, period=None):
             ext_list = []
         assets_subtotal = round(sum(a['billed_total'] for a in assets_list), 2)
         external_subtotal = round(sum(e['cost'] or 0 for e in ext_list), 2)
-        return assets_list, ext_list, assets_subtotal, external_subtotal
-    assets_subtotal   = sum((a['locked_price'] or 0) * a['quantity'] for a in assets_list)
-    external_subtotal = sum(e['cost'] or 0 for e in ext_list)
-    return assets_list, ext_list, assets_subtotal, external_subtotal
+    else:
+        assets_subtotal   = sum((a['locked_price'] or 0) * a['quantity'] for a in assets_list)
+        external_subtotal = sum(e['cost'] or 0 for e in ext_list)
+    gear_savings = None
+    if show_id in _internal_show_ids(db, [show_id]):
+        gear_savings, assets_subtotal = assets_subtotal, 0.0
+    return assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings
 
 
 def _show_performance_company(db, show_id):
@@ -34323,7 +34332,7 @@ def show_asset_invoice(show_id):
             abort(404)
         period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
 
-        assets_list, ext_list, assets_subtotal, external_subtotal = \
+        assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings = \
             _fetch_show_assets_and_externals(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
         pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
@@ -34336,6 +34345,7 @@ def show_asset_invoice(show_id):
             assets=assets_list,
             external_rentals=ext_list,
             assets_subtotal=assets_subtotal,
+            gear_savings=gear_savings,
             external_subtotal=external_subtotal,
             grand_total=grand_total,
             performance_company=performance_company,
@@ -34426,7 +34436,7 @@ def show_pre_show_estimate(show_id):
         if not show:
             abort(404)
         period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
-        assets_list, ext_list, assets_subtotal, external_subtotal = \
+        assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings = \
             _fetch_show_assets_and_externals(db, show_id, period)
         labor_lines, labor_total = _calc_labor_cost_for_show(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
@@ -34448,6 +34458,7 @@ def show_pre_show_estimate(show_id):
         assets=assets_list,
         external_rentals=ext_list,
         assets_subtotal=assets_subtotal,
+        gear_savings=gear_savings,
         external_subtotal=external_subtotal,
         assets_total=assets_total,
         labor_lines=labor_lines,
@@ -34493,7 +34504,7 @@ def show_post_invoice(show_id):
             abort(404)
         period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
 
-        assets_list, ext_list, assets_subtotal, external_subtotal = \
+        assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings = \
             _fetch_show_assets_and_externals(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
 
@@ -34526,6 +34537,7 @@ def show_post_invoice(show_id):
         assets=assets_list,
         external_rentals=ext_list,
         assets_subtotal=assets_subtotal,
+        gear_savings=gear_savings,
         external_subtotal=external_subtotal,
         labor_lines=labor_lines,
         labor_total=labor_total,
@@ -34669,7 +34681,7 @@ def combined_invoice_pdf():
         for sid in ids:
             show = by_id[sid]
             period = _invoice_period_resolve(period_req, windows.get(sid))
-            assets_list, ext_list, assets_subtotal, external_subtotal = \
+            assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings = \
                 _fetch_show_assets_and_externals(db, sid, period)
             # Same rule as the single-show Final Invoice: actual labor once the
             # show is settled (Settle Now), otherwise none — flagged on the page.
@@ -34699,6 +34711,7 @@ def combined_invoice_pdf():
                 'labor_lines': labor_lines,
                 'labor_settled': sid not in unsettled,
                 'assets_subtotal': assets_subtotal,
+                'gear_savings': gear_savings,
                 'external_subtotal': external_subtotal,
                 'labor_total': labor_total,
                 'show_total': round(assets_subtotal + external_subtotal + labor_total, 2),
@@ -42802,9 +42815,13 @@ def _estimate_rental_totals(db, show_ids):
     """{show_id: (in-house gear $, external rentals $)} for estimates /
     budgets: the Reports' totals (_report_rental_totals) PLUS the piano
     tuning lines the invoices bill (_ER_BILLED_SQL), so a show's budget
-    progress matches what the Final Invoice bills."""
+    progress matches what the Final Invoice bills — so our gear on an
+    internal arts group's show counts as 0 (3.100.0)."""
     out = {k: list(v) for k, v in _report_rental_totals(db, show_ids).items()}
     if show_ids:
+        for sid in _internal_show_ids(db, show_ids):
+            if sid in out:
+                out[sid][0] = 0.0
         for r in db.execute(
                 'SELECT er.show_id, SUM(er.cost) AS c FROM show_external_rentals er '
                 'WHERE er.show_id = ANY(%s) AND er.piano_tuning_id IS NOT NULL AND '
@@ -42834,6 +42851,7 @@ def _estimate_current_figures(db, show_id):
     gear, ext = _estimate_rental_totals(db, [show_id]).get(show_id, (0.0, 0.0))
     return {'labor': None if labor is None else round(labor, 2), 'gear': round(gear, 2),
             'rental': round(ext, 2), 'labor_settled': settled,
+            'internal': show_id in _internal_show_ids(db, [show_id]),
             'labor_basis': 'settled' if settled else 'scheduled'}
 
 
@@ -43218,7 +43236,8 @@ def _pm_show_figures(db, show_ids):
             if s[k] is not None:
                 s[k] = round(s[k], 2)
     # Display split of `assets` (3.99.0): income, or savings on an internal
-    # show. `assets` stays the whole gear value (the project invoice bills it).
+    # show. `assets` stays the whole gear value; the project invoice bills only
+    # `assets_income` (3.100.0).
     for s in shows.values():
         s['assets_income'] = None if s['internal'] else s['assets']
         s['assets_savings'] = s['assets'] if s['internal'] else None

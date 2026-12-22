@@ -66,7 +66,7 @@
 
   {% elif skey == 'show_block' %}
   <div class="show-block" style="font-size: {{ layout.font_size('show_block', '11px') }}">
-    <div class="show-name">{{ show.name }}</div>
+    <div class="show-name">{{ show.name }}{% if gear_savings is not none %} <span class="badge">Internal</span>{% endif %}</div>
     <div class="show-meta">
       {% if show.show_date %}<span><strong>Date:</strong> {{ show.show_date | dowdate or show.show_date }}</span>{% endif %}
       {% if show.venue %}<span><strong>Venue:</strong> {{ show.venue }}</span>{% endif %}
@@ -84,8 +84,8 @@
         <th>Item</th>
         <th class="num">Qty</th>
         <th>Rental Period</th>
-        <th class="num">Unit Price</th>
-        <th class="num">Line Total</th>
+        <th class="num">Unit {{ 'Value' if gear_savings is not none else 'Price' }}</th>
+        <th class="num">{{ 'Value' if gear_savings is not none else 'Line Total' }}</th>
       </tr>
     </thead>
     <tbody>
@@ -106,10 +106,21 @@
         <td class="num">${{ '%.2f' | format(a.billed_total if a.billed_total is defined else (a.locked_price or 0) * a.quantity) }}</td>
       </tr>
       {% endfor %}
+      {% if gear_savings is not none %}
+      <tr class="total-row">
+        <td colspan="5" class="num">Asset Savings <span class="text-dim" style="font-weight:400">(information only, not in the total)</span></td>
+        <td class="num text-dim">${{ '%.2f' | format(gear_savings) }}</td>
+      </tr>
+      <tr class="total-row">
+        <td colspan="5" class="num">Asset Charge</td>
+        <td class="num">${{ '%.2f' | format(assets_subtotal) }}</td>
+      </tr>
+      {% else %}
       <tr class="total-row">
         <td colspan="5" class="num">Asset Rental Subtotal</td>
         <td class="num">${{ '%.2f' | format(assets_subtotal) }}</td>
       </tr>
+      {% endif %}
     </tbody>
   </table>
   {% endif %}

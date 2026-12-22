@@ -2204,8 +2204,8 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
     document.getElementById('assets-total-cost').textContent =
       (_isInternalShow
         // Internal arts group: our gear is a saving and external rentals are
-        // a cost, so there is no one total (3.99.0). Invoices do not change.
-        ? [assetTotal > 0 ? `Asset savings: $${assetTotal.toFixed(2)}` : '',
+        // a cost, so there is no one total (3.99.0). No invoice charges the gear.
+        ? [assetTotal > 0 ? `Asset savings: $${assetTotal.toFixed(2)} (no charge)` : '',
            erTotal > 0 ? `External rentals: $${erTotal.toFixed(2)}` : ''].filter(Boolean).join(' · ')
         : (grandTotal > 0 ? `Total: $${grandTotal.toFixed(2)}` : ''))
       + (erOff > 0 ? `${grandTotal > 0 ? ' · ' : ''}$${erOff.toFixed(2)} not on invoice` : '');

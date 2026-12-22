@@ -643,7 +643,7 @@
       <p class="text-dim" style="font-size:12px;margin-bottom:12px">
         Touring companies, artists and arts organizations. When a person types a new name in an Advance Sheet, the app adds it automatically.
         {% if not readonly_view %}When you rename a group, the app renames it on all shows and rate cards. <strong>Merge</strong> puts a duplicate into a different group.{% endif %}
-        For an <strong>internal</strong> group, Reports show the value of our gear as savings, not income.
+        For an <strong>internal</strong> group, Reports show the value of our gear as savings, not income. Invoices list the gear with no charge.
       </p>
       <table class="data-table" id="arts-groups-table">
         <thead><tr>
@@ -705,7 +705,7 @@
         <label style="display:flex;align-items:flex-start;gap:8px;cursor:pointer">
           <input type="checkbox" id="ag-modal-internal" style="margin-top:3px;accent-color:var(--accent)">
           <span><strong>Internal group</strong>
-            <span class="text-dim" style="display:block;font-size:12px;margin-top:2px">Its shows have an Internal mark on all reports. The value of our gear on those shows is savings, because no rental was necessary. It is not income. External rentals stay a cost. This applies to past shows also. Prices and invoices do not change.</span></span>
+            <span class="text-dim" style="display:block;font-size:12px;margin-top:2px">Its shows have an Internal mark on all reports. The value of our gear on those shows is savings, because no rental was necessary. It is not income. External rentals stay a cost. Invoices and estimate PDFs list our gear with its value, but do not charge it. The savings do not decrease labor or other costs. This applies to past shows also.</span></span>
         </label>
       </div>
 
@@ -3941,8 +3941,8 @@ async function openArtsGroupMerge(gid, mode, usageResp, presetInto) {
     const o = sel.options[sel.selectedIndex];
     if (!o || !o.value || !!o.dataset.internal === !!u.is_internal) return '';
     return u.is_internal
-      ? `"${u.name}" is internal and "${o.dataset.name}" is not. On all reports, its shows lose the Internal mark, and the value of our gear on them changes from savings to income.`
-      : `"${o.dataset.name}" is internal and "${u.name}" is not. On all reports, its shows get the Internal mark, and the value of our gear on them changes from income to savings.`;
+      ? `"${u.name}" is internal and "${o.dataset.name}" is not. On all reports, its shows lose the Internal mark, and the value of our gear on them changes from savings to income. Invoices charge that gear again.`
+      : `"${o.dataset.name}" is internal and "${u.name}" is not. On all reports, its shows get the Internal mark, and the value of our gear on them changes from income to savings. Invoices do not charge that gear.`;
   };
   const intNote = _agEl('div', '', 'font-size:12px;font-weight:600;color:var(--orange-text, var(--accent))');
   const paintInt = () => { intNote.textContent = intDiff(); };

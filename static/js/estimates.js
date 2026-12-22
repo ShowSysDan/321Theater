@@ -344,6 +344,7 @@
     box.appendChild(el('p', {class: 'text-dim est-sub', text:
       (A.labor_basis === 'settled' ? 'Labor: the settled costs.' : 'Labor: the estimate for the scheduled crew (the Labor tab), until the labor is settled.') +
       ' Gear and rentals: billed in-house gear and external rentals (this includes piano tunings billed on the invoice). Other has no cost to date.' +
+      (A.internal ? ' This show is internal: our gear has no charge, so it counts as $0.' : '') +
       (A.labor == null ? ' The app cannot calculate the labor figure at this time.' : '')}));
     return box;
   }
@@ -836,7 +837,7 @@
       el('div', {class: 'est-card-h', text: est.status === 'locked' ? 'Estimate vs the show now' : 'The show so far'}),
       el('p', {class: 'text-dim est-sub', text:
         (c.labor_basis === 'settled' ? 'Now = the settled labor costs' : 'Now = the Labor tab estimate (the settled costs after settlement)') +
-        ' + billed gear + rentals.', title:
+        ' + billed gear + rentals.' + (c.internal ? ' This show is internal: our gear has no charge, so it counts as $0.' : ''), title:
         (c.labor_basis === 'settled' ? 'Now = the settled labor costs' : 'Now = the labor estimate on the Labor tab') +
         ', billed in-house gear and external rentals (this includes piano tunings billed on the invoice). The values change as the PM advances the show.'}));
     const tbl = el('table', {class: 'est-totals'},

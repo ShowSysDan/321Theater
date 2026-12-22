@@ -2063,7 +2063,7 @@ def register(app, **deps):
     module_enabled, log_audit, syslog_logger, get_current_user, ts_out,
     position_rates (db → {position_id: bill rate}), compute_locked_price,
     ot_threshold, ot_multiplier, current_figures (db, show_id → {labor, gear,
-    rental, labor_settled, labor_basis}), rental_totals (db, show_ids →
+    rental, labor_settled, labor_basis, internal}), rental_totals (db, show_ids →
     {show_id: (gear, rental)}), tentative_can_manage (db, show row), tentative_visible (db,
     uid, row), is_asset_authority, can_schedule_labor, reset_asset_approval,
     get_logo_for_venue, get_venue_pdf_colors, pdf_font_config,
