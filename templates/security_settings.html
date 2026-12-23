@@ -1,0 +1,243 @@
+{#
+  3·2·1→Theater
+  © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
+  MIT Licensed — see LICENSE for details.
+
+  Settings → Security (3.103.0, security_rundown.py): the daily security
+  rundown e-mail. Admins only. The contents list is drawn from the server's
+  SECTIONS registry, so a new section needs no change here. DOM is built with
+  textContent only.
+#}
+{% extends "base.html" %}
+{% block title %}Security — 3·2·1→Theater{% endblock %}
+{% block main_class %} settings-shell{% endblock %}
+
+{% block content %}
+{% from "_settings_nav.html" import settings_nav_open, settings_nav_close with context %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Security</h1>
+    <p class="page-sub">The daily security rundown: one email with the shows of the day and their documents.</p>
+  </div>
+</div>
+{{ settings_nav_open('security') }}
+
+<div class="form-section">
+  <div class="form-section-header"><span class="section-icon">◈</span> DAILY RUNDOWN</div>
+  <div class="form-section-body">
+    <label class="checkbox-label"><input type="checkbox" id="sr-enabled"> Send the rundown each day</label>
+    <p class="field-hint" id="sr-next">Loading…</p>
+    <div class="form-row cols-2">
+      <div class="field-group">
+        <label class="field-label" for="sr-time">SEND TIME (SERVER TIME)</label>
+        <input type="time" id="sr-time" class="field-input">
+      </div>
+      <div class="field-group">
+        <label class="field-label" for="sr-offset">SHOWS OF</label>
+        <select id="sr-offset" class="field-input">
+          <option value="0">The same day</option>
+          <option value="1">The next day</option>
+        </select>
+      </div>
+    </div>
+    <div class="field-group">
+      <span class="field-label">CONTENTS</span>
+      <div id="sr-sections"></div>
+    </div>
+    <div class="field-group">
+      <label class="checkbox-label"><input type="checkbox" id="sr-empty"> Send an email on days with no shows also</label>
+    </div>
+  </div>
+</div>
+
+<div class="form-section">
+  <div class="form-section-header"><span class="section-icon">◈</span> RECIPIENTS</div>
+  <div class="form-section-body">
+    <p class="field-hint" style="margin-top:0">The sign-in sheets contain the names of persons. Select only recipients who can have those names. Recipients cannot see the addresses of the other recipients.</p>
+    <div class="field-group">
+      <label class="field-label" for="sr-extra">EMAIL ADDRESSES</label>
+      <textarea id="sr-extra" class="field-input" rows="2" placeholder="security-desk@example.com, …"></textarea>
+      <p class="field-hint">Use this for persons without an account, for example the security desk. Put a comma between addresses.</p>
+    </div>
+    <div class="field-group">
+      <span class="field-label">FULL GROUPS</span>
+      <div id="sr-groups" class="sr-groups"></div>
+    </div>
+    <div class="field-group">
+      <label class="field-label" for="sr-find">PERSONS</label>
+      <input type="search" id="sr-find" class="field-input field-input-sm" placeholder="Find person…" autocomplete="off">
+      <div id="sr-people" class="sr-people"></div>
+      <p class="field-hint" id="sr-count"></p>
+    </div>
+    <div class="sr-actions">
+      <button type="button" class="btn btn-primary btn-sm" id="sr-save" disabled>Save</button>
+      <span id="sr-msg" class="field-msg" role="status" hidden></span>
+    </div>
+  </div>
+</div>
+
+<div class="form-section">
+  <div class="form-section-header"><span class="section-icon">◈</span> PREVIEW</div>
+  <div class="form-section-body">
+    <p class="field-hint" style="margin-top:0">The preview and the test use the saved settings. The test goes only to your email address. Its schedules are drafts, so the test does not issue a version.</p>
+    <div class="sr-actions">
+      <input type="date" id="sr-day" class="field-input field-input-sm" style="width:auto" aria-label="Day to preview">
+      <button type="button" class="btn btn-ghost btn-sm" id="sr-test" disabled>Send me a test</button>
+      <span id="sr-test-msg" class="field-msg" role="status" hidden></span>
+    </div>
+    <div id="sr-preview" class="sr-preview"></div>
+  </div>
+</div>
+
+<div class="form-section">
+  <div class="form-section-header"><span class="section-icon">◈</span> LAST RUNDOWNS</div>
+  <div class="form-section-body">
+    <div class="sr-scroll">
+      <table class="data-table">
+        <thead><tr><th>Rundown for</th><th>Status</th><th>Shows</th><th>Recipients</th><th>Time</th></tr></thead>
+        <tbody id="sr-log"></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<style>
+.settings-shell .field-hint { font-size: 12px; line-height: 1.5; color: var(--text-dim); }
+  .sr-groups { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+  .sr-people { max-height: 240px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; margin-top: 6px; }
+  .sr-people .checkbox-label { padding: 2px 0; }
+  .sr-sec { padding: 4px 0; }
+  .sr-sec .field-hint { margin: 2px 0 0 20px; }
+  .sr-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .sr-preview { margin-top: 12px; }
+  .sr-show { padding: 8px 0; border-top: 1px solid var(--border); }
+  .sr-show b { font-weight: 600; }
+  .sr-line { font-size: 12.5px; color: var(--text-dim); }
+  .sr-line.has { color: var(--text); }
+  .sr-scroll { overflow-x: auto; }
+</style>
+
+<script>
+(function () {
+  const $ = id => document.getElementById(id);
+  const URL_ = '/settings/security/rundown';
+  let D = null, groups = new Set(), picked = new Set(), seq = 0;
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function check(label, on, change, disabled) {
+    const l = el('label', 'checkbox-label'), c = document.createElement('input');
+    c.type = 'checkbox'; c.checked = on; c.disabled = !!disabled;
+    c.addEventListener('change', () => change(c.checked));
+    l.append(c, el('span', '', label));
+    return l;
+  }
+  function say(id, ok, text) {
+    const m = $(id);
+    m.hidden = !text; m.textContent = text || '';
+    m.className = 'field-msg ' + (ok ? 'field-msg-success' : 'field-msg-error');
+  }
+  async function call(url, body) {
+    const opt = body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {};
+    let r;
+    try { r = await fetch(url, opt); } catch (e) { throw new Error('Network error. Try again.'); }
+    const d = await r.json().catch(() => null);
+    if (!r.ok || !d) throw new Error((d && d.error) || 'The server could not do this. Load the page again.');
+    return d;
+  }
+  // "YYYY-MM-DD" as a local date (no UTC shift).
+  const day = iso => new Date(iso + 'T12:00').toLocaleDateString([], {weekday: 'short', month: 'short', day: 'numeric', year: 'numeric'});
+
+  function draw(d) {
+    D = d;
+    const s = d.settings;
+    $('sr-enabled').checked = s.enabled; $('sr-time').value = s.time;
+    $('sr-offset').value = String(s.day_offset); $('sr-empty').checked = s.send_empty;
+    $('sr-extra').value = s.extra.join(', ');
+    groups = new Set(s.groups); picked = new Set(s.recipients);
+    $('sr-next').textContent = d.next_send
+      ? 'Next rundown: ' + day(d.next_send.slice(0, 10)) + ' at ' + d.next_send.slice(11) + '.'
+      : 'The rundown is off. The system does not send it.';
+    const sec = new Set(s.sections);
+    $('sr-sections').replaceChildren(...d.sections.map(x => {
+      const w = el('div', 'sr-sec');
+      const l = check(x.label, sec.has(x.key), () => {});
+      l.firstChild.dataset.key = x.key;
+      w.append(l, el('p', 'field-hint', x.hint + (x.available ? '' : ' The module for this item is off, so the rundown does not include it.')));
+      return w;
+    }));
+    $('sr-groups').replaceChildren(...d.groups.map(g => check(g.label + ' (' + g.count + ')', groups.has(g.key),
+      on => { on ? groups.add(g.key) : groups.delete(g.key); drawPeople(); })));
+    drawPeople();
+    const names = {sent: 'Sent', failed: 'Not sent', skipped: 'No shows', preparing: 'In progress', sending: 'In progress', stopped: 'Stopped'};
+    $('sr-log').replaceChildren(...(d.log.length ? d.log.map(r => {
+      const tr = el('tr'), st = el('td', '', names[r.status] || r.status);
+      if (r.message && r.status !== 'skipped') st.append(el('div', 'sr-line', r.message));
+      if (r.status === 'stopped') st.append(el('div', 'sr-line', 'The server stopped during this rundown. Look at the sent mail in Settings → Email.'));
+      tr.append(el('td', '', day(r.rundown_date)), st, el('td', '', r.shows), el('td', '', r.recipients),
+                el('td', '', new Date(r.at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})));
+      return tr;
+    }) : [(() => { const tr = el('tr'), td = el('td', 'text-dim', 'No rundown at this time.'); td.colSpan = 5; tr.append(td); return tr; })()]));
+    $('sr-save').disabled = $('sr-test').disabled = false;
+  }
+  function drawPeople() {
+    const q = $('sr-find').value.trim().toLowerCase();
+    const list = D.people.filter(p => !q || p.name.toLowerCase().includes(q));
+    $('sr-people').replaceChildren(...(list.length ? list.map(p => {
+      const via = groups.has(p.group);
+      return check(p.name + (p.has_email ? '' : ' (no email address)') + (via ? ' · in a selected group' : ''), via || picked.has(p.id),
+        on => { on ? picked.add(p.id) : picked.delete(p.id); count(); }, via);
+    }) : [el('span', 'text-dim', 'No person found.')]));
+    count();
+  }
+  function count() {
+    const n = D.people.filter(p => p.has_email && (groups.has(p.group) || picked.has(p.id))).length;
+    const x = $('sr-extra').value.split(/[\s,;]+/).filter(Boolean).length;
+    $('sr-count').textContent = 'Accounts: ' + n + '. Other addresses: ' + x + '. Each address gets one copy.';
+  }
+  async function preview() {
+    const my = ++seq, box = $('sr-preview');
+    try {
+      const d = await call(URL_ + '/preview?date=' + encodeURIComponent($('sr-day').value));
+      if (my !== seq) return;
+      if (!$('sr-day').value) $('sr-day').value = d.date;
+      box.replaceChildren(...(d.shows.length ? d.shows.map(s => {
+        const w = el('div', 'sr-show'), h = el('div');
+        const a = el('a', 'no-prefetch'); a.href = '/shows/' + s.id; a.append(el('b', '', s.name));
+        h.append(a); w.append(h);
+        w.append(el('div', 'sr-line', [s.venue, s.dark ? 'Dark day' : s.times.length ? 'Performance ' + s.times.join(', ') : 'No performance', s.pm && 'PM: ' + s.pm].filter(Boolean).join(' · ')));
+        s.items.forEach(i => w.append(el('div', 'sr-line' + (i.has ? ' has' : ''), (i.has ? '📎 ' : '— ') + i.text)));
+        return w;
+      }) : [el('p', 'text-dim', 'There are no shows on this day.')]));
+    } catch (e) { if (my === seq) box.replaceChildren(el('p', 'text-dim', e.message)); }
+  }
+  $('sr-find').addEventListener('input', () => D && drawPeople());
+  $('sr-extra').addEventListener('input', () => D && count());
+  $('sr-day').addEventListener('change', preview);
+  $('sr-save').addEventListener('click', async () => {
+    $('sr-save').disabled = true;
+    try {
+      const d = await call(URL_, {
+        enabled: $('sr-enabled').checked, time: $('sr-time').value, day_offset: +$('sr-offset').value,
+        send_empty: $('sr-empty').checked, extra: $('sr-extra').value,
+        sections: [...document.querySelectorAll('#sr-sections input')].filter(c => c.checked).map(c => c.dataset.key),
+        groups: [...groups], recipients: [...picked]});
+      draw(d); say('sr-msg', true, '✓ Saved'); preview();
+    } catch (e) { say('sr-msg', false, e.message); }
+    $('sr-save').disabled = false;
+  });
+  $('sr-test').addEventListener('click', async () => {
+    $('sr-test').disabled = true; say('sr-test-msg', true, 'The system makes the test…');
+    try { say('sr-test-msg', true, (await call(URL_ + '/test', {date: $('sr-day').value})).message); }
+    catch (e) { say('sr-test-msg', false, e.message); }
+    $('sr-test').disabled = false;
+  });
+  call(URL_).then(d => { draw(d); preview(); }, e => { $('sr-next').textContent = e.message; });
+})();
+</script>
+{{ settings_nav_close() }}
+{% endblock %}

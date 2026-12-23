@@ -57,6 +57,8 @@ from flask import (abort, jsonify, make_response, redirect, render_template,
                    request, session, url_for)
 from werkzeug.utils import secure_filename
 
+import db_adapter
+
 # Filled by register() — mirrors prism_module's dependency-dict pattern.
 _d = {}
 
@@ -383,10 +385,16 @@ def _day_columns(iso_dates):
     return [cols[i:i + MAX_DAY_COLS] for i in range(0, len(cols), MAX_DAY_COLS)]
 
 
-def _pdf_view(show_id):
-    show = _require_show(show_id)
+def build_sheet(show_id):
+    """The sign-in sheet PDF of one show: (show row, name count, bytes).
+    Needs an app context only, no request: also used by the daily security
+    rundown (3.103.0). Raises LookupError when the show is gone, and
+    whatever WeasyPrint raises."""
     db = _d['get_db']()
     try:
+        show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
+        if not show:
+            raise LookupError('show')
         names = _fetch_names(db, show_id)
         pdf_colors = _d['get_venue_pdf_colors'](db, show['venue'])
         logo_data = _d['get_logo_for_venue'](db, show['venue'])
@@ -416,24 +424,38 @@ def _pdf_view(show_id):
         logo_data=logo_data,
         generated_date=date.today().isoformat(),
     )
+    from weasyprint import HTML as WP_HTML
+    _fc = _d.get('pdf_font_config')
+    # Every image in the template is a data: URL, so the base is never used.
+    pdf_bytes = WP_HTML(string=html_str, base_url='/').write_pdf(
+        font_config=_fc() if _fc else None)
+    return show, len(names), pdf_bytes
+
+
+def sheet_filename(show):
+    return f"Security_SignIn_{secure_filename(show['name'] or '') or 'show_%d' % show['id']}.pdf"
+
+
+def _pdf_view(show_id):
+    _require_show(show_id)
     try:
-        from weasyprint import HTML as WP_HTML
-        _fc = _d.get('pdf_font_config')
-        pdf_bytes = WP_HTML(string=html_str, base_url=request.host_url).write_pdf(
-            font_config=_fc() if _fc else None)
+        show, count, pdf_bytes = build_sheet(show_id)
+    except LookupError:
+        abort(404)
+    except db_adapter.DatabaseUnavailable:
+        raise
     except Exception as e:
         _d['app'].logger.error(
             f'WeasyPrint security-signin error show_id={show_id}: {e}')
         return 'PDF generation failed.', 500
 
     _d['syslog_logger'].info(
-        f"SECURITY_SIGNIN_EXPORT show_id={show_id} count={len(names)} "
+        f"SECURITY_SIGNIN_EXPORT show_id={show_id} count={count} "
         f"by={session.get('username')}")
-    safe_name = secure_filename(show['name'] or f'show_{show_id}')
     resp = make_response(pdf_bytes)
     resp.headers['Content-Type'] = 'application/pdf'
     resp.headers['Content-Disposition'] = \
-        _d['safe_content_disposition'](f'Security_SignIn_{safe_name}.pdf')
+        _d['safe_content_disposition'](sheet_filename(show))
     return resp
 
 

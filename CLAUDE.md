@@ -1038,6 +1038,27 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   (`…/security/sheet.pdf`) themes via `pdf_colors` like all paperwork.
   Syslog: SECURITY_SIGNIN_SAVE / SECURITY_SIGNIN_EXPORT.
 
+## Daily security rundown (security_rundown.py, 3.103.0) — the security framework
+- One e-mail a day: the day's shows + their documents. Never imports app.py
+  (ONE `register(app, **deps)`). `SECTIONS` is THE registry (key, label, hint,
+  available / check / attach / day): a new security feature = one entry there;
+  the settings page draws its checkboxes from it, so it needs no change.
+- `/settings/security` + `…/rundown[/preview|/test]`, `@admin_required`;
+  app_settings `security_rundown_*`, OFF by default. `since` = the first date
+  it may send for (set when it is turned on / the time changes, so a late
+  switch-on never mails at once).
+- `tick()` (cron */5) is leader-gated, claims the day in `security_rundown_log`
+  (send_date PK) before building; preparing → sending → sent / failed /
+  skipped. A row in `sending` is NEVER retried (the mail may have gone);
+  ≤ 3 attempts; nothing > 3 h late. No DB connection across PDFs / SMTP. The
+  table is RESTORE_BLOCKED.
+- Shows = real shows only (`_real_show_sql`, no test / cancelled / archived).
+  Sign-in names go in the PDF only, never in the body / syslog / audit.
+  A sent rundown ISSUES a schedule version when it changed (like every
+  schedule e-mail); preview and test never do (drafts; test mails only the
+  asking admin).
+- `security_module.build_sheet()` is the one sign-in PDF builder (request-free).
+
 ## Maintenance notices & message audiences (3.2.0)
 - Settings → System → Messages. `maintenance_notices` (app schema) owns the
   notice; its banners are ordinary `site_messages` rows linked by

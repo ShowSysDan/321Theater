@@ -1141,7 +1141,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.102.0'
+APP_VERSION = '3.103.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -1430,7 +1430,7 @@ APP_MODULES = [
         'name': 'Security Sign-In Sheets',
         'description': 'A list of personnel for each show. It prints as the sign-in sheet for the security desk.',
         'default': '1',
-        'settings_endpoint': None,      # lives on each show page
+        'settings_endpoint': 'security_settings_page',  # the daily rundown; names live on each show page
     },
     {
         'key': 'piano_tuning',
@@ -5548,6 +5548,11 @@ def start_scheduler():
         scheduler.add_job(ai_module.weekly_email_tick, 'interval', minutes=15,
                           id='ai_weekly_email', misfire_grace_time=600, coalesce=True,
                           max_instances=1)
+        # Daily security rundown (3.103.0): leader-gated inside; off until an
+        # admin turns it on. One claimed row per send date in
+        # security_rundown_log, so a doubled fire mails nothing twice.
+        scheduler.add_job(security_rundown.tick, 'cron', minute='*/5', id='security_rundown',
+                          misfire_grace_time=240, coalesce=True, max_instances=1)
         scheduler.start()
         return scheduler
     except ImportError:
@@ -23435,6 +23440,7 @@ _EMAIL_PURPOSE_LABELS = {
     'inbox_digest': 'Inbox (messages / mentions / reminders)',
     'weekly_summary': 'Weekly post-show summary',
     'tentative_stale': 'Idle draft shows',
+    'security_rundown': 'Daily security rundown',
 }
 
 
@@ -43838,6 +43844,63 @@ security_module.register(
     show_span_dates=_show_span_dates,
     pdf_font_config=_wp_font_config,
     pm_contacts_for_show=_pm_contacts_for_show,
+)
+
+
+# ─── Daily security rundown (sandboxed, 3.103.0) ──────────────────────────────
+# One e-mail a day with the shows of the day, their production schedules and
+# Sign-In Sheets. Settings → Security. Everything (the SECTIONS registry new
+# security features plug into, the job, the routes) is in security_rundown.py
+# + templates/security_settings.html behind this one call.
+def _rundown_schedule_pdf(show_id, draft):
+    """A show's schedule PDF for the rundown. draft=True (test e-mail) writes
+    nothing; else it issues like every schedule e-mail: a new version only
+    when the schedule changed since the last one."""
+    _h, version, show, data, log_id, is_new = _build_schedule_pdf(
+        show_id, exported_by_id=None, base_url='/', draft=draft)
+    if not data or not (draft or log_id):
+        raise RuntimeError('no PDF output')
+    if is_new:
+        _push_export_to_s3_async(show_id, 'schedule', version, data, log_id, 'security_rundown')
+        _audit_schedule_issue('SCHEDULE_AUTO_ISSUE', show_id, version, is_new, log_id,
+                              'daily security rundown')
+    tag = 'DRAFT' if draft else f'v{version}'
+    return {'filename': _schedule_pdf_filename(show, tag), 'data': data,
+            'mimetype': 'application/pdf', 'note': tag}
+
+
+def _rundown_signin_pdf(show_id):
+    show, _count, data = security_module.build_sheet(show_id)
+    return {'filename': security_module.sheet_filename(show), 'data': data,
+            'mimetype': 'application/pdf', 'note': ''}
+
+
+import security_rundown  # noqa: E402
+
+security_rundown.register(
+    app,
+    get_db=get_db,
+    admin_required=admin_required,
+    am_i_leader=am_i_leader,
+    module_enabled=module_enabled,
+    get_app_setting=get_app_setting,
+    put_app_setting=_put_app_setting,
+    settings_values=_settings_values,
+    audit_settings_save=audit_settings_save,
+    json_obj=_json_obj,
+    syslog_logger=syslog_logger,
+    get_current_user=get_current_user,
+    audience_groups=AUDIENCE_GROUPS,
+    audience_people=_audience_people,
+    parse_extra=_parse_extra_recipients,
+    mail=_mail,
+    send_email=_send_email,
+    show_real_sql=_SHOW_REAL_SQL,
+    show_span_dates=_show_span_dates,
+    pm_contacts_for_show=_pm_contacts_for_show,
+    fmt_time=hhmm_filter,
+    schedule_pdf=_rundown_schedule_pdf,
+    signin_pdf=_rundown_signin_pdf,
 )
 
 

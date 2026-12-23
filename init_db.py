@@ -1991,6 +1991,20 @@ CREATE TABLE IF NOT EXISTS ai_jobs (
 CREATE INDEX IF NOT EXISTS idx_ai_jobs_status ON ai_jobs(status, kind);
 CREATE INDEX IF NOT EXISTS idx_ai_jobs_weekly ON ai_jobs(kind, period_start, period_end, with_labor);
 
+-- Daily security rundown ledger (3.103.0): one row per send date, claimed
+-- with INSERT … ON CONFLICT before anything is made or sent.
+CREATE TABLE IF NOT EXISTS security_rundown_log (
+    send_date    DATE PRIMARY KEY,
+    rundown_date DATE NOT NULL,
+    status       TEXT NOT NULL DEFAULT 'preparing',
+    attempts     INTEGER NOT NULL DEFAULT 1,
+    shows        INTEGER DEFAULT 0,
+    recipients   INTEGER DEFAULT 0,
+    message      TEXT,
+    created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Weekly summary e-mail ledger (3.55.0): one row per week, claimed with
 -- INSERT … ON CONFLICT DO NOTHING before anything is generated or sent.
 CREATE TABLE IF NOT EXISTS ai_weekly_email_log (

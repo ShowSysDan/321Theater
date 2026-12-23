@@ -13,7 +13,7 @@
 
 ## Version Numbering
 
-**Current version: `3.102.0`**
+**Current version: `3.103.0`**
 
 This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
 
@@ -33,6 +33,7 @@ This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
  select MAJOR or MINOR from the effect of the change
 > - Always commit the version change in the same commit as the function or the correction
 Version history:
+- `3.103.0` — **Daily security rundown by email.** Each day at a set time, the app sends one email with the shows of the day. For each show, it gives the venue and the performance times. It attaches the production schedule PDF and the security sign-in sheet PDF, if they have data. Admins set it in **Settings → Security**: on or off, the send time, the same day or the next day, the contents, the recipients, and an email on days with no shows. The same page shows a preview for each day, sends a test to you only, and lists the last rundowns. **The rundown is off until an admin turns it on.** If a schedule changed after its last issued version, the rundown issues a new version, the same as the other schedule emails. Only the leader server sends it, one time for each day. A test server does not send it. Schema: new table `security_rundown_log` (the app makes it on restart). Redeploy the **main app**.
 - `3.102.0` — **Labor on a show estimate is external labor with a flat fee.** An estimate does not use the job positions or the pay rates of the app. In Settings → Estimate Templates, *External labor* replaces *Labor blocks*. Each item has a name, a vendor, one flat fee and a note that tells what it contains. On the Budget & Estimate tab, you add the item and can change its fee, vendor and note. The amount is the quantity multiplied by the flat fee. Hours and days have no effect on it. Each line of an estimate now has a note that you can edit, and the estimate PDF shows it. **Upgrade:** the app writes the positions of each labor block into its note. The fee stays empty, because the app cannot know the price of the vendor. Set the fee in Settings, or type it when you add the item. Labor lines by the hour on an estimate that you made before keep their amounts, and show in a different table. You can edit them or replace them. The labor cost to date of a budget did not change: it includes the house crew and external labor. Redeploy the **main app**.
 - `3.101.0` — **One server operates as one unit. This version also has a security and bug check of the full app, uses less memory, and has faster pages.** **One unit:** the service loads the app one time and makes the four workers from that copy. Thus, each restart does the database migration one time. It also writes each start-up line to syslog one time, not four times. One worker, the lead, does the work of the server: backups, start-up checks and maintenance. If the lead stops, a different worker becomes the lead. The sign-in limit is one count for all workers and servers. Before, each worker had a different count. The limit for LibreOffice is one limit for the server. **Memory and speed:** the workers use the same copy of the code in memory. The app compresses its pages and scripts. For example, the show page is about 100 KB on the network, before 420 KB. The help text loads only when you open Help. A page in a hidden browser tab gets changes from the server less frequently. **Hover preload:** more links preload, for example the dashboards. PDF and export links do not preload. Safari and iPhone have a trial of preload, and it stops if Safari does not use the copy. **Security:** the check did not find a procedure that lets a person on the network start code on the server. The minimum versions of the Python packages that read files are higher, because the previous minimums included versions with known faults. The app makes PDF pages from large text files and all SVG files in a different process that has time and memory limits. An Office file that expands to too much data does not go to LibreOffice. Only schedulers and content admins get the pay rates and training notes of technicians. **Files:** an upload does not lock its show while the file goes to storage. If a PDF is damaged or has a password, the document shows a page for it, and all other attached files stay. A long text file shows its first 3,000 lines. **Shows:** a merge of shows keeps the Day PMs, the day notes, the dark days, the schedule and the settlement of the duplicate. Before the merge, the preview shows what the merge cannot keep. Two persons can fill in the same PDF form at the same time. **Labor:** the app deducts a break that continues after midnight. Thus, the total of an earlier show with such a break can decrease. A template for overhead crew can have a maximum of 200 technicians. **Assets:** a unit on a cancelled or test show does not block a different show. You can change a line after an approved overbooking. **E-mail:** each automatic e-mail goes out one time, also when more than one worker starts the job. **Updates page:** the update restarts the service and shows its status correctly. If a step is not successful, the app goes back to the full version from before the update. **Snapshots:** you can restore records that a person deleted and made again. **Reports** with many settled shows load faster. New table: `rate_limits` (the app adds it when it starts). New optional `.env` key: `THEATER_PRELOAD`. Python 3.11 or later is necessary. Do the install script one time for the new package versions: `cd <app dir> && git pull && sudo bash install.sh && sudo systemctl restart 321theater`. Redeploy the **main app** and the **VPS gateway**.
 - `3.100.0` — **Invoices do not charge our gear to internal shows.** For a show of an internal arts group, the invoice still lists our gear with its value, but the asset charge is $0. The value shows as **Asset Savings**, for information only. No total includes it, and it does not decrease labor, external rentals or other costs. The show also has an Internal mark on the invoice. This applies to the Final Invoice, partial invoices, the Combined Invoice, the Asset Estimate, the Pre-Show Estimate and the project invoice / quote. The budget progress of the show counts that gear as $0, because it agrees with the invoice. External rentals and labor stay charged. Shows that are not internal do not change. A copy of an invoice that you make again for a past internal show uses the new rule. Redeploy the **main app**.
@@ -323,6 +324,7 @@ Version history:
    - [Export & Files](#export--files)
    - [Combined Invoice](#combined-invoice)
    - [Security Sign-In Sheet](#security-sign-in-sheet)
+   - [Daily Security Rundown](#daily-security-rundown)
    - [Email](#email)
    - [Public Show Page](#public-show-page)
 7. [Admin & Settings Guide](#admin--settings-guide)
@@ -1167,6 +1169,32 @@ the names. You can turn off this function in [Feature Modules](#feature-modules)
 Then the tab, the card and the endpoints go out of view. The app keeps the
 saved lists, and shows them again when you enable the module again.
 
+### Daily Security Rundown
+
+Settings → Features → **Security** (admins only). Each day at a set time, the
+app sends one email that lists the shows of that day. It is off until an admin
+turns it on.
+
+- **Contents:** for each show, the venue and the performance times. The email
+  has the production schedule PDF if the show has a schedule, and the sign-in
+  sheet PDF if the show has names on its Sign-In Sheet tab. If a document has
+  no data, the email tells it. A dark day shows as a dark day, without files.
+- **Which shows:** all shows with a schedule day on that date. The rundown
+  does not include test, canceled, archived or tentative shows.
+- **Send time:** the time of the server. **Shows of** sets the same day or the
+  next day. If you turn on the rundown after the send time, it starts the
+  next day. If the server is stopped at the send time, it sends the rundown
+  up to 3 hours late. After that, it does not send the rundown of that day.
+- **Recipients:** groups, persons and other addresses, for example the
+  security desk. Each address gets one copy. The sign-in sheets contain names
+  of persons, so select the recipients carefully.
+- **Schedule versions:** if the schedule changed after its last issued
+  version, the rundown issues a new version.
+- **Preview** shows the rundown of a day. **Send me a test** sends it only to
+  you, with drafts of the schedules.
+- **Last rundowns** shows the status of each day. After a failure, the app
+  tries again, 3 times maximum.
+
 ### Email
 
 You can send production schedule PDFs to contacts directly from the app. The app also sends system emails (asset approvals, piano tuning, advance change alerts, no-labor alerts, account emails, maintenance notices). All emails use one branded layout (3.22.0). The layout has the blue header with the stagelight logo and the 3·2·1→THEATER name. It also has a label and title, a box with the important data, and an orange button.
@@ -1235,6 +1263,7 @@ not show the group.
 | Communication | Email | Admins | Send method and SMTP, auto-emails, send hour, no-labor alerts, message content, Next Scheduled Send, Email Send Errors, Email Activity | [Email Settings](#email-settings), [Email Activity, Send Errors & Resend](#email-activity-send-errors--resend) |
 | Communication | Site Messages | Admins | Banners for all of the site, and maintenance notices | [Site-Wide Messages](#site-wide-messages), [Maintenance Notices](#maintenance-notices) |
 | Features | Modules | Admins | Optional modules on / off, and **Open settings →** for Piano Tuning, Spot Sound Levels, Projects and Prism Sync | [Feature Modules](#feature-modules) |
+| Features | Security → | Admins | The daily security rundown: time, contents, recipients, preview | [Daily Security Rundown](#daily-security-rundown) |
 | Features | AI | Admins | The local Ollama for AI Extract and the weekly summary. Servers, model, weekly email | [AI Extraction (Ollama)](#ai-extraction-ollama), [Weekly Post-Show Summary (AI)](#weekly-post-show-summary-ai) |
 | Features | Dashboards | Admins | All dashboards with a public link: Copy, View, Make Private | [Public Dashboards (admin list)](#public-dashboards-admin-list) |
 | Features | Sidebar Editor → | Admins | Change the sequence, groups, names, indent or visibility of sidebar items | [Sidebar Editor (Navigation)](#sidebar-editor-navigation) |
@@ -2613,11 +2642,12 @@ Modules at this time:
 Modules that have a page have an **Open settings →** button on their row:
 
 - Piano Tuning (the Piano Tuning list)
+- Security Sign-In Sheets (the daily rundown, `/settings/security`)
 - Spot Sound Levels (`/settings/spot`)
 - Projects (the access page, `/settings/projects`). The Settings menu has no
   Projects item. Thus, this button is the only path to the page.
 
-Security Sign-In Sheets and Messages have no settings page. **Prism Sync** is
+Messages has no settings page. **Prism Sync** is
 below them as an *integration*. It has no checkbox here (you set it on and off
 on its page), but it has the same **Open settings →** link to `/prism`.
 The Piano Tuning list and the Projects access page have the link
@@ -3527,7 +3557,7 @@ Set `TEST_MODE=1` in the `.env` of a test or staging server, and restart it. The
 | | Production | `TEST_MODE=1` |
 |---|---|---|
 | Cluster membership | Writes heartbeats to `cluster_instances` and is part of the leader election | No heartbeat row. It is not the leader at any time (it ignores `cluster_force_leader`). `/internal/cluster/primary` gives 503 |
-| Leader-only jobs: scheduled PDF e-mails, field-change alerts, no-labor alerts, Prism auto-sync, inbox e-mails (unread messages, due reminders, @mentions, project task digests), the weekly AI summary e-mail, Projects hourly due / overdue alerts (and a new try for file text extraction that did not complete), Spot sound-level capture | Operate on the leader | Do not operate at any time (and do not write their `email_send_log` / dedup rows). On a test server, Spot also ignores **Pull Due Now** from an admin (Settings → Modules → Spot Sound Levels → Open settings →). **Pull now** for one performance continues to operate |
+| Leader-only jobs: scheduled PDF e-mails, the daily security rundown, field-change alerts, no-labor alerts, Prism auto-sync, inbox e-mails (unread messages, due reminders, @mentions, project task digests), the weekly AI summary e-mail, Projects hourly due / overdue alerts (and a new try for file text extraction that did not complete), Spot sound-level capture | Operate on the leader | Do not operate at any time (and do not write their `email_send_log` / dedup rows). On a test server, Spot also ignores **Pull Due Now** from an admin (Settings → Modules → Spot Sound Levels → Open settings →). **Pull now** for one performance continues to operate |
 | Email | All users | Only 321Theater accounts with the **admin** role (that can get e-mail), plus `TEST_MODE_EMAIL_ALLOWLIST`. The subject starts with `[TEST INSTANCE]`. The log records the other e-mails as "not sent" in Settings → **Email** → Email Activity |
 | Syslog | As set | The server continues to send the syslog. Each line starts with `[TEST INSTANCE]` |
 | AI jobs (AI Extract, weekly summaries) | A production server gets them if the Ollama of that server (or the AI node) answers | Isolated: the app puts a `test_mode` stamp on the jobs and AI session slots. A test server gets, counts and trims only its test jobs, and production does not do them. A test server sees no peers in Settings → **AI** → Servers. Thus, it must have **its own** Ollama (`sudo bash install.sh --with-ollama`) or its own `AI_NODE_*` settings. If it does not have one of them, its AI jobs stop with "No server with the AI model took this job" |
