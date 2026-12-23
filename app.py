@@ -1142,7 +1142,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.104.1'
+APP_VERSION = '3.105.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -41018,6 +41018,7 @@ def reports_page():
                            internal_companies=internal_companies,
                            asset_categories=asset_categories, asset_types=asset_types,
                            positions=positions, techs=techs, shows=shows, adv_sections=adv_sections,
+                           note_types=list(find_module._POSTNOTE_LABELS.items()),
                            can_assets=_can_report_assets(), can_labor=_can_report_labor(),
                            can_piano=_can_report_piano(), can_sound=module_enabled('spot'),
                            can_guest=module_enabled('guest_comments'),
@@ -41961,6 +41962,84 @@ def report_advance_field():
         'rows': rows})
 
 
+# ─── Post-Show Notes (3.105.0) ────────────────────────────────────────────────
+# The notes people typed on the Post-Show tab, word for word, for every
+# _report_shows() show: one row per note, grouped by venue on the page. The
+# four note boxes are find_module._POSTNOTE_LABELS (the searchable ones), so
+# the internal post_show_notes keys can never be listed. Read-only.
+
+def _rpt_note_filters():
+    """(note type or '', text or '', noted | all | blank) from the request.
+    Text wins over the show list: a show without notes can't contain it."""
+    note = (request.args.get('note') or '').strip()
+    if note not in find_module._POSTNOTE_LABELS:
+        note = ''
+    q = (request.args.get('note_q') or '').strip()[:200]
+    include = request.args.get('note_shows') or ''
+    if q or include not in ('all', 'blank'):
+        include = 'noted'
+    return note, q, include
+
+
+@app.route('/api/reports/post-show-notes')
+@reports_required
+def report_post_show_notes():
+    """Every filtered show's post-show notes. `note` = one note box, `note_q`
+    = only notes containing the text, `note_shows` = noted (default) | all |
+    blank. "No notes" counts only shows whose last day is over."""
+    note, q, include = _rpt_note_filters()
+    labels = find_module._POSTNOTE_LABELS
+    keys = [note] if note else list(labels)
+    today = date.today().isoformat()
+    db = get_db()
+    try:
+        shows = _report_shows(db)
+        stored = {}
+        for r in db.execute(
+                'SELECT show_id, field_key, field_value FROM post_show_notes '
+                'WHERE field_key = ANY(%s) AND show_id = ANY(%s)',
+                (keys, list(shows) or [0])).fetchall():
+            text = (r['field_value'] or '').strip()
+            if text:
+                stored.setdefault(r['show_id'], {})[r['field_key']] = text
+    finally:
+        db.close()
+    needle = q.lower()
+    rows, venues, listed = [], {}, set()
+    totals = {'shows': len(shows), 'noted': 0, 'blank': 0, 'notes': 0}
+    # Venue A-Z (none last), then newest show first.
+    order = sorted(shows.values(), key=lambda s: ((s['name'] or '').lower(), s['id']))
+    order.sort(key=lambda s: s['date'] or '', reverse=True)
+    order.sort(key=lambda s: (not s['venue'], s['venue'].lower(), s['venue']))
+    for s in order:
+        have = stored.get(s['id']) or {}
+        v = venues.setdefault(s['venue'], dict(
+            {'venue': s['venue'] or '(No venue)', 'shows': 0, 'noted': 0, 'blank': 0, 'notes': 0},
+            **{k: 0 for k in labels}))
+        blank = not have and bool(s['end']) and s['end'] < today
+        for t in (totals, v):
+            t['noted'] += bool(have)
+            t['blank'] += blank
+        v['shows'] += 1
+        base = {'id': s['id'], 'name': s['name'], 'date': s['date'], 'start': s['start'],
+                'end': s['end'], 'venue': s['venue'] or '(No venue)', 'company': s['company'],
+                'internal': s['internal']}
+        for k in keys:
+            if k not in have:
+                continue
+            v[k] += 1
+            v['notes'] += 1
+            if include != 'blank' and (not needle or needle in have[k].lower()):
+                rows.append(dict(base, key=k, note=labels[k], text=have[k]))
+                totals['notes'] += 1
+                listed.add(s['id'])
+        if not have and (include == 'all' or (include == 'blank' and blank)):
+            rows.append(dict(base, key='', note='', text=''))
+            listed.add(s['id'])
+    totals['listed'] = len(listed)
+    return jsonify({'totals': totals, 'by_venue': list(venues.values()), 'rows': rows})
+
+
 # ─── Missing Info (3.89.0) ────────────────────────────────────────────────────
 # Shows / events that look like they never happened because a basic fact is
 # missing. Per show (every _report_shows() filter + drill applies):
@@ -42726,11 +42805,16 @@ def report_variance():
 # drill-down) server-side from the SAME JSON view the page uses, so a PDF can
 # never disagree with the screen. Each spec: title, data view, cards (label,
 # path, fmt) and tables (title, rows key, [(key, label, fmt)]).
-# fmt: t text · i integer · m money · h hours · p percent · b yes/no.
+# fmt: t text · n long text (keeps its line breaks) · i integer · m money ·
+# h hours · p percent · b yes/no.
 
 def _rpt_fmt(v, f):
     if v is None or v == '':
         return '—'
+    if f == 'n':
+        # A break point in every very long run without a space: WeasyPrint
+        # takes minutes to wrap one that has none.
+        return re.sub(r'(\S{60})(?=\S)', '\\1\u200b', str(v))
     try:
         if f == 'm':
             return f"{'-' if float(v) < 0 else ''}${abs(float(v)):,.2f}"
@@ -42942,6 +43026,14 @@ _RPT_PDF = {
                               ('diff_pct', 'Diff %', 'p'), ('est_hours', 'Est. hrs', 'h'),
                               ('act_hours', 'Worked hrs', 'h'), ('hours_diff', 'Hrs diff', 'h'),
                               ('added_lines', 'Added lines', 'i')])]),
+    'postnotes': ('Post-show notes', 'report_post_show_notes', [
+        ('Shows in filter', 'totals.shows', 'i'), ('With notes', 'totals.noted', 'i'),
+        ('Past shows with no notes', 'totals.blank', 'i'), ('Notes listed', 'totals.notes', 'i')], [
+        ('Notes', 'rows', [('venue', 'Venue', 't'), ('date', 'Date', 't'), ('name', 'Show', 't'),
+                           ('note', 'Note type', 't'), ('text', 'Note', 'n')]),
+        ('By venue', 'by_venue', [('venue', 'Venue', 't'), ('shows', 'Shows', 'i'),
+                                  ('noted', 'With notes', 'i'),
+                                  ('blank', 'Past, no notes', 'i'), ('notes', 'Notes', 'i')])]),
     'missing': ('Missing info', 'report_missing_info', [
         ('Shows in filter', 'totals.shows', 'i'), ('Complete', 'totals.complete', 'i'),
         ('Missing something', 'totals.incomplete', 'i'), ('No show date', 'totals.no_date', 'i'),
@@ -43037,6 +43129,13 @@ def _rpt_filter_summary(db):
             out.append(f"Answer contains: {a.get('q')[:120]}")
         out.append({'all': 'Every show (answered or not)', 'blank': 'Shows with no answer'}
                    .get(a.get('include'), 'Shows with an answer'))
+    if a.get('report') == 'postnotes':
+        note, q, include = _rpt_note_filters()
+        out.append('Note type: ' + find_module._POSTNOTE_LABELS.get(note, 'All'))
+        if q:
+            out.append(f'Note contains: {q[:120]}')
+        out.append({'all': 'Every show (notes or not)', 'blank': 'Past shows with no notes'}
+                   .get(include, 'Shows with notes'))
     if a.get('min_diff'):
         out.append(f"Break difference ≥ {a.get('min_diff')[:4]} min")
     if a.get('report') == 'sound':
@@ -43099,6 +43198,7 @@ def _rpt_assemble(key, row_cap):
                        'cols': [((data.get('group_label') or label)
                                  if (key == 'sound' and _k == 'group') else label, f in 'imhp')
                                 for _k, label, f in cols],
+                       'text_cols': [i for i, c in enumerate(cols) if c[2] == 'n'],
                        'rows': [[_cell(r, k, f) for k, _l, f in cols]
                                 for r in rows[:row_cap]]})
     db = get_db()
@@ -43192,7 +43292,7 @@ def report_render():
 # send a copy to other users and pin it to one of their own dashboards.
 # A view is DATA about which filters to apply — opening it runs the normal
 # report endpoints under the OPENER's own permissions, never the saver's.
-_SAVED_RPT_TABS = ('overview', 'income', 'advance', 'missing', 'groups', 'assets', 'items', 'rentals', 'labor',
+_SAVED_RPT_TABS = ('overview', 'income', 'advance', 'postnotes', 'missing', 'groups', 'assets', 'items', 'rentals', 'labor',
                    'lines', 'breaks', 'variance', 'piano', 'sound',
                    'guest')                                            # each is an _RPT_PDF key
 _SAVED_RPT_PRESETS = ('month', 'year', '12m', 'next12', 'all')
@@ -43201,7 +43301,8 @@ _SAVED_RPT_PARAMS = ('from', 'to', 'venue', 'company', 'show', 'has_type', 'has_
                      'position', 'tech', 'type_ids', 'unit_ids', 'types', 'types_mode',
                      'field', 'answer', 'q', 'include', 'asset_category_id', 'asset_type_id',
                      'min_diff', 'group', 'monitors', 'limit', 'peak_limit',
-                     'scope', 'area', 'sentiment', 'missing', 'when', 'undated')
+                     'scope', 'area', 'sentiment', 'missing', 'when', 'undated',
+                     'note', 'note_q', 'note_shows')
 _SAVED_RPT_MAX_PER_USER = 100
 _SAVED_RPT_NAME_MAX = 80
 _SAVED_RPT_VALUE_MAX = 600

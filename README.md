@@ -13,7 +13,7 @@
 
 ## Version Numbering
 
-**Current version: `3.104.1`**
+**Current version: `3.105.0`**
 
 This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
 
@@ -33,6 +33,7 @@ This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
  select MAJOR or MINOR from the effect of the change
 > - Always commit the version change in the same commit as the function or the correction
 Version history:
+- `3.105.0` — **Reports → Post-Show Notes: read the notes of all shows on one page.** Before, you had to open each show to read its post-show notes. The new tab shows the full text of the notes for the dates, venue and Arts Group that you select. The notes are in groups by venue, with the most recent show first. **Note type** shows only one type, for example *Equipment / Maintenance Issues*. **Note contains** finds a word. **Shows** can also list the completed shows that have no notes. CSV, PDF, saved reports and the dashboard widget operate as on the other tabs. All users with Reports can see the tab. *Correction:* on some tabs (Missing Info, Advance Fields, Assets, Item History, Sound Levels), the filters of the tab sometimes did not operate after the page loaded. This occurred when the list of shows with days not in the dates loaded last. No schema change. Redeploy the **main app**.
 - `3.104.1` — **Corrections after a review of 3.102.0, 3.103.0 and 3.104.0.** *Security rundown:* if the mail server does not confirm a send, the system does not send the e-mail again. Before, each person could get it three times. A performance without a time shows as "no time entered", not as "No performance". A show that has only a show date uses the show time. A dark day does not hide a performance or its sign-in sheet. *Highlights:* the picker shows the names of the colors. History and the import dialog use the colors of the venue. On a phone, the picker opens in front of the day template dialog. That dialog asks before it discards a highlight. A highlight on a row that does not print does not make a new PDF version. *Estimates:* the custom line form keeps your text when the tab loads again. A long link in a note does not push the amounts off the PDF page. Redeploy the **main app**.
 - `3.104.0` — **Highlight rows of the production schedule.** Each row on the Schedule tab has a ○ button. Click it and select one of four colors, or remove the highlight. The row gets the color for all users immediately, and the schedule PDF prints it. The app makes the four colors from the paperwork colors of the venue: the two colors of the venue and two colors that complement them. If a venue has no colors, the app uses its own orange, teal, blue and violet. The colors are always light enough for the text on the row. A row keeps the number of the color. Thus, if an admin changes the colors of a venue, the highlighted rows change also. Day templates, *Copy from day*, *Import from another show*, Clone show, shows that follow a schedule, and History keep the highlights. You can also highlight the rows of a day template in Settings. The PDF of a schedule without highlights does not change. Schema: new column `highlight` on `schedule_rows` and `schedule_template_rows` (the app adds it on restart). Redeploy the **main app**.
 - `3.103.0` — **Daily security rundown by email.** Each day at a set time, the app sends one email with the shows of the day. For each show, it gives the venue and the performance times. It attaches the production schedule PDF and the security sign-in sheet PDF, if they have data. Admins set it in **Settings → Security**: on or off, the send time, the same day or the next day, the contents, the recipients, and an email on days with no shows. The same page shows a preview for each day, sends a test to you only, and lists the last rundowns. **The rundown is off until an admin turns it on.** If a schedule changed after its last issued version, the rundown issues a new version, the same as the other schedule emails. Only the leader server sends it, one time for each day. A test server does not send it. Schema: new table `security_rundown_log` (the app makes it on restart). Redeploy the **main app**.
@@ -1506,7 +1507,7 @@ All records are **read-only**, and the app keeps them for all time. **← Asset 
 Reports do not include test or demo shows at any time. You can link to a tab with `?tab=<key>`. For example, the **Work history** of an archived technician opens `?tab=lines&tech=<id>`.
 
 Any person who can see one or more tabs can open the page. You see only the tabs that your permissions let you see:
-- Overview and Advance Fields: all users with Reports.
+- Overview, Advance Fields and Post-Show Notes: all users with Reports.
 - Arts Groups, Assets, Item History and Rental Lines: admins, content admins and Asset Managers.
 - The four labor tabs: labor schedulers (admins, staff, content admins, Scheduler flag).
 - Piano Tuning: Piano Tuning managers, while the module is on.
@@ -1517,6 +1518,7 @@ Any person who can see one or more tabs can open the page. You see only the tabs
 |---|---|
 | Overview | Shows by venue, month and status. The money by area (assets, external costs, settled labor, piano). The list of shows that agree with the filters, and if their labor is settled |
 | Advance Fields | Select one field of the advance form. The tab shows the answer of each show that agrees with the filters. Use **Answer** (the answers, with the number of shows for each) or **Answer contains** to make the list shorter. List shows *With an answer*, *All* or *Not answered*. For example: Runner = Yes at one venue for a season. Notes, file-upload, PDF-form and piano fields are not in the list |
+| Post-Show Notes | The full post-show notes of each show, in groups by venue, with the most recent show first. **Note type** shows only one of: Show Notes (Tour/Client), House Notes, Equipment / Maintenance Issues, Miscellaneous. **Note contains** finds text. **Shows** lists shows with notes, all shows, or past shows with no notes. Click a show to open its Post-Show tab |
 | Income & Savings | Asset income (shows that are not internal) and asset savings (shows of an [internal arts group](#arts-groups)), always as two figures, with the external cost. By show, month, Arts Group and venue. With From / To dates, also the part in those dates |
 | Arts Groups | For each company: shows, rentals, the items that it rents most, and spend. Click a company to see its items and shows |
 | Assets | For each item: times rented, shows, Arts Groups, units out, unit-days, units owned, utilization, revenue, last use. Click an item to see its units and a link to its Item History |

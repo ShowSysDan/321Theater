@@ -42,6 +42,13 @@
   td { padding: 3.5px 5px; border-bottom: 1px solid #eee; vertical-align: top; }
   tbody tr:nth-child(even) td { background: #fafbfc; }
   .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  /* Long text: fixed columns + break-word. NEVER overflow-wrap: anywhere here:
+     WeasyPrint then measures every character and one long note takes minutes. */
+  table.has-txt { table-layout: fixed; }
+  .has-txt tr { break-inside: auto; }
+  th.txt { width: 52%; }
+  .has-txt td { overflow-wrap: break-word; }
+  td.txt { white-space: pre-wrap; }
   .empty { color: #888; font-style: italic; padding: 6px 5px; }
   .footer-left { position: running(footerLeft); font-size: 6.5pt; color: #888; }
   .cap { font-size: 8px; color: #8a5a00; margin-top: 3px; }
@@ -72,11 +79,11 @@
 
   {% for t in tables %}
   <div class="section-title">{{ t.title }} <span class="n">· {{ t.total }} row{{ '' if t.total == 1 else 's' }}</span></div>
-  <table>
-    <thead><tr>{% for label, is_num in t.cols %}<th class="{{ 'num' if is_num }}">{{ label }}</th>{% endfor %}</tr></thead>
+  <table{% if t.text_cols %} class="has-txt"{% endif %}>
+    <thead><tr>{% for label, is_num in t.cols %}<th class="{{ 'num' if is_num else ('txt' if loop.index0 in t.text_cols) }}">{{ label }}</th>{% endfor %}</tr></thead>
     <tbody>
       {% for row in t.rows %}
-      <tr>{% for cell in row %}<td class="{{ 'num' if t.cols[loop.index0][1] }}">{{ cell }}</td>{% endfor %}</tr>
+      <tr>{% for cell in row %}<td class="{{ 'num' if t.cols[loop.index0][1] else ('txt' if loop.index0 in t.text_cols) }}">{{ cell }}</td>{% endfor %}</tr>
       {% else %}
       <tr><td class="empty" colspan="{{ t.cols|length }}">Nothing for these filters.</td></tr>
       {% endfor %}

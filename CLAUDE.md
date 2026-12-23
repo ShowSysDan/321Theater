@@ -2243,6 +2243,11 @@ in full. Module key `projects`, default OFF.
   new `_RPT_PDF` entry (+ `PDF_KEY` in reports.html). Rows capped at
   `_RPT_PDF_ROW_CAP`; passes `font_config=_wp_font_config()`. `/reports/pdf`
   is covered by the `*/pdf` hover-prefetch exclusions.
+- **Post-Show Notes (3.105.0)** `/api/reports/post-show-notes?note=&note_q=&note_shows=`
+  (any Reports user, `postnotes` in `_RPT_PDF`): one row per note, note boxes =
+  `find_module._POSTNOTE_LABELS` only (never the internal keys). Its params have
+  their own names because Advance Fields owns `q` / `include` in the URL.
+  `_RPT_PDF` fmt `n` = long text that keeps its line breaks.
 - **Missing Info (3.89.0)** `/api/reports/missing-info?missing=&when=&undated=`
   (any Reports user, `missing` in `_RPT_PDF`): `_report_missing_info()` is the
   one rule set (date / time / length / schedule / pm, per performance; length

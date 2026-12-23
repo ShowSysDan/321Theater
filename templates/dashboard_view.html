@@ -314,6 +314,7 @@
 .srw-table { width: 100%; font-size: 12px; }
 .srw-table td.num, .srw-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .srw-table td { white-space: nowrap; }
+.srw-table td.txt { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 260px; }
 .srw-table th:last-child, .srw-table td:last-child { padding-right: 20px; }
 /* ── Shows by Venue widget (3.80.0) ──────────────────────────────── */
 .vo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(360px, 100%), 1fr)); gap: 16px; align-items: start; }
@@ -856,7 +857,7 @@ async function loadSavedReportWidget(idx, section, loadEl, contentEl) {
     const tb = document.createElement('tbody');
     t.rows.forEach(r => {
       const tr = document.createElement('tr');
-      r.forEach((v, i) => { const td = document.createElement('td'); td.textContent = v; if (t.cols[i] && t.cols[i][1]) td.className = 'num'; tr.appendChild(td); });
+      r.forEach((v, i) => { const td = document.createElement('td'); td.textContent = v; if (t.cols[i] && t.cols[i][1]) td.className = 'num'; else if ((t.text_cols || []).includes(i)) td.className = 'txt'; tr.appendChild(td); });
       tb.appendChild(tr);
     });
     tbl.append(thead, tb); wrap.appendChild(tbl); body.appendChild(wrap);
