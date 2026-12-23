@@ -19,7 +19,7 @@
   </div>
   <div class="header-actions">
     {% if session.get('user_role') == 'admin' and not session.get('is_document_viewer') %}
-    <a href="{{ url_for('estimate_templates_page') }}" class="btn btn-ghost btn-sm" title="Settings → Estimate Templates: the labor blocks that you use to make estimates">Templates</a>
+    <a href="{{ url_for('estimate_templates_page') }}" class="btn btn-ghost btn-sm" title="Settings → Estimate Templates: the external labor items that you use to make estimates">Templates</a>
     {% endif %}
     {% if can_create %}
     <a href="{{ url_for('new_show', tentative=1, estimate=1) }}" class="btn btn-primary btn-sm">+ New estimate</a>

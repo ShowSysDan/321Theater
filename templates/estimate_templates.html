@@ -3,12 +3,12 @@
   © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
   MIT Licensed — see LICENSE for details.
 
-  Settings → Estimate Templates (3.92.0, estimates_module.py). Labor blocks
-  (a named crew: positions × quantity, default hours / days). External
-  rentals are not templates (3.93.0): they live in the Asset Manager's
-  external-rental catalog, linked from here. Applying a block to an estimate
-  COPIES it, so edits here never change an existing estimate. Admins only
-  (3.94.2); everyone else gets a 404.
+  Settings → Estimate Templates (3.92.0, estimates_module.py). External labor
+  (3.102.0): a vendor, one flat fee and a note that says what it contains —
+  no job positions, no internal rates. External rentals are not templates
+  (3.93.0): they live in the Asset Manager's external-rental catalog, linked
+  from here. Adding an item to an estimate COPIES it, so edits here never
+  change an existing estimate. Admins only (3.94.2); everyone else gets a 404.
   DOM via textContent only.
 #}
 {% extends "base.html" %}
@@ -26,15 +26,15 @@
 {{ settings_nav_open('estimate-templates') }}
 
 <div class="form-section">
-  <div class="form-section-header"><span class="section-icon">◈</span> LABOR BLOCKS
-    {% if can_edit %}<button type="button" class="btn btn-primary btn-sm" style="margin-left:auto" onclick="etEditBlock(null)">+ Labor block</button>{% endif %}
+  <div class="form-section-header"><span class="section-icon">◈</span> EXTERNAL LABOR
+    {% if can_edit %}<button type="button" class="btn btn-primary btn-sm" style="margin-left:auto" onclick="etEditBlock(null)">+ External labor</button>{% endif %}
   </div>
   <div class="form-section-body">
-    <p class="text-dim est-sub" style="margin:0 0 10px">A crew that you put on estimates frequently, for example <em>IATSE 7 LX / Carp / 2 Fly</em>. On an estimate, you type the hours for each day and the number of days. The estimate calculates the price of each position at its special rate. If there is no special rate, it uses the highest included technician rate. Overtime (more than 40 h in a week) is at 1.5×.</p>
+    <p class="text-dim est-sub" style="margin:0 0 10px">Labor from a vendor that you put on estimates frequently, for example <em>IATSE load-in crew</em>. Each item is one flat fee with a note that tells what it contains. These items do not use the job positions or the pay rates of the app. You can change the fee and the note on each estimate.</p>
     <div class="est-scroll">
       <table class="data-table">
-        <thead><tr><th>Block</th><th>Positions</th><th class="num">Crew $/h</th><th class="num">Default</th><th></th></tr></thead>
-        <tbody id="et-blocks"><tr><td colspan="5" class="text-dim">Loading…</td></tr></tbody>
+        <thead><tr><th>External labor</th><th>What it contains</th><th class="num">Flat fee</th><th></th></tr></thead>
+        <tbody id="et-blocks"><tr><td colspan="4" class="text-dim">Loading…</td></tr></tbody>
       </table>
     </div>
   </div>
@@ -47,26 +47,22 @@
   </div>
 </div>
 
-{# Block dialog #}
+{# External labor dialog #}
 <div id="et-block-modal" class="modal-overlay" style="display:none" onclick="if(event.target===this)etClose('et-block-modal')">
   <div class="modal-card" style="max-width:640px;max-height:90vh;overflow-y:auto">
-    <div class="modal-header"><span id="et-block-title">Labor block</span>
+    <div class="modal-header"><span id="et-block-title">External labor</span>
       <button type="button" class="modal-close" onclick="etClose('et-block-modal')">×</button></div>
     <div class="modal-body">
-      <div class="form-grid" style="grid-template-columns:2fr 1fr 1fr;gap:10px">
-        <div class="field-group"><label class="field-label">NAME *</label><input type="text" id="etb-name" class="field-input" maxlength="200" placeholder="For example: IATSE 7 LX / Carp / 2 Fly"></div>
-        <div class="field-group"><label class="field-label">HOURS / DAY</label><input type="number" id="etb-hours" class="field-input" min="0.25" max="24" step="0.25"></div>
-        <div class="field-group"><label class="field-label">DAYS</label><input type="number" id="etb-days" class="field-input" min="1" max="366" step="1"></div>
+      <div class="field-group"><label class="field-label" for="etb-name">NAME *</label><input type="text" id="etb-name" class="field-input" maxlength="200" placeholder="For example: IATSE load-in crew"></div>
+      <div class="form-grid" style="grid-template-columns:2fr 1fr;gap:10px">
+        <div class="field-group"><label class="field-label" for="etb-vendor">VENDOR</label><input type="text" id="etb-vendor" class="field-input" maxlength="200"></div>
+        <div class="field-group"><label class="field-label" for="etb-fee">FLAT FEE ($)</label><input type="number" id="etb-fee" class="field-input" min="0" step="0.01" placeholder="Not set"></div>
       </div>
-      <div class="field-group"><label class="field-label">NOTES</label><input type="text" id="etb-notes" class="field-input" maxlength="1000"></div>
-      <label class="field-label" style="margin-top:8px">POSITIONS</label>
-      <div class="est-scroll"><table class="data-table etb-table"><thead><tr><th>Position</th><th class="num">Qty</th><th class="num">Rate/h</th><th></th></tr></thead>
-        <tbody id="etb-rows"></tbody></table></div>
-      <button type="button" class="btn btn-ghost btn-sm" style="margin-top:6px" onclick="etAddRow()">+ Position</button>
-      <div id="etb-sum" class="text-dim est-sub" style="margin-top:8px"></div>
+      <div class="field-group"><label class="field-label" for="etb-notes">WHAT IT CONTAINS</label><textarea id="etb-notes" class="field-input" rows="6" maxlength="2000" placeholder="For example: 7 lighting, 1 carpenter, 2 fly. One 10-hour load-in call. Meal penalties are not included."></textarea></div>
+      <p class="text-dim est-sub" style="margin:8px 0 0">If you do not set a fee, you type it when you add the item to an estimate.</p>
       <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:14px">
         <button type="button" class="btn btn-ghost btn-sm" onclick="etClose('et-block-modal')">Cancel</button>
-        <button type="button" class="btn btn-primary btn-sm" onclick="etSaveBlock()">Save block</button>
+        {% if can_edit %}<button type="button" class="btn btn-primary btn-sm" onclick="etSaveBlock()">Save</button>{% endif %}
       </div>
     </div>
   </div>
@@ -76,7 +72,7 @@
 (function () {
   const EDIT = {{ 'true' if can_edit else 'false' }};
   const H = {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'};
-  let D = {blocks: [], positions: [], bases: {}};
+  let D = {blocks: [], bases: {}};
   let editBlock = null;
   const money = v => '$' + Number(v || 0).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});
   function el(tag, cls, text) { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; }
@@ -85,15 +81,14 @@
 
   function render() {
     const tb = document.getElementById('et-blocks'); tb.textContent = '';
-    if (!D.blocks.length) empty(tb, 5, 'There are no labor blocks.');
+    if (!D.blocks.length) empty(tb, 4, 'There are no external labor items.');
     for (const b of D.blocks) {
       const tr = el('tr');
       const t = el('td'); t.appendChild(el('strong', null, b.name));
-      if (b.notes) t.appendChild(el('div', 'text-dim est-sub', b.notes));
+      if (b.vendor) t.appendChild(el('div', 'text-dim est-sub', b.vendor));
       tr.appendChild(t);
-      tr.appendChild(el('td', null, b.rows.map(r => `${r.quantity} × ${r.position || '(removed)'}`).join(' · ')));
-      tr.appendChild(el('td', 'num', money(b.hourly)));
-      tr.appendChild(el('td', 'num', `${b.default_hours} h × ${b.default_days} d`));
+      tr.appendChild(el('td', b.notes ? 'est-note-ro' : 'text-dim', b.notes || '—'));
+      tr.appendChild(b.flat_fee == null ? el('td', 'num text-dim', 'Not set') : el('td', 'num', money(b.flat_fee)));
       const a = el('td', 'num');
       a.appendChild(btn(EDIT ? 'Edit' : 'View', 'btn-ghost', () => etEditBlock(b.id)));
       if (EDIT) a.appendChild(btn('Delete', 'btn-ghost', () => del('blocks', b)));
@@ -117,54 +112,20 @@
   }
   window.etClose = id => { document.getElementById(id).style.display = 'none'; };
 
-  // ── block dialog ──
-  function rowEl(r) {
-    const tr = el('tr');
-    const sel = el('select', 'field-input field-input-sm');
-    sel.appendChild(new Option('— position —', ''));
-    D.positions.forEach(p => sel.appendChild(new Option(p.name, String(p.id))));
-    sel.value = r.position_id ? String(r.position_id) : '';
-    const q = el('input', 'field-input field-input-sm'); q.type = 'number'; q.min = '1'; q.max = '999'; q.step = '1'; q.value = r.quantity || 1; q.style.width = '70px';
-    const rate = el('td', 'num text-dim');
-    const paint = () => { const p = D.positions.find(x => String(x.id) === sel.value); rate.textContent = p ? money(p.rate) : '—'; sum(); };
-    sel.addEventListener('change', paint); q.addEventListener('input', sum);
-    const t1 = el('td'); t1.appendChild(sel); const t2 = el('td', 'num'); t2.appendChild(q);
-    tr.append(t1, t2, rate);
-    const t4 = el('td'); if (EDIT) t4.appendChild(btn('✕', 'btn-ghost', () => { tr.remove(); sum(); })); tr.appendChild(t4);
-    [sel, q].forEach(x => x.disabled = !EDIT);
-    tr._get = () => ({position_id: sel.value ? +sel.value : null, quantity: q.value});
-    setTimeout(paint);
-    return tr;
-  }
-  function sum() {
-    let heads = 0, hourly = 0;
-    document.querySelectorAll('#etb-rows tr').forEach(tr => {
-      const v = tr._get(); const p = D.positions.find(x => x.id === v.position_id);
-      const q = parseInt(v.quantity, 10) || 0; heads += q; if (p) hourly += q * p.rate;
-    });
-    const h = parseFloat(document.getElementById('etb-hours').value) || 0;
-    document.getElementById('etb-sum').textContent =
-      `${heads} ${heads === 1 ? 'person' : 'persons'} · ${money(hourly)} for each hour · about ${money(hourly * h)} for each ${h || 0}-hour day (before overtime)`;
-  }
-  window.etAddRow = () => { document.getElementById('etb-rows').appendChild(rowEl({quantity: 1})); };
+  // ── external labor dialog ──
+  const F = [['etb-name', 'name'], ['etb-vendor', 'vendor'], ['etb-fee', 'flat_fee'], ['etb-notes', 'notes']];
   window.etEditBlock = id => {
-    const b = D.blocks.find(x => x.id === id) || {name: '', notes: '', default_hours: 10, default_days: 1, rows: [{quantity: 1}]};
+    const b = D.blocks.find(x => x.id === id) || {};
     editBlock = id;
-    document.getElementById('et-block-title').textContent = id ? (EDIT ? 'Edit labor block' : 'Labor block') : 'New labor block';
-    for (const [k, v] of [['etb-name', b.name], ['etb-notes', b.notes], ['etb-hours', b.default_hours], ['etb-days', b.default_days]]) {
-      const i = document.getElementById(k); i.value = v; i.disabled = !EDIT;
+    document.getElementById('et-block-title').textContent = id ? (EDIT ? 'Edit external labor' : 'External labor') : 'New external labor';
+    for (const [k, key] of F) {
+      const i = document.getElementById(k); i.value = b[key] == null ? '' : b[key]; i.disabled = !EDIT;
     }
-    document.getElementById('etb-hours').oninput = sum;
-    const tb = document.getElementById('etb-rows'); tb.textContent = '';
-    b.rows.forEach(r => tb.appendChild(rowEl(r)));
     document.getElementById('et-block-modal').style.display = 'flex';
-    sum();
   };
   window.etSaveBlock = async () => {
-    const body = {name: document.getElementById('etb-name').value, notes: document.getElementById('etb-notes').value,
-      default_hours: document.getElementById('etb-hours').value, default_days: document.getElementById('etb-days').value,
-      rows: [...document.querySelectorAll('#etb-rows tr')].map(tr => tr._get())};
-    if (body.rows.some(r => !r.position_id)) { alert('Select a position on each row, or remove the row.'); return; }
+    const body = {};
+    for (const [k, key] of F) body[key] = document.getElementById(k).value;
     const ok = editBlock ? await send('PUT', `/settings/estimate-templates/blocks/${editBlock}`, body)
                          : await send('POST', '/settings/estimate-templates/blocks', body);
     if (ok) etClose('et-block-modal');

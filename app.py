@@ -1141,7 +1141,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.101.0'
+APP_VERSION = '3.102.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -43802,7 +43802,6 @@ estimates_module.register(
     syslog_logger=syslog_logger,
     get_current_user=get_current_user,
     ts_out=_ts_out,
-    position_rates=lambda db: _pm_position_rates(db),   # defined further down
     compute_locked_price=_compute_locked_price,
     ot_threshold=OT_HOURS_THRESHOLD,
     ot_multiplier=OT_RATE_MULTIPLIER,

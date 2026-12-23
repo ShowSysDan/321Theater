@@ -2686,7 +2686,7 @@ in full. Module key `projects`, default OFF.
 
 ## Show estimates (estimates_module.py, 3.92.0) — sandboxed, module `estimates`
 - ONE `estimates_module.register(app, **deps)`; never imports app.py. Owns
-  `estimate_labor_blocks` / `_rows` (templates; `estimate_packages` was
+  `estimate_labor_blocks` (external labor templates; `estimate_packages` was
   retired in 3.93.0 — rental templates are the External Rentals catalog,
   Settings → Estimate Templates) and
   `show_estimates` (one per show) / `show_estimate_lines`.
@@ -2698,13 +2698,17 @@ in full. Module key `projects`, default OFF.
   (route guard → 404) must stay EQUAL; a new estimate / budget surface uses
   one of them, never `module_enabled('estimates')` alone. Going live still
   locks / seeds the estimate whoever confirms (no estimate UI involved).
-- A line is a COPY: rate, hours, days, basis are stored on it; template /
-  position / asset ids are plain refs (no FK). Applying a template never
-  links back; editing a template never re-prices an estimate. `amount` is
-  computed ONLY by the server (`line_amount`: labor = qty × rate × (h × d +
-  0.5 × hours past `ot_threshold` per 7-day block) — a rough quote, NOT the
-  billing engines; gear card = app.py `_compute_locked_price` via the dep).
-  Never feed an estimate into invoices, reports or readiness.
+- **Labor on an estimate = EXTERNAL labor, a flat fee + a note (3.102.0, the
+  owner's call).** Vendor, one fee, "what it contains"; line amount = qty ×
+  fee. Never put job positions, position / pay-level rates or hours math back
+  into estimates or their templates. Lines made before 3.102.0 keep
+  `rate_basis = 'hour'` and their numbers (own table on the tab and PDF); no
+  route makes a new one, and requests shaped like the old page are a 409.
+- A line is a COPY: vendor, rate, days, basis, note are stored on it; template
+  / asset ids are plain refs (no FK). Applying a template never links back;
+  editing a template never changes an estimate. `amount` is computed ONLY by
+  the server (`line_amount`; gear card = app.py `_compute_locked_price` via
+  the dep). Never feed an estimate into invoices, reports or readiness.
 - Every write takes the estimate row FOR UPDATE and bumps rev; the tab
   sends `rev` with each write (409 + current state on drift). A locked estimate refuses line /
   header writes.

@@ -2832,14 +2832,16 @@ CREATE TABLE IF NOT EXISTS pm_meeting_agenda (
 CREATE INDEX IF NOT EXISTS idx_pm_meeting_agenda_meeting ON pm_meeting_agenda(meeting_id);
 
 -- ── Show estimates (3.92.0, estimates_module.py) ──────────────────────────
--- Templates: a LABOR BLOCK is a named crew (job position x quantity rows)
--- with default hours per day and days. A PACKAGE is a priced item: kind
--- rental (external) / gear (in-house package) / other, rate per
--- flat / day / week. Applying a template COPIES it into estimate lines, so
--- editing or deleting a template never changes an estimate.
+-- Templates: an EXTERNAL LABOR item (3.102.0) is a vendor, ONE flat fee
+-- (NULL = not set, typed when it is added) and a note that says what it
+-- contains. It has no link to job positions or pay rates. Adding one COPIES
+-- it into an estimate line, so editing or deleting it never changes an
+-- estimate. default_hours / default_days are legacy (nothing reads them).
 CREATE TABLE IF NOT EXISTS estimate_labor_blocks (
     id            SERIAL PRIMARY KEY,
     name          TEXT NOT NULL,
+    vendor        TEXT DEFAULT '',
+    flat_fee      DOUBLE PRECISION,
     notes         TEXT DEFAULT '',
     default_hours DOUBLE PRECISION DEFAULT 10,
     default_days  INTEGER DEFAULT 1,
@@ -2847,15 +2849,6 @@ CREATE TABLE IF NOT EXISTS estimate_labor_blocks (
     created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
-
-CREATE TABLE IF NOT EXISTS estimate_labor_block_rows (
-    id          SERIAL PRIMARY KEY,
-    block_id    INTEGER NOT NULL REFERENCES estimate_labor_blocks(id) ON DELETE CASCADE,
-    position_id INTEGER REFERENCES job_positions(id) ON DELETE SET NULL,
-    quantity    INTEGER DEFAULT 1,
-    sort_order  INTEGER DEFAULT 0
-);
-CREATE INDEX IF NOT EXISTS idx_estimate_block_rows_block ON estimate_labor_block_rows(block_id);
 
 -- One estimate per show. status draft | locked (locked when the show goes
 -- live: its numbers stay as quoted, locked_total = the total then).
@@ -3096,6 +3089,10 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         # External-rental catalog in the Asset Manager (3.93.0): a category
         # flag + the priced vendor-item fields on its types.
         f'ALTER TABLE "{app_schema}".asset_categories ADD COLUMN IF NOT EXISTS is_external_rental INTEGER DEFAULT 0',
+        # Estimate external labor (3.102.0): a vendor + a flat fee, no job
+        # positions. flat_fee NULL = not set.
+        f"ALTER TABLE \"{app_schema}\".estimate_labor_blocks ADD COLUMN IF NOT EXISTS vendor TEXT DEFAULT ''",
+        f'ALTER TABLE "{app_schema}".estimate_labor_blocks ADD COLUMN IF NOT EXISTS flat_fee DOUBLE PRECISION',
         # What an estimate was built from (3.95.0): the Programming
         # department's show description when there is no tech rider.
         f"ALTER TABLE \"{app_schema}\".show_estimates ADD COLUMN IF NOT EXISTS basis_description TEXT DEFAULT ''",
@@ -3599,6 +3596,12 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
                           and (app_schema, 'estimate_packages') in cat['tables']
                           and (app_schema, 'asset_categories', 'is_external_rental')
                           not in cat['cols'])
+    # 3.102.0: an estimate's labor block is a flat fee + a note, no job
+    # positions. Write each block's old position rows into its note ONCE, in
+    # the transaction that first adds flat_fee. The old rows table left
+    # PG_SCHEMA; an upgraded database keeps it, unread.
+    labor_flat_is_new = ((app_schema, 'estimate_labor_block_rows') in cat['tables']
+                         and (app_schema, 'estimate_labor_blocks', 'flat_fee') not in cat['cols'])
     crew_archive_is_new = ((app_schema, 'crew_members') in cat['tables']
                            and (app_schema, 'crew_members', 'is_archived') not in cat['cols'])
     n = 0
@@ -3689,6 +3692,23 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
                    CASE WHEN src.rate_basis IN ('flat', 'day', 'week') THEN src.rate_basis ELSE 'flat' END,
                    0, COALESCE(src.sort_order, 0)
               FROM src CROSS JOIN cat''')
+    if labor_flat_is_new:
+        # The fee stays NULL: the house rates the old rows used are not what
+        # a vendor charges, so a person types it.
+        _backfill('estimate external labor notes', f'''
+            UPDATE "{app_schema}".estimate_labor_blocks b
+               SET notes = CASE WHEN COALESCE(b.notes, '') <> '' THEN b.notes || E'\\n' ELSE '' END
+                           || x.crew || ' (' || COALESCE(b.default_hours, 10)::text || ' h each day, '
+                           || COALESCE(b.default_days, 1)::text
+                           || CASE WHEN COALESCE(b.default_days, 1) = 1 THEN ' day)' ELSE ' days)' END
+              FROM (SELECT r.block_id,
+                           string_agg(COALESCE(r.quantity, 1)::text || ' × '
+                                      || COALESCE(p.name, 'removed position'),
+                                      ', ' ORDER BY r.sort_order, r.id) AS crew
+                      FROM "{app_schema}".estimate_labor_block_rows r
+                      LEFT JOIN "{app_schema}".job_positions p ON p.id = r.position_id
+                     GROUP BY r.block_id) x
+             WHERE x.block_id = b.id''')
     # 3.19.0: asset_company_rates is keyed by id (one company may hold
     # several dated periods per type). Upgrades still carry the 3.8.0
     # (asset_type_id, company) primary key: swap it once. A catalog read

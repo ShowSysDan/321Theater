@@ -3788,6 +3788,11 @@ html.embed-view body { padding: 0 !important; }
 .est-table input[type=text].est-in { min-width: 180px; width: 100%; }
 .est-table tr.est-sec td { background: var(--bg-surface); font-weight: 600; font-size: 12px; }
 .est-sub { font-size: 11px; }
+.est-desc { display: flex; flex-direction: column; gap: 4px; }
+.est-line-note { width: 100%; min-width: 180px; resize: vertical; font-size: 12px; line-height: 1.4; }
+.est-note-ro { white-space: pre-wrap; overflow-wrap: anywhere; }
+.est-f-wide { flex: 1 1 260px; }
+.est-old-labor { padding: 10px 14px 6px; }
 .est-ot { font-size: 11px; color: var(--orange-text, var(--accent)); margin-top: 2px; }
 .est-amt { font-weight: 600; white-space: nowrap; }
 .est-none { padding: 10px 4px; }
