@@ -103,42 +103,51 @@
   {% if st.documents and not est.basis_description %}<div style="height:10px"></div>{% endif %}
 
   <div class="estimate-note">
-    <strong>Estimate only.</strong> Labor is priced from each position's special rate, otherwise the highest
-    standard technician rate, for the hours and days shown; hours beyond {{ '%g' | format(st.ot.threshold) }} per person in a
-    week bill at {{ '%g' | format(st.ot.multiplier) }}×. Gear is priced from the rate card; external rentals at the catalog rate as listed.
+    <strong>Estimate only.</strong> External labor is a flat fee for the items described.
+    {% if st.lines | selectattr('rate_basis', 'equalto', 'hour') | list %}Labor shown by the hour is priced for the hours and days shown; hours beyond {{ '%g' | format(st.ot.threshold) }} per person in a
+    week bill at {{ '%g' | format(st.ot.multiplier) }}×.{% endif %} Gear is priced from the rate card; external rentals at the catalog rate as listed.
     Final billing reflects the show as advanced and the hours actually worked.
   </div>
 
   {% for g in groups %}
   <div class="section-title"><span>{{ g.label }}</span><span>${{ '{:,.2f}'.format(g.total) }}</span></div>
+  {# External labor = qty x flat fee (3.102.0); labor lines from before that
+     are by the hour and keep their own table. #}
+  {% for mode in ['main', 'hour'] %}
+  {% set ls = (g.lines | selectattr('rate_basis', 'equalto', 'hour') | list) if mode == 'hour' else (g.lines | rejectattr('rate_basis', 'equalto', 'hour') | list) %}
+  {% set hourly = mode == 'hour' %}
+  {% set fee = g.key == 'labor' and not hourly %}
+  {% if ls %}
   <table>
     <thead><tr>
-      <th>{{ 'Position' if g.key == 'labor' else 'Item' }}</th>
+      <th>{{ 'External labor' if fee else ('Description' if hourly else 'Item') }}</th>
       <th class="num">Qty</th>
-      <th class="num">{{ 'Hrs/day' if g.key == 'labor' else 'Basis' }}</th>
-      <th class="num">Days</th>
-      <th class="num">Rate</th>
+      {% if not fee %}<th class="num">{{ 'Hrs/day' if hourly else 'Basis' }}</th>
+      <th class="num">Days</th>{% endif %}
+      <th class="num">{{ 'Flat fee' if fee else 'Rate' }}</th>
       <th class="num">Amount</th>
     </tr></thead>
     <tbody>
     {% set ns = namespace(sec='__none__') %}
-    {% for l in g.lines %}
-      {% if g.key == 'labor' and (l.section or '') != ns.sec %}{% set ns.sec = l.section or '' %}
+    {% for l in ls %}
+      {% if hourly and (l.section or '') != ns.sec %}{% set ns.sec = l.section or '' %}
       <tr class="sec-row"><td colspan="6">{{ ns.sec or 'Labor' }}</td></tr>
       {% endif %}
       <tr>
         <td>{{ l.label }}{% if l.vendor %} <span class="text-dim">— {{ l.vendor }}</span>{% endif %}
-          {% if l.note %}<div class="text-dim">{{ l.note }}</div>{% endif %}
-          {% if g.key == 'labor' and l.ot_hours > 0 %}<div class="ot">incl. {{ '%g' | format(l.ot_hours) }} h overtime per person</div>{% endif %}</td>
+          {% if l.note %}<div class="text-dim" style="white-space:pre-wrap;overflow-wrap:anywhere">{{ l.note }}</div>{% endif %}
+          {% if l.ot_hours > 0 %}<div class="ot">incl. {{ '%g' | format(l.ot_hours) }} h overtime per person</div>{% endif %}</td>
         <td class="num">{{ l.quantity }}</td>
-        <td class="num">{% if g.key == 'labor' %}{{ '%g' | format(l.hours or 0) }}{% else %}{{ bases.get(l.rate_basis, l.rate_basis) }}{% endif %}</td>
-        <td class="num">{{ l.days }}</td>
-        <td class="num">${{ '{:,.2f}'.format(l.rate or 0) }}{% if g.key == 'labor' %}/h{% elif l.rate_basis == 'card' %}/day<div class="text-dim">${{ '{:,.2f}'.format(l.weekly_rate or 0) }}/wk</div>{% endif %}</td>
+        {% if not fee %}<td class="num">{% if hourly %}{{ '%g' | format(l.hours or 0) }}{% else %}{{ bases.get(l.rate_basis, l.rate_basis) }}{% endif %}</td>
+        <td class="num">{{ l.days }}</td>{% endif %}
+        <td class="num">${{ '{:,.2f}'.format(l.rate or 0) }}{% if hourly %}/h{% elif l.rate_basis == 'card' %}/day<div class="text-dim">${{ '{:,.2f}'.format(l.weekly_rate or 0) }}/wk</div>{% endif %}</td>
         <td class="num">${{ '{:,.2f}'.format(l.amount or 0) }}</td>
       </tr>
     {% endfor %}
     </tbody>
   </table>
+  {% endif %}
+  {% endfor %}
   {% else %}
   <p class="text-dim">No lines.</p>
   {% endfor %}

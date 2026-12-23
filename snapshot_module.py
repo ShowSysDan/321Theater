@@ -84,6 +84,8 @@ RESTORE_BLOCKED = {
     # AI job queue + weekly e-mail ledger (3.55.0): rewinding the ledger
     # would re-send a week's summary; queue rows are transient work.
     'ai_jobs', 'ai_weekly_email_log',
+    # Daily security rundown ledger (3.103.0): a rewind would mail a day twice.
+    'security_rundown_log',
     'audit_log', 'email_send_log', 'email_outbox_log', 'export_log',
     'email_messages', 'email_message_attachments',
     'cluster_instances', 'rate_limits', 'perf_page_stats', 'perf_slow_queries',

@@ -108,6 +108,7 @@ const _HELP_PAGES = {
             <li>When you go out of the cell, times change to 24-hour times (<code>4pm</code> → <code>16:00</code>). A change to a Start sorts the day again.</li>
             <li>For a time after midnight on the same show day, type <code>1+00:30</code>. You can also type <code>+0030</code> or <code>24:30</code>. The PDF prints it with the next date, for example <code>11/2 00:30</code>.</li>
             <li>Drag the ⠿ handle to change the sequence. Click × to delete a row. Click <strong>+ Add Row</strong> (in the day header and below the table) to add a row at the end.</li>
+            <li>The ○ at the end of a row highlights the row. Select one of four colors, or ⃠ to remove the highlight. The colors come from the paperwork colors of the venue. The highlight also prints on the schedule PDF.</li>
             <li>🎹 rows come from Piano Tuning and are read-only here.</li>
             <li>If you remove all rows from a schedule that had rows, the page tells you to make sure first.</li>
           </ul></li>

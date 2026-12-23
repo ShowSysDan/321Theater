@@ -610,6 +610,16 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   day (`_schedPaneDay`), so they follow the date.
 - The heartbeat's "another user saved — reload" banner is suppressed on
   schedule/postnotes (they merge live); keep it for the other tabs.
+- **Row highlight (3.104.0):** `schedule_rows.highlight` = a SLOT '1'–'4' ('' =
+  none), never a hex. Colors come from `_schedule_highlights(palette)` (venue
+  primary / secondary hues, then the middle of the widest hue gap; no venue
+  colors → `_HL_DEFAULT_HUES`, mirrored as `--shl-*` fallbacks in style.css).
+  In the editor it is `tr.dataset.hl`, the 7th value of `_schedCells` /
+  `_schedSig` / `_SCHED_SIG_COLS` — so ops, merge, followers, History,
+  templates, clone and import carry it like a cell; a NEW path that copies
+  rows must too. A highlight alone is not content (`_sched_row_has_content`,
+  `_schedHasText`). Versions carry the key only when set, and schedule_pdf.html
+  renders byte-identically with no highlight (content hash). Piano rows: none.
 - **Dark days (3.31.0):** schedule_meta `dark_day:<YYYY-MM-DD>`='1' (header
   checkbox `.sched-dark`); `_dark_day_dates()` drops those days from the
   schedule PDF only (Day numbers kept; never drop every day).
@@ -1037,6 +1047,30 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   paste + CSV import share ONE server parser (`…/security/parse`). The PDF
   (`…/security/sheet.pdf`) themes via `pdf_colors` like all paperwork.
   Syslog: SECURITY_SIGNIN_SAVE / SECURITY_SIGNIN_EXPORT.
+
+## Daily security rundown (security_rundown.py, 3.103.0) — the security framework
+- One e-mail a day: the day's shows + their documents. Never imports app.py
+  (ONE `register(app, **deps)`). `SECTIONS` is THE registry (key, label, hint,
+  available / check / attach / day): a new security feature = one entry there;
+  the settings page draws its checkboxes from it, so it needs no change.
+- `/settings/security` + `…/rundown[/preview|/test]`, `@admin_required`;
+  app_settings `security_rundown_*`, OFF by default. `since` = the first date
+  it may send for (set when it is turned on / the time changes, so a late
+  switch-on never mails at once).
+- `tick()` (cron */5) is leader-gated, claims the day in `security_rundown_log`
+  (send_date PK) before building; preparing → sending → sent / failed /
+  skipped / stopped. A row in `sending` or `stopped` is NEVER retried (the
+  mail may have gone; `_send_email` reports it through
+  `error_context['outcome']['uncertain']`);
+  ≤ 3 attempts; nothing > 3 h late. No DB connection across PDFs / SMTP. The
+  table is RESTORE_BLOCKED.
+- Shows = real shows only (`_real_show_sql`, no test / cancelled / archived).
+  A performance is never hidden: not by a dark flag, a blank time or a missing
+  performance date. Sign-in names go in the PDF only, never in the body / syslog / audit.
+  A sent rundown ISSUES a schedule version when it changed (like every
+  schedule e-mail); preview and test never do (drafts; test mails only the
+  asking admin).
+- `security_module.build_sheet()` is the one sign-in PDF builder (request-free).
 
 ## Maintenance notices & message audiences (3.2.0)
 - Settings → System → Messages. `maintenance_notices` (app schema) owns the
@@ -2686,7 +2720,7 @@ in full. Module key `projects`, default OFF.
 
 ## Show estimates (estimates_module.py, 3.92.0) — sandboxed, module `estimates`
 - ONE `estimates_module.register(app, **deps)`; never imports app.py. Owns
-  `estimate_labor_blocks` / `_rows` (templates; `estimate_packages` was
+  `estimate_labor_blocks` (external labor templates; `estimate_packages` was
   retired in 3.93.0 — rental templates are the External Rentals catalog,
   Settings → Estimate Templates) and
   `show_estimates` (one per show) / `show_estimate_lines`.
@@ -2698,13 +2732,17 @@ in full. Module key `projects`, default OFF.
   (route guard → 404) must stay EQUAL; a new estimate / budget surface uses
   one of them, never `module_enabled('estimates')` alone. Going live still
   locks / seeds the estimate whoever confirms (no estimate UI involved).
-- A line is a COPY: rate, hours, days, basis are stored on it; template /
-  position / asset ids are plain refs (no FK). Applying a template never
-  links back; editing a template never re-prices an estimate. `amount` is
-  computed ONLY by the server (`line_amount`: labor = qty × rate × (h × d +
-  0.5 × hours past `ot_threshold` per 7-day block) — a rough quote, NOT the
-  billing engines; gear card = app.py `_compute_locked_price` via the dep).
-  Never feed an estimate into invoices, reports or readiness.
+- **Labor on an estimate = EXTERNAL labor, a flat fee + a note (3.102.0, the
+  owner's call).** Vendor, one fee, "what it contains"; line amount = qty ×
+  fee. Never put job positions, position / pay-level rates or hours math back
+  into estimates or their templates. Lines made before 3.102.0 keep
+  `rate_basis = 'hour'` and their numbers (own table on the tab and PDF); no
+  route makes a new one, and requests shaped like the old page are a 409.
+- A line is a COPY: vendor, rate, days, basis, note are stored on it; template
+  / asset ids are plain refs (no FK). Applying a template never links back;
+  editing a template never changes an estimate. `amount` is computed ONLY by
+  the server (`line_amount`; gear card = app.py `_compute_locked_price` via
+  the dep). Never feed an estimate into invoices, reports or readiness.
 - Every write takes the estimate row FOR UPDATE and bumps rev; the tab
   sends `rev` with each write (409 + current state on drift). A locked estimate refuses line /
   header writes.

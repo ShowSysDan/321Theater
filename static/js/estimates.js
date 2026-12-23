@@ -31,7 +31,7 @@
   const BASE = `/shows/${SID}/estimate`;
   const BBASE = `/shows/${SID}/budget`;
   let S = null;            // last state from the server
-  let T = null;            // templates (blocks, external-rental catalog, positions)
+  let T = null;            // templates (external labor items, external-rental catalog)
   let CATALOG = null;      // asset types for the catalog picker
   let ADD_MODE = null;     // add-bar mode on this page (a click also saves it per browser)
   let loaded = false, pending = 0, seq = 0;
@@ -97,7 +97,10 @@
   function send(method, path, body, budget) {
     pending++; seq++;
     const run = queue.then(() => call(method, path, body || {}, budget)).then(d => {
-      if (d && d.state) { S = d.state; render(); }
+      if (d && d.state) {
+        if (body && body._custom) CUSTOM = null;   // added: the next form starts empty
+        S = d.state; render();
+      }
       return d;
     }).finally(() => { pending--; });
     queue = run.catch(() => null);
@@ -159,7 +162,7 @@
   async function loadTemplates() {
     if (T) return T;
     const r = await fetch('/api/estimate-templates', {headers: {'X-Requested-With': 'XMLHttpRequest'}});
-    T = r.ok ? await r.json() : {blocks: [], rentals: [], positions: [], bases: {}};
+    T = r.ok ? await r.json() : {blocks: [], rentals: [], bases: {}};
     return T;
   }
   async function loadCatalog() {
@@ -172,12 +175,16 @@
   }
 
   // ── render ─────────────────────────────────────────────────────────
+  // What is typed in the custom line form ({field: value}), kept across
+  // redraws until the line is added.
+  let CUSTOM = null;
   function render() {
     if (!S) return;
     // A write's redraw keeps the field someone moved on to: same key, and
     // anything typed there while the save was out.
     const a = document.activeElement;
     let keep = null;
+    if (CUSTOM) CUSTOM.focus = (a && root.contains(a) && a.dataset.ck) || '';
     if (a && root.contains(a) && a.dataset && a.dataset.fk) {
       keep = {fk: a.dataset.fk, value: a.value, orig: a.dataset.orig, dirty: a.value !== a.dataset.orig};
       try { keep.sel = [a.selectionStart, a.selectionEnd]; } catch (e) { /* number inputs */ }
@@ -530,7 +537,7 @@
     const est = S.estimate;
     const tabs = el('div', {class: 'est-add-tabs', role: 'tablist'});
     const body = el('div', {class: 'est-add-body'});
-    const modes = [['block', 'Labor block'], ['rental', 'External rental'], ['catalog', 'Catalog gear'], ['custom', 'Custom line']];
+    const modes = [['block', 'External labor'], ['rental', 'External rental'], ['catalog', 'Catalog gear'], ['custom', 'Custom line']];
     const valid = m => modes.some(x => x[0] === m);
     function show(m) {
       ADD_MODE = m;
@@ -565,29 +572,29 @@
   const field = (label, input) => el('label', {class: 'est-f'}, el('span', {class: 'est-f-l', text: label}), input);
   const numInput = (val, attrs) => el('input', Object.assign({type: 'number', class: 'field-input field-input-sm', value: val == null ? '' : String(val)}, attrs || {}));
 
+  // External labor (3.102.0): a flat fee + a note, never a job position or
+  // an hourly rate. The server copies name / vendor / note into the line.
   async function addBlock(est) {
     await loadTemplates();
-    if (!T.blocks.length) return noTemplates('labor blocks');
-    const sel = el('select', {class: 'field-input field-input-sm'});
+    if (!T.blocks.length) return noTemplates('external labor items');
+    const sel = el('select', {class: 'field-input field-input-sm', style: 'max-width:100%'});
     T.blocks.forEach(b => sel.appendChild(el('option', {value: String(b.id)},
-      `${b.name} — ${b.heads} ${b.heads === 1 ? 'person' : 'people'}, ${money(b.hourly)}/h`)));
-    const hours = numInput(T.blocks[0].default_hours, {min: '0.25', max: '24', step: '0.25', style: 'width:72px'});
-    const days = numInput(est.days || T.blocks[0].default_days, {min: '1', max: '366', step: '1', style: 'width:72px'});
-    const crews = numInput(1, {min: '1', max: '20', step: '1', style: 'width:60px', title: 'How many of this crew'});
-    sel.addEventListener('change', () => {
-      const b = T.blocks.find(x => String(x.id) === sel.value);
-      if (b) hours.value = b.default_hours;
-    });
-    const info = el('div', {class: 'est-add-info text-dim'});
+      `${b.name}${b.vendor ? ' (' + b.vendor + ')' : ''} — ${b.flat_fee == null ? 'no fee set' : money(b.flat_fee)}`)));
+    const qty = numInput(1, {min: '0', max: '999', step: '1', style: 'width:64px'});
+    const fee = numInput('', {min: '0', step: '0.01', style: 'width:110px', placeholder: 'Fee'});
+    const info = el('div', {class: 'est-add-info text-dim est-note-ro'});
     const paint = () => {
       const b = T.blocks.find(x => String(x.id) === sel.value);
-      info.textContent = b ? b.rows.map(r => `${r.quantity} × ${r.position || '(removed position)'}`).join(' · ') + (b.notes ? ' — ' + b.notes : '') : '';
+      fee.value = b && b.flat_fee != null ? String(b.flat_fee) : '';
+      info.textContent = b && b.notes ? b.notes : '';
     };
     sel.addEventListener('change', paint); paint();
     return el('div', {class: 'est-add-row'},
-      field('Block', sel), field('Hours / day', hours), field('Days', days), field('× crews', crews),
-      el('button', {class: 'btn btn-primary btn-sm', type: 'button', onclick: () =>
-        write('POST', '/lines', {block_id: +sel.value, hours: hours.value, days: days.value, multiplier: crews.value})}, 'Add'),
+      field('External labor', sel), field('Qty', qty), field('Flat fee', fee),
+      el('button', {class: 'btn btn-primary btn-sm', type: 'button', onclick: () => {
+        if (!fee.value.trim()) { alert('Enter the flat fee.'); return; }
+        write('POST', '/lines', {block_id: +sel.value, quantity: qty.value, rate: fee.value});
+      }}, 'Add'),
       info);
   }
 
@@ -653,44 +660,56 @@
   }
 
   async function addCustom(est) {
-    await loadTemplates();
     const kind = el('select', {class: 'field-input field-input-sm'});
     for (const [k, l] of Object.entries(S.kinds)) kind.appendChild(el('option', {value: k}, l));
     kind.value = 'rental';
     const label = el('input', {type: 'text', class: 'field-input field-input-sm', maxlength: '200', placeholder: 'Description', style: 'min-width:200px'});
-    const pos = el('select', {class: 'field-input field-input-sm'}, el('option', {value: ''}, '— position (optional) —'));
-    (T.positions || []).forEach(p => pos.appendChild(el('option', {value: String(p.id)}, `${p.name} — ${money(p.rate)}/h`)));
     const qty = numInput(1, {min: '0', max: '999', step: '1', style: 'width:64px'});
-    const hours = numInput(10, {min: '0.25', max: '24', step: '0.25', style: 'width:72px'});
     const days = numInput(est.days || 1, {min: '1', max: '366', step: '1', style: 'width:72px'});
-    const rate = numInput('', {min: '0', step: '0.01', style: 'width:100px', placeholder: 'Rate'});
+    const rate = numInput('', {min: '0', step: '0.01', style: 'width:100px', placeholder: '0.00'});
     const basis = el('select', {class: 'field-input field-input-sm'},
       el('option', {value: 'flat'}, 'flat'), el('option', {value: 'day'}, 'per day'), el('option', {value: 'week'}, 'per week'));
     const vendor = el('input', {type: 'text', class: 'field-input field-input-sm', maxlength: '200', placeholder: 'Vendor (optional)'});
-    const fPos = field('Position', pos), fHours = field('Hours / day', hours), fBasis = field('Basis', basis), fVendor = field('Vendor', vendor);
-    const sync = () => {
+    const note = el('textarea', {class: 'field-input field-input-sm est-line-note', rows: '2', maxlength: '2000', placeholder: 'What this contains (optional)'});
+    const fDays = field('Days', days), fBasis = field('Basis', basis), fRate = field('Rate', rate), fNote = field('Note', note);
+    fNote.classList.add('est-f-wide');
+    const sync = () => {      // external labor is always one flat fee
       const lab = kind.value === 'labor';
-      fPos.hidden = !lab; fHours.hidden = !lab; fBasis.hidden = lab; fVendor.hidden = lab;
-      rate.placeholder = lab ? 'Rate / h (blank = position rate)' : 'Rate';
+      fDays.hidden = lab; fBasis.hidden = lab;
+      fRate.querySelector('.est-f-l').textContent = lab ? 'Flat fee' : 'Rate';
     };
     kind.addEventListener('change', sync);
-    pos.addEventListener('change', () => { if (pos.value && !label.value.trim()) label.value = pos.selectedOptions[0].textContent.split(' — ')[0]; });
+    const all = {kind, label, vendor, qty, days, rate, basis, note};
+    for (const [k, n] of Object.entries(all)) {
+      n.dataset.ck = k;
+      if (CUSTOM && CUSTOM[k] != null) n.value = CUSTOM[k];
+      for (const ev of ['input', 'change']) n.addEventListener(ev, () => {
+        CUSTOM = CUSTOM || {};
+        for (const [q, m] of Object.entries(all)) CUSTOM[q] = m.value;
+      });
+    }
     sync();
+    if (CUSTOM && all[CUSTOM.focus]) {
+      const n = all[CUSTOM.focus];
+      CUSTOM.focus = '';
+      setTimeout(() => { if (n.isConnected && document.activeElement === document.body) n.focus(); }, 0);
+    }
     return el('div', {class: 'est-add-row'},
-      field('Kind', kind), field('Description', label), fPos, fVendor, field('Qty', qty), fHours, field('Days', days),
-      field('Rate', rate), fBasis,
+      field('Kind', kind), field('Description', label), field('Vendor', vendor), field('Qty', qty), fDays,
+      fRate, fBasis, fNote,
       el('button', {class: 'btn btn-primary btn-sm', type: 'button', onclick: () => {
-        const body = {kind: kind.value, label: label.value, quantity: qty.value, days: days.value, rate: rate.value};
-        if (kind.value === 'labor') { body.position_id = pos.value || null; body.hours = hours.value; }
-        else { body.rate_basis = basis.value; body.vendor = vendor.value; }
+        const body = {kind: kind.value, label: label.value, vendor: vendor.value, note: note.value,
+                      quantity: qty.value, rate: rate.value};
+        if (kind.value !== 'labor') { body.days = days.value; body.rate_basis = basis.value; }
+        Object.defineProperty(body, '_custom', {value: true});   // not sent
         write('POST', '/lines', body);
       }}, 'Add'));
   }
 
   function noTemplates(what) {
-    return el('div', {class: 'text-dim'}, `No ${what} yet. `,
-      el('a', {href: '/settings/estimate-templates'}, 'Set them up in Settings → Estimate Templates'),
-      ', or add a custom line.');
+    return el('div', {class: 'text-dim'}, `There are no ${what}. `,
+      el('a', {href: '/settings/estimate-templates'}, 'Add them in Settings → Estimate Templates'),
+      '. Or, add a custom line.');
   }
 
   // ── lines ──────────────────────────────────────────────────────────
@@ -698,62 +717,83 @@
     const wrap = el('div', {class: 'est-lines'});
     if (!S.lines.length) {
       wrap.appendChild(el('p', {class: 'text-dim est-none', text: edit
-        ? 'No lines at this time. Add a labor block, an external rental, catalog gear or a custom line above.'
+        ? 'No lines at this time. Add external labor, an external rental, catalog gear or a custom line above.'
         : 'This estimate has no lines.'}));
       return wrap;
     }
     for (const kind of ['labor', 'gear', 'rental', 'other']) {
       const lines = S.lines.filter(l => l.kind === kind);
       if (!lines.length) continue;
-      const tbl = el('table', {class: 'data-table est-table'});
-      const isLabor = kind === 'labor';
-      tbl.appendChild(el('thead', {}, el('tr', {},
-        el('th', {text: isLabor ? 'Position' : 'Item'}),
-        el('th', {class: 'num', text: 'Qty'}),
-        isLabor ? el('th', {class: 'num', text: 'Hrs/day'}) : el('th', {text: 'Basis'}),
-        el('th', {class: 'num', text: 'Days'}),
-        el('th', {class: 'num', text: isLabor ? 'Rate/h' : 'Rate'}),
-        el('th', {class: 'num', text: 'Amount'}),
-        edit ? el('th', {}) : null)));
-      const tb = el('tbody');
-      let lastSec = null;
-      for (const l of lines) {
-        if (isLabor && (l.section || '') !== lastSec) {
-          lastSec = l.section || '';
-          const secLines = lines.filter(x => (x.section || '') === lastSec);
-          const secTotal = secLines.reduce((a, x) => a + (x.amount || 0), 0);
-          const heads = secLines.reduce((a, x) => a + (x.quantity || 0), 0);
-          tb.appendChild(el('tr', {class: 'est-sec'},
-            el('td', {colspan: '5'}, lastSec || 'Labor', el('span', {class: 'text-dim', text: `  · ${heads} ${heads === 1 ? 'person' : 'people'}`})),
-            el('td', {class: 'num', text: money(secTotal)}),
-            edit ? el('td', {}, lastSec ? el('button', {type: 'button', class: 'btn btn-xs btn-ghost', title: 'Remove all lines of this block',
-              onclick: () => { if (confirm(`Remove all lines of "${lastSec}"?`)) write('DELETE', '/lines/0', {section: lastSec}); }}, '✕ block') : null) : null));
-        }
-        tb.appendChild(renderLine(l, edit, isLabor));
+      // Labor lines made before 3.102.0 are priced by the hour: they keep
+      // their own table (and numbers); new ones are flat fees.
+      const hourly = lines.filter(l => l.rate_basis === 'hour');
+      const rest = lines.filter(l => l.rate_basis !== 'hour');
+      const box = el('div', {class: 'est-group'},
+        el('div', {class: 'est-group-h'}, el('span', {text: S.kinds[kind] || kind}), el('span', {class: 'num', text: money(S.totals[kind])})));
+      if (rest.length) box.appendChild(el('div', {class: 'est-scroll'}, lineTable(rest, edit, kind === 'labor' ? 'fee' : 'item')));
+      if (hourly.length) {
+        box.appendChild(el('div', {class: 'est-sub text-dim est-old-labor', text:
+          'Lines by the hour, from an earlier version. Their amounts did not change.' +
+          (edit ? ' To replace them, add external labor with a flat fee. Then remove these lines.' : '')}));
+        box.appendChild(el('div', {class: 'est-scroll'}, lineTable(hourly, edit, 'hour')));
       }
-      tbl.appendChild(tb);
-      wrap.appendChild(el('div', {class: 'est-group'},
-        el('div', {class: 'est-group-h'}, el('span', {text: S.kinds[kind] || kind}), el('span', {class: 'num', text: money(S.totals[kind])})),
-        el('div', {class: 'est-scroll'}, tbl)));
+      wrap.appendChild(box);
     }
     return wrap;
   }
 
-  function cellInput(l, key, val, attrs) {
+  // mode: 'fee' (external labor: qty × flat fee) | 'item' | 'hour' (old labor)
+  function lineTable(lines, edit, mode) {
+    const isHour = mode === 'hour', isFee = mode === 'fee';
+    const tbl = el('table', {class: 'data-table est-table'});
+    tbl.appendChild(el('thead', {}, el('tr', {},
+      el('th', {text: isFee ? 'External labor' : isHour ? 'Description' : 'Item'}),
+      el('th', {class: 'num', text: 'Qty'}),
+      isFee ? null : isHour ? el('th', {class: 'num', text: 'Hrs/day'}) : el('th', {text: 'Basis'}),
+      isFee ? null : el('th', {class: 'num', text: 'Days'}),
+      el('th', {class: 'num', text: isFee ? 'Flat fee' : isHour ? 'Rate/h' : 'Rate'}),
+      el('th', {class: 'num', text: 'Amount'}),
+      edit ? el('th', {}) : null)));
+    const tb = el('tbody');
+    let lastSec = null;
+    for (const l of lines) {
+      if (isHour && (l.section || '') !== lastSec) {
+        const sec = lastSec = l.section || '';
+        const secLines = lines.filter(x => (x.section || '') === sec);
+        const secTotal = secLines.reduce((a, x) => a + (x.amount || 0), 0);
+        const heads = secLines.reduce((a, x) => a + (x.quantity || 0), 0);
+        tb.appendChild(el('tr', {class: 'est-sec'},
+          el('td', {colspan: '5'}, sec || 'Labor', el('span', {class: 'text-dim', text: `  · ${heads} ${heads === 1 ? 'person' : 'people'}`})),
+          el('td', {class: 'num', text: money(secTotal)}),
+          edit ? el('td', {}, sec ? el('button', {type: 'button', class: 'btn btn-xs btn-ghost', title: 'Remove all lines of this block',
+            onclick: () => { if (confirm(`Remove all lines of "${sec}"?`)) write('DELETE', '/lines/0', {section: sec}); }}, '✕ block') : null) : null));
+      }
+      tb.appendChild(renderLine(l, edit, mode));
+    }
+    tbl.appendChild(tb);
+    return tbl;
+  }
+
+  function cellInput(l, key, val, attrs, tag) {
     const v = val == null ? '' : String(val);
-    const inp = el('input', Object.assign({class: 'field-input field-input-sm est-in', value: v,
+    const inp = el(tag || 'input', Object.assign({class: 'field-input field-input-sm est-in', value: v,
       'data-fk': `l:${l.id}:${key}`, 'data-orig': v}, attrs));
     inp.addEventListener('change', () => write('PUT', `/lines/${l.id}`, fieldBody(key, inp)));
     return inp;
   }
 
-  function renderLine(l, edit, isLabor) {
+  function renderLine(l, edit, mode) {
+    const isLabor = mode === 'hour', isFee = mode === 'fee';
     const basisLabel = (S.bases || {})[l.rate_basis] || l.rate_basis;
     const desc = el('div', {class: 'est-desc'});
     if (edit) desc.appendChild(cellInput(l, 'label', l.label, {type: 'text', maxlength: '200'}));
     else desc.appendChild(el('span', {text: l.label}));
-    const sub = [l.vendor, l.note].filter(Boolean).join(' — ');
-    if (sub) desc.appendChild(el('div', {class: 'text-dim est-sub', text: sub}));
+    if (edit && isFee) desc.appendChild(cellInput(l, 'vendor', l.vendor, {type: 'text', maxlength: '200', placeholder: 'Vendor', 'aria-label': 'Vendor'}));
+    else if (l.vendor) desc.appendChild(el('div', {class: 'text-dim est-sub', text: l.vendor}));
+    // What the line contains: free text, on every kind of line.
+    if (edit) desc.appendChild(cellInput(l, 'note', l.note, {rows: isFee ? '2' : '1', maxlength: '2000',
+      class: 'field-input field-input-sm est-in est-line-note', placeholder: 'What this contains', 'aria-label': 'Note'}, 'textarea'));
+    else if (l.note) desc.appendChild(el('div', {class: 'text-dim est-sub est-note-ro', text: l.note}));
     if (isLabor && l.ot_hours > 0) {
       desc.appendChild(el('div', {class: 'est-ot', text:
         `Includes ${num(l.ot_hours)} h OT for each person at ${S.ot.multiplier}× (more than ${S.ot.threshold} h in a week)`}));
@@ -778,8 +818,8 @@
     return el('tr', {},
       el('td', {}, desc),
       el('td', {class: 'num'}, n('quantity', l.quantity, {min: '0', max: '999', step: '1'})),
-      basisCell,
-      el('td', {class: 'num'}, n('days', l.days, {min: '1', max: '366', step: '1'})),
+      isFee ? null : basisCell,
+      isFee ? null : el('td', {class: 'num'}, n('days', l.days, {min: '1', max: '366', step: '1'})),
       rateCell,
       el('td', {class: 'num est-amt', text: money(l.amount)}),
       edit ? el('td', {}, el('button', {type: 'button', class: 'btn btn-xs btn-ghost', title: 'Remove line',
@@ -837,7 +877,7 @@
       el('div', {class: 'est-card-h', text: est.status === 'locked' ? 'Estimate vs the show now' : 'The show so far'}),
       el('p', {class: 'text-dim est-sub', text:
         (c.labor_basis === 'settled' ? 'Now = the settled labor costs' : 'Now = the Labor tab estimate (the settled costs after settlement)') +
-        ' + billed gear + rentals.' + (c.internal ? ' This show is internal: our gear has no charge, so it counts as $0.' : ''), title:
+        ' + billed gear + rentals. The labor includes the house crew and external labor.' + (c.internal ? ' This show is internal: our gear has no charge, so it counts as $0.' : ''), title:
         (c.labor_basis === 'settled' ? 'Now = the settled labor costs' : 'Now = the labor estimate on the Labor tab') +
         ', billed in-house gear and external rentals (this includes piano tunings billed on the invoice). The values change as the PM advances the show.'}));
     const tbl = el('table', {class: 'est-totals'},

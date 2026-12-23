@@ -34,7 +34,7 @@
     ('fields', 'Form Fields', S ~ '#fields', true, ca, 'Advance and schedule fields, day templates, PDF form templates.', 'advance schedule template pdf form'),
     ('arts-groups', 'Arts Groups', S ~ '#arts-groups', true, ca, 'The arts group / company list.', 'company companies'),
     ('positions', 'Job Positions', S ~ '#positions', true, crew, 'Labor positions, rates and labor day presets.', 'labor rates presets pay'),
-    ('estimate-templates', 'Estimate Templates', url_for('estimate_templates_page') if module_enabled('estimates') else '#', false, admin and not session.get('is_document_viewer') and module_enabled('estimates'), 'Labor blocks for show estimates (admins only).', 'estimate quote iatse crew package rental video wall projector'),
+    ('estimate-templates', 'Estimate Templates', url_for('estimate_templates_page') if module_enabled('estimates') else '#', false, admin and not session.get('is_document_viewer') and module_enabled('estimates'), 'External labor items for show estimates (admins only).', 'estimate quote iatse external labor flat fee crew package rental video wall projector'),
     ('pdf', 'PDF Designer', url_for('pdf_designer_page'), false, ca, 'Layout of the advance, schedule and post-show PDFs.', 'paperwork layout sections'),
     ('branding', 'Branding & Paperwork', S ~ '#branding', true, admin, 'Logos, venue colors, WiFi defaults, PDF time format.', 'logo venue colors wifi time format'),
   ]),
@@ -45,6 +45,7 @@
   ('Features', [
     ('modules', 'Modules', S ~ '#modules', true, admin, 'Enable or disable optional functions.', 'piano spot sound prism sign-in security inbox guest survey'),
     ('projects-access', 'Projects Access', '/settings/projects', false, admin, 'The users who can use Projects. All projects, for support.', 'projects access owner support'),
+    ('security', 'Security', url_for('security_settings_page'), false, admin, 'The daily email with the schedules and the sign-in sheets of the day.', 'security rundown daily email sign-in sheet production schedule'),
     ('spot', 'Spot Sound Levels', url_for('spot_settings_page'), false, admin, 'Spot connection and venue sensors.', 'sound db decibel sensor spot'),
     ('prism', 'Prism Sync', url_for('prism_page'), false, admin, 'Prism FM schedule sync and import.', 'prism import sync building schedule'),
     ('ai', 'AI', S ~ '#ai', true, admin, 'Local AI for AI Extract and the weekly summary.', 'ollama weekly summary extract model'),

@@ -1182,6 +1182,36 @@ html[data-theme="light"] select.field-input {
 .row-del-btn { background: none; border: none; color: var(--text-muted); cursor: pointer; font-size: 16px; padding: 2px 6px; border-radius: 3px; }
 .row-del-btn:hover { color: var(--red); background: rgba(239,68,68,.1); }
 
+/* ── Schedule row highlight (3.104.0) ──
+   Four slots. show.html sets --shl-N-* on :root from the venue's
+   paperwork colors (app.py _schedule_highlights); these are the app's own. */
+:root {
+  --shl-1-bg: #f8dbc4; --shl-1-edge: #b66420; --shl-1-vivid: #e48c44;
+  --shl-2-bg: #c4f8f2; --shl-2-edge: #1da494; --shl-2-vivid: #44e4d1;
+  --shl-3-bg: #c4dcf8; --shl-3-edge: #2066b6; --shl-3-vivid: #448fe4;
+  --shl-4-bg: #e0d1fa; --shl-4-edge: #5720b6; --shl-4-vivid: #7e44e4;
+}
+[data-hl="1"] { --shl-bg: var(--shl-1-bg); --shl-edge: var(--shl-1-edge); --shl-vivid: var(--shl-1-vivid); }
+[data-hl="2"] { --shl-bg: var(--shl-2-bg); --shl-edge: var(--shl-2-edge); --shl-vivid: var(--shl-2-vivid); }
+[data-hl="3"] { --shl-bg: var(--shl-3-bg); --shl-edge: var(--shl-3-edge); --shl-vivid: var(--shl-3-vivid); }
+[data-hl="4"] { --shl-bg: var(--shl-4-bg); --shl-edge: var(--shl-4-edge); --shl-vivid: var(--shl-4-vivid); }
+.schedule-table tr.schedule-row[data-hl] td { background: color-mix(in srgb, var(--shl-vivid) 24%, transparent); }
+.schedule-table tr.schedule-row[data-hl]:hover td { background: color-mix(in srgb, var(--shl-vivid) 32%, transparent); }
+.schedule-table tr.schedule-row[data-hl] td:first-child { box-shadow: inset 3px 0 0 var(--shl-vivid); }
+html[data-theme="light"] .schedule-table tr.schedule-row[data-hl] td { background: var(--shl-bg); }
+html[data-theme="light"] .schedule-table tr.schedule-row[data-hl]:hover td { background: color-mix(in srgb, var(--shl-bg) 90%, var(--shl-edge)); }
+html[data-theme="light"] .schedule-table tr.schedule-row[data-hl] td:first-child { box-shadow: inset 3px 0 0 var(--shl-edge); }
+.row-act-col { white-space: nowrap; text-align: right; }
+.row-hl-btn { width: 24px; height: 24px; padding: 0; background: none; border: none; border-radius: 3px; cursor: pointer; vertical-align: middle; }
+.row-hl-btn::before { content: ''; display: block; width: 12px; height: 12px; margin: auto; border-radius: 50%; border: 1.5px solid var(--text-muted); }
+.row-hl-btn:hover, .row-hl-btn[aria-expanded="true"] { background: var(--bg-hover); }
+tr[data-hl] .row-hl-btn::before { background: var(--shl-vivid); border-color: var(--shl-vivid); }
+.sched-hl-menu { position: fixed; z-index: 1350; display: flex; gap: 4px; padding: 6px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+.sched-hl-opt { width: 28px; height: 28px; padding: 0; border: 2px solid transparent; border-radius: 50%; background: var(--shl-vivid) content-box; cursor: pointer; padding: 2px; }
+.sched-hl-opt[data-v=""] { background: linear-gradient(to top right, transparent 46%, var(--red) 46%, var(--red) 54%, transparent 54%) content-box; box-shadow: inset 0 0 0 3px var(--bg-card), inset 0 0 0 4px var(--text-muted); }
+.sched-hl-opt[aria-checked="true"], .sched-hl-opt:focus-visible { border-color: var(--text); outline: none; }
+.sched-hl-dot { display: inline-block; width: 8px; height: 8px; margin-right: 5px; border-radius: 50%; background: var(--shl-vivid); }
+
 /* ── Schedule day tabs ─────────────────────────────────────────── */
 .sched-day-tabs { display: flex; gap: 6px; margin-bottom: 0; padding: 12px 16px 0; background: var(--bg-surface); border: 1px solid var(--border); border-bottom: none; border-radius: 6px 6px 0 0; flex-wrap: wrap; }
 .sched-day-pane .form-section { border-top: none; border-radius: 0 0 6px 6px; }
@@ -3788,6 +3818,11 @@ html.embed-view body { padding: 0 !important; }
 .est-table input[type=text].est-in { min-width: 180px; width: 100%; }
 .est-table tr.est-sec td { background: var(--bg-surface); font-weight: 600; font-size: 12px; }
 .est-sub { font-size: 11px; }
+.est-desc { display: flex; flex-direction: column; gap: 4px; }
+.est-line-note { width: 100%; min-width: 180px; resize: vertical; font-size: 12px; line-height: 1.4; }
+.est-note-ro { white-space: pre-wrap; overflow-wrap: anywhere; }
+.est-f-wide { flex: 1 1 260px; }
+.est-old-labor { padding: 10px 14px 6px; }
 .est-ot { font-size: 11px; color: var(--orange-text, var(--accent)); margin-top: 2px; }
 .est-amt { font-weight: 600; white-space: nowrap; }
 .est-none { padding: 10px 4px; }

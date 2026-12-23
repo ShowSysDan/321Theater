@@ -325,6 +325,10 @@ html.mobile-view .oh-summary-table th, html.mobile-view .oh-summary-table td { w
 html.mobile-view #schedule-form .schedule-table input.sched-cell[maxlength="40"] { min-width: 5.2em; }
 html.mobile-view #schedule-form .schedule-table input.sched-cell[placeholder="Description"] { min-width: 12em; }
 html.mobile-view #schedule-form .schedule-table input.sched-cell[placeholder="Notes"] { min-width: 9em; }
+html.mobile-view .row-hl-btn { width: 36px; height: 36px; }
+html.mobile-view .row-hl-btn::before { width: 16px; height: 16px; }
+html.mobile-view .sched-hl-menu { z-index: 1450; }   /* over a phone dialog (1400) */
+html.mobile-view .sched-hl-opt { width: 38px; height: 38px; }
 /* Labor Scheduler day header: date, PM, notes and Add Line wrap onto rows
    instead of running past the card's clipped edge. */
 html.mobile-view .sched-day-header { flex-wrap: wrap; row-gap: 8px; }
@@ -633,6 +637,8 @@ html.mobile-view #etb-rows select { min-width: 9rem; }
 html.mobile-view .est-table input.est-num { min-width: 64px; }
 html.mobile-view .est-table select { min-width: 110px; }
 html.mobile-view .est-add-row .est-f { flex: 1 1 40%; }
+html.mobile-view .est-add-row .est-f-wide { flex-basis: 100%; }
+html.mobile-view .est-table .est-note-ro { white-space: pre-wrap; min-width: 180px; }
 
 /* External / IATSE labor table on the Labor Requests tab (3.92.0): keep the
    date and cost on one line; the table scrolls sideways in its box. */

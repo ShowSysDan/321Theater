@@ -18,9 +18,13 @@ The model
   `_estimates_access()` (tab, nav item, new-show option). Going live still
   locks / seeds an estimate whoever confirms the show.
 * Templates (Settings → Estimate Templates; admins only):
-    - LABOR BLOCKS  `estimate_labor_blocks` + `estimate_labor_block_rows` —
-      a named crew (e.g. "IATSE 7 LX / Carp / 2 Fly": job position ×
-      quantity rows) with default hours per day and days.
+    - EXTERNAL LABOR  `estimate_labor_blocks` (3.102.0, the owner's call) —
+      a named bucket (e.g. "IATSE load-in"): vendor, ONE flat fee and a note
+      that says what it contains. It has NO link to the internal labor
+      system: no job positions, no pay-level / position rates, no hours math.
+      `flat_fee` NULL = not set, typed when the item is added. (Before
+      3.102.0 a block was job position x quantity rows priced by the hour;
+      init_db wrote those rows into the note once.)
     - EXTERNAL RENTALS are not a template here (3.93.0): they are the
       Asset Manager's external-rental catalog — asset types in a category
       flagged `asset_categories.is_external_rental` (vendor = supplier_name,
@@ -30,16 +34,14 @@ The model
       asset authority). The 3.92.0 `estimate_packages` table is gone; its
       rental rows were copied into that catalog once by init_db.
 * An estimate = ONE `show_estimates` row per show (draft | locked) and its
-  `show_estimate_lines`. Applying a template COPIES it into lines (position
-  name, its rate, the catalog item's vendor / rate / description…): editing or deleting a template never
+  `show_estimate_lines`. Applying a template COPIES it into lines (name,
+  vendor, fee, note; the catalog item's vendor / rate / description…): editing or deleting a template never
   changes an estimate. Every line keeps its own numbers and its amount is
   recomputed on the server only (`line_amount`).
-    - labor  qty × rate × (hours/day × days + OT premium): hours beyond
-      OT_HOURS_THRESHOLD per person per 7-day block bill at the app's OT
-      multiplier (the same 40 h / 1.5× rule as the billing engines; a rough
-      estimate assumes consecutive days). Rate = the position's special
-      rate, else the highest included tech rate (app.py's
-      `_pm_position_rates`, the rate an unscheduled labor line bills at).
+    - labor  qty × flat fee. Labor lines made before 3.102.0 keep basis
+      'hour' (qty × rate × hours/day × days, with OT past
+      OT_HOURS_THRESHOLD per person per 7-day block): their numbers never
+      change by themselves, but no new line can be made that way.
     - gear from the catalog (basis 'card'): the asset rate card's own
       day / week smart-cap (app.py `_compute_locked_price`, injected — never
       forked), over `days`; consumables flat per item.
@@ -143,7 +145,7 @@ from werkzeug.utils import secure_filename
 _d = {}
 
 KINDS = ('labor', 'gear', 'rental', 'other')
-KIND_LABELS = {'labor': 'Labor', 'gear': 'In-house gear', 'rental': 'External rentals',
+KIND_LABELS = {'labor': 'External labor', 'gear': 'In-house gear', 'rental': 'External rentals',
                'other': 'Other'}
 BASES = ('flat', 'day', 'week')
 BASIS_LABELS = {'flat': 'flat', 'day': 'per day', 'week': 'per week', 'hour': 'per hour',
@@ -151,8 +153,8 @@ BASIS_LABELS = {'flat': 'flat', 'day': 'per day', 'week': 'per week', 'hour': 'p
 STATUSES = ('draft', 'locked')
 
 LIMITS = {
-    'name': 200, 'label': 200, 'vendor': 200, 'note': 1000, 'notes': 5000,
-    'lines': 300, 'block_rows': 40, 'templates': 500,
+    'name': 200, 'label': 200, 'vendor': 200, 'note': 2000, 'notes': 5000,
+    'lines': 300, 'templates': 500,
 }
 QTY_MAX = 999
 HOURS_MAX = 24
@@ -262,7 +264,7 @@ def line_amount(line, price_card=None, ot_threshold=40.0, ot_multiplier=1.5):
     days = int(line.get('days') or 1)
     rate = float(line.get('rate') or 0)
     basis = line.get('rate_basis') or 'flat'
-    if kind == 'labor':
+    if kind == 'labor' and basis == 'hour':     # made before 3.102.0
         hours = float(line.get('hours') or 0)
         ot = ot_hours(hours, days, ot_threshold)
         amt = qty * rate * (hours * days + (ot_multiplier - 1.0) * ot)
@@ -405,8 +407,12 @@ def _selftest():
     assert ot_hours(10, 4, 40) == 0
     assert ot_hours(10, 5, 40) == 10
     assert ot_hours(12, 8, 40) == 7 * 12 - 40 + 0      # 1 extra day: 12 h, no OT
-    a, ot = line_amount({'kind': 'labor', 'quantity': 7, 'hours': 10, 'days': 5, 'rate': 50})
+    a, ot = line_amount({'kind': 'labor', 'quantity': 7, 'hours': 10, 'days': 5, 'rate': 50,
+                         'rate_basis': 'hour'})
     assert ot == 10 and a == 7 * 50 * (50 + 5), a
+    # External labor is a flat fee: days (and any hours) never multiply it.
+    assert line_amount({'kind': 'labor', 'quantity': 2, 'hours': None, 'days': 5, 'rate': 8500,
+                        'rate_basis': 'flat'}) == (17000, 0.0)
     assert line_amount({'kind': 'rental', 'quantity': 2, 'days': 3, 'rate': 100,
                         'rate_basis': 'day'})[0] == 600
     assert line_amount({'kind': 'rental', 'quantity': 1, 'days': 8, 'rate': 1000,
@@ -528,14 +534,14 @@ def _lines(db, show_id):
         "sort_order, id", (show_id,)).fetchall()
     out = []
     for r in rows:
-        l = {k: r[k] for k in ('id', 'kind', 'section', 'label', 'position_id', 'asset_type_id',
+        l = {k: r[k] for k in ('id', 'kind', 'section', 'label', 'asset_type_id',
                                'source_id', 'vendor', 'quantity', 'hours', 'days', 'rate',
                                'weekly_rate', 'rate_basis', 'amount', 'note', 'sort_order')}
         for k in ('quantity', 'hours', 'rate', 'weekly_rate', 'amount'):
             if l[k] is not None:
                 l[k] = float(l[k])
         l['ot_hours'] = (ot_hours(float(l['hours'] or 0), int(l['days'] or 1), _d['ot_threshold'])
-                         if l['kind'] == 'labor' else 0.0)
+                         if l['rate_basis'] == 'hour' else 0.0)
         out.append(l)
     return out
 
@@ -1011,64 +1017,46 @@ def _estimate_delete(show_id):
         db.close()
 
 
-def _position_map(db):
-    rates = _d['position_rates'](db)
-    return {r['id']: {'name': r['name'], 'rate': float(rates.get(r['id']) or 0)}
-            for r in db.execute('SELECT id, name FROM job_positions').fetchall()}
-
-
 def _insert_line(db, show_id, est_id, l):
     """INSERT one line; returns its id."""
     amt, _ot = _amount(l)
     pos = db.execute('SELECT COALESCE(MAX(sort_order), 0) + 1 AS n FROM show_estimate_lines '
                      'WHERE show_id = %s', (show_id,)).fetchone()['n']
     return db.execute(
-        'INSERT INTO show_estimate_lines (show_id, estimate_id, kind, section, label, position_id, '
+        'INSERT INTO show_estimate_lines (show_id, estimate_id, kind, section, label, '
         'asset_type_id, source_id, vendor, quantity, hours, days, rate, weekly_rate, rate_basis, '
-        'amount, note, sort_order) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '
+        'amount, note, sort_order) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '
         '%s, %s, %s, %s, %s) RETURNING id',
-        (show_id, est_id, l['kind'], l.get('section') or '', l['label'], l.get('position_id'),
+        (show_id, est_id, l['kind'], l.get('section') or '', l['label'],
          l.get('asset_type_id'), l.get('source_id'), l.get('vendor') or '', l['quantity'],
          l.get('hours'), l['days'], l['rate'], l.get('weekly_rate'), l['rate_basis'], amt,
          l.get('note') or '', pos)).fetchone()['id']
 
 
+# A page loaded before 3.102.0 sends an hourly rate; read as a flat fee it
+# would be a wrong price, so it is refused.
+_OLD_LABOR_PAGE = ('Labor on an estimate is a flat fee now. Load this page again. Then add the '
+                   'external labor.')
+
+
 def _new_lines(db, data, est):
-    """The lines one add request makes: a labor block, an external rental
+    """The lines one add request makes: an external labor item, an external rental
     from the catalog, an in-house catalog item or one custom line."""
     days = num(data.get('days'), 1, DAYS_MAX, 'Days', integer=True, blank=est['days'] or 1)
     if data.get('block_id') is not None:
-        bid = num(data['block_id'], 1, 2**31 - 1, 'Labor block', integer=True)
+        if 'hours' in data or 'multiplier' in data:
+            raise Refuse(_OLD_LABOR_PAGE, 409)
+        bid = num(data['block_id'], 1, 2**31 - 1, 'External labor', integer=True)
         blk = db.execute('SELECT * FROM estimate_labor_blocks WHERE id = %s', (bid,)).fetchone()
         if not blk:
-            raise Refuse('That labor block was deleted.', 404)
-        hours = num(data.get('hours'), 0.25, HOURS_MAX, 'Hours per day',
-                    blank=float(blk['default_hours'] or 10))
-        mult = num(data.get('multiplier'), 1, 20, 'Crews', integer=True, blank=1)
-        rows = db.execute('SELECT position_id, quantity FROM estimate_labor_block_rows '
-                          'WHERE block_id = %s ORDER BY sort_order, id', (bid,)).fetchall()
-        if not rows:
-            raise Refuse('That labor block has no positions at this time.')
-        pmap = _position_map(db)
-        # Each application is its own group: a block applied twice (load-in,
-        # load-out) gets "Name #2", so "✕ block" and its total cover one crew.
-        taken = {r['section'] for r in db.execute(
-            "SELECT DISTINCT section FROM show_estimate_lines WHERE show_id = %s "
-            "AND kind = 'labor'", (est['show_id'],)).fetchall()}
-        section, n = blk['name'], 1
-        while section in taken:
-            n += 1
-            suffix = f' #{n}'
-            section = blk['name'][:LIMITS['label'] - len(suffix)] + suffix
-        out = []
-        for r in rows:
-            p = pmap.get(r['position_id'])
-            out.append({'kind': 'labor', 'section': section, 'source_id': bid,
-                        'label': p['name'] if p else 'Position (removed)',
-                        'position_id': r['position_id'] if p else None,
-                        'quantity': int(r['quantity'] or 1) * mult, 'hours': hours, 'days': days,
-                        'rate': p['rate'] if p else 0.0, 'rate_basis': 'hour'})
-        return out
+            raise Refuse('A user deleted that external labor item.', 404)
+        # A COPY: a later edit of the item never changes the estimate.
+        return [{'kind': 'labor', 'source_id': bid, 'label': blk['name'],
+                 'vendor': blk['vendor'] or '', 'note': blk['notes'] or '',
+                 'quantity': num(data.get('quantity'), 0, QTY_MAX, 'Quantity', integer=True, blank=1),
+                 'days': days, 'rate': num(data.get('rate'), 0, RATE_MAX, 'Flat fee',
+                                           blank=blk['flat_fee']),
+                 'rate_basis': 'flat'}]
     if data.get('rental_type_id') is not None:
         # An external rental from the Asset Manager's catalog: a COPY (name,
         # vendor, rate, basis, description) — no FK, a later catalog edit
@@ -1110,17 +1098,10 @@ def _new_lines(db, data, est):
          'quantity': num(data.get('quantity'), 0, QTY_MAX, 'Quantity', integer=True, blank=1),
          'days': days, 'note': text(data.get('note'), LIMITS['note'], 'Note')}
     if kind == 'labor':
-        pmap = _position_map(db)
-        pid = data.get('position_id')
-        p = None
-        if pid not in (None, ''):
-            p = pmap.get(num(pid, 1, 2**31 - 1, 'Position', integer=True))
-            if not p:
-                raise Refuse('Select the position from the list.')
-            l['position_id'] = int(pid)
-        l['hours'] = num(data.get('hours'), 0.25, HOURS_MAX, 'Hours per day', blank=10)
-        l['rate'] = num(data.get('rate'), 0, RATE_MAX, 'Rate', blank=(p['rate'] if p else None))
-        l['rate_basis'] = 'hour'
+        if 'hours' in data or 'position_id' in data:
+            raise Refuse(_OLD_LABOR_PAGE, 409)
+        l['rate'] = num(data.get('rate'), 0, RATE_MAX, 'Flat fee')
+        l['rate_basis'] = 'flat'
     else:
         l['rate'] = num(data.get('rate'), 0, RATE_MAX, 'Rate')
         basis = data.get('rate_basis') or 'flat'
@@ -1187,7 +1168,7 @@ def _line_update(show_id, lid):
                 l['quantity'] = num(data['quantity'], 0, QTY_MAX, 'Quantity', integer=True)
             if 'days' in data:
                 l['days'] = num(data['days'], 1, DAYS_MAX, 'Days', integer=True)
-            if 'hours' in data and l['kind'] == 'labor':
+            if 'hours' in data and l['rate_basis'] == 'hour':
                 l['hours'] = num(data['hours'], 0.25, HOURS_MAX, 'Hours per day')
             if 'rate' in data:
                 l['rate'] = num(data['rate'], 0, RATE_MAX, 'Rate')
@@ -1903,35 +1884,21 @@ def _list_api():
 # ── Templates (Settings → Estimate Templates) ────────────────────────────────
 
 def _templates_payload(db):
-    pmap = _position_map(db)
-    blocks = []
-    rows = {}
-    for r in db.execute('SELECT * FROM estimate_labor_block_rows ORDER BY block_id, sort_order, id'
-                        ).fetchall():
-        p = pmap.get(r['position_id'])
-        rows.setdefault(r['block_id'], []).append({
-            'position_id': r['position_id'], 'quantity': int(r['quantity'] or 1),
-            'position': p['name'] if p else None, 'rate': p['rate'] if p else 0.0})
-    for b in db.execute('SELECT * FROM estimate_labor_blocks ORDER BY sort_order, LOWER(name), id'
-                        ).fetchall():
-        rs = rows.get(b['id'], [])
-        blocks.append({'id': b['id'], 'name': b['name'], 'notes': b['notes'] or '',
-                       'default_hours': float(b['default_hours'] or 10),
-                       'default_days': int(b['default_days'] or 1), 'rows': rs,
-                       'heads': sum(r['quantity'] for r in rs),
-                       'hourly': round(sum(r['quantity'] * r['rate'] for r in rs), 2)})
+    blocks = [{'id': b['id'], 'name': b['name'], 'vendor': b['vendor'] or '',
+               'notes': b['notes'] or '',
+               'flat_fee': float(b['flat_fee']) if b['flat_fee'] is not None else None}
+              for b in db.execute('SELECT * FROM estimate_labor_blocks '
+                                  'ORDER BY sort_order, LOWER(name), id').fetchall()]
     rentals = [{k: r[k] for k in ('id', 'name', 'category', 'group', 'vendor', 'description',
                                   'rate', 'rate_basis')}
                for r in _d['external_catalog'](db)]
-    positions = [{'id': pid, 'name': p['name'], 'rate': p['rate']}
-                 for pid, p in sorted(pmap.items(), key=lambda kv: kv[1]['name'].lower())]
-    return {'blocks': blocks, 'rentals': rentals, 'positions': positions,
+    return {'blocks': blocks, 'rentals': rentals,
             'bases': {k: BASIS_LABELS[k] for k in BASES}}
 
 
 def _templates_api():
-    """The templates for the Estimate tab's pickers (any signed-in
-    non-viewer: the same rates the show page's labor estimate shows)."""
+    """The templates for the Estimate tab's pickers (admins, like every
+    route here)."""
     if session.get('is_document_viewer'):
         abort(403)
     db = _db()
@@ -1956,39 +1923,15 @@ def _tpl_write_guard():
     return None
 
 
-def _block_clean(db, data):
-    name = text(data.get('name'), LIMITS['name'], 'Name', required=True)
-    rows_in = data.get('rows')
-    if not isinstance(rows_in, list) or not rows_in:
-        raise Refuse('Add a minimum of one position.')
-    if len(rows_in) > LIMITS['block_rows']:
-        raise Refuse(f'A block can have a maximum of {LIMITS["block_rows"]} positions.')
-    valid = {r['id'] for r in db.execute('SELECT id FROM job_positions').fetchall()}
-    rows = []
-    for r in rows_in:
-        if not isinstance(r, dict):
-            raise Refuse('A position row is not correct.')
-        pid = num(r.get('position_id'), 1, 2**31 - 1, 'Position', integer=True)
-        if pid not in valid:
-            raise Refuse('Select each position from the list.')
-        rows.append((pid, num(r.get('quantity'), 1, QTY_MAX, 'Quantity', integer=True)))
-    return {'name': name, 'notes': text(data.get('notes'), LIMITS['note'], 'Notes'),
-            'default_hours': num(data.get('default_hours'), 0.25, HOURS_MAX, 'Hours per day',
-                                 blank=10),
-            'default_days': num(data.get('default_days'), 1, DAYS_MAX, 'Days', integer=True,
-                                blank=1),
-            'rows': rows}
-
-
-def _block_audit(db, bid):
-    """A labor block + its position rows, for the audit log."""
-    snap = _snap(db, 'estimate_labor_blocks', bid)
-    if snap is not None:
-        snap['rows'] = [{'position_id': r['position_id'], 'quantity': r['quantity']}
-                        for r in db.execute(
-                            'SELECT position_id, quantity FROM estimate_labor_block_rows '
-                            'WHERE block_id = %s ORDER BY sort_order, id', (bid,)).fetchall()]
-    return snap
+def _block_clean(data):
+    if 'rows' in data:          # a page loaded before 3.102.0
+        raise Refuse(_OLD_LABOR_PAGE, 409)
+    fee = data.get('flat_fee')
+    blank = fee is None or (isinstance(fee, str) and not fee.strip())
+    return {'name': text(data.get('name'), LIMITS['name'], 'Name', required=True),
+            'vendor': text(data.get('vendor'), LIMITS['vendor'], 'Vendor'),
+            'notes': text(data.get('notes'), LIMITS['note'], 'What it contains'),
+            'flat_fee': None if blank else round(num(fee, 0, RATE_MAX, 'Flat fee'), 2)}
 
 
 def _block_save(bid=None):
@@ -1999,37 +1942,32 @@ def _block_save(bid=None):
     db = _db()
     try:
         try:
-            v = _block_clean(db, data)
+            v = _block_clean(data)
             if bid is None:
                 n = db.execute('SELECT COUNT(*) AS n FROM estimate_labor_blocks').fetchone()['n']
                 if n >= LIMITS['templates']:
-                    raise Refuse('Too many labor blocks.')
+                    raise Refuse(f'You can have a maximum of {LIMITS["templates"]} external labor items.')
                 bid = db.execute(
-                    'INSERT INTO estimate_labor_blocks (name, notes, default_hours, default_days, '
-                    'sort_order) VALUES (%s, %s, %s, %s, %s) RETURNING id',
-                    (v['name'], v['notes'], v['default_hours'], v['default_days'], n)
-                ).fetchone()['id']
+                    'INSERT INTO estimate_labor_blocks (name, vendor, notes, flat_fee, sort_order) '
+                    'VALUES (%s, %s, %s, %s, %s) RETURNING id',
+                    (v['name'], v['vendor'], v['notes'], v['flat_fee'], n)).fetchone()['id']
                 verb = 'ADD'
             else:
                 if not db.execute('SELECT 1 FROM estimate_labor_blocks WHERE id = %s FOR UPDATE',
                                   (bid,)).fetchone():
-                    raise Refuse('That block was deleted.', 404)
-                blk_before = _block_audit(db, bid)
-                db.execute('UPDATE estimate_labor_blocks SET name = %s, notes = %s, '
-                           'default_hours = %s, default_days = %s, updated_at = CURRENT_TIMESTAMP '
-                           'WHERE id = %s',
-                           (v['name'], v['notes'], v['default_hours'], v['default_days'], bid))
-                db.execute('DELETE FROM estimate_labor_block_rows WHERE block_id = %s', (bid,))
+                    raise Refuse('A user deleted that external labor item.', 404)
+                blk_before = _snap(db, 'estimate_labor_blocks', bid)
+                db.execute('UPDATE estimate_labor_blocks SET name = %s, vendor = %s, notes = %s, '
+                           'flat_fee = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s',
+                           (v['name'], v['vendor'], v['notes'], v['flat_fee'], bid))
                 verb = 'EDIT'
-            for i, (pid, q) in enumerate(v['rows']):
-                db.execute('INSERT INTO estimate_labor_block_rows (block_id, position_id, quantity, '
-                           'sort_order) VALUES (%s, %s, %s, %s)', (bid, pid, q, i))
             if verb == 'ADD':
                 _audit(db, 'ESTIMATE_BLOCK_ADD', 'estimate_labor_block', bid,
-                       after=_block_audit(db, bid), detail=v['name'])
+                       after=_snap(db, 'estimate_labor_blocks', bid), detail=v['name'])
             else:
                 _audit_save(db, 'ESTIMATE_BLOCK_EDIT', 'estimate_labor_block', bid,
-                            before=blk_before, after=_block_audit(db, bid), detail=v['name'])
+                            before=blk_before, after=_snap(db, 'estimate_labor_blocks', bid),
+                            detail=v['name'])
         except Refuse as e:
             db.rollback()
             return _refuse(e)
@@ -2046,7 +1984,7 @@ def _block_delete(bid):
         return g
     db = _db()
     try:
-        gone = _block_audit(db, bid)
+        gone = _snap(db, 'estimate_labor_blocks', bid)
         r = db.execute('DELETE FROM estimate_labor_blocks WHERE id = %s RETURNING name',
                        (bid,)).fetchone()
         if not r:
@@ -2065,7 +2003,7 @@ def _block_delete(bid):
 def register(app, **deps):
     """Wire the module in. `deps`: get_db, login_required, can_access_show,
     module_enabled, log_audit, syslog_logger, get_current_user, ts_out,
-    position_rates (db → {position_id: bill rate}), compute_locked_price,
+    compute_locked_price,
     ot_threshold, ot_multiplier, current_figures (db, show_id → {labor, gear,
     rental, labor_settled, labor_basis, internal}), rental_totals (db, show_ids →
     {show_id: (gear, rental)}), tentative_can_manage (db, show row), tentative_visible (db,
