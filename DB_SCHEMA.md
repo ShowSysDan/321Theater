@@ -915,6 +915,7 @@ Rows of a show's Production Schedule (time, description, notes), one per line pe
 | `description` | TEXT, default `''` | What happens (row text). |
 | `notes` | TEXT, default `''` | Row notes. |
 | `piano_tuning_id` | INTEGER | Piano tuning this row was generated for (read-only in the editor); NULL = ordinary row. |
+| `highlight` | TEXT, default `''` | Highlight color of the row: '1'–'4' = one of the four colors made from the venue's paperwork colors (`_schedule_highlights`); '' or NULL = none. The number is kept, never a hex, so a venue color change recolors old rows. |
 
 ### `schedule_template_rows`
 
@@ -931,6 +932,7 @@ The rows of a schedule day template; copied into a day by the editor and saved t
 | `end_time` | TEXT, default `''` | End time or ''. |
 | `description` | TEXT, default `''` | Row text. |
 | `notes` | TEXT, default `''` | Row notes. |
+| `highlight` | TEXT, default `''` | Highlight color '1'–'4', '' = none; same as schedule_rows.highlight, copied with the row. |
 
 ### `schedule_templates`
 

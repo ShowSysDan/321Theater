@@ -579,7 +579,8 @@ CREATE TABLE IF NOT EXISTS schedule_rows (
     end_time TEXT DEFAULT '',
     description TEXT DEFAULT '',
     notes TEXT DEFAULT '',
-    piano_tuning_id INTEGER DEFAULT NULL
+    piano_tuning_id INTEGER DEFAULT NULL,
+    highlight TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_schedule_rows_show ON schedule_rows(show_id);
 
@@ -1044,7 +1045,8 @@ CREATE TABLE IF NOT EXISTS schedule_template_rows (
     start_time  TEXT DEFAULT '',
     end_time    TEXT DEFAULT '',
     description TEXT DEFAULT '',
-    notes       TEXT DEFAULT ''
+    notes       TEXT DEFAULT '',
+    highlight   TEXT DEFAULT ''
 );
 
 -- Labor day presets: named sets of standing position calls applyable to a
@@ -3450,6 +3452,9 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".asset_company_rates ADD COLUMN IF NOT EXISTS end_month DATE DEFAULT NULL',
         # Piano Tuning's production-schedule row — 3.9.0
         f'ALTER TABLE "{app_schema}".schedule_rows ADD COLUMN IF NOT EXISTS piano_tuning_id INTEGER DEFAULT NULL',
+        # Row highlight color, 1-4 (3.104.0)
+        f'ALTER TABLE "{app_schema}".schedule_rows ADD COLUMN IF NOT EXISTS highlight TEXT DEFAULT \'\'',
+        f'ALTER TABLE "{app_schema}".schedule_template_rows ADD COLUMN IF NOT EXISTS highlight TEXT DEFAULT \'\'',
         # Piano picked from the asset list (Piano category) — 3.9.1
         f'ALTER TABLE "{app_schema}".piano_tunings ADD COLUMN IF NOT EXISTS piano_asset_type_id INTEGER DEFAULT NULL',
         # A tuning's charge + paperwork = a linked external rental — 3.9.1

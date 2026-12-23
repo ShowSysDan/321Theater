@@ -796,7 +796,7 @@
         <thead><tr>
           <th style="width:100px">START</th><th style="width:100px">END</th>
           <th>DESCRIPTION</th><th style="width:140px">NOTES</th>
-          <th style="width:36px"></th>
+          <th style="width:64px"></th>
         </tr></thead>
         <tbody id="sched-tmpl-rows">
           <tr class="schedule-row">
@@ -804,7 +804,7 @@
             <td><input type="text" class="sched-cell tmpl-cell" placeholder="10:00am"></td>
             <td><input type="text" class="sched-cell tmpl-cell" placeholder="Load In"></td>
             <td><input type="text" class="sched-cell tmpl-cell" placeholder="Notes"></td>
-            <td><button type="button" class="row-del-btn" onclick="this.closest('tr').remove()">×</button></td>
+            <td class="row-act-col"><button type="button" class="row-hl-btn" title="Highlight this row" aria-label="Highlight this row" aria-haspopup="menu"></button><button type="button" class="row-del-btn" onclick="this.closest('tr').remove()">×</button></td>
           </tr>
         </tbody>
       </table>

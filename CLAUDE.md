@@ -610,6 +610,16 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   day (`_schedPaneDay`), so they follow the date.
 - The heartbeat's "another user saved — reload" banner is suppressed on
   schedule/postnotes (they merge live); keep it for the other tabs.
+- **Row highlight (3.104.0):** `schedule_rows.highlight` = a SLOT '1'–'4' ('' =
+  none), never a hex. Colors come from `_schedule_highlights(palette)` (venue
+  primary / secondary hues, then the middle of the widest hue gap; no venue
+  colors → `_HL_DEFAULT_HUES`, mirrored as `--shl-*` fallbacks in style.css).
+  In the editor it is `tr.dataset.hl`, the 7th value of `_schedCells` /
+  `_schedSig` / `_SCHED_SIG_COLS` — so ops, merge, followers, History,
+  templates, clone and import carry it like a cell; a NEW path that copies
+  rows must too. A highlight alone is not content (`_sched_row_has_content`,
+  `_schedHasText`). Versions carry the key only when set, and schedule_pdf.html
+  renders byte-identically with no highlight (content hash). Piano rows: none.
 - **Dark days (3.31.0):** schedule_meta `dark_day:<YYYY-MM-DD>`='1' (header
   checkbox `.sched-dark`); `_dark_day_dates()` drops those days from the
   schedule PDF only (Day numbers kept; never drop every day).

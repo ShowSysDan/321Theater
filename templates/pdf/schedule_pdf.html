@@ -77,6 +77,11 @@
      half reads as two items. The whole row moves to the next page. */
   .sched-table tbody tr { break-inside: avoid; page-break-inside: avoid; }
   .sched-table tbody tr:nth-child(even) td { background: #fafafa; }
+{%- for h in (highlights if highlights is defined else []) %}
+  /* Highlighted row (3.104.0): tint + a dark bar at the left, no size change. */
+  .sched-table tbody tr.hl-{{ h.n }} td { background: {{ h.bg }}; }
+  .sched-table tbody tr.hl-{{ h.n }} td:first-child { background: linear-gradient(to right, {{ h.edge }} 3px, {{ h.bg }} 3px); }
+{%- endfor %}
   .sched-table tbody tr:last-child td { border-bottom: 2px solid #bbb; }
   .sched-table .time-col { font-weight: bold; white-space: nowrap; font-size: 8.5pt; color: #333; }
   /* 12-hour hint after 24-hour times (dualtime filter) — smaller, dimmer,
@@ -245,7 +250,7 @@
       <tbody>
         {% for row in day.rows %}
         {% if row.description or row.start_time %}
-        <tr data-sched-row="{{ _di }}-{{ loop.index }}">
+        <tr{% if highlights is defined and highlights and row.highlight and not row.piano_tuning_id %} class="hl-{{ row.highlight }}"{% endif %} data-sched-row="{{ _di }}-{{ loop.index }}">
           <td class="time-col">{{ row.start_time | schedtime(day.perf.perf_date) }}</td>
           <td class="time-col">{{ row.end_time | schedtime(day.perf.perf_date) }}</td>
           <td class="desc-col">{{ row.description or '' }}</td>

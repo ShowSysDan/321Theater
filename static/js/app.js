@@ -2060,7 +2060,7 @@ function _buildDayPane(d, dayNum, totalDays) {
   wrapper.style.display = 'none';
   const keyArg = JSON.stringify(d.date_key);
   const dragCol = _schedRO() ? '' : '<th style="width:24px"></th>';
-  const delCol  = _schedRO() ? '' : '<th style="width:40px"></th>';
+  const delCol  = _schedRO() ? '' : '<th style="width:64px"></th>';
   const footer  = _schedRO() ? '' : `
       <div class="form-section-footer">
         <button type="button" class="btn btn-ghost btn-sm" onclick='addScheduleRow(${keyArg})'>+ Add Row</button>
@@ -2326,16 +2326,113 @@ async function applySchedTemplate(templateId, dayKey) {
 function _schedNewRow(r) {
   const tr = document.createElement('tr');
   tr.className = 'schedule-row';
+  _schedSetHl(tr, r.highlight);
   tr.innerHTML = `
     <td class="drag-col"><span class="row-drag-handle" title="Drag to reorder">⠿</span></td>
     <td><input type="text" class="sched-cell" maxlength="40" placeholder="15:00" title="After midnight? Type 1+00:30" value="${_esc(r.start_time || '')}"></td>
     <td><input type="text" class="sched-cell" maxlength="40" placeholder="16:00" title="After midnight? Type 1+00:30" value="${_esc(r.end_time || '')}"></td>
     <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Description" value="${_esc(r.description || '')}"></td>
     <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Notes" value="${_esc(r.notes || '')}"></td>
-    <td><button type="button" class="row-del-btn" onclick="removeRow(this)">×</button></td>`;
+    <td class="row-act-col">${_schedHlBtn()}<button type="button" class="row-del-btn" onclick="removeRow(this)">×</button></td>`;
   _bindRowDrag(tr);
   return tr;
 }
+
+/* ── Row highlight (3.104.0) ──
+   tr[data-hl] = '1'–'4': a slot, never a color. The colors are the --shl-*
+   variables that show.html sets from the venue's paperwork colors
+   (style.css holds the app's own as fallback). It is one more value of the
+   row (_schedCells / _schedSig), so saves, the live merge, templates and
+   History carry it like a cell. */
+function _schedHl(v) { return /^[1-4]$/.test(String(v || '')) ? String(v) : ''; }
+function _schedSetHl(tr, v) {
+  v = _schedHl(v);
+  if (v) tr.dataset.hl = v; else delete tr.dataset.hl;
+}
+function _schedHlBtn() {   // show.html and settings.html render the same markup
+  return '<button type="button" class="row-hl-btn" title="Highlight this row" aria-label="Highlight this row" aria-haspopup="menu"></button>';
+}
+function _schedHlName(v) {
+  v = _schedHl(v);
+  return v ? 'color ' + v + ((window.SCHED_HL_NAMES || {})[v] ? ` (${window.SCHED_HL_NAMES[v]})` : '') : 'none';
+}
+function _schedHlDot(v) {   // a small mark for read-only lists (History, import)
+  v = _schedHl(v);
+  return v ? `<span class="sched-hl-dot" data-hl="${v}" title="Highlight: ${_esc(_schedHlName(v))}"></span>` : '';
+}
+let _schedHlMenu = null;    // {el, btn}: the one open picker
+function _schedHlClose(refocus) {
+  if (!_schedHlMenu) return;
+  const {el, btn} = _schedHlMenu;
+  _schedHlMenu = null;
+  el.remove();
+  btn.removeAttribute('aria-expanded');
+  // After a mouse pick, leave the row: a focused row holds back live changes.
+  if (refocus) btn.focus(); else btn.blur();
+}
+/* Keep the picker at its button (a scroll moves the row); close it when the
+   button is out of view or gone. */
+function _schedHlPlace() {
+  if (!_schedHlMenu) return;
+  const {el, btn} = _schedHlMenu;
+  const r = btn.getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight;
+  if (!btn.isConnected || !r.width || r.bottom < 0 || r.top > window.innerHeight) { _schedHlClose(false); return; }
+  el.style.left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8)) + 'px';
+  el.style.top = (r.bottom + 4 + h > window.innerHeight ? r.top - h - 4 : r.bottom + 4) + 'px';
+}
+function _schedHlOpen(btn) {
+  _schedHlClose(false);
+  const tr = btn.closest('tr');
+  const cur = _schedHl(tr.dataset.hl);
+  const el = document.createElement('div');
+  el.className = 'sched-hl-menu';
+  el.setAttribute('role', 'menu');
+  el.setAttribute('aria-label', 'Highlight color');
+  // The menu lives on <body>: give it the venue colors of the row.
+  const cs = getComputedStyle(tr);
+  ['1', '2', '3', '4', ''].forEach(v => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'sched-hl-opt';
+    b.dataset.v = v;
+    b.setAttribute('role', 'menuitemradio');
+    b.setAttribute('aria-checked', String(v === cur));
+    b.title = v ? 'Highlight: ' + _schedHlName(v) : 'No highlight';
+    b.setAttribute('aria-label', b.title);
+    if (v) b.style.setProperty('--shl-vivid', cs.getPropertyValue(`--shl-${v}-vivid`));
+    el.appendChild(b);
+  });
+  el.addEventListener('click', e => {
+    const b = e.target.closest('.sched-hl-opt');
+    if (!b) return;
+    const keyboard = e.detail === 0;
+    if (tr.isConnected && _schedHl(tr.dataset.hl) !== b.dataset.v) {
+      _schedSetHl(tr, b.dataset.v);
+      if (tr.closest('#schedule-form')) scheduleSave();
+    }
+    _schedHlClose(keyboard);
+  });
+  el.addEventListener('keydown', e => {
+    const opts = [...el.children], i = opts.indexOf(document.activeElement);
+    const step = {ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1}[e.key];
+    if (step) { e.preventDefault(); opts[(i + step + opts.length) % opts.length].focus(); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); _schedHlClose(true); }
+    else if (e.key === 'Tab') _schedHlClose(true);
+  });
+  document.body.appendChild(el);
+  btn.setAttribute('aria-expanded', 'true');
+  _schedHlMenu = {el, btn};
+  _schedHlPlace();
+  (el.querySelector('[aria-checked="true"]') || el.firstChild).focus({preventScroll: true});
+}
+document.addEventListener('click', e => {
+  const btn = e.target.closest && e.target.closest('.row-hl-btn');
+  if (btn) {
+    if (_schedHlMenu && _schedHlMenu.btn === btn) _schedHlClose(false); else _schedHlOpen(btn);
+  } else if (_schedHlMenu && !_schedHlMenu.el.contains(e.target)) _schedHlClose(false);
+});
+window.addEventListener('scroll', _schedHlPlace, {capture: true, passive: true});
+window.addEventListener('resize', _schedHlPlace);
 
 /* The editor's days: [{key (null = single legacy pane), label, pane}] */
 function _schedEditorDays() {
@@ -2435,7 +2532,7 @@ async function _schedImportPick(srcId) {
   const rowsHtml = d.days.map((sd, i) => {
     const def = real[i] ? targets.indexOf(real[i]) : -1;
     const preview = sd.rows.map(r =>
-      `<tr><td>${_esc(r.start_time)}</td><td>${_esc(r.end_time)}</td><td>${_esc(r.description)}</td><td class="text-dim">${_esc(r.notes)}</td></tr>`).join('');
+      `<tr><td>${_esc(r.start_time)}</td><td>${_esc(r.end_time)}</td><td>${_schedHlDot(r.highlight)}${_esc(r.description)}</td><td class="text-dim">${_esc(r.notes)}</td></tr>`).join('');
     return `
       <div class="sched-import-day">
         <div class="sched-import-day-head">
@@ -2613,13 +2710,15 @@ function _schedPaneDay(pane) {
 function _schedCells(tr, sel = '.sched-cell') {
   const c = tr.querySelectorAll(sel);
   return {start_time: c[0]?.value || '', end_time: c[1]?.value || '',
-          description: c[2]?.value || '', notes: c[3]?.value || ''};
+          description: c[2]?.value || '', notes: c[3]?.value || '',
+          highlight: _schedHl(tr.dataset.hl)};
 }
 function _schedSig(pane, vals) {
   const d = _schedPaneDay(pane);
-  return JSON.stringify([d.day_date, d.perf_id, vals.start_time, vals.end_time, vals.description, vals.notes]);
+  return JSON.stringify([d.day_date, d.perf_id, vals.start_time, vals.end_time, vals.description, vals.notes,
+                         _schedHl(vals.highlight)]);
 }
-const _SCHED_SIG_COLS = ['day_date', 'perf_id', 'start_time', 'end_time', 'description', 'notes'];
+const _SCHED_SIG_COLS = ['day_date', 'perf_id', 'start_time', 'end_time', 'description', 'notes', 'highlight'];
 
 /* Cell-level merge of a server row into an existing <tr>: cells not edited
    here take the server's value; cells edited here keep the edit. The row's
@@ -2638,6 +2737,7 @@ function _schedMergeRow(tr, pane, r) {
     if (edited || !cells[i - 2]) return;
     if (cells[i - 2].value !== server[i]) { cells[i - 2].value = server[i]; n++; }
   });
+  if (!(base && local[6] !== base[6]) && local[6] !== server[6]) { _schedSetHl(tr, server[6]); n++; }
   const dayEdited = base && (local[0] !== base[0] || local[1] !== base[1]);
   if (myPane !== pane && !dayEdited) { pane.querySelector('tbody').appendChild(tr); n++; }
   _schedRowBase.set(r.id, _schedSig(pane, r));
@@ -2723,7 +2823,7 @@ function _schedPending() {
     if (reordered && idsJson !== (_schedOrderBase[k] || '[]')) ord[k] = refs;
     else if (hasNew) place[k] = refs;   // slot the new rows in; keep everyone else's order
   });
-  const baseHadText = [..._schedRowBase.values()].some(sig => JSON.parse(sig).slice(2).some(v => String(v).trim()));
+  const baseHadText = [..._schedRowBase.values()].some(sig => JSON.parse(sig).slice(2, 6).some(v => String(v).trim()));
   const hasText = rows.some(r => _schedHasText(r.vals));
   return {upsert, delete: del, order: ord, place, hasText, baseHadText,
           any: upsert.length || del.length || Object.keys(ord).length || Object.keys(place).length};
@@ -2792,6 +2892,7 @@ function _schedForgetDeletions() {
     if (!base) return;
     const b = JSON.parse(base), cells = tr.querySelectorAll('.sched-cell');   // blanked, not removed: put the text back
     [2, 3, 4, 5].forEach(i => { if (cells[i - 2] && cells[i - 2].value !== b[i]) cells[i - 2].value = b[i]; });
+    _schedSetHl(tr, b[6]);
   });
   [..._schedRowBase.keys()].forEach(id => { if (!present.has(id)) _schedRowBase.delete(id); });
   _schedSyncHash = '';
@@ -4151,7 +4252,7 @@ function openSchedTemplateModal(tid) {
     <td><input type="text" class="sched-cell tmpl-cell" placeholder="10:00am"></td>
     <td><input type="text" class="sched-cell tmpl-cell" placeholder="Load In"></td>
     <td><input type="text" class="sched-cell tmpl-cell" placeholder="Notes"></td>
-    <td><button type="button" class="row-del-btn" onclick="this.closest('tr').remove()">×</button></td>
+    <td class="row-act-col">${_schedHlBtn()}<button type="button" class="row-del-btn" onclick="this.closest('tr').remove()">×</button></td>
   </tr>`;
   if (ro) { nameInp.readOnly = true; nameInp.placeholder = ''; }
   if (tid) {
@@ -4161,7 +4262,7 @@ function openSchedTemplateModal(tid) {
       (d.rows || []).forEach(r => _appendTmplRow(tbody, r));
       if (ro) {
         tbody.querySelectorAll('input').forEach(i => { i.readOnly = true; i.placeholder = ''; });
-        tbody.querySelectorAll('.row-del-btn').forEach(b => b.remove());
+        tbody.querySelectorAll('.row-del-btn, .row-hl-btn').forEach(b => b.remove());
       } else if (!d.rows || d.rows.length === 0) _appendTmplRow(tbody, {});
     });
   }
@@ -4171,12 +4272,13 @@ function openSchedTemplateModal(tid) {
 function _appendTmplRow(tbody, r) {
   const tr = document.createElement('tr');
   tr.className = 'schedule-row';
+  _schedSetHl(tr, r.highlight);
   tr.innerHTML = `
     <td><input type="text" class="sched-cell tmpl-cell" placeholder="8:00am" value="${_esc(r.start_time || '')}"></td>
     <td><input type="text" class="sched-cell tmpl-cell" placeholder="10:00am" value="${_esc(r.end_time || '')}"></td>
     <td><input type="text" class="sched-cell tmpl-cell" placeholder="Description" value="${_esc(r.description || '')}"></td>
     <td><input type="text" class="sched-cell tmpl-cell" placeholder="Notes" value="${_esc(r.notes || '')}"></td>
-    <td><button type="button" class="row-del-btn" onclick="this.closest('tr').remove()">×</button></td>
+    <td class="row-act-col">${_schedHlBtn()}<button type="button" class="row-del-btn" onclick="this.closest('tr').remove()">×</button></td>
   `;
   tbody.appendChild(tr);
 }

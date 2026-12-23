@@ -141,6 +141,7 @@
   <button type="button" class="btn btn-ghost btn-sm" onclick="detachScheduleFollow({{ show.id }}, this)">Detach</button>
   {% endif %}
 </div>
+<script>window.SCHED_HL_NAMES = { {%- for h in sched_highlights %}"{{ h.n }}": {{ h.name | tojson }}, {% endfor -%} };</script>
 <script>window.SCHED_FOLLOWS = {{ 'true' if follow_info.follows else 'false' }};</script>
 {% endif %}
 
@@ -660,7 +661,8 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
 {%- endmacro %}
 
 <div id="tab-schedule" class="tab-pane {% if tab == 'schedule' %}active{% endif %}">
-<form id="schedule-form" autocomplete="off">
+{# Row highlight colors from the venue's paperwork colors (3.104.0). #}
+<form id="schedule-form" autocomplete="off" style="{% for h in sched_highlights %}--shl-{{ h.n }}-bg:{{ h.bg }};--shl-{{ h.n }}-edge:{{ h.edge }};--shl-{{ h.n }}-vivid:{{ h.vivid }};{% endfor %}">
 {% set show_tools_ok = not restricted and not session.get('is_readonly') %}
 
   {# ── Schedule Meta ─────────────────────────────────────────────────────── #}
@@ -795,7 +797,7 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
               <th style="width:100px">END</th>
               <th>DESCRIPTION</th>
               <th style="width:160px">NOTES</th>
-              {% if not restricted %}<th style="width:40px"></th>{% endif %}
+              {% if not restricted %}<th style="width:64px"></th>{% endif %}
             </tr>
           </thead>
           <tbody id="schedule-rows-{{ d.date_key }}">
@@ -812,13 +814,13 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
               {% if not restricted %}<td><span class="piano-sched-lock" title="Piano Tuning controls this row">🎹</span></td>{% endif %}
             </tr>
             {% else %}
-            <tr class="schedule-row" data-row-id="{{ row.id }}">
+            <tr class="schedule-row" data-row-id="{{ row.id }}"{% if row.highlight %} data-hl="{{ row.highlight }}"{% endif %}>
               {% if not restricted %}<td class="drag-col"><span class="row-drag-handle" title="Drag to reorder">⠿</span></td>{% endif %}
               <td><input type="text" class="sched-cell" maxlength="40" placeholder="15:00" title="After midnight? Type 1+00:30" value="{{ row.start_time }}" {% if restricted %}readonly{% endif %}></td>
               <td><input type="text" class="sched-cell" maxlength="40" placeholder="16:00" title="After midnight? Type 1+00:30" value="{{ row.end_time }}" {% if restricted %}readonly{% endif %}></td>
               <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Description" value="{{ row.description }}" {% if restricted %}readonly{% endif %}></td>
               <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Notes" value="{{ row.notes }}" {% if restricted %}readonly{% endif %}></td>
-              {% if not restricted %}<td><button type="button" class="row-del-btn" onclick="removeRow(this)" title="Remove">×</button></td>{% endif %}
+              {% if not restricted %}<td class="row-act-col"><button type="button" class="row-hl-btn" title="Highlight this row" aria-label="Highlight this row" aria-haspopup="menu"></button><button type="button" class="row-del-btn" onclick="removeRow(this)" title="Remove">×</button></td>{% endif %}
             </tr>
             {% endif %}
             {% endfor %}
@@ -851,7 +853,7 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
             {% if not restricted %}<th style="width:22px"></th>{% endif %}
             <th style="width:90px">START</th><th style="width:90px">END</th>
             <th>DESCRIPTION</th><th style="width:160px">NOTES</th>
-            {% if not restricted %}<th style="width:40px"></th>{% endif %}
+            {% if not restricted %}<th style="width:64px"></th>{% endif %}
           </tr></thead>
           <tbody id="schedule-rows-null">
             {% set null_rows = schedule_rows | selectattr('perf_id', 'none') | list %}
@@ -866,13 +868,13 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
               {% if not restricted %}<td><span class="piano-sched-lock" title="Piano Tuning controls this row">🎹</span></td>{% endif %}
             </tr>
             {% else %}
-            <tr class="schedule-row" data-row-id="{{ row.id }}">
+            <tr class="schedule-row" data-row-id="{{ row.id }}"{% if row.highlight %} data-hl="{{ row.highlight }}"{% endif %}>
               {% if not restricted %}<td class="drag-col"><span class="row-drag-handle" title="Drag to reorder">⠿</span></td>{% endif %}
               <td><input type="text" class="sched-cell" maxlength="40" placeholder="15:00" title="After midnight? Type 1+00:30" value="{{ row.start_time }}" {% if restricted %}readonly{% endif %}></td>
               <td><input type="text" class="sched-cell" maxlength="40" placeholder="16:00" title="After midnight? Type 1+00:30" value="{{ row.end_time }}" {% if restricted %}readonly{% endif %}></td>
               <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Description" value="{{ row.description }}" {% if restricted %}readonly{% endif %}></td>
               <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Notes" value="{{ row.notes }}" {% if restricted %}readonly{% endif %}></td>
-              {% if not restricted %}<td><button type="button" class="row-del-btn" onclick="removeRow(this)">×</button></td>{% endif %}
+              {% if not restricted %}<td class="row-act-col"><button type="button" class="row-hl-btn" title="Highlight this row" aria-label="Highlight this row" aria-haspopup="menu"></button><button type="button" class="row-del-btn" onclick="removeRow(this)">×</button></td>{% endif %}
             </tr>
             {% endif %}
             {% endfor %}
@@ -4681,7 +4683,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
 
   function _histRowText(r) {
     const t = [r.start_time, r.end_time].filter(Boolean).join('–');
-    return `${t ? `<span class="hist-time">${_esc(t)}</span> ` : ''}${_esc(r.description || '(no description)')}` +
+    return `${t ? `<span class="hist-time">${_esc(t)}</span> ` : ''}${_schedHlDot(r.highlight)}${_esc(r.description || '(no description)')}` +
            (r.notes ? ` <span class="text-dim">· ${_esc(r.notes)}</span>` : '');
   }
 
@@ -4695,7 +4697,8 @@ window._psSettlement = {{ post_show_settlement | tojson }};
         day.removed.forEach(r => lines.push(`<li class="hist-del">− ${_histRowText(r)}</li>`));
         day.changed.forEach(c => {
           const what = c.fields.map(f => {
-            const lbl = {start_time: 'start', end_time: 'end', description: 'description', notes: 'notes'}[f];
+            const lbl = {start_time: 'start', end_time: 'end', description: 'description', notes: 'notes', highlight: 'highlight'}[f];
+            if (f === 'highlight') return `${lbl}: <s>${_esc(_schedHlName(c.before[f]))}</s> → ${_esc(_schedHlName(c.after[f]))}`;
             return `${lbl}: <s>${_esc(c.before[f] || '—')}</s> → ${_esc(c.after[f] || '—')}`;
           }).join('; ');
           lines.push(`<li class="hist-mod">~ ${_histRowText(c.after)} <span class="text-dim">(${what})</span></li>`);
@@ -4753,7 +4756,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
         (snap.days || []).forEach(day => {
           html += `<div class="hist-day-label" style="margin-top:10px">${_esc(day.label)} · ${_plural(day.rows.length, 'row')}</div>
             <table class="data-table" style="font-size:12px"><thead><tr><th>Start</th><th>End</th><th>Description</th><th>Notes</th></tr></thead><tbody>
-            ${day.rows.map(r => `<tr><td>${_esc(r.start_time)}</td><td>${_esc(r.end_time)}</td><td>${_esc(r.description)}</td><td>${_esc(r.notes)}</td></tr>`).join('')}
+            ${day.rows.map(r => `<tr><td>${_esc(r.start_time)}</td><td>${_esc(r.end_time)}</td><td>${_schedHlDot(r.highlight)}${_esc(r.description)}</td><td>${_esc(r.notes)}</td></tr>`).join('')}
             </tbody></table>`;
         });
         if ((snap.meta || []).length) {

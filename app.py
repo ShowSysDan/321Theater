@@ -41,6 +41,7 @@ import logging.handlers
 import atexit
 import subprocess
 import base64
+import colorsys
 import gzip
 import hashlib
 import threading
@@ -1141,7 +1142,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.103.0'
+APP_VERSION = '3.104.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -5872,7 +5873,8 @@ def _schedule_canon_rows(rows):
             pid = None
         out.append((dd, None if dd else pid,
                     str(r.get('start_time') or ''), str(r.get('end_time') or ''),
-                    str(r.get('description') or ''), str(r.get('notes') or '')))
+                    str(r.get('description') or ''), str(r.get('notes') or ''),
+                    _sched_highlight(r.get('highlight'))))
     return out
 
 
@@ -5884,14 +5886,15 @@ def _schedule_rev(db, show_id):
     copy. Piano rows are left out — their sync re-places them without any
     PM edit and must not invalidate open tabs."""
     rows = [dict(r) for r in db.execute(
-        'SELECT day_date, perf_id, start_time, end_time, description, notes, piano_tuning_id '
+        'SELECT day_date, perf_id, start_time, end_time, description, notes, piano_tuning_id, highlight '
         'FROM schedule_rows WHERE show_id=%s ORDER BY sort_order, id', (show_id,)).fetchall()]
     canon = _schedule_canon_rows(rows)
     return hashlib.md5(json.dumps(canon).encode('utf-8')).hexdigest()[:16], canon
 
 
 def _sched_row_has_content(r):
-    return any(str(x or '').strip() for x in r[2:])
+    # Text only: a highlight (r[6]) on a blank row is not content.
+    return any(str(x or '').strip() for x in r[2:6])
 
 
 def _sync_show_primary_date(db, show_id):
@@ -6102,6 +6105,18 @@ def _history_entry_summary(db, show_id, form_type, prev, new):
     return out
 
 
+def _schedule_snapshot_row(r):
+    """One row of a schedule version. `highlight` is there only when set, so
+    a version without highlights equals one saved before 3.104.0 (else the
+    first save after the upgrade would add an empty version to History)."""
+    row = {'perf_id': r['perf_id'], 'day_date': r['day_date'] or None,
+           'start_time': r['start_time'] or '', 'end_time': r['end_time'] or '',
+           'description': r['description'] or '', 'notes': r['notes'] or ''}
+    if r['highlight']:
+        row['highlight'] = r['highlight']
+    return row
+
+
 def _schedule_state_snapshot(db, show_id):
     """The show's whole saved production schedule (meta + PM rows) — what a
     schedule history version stores. Built from the DB, not the request: the
@@ -6111,12 +6126,10 @@ def _schedule_state_snapshot(db, show_id):
         (show_id,)).fetchall()}
     rows = []
     for r in db.execute(
-            'SELECT perf_id, day_date, start_time, end_time, description, notes '
+            'SELECT perf_id, day_date, start_time, end_time, description, notes, highlight '
             'FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
             'ORDER BY sort_order, id', (show_id,)).fetchall():
-        rows.append({'perf_id': r['perf_id'], 'day_date': r['day_date'] or None,
-                     'start_time': r['start_time'] or '', 'end_time': r['end_time'] or '',
-                     'description': r['description'] or '', 'notes': r['notes'] or ''})
+        rows.append(_schedule_snapshot_row(r))
     return {'meta': meta, 'rows': rows}
 
 
@@ -6126,10 +6139,7 @@ def _schedule_snapshot_from_audit(state):
     save that already read the post-write state for its audit row doesn't
     read the whole schedule again for its history version."""
     meta = {k: state['meta'][k] for k in sorted(state['meta'])}
-    rows = [{'perf_id': r['perf_id'], 'day_date': r['day_date'] or None,
-             'start_time': r['start_time'] or '', 'end_time': r['end_time'] or '',
-             'description': r['description'] or '', 'notes': r['notes'] or ''}
-            for r in state['rows'].values()]
+    rows = [_schedule_snapshot_row(r) for r in state['rows'].values()]
     return {'meta': meta, 'rows': rows}
 
 
@@ -7148,7 +7158,8 @@ def log_audit_save(db, action, entity_type, entity_id=None, *, show_id=None,
 # follower copy store WHAT changed (old → new) in the audit row, not just
 # "type=schedule". A save that changed nothing is still logged (no_change).
 
-_SCHED_AUDIT_COLS = ('day_date', 'perf_id', 'start_time', 'end_time', 'description', 'notes')
+_SCHED_AUDIT_COLS = ('day_date', 'perf_id', 'start_time', 'end_time', 'description', 'notes',
+                     'highlight')
 
 
 def _schedule_audit_state(db, show_id):
@@ -7157,11 +7168,11 @@ def _schedule_audit_state(db, show_id):
     sync re-derives them). Ids are strings (JSON keys)."""
     rows, order = {}, {}
     for r in db.execute(
-            'SELECT id, day_date, perf_id, start_time, end_time, description, notes '
+            'SELECT id, day_date, perf_id, start_time, end_time, description, notes, highlight '
             'FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
             'ORDER BY sort_order, id', (show_id,)).fetchall():
         row = {c: _audit_norm(r[c]) for c in _SCHED_AUDIT_COLS}
-        for c in ('start_time', 'end_time', 'description', 'notes'):
+        for c in ('start_time', 'end_time', 'description', 'notes', 'highlight'):
             row[c] = row[c] or ''
         rid = str(r['id'])
         rows[rid] = row
@@ -9797,12 +9808,14 @@ def show_page(show_id):
                 'archived': (show['status'] or 'active') != 'active',
             }
         follow_info = _schedule_follow_info(db3, show)
+        sched_highlights = _schedule_highlights(_get_venue_pdf_colors(db3, show['venue']))
     finally:
         db3.close()
     embed = request.args.get('embed') == '1' and tab in ('advance', 'schedule')
     return render_template('show.html',
                            tentative_info=tentative_info,
                            follow_info=follow_info,
+                           sched_highlights=sched_highlights,
                            embed=embed,
                            pdf_form_status=pdf_form_status,
                            security_signin_enabled=security_signin_enabled,
@@ -10180,9 +10193,16 @@ def _sched_clip(v, n=2000):
     return str(v if v is not None else '')[:n]
 
 
+def _sched_highlight(v):
+    """A row highlight as stored: '1'–'4' (a slot of _schedule_highlights),
+    or '' for none / anything else."""
+    v = str(v or '').strip()
+    return v if v in ('1', '2', '3', '4') else ''
+
+
 def _apply_schedule_ops(db, show_id, ops):
     """Apply a row-level schedule save. ops = {upsert: [{id?|ref, day_date,
-    perf_id, start_time, end_time, description, notes}], delete: [id],
+    perf_id, start_time, end_time, description, notes, highlight}], delete: [id],
     order: {day_key: [id|ref, …]}}. Returns {ref/id: new id} for rows it
     created. Piano rows are never touched here (their sync re-places them).
     Caller holds the show-row lock and commits."""
@@ -10205,7 +10225,8 @@ def _apply_schedule_ops(db, show_id, ops):
         except (TypeError, ValueError):
             pid = None
         vals = (dd, pid, _sched_clip(u.get('start_time'), 40), _sched_clip(u.get('end_time'), 40),
-                _sched_clip(u.get('description')), _sched_clip(u.get('notes')))
+                _sched_clip(u.get('description')), _sched_clip(u.get('notes')),
+                _sched_highlight(u.get('highlight')))
         try:
             rid = int(u.get('id') or 0) or None
         except (TypeError, ValueError):
@@ -10213,12 +10234,13 @@ def _apply_schedule_ops(db, show_id, ops):
         if rid:
             # Only the cells this editor changed (`changed`, 3.32.2) — two
             # people editing different cells of one row both keep theirs.
-            cols = ('day_date', 'perf_id', 'start_time', 'end_time', 'description', 'notes')
+            cols = _SCHED_AUDIT_COLS
             changed = u.get('changed')
             if isinstance(changed, list):
                 sel = [(c, v) for c, v in zip(cols, vals) if c in changed]
             else:
-                sel = list(zip(cols, vals))   # pre-3.32.2 page: whole row
+                # pre-3.32.2 page: whole row (it knows no highlight: keep it)
+                sel = [(c, v) for c, v in zip(cols, vals) if c != 'highlight' or c in u]
             if not sel:
                 continue
             cur = db.execute(f"UPDATE schedule_rows SET {', '.join(f'{c}=%s' for c, _ in sel)} "
@@ -10232,7 +10254,7 @@ def _apply_schedule_ops(db, show_id, ops):
             # the edit (re-create it) rather than silently dropping it.
         new_id = db.execute(
             'INSERT INTO schedule_rows (show_id, day_date, perf_id, start_time, end_time, '
-            'description, notes, sort_order) VALUES (%s,%s,%s,%s,%s,%s,%s, '
+            'description, notes, highlight, sort_order) VALUES (%s,%s,%s,%s,%s,%s,%s,%s, '
             '(SELECT COALESCE(MAX(sort_order), -1) + 1 FROM schedule_rows WHERE show_id=%s)) '
             'RETURNING id', (show_id,) + vals + (show_id,)).fetchone()['id']
         if u.get('ref') is not None:
@@ -10322,7 +10344,8 @@ _SCHEDULE_SYNC_HASH_SQL = """
             coalesce((SELECT string_agg(id || '|' || coalesce(day_date, '') || '|' || coalesce(perf_id::text, '')
                                         || '|' || coalesce(start_time, '') || '|' || coalesce(end_time, '')
                                         || '|' || coalesce(description, '') || '|' || coalesce(notes, '')
-                                        || '|' || coalesce(piano_tuning_id::text, ''), E'\\n' ORDER BY sort_order, id)
+                                        || '|' || coalesce(piano_tuning_id::text, '')
+                                        || '|' || coalesce(highlight, ''), E'\\n' ORDER BY sort_order, id)
                       FROM schedule_rows WHERE show_id = s.id), '')
             || '#' || coalesce((SELECT string_agg(field_key || '=' || coalesce(field_value, ''), E'\\n' ORDER BY field_key)
                                 FROM schedule_meta WHERE show_id = s.id), '')
@@ -10474,7 +10497,7 @@ def _schedule_live_state(db, show_id, h):
     if not show:
         return None
     rows = [dict(r) for r in db.execute(
-        'SELECT id, day_date, perf_id, start_time, end_time, description, notes, piano_tuning_id '
+        'SELECT id, day_date, perf_id, start_time, end_time, description, notes, piano_tuning_id, highlight '
         'FROM schedule_rows WHERE show_id=%s ORDER BY sort_order, id', (show_id,)).fetchall()]
     meta = {r['field_key']: r['field_value'] or '' for r in db.execute(
         'SELECT field_key, field_value FROM schedule_meta WHERE show_id=%s', (show_id,)).fetchall()}
@@ -10484,7 +10507,8 @@ def _schedule_live_state(db, show_id, h):
         for r in day_rows:
             out.append({'id': r['id'], 'day': key, 'start_time': r['start_time'] or '',
                         'end_time': r['end_time'] or '', 'description': r['description'] or '',
-                        'notes': r['notes'] or '', 'piano_id': r['piano_tuning_id']})
+                        'notes': r['notes'] or '', 'piano_id': r['piano_tuning_id'],
+                        'highlight': _sched_highlight(r['highlight'])})
     return {'hash': h, 'rows': out, 'meta': meta,
             'day_pm': _schedule_day_pm(db, show_id, days)}
 
@@ -10619,11 +10643,12 @@ def _schedule_legacy_rows_save(db, show_id, data):
         except (TypeError, ValueError):
             piano_id = None
         db.execute("""
-            INSERT INTO schedule_rows (show_id, perf_id, day_date, sort_order, start_time, end_time, description, notes, piano_tuning_id)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+            INSERT INTO schedule_rows (show_id, perf_id, day_date, sort_order, start_time, end_time, description, notes, piano_tuning_id, highlight)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
         """, (show_id, perf_id, day_date, i,
               _sched_clip(row.get('start_time'), 40), _sched_clip(row.get('end_time'), 40),
-              _sched_clip(row.get('description')), _sched_clip(row.get('notes')), piano_id))
+              _sched_clip(row.get('description')), _sched_clip(row.get('notes')), piano_id,
+              _sched_highlight(row.get('highlight'))))
     _sync_piano_schedule_rows(db, show_id)
     return None
 
@@ -10749,7 +10774,7 @@ def _copy_schedule_to_follower(db, primary_id, follower_id, offset):
     perf_dates = {r['id']: _as_date(r['perf_date']) for r in db.execute(
         'SELECT id, perf_date FROM show_performances WHERE show_id = %s', (primary_id,)).fetchall()}
     rows = db.execute(
-        'SELECT day_date, perf_id, sort_order, start_time, end_time, description, notes '
+        'SELECT day_date, perf_id, sort_order, start_time, end_time, description, notes, highlight '
         'FROM schedule_rows WHERE show_id = %s AND piano_tuning_id IS NULL ORDER BY sort_order, id',
         (primary_id,)).fetchall()
     db.execute('DELETE FROM schedule_rows WHERE show_id = %s AND piano_tuning_id IS NULL', (follower_id,))
@@ -10760,9 +10785,9 @@ def _copy_schedule_to_follower(db, primary_id, follower_id, offset):
         new_day = _shift_iso(day, offset) if day else None
         db.execute(
             'INSERT INTO schedule_rows (show_id, day_date, perf_id, sort_order, start_time, end_time, '
-            'description, notes) VALUES (%s, %s, NULL, %s, %s, %s, %s, %s)',
+            'description, notes, highlight) VALUES (%s, %s, NULL, %s, %s, %s, %s, %s, %s)',
             (follower_id, new_day, i, r['start_time'] or '', r['end_time'] or '',
-             r['description'] or '', r['notes'] or ''))
+             r['description'] or '', r['notes'] or '', r['highlight'] or ''))
     meta = db.execute('SELECT field_key, field_value FROM schedule_meta WHERE show_id = %s',
                       (primary_id,)).fetchall()
     db.execute('DELETE FROM schedule_meta WHERE show_id = %s', (follower_id,))
@@ -11012,7 +11037,8 @@ def _hist_rows_by_day(rows, perf_dates):
             continue
         day = t[0] or (perf_dates.get(t[1]) if t[1] else None) or ''
         out.setdefault(day, []).append(
-            {'start_time': t[2], 'end_time': t[3], 'description': t[4], 'notes': t[5]})
+            {'start_time': t[2], 'end_time': t[3], 'description': t[4], 'notes': t[5],
+             'highlight': t[6]})
     return out
 
 
@@ -11024,7 +11050,7 @@ def _hist_day_label(day):
 
 
 def _hist_row_key(r):
-    return (r['start_time'], r['end_time'], r['description'], r['notes'])
+    return (r['start_time'], r['end_time'], r['description'], r['notes'], r['highlight'])
 
 
 def _schedule_diff(old, new, perf_dates, meta_labels):
@@ -11052,7 +11078,8 @@ def _schedule_diff(old, new, perf_dates, meta_labels):
                     if (o[field] or '').strip().lower() == key:
                         before.pop(i); after.remove(r)
                         changed.append({'before': o, 'after': r,
-                                        'fields': [f for f in ('start_time', 'end_time', 'description', 'notes')
+                                        'fields': [f for f in ('start_time', 'end_time', 'description', 'notes',
+                                                               'highlight')
                                                    if (o[f] or '') != (r[f] or '')]})
                         break
         if not (after or before or changed):
@@ -11393,11 +11420,12 @@ def restore_history(show_id, hist_id):
             # re-create it as a duplicate; everything else is inserted and
             # what's left over deleted. Same validation/clipping as a save.
             pool = {}
-            for r in db.execute('SELECT id, day_date, perf_id, start_time, end_time, description, notes '
+            for r in db.execute('SELECT id, day_date, perf_id, start_time, end_time, description, notes, highlight '
                                 'FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
                                 'ORDER BY sort_order, id', (show_id,)).fetchall():
                 pool.setdefault((_sched_day_date(r['day_date']), r['perf_id'], r['start_time'] or '',
-                                 r['end_time'] or '', r['description'] or '', r['notes'] or ''), []).append(r['id'])
+                                 r['end_time'] or '', r['description'] or '', r['notes'] or '',
+                                 _sched_highlight(r['highlight'])), []).append(r['id'])
             keep = []
             for i, row in enumerate(snapshot['rows']):
                 if not isinstance(row, dict) or row.get('piano_tuning_id'):
@@ -11408,15 +11436,16 @@ def restore_history(show_id, hist_id):
                     perf_id = None
                 vals = (_sched_day_date(row.get('day_date')), perf_id,
                         _sched_clip(row.get('start_time'), 40), _sched_clip(row.get('end_time'), 40),
-                        _sched_clip(row.get('description')), _sched_clip(row.get('notes')))
+                        _sched_clip(row.get('description')), _sched_clip(row.get('notes')),
+                        _sched_highlight(row.get('highlight')))
                 ids = pool.get(vals)
                 if ids:
                     rid = ids.pop(0)
                     db.execute('UPDATE schedule_rows SET sort_order=%s WHERE id=%s', (i, rid))
                 else:
                     rid = db.execute("""
-                        INSERT INTO schedule_rows (show_id, day_date, perf_id, start_time, end_time, description, notes, sort_order)
-                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
+                        INSERT INTO schedule_rows (show_id, day_date, perf_id, start_time, end_time, description, notes, highlight, sort_order)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
                     """, (show_id,) + vals + (i,)).fetchone()['id']
                 keep.append(rid)
             db.execute('DELETE FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
@@ -12350,9 +12379,10 @@ def schedule_import_source(show_id, src_id):
     out = []
     for d in days:
         day_rows = [{'start_time': r.get('start_time') or '', 'end_time': r.get('end_time') or '',
-                     'description': r.get('description') or '', 'notes': r.get('notes') or ''}
+                     'description': r.get('description') or '', 'notes': r.get('notes') or '',
+                     'highlight': _sched_highlight(r.get('highlight'))}
                     for r in grouped.get(d['date_key'], [])]
-        day_rows = [r for r in day_rows if any(v.strip() for v in r.values())]
+        day_rows = [r for r in day_rows if any(v.strip() for k, v in r.items() if k != 'highlight')]
         if not day_rows:
             continue
         out.append({'date': d.get('perf_date') or '', 'day_num': d.get('day_num') or 0,
@@ -13693,6 +13723,12 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
 
     sched_layout = pdf_layouts.PdfLayout('schedule', get_app_setting)
 
+    # Highlight colors: only when a printed row has one, so every other
+    # schedule keeps its HTML (= its export version).
+    highlights = (_schedule_highlights(pdf_colors)
+                  if any(_sched_highlight(r.get('highlight')) and not r.get('piano_tuning_id')
+                         for d in schedule_days for r in d['rows']) else [])
+
     # Every performance date, for the header's spelled-out date line.
     show_dates = sorted(perf_by_date.keys())
 
@@ -13705,6 +13741,7 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
                                schedule_days=schedule_days,
                                run_days=run_days,
                                dark_count=dark_count,
+                               highlights=highlights,
                                schedule_meta=schedule_meta,
                                # live fields + retired ones this show holds a
                                # value for (3.87.0) — a retirement never changes
@@ -15278,11 +15315,11 @@ def clone_show(show_id):
                     day = move(src_perfs.get(r['perf_id']))
                 db.execute("""
                     INSERT INTO schedule_rows (show_id, perf_id, day_date, sort_order,
-                        start_time, end_time, description, notes)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                        start_time, end_time, description, notes, highlight)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
                 """, (new_id, new_perf, day.isoformat() if day else None, r['sort_order'],
                       r['start_time'] or '', r['end_time'] or '', r['description'] or '',
-                      r['notes'] or ''))
+                      r['notes'] or '', r['highlight'] or ''))
                 copied['schedule'] += 1
 
         if want['labor']:
@@ -21187,10 +21224,11 @@ def _insert_schedule_template_rows(db, tid, rows):
     rows = [r for r in (rows if isinstance(rows, list) else []) if isinstance(r, dict)]
     for i, row in enumerate(rows):
         db.execute("""INSERT INTO schedule_template_rows
-                      (template_id, sort_order, start_time, end_time, description, notes)
-                      VALUES (%s,%s,%s,%s,%s,%s)""",
+                      (template_id, sort_order, start_time, end_time, description, notes, highlight)
+                      VALUES (%s,%s,%s,%s,%s,%s,%s)""",
                    (tid, i, row.get('start_time',''), row.get('end_time',''),
-                    row.get('description',''), row.get('notes','')))
+                    row.get('description',''), row.get('notes',''),
+                    _sched_highlight(row.get('highlight'))))
 
 
 def _schedule_template_state(db, tid):
@@ -21198,7 +21236,7 @@ def _schedule_template_state(db, tid):
     t = db.execute('SELECT name FROM schedule_templates WHERE id=%s', (tid,)).fetchone()
     if not t:
         return None
-    rows = db.execute('SELECT start_time, end_time, description, notes '
+    rows = db.execute('SELECT start_time, end_time, description, notes, highlight '
                       'FROM schedule_template_rows WHERE template_id=%s '
                       'ORDER BY sort_order, id', (tid,)).fetchall()
     return {'name': t['name'], 'rows': [dict(r) for r in rows]}
@@ -22713,6 +22751,73 @@ def _get_venue_pdf_colors(db, venue_name):
         palette['on_primary'] = t
         palette['on_primary_soft'] = soft
     return palette
+
+
+# ─── Production schedule highlight colors (3.104.0) ─────────────────────────
+# Four colors a PM can put on a schedule row. A row stores only the slot
+# ('1'–'4'); the colors come from the venue's paperwork colors, so they fit
+# its PDF and follow a later change. style.css holds _HL_DEFAULT_HUES' result
+# as the --shl-* fallbacks (day templates in Settings have no venue) — keep
+# the two in step.
+_HL_DEFAULT_HUES = (27, 173, 212, 262)     # app orange, teal, blue, violet
+_HL_MIN_GAP = 40                           # hues closer than this look alike
+_HL_NAMES = ((15, 'red'), (40, 'orange'), (66, 'yellow'), (160, 'green'), (195, 'teal'),
+             (245, 'blue'), (290, 'purple'), (345, 'pink'), (361, 'red'))
+
+
+def _hex_hls(hex_color):
+    h = hex_color.lstrip('#')
+    r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
+    hue, light, sat = colorsys.rgb_to_hls(r, g, b)
+    return hue * 360, light, sat, max(r, g, b) - min(r, g, b)
+
+
+def _hls_hex(hue, light, sat):
+    return '#' + ''.join(f'{round(c * 255):02x}'
+                         for c in colorsys.hls_to_rgb((hue % 360) / 360.0, light, sat))
+
+
+def _highlight_hues(primary, secondary):
+    """The four highlight hues of a venue: its own two (when they are real
+    colors and differ), then the middle of the widest free part of the color
+    circle, again and again — the complement, then the colors between."""
+    hues = []
+    for c in (primary, secondary):
+        hue, _l, _s, chroma = _hex_hls(c)
+        if chroma < 0.12:
+            continue                        # black / white / grey has no hue
+        if all(min(abs(hue - o), 360 - abs(hue - o)) >= _HL_MIN_GAP for o in hues):
+            hues.append(hue)
+    if not hues:
+        return list(_HL_DEFAULT_HUES)
+    while len(hues) < 4:
+        ring = sorted(hues)
+        gaps = [((ring[(i + 1) % len(ring)] - a) % 360 or 360, a) for i, a in enumerate(ring)]
+        gap, start = max(gaps, key=lambda g: (round(g[0], 3), -g[1]))
+        hues.append((start + gap / 2) % 360)
+    return hues
+
+
+def _schedule_highlights(pdf_colors):
+    """[{n, name, bg, edge, vivid}] for slots 1–4. bg = the row on paper and
+    in the light theme (light enough for the grey notes text, 4.5:1), edge =
+    the dark bar at its left, vivid = the swatch and the dark-theme tint.
+    pdf_colors is _get_venue_pdf_colors()'s palette; None → the app's own."""
+    hues = (_highlight_hues(pdf_colors['primary'], pdf_colors['secondary'])
+            if pdf_colors else _HL_DEFAULT_HUES)
+    out = []
+    for i, hue in enumerate(hues):
+        bg = _hls_hex(hue, 0.87, 0.78)
+        for _ in range(20):
+            if _contrast_ratio('#555555', bg) >= 5.0:
+                break
+            bg = _mix_hex(bg, 0.12)
+        out.append({'n': str(i + 1),
+                    'name': next(n for top, n in _HL_NAMES if hue % 360 < top),
+                    'bg': bg,
+                    'edge': _ensure_contrast(_hls_hex(hue, 0.42, 0.70), '#ffffff', 3.0),
+                    'vivid': _hls_hex(hue, 0.58, 0.75)})
+    return out
 
 
 @app.route('/settings/venue-colors', methods=['POST'])
