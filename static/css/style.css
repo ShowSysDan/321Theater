@@ -1183,7 +1183,7 @@ html[data-theme="light"] select.field-input {
 .row-del-btn:hover { color: var(--red); background: rgba(239,68,68,.1); }
 
 /* ── Schedule row highlight (3.104.0) ──
-   Four slots. show.html sets --shl-N-* on #schedule-form from the venue's
+   Four slots. show.html sets --shl-N-* on :root from the venue's
    paperwork colors (app.py _schedule_highlights); these are the app's own. */
 :root {
   --shl-1-bg: #f8dbc4; --shl-1-edge: #b66420; --shl-1-vivid: #e48c44;

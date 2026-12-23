@@ -2388,8 +2388,6 @@ function _schedHlOpen(btn) {
   el.className = 'sched-hl-menu';
   el.setAttribute('role', 'menu');
   el.setAttribute('aria-label', 'Highlight color');
-  // The menu lives on <body>: give it the venue colors of the row.
-  const cs = getComputedStyle(tr);
   ['1', '2', '3', '4', ''].forEach(v => {
     const b = document.createElement('button');
     b.type = 'button';
@@ -2399,7 +2397,7 @@ function _schedHlOpen(btn) {
     b.setAttribute('aria-checked', String(v === cur));
     b.title = v ? 'Highlight: ' + _schedHlName(v) : 'No highlight';
     b.setAttribute('aria-label', b.title);
-    if (v) b.style.setProperty('--shl-vivid', cs.getPropertyValue(`--shl-${v}-vivid`));
+    if (v) b.dataset.hl = v;   // the color rule
     el.appendChild(b);
   });
   el.addEventListener('click', e => {
@@ -2409,6 +2407,8 @@ function _schedHlOpen(btn) {
     if (tr.isConnected && _schedHl(tr.dataset.hl) !== b.dataset.v) {
       _schedSetHl(tr, b.dataset.v);
       if (tr.closest('#schedule-form')) scheduleSave();
+      const m = tr.closest('.modal-overlay');   // the dirty-guard hears only input / change
+      if (m) m.dataset.dirty = '1';
     }
     _schedHlClose(keyboard);
   });

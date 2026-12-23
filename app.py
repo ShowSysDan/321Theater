@@ -1142,7 +1142,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.104.0'
+APP_VERSION = '3.104.1'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -3662,7 +3662,8 @@ def _get_smtp_settings():
 def _log_email_error(recipients, subject, error, *,
                      pdf_type=None, show_id=None,
                      triggered_by=None, smtp_code=None, purpose=None,
-                     collector=None, message_id=None, sensitive=None, resend_of=None):
+                     collector=None, message_id=None, sensitive=None, resend_of=None,
+                     outcome=None):
     """Record one row per failed recipient in email_send_errors.
 
     `recipients` may be a list, a single string, or None (treated as one
@@ -3828,7 +3829,9 @@ def _send_email_smtp(subject, recipients, body_text=None, body_html=None,
 
     `error_context` is an optional dict of {pdf_type, show_id, triggered_by}
     that's attached to any rows written into email_send_errors so the admin
-    can trace which feature triggered the failure."""
+    can trace which feature triggered the failure. A caller that retries can
+    pass error_context['outcome'] = {}: it gets 'uncertain' = True when the
+    connection failed after the send started (the mail may have gone out)."""
     import smtplib
 
     smtp_cfg = _get_smtp_settings()
@@ -3843,6 +3846,7 @@ def _send_email_smtp(subject, recipients, body_text=None, body_html=None,
                               high_priority=high_priority)
 
     server = None
+    started = False
     try:
         port = int(smtp_cfg.get('smtp_port') or 587)
         use_tls = smtp_cfg.get('smtp_tls', '1') not in ('0', 'false', 'False', '')
@@ -3856,6 +3860,7 @@ def _send_email_smtp(subject, recipients, body_text=None, body_html=None,
                                       context=_smtp_tls_context())
         if smtp_cfg.get('smtp_user') and smtp_cfg.get('smtp_pass'):
             server.login(smtp_cfg['smtp_user'], smtp_cfg['smtp_pass'])
+        started = True
         # sendmail returns a dict of refused recipients for partial failures
         refused = server.sendmail(from_addr, recipients, msg.as_string())
         if refused:
@@ -3877,6 +3882,8 @@ def _send_email_smtp(subject, recipients, body_text=None, body_html=None,
                          smtp_code=str(e.smtp_code), **(error_context or {}))
         return False, f'SMTP error: {e.smtp_code} {e.smtp_error}'
     except Exception as e:
+        if started and (error_context or {}).get('outcome') is not None:
+            error_context['outcome']['uncertain'] = True
         app.logger.error(f'SMTP send failed: {e}')
         _log_email_error(recipients, subject, str(e),
                          **(error_context or {}))
@@ -3946,6 +3953,7 @@ def _send_email_direct(subject, recipients, body_text=None, body_html=None,
         for mx in mx_hosts:
             mx_host = str(mx.exchange).rstrip('.')
             server = None
+            started = False
             try:
                 server = smtplib.SMTP(mx_host, 25, timeout=15,
                                       local_hostname=ehlo_hostname)
@@ -3957,6 +3965,7 @@ def _send_email_direct(subject, recipients, body_text=None, body_html=None,
                     server.ehlo(ehlo_hostname)
                 except smtplib.SMTPNotSupportedError:
                     pass  # Server doesn't support STARTTLS, continue unencrypted
+                started = True
                 refused = server.sendmail(from_addr, addrs, msg_str)
                 if refused:
                     for addr, (code, why) in refused.items():
@@ -3965,6 +3974,10 @@ def _send_email_direct(subject, recipients, body_text=None, body_html=None,
                 return {'sent': len(addrs) - len(refused or {}), 'errors': []}
             except Exception as e:
                 last_error = f'{mx_host}: {e}'
+                if (started and (error_context or {}).get('outcome') is not None
+                        and not isinstance(e, (smtplib.SMTPResponseException,
+                                               smtplib.SMTPRecipientsRefused))):
+                    error_context['outcome']['uncertain'] = True
                 app.logger.warning(
                     f'Direct send to MX {mx_host} for {domain} failed: {e}'
                 )
@@ -13726,7 +13739,8 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
     # Highlight colors: only when a printed row has one, so every other
     # schedule keeps its HTML (= its export version).
     highlights = (_schedule_highlights(pdf_colors)
-                  if any(_sched_highlight(r.get('highlight')) and not r.get('piano_tuning_id')
+                  if any((r.get('description') or r.get('start_time'))      # = the rows that print
+                         and _sched_highlight(r.get('highlight')) and not r.get('piano_tuning_id')
                          for d in schedule_days for r in d['rows']) else [])
 
     # Every performance date, for the header's spelled-out date line.

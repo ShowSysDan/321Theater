@@ -135,7 +135,7 @@
       {% endif %}
       <tr>
         <td>{{ l.label }}{% if l.vendor %} <span class="text-dim">— {{ l.vendor }}</span>{% endif %}
-          {% if l.note %}<div class="text-dim" style="white-space:pre-wrap">{{ l.note }}</div>{% endif %}
+          {% if l.note %}<div class="text-dim" style="white-space:pre-wrap;overflow-wrap:anywhere">{{ l.note }}</div>{% endif %}
           {% if l.ot_hours > 0 %}<div class="ot">incl. {{ '%g' | format(l.ot_hours) }} h overtime per person</div>{% endif %}</td>
         <td class="num">{{ l.quantity }}</td>
         {% if not fee %}<td class="num">{% if hourly %}{{ '%g' | format(l.hours or 0) }}{% else %}{{ bases.get(l.rate_basis, l.rate_basis) }}{% endif %}</td>

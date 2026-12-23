@@ -177,7 +177,7 @@
     $('sr-log').replaceChildren(...(d.log.length ? d.log.map(r => {
       const tr = el('tr'), st = el('td', '', names[r.status] || r.status);
       if (r.message && r.status !== 'skipped') st.append(el('div', 'sr-line', r.message));
-      if (r.status === 'stopped') st.append(el('div', 'sr-line', 'The server stopped during this rundown. Look at the sent mail in Settings → Email.'));
+      if (r.status === 'stopped' && !r.message) st.append(el('div', 'sr-line', 'The server stopped during this rundown. Look at the sent mail in Settings → Email.'));
       tr.append(el('td', '', day(r.rundown_date)), st, el('td', '', r.shows), el('td', '', r.recipients),
                 el('td', '', new Date(r.at).toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})));
       return tr;
@@ -209,7 +209,7 @@
         const w = el('div', 'sr-show'), h = el('div');
         const a = el('a', 'no-prefetch'); a.href = '/shows/' + s.id; a.append(el('b', '', s.name));
         h.append(a); w.append(h);
-        w.append(el('div', 'sr-line', [s.venue, s.dark ? 'Dark day' : s.times.length ? 'Performance ' + s.times.join(', ') : 'No performance', s.pm && 'PM: ' + s.pm].filter(Boolean).join(' · ')));
+        w.append(el('div', 'sr-line', [s.venue, s.dark ? 'Dark day' : s.times.length ? 'Performance ' + s.times.join(', ') : s.perf ? 'Performance, no time entered' : 'No performance', s.pm && 'PM: ' + s.pm].filter(Boolean).join(' · ')));
         s.items.forEach(i => w.append(el('div', 'sr-line' + (i.has ? ' has' : ''), (i.has ? '📎 ' : '— ') + i.text)));
         return w;
       }) : [el('p', 'text-dim', 'There are no shows on this day.')]));

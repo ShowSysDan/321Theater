@@ -36,8 +36,9 @@ SENDING RULES (same as the other scheduled mail):
   * `security_rundown_log` has one row per SEND date. The row is claimed
     ('preparing') before the PDFs are made and moves to 'sending' just before
     the send. 'sending' is never taken again: a crash there means no mail,
-    never two. A failed or stuck-while-preparing run is tried again, at most
-    MAX_ATTEMPTS times.
+    never two. A connection that fails during the send ('stopped') is the
+    same: the mail may have gone. A definite failure or a run stuck while
+    preparing is tried again, at most MAX_ATTEMPTS times.
   * No connection is held while PDFs are made or mail is sent.
   * Recipients are read at send time (accounts can be locked meanwhile).
 
@@ -183,12 +184,20 @@ def collect(db, day, cfg):
            AND GREATEST(s.show_date, s.load_in_date, s.load_out_date, p.b) >= %s
          ORDER BY s.name, s.id""", (day, day)).fetchall()
     for r in rows:
-        if iso not in _d['show_span_dates'](db, r):
+        # Same rule as the Home timeline: a day of the run, or the show date.
+        show_day = str(r['show_date'] or '')[:10] == iso
+        if iso not in _d['show_span_dates'](db, r) and not show_day:
             continue
-        times = [t for t in (_d['fmt_time'](x['perf_time']) for x in db.execute(
-            'SELECT perf_time FROM show_performances WHERE show_id=%s AND perf_date=%s',
-            (r['id'], day)).fetchall()) if t]
-        dark = bool(db.execute(
+        perfs = db.execute('SELECT perf_date, perf_time FROM show_performances WHERE show_id=%s',
+                           (r['id'],)).fetchall()
+        today = [p['perf_time'] for p in perfs if str(p['perf_date'] or '')[:10] == iso]
+        if show_day and not any(p['perf_date'] for p in perfs):
+            # No dated performance: the show date is the performance day.
+            today = [p['perf_time'] for p in perfs if p['perf_time']] or [r['show_time']]
+        times = [t for t in (_d['fmt_time'](x) for x in today) if t]
+        # The dark box means "do not print this day". It never hides a
+        # performance from security.
+        dark = not today and bool(db.execute(
             "SELECT 1 FROM schedule_meta WHERE show_id=%s AND field_key=%s AND field_value='1'",
             (r['id'], f'dark_day:{iso}')).fetchone())
         pm = (_d['pm_contacts_for_show'](db, r['id'], [iso]).get('days') or {}).get(iso)
@@ -198,9 +207,9 @@ def collect(db, day, cfg):
                 if s['check']:
                     has, text = s['check'](db, r, day)
                     items.append({'key': s['key'], 'has': bool(has), 'text': text})
-        out.append({'show': dict(r), 'times': sorted(set(times)), 'dark': dark,
+        out.append({'show': dict(r), 'perf': bool(today), 'times': sorted(set(times)), 'dark': dark,
                     'pm': pm, 'items': items})
-    out.sort(key=lambda e: (not e['times'], e['times'][:1], (e['show']['name'] or '').lower()))
+    out.sort(key=lambda e: (not e['perf'], not e['times'], e['times'][:1], (e['show']['name'] or '').lower()))
     return out
 
 
@@ -225,7 +234,8 @@ def build(day, cfg, draft=False):
         if show.get('venue'):
             lines.append(f"Venue: {show['venue']}")
         lines.append('Dark day: nothing scheduled' if e['dark'] else
-                     f"Performance: {', '.join(e['times'])}" if e['times'] else 'No performance this day')
+                     f"Performance: {', '.join(e['times'])}" if e['times'] else
+                     'Performance: no time entered' if e['perf'] else 'No performance this day')
         if e['pm']:
             bits = [e['pm'].get('name'), e['pm'].get('phone')]
             lines.append('Production manager: ' + ' · '.join(b for b in bits if b))
@@ -381,17 +391,24 @@ def _run(cfg, now):
         return
     if not _set('sending', shows=n, recipients=len(to)):
         return
+    outcome = {}
     try:
         ok, msg = _d['send_email'](
             subject=subject, recipients=to, body_text=text, body_html=html, attachments=files,
-            error_context={'purpose': 'security_rundown', 'triggered_by': 'system'})
+            error_context={'purpose': 'security_rundown', 'triggered_by': 'system',
+                           'outcome': outcome})
     except Exception as e:
         # Unknown how far it got: leave the claim ('sending'), never mail twice.
         _d['app'].logger.exception('Security rundown send crashed')
         _d['syslog_logger'].error(f'SECURITY_RUNDOWN_FAILED date={day} attempt={mine} '
                                   f'stage=send error={type(e).__name__}')
         return
-    _set('sent' if ok else 'failed', '' if ok else str(msg))
+    if not ok and outcome.get('uncertain'):
+        # The connection failed during the send: the mail may have gone out.
+        _set('stopped', 'The mail server did not confirm the send, so the system does not send '
+                        f'it again. Look at the sent mail in Settings → Email. ({msg})')
+    else:
+        _set('sent' if ok else 'failed', '' if ok else str(msg))
     _d['syslog_logger'].log(
         20 if ok else 40,
         f"SECURITY_RUNDOWN_{'SENT' if ok else 'FAILED'} date={day} shows={n} files={len(files)} "
@@ -539,7 +556,7 @@ def _preview_view():
         db.close()
     return jsonify({'date': day.isoformat(), 'shows': [
         {'id': e['show']['id'], 'name': e['show']['name'], 'venue': e['show']['venue'] or '',
-         'times': e['times'], 'dark': e['dark'], 'pm': (e['pm'] or {}).get('name') or '',
+         'perf': e['perf'], 'times': e['times'], 'dark': e['dark'], 'pm': (e['pm'] or {}).get('name') or '',
          'items': [{'has': i['has'], 'text': i['text']} for i in e['items']]} for e in shows]})
 
 

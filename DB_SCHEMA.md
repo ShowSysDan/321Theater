@@ -2297,7 +2297,7 @@ Daily security rundown ledger (3.103.0, security_rundown.py): one row per date t
 |---|---|---|
 | `send_date` | DATE PK | The date of the send time (server clock). The claim key. |
 | `rundown_date` | DATE, NOT NULL | The day the rundown is about: `send_date`, or the day after when "the next day" is set. |
-| `status` | TEXT, NOT NULL, default `'preparing'` | 'preparing' (claimed, making the PDFs; may be retaken after 20 minutes) \| 'sending' (never retaken) \| 'sent' \| 'failed' (retried until `attempts` = 3) \| 'skipped' (no shows that day). |
+| `status` | TEXT, NOT NULL, default `'preparing'` | 'preparing' (claimed, making the PDFs; may be retaken after 20 minutes) \| 'sending' (never retaken) \| 'sent' \| 'failed' (retried until `attempts` = 3) \| 'skipped' (no shows that day) \| 'stopped' (the connection failed during the send: the mail may have gone out; never retried). |
 | `attempts` | INTEGER, NOT NULL, default `1` | How many times the day was claimed. Also the fence: a run writes only while the number is still its own. |
 | `shows` | INTEGER, default `0` | Shows in the rundown. |
 | `recipients` | INTEGER, default `0` | Addresses it was sent to. |

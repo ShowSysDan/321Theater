@@ -327,6 +327,7 @@ html.mobile-view #schedule-form .schedule-table input.sched-cell[placeholder="De
 html.mobile-view #schedule-form .schedule-table input.sched-cell[placeholder="Notes"] { min-width: 9em; }
 html.mobile-view .row-hl-btn { width: 36px; height: 36px; }
 html.mobile-view .row-hl-btn::before { width: 16px; height: 16px; }
+html.mobile-view .sched-hl-menu { z-index: 1450; }   /* over a phone dialog (1400) */
 html.mobile-view .sched-hl-opt { width: 38px; height: 38px; }
 /* Labor Scheduler day header: date, PM, notes and Add Line wrap onto rows
    instead of running past the card's clipped edge. */

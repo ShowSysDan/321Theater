@@ -141,7 +141,6 @@
   <button type="button" class="btn btn-ghost btn-sm" onclick="detachScheduleFollow({{ show.id }}, this)">Detach</button>
   {% endif %}
 </div>
-<script>window.SCHED_HL_NAMES = { {%- for h in sched_highlights %}"{{ h.n }}": {{ h.name | tojson }}, {% endfor -%} };</script>
 <script>window.SCHED_FOLLOWS = {{ 'true' if follow_info.follows else 'false' }};</script>
 {% endif %}
 
@@ -661,8 +660,11 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
 {%- endmacro %}
 
 <div id="tab-schedule" class="tab-pane {% if tab == 'schedule' %}active{% endif %}">
-{# Row highlight colors from the venue's paperwork colors (3.104.0). #}
-<form id="schedule-form" autocomplete="off" style="{% for h in sched_highlights %}--shl-{{ h.n }}-bg:{{ h.bg }};--shl-{{ h.n }}-edge:{{ h.edge }};--shl-{{ h.n }}-vivid:{{ h.vivid }};{% endfor %}">
+{# Row highlight colors from the venue's paperwork colors (3.104.0). On :root,
+   not the form: History and the import dialog are outside it. #}
+<style>:root{ {%- for h in sched_highlights %}--shl-{{ h.n }}-bg:{{ h.bg }};--shl-{{ h.n }}-edge:{{ h.edge }};--shl-{{ h.n }}-vivid:{{ h.vivid }};{% endfor -%} }</style>
+<script>window.SCHED_HL_NAMES = { {%- for h in sched_highlights %}"{{ h.n }}": {{ h.name | tojson }}, {% endfor -%} };</script>
+<form id="schedule-form" autocomplete="off">
 {% set show_tools_ok = not restricted and not session.get('is_readonly') %}
 
   {# ── Schedule Meta ─────────────────────────────────────────────────────── #}

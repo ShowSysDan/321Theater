@@ -1059,11 +1059,14 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   switch-on never mails at once).
 - `tick()` (cron */5) is leader-gated, claims the day in `security_rundown_log`
   (send_date PK) before building; preparing → sending → sent / failed /
-  skipped. A row in `sending` is NEVER retried (the mail may have gone);
+  skipped / stopped. A row in `sending` or `stopped` is NEVER retried (the
+  mail may have gone; `_send_email` reports it through
+  `error_context['outcome']['uncertain']`);
   ≤ 3 attempts; nothing > 3 h late. No DB connection across PDFs / SMTP. The
   table is RESTORE_BLOCKED.
 - Shows = real shows only (`_real_show_sql`, no test / cancelled / archived).
-  Sign-in names go in the PDF only, never in the body / syslog / audit.
+  A performance is never hidden: not by a dark flag, a blank time or a missing
+  performance date. Sign-in names go in the PDF only, never in the body / syslog / audit.
   A sent rundown ISSUES a schedule version when it changed (like every
   schedule e-mail); preview and test never do (drafts; test mails only the
   asking admin).

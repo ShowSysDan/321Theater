@@ -97,7 +97,10 @@
   function send(method, path, body, budget) {
     pending++; seq++;
     const run = queue.then(() => call(method, path, body || {}, budget)).then(d => {
-      if (d && d.state) { S = d.state; render(); }
+      if (d && d.state) {
+        if (body && body._custom) CUSTOM = null;   // added: the next form starts empty
+        S = d.state; render();
+      }
       return d;
     }).finally(() => { pending--; });
     queue = run.catch(() => null);
@@ -172,12 +175,16 @@
   }
 
   // ── render ─────────────────────────────────────────────────────────
+  // What is typed in the custom line form ({field: value}), kept across
+  // redraws until the line is added.
+  let CUSTOM = null;
   function render() {
     if (!S) return;
     // A write's redraw keeps the field someone moved on to: same key, and
     // anything typed there while the save was out.
     const a = document.activeElement;
     let keep = null;
+    if (CUSTOM) CUSTOM.focus = (a && root.contains(a) && a.dataset.ck) || '';
     if (a && root.contains(a) && a.dataset && a.dataset.fk) {
       keep = {fk: a.dataset.fk, value: a.value, orig: a.dataset.orig, dirty: a.value !== a.dataset.orig};
       try { keep.sel = [a.selectionStart, a.selectionEnd]; } catch (e) { /* number inputs */ }
@@ -672,7 +679,21 @@
       fRate.querySelector('.est-f-l').textContent = lab ? 'Flat fee' : 'Rate';
     };
     kind.addEventListener('change', sync);
+    const all = {kind, label, vendor, qty, days, rate, basis, note};
+    for (const [k, n] of Object.entries(all)) {
+      n.dataset.ck = k;
+      if (CUSTOM && CUSTOM[k] != null) n.value = CUSTOM[k];
+      for (const ev of ['input', 'change']) n.addEventListener(ev, () => {
+        CUSTOM = CUSTOM || {};
+        for (const [q, m] of Object.entries(all)) CUSTOM[q] = m.value;
+      });
+    }
     sync();
+    if (CUSTOM && all[CUSTOM.focus]) {
+      const n = all[CUSTOM.focus];
+      CUSTOM.focus = '';
+      setTimeout(() => { if (n.isConnected && document.activeElement === document.body) n.focus(); }, 0);
+    }
     return el('div', {class: 'est-add-row'},
       field('Kind', kind), field('Description', label), field('Vendor', vendor), field('Qty', qty), fDays,
       fRate, fBasis, fNote,
@@ -680,6 +701,7 @@
         const body = {kind: kind.value, label: label.value, vendor: vendor.value, note: note.value,
                       quantity: qty.value, rate: rate.value};
         if (kind.value !== 'labor') { body.days = days.value; body.rate_basis = basis.value; }
+        Object.defineProperty(body, '_custom', {value: true});   // not sent
         write('POST', '/lines', body);
       }}, 'Add'));
   }
