@@ -13052,7 +13052,8 @@ def _collect_advance_field_attachments(show_id, base_url):
                 pass
             except file_store.FileUnavailable as e:
                 app.logger.warning(f"Fetch failed for attachment {r['id']}: {e}")
-                _PDF_LEFT_OUT.busy = True       # it can come back: build again next time
+                if not e.gone:      # it can come back: build again next time
+                    _PDF_LEFT_OUT.busy = True
             if not data:
                 omitted.append(dict(left_out, mime_type='file could not be read'))
                 continue

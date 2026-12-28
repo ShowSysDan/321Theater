@@ -193,7 +193,9 @@ class FileMissing(FileReadError, LookupError):
 
 
 class FileUnavailable(FileReadError, RuntimeError):
-    """Copies exist but none could be read right now (→ 503)."""
+    """Copies exist but none could be read right now (→ 503). `gone` = the
+    storage server answered that the object does not exist: it will not come back."""
+    gone = False
 
 
 # ─── Settings (cached briefly — read_bytes() is on every download path) ──────
@@ -329,7 +331,10 @@ def read_bytes(kind, row):
     _log().error(
         f"FILE_READ_FAILED kind={kind} id={_rget(row, 'id')} "
         + ' '.join(f'{s}_error={e}' for s, e in errors))
-    raise FileUnavailable('; '.join(f'{s}: {e}' for s, e in errors))
+    failed = FileUnavailable('; '.join(f'{s}: {e}' for s, e in errors))
+    failed.gone = all((getattr(e, 'response', None) or {}).get('Error', {}).get('Code') == 'NoSuchKey'
+                      for _, e in errors)
+    raise failed
 
 
 # ─── Migration engine ──────────────────────────────────────────────────────────
