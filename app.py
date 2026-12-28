@@ -44151,7 +44151,9 @@ def _estimate_past_figures(db, show_ids):
     """{show_id: figures} of past shows, from the engines the Final Invoice
     uses. labor = the settled house crew (None = not settled, never 0);
     external labor apart; gear = what was charged, savings = the value of our
-    gear on an internal arts group's show (never in a total)."""
+    gear on an internal arts group's show (never in a total). who = {labor
+    line id: person}, by overtime's own rule (_ot_shift_key): to count, never
+    to show."""
     ids = list(show_ids)
     unsettled = _unsettled_show_ids(db, ids)
     raw, billed = _report_rental_totals(db, ids), _estimate_rental_totals(db, ids)
@@ -44159,13 +44161,17 @@ def _estimate_past_figures(db, show_ids):
     out = {}
     with _show_rows_batched(ids):
         for sid in ids:
-            lines, labor = [], None
+            lines, labor, who, slots = [], None, {}, {}
             ext = _external_labor_lines(db, sid)[1]
             if sid not in unsettled:
                 lines, total = _calc_post_show_labor_cost(db, sid)
                 labor = round(total - ext, 2)
+                who = {d['id']: _ot_shift_key(
+                    slots, d.get('crew_member_id') or d.get('src_crew_member_id'), d.get('sched_crew_name'),
+                    d.get('position_id') or (d.get('position_name') or ''), d.get('work_date') or '')
+                    for d in _post_show_labor_rows(db, sid)}
             gear, rental = billed.get(sid, (0.0, 0.0))
-            out[sid] = {'labor': labor, 'external_labor': ext, 'lines': lines,
+            out[sid] = {'labor': labor, 'external_labor': ext, 'lines': lines, 'who': who,
                         'gear': round(gear, 2), 'rental': round(rental, 2),
                         'savings': round(raw.get(sid, (0.0, 0.0))[0], 2) if sid in internal else None}
     return out

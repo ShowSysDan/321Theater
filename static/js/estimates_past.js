@@ -106,12 +106,15 @@ window.EstPast = function (ctx) {
     o.d = d; drawCards();
   }
 
+  // Our gear on an internal group's show had a value but no charge, and the
+  // estimate counts gear at its value: no gear difference then, and the total
+  // difference leaves the gear out.
   function compareTable(f) {
-    const S = state(), t = S && S.estimate ? S.totals : null;
+    const S = state(), t = S && S.estimate ? S.totals : null, free = f.savings != null;
     const body = el('tbody');
     const row = (label, mine, past, o) => {
       o = o || {};
-      const diff = mine == null || past == null ? null : Math.round((mine - past) * 100) / 100;
+      const diff = mine == null || past == null || o.noDiff ? null : Math.round((mine - past - (o.less || 0)) * 100) / 100;
       body.appendChild(el('tr', {class: o.cls},
         el('td', {text: label}),
         el('td', {class: 'num', text: money(mine)}), el('td', {class: 'num', text: o.text || money(past)}),
@@ -120,11 +123,12 @@ window.EstPast = function (ctx) {
     };
     row('Labor', t && t.labor, f.labor, {text: f.labor == null ? 'Not settled' : null,
       sub: f.external_labor ? `Past show: ${money(f.external_labor)} of external labor` : null});
-    row('In-house gear', t && t.gear, f.gear, {
-      sub: f.savings == null ? null : `Past show: internal group. Savings of ${money(f.savings)}, not charged`});
+    row('In-house gear', t && t.gear, f.gear, {noDiff: free,
+      sub: free ? `Past show: internal group. Savings of ${money(f.savings)}, not charged` : null});
     row('External rentals', t && t.rental, f.rental);
     if (t && (t.other || t.contingency)) row('Other and contingency', t.other + t.contingency, null);
-    row('Total', t && t.total, f.total, {cls: 'est-tgrand'});
+    row('Total', t && t.total, f.total, {cls: 'est-tgrand', less: free && t ? t.gear : 0,
+      sub: free && t && t.gear && f.total != null ? 'The difference does not include the in-house gear, because the past show had no charge for it.' : null});
     return el('table', {class: 'est-totals'},
       el('thead', {}, el('tr', {class: 'est-th'}, el('td'), el('td', {class: 'num', text: 'Estimate'}),
         el('td', {class: 'num', text: 'Past show'}), el('td', {class: 'num', text: 'Difference'}))), body);
@@ -188,9 +192,9 @@ window.EstPast = function (ctx) {
     box.append(...[
       part('External labor', many('external_labor', d.external_labor, i => i.vendor, i => money(i.cost))),
       part('In-house gear', many('gear', d.gear, i => `× ${i.quantity} · ${plural(i.days, 'day')}`, i => money(i.cost),
-        i => i.can_copy ? null : 'Cannot copy: not in the catalog now'),
+        i => i.can_copy ? null : 'Cannot copy: not in the catalog'),
         (d.figures.savings == null ? '' : 'This is the value of the gear. It was not charged. ') +
-        (edit ? 'A copy uses the current rates, not the past price.' : '')),
+        (edit ? 'A copy keeps the quantity and the days of the past show. It uses the rates in the catalog, not the past price.' : '')),
       part('External rentals', many('rentals', d.rentals, i => i.vendor, i => money(i.cost)))].filter(Boolean));
     if (edit) { sync(); box.appendChild(el('div', {}, copy)); }
     else box.appendChild(el('div', {class: 'est-sub text-dim', text: !S || !S.estimate ? 'To copy items, start an estimate first.'
@@ -206,7 +210,7 @@ window.EstPast = function (ctx) {
       refs.push(...picks[k].map(i => `${k}:${i}`));
     }
     const twice = refs.filter(r => copied(`past:${o.id}:${r}`)).length;
-    if (twice && !confirm(`The estimate has ${plural(twice, 'item')} of this selection already. Copy again?`)) return;
+    if (twice && !confirm(`${plural(twice, 'item')} of this selection ${twice === 1 ? 'is' : 'are'} in the estimate. Copy again?`)) return;
     const d = await write('POST', '/past/import', {source_show_id: o.id, picks, again: twice > 0});
     if (!d) return;
     p.labor = false; p.gear.clear(); p.rentals.clear(); p.external_labor.clear();
