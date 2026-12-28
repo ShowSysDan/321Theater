@@ -522,18 +522,6 @@ const WIDGETS = {{ raw_widgets | tojson }};
 const WIDGETS = [{ type: '{{ dash.layout }}' }];
 {% endif %}
 
-const WIDGET_LABELS = {
-  combined:       'All Assets',
-  by_category:    'Assets by Category',
-  by_show:        'Assets by Show',
-  calendar:       'Shows Calendar',
-  skills:         'Skill Coverage',
-  asset_calendar: 'Asset Availability Calendar',
-  reservation_timeline: 'Reservation Timeline',
-  saved_report:   'Saved Report',
-  venue_overview: 'Shows by Venue',
-};
-
 /* ── Safe fetch: throws if not JSON ─────────────────────────────── */
 async function safeFetch(url) {
   const resp = await fetch(url);

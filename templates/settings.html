@@ -3230,6 +3230,14 @@ function switchFieldsTab(name) {
    its key is the #hash. '#system' (the old System tab) opens Site Messages. */
 const ALL_STABS = ['contacts','users','fields','arts-groups','positions','technicians','registrations','messages','update','branding','syslog','backups','files','database','ai','cluster','account','godmode','modules','email','dashboards'];
 const _STAB_ALIASES = { system: 'messages' };
+/* Loaded the FIRST time the pane opens, not on each switch: these panes hold
+   form fields, and a second load would drop typed text that is not saved. */
+const _STAB_LOAD_ONCE = {
+  account:   () => loadNotifyPrefs(),
+  positions: () => { if (document.getElementById('labor-preset-list')) loadLaborPresets(); },
+  database:  () => { loadS3Settings(); loadFileRedundancy(); },
+  email:     () => { loadPdfEmailPreview(); loadEmailErrors(); loadEmailLog(); },
+};
 
 function switchSettingsTab(name) {
   name = _STAB_ALIASES[name] || name;
@@ -3252,6 +3260,7 @@ function switchSettingsTab(name) {
     document.title = link.firstChild.textContent.trim() + ' — Settings — 3·2·1→Theater';
   }
   history.replaceState({}, '', '#' + name);
+  if (_STAB_LOAD_ONCE[name])    { _STAB_LOAD_ONCE[name](); delete _STAB_LOAD_ONCE[name]; }
   if (name === 'godmode')       startGodModePolling(); else stopGodModePolling();
   if (name === 'modules')       loadModules();
   if (name === 'fields' && window.FormCond) window.FormCond.paintCells();
@@ -3606,24 +3615,6 @@ async function saveEditUser() {
 const _acctPwRulesUpdate = pwRulesBind('pw-new', 'pw-confirm', 'pw-rules',
   ok => { document.getElementById('pw-submit').disabled = !ok; });
 
-async function changePassword() {
-  const current = document.getElementById('pw-current').value;
-  const newpw   = document.getElementById('pw-new').value;
-  const msg     = document.getElementById('pw-msg');
-  if (!current) { showMsg(msg,'Enter your current password.','error'); return; }
-  const resp = await fetch('/account/change_password', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({current_password:current, new_password:newpw})
-  });
-  const data = await resp.json();
-  showMsg(msg, data.success ? 'The password is changed.' : data.error,
-          data.success ? 'success' : 'error');
-  if (data.success) {
-    ['pw-current','pw-new','pw-confirm'].forEach(id => document.getElementById(id).value = '');
-    if (_acctPwRulesUpdate) _acctPwRulesUpdate();
-  }
-}
-
 /* Inbox email switches (My Account) */
 async function loadNotifyPrefs() {
   try {
@@ -3654,7 +3645,6 @@ async function saveNotifyPrefs() {
     showMsg(msg, d.success ? 'Saved.' : (d.error || 'Could not save.'), d.success ? 'success' : 'error');
   } catch (e) { showMsg(msg, 'Could not save.', 'error'); }
 }
-document.addEventListener('DOMContentLoaded', loadNotifyPrefs);
 
 /* ── Arts Groups ────────────────────────────────────────────────── */
 
@@ -4394,10 +4384,6 @@ async function resetVenueBrandingColors() {
   loadVenueBranding();
 }
 
-if (document.getElementById('venue-branding-list')) {
-  loadVenueBranding();
-}
-
 /* ── File Storage (SeaweedFS / S3) settings ─────────────────────── */
 async function loadS3Settings() {
   const host = document.getElementById('s3-settings-body');
@@ -4524,10 +4510,6 @@ async function testS3Settings(btn) {
   } finally {
     btn.disabled = false;
   }
-}
-
-if (document.getElementById('s3-settings-body')) {
-  loadS3Settings();
 }
 
 /* ── File Redundancy (S3 ⇄ database copy / verify) ─────────────── */
@@ -4752,10 +4734,6 @@ async function showFileMigrationRun(runId) {
   } catch (e) {
     el.innerHTML = '<p style="font-size:12px;color:var(--danger)">Could not load the run details.</p>';
   }
-}
-
-if (document.getElementById('file-redundancy-body')) {
-  loadFileRedundancy();
 }
 
 async function saveUploadSize(form) {
@@ -5191,7 +5169,6 @@ async function adminPurgeFile(purgeUrl, btn) {
   initFieldDrag();
   initSectionDrag();
   initSchedMetaDrag();
-  if (document.getElementById('labor-preset-list')) loadLaborPresets();
   // Activate the pane from the URL hash or the server-side default, once
   // every loader below is defined.
   document.addEventListener('DOMContentLoaded', () => {
@@ -6055,7 +6032,6 @@ async function loadPdfEmailPreview() {
 
 // Initialize email mode toggle on page load
 if (document.getElementById('email_provider')) toggleEmailMode();
-if (document.getElementById('pdf-email-preview')) loadPdfEmailPreview();
 
 // ── Email Send Errors panel ──────────────────────────────────────────────────
 function _emailErrFmtTime(iso) {
@@ -6162,12 +6138,6 @@ async function clearEmailErrors(scope) {
   if (!r.ok) { showSaveToast('✗ Could not clear', 'error'); return; }
   const d = await r.json();
   showSaveToast(`✓ Removed ${d.count || 0} row${d.count === 1 ? '' : 's'}`);
-  loadEmailErrors();
-}
-
-// Auto-load when the Email tab becomes visible (the existing switchSettingsTab
-// hides/shows panes; we just load whenever the section is on screen).
-if (document.getElementById('email-errors-tbody')) {
   loadEmailErrors();
 }
 
@@ -6402,10 +6372,6 @@ async function saveEmailRetention(days) {
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { showSaveToast('✗ ' + (d.error || 'Could not save'), 'error'); loadEmailLog(); return; }
   showSaveToast(`✓ The app keeps the email content for ${d.days} days`);
-}
-
-if (document.getElementById('email-log-tbody')) {
-  loadEmailLog();
 }
 
 async function saveAiNumCtx() {

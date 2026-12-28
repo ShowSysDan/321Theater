@@ -6837,17 +6837,14 @@ def run_field_change_alerts():
 
 # ─── Contact ↔ User Sync ─────────────────────────────────────────────────────
 
-def _sync_contact_for_user(db, user_id, *, display_name=None, email=None,
-                           also_unlink_others=True):
+def _sync_contact_for_user(db, user_id, *, display_name=None, email=None):
     """Ensure a contact row exists and stays in sync for the given user.
 
     - If a contact with user_id == user_id exists, update its name + email
       (only when non-empty values were supplied).
     - Otherwise: try to match an existing contact by email (preferred) or
       name; if found, attach user_id. If no match, create a fresh contact.
-    - When also_unlink_others is True (default), any other contacts that
-      were linked to this user get unlinked first to maintain the
-      one-contact-per-user invariant."""
+    A partial unique index keeps one contact per user."""
     if not user_id:
         return
     # Fetch current user fields if not supplied
@@ -32074,7 +32071,6 @@ def show_assets_list(show_id):
     if not can_access_show(session['user_id'], show_id):
         return jsonify({'error': 'Access denied'}), 403
     db = get_db()
-    user_is_restricted = session.get('is_restricted', False)
     user_is_admin = session.get('user_role') == 'admin'
 
     rows = db.execute("""

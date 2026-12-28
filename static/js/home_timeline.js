@@ -81,9 +81,6 @@
   // day by itself (a wall display left on Home overnight), until the user
   // picks another day.
   let followToday = !ISO_RE.test(initial) || initial === localTodayIso();
-  // Test / demo shows are never on Home (3.44.2: the Test shows checkbox is
-  // gone, the user's call; Search can still include them).
-  const includeTest = false;
   let showMode = lsGet(LS_SHOW);
   if (SHOW_MODES.indexOf(showMode) < 0) showMode = 'all';
   let zoomIdx = parseInt(lsGet(LS_ZOOM), 10);
@@ -120,7 +117,7 @@
     if (ctrl) { try { ctrl.abort(); } catch (_) { /* already done */ } }
     ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     if (!opts.silent) setStatus('Loading…');
-    const url = '/api/timeline?date=' + encodeURIComponent(curDate) + '&include_test=' + (includeTest ? '1' : '0');
+    const url = '/api/timeline?date=' + encodeURIComponent(curDate);
     fetch(url, {
       credentials: 'same-origin', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined,
       headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
