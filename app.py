@@ -6116,12 +6116,11 @@ def _snapshot_form_history(db, show_id, form_type, snapshot_data, note=None):
     """, (show_id, form_type, show_id, form_type, _HISTORY_KEEP))
 
 
-def _history_entry_summary(db, show_id, form_type, prev, new):
+def _history_entry_summary(db, show_id, form_type, prev, new, ctx=None):
     """The list entry's summary of what a version changed vs the one before
     it, computed ONCE when the version is written (form_history.summary_json,
     3.32.2) — the list used to parse and diff up to 100 snapshots per open."""
-    ctx = _hist_context(db, show_id, form_type)
-    d = _hist_diff(form_type, prev or {}, new, ctx)
+    d = _hist_diff(form_type, prev or {}, new, ctx or _hist_context(db, show_id, form_type))
     summ = d['summary']
     out = {'summary': summ, 'first': prev is None,
            'warn': prev is not None and _hist_warn(form_type, summ)}
@@ -6148,21 +6147,11 @@ def _schedule_state_snapshot(db, show_id):
     """The show's whole saved production schedule (meta + PM rows) — what a
     schedule history version stores. Built from the DB, not the request: the
     editor now posts rows only when they changed."""
-    meta = {r['field_key']: r['field_value'] or '' for r in db.execute(
-        'SELECT field_key, field_value FROM schedule_meta WHERE show_id=%s ORDER BY field_key',
-        (show_id,)).fetchall()}
-    rows = []
-    for r in db.execute(
-            'SELECT perf_id, day_date, start_time, end_time, description, notes, highlight '
-            f'FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
-            'ORDER BY sort_order, id', (show_id,)).fetchall():
-        rows.append(_schedule_snapshot_row(r))
-    return {'meta': meta, 'rows': rows}
+    return _schedule_snapshot_from_audit(_schedule_audit_state(db, show_id))
 
 
 def _schedule_snapshot_from_audit(state):
-    """_schedule_state_snapshot()'s value built from a _schedule_audit_state()
-    read in the same transaction (same rows, same order, same values), so a
+    """_schedule_state_snapshot()'s value from a _schedule_audit_state(), so a
     save that already read the post-write state for its audit row doesn't
     read the whole schedule again for its history version."""
     meta = {k: state['meta'][k] for k in sorted(state['meta'])}
@@ -7203,8 +7192,7 @@ def _schedule_audit_state(db, show_id):
         rows[rid] = row
         day = row['day_date'] or (f"perf:{row['perf_id']}" if row['perf_id'] else '')
         order.setdefault(day, []).append(rid)
-    meta = {r['field_key']: r['field_value'] or '' for r in db.execute(
-        'SELECT field_key, field_value FROM schedule_meta WHERE show_id=%s', (show_id,)).fetchall()}
+    meta = {k: v or '' for k, v in _show_kv(db, 'schedule_meta', show_id).items()}
     return {'rows': rows, 'order': order, 'meta': meta}
 
 
@@ -7290,9 +7278,7 @@ def _form_audit_state(db, show_id, form_type):
         return _schedule_audit_state(db, show_id)
     if form_type == 'advance':
         return _show_kv(db, 'advance_data', show_id)
-    st = {r['field_key']: r['field_value'] for r in db.execute(
-        'SELECT field_key, field_value FROM post_show_notes WHERE show_id=%s', (show_id,)).fetchall()
-        if r['field_key'] not in _POSTNOTES_INTERNAL_KEYS}
+    st = _post_notes(db, show_id)
     c = db.execute('SELECT cast_count, crew_count FROM shows WHERE id=%s', (show_id,)).fetchone()
     if c:
         st['shows.cast_count'], st['shows.crew_count'] = c['cast_count'], c['crew_count']
@@ -10504,8 +10490,7 @@ def _schedule_live_state(db, show_id, h):
         'SELECT id, day_date, perf_id, start_time, end_time, description, notes, piano_tuning_id, '
         'fire_watch_id, highlight '
         'FROM schedule_rows WHERE show_id=%s ORDER BY sort_order, id', (show_id,)).fetchall()]
-    meta = {r['field_key']: r['field_value'] or '' for r in db.execute(
-        'SELECT field_key, field_value FROM schedule_meta WHERE show_id=%s', (show_id,)).fetchall()}
+    meta = {k: v or '' for k, v in _show_kv(db, 'schedule_meta', show_id).items()}
     _, days = _build_schedule_days(db, show_id, show, include_orphans=True)
     out = []
     for key, day_rows in _schedule_rows_by_editor_day(rows, days).items():
@@ -10548,9 +10533,7 @@ def sync_postnotes(show_id):
     if not can_access_show(session['user_id'], show_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     db = get_db()
-    notes = {r['field_key']: r['field_value'] or '' for r in db.execute(
-        'SELECT field_key, field_value FROM post_show_notes WHERE show_id=%s', (show_id,)).fetchall()
-        if r['field_key'] not in _POSTNOTES_INTERNAL_KEYS}
+    notes = {k: v or '' for k, v in _post_notes(db, show_id).items()}
     db.close()
     h = hashlib.md5(json.dumps(sorted(notes.items())).encode()).hexdigest()[:16]
     if request.args.get('h') == h:
@@ -10700,24 +10683,25 @@ def save_schedule(show_id):
                 ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
             """, (show_id, key, _sched_clip(val)))
 
-    def _content_rows():
-        return sum(1 for r in _schedule_rev(db, show_id)[1] if _sched_row_has_content(r))
+    def _content_rows(state):       # text only: a highlight is not content
+        return sum(1 for r in state['rows'].values()
+                   if any(r[c].strip() for c in ('start_time', 'end_time', 'description', 'notes')))
 
     rows_before = None
     ids_out = {}
     if ops is not None:
-        rows_before = _content_rows()
+        rows_before = _content_rows(audit_before)
         ids_out = _apply_schedule_ops(db, show_id, ops)
     elif isinstance(data.get('rows'), list):
-        rows_before = _content_rows()
+        rows_before = _content_rows(audit_before)
         refused = _schedule_legacy_rows_save(db, show_id, data)
         if refused:
             db.rollback(); db.close()
             return refused
-    rows_after = _content_rows()
-    total = db.execute(f'SELECT count(*) AS n FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL}',
-                       (show_id,)).fetchone()['n']
-    if total > _SCHED_ROWS_MAX_PER_SHOW:
+    # ONE read of the saved state serves the checks, the history version and the audit.
+    audit_after = _schedule_audit_state(db, show_id)
+    rows_after = _content_rows(audit_after)
+    if len(audit_after['rows']) > _SCHED_ROWS_MAX_PER_SHOW:
         db.rollback(); db.close()
         return jsonify({'success': False,
                         'error': f'A production schedule holds at most {_SCHED_ROWS_MAX_PER_SHOW} rows.'}), 400
@@ -10733,8 +10717,6 @@ def save_schedule(show_id):
     db.execute("""
         UPDATE shows SET updated_at=CURRENT_TIMESTAMP, last_saved_by=%s, last_saved_at=CURRENT_TIMESTAMP
         WHERE id=%s""", (session['user_id'], show_id))
-    # ONE read of the saved state serves the history version and the audit.
-    audit_after = _schedule_audit_state(db, show_id)
     _snapshot_form_history(db, show_id, 'schedule', _schedule_snapshot_from_audit(audit_after),
                            note=note)
     rows_note = (f' rows={rows_after} was={rows_before}' if rows_before is not None
@@ -10946,10 +10928,9 @@ def _schedule_follow_info(db, show):
 @login_required
 def schedule_follow_detach(show_id):
     """The follower's banner "Detach": anyone who may edit this show."""
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     db = get_db()
     try:
         db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (show_id,))
@@ -10981,10 +10962,9 @@ def _mirror_show_counts(db, show_id):
 @app.route('/shows/<int:show_id>/save/postnotes', methods=['POST'])
 @login_required
 def save_postnotes(show_id):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
 
     get_show_or_404(show_id)
     data = _json_obj()
@@ -11177,14 +11157,17 @@ def _hist_warn(form_type, summary):
 _POSTNOTES_INTERNAL_KEYS = frozenset({'hide_billable_in_rate', '_post_show_labor_initialized'})
 
 
+def _post_notes(db, show_id):
+    return {k: v for k, v in _show_kv(db, 'post_show_notes', show_id).items()
+            if k not in _POSTNOTES_INTERNAL_KEYS}
+
+
 def _current_form_state(db, show_id, form_type):
     if form_type == 'schedule':
         return _schedule_state_snapshot(db, show_id)
     if form_type == 'advance':
         return {'advance_data': _show_kv(db, 'advance_data', show_id)}
-    return {'notes_data': {r['field_key']: r['field_value'] for r in db.execute(
-        'SELECT field_key, field_value FROM post_show_notes WHERE show_id=%s', (show_id,)).fetchall()
-        if r['field_key'] not in _POSTNOTES_INTERNAL_KEYS}}
+    return {'notes_data': _post_notes(db, show_id)}
 
 
 def _form_state_token(state):
@@ -11234,13 +11217,8 @@ def form_history_list(show_id, form_type):
             if ctx is None:
                 ctx = _hist_context(db, show_id, form_type)
             prev = _hist_load(snaps.get(entries[i + 1]['id'])) if i + 1 < len(entries) else None
-            d = _hist_diff(form_type, prev or {}, _hist_load(snaps.get(e['id'])), ctx)
-            summ = {'summary': d['summary'], 'first': prev is None,
-                    'warn': prev is not None and _hist_warn(form_type, d['summary'])}
-            if form_type == 'schedule':
-                summ['day_labels'] = [dd['label'] for dd in d['days'][:3]]
-            else:
-                summ['field_labels'] = [f['label'] for f in d['fields'][:4]]
+            summ = _history_entry_summary(db, show_id, form_type, prev,
+                                          _hist_load(snaps.get(e['id'])), ctx)
         out.append(dict(summ, id=e['id'], saved_at=_ts_out(e['saved_at']), form_type=e['form_type'],
                         note=e['note'] or '',
                         saved_by_name=e['saved_by_name'] or e['saved_by_username'] or 'Unknown'))
@@ -11324,10 +11302,9 @@ def history_diff(show_id, hist_id):
 @app.route('/shows/<int:show_id>/history/<int:hist_id>/restore', methods=['POST'])
 @login_required
 def restore_history(show_id, hist_id):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
 
     db = get_db()
     entry = db.execute(
@@ -11563,10 +11540,9 @@ def _plain_text(v):
 @app.route('/shows/<int:show_id>/comments', methods=['POST'])
 @login_required
 def post_comment(show_id):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     data = _json_obj()
     body = _plain_text(data.get('body')).strip()
     if not body:
@@ -11610,10 +11586,9 @@ def post_comment(show_id):
 @app.route('/shows/<int:show_id>/comments/<int:cid>/delete', methods=['POST'])
 @login_required
 def delete_comment(show_id, cid):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     db = get_db()
     comment = db.execute(
         'SELECT * FROM show_comments WHERE id=%s AND show_id=%s AND deleted_at IS NULL',
@@ -11642,10 +11617,9 @@ def delete_comment(show_id, cid):
 @app.route('/shows/<int:show_id>/comments/<int:cid>', methods=['PUT'])
 @login_required
 def edit_comment(show_id, cid):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     new_body = _plain_text(_json_obj().get('body')).strip()
     if not new_body:
         return jsonify({'success': False, 'error': 'Comment cannot be empty.'}), 400
@@ -11878,10 +11852,9 @@ def _archive_show_attachment(db, aid, user_id):
 @app.route('/shows/<int:show_id>/attachments', methods=['POST'])
 @login_required
 def upload_attachment(show_id):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     f = request.files.get('file')
     if not f or not f.filename:
         return jsonify({'success': False, 'error': 'No file provided.'}), 400
@@ -11969,10 +11942,9 @@ def delete_attachment(show_id, aid):
     but stay in Settings -> File Manager tagged as first candidates for a
     space cleanup, where an admin can restore or permanently purge them.
     """
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     db = get_db()
     row = db.execute(
         f"SELECT {_cols_except(db, 'show_attachments', 'file_data')} "
@@ -12915,31 +12887,16 @@ def _build_advance_pdf(show_id, exported_by_id=None, base_url=None, preview=Fals
     layout = pdf_layouts.PdfLayout('advance', get_app_setting, form_sections=form_sections)
 
     def _render(version, export_date):
+        ctx = dict(show=show, advance_data=advance_data, contact_map=contact_map,
+                   form_sections=form_sections, assets_by_section=assets_by_section,
+                   logo_data=logo_data, pdf_colors=pdf_colors, show_dates=show_dates,
+                   version=version, layout=layout, export_date=export_date)
         try:
-            return render_template('pdf/advance_pdf.html',
-                                   show=show, advance_data=advance_data,
-                                   contact_map=contact_map,
-                                   form_sections=form_sections,
-                                   assets_by_section=assets_by_section,
-                                   logo_data=logo_data,
-                                   pdf_colors=pdf_colors,
-                                   show_dates=show_dates,
-                                   version=version,
-                                   layout=layout,
-                                   export_date=export_date)
+            return render_template('pdf/advance_pdf.html', **ctx)
         except Exception as e:
             app.logger.error(f'advance_pdf template error for show {show_id}: {e}')
-            return render_template('pdf/advance_pdf.html',
-                                   show=show, advance_data=advance_data,
-                                   contact_map=contact_map,
-                                   form_sections=[],
-                                   assets_by_section={},
-                                   logo_data=logo_data,
-                                   pdf_colors=pdf_colors,
-                                   show_dates=show_dates,
-                                   version=version,
-                                   layout=layout,
-                                   export_date=export_date)
+            ctx.update(form_sections=[], assets_by_section={})
+            return render_template('pdf/advance_pdf.html', **ctx)
 
     if preview:
         # PDF Designer preview: render what an export would print now, but
@@ -19893,10 +19850,9 @@ def pdf_form_data(show_id, field_key):
 @app.route('/shows/<int:show_id>/pdf-form/<field_key>/save', methods=['POST'])
 @login_required
 def pdf_form_save(show_id, field_key):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     data = _json_obj()
     # Only the boxes this person changed (3.101.0), merged into what the
     # server holds. `defaults` = pre-filled boxes nobody typed in: they fill
@@ -21654,10 +21610,9 @@ def apply_labor_preset(show_id, pid):
     work_date, inserted in a single transaction. Rows are always APPENDED to
     the day — applying a preset never removes or alters existing requests.
     """
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     data = _json_obj()
     try:
         wd = date.fromisoformat(str(data.get('work_date') or '').strip()).isoformat()

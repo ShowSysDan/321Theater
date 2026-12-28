@@ -376,11 +376,10 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
                     LIMIT 40""", (q, like, like)).fetchall()
         finally:
             db.close()
-        uid = session['user_id']
         return jsonify({'shows': [
             {'id': r['id'], 'name': r['name'], 'venue': (r['venue'] or '').strip(),
              'date': r['d'].isoformat() if r['d'] else ''}
-            for r in rows if can_access_show(uid, r['id'])]})
+            for r in rows]})
 
     # ── thread list ──────────────────────────────────────────────────────────
     @app.route('/api/chat/threads')
