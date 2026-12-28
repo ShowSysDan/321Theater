@@ -2365,7 +2365,7 @@ One row per performance whose sound levels were pulled from Spot (spot_module.py
 | `show_id` | INTEGER, NOT NULL, → shows.id (CASCADE) | Show the performance belongs to (moved on show merge). |
 | `perf_id` | INTEGER | show_performances id; NULL for a show with no performance rows. |
 | `perf_key` | TEXT, NOT NULL | 'perf:<performance id>' or 'show:<show id>'; unique on its own so merges can move rows. |
-| `status` | TEXT, NOT NULL, default `'pending'` | 'pending' \| 'running' (claimed) \| 'captured' \| 'no_data' \| 'error'. |
+| `status` | TEXT, NOT NULL, default `'pending'` | 'pending' \| 'running' (claimed) \| 'captured' \| 'no_data' \| 'error': how the LAST pull ended. A failed or empty re-pull keeps the readings, window and PDF stored before. |
 | `error` | TEXT | Last error text (admin-visible); NULL after success. |
 | `attempts` | INTEGER, default `0` | Failed/no-data attempts so far (reset to 0 on capture); retries stop at spot_max_attempts, with backoff. |
 | `claimed_at` | TIMESTAMP | When a worker claimed it (DB clock); a claim older than 10 min is stale. |
@@ -2376,10 +2376,10 @@ One row per performance whose sound levels were pulled from Spot (spot_module.py
 | `monitor_ids` | TEXT | Comma-separated, sorted Spot monitor ids requested. |
 | `report_start` | TEXT | Start of the window Spot actually reported (after curtain detection), as text. |
 | `report_end` | TEXT | End of the window Spot actually reported, as text. |
-| `stats_json` | TEXT | JSON list of per-monitor stats as Spot returned them (id, name, unit, location, stats). |
+| `stats_json` | TEXT | JSON list of per-monitor stats as Spot returned them (id, name, unit, location, stats). Reports show every row with readings in here, whatever `status` says. |
 | `detection_json` | TEXT | Spot's curtain up/down auto-detection result (JSON), if any. |
 | `attachment_id` | INTEGER, → show_attachments.id (SET NULL) | The show_attachments row holding Spot's PDF report. |
-| `captured_at` | TIMESTAMP | When the last pull completed (DB clock). |
+| `captured_at` | TIMESTAMP | When the pull that stored the values in this row completed (DB clock). |
 | `captured_by` | TEXT | 'auto' for the scheduled job, else the username who pulled it. |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When the row was created (DB clock). |
 

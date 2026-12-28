@@ -664,7 +664,11 @@ def _show_row(db, show_id):
 
 def _est_row(db, show_id, lock=False):
     return db.execute(
-        'SELECT * FROM show_estimates WHERE show_id = %s' + (' FOR UPDATE' if lock else ''),
+        # Sent to the browser through _ts(), so with their time zone.
+        'SELECT *, locked_at::timestamptz AS locked_at, updated_at::timestamptz AS updated_at, '
+        'gear_copied_at::timestamptz AS gear_copied_at, '
+        'rentals_copied_at::timestamptz AS rentals_copied_at '
+        'FROM show_estimates WHERE show_id = %s' + (' FOR UPDATE' if lock else ''),
         (show_id,)).fetchone()
 
 
@@ -768,7 +772,8 @@ def _state(db, show_id):
 
 def _budget_row(db, show_id, lock=False):
     return db.execute(
-        'SELECT * FROM show_budgets WHERE show_id = %s' + (' FOR UPDATE' if lock else ''),
+        'SELECT *, updated_at::timestamptz AS updated_at FROM show_budgets '
+        'WHERE show_id = %s' + (' FOR UPDATE' if lock else ''),
         (show_id,)).fetchone()
 
 
@@ -1466,7 +1471,8 @@ def _copy_gear(show_id):
         except Refuse as e:
             return _conflict(db, show_id, e)
         row = db.execute('UPDATE show_estimates SET gear_copied_at = CURRENT_TIMESTAMP '
-                         'WHERE id = %s RETURNING gear_copied_at', (est['id'],)).fetchone()
+                         'WHERE id = %s RETURNING gear_copied_at::timestamptz AS gear_copied_at',
+                         (est['id'],)).fetchone()
         _touch(db, est['id'])
         claim = _ts(row['gear_copied_at'])
         _audit(db, 'SHOW_ESTIMATE_GEAR_COPY', 'show_estimate', est['id'], show_id=show_id,

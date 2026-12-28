@@ -1436,7 +1436,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         d.has_internal ? [money(used.reduce((a, t) => a + t.savings, 0)), 'Savings (internal shows)'] : null,
       ]) + table('t-types', 'Asset usage by item', cols, d.types, {sortKey: 'lines', onRow: assetUnits,
         rowClass: r => r.lines ? '' : 'rpt-idle',
-        note: (_assetSel.ids.length ? (_assetSel.mode === 'exclude' ? 'Not including the items selected above. ' : 'Only the items selected above. ') : '') + 'Click an item to see its units. ' + (d.range_days ? `Utilization = unit-days booked ÷ (units owned × ${d.range_days} days in range).` : 'Select a From and To date to see utilization.') + ' Dimmed rows had no rentals in the range.'});
+        note: (_assetSel.ids.length ? (_assetSel.mode === 'exclude' ? 'Not including the items selected above. ' : 'Only the items selected above. ') : '') + 'Click an item to see its units. ' + (d.range_days ? `Utilization = unit-days in the range ÷ (units owned × ${d.range_days} days in range).` : 'Select a From and To date to see utilization.') + ' Dimmed rows had no rentals in the range.'});
     },
     async missing(onDrawn) {
       const head = document.getElementById('rpt-missing-filters').innerHTML;
@@ -1630,13 +1630,13 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         ...usage, {key: 'unit_days', label: 'Days rented', num: true}, ...tail,
       ], d.by_unit, {sortKey: 'unit_days', rowClass: r => r.lines ? '' : 'rpt-idle',
         onRow: r => { if (r.unit_id) { _item.units = [String(r.unit_id)]; rptLoad(); } },
-        note: 'One row per unit' + (_item.units.length ? ' you selected' : ' of these items') + '. A booking counts for a unit only when the show has that unit selected' + (_item.units.length ? '.' : '. Bookings from the general pool are on the “(no unit picked)” row.') + ' Days rented = rental days of each booking. ' + (d.range_days ? `Utilization = days rented ÷ ${d.range_days} days in range.` : 'Select a From and To date to see utilization.') + ' Dimmed units had no rentals in the range. Click a unit to see only that unit.'}) : '')
+        note: 'One row per unit' + (_item.units.length ? ' you selected' : ' of these items') + '. A booking counts for a unit only when the show has that unit selected' + (_item.units.length ? '.' : '. Bookings from the general pool are on the “(no unit picked)” row.') + ' Days rented = rental days of each booking. ' + (d.range_days ? `Utilization = days rented in the range ÷ ${d.range_days} days in range.` : 'Select a From and To date to see utilization.') + ' Dimmed units had no rentals in the range. Click a unit to see only that unit.'}) : '')
         + (multi ? table('t-items-item', 'Usage by item', [
           {key: 'item', label: 'Item'}, {key: 'units_owned', label: 'Units owned', num: true},
           ...usage, {key: 'units', label: 'Units out', num: true},
           {key: 'unit_days', label: 'Unit-days', num: true}, ...tail,
         ].map(c => c.key === 'units_owned' && _item.units.length ? {...c, label: 'Units picked'} : c), d.by_item, {sortKey: 'unit_days', rowClass: r => r.lines ? '' : 'rpt-idle',
-          note: d.range_days ? `Utilization = unit-days ÷ (units owned × ${d.range_days} days in range).` : ''}) : '')
+          note: d.range_days ? `Utilization = unit-days in the range ÷ (units owned × ${d.range_days} days in range).` : ''}) : '')
         + table('t-items', `All shows that rented ${what}`, [
         {key: 'date', label: 'Show date'},
         {key: 'show', label: 'Show', fmt: (v, r) => showLink(v, r.show_id), sub: r => esc(r.venue || '')},
