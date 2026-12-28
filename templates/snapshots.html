@@ -32,7 +32,7 @@
   {% else %}
   <table class="data-table" style="font-size:.85rem">
     <thead><tr>
-      <th>TAKEN</th><th>AGE</th><th>KIND</th><th>BACKEND</th>
+      <th>TAKEN</th><th>AGE</th><th>KIND</th>
       <th style="text-align:right">SIZE</th><th></th>
     </tr></thead>
     <tbody>
@@ -44,7 +44,6 @@
           {% if mins < 60 %}{{ mins }} min{% elif mins < 2880 %}{{ (mins // 60) }} h {{ mins % 60 }} min{% else %}{{ (mins // 1440) }} days{% endif %}
         </td>
         <td>{{ s.kind }}</td>
-        <td class="text-dim">{{ s.backend }}</td>
         <td style="text-align:right" class="text-dim">{{ '%.1f'|format(s.size / 1048576) }} MB</td>
         <td style="text-align:right">
           {% if s.healthy %}
@@ -66,7 +65,6 @@
   <div class="form-section" style="margin-bottom:1.5rem">
     <div class="form-section-header"><span class="section-icon">◈</span> INSPECTING <span id="insp-name" style="font-family:var(--font-mono,monospace)"></span></div>
     <div class="form-section-body">
-      <div id="insp-warnings"></div>
       <div style="display:flex;gap:.5rem;margin-bottom:1rem;flex-wrap:wrap">
         <button class="btn btn-sm" id="tab-tables" onclick="showView('tables')">Tables &amp; Diff</button>
         <button class="btn btn-sm" id="tab-shows" onclick="showView('shows')">Per-Show Restore</button>
@@ -211,7 +209,6 @@ async function loadTables() {
   const data = await getJSON('{{ url_for('snapshots_tables') }}?' + qs());
   document.getElementById('tables-loading').style.display = 'none';
   if (!data.success) { banner(esc(data.error), false); return; }
-  document.getElementById('insp-warnings').innerHTML = warningsHTML(data.warnings);
   const body = document.getElementById('tables-body');
   body.innerHTML = '';
   for (const t of data.tables) {

@@ -187,7 +187,7 @@ button.pm-chip { cursor: pointer; font-family: inherit; }
   background: color-mix(in srgb, var(--pm-warn) 11%, transparent);
   border-color: color-mix(in srgb, var(--pm-warn) 34%, transparent);
 }
-.pm-banner > span:first-child, .pm-banner-text { flex: 1 1 220px; min-width: 0; }
+.pm-banner > span:first-child { flex: 1 1 220px; min-width: 0; }
 .pm-banner strong { color: var(--ink); }
 
 /* ── Index: project cards ─────────────────────────────────────────────────── */
@@ -414,7 +414,6 @@ html.pm-drag-on, html.pm-drag-on * { cursor: grabbing !important; }
 .pm-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .pm-ro-val { font-size: 13.5px; color: var(--text); padding: 4px 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .pm-dialog input[readonly], .pm-dialog textarea[readonly], .pm-root textarea[readonly], .pm-root input[readonly] { background: transparent; border-style: dashed; }
-.pm-subtabs { display: flex; gap: 0; margin-top: 4px; }
 .pm-section-label { font: 700 10.5px var(--font-cond); letter-spacing: .09em; text-transform: uppercase; color: var(--text-muted); }
 .pm-hr { border: 0; border-top: 1px solid var(--pm-line); margin: 4px 0; }
 .pm-shift-table { width: 100%; border-collapse: collapse; font-size: 13px; }

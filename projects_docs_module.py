@@ -505,10 +505,7 @@ def _line_fields(db, pid, body, cur=None):
         raise _refuse(400, 'Type a description for the line.')
     for k, label in _MONEY:
         if k in body:
-            try:
-                out[k] = core.money(body[k], label)
-            except OverflowError:   # a JSON integer too big to be a float at all
-                raise _refuse(400, f'{label} is not a valid amount.')
+            out[k] = core.money(body[k], label)
     # Ids in a body are checked against THIS project (400), never trusted.
     if 'contact_id' in body:
         r = core.live_contact(db, pid, body['contact_id'])
@@ -758,7 +755,7 @@ def _linked_show_ids(db, uid, pid):
     filter): a show they have no access to is not named anywhere here."""
     ids = [r['show_id'] for r in db.execute(
         'SELECT show_id FROM pm_shows WHERE project_id = %s ORDER BY id', (pid,)).fetchall()]
-    return [s for s in ids if core.d['can_access_show'](uid, s)]
+    return core.d['accessible_show_ids'](uid, ids)
 
 
 def _show_figures(db, uid, pid):
@@ -773,22 +770,8 @@ def _show_figures(db, uid, pid):
 # (never pm_activity / syslog); activity uses the entity 'budget_limit',
 # which the sibling hides from members below the budget visibility.
 
-def _limit_activity(db, c, verb, cid, detail):
-    # projects_module lists 'budget_limit' in BUDGET_ENTITIES (3.76.0). Should
-    # it ever be missing, fall back to an entity that IS hidden — never one
-    # a member below the budget visibility could read (with no id: a
-    # category id is not a line id).
-    if 'budget_limit' in core.BUDGET_ENTITIES:
-        core.activity(db, c, verb, 'budget_limit', cid, detail)
-    else:
-        core.activity(db, c, verb, 'budget_line', None, detail)
-
-
 def _limit_amount(body, key='amount', label='Budget'):
-    try:
-        v = core.money(body.get(key), label)
-    except OverflowError:
-        raise _refuse(400, f'{label} is not a valid amount.')
+    v = core.money(body.get(key), label)
     if v is not None and v < 0:
         raise _refuse(400, f'{label} can’t be negative.')
     return v
@@ -798,11 +781,7 @@ def _limit_base(body, current, current_payload):
     """The base check: `base` must be in the body and equal what is stored."""
     if 'base' not in body:
         raise _refuse(400, 'Load the page again and try again.')
-    try:
-        base = core.money(body.get('base'), 'Base')
-    except OverflowError:
-        base = float('nan')
-    if base != _num(current):
+    if core.money(body.get('base'), 'Base') != _num(current):
         raise _refuse(409, 'A different user changed this budget while you edited it.',
                       current=current_payload)
 
@@ -856,7 +835,7 @@ def _routes_limits(app):
         db.execute('UPDATE pm_projects SET budget_total = %s WHERE id = %s', (amount, pid))
         _limit_history(db, c, '', _num(cur), amount, note)
         rev = core.touch(db, pid)
-        _limit_activity(db, c, 'updated', None,
+        core.activity(db, c, 'updated', 'budget_limit', None,
                       'cleared the overall budget' if amount is None else 'set the overall budget')
         db.commit()
         core.syslog('PM_BUDGET_TOTAL', pid)
@@ -890,7 +869,7 @@ def _routes_limits(app):
         if amount is not None:
             _limit_history(db, c, name, None, amount, note)
         rev = core.touch(db, pid)
-        _limit_activity(db, c, 'created', cid,
+        core.activity(db, c, 'created', 'budget_limit', cid,
                       f'set the budget for {core.quote(name)}' if amount is not None
                       else f'added the budget category {core.quote(name)}')
         db.commit()
@@ -952,7 +931,7 @@ def _routes_limits(app):
             bits.append(f'cleared the budget for {core.quote(name)}' if new['budget_amount'] is None
                         else f'set the budget for {core.quote(name)}')
         rev = core.touch(db, pid)
-        _limit_activity(db, c, 'updated', cid, ', '.join(bits))
+        core.activity(db, c, 'updated', 'budget_limit', cid, ', '.join(bits))
         db.commit()
         core.syslog('PM_BUDGET_CATEGORY_UPDATE', pid, category_id=cid)
         return jsonify(dict(_limits_out(db, pid), success=True, rev=rev))
@@ -973,7 +952,7 @@ def _routes_limits(app):
         if cur['budget_amount'] is not None:
             _limit_history(db, c, cur['name'], _num(cur['budget_amount']), None, note)
         rev = core.touch(db, pid)
-        _limit_activity(db, c, 'deleted', cid,
+        core.activity(db, c, 'deleted', 'budget_limit', cid,
                       f"removed the budget category {core.quote(cur['name'])}")
         db.commit()
         core.syslog('PM_BUDGET_CATEGORY_DELETE', pid, category_id=cid)
@@ -1002,7 +981,7 @@ def _routes_limits(app):
         db.executemany('UPDATE pm_budget_categories SET sort_order = %s WHERE id = %s AND project_id = %s',
                        [((i + 1) * 10, x, pid) for i, x in enumerate(ids)])
         rev = core.touch(db, pid)
-        _limit_activity(db, c, 'updated', None, 'reordered the budget categories')
+        core.activity(db, c, 'updated', 'budget_limit', None, 'reordered the budget categories')
         db.commit()
         core.syslog('PM_BUDGET_CATEGORY_ORDER', pid)
         return jsonify(dict(_limits_out(db, pid), success=True, rev=rev))
@@ -1033,10 +1012,6 @@ def _routes_limits(app):
 _WS_TEXT = (('label', 'short', 'Item', True), ('unit_label', 'short', 'Unit', True),
             ('note', 'comment', 'Note', False))
 _WS_COLS = ('label', 'qty', 'units', 'unit_label', 'rate', 'note', 'position_id')
-
-
-def _ws_limit():
-    return core.limits.get('worksheet_rows', 100)
 
 
 def _ws_num(v, label):
@@ -1135,8 +1110,8 @@ def _ws_payload(db, c, line):
 def _ws_clean_rows(raw, cur_by_id, position_ids):
     if not isinstance(raw, list):
         raise _refuse(400, 'Bad request.')
-    if len(raw) > _ws_limit():
-        raise _refuse(400, f'A worksheet can have a maximum of {_ws_limit()} rows.')
+    if len(raw) > core.limits['worksheet_rows']:
+        raise _refuse(400, f"A worksheet can have a maximum of {core.limits['worksheet_rows']} rows.")
     out, seen = [], set()
     for i, r in enumerate(raw, 1):
         if not isinstance(r, dict):
@@ -1154,10 +1129,7 @@ def _ws_clean_rows(raw, cur_by_id, position_ids):
             v[k] = core.clean_text(r.get(k), core.caps[cap], f'{label} (row {i})', line=line)
         v['qty'] = _ws_num(r.get('qty'), f'Qty (row {i})')
         v['units'] = _ws_num(r.get('units'), f'Units (row {i})')
-        try:
-            v['rate'] = core.money(r.get('rate'), f'Rate (row {i})')
-        except OverflowError:
-            raise _refuse(400, f'Rate (row {i}) is not a valid amount.')
+        v['rate'] = core.money(r.get('rate'), f'Rate (row {i})')
         if v['rate'] is not None and v['rate'] < 0:
             raise _refuse(400, f'The rate (row {i}) cannot be negative.')
         pos = r.get('position_id')
@@ -1218,7 +1190,7 @@ def _routes_worksheet(app):
         cur = _ws_rows(db, pid, lid)
         cur_ids = [r['id'] for r in cur]
         base = body.get('base')
-        if not isinstance(base, list) or len(base) > max(_ws_limit(), len(cur_ids)):
+        if not isinstance(base, list) or len(base) > max(core.limits['worksheet_rows'], len(cur_ids)):
             raise _refuse(400, 'Load the page again and try again.')
         token = body.get('token')
         if [core.to_int(x, 'Base') for x in base] != cur_ids or token != _ws_token(cur, line):

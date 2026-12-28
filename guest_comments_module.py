@@ -259,7 +259,7 @@ def _hhmm(value):
             h, m = int(parts[0]), int(parts[1])
         except ValueError:
             return ''
-    elif s.isdigit() and len(s) in (3, 4):
+    elif s.isdecimal() and len(s) in (3, 4):
         h, m = int(s[:-2]), int(s[-2:])
     else:
         return ''

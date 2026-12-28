@@ -209,7 +209,7 @@ def _event_statuses(settings):
     """prism_event_statuses CSV → list of int status keys ([] = all)."""
     return [int(s) for s in
             str(settings.get('prism_event_statuses') or '2').split(',')
-            if s.strip().isdigit()]
+            if s.strip().isdecimal()]
 
 
 def _event_args(win_start, win_end, statuses):
@@ -309,7 +309,7 @@ def environment_check(settings, *, db=None):
     node_ver = None
     try:
         r = subprocess.run(['node', '--version'], capture_output=True,
-                           text=True, timeout=10)
+                           text=True, timeout=10, env=app_config.child_env())
         node_ver = (r.stdout or r.stderr or '').strip()
         add('Node.js', r.returncode == 0, node_ver or 'no output')
     except FileNotFoundError:
@@ -536,6 +536,7 @@ def run_prism_sync(trigger='manual', triggered_by=''):
 
             try:
                 _refresh_venues(db, settings, dbg)
+                db.commit()     # no venue row stays locked during the event call
 
                 args = _event_args(win_start, win_end, statuses)
                 events = _bridge_call('get_events.js', args, settings=settings,

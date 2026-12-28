@@ -3436,12 +3436,12 @@ def _fill_internal(db, res):
     in the run, never given to the model (so no stored summary is stale).
     Their in-house gear prints as savings, not in the billed figures."""
     facts = res.get('facts') or {}
-    ids = [int(k) for k, f in facts.items() if isinstance(f, dict) and str(k).isdigit()]
+    ids = [int(k) for k, f in facts.items() if isinstance(f, dict) and str(k).isdecimal()]
     if not ids or 'internal_show_ids' not in _d:
         return
     internal = _d['internal_show_ids'](db, ids)
     for k, f in facts.items():
-        if isinstance(f, dict) and str(k).isdigit():
+        if isinstance(f, dict) and str(k).isdecimal():
             f['internal'] = int(k) in internal
 
 
@@ -3452,7 +3452,7 @@ def _fill_spans(db, res):
     stored result is not changed. A show that no longer exists is skipped."""
     facts = res.get('facts') or {}
     need = [int(k) for k, f in facts.items()
-            if isinstance(f, dict) and 'span' not in f and str(k).isdigit()]
+            if isinstance(f, dict) and 'span' not in f and str(k).isdecimal()]
     if not need:
         return
     for r in db.execute("""
@@ -3498,7 +3498,7 @@ def build_pdf(res, show_assets=False):
 def email_settings():
     try:
         rec = json.loads(_setting('weekly_summary_email_recipients', '[]') or '[]')
-        rec = [int(x) for x in rec if str(x).isdigit()][:_REC_MAX]
+        rec = [int(x) for x in rec if str(x).isdecimal()][:_REC_MAX]
     except (ValueError, TypeError):
         rec = []
     try:
@@ -3853,10 +3853,11 @@ def hourly_trim(db):
     db.execute("DELETE FROM ai_jobs WHERE kind IN ('extract', 'pull_model', 'pm_action_items', 'ai_chat') "
                "AND test_mode=%s "
                "AND status NOT IN ('queued', 'running') AND created_at < NOW() - INTERVAL '7 days'", (tm,))
-    db.execute("DELETE FROM ai_jobs WHERE kind='weekly_postshow' AND test_mode=%s "
-               "AND status NOT IN ('queued', 'running') "
-               "AND id NOT IN (SELECT id FROM ai_jobs WHERE kind='weekly_postshow' AND test_mode=%s "
-               "ORDER BY id DESC LIMIT 100)", (tm, tm))
+    for kind in ('weekly_postshow', 'guest_review'):
+        db.execute("DELETE FROM ai_jobs WHERE kind=%s AND test_mode=%s "
+                   "AND status NOT IN ('queued', 'running') "
+                   "AND id NOT IN (SELECT id FROM ai_jobs WHERE kind=%s AND test_mode=%s "
+                   "ORDER BY id DESC LIMIT 100)", (kind, tm, kind, tm))
 
 
 # ── Projects → Meetings: AI action items (3.75.0) ────────────────────────────
@@ -4344,12 +4345,14 @@ def _email_save_view():
         return jsonify({'success': False, 'error': 'Nothing to save.'}), 400
     db = _d['get_db']()
     try:
-        before = email_settings()
+        before = _d['settings_values'](db, list(vals))
         for k, v in vals.items():
             db.execute('INSERT INTO app_settings (key, value) VALUES (%s, %s) '
                        'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', (k, v))
-        _d['log_audit'](db, 'SETTINGS_CHANGE', 'app_settings', None,
-                        detail='weekly_summary_email', before=before, after=vals)
+        _d['audit_settings_save'](db, before, detail='weekly_summary_email', defaults=dict(
+            {f'weekly_summary_email_{k}': '0' for k in ('enabled', 'day', 'wait_guest')},
+            weekly_summary_email_hour='7', weekly_summary_email_recipients='[]',
+            weekly_summary_email_groups='[]', weekly_summary_email_wait_hours=str(WAIT_HOURS_DEFAULT)))
         db.commit()
     finally:
         db.close()
@@ -4484,7 +4487,7 @@ def _chat_send_view():
     side = _chat_sides()[target]
     if not side['ok']:
         return jsonify({'success': False, 'error': (
-            f'At this time, the AI node and its model are not prepared.' if target == 'node' else
+            'At this time, the AI node and its model are not prepared.' if target == 'node' else
             f'This server ({HOST}) has no Ollama with a prepared model.')}), 409
     uid = session.get('user_id')
     db = _d['get_db']()
