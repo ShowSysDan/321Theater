@@ -43536,7 +43536,7 @@ def _saved_report_view(row):
 
 def _saved_report_preset_dates(preset, today=None):
     """(from, to) ISO strings for a date preset — the same ranges as the
-    Reports page's preset buttons (reports.html preset())."""
+    Reports page's preset buttons (reports.js preset())."""
     t = today or date.today()
 
     def _shift_year(d, n):
