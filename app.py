@@ -1209,11 +1209,7 @@ def _rate_limit(rule, **kw):
 
 def _get_upload_max():
     """Read upload_max_mb from app_settings, default 20."""
-    try:
-        mb = int(get_app_setting('upload_max_mb', '20') or 20)
-    except (TypeError, ValueError):
-        mb = 20
-    return mb * 1024 * 1024
+    return _int_setting('upload_max_mb', 20) * 1024 * 1024
 
 DEPARTMENTS = ['Production', 'Programming', 'Event Manager', 'Education Team',
                'Hospitality', 'Guest Services', 'Security', 'Runners']
@@ -1400,6 +1396,18 @@ def get_app_setting(key, default=''):
     except Exception as e:
         app.logger.warning(f'get_app_setting({key!r}) failed, using default: {e}')
         return default
+
+
+def _int_setting(key, default, lo=None, hi=None):
+    """An app_settings value as a whole number; unreadable = default. lo / hi clamp it."""
+    try:
+        n = int(get_app_setting(key, str(default)))
+    except (TypeError, ValueError):
+        return default
+    if lo is not None:
+        n = max(lo, n)
+    return n if hi is None else min(n, hi)
+
 
 
 _MODULE_FLAGS_LOADED = object()     # memo marker: every module_* flag read
@@ -2156,24 +2164,14 @@ def _cluster_heartbeat_loop():
     while not _cluster_stop_event.is_set():
         if get_app_setting('cluster_heartbeat_enabled', '1') in ('1', 'true'):
             _cluster_heartbeat_iteration()
-        try:
-            interval = int(get_app_setting('cluster_heartbeat_interval_sec', '10'))
-        except ValueError:
-            interval = 10
-        if interval < 2:
-            interval = 2
         # Use Event.wait so a stop signal interrupts immediately
-        if _cluster_stop_event.wait(timeout=interval):
+        if _cluster_stop_event.wait(timeout=_int_setting('cluster_heartbeat_interval_sec', 10, lo=2)):
             break
 
 
 def _query_live_peers():
     """Return list of dicts for instances seen within the timeout window."""
-    try:
-        timeout = int(get_app_setting('cluster_peer_timeout_sec', '30'))
-    except ValueError:
-        timeout = 30
-    cutoff = datetime.utcnow() - timedelta(seconds=timeout)
+    cutoff = datetime.utcnow() - timedelta(seconds=_int_setting('cluster_peer_timeout_sec', 30))
     db = get_db()
     try:
         rows = db.execute(
@@ -2554,6 +2552,12 @@ def _end_view_as_keys():
         session.pop(k, None)
 
 
+# What _populate_session_from_user reads (+ is_locked, for its callers).
+_SESSION_USER_COLS = ('id, role, display_name, is_readonly, is_scheduler, is_asset_manager, '
+                      'is_piano_manager, is_fire_watch_manager, is_document_viewer, viewer_venues, '
+                      'viewer_doc_types, viewer_labor_overview, viewer_show_calendar, is_locked')
+
+
 def _populate_session_from_user(user, ts=None):
     """Copy role / permission flags from a users row into the Flask session.
     Used by both the login route (initial population) and the periodic role
@@ -2594,10 +2598,6 @@ def _populate_session_from_user(user, ts=None):
     # the viewer gate overrides any preview and refuses its Exit button.
     if session.get('_view_as'):
         if user['role'] == 'admin' and not session['is_document_viewer']:
-            for k in ('is_readonly', 'is_content_admin', 'is_labor_scheduler',
-                      'is_scheduler', 'is_asset_manager', 'is_piano_manager',
-                      'is_fire_watch_manager'):
-                session['_real_' + k] = session[k]
             session['_real_role'] = 'admin'
             _apply_view_as_override(session['_view_as'])
         else:
@@ -2683,10 +2683,7 @@ def _refresh_session_roles():
         db = get_db()
         try:
             user = db.execute(
-                'SELECT id, role, display_name, is_readonly, is_scheduler, is_asset_manager, '
-                '       is_piano_manager, is_fire_watch_manager, is_document_viewer, viewer_venues, viewer_doc_types, '
-                '       viewer_labor_overview, viewer_show_calendar, is_locked, '
-                '       COALESCE(pending_approval, 0) AS pending_approval '
+                f'SELECT {_SESSION_USER_COLS}, COALESCE(pending_approval, 0) AS pending_approval '
                 'FROM users WHERE id=%s',
                 (session['user_id'],)
             ).fetchone()
@@ -4098,10 +4095,7 @@ def _log_outbox_send(recipients, subject, success, error_message, error_context)
 
 
 def _email_body_retention_days():
-    try:
-        return max(1, min(int(get_app_setting('email_body_retention_days', '60') or 60), 3650))
-    except (TypeError, ValueError):
-        return 60
+    return _int_setting('email_body_retention_days', 60, 1, 3650)
 
 
 def _store_email_message(subject, body_text, body_html, attachments, ctx, high_priority):
@@ -4452,18 +4446,10 @@ def _send_pdf_email(show_id, pdf_type, triggered_by, exported_by_id=None, days_b
     # Build PDF bytes — run inside app context, no request context needed
     try:
         with app.app_context():
-            if pdf_type == 'advance':
-                _, pdf_version, show_dict, pdf_bytes, pdf_log_id, pdf_is_new = _build_advance_pdf(
-                    show_id, exported_by_id=exported_by_id, base_url='/'
-                )
-            elif pdf_type == 'postnotes':
-                _, pdf_version, show_dict, pdf_bytes, pdf_log_id, pdf_is_new = _build_postnotes_pdf(
-                    show_id, exported_by_id=exported_by_id, base_url='/'
-                )
-            else:
-                _, pdf_version, show_dict, pdf_bytes, pdf_log_id, pdf_is_new = _build_schedule_pdf(
-                    show_id, exported_by_id=exported_by_id, base_url='/'
-                )
+            build = {'advance': _build_advance_pdf,
+                     'postnotes': _build_postnotes_pdf}.get(pdf_type, _build_schedule_pdf)
+            _, pdf_version, show_dict, pdf_bytes, pdf_log_id, pdf_is_new = build(
+                show_id, exported_by_id=exported_by_id, base_url='/')
     except Exception as e:
         app.logger.error(f'PDF build failed for email show={show_id} type={pdf_type}: {e}')
         return _not_sent(f'PDF generation failed: {e}')
@@ -4663,10 +4649,7 @@ def _scheduled_email_triggers():
     ):
         if get_app_setting(enabled_key, '0') not in ('1', 'true'):
             continue
-        try:
-            trigger_days = int(get_app_setting(days_key, '0'))
-        except (TypeError, ValueError):
-            continue
+        trigger_days = _int_setting(days_key, 0)
         if trigger_days > 0:
             triggers.append((pdf_type, trigger_days))
     return triggers
@@ -4759,11 +4742,7 @@ def _pdf_email_send_hour():
     """The saved auto-email send hour (0-23, default 6). ONE reader for the
     scheduled-email job, the no-labor job, the Settings preview and the
     diagnostics page, so they can never disagree."""
-    try:
-        h = int(get_app_setting('pdf_email_send_hour', '6'))
-    except (TypeError, ValueError):
-        h = 6
-    return max(0, min(23, h))
+    return _int_setting('pdf_email_send_hour', 6, 0, 23)
 
 
 def _claim_scheduled_email(item):
@@ -4902,10 +4881,7 @@ def _no_labor_alert_triggers():
         return []
     triggers = []
     for days_key in ('no_labor_alert_days_1', 'no_labor_alert_days_2'):
-        try:
-            d = int(get_app_setting(days_key, '0'))
-        except (TypeError, ValueError):
-            continue
+        d = _int_setting(days_key, 0)
         if d > 0:
             triggers.append(d)
     return sorted(set(triggers))
@@ -5011,11 +4987,7 @@ SCHEDULE_AUTO_ISSUE_MAX = 120
 
 
 def _schedule_auto_issue_days():
-    try:
-        n = int(get_app_setting('schedule_auto_issue_days', str(SCHEDULE_AUTO_ISSUE_DEFAULT)))
-    except (TypeError, ValueError):
-        n = SCHEDULE_AUTO_ISSUE_DEFAULT
-    return max(0, min(n, SCHEDULE_AUTO_ISSUE_MAX))
+    return _int_setting('schedule_auto_issue_days', SCHEDULE_AUTO_ISSUE_DEFAULT, 0, SCHEDULE_AUTO_ISSUE_MAX)
 
 
 def _audit_schedule_issue(action, show_id, version, is_new, log_id, detail=''):
@@ -5159,11 +5131,7 @@ _TENTATIVE_LAST_ACTIVITY_SQL = '''GREATEST(s.created_at, s.updated_at, s.last_sa
 
 
 def _stale_tentative_days():
-    try:
-        n = int(get_app_setting('stale_tentative_days', str(STALE_TENTATIVE_DAYS_DEFAULT)))
-    except (TypeError, ValueError):
-        n = STALE_TENTATIVE_DAYS_DEFAULT
-    return max(0, min(n, STALE_TENTATIVE_DAYS_MAX))
+    return _int_setting('stale_tentative_days', STALE_TENTATIVE_DAYS_DEFAULT, 0, STALE_TENTATIVE_DAYS_MAX)
 
 
 def _stale_tentative_email():
@@ -5625,11 +5593,7 @@ AUTO_ARCHIVE_DAYS_MAX = 365
 def _auto_archive_days():
     """Settings → Shows 'auto-archive N days after the show's last date'
     (app_settings key auto_archive_days, 3.6.0). Default 3; clamped 0–365."""
-    try:
-        n = int(get_app_setting('auto_archive_days', str(AUTO_ARCHIVE_DAYS_DEFAULT)))
-    except (TypeError, ValueError):
-        n = AUTO_ARCHIVE_DAYS_DEFAULT
-    return max(0, min(n, AUTO_ARCHIVE_DAYS_MAX))
+    return _int_setting('auto_archive_days', AUTO_ARCHIVE_DAYS_DEFAULT, 0, AUTO_ARCHIVE_DAYS_MAX)
 
 
 def _show_last_date(show_date, load_out_date, perf_dates):
@@ -6880,17 +6844,13 @@ def run_field_change_alerts():
 
 # ─── Contact ↔ User Sync ─────────────────────────────────────────────────────
 
-def _sync_contact_for_user(db, user_id, *, display_name=None, email=None,
-                           also_unlink_others=True):
+def _sync_contact_for_user(db, user_id, *, display_name=None, email=None):
     """Ensure a contact row exists and stays in sync for the given user.
 
     - If a contact with user_id == user_id exists, update its name + email
       (only when non-empty values were supplied).
     - Otherwise: try to match an existing contact by email (preferred) or
-      name; if found, attach user_id. If no match, create a fresh contact.
-    - When also_unlink_others is True (default), any other contacts that
-      were linked to this user get unlinked first to maintain the
-      one-contact-per-user invariant."""
+      name; if found, attach user_id. If no match, create a fresh contact."""
     if not user_id:
         return
     # Fetch current user fields if not supplied
@@ -7920,11 +7880,7 @@ def _handoff_peers():
         return c['peers']
     c['at'] = now
     try:
-        try:
-            timeout = int(get_app_setting('cluster_peer_timeout_sec', '30'))
-        except ValueError:
-            timeout = 30
-        cutoff = datetime.utcnow() - timedelta(seconds=timeout)
+        cutoff = datetime.utcnow() - timedelta(seconds=_int_setting('cluster_peer_timeout_sec', 30))
         db = get_db()
         try:
             rows = db.execute(
@@ -8644,13 +8600,9 @@ def _apply_view_as_override(view_as):
     if profile is None:
         return
     session['user_role']          = profile.get('user_role', 'user')
-    session['is_readonly']        = profile.get('is_readonly', False)
-    session['is_content_admin']   = profile.get('is_content_admin', False)
-    session['is_labor_scheduler'] = profile.get('is_labor_scheduler', False)
-    session['is_scheduler']       = profile.get('is_scheduler', False)
-    session['is_asset_manager']   = profile.get('is_asset_manager', False)
-    session['is_piano_manager']   = profile.get('is_piano_manager', False)
-    session['is_fire_watch_manager'] = profile.get('is_fire_watch_manager', False)
+    for k in ('is_readonly', 'is_content_admin', 'is_labor_scheduler', 'is_scheduler',
+              'is_asset_manager', 'is_piano_manager', 'is_fire_watch_manager'):
+        session[k] = profile.get(k, False)
 
 
 @app.route('/admin/view-as', methods=['POST'])
@@ -8667,16 +8619,7 @@ def admin_view_as():
     view_as = data.get('role', '')
     if not isinstance(view_as, str) or view_as not in _VIEW_AS_PROFILES:
         return jsonify({'error': 'The role is not correct'}), 400
-    # Save real values if not already saved
-    if '_real_role' not in session:
-        session['_real_role'] = session.get('user_role')
-        session['_real_is_readonly'] = session.get('is_readonly', False)
-        session['_real_is_content_admin'] = session.get('is_content_admin', False)
-        session['_real_is_labor_scheduler'] = session.get('is_labor_scheduler', False)
-        session['_real_is_scheduler'] = session.get('is_scheduler', False)
-        session['_real_is_asset_manager'] = session.get('is_asset_manager', False)
-        session['_real_is_piano_manager'] = session.get('is_piano_manager', False)
-        session['_real_is_fire_watch_manager'] = session.get('is_fire_watch_manager', False)
+    session['_real_role'] = real_role
     session['_view_as'] = view_as
     syslog_logger.info(f"ADMIN_VIEW_AS view_as={view_as} by={session.get('username')}")
     _apply_view_as_override(view_as)
@@ -8695,10 +8638,7 @@ def admin_view_as_reset():
     db = get_db()
     try:
         user = db.execute(
-            'SELECT id, role, display_name, is_readonly, is_scheduler, is_asset_manager, '
-            '       is_piano_manager, is_fire_watch_manager, is_document_viewer, viewer_venues, viewer_doc_types, '
-            '       viewer_labor_overview, viewer_show_calendar, is_locked '
-            'FROM users WHERE id=%s', (session['user_id'],)).fetchone()
+            f'SELECT {_SESSION_USER_COLS} FROM users WHERE id=%s', (session['user_id'],)).fetchone()
     finally:
         db.close()
     if not user or user['is_locked']:
@@ -16820,7 +16760,7 @@ _AUDIT_ETYPES_CACHE = {'at': 0.0, 'types': [], 'deleted_shows': []}
 
 def _audit_filter_lists(db):
     """Entity types and deleted shows present in audit_log, for the filter
-    selects. Loose index scans (idx_audit_log_entity / idx_audit_log_show_id:
+    selects. Loose index scans (idx_audit_log_entity / idx_audit_log_show_ts:
     one index probe per distinct value, not a scan of the log), cached a
     minute per worker. A deleted show's name = its newest named row, read
     by ONE backward probe of idx_audit_log_show_ts (show_id, timestamp) —
@@ -37099,10 +37039,7 @@ def _piano_complete_settings():
     mode = get_app_setting('piano_complete_mode', 'manual')
     if mode not in PIANO_COMPLETE_MODES:
         mode = 'manual'
-    try:
-        days = int(get_app_setting('piano_complete_days', str(PIANO_COMPLETE_DAYS_DEFAULT)))
-    except (TypeError, ValueError):
-        days = PIANO_COMPLETE_DAYS_DEFAULT
+    days = _int_setting('piano_complete_days', PIANO_COMPLETE_DAYS_DEFAULT)
     if not 0 <= days <= PIANO_COMPLETE_DAYS_MAX:
         days = PIANO_COMPLETE_DAYS_DEFAULT
     return mode, days

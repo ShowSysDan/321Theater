@@ -445,14 +445,18 @@ class _Run:
             self.cancel = True
 
 
+def _already_there(db, kind, spec, r, run):
+    """The target copy exists (duplicate-aware re-run): skip, but fill in a missing hash."""
+    if not r['content_sha256']:
+        _stored, raw = _load_db_copy(db, spec, r['id'])
+        if raw is not None:
+            _record_sha(db, spec, r['id'], sha256_hex(raw))
+    run.bump(kind, 'skipped')
+
+
 def _copy_s3_to_db(db, kind, spec, r, run):
     if r['in_db']:
-        if not r['content_sha256']:
-            _stored, raw = _load_db_copy(db, spec, r['id'])
-            if raw is not None:
-                _record_sha(db, spec, r['id'], sha256_hex(raw))
-        run.bump(kind, 'skipped')   # already in the database — duplicate-aware re-run
-        return
+        return _already_there(db, kind, spec, r, run)
     data = s3_storage.download_file(r['s3_key'])
     sha = sha256_hex(data)
     if r['content_sha256'] and r['content_sha256'] != sha:
@@ -495,12 +499,7 @@ def _copy_s3_to_db(db, kind, spec, r, run):
 
 def _copy_db_to_s3(db, kind, spec, r, run):
     if r['s3_key']:
-        if not r['content_sha256']:
-            _stored, raw = _load_db_copy(db, spec, r['id'])
-            if raw is not None:
-                _record_sha(db, spec, r['id'], sha256_hex(raw))
-        run.bump(kind, 'skipped')   # already in S3 — duplicate-aware re-run
-        return
+        return _already_there(db, kind, spec, r, run)
     stored, raw = _load_db_copy(db, spec, r['id'])
     db.commit()
     if raw is None:
