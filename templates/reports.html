@@ -1324,7 +1324,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       return `<div class="rpt-range-note" role="note"><strong>Income and savings are two different figures. The app does not add them.</strong>
           <ul><li><b>Asset income</b> = the value of our gear on shows that are not internal.</li>
           <li><b>Asset savings</b> = the value of our gear on shows of an internal arts group. No gear rental was necessary for those shows.</li>
-          <li><b>External cost</b> = external rentals on all shows. It does not include piano tunings.</li></ul></div>`
+          <li><b>External cost</b> = external rentals on all shows. It does not include piano tunings and fire watches.</li></ul></div>`
         + cards([
           [money(t.income), inr ? 'Asset income (full shows)' : 'Asset income'],
           [money(t.savings), inr ? 'Asset savings (full shows)' : 'Asset savings'],
@@ -1349,11 +1349,12 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       const d = await get('/api/reports/overview?' + params());
       const t = d.totals, s = d.show;
       // Savings are never in this total: nobody pays them.
-      const money_total = (t.assets || 0) + (t.external || 0) + (t.labor || 0) + (t.piano || 0);
+      const money_total = (t.assets || 0) + (t.external || 0) + (t.labor || 0) + (t.piano || 0) + (t.fire || 0);
       const vcols = [{key: 'venue', label: 'Venue'}, {key: 'shows', label: 'Shows', num: true}];
       if (s.assets) vcols.push({key: 'assets', label: 'Asset income', num: true, fmt: money}, ...savingsCol(d, 'Asset savings'), {key: 'external', label: 'External', num: true, fmt: money});
       if (s.labor) vcols.push({key: 'labor', label: 'Labor (settled)', num: true, fmt: money});
       if (s.piano) vcols.push({key: 'piano', label: 'Piano', num: true, fmt: money});
+      if (s.fire) vcols.push({key: 'fire', label: 'Fire watch', num: true, fmt: money});
       return cards([
         [num(t.shows), 'Shows'],
         s.labor ? [`${num(t.settled)} / ${num(t.shows)}`, 'Labor settled'] : null,
@@ -1362,6 +1363,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         s.assets ? [money(t.external), 'External costs'] : null,
         s.labor ? [money(t.labor), 'Labor billed (settled shows)'] : null,
         s.piano ? [money(t.piano), 'Piano tunings'] : null,
+        s.fire ? [money(t.fire), 'Fire watch'] : null,
         (s.assets && s.labor) ? [money(money_total), d.has_internal ? 'Total billed (savings not included)' : 'Total billed'] : null,
       ]) + table('t-venues', 'By venue', vcols, d.by_venue, {sortKey: 'shows'})
         + table('t-months', 'Shows by month', [{key: 'month', label: 'Month'}, {key: 'shows', label: 'Shows', num: true}], d.by_month)
@@ -1390,6 +1392,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
         ...savingsCol(d, 'Asset savings'),
         {key: 'external', label: 'External', num: true, fmt: money},
         {key: 'piano', label: 'Piano', num: true, fmt: money},
+        ...(d.has_fire ? [{key: 'fire', label: 'Fire watch', num: true, fmt: money}] : []),
       ];
       if (d.labor_included) cols.push({key: 'labor', label: 'Labor (settled)', num: true, fmt: money});
       cols.push({key: 'total', label: 'Total', num: true, fmt: money}, {key: 'last_date', label: 'Last show'});

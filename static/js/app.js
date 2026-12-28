@@ -1617,16 +1617,14 @@ function _maybeAutoSortAfterEdit(el) {
   if (!tbody || !tbody.id) return;
   const m = /^schedule-rows-(.*)$/.exec(tbody.id);
   if (!m) return;
-  const dayKey = (m[1] === 'null') ? null : m[1];
-  sortSchedRowsByTime(dayKey);
+  sortSchedRowsByTime(m[1]);
 }
 
-/* Add a row to the day identified by dayKey (date string, or null for legacy single-day) */
+/* Add a row to the day identified by dayKey (date string, or null for a dateless show) */
 // The <tbody> of a day: dayKey = date string, or null / undefined / '' for
-// the legacy single-day pane ('schedule-rows-null').
+// a dateless show's one pane.
 function _schedTbody(dayKey) {
-  const k = (dayKey === null || dayKey === undefined || dayKey === '') ? 'null' : dayKey;
-  return document.getElementById(`schedule-rows-${k}`);
+  return document.getElementById(`schedule-rows-${dayKey || _SCHED_NO_DATE}`);
 }
 
 function addScheduleRow(dayKey) {
@@ -1743,9 +1741,12 @@ function _shortDateLabel(iso) {
 }
 
 /* Tab / header label of a day: "DAY n" or, for a date outside the show's
-   dates that still holds rows (server flag `orphan`), "OFF-DATE". */
+   dates that still holds rows (server flag `orphan`), "OFF-DATE" — or
+   "FIRE WATCH" when a fire watch is all it has (`watch` 'only': it prints). */
 function _schedDayLabel(d, short) {
   const date = d.perf_date ? (short ? _shortDateLabel(d.perf_date) : d.perf_date) : '';
+  if (d.watch === 'only') return 'FIRE WATCH' + (date ? (short ? ' · ' : ': ') + date : '');
+  if (d.floating && !d.perf_date) return 'NO DATE';
   if (d.orphan) return (short ? '⚠ OFF-DATE' : 'OFF-DATE') + (date ? (short ? ' · ' : ': ') + date : '');
   return `DAY ${d.day_num || ''}` + (date ? (short ? ' · ' : ': ') + date : '');
 }
@@ -1768,43 +1769,40 @@ function _schedSetFloating(pane, d) {
   });
 }
 
+const _SCHED_NO_DATE = '__null_day';   // app.py NO_DATE_DAY
 function _renderScheduleDays(days) {
   const form = document.getElementById('schedule-form');
-  if (!form || !days.length) return;  // empty → leave fallback HTML alone
+  if (!form || !days.length) return;
   days = days.slice();
+  // The no-date pane (a show with no dates) becomes the first real day, so
+  // unsaved rows typed before any date existed move with it.
+  const existing = {};
+  form.querySelectorAll('.sched-day-pane').forEach(p => { existing[p.dataset.dayKey] = p; });
+  const fallback = !days.some(d => d.date_key === _SCHED_NO_DATE) && !existing[days[0].date_key]
+    ? existing[_SCHED_NO_DATE] : null;
   // A pane this tab still holds rows in (e.g. its date just left the show's
   // range and the rows aren't saved there yet) stays listed as OFF-DATE:
   // hiding it would make the next save drop those rows.
   form.querySelectorAll('.sched-day-pane[data-day-key]').forEach(p => {
     const k = p.dataset.dayKey || '';
     if (!k || days.some(d => d.date_key === k)) return;
-    if (!p.querySelector('.schedule-row')) return;
-    days.push({date_key: k, perf_date: /^\d{4}-\d{2}-\d{2}$/.test(k) ? k : null,
+    if (p === fallback) return;
+    if (!p.querySelector('.schedule-row')) { if (p.dataset.watch) p.remove(); return; }
+    days.push({date_key: k, watch: p.dataset.watch, perf_date: /^\d{4}-\d{2}-\d{2}$/.test(k) ? k : null,
                perfs: [], perf_ids: [], primary_perf_id: null, orphan: true, day_num: 0});
   });
   days.sort((a, b) => ((a.orphan ? 1 : 0) - (b.orphan ? 1 : 0)) ||
     String(a.perf_date || '~' + a.date_key).localeCompare(String(b.perf_date || '~' + b.date_key)));
 
-  // Index existing panes by data-day-key. Capture the fallback pane (no
-  // data-day-key) so we can promote it into the first day if needed.
-  const existing = {};
-  let fallback = null;
-  form.querySelectorAll('.sched-day-pane').forEach(p => {
-    const key = p.dataset.dayKey || '';
-    if (key) existing[key] = p;
-    else fallback = p;
-  });
-
-  // Promote the fallback pane into the first day's pane so any unsaved rows
-  // the user added before any performance existed move with them.
-  if (fallback && !existing[days[0].date_key]) {
+  if (fallback) {
     const firstKey = days[0].date_key;
+    delete existing[_SCHED_NO_DATE];
     fallback.dataset.dayKey = firstKey;
+    delete fallback.dataset.floating;     // _schedSetFloating below sets it again
     fallback.dataset.perfId = days[0].primary_perf_id || '';
     const tbody = fallback.querySelector('tbody');
     if (tbody) tbody.id = `schedule-rows-${firstKey}`;
-    // The fallback pane's footer button was rendered with dayKey=null —
-    // re-bind it to the new date_key so clicking "+ Add Row" targets the
+    // The footer button was rendered with the old day key: re-bind it to the new date_key so clicking "+ Add Row" targets the
     // promoted day's tbody. (The header — Tools menu included — is fully
     // replaced below by _updateDayPaneHeader; the menus read the pane's
     // data-day-key when they open.)
@@ -1829,7 +1827,7 @@ function _renderScheduleDays(days) {
           _schedRowBase.set(id, _schedSig(fallback, _schedCells(tr)));
         }
       });
-      if (_schedOrderBase[''] !== undefined) { _schedOrderBase[firstKey] = _schedOrderBase['']; delete _schedOrderBase['']; }
+      if (_schedOrderBase[_SCHED_NO_DATE] !== undefined) { _schedOrderBase[firstKey] = _schedOrderBase[_SCHED_NO_DATE]; delete _schedOrderBase[_SCHED_NO_DATE]; }
     }
   }
 
@@ -2002,7 +2000,7 @@ function _buildPaneHeader(d, dayNum, totalDays) {
     : '';
   const keyArg = JSON.stringify(d.date_key);
   let actions = '';
-  if (!_schedRO()) {
+  if (!_schedRO() && d.watch !== 'only') {
     // Same markup as show.html's day header: the per-day Tools menu (built
     // when it opens — ToolsMenu 'sched-day') + the visible "+ Add Row".
     const tools = _showToolsOk()
@@ -2041,13 +2039,18 @@ function _updateDayPaneHeader(pane, d, dayNum, totalDays) {
 
 function _setOrphanNote(pane, d) {
   const sec = pane.querySelector('.form-section');
-  let note = pane.querySelector('.sched-orphan-note');
-  if (!d.orphan) { note?.remove(); return; }
-  if (note || !sec) return;
-  note = document.createElement('div');
+  pane.querySelector('.sched-orphan-note')?.remove();
+  // A day with only a fire watch takes no rows: they would not print.
+  pane.querySelector('.form-section-footer')?.classList.toggle('hidden', d.watch === 'only');
+  if (!d.orphan) { delete pane.dataset.watch; return; }
+  pane.dataset.watch = d.watch || 'none';
+  if (!sec) return;
+  const fire = d.watch === 'only' || d.watch === 'some';
+  const note = document.createElement('div');
   note.className = 'sched-orphan-note';
   note.innerHTML = `<strong>${_esc(d.perf_date || d.date_key)} is not in the dates of this show.</strong>
-    The app does not print these rows. Copy them to a different day (Tools → Copy from day on that day) or delete them.`;
+    ${fire ? 'The fire watch on this date prints on the production schedule.' : ''}
+    ${d.watch === 'only' ? '' : `${fire ? 'The other rows' : 'These rows'} do not print. Copy them to a different day (Tools → Copy from day on that day) or delete them.`}`;
   sec.querySelector('.form-section-header')?.insertAdjacentElement('afterend', note);
 }
 
@@ -2132,7 +2135,7 @@ function _syncDayTabs(form, days) {
     btn.type = 'button';
     const isActive = d.date_key === activeKey;
     btn.className = `btn btn-sm ${isActive ? 'btn-primary' : 'btn-ghost'} sched-day-tab` +
-                    (d.orphan ? ' sched-day-tab-orphan' : '');
+                    (d.orphan && d.watch !== 'only' ? ' sched-day-tab-orphan' : '');
     btn.dataset.dayKey = d.date_key;
     btn.dataset.perfId = d.primary_perf_id || '';
     btn.setAttribute('onclick', `switchSchedDay(${JSON.stringify(d.date_key)}, this)`);
@@ -2340,9 +2343,8 @@ function _schedNewRow(r) {
 
 /* ── Row highlight (3.104.0) ──
    tr[data-hl] = '1'–'4': a slot, never a color. The colors are the --shl-*
-   variables that show.html sets from the venue's paperwork colors
-   (style.css holds the app's own as fallback). It is one more value of the
-   row (_schedCells / _schedSig), so saves, the live merge, templates and
+   variables in style.css (app.py SCHED_HIGHLIGHTS on paper). It is one more
+   value of the row (_schedCells / _schedSig), so saves, the live merge, templates and
    History carry it like a cell. */
 function _schedHl(v) { return /^[1-4]$/.test(String(v || '')) ? String(v) : ''; }
 function _schedSetHl(tr, v) {
@@ -2353,8 +2355,7 @@ function _schedHlBtn() {   // show.html and settings.html render the same markup
   return '<button type="button" class="row-hl-btn" title="Highlight this row" aria-label="Highlight this row" aria-haspopup="menu"></button>';
 }
 function _schedHlName(v) {
-  v = _schedHl(v);
-  return v ? 'color ' + v + ((window.SCHED_HL_NAMES || {})[v] ? ` (${window.SCHED_HL_NAMES[v]})` : '') : 'none';
+  return {1: 'yellow', 2: 'pink', 3: 'green', 4: 'blue'}[_schedHl(v)] || 'none';
 }
 function _schedHlDot(v) {   // a small mark for read-only lists (History, import)
   v = _schedHl(v);
@@ -2664,6 +2665,7 @@ function collectScheduleData() {
       rows.push(Object.assign({perf_id: perfId, day_date: dayDate}, _schedCells(tr), {
         // Piano Tuning rows keep their link; the server re-derives their text.
         piano_tuning_id: tr.dataset.pianoId ? parseInt(tr.dataset.pianoId, 10) : null,
+        fire_watch_id: tr.dataset.fireId ? parseInt(tr.dataset.fireId, 10) : null,
       }));
     });
   });
@@ -2864,7 +2866,7 @@ async function _schedResync() {
   if (!st.success || !st.rows) return;
   const local = Array.from(form.querySelectorAll('tr.schedule-row:not([data-row-id]):not(.piano-sched-row)'));
   st.rows.forEach(sr => {
-    if (sr.piano_id || form.querySelector(`tr.schedule-row[data-row-id="${sr.id}"]`) || _schedRowBase.has(sr.id)) return;
+    if (_schedManaged(sr) || form.querySelector(`tr.schedule-row[data-row-id="${sr.id}"]`) || _schedRowBase.has(sr.id)) return;
     const pane = form.querySelector(`.sched-day-pane[data-day-key="${CSS.escape(sr.day)}"]`);
     if (!pane) return;
     const sig = _schedSig(pane, sr);
@@ -2998,8 +3000,28 @@ async function _saveScheduleNow(opts) {
   }
 }
 
+/* A row owned by a piano tuning or a fire watch: the selector of its <tr>
+   ('' = an ordinary row). `.piano-sched-row` = every managed (read-only) row. */
+function _schedManaged(r) {
+  return r.piano_id ? `tr[data-piano-id="${r.piano_id}"]` : r.fire_id ? `tr[data-fire-id="${r.fire_id}"]` : '';
+}
+
 /* Build a <tr> for a row that came from the server. */
 function _schedServerRow(r) {
+  if (r.fire_id) {
+    const tr = document.createElement('tr');
+    tr.className = 'schedule-row piano-sched-row fire-sched-row';
+    tr.dataset.fireId = r.fire_id;
+    tr.title = 'Fire Watch added this row. To change it, use the Fire Watch panel on the Advance tab.';
+    tr.innerHTML = `
+      ${_schedRO() ? '' : '<td class="drag-col"></td>'}
+      <td><input type="text" class="sched-cell" value="${_esc(r.start_time)}" readonly tabindex="-1"></td>
+      <td><input type="text" class="sched-cell" value="${_esc(r.end_time)}" readonly tabindex="-1"></td>
+      <td><span class="fire-tag">FIRE WATCH</span><input type="hidden" class="sched-cell" value="${_esc(r.description)}"></td>
+      <td><span class="fire-note">${_esc(r.notes)}</span><input type="hidden" class="sched-cell" value="${_esc(r.notes)}"></td>
+      ${_schedRO() ? '' : '<td></td>'}`;
+    return tr;
+  }
   if (r.piano_id) {
     const tr = document.createElement('tr');
     tr.className = 'schedule-row piano-sched-row';
@@ -3031,6 +3053,8 @@ function _schedSetCells(tr, r) {
   ['start_time', 'end_time', 'description', 'notes'].forEach((f, i) => {
     if (c[i] && c[i].value !== (r[f] || '')) { c[i].value = r[f] || ''; changed = true; }
   });
+  const note = tr.querySelector('.fire-note');
+  if (note) note.textContent = r.notes || '';
   return changed;
 }
 
@@ -3100,18 +3124,27 @@ function _schedMerge(form, st) {
   form.querySelectorAll('.sched-day-pane').forEach(p => { panes[_schedPaneKey(p)] = p; });
   const byDay = {};
   (st.rows || []).forEach(r => { (byDay[r.day] = byDay[r.day] || []).push(r); });
-  const serverIds = new Set((st.rows || []).filter(r => !r.piano_id).map(r => r.id));
-  const serverPiano = new Set((st.rows || []).filter(r => r.piano_id).map(r => String(r.piano_id)));
+  const serverIds = new Set((st.rows || []).filter(r => !_schedManaged(r)).map(r => r.id));
+  const serverManaged = (st.rows || []).map(_schedManaged).filter(Boolean);
   let changes = 0, needStructure = false, skipped = 0;
   const touchedPanes = new Set();
+  // An off-date day whose fire watch came, left or got rows beside it: its
+  // note, buttons and tab change.
+  Object.entries(panes).forEach(([key, pane]) => {
+    if (!pane.dataset.watch) return;
+    const rows = byDay[key] || [], fire = rows.some(r => r.fire_id);
+    const now = !fire ? 'none' : rows.some(r => !_schedManaged(r)) ? 'some' : 'only';
+    if (!rows.length || now !== pane.dataset.watch) needStructure = true;
+  });
 
   Object.entries(byDay).forEach(([key, rows]) => {
     const pane = panes[key];
     if (!pane) { needStructure = true; skipped += rows.length; return; }
     const tbody = pane.querySelector('tbody');
     rows.forEach(r => {
-      if (r.piano_id) {
-        let tr = form.querySelector(`tr.piano-sched-row[data-piano-id="${r.piano_id}"]`);
+      const managed = _schedManaged(r);
+      if (managed) {
+        const tr = form.querySelector(managed);
         if (!tr) { tbody.appendChild(_schedServerRow(r)); touchedPanes.add(pane); changes++; return; }
         if (tr.closest('.sched-day-pane') !== pane) { tbody.appendChild(tr); touchedPanes.add(pane); changes++; }
         if (_schedSetCells(tr, r)) changes++;
@@ -3142,7 +3175,7 @@ function _schedMerge(form, st) {
     });
   });
 
-  // Rows / piano rows deleted elsewhere.
+  // Rows / managed rows deleted elsewhere.
   form.querySelectorAll('tr.schedule-row[data-row-id]').forEach(tr => {
     const id = parseInt(tr.dataset.rowId, 10);
     if (serverIds.has(id)) { if (_schedRemotePending.get(id) === null) _schedRemotePending.delete(id); return; }
@@ -3152,7 +3185,7 @@ function _schedMerge(form, st) {
     tr.remove(); _schedRowBase.delete(id); changes++;
   });
   form.querySelectorAll('tr.piano-sched-row').forEach(tr => {
-    if (!serverPiano.has(String(tr.dataset.pianoId))) { tr.remove(); changes++; }
+    if (!serverManaged.some(s => tr.matches(s))) { tr.remove(); changes++; }
   });
 
   // Order: adopt the saved order for a day this page hasn't reordered or
@@ -3173,8 +3206,8 @@ function _schedMerge(form, st) {
                   knownOrder === (_schedOrderBase[key] || '[]') &&
                   [...tbody.querySelectorAll('tr.schedule-row[data-row-id]')].every(t =>
                     _schedRowBase.get(parseInt(t.dataset.rowId, 10)) === _schedSig(pane, _schedCells(t)));
-    const want = rows.map(r => r.piano_id
-      ? tbody.querySelector(`tr.piano-sched-row[data-piano-id="${r.piano_id}"]`)
+    const want = rows.map(r => _schedManaged(r)
+      ? tbody.querySelector(_schedManaged(r))
       : tbody.querySelector(`tr.schedule-row[data-row-id="${r.id}"]`)).filter(Boolean);
     if (clean) {
       const cur = [...tbody.querySelectorAll('tr.schedule-row')];
@@ -3182,13 +3215,13 @@ function _schedMerge(form, st) {
         want.forEach(t => tbody.appendChild(t));
         changes++;
       }
-      _schedOrderBase[key] = JSON.stringify(rows.filter(r => !r.piano_id).map(r => r.id));
+      _schedOrderBase[key] = JSON.stringify(rows.filter(r => !_schedManaged(r)).map(r => r.id));
     } else if (touchedPanes.has(pane)) {
       _schedPlaceByTime(tbody, rows);
       // Not reordered here and nothing typed: the saved order is the baseline,
       // so an unrelated save from this tab never carries an order op.
       if (pane.dataset.reordered !== '1' && !tbody.querySelector('tr.schedule-row:not([data-row-id]):not(.piano-sched-row)')) {
-        _schedOrderBase[key] = JSON.stringify(rows.filter(r => !r.piano_id).map(r => r.id));
+        _schedOrderBase[key] = JSON.stringify(rows.filter(r => !_schedManaged(r)).map(r => r.id));
       }
     }
   });
@@ -3223,7 +3256,7 @@ function _schedMerge(form, st) {
 
 /* Move rows that just arrived into time order without disturbing the rest. */
 function _schedPlaceByTime(tbody, serverRows) {
-  const newIds = new Set(serverRows.filter(r => !r.piano_id).map(r => String(r.id)));
+  const newIds = new Set(serverRows.filter(r => !_schedManaged(r)).map(r => String(r.id)));
   [...tbody.querySelectorAll('tr.schedule-row[data-row-id]')].forEach(tr => {
     if (!newIds.has(tr.dataset.rowId) || !tr.classList.contains('field-synced')) return;
     const k = _schedTimeKey(_schedCells(tr).start_time);
@@ -3238,8 +3271,7 @@ function _schedPlaceByTime(tbody, serverRows) {
 }
 
 /* ── Day PM bar on the schedule editor (3.35.0) ──────────────────────────
-   Each DATED day pane (off-date days too; never a __null_* day or the
-   no-days fallback pane) has a bar between its header and its table: the
+   Each DATED day pane (off-date days too; never a __null_* day) has a bar between its header and its table: the
    day's covering PM picker and the on-duty PM's contact. The value is
    show_labor_days.cover_pm — the SAME setting as the Labor Requests tab's
    "Day PM" — saved via LaborDays.save (PUT /labor-days), never through the
@@ -4089,7 +4121,7 @@ function _toggleFieldTypeOptions(type) {
   if (pdfGroup) pdfGroup.style.display = (type === 'pdf_form') ? '' : 'none';
   // Alerts apply to single-value fields; 'notes' has no value, and 'pdf_form'
   // is a multi-field document that would otherwise fire alerts on every key.
-  if (alertGroup) alertGroup.style.display = (type === 'notes' || type === 'pdf_form' || type === 'piano_tuning') ? 'none' : '';
+  if (alertGroup) alertGroup.style.display = (type === 'notes' || type === 'pdf_form' || type === 'piano_tuning' || type === 'fire_watch') ? 'none' : '';
   if (type === 'pdf_form') _populatePdfTemplatePicker();
 }
 
@@ -4694,7 +4726,7 @@ async function refreshNotifBadge() {
 }
 
 const _NOTIF_KIND_LABELS = {
-  asset_approval: 'Asset approval', piano_tuning: 'Piano tuning',
+  asset_approval: 'Asset approval', piano_tuning: 'Piano tuning', fire_watch: 'Fire watch',
   field_alert: 'Advance change', no_labor_alert: 'Labor', mention: 'Mention', system: 'System',
   report_shared: 'Report',
 };

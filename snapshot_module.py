@@ -175,7 +175,7 @@ SHOW_CHILD_TABLES = [
     'field_alert_state', 'labor_requests', 'show_labor_billable_items',
     'post_show_labor', 'show_labor_days', 'show_assets',
     'show_external_rentals', 'pdf_submissions', 'form_history',
-    'security_signin_names', 'piano_tunings', 'spot_captures',
+    'security_signin_names', 'piano_tunings', 'fire_watches', 'spot_captures',
     'show_estimates', 'show_estimate_lines', 'show_external_labor', 'show_budgets',
     'estimate_documents',
 ]

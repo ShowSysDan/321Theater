@@ -57,7 +57,7 @@ Any change that adds, removes, renames or changes the meaning of a table or colu
 - [Accounts, sessions, settings & system](#accounts-sessions-settings--system) (24 tables): [`active_sessions`](#active_sessions), [`app_sessions`](#app_sessions), [`app_settings`](#app_settings), [`audit_log`](#audit_log), [`cluster_instances`](#cluster_instances), [`gateway_otp_codes`](#gateway_otp_codes), [`maintenance_notices`](#maintenance_notices), [`notifications`](#notifications), [`password_reset_tokens`](#password_reset_tokens), [`perf_hourly_stats`](#perf_hourly_stats), [`perf_page_stats`](#perf_page_stats), [`perf_request_log`](#perf_request_log), [`perf_slow_queries`](#perf_slow_queries), [`rate_limits`](#rate_limits), [`saved_reports`](#saved_reports), [`session_handoffs`](#session_handoffs), [`site_message_dismissals`](#site_message_dismissals), [`site_message_views`](#site_message_views), [`site_messages`](#site_messages), [`user_clients`](#user_clients), [`user_notify_prefs`](#user_notify_prefs), [`user_pending_registration`](#user_pending_registration), [`user_presence`](#user_presence), [`users`](#users)
 - [Shows, advance forms, schedules & paperwork](#shows-advance-forms-schedules--paperwork) (30 tables): [`advance_data`](#advance_data), [`advance_reads`](#advance_reads), [`arts_group_contacts`](#arts_group_contacts), [`arts_groups`](#arts_groups), [`comment_versions`](#comment_versions), [`contacts`](#contacts), [`estimate_documents`](#estimate_documents), [`export_log`](#export_log), [`field_alert_state`](#field_alert_state), [`form_fields`](#form_fields), [`form_history`](#form_history), [`form_sections`](#form_sections), [`pdf_submissions`](#pdf_submissions), [`pdf_templates`](#pdf_templates), [`post_show_notes`](#post_show_notes), [`schedule_meta`](#schedule_meta), [`schedule_meta_fields`](#schedule_meta_fields), [`schedule_rows`](#schedule_rows), [`schedule_template_rows`](#schedule_template_rows), [`schedule_templates`](#schedule_templates), [`security_signin_names`](#security_signin_names), [`show_attachments`](#show_attachments), [`show_budgets`](#show_budgets), [`show_comments`](#show_comments), [`show_estimate_lines`](#show_estimate_lines), [`show_estimates`](#show_estimates), [`show_performances`](#show_performances), [`shows`](#shows), [`venue_colors`](#venue_colors), [`venue_logos`](#venue_logos)
 - [Labor: technicians, positions, requests & settlement](#labor-technicians-positions-requests--settlement) (18 tables): [`crew_members`](#crew_members), [`crew_qualifications`](#crew_qualifications), [`estimate_labor_blocks`](#estimate_labor_blocks), [`job_positions`](#job_positions), [`labor_billable_items`](#labor_billable_items), [`labor_preset_rows`](#labor_preset_rows), [`labor_presets`](#labor_presets), [`labor_requests`](#labor_requests), [`overhead_labor_groups`](#overhead_labor_groups), [`overhead_labor_requests`](#overhead_labor_requests), [`overhead_labor_templates`](#overhead_labor_templates), [`overhead_projects`](#overhead_projects), [`pay_rate_levels`](#pay_rate_levels), [`position_categories`](#position_categories), [`post_show_labor`](#post_show_labor), [`show_external_labor`](#show_external_labor), [`show_labor_billable_items`](#show_labor_billable_items), [`show_labor_days`](#show_labor_days)
-- [Assets (gear) & piano tuning](#assets-gear--piano-tuning) (13 tables): [`asset_categories`](#asset_categories), [`asset_company_rates`](#asset_company_rates), [`asset_dashboards`](#asset_dashboards), [`asset_items`](#asset_items), [`asset_logs`](#asset_logs), [`asset_maintenance`](#asset_maintenance), [`asset_type_system_members`](#asset_type_system_members), [`asset_types`](#asset_types), [`piano_tunings`](#piano_tunings), [`piano_vendors`](#piano_vendors), [`show_assets`](#show_assets), [`show_external_rentals`](#show_external_rentals), [`warehouse_locations`](#warehouse_locations)
+- [Assets (gear) & piano tuning](#assets-gear--piano-tuning) (14 tables): [`asset_categories`](#asset_categories), [`asset_company_rates`](#asset_company_rates), [`asset_dashboards`](#asset_dashboards), [`asset_items`](#asset_items), [`asset_logs`](#asset_logs), [`asset_maintenance`](#asset_maintenance), [`asset_type_system_members`](#asset_type_system_members), [`asset_types`](#asset_types), [`fire_watches`](#fire_watches), [`piano_tunings`](#piano_tunings), [`piano_vendors`](#piano_vendors), [`show_assets`](#show_assets), [`show_external_rentals`](#show_external_rentals), [`warehouse_locations`](#warehouse_locations)
 - [E-mail, file storage, integrations, AI, guest comments & Inbox](#e-mail-file-storage-integrations-ai-guest-comments--inbox) (23 tables): [`ai_chat_messages`](#ai_chat_messages), [`ai_jobs`](#ai_jobs), [`ai_sessions`](#ai_sessions), [`ai_weekly_email_log`](#ai_weekly_email_log), [`chat_messages`](#chat_messages), [`chat_participants`](#chat_participants), [`chat_threads`](#chat_threads), [`email_message_attachments`](#email_message_attachments), [`email_messages`](#email_messages), [`email_outbox_log`](#email_outbox_log), [`email_send_errors`](#email_send_errors), [`email_send_log`](#email_send_log), [`file_migration_runs`](#file_migration_runs), [`guest_comment_discards`](#guest_comment_discards), [`guest_comments`](#guest_comments), [`guest_survey_imports`](#guest_survey_imports), [`guest_venue_map`](#guest_venue_map), [`prism_events`](#prism_events), [`prism_sync_log`](#prism_sync_log), [`prism_venues`](#prism_venues), [`security_rundown_log`](#security_rundown_log), [`spot_captures`](#spot_captures), [`spot_venue_monitors`](#spot_venue_monitors)
 - [Projects module (`pm_*`)](#projects-module-pm_) (29 tables): [`pm_access`](#pm_access), [`pm_activity`](#pm_activity), [`pm_budget_categories`](#pm_budget_categories), [`pm_budget_history`](#pm_budget_history), [`pm_budget_limit_history`](#pm_budget_limit_history), [`pm_budget_lines`](#pm_budget_lines), [`pm_budget_sources`](#pm_budget_sources), [`pm_budget_worksheet_rows`](#pm_budget_worksheet_rows), [`pm_comments`](#pm_comments), [`pm_contacts`](#pm_contacts), [`pm_file_versions`](#pm_file_versions), [`pm_files`](#pm_files), [`pm_markers`](#pm_markers), [`pm_meeting_agenda`](#pm_meeting_agenda), [`pm_meeting_attendees`](#pm_meeting_attendees), [`pm_meeting_series`](#pm_meeting_series), [`pm_meetings`](#pm_meetings), [`pm_members`](#pm_members), [`pm_note_versions`](#pm_note_versions), [`pm_notes`](#pm_notes), [`pm_projects`](#pm_projects), [`pm_shows`](#pm_shows), [`pm_task_alerts`](#pm_task_alerts), [`pm_task_assignees`](#pm_task_assignees), [`pm_task_deps`](#pm_task_deps), [`pm_task_groups`](#pm_task_groups), [`pm_tasks`](#pm_tasks), [`pm_team_members`](#pm_team_members), [`pm_teams`](#pm_teams)
 
@@ -218,12 +218,12 @@ In-app notifications (the bell / Inbox Notifications tab), one row per recipient
 |---|---|---|
 | `id` | SERIAL PK | Row id. |
 | `user_id` | INTEGER, NOT NULL | Recipient user id. |
-| `kind` | TEXT, NOT NULL, default `'system'` | Source, e.g. 'system' \| 'field_alert' \| 'no_labor_alert' \| 'asset_approval' \| 'piano_tuning' \| 'mention' \| 'report_shared' \| 'project' \| 'tentative_stale' (admins: a draft show idle `stale_tentative_days`; field_key 'tentative_stale'; marked read once the draft is no longer an active draft). |
+| `kind` | TEXT, NOT NULL, default `'system'` | Source, e.g. 'system' \| 'field_alert' \| 'no_labor_alert' \| 'asset_approval' \| 'piano_tuning' \| 'fire_watch' \| 'mention' \| 'report_shared' \| 'project' \| 'tentative_stale' (admins: a draft show idle `stale_tentative_days`; field_key 'tentative_stale'; marked read once the draft is no longer an active draft). |
 | `title` | TEXT, NOT NULL | Headline shown in the list. |
 | `body` | TEXT, default `''` | Detail text. |
 | `link_url` | TEXT | Relative app path the notification opens; NULL = no link. |
 | `show_id` | INTEGER, → shows.id (SET NULL) | Related show; NULL if none or the show was deleted. |
-| `field_key` | TEXT | Advance field key for field alerts, else the coalesce key (e.g. 'asset_approval', 'piano:<id>', 'comment:<id>', 'pm:<pid>:a:<uid>'). |
+| `field_key` | TEXT | Advance field key for field alerts, else the coalesce key (e.g. 'asset_approval', 'piano:<id>', 'fire:<id>', 'comment:<id>', 'pm:<pid>:a:<uid>'). |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When created or last coalesced/refreshed (DB clock). |
 | `read_at` | TIMESTAMP | When the user read it (DB clock); NULL = unread. |
 | `emailed_at` | TIMESTAMP | When included in an inbox email (mentions, project tasks); NULL = not emailed. Stamped before sending. |
@@ -544,6 +544,7 @@ One row per sign-in account in the SHARED cross-app user directory (sister apps 
 | `is_scheduler` | INTEGER, default `0` | 1 = may use scheduler tools (Labor Scheduler, Job Positions / labor presets, archived technicians). |
 | `is_asset_manager` | INTEGER, default `0` | 1 = Asset Manager rights (catalog, asset approvals, availability override); gets gear-change notifications. |
 | `is_piano_manager` | INTEGER, default `0` | 1 = Piano Tuning manager (module piano_tuning); gets piano request notifications. |
+| `is_fire_watch_manager` | INTEGER, default `0` | 1 = Fire Watch manager (module fire_watch); gets fire watch request notifications. Admins count as managers too. |
 | `is_document_viewer` | INTEGER, default `0` | 1 = document viewer: sees only the /viewer document pages (PDFs) for allowed venues / doc types. |
 | `viewer_venues` | TEXT | JSON list of venue names a document viewer may see; NULL/empty = all venues. |
 | `viewer_doc_types` | TEXT | JSON list of document types a viewer may open ('advance' \| 'schedule' \| 'postnotes'); NULL/empty = all. |
@@ -747,7 +748,7 @@ Field definitions of the Advance Sheet form (one per field_key), edited by admin
 | `section_id` | INTEGER, NOT NULL, → form_sections.id (CASCADE) | Section the field sits in. |
 | `field_key` | TEXT, NOT NULL | Stable unique key; the advance_data / pdf_submissions / attachment key. |
 | `label` | TEXT, NOT NULL | Field label on form and PDF. |
-| `field_type` | TEXT, NOT NULL, default `'text'` | 'text' \| 'textarea' \| 'date' \| 'time' \| 'number' \| 'select' \| 'yes_no' \| 'checkbox' \| 'contact_dropdown' \| 'arts_group_dropdown' \| 'file_upload' \| 'notes' \| 'pdf_form' \| 'piano_tuning'. |
+| `field_type` | TEXT, NOT NULL, default `'text'` | 'text' \| 'textarea' \| 'date' \| 'time' \| 'number' \| 'select' \| 'yes_no' \| 'checkbox' \| 'contact_dropdown' \| 'arts_group_dropdown' \| 'file_upload' \| 'notes' \| 'pdf_form' \| 'piano_tuning' \| 'fire_watch'. |
 | `sort_order` | INTEGER, default `0` | Order within the section. |
 | `options_json` | TEXT | JSON list of option strings for select fields; an option with a condition is {"value": …, "show_when": …}, same grammar as `conditional_show_when`. |
 | `contact_dept` | TEXT | contact_dropdown only: department whose contacts fill the list. |
@@ -901,7 +902,7 @@ Definitions of the Production Schedule's header fields (Venue & Tech info / Show
 
 *Schema:* app
 
-Rows of a show's Production Schedule (time, description, notes), one per line per day. Saved row-by-row by the live schedule editor (`_apply_schedule_ops`); piano tuning rows are owned by `_sync_piano_schedule_rows`, and follower shows get copies via `_copy_schedule_to_follower`.
+Rows of a show's Production Schedule (time, description, notes), one per line per day. Saved row-by-row by the live schedule editor (`_apply_schedule_ops`); piano tuning and fire watch rows ("managed" rows) are owned by `_sync_managed_schedule_rows`, and follower shows get copies via `_copy_schedule_to_follower`.
 
 | Column | Type | Notes |
 |---|---|---|
@@ -914,8 +915,9 @@ Rows of a show's Production Schedule (time, description, notes), one per line pe
 | `end_time` | TEXT, default `''` | End time, same format; '' = none. |
 | `description` | TEXT, default `''` | What happens (row text). |
 | `notes` | TEXT, default `''` | Row notes. |
-| `piano_tuning_id` | INTEGER | Piano tuning this row was generated for (read-only in the editor); NULL = ordinary row. |
-| `highlight` | TEXT, default `''` | Highlight color of the row: '1'–'4' = one of the four colors made from the venue's paperwork colors (`_schedule_highlights`); '' or NULL = none. The number is kept, never a hex, so a venue color change recolors old rows. |
+| `piano_tuning_id` | INTEGER | Piano tuning this row was generated for (read-only in the editor); NULL = not a piano row. |
+| `fire_watch_id` | INTEGER | Fire watch this row was generated for (read-only in the editor, red border); NULL = not a fire watch row. A row with neither id is an ordinary row. |
+| `highlight` | TEXT, default `''` | Highlight color of the row: '1' = yellow, '2' = pink, '3' = green, '4' = blue (`SCHED_HIGHLIGHTS`); '' or NULL = none. The number is kept, never a hex. |
 
 ### `schedule_template_rows`
 
@@ -1721,6 +1723,50 @@ One row per rentable gear model (an 'item' in the catalog), a group heading (a t
 | `ext_rate_basis` | TEXT, default `'flat'` | External-rental items only: `flat` (once × qty), `day` (× days) or `week` (× ceil(days / 7)). |
 | `description` | TEXT, default `''` | The item's **Notes** (3.93.0, every type, ≤ 4000): what it includes / what a price assumes. Shown in the Asset Manager details, the show's Add Asset browser (picker column) and the external-rental pickers, and copied as an estimate line's note (rental and catalog-gear lines). On an external item `supplier_name` is the VENDOR shown to PMs in the external-rental catalog (supplier_contact stays manager-only); the inventory flags are forced off (not a kit, no unit picking, track_quantity 0, reserve 0, no storage location). |
 
+### `fire_watches`
+
+*Schema:* app
+
+Fire Watch module (module key fire_watch, `fire_watch_module.py`): one fire watch, always ONE person, for one or more 4-hour blocks. A PM requests it on a show, or the fire watch manager adds a show-less 'House' one (show_id NULL). Status flow requested (shown as "Submitted") → seen → sent → completed, or cancelled. A show watch that is not cancelled owns one read-only schedule row (schedule_rows.fire_watch_id) and, when it has a cost, one show_external_rentals line. Settings are the `fire_watch_*` keys of app_settings (rates, notice days, effect list, PDF form, recipients, auto-complete). Writes syslog FIRE_WATCH_*.
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | SERIAL PK | Row id. |
+| `show_id` | INTEGER, → shows.id (CASCADE) | Show the watch is for; NULL = House fire watch (no schedule row, no charge). |
+| `purpose` | TEXT, default `''` | What a House watch is for (free text); '' for show watches. |
+| `venue` | TEXT, default `''` | Venue / room of the watch (starts as the show's venue). |
+| `watch_date` | DATE, NOT NULL | Date the watch starts. |
+| `start_time` | TEXT, default `''` | Start time 'HH:MM'. The end is computed: start + blocks × 4 h (it can be on the next day). |
+| `blocks` | INTEGER, NOT NULL, default `1` | Number of 4-hour blocks, 1–12. |
+| `effect` | TEXT, default `''` | Type of effect, as picked from the effect list then (name snapshot). |
+| `notes` | TEXT, default `''` | PM's notes. |
+| `status` | TEXT, NOT NULL, default `'requested'` | 'requested' (shown as Submitted) \| 'seen' \| 'sent' \| 'completed' \| 'cancelled'. |
+| `notice_date` | DATE | Day the notice counts from (Python local date): the request date, or the day the PM last moved the watch date. watch_date − notice_date ≤ the notice days → short-notice rate. |
+| `rate_type` | TEXT, default `''` | 'short' \| 'standard': the rate that applied when the cost was last calculated. |
+| `rate_amount` | DOUBLE PRECISION | That rate for one 4-hour block, as it was then; NULL = the rate was not set. A settings change never rewrites it. |
+| `cost` | DOUBLE PRECISION | Cost in dollars; NULL = not known (no rate set). |
+| `cost_override` | INTEGER, default `0` | 1 = the manager typed the cost; 0 = cost is blocks × rate_amount. |
+| `bill_on_invoice` | INTEGER, default `0` | 1 = the cost is billed on the show's invoices; 0 = shown as a show expense only. Manager-only. |
+| `manager_notes` | TEXT, default `''` | Fire watch manager's private notes; never returned to non-managers or indexed in search. |
+| `form_values` | TEXT, default `'{}'` | JSON object {PDF field name: value}: boxes of the PDF form the manager changed by hand ('' = printed blank). A box not listed prints its mapped value. |
+| `requested_by` | INTEGER | User id who made the request. |
+| `requested_by_name` | TEXT, default `''` | Name of that person when the request was made (outlives the account). |
+| `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When it was requested (DB clock). |
+| `seen_at` | TIMESTAMP | When it first left 'requested' (DB clock); cleared when it goes back. |
+| `sent_at` | TIMESTAMP | When it first went to sent / completed (DB clock); cleared when it goes back to requested / seen. |
+| `sent_by` | INTEGER | User id who moved it to sent. |
+| `completed_at` | TIMESTAMP | When marked completed (DB clock); cleared if it leaves completed. |
+| `cancel_requested_at` | TIMESTAMP | When the PM asked for cancellation (DB clock); NULL = no pending request. |
+| `cancel_requested_by` | INTEGER | User id who asked for cancellation. |
+| `cancel_request_note` | TEXT, default `''` | PM's note with the cancellation request. |
+| `email_state` | TEXT, default `''` | E-mail of the PDF form: '' (never) \| 'sending' (claimed; older than 10 minutes = treated as 'uncertain') \| 'sent' \| 'failed' \| 'uncertain' (the mail server did not confirm). |
+| `email_state_at` | TIMESTAMP | When email_state last changed (DB clock). |
+| `emailed_at` | TIMESTAMP | When the form was last e-mailed (DB clock); NULL = never. |
+| `emailed_by` | INTEGER | User id who e-mailed it. |
+| `emailed_to` | TEXT, default `''` | Addresses it was e-mailed to, comma-separated. |
+| `updated_by` | INTEGER | User id of the last editor. |
+| `updated_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When last edited (DB clock). |
+
 ### `piano_tunings`
 
 *Schema:* app
@@ -1802,7 +1848,7 @@ Gear lines on a show's Assets tab: a type (and optionally a pinned unit) booked 
 
 *Schema:* app
 
-Gear rented from outside suppliers for a show: a description, cost and optional PDF quote/invoice (file_store kind show_external_rentals: pdf_data / s3_key). Shown on the Assets tab and billed on asset estimate / final / combined invoices. A row with piano_tuning_id is the piano tuning's charge + paperwork, kept only by _sync_piano_external_rental; the normal edit/delete routes 409 on it and it is billed only when piano_tunings.bill_on_invoice = 1.
+Gear rented from outside suppliers for a show: a description, cost and optional PDF quote/invoice (file_store kind show_external_rentals: pdf_data / s3_key). Shown on the Assets tab and billed on asset estimate / final / combined invoices. A row with piano_tuning_id is the piano tuning's charge + paperwork, kept only by _sync_piano_external_rental; a row with fire_watch_id is a fire watch's charge (no paperwork), kept only by fire_watch_module.sync_charge. The normal edit/delete routes 409 on both and they are billed only when bill_on_invoice = 1 on the tuning / the watch.
 
 | Column | Type | Notes |
 |---|---|---|
@@ -1816,7 +1862,8 @@ Gear rented from outside suppliers for a show: a description, cost and optional 
 | `content_sha256` | TEXT | SHA-256 of the PDF's uncompressed content, for S3 <-> DB verification. |
 | `sort_order` | INTEGER, default `0` | Display order on the show. |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When the row was created (DB clock). |
-| `piano_tuning_id` | INTEGER | Piano tuning this line represents; NULL = an ordinary external rental. |
+| `piano_tuning_id` | INTEGER | Piano tuning this line represents; NULL = not a piano line. |
+| `fire_watch_id` | INTEGER | Fire watch this line represents; NULL = not a fire watch line. A line with neither id is an ordinary external rental. |
 
 ### `warehouse_locations`
 

@@ -138,7 +138,9 @@
       {% set section = _section_by_key.get(skey) %}
       {% if section %}
         {% set ns = namespace(has_content=false, notes_fields=[], regular_rows=[]) %}
-        {% for field in section.fields %}
+        {# Left out here, not below: the loop's blank lines are part of the
+           export hash, and a new field must not cut a new version. #}
+        {%- for field in section.fields | rejectattr('field_type', 'equalto', 'fire_watch') %}
           {# The 'notes' field type is screen-only (instructions / links shown
              while editing). Never include it in the printed advance. #}
           {% if field.field_type not in ('notes', 'piano_tuning') and layout.field_visible(skey, field.field_key) and not field.hide_from_pdf %}

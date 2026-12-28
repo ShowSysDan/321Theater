@@ -37,7 +37,7 @@ AUDIENCE_LABELS = {
     'content_admin':   'Admins & content admins',
     'asset_manager':   'Admins, content admins & asset managers',
     'labor_scheduler': 'Labor schedulers (staff, admins & users with the Scheduler permission)',
-    'piano_manager':   'Admins & piano tuning managers (when the Piano Tuning module is on)',
+    'external_services': 'Admins, piano tuning managers & fire watch managers (when their module is on)',
     'estimates':       'The testers of Show Estimates & Budgets (Settings → Modules)',
     'reports':         'Anyone with a report: admins, content admins, asset managers, labor schedulers, piano tuning managers',
 }
@@ -85,8 +85,9 @@ NAV_CATALOG = [
     {'key': 'assets_retired', 'label': 'Retired Archive', 'endpoint': 'assets_retired',
      'active': ('assets_retired',), 'audience': 'asset_manager',
      'icon': '<circle cx="12" cy="12" r="9"/><line x1="9" y1="9" x2="15" y2="15"/><line x1="15" y1="9" x2="9" y2="15"/>'},
-    {'key': 'piano_tuning', 'label': 'Piano Tuning', 'endpoint': 'piano_tuning_page',
-     'active': ('piano_tuning_page',), 'audience': 'piano_manager', 'badge': 'piano',
+    # Key kept from when this was Piano Tuning only: saved layouts use it.
+    {'key': 'piano_tuning', 'label': 'External Services', 'endpoint': 'external_services_page',
+     'active': ('external_services_page',), 'audience': 'external_services', 'badge': 'external',
      'icon': '<path d="M3 5h18v14H3z"/><path d="M8 5v8"/><path d="M12 5v8"/><path d="M16 5v8"/><path d="M6.5 13h3"/><path d="M14.5 13h3"/><path d="M8 13v6"/><path d="M16 13v6"/><path d="M12 13v6"/>'},
     # Show estimates + budgets (3.92.0, module `estimates`).
     {'key': 'estimates', 'label': 'Estimates & Budgets', 'endpoint': 'estimates_page',

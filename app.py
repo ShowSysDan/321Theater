@@ -41,7 +41,6 @@ import logging.handlers
 import atexit
 import subprocess
 import base64
-import colorsys
 import gzip
 import hashlib
 import threading
@@ -81,6 +80,7 @@ import snapshot_module  # DB snapshot inspection & recovery — wired up near th
 import spot_module  # Spot sound-level integration — wired up near the bottom
 import guest_comments_module  # guest survey comments — wired up near the bottom
 import chat_module  # Messages / inbox — wired up near the bottom
+import fire_watch_module  # Fire Watch — wired up near the bottom
 import ai_module  # Local Ollama per server, AI job queue, weekly summary — wired up near the bottom
 import ollama_client  # The ONE (localhost-only) Ollama HTTP client
 import readiness  # show readiness % (pure scorer, Settings → Readiness)
@@ -1438,7 +1438,15 @@ APP_MODULES = [
         'name': 'Piano Tuning',
         'description': 'PMs send tuning requests on the Advance tab. The piano manager schedules the tunings and records the cost.',
         'default': '1',
-        'settings_endpoint': 'piano_tuning_page',
+        'settings_endpoint': 'external_services_page',
+    },
+    {
+        'key': 'fire_watch',
+        'name': 'Fire Watch',
+        'description': 'PMs request fire watches on the Advance tab. The fire watch manager fills and sends the form. '
+                       'The watch shows on the production schedule.',
+        'default': '1',
+        'settings_endpoint': 'external_services_page',
     },
     {
         'key': 'messages',
@@ -2525,6 +2533,18 @@ def _is_piano_manager():
     return session.get('user_role') == 'admin' or bool(session.get('is_piano_manager'))
 
 
+def _is_fire_watch_manager():
+    """Fire Watch manager: admins, or the per-user is_fire_watch_manager flag."""
+    return session.get('user_role') == 'admin' or bool(session.get('is_fire_watch_manager'))
+
+
+def _external_services_columns():
+    """(piano, fire): the External Services columns this user gets — the
+    module is on and the user is its manager."""
+    return (_is_piano_manager() and module_enabled('piano_tuning'),
+            _is_fire_watch_manager() and module_enabled('fire_watch'))
+
+
 def show_advance_editor_required(f):
     """Allow any user with access to the show to edit its advance section
     (add / edit / remove show_assets and external rentals).
@@ -2592,6 +2612,7 @@ def _populate_session_from_user(user, ts=None):
     session['is_scheduler']       = bool(user.get('is_scheduler', 0))
     session['is_asset_manager']   = bool(user.get('is_asset_manager', 0))
     session['is_piano_manager']   = bool(user.get('is_piano_manager', 0))
+    session['is_fire_watch_manager'] = bool(user.get('is_fire_watch_manager', 0))
     session['is_document_viewer'] = bool(user.get('is_document_viewer', 0))
     session['viewer_venues']      = _decode_json_list(user.get('viewer_venues'))
     session['viewer_doc_types']   = _decode_json_list(user.get('viewer_doc_types'))
@@ -2609,7 +2630,8 @@ def _populate_session_from_user(user, ts=None):
     if session.get('_view_as'):
         if user['role'] == 'admin' and not session['is_document_viewer']:
             for k in ('is_readonly', 'is_content_admin', 'is_labor_scheduler',
-                      'is_scheduler', 'is_asset_manager', 'is_piano_manager'):
+                      'is_scheduler', 'is_asset_manager', 'is_piano_manager',
+                      'is_fire_watch_manager'):
                 session['_real_' + k] = session[k]
             session['_real_role'] = 'admin'
             _apply_view_as_override(session['_view_as'])
@@ -2697,7 +2719,7 @@ def _refresh_session_roles():
         try:
             user = db.execute(
                 'SELECT id, role, display_name, is_readonly, is_scheduler, is_asset_manager, '
-                '       is_piano_manager, is_document_viewer, viewer_venues, viewer_doc_types, '
+                '       is_piano_manager, is_fire_watch_manager, is_document_viewer, viewer_venues, viewer_doc_types, '
                 '       viewer_labor_overview, viewer_show_calendar, is_locked, '
                 '       COALESCE(pending_approval, 0) AS pending_approval '
                 'FROM users WHERE id=%s',
@@ -2747,6 +2769,7 @@ def get_current_user():
             'is_scheduler': session.get('is_scheduler', False),
             'is_asset_manager': session.get('is_asset_manager', False),
             'is_piano_manager': session.get('is_piano_manager', False),
+            'is_fire_watch_manager': session.get('is_fire_watch_manager', False),
         }
     return None
 
@@ -2817,6 +2840,15 @@ _SHOW_REAL_SQL = 'COALESCE(s.is_tentative, 0) = 0'
 def _real_show_sql(alias='s'):
     """The 'not a tentative show' predicate for a shows alias."""
     return f'COALESCE({alias}.is_tentative, 0) = 0'
+
+
+# Rows of schedule_rows / show_external_rentals that no module owns. The rest
+# ("managed": a piano tuning's or a fire watch's) are written by
+# _sync_managed_schedule_rows / the module's own charge sync, never by an
+# editor, a copy or a merge.
+_UNMANAGED_SQL = '(piano_tuning_id IS NULL AND fire_watch_id IS NULL)'
+_UNMANAGED_SR = '(sr.piano_tuning_id IS NULL AND sr.fire_watch_id IS NULL)'
+_UNMANAGED_ER = '(er.piano_tuning_id IS NULL AND er.fire_watch_id IS NULL)'
 
 
 _TENTATIVE_ROW_SQL = ('SELECT id, COALESCE(is_tentative, 0) AS is_tentative, tentative_owner_id, '
@@ -3084,8 +3116,8 @@ def _nav_audience_ok(audience):
                 or bool(session.get('is_asset_manager')))
     if audience == 'reports':
         return _can_view_reports()
-    if audience == 'piano_manager':
-        return _is_piano_manager() and module_enabled('piano_tuning')
+    if audience == 'external_services':
+        return any(_external_services_columns())
     if audience == 'estimates':
         return _estimates_access()
     if audience == 'labor_scheduler':
@@ -3241,7 +3273,7 @@ _ADV_PROTECTED_KEYS = frozenset({
     'load_out_time'})
 # Field types that never hold a value of their own: once retired they are
 # never drawn again.
-_ADV_VALUELESS_TYPES = ('notes', 'piano_tuning')
+_ADV_VALUELESS_TYPES = ('notes', 'piano_tuning', 'fire_watch')
 # What counts as "no value" when deciding whether a show still shows a
 # retired field (same set the advance PDF treats as blank, plus an empty
 # multi-select list).
@@ -5098,7 +5130,7 @@ def run_schedule_auto_issue():
 # newest advance_data.updated_at, show_estimates.updated_at,
 # show_estimate_lines / labor_requests / show_assets / show_attachments /
 # show_external_rentals / show_performances created_at, labor_requests
-# scheduled_at, show_budgets / show_external_labor / piano_tunings created /
+# scheduled_at, show_budgets / show_external_labor / piano_tunings / fire_watches created /
 # updated time and show_comments created / edited time. All are DB-clock
 # timestamps, compared with NOW(). Stale = an ACTIVE (status 'active'),
 # non-test draft whose last activity is older than N days.
@@ -5126,6 +5158,8 @@ _TENTATIVE_LAST_ACTIVITY_SQL = '''GREATEST(s.created_at, s.updated_at, s.last_sa
         (SELECT MAX(x.created_at) FROM show_external_rentals x WHERE x.show_id = s.id),
         (SELECT MAX(x.created_at) FROM show_performances x WHERE x.show_id = s.id),
         (SELECT MAX(GREATEST(x.created_at, x.updated_at)) FROM piano_tunings x
+          WHERE x.show_id = s.id),
+        (SELECT MAX(GREATEST(x.created_at, x.updated_at)) FROM fire_watches x
           WHERE x.show_id = s.id),
         (SELECT MAX(x.created_at) FROM show_attachments x WHERE x.show_id = s.id),
         (SELECT MAX(COALESCE(x.edited_at, x.created_at)) FROM show_comments x
@@ -5553,6 +5587,10 @@ def start_scheduler():
         scheduler.add_job(run_piano_auto_complete, 'cron', minute=45,
                           id='piano_auto_complete', misfire_grace_time=3600,
                           coalesce=True, max_instances=1)
+        # Fire watch auto-complete: same rules as the piano job above.
+        scheduler.add_job(fire_watch_module.run_auto_complete, 'cron', minute=50,
+                          id='fire_watch_auto_complete', misfire_grace_time=3600,
+                          coalesce=True, max_instances=1)
         # Stale draft shows (3.93.0): daily, leader-gated inside; each draft
         # is claimed (tentative_stale_alerted_at) before admins are told.
         scheduler.add_job(run_stale_tentative_alerts, 'cron', hour=7, minute=25,
@@ -5744,6 +5782,9 @@ def _show_span_dates(db, show_row):
                                show_row['show_date'])
 
 
+NO_DATE_DAY = '__null_day'      # date_key of a dateless show's one editor day (app.js too)
+
+
 def _build_schedule_days(db, show_id, show_row=None, include_orphans=False):
     """
     Build the canonical list of schedule "days" for a show: one entry per
@@ -5757,7 +5798,10 @@ def _build_schedule_days(db, show_id, show_row=None, include_orphans=False):
     a performance date or inside the load range (3.30.0). The editor posts
     back only the rows it rendered, so a row on a date that left the range
     used to be invisible and was deleted by the next autosave — a year typo
-    on load-in wiped the whole schedule that way.
+    on load-in wiped the whole schedule that way. Such a day has `watch`: 'only' (just a
+    fire watch, which prints), 'some' (a fire watch beside rows that do not
+    print) or ''. A show with no dates gets one floating day with no date,
+    so its rows never land on an off-date day.
     """
     if show_row is None:
         show_row = db.execute('SELECT * FROM shows WHERE id = %s', (show_id,)).fetchone()
@@ -5805,16 +5849,22 @@ def _build_schedule_days(db, show_id, show_row=None, include_orphans=False):
             })
 
     if include_orphans:
+        if not schedule_days:
+            _floating = NO_DATE_DAY
+            schedule_days.append({'perf_date': None, 'date_key': NO_DATE_DAY,
+                                  'perfs': [], 'perf_ids': []})
         for r in db.execute(
-                "SELECT DISTINCT day_date FROM schedule_rows WHERE show_id=%s "
-                "AND day_date IS NOT NULL AND piano_tuning_id IS NULL",
+                "SELECT day_date, BOOL_OR(fire_watch_id IS NOT NULL) AS fire, "
+                "BOOL_OR(fire_watch_id IS NULL) AS other FROM schedule_rows WHERE show_id=%s "
+                "AND day_date IS NOT NULL AND piano_tuning_id IS NULL GROUP BY day_date",
                 (show_id,)).fetchall():
             _k = _as_date(r['day_date'])
             _k = _k.isoformat() if _k else None
             if _k and _k not in _date_to_idx:
                 _date_to_idx[_k] = len(schedule_days)
                 schedule_days.append({'perf_date': _k, 'date_key': _k,
-                                      'perfs': [], 'perf_ids': [], 'orphan': True})
+                                      'perfs': [], 'perf_ids': [], 'orphan': True,
+                                      'watch': ('some' if r['other'] else 'only') if r['fire'] else ''})
 
     def _sort_key(d):
         pd = d.get('perf_date')
@@ -5881,12 +5931,12 @@ def _schedule_rows_for_editor(rows, schedule_days):
 
 
 def _schedule_canon_rows(rows):
-    """The PM-owned schedule rows (piano rows are re-derived, so excluded)
+    """The PM-owned schedule rows (piano / fire watch rows are re-derived, so excluded)
     in order, as comparable tuples. Shared by the revision hash and the
     history diff so they agree on what counts as a change."""
     out = []
     for r in rows:
-        if r.get('piano_tuning_id'):
+        if r.get('piano_tuning_id') or r.get('fire_watch_id'):
             continue
         dd = r.get('day_date')
         dd = _as_date(dd).isoformat() if dd and _as_date(dd) else None
@@ -5909,8 +5959,8 @@ def _schedule_rev(db, show_id):
     copy. Piano rows are left out — their sync re-places them without any
     PM edit and must not invalidate open tabs."""
     rows = [dict(r) for r in db.execute(
-        'SELECT day_date, perf_id, start_time, end_time, description, notes, piano_tuning_id, highlight '
-        'FROM schedule_rows WHERE show_id=%s ORDER BY sort_order, id', (show_id,)).fetchall()]
+        'SELECT day_date, perf_id, start_time, end_time, description, notes, piano_tuning_id, '
+        'fire_watch_id, highlight FROM schedule_rows WHERE show_id=%s ORDER BY sort_order, id', (show_id,)).fetchall()]
     canon = _schedule_canon_rows(rows)
     return hashlib.md5(json.dumps(canon).encode('utf-8')).hexdigest()[:16], canon
 
@@ -6150,7 +6200,7 @@ def _schedule_state_snapshot(db, show_id):
     rows = []
     for r in db.execute(
             'SELECT perf_id, day_date, start_time, end_time, description, notes, highlight '
-            'FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
+            f'FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
             'ORDER BY sort_order, id', (show_id,)).fetchall():
         rows.append(_schedule_snapshot_row(r))
     return {'meta': meta, 'rows': rows}
@@ -6196,7 +6246,7 @@ def _stage_field_alerts(db, show_id, data, prev_values, actor_user_id):
               FROM form_fields
              WHERE field_key IN ({placeholders})
                AND (alert_departments IS NOT NULL OR alert_contact_ids IS NOT NULL)
-               AND field_type NOT IN ('notes', 'piano_tuning')
+               AND field_type NOT IN ('notes', 'piano_tuning', 'fire_watch')
                AND {_ff_live_sql()}""",
         tuple(keys)
     ).fetchall()
@@ -6679,9 +6729,9 @@ def run_inbox_emails():
 
 def _role_user_ids(db, flag, exclude_user_id=None):
     """Active users holding a 321Theater manager flag (`is_asset_manager` /
-    `is_piano_manager`); when nobody holds it, the admins (who can do the
+    `is_piano_manager` / `is_fire_watch_manager`); when nobody holds it, the admins (who can do the
     job anyway). For in-app notifications — no email needed."""
-    assert flag in ('is_asset_manager', 'is_piano_manager')
+    assert flag in ('is_asset_manager', 'is_piano_manager', 'is_fire_watch_manager')
     q = ("SELECT id FROM users WHERE {} AND COALESCE(is_locked, 0) = 0 "
          "AND COALESCE(pending_approval, 0) = 0")
     try:
@@ -7192,7 +7242,7 @@ def _schedule_audit_state(db, show_id):
     rows, order = {}, {}
     for r in db.execute(
             'SELECT id, day_date, perf_id, start_time, end_time, description, notes, highlight '
-            'FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
+            f'FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
             'ORDER BY sort_order, id', (show_id,)).fetchall():
         row = {c: _audit_norm(r[c]) for c in _SCHED_AUDIT_COLS}
         for c in ('start_time', 'end_time', 'description', 'notes', 'highlight'):
@@ -8614,6 +8664,7 @@ _VIEW_AS_PROFILES = {
     'scheduler':     {'user_role': 'user',  'is_scheduler': True},
     'asset_manager': {'user_role': 'user',  'is_asset_manager': True},
     'piano_manager': {'user_role': 'user',  'is_piano_manager': True},
+    'fire_watch_manager': {'user_role': 'user', 'is_fire_watch_manager': True},
 }
 
 
@@ -8633,6 +8684,7 @@ def _apply_view_as_override(view_as):
     session['is_scheduler']       = profile.get('is_scheduler', False)
     session['is_asset_manager']   = profile.get('is_asset_manager', False)
     session['is_piano_manager']   = profile.get('is_piano_manager', False)
+    session['is_fire_watch_manager'] = profile.get('is_fire_watch_manager', False)
 
 
 @app.route('/admin/view-as', methods=['POST'])
@@ -8658,6 +8710,7 @@ def admin_view_as():
         session['_real_is_scheduler'] = session.get('is_scheduler', False)
         session['_real_is_asset_manager'] = session.get('is_asset_manager', False)
         session['_real_is_piano_manager'] = session.get('is_piano_manager', False)
+        session['_real_is_fire_watch_manager'] = session.get('is_fire_watch_manager', False)
     session['_view_as'] = view_as
     syslog_logger.info(f"ADMIN_VIEW_AS view_as={view_as} by={session.get('username')}")
     _apply_view_as_override(view_as)
@@ -8677,7 +8730,7 @@ def admin_view_as_reset():
     try:
         user = db.execute(
             'SELECT id, role, display_name, is_readonly, is_scheduler, is_asset_manager, '
-            '       is_piano_manager, is_document_viewer, viewer_venues, viewer_doc_types, '
+            '       is_piano_manager, is_fire_watch_manager, is_document_viewer, viewer_venues, viewer_doc_types, '
             '       viewer_labor_overview, viewer_show_calendar, is_locked '
             'FROM users WHERE id=%s', (session['user_id'],)).fetchone()
     finally:
@@ -9134,8 +9187,8 @@ def _tl_label(minutes, day):
 
 def _tl_schedule_items(rows, day, shift):
     """One editor day's schedule rows → (timed, untimed) timeline items on
-    the viewed `day`. `shift` is 0 for the day's own rows, -1440 for the
-    previous day's, which are kept only while they run past midnight."""
+    the viewed `day`. `shift` is 0 for the day's own rows, -1440 / -2880 for
+    the ones of the two days before, which are kept only while they run past midnight."""
     from bisect import bisect_right
     parsed = [(r, _tl_minutes(r.get('start_time')), _tl_minutes(r.get('end_time')))
               for r in rows]
@@ -9145,7 +9198,7 @@ def _tl_schedule_items(rows, day, shift):
         base = {'id': r['id'],
                 'desc': (r.get('description') or '').strip()[:300],
                 'notes': (r.get('notes') or '').strip()[:500],
-                'piano': bool(r.get('piano_tuning_id'))}
+                'piano': bool(r.get('piano_tuning_id')), 'fire': bool(r.get('fire_watch_id'))}
         if s is None:
             if shift == 0 and (base['desc'] or base['notes']
                                or (r.get('start_time') or '').strip()):
@@ -9234,9 +9287,11 @@ def _timeline_day(db, day, include_test=False, accessible=None):
     d_iso = day.isoformat()
     prev = day - timedelta(days=1)
     p_iso = prev.isoformat()
+    # Two days before: a long fire watch is still on.
+    pp_iso = (day - timedelta(days=2)).isoformat()
     # A cancelled show never happened: not on any day.
     where, params = (['COALESCE(s.is_cancelled, 0) = 0', 'COALESCE(s.is_tentative, 0) = 0'],
-                     [d_iso, p_iso, p_iso, d_iso, p_iso, d_iso])
+                     [d_iso, p_iso, pp_iso, p_iso, d_iso, p_iso, d_iso])
     if accessible is not None:
         where.append('s.id = ANY(%s)')
         params.append(list(accessible) or [0])
@@ -9267,7 +9322,7 @@ def _timeline_day(db, day, include_test=False, accessible=None):
         WHERE ((LEAST(s.load_in_date, pe.pmin, s.show_date) <= %s
                 AND GREATEST(s.load_out_date, pe.pmax, s.show_date) >= %s)
                OR EXISTS (SELECT 1 FROM schedule_rows sr WHERE sr.show_id = s.id
-                          AND sr.day_date IN (%s, %s))
+                          AND sr.day_date IN (%s, %s, %s))
                OR EXISTS (SELECT 1 FROM labor_requests lr WHERE lr.show_id = s.id
                           AND COALESCE(lr.work_date, s.show_date) IN (%s, %s)
                           AND (COALESCE(s.status, 'active') != 'archived'
@@ -9291,9 +9346,9 @@ def _timeline_day(db, day, include_test=False, accessible=None):
                  'perf_time': p['perf_time'] or ''})
         for r in db.execute(
                 'SELECT id, show_id, perf_id, day_date, sort_order, start_time, '
-                'end_time, description, notes, piano_tuning_id FROM schedule_rows '
-                'WHERE show_id = ANY(%s) AND (day_date IN (%s, %s) OR day_date IS NULL) '
-                'ORDER BY show_id, sort_order, id', (ids, p_iso, d_iso)).fetchall():
+                'end_time, description, notes, piano_tuning_id, fire_watch_id FROM schedule_rows '
+                'WHERE show_id = ANY(%s) AND (day_date IN (%s, %s, %s) OR day_date IS NULL) '
+                'ORDER BY show_id, sort_order, id', (ids, pp_iso, p_iso, d_iso)).fetchall():
             r = dict(r)
             rows_by.setdefault(r['show_id'], []).append(r)
             if not r['day_date']:
@@ -9342,12 +9397,14 @@ def _timeline_day(db, day, include_test=False, accessible=None):
             for r in rows:
                 by_day.setdefault(_as_date(r['day_date']).isoformat()
                                   if _as_date(r['day_date']) else '', []).append(r)
-            # The editor shows a piano row only on one of the show's days.
+            # The editor shows a piano row only on one of the show's days (a
+            # fire watch makes its own day, like an ordinary row).
             real = set(span) | {k for k, rs in by_day.items()
                                 if any(not x['piano_tuning_id'] for x in rs)}
             by_day = {k: rs for k, rs in by_day.items() if k in real}
         sched, untimed = _tl_schedule_items(by_day.get(d_iso, []), day, 0)
-        carry, _ = _tl_schedule_items(by_day.get(p_iso, []), day, -1440)
+        carry = (_tl_schedule_items(by_day.get(p_iso, []), day, -1440)[0]
+                 + _tl_schedule_items(by_day.get(pp_iso, []), day, -2880)[0])
 
         crew, crew_untimed = [], []
         for r in labor_by.get((sid, d_iso), []):
@@ -9834,14 +9891,12 @@ def show_page(show_id):
                 'archived': (show['status'] or 'active') != 'active',
             }
         follow_info = _schedule_follow_info(db3, show)
-        sched_highlights = _schedule_highlights(_get_venue_pdf_colors(db3, show['venue']))
     finally:
         db3.close()
     embed = request.args.get('embed') == '1' and tab in ('advance', 'schedule')
     return render_template('show.html',
                            tentative_info=tentative_info,
                            follow_info=follow_info,
-                           sched_highlights=sched_highlights,
                            embed=embed,
                            pdf_form_status=pdf_form_status,
                            security_signin_enabled=security_signin_enabled,
@@ -9849,6 +9904,7 @@ def show_page(show_id):
                            spot_enabled=module_enabled('spot'),
                            guest_comments_enabled=module_enabled('guest_comments'),
                            piano_tuning_enabled=module_enabled('piano_tuning'),
+                           fire_watch_enabled=module_enabled('fire_watch'),
                            security_max_names=security_module.MAX_NAMES,
                            show=show,
                            tab=tab,
@@ -10220,7 +10276,7 @@ def _sched_clip(v, n=2000):
 
 
 def _sched_highlight(v):
-    """A row highlight as stored: '1'–'4' (a slot of _schedule_highlights),
+    """A row highlight as stored: '1'–'4' (a slot of SCHED_HIGHLIGHTS),
     or '' for none / anything else."""
     v = str(v or '').strip()
     return v if v in ('1', '2', '3', '4') else ''
@@ -10240,7 +10296,7 @@ def _apply_schedule_ops(db, show_id, ops):
         except (TypeError, ValueError):
             pass
     if dels:
-        db.execute('DELETE FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
+        db.execute(f'DELETE FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
                    'AND id = ANY(%s)', (show_id, dels))
     for u in ops.get('upsert') or []:
         if not isinstance(u, dict):
@@ -10270,7 +10326,7 @@ def _apply_schedule_ops(db, show_id, ops):
             if not sel:
                 continue
             cur = db.execute(f"UPDATE schedule_rows SET {', '.join(f'{c}=%s' for c, _ in sel)} "
-                             'WHERE id=%s AND show_id=%s AND piano_tuning_id IS NULL',
+                             f'WHERE id=%s AND show_id=%s AND {_UNMANAGED_SQL}',
                              [v for _, v in sel] + [rid, show_id])
             if cur.rowcount:
                 continue
@@ -10293,7 +10349,7 @@ def _apply_schedule_ops(db, show_id, ops):
         show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
         _, days = _build_schedule_days(db, show_id, show, include_orphans=True)
         rows = [dict(r) for r in db.execute(
-            'SELECT * FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
+            f'SELECT * FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
             'ORDER BY sort_order, id', (show_id,)).fetchall()]
         by_day = _schedule_rows_by_editor_day(rows, days)
         # `place` (3.32.3): the day keeps its saved order; each new row goes
@@ -10359,7 +10415,7 @@ def _apply_schedule_ops(db, show_id, ops):
             db.execute('UPDATE schedule_rows sr SET sort_order = t.n FROM '
                        'unnest(%s::int[], %s::int[]) AS t(id, n) WHERE sr.id = t.id',
                        (seq, list(range(len(seq)))))
-    _sync_piano_schedule_rows(db, show_id)
+    _sync_managed_schedule_rows(db, show_id)
     return created
 
 
@@ -10371,6 +10427,7 @@ _SCHEDULE_SYNC_HASH_SQL = """
                                         || '|' || coalesce(start_time, '') || '|' || coalesce(end_time, '')
                                         || '|' || coalesce(description, '') || '|' || coalesce(notes, '')
                                         || '|' || coalesce(piano_tuning_id::text, '')
+                                        || '|' || coalesce(fire_watch_id::text, '')
                                         || '|' || coalesce(highlight, ''), E'\\n' ORDER BY sort_order, id)
                       FROM schedule_rows WHERE show_id = s.id), '')
             || '#' || coalesce((SELECT string_agg(field_key || '=' || coalesce(field_value, ''), E'\\n' ORDER BY field_key)
@@ -10523,7 +10580,8 @@ def _schedule_live_state(db, show_id, h):
     if not show:
         return None
     rows = [dict(r) for r in db.execute(
-        'SELECT id, day_date, perf_id, start_time, end_time, description, notes, piano_tuning_id, highlight '
+        'SELECT id, day_date, perf_id, start_time, end_time, description, notes, piano_tuning_id, '
+        'fire_watch_id, highlight '
         'FROM schedule_rows WHERE show_id=%s ORDER BY sort_order, id', (show_id,)).fetchall()]
     meta = {r['field_key']: r['field_value'] or '' for r in db.execute(
         'SELECT field_key, field_value FROM schedule_meta WHERE show_id=%s', (show_id,)).fetchall()}
@@ -10534,6 +10592,7 @@ def _schedule_live_state(db, show_id, h):
             out.append({'id': r['id'], 'day': key, 'start_time': r['start_time'] or '',
                         'end_time': r['end_time'] or '', 'description': r['description'] or '',
                         'notes': r['notes'] or '', 'piano_id': r['piano_tuning_id'],
+                        'fire_id': r['fire_watch_id'],
                         'highlight': _sched_highlight(r['highlight'])})
     return {'hash': h, 'rows': out, 'meta': meta,
             'day_pm': _schedule_day_pm(db, show_id, days)}
@@ -10657,13 +10716,15 @@ def _schedule_legacy_rows_save(db, show_id, data):
                         'rev': rev_now}), 409
     db.execute('DELETE FROM schedule_rows WHERE show_id = %s', (show_id,))
     for i, row in enumerate(r for r in data['rows'] if isinstance(r, dict)):
+        if row.get('fire_watch_id'):
+            continue               # the sync below writes it again
         try:
             perf_id = int(row.get('perf_id')) if row.get('perf_id') else None
         except (TypeError, ValueError):
             perf_id = None
         day_date = _sched_day_date(row.get('day_date'))
         # A piano-tuning row keeps its link (its text is re-derived by
-        # _sync_piano_schedule_rows, so edits to it don't stick).
+        # _sync_managed_schedule_rows, so edits to it don't stick).
         try:
             piano_id = int(row.get('piano_tuning_id') or 0) or None
         except (TypeError, ValueError):
@@ -10675,7 +10736,7 @@ def _schedule_legacy_rows_save(db, show_id, data):
               _sched_clip(row.get('start_time'), 40), _sched_clip(row.get('end_time'), 40),
               _sched_clip(row.get('description')), _sched_clip(row.get('notes')), piano_id,
               _sched_highlight(row.get('highlight'))))
-    _sync_piano_schedule_rows(db, show_id)
+    _sync_managed_schedule_rows(db, show_id)
     return None
 
 
@@ -10733,7 +10794,7 @@ def save_schedule(show_id):
             db.rollback(); db.close()
             return refused
     rows_after = _content_rows()
-    total = db.execute('SELECT count(*) AS n FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL',
+    total = db.execute(f'SELECT count(*) AS n FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL}',
                        (show_id,)).fetchone()['n']
     if total > _SCHED_ROWS_MAX_PER_SHOW:
         db.rollback(); db.close()
@@ -10801,9 +10862,9 @@ def _copy_schedule_to_follower(db, primary_id, follower_id, offset):
         'SELECT id, perf_date FROM show_performances WHERE show_id = %s', (primary_id,)).fetchall()}
     rows = db.execute(
         'SELECT day_date, perf_id, sort_order, start_time, end_time, description, notes, highlight '
-        'FROM schedule_rows WHERE show_id = %s AND piano_tuning_id IS NULL ORDER BY sort_order, id',
+        f'FROM schedule_rows WHERE show_id = %s AND {_UNMANAGED_SQL} ORDER BY sort_order, id',
         (primary_id,)).fetchall()
-    db.execute('DELETE FROM schedule_rows WHERE show_id = %s AND piano_tuning_id IS NULL', (follower_id,))
+    db.execute(f'DELETE FROM schedule_rows WHERE show_id = %s AND {_UNMANAGED_SQL}', (follower_id,))
     for i, r in enumerate(rows):
         day = r['day_date']
         if not day and r['perf_id'] and perf_dates.get(r['perf_id']):
@@ -10827,7 +10888,7 @@ def _copy_schedule_to_follower(db, primary_id, follower_id, offset):
         db.execute('INSERT INTO schedule_meta (show_id, field_key, field_value) VALUES (%s, %s, %s) '
                    'ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value',
                    (follower_id, key, m['field_value']))
-    _sync_piano_schedule_rows(db, follower_id)
+    _sync_managed_schedule_rows(db, follower_id)
     db.execute('UPDATE shows SET updated_at = CURRENT_TIMESTAMP WHERE id = %s', (follower_id,))
     audit_after = _schedule_audit_state(db, follower_id)
     _log_form_audit(db, 'SCHEDULE_FOLLOW_COPY', 'show', follower_id, follower_id, 'schedule',
@@ -11447,15 +11508,15 @@ def restore_history(show_id, hist_id):
             # what's left over deleted. Same validation/clipping as a save.
             pool = {}
             for r in db.execute('SELECT id, day_date, perf_id, start_time, end_time, description, notes, highlight '
-                                'FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
+                                f'FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
                                 'ORDER BY sort_order, id', (show_id,)).fetchall():
                 pool.setdefault((_sched_day_date(r['day_date']), r['perf_id'], r['start_time'] or '',
                                  r['end_time'] or '', r['description'] or '', r['notes'] or '',
                                  _sched_highlight(r['highlight'])), []).append(r['id'])
             keep = []
             for i, row in enumerate(snapshot['rows']):
-                if not isinstance(row, dict) or row.get('piano_tuning_id'):
-                    continue  # piano rows are re-derived by the sync below
+                if not isinstance(row, dict) or row.get('piano_tuning_id') or row.get('fire_watch_id'):
+                    continue  # managed rows are re-derived by the sync below
                 try:
                     perf_id = int(row.get('perf_id')) if row.get('perf_id') else None
                 except (TypeError, ValueError):
@@ -11474,9 +11535,9 @@ def restore_history(show_id, hist_id):
                         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
                     """, (show_id,) + vals + (i,)).fetchone()['id']
                 keep.append(rid)
-            db.execute('DELETE FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
+            db.execute(f'DELETE FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
                        'AND NOT (id = ANY(%s))', (show_id, keep or [0]))
-            _sync_piano_schedule_rows(db, show_id)
+            _sync_managed_schedule_rows(db, show_id)
 
     elif form_type == 'postnotes':
         notes = snapshot.get('notes_data', {})
@@ -12366,7 +12427,7 @@ def schedule_import_sources(show_id):
         SELECT s.id, s.name, s.venue, s.status, s.show_date, s.load_in_date,
                COUNT(sr.id) AS row_count
           FROM shows s
-          JOIN schedule_rows sr ON sr.show_id = s.id AND sr.piano_tuning_id IS NULL
+          JOIN schedule_rows sr ON sr.show_id = s.id AND {_UNMANAGED_SR}
                AND (COALESCE(sr.description, '') <> '' OR COALESCE(sr.start_time, '') <> '')
          WHERE s.id <> %s {where}
          GROUP BY s.id
@@ -12398,11 +12459,9 @@ def schedule_import_source(show_id, src_id):
         db.close()
         return jsonify({'success': False, 'error': 'Show not found.'}), 404
     _, days = _build_schedule_days(db, src_id, src, include_orphans=True)
-    rows = db.execute('SELECT * FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
+    rows = db.execute(f'SELECT * FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
                       'ORDER BY sort_order, id', (src_id,)).fetchall()
     db.close()
-    if not days:
-        days = [{'date_key': '', 'perf_date': None, 'perf_ids': [], 'orphan': False, 'day_num': 1}]
     grouped = _schedule_rows_by_editor_day(rows, days)
     out = []
     for d in days:
@@ -13716,15 +13775,36 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
         schedule_days = [{'perf': {'perf_date': show['show_date'], 'perf_time': show['show_time']},
                           'rows': rows_by_perf.get(None, []), 'day_num': 1}]
 
-    # Days marked dark on the Schedule tab are left off (they keep their Day
-    # number, so the gap shows). Never drop every day.
+    # A fire watch prints even when its date is not one of the show's days (the
+    # guard must be there): its own table, in date order, with no Day number.
+    off_run = [iso for iso in sorted(rows_by_date) if iso not in seen_dates
+               and any(r.get('fire_watch_id') for r in rows_by_date[iso])]
     run_days = len(schedule_days)
+    for iso in off_run:
+        at = next((i for i, d in enumerate(schedule_days)
+                   if (_iso_pdf(d['perf'].get('perf_date')) or '9999') > iso), len(schedule_days))
+        schedule_days.insert(at, {'perf': {'perf_date': iso, 'perf_time': ''}, 'day_num': None,
+                                  'rows': [r for r in rows_by_date[iso] if r.get('fire_watch_id')]})
+
+    # Days marked dark on the Schedule tab are left off (they keep their Day
+    # number, so the gap shows). Never drop every day. A dark day with a fire
+    # watch prints the watch only.
     dark = _dark_day_dates(schedule_meta)
+    dark_count = 0
     if dark:
-        lit = [d for d in schedule_days if _iso_pdf(d['perf'].get('perf_date')) not in dark]
+        lit = []
+        for d in schedule_days:
+            if d['day_num'] and _iso_pdf(d['perf'].get('perf_date')) in dark:
+                dark_count += 1
+                fire = [r for r in d['rows'] if r.get('fire_watch_id')]
+                if fire:
+                    lit.append({**d, 'rows': fire})
+            else:
+                lit.append(d)
         if lit:
             schedule_days = lit
-    dark_count = run_days - len(schedule_days)
+        else:
+            dark_count = 0
 
     # Covering PM per printed day (3.43.0): a day prints a PM row ONLY when
     # that day has a covering PM who isn't the show's own PM (the show PM is
@@ -13755,10 +13835,11 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
 
     # Highlight colors: only when a printed row has one, so every other
     # schedule keeps its HTML (= its export version).
-    highlights = (_schedule_highlights(pdf_colors)
+    highlights = (SCHED_HIGHLIGHTS
                   if any((r.get('description') or r.get('start_time'))      # = the rows that print
                          and _sched_highlight(r.get('highlight')) and not r.get('piano_tuning_id')
                          for d in schedule_days for r in d['rows']) else [])
+    has_fire = any(r.get('fire_watch_id') for d in schedule_days for r in d['rows'])
 
     # Every performance date, for the header's spelled-out date line.
     show_dates = sorted(perf_by_date.keys())
@@ -13773,6 +13854,8 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
                                run_days=run_days,
                                dark_count=dark_count,
                                highlights=highlights,
+                               has_fire=has_fire,
+                               off_run_days=bool(off_run),
                                schedule_meta=schedule_meta,
                                # live fields + retired ones this show holds a
                                # value for (3.87.0) — a retirement never changes
@@ -15011,7 +15094,7 @@ def toggle_show_mode(show_id):
 #                        performances by _sync_show_primary_date.
 #     show_performances  the dialog's list (dates + times, edited by the admin)
 #     advance_data       every field except file_upload / pdf_form /
-#                        piano_tuning fields (they point at files / tunings of
+#                        piano_tuning / fire_watch fields (they point at files / tunings of
 #                        the source) and RETIRED fields (3.87.0: a clone is a
 #                        new show, and retired fields don't follow new shows);
 #                        show_name / dates / load range rewritten;
@@ -15023,7 +15106,8 @@ def toggle_show_mode(show_id):
 #     show_labor_billable_items  the per-show billable extras selection.
 #   COPIED + SHIFTED (optional groups in the dialog)
 #     schedule_rows      day_date moved, perf_id mapped to the new performance;
-#                        piano_tuning_id rows skipped (the tuning isn't cloned).
+#                        piano_tuning_id / fire_watch_id rows skipped (neither
+#                        the tuning nor the watch is cloned).
 #     labor_requests + show_labor_days   work_date moved; NEVER the scheduled
 #                        crew member / scheduled flags / scheduler notes.
 #     show_assets        rental window moved by the offset and kept inside the
@@ -15039,14 +15123,14 @@ def toggle_show_mode(show_id):
 #                        dialog's confirm) — then audited per line with
 #                        availability_override=1 + ASSET_AVAILABILITY_OVERRIDE.
 #     show_external_rentals  description + cost only (no paperwork file);
-#                        piano-tuning rows skipped.
+#                        piano-tuning and fire-watch rows skipped.
 #   NOT COPIED
 #     post_show_labor / post_show_notes (settlement), show_comments,
 #     show_attachments, pdf_submissions, export_log, form_history,
 #     advance_reads, field_alert_state, active_sessions, email_* logs
 #     (email_send_log must stay empty or the clone's advance mails would be
 #     treated as already sent), notifications, audit_log, piano_tunings,
-#     spot_captures, chat_threads, ai_sessions, prism_events, pm_* (projects),
+#     fire_watches (booked for the source's own dates), spot_captures, chat_threads, ai_sessions, prism_events, pm_* (projects),
 #     guest_comments (survey answers belong to the performances that
 #     actually happened, never to a copy of them).
 #     show_estimates / show_estimate_lines (3.92.0: an estimate is the quote
@@ -15064,7 +15148,7 @@ def toggle_show_mode(show_id):
 # amount in the dialog, which follows that performance.
 
 _CLONE_MAX_PERFS = 200
-_CLONE_ADV_SKIP_TYPES = ('file_upload', 'pdf_form', 'piano_tuning')
+_CLONE_ADV_SKIP_TYPES = ('file_upload', 'pdf_form', 'piano_tuning', 'fire_watch')
 
 
 def _clone_source_info(db, show_id):
@@ -15080,13 +15164,13 @@ def _clone_source_info(db, show_id):
         (show_id,)).fetchall()
     dates = [d for d in [_as_date(s['load_in_date']), _as_date(s['show_date'])]
              + [_as_date(p['perf_date']) for p in perfs] if d]
-    counts = db.execute("""
+    counts = db.execute(f"""
         SELECT (SELECT COUNT(*) FROM schedule_rows WHERE show_id=%s
-                  AND piano_tuning_id IS NULL) AS schedule,
+                  AND {_UNMANAGED_SQL}) AS schedule,
                (SELECT COUNT(*) FROM labor_requests WHERE show_id=%s) AS labor,
                (SELECT COUNT(*) FROM show_assets WHERE show_id=%s) AS assets,
                (SELECT COUNT(*) FROM show_external_rentals WHERE show_id=%s
-                  AND piano_tuning_id IS NULL) AS rentals
+                  AND {_UNMANAGED_SQL}) AS rentals
     """, (show_id,) * 4).fetchone()
     iso = lambda v: _as_date(v).isoformat() if _as_date(v) else ''
     return {
@@ -15336,7 +15420,7 @@ def clone_show(show_id):
 
         if want['schedule']:
             for r in db.execute(
-                    'SELECT * FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
+                    f'SELECT * FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
                     'ORDER BY sort_order, id', (show_id,)).fetchall():
                 day = move(r['day_date']) if r['day_date'] else None
                 new_perf = perf_map.get(r['perf_id'])
@@ -15452,7 +15536,7 @@ def clone_show(show_id):
                                  f"availability_override=1 (show clone from {show_id})")
             warnings.extend(f'{m} (booked anyway — you confirmed the override)' for m in shortages)
             for r in db.execute('SELECT description, cost, sort_order FROM show_external_rentals '
-                                'WHERE show_id=%s AND piano_tuning_id IS NULL ORDER BY sort_order, id',
+                                f'WHERE show_id=%s AND {_UNMANAGED_SQL} ORDER BY sort_order, id',
                                 (show_id,)).fetchall():
                 db.execute('INSERT INTO show_external_rentals (show_id, description, cost, sort_order) '
                            'VALUES (%s,%s,%s,%s)',
@@ -15610,7 +15694,7 @@ _SHOW_PURGE_TABLES = ['advance_data', 'schedule_rows', 'schedule_meta',
 # is preserved instead of being cascade-deleted with the duplicate.
 _SHOW_MERGE_MOVE_TABLES = ['labor_requests', 'post_show_labor', 'show_assets',
     'show_external_rentals', 'show_performances', 'show_comments',
-    'show_attachments', 'security_signin_names', 'piano_tunings',
+    'show_attachments', 'security_signin_names', 'piano_tunings', 'fire_watches',
     'spot_captures', 'chat_threads', 'guest_comments', 'show_external_labor']
 
 # Friendly labels for the merge preview's "what will move" summary.
@@ -15619,7 +15703,7 @@ _SHOW_MERGE_MOVE_LABELS = {
     'show_assets': 'Assets', 'show_external_rentals': 'External rentals',
     'show_performances': 'Performances', 'show_comments': 'Comments',
     'show_attachments': 'Files', 'security_signin_names': 'Security sign-in names',
-    'piano_tunings': 'Piano tunings',
+    'piano_tunings': 'Piano tunings', 'fire_watches': 'Fire watches',
     'spot_captures': 'Spot sound levels',
     'chat_threads': 'Message conversations',
     'guest_comments': 'Guest survey comments',
@@ -15973,7 +16057,7 @@ def _merge_schedule_split(db, keeper_id, source_id):
                          (keeper_id,)).fetchone()['p']
     rows = db.execute(
         f'SELECT sr.id, {_SCHED_ROW_DAY_SQL} AS day FROM schedule_rows sr '
-        'WHERE sr.show_id=%s AND sr.piano_tuning_id IS NULL', (source_id,)).fetchall()
+        f'WHERE sr.show_id=%s AND {_UNMANAGED_SR}', (source_id,)).fetchall()
     if follows == source_id:
         return [], 0, None         # the keeper has a copy of these rows
     if follows:
@@ -15981,7 +16065,7 @@ def _merge_schedule_split(db, keeper_id, source_id):
     k_first, s_first, _merged = _merge_first_days(db, keeper_id, source_id)
     taken = {r['day'] or k_first for r in db.execute(
         f'SELECT DISTINCT {_SCHED_ROW_DAY_SQL} AS day FROM schedule_rows sr '
-        'WHERE sr.show_id=%s AND sr.piano_tuning_id IS NULL', (keeper_id,)).fetchall()}
+        f'WHERE sr.show_id=%s AND {_UNMANAGED_SR}', (keeper_id,)).fetchall()}
     ids = [r['id'] for r in rows if (r['day'] or s_first) not in taken]
     return ids, len(rows) - len(ids), taken
 
@@ -15998,7 +16082,7 @@ def _merge_day_data(db, keeper_id, source_id, keeper):
     for sid, first in ((source_id, s_first), (keeper_id, k_first)):
         if first and first != merged:
             db.execute("UPDATE schedule_rows SET day_date = %s WHERE show_id = %s AND perf_id IS NULL "
-                       "AND COALESCE(day_date, '') = '' AND piano_tuning_id IS NULL", (first, sid))
+                       f"AND COALESCE(day_date, '') = '' AND {_UNMANAGED_SQL}", (first, sid))
     # Dark days of the duplicate, where the keeper has nothing planned.
     if taken is not None:
         busy = taken | {str(r['d']) for r in db.execute(
@@ -16264,8 +16348,8 @@ def merge_shows(keeper_id):
                 syslog_logger.info(f"SCHEDULE_FOLLOW_REPOINT merged={source_id} keeper={keeper_id} "
                                    f"count={len(_src_followers)}")
         _purge_show(db, source_id)
-        # The duplicate's piano tunings moved but its schedule rows didn't.
-        _sync_piano_schedule_rows(db, keeper_id)
+        # The duplicate's tunings / fire watches moved but their schedule rows didn't.
+        _sync_managed_schedule_rows(db, keeper_id)
         _sync_schedule_followers(db, keeper_id)
         # Gear or a rental came along that nobody approved on this show.
         if moved.get('show_assets') or moved.get('show_external_rentals'):
@@ -16526,7 +16610,12 @@ _AUDIT_ENTITY_SPECS = {
                      lambda r: (_aud_join(r['piano'] or 'Piano tuning',
                                           _aud_d(r['tuning_date'] or r['requested_date'])),
                                 [_aud_join('Piano tuning', r['status']), r['show_name'] or 'house tuning'],
-                                f"/piano-tuning?open={r['id']}")),
+                                f"/external-services?open={r['id']}")),
+    'fire_watch': ("SELECT f.id, f.effect, f.status, f.watch_date, s.name AS show_name "
+                   "FROM fire_watches f LEFT JOIN shows s ON s.id = f.show_id WHERE f.id = ANY(%s)",
+                   lambda r: (_aud_join('Fire watch', _aud_d(r['watch_date'])),
+                              [_aud_join(r['effect'], r['status']), r['show_name'] or 'House fire watch'],
+                              f"/external-services?fire={r['id']}")),
     'show_external_rental': ("SELECT e.id, e.description, e.cost, s.name AS show_name "
                              "FROM show_external_rentals e LEFT JOIN shows s ON s.id = e.show_id "
                              "WHERE e.id = ANY(%s)",
@@ -17412,6 +17501,7 @@ _UNDO_REF_NAMES = {
     'estimate_documents': ('document', 'documents'),
     'schedule_rows': ('schedule row', 'schedule rows'),
     'piano_tunings': ('piano tuning', 'piano tunings'),
+    'fire_watches': ('fire watch', 'fire watches'),
     'contacts': ('contact', 'contacts'),
     'shows': ('show', 'shows'),
     'advance values': ('saved advance value', 'saved advance values'),
@@ -17884,12 +17974,14 @@ def _undo_execute(db, plan):
             effects.append(f'Renamed back on {txt}.' if txt else
                            'No show uses the name. Thus, nothing else changes.')
         # The restore routes' rule holds for undo too (3.87.1): the form shows
-        # ONE Piano Tuning panel, so never end with two live ones.
-        if table in ('form_fields', 'form_sections') and db.execute(
-                "SELECT COUNT(*) AS n FROM form_fields WHERE field_type='piano_tuning' AND "
-                + _ff_live_sql()).fetchone()['n'] > 1:
-            return effects, ("Cannot undo: the form will have two Piano Tuning fields. "
-                             "Remove one of them first."), None, None
+        # ONE Piano Tuning / Fire Watch panel, so never end with two live ones.
+        if table in ('form_fields', 'form_sections'):
+            two = db.execute('SELECT field_type FROM form_fields WHERE field_type = ANY(%s) AND '
+                             + _ff_live_sql() + ' GROUP BY field_type HAVING COUNT(*) > 1',
+                             (list(_PANEL_FIELD_TYPES),)).fetchone()
+            if two:
+                return effects, (f"Cannot undo: the form will have two {_PANEL_FIELD_TYPES[two['field_type']]} "
+                                 "fields. Remove one of them first."), None, None
         if plan['drop_group']:
             _pm_crew_drop_empty_group(db, plan['drop_group'])
         return effects, None, {c: cur.get(c) for c in cols}, dict(plan['set'])
@@ -18094,7 +18186,7 @@ def settings():
     users_raw = db.execute(
         'SELECT id, username, display_name, email, role, created_at, '
         '       is_readonly, is_scheduler, is_asset_manager, is_piano_manager, '
-        '       is_document_viewer, viewer_venues, viewer_doc_types, '
+        '       is_fire_watch_manager, is_document_viewer, viewer_venues, viewer_doc_types, '
         '       viewer_labor_overview, viewer_show_calendar, '
         '       is_app_user, is_app_admin, is_locked, must_change_password, '
         '       last_login, last_conn_at, last_conn_path '
@@ -18448,7 +18540,7 @@ def _validate_password(pw):
 # is and what it may do — never the password hash, sessions or login trail.
 _USER_AUDIT_COLS = ('username', 'display_name', 'email', 'role', 'is_readonly',
                     'is_scheduler', 'is_asset_manager', 'is_piano_manager',
-                    'is_document_viewer', 'viewer_venues', 'viewer_doc_types',
+                    'is_fire_watch_manager', 'is_document_viewer', 'viewer_venues', 'viewer_doc_types',
                     'viewer_labor_overview', 'viewer_show_calendar',
                     'is_app_user', 'is_app_admin', 'is_locked',
                     'must_change_password', 'pending_approval', 'email_confirmed')
@@ -18514,6 +18606,7 @@ def edit_user(uid):
     is_scheduler = 1 if data.get('is_scheduler') else 0
     is_asset_manager = 1 if data.get('is_asset_manager') else 0
     is_piano_manager = 1 if data.get('is_piano_manager') else 0
+    is_fire_watch_manager = 1 if data.get('is_fire_watch_manager') else 0
     is_document_viewer = 1 if data.get('is_document_viewer') else 0
     # Extra read-only grant: doc viewers can also reach the Labor Overview page.
     # Only meaningful alongside is_document_viewer, so clear it otherwise.
@@ -18567,19 +18660,19 @@ def edit_user(uid):
     perms_changed = (
         (row['role'], bool(row['is_readonly']), bool(row['is_scheduler']),
          bool(row['is_asset_manager']), bool(row['is_piano_manager']),
-         was_document_viewer)
+         bool(row['is_fire_watch_manager']), was_document_viewer)
         != (role, bool(is_readonly), bool(is_scheduler), bool(is_asset_manager),
-            bool(is_piano_manager), bool(is_document_viewer)))
+            bool(is_piano_manager), bool(is_fire_watch_manager), bool(is_document_viewer)))
     db.execute(
         'UPDATE users SET display_name=%s, email=%s, role=%s, is_readonly=%s, '
         '                 is_scheduler=%s, is_asset_manager=%s, is_piano_manager=%s, '
-        '                 is_document_viewer=%s, viewer_venues=%s, viewer_doc_types=%s, '
+        '                 is_fire_watch_manager=%s, is_document_viewer=%s, viewer_venues=%s, viewer_doc_types=%s, '
         '                 viewer_labor_overview=%s, viewer_show_calendar=%s, '
         '                 is_app_user=%s, is_app_admin=%s '
         'WHERE id=%s',
         (display_name or row['username'], email, role, is_readonly,
          is_scheduler, is_asset_manager, is_piano_manager,
-         is_document_viewer, viewer_venues_json, viewer_doc_types_json,
+         is_fire_watch_manager, is_document_viewer, viewer_venues_json, viewer_doc_types_json,
          viewer_labor_overview, viewer_show_calendar,
          is_app_user, is_app_admin, uid)
     )
@@ -18601,6 +18694,7 @@ def edit_user(uid):
               before=row, after=_user_audit_row(db, uid),
               detail=(f'role={role} readonly={is_readonly} scheduler={is_scheduler} '
                       f'asset_mgr={is_asset_manager} piano_mgr={is_piano_manager} '
+                      f'fire_watch_mgr={is_fire_watch_manager} '
                       f'doc_viewer={is_document_viewer} '
                       f'viewer_labor_overview={viewer_labor_overview} '
                       f'viewer_show_calendar={viewer_show_calendar} '
@@ -18614,7 +18708,7 @@ def edit_user(uid):
     syslog_logger.info(
         f"USER_EDIT user_id={uid} role={role} readonly={is_readonly} "
         f"scheduler={is_scheduler} asset_mgr={is_asset_manager} "
-        f"piano_mgr={is_piano_manager} "
+        f"piano_mgr={is_piano_manager} fire_watch_mgr={is_fire_watch_manager} "
         f"doc_viewer={is_document_viewer} app_user={is_app_user} "
         f"app_admin={is_app_admin} by={session.get('username')}"
     )
@@ -18882,17 +18976,24 @@ def _normalize_field_options(options):
     return out
 
 
-def _live_piano_field_exists(db, exclude_id=None, exclude_section=None):
-    """Is there already a LIVE Piano Tuning field on the form (one panel per
-    form), leaving out field `exclude_id` / the fields of `exclude_section`?"""
-    sql, p = "SELECT 1 FROM form_fields WHERE field_type='piano_tuning'", []
+# Field types that draw a request panel: one of each per form.
+_PANEL_FIELD_TYPES = {'piano_tuning': 'Piano Tuning', 'fire_watch': 'Fire Watch'}
+
+
+def _live_panel_field_exists(db, ftype, exclude_id=None, exclude_section=None):
+    """Is there already a LIVE field of panel type `ftype` on the form (one
+    panel per form), leaving out field `exclude_id` / the fields of
+    `exclude_section`? False for any other field type."""
+    if ftype not in _PANEL_FIELD_TYPES:
+        return False
+    sql, p = 'SELECT 1 FROM form_fields WHERE field_type=%s', [ftype]
     if exclude_id is not None:
         sql += ' AND id <> %s'
         p.append(exclude_id)
     if exclude_section is not None:
         sql += ' AND section_id <> %s'
         p.append(exclude_section)
-    return db.execute(sql + ' AND ' + _ff_live_sql(), tuple(p) or None).fetchone() is not None
+    return db.execute(sql + ' AND ' + _ff_live_sql(), tuple(p)).fetchone() is not None
 
 
 def _form_field_values(data):
@@ -19005,7 +19106,8 @@ def form_preview_page():
                            contacts_by_dept=get_contacts_by_dept(),
                            show={'id': 0}, advance_data={}, schedule_meta={}, adv_legacy={},
                            pdf_form_status={}, restricted=False, can_edit_advance=True,
-                           piano_tuning_enabled=module_enabled('piano_tuning'))
+                           piano_tuning_enabled=module_enabled('piano_tuning'),
+                           fire_watch_enabled=module_enabled('fire_watch'))
 
 
 @app.route('/settings/form-fields/add', methods=['POST'])
@@ -19026,9 +19128,10 @@ def add_form_field():
     if not _sec or _sec['retired_at']:
         db.close()
         return jsonify({'success': False, 'error': 'Select a section that is on the form.'}), 400
-    if data.get('field_type') == 'piano_tuning' and _live_piano_field_exists(db):
+    ftype = data.get('field_type')
+    if _live_panel_field_exists(db, ftype):
         db.close()
-        return jsonify({'success': False, 'error': 'The form has a Piano Tuning field at this time. '
+        return jsonify({'success': False, 'error': f'The form has a {_PANEL_FIELD_TYPES[ftype]} field at this time. '
                         'Move that field (only one panel can show).'}), 400
     # Put it at the end of the section
     max_order = db.execute(
@@ -19059,9 +19162,10 @@ def edit_form_field(fid):
     data = _json_obj()
     vals = _form_field_values(data)
     db = get_db()
-    if data.get('field_type') == 'piano_tuning' and _live_piano_field_exists(db, exclude_id=fid):
+    ftype = data.get('field_type')
+    if _live_panel_field_exists(db, ftype, exclude_id=fid):
         db.close()
-        return jsonify({'success': False, 'error': 'The form has a Piano Tuning field at this time. '
+        return jsonify({'success': False, 'error': f'The form has a {_PANEL_FIELD_TYPES[ftype]} field at this time. '
                         'Only one panel can show.'}), 400
     before = _snapshot_row(db, 'form_fields', fid)
     if not before:
@@ -19085,7 +19189,7 @@ def edit_form_field(fid):
         db.close()
         return jsonify({'success': False, 'error':
                         'Shows have data for this field. Thus, it cannot change to or from '
-                        'a file upload, PDF form, notes or piano tuning field, because the change will hide '
+                        'a file upload, PDF form, notes, piano tuning or fire watch field, because the change will hide '
                         'their data. Retire this field and add a new field.'}), 409
     # Safety net: if this is a pdf_form field and the payload didn't include
     # a usable template id (key missing, blank, or 0), DON'T overwrite the
@@ -19122,7 +19226,7 @@ def edit_form_field(fid):
 
 # Field types whose data lives somewhere else (attachments, PDF submissions)
 # or that hold no value: no type change into / out of them once shows hold data.
-_FIELD_TYPES_NO_SWITCH = frozenset({'file_upload', 'pdf_form', 'notes', 'piano_tuning'})
+_FIELD_TYPES_NO_SWITCH = frozenset({'file_upload', 'pdf_form', 'notes', 'piano_tuning', 'fire_watch'})
 
 
 def _adv_key_data_counts(db, keys):
@@ -19391,9 +19495,9 @@ def restore_form_field(fid):
         if sec and sec['retired_at']:
             return jsonify({'success': False, 'error': f"Its section \"{sec['label']}\" is "
                             f"retired. Restore the section first."}), 409
-        if before.get('field_type') == 'piano_tuning' and _live_piano_field_exists(
-                db, exclude_id=fid):
-            return jsonify({'success': False, 'error': 'The form has a Piano Tuning '
+        ftype = before.get('field_type')
+        if _live_panel_field_exists(db, ftype, exclude_id=fid):
+            return jsonify({'success': False, 'error': f'The form has a {_PANEL_FIELD_TYPES[ftype]} '
                             'field at this time. Only one panel can show.'}), 409
         db.execute('UPDATE form_fields SET retired_at = NULL WHERE id=%s', (fid,))
         after = _snapshot_row(db, 'form_fields', fid)
@@ -19598,6 +19702,8 @@ def edit_pdf_template(tid):
         tdata['fields_parsed'] = []
     return render_template('pdf_template_edit.html',
                            template=tdata,
+                           fire_sources=(fire_watch_module.form_sources()
+                                         if module_enabled('fire_watch') else []),
                            user=get_current_user())
 
 
@@ -19734,6 +19840,11 @@ def delete_pdf_template(tid):
                      + '. Set those fields to a different template first. A retired field keeps its template, '
                        'so that shows that filled the form can open it.'
         }), 400
+    if str(tid) == (get_app_setting('fire_watch_pdf_template_id', '') or ''):
+        db.close()
+        return jsonify({'success': False,
+                        'error': 'Fire Watch uses this form. Select a different form in the '
+                                 'Fire Watch settings first.'}), 400
     before = _snapshot_row(db, 'pdf_templates', tid)
     s3_key = before.get('s3_key') if before else None
     log_audit(db, 'PDF_TEMPLATE_DELETE', 'pdf_template', tid,
@@ -20057,6 +20168,30 @@ class PdfStampLibraryMissing(RuntimeError):
     downloading an unstamped 'success'."""
 
 
+def _wrap_for_box(text, width, fontsize):
+    """`text` as lines that fit `width` in the stamper's font."""
+    import fitz
+    wide = lambda s: fitz.get_text_length(s, fontsize=fontsize) > width
+    out = []
+    for para in text.replace('\t', ' ').split('\n'):
+        line = ''
+        for word in para.split(' '):
+            if not wide(f'{line} {word}' if line else word):
+                line = f'{line} {word}' if line else word
+                continue
+            if line:
+                out.append(line)
+            while len(word) > 1 and wide(word):      # one word longer than the box
+                n = max(1, int(len(word) * width / fitz.get_text_length(word, fontsize=fontsize)))
+                while n > 1 and wide(word[:n]):
+                    n -= 1
+                out.append(word[:n])
+                word = word[n:]
+            line = word
+        out.append(line)
+    return out
+
+
 def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
     """Overlay text + checkbox marks + signatures onto pdf_bytes.
 
@@ -20087,6 +20222,7 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
     # PyMuPDF requires fonts to be registered per-page. We lazy-register
     # signature fonts the first time they're used on a page.
     _registered = {}  # (page_idx, fontkey) -> True
+    long_texts = {}   # text that did not fit in its box: the box's label
 
     def _register_sig_font(page, page_idx, key):
         cache_key = (page_idx, key)
@@ -20168,28 +20304,56 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
                 baseline = (rect.x0 + 2, rect.y1 - max(2, rect.height * 0.15))
                 page.insert_text(baseline, sig_text, **kwargs)
             elif ftype == 'multiline':
-                # Multi-line text — use insert_textbox so it wraps inside
-                # the rect. Overflow still drops silently here, but the
-                # author intentionally sized the rect for wrap.
-                font_size = float(f.get('font_size') or 10)
-                page.insert_textbox(
-                    rect, str(v),
-                    fontsize=font_size,
-                    color=(0, 0, 0)
-                )
+                # Multi-line text wraps inside the rect. insert_textbox draws
+                # NOTHING (negative result) when the text is too long: then a
+                # smaller font, and if that is not enough the lines that fit,
+                # with the full text on a page at the end.
+                text, font_size = str(v), float(f.get('font_size') or 10)
+                if page.insert_textbox(rect, text, fontsize=font_size, color=(0, 0, 0)) < 0:
+                    while True:
+                        lines = _wrap_for_box(text, rect.width, font_size)
+                        rows = max(1, int(rect.height / (font_size * 1.2)))
+                        if len(lines) <= rows or font_size <= 6:
+                            break
+                        font_size = max(6, font_size - 1)
+                    if len(lines) > rows:
+                        long_texts.setdefault(text, f.get('label') or name)
+                        lines = lines[:rows - 1] + ['... (all of the text: last page)']
+                    page.insert_text((rect.x0, rect.y0 + font_size), '\n'.join(lines),
+                                     fontsize=font_size, lineheight=1.2, color=(0, 0, 0))
             else:
                 # text / date / today / unknown → single-line, positional.
                 # Using insert_text instead of insert_textbox guarantees the
                 # value lands on the page even if the rect is narrower than
                 # the text (which is the common case — users draw rects on
                 # printed-form fields that are sized for a few words).
-                font_size = float(f.get('font_size') or 10)
+                # Text that would run off the paper gets a smaller font, then
+                # is cut there and printed in full on a page at the end.
+                text, font_size = str(v), float(f.get('font_size') or 10)
                 baseline = (rect.x0 + 2, rect.y1 - max(2, rect.height * 0.2))
+                lines = text.split('\n')
+                room = page.rect.width - baseline[0] - 4
+                off = lambda s, fs: fitz.get_text_length(s, fontsize=fs) > room
+                while font_size > 6 and any(off(s, font_size) for s in lines):
+                    font_size = max(6, font_size - 0.5)
+                rows = max(1, int((page.rect.height - baseline[1]) / (font_size * 1.2)) + 1)
+                if room > 40 and (len(lines) > rows or any(off(s, font_size) for s in lines)):
+                    long_texts.setdefault(text, f.get('label') or name)
+                    for i, s in enumerate(lines):
+                        if off(s, font_size):
+                            lines[i] = _wrap_for_box(s, room - 3 * font_size, font_size)[0] + ' ...'
+                    text = '\n'.join(lines[:rows])
                 page.insert_text(
-                    baseline, str(v),
+                    baseline, text,
                     fontsize=font_size,
                     color=(0, 0, 0)
                 )
+        for text, label in long_texts.items():
+            lines = _wrap_for_box(text, 504, 10)
+            for i in range(0, len(lines), 54):
+                page = doc.new_page(width=612, height=792)
+                page.insert_text((54, 54), str(label)[:80], fontsize=12)
+                page.insert_text((54, 80), '\n'.join(lines[i:i + 54]), fontsize=10, lineheight=1.2)
         out = doc.tobytes()
     finally:
         doc.close()
@@ -20300,13 +20464,15 @@ def restore_form_section(sid):
         before = _snapshot_row(db, 'form_sections', sid)
         if not before:
             return jsonify({'success': False, 'error': 'Section not found.'}), 404
-        # Two live Piano Tuning fields can't coexist (one panel).
-        if db.execute("""SELECT 1 FROM form_fields f
-                          WHERE f.section_id = %s AND f.field_type = 'piano_tuning'
-                            AND f.retired_at IS NULL""", (sid,)).fetchone() and \
-                _live_piano_field_exists(db, exclude_section=sid):
-            return jsonify({'success': False, 'error': 'This section has a Piano Tuning field, '
-                            'and the form has one at this time. Remove one of them first.'}), 409
+        # Two live Piano Tuning / Fire Watch fields can't coexist (one panel each).
+        for r in db.execute("""SELECT DISTINCT f.field_type FROM form_fields f
+                                WHERE f.section_id = %s AND f.field_type = ANY(%s)
+                                  AND f.retired_at IS NULL""",
+                            (sid, list(_PANEL_FIELD_TYPES))).fetchall():
+            if _live_panel_field_exists(db, r['field_type'], exclude_section=sid):
+                return jsonify({'success': False, 'error':
+                                f"This section has a {_PANEL_FIELD_TYPES[r['field_type']]} field, "
+                                'and the form has one at this time. Remove one of them first.'}), 409
         db.execute('UPDATE form_sections SET retired_at = NULL WHERE id=%s', (sid,))
         after = _snapshot_row(db, 'form_sections', sid)
         log_audit_save(db, 'SECTION_RESTORE', 'form_section', sid,
@@ -22854,70 +23020,17 @@ def _get_venue_pdf_colors(db, venue_name):
 
 
 # ─── Production schedule highlight colors (3.104.0) ─────────────────────────
-# Four colors a PM can put on a schedule row. A row stores only the slot
-# ('1'–'4'); the colors come from the venue's paperwork colors, so they fit
-# its PDF and follow a later change. style.css holds _HL_DEFAULT_HUES' result
-# as the --shl-* fallbacks (day templates in Settings have no venue) — keep
-# the two in step.
-_HL_DEFAULT_HUES = (27, 173, 212, 262)     # app orange, teal, blue, violet
-_HL_MIN_GAP = 40                           # hues closer than this look alike
-_HL_NAMES = ((15, 'red'), (40, 'orange'), (66, 'yellow'), (160, 'green'), (195, 'teal'),
-             (245, 'blue'), (290, 'purple'), (345, 'pink'), (361, 'red'))
-
-
-def _hex_hls(hex_color):
-    h = hex_color.lstrip('#')
-    r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
-    hue, light, sat = colorsys.rgb_to_hls(r, g, b)
-    return hue * 360, light, sat, max(r, g, b) - min(r, g, b)
-
-
-def _hls_hex(hue, light, sat):
-    return '#' + ''.join(f'{round(c * 255):02x}'
-                         for c in colorsys.hls_to_rgb((hue % 360) / 360.0, light, sat))
-
-
-def _highlight_hues(primary, secondary):
-    """The four highlight hues of a venue: its own two (when they are real
-    colors and differ), then the middle of the widest free part of the color
-    circle, again and again — the complement, then the colors between."""
-    hues = []
-    for c in (primary, secondary):
-        hue, _l, _s, chroma = _hex_hls(c)
-        if chroma < 0.12:
-            continue                        # black / white / grey has no hue
-        if all(min(abs(hue - o), 360 - abs(hue - o)) >= _HL_MIN_GAP for o in hues):
-            hues.append(hue)
-    if not hues:
-        return list(_HL_DEFAULT_HUES)
-    while len(hues) < 4:
-        ring = sorted(hues)
-        gaps = [((ring[(i + 1) % len(ring)] - a) % 360 or 360, a) for i, a in enumerate(ring)]
-        gap, start = max(gaps, key=lambda g: (round(g[0], 3), -g[1]))
-        hues.append((start + gap / 2) % 360)
-    return hues
-
-
-def _schedule_highlights(pdf_colors):
-    """[{n, name, bg, edge, vivid}] for slots 1–4. bg = the row on paper and
-    in the light theme (light enough for the grey notes text, 4.5:1), edge =
-    the dark bar at its left, vivid = the swatch and the dark-theme tint.
-    pdf_colors is _get_venue_pdf_colors()'s palette; None → the app's own."""
-    hues = (_highlight_hues(pdf_colors['primary'], pdf_colors['secondary'])
-            if pdf_colors else _HL_DEFAULT_HUES)
-    out = []
-    for i, hue in enumerate(hues):
-        bg = _hls_hex(hue, 0.87, 0.78)
-        for _ in range(20):
-            if _contrast_ratio('#555555', bg) >= 5.0:
-                break
-            bg = _mix_hex(bg, 0.12)
-        out.append({'n': str(i + 1),
-                    'name': next(n for top, n in _HL_NAMES if hue % 360 < top),
-                    'bg': bg,
-                    'edge': _ensure_contrast(_hls_hex(hue, 0.42, 0.70), '#ffffff', 3.0),
-                    'vivid': _hls_hex(hue, 0.58, 0.75)})
-    return out
+# Four colors a PM can put on a schedule row, the same for every venue. A row
+# stores only the slot ('1'–'4'). bg = the row (every text gray in it reads at
+# 4.5:1 or more), edge = the dark bar at its left. None may look like the red
+# of a fire watch row. style.css holds the same values (--shl-*) for the
+# editor and app.js the names: keep the three in step.
+SCHED_HIGHLIGHTS = (
+    {'n': '1', 'bg': '#fff27a', 'edge': '#a68500'},     # yellow
+    {'n': '2', 'bg': '#ffc4e1', 'edge': '#d11f86'},     # pink
+    {'n': '3', 'bg': '#bdf5a4', 'edge': '#2f8f1b'},     # green
+    {'n': '4', 'bg': '#b3e2ff', 'edge': '#0a74b8'},     # blue
+)
 
 
 @app.route('/settings/venue-colors', methods=['POST'])
@@ -23638,6 +23751,7 @@ def _email_error_explain(code, msg):
 _EMAIL_PURPOSE_LABELS = {
     'advance': 'Advance PDF', 'schedule': 'Production schedule PDF', 'postnotes': 'Post-show PDF',
     'asset_approval': 'Asset approval', 'piano_tuning': 'Piano tuning',
+    'fire_watch': 'Fire watch', 'fire_watch_form': 'Fire watch form',
     'no_labor_alert': 'No-labor alert', 'field_alert': 'Advance change alert',
     'field_change_alert': 'Advance change alert', 'account': 'Account',
     'password_reset': 'Password reset', 'email_confirm': 'Email confirmation',
@@ -31733,10 +31847,10 @@ def _compute_asset_snapshot_hash(db, show_id):
     """, (show_id,)).fetchall()
     # Piano Tuning lines (3.9.1) are the piano manager's, not gear the asset
     # approver signs off on — they never reset asset approval.
-    externals = db.execute("""
+    externals = db.execute(f"""
         SELECT description, cost, pdf_filename
         FROM show_external_rentals
-        WHERE show_id = %s AND piano_tuning_id IS NULL
+        WHERE show_id = %s AND {_UNMANAGED_SQL}
     """, (show_id,)).fetchall()
     asset_tuples = sorted(
         (
@@ -31782,9 +31896,9 @@ def _asset_approval_state(db, show_id):
                    locked_price, is_hidden
             FROM show_assets WHERE show_id=%s ORDER BY id""", (show_id,)).fetchall()]
     x = [{'d': r['description'], 'c': r['cost'], 'f': r['pdf_filename'] or ''}
-         for r in db.execute("""
+         for r in db.execute(f"""
             SELECT description, cost, pdf_filename FROM show_external_rentals
-            WHERE show_id=%s AND piano_tuning_id IS NULL ORDER BY id""", (show_id,)).fetchall()]
+            WHERE show_id=%s AND {_UNMANAGED_SQL} ORDER BY id""", (show_id,)).fetchall()]
     return {'a': a, 'x': x}
 
 
@@ -32937,14 +33051,15 @@ def external_rental_update(show_id, er_id):
     replace the attached PDF. Sent as multipart/form-data so a new PDF can be
     uploaded; if no file is attached the existing PDF is preserved."""
     db = get_db()
-    row = db.execute('SELECT id, s3_key, piano_tuning_id FROM show_external_rentals '
+    row = db.execute('SELECT id, s3_key, piano_tuning_id, fire_watch_id FROM show_external_rentals '
                      'WHERE id=%s AND show_id=%s', (er_id, show_id)).fetchone()
     if not row:
         db.close()
         return jsonify({'error': 'Not found'}), 404
-    if row['piano_tuning_id'] and module_enabled('piano_tuning'):
+    locked = _managed_rental_refusal(row)
+    if locked:
         db.close()
-        return jsonify({'error': _PIANO_ER_LOCKED}), 409
+        return jsonify({'error': locked}), 409
 
     description = (request.form.get('description') or '').strip()
     if not description:
@@ -33012,12 +33127,13 @@ def external_rental_update(show_id, er_id):
 @show_advance_editor_required
 def external_rental_delete(show_id, er_id):
     db = get_db()
-    row = db.execute('SELECT s3_key, piano_tuning_id FROM show_external_rentals '
+    row = db.execute('SELECT s3_key, piano_tuning_id, fire_watch_id FROM show_external_rentals '
                      'WHERE id=%s AND show_id=%s', (er_id, show_id)).fetchone()
     # Module off: the line is an ordinary rental again, so it can be removed.
-    if row and row['piano_tuning_id'] and module_enabled('piano_tuning'):
+    locked = _managed_rental_refusal(row) if row else None
+    if locked:
         db.close()
-        return jsonify({'error': _PIANO_ER_LOCKED}), 409
+        return jsonify({'error': locked}), 409
     audit_before = _snapshot_row(db, 'show_external_rentals', er_id) if row else None
     db.execute('DELETE FROM show_external_rentals WHERE id=%s AND show_id=%s', (er_id, show_id))
     if audit_before:
@@ -33618,12 +33734,12 @@ def asset_approvals():
             ORDER BY ac.name, at.name, sa.created_at, sa.id
         """, (show_ids,)).fetchall():
             assets_by_show.setdefault(r['show_id'], []).append(r)
-        for r in db.execute("""
+        for r in db.execute(f"""
             SELECT show_id, id, description, cost, pdf_filename, piano_tuning_id,
                    (pdf_data IS NOT NULL OR s3_key IS NOT NULL) AS has_pdf
             FROM show_external_rentals
             -- Piano Tuning charges are the piano manager's, not asset approval's.
-            WHERE show_id = ANY(%s) AND piano_tuning_id IS NULL
+            WHERE show_id = ANY(%s) AND {_UNMANAGED_SQL}
             ORDER BY sort_order, id
         """, (show_ids,)).fetchall():
             d = dict(r)
@@ -33683,7 +33799,7 @@ def asset_approvals_pending_count():
                (SELECT COUNT(*) FROM show_assets sa
                  WHERE sa.show_id = s.id AND sa.is_hidden = 0) AS asset_count,
                (SELECT COUNT(*) FROM show_external_rentals er
-                 WHERE er.show_id = s.id AND er.piano_tuning_id IS NULL) AS ext_count
+                 WHERE er.show_id = s.id AND {_UNMANAGED_ER}) AS ext_count
         FROM shows s
         WHERE COALESCE(s.status, 'active') = 'active'
           AND COALESCE(s.assets_approved, 0) = 0
@@ -35009,9 +35125,12 @@ def _merge_pdf_groups(base_pdf_bytes, groups):
 # expense, but is settled separately: it reaches the Asset Estimate / Final /
 # Combined Invoice (line, total and appended paperwork) only when the piano
 # manager ticked "Bill on the show's invoices" (piano_tunings.bill_on_invoice,
-# default 0). Every billing query filters with this; alias the table `er`.
-_ER_BILLED_SQL = ("(er.piano_tuning_id IS NULL OR EXISTS (SELECT 1 FROM piano_tunings pt "
-                  "WHERE pt.id = er.piano_tuning_id AND pt.bill_on_invoice = 1))")
+# default 0). A fire watch's line (fire_watch_id) follows the same rule
+# (fire_watches.bill_on_invoice). Every billing query filters with this; alias the table `er`.
+_ER_BILLED_SQL = ("((er.piano_tuning_id IS NULL OR EXISTS (SELECT 1 FROM piano_tunings pt "
+                  "WHERE pt.id = er.piano_tuning_id AND pt.bill_on_invoice = 1)) "
+                  "AND (er.fire_watch_id IS NULL OR EXISTS (SELECT 1 FROM fire_watches fw "
+                  "WHERE fw.id = er.fire_watch_id AND fw.bill_on_invoice = 1)))")
 
 
 def _external_rental_pdf_rows(db, show_id):
@@ -35860,7 +35979,7 @@ def combined_invoice_pdf():
 # piano manager (admin or users.is_piano_manager) works the running list on
 # /piano-tuning: sends it to the vendor, sets the tuning date/time — which
 # puts ONE read-only row on that day of the show's production schedule
-# (schedule_rows.piano_tuning_id, kept by _sync_piano_schedule_rows) — and
+# (schedule_rows.piano_tuning_id, kept by _sync_managed_schedule_rows) — and
 # the cost, billed on the Final / Combined Invoice. Optional module
 # 'piano_tuning' (Settings → Modules); a disabled module hides the
 # UI and 404s the routes, while existing schedule rows and billed costs stay.
@@ -36262,7 +36381,7 @@ def _piano_schedule_refresh(db, show_id):
     want = db.execute(_PIANO_SCHED_SQL, (show_id,)).fetchall()
     if len(want) != len(have) or any(
             have.get(t['id']) != _piano_schedule_text(t, pins)[0] for t in want):
-        _sync_piano_schedule_rows(db, show_id)
+        _sync_managed_schedule_rows(db, show_id)
 
 
 def _hhmm_minutes(v):
@@ -36279,10 +36398,11 @@ def _hhmm_minutes(v):
     return h * 60 + mi if h < 24 and mi < 60 else None
 
 
-def _sync_piano_schedule_rows(db, show_id):
-    """Make the show's piano-tuning schedule rows match piano_tunings: one row
-    per tuning that has a tuning date and isn't cancelled, on that date,
-    with the module's text, IN TIME ORDER within its day. Called after every
+def _sync_managed_schedule_rows(db, show_id):
+    """Make the show's managed schedule rows match piano_tunings and
+    fire_watches (the one writer of both kinds): one row per tuning that has a
+    tuning date and isn't cancelled, and per fire watch that isn't cancelled,
+    on that date, with the module's text, IN TIME ORDER within its day. Called after every
     write to either side — including save_schedule, which rebuilds
     schedule_rows wholesale from the browser — so a stale tab can't drop the
     row. Every call re-places each row (delete + insert before the day's
@@ -36292,12 +36412,16 @@ def _sync_piano_schedule_rows(db, show_id):
     # Serialize with any other sync / schedule save on this show, or two
     # concurrent delete+insert rounds could each leave a row behind.
     db.execute('SELECT 1 FROM shows WHERE id=%s FOR UPDATE', (show_id,))
-    want = db.execute(_PIANO_SCHED_SQL, (show_id,)).fetchall()
-    pins = _piano_show_pins(db, show_id) if want else {}
-    db.execute('DELETE FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NOT NULL',
-               (show_id,))
-    for t in want:
-        day = _as_date(t['tuning_date']).isoformat()
+    tunings = db.execute(_PIANO_SCHED_SQL, (show_id,)).fetchall()
+    pins = _piano_show_pins(db, show_id) if tunings else {}
+    want = []   # (owner column, owner id, date, start, end, description, notes)
+    for t in tunings:
+        want.append(('piano_tuning_id', t['id'], t['tuning_date'], t['tuning_start'] or '', '')
+                    + _piano_schedule_text(t, pins))
+    want += fire_watch_module.schedule_rows(db, show_id)
+    db.execute(f'DELETE FROM schedule_rows WHERE show_id=%s AND NOT {_UNMANAGED_SQL}', (show_id,))
+    for col, owner_id, date_, start, end, desc, notes in want:
+        day = _as_date(date_).isoformat()
         # The day's rows: stamped with its date, or legacy rows (no day_date)
         # tied to a performance on that date — the same rows the schedule
         # tab shows under that day.
@@ -36306,7 +36430,7 @@ def _sync_piano_schedule_rows(db, show_id):
             'WHERE sr.show_id=%s AND (sr.day_date=%s OR (sr.day_date IS NULL AND sr.perf_id IN '
             '  (SELECT p.id FROM show_performances p WHERE p.show_id=%s AND p.perf_date=%s))) '
             'ORDER BY sr.sort_order, sr.id', (show_id, day, show_id, day)).fetchall()
-        start_m = _hhmm_minutes(t['tuning_start'])
+        start_m = _hhmm_minutes(start)
         pos = None
         if start_m is not None:
             for dr in day_rows:
@@ -36323,12 +36447,11 @@ def _sync_piano_schedule_rows(db, show_id):
                                  (show_id,)).fetchone()['n']
         db.execute('UPDATE schedule_rows SET sort_order = sort_order + 1 '
                    'WHERE show_id=%s AND sort_order >= %s', (show_id, pos))
-        desc, notes = _piano_schedule_text(t, pins)
         db.execute(
             'INSERT INTO schedule_rows (show_id, perf_id, day_date, sort_order, '
-            'start_time, end_time, description, notes, piano_tuning_id) '
+            f'start_time, end_time, description, notes, {col}) '
             'VALUES (%s, NULL, %s, %s, %s, %s, %s, %s, %s)',
-            (show_id, day, pos, t['tuning_start'] or '', '', desc, notes, t['id']))
+            (show_id, day, pos, start, end, desc, notes, owner_id))
     if want:
         # Compact sort_order back to 0..n-1 (the shifts above only grow it).
         db.execute('''
@@ -36340,6 +36463,16 @@ def _sync_piano_schedule_rows(db, show_id):
 
 _PIANO_ER_LOCKED = ('This line comes from Piano Tuning. The piano tuning manager '
                     'changes its cost and paperwork on the Piano Tuning page.')
+
+
+def _managed_rental_refusal(row):
+    """Why this external-rental line can't be edited by hand (its module owns
+    it), or None. Module off = an ordinary line again."""
+    if row['piano_tuning_id'] and module_enabled('piano_tuning'):
+        return _PIANO_ER_LOCKED
+    if row['fire_watch_id'] and module_enabled('fire_watch'):
+        return fire_watch_module.RENTAL_LOCKED
+    return None
 
 
 def _piano_er_description(t):
@@ -36535,18 +36668,18 @@ def _piano_manager_emails(db, exclude_user_id=None):
 def _piano_bell(db, tid, show_id, show_name, title, body, *, to_managers=True,
                 user_id=None):
     """In-app bell notification for a piano tuning (3.14.0). Managers get one
-    coalesced item per tuning linking to /piano-tuning?open=<id>; a requester
+    coalesced item per tuning linking to /external-services?open=<id>; a requester
     gets one per tuning linking to the show's piano panel."""
     if to_managers:
         notify_users(db, _role_user_ids(db, 'is_piano_manager',
                                         exclude_user_id=session.get('user_id')),
                      title=f'{title} — {show_name}', body=body,
-                     link_url=f'/piano-tuning?open={tid}', kind='piano_tuning',
+                     link_url=f'/external-services?open={tid}', kind='piano_tuning',
                      show_id=show_id, coalesce_key=f'piano:{tid}')
     elif user_id and user_id != session.get('user_id'):
         notify_users(db, [user_id], title=f'{title} — {show_name}', body=body,
                      link_url=(f'/shows/{show_id}?tab=advance#piano-tuning-section' if show_id
-                               else f'/piano-tuning?open={tid}'),   # a house tuning has no show
+                               else f'/external-services?open={tid}'),   # a house tuning has no show
                      kind='piano_tuning', show_id=show_id, coalesce_key=f'piano_req:{tid}')
 
 
@@ -36757,7 +36890,7 @@ def show_piano_tuning_create(show_id):
                   ('Needed', _piano_when(vals.get('requested_date'), vals.get('requested_time'))),
                   ('Requested by', who)],
               blocks=[{'heading': 'Notes', 'text': vals['notes']}] if vals.get('notes') else [],
-              button=('Open on the Piano Tuning list', _mail_url(f'/piano-tuning?open={tid}'))))
+              button=('Open on External Services', _mail_url(f'/external-services?open={tid}'))))
     return jsonify({'success': True, 'id': tid}), 201
 
 
@@ -36900,6 +37033,9 @@ def piano_tuning_update(tid):
         sets.append('completed_at=NULL')
     if status in ('requested', 'seen') and cur['sent_at']:
         sets += ['sent_at=NULL', 'sent_by=NULL']
+    if cur['status'] not in PIANO_OPEN_STATUSES and status in PIANO_OPEN_STATUSES:
+        # Opened again: the old cancellation request was answered.
+        sets += ['cancel_requested_at=NULL', 'cancel_requested_by=NULL', "cancel_request_note=''"]
     params.append(tid)
     db.execute(f"UPDATE piano_tunings SET {', '.join(sets)} WHERE id=%s", params)
     s3_deletes = []
@@ -36912,7 +37048,7 @@ def piano_tuning_update(tid):
                         near_date=(vals.get('tuning_date', cur['tuning_date'])
                                    or vals.get('requested_date', cur['requested_date'])))
     if show_id is not None:      # house tunings have no schedule row / charge
-        _sync_piano_schedule_rows(db, show_id)
+        _sync_managed_schedule_rows(db, show_id)
         _sync_piano_external_rental(db, tid, s3_deletes)
         db.execute('UPDATE shows SET updated_at=CURRENT_TIMESTAMP WHERE id=%s', (show_id,))
     svc_action, svc_item = _sync_piano_service_log(db, tid, session['user_id'])
@@ -36997,6 +37133,13 @@ def piano_tunings_pending_count():
         return jsonify({'pending': 0, 'requested': 0, 'cancel_requests': 0, 'urgent': 0,
                         'urgent_days': PIANO_URGENT_DAYS})
     db = get_db()
+    try:
+        return jsonify(_piano_pending(db))
+    finally:
+        db.close()
+
+
+def _piano_pending(db):
     r = db.execute("""
         SELECT COUNT(*) FILTER (WHERE t.status = 'requested') AS requested,
                COUNT(*) FILTER (WHERE t.cancel_requested_at IS NOT NULL
@@ -37009,10 +37152,9 @@ def piano_tunings_pending_count():
         FROM piano_tunings t LEFT JOIN shows s ON s.id = t.show_id
         WHERE t.show_id IS NULL OR COALESCE(s.status, 'active') = 'active'
     """, {'open': list(PIANO_OPEN_STATUSES), 'days': PIANO_URGENT_DAYS}).fetchone()
-    db.close()
-    return jsonify({'pending': r['pending'] or 0, 'requested': r['requested'] or 0,
-                    'cancel_requests': r['cancels'] or 0, 'urgent': r['urgent'] or 0,
-                    'urgent_days': PIANO_URGENT_DAYS})
+    return {'pending': r['pending'] or 0, 'requested': r['requested'] or 0,
+            'cancel_requests': r['cancels'] or 0, 'urgent': r['urgent'] or 0,
+            'urgent_days': PIANO_URGENT_DAYS}
 
 
 PIANO_URGENT_DAYS = 7
@@ -37169,13 +37311,43 @@ def piano_tuning_settings():
     return jsonify({'mode': mode, 'days': days, 'due': due, 'max_days': PIANO_COMPLETE_DAYS_MAX})
 
 
+@app.route('/external-services')
+@login_required
+def external_services_page():
+    """Piano Tuning (left) and Fire Watch (right), each for its manager while
+    its module is on. ?open=<tuning id> / ?fire=<watch id> open one entry."""
+    piano, fire = _external_services_columns()
+    if not (piano or fire):
+        abort(403 if module_enabled('piano_tuning') or module_enabled('fire_watch') else 404)
+    return render_template('external_services.html', user=get_current_user(),
+                           piano_column=piano, fire_column=fire,
+                           statuses=[(k, PIANO_STATUS_LABELS[k]) for k in PIANO_STATUSES],
+                           fire_statuses=list(fire_watch_module.STATUS_LABELS.items()))
+
+
 @app.route('/piano-tuning')
-@piano_manager_required
+@login_required
 def piano_tuning_page():
-    if not _piano_module_on():
-        abort(404)
-    return render_template('piano_tuning.html', user=get_current_user(),
-                           statuses=[(k, PIANO_STATUS_LABELS[k]) for k in PIANO_STATUSES])
+    """The old address (bookmarks, notifications, e-mails)."""
+    qs = request.query_string.decode('utf-8', 'replace')
+    return redirect(url_for('external_services_page') + (f'?{qs}' if qs else ''))
+
+
+@app.route('/api/external-services/pending-count')
+@login_required
+def external_services_pending_count():
+    """The nav badge: both queues in one answer. Polled — keep it cheap."""
+    piano, fire = _external_services_columns()
+    out = {'pending': 0, 'requested': 0, 'cancel_requests': 0, 'urgent': 0, 'urgent_days': 7}
+    db = get_db()
+    try:
+        for d in ((_piano_pending(db) if piano else {}),
+                  (fire_watch_module.pending(db) if fire else {})):
+            for k in ('pending', 'requested', 'cancel_requests', 'urgent'):
+                out[k] += d.get(k) or 0
+    finally:
+        db.close()
+    return jsonify(out)
 
 
 @app.route('/api/piano-tunings')
@@ -37508,8 +37680,8 @@ def piano_tuning_cancel_request(tid):
                          ('Tuning', when), ('Vendor', t['vendor'] or '—')],
                   blocks=[{'heading': 'Reason', 'text': note or '—'},
                           {'text': 'Cancel it with the vendor if you can, then mark it '
-                                   'Cancelled — or decline the request on the Piano Tuning list.'}],
-                  button=('Open on the Piano Tuning list', _mail_url(f'/piano-tuning?open={tid}'))))
+                                   'Cancelled — or decline the request on External Services.'}],
+                  button=('Open on External Services', _mail_url(f'/external-services?open={tid}'))))
         return jsonify({'success': True})
     # DELETE — withdraw (asker / show editor) or decline (manager)
     if not t['cancel_requested_at']:
@@ -38357,7 +38529,7 @@ def _readiness_facts_many(db, show_ids, fields):
     ids = sorted({int(i) for i in show_ids})
     if not ids:
         return {}
-    shows = {r['id']: dict(r) for r in db.execute("""
+    shows = {r['id']: dict(r) for r in db.execute(f"""
         SELECT s.id, s.name, s.venue, s.status, s.show_date, s.load_in_date,
                s.load_out_date, COALESCE(s.is_test, 0) AS is_test,
                COALESCE(s.is_cancelled, 0) AS is_cancelled,
@@ -38367,7 +38539,7 @@ def _readiness_facts_many(db, show_ids, fields):
                (SELECT COUNT(*) FROM show_assets sa
                  WHERE sa.show_id = s.id AND COALESCE(sa.is_hidden, 0) = 0) AS asset_lines,
                (SELECT COUNT(*) FROM show_external_rentals er
-                 WHERE er.show_id = s.id AND er.piano_tuning_id IS NULL) AS ext_lines
+                 WHERE er.show_id = s.id AND {_UNMANAGED_ER}) AS ext_lines
           FROM shows s WHERE s.id = ANY(%s)""", (ids,)).fetchall()}
     ids = sorted(shows)
     perfs = {}
@@ -38390,7 +38562,7 @@ def _readiness_facts_many(db, show_ids, fields):
             prev = adv_upd.get(r['show_id'])
             if prev is None or r['u'] > prev:
                 adv_upd[r['show_id']] = r['u']
-        if not f or f['type'] in ('file_upload', 'pdf_form', 'notes', 'piano_tuning'):
+        if not f or f['type'] in ('file_upload', 'pdf_form', 'notes', 'piano_tuning', 'fire_watch'):
             continue
         vals = _report_adv_values(f['type'], f['allow_multi'], r['field_value'])
         if vals:
@@ -38412,9 +38584,9 @@ def _readiness_facts_many(db, show_ids, fields):
     # Content schedule rows (piano + blank rows left out, as the editor's
     # "has content" rule).
     rows_by, legacy = {}, set()
-    for r in db.execute("""
+    for r in db.execute(f"""
             SELECT show_id, day_date, perf_id FROM schedule_rows
-             WHERE show_id = ANY(%s) AND piano_tuning_id IS NULL
+             WHERE show_id = ANY(%s) AND {_UNMANAGED_SQL}
                AND (btrim(COALESCE(start_time, '')) <> '' OR btrim(COALESCE(end_time, '')) <> ''
                     OR btrim(COALESCE(description, '')) <> '' OR btrim(COALESCE(notes, '')) <> '')
              ORDER BY show_id, sort_order, id""", (ids,)).fetchall():
@@ -40783,6 +40955,11 @@ def _can_report_piano():
     return _is_piano_manager() and module_enabled('piano_tuning')
 
 
+def _can_report_fire():
+    """Who may see what fire watches cost, apart from other external costs."""
+    return _can_report_assets() or _is_fire_watch_manager()
+
+
 def _can_view_reports():
     return _can_report_assets() or _can_report_labor() or _can_report_piano()
 
@@ -40977,29 +41154,31 @@ def _report_asset_lines(db, show_ids):
 
 
 def _report_externals(db, show_ids):
-    """{show_id: (external_total, piano_total)} — piano tuning lines apart."""
+    """{show_id: (external_total, piano_total, fire_watch_total)} — the lines
+    a piano tuning / fire watch owns are counted apart."""
     out = {}
     if not show_ids:
         return out
-    for r in db.execute("""
+    for r in db.execute(f"""
         SELECT show_id,
-               SUM(CASE WHEN piano_tuning_id IS NULL THEN cost ELSE 0 END) AS ext,
-               SUM(CASE WHEN piano_tuning_id IS NOT NULL THEN cost ELSE 0 END) AS piano
+               SUM(CASE WHEN {_UNMANAGED_SQL} THEN cost ELSE 0 END) AS ext,
+               SUM(CASE WHEN piano_tuning_id IS NOT NULL THEN cost ELSE 0 END) AS piano,
+               SUM(CASE WHEN fire_watch_id IS NOT NULL THEN cost ELSE 0 END) AS fire
         FROM show_external_rentals WHERE show_id = ANY(%s) GROUP BY show_id
     """, (list(show_ids),)).fetchall():
-        out[r['show_id']] = (float(r['ext'] or 0), float(r['piano'] or 0))
+        out[r['show_id']] = (float(r['ext'] or 0), float(r['piano'] or 0), float(r['fire'] or 0))
     return out
 
 
 def _report_rental_totals(db, show_ids):
     """{show_id: (in-house gear $, external rentals $)} — the same lines and
     math as the Reports overview (non-hidden lines at locked price × qty;
-    external rentals without piano lines). Used by the weekly AI summary."""
+    external rentals without piano / fire watch lines). Used by the weekly AI summary."""
     out = {}
     for r in _report_asset_lines(db, show_ids):
         a = out.setdefault(r['show_id'], [0.0, 0.0])
         a[0] += float(r['locked_price'] or 0) * int(r['quantity'] or 1)
-    for sid, (e, _p) in _report_externals(db, show_ids).items():
+    for sid, (e, _p, _f) in _report_externals(db, show_ids).items():
         out.setdefault(sid, [0.0, 0.0])[1] += e
     return {k: (v[0], v[1]) for k, v in out.items()}
 
@@ -41028,7 +41207,7 @@ def _report_rental_totals_period(db, show_ids, start, end):
         b = _asset_line_period_bill(dict(r), periods[sid], windows.get(sid))
         if b is not None:
             out[sid][0] += float(b['billed_total'] or 0)
-    for sid, (e, _p) in _report_externals(db, ids).items():
+    for sid, (e, _p, _f) in _report_externals(db, ids).items():
         if periods.get(sid) and periods[sid].undated:
             out[sid][1] += e
     return {k: (round(v[0], 2), round(v[1], 2)) for k, v in out.items()}
@@ -41156,14 +41335,14 @@ def report_overview():
     for s in shows.values():
         v = s['venue'] or 'Unassigned'
         by_venue.setdefault(v, {'venue': v, 'shows': 0, 'assets': 0.0, 'savings': 0.0, 'external': 0.0,
-                                'labor': 0.0, 'piano': 0.0})['shows'] += 1
+                                'labor': 0.0, 'piano': 0.0, 'fire': 0.0})['shows'] += 1
         m = (s['date'] or '')[:7] or 'Undated'
         by_month[m] = by_month.get(m, 0) + 1
         by_status[s['status'] or 'active'] = by_status.get(s['status'] or 'active', 0) + 1
     totals = {'shows': len(shows), 'settled': sum(1 for s in shows.values() if s['settled'])}
-    can_a, can_p = _can_report_assets(), _can_report_piano()
+    can_a, can_p, can_f = _can_report_assets(), _can_report_piano(), _can_report_fire()
     # One query gives both the external and the piano totals per show.
-    ext = _report_externals(db, ids) if (can_a or can_p) else {}
+    ext = _report_externals(db, ids) if (can_a or can_p or can_f) else {}
     if can_a:
         # `assets` = income only; gear on internal shows is `savings`.
         a_tot = {'income': 0.0, 'savings': 0.0}
@@ -41174,7 +41353,7 @@ def report_overview():
             by_venue[shows[r['show_id']]['venue'] or 'Unassigned'][
                 'assets' if kind == 'income' else 'savings'] += amt
         e_tot = 0.0
-        for sid, (e, _p) in ext.items():
+        for sid, (e, _p, _f) in ext.items():
             e_tot += e
             by_venue[shows[sid]['venue'] or 'Unassigned']['external'] += e
         totals.update(assets=round(a_tot['income'], 2), savings=round(a_tot['savings'], 2),
@@ -41186,14 +41365,20 @@ def report_overview():
         totals['labor'] = round(sum(labor.values()), 2)
     if can_p:
         p_tot = 0.0
-        for sid, (_e, p) in ext.items():
+        for sid, (_e, p, _f) in ext.items():
             p_tot += p
             by_venue[shows[sid]['venue'] or 'Unassigned']['piano'] += p
         totals['piano'] = round(p_tot, 2)
+    # Shown only when there is a fire watch cost (its own figure, like piano).
+    has_fire = can_f and any(f for _e, _p, f in ext.values())
+    if has_fire:
+        for sid, (_e, _p, f) in ext.items():
+            by_venue[shows[sid]['venue'] or 'Unassigned']['fire'] += f
+        totals['fire'] = round(sum(f for _e, _p, f in ext.values()), 2)
     db.close()
     venues = sorted(by_venue.values(), key=lambda v: (-v['shows'], v['venue']))
     for v in venues:
-        for k in ('assets', 'savings', 'external', 'labor', 'piano'):
+        for k in ('assets', 'savings', 'external', 'labor', 'piano', 'fire'):
             v[k] = round(v[k], 2)
     show_list = sorted(({'id': s['id'], 'name': s['name'], 'date': s['date'], 'venue': s['venue'],
                          'company': s['company'], 'internal': s['internal'],
@@ -41204,7 +41389,7 @@ def report_overview():
                     'by_month': [{'month': k, 'shows': by_month[k]} for k in sorted(by_month)],
                     'by_status': by_status, 'has_internal': _has_internal(shows),
                     'show': {'assets': _can_report_assets(), 'labor': _can_report_labor(),
-                             'piano': _can_report_piano()}})
+                             'piano': _can_report_piano(), 'fire': has_fire}, 'has_fire': has_fire})
 
 
 @app.route('/api/reports/income-savings')
@@ -41304,7 +41489,7 @@ def report_arts_groups():
             'key': key, 'name': names.get(key) or raw or '(No company)',
             'is_arts_group': key in names, 'internal': key in internal_keys, 'shows': 0, 'rental_shows': set(),
             'lines': 0, 'units': 0, 'unit_days': 0, 'assets': 0.0, 'savings': 0.0,
-            'external': 0.0, 'piano': 0.0, 'labor': 0.0, 'last_date': None, '_types': {}})
+            'external': 0.0, 'piano': 0.0, 'fire': 0.0, 'labor': 0.0, 'last_date': None, '_types': {}})
     for s in shows.values():
         g = _g(s['company_key'], s['company'])
         g['shows'] += 1
@@ -41320,10 +41505,11 @@ def report_arts_groups():
         g['unit_days'] += qty * _rental_days(r['rental_start'], r['rental_end'])
         g['savings' if s['internal'] else 'assets'] += float(r['locked_price'] or 0) * qty
         g['_types'][r['type_name']] = g['_types'].get(r['type_name'], 0) + 1
-    for sid, (e, p) in _report_externals(db, list(shows)).items():
+    for sid, (e, p, f) in _report_externals(db, list(shows)).items():
         g = groups[shows[sid]['company_key']]
         g['external'] += e
         g['piano'] += p
+        g['fire'] += f
     if _can_report_labor():
         for sid, amt in _report_labor_billed(db, shows).items():
             groups[shows[sid]['company_key']]['labor'] += amt
@@ -41333,14 +41519,15 @@ def report_arts_groups():
         top = sorted(g.pop('_types').items(), key=lambda kv: (-kv[1], kv[0]))[:3]
         g['rental_shows'] = len(g['rental_shows'])
         g['top_types'] = [{'name': n, 'lines': c} for n, c in top]
-        for k in ('assets', 'savings', 'external', 'piano', 'labor'):
+        for k in ('assets', 'savings', 'external', 'piano', 'fire', 'labor'):
             g[k] = round(g[k], 2)
         # Savings are never part of the total (nobody pays them).
-        g['total'] = round(g['assets'] + g['external'] + g['piano'] + g['labor'], 2)
+        g['total'] = round(g['assets'] + g['external'] + g['piano'] + g['fire'] + g['labor'], 2)
         out.append(g)
     out.sort(key=lambda g: (g['key'] == '', -g['total'], -g['savings'], -g['shows'],
                             g['name'].lower()))
     return jsonify({'groups': out, 'labor_included': _can_report_labor(),
+                    'has_fire': any(g['fire'] for g in out),
                     'has_internal': _has_internal(shows)})
 
 
@@ -41935,7 +42122,7 @@ def report_piano():
 # One advance form field across every show the filters select — e.g. the
 # "Runner" field: which shows at this venue asked for one in this date range.
 # Screen-only / file field types have no value worth listing.
-_RPT_ADV_SKIP_TYPES = ('notes', 'piano_tuning', 'pdf_form', 'file_upload')
+_RPT_ADV_SKIP_TYPES = ('notes', 'piano_tuning', 'fire_watch', 'pdf_form', 'file_upload')
 
 
 def _report_adv_fields(db):
@@ -42158,9 +42345,9 @@ def _report_missing_info(db, shows):
                         'WHERE show_id = ANY(%s) ORDER BY perf_date, perf_time', (ids,)).fetchall():
         perfs.setdefault(r['show_id'], []).append(r)
     sched = {}
-    for r in db.execute("""
+    for r in db.execute(f"""
             SELECT show_id, perf_id, day_date, start_time, end_time FROM schedule_rows
-             WHERE show_id = ANY(%s) AND piano_tuning_id IS NULL
+             WHERE show_id = ANY(%s) AND {_UNMANAGED_SQL}
                AND (TRIM(COALESCE(description, '')) <> ''
                     OR TRIM(COALESCE(start_time, '')) <> '')""", (ids,)).fetchall():
         sched.setdefault(r['show_id'], []).append(r)
@@ -42930,11 +43117,13 @@ _RPT_PDF = {
         ('Shows', 'totals.shows', 'i'), ('Labor settled', 'totals.settled', 'i'),
         ('Asset income', 'totals.assets', 'm'),
         ('Asset savings (internal)', 'totals.savings', 'm'), ('External costs', 'totals.external', 'm'),
-        ('Labor billed (settled)', 'totals.labor', 'm'), ('Piano tunings', 'totals.piano', 'm')], [
+        ('Labor billed (settled)', 'totals.labor', 'm'), ('Piano tunings', 'totals.piano', 'm'),
+        ('Fire watch', 'totals.fire', 'm')], [
         ('By venue', 'by_venue', [('venue', 'Venue', 't'), ('shows', 'Shows', 'i'),
                                   ('assets', 'Asset income', 'm'),
                                   ('savings', 'Asset savings', 'm'), ('external', 'External', 'm'),
-                                  ('labor', 'Labor (settled)', 'm'), ('piano', 'Piano', 'm')]),
+                                  ('labor', 'Labor (settled)', 'm'), ('piano', 'Piano', 'm'),
+                                  ('fire', 'Fire watch', 'm')]),
         ('Shows by month', 'by_month', [('month', 'Month', 't'), ('shows', 'Shows', 'i')]),
         ('Matching shows', 'shows', _RPT_SHOW_COLS)]),
     'income': ('Income & savings', 'report_income_savings', [
@@ -42958,6 +43147,7 @@ _RPT_PDF = {
                                    ('unit_days', 'Unit-days', 'i'), ('assets', 'Asset income', 'm'),
                                    ('savings', 'Asset savings', 'm'),
                                    ('external', 'External', 'm'), ('piano', 'Piano', 'm'),
+                                   ('fire', 'Fire watch', 'm'),
                                    ('labor', 'Labor (settled)', 'm'), ('total', 'Total', 'm'),
                                    ('last_date', 'Last show', 't')])]),
     'group_detail': ('Arts Group detail', 'report_arts_group_detail', [], [
@@ -43171,6 +43361,8 @@ def _rpt_shown(data, key, col):
         return bool(data.get('in_differs'))
     if k in ('savings', 'total_savings') and key != 'income':
         return bool(data.get('has_internal'))
+    if k == 'fire':
+        return bool(data.get('has_fire'))
     return True
 
 
@@ -44062,7 +44254,7 @@ prism_module.register(
 def _estimate_rental_totals(db, show_ids):
     """{show_id: (in-house gear $, external rentals $)} for estimates /
     budgets: the Reports' totals (_report_rental_totals) PLUS the piano
-    tuning lines the invoices bill (_ER_BILLED_SQL), so a show's budget
+    tuning and fire watch lines the invoices bill (_ER_BILLED_SQL), so a show's budget
     progress matches what the Final Invoice bills — so our gear on an
     internal arts group's show counts as 0 (3.100.0)."""
     out = {k: list(v) for k, v in _report_rental_totals(db, show_ids).items()}
@@ -44072,7 +44264,7 @@ def _estimate_rental_totals(db, show_ids):
                 out[sid][0] = 0.0
         for r in db.execute(
                 'SELECT er.show_id, SUM(er.cost) AS c FROM show_external_rentals er '
-                'WHERE er.show_id = ANY(%s) AND er.piano_tuning_id IS NOT NULL AND '
+                'WHERE er.show_id = ANY(%s) AND (er.piano_tuning_id IS NOT NULL OR er.fire_watch_id IS NOT NULL) AND '
                 + _ER_BILLED_SQL + ' GROUP BY er.show_id', (list(show_ids),)).fetchall():
             out.setdefault(r['show_id'], [0.0, 0.0])[1] += float(r['c'] or 0)
     return {k: (v[0], v[1]) for k, v in out.items()}
@@ -44259,6 +44451,52 @@ security_module.register(
 )
 
 
+# ─── Fire Watch (sandboxed) ───────────────────────────────────────────────────
+# Requests on the show page, the manager's list on /external-services, the
+# filled PDF form and its e-mail. Everything is in fire_watch_module.py; this
+# file calls it for the schedule rows, the nav badge and the scheduler job.
+fire_watch_module.register(
+    app,
+    get_db=get_db,
+    login_required=login_required,
+    is_manager=_is_fire_watch_manager,
+    module_enabled=module_enabled,
+    can_access_show=can_access_show,
+    am_i_leader=am_i_leader,
+    get_app_setting=get_app_setting,
+    put_app_setting=_put_app_setting,
+    settings_values=_settings_values,
+    audit_settings_save=audit_settings_save,
+    log_audit=log_audit,
+    log_audit_save=log_audit_save,
+    audit_diff=audit_diff,
+    snapshot_row=_snapshot_row,
+    json_obj=_json_obj,
+    syslog_logger=syslog_logger,
+    as_date=_as_date,
+    ts_out=_ts_out,
+    labor_time=_labor_time,
+    parse_extra=_parse_extra_recipients,
+    venues=_get_distinct_venues,
+    pm_contacts_for_show=_pm_contacts_for_show,
+    show_real_sql=_SHOW_REAL_SQL,
+    sync_schedule=_sync_managed_schedule_rows,
+    notify_users=notify_users,
+    role_user_ids=_role_user_ids,
+    mail=_mail,
+    mail_url=_mail_url,
+    mail_date=_mail_date,
+    mail_value=_mail_value,
+    send_email=_send_email,
+    send_simple=_send_simple_email,
+    advance_values=_pdf_form_advance_values,
+    template_blob_col=lambda: file_store.in_db_col('pdf_templates'),
+    template_bytes=_pdf_template_bytes,
+    stamp_pdf=_stamp_pdf_form,
+    stamp_missing=PdfStampLibraryMissing,
+)
+
+
 # ─── Daily security rundown (sandboxed, 3.103.0) ──────────────────────────────
 # One e-mail a day with the shows of the day, their production schedules and
 # Sign-In Sheets. Settings → Security. Everything (the SECTIONS registry new
@@ -44313,6 +44551,7 @@ security_rundown.register(
     fmt_time=hhmm_filter,
     schedule_pdf=_rundown_schedule_pdf,
     signin_pdf=_rundown_signin_pdf,
+    fire_watch_days=fire_watch_module.rundown_days,
 )
 
 
@@ -44520,9 +44759,9 @@ def _pm_show_progress(db, show_ids):
         return {}
     out = {sid: {'schedule': {'days': 0, 'rows': 0, 'last_at': None, 'last_by': ''},
                  'advance': {'answered': 0, 'total': 0}} for sid in ids}
-    for r in db.execute("""
+    for r in db.execute(f"""
         SELECT show_id, COUNT(*) AS n, COUNT(DISTINCT day_date) AS d FROM schedule_rows
-         WHERE show_id = ANY(%s) AND piano_tuning_id IS NULL
+         WHERE show_id = ANY(%s) AND {_UNMANAGED_SQL}
            AND (TRIM(COALESCE(description, '')) <> '' OR TRIM(COALESCE(start_time, '')) <> '')
          GROUP BY show_id""", (ids,)).fetchall():
         out[r['show_id']]['schedule'].update(rows=r['n'], days=r['d'])
@@ -44576,12 +44815,15 @@ def _pm_show_figures(db, show_ids):
     figure the caller may not see is None, never 0. Read-only; nothing is
     stored. `piano_billed` = the part of `piano` the shows' own invoices
     bill (_ER_BILLED_SQL: the tuning's bill_on_invoice) — what the project
-    invoice / quote prints; `piano` stays the whole expense (Reports' rule)."""
+    invoice / quote prints; `piano` stays the whole expense (Reports' rule).
+    `fire` / `fire_billed` = the same for fire watches."""
     ids = _pm_int_ids(show_ids)
     can = {'assets': bool(_can_report_assets()), 'labor': bool(_can_report_labor()),
-           'piano': bool(_can_report_piano())}
-    keys = ('assets', 'external', 'piano', 'piano_billed', 'labor_estimate', 'labor_actual')
+           'piano': bool(_can_report_piano()), 'fire': bool(_can_report_fire())}
+    keys = ('assets', 'external', 'piano', 'piano_billed', 'fire', 'fire_billed',
+            'labor_estimate', 'labor_actual')
     gate = {'assets': 'assets', 'external': 'assets', 'piano': 'piano', 'piano_billed': 'piano',
+            'fire': 'fire', 'fire_billed': 'fire',
             'labor_estimate': 'labor', 'labor_actual': 'labor'}
     uid = session.get('user_id')
     rows = [r for r in db.execute(
@@ -44599,19 +44841,25 @@ def _pm_show_figures(db, show_ids):
     if ids and can['assets']:
         for r in _report_asset_lines(db, ids):
             shows[r['show_id']]['assets'] += float(r['locked_price'] or 0) * int(r['quantity'] or 1)
-    if ids and (can['assets'] or can['piano']):
-        for sid, (ext, piano) in _report_externals(db, ids).items():
+    fire_any = False
+    if ids:
+        for sid, (ext, piano, fire) in _report_externals(db, ids).items():
+            fire_any = fire_any or bool(fire)
             if can['assets']:
                 shows[sid]['external'] = ext
             if can['piano']:
                 shows[sid]['piano'] = piano
-    if ids and can['piano']:
+            if can['fire']:
+                shows[sid]['fire'] = fire
+    for kind, col in (('piano', 'piano_tuning_id'), ('fire', 'fire_watch_id')):
+        if not (ids and can[kind]):
+            continue
         for r in db.execute(f"""
             SELECT er.show_id, SUM(er.cost) AS c FROM show_external_rentals er
-             WHERE er.show_id = ANY(%s) AND er.piano_tuning_id IS NOT NULL AND {_ER_BILLED_SQL}
+             WHERE er.show_id = ANY(%s) AND er.{col} IS NOT NULL AND {_ER_BILLED_SQL}
              GROUP BY er.show_id
         """, (ids,)).fetchall():
-            shows[r['show_id']]['piano_billed'] = float(r['c'] or 0)
+            shows[r['show_id']][kind + '_billed'] = float(r['c'] or 0)
     if can['labor']:
         with _show_rows_batched(list(shows)):
             for sid, s in shows.items():
@@ -44654,7 +44902,12 @@ def _pm_show_figures(db, show_ids):
     for k in ('assets_income', 'assets_savings'):
         totals[k] = (round(float(sum(s[k] or 0 for s in shows.values())), 2)
                      if can['assets'] else None)
-    return {'can': can, 'shows': [shows[i] for i in ids], 'totals': totals}
+    # The fire watch column shows only when there is a cost; a cost this person
+    # may not see is said, never dropped silently.
+    fire_hidden = fire_any and not can['fire']
+    can['fire'] = can['fire'] and fire_any
+    return {'can': can, 'shows': [shows[i] for i in ids], 'totals': totals,
+            'fire_hidden': fire_hidden}
 
 
 # ─── Project crew (3.66.0) — the Projects module's window on overhead labor ──

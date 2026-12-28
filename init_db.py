@@ -231,6 +231,8 @@ FORM_FIELDS_SEED = [
     # ── Special / Other Elements ──────────────────────────────────────────────
     ('special_elements', 'special_elements_desc', 'SPECIAL ELEMENTS',      'textarea', 10, None, None, None, None, 'Describe any special requirements, effects, or elements...', 'full', 0),
     ('special_elements', 'haze_fog_needed',        'HAZE / FOG NEEDED?',    'yes_no',   20, None, None, None, None, '', 'half', 0),
+    # Fire Watch request panel: a field type, so admins can move it.
+    ('special_elements', 'fire_watch_requests',    'FIRE WATCH',            'fire_watch', 25, None, None, None, None, '', 'full', 0),
     ('special_elements', 'special_notes',          'SPECIAL NOTES',         'textarea', 30, None, None, None, None, 'Additional special notes...', 'full', 1),
 
     # ── Labor Needs ───────────────────────────────────────────────────────────
@@ -452,6 +454,7 @@ CREATE TABLE IF NOT EXISTS users (
     is_scheduler INTEGER DEFAULT 0,
     is_asset_manager INTEGER DEFAULT 0,
     is_piano_manager INTEGER DEFAULT 0,
+    is_fire_watch_manager INTEGER DEFAULT 0,
     is_document_viewer INTEGER DEFAULT 0,
     viewer_venues TEXT DEFAULT NULL,
     viewer_doc_types TEXT DEFAULT NULL,
@@ -580,6 +583,7 @@ CREATE TABLE IF NOT EXISTS schedule_rows (
     description TEXT DEFAULT '',
     notes TEXT DEFAULT '',
     piano_tuning_id INTEGER DEFAULT NULL,
+    fire_watch_id INTEGER DEFAULT NULL,
     highlight TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_schedule_rows_show ON schedule_rows(show_id);
@@ -634,6 +638,52 @@ CREATE TABLE IF NOT EXISTS piano_vendors (
     is_active     INTEGER DEFAULT 1,
     created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- Fire watches (fire_watch_module.py): one person, one or more 4-hour blocks.
+-- A PM requests from the show page or the fire watch manager
+-- (users.is_fire_watch_manager) adds a House one (show_id NULL). A show watch
+-- that is not cancelled owns one read-only schedule row
+-- (schedule_rows.fire_watch_id) and, with a cost, one external-rental line
+-- (show_external_rentals.fire_watch_id).
+CREATE TABLE IF NOT EXISTS fire_watches (
+    id             SERIAL PRIMARY KEY,
+    show_id        INTEGER REFERENCES shows(id) ON DELETE CASCADE,
+    purpose        TEXT DEFAULT '',
+    venue          TEXT DEFAULT '',
+    watch_date     DATE NOT NULL,
+    start_time     TEXT DEFAULT '',
+    blocks         INTEGER NOT NULL DEFAULT 1,
+    effect         TEXT DEFAULT '',
+    notes          TEXT DEFAULT '',
+    status         TEXT NOT NULL DEFAULT 'requested',
+    notice_date    DATE DEFAULT NULL,
+    rate_type      TEXT DEFAULT '',
+    rate_amount    DOUBLE PRECISION DEFAULT NULL,
+    cost           DOUBLE PRECISION DEFAULT NULL,
+    cost_override  INTEGER DEFAULT 0,
+    bill_on_invoice INTEGER DEFAULT 0,
+    manager_notes  TEXT DEFAULT '',
+    form_values    TEXT DEFAULT '{}',
+    requested_by   INTEGER,
+    requested_by_name TEXT DEFAULT '',
+    created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    seen_at        TIMESTAMP DEFAULT NULL,
+    sent_at        TIMESTAMP DEFAULT NULL,
+    sent_by        INTEGER,
+    completed_at   TIMESTAMP DEFAULT NULL,
+    cancel_requested_at TIMESTAMP DEFAULT NULL,
+    cancel_requested_by INTEGER DEFAULT NULL,
+    cancel_request_note TEXT DEFAULT '',
+    email_state    TEXT DEFAULT '',
+    email_state_at TIMESTAMP DEFAULT NULL,
+    emailed_at     TIMESTAMP DEFAULT NULL,
+    emailed_by     INTEGER,
+    emailed_to     TEXT DEFAULT '',
+    updated_by     INTEGER,
+    updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_fire_watches_show ON fire_watches(show_id);
+CREATE INDEX IF NOT EXISTS idx_fire_watches_date ON fire_watches(watch_date);
 
 CREATE TABLE IF NOT EXISTS schedule_meta (
     id SERIAL PRIMARY KEY,
@@ -1763,7 +1813,8 @@ CREATE TABLE IF NOT EXISTS show_external_rentals (
     content_sha256 TEXT DEFAULT NULL,
     sort_order   INTEGER DEFAULT 0,
     created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    piano_tuning_id INTEGER DEFAULT NULL
+    piano_tuning_id INTEGER DEFAULT NULL,
+    fire_watch_id INTEGER DEFAULT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_show_external_rentals_show ON show_external_rentals(show_id);
 CREATE INDEX IF NOT EXISTS idx_show_external_rentals_piano ON show_external_rentals(piano_tuning_id);
@@ -3455,6 +3506,10 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".asset_company_rates ADD COLUMN IF NOT EXISTS end_month DATE DEFAULT NULL',
         # Piano Tuning's production-schedule row — 3.9.0
         f'ALTER TABLE "{app_schema}".schedule_rows ADD COLUMN IF NOT EXISTS piano_tuning_id INTEGER DEFAULT NULL',
+        # Fire Watch: its schedule row and its charge line
+        f'ALTER TABLE "{app_schema}".schedule_rows ADD COLUMN IF NOT EXISTS fire_watch_id INTEGER DEFAULT NULL',
+        f'ALTER TABLE "{app_schema}".show_external_rentals ADD COLUMN IF NOT EXISTS fire_watch_id INTEGER DEFAULT NULL',
+        f'CREATE INDEX IF NOT EXISTS idx_show_external_rentals_fire ON "{app_schema}".show_external_rentals(fire_watch_id)',
         # Row highlight color, 1-4 (3.104.0)
         f'ALTER TABLE "{app_schema}".schedule_rows ADD COLUMN IF NOT EXISTS highlight TEXT DEFAULT \'\'',
         f'ALTER TABLE "{app_schema}".schedule_template_rows ADD COLUMN IF NOT EXISTS highlight TEXT DEFAULT \'\'',
@@ -3544,6 +3599,8 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{shared_schema}".users ADD COLUMN IF NOT EXISTS is_asset_manager INTEGER DEFAULT 0',
         # Piano Tuning manager permission — 3.9.0
         f'ALTER TABLE "{shared_schema}".users ADD COLUMN IF NOT EXISTS is_piano_manager INTEGER DEFAULT 0',
+        # Fire Watch manager permission
+        f'ALTER TABLE "{shared_schema}".users ADD COLUMN IF NOT EXISTS is_fire_watch_manager INTEGER DEFAULT 0',
         f'ALTER TABLE "{shared_schema}".users ADD COLUMN IF NOT EXISTS is_document_viewer INTEGER DEFAULT 0',
         f'ALTER TABLE "{shared_schema}".users ADD COLUMN IF NOT EXISTS viewer_venues TEXT DEFAULT NULL',
         f'ALTER TABLE "{shared_schema}".users ADD COLUMN IF NOT EXISTS viewer_doc_types TEXT DEFAULT NULL',
@@ -3913,6 +3970,38 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         _backfill('piano tuning field marker', f"""
             INSERT INTO "{shared_schema}".app_settings (key, value) VALUES (%s, '1')
             ON CONFLICT (key) DO NOTHING""", (_pt_marker,))
+
+    # The Fire Watch panel: put its field in the form ONCE per install (marker,
+    # as above), right after the haze / fog question, else at the end of
+    # Special Elements, else of the last section.
+    _fw_marker = f'fire_watch_field_seeded:{app_schema}'
+    cur.execute(f'SELECT 1 FROM "{shared_schema}".app_settings WHERE key = %s', (_fw_marker,))
+    if cur.fetchone() is None:
+        cur.execute(f"""
+            SELECT s.id, h.sort_order FROM "{app_schema}".form_sections s
+              LEFT JOIN "{app_schema}".form_fields h ON h.section_id = s.id
+                   AND h.field_key = 'haze_fog_needed' AND h.retired_at IS NULL
+             WHERE s.retired_at IS NULL
+             ORDER BY (h.id IS NOT NULL) DESC, (s.section_key = 'special_elements') DESC,
+                      s.sort_order DESC, s.id DESC LIMIT 1""")
+        _sec = cur.fetchone()
+        cur.execute(f"""SELECT 1 FROM "{app_schema}".form_fields
+                         WHERE field_type = 'fire_watch' OR field_key = 'fire_watch_requests'""")
+        if _sec and cur.fetchone() is None:
+            if _sec[1] is not None:
+                _backfill('fire watch form field: make room', f"""
+                    UPDATE "{app_schema}".form_fields SET sort_order = sort_order + 10
+                     WHERE section_id = %s AND sort_order > %s""", (_sec[0], _sec[1]))
+            _backfill('fire watch form field', f"""
+                INSERT INTO "{app_schema}".form_fields
+                    (section_id, field_key, label, field_type, sort_order, width_hint)
+                SELECT %s, 'fire_watch_requests', 'FIRE WATCH', 'fire_watch',
+                       COALESCE(%s, (SELECT MAX(sort_order) FROM "{app_schema}".form_fields
+                                      WHERE section_id = %s), 0) + 5, 'full'""",
+                      (_sec[0], _sec[1], _sec[0]))
+        _backfill('fire watch field marker', f"""
+            INSERT INTO "{shared_schema}".app_settings (key, value) VALUES (%s, '1')
+            ON CONFLICT (key) DO NOTHING""", (_fw_marker,))
 
     # 3.18.1: Piano Tuning moved up under Dashboards in the default sidebar.
     # A layout saved in the Sidebar Editor overrides the default, so move it
