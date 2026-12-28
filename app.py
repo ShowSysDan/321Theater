@@ -2758,24 +2758,30 @@ def can_access_show(user_id, show_id):
     show (3.79.0): only its owner, the members of its project and admins
     (_tentative_visible). A show id that doesn't exist answers True so the
     route's own lookup gives its usual 404."""
-    accessible = get_accessible_shows(user_id)
-    if accessible is not None and show_id not in accessible:
-        return False
     try:
-        sid = int(show_id)
+        return bool(accessible_show_ids(user_id, [int(show_id)]))
     except (TypeError, ValueError):
         return True
-    if has_request_context():
-        # _tentative_guard already decided this (user, show) in this request
-        seen = g.get('_tent_visible')
-        if seen and seen[0] == (user_id, sid):
-            return seen[1]
-    db = get_db()
-    try:
-        row = db.execute(_TENTATIVE_ROW_SQL, (sid,)).fetchone()
-        return _tentative_visible(db, user_id, row)
-    finally:
-        db.close()
+
+
+def accessible_show_ids(user_id, ids):
+    """can_access_show for many shows in one query: the ids (ints) this user
+    may open, in the same order."""
+    accessible = get_accessible_shows(user_id)
+    if accessible is not None:
+        ids = [i for i in ids if i in accessible]
+    # _tentative_guard already decided one (user, show) in this request
+    seen = has_request_context() and g.get('_tent_visible')
+    ok = {seen[0][1]: seen[1]} if seen and seen[0][0] == user_id else {}
+    ask = [i for i in ids if i not in ok]
+    if ask:
+        db = get_db()
+        try:
+            for row in db.execute(_TENTATIVE_ROW_SQL.replace('= %s', '= ANY(%s)'), (ask,)).fetchall():
+                ok[row['id']] = _tentative_visible(db, user_id, row)
+        finally:
+            db.close()
+    return [i for i in ids if ok.get(i, True)]
 
 
 # ─── Tentative shows (3.79.0) ───────────────────────────────────────────────
@@ -44502,6 +44508,7 @@ chat_module.register(
     syslog_logger=syslog_logger,
     module_enabled=module_enabled,
     can_access_show=can_access_show,
+    accessible_show_ids=accessible_show_ids,
     notify_mentions=_notify_comment_mentions,
 )
 
@@ -45251,6 +45258,7 @@ projects_module.register(
     set_module=lambda db, on: _set_module(
         db, next(m for m in APP_MODULES if m['key'] == 'projects'), on),
     can_access_show=can_access_show,
+    accessible_show_ids=accessible_show_ids,
     ts_out=_ts_out,
     as_date=_as_date,
     notify_users=notify_users,

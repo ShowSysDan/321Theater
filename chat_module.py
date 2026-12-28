@@ -134,7 +134,7 @@ def pending_email_items(db, delay_minutes):
 
 
 def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
-             module_enabled, can_access_show, notify_mentions=None):
+             module_enabled, can_access_show, accessible_show_ids, notify_mentions=None):
 
     def _on():
         return module_enabled(MODULE_KEY)
@@ -376,11 +376,11 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
                     LIMIT 40""", (q, like, like)).fetchall()
         finally:
             db.close()
-        uid = session['user_id']
+        can = accessible_show_ids(session['user_id'], [r['id'] for r in rows])
         return jsonify({'shows': [
             {'id': r['id'], 'name': r['name'], 'venue': (r['venue'] or '').strip(),
              'date': r['d'].isoformat() if r['d'] else ''}
-            for r in rows if can_access_show(uid, r['id'])]})
+            for r in rows if r['id'] in can]})
 
     # ── thread list ──────────────────────────────────────────────────────────
     @app.route('/api/chat/threads')

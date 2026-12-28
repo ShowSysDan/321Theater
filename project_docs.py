@@ -421,18 +421,7 @@ class _NoteSanitizer(HTMLParser):
             self.inline_tail = True
 
     # Comments, doctypes, processing instructions and CDATA / marked sections
-    # are dropped whole.
-    def handle_comment(self, data):
-        pass
-
-    def handle_decl(self, decl):
-        pass
-
-    def handle_pi(self, data):
-        pass
-
-    def unknown_decl(self, data):
-        pass
+    # are dropped whole: HTMLParser's own handlers for them do nothing.
 
     def result(self):
         while self.stack:
@@ -596,18 +585,6 @@ class _TextExtractor(HTMLParser):
             if self.bol:
                 data = data.lstrip(' ')      # (a <pre> keeps its indentation)
         self._add(data)
-
-    def handle_comment(self, data):
-        pass
-
-    def handle_decl(self, decl):
-        pass
-
-    def handle_pi(self, data):
-        pass
-
-    def unknown_decl(self, data):
-        pass
 
 
 _NL3 = re.compile(r'\n{3,}')
@@ -1573,7 +1550,7 @@ def _docx_text(data, max_chars):
     try:
         document = docx.Document(io.BytesIO(data))
 
-        def table_rows(table, depth=0):
+        def table_rows(table):
             for row in table.rows:
                 if out.full:
                     return

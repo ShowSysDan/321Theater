@@ -331,15 +331,10 @@ def support_active(pid=None, db=None):
     return _module_on_memo(db)
 
 
-def support_any():
-    """The gate's support rule: an admin, module ON."""
-    return support_active()
-
-
 def _may_enter():
     """The gate's rule for the module's non-admin trees: module access, or
-    an admin in support (see support_any)."""
-    return has_access() or support_any()
+    an admin in support (see support_active)."""
+    return has_access() or support_active()
 
 
 def _username():
@@ -1392,8 +1387,7 @@ def _tasks_out(db, pid, ids=None, sched=None):
             # A show task (3.79.0): 'schedule' / 'advance' edit show_id's
             # Production Schedule / Advance inside the task; 'task' = plain.
             'kind': r['kind'] if r['kind'] in TASK_KINDS else 'task',
-            'depends_on': sorted(d for d in deps.get(tid, ())
-                                 if d in tasks and not tasks[d]['gone']),
+            'depends_on': sorted(live_deps),
             'comment_count': r['comment_count'],
             'conflict': tid in conf, 'conflict_with': conf.get(tid, []),
             # {dep id (str): {days, note, by, at}} — overlaps someone accepted
@@ -1604,6 +1598,11 @@ def _unassign(db, pid, tid, user_id):
     db.execute("DELETE FROM pm_task_alerts WHERE task_id = %s AND kind = 'assign' AND ref = %s",
                (tid, str(int(user_id))))
     _assign_notice(db, pid, user_id)
+
+
+def _set_task_show(db, c, tid, sid):
+    db.execute('UPDATE pm_tasks SET show_id = %s, updated_at = CURRENT_TIMESTAMP, updated_by = %s, '
+               'updated_name = %s WHERE id = %s AND project_id = %s', (sid, c.uid, c.name, tid, c.pid))
 
 
 def _task_fields(db, c, body, cur=None):
@@ -2360,7 +2359,7 @@ def _routes_projects(app):
         sched = _sched(db, pid)
         show_ids = [r['show_id'] for r in db.execute(
             'SELECT show_id FROM pm_shows WHERE project_id = %s ORDER BY id', (pid,)).fetchall()]
-        show_ids = [s for s in show_ids if _d['can_access_show'](uid, s)]
+        show_ids = _d['accessible_show_ids'](uid, show_ids)
         shows = _show_bars(db, show_ids)
         # Progress of each show's schedule / advance (3.79.0, counts only)
         # for show tasks' progress line.
@@ -3230,8 +3229,7 @@ def _routes_tasks(app):
         tentative = to_flag(body.get('tentative', 0), 'Tentative')
         before = _conflicts(*_sched(db, pid))
         sid, name = _create_show(db, c, fields, tentative)
-        db.execute('UPDATE pm_tasks SET show_id = %s, updated_at = CURRENT_TIMESTAMP, updated_by = %s, '
-                   'updated_name = %s WHERE id = %s AND project_id = %s', (sid, uid, c.name, tid, pid))
+        _set_task_show(db, c, tid, sid)
         rev = touch(db, pid)
         activity(db, c, 'created', 'show', sid,
                  f"made the {'tentative ' if tentative else ''}show {_quote(name)} from {_quote(cur['title'])}")
@@ -3544,9 +3542,7 @@ def _routes_comments(app):
         fresh = now - set(_d['mention_user_ids'](db, cur['body'])) - {uid}
         notify(db, pid, fresh, 'mention', link_for(pid, cur['task_id'], cur['file_id'], cid),
                f'c:{cid}', actor_id=uid, subject=cur['task_title'] or cur['file_title'] or '',
-               budget_only=bool(cur['file_id'] and db.execute(
-                   'SELECT budget_only FROM pm_files WHERE id = %s AND project_id = %s',
-                   (cur['file_id'], pid)).fetchone()['budget_only']))
+               budget_only=bool(cur['file_budget_only']))
         resp = {'success': True, 'rev': rev, 'comment': one(db, c, cid)}
         db.commit()
         syslog('PM_COMMENT_EDIT', pid, comment_id=cid)
@@ -3622,11 +3618,11 @@ def _routes_shows(app):
                 ORDER BY (COALESCE(s.status, 'active') <> 'active'), (s.show_date IS NULL),
                          ABS(s.show_date - %s), s.id DESC LIMIT 60""",
             (pid, pid, uid, like, like, date.today())).fetchall()
-        can = _d['can_access_show']
+        can = _d['accessible_show_ids'](uid, [r['id'] for r in rows])
         return jsonify({'results': [{
             'id': r['id'], 'name': r['name'], 'date': iso(r['show_date']), 'venue': r['venue'] or '',
             'show_mode': r['show_mode'] or 'show', 'status': r['status'] or 'active',
-            'is_test': bool(r['is_test'])} for r in rows if can(uid, r['id'])][:20]})
+            'is_test': bool(r['is_test'])} for r in rows if r['id'] in can][:20]})
 
     @app.route('/api/projects/<int:pid>/shows', methods=['POST'], endpoint='pm_show_link')
     @wrap
@@ -3654,9 +3650,7 @@ def _routes_shows(app):
                     raise Refuse(409, 'That task has a show at this time.')
             sid, created = _create_show(db, c, _new_show_fields(body['new']), tentative)
             if task:
-                db.execute('UPDATE pm_tasks SET show_id = %s, updated_at = CURRENT_TIMESTAMP, updated_by = %s, '
-                           'updated_name = %s WHERE id = %s AND project_id = %s',
-                           (sid, uid, c.name, task['id'], pid))
+                _set_task_show(db, c, task['id'], sid)
             rev = touch(db, pid)
             activity(db, c, 'linked', 'show', sid,
                      f"created and linked the {'tentative ' if tentative else ''}show {_quote(created)}"
@@ -3809,8 +3803,7 @@ def _routes_shows(app):
         if (cur['show_id'] or None) == sid:
             return jsonify({'success': True, 'unchanged': True, 'rev': c.project['rev'],
                             'tasks': _tasks_out(db, pid, [tid])})
-        db.execute('UPDATE pm_tasks SET show_id = %s, updated_at = CURRENT_TIMESTAMP, updated_by = %s, '
-                   'updated_name = %s WHERE id = %s AND project_id = %s', (sid, uid, c.name, tid, pid))
+        _set_task_show(db, c, tid, sid)
         rev = touch(db, pid)
         activity(db, c, 'updated', 'task', tid,
                  f"linked {_quote(cur['title'])} to the show {_quote(s['name'])}" if s
@@ -4898,7 +4891,7 @@ def _routes_crew(app):
 def register(app, **deps):
     """Wire the module in (called once from app.py). deps: get_db,
     get_current_user, log_audit, syslog_logger, module_enabled,
-    can_access_show, ts_out, as_date, notify_users, mention_user_ids,
+    can_access_show, accessible_show_ids, ts_out, as_date, notify_users, mention_user_ids,
     get_distinct_venues, get_upload_max, served_type,
     safe_content_disposition, cols_except, office_to_pdf, pdf_font_config,
     get_logo, file_store, s3_storage, db_unavailable, app_version,
@@ -4928,7 +4921,7 @@ def register(app, **deps):
         body=_body, to_int=to_int, to_flag=to_flag, one_of=one_of, url_id=_url_id,
         link=_link, withdraw=_withdraw,
         owner_id=_owner_id, log_failure=_log_failure, s3_cleanup=_s3_cleanup,
-        quote=_quote, limits=LIMITS, caps=CAPS, BUDGET_ENTITIES=BUDGET_ENTITIES,
+        quote=_quote, limits=LIMITS, caps=CAPS,
         access_sql=_access_sql, NAME_SQL=_NAME_SQL,
         # 3.66.0: the Budget tab's crew block, same $ rule as the Crew tab.
         crew_figures=_crew_figures,

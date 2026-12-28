@@ -4482,7 +4482,7 @@ def _chat_send_view():
     side = _chat_sides()[target]
     if not side['ok']:
         return jsonify({'success': False, 'error': (
-            f'At this time, the AI node and its model are not prepared.' if target == 'node' else
+            'At this time, the AI node and its model are not prepared.' if target == 'node' else
             f'This server ({HOST}) has no Ollama with a prepared model.')}), 409
     uid = session.get('user_id')
     db = _d['get_db']()

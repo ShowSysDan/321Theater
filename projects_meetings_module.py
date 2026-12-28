@@ -608,10 +608,16 @@ def _attendees(db, pid, mid):
 
 def _set_attendees(db, pid, mid, att):
     db.execute('DELETE FROM pm_meeting_attendees WHERE project_id = %s AND meeting_id = %s', (pid, mid))
-    rows = [(mid, pid, u, None) for u in att['users']] + [(mid, pid, None, c) for c in att['contacts']]
-    if rows:
-        db.executemany('INSERT INTO pm_meeting_attendees (meeting_id, project_id, user_id, contact_id) '
-                       'VALUES (%s, %s, %s, %s)', rows)
+    _add_attendees(db, pid, [mid], att)
+
+
+def _add_attendees(db, pid, mids, att):
+    db.execute(
+        'INSERT INTO pm_meeting_attendees (meeting_id, project_id, user_id, contact_id) '
+        'SELECT m.id, %s, a.u, a.c FROM unnest(%s::int[]) AS m(id) '
+        'CROSS JOIN unnest(%s::int[], %s::int[]) WITH ORDINALITY AS a(u, c, n) ORDER BY m.id, a.n',
+        (pid, mids, att['users'] + [None] * len(att['contacts']),
+         [None] * len(att['users']) + att['contacts']))
 
 
 def _task_rows(db, pid, where, args):
@@ -785,12 +791,12 @@ def _create(db, c, f, att, agenda, repeat):
              f['show_id'],
              groups, uid, uid, c.name)).fetchone()['id']
         ids.append(mid)
-        _set_attendees(db, pid, mid, att)
-        if agenda:
-            db.executemany(
-                'INSERT INTO pm_meeting_agenda (meeting_id, project_id, sort_order, task_id, text) '
-                'VALUES (%s, %s, %s, %s, %s)',
-                [(mid, pid, i, tid, text) for i, (tid, text) in enumerate(agenda)])
+    _add_attendees(db, pid, ids, att)
+    db.execute(
+        'INSERT INTO pm_meeting_agenda (meeting_id, project_id, sort_order, task_id, text) '
+        'SELECT m.id, %s, a.n - 1, a.tid, a.txt FROM unnest(%s::int[]) AS m(id) '
+        'CROSS JOIN unnest(%s::int[], %s::text[]) WITH ORDINALITY AS a(tid, txt, n) ORDER BY m.id, a.n',
+        (pid, ids, [t for t, _ in agenda], [x for _, x in agenda]))
     return ids, sid
 
 
@@ -914,25 +920,16 @@ def _routes_meetings(app):
         return jsonify(_write_out(db, pid, rev, ids[0], id=ids[0], series_id=sid, count=len(ids)))
 
     def _groups_args():
-        """Preview input from a GET query (groups repeated; include repeated
-        or comma-separated) or from a POST body (same keys as from-groups)."""
-        if request.method == 'POST':
-            body = core.body()
-            flt = body.get('filter') if isinstance(body.get('filter'), dict) else {}
-            return body.get('groups'), flt.get('window_days'), flt.get('include')
-        groups = request.args.getlist('groups')
-        inc = []
-        for v in request.args.getlist('include'):
-            inc.extend(x for x in v.split(',') if x)
-        return groups, request.args.get('window_days'), (inc if 'include' in request.args else None)
+        body = core.body()
+        flt = body.get('filter') if isinstance(body.get('filter'), dict) else {}
+        return body.get('groups'), flt.get('window_days'), flt.get('include')
 
-    @app.route('/api/projects/<int:pid>/meetings/from-groups/preview', methods=['GET', 'POST'],
+    @app.route('/api/projects/<int:pid>/meetings/from-groups/preview', methods=['POST'],
                endpoint='pm_meeting_groups_preview')
     @core.wrap
     def pm_meeting_groups_preview(db, uid, pid):
-        # Writes nothing, takes no lock. POST is accepted too (same keys as
-        # from-groups) so the group NAMES — project text — need not ride in
-        # a URL, where an access log would keep them.
+        # Writes nothing, takes no lock. POST, because the group NAMES are
+        # project text: an access log would keep them in a URL.
         core.ctx(db, pid)
         groups, tasks, who = _plan_groups(db, pid, *_groups_args())
         cap = core.limits['agenda_items']
@@ -946,9 +943,7 @@ def _routes_meetings(app):
     def pm_meeting_from_groups(db, uid, pid):
         c = core.ctx(db, pid, 'edit', lock=True)
         body = core.body()
-        flt = body.get('filter') if isinstance(body.get('filter'), dict) else {}
-        groups, tasks, who = _plan_groups(db, pid, body.get('groups'), flt.get('window_days'),
-                                          flt.get('include'))
+        groups, tasks, who = _plan_groups(db, pid, *_groups_args())
         if len(tasks) > core.limits['agenda_items']:
             raise _refuse(400, f"This will put {len(tasks)} tasks on the agenda. The limit is "
                                f"{core.limits['agenda_items']}. Make the rules more specific.")
