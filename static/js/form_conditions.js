@@ -76,11 +76,11 @@
   const enc = v => v === '' ? '""' : v;
   const clauseStr = c => c.op ? c.key + (c.op === 'not' ? '!=' : '=') + c.values.map(enc).join(',') : c.raw;
   /* Groups → text. After '||' a rule must come first, or the parser would read
-     the '||' as text: a part that is not a rule (ignored anyway) goes behind. */
+     the '||' as text: a part with no key or no "=" (ignored anyway) goes behind. */
   function serialize(groups) {
     return groups.map((g, i) => {
-      const ops = g.filter(c => c.op);
-      return (!i || !g.length || g[0].op) ? g : ops.length ? ops.concat(g.filter(c => !c.op)) : [];
+      const lead = c => c.op && c.key, ops = g.filter(lead);
+      return (!i || !g.length || lead(g[0])) ? g : ops.length ? ops.concat(g.filter(c => !lead(c))) : [];
     }).filter(g => g.length).map(g => g.map(clauseStr).join(' && ')).join(' || ');
   }
   /* Can this answer be written in a condition and read back as itself? */
@@ -389,7 +389,11 @@
      write the condition text; self as in analyze(). o.always = the words of
      the "no condition" choice (without it there is no choice, only rules);
      o.start = open on "Only when…".
-     Text it did not change is never written back. → {refresh, unfinished()}.
+     Text it did not change is never written back, and a rule that was saved
+     without its answer (or its key) is no reason to refuse a save until the
+     user changes it: raw = its text, '' once a control changed it.
+     → {refresh(saved), unfinished(), untouched()}; saved = the text now in the
+     box is the saved one.
      A box is what the user sees as a group: 'all' = one group of the text,
      'any' = one group per rule. Boxes are joined by OR. */
   let _uid = 0;
@@ -420,9 +424,11 @@
     let boxes = [], last = null, on = !o.always;
     const out = h('div', {'aria-live': 'polite'}), body = h('div', {class: 'fc-rows'}), mode = h('div', {class: 'fc-mode', role: 'group'});
     host.replaceChildren(mode, body, out);
-    const complete = r => !r.op || (r.key && r.values.length);
+    let saved = new Set();
+    const complete = r => !r.op || (r.key && r.values.length) || (r.raw && saved.has(r.raw));
     const newRule = () => ({raw: '', key: '', op: 'is', values: []});
-    const focus = i => { const e = document.getElementById(i); if (e) e.focus(); };
+    // The control that had the focus is often drawn again: never lose it.
+    const focus = i => { const e = document.getElementById(i) || mode.querySelector('input:checked') || body.querySelector('select, input, button'); if (e) e.focus(); };
     const open = () => on && boxes.some(b => b.rules.some(r => !complete(r)));
     function write() {
       last = on ? serialize(boxes.flatMap(b => {
@@ -434,11 +440,12 @@
     }
     function explain() {
       const a = analyze(o.get(), o.self ? o.self() : {});
-      out.replaceChildren(a.empty && (o.always || o.hideEmpty) ? '' : drawExplain(a, editable ? fix => { o.set(fix); refresh(); } : null));
+      out.replaceChildren(a.empty && (o.always || o.hideEmpty) ? '' : drawExplain(a, editable ? fix => { o.set(fix); refresh(); focus(); } : null));
       if (editable && open()) out.append(h('p', {class: 'field-hint fc-open', text: 'A rule is not complete. The app does not use it.'}));
     }
-    function refresh() {
+    function refresh(isSaved) {
       const t = o.get();
+      if (isSaved) saved = new Set(parseShowWhen(t).map(c => c.raw));
       if (t !== last) { boxes = toBoxes(t); last = t; if (o.always) on = boxes.length > 0; }
       explain();
       draw();
@@ -447,7 +454,7 @@
       on = v;
       if (on && !boxes.length) boxes = [{join: 'all', rules: [newRule()]}];
       write();
-      draw(on ? `${id}-f0-0` : null);
+      draw(`${id}-f0-0`);
     }
     function drawMode() {
       if (!o.always || !editable) { mode.replaceChildren(); return; }
@@ -469,12 +476,14 @@
       CAT.fields.forEach(f => {
         if (f.retired || NO_VALUE[f.type] || (f.key === selfKey && f.key !== r.key)) return;
         if (!groups.has(f.section)) { const g = h('optgroup', {label: f.section || 'Fields'}); groups.set(f.section, g); sel.append(g); }
-        groups.get(f.section).append(h('option', {value: f.key, text: twins.has(f.label) ? `${f.label} (${f.key})` : f.label}));
+        const cant = /[\s=!|,]|&&/.test(f.key) && f.key !== r.key;   // a condition cannot contain such a key
+        groups.get(f.section).append(h('option', {value: f.key, disabled: cant, text: (twins.has(f.label) ? `${f.label} (${f.key})` : f.label) + (cant ? ' (you cannot use this key)' : '')}));
       });
       if (r.key && !Array.from(sel.options).some(x => x.value === r.key)) sel.append(h('option', {value: r.key, text: r.key + ' (not on the form)'}));
       sel.value = r.key;
       sel.addEventListener('change', () => {
         const f = CAT.byKey.get(sel.value);
+        r.raw = '';
         r.key = sel.value;
         r.ui = f && f.type === 'checkbox' ? 'yes' : f && f.multi ? 'oneof' : 'is';
         r.op = 'is';
@@ -492,6 +501,7 @@
       sel.value = ui;
       sel.addEventListener('change', () => {
         const to = sel.value, kept = ['has', 'none', 'yes', 'no'].includes(uiOf(r, f)) ? [] : r.values;
+        r.raw = '';
         r.ui = to;
         r.op = ['is', 'oneof', 'none', 'yes', 'no'].includes(to) ? 'is' : 'not';
         r.values = to === 'has' || to === 'none' ? [blankVal(f) || ''] : to === 'yes' ? ['true'] : to === 'no' ? ['false']
@@ -519,7 +529,7 @@
             sel.append(x);
           });
           sel.value = r.values[0] || '';
-          sel.addEventListener('change', () => { r.ui = ui; r.values = sel.value ? [sel.value] : []; write(); });
+          sel.addEventListener('change', () => { r.raw = ''; r.ui = ui; r.values = sel.value ? [sel.value] : []; write(); });
           return h('div', {class: 'fc-ans'}, sel, hint);
         }
         const all = f.multi ? known.filter(Boolean).concat(odd) : known.concat(odd);
@@ -528,6 +538,7 @@
           cb.checked = r.values.includes(v);
           cb.disabled = cant.includes(v) && !cb.checked;
           cb.addEventListener('change', () => {
+            r.raw = '';
             r.ui = ui;
             r.values = cb.checked ? r.values.concat(v) : r.values.filter(x => x !== v);
             write();
@@ -546,6 +557,7 @@
         const txt = _normalizeCondPunct(t.value).trim();
         const vs = one ? [txt].filter(Boolean) : txt.split(',').map(v => v.trim()).filter(Boolean).map(v => v === '""' ? '' : v);
         const bad = vs.filter(v => v && !canWrite(v));
+        r.raw = '';
         r.ui = ui;
         r.values = bad.length ? [] : vs;
         why.textContent = bad.length ? `A condition cannot use ${q(bad[0])}: ${bad[0].includes(',') ? 'it has a comma. Select “is one of” to give more than one answer' : 'the characters “&&”, “||” and “!=” have a special function'}.` : '';
@@ -555,7 +567,7 @@
     }
     function draw(focusId) {
       drawMode();
-      if (!editable || !on) { body.replaceChildren(); return; }
+      if (!editable || !on) { body.replaceChildren(); if (focusId) focus(focusId); return; }
       const mixed = boxes.length > 1;
       let n = 0;
       const kids = boxes.flatMap((b, bi) => {
@@ -566,7 +578,6 @@
             if (!b.rules.length) boxes.splice(bi, 1);
             if (!boxes.length && o.always) on = false;
             write(); draw(boxes.length ? `${id}-add${Math.min(bi, boxes.length - 1)}` : `${id}-add`);
-            if (!boxes.length && o.always) mode.querySelector('input').focus();
           }});
           const and = ri ? h('span', {class: 'fc-and', text: b.join === 'any' ? 'OR' : 'AND'}) : null;
           if (!r.op) return h('div', {class: 'fc-row'}, and, h('code', {class: 'fc-code', text: r.raw}), h('span', {class: 'text-dim', text: 'The app ignores this text.'}), del);
@@ -594,9 +605,9 @@
               onclick: () => { boxes.push({join: 'all', rules: [newRule()]}); explain(); draw(`${id}-f0-0`); }})));
       if (focusId) focus(focusId);
     }
-    refresh();
+    refresh(true);
     if (o.start && !on) { on = true; boxes = [{join: 'all', rules: [newRule()]}]; explain(); draw(); }
-    return {refresh, unfinished: open, untouched: () => boxes.every(b => b.rules.every(r => r.op && !r.key))};
+    return {refresh: isSaved => refresh(isSaved === true), unfinished: open, untouched: () => boxes.every(b => b.rules.every(r => r.op && !r.key))};
   }
 
   // ── The field dialog ─────────────────────────────────────────────────────
@@ -611,7 +622,13 @@
   let _opts = [], _open = null, _bulk = null;
   const optLine = x => x.value + (x.cond ? ' | ' + x.cond : '');
   const optSplit = l => { const i = l.indexOf('|'); return i === -1 ? [l.trim(), ''] : [l.slice(0, i).trim(), l.slice(i + 1).trim()]; };
-  const optUsed = x => x.value.trim() || (x.orig !== undefined && x.v0 === '');
+  const optUsed = x => x.value.trim() || (x.orig !== undefined && !x.v0.trim());
+  /* 'Stage | venue=A' typed as a label means the same as in the text box. */
+  function settle(x) {
+    if (x.value === x.v0 || !x.value.includes('|')) return;
+    const [value, cond] = optSplit(x.value);
+    if (parseShowWhen(cond).some(c => c.op && c.key)) Object.assign(x, {value, cond});
+  }
   function setOptions(list) {
     _opts = (list || []).map(x => {
       const obj = x && typeof x === 'object', v = String((obj ? x.value : x) ?? ''), c = obj ? String(x.show_when || '') : '';
@@ -628,14 +645,22 @@
   }
   function syncText() { const t = document.querySelector('#field-modal [name="options_text"]'); if (t) t.value = _opts.filter(optUsed).map(optLine).join('\n'); }
   function readText() {
-    const pool = _opts.slice();
-    _opts = mEl('options_text').value.split('\n').map(l => {
-      const i = pool.findIndex(x => optLine(x).trim() === l.trim());
-      if (i !== -1) return pool.splice(i, 1)[0];
-      const [value, cond] = optSplit(l);
-      return value || cond ? {value, cond} : null;
+    const was = _opts.filter(optUsed), lines = mEl('options_text').value.split('\n'), taken = new Set();
+    const same = lines.map(l => {
+      const x = was.find(o => !taken.has(o) && optLine(o).trim() === l.trim());
+      if (x) taken.add(x);
+      return x;
+    });
+    // A changed line stays the same option (its open rules, its selection).
+    _opts = lines.map((l, i) => {
+      if (same[i]) return same[i];
+      const old = lines.length === was.length && !taken.has(was[i]) ? was[i] : null;
+      const [value, cond] = old && old.cond && l.endsWith(' | ' + old.cond) ? [l.slice(0, -3 - old.cond.length).trim(), old.cond]
+        : old && l.startsWith(old.value + ' | ') ? [old.value, l.slice(old.value.length + 3).trim()] : optSplit(l);
+      return value || cond ? Object.assign(old || {}, {value, cond}) : null;
     }).filter(Boolean);
     if (_open && !_opts.includes(_open.x)) _open = null;
+    if (_open) _open.b.refresh();
     drawOptions();
   }
   function changed(focusId) { syncText(); drawOptions(); if (focusId) { const e = document.getElementById(focusId); if (e) e.focus(); } }
@@ -645,17 +670,27 @@
     const bh = h('div'), b = mount(bh, {always: 'Always', start: true, self: selfOption, get, set});
     return {b, node: h('div', {class: 'fc-opt-b'}, bh, foot)};
   }
+  const halfBuilt = p => !!p && p.b.unfinished() && !p.b.untouched();
+  /* May the panel that is open go away? Its rules exist only on the screen. */
+  function canLeave() {
+    const why = halfBuilt(_open) ? UNFINISHED : _bulk && (halfBuilt(_bulk) || _bulk.cond !== _bulk.c0) ? BULK_OPEN : '';
+    if (why) alert(why);
+    return !why;
+  }
   function drawOptions() {
     const host = document.getElementById('fc-options-host');
     if (!host) return;
     const picked = () => _opts.filter(x => x.sel);
     const bulkBtn = h('button', {type: 'button', class: 'btn btn-xs btn-ghost', id: 'fc-bulk-btn', text: 'Show the selected options only when…', onclick: () => {
+      if (!canLeave()) return;
       const c = [...new Set(picked().map(x => x.cond))];
       _bulk = {cond: c.length === 1 ? c[0] : ''};
+      _bulk.c0 = _bulk.cond;
       Object.assign(_bulk, condPanel(() => _bulk.cond, t => { _bulk.cond = t; },
         h('div', {class: 'fc-foot'},
           h('button', {type: 'button', class: 'btn btn-xs btn-primary', text: 'Apply to the selected options', onclick: () => {
             if (_bulk.b.unfinished()) { alert(UNFINISHED); return; }
+            if (!picked().length) { alert('Select one or more options first.'); return; }
             const cond = _bulk.cond;
             picked().forEach(x => { x.cond = cond; x.sel = false; });
             _bulk = _open = null;
@@ -683,10 +718,18 @@
       const cb = h('input', {type: 'checkbox', 'aria-label': `Select ${name()}`});
       cb.checked = !!x.sel;
       cb.addEventListener('change', () => { x.sel = cb.checked; tally(); });
-      const t = h('input', {type: 'text', class: 'field-input field-input-sm', id: `fc-opt-t${i}`, 'aria-label': `Option ${i + 1}`, placeholder: x.orig !== undefined && x.v0 === '' ? '(blank option)' : 'Option'});
+      const t = h('input', {type: 'text', class: 'field-input field-input-sm', id: `fc-opt-t${i}`, 'aria-label': `Option ${i + 1}`, placeholder: x.orig !== undefined && !x.v0.trim() ? '(blank option)' : 'Option'});
       t.value = x.value;
       t.addEventListener('input', () => { x.value = t.value; syncText(); });
-      t.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); add(i + 1); } });
+      t.addEventListener('change', () => {   // no redraw: the click that took the focus must find its button
+        settle(x);
+        if (t.value === x.value) return;
+        t.value = x.value;
+        syncText();
+        if (_open && _open.x === x) _open.b.refresh();
+        else { said.textContent = sentence(); said.title = x.cond; edit.textContent = 'Edit'; }
+      });
+      t.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); settle(x); add(i + 1); } });
       t.addEventListener('paste', e => {   // a list: one option for each line
         const lines = ((e.clipboardData && e.clipboardData.getData('text')) || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
         if (lines.length < 2) return;
@@ -696,29 +739,26 @@
         add(_opts.includes(x) ? i + 1 : i, items);
       });
       const a = CAT && x.cond ? analyze(x.cond, selfOption()) : null;
+      const sentence = () => !x.cond ? 'Always shows' : CAT ? shortLine(analyze(x.cond, selfOption())) : x.cond;
       const isOpen = _open && _open.x === x;
       const btn = (cls, text, label, fn, off) => { const b = h('button', {type: 'button', class: 'btn btn-xs ' + cls, text, 'aria-label': `${label} ${name()}`, title: label, onclick: fn}); b.disabled = !!off; return b; };
       const up = btn('btn-ghost', '↑', 'Move up', () => move(i, -1), !i), down = btn('btn-ghost', '↓', 'Move down', () => move(i, 1), i === _opts.length - 1);
       up.id = `fc-opt-u${i}`; down.id = `fc-opt-d${i}`;
       const edit = h('button', {type: 'button', class: 'btn btn-xs btn-ghost', id: `fc-opt-c${i}`, 'aria-expanded': String(!!isOpen), 'aria-label': `${isOpen ? 'Close' : x.cond ? 'Edit' : 'Set'} the condition of ${name()}`,
         text: isOpen ? 'Close' : x.cond ? 'Edit' : 'Set a condition', onclick: () => {
-          if (isOpen) {
-            if (_open.b.unfinished() && !_open.b.untouched()) { alert(UNFINISHED); return; }
-            _open = null;
-          } else {
-            if (_open && _open.b.unfinished() && !_open.b.untouched()) { alert(UNFINISHED); return; }
-            _open = {x, ...condPanel(() => x.cond, c => { x.cond = c; syncText(); })};
-            _bulk = null;
-          }
+          if (!canLeave()) return;
+          _open = isOpen ? null : {x, ...condPanel(() => x.cond, c => { x.cond = c; syncText(); })};
+          _bulk = null;
           drawOptions();
           (_open ? _open.node.querySelector('select, input:checked') : document.getElementById(`fc-opt-c${i}`)).focus();
         }});
       edit.disabled = !CAT;
+      const said = h('span', {class: 'text-dim', title: x.cond || null, text: isOpen ? 'When to show this option:' : sentence()});
       const real = a && !isOpen ? a.problems.filter(p => p.level !== 'note') : [];
       return h('div', {class: 'fc-opt'},
         h('div', {class: 'fc-opt-h'}, cb, t, up, down,
           btn('btn-danger-ghost', '×', 'Remove', () => { _opts.splice(i, 1); if (isOpen) _open = null; changed(_opts.length ? `fc-opt-t${Math.min(i, _opts.length - 1)}` : 'fc-opt-add'); })),
-        h('div', {class: 'fc-opt-c'}, h('span', {class: 'text-dim', title: x.cond || null, text: isOpen ? 'When to show this option:' : x.cond ? (a ? shortLine(a) : x.cond) : 'Always shows'}), edit),
+        h('div', {class: 'fc-opt-c'}, said, edit),
         isOpen ? _open.node : null,
         real.length ? drawProblems(real, fix => { x.cond = fix; changed(`fc-opt-c${i}`); }) : null);
     });
@@ -732,13 +772,17 @@
   }
 
   const UNFINISHED = 'A rule is not complete. Select its field and its answer, or remove the rule.';
+  const BULK_OPEN = 'The condition for the selected options is open. Click “Apply to the selected options” or “Cancel”.';
   /* Why the dialog must not be saved now, else ''. A rule or a label that is
      not complete is on the screen only: a save would drop it with no word. */
   function unfinished() {
     if (_fieldB && _fieldB.unfinished()) return UNFINISHED;
     if ((mEl('field_type') || {}).value !== 'select') return '';
-    if (_open && _open.b.unfinished() && !_open.b.untouched()) return UNFINISHED;
-    if (_bulk) return 'The condition for the selected options is open. Click “Apply to the selected options” or “Cancel”.';
+    if (halfBuilt(_open)) return UNFINISHED;
+    if (_bulk) return BULK_OPEN;
+    _opts.forEach(settle);
+    const bar = _opts.find(x => x.value !== x.v0 && x.value.includes('|'));
+    if (bar) return `The option ${q(bar.value.trim())} has “|” in its label. Use “|” only between a label and its condition, or remove it.`;
     if (_opts.some(x => x.cond && !optUsed(x))) return 'An option has a condition, but no text. Write its text, or remove it.';
     return '';
   }
@@ -752,7 +796,7 @@
     if (!modal.dataset.fcBound) {
       modal.dataset.fcBound = '1';
       mEl('conditional_show_when').addEventListener('input', () => { if (_fieldB) _fieldB.refresh(); });
-      mEl('field_key').addEventListener('change', refreshModal);
+      mEl('field_key').addEventListener('change', () => refreshModal());
       mEl('options_text').addEventListener('input', readText);
     }
     load().then(() => {
@@ -765,8 +809,8 @@
       modal.querySelectorAll('.fc-adv').forEach(d => { d.open = true; });
     });
   }
-  function refreshModal() {
-    if (_fieldB) _fieldB.refresh();
+  function refreshModal(isSaved) {   // isSaved: the dialog has just got the stored field
+    if (_fieldB) _fieldB.refresh(isSaved);
     if (CAT) drawOptions();
   }
   /* The CONDITION column of the field tables: the sentence, not the text. */

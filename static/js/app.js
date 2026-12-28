@@ -4068,7 +4068,7 @@ function _populateFieldModal(field) {
   const notesEl = modal.querySelector('[name="notes_content"]');
   if (notesEl) notesEl.value = field.notes_content || '';
   _toggleFieldTypeOptions(field.field_type);
-  if (window.FormCond) window.FormCond.refreshModal();
+  if (window.FormCond) window.FormCond.refreshModal(true);
 }
 
 function _toggleFieldTypeOptions(type) {
