@@ -109,6 +109,9 @@ The model
   the duplicate's riders (archived when the keeper keeps its own
   estimate); discarding a draft archives the show's live riders. Not in find_module.
 
+* PAST SHOWS beside the estimate (match, compare, copy): estimates_past.py.
+  Lines copied from there carry `source_ref`.
+
 Show budgets
 ------------
 * ONE optional `show_budgets` row per show — a production budget that may
@@ -679,7 +682,7 @@ def _lines(db, show_id):
     out = []
     for r in rows:
         l = {k: r[k] for k in ('id', 'kind', 'section', 'label', 'asset_type_id',
-                               'source_id', 'vendor', 'quantity', 'hours', 'days', 'rate',
+                               'source_id', 'source_ref', 'vendor', 'quantity', 'hours', 'days', 'rate',
                                'weekly_rate', 'rate_basis', 'amount', 'note', 'sort_order')}
         for k in ('quantity', 'hours', 'rate', 'weekly_rate', 'amount'):
             if l[k] is not None:
@@ -1170,12 +1173,12 @@ def _insert_line(db, show_id, est_id, l):
     return db.execute(
         'INSERT INTO show_estimate_lines (show_id, estimate_id, kind, section, label, '
         'asset_type_id, source_id, vendor, quantity, hours, days, rate, weekly_rate, rate_basis, '
-        'amount, note, sort_order) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '
-        '%s, %s, %s, %s, %s) RETURNING id',
+        'amount, note, source_ref, sort_order) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '
+        '%s, %s, %s, %s, %s, %s, %s) RETURNING id',
         (show_id, est_id, l['kind'], l.get('section') or '', l['label'],
          l.get('asset_type_id'), l.get('source_id'), l.get('vendor') or '', l['quantity'],
          l.get('hours'), l['days'], l['rate'], l.get('weekly_rate'), l['rate_basis'], amt,
-         l.get('note') or '', pos)).fetchone()['id']
+         l.get('note') or '', l.get('source_ref') or '', pos)).fetchone()['id']
 
 
 # A page loaded before 3.102.0 sends an hourly rate; read as a flat fee it
@@ -2148,7 +2151,10 @@ def register(app, **deps):
     safe_content_disposition, external_catalog (db → the external-rental
     catalog the CURRENT viewer may pick from: [{id, name, category, group,
     vendor, description, rate, rate_basis}]), is_external_type (db, type id
-    → bool), upload_max (→ bytes), file_store, s3_storage (the modules)."""
+    → bool), upload_max (→ bytes), file_store, s3_storage (the modules); past_shows (db → the past
+    shows this person can open), past_defaults (db, show_id → {name, group,
+    groups}), past_figures (db, ids → {id: figures}), past_items (db, id →
+    {gear, rentals, external_labor}), company_key."""
     _d.update(deps, app=app)
     login = deps['login_required']
     from functools import wraps
@@ -2195,6 +2201,8 @@ def register(app, **deps):
     rule('/shows/<int:show_id>/estimate/reopen', 'estimate_reopen', _estimate_reopen, ('POST',))
     rule('/shows/<int:show_id>/estimate/copy-gear', 'estimate_copy_gear', _copy_gear,
          ('POST',))
+    import estimates_past       # past shows beside the estimate (needs this module loaded)
+    estimates_past.register(rule)
     rule('/shows/<int:show_id>/estimate.pdf', 'estimate_pdf', _estimate_pdf)
     rule('/shows/<int:show_id>/estimate/documents', 'estimate_doc_upload', _doc_upload,
          ('POST',))

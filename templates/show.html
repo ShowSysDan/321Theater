@@ -4156,6 +4156,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
 
 {% block scripts %}
 {% if estimates_enabled %}
+<script src="{{ url_for('static', filename='js/estimates_past.js') }}?v={{ app_version }}" defer></script>
 <script src="{{ url_for('static', filename='js/estimates.js') }}?v={{ app_version }}" defer></script>
 {% endif %}
 <style>

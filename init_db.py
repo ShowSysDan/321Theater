@@ -2913,7 +2913,8 @@ CREATE TABLE IF NOT EXISTS show_estimate_lines (
     amount        DOUBLE PRECISION DEFAULT 0,
     note          TEXT DEFAULT '',
     sort_order    INTEGER DEFAULT 0,
-    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    source_ref    TEXT DEFAULT ''
 );
 -- What an estimate was built from (3.95.0): the show's tech rider (and its
 -- revisions). Removing one ARCHIVES it (deleted_at / deleted_by, DB bytes
@@ -3109,6 +3110,8 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         # positions. flat_fee NULL = not set.
         f"ALTER TABLE \"{app_schema}\".estimate_labor_blocks ADD COLUMN IF NOT EXISTS vendor TEXT DEFAULT ''",
         f'ALTER TABLE "{app_schema}".estimate_labor_blocks ADD COLUMN IF NOT EXISTS flat_fee DOUBLE PRECISION',
+        # The past-show item an estimate line was copied from.
+        f"ALTER TABLE \"{app_schema}\".show_estimate_lines ADD COLUMN IF NOT EXISTS source_ref TEXT DEFAULT ''",
         # What an estimate was built from (3.95.0): the Programming
         # department's show description when there is no tech rider.
         f"ALTER TABLE \"{app_schema}\".show_estimates ADD COLUMN IF NOT EXISTS basis_description TEXT DEFAULT ''",

@@ -3868,6 +3868,29 @@ html.embed-view body { padding: 0 !important; }
 .est-docs-removed .est-docs { margin-top: 6px; }
 .est-basis-tag { font-size: 11px; padding: 1px 8px; border-radius: 999px; border: 1px solid var(--border); white-space: nowrap; }
 
+/* Past shows beside the estimate (estimates_past.js). */
+.est-past .est-add-row .est-f { flex: 1 1 200px; min-width: 0; }
+.est-past-list { max-height: 330px; overflow-y: auto; }
+.est-past-list .est-chip { margin-left: 8px; }
+.est-past-total { font-variant-numeric: tabular-nums; font-weight: 600; font-size: 13px; }
+.est-past-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 12px; align-items: start; }
+.est-past-wide { grid-column: 1 / -1; margin: 0; }
+.est-past-card { border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; min-width: 0;
+  display: flex; flex-direction: column; gap: 10px; }
+.est-past-head { display: flex; gap: 8px; align-items: flex-start; }
+.est-past-card summary { cursor: pointer; font-size: 12px; font-weight: 600; }
+.est-past-card .est-totals td + td { padding-left: 8px; }
+.est-past-card .est-totals .est-past-sub td { padding-top: 0; }
+.est-past-card .est-totals .est-tgrand td { font-size: 13px; }
+.est-past-card .btn:disabled { opacity: .5; }
+.est-past-items { list-style: none; margin: 4px 0 0; padding: 0; font-size: 12px; }
+.est-past-items li { border-bottom: 1px solid var(--border); padding: 4px 0; }
+.est-past-items li, .est-past-items label { display: flex; gap: 8px; align-items: baseline; }
+.est-past-items label { flex: 1 1 auto; min-width: 0; }
+.est-past-item { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.est-past-items .num { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.est-past-items .est-chip { display: inline-block; margin-left: 6px; }
+
 /* External-rental catalog pre-fill in the Add External Rental dialogs (3.93.0, app.js ExtRentalCatalog). */
 .est-budget { display: flex; flex-direction: column; gap: 10px; }
 .est-zone-live { border-left: 4px solid var(--event); padding-left: 16px; }

@@ -44103,6 +44103,98 @@ def _estimate_current_figures(db, show_id):
             'labor_basis': 'settled' if settled else 'scheduled'}
 
 
+def _estimate_past_shows(db):
+    """The past shows an estimate may be compared with: real shows the
+    signed-in person can open, whose last day is before today. Names and
+    dates only, one query (the match is on words, in Python)."""
+    ok = get_accessible_shows(session['user_id'])
+    rows = db.execute("""
+        SELECT s.id, s.name, s.venue, pf.n AS performances,
+               LEAST(s.show_date, s.load_in_date, s.load_out_date, pf.first_perf) AS first_day,
+               GREATEST(s.show_date, s.load_in_date, s.load_out_date, pf.last_perf) AS last_day,
+               COALESCE(NULLIF(TRIM(ad.field_value), ''),
+                        NULLIF(TRIM(s.performance_company), ''), '') AS company
+          FROM shows s
+          LEFT JOIN (SELECT show_id, MIN(perf_date) AS first_perf, MAX(perf_date) AS last_perf,
+                            COUNT(perf_date) AS n
+                       FROM show_performances GROUP BY show_id) pf ON pf.show_id = s.id
+          LEFT JOIN advance_data ad ON ad.show_id = s.id AND ad.field_key = 'performance_company'
+         WHERE COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_cancelled, 0) = 0
+           AND COALESCE(s.is_tentative, 0) = 0
+           AND GREATEST(s.show_date, s.load_in_date, s.load_out_date, pf.last_perf) < %s""",
+        (date.today(),)).fetchall()
+    rows = [r for r in rows if ok is None or r['id'] in ok]
+    unsettled = _unsettled_show_ids(db, [r['id'] for r in rows])
+    internal = _internal_company_keys(db)
+    out = []
+    for r in rows:
+        a, b, key = _as_date(r['first_day']), _as_date(r['last_day']), _company_key(r['company'])
+        out.append({'id': r['id'], 'name': r['name'] or '', 'venue': (r['venue'] or '').strip(),
+                    'group': r['company'].strip(), 'group_key': key, 'internal': key in internal,
+                    'start': a.isoformat(), 'end': b.isoformat(), 'days': (b - a).days + 1,
+                    'performances': int(r['performances'] or 0) or 1,
+                    'settled': r['id'] not in unsettled})
+    return out
+
+
+def _estimate_past_defaults(db, show_id):
+    """What the Past shows search starts from, and the groups it can pick."""
+    s = db.execute('SELECT name, performance_company FROM shows WHERE id = %s', (show_id,)).fetchone()
+    if not s:
+        return None
+    return {'name': s['name'] or '',
+            'group': (_show_performance_company(db, show_id) or s['performance_company'] or '').strip(),
+            'groups': _performance_company_options(db, include_rates=False)}
+
+
+def _estimate_past_figures(db, show_ids):
+    """{show_id: figures} of past shows, from the engines the Final Invoice
+    uses. labor = the settled house crew (None = not settled, never 0);
+    external labor apart; gear = what was charged, savings = the value of our
+    gear on an internal arts group's show (never in a total)."""
+    ids = list(show_ids)
+    unsettled = _unsettled_show_ids(db, ids)
+    raw, billed = _report_rental_totals(db, ids), _estimate_rental_totals(db, ids)
+    internal = _internal_show_ids(db, ids)
+    out = {}
+    with _show_rows_batched(ids):
+        for sid in ids:
+            lines, labor = [], None
+            ext = _external_labor_lines(db, sid)[1]
+            if sid not in unsettled:
+                lines, total = _calc_post_show_labor_cost(db, sid)
+                labor = round(total - ext, 2)
+            gear, rental = billed.get(sid, (0.0, 0.0))
+            out[sid] = {'labor': labor, 'external_labor': ext, 'lines': lines,
+                        'gear': round(gear, 2), 'rental': round(rental, 2),
+                        'savings': round(raw.get(sid, (0.0, 0.0))[0], 2) if sid in internal else None}
+    return out
+
+
+def _estimate_past_items(db, show_id):
+    """The lines behind those figures: billed gear, billed external rentals,
+    external labor. `cost` is what the past show had."""
+    gear = db.execute("""
+        SELECT sa.id, sa.asset_type_id, sa.quantity, sa.locked_price, sa.rental_start, sa.rental_end,
+               at.name, COALESCE(at.is_retired, 0) AS retired,
+               COALESCE(at.hide_from_pm, 0) AS hidden
+          FROM show_assets sa JOIN asset_types at ON at.id = sa.asset_type_id
+         WHERE sa.show_id = %s AND sa.is_hidden = 0 ORDER BY at.name, sa.id""", (show_id,)).fetchall()
+    rent = db.execute('SELECT er.id, er.description, er.cost FROM show_external_rentals er '
+                      f'WHERE er.show_id = %s AND {_ER_BILLED_SQL} ORDER BY er.sort_order, er.id',
+                      (show_id,)).fetchall()
+    return {'gear': [{'id': r['id'], 'type_id': r['asset_type_id'], 'name': r['name'] or '',
+                      'quantity': int(r['quantity'] or 1), 'retired': bool(r['retired']), 'hidden': bool(r['hidden']),
+                      'days': _rental_days(r['rental_start'], r['rental_end']),
+                      'cost': round(float(r['locked_price'] or 0) * int(r['quantity'] or 1), 2)}
+                     for r in gear],
+            'rentals': [{'id': r['id'], 'name': r['description'] or '', 'vendor': '',
+                         'cost': round(float(r['cost'] or 0), 2)} for r in rent],
+            'external_labor': [{'id': l['external_labor_id'], 'name': l['position_name'],
+                                'vendor': l['vendor'], 'cost': l['line_total']}
+                               for l in _external_labor_lines(db, show_id)[0]]}
+
+
 estimates_module.register(
     app,
     get_db=get_db,
@@ -44133,6 +44225,11 @@ estimates_module.register(
     safe_content_disposition=_safe_content_disposition,
     external_catalog=lambda db: _external_rental_catalog(db),
     is_external_type=lambda db, tid: _is_external_type(db, tid),
+    past_shows=_estimate_past_shows,
+    past_defaults=_estimate_past_defaults,
+    past_figures=_estimate_past_figures,
+    past_items=_estimate_past_items,
+    company_key=_company_key,
     upload_max=_get_upload_max,
     file_store=file_store,
     s3_storage=s3_storage,

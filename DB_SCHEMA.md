@@ -675,7 +675,7 @@ Staff contact directory (Settings → Contacts): names, titles, departments, pho
 
 *Schema:* app
 
-What a show estimate was built from (3.95.0, module `estimates`, admin only): the show's tech rider and its revisions, uploaded in the "Built from" card of the Budget & Estimate tab and listed on the estimate PDF. Bytes are file_store kind `estimate_files` (S3 and / or the DB copy; read only via file_store.read_bytes). Removing one ARCHIVES it (`deleted_at` / `deleted_by` set, a DB copy gzipped in place, the S3 object kept) — never destroyed, there is no purge: the point is the record of what the estimate was built against. Uploads and removals are refused while the estimate is locked. Keyed by show (the estimate is one per show): cascades with the show; always moves to the keeper on a show merge (archived first when the keeper keeps its own estimate); discarding a draft estimate archives the show's live rows; never copied by Clone show; not indexed by search.
+What a show estimate was built from (3.95.0, module `estimates`, testers only): the show's tech rider and its revisions, uploaded in the "Built from" card of the Budget & Estimate tab and listed on the estimate PDF. Bytes are file_store kind `estimate_files` (S3 and / or the DB copy; read only via file_store.read_bytes). Removing one ARCHIVES it (`deleted_at` / `deleted_by` set, a DB copy gzipped in place, the S3 object kept) — never destroyed, there is no purge: the point is the record of what the estimate was built against. Uploads and removals are refused while the estimate is locked. Keyed by show (the estimate is one per show): cascades with the show; always moves to the keeper on a show merge (archived first when the keeper keeps its own estimate); discarding a draft estimate archives the show's live rows; never copied by Clone show; not indexed by search.
 
 | Column | Type | Notes |
 |---|---|---|
@@ -1055,6 +1055,7 @@ One line of a show estimate (3.92.0). Every number is the line's OWN copy — te
 | `note` | TEXT, default `''` | What the line contains (≤ 2000), editable on every line and printed on the PDF. |
 | `sort_order` | INTEGER, default `0` | Display order. |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
+| `source_ref` | TEXT, default `''` | The past-show item the line was copied from: `past:<show id>:labor` (the settled house crew as one flat fee), `past:<show id>:gear:<show_assets id>`, `…:rentals:<show_external_rentals id>` or `…:external_labor:<show_external_labor id>`. Plain text, no FK (the item may be gone); it only makes a second copy ask first. '' = any other line. |
 
 ### `show_estimates`
 
