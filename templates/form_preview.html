@@ -134,7 +134,7 @@
 
   // Buttons that need a real show (requests, files, PDFs, a new arts group).
   // Capture phase: stopped before their own handlers.
-  const STOP = '.adv-piano-block, .adv-pdf-form-block, .adv-file-upload';
+  const STOP = '.adv-piano-block, .adv-fire-block, .adv-pdf-form-block, .adv-file-upload';
   form.addEventListener('click', e => {
     const b = e.target.closest('button, a, label.adv-file-pick');
     if (!b || !b.closest(STOP)) return;
@@ -143,6 +143,8 @@
   }, true);
   const pl = $('piano-tuning-list');
   if (pl) pl.textContent = 'The tuning requests of the show are here.';
+  const fl = $('fire-watch-list');
+  if (fl) fl.textContent = 'The fire watches of the show are here.';
 
   bindAdvanceForm();
 

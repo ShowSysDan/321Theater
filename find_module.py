@@ -7,8 +7,8 @@
 TAGS. Anyone can write a #tag in any free-text box of a show (Advance text /
 notes fields, schedule rows + VENUE & TECH text, Post Show notes, comments,
 labor notes / day notes / line notes, Assets line notes (never hidden,
-admin-only lines), external rentals, piano tuning notes (only while the
-piano_tuning module is on), file descriptions). Nothing is stored at write time:
+admin-only lines), external rentals, piano tuning notes and fire watch effects /
+notes (only while their module is on), file descriptions). Nothing is stored at write time:
 the tag index is a QUERY over the live text (`_sources_sql`, one UNION ALL
 builder over every source), so the ~25 write paths, the module code, merges
 and snapshot restores can never leave a stale index behind.
@@ -53,7 +53,7 @@ Deep links: /shows/<id>?tab=<tab>&focus=<kind>:<ref>, handled by tags.js on
 the show page. Kinds (FOCUS_KINDS): adv:<field_key>, sched:<row_id>,
 schedmeta:<key>, postnotes:<key>, comment:<id>, labornotes,
 laborday:<YYYY-MM-DD>, laborreq:<labor_request id>, pslabor:<post_show_labor
-id>, asset:<show_assets id>, rental:<external rental id>, piano:<tuning id>,
+id>, asset:<show_assets id>, rental:<external rental id>, piano:<tuning id>, fire:<watch id>,
 file:<attachment id>.
 """
 
@@ -165,13 +165,14 @@ def tagify(text):
 # ─── The text sources (ONE builder — keep the inventory here) ─────────────────
 # Each branch: (kind, FROM ... [WHERE ...] sql, extra where or '', show col,
 # ref expr, label expr, body expr, date expr (ISO text), time expr).
-# Labels are finished in Python (_occ_label). manager_notes / the piano
-# cancel note are manager-only and are NEVER a source. Piano-owned schedule
-# rows and piano external-rental lines carry derived text — excluded.
+# Labels are finished in Python (_occ_label). manager_notes / the
+# cancel notes are manager-only and are NEVER a source. Schedule rows and
+# external-rental lines owned by a piano tuning or a fire watch carry derived
+# text — excluded.
 # Hidden (admin-only) asset lines are never a source either: the Assets tab,
 # invoices and reports hide them from non-admins, and the tag counts are
-# cached per access set, not per role. The 'piano' branch is dropped while
-# the piano_tuning module is off (_sources_sql).
+# cached per access set, not per role. The 'piano' and 'fire' branches are
+# dropped while their module is off (_sources_sql).
 
 _POSTNOTE_LABELS = {
     'show_notes_tour': 'Show Notes (Tour/Client)',
@@ -188,7 +189,7 @@ _BRANCHES = (
      "(ff.field_type IN ('text', 'textarea') OR ff.is_notes_field = 1)",
      'ad.show_id', 'ad.field_key', 'ff.label', 'ad.field_value', 'NULL', 'NULL'),
     ('sched', 'schedule_rows sr LEFT JOIN show_performances sp ON sp.id = sr.perf_id',
-     'sr.piano_tuning_id IS NULL',
+     'sr.piano_tuning_id IS NULL AND sr.fire_watch_id IS NULL',
      'sr.show_id', 'sr.id', "''",
      "concat_ws(chr(10), NULLIF(sr.description, ''), NULLIF(sr.notes, ''))",
      "COALESCE(NULLIF(sr.day_date, ''), " + _ISO.format('sp.perf_date') + ')',
@@ -206,11 +207,15 @@ _BRANCHES = (
     ('asset', 'show_assets sa LEFT JOIN asset_types aty ON aty.id = sa.asset_type_id',
      'COALESCE(sa.is_hidden, 0) = 0',
      'sa.show_id', 'sa.id', 'aty.name', 'sa.notes', 'NULL', 'NULL'),
-    ('rental', 'show_external_rentals er', 'er.piano_tuning_id IS NULL',
+    ('rental', 'show_external_rentals er', 'er.piano_tuning_id IS NULL AND er.fire_watch_id IS NULL',
      'er.show_id', 'er.id', "''", 'er.description', 'NULL', 'NULL'),
     ('piano', 'piano_tunings pt', 'pt.show_id IS NOT NULL',
      'pt.show_id', 'pt.id', 'pt.piano', 'pt.notes',
      _ISO.format('COALESCE(pt.tuning_date, pt.requested_date)'), 'NULL'),
+    ('fire', 'fire_watches fw', 'fw.show_id IS NOT NULL',
+     'fw.show_id', 'fw.id', 'fw.effect',
+     "concat_ws(chr(10), NULLIF(fw.effect, ''), NULLIF(fw.notes, ''))",
+     _ISO.format('fw.watch_date'), 'fw.start_time'),
     ('postnotes', 'post_show_notes pn', 'pn.field_key IN (' + _POSTNOTE_KEYS_SQL + ')',
      'pn.show_id', 'pn.field_key', "''", 'pn.field_value', 'NULL', 'NULL'),
     ('pslabor', 'post_show_labor pl LEFT JOIN job_positions pjp ON pjp.id = pl.position_id', '',
@@ -226,7 +231,7 @@ _BRANCHES = (
 
 # kind → (show-page tab, ordering on the tag page)
 FOCUS_KINDS = {
-    'adv': ('advance', 0), 'piano': ('advance', 1),
+    'adv': ('advance', 0), 'piano': ('advance', 1), 'fire': ('advance', 1),
     'sched': ('schedule', 2), 'schedmeta': ('schedule', 3),
     'labornotes': ('staffing', 4), 'laborday': ('staffing', 5), 'laborreq': ('staffing', 6),
     'asset': ('assets', 7), 'rental': ('assets', 8),
@@ -235,37 +240,39 @@ FOCUS_KINDS = {
 }
 
 
-_PIANO_TTL = 5.0
-_piano_memo = (0.0, None)    # (monotonic time read, value)
+# kind → the module whose switch decides if it is a source.
+_MODULE_KINDS = {'piano': 'piano_tuning', 'fire': 'fire_watch'}
+_SWITCH_TTL = 5.0
+_off_memo = (0.0, None)    # (monotonic time read, value)
 
 
-def _piano_on():
-    """The piano_tuning module's switch (app.py's module_enabled, injected —
-    this module never imports app.py). Off = its notes are no source.
-    Remembered for _PIANO_TTL s: module_enabled is a DB read, and the
-    all-tags cache (hit on every /api/tags keystroke) is keyed on it."""
-    global _piano_memo
-    ts, val = _piano_memo
+def _kinds_off():
+    """The kinds whose module is switched off (app.py's module_enabled,
+    injected — this module never imports app.py), as a frozenset. Remembered
+    for _SWITCH_TTL s: module_enabled is a DB read, and the all-tags cache
+    (hit on every /api/tags keystroke) is keyed on it."""
+    global _off_memo
+    ts, val = _off_memo
     now = time.monotonic()
-    if val is None or now - ts >= _PIANO_TTL:
-        val = bool(_d['module_enabled']('piano_tuning'))
-        _piano_memo = (now, val)
+    if val is None or now - ts >= _SWITCH_TTL:
+        val = frozenset(k for k, m in _MODULE_KINDS.items() if not _d['module_enabled'](m))
+        _off_memo = (now, val)
     return val
 
 
-def _sources_sql(cond, cond_params=(), show_ids=None, piano=None):
+def _sources_sql(cond, cond_params=(), show_ids=None, off=None):
     """(sql, params) for the UNION ALL of every text source, as rows of
     (show_id, kind, ref, label, body, at_date, at_time). `cond` is a body
     predicate with '{body}' standing for the branch's text expression (e.g.
     "strpos({body}, '#') > 0") and `cond_params` its parameters, applied in
     EVERY branch so each table is filtered at the source. show_ids: None = all
-    shows, else only those ids. piano: include the piano-tuning branch
-    (None = read the module switch now)."""
-    if piano is None:
-        piano = _piano_on()
+    shows, else only those ids. off: the kinds to leave out
+    (None = read the module switches now)."""
+    if off is None:
+        off = _kinds_off()
     parts, params = [], []
     for (kind, frm, where, show, ref, label, body, at_date, at_time) in _BRANCHES:
-        if kind == 'piano' and not piano:
+        if kind in off:
             continue
         conds = [where] if where else []
         # Tentative (draft) shows are private to their owner / project:
@@ -307,9 +314,9 @@ _cache_lock = threading.Lock()
 def all_tag_counts(db, show_ids=None):
     """[{tag, n (occurrences = text boxes holding it), shows}] for every tag,
     most used first. Cached per process for _CACHE_TTL seconds per access set
-    (and piano-module state, which decides whether tuning notes count)."""
-    piano = _piano_on()
-    key = (piano, 'all' if show_ids is None else tuple(show_ids))
+    (and the module switches, which decide which notes count)."""
+    off = _kinds_off()
+    key = (off, 'all' if show_ids is None else tuple(show_ids))
     now = time.monotonic()
     with _cache_lock:
         hit = _cache.get(key)
@@ -318,7 +325,7 @@ def all_tag_counts(db, show_ids=None):
     if show_ids is not None and not show_ids:
         out = []
     else:
-        src, params = _sources_sql("strpos({body}, '#') > 0", (), show_ids, piano=piano)
+        src, params = _sources_sql("strpos({body}, '#') > 0", (), show_ids, off=off)
         rows = _d['get_db_rows'](db, f"""
             SELECT tag, COUNT(*) AS n, COUNT(DISTINCT show_id) AS shows FROM (
               SELECT DISTINCT s.show_id, s.kind, s.ref, lower(m[1]) AS tag
@@ -477,6 +484,8 @@ def _occ_label(r):
         return 'Assets › External rental'
     if kind == 'piano':
         return 'Piano Tuning › ' + (f'{label} notes' if label else 'Notes')
+    if kind == 'fire':
+        return 'Fire Watch' + ''.join(f' · {x}' for x in (label, day) if x)
     if kind == 'postnotes':
         return f'Post Show › {_POSTNOTE_LABELS.get(r["ref"], r["ref"])}'
     if kind == 'pslabor':
@@ -954,7 +963,7 @@ def register(app, **deps):
       get_db, get_current_user, login_required, can_access_show,
       get_accessible_shows, my_pm_names, pm_contacts_many, name_key, as_date,
       ts_out, get_distinct_venues, module_enabled (app.py's switch for the
-      optional modules — piano tuning notes are a source only while it's on).
+      optional modules — piano tuning and fire watch text is a source only while on).
     Called once from app.py; everything else in this file is self-contained.
     """
     _d.update(deps, app=app)

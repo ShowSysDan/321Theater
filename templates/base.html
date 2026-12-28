@@ -317,6 +317,7 @@
           <option value="scheduler">Scheduler</option>
           <option value="asset_manager">Asset Manager</option>
           <option value="piano_manager">Piano Tuning Manager</option>
+          <option value="fire_watch_manager">Fire Watch Manager</option>
         </select>
         {% endif %}
       </div>
@@ -461,7 +462,7 @@
     {# Notifications (the list app.js fills — same ids as the old bell panel) #}
     <div id="inbox-view-notifications" class="inbox-view" hidden>
       <div class="inbox-toolbar">
-        <span class="text-dim" style="font-size:11px;flex:1">Mentions, approvals, piano tunings{% if _proj_on %}, tasks{% endif %}…</span>
+        <span class="text-dim" style="font-size:11px;flex:1">Mentions, approvals, piano tunings, fire watches{% if _proj_on %}, tasks{% endif %}…</span>
         <button type="button" id="notif-mark-all" class="btn btn-xs btn-ghost" onclick="markAllNotifRead()">Mark all read</button>
       </div>
       <div id="notif-panel-list" class="inbox-list notif-panel-list"{% if _proj_on %} data-tasks="1"{% endif %}>
@@ -832,10 +833,10 @@ _navBadgePoller('approvals', '/api/asset-approvals/pending-count', (badge, d) =>
     : `${pending} pending approval${pending === 1 ? '' : 's'} in the next ${d.window_days} days`;
 });
 
-// Piano Tuning (3.12.1): new requests + open cancellation requests waiting on
-// the piano manager; red + pulsing when one is needed within a week or a
+// External Services: new requests + open cancellation requests waiting on the
+// piano tuning / fire watch manager; red + pulsing when one is needed within a week or a
 // cancellation is waiting.
-_navBadgePoller('piano', '/api/piano-tunings/pending-count', (badge, d) => {
+_navBadgePoller('external', '/api/external-services/pending-count', (badge, d) => {
   const n = (d.pending | 0);
   badge.hidden = n <= 0;
   badge.textContent = n > 0 ? String(n) : '';

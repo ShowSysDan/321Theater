@@ -72,6 +72,7 @@ const PDF_SCALE = 1.5;  // also used on the filler page
 pdfjsLib.GlobalWorkerOptions.workerSrc =
   "{{ url_for('static', filename='js/vendor/pdfjs/pdf.worker.js') }}";
 
+const FIRE_SOURCES = {{ (fire_sources | default([])) | tojson }};   // [[key, label], …]
 let _fields = [];      // [{name, label, type, page, x, y, w, h, font_size, source_key?}]
 let _selected = null;  // index into _fields, or null
 let _dirty = false;
@@ -95,9 +96,15 @@ function markClean() {
 
 function _advanceFieldOptions(selected) {
   // Render <option> markup for the "Pull from advance" picker.
-  return _advanceFields.map(f =>
+  const opts = _advanceFields.map(f =>
     `<option value="${escapeHtml(f.field_key)}"${f.field_key === selected ? ' selected' : ''}>${escapeHtml(f.label)} (${escapeHtml(f.field_key)})</option>`
   ).join('');
+  // Fire watch values: filled only on a fire watch form.
+  const fire = FIRE_SOURCES.slice();
+  if (selected.startsWith('fw:') && !fire.some(s => s[0] === selected)) fire.push([selected, selected]);
+  if (!fire.length) return opts;
+  return `<optgroup label="Advance Sheet">${opts}</optgroup><optgroup label="Fire watch">` + fire.map(([k, label]) =>
+    `<option value="${escapeHtml(k)}"${k === selected ? ' selected' : ''}>${escapeHtml(label)}</option>`).join('') + '</optgroup>';
 }
 
 async function _loadAdvanceFields() {
@@ -111,7 +118,7 @@ async function _loadAdvanceFields() {
         // Skip field types that don't carry a string value (pdf_form is
         // recursive; notes is static; file_upload is a file). Everything
         // else is fair game for pre-fill.
-        if (['pdf_form', 'notes', 'file_upload'].includes(f.field_type)) continue;
+        if (['pdf_form', 'notes', 'file_upload', 'piano_tuning', 'fire_watch'].includes(f.field_type)) continue;
         flat.push({field_key: f.field_key, label: f.label || f.field_key, field_type: f.field_type});
       }
     }

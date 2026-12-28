@@ -25,6 +25,8 @@ rundown. To add one, write its functions and add one entry; the settings page
                draft=True (test e-mail) must write nothing. May be None.
     day        (db, day) -> [email_layout block, …] for information that is
                about the building's day, not one show. May be None.
+    busy       (db, day) -> bool, optional: True = this section has something
+               on that day, so the day is sent even with no show.
 
 A stored section list that predates a new section does not switch it on: the
 admin ticks it (`security_rundown_sections` holds the ticked keys).
@@ -68,7 +70,7 @@ MAX_PEOPLE = 1000
 MAX_EXTRA = 100
 
 DEFAULTS = {'enabled': '0', 'time': '07:00', 'day_offset': '0',
-            'sections': '["schedule", "signin"]', 'send_empty': '0',
+            'sections': '["schedule", "signin", "firewatch"]', 'send_empty': '0',
             'recipients': '[]', 'groups': '[]', 'extra': '', 'since': ''}
 
 
@@ -96,6 +98,18 @@ def _signin_attach(show, day, draft):
     return _d['signin_pdf'](show['id'])
 
 
+def _fire_day(db, day):
+    days = _d['fire_watch_days'](db, day)
+    head = {'heading': 'Fire watch, next 7 days'}
+    if not days:
+        return [dict(head, items=['There is no fire watch in the next 7 days.'])]
+    return [dict(head, items=[f'{_day_label(d)}: {line}' for d, lines in days for line in lines])]
+
+
+def _fire_busy(db, day):
+    return bool(_d['fire_watch_days'](db, day, 1))
+
+
 SECTIONS = [
     {'key': 'schedule', 'label': 'Production schedule',
      'hint': 'The schedule PDF of each show that has a schedule. If the schedule changed after '
@@ -106,6 +120,11 @@ SECTIONS = [
      'hint': 'The sign-in sheet PDF of each show that has names on its Sign-In Sheet tab.',
      'available': lambda: _d['module_enabled']('security_signin'),
      'check': _signin_check, 'attach': _signin_attach, 'day': None},
+    {'key': 'firewatch', 'label': 'Fire watch, next 7 days',
+     'hint': 'The times, rooms and effects of each fire watch, with the watches that are not for a show. '
+             'A day with a fire watch is always sent, also when there is no show.',
+     'available': lambda: _d['module_enabled']('fire_watch'),
+     'check': None, 'attach': None, 'day': _fire_day, 'busy': _fire_busy},
 ]
 
 
@@ -218,13 +237,16 @@ def _day_label(d):
 
 
 def build(day, cfg, draft=False):
-    """(subject, text, html, attachments, show count) for one day. Opens and
+    """(subject, text, html, attachments, show count, busy) for one day; busy =
+    a show or a section has something on that day. Opens and
     closes its own connection; the PDFs are made with none open. A document
     that can't be made is named in the e-mail, and never stops the rest."""
     db = _d['get_db']()
     try:
         shows = collect(db, day, cfg)
-        day_blocks = [b for s in _active_sections(cfg) if s['day'] for b in s['day'](db, day)]
+        secs = _active_sections(cfg)
+        day_blocks = [b for s in secs if s['day'] for b in s['day'](db, day)]
+        busy = bool(shows) or any(s['busy'](db, day) for s in secs if s.get('busy'))
     finally:
         db.close()
     by_key = {s['key']: s for s in SECTIONS}
@@ -271,7 +293,7 @@ def build(day, cfg, draft=False):
         blocks=blocks + day_blocks,
         note=f"📎 {len(files)} {'file' if len(files) == 1 else 'files'} attached" if files else '')
     subject = f"3·2·1→Theater | Security rundown | {_day_label(day)} | {count}"
-    return ('[Test] ' if draft else '') + subject, text, html, uniquify(files), n
+    return ('[Test] ' if draft else '') + subject, text, html, uniquify(files), n, busy
 
 
 def uniquify(files):
@@ -367,8 +389,8 @@ def _run(cfg, now):
 
     try:
         with _d['app'].app_context():
-            subject, text, html, files, n = build(day, cfg)
-        if not n and not cfg['send_empty']:
+            subject, text, html, files, n, busy = build(day, cfg)
+        if not busy and not cfg['send_empty']:
             _set('skipped', 'There were no shows on this day.', shows=0, recipients=0)
             _d['syslog_logger'].info(f'SECURITY_RUNDOWN_EMPTY date={day}')
             return
@@ -551,10 +573,12 @@ def _preview_view():
         return _bad('The date is not correct.')
     db = _d['get_db']()
     try:
-        shows = collect(db, day, settings())
+        cfg = settings()
+        shows = collect(db, day, cfg)
+        day_blocks = [b for s in _active_sections(cfg) if s['day'] for b in s['day'](db, day)]
     finally:
         db.close()
-    return jsonify({'date': day.isoformat(), 'shows': [
+    return jsonify({'date': day.isoformat(), 'day_blocks': day_blocks, 'shows': [
         {'id': e['show']['id'], 'name': e['show']['name'], 'venue': e['show']['venue'] or '',
          'perf': e['perf'], 'times': e['times'], 'dark': e['dark'], 'pm': (e['pm'] or {}).get('name') or '',
          'items': [{'has': i['has'], 'text': i['text']} for i in e['items']]} for e in shows]})
@@ -573,7 +597,7 @@ def _test_view():
         db.close()
     if not me or not me[0]:
         return _bad('Your account has no confirmed e-mail address. Add one in Settings → Users.')
-    subject, text, html, files, n = build(day, settings(), draft=True)
+    subject, text, html, files, n, _busy = build(day, settings(), draft=True)
     ok, msg = _d['send_email'](
         subject=subject, recipients=me, body_text=text, body_html=html, attachments=files,
         error_context={'purpose': 'security_rundown', 'triggered_by': session.get('user_id')})
@@ -591,7 +615,8 @@ def register(app, **deps):
     json_obj, syslog_logger, get_current_user, audience_groups,
     audience_people, parse_extra,
     mail, send_email, show_real_sql, show_span_dates, pm_contacts_for_show,
-    fmt_time, schedule_pdf(show_id, draft), signin_pdf(show_id)."""
+    fmt_time, schedule_pdf(show_id, draft), signin_pdf(show_id),
+    fire_watch_days(db, day[, days]) -> [(date, [line, …])]."""
     _d.update(deps, app=app)
     adm = deps['admin_required']
     for rule, name, fn, methods in (

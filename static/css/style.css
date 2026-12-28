@@ -2137,6 +2137,10 @@ html[data-theme="light"] .modal-overlay {
 /* Piano Tuning (3.9.0) */
 .piano-sched-row .sched-cell { background: rgba(236,72,153,0.06); color: var(--text-muted); cursor: default; }
 .piano-sched-lock { display: inline-block; font-size: 13px; padding: 0 6px; cursor: help; }
+/* A fire watch row: red box + a label, never colour alone. */
+.fire-sched-row { outline: 2px solid #DC2626; outline-offset: -2px; }
+.fire-sched-row .sched-cell { background: rgba(220,38,38,0.07); }
+.fire-tag { display: inline-block; margin: 0 6px; padding: 2px 7px; border-radius: 4px; background: #DC2626; color: #fff; font-size: 11px; font-weight: 600; letter-spacing: .04em; white-space: nowrap; }
 .piano-status { font-size: 10px; font-weight: 700; letter-spacing: .04em; padding: 2px 7px; border-radius: 10px; white-space: nowrap; text-transform: uppercase; }
 .piano-status-requested { background: rgba(245,158,11,.14); color: #d97706; }
 .piano-status-seen { background: rgba(59,130,246,.14); color: #3b82f6; }

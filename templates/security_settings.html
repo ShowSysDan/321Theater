@@ -212,7 +212,11 @@
         w.append(el('div', 'sr-line', [s.venue, s.dark ? 'Dark day' : s.times.length ? 'Performance ' + s.times.join(', ') : s.perf ? 'Performance, no time entered' : 'No performance', s.pm && 'PM: ' + s.pm].filter(Boolean).join(' · ')));
         s.items.forEach(i => w.append(el('div', 'sr-line' + (i.has ? ' has' : ''), (i.has ? '📎 ' : '— ') + i.text)));
         return w;
-      }) : [el('p', 'text-dim', 'There are no shows on this day.')]));
+      }) : [el('p', 'text-dim', 'There are no shows on this day.')]), ...(d.day_blocks || []).map(b => {
+        const w = el('div', 'sr-show');
+        w.append(el('b', '', b.heading), ...(b.items || []).map(i => el('div', 'sr-line', i)));
+        return w;
+      }));
     } catch (e) { if (my === seq) box.replaceChildren(el('p', 'text-dim', e.message)); }
   }
   $('sr-find').addEventListener('input', () => D && drawPeople());

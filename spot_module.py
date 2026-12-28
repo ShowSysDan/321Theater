@@ -356,7 +356,8 @@ def plan(db, cfg, *, show_id=None, start_date=None, end_date=None, mapping=None)
     if _on(cfg, 'spot_use_schedule_end'):
         for r in db.execute(
                 'SELECT show_id, perf_id, day_date, start_time, end_time '
-                'FROM schedule_rows WHERE show_id = ANY(%s)', (show_ids,)).fetchall():
+                'FROM schedule_rows WHERE show_id = ANY(%s) '
+                'AND piano_tuning_id IS NULL AND fire_watch_id IS NULL', (show_ids,)).fetchall():
             sched_by_show.setdefault(r['show_id'], []).append(r)
     caps = {}
     for c in db.execute("""

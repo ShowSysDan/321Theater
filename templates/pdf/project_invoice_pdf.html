@@ -127,9 +127,10 @@
   <div class="section-title">Show costs <span class="n">· {{ inv.shows|length }}</span></div>
   <table>
     <colgroup>
-      <col style="width: {{ 40 + (0 if inv.show_cols.assets else 24) + (0 if inv.show_cols.piano else 12) + (0 if inv.show_cols.labor else 12) }}%">
+      <col style="width: {{ 40 + (0 if inv.show_cols.assets else 24) + (0 if inv.show_cols.piano else 12) - (12 if inv.show_cols.fire else 0) + (0 if inv.show_cols.labor else 12) }}%">
       {% if inv.show_cols.assets %}<col style="width: 12%"><col style="width: 12%">{% endif %}
       {% if inv.show_cols.piano %}<col style="width: 12%">{% endif %}
+      {%- if inv.show_cols.fire %}<col style="width: 12%">{% endif %}
       {% if inv.show_cols.labor %}<col style="width: 12%">{% endif %}
       <col style="width: 12%">
     </colgroup>
@@ -137,6 +138,7 @@
       <th>Show</th>
       {% if inv.show_cols.assets %}<th class="num">Assets</th><th class="num">External</th>{% endif %}
       {% if inv.show_cols.piano %}<th class="num">Piano</th>{% endif %}
+      {%- if inv.show_cols.fire %}<th class="num">Fire watch</th>{% endif %}
       {% if inv.show_cols.labor %}<th class="num">Labor</th>{% endif %}
       <th class="num">Total</th>
     </tr></thead>
@@ -146,12 +148,13 @@
         <td>{{ s.name }}<div class="muted">{{ s.dates }}{% if s.venue %} · {{ s.venue }}{% endif %}{% if s.labor_note %} · {{ s.labor_note }}{% endif %}{% if s.savings_note %} · {{ s.savings_note }}{% endif %}</div></td>
         {% if inv.show_cols.assets %}<td class="num">{{ s.assets_text }}</td><td class="num">{{ s.external_text }}</td>{% endif %}
         {% if inv.show_cols.piano %}<td class="num">{{ s.piano_text }}</td>{% endif %}
+        {%- if inv.show_cols.fire %}<td class="num">{{ s.fire_text }}</td>{% endif %}
         {% if inv.show_cols.labor %}<td class="num">{{ s.labor_text }}</td>{% endif %}
         <td class="num">{{ s.total_text }}</td>
       </tr>
       {% endfor %}
       <tr class="total">
-        <td colspan="{{ 1 + (2 if inv.show_cols.assets else 0) + (1 if inv.show_cols.piano else 0) + (1 if inv.show_cols.labor else 0) }}">Show costs total</td>
+        <td colspan="{{ 1 + (2 if inv.show_cols.assets else 0) + (1 if inv.show_cols.piano else 0) + (1 if inv.show_cols.fire else 0) + (1 if inv.show_cols.labor else 0) }}">Show costs total</td>
         <td class="num">{{ inv.shows_total_text }}</td>
       </tr>
     </tbody>

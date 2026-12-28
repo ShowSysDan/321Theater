@@ -2662,6 +2662,7 @@ function collectScheduleData() {
       rows.push(Object.assign({perf_id: perfId, day_date: dayDate}, _schedCells(tr), {
         // Piano Tuning rows keep their link; the server re-derives their text.
         piano_tuning_id: tr.dataset.pianoId ? parseInt(tr.dataset.pianoId, 10) : null,
+        fire_watch_id: tr.dataset.fireId ? parseInt(tr.dataset.fireId, 10) : null,
       }));
     });
   });
@@ -2862,7 +2863,7 @@ async function _schedResync() {
   if (!st.success || !st.rows) return;
   const local = Array.from(form.querySelectorAll('tr.schedule-row:not([data-row-id]):not(.piano-sched-row)'));
   st.rows.forEach(sr => {
-    if (sr.piano_id || form.querySelector(`tr.schedule-row[data-row-id="${sr.id}"]`) || _schedRowBase.has(sr.id)) return;
+    if (_schedManaged(sr) || form.querySelector(`tr.schedule-row[data-row-id="${sr.id}"]`) || _schedRowBase.has(sr.id)) return;
     const pane = form.querySelector(`.sched-day-pane[data-day-key="${CSS.escape(sr.day)}"]`);
     if (!pane) return;
     const sig = _schedSig(pane, sr);
@@ -2996,8 +2997,28 @@ async function _saveScheduleNow(opts) {
   }
 }
 
+/* A row owned by a piano tuning or a fire watch: the selector of its <tr>
+   ('' = an ordinary row). `.piano-sched-row` = every managed (read-only) row. */
+function _schedManaged(r) {
+  return r.piano_id ? `tr[data-piano-id="${r.piano_id}"]` : r.fire_id ? `tr[data-fire-id="${r.fire_id}"]` : '';
+}
+
 /* Build a <tr> for a row that came from the server. */
 function _schedServerRow(r) {
+  if (r.fire_id) {
+    const tr = document.createElement('tr');
+    tr.className = 'schedule-row piano-sched-row fire-sched-row';
+    tr.dataset.fireId = r.fire_id;
+    tr.title = 'Fire Watch added this row. To change it, use the Fire Watch panel on the Advance tab.';
+    tr.innerHTML = `
+      ${_schedRO() ? '' : '<td class="drag-col"></td>'}
+      <td><input type="text" class="sched-cell" value="${_esc(r.start_time)}" readonly tabindex="-1"></td>
+      <td><input type="text" class="sched-cell" value="${_esc(r.end_time)}" readonly tabindex="-1"></td>
+      <td><span class="fire-tag">FIRE WATCH</span><input type="hidden" class="sched-cell" value="${_esc(r.description)}"></td>
+      <td><input type="text" class="sched-cell" value="${_esc(r.notes)}" readonly tabindex="-1"></td>
+      ${_schedRO() ? '' : '<td></td>'}`;
+    return tr;
+  }
   if (r.piano_id) {
     const tr = document.createElement('tr');
     tr.className = 'schedule-row piano-sched-row';
@@ -3098,8 +3119,8 @@ function _schedMerge(form, st) {
   form.querySelectorAll('.sched-day-pane').forEach(p => { panes[_schedPaneKey(p)] = p; });
   const byDay = {};
   (st.rows || []).forEach(r => { (byDay[r.day] = byDay[r.day] || []).push(r); });
-  const serverIds = new Set((st.rows || []).filter(r => !r.piano_id).map(r => r.id));
-  const serverPiano = new Set((st.rows || []).filter(r => r.piano_id).map(r => String(r.piano_id)));
+  const serverIds = new Set((st.rows || []).filter(r => !_schedManaged(r)).map(r => r.id));
+  const serverManaged = (st.rows || []).map(_schedManaged).filter(Boolean);
   let changes = 0, needStructure = false, skipped = 0;
   const touchedPanes = new Set();
 
@@ -3108,8 +3129,9 @@ function _schedMerge(form, st) {
     if (!pane) { needStructure = true; skipped += rows.length; return; }
     const tbody = pane.querySelector('tbody');
     rows.forEach(r => {
-      if (r.piano_id) {
-        let tr = form.querySelector(`tr.piano-sched-row[data-piano-id="${r.piano_id}"]`);
+      const managed = _schedManaged(r);
+      if (managed) {
+        const tr = form.querySelector(managed);
         if (!tr) { tbody.appendChild(_schedServerRow(r)); touchedPanes.add(pane); changes++; return; }
         if (tr.closest('.sched-day-pane') !== pane) { tbody.appendChild(tr); touchedPanes.add(pane); changes++; }
         if (_schedSetCells(tr, r)) changes++;
@@ -3140,7 +3162,7 @@ function _schedMerge(form, st) {
     });
   });
 
-  // Rows / piano rows deleted elsewhere.
+  // Rows / managed rows deleted elsewhere.
   form.querySelectorAll('tr.schedule-row[data-row-id]').forEach(tr => {
     const id = parseInt(tr.dataset.rowId, 10);
     if (serverIds.has(id)) { if (_schedRemotePending.get(id) === null) _schedRemotePending.delete(id); return; }
@@ -3150,7 +3172,7 @@ function _schedMerge(form, st) {
     tr.remove(); _schedRowBase.delete(id); changes++;
   });
   form.querySelectorAll('tr.piano-sched-row').forEach(tr => {
-    if (!serverPiano.has(String(tr.dataset.pianoId))) { tr.remove(); changes++; }
+    if (!serverManaged.some(s => tr.matches(s))) { tr.remove(); changes++; }
   });
 
   // Order: adopt the saved order for a day this page hasn't reordered or
@@ -3171,8 +3193,8 @@ function _schedMerge(form, st) {
                   knownOrder === (_schedOrderBase[key] || '[]') &&
                   [...tbody.querySelectorAll('tr.schedule-row[data-row-id]')].every(t =>
                     _schedRowBase.get(parseInt(t.dataset.rowId, 10)) === _schedSig(pane, _schedCells(t)));
-    const want = rows.map(r => r.piano_id
-      ? tbody.querySelector(`tr.piano-sched-row[data-piano-id="${r.piano_id}"]`)
+    const want = rows.map(r => _schedManaged(r)
+      ? tbody.querySelector(_schedManaged(r))
       : tbody.querySelector(`tr.schedule-row[data-row-id="${r.id}"]`)).filter(Boolean);
     if (clean) {
       const cur = [...tbody.querySelectorAll('tr.schedule-row')];
@@ -3180,13 +3202,13 @@ function _schedMerge(form, st) {
         want.forEach(t => tbody.appendChild(t));
         changes++;
       }
-      _schedOrderBase[key] = JSON.stringify(rows.filter(r => !r.piano_id).map(r => r.id));
+      _schedOrderBase[key] = JSON.stringify(rows.filter(r => !_schedManaged(r)).map(r => r.id));
     } else if (touchedPanes.has(pane)) {
       _schedPlaceByTime(tbody, rows);
       // Not reordered here and nothing typed: the saved order is the baseline,
       // so an unrelated save from this tab never carries an order op.
       if (pane.dataset.reordered !== '1' && !tbody.querySelector('tr.schedule-row:not([data-row-id]):not(.piano-sched-row)')) {
-        _schedOrderBase[key] = JSON.stringify(rows.filter(r => !r.piano_id).map(r => r.id));
+        _schedOrderBase[key] = JSON.stringify(rows.filter(r => !_schedManaged(r)).map(r => r.id));
       }
     }
   });
@@ -3221,7 +3243,7 @@ function _schedMerge(form, st) {
 
 /* Move rows that just arrived into time order without disturbing the rest. */
 function _schedPlaceByTime(tbody, serverRows) {
-  const newIds = new Set(serverRows.filter(r => !r.piano_id).map(r => String(r.id)));
+  const newIds = new Set(serverRows.filter(r => !_schedManaged(r)).map(r => String(r.id)));
   [...tbody.querySelectorAll('tr.schedule-row[data-row-id]')].forEach(tr => {
     if (!newIds.has(tr.dataset.rowId) || !tr.classList.contains('field-synced')) return;
     const k = _schedTimeKey(_schedCells(tr).start_time);
@@ -4090,7 +4112,7 @@ function _toggleFieldTypeOptions(type) {
   if (pdfGroup) pdfGroup.style.display = (type === 'pdf_form') ? '' : 'none';
   // Alerts apply to single-value fields; 'notes' has no value, and 'pdf_form'
   // is a multi-field document that would otherwise fire alerts on every key.
-  if (alertGroup) alertGroup.style.display = (type === 'notes' || type === 'pdf_form' || type === 'piano_tuning') ? 'none' : '';
+  if (alertGroup) alertGroup.style.display = (type === 'notes' || type === 'pdf_form' || type === 'piano_tuning' || type === 'fire_watch') ? 'none' : '';
   if (type === 'pdf_form') _populatePdfTemplatePicker();
 }
 
@@ -4699,7 +4721,7 @@ async function refreshNotifBadge() {
 }
 
 const _NOTIF_KIND_LABELS = {
-  asset_approval: 'Asset approval', piano_tuning: 'Piano tuning',
+  asset_approval: 'Asset approval', piano_tuning: 'Piano tuning', fire_watch: 'Fire watch',
   field_alert: 'Advance change', no_labor_alert: 'Labor', mention: 'Mention', system: 'System',
   report_shared: 'Report',
 };

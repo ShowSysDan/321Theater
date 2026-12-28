@@ -11,7 +11,7 @@
  */
 (function () {
   'use strict';
-  const NO_VALUE = {file_upload: 'a file upload', notes: 'an instruction block', pdf_form: 'a PDF form', piano_tuning: 'the Piano Tuning panel'};
+  const NO_VALUE = {file_upload: 'a file upload', notes: 'an instruction block', pdf_form: 'a PDF form', piano_tuning: 'the Piano Tuning panel', fire_watch: 'the Fire Watch panel'};
   let CAT = null, _loading = null;
 
   function h(tag, attrs, ...kids) {

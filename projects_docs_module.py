@@ -2997,7 +2997,7 @@ def _summary(db, c, uid):
                     if split else (('assets', 'Assets', 'assets'),))
             cols = [(k, label) for k, label, gate in gear + (
                 ('external', 'External rentals', 'assets'),
-                ('piano', 'Piano', 'piano'), ('labor_estimate', 'Labor estimate', 'labor'),
+                ('piano', 'Piano', 'piano'), ('fire', 'Fire watch', 'fire'), ('labor_estimate', 'Labor estimate', 'labor'),
                 ('labor_actual', 'Labor actual', 'labor')) if can.get(gate)]
             if cols and figs.get('shows'):
                 budget['figures'] = {
@@ -3306,7 +3306,7 @@ def _invoice(db, c, uid, o):
         if sel:
             figs = core.d['show_figures'](db, sel)
             can = figs.get('can') or {}
-            if not any(can.get(k) for k in ('assets', 'piano', 'labor')):
+            if not any(can.get(k) for k in ('assets', 'piano', 'fire', 'labor')):
                 figs['shows'] = []      # nothing this person may see: no rows, only the note
             for f in figs.get('shows') or []:
                 b = bars.get(f['show_id']) or {}
@@ -3326,7 +3326,8 @@ def _invoice(db, c, uid, o):
                 if f.get('internal') and gear is not None:
                     gear = 0.0
                 parts = {'assets': gear, 'external': f.get('external'),
-                         'piano': f.get('piano_billed'), 'labor': labor}
+                         'piano': f.get('piano_billed'), 'fire': f.get('fire_billed'),
+                         'labor': labor}
                 total = round(sum(v for v in parts.values() if v is not None), 2)
                 shows_total += total
                 shows_out.append({
@@ -3343,7 +3344,9 @@ def _invoice(db, c, uid, o):
             hidden = [label for key, label in (('assets', 'assets and external rentals'),
                                                ('piano', 'piano tunings'), ('labor', 'labor'))
                       if not can.get(key)]
-            if len(hidden) == 3:
+            if figs.get('fire_hidden'):
+                hidden.append('fire watches')
+            if len(hidden) >= 3 and not any(can.get(k) for k in ('assets', 'piano', 'fire', 'labor')):
                 notes.append('Show costs are left out: they need Reports access to assets, '
                              'labor or piano.')
             elif hidden:
@@ -3387,6 +3390,7 @@ def _invoice(db, c, uid, o):
         'lines_total': lines_total, 'lines_total_text': _fmt_money(lines_total),
         'shows': shows_out, 'shows_total': shows_total, 'shows_total_text': _fmt_money(shows_total),
         'show_cols': {'assets': bool(can.get('assets')), 'piano': bool(can.get('piano')),
+                      'fire': any(s['fire'] for s in shows_out),
                       'labor': has_labor_col},
         'include_shows': o['shows'], 'linked_shows': len(linked),
         'total': round(lines_total + shows_total, 2),

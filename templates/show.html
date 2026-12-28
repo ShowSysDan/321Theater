@@ -813,6 +813,15 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
               <td><input type="text" class="sched-cell" value="{{ row.notes }}" readonly tabindex="-1"></td>
               {% if not restricted %}<td><span class="piano-sched-lock" title="Piano Tuning controls this row">🎹</span></td>{% endif %}
             </tr>
+            {% elif row.fire_watch_id %}
+            <tr class="schedule-row piano-sched-row fire-sched-row" data-fire-id="{{ row.fire_watch_id }}" title="Fire Watch added this row. To change it, use the Fire Watch panel on the Advance tab.">
+              {% if not restricted %}<td class="drag-col"></td>{% endif %}
+              <td><input type="text" class="sched-cell" value="{{ row.start_time }}" readonly tabindex="-1"></td>
+              <td><input type="text" class="sched-cell" value="{{ row.end_time }}" readonly tabindex="-1"></td>
+              <td><span class="fire-tag">FIRE WATCH</span><input type="hidden" class="sched-cell" value="{{ row.description }}"></td>
+              <td><input type="text" class="sched-cell" value="{{ row.notes }}" readonly tabindex="-1"></td>
+              {% if not restricted %}<td></td>{% endif %}
+            </tr>
             {% else %}
             <tr class="schedule-row" data-row-id="{{ row.id }}"{% if row.highlight %} data-hl="{{ row.highlight }}"{% endif %}>
               {% if not restricted %}<td class="drag-col"><span class="row-drag-handle" title="Drag to reorder">⠿</span></td>{% endif %}
@@ -866,6 +875,15 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
               <td><input type="text" class="sched-cell" value="{{ row.description }}" readonly tabindex="-1"></td>
               <td><input type="text" class="sched-cell" value="{{ row.notes }}" readonly tabindex="-1"></td>
               {% if not restricted %}<td><span class="piano-sched-lock" title="Piano Tuning controls this row">🎹</span></td>{% endif %}
+            </tr>
+            {% elif row.fire_watch_id %}
+            <tr class="schedule-row piano-sched-row fire-sched-row" data-fire-id="{{ row.fire_watch_id }}" title="Fire Watch added this row. To change it, use the Fire Watch panel on the Advance tab.">
+              {% if not restricted %}<td class="drag-col"></td>{% endif %}
+              <td><input type="text" class="sched-cell" value="{{ row.start_time }}" readonly tabindex="-1"></td>
+              <td><input type="text" class="sched-cell" value="{{ row.end_time }}" readonly tabindex="-1"></td>
+              <td><span class="fire-tag">FIRE WATCH</span><input type="hidden" class="sched-cell" value="{{ row.description }}"></td>
+              <td><input type="text" class="sched-cell" value="{{ row.notes }}" readonly tabindex="-1"></td>
+              {% if not restricted %}<td></td>{% endif %}
             </tr>
             {% else %}
             <tr class="schedule-row" data-row-id="{{ row.id }}"{% if row.highlight %} data-hl="{{ row.highlight }}"{% endif %}>
@@ -2181,11 +2199,13 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
       extRentals.forEach(er => {
         const tr = document.createElement('tr');
         tr.innerHTML = `
-          <td data-tag-focus="rental:${er.id}">${er.piano_tuning_id ? esc(er.description) : renderTaggedText(er.description)}</td>
-          <td>$${Number(er.cost).toFixed(2)}${er.on_invoice === 0 ? ` <span class="er-off-invoice" title="This cost shows here and in Reports, but it is not on the estimate or the invoices. The piano tuning manager can put it on the invoice.">not on invoice</span>` : ''}</td>
+          <td data-tag-focus="rental:${er.id}">${er.piano_tuning_id || er.fire_watch_id ? esc(er.description) : renderTaggedText(er.description)}</td>
+          <td>$${Number(er.cost).toFixed(2)}${er.on_invoice === 0 ? ` <span class="er-off-invoice" title="This cost shows here and in Reports, but it is not on the estimate or the invoices. The ${er.fire_watch_id ? 'fire watch' : 'piano tuning'} manager can put it on the invoice.">not on invoice</span>` : ''}</td>
           <td>${er.pdf_filename ? `<a href="/shows/${SHOW_ID}/external-rentals/${er.id}/pdf" target="_blank" style="font-size:11px">View PDF</a>` : '—'}</td>
           ${IS_ADMIN ? `<td style="white-space:nowrap">${er.piano_tuning_id
             ? `<span class="piano-er-tag" title="From Piano Tuning. The piano tuning manager sets its cost and paperwork. It is not part of the asset approval.">🎹 Piano Tuning</span>`
+            : er.fire_watch_id
+            ? `<span class="piano-er-tag" title="From Fire Watch. The fire watch manager sets its cost. It is not part of the asset approval.">Fire Watch</span>`
             : `<button class="btn btn-xs btn-ghost" onclick="editExternalRental(${esc(JSON.stringify(er))})" title="Edit">✎</button>
             <button class="btn btn-xs btn-ghost" style="color:#e53e3e" onclick="removeExternalRental(${er.id})" title="Remove">✕</button>`}
           </td>` : ''}
@@ -2198,7 +2218,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
 
     // Total cost
     const assetTotal = assets.reduce((s,a) => s + a.locked_price * a.quantity, 0);
-    // The header total is what the invoices bill: a piano tuning's line that
+    // The header total is what the invoices bill: a piano tuning / fire watch line that
     // isn't billed (on_invoice 0) is listed below but left out of it.
     const erTotal = extRentals.reduce((s,er) => s + (er.on_invoice === 0 ? 0 : Number(er.cost)), 0);
     const erOff = extRentals.reduce((s,er) => s + (er.on_invoice === 0 ? Number(er.cost) : 0), 0);
