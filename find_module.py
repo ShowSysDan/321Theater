@@ -696,7 +696,7 @@ def _search_page_view():
 
 def _api_editors_view():
     """Non-locked, approved users who have edited at least one show — the
-    Edited-by picker (NOT the admin-only /api/users)."""
+    Edited-by picker."""
     db = _d['get_db']()
     try:
         rows = _d['get_db_rows'](db, """

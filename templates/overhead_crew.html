@@ -1312,7 +1312,7 @@
       recomputeDayTotals(tr.closest('.oh-day'));
       showSaveToast('✓ Saved');
     } else {
-      showSaveToast('✗ The save was not successful', 'error');
+      showSaveToast('✗ ' + ((res && res.error) || 'The save was not successful'), 'error');
     }
   }
 

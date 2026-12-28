@@ -60,7 +60,7 @@ from datetime import datetime, date, timedelta
 from decimal import Decimal
 from urllib.parse import urlencode
 from werkzeug.exceptions import HTTPException
-from functools import wraps
+from functools import cache, wraps
 from collections import namedtuple, OrderedDict
 from itertools import islice
 from io import BytesIO
@@ -9996,14 +9996,36 @@ def _labor_time(raw):
     return v if (not v or _LABOR_TIME_RE.fullmatch(v)) else None
 
 
-def _labor_times(data, require_all=False):
+# Overhead lines also record the times really worked.
+_OH_TIME_LABELS = {**_LABOR_TIME_LABELS,
+                   **{f'actual_{c}': f'Actual {n}' for c, n in _LABOR_TIME_LABELS.items()}}
+
+
+def _labor_position(db, raw):
+    """(job position id | None, error | None) for a labor line's position_id."""
+    try:
+        pid = _strict_int_or_none(raw) or None
+    except ValueError:
+        return None, 'The position is not correct.'
+    if pid and not db.execute('SELECT 1 FROM job_positions WHERE id=%s', (pid,)).fetchone():
+        return None, 'The position is not in the list.'
+    return pid, None
+
+
+def _labor_times(data, require_all=False, stored=None, labels=None):
     """({col: 'HH:MM' | ''} for the labor time columns in `data` — every
-    column when require_all, a missing one as '' — , error | None)."""
+    column when require_all, a missing one as '' — , error | None). A value
+    sent back exactly as in the `stored` row is kept: an old free-text time
+    must not block the row's other changes."""
     out = {}
-    for col, label in _LABOR_TIME_LABELS.items():
+    for col, label in (labels or _LABOR_TIME_LABELS).items():
         if col not in data and not require_all:
             continue
-        v = _labor_time(data.get(col))
+        raw = data.get(col)
+        if stored and isinstance(raw, str) and raw.strip() and raw.strip() == (stored[col] or '').strip():
+            out[col] = stored[col]
+            continue
+        v = _labor_time(raw)
         if v is None:
             return None, f'"{label}" is not a time. Use HH:MM (24-hour).'
         out[col] = v
@@ -17668,6 +17690,19 @@ def _undo_plan(db, row):
                 f"Undo renames each use of \"{cur['name']}\" on shows (advance answers, schedule "
                 f"fields, rate cards, priced asset lines) back to "
                 f"\"{before['name']}\", the same as the rename did.")
+        then = {**cur, **plan['set']}
+        if table == 'schedule_meta_fields' and not then['retired_at'] and (
+                cur['retired_at'] or then['advance_field_key'] != cur['advance_field_key']):
+            r_ = _sched_link_refusal(db, then['advance_field_key'])
+            if r_:
+                refuse(409, "Cannot undo: " + r_)
+        if table in ('form_fields', 'form_sections') and then['retired_at'] and not cur['retired_at']:
+            r_ = _adv_retire_refusal(db, [cur['field_key']] if table == 'form_fields' else [
+                r['field_key'] for r in db.execute(
+                    'SELECT field_key FROM form_fields WHERE section_id = %s AND retired_at IS NULL',
+                    (eid,)).fetchall()])
+            if r_:
+                refuse(409, "Cannot undo: " + r_)
         if table == 'asset_categories' and 'is_external_rental' in cols:
             # The edit route's inventory / external boundary holds for undo
             # too: a flip back is refused once the category's types were used
@@ -17825,6 +17860,8 @@ def _undo_execute(db, plan):
             txt = _arts_group_counts_text(c)
             effects.append(f'Renamed back on {txt}.' if txt else
                            'No show uses the name. Thus, nothing else changes.')
+        if table == 'labor_requests':
+            _settlement_reopen(db, eid, cur)
         # The restore routes' rule holds for undo too (3.87.1): the form shows
         # ONE Piano Tuning / Fire Watch panel, so never end with two live ones.
         if table in ('form_fields', 'form_sections'):
@@ -17846,6 +17883,9 @@ def _undo_execute(db, plan):
             db.execute('UPDATE post_show_labor SET source_request_id = %s '
                        'WHERE id = ANY(%s) AND source_request_id IS NULL',
                        (eid, plan['relink_psl']))
+        if table == 'post_show_labor' and vals.get('source_request_id'):
+            db.execute('UPDATE labor_requests SET settlement_removed_at = NULL WHERE id = %s',
+                       (vals['source_request_id'],))
         return effects, None, None, dict(vals)
     raise ValueError(f'unknown undo kind {kind}')
 
@@ -18538,10 +18578,7 @@ def edit_user(uid):
         if uid == session.get('user_id'):
             session['_role_checked_at'] = 0
         else:
-            try:
-                db.execute('DELETE FROM app_sessions WHERE user_id=%s', (uid,))
-            except Exception:
-                pass  # Table missing or DB-sessions disabled — fall through
+            _end_other_sessions(db, uid)
     log_audit_save(db, 'USER_EDIT', 'user', uid,
               before=row, after=_user_audit_row(db, uid),
               detail=(f'role={role} readonly={is_readonly} scheduler={is_scheduler} '
@@ -18645,10 +18682,7 @@ def toggle_user_lock(uid):
     # Locking: terminate any active sessions right away so the block takes
     # effect immediately instead of waiting for the 5-minute role refresh.
     if new_locked:
-        try:
-            db.execute('DELETE FROM app_sessions WHERE user_id=%s', (uid,))
-        except Exception:
-            pass  # Table missing or DB-sessions disabled — refresh still catches it
+        _end_other_sessions(db, uid)
     log_audit_save(db, 'USER_LOCK' if new_locked else 'USER_UNLOCK', 'user', uid,
                    before={'is_locked': row['is_locked'] or 0}, after={'is_locked': new_locked},
                    detail=f"{row['username']} by={session.get('username')}")
@@ -19147,19 +19181,29 @@ def _retired_definitions():
     try:
         counts = _adv_key_data_counts(db, [f['field_key'] for f in fields])
         scounts = _sched_key_data_counts(db, [f['field_key'] for f in sched])
-        orphans = _orphan_values(db)
     finally:
         db.close()
     for f in fields:
         f['shows'] = counts.get(f['field_key'], 0)
     for f in sched:
         f['shows'] = scounts.get(f['field_key'], 0)
-    return {'sections': sections, 'fields': fields, 'orphans': orphans['advance']}, \
-        {'fields': sched, 'orphans': orphans['schedule']}
+    return {'sections': sections, 'fields': fields}, sched
 
 
 _ORPHAN_KEY_RE = re.compile(r'^[a-z0-9_]{1,100}$')
 _RECOVERED_SECTION_KEY = 'recovered_fields'
+
+
+@app.route('/settings/form-fields/orphans')
+@content_admin_required
+def form_field_orphans():
+    """The "no field" rows of the Retired lists, read when the Form Fields
+    pane opens: the query reads every stored answer."""
+    db = get_db()
+    try:
+        return jsonify(_orphan_values(db))
+    finally:
+        db.close()
 
 
 def _orphan_values(db):
@@ -19379,7 +19423,6 @@ def purge_form_field(fid):
         if not before.get('retired_at') and not (sec_retired and sec_retired['retired_at']):
             return jsonify({'success': False, 'error': 'Remove (retire) the field first.'}), 409
         key = before['field_key']
-        db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('form_field_purge:' + key,))
         n = _adv_key_data_counts(db, [key]).get(key, 0)
         if n:
             return jsonify({'success': False, 'shows_with_data': n,
@@ -20019,26 +20062,34 @@ class PdfStampLibraryMissing(RuntimeError):
     downloading an unstamped 'success'."""
 
 
+def _stamp_font():
+    """The stamper's text font: PyMuPDF's own Helvetica look-alike as a Unicode
+    font. The base-14 one is Latin-1 only (curly quotes, dashes, the euro and
+    some letters in names printed as dots)."""
+    import fitz
+    return fitz.Font('helv')
+
+
 def _wrap_for_box(text, width, fontsize):
     """`text` as lines that fit `width` in the stamper's font."""
-    import fitz
-    wide = lambda s: fitz.get_text_length(s, fontsize=fontsize) > width
+    advance = cache(_stamp_font().glyph_advance)
+    width_of = lambda s: fontsize * sum(advance(ord(c)) for c in s)
     out = []
     for para in text.replace('\t', ' ').split('\n'):
         line = ''
         for word in para.split(' '):
-            if not wide(f'{line} {word}' if line else word):
-                line = f'{line} {word}' if line else word
+            if line and width_of(f'{line} {word}') <= width:
+                line = f'{line} {word}'
                 continue
             if line:
                 out.append(line)
-            while len(word) > 1 and wide(word):      # one word longer than the box
-                n = max(1, int(len(word) * width / fitz.get_text_length(word, fontsize=fontsize)))
-                while n > 1 and wide(word[:n]):
-                    n -= 1
-                out.append(word[:n])
-                word = word[n:]
-            line = word
+            line, used = '', 0
+            for c in word:                 # cut a word longer than the box
+                if line and used + width_of(c) > width:
+                    out.append(line)
+                    line, used = '', 0
+                line += c
+                used += width_of(c)
         out.append(line)
     return out
 
@@ -20073,6 +20124,9 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
     # PyMuPDF requires fonts to be registered per-page. We lazy-register
     # signature fonts the first time they're used on a page.
     _registered = {}  # (page_idx, fontkey) -> True
+    uni = _stamp_font()
+    # A character the font does not have prints as nothing: show a '?' for it.
+    plain = lambda s: ''.join(c if c in '\r\n\t' or uni.has_glyph(ord(c)) else '?' for c in str(s))
     long_texts = {}   # text that did not fit in its box: the box's label
 
     def _register_sig_font(page, page_idx, key):
@@ -20109,6 +20163,13 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
             if pg_idx < 0 or pg_idx >= doc.page_count:
                 continue
             page = doc[pg_idx]
+            if page.rotation:
+                # The boxes were placed on the page as displayed; bake the
+                # rotation in, so its coordinates are the same ones. The crop
+                # becomes the page first: remove_rotation() loses the crop box.
+                crop, top = page.cropbox, page.mediabox.y1
+                page.set_mediabox(fitz.Rect(crop.x0, top - crop.y1, crop.x1, top - crop.y0))
+                page.remove_rotation()
             rect = fitz.Rect(
                 float(f['x']),
                 float(f['y']),
@@ -20159,8 +20220,9 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
                 # NOTHING (negative result) when the text is too long: then a
                 # smaller font, and if that is not enough the lines that fit,
                 # with the full text on a page at the end.
-                text, font_size = str(v), float(f.get('font_size') or 10)
-                if page.insert_textbox(rect, text, fontsize=font_size, color=(0, 0, 0)) < 0:
+                text, font_size = plain(v), float(f.get('font_size') or 10)
+                page.insert_font(fontname='uni', fontbuffer=uni.buffer)
+                if page.insert_textbox(rect, text, fontname='uni', fontsize=font_size, color=(0, 0, 0)) < 0:
                     while True:
                         lines = _wrap_for_box(text, rect.width, font_size)
                         rows = max(1, int(rect.height / (font_size * 1.2)))
@@ -20171,7 +20233,7 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
                         long_texts.setdefault(text, f.get('label') or name)
                         lines = lines[:rows - 1] + ['... (all of the text: last page)']
                     page.insert_text((rect.x0, rect.y0 + font_size), '\n'.join(lines),
-                                     fontsize=font_size, lineheight=1.2, color=(0, 0, 0))
+                                     fontname='uni', fontsize=font_size, lineheight=1.2, color=(0, 0, 0))
             else:
                 # text / date / today / unknown → single-line, positional.
                 # Using insert_text instead of insert_textbox guarantees the
@@ -20180,11 +20242,11 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
                 # printed-form fields that are sized for a few words).
                 # Text that would run off the paper gets a smaller font, then
                 # is cut there and printed in full on a page at the end.
-                text, font_size = str(v), float(f.get('font_size') or 10)
+                text, font_size = plain(v), float(f.get('font_size') or 10)
                 baseline = (rect.x0 + 2, rect.y1 - max(2, rect.height * 0.2))
                 lines = text.split('\n')
                 room = page.rect.width - baseline[0] - 4
-                off = lambda s, fs: fitz.get_text_length(s, fontsize=fs) > room
+                off = lambda s, fs: uni.text_length(s, fontsize=fs) > room
                 while font_size > 6 and any(off(s, font_size) for s in lines):
                     font_size = max(6, font_size - 0.5)
                 rows = max(1, int((page.rect.height - baseline[1]) / (font_size * 1.2)) + 1)
@@ -20194,17 +20256,20 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
                         if off(s, font_size):
                             lines[i] = _wrap_for_box(s, room - 3 * font_size, font_size)[0] + ' ...'
                     text = '\n'.join(lines[:rows])
+                page.insert_font(fontname='uni', fontbuffer=uni.buffer)
                 page.insert_text(
                     baseline, text,
-                    fontsize=font_size,
+                    fontname='uni', fontsize=font_size,
                     color=(0, 0, 0)
                 )
         for text, label in long_texts.items():
             lines = _wrap_for_box(text, 504, 10)
             for i in range(0, len(lines), 54):
                 page = doc.new_page(width=612, height=792)
-                page.insert_text((54, 54), str(label)[:80], fontsize=12)
-                page.insert_text((54, 80), '\n'.join(lines[i:i + 54]), fontsize=10, lineheight=1.2)
+                page.insert_font(fontname='uni', fontbuffer=uni.buffer)
+                page.insert_text((54, 54), plain(label)[:80], fontname='uni', fontsize=12)
+                page.insert_text((54, 80), '\n'.join(lines[i:i + 54]), fontname='uni',
+                                 fontsize=10, lineheight=1.2)
         out = doc.tobytes()
     finally:
         doc.close()
@@ -20376,9 +20441,6 @@ def reorder_form_sections():
 # size sections (and per-section fields) for the 5 PDF exports. Layouts are
 # stored as JSON in app_settings under `pdf_layout_<type>`. See pdf_layouts.py
 # for the catalog (what's configurable) and PdfLayout (template-side helper).
-# Phase rollout: only `advance` is enabled in v1; other types return 404.
-
-PDF_DESIGNER_ENABLED_TYPES = {'advance', 'postnotes', 'asset_invoice', 'post_show_invoice', 'schedule'}
 
 
 def _resolve_advance_form_sections():
@@ -20420,20 +20482,9 @@ def pdf_designer_page():
     db.close()
     return render_template('pdf_designer.html',
                            pdf_types=list(pdf_layouts.PDF_TYPES),
-                           enabled_types=sorted(PDF_DESIGNER_ENABLED_TYPES),
                            recent_shows=[dict(r) for r in recent_shows],
                            font_size_choices=list(pdf_layouts.FONT_SIZE_CHOICES),
                            user=get_current_user())
-
-
-@app.route('/admin/pdf-designer/<pdf_type>/catalog.json')
-@content_admin_required
-def pdf_designer_catalog(pdf_type):
-    if pdf_type not in pdf_layouts.PDF_TYPES:
-        abort(404)
-    if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return jsonify({'error': 'This PDF type is not enabled at this time'}), 404
-    return jsonify({'pdf_type': pdf_type, 'catalog': _pdf_designer_catalog(pdf_type)})
 
 
 @app.route('/admin/pdf-designer/<pdf_type>/layout.json', methods=['GET'])
@@ -20441,8 +20492,6 @@ def pdf_designer_catalog(pdf_type):
 def pdf_designer_layout_get(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
-    if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return jsonify({'error': 'This PDF type is not enabled at this time'}), 404
     catalog = _pdf_designer_catalog(pdf_type)
     raw = get_app_setting(f'pdf_layout_{pdf_type}', '')
     layout = pdf_layouts._parse_or_default(raw, catalog, pdf_type)
@@ -20464,8 +20513,6 @@ def _app_setting_json(key):
 def pdf_designer_layout_save(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
-    if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return jsonify({'error': 'This PDF type is not enabled at this time'}), 404
     payload = request.get_json(force=True, silent=True)
     if payload is None:
         return jsonify({'error': 'invalid JSON body'}), 400
@@ -20489,8 +20536,6 @@ def pdf_designer_layout_save(pdf_type):
 def pdf_designer_layout_reset(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
-    if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return jsonify({'error': 'This PDF type is not enabled at this time'}), 404
     key = f'pdf_layout_{pdf_type}'
     before_obj = _app_setting_json(key)
     db = get_db()
@@ -20506,8 +20551,6 @@ def pdf_designer_layout_reset(pdf_type):
 def pdf_designer_preview(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
-    if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return ('This PDF type is not enabled at this time', 404)
     try:
         show_id = int(request.args.get('show_id', '0'))
     except (TypeError, ValueError):
@@ -20663,6 +20706,16 @@ def api_schedule_meta_fields():
     return jsonify(get_schedule_meta_fields())
 
 
+def _sched_link_refusal(db, key):
+    """Why a live schedule field can't mirror advance field `key`, or None:
+    the other half of the _adv_retire_refusal rule."""
+    if not key or db.execute(f'SELECT 1 FROM form_fields WHERE field_key=%s AND {_ff_live_sql()}',
+                             (key,)).fetchone():
+        return None
+    return (f'The linked advance field "{key}" is not on the form. Restore that field first, '
+            'or select a different field.')
+
+
 @app.route('/settings/schedule-meta-fields/add', methods=['POST'])
 @content_admin_required
 def add_sched_meta_field():
@@ -20671,7 +20724,12 @@ def add_sched_meta_field():
     label = str(data.get('label') or '').strip()
     if not field_key or not label:
         return jsonify({'success': False, 'error': 'The field_key and label are necessary.'}), 400
+    link = str(data.get('advance_field_key') or '').strip() or None
     db = get_db()
+    why = _sched_link_refusal(db, link)
+    if why:
+        db.close()
+        return jsonify({'success': False, 'error': why}), 409
     max_order = db.execute('SELECT MAX(sort_order) FROM schedule_meta_fields').fetchone()[0] or 0
     try:
         cur = db.execute("""
@@ -20680,7 +20738,7 @@ def add_sched_meta_field():
             VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id
         """, (field_key, label,
               data.get('field_type', 'text'),
-              str(data.get('advance_field_key') or '').strip() or None,
+              link,
               max_order + 10,
               data.get('width_hint', 'half'),
               1 if data.get('show_in_contacts') else 0))
@@ -20708,13 +20766,19 @@ def edit_sched_meta_field(fid):
     if not before:
         db.close()
         return jsonify({'success': False, 'error': 'Field not found.'}), 404
+    link = str(data.get('advance_field_key') or '').strip() or None
+    # Only a CHANGED link: a field with an old one can still get a new label.
+    why = _sched_link_refusal(db, link) if link != before['advance_field_key'] else None
+    if why:
+        db.close()
+        return jsonify({'success': False, 'error': why}), 409
     db.execute("""
         UPDATE schedule_meta_fields
         SET label=%s, field_type=%s, advance_field_key=%s, width_hint=%s, show_in_contacts=%s
         WHERE id=%s
     """, (data.get('label', ''),
           data.get('field_type', 'text'),
-          str(data.get('advance_field_key') or '').strip() or None,
+          link,
           data.get('width_hint', 'half'),
           1 if data.get('show_in_contacts') else 0,
           fid))
@@ -20760,6 +20824,9 @@ def restore_sched_meta_field(fid):
         before = _snapshot_row(db, 'schedule_meta_fields', fid)
         if not before:
             return jsonify({'success': False, 'error': 'Field not found.'}), 404
+        why = _sched_link_refusal(db, before['advance_field_key'])
+        if why:
+            return jsonify({'success': False, 'error': why}), 409
         db.execute('UPDATE schedule_meta_fields SET retired_at = NULL WHERE id=%s', (fid,))
         after = _snapshot_row(db, 'schedule_meta_fields', fid)
         log_audit_save(db, 'SCHED_FIELD_RESTORE', 'schedule_meta_field', fid,
@@ -20785,7 +20852,6 @@ def purge_sched_meta_field(fid):
         if not before.get('retired_at'):
             return jsonify({'success': False, 'error': 'Remove (retire) the field first.'}), 409
         key = before['field_key']
-        db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('sched_field_purge:' + key,))
         n = _sched_key_data_counts(db, [key]).get(key, 0)
         if n:
             return jsonify({'success': False, 'shows_with_data': n,
@@ -20894,9 +20960,9 @@ def save_syslog_settings():
         return jsonify({'success': False, 'error': 'The syslog facility is not correct.'}), 400
     if data.get('syslog_format') and data['syslog_format'] not in SYSLOG_FORMATS:
         return jsonify({'success': False, 'error': 'The syslog message format is not correct.'}), 400
-    db = get_db()
     if 'syslog_audit' in data and str(data['syslog_audit']) not in ('0', '1'):
         return jsonify({'success': False, 'error': 'The audit forwarding value is not correct.'}), 400
+    db = get_db()
     _sl_keys = ('syslog_host', 'syslog_port', 'syslog_facility', 'syslog_enabled',
                 'syslog_format', 'syslog_audit')
     before = _settings_values(db, [k for k in _sl_keys if k in data])
@@ -20962,26 +21028,6 @@ def download_backup(kind, filename):
 
 
 # ─── API ──────────────────────────────────────────────────────────────────────
-
-@app.route('/api/contacts')
-@login_required
-def api_contacts():
-    db = get_db()
-    contacts = db.execute('SELECT * FROM contacts ORDER BY department, name').fetchall()
-    db.close()
-    return jsonify([dict(c) for c in contacts])
-
-
-@app.route('/api/users')
-@admin_required
-def api_users():
-    db = get_db()
-    users = db.execute(
-        'SELECT id, username, display_name, role FROM users ORDER BY display_name'
-    ).fetchall()
-    db.close()
-    return jsonify([dict(u) for u in users])
-
 
 # ─── Notifications (in-app bell) ──────────────────────────────────────────────
 
@@ -21078,15 +21124,6 @@ def api_shows():
 
 # ─── API Time ─────────────────────────────────────────────────────────────────
 
-@app.route('/api/time')
-@login_required
-def api_time():
-    return jsonify({
-        'utc': datetime.utcnow().isoformat(),
-        'local': datetime.now().isoformat()
-    })
-
-
 # ─── God Mode (Admin) ─────────────────────────────────────────────────────────
 
 @app.route('/api/admin/god-mode')
@@ -21177,127 +21214,93 @@ def api_file_manager():
     db = get_db()
     files = []
 
-    def _stored_in(r):
+    def add(file_type, r, path, **more):
         # Where the bytes live — 'S3', 'DB' or 'S3+DB' (File Redundancy, 3.1.0).
-        return '+'.join(w for w, on in (('S3', r['in_s3']), ('DB', r['in_db'])) if on)
+        stored = '+'.join(w for w, on in (('S3', r['in_s3']), ('DB', r['in_db'])) if on)
+        files.append({
+            'id':           r['id'],
+            'file_type':    file_type,
+            'show_id':      r['show_id'],
+            'show_name':    r['show_name'],
+            'filename':     r['filename'],
+            'mime_type':    r['mime_type'],
+            # None for a file only in S3 whose table has no size column.
+            'file_size':    r['file_size'],
+            'created_at':   r['created_at'],
+            'uploader':     r['uploader'],
+            'stored_in':    stored,
+            'download_url': f"/shows/{r['show_id']}/{path}" if r['show_id'] else None,
+            'delete_url':   None,
+            **more})
 
     for r in db.execute("""
         SELECT sa.id, sa.filename, sa.mime_type, sa.file_size, sa.created_at,
                sa.deleted_at,
                (sa.s3_key IS NOT NULL) AS in_s3, (sa.file_data IS NOT NULL) AS in_db,
                s.id as show_id, COALESCE(s.name, 'Deleted Show') as show_name,
-               u.display_name, u.username,
-               du.display_name as deleter_display, du.username as deleter_username
+               COALESCE(NULLIF(u.display_name, ''), NULLIF(u.username, ''), 'Unknown') AS uploader,
+               COALESCE(NULLIF(du.display_name, ''), du.username, '') AS deleter
         FROM show_attachments sa
         LEFT JOIN shows s ON sa.show_id = s.id
         LEFT JOIN users u ON sa.uploaded_by = u.id
         LEFT JOIN users du ON sa.deleted_by = du.id
     """).fetchall():
         archived = bool(r['deleted_at'])
-        files.append({
-            'id':           r['id'],
-            'file_type':    'attachment',
-            'show_id':      r['show_id'],
-            'show_name':    r['show_name'],
-            'filename':     r['filename'],
-            'mime_type':    r['mime_type'],
-            'file_size':    r['file_size'] or 0,
-            'created_at':   r['created_at'],
-            'uploader':     r['display_name'] or r['username'] or 'Unknown',
-            'stored_in':    _stored_in(r),
-            'archived':     archived,
-            'archived_at':  r['deleted_at'],
-            'archived_by':  (r['deleter_display'] or r['deleter_username'] or '') if archived else '',
-            'download_url': f"/shows/{r['show_id']}/attachments/{r['id']}/download" if r['show_id'] else None,
-            'delete_url':   f"/shows/{r['show_id']}/attachments/{r['id']}/delete" if (r['show_id'] and not archived) else None,
-            'restore_url':  f"/shows/{r['show_id']}/attachments/{r['id']}/restore" if (r['show_id'] and archived) else None,
-            'purge_url':    f"/shows/{r['show_id']}/attachments/{r['id']}/purge" if (r['show_id'] and archived) else None,
-        })
+        path = f"attachments/{r['id']}"
+        url = lambda verb, on: f"/shows/{r['show_id']}/{path}/{verb}" if r['show_id'] and on else None
+        add('attachment', r, f'{path}/download',
+            archived=archived, archived_at=r['deleted_at'],
+            archived_by=r['deleter'] if archived else '',
+            delete_url=url('delete', not archived),
+            restore_url=url('restore', archived), purge_url=url('purge', archived))
 
     for r in db.execute("""
-        SELECT el.id, el.export_type, el.version, el.exported_at, el.s3_key,
+        SELECT el.id, el.exported_at AS created_at, 'application/pdf' AS mime_type,
                (el.s3_key IS NOT NULL) AS in_s3, (el.pdf_data IS NOT NULL) AS in_db,
                COALESCE(NULLIF(el.filename,''), el.export_type || '_v' || CAST(el.version AS TEXT) || '.pdf') as filename,
-               CASE WHEN el.pdf_data IS NOT NULL THEN LENGTH(el.pdf_data) ELSE 0 END as file_size,
+               LENGTH(el.pdf_data) as file_size,
                s.id as show_id, COALESCE(s.name, 'Deleted Show') as show_name,
-               u.display_name, u.username
+               COALESCE(NULLIF(u.display_name, ''), NULLIF(u.username, ''), 'Unknown') AS uploader
         FROM export_log el
         LEFT JOIN shows s ON el.show_id = s.id
         LEFT JOIN users u ON el.exported_by = u.id
         WHERE el.pdf_data IS NOT NULL OR el.s3_key IS NOT NULL
     """).fetchall():
-        files.append({
-            'id':           r['id'],
-            'file_type':    'export',
-            'show_id':      r['show_id'],
-            'show_name':    r['show_name'],
-            'filename':     r['filename'],
-            'mime_type':    'application/pdf',
-            'file_size':    r['file_size'] or 0,
-            'created_at':   r['exported_at'],
-            'uploader':     r['display_name'] or r['username'] or 'Unknown',
-            'stored_in':    _stored_in(r),
-            'download_url': f"/shows/{r['show_id']}/export/history/{r['id']}/download" if r['show_id'] else None,
-            'delete_url':   None,
-        })
+        add('export', r, f"export/history/{r['id']}/download")
 
     for r in db.execute("""
-        SELECT er.id, er.pdf_filename, er.s3_key, er.created_at,
+        SELECT er.id, COALESCE(NULLIF(er.pdf_filename, ''), 'rental.pdf') AS filename,
+               er.created_at, 'application/pdf' AS mime_type, '—' AS uploader,
                (er.s3_key IS NOT NULL) AS in_s3, (er.pdf_data IS NOT NULL) AS in_db,
-               CASE WHEN er.pdf_data IS NOT NULL THEN LENGTH(er.pdf_data) ELSE 0 END as file_size,
+               LENGTH(er.pdf_data) as file_size,
                s.id as show_id, COALESCE(s.name, 'Deleted Show') as show_name
         FROM show_external_rentals er
         LEFT JOIN shows s ON er.show_id = s.id
         WHERE er.pdf_data IS NOT NULL OR er.s3_key IS NOT NULL
     """).fetchall():
-        files.append({
-            'id':           r['id'],
-            'file_type':    'rental',
-            'show_id':      r['show_id'],
-            'show_name':    r['show_name'],
-            'filename':     r['pdf_filename'] or 'rental.pdf',
-            'mime_type':    'application/pdf',
-            'file_size':    r['file_size'] or 0,
-            'created_at':   r['created_at'],
-            'uploader':     '—',
-            'stored_in':    _stored_in(r),
-            'download_url': f"/shows/{r['show_id']}/external-rentals/{r['id']}/pdf" if r['show_id'] else None,
-            'delete_url':   None,
-        })
+        add('rental', r, f"external-rentals/{r['id']}/pdf")
 
     for r in db.execute("""
-        SELECT xl.id, xl.file_name, xl.mime_type, xl.s3_key, xl.created_at,
+        SELECT xl.id, COALESCE(NULLIF(xl.file_name, ''), 'labor-file') AS filename,
+               COALESCE(NULLIF(xl.mime_type, ''), 'application/octet-stream') AS mime_type,
+               xl.created_at,
                (xl.s3_key IS NOT NULL) AS in_s3, (xl.file_data IS NOT NULL) AS in_db,
-               CASE WHEN xl.file_data IS NOT NULL THEN LENGTH(xl.file_data) ELSE 0 END as file_size,
+               LENGTH(xl.file_data) as file_size,
                s.id as show_id, COALESCE(s.name, 'Deleted Show') as show_name,
-               u.display_name, u.username
+               COALESCE(NULLIF(u.display_name, ''), NULLIF(u.username, ''), '—') AS uploader
         FROM show_external_labor xl
         LEFT JOIN shows s ON xl.show_id = s.id
         LEFT JOIN users u ON u.id = xl.created_by
         WHERE xl.file_data IS NOT NULL OR xl.s3_key IS NOT NULL
     """).fetchall():
-        files.append({
-            'id':           r['id'],
-            'file_type':    'labor',
-            'show_id':      r['show_id'],
-            'show_name':    r['show_name'],
-            'filename':     r['file_name'] or 'labor-file',
-            'mime_type':    r['mime_type'] or 'application/octet-stream',
-            'file_size':    r['file_size'] or 0,
-            'created_at':   r['created_at'],
-            'uploader':     r['display_name'] or r['username'] or '—',
-            'stored_in':    _stored_in(r),
-            'download_url': (f"/shows/{r['show_id']}/external-labor/{r['id']}/download"
-                             if r['show_id'] else None),
-            'delete_url':   None,
-        })
+        add('labor', r, f"external-labor/{r['id']}/download")
 
     # Archived attachments first — they're the designated first candidates
     # when an admin needs to free up space — then everything else, newest first.
-    files.sort(key=lambda f: f['created_at'] or '', reverse=True)
+    files.sort(key=lambda f: f['created_at'] or datetime.min, reverse=True)
     files.sort(key=lambda f: 0 if f.get('archived') else 1)
-    total_bytes = sum(f['file_size'] for f in files)
-    archived_bytes = sum(f['file_size'] for f in files if f.get('archived'))
+    total_bytes = sum(f['file_size'] or 0 for f in files)
+    archived_bytes = sum(f['file_size'] or 0 for f in files if f.get('archived'))
     archived_count = sum(1 for f in files if f.get('archived'))
     db.close()
     return jsonify({'files': files, 'total_bytes': total_bytes,
@@ -21313,11 +21316,10 @@ def api_schedule_templates():
     templates = [dict(t) for t in db.execute(
         'SELECT * FROM schedule_templates ORDER BY sort_order, name'
     ).fetchall()]
-    for t in templates:
-        t['rows'] = [dict(r) for r in db.execute(
-            'SELECT * FROM schedule_template_rows WHERE template_id=%s ORDER BY sort_order',
-            (t['id'],)
-        ).fetchall()]
+    rows = {t['id']: t.setdefault('rows', []) for t in templates}
+    for r in db.execute('SELECT * FROM schedule_template_rows WHERE template_id = ANY(%s) '
+                        'ORDER BY sort_order', (list(rows),)).fetchall():
+        rows[r['template_id']].append(dict(r))
     db.close()
     return jsonify(templates)
 
@@ -21454,7 +21456,7 @@ def _insert_preset_rows(db, pid, rows):
         db.execute("""INSERT INTO labor_preset_rows
                       (preset_id, sort_order, position_id, quantity, in_time, out_time,
                        break_start, break_end, break2_start, break2_end, notes)
-                      VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                      VALUES (%s,%s,(SELECT id FROM job_positions WHERE id=%s),%s,%s,%s,%s,%s,%s,%s,%s)""",
                    (pid, i, r['position_id'], r['quantity'], r['in_time'], r['out_time'],
                     r['break_start'], r['break_end'], r['break2_start'], r['break2_end'],
                     r['notes']))
@@ -21608,31 +21610,15 @@ def apply_labor_preset(show_id, pid):
     rows = db.execute(
         'SELECT * FROM labor_preset_rows WHERE preset_id=%s ORDER BY sort_order, id',
         (pid,)).fetchall()
-    max_order = db.execute(
-        'SELECT MAX(sort_order) FROM labor_requests WHERE show_id=%s', (show_id,)
-    ).fetchone()[0] or 0
-    created = 0
     new_ids = []
     for r in rows:
         # A preset saved before times were validated may hold free text:
         # it's applied blank, never copied onto the show.
         t = {c: _labor_time(r[c]) or '' for c in _LABOR_TIME_LABELS}
         for _ in range(max(1, r['quantity'] or 1)):
-            max_order += 10
-            cur = db.execute("""
-                INSERT INTO labor_requests (show_id, position_id, work_date,
-                                            in_time, out_time, break_start, break_end,
-                                            break2_start, break2_end,
-                                            requested_name, notes, sort_order)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, '', %s, %s)
-                RETURNING id
-            """, (show_id, r['position_id'], wd,
-                  t['in_time'], t['out_time'],
-                  t['break_start'], t['break_end'],
-                  t['break2_start'], t['break2_end'],
-                  r['notes'] or '', max_order))
-            new_ids.append(cur.fetchone()['id'])
-            created += 1
+            new_ids.append(_insert_labor_request(
+                db, show_id, {'position_id': r['position_id']}, t, wd, r['notes'] or ''))
+    created = len(new_ids)
     # One creation row per new line (so "Labor request #N" has its start),
     # plus the summary row.
     snaps = _audit_snapshot_many(db, 'labor_requests', new_ids)
@@ -22528,7 +22514,6 @@ _ALLOWED_LOGO_MIMES = ('image/png', 'image/jpeg', 'image/gif', 'image/webp')
 def _logo_file_to_data_url(f):
     """An uploaded logo file → (data-URL, None), or (None, error response)
     when it is over 2 MB or not an allowed image type."""
-    import base64
     data = f.read()
     if len(data) > 2 * 1024 * 1024:
         return None, (jsonify({'success': False, 'error': 'Logo too large (max 2 MB).'}), 413)
@@ -23444,6 +23429,10 @@ def test_smtp_connection():
         return jsonify({'success': False, 'message': 'The from address is not correct.'})
     if to_addr and not _EMAIL_ADDR_RE.match(to_addr):
         return jsonify({'success': False, 'message': 'The address of the test recipient is not correct.'})
+    if TEST_MODE and to_addr and to_addr.lower() not in _test_mode_email_allowlist():
+        return jsonify({'success': False, 'message': 'This server operates in TEST_MODE. It sends email only to admins.'})
+    subject = (f'{TEST_INSTANCE_TAG} ' if TEST_MODE else '') + '3·2·1→Theater SMTP Test'
+    log = lambda ok, err='': to_addr and _log_outbox_send([to_addr], subject, ok, err, {'purpose': 'smtp_test'})
     server = None
     try:
         if use_tls:
@@ -23457,10 +23446,11 @@ def test_smtp_connection():
         if to_addr:
             from email.mime.text import MIMEText
             msg = MIMEText('3·2·1→Theater SMTP test — connection successful.')
-            msg['Subject'] = '3·2·1→Theater SMTP Test'
+            msg['Subject'] = subject
             msg['From'] = from_addr
             msg['To']   = to_addr
             server.sendmail(from_addr, [to_addr], msg.as_string())
+            log(True)
             server.quit()
             syslog_logger.info(f"SMTP_TEST to={to_addr} by={session.get('username')}")
             return jsonify({'success': True, 'message': f'Test email sent to {to_addr}.'})
@@ -23468,6 +23458,7 @@ def test_smtp_connection():
         return jsonify({'success': True, 'message': 'Connected (the system did not send a test email).'})
     except Exception as e:
         app.logger.warning(f'SMTP test failed: {e}')
+        log(False, str(e))
         return jsonify({'success': False, 'message': 'The SMTP connection was not successful. Examine the host, port, and credentials.'})
     finally:
         if server is not None:
@@ -23526,6 +23517,15 @@ def test_email_provider():
     return jsonify({'success': success, 'message': message})
 
 
+_EMAIL_LOGIN_REFUSED = (
+    'The mail server rejected our login',
+    'The SMTP username or password in Settings → Email is incorrect or expired. Or the account '
+    'must have an app password. Correct the login. Send a test. Then resend.')
+_EMAIL_POLICY_REFUSED = (
+    'Rejected as spam or by policy',
+    'The server of the recipient did not accept the message because of a policy (spam filter, SPF/DKIM/DMARC, '
+    'or a block on our IP address). Usually, IT must do the repair. Examine the DNS records of the sending domain, '
+    'or use the SMTP relay, not direct delivery.')
 # Plain-English reasons for a failed send (3.23.0): (title, what it means /
 # what to do). First match wins; matched on the SMTP code, then the text.
 _EMAIL_ERROR_RULES = (
@@ -23533,10 +23533,13 @@ _EMAIL_ERROR_RULES = (
      'This server operates in TEST_MODE. Thus, it sends email only to admins. The address is correct.'),
     (r'SMTP not configured', None, 'Email is not set up',
      'There is no SMTP server in the settings. Fill in Settings → Email → provider settings. Then resend.'),
-    (r'auth|535|534|530 5\.7\.0|Username and Password not accepted', ('535', '534', '530'),
-     'The mail server rejected our login',
-     'The SMTP username or password in Settings → Email is incorrect or expired. Or the account '
-     'must have an app password. Correct the login. Send a test. Then resend.'),
+    (r'\b53[45][ -]|530 5\.7\.0', ('535', '534', '530'), *_EMAIL_LOGIN_REFUSED),
+    # Before the login words and the 550 rule: an SPF / DKIM / DMARC refusal is
+    # a 550 that talks about "authentication".
+    (r'5\.7\.(?:1|26|5\d\d)\b|SPF|DKIM|DMARC|spam|blocked|block list|blacklist', None,
+     *_EMAIL_POLICY_REFUSED),
+    (r'authentication (?:fail|unsuccessful|required|credentials|method|mechanism|error)|SMTP AUTH|'
+     r'Username and Password not accepted', None, *_EMAIL_LOGIN_REFUSED),
     (r'quota|mailbox full|over quota|insufficient storage', ('552', '452'),
      'Recipient\'s mailbox is full',
      'The mailbox of the recipient has no space. The recipient must clear space. A resend after some time usually operates correctly.'),
@@ -23545,11 +23548,7 @@ _EMAIL_ERROR_RULES = (
      ('550', '551', '553'), 'The address was rejected',
      'The mail server of the recipient tells that this address is not correct or does not accept mail. '
      'Make sure that the spelling on the contact / user record is correct. Then resend to the corrected address.'),
-    (r'spam|blocked|block list|blacklist|policy|SPF|DKIM|DMARC|reputation|5\.7\.', ('554', '571'),
-     'Rejected as spam or by policy',
-     'The server of the recipient did not accept the message because of a policy (spam filter, SPF/DKIM/DMARC, '
-     'or a block on our IP address). Usually, IT must do the repair. Examine the DNS records of the sending domain, '
-     'or use the SMTP relay, not direct delivery.'),
+    (r'policy|reputation|5\.7\.', ('554', '571'), *_EMAIL_POLICY_REFUSED),
     (r'All MX hosts failed|No MX|NXDOMAIN|no answer|dns', None,
      'Could not reach the recipient\'s mail servers',
      'Direct delivery could not connect to a mail server of the domain. Many networks '
@@ -23595,6 +23594,7 @@ def _email_error_explain(code, msg):
 
 
 _EMAIL_PURPOSE_LABELS = {
+    'smtp_test': 'SMTP test',
     'advance': 'Advance PDF', 'schedule': 'Production schedule PDF', 'postnotes': 'Post-show PDF',
     'asset_approval': 'Asset approval', 'piano_tuning': 'Piano tuning',
     'fire_watch': 'Fire watch', 'fire_watch_form': 'Fire watch form',
@@ -23709,7 +23709,6 @@ def _email_message_detail(db, mid):
     html = m['body_html'] or ''
     logo = email_layout.logo_png()
     if html and logo:
-        import base64
         html = html.replace(f'cid:{email_layout.LOGO_CID}',
                             'data:image/png;base64,' + base64.b64encode(logo).decode())
     why_not = None
@@ -24341,15 +24340,6 @@ def api_job_positions():
     return jsonify([dict(r) for r in rows])
 
 
-@app.route('/api/position-categories')
-@login_required
-def api_position_categories():
-    db = get_db()
-    cats = db.execute('SELECT * FROM position_categories ORDER BY sort_order, id').fetchall()
-    db.close()
-    return jsonify([dict(c) for c in cats])
-
-
 def _position_category_dup(db, name, exclude_id=None):
     """Another Job Position category already called `name` (case and
     spacing ignored)? Takes a transaction lock first so two saves of the
@@ -24405,6 +24395,9 @@ def edit_position_category(cid):
         return jsonify({'success': False,
                         'error': f'A category with the name "{dup}" is in the list at this time.'}), 409
     before = _snapshot_row(db, 'position_categories', cid)
+    if not before:
+        db.close()
+        return jsonify({'success': False, 'error': 'Category not found.'}), 404
     db.execute('UPDATE position_categories SET name=%s WHERE id=%s', (name, cid))
     after = _snapshot_row(db, 'position_categories', cid)
     log_audit_save(db, 'POSITION_CATEGORY_EDIT', 'position_category', cid, detail=name,
@@ -24496,6 +24489,9 @@ def edit_job_position(pid):
     is_training = 1 if data.get('is_training') else 0
     db = get_db()
     before = _snapshot_row(db, 'job_positions', pid)
+    if not before:
+        db.close()
+        return jsonify({'success': False, 'error': 'Position not found.'}), 404
     db.execute(
         'UPDATE job_positions SET name=%s, category_id=%s, venue=%s, override_rate=%s, is_training=%s WHERE id=%s',
         (name, category_id, venue, override_rate, is_training, pid)
@@ -25015,6 +25011,10 @@ def add_labor_request(show_id):
     except ValueError:
         return jsonify({'success': False, 'error': 'The work date is not correct.'}), 400
     db = get_db()
+    data['position_id'], err = _labor_position(db, data.get('position_id'))
+    if err:
+        db.close()
+        return jsonify({'success': False, 'error': err}), 400
     rid = _insert_labor_request(db, show_id, data, times, work_date,
                                 notes=(data.get('notes') or '').strip())
     snap = _snapshot_row(db, 'labor_requests', rid)
@@ -25044,17 +25044,21 @@ def update_labor_request(show_id, rid):
     # Only the columns the request carries (3.32.0). Writing every column
     # blanked `notes` on every show-page save (the page never sends it — the
     # Labor Scheduler owns it) and let a stale tab put back old times/names.
+    db = get_db()
     vals = dict(times)
     if 'work_date' in data:
         vals['work_date'] = work_date
-    for col, conv in (('position_id', lambda v: v or None),
-                      ('requested_name', lambda v: v or ''),
+    if 'position_id' in data:
+        vals['position_id'], err = _labor_position(db, data.get('position_id'))
+        if err:
+            db.close()
+            return jsonify({'success': False, 'error': err}), 400
+    for col, conv in (('requested_name', lambda v: v or ''),
                       ('notes', lambda v: (v or '').strip())):
         if col in data:
             vals[col] = conv(data.get(col) or '')
     sets = [f'{col}=%s' for col in vals]
     params = list(vals.values())
-    db = get_db()
     # The row as it was (locked), so the audit row can say old → new.
     found = db.execute('SELECT id FROM labor_requests WHERE id=%s AND show_id=%s '
                        'FOR UPDATE', (rid, show_id)).fetchone()
@@ -25072,6 +25076,7 @@ def update_labor_request(show_id, rid):
         db.close()
         return jsonify({'success': False, 'deleted': True,
                         'error': 'A different user removed this request.'}), 404
+    _settlement_reopen(db, rid, before)
     _audit_labor_save(db, 'LABOR_REQUEST_EDIT', 'labor_requests', 'labor_request',
                       rid, before, show_id=show_id, keys=list(vals))
     db.commit()
@@ -25103,6 +25108,17 @@ def delete_labor_request(show_id, rid):
 
 
 _LABOR_REORDER_MAX = 2000
+
+
+def _settlement_reopen(db, rid, before):
+    """After a schedule write: a line that a person deleted from the settlement
+    can be pulled again once its shift really changed."""
+    if before and before.get('settlement_removed_at'):
+        cols = ('position_id', 'work_date', 'is_scheduled', 'scheduled_crew_member_id',
+                *_LABOR_TIME_LABELS)
+        db.execute(f"UPDATE labor_requests SET settlement_removed_at = NULL WHERE id=%s "
+                   f"AND ({', '.join(cols)}) IS DISTINCT FROM ({', '.join(['%s'] * len(cols))})",
+                   [rid] + [before[c] for c in cols])
 
 
 def _labor_request_settlement_lines(db, rid):
@@ -26036,7 +26052,8 @@ _PSL_INIT_KEY = '_post_show_labor_initialized'
 
 def _pull_scheduled_into_post_show(db, show_id, ids_out=None):
     """Insert post_show_labor rows for SCHEDULED labor_requests (is_scheduled=1)
-    not already pulled (matched by source_request_id). The scheduled in/out/lunch
+    not already pulled (matched by source_request_id) and not deleted from the
+    settlement by a person (settlement_removed_at). The scheduled in/out/lunch
     times are copied into BOTH the read-only sched_* reference columns AND the
     editable billable columns, so each line arrives PRE-FILLED for the PM to
     tweak rather than starting blank; the scheduled crew member becomes the
@@ -26055,10 +26072,12 @@ def _pull_scheduled_into_post_show(db, show_id, ids_out=None):
     Returns (added, refreshed): newly inserted lines and existing lines whose
     reference data was backfilled. The caller is responsible for committing.
     `ids_out` (a dict, optional) receives the post_show_labor ids: 'created'
-    and 'refreshed' lists (for the audit row, 3.94.0)."""
+    and 'refreshed' lists (for the audit row, 3.94.0), and 'kept_out', the
+    number of deleted lines it did not add again."""
     if ids_out is not None:
         ids_out.setdefault('created', [])
         ids_out.setdefault('refreshed', [])
+        ids_out['kept_out'] = 0
     existing = {r['source_request_id']: r for r in db.execute(
         'SELECT id, source_request_id, sched_crew_name, pay_rate_snapshot, crew_member_id '
         'FROM post_show_labor '
@@ -26102,6 +26121,10 @@ def _pull_scheduled_into_post_show(db, show_id, ids_out=None):
                 refreshed += 1
                 if ids_out is not None:
                     ids_out['refreshed'].append(prev['id'])
+            continue
+        if s['settlement_removed_at']:
+            if ids_out is not None:
+                ids_out['kept_out'] += 1
             continue
         rate = _resolve_labor_rate(db, s['position_id'], s['scheduled_crew_member_id'])
         cur = db.execute("""
@@ -26237,7 +26260,7 @@ def _settle_or_pull(show_id, kind):
     rows = _post_show_labor_rows(db, show_id)
     settlement = _post_show_settlement(db, show_id)
     db.close()
-    out = {'success': True, 'added': added, 'refreshed': refreshed}
+    out = {'success': True, 'added': added, 'refreshed': refreshed, 'kept_out': ids['kept_out']}
     if kind == 'settle':
         syslog_logger.info(
             f"POST_SHOW_LABOR_SETTLE show_id={show_id} added={added} "
@@ -26322,12 +26345,10 @@ def add_post_show_labor(show_id):
     except ValueError:
         return jsonify({'success': False, 'error': 'The work date is not correct.'}), 400
     db = get_db()
-    position_id = data.get('position_id') or None
-    if position_id:
-        try:
-            position_id = int(position_id)
-        except (TypeError, ValueError):
-            position_id = None
+    position_id, err = _labor_position(db, data.get('position_id'))
+    if err:
+        db.close()
+        return jsonify({'success': False, 'error': err}), 400
     crew_member_id = data.get('crew_member_id') or None
     if crew_member_id:
         try:
@@ -26423,11 +26444,10 @@ def update_post_show_labor(show_id, pid):
     updates, params = [], []
     pidv = crew_v = None
     if 'position_id' in data:
-        pidv = data.get('position_id')
-        try:
-            pidv = int(pidv) if pidv else None
-        except (TypeError, ValueError):
-            pidv = None
+        pidv, err = _labor_position(db, data.get('position_id'))
+        if err:
+            db.close()
+            return jsonify({'success': False, 'error': err}), 400
         updates.append('position_id=%s'); params.append(pidv)
     if 'crew_member_id' in data:
         crew_v = data.get('crew_member_id')
@@ -26492,6 +26512,9 @@ def delete_post_show_labor(show_id, pid):
         before = None
     cur = db.execute('DELETE FROM post_show_labor WHERE id=%s AND show_id=%s', (pid, show_id))
     if before and cur.rowcount:
+        # Re-sync must not bring the line back (its request is still scheduled).
+        db.execute('UPDATE labor_requests SET settlement_removed_at = CURRENT_TIMESTAMP WHERE id=%s',
+                   (before.get('source_request_id'),))
         log_audit(db, 'POST_SHOW_LABOR_DELETE', 'post_show_labor', pid, show_id=show_id,
                   before=before, detail=_labor_audit_detail(db, before, verb='deleted'))
     db.commit()
@@ -26510,7 +26533,8 @@ def labor_scheduler():
 @app.route('/labor-scheduler/no-labor')
 @scheduler_required
 def labor_scheduler_no_labor():
-    """Labor Scheduler subpage: active shows with NO labor requested yet, so
+    """Labor Scheduler subpage: active shows with NO labor yet (neither
+    requests nor external / IATSE labor; no test shows), so
     schedulers see the whole backlog at a glance and jump straight in. This is
     the same "no labor requested" signal the scheduled no-labor alert acts on,
     presented as a live list. Upcoming + undated shows show by default;
@@ -26539,6 +26563,8 @@ def labor_scheduler_no_labor():
                 {_pm_join_sql('ad')}
                 WHERE COALESCE(s.status, 'active') != 'archived'
                   AND COALESCE(s.is_tentative, 0) = 0
+                  AND COALESCE(s.is_test, 0) = 0
+                  AND NOT EXISTS (SELECT 1 FROM show_external_labor xl WHERE xl.show_id = s.id)
                   AND lr.show_id IS NULL   -- the join column: lets PG anti-join on idx_labor_requests_show
             """
             params = []
@@ -26590,6 +26616,7 @@ def _labor_active_day(db, now):
         FROM labor_requests lr
         JOIN shows s ON s.id = lr.show_id
         WHERE (COALESCE(s.status, 'active') != 'archived' OR lr.is_scheduled = 1)
+          AND COALESCE(s.is_cancelled, 0) = 0
           AND COALESCE(s.is_tentative, 0) = 0
           AND COALESCE(lr.work_date, s.show_date) = %s
         UNION ALL
@@ -26678,6 +26705,7 @@ def labor_overview():
         -- Archived shows normally drop off this view, but scheduled labor on a
         -- past show must stay visible so hours worked can still be referenced.
         WHERE (COALESCE(s.status, 'active') != 'archived' OR lr.is_scheduled = 1)
+          AND COALESCE(s.is_cancelled, 0) = 0
           AND COALESCE(s.is_tentative, 0) = 0
           AND COALESCE(lr.work_date, s.show_date) BETWEEN %s AND %s
         ORDER BY work_date, s.name, lr.sort_order, lr.id
@@ -26876,6 +26904,7 @@ def api_labor_scheduler_list():
         -- Archived shows normally drop off the scheduler, but scheduled labor on
         -- a past show must stay visible so hours worked can still be referenced.
         WHERE (s.status != 'archived' OR lr.is_scheduled = 1)
+          AND COALESCE(s.is_cancelled, 0) = 0
           AND COALESCE(s.is_tentative, 0) = 0
           AND COALESCE(lr.work_date, s.show_date) BETWEEN %s AND %s
     """
@@ -27061,11 +27090,10 @@ def api_labor_scheduler_update(rid):
     params = []
     detail_parts = []
     if 'position_id' in data:
-        try:
-            pid = _strict_int_or_none(data.get('position_id'))
-        except ValueError:
+        pid, err = _labor_position(db, data.get('position_id'))
+        if err:
             db.close()
-            return jsonify({'success': False, 'error': 'The position is not correct.'}), 400
+            return jsonify({'success': False, 'error': err}), 400
         updates.append('position_id=%s')
         params.append(pid)
         detail_parts.append(f"position_id={pid}")
@@ -27094,18 +27122,11 @@ def api_labor_scheduler_update(rid):
     # cell sent back exactly as stored is kept as is: the scheduler's Save
     # All re-sends every cell, and an old free-text value must not block the
     # row's other changes.
-    for field, label in _LABOR_TIME_LABELS.items():
-        if field not in data:
-            continue
-        raw = data[field]
-        if isinstance(raw, str) and raw.strip() and raw.strip() == (row[field] or '').strip():
-            val = row[field]
-        else:
-            val = _labor_time(raw)
-            if val is None:
-                db.close()
-                return jsonify({'success': False,
-                                'error': f'"{label}" is not a time. Use HH:MM (24-hour).'}), 400
+    times, err = _labor_times(data, stored=row)
+    if err:
+        db.close()
+        return jsonify({'success': False, 'error': err}), 400
+    for field, val in times.items():
         updates.append(f'{field}=%s')
         params.append(val)
         detail_parts.append(f"{field}={val}")
@@ -27137,6 +27158,7 @@ def api_labor_scheduler_update(rid):
         f"UPDATE labor_requests SET {', '.join(updates)} WHERE id=%s",
         params,
     )
+    _settlement_reopen(db, rid, before)
     _audit_labor_save(db, 'LABOR_SCHEDULED', 'labor_requests', 'labor_request',
                       rid, before, show_id=show_id, keys=sent_cols, via='scheduler')
     db.commit()
@@ -27187,7 +27209,10 @@ def api_labor_scheduler_delete(rid):
 def api_labor_scheduler_add():
     """Add a new labor request from the scheduler view."""
     data = _json_body()
-    show_id = data.get('show_id')
+    try:
+        show_id = _strict_int_or_none(data.get('show_id'))
+    except ValueError:
+        show_id = None
     if not show_id:
         return jsonify({'success': False, 'error': 'show_id required'}), 400
     if not can_access_show(session['user_id'], show_id):
@@ -27200,6 +27225,13 @@ def api_labor_scheduler_add():
     except ValueError:
         return jsonify({'success': False, 'error': 'The work date is not correct.'}), 400
     db = get_db()
+    if not db.execute('SELECT 1 FROM shows WHERE id=%s', (show_id,)).fetchone():
+        db.close()
+        return jsonify({'success': False, 'error': 'Show not found.'}), 404
+    data['position_id'], err = _labor_position(db, data.get('position_id'))
+    if err:
+        db.close()
+        return jsonify({'success': False, 'error': err}), 400
     rid = _insert_labor_request(db, show_id, data, times, work_date)
     snap = _snapshot_row(db, 'labor_requests', rid)
     log_audit(db, 'LABOR_REQUEST_ADD', 'labor_request', rid, show_id=show_id,
@@ -28150,11 +28182,18 @@ def api_overhead_request_add():
     gid = data.get('group_id')
     if not gid:
         return jsonify({'success': False, 'error': 'group_id required'}), 400
+    times, err = _labor_times(data, require_all=True)
+    if err:
+        return jsonify({'success': False, 'error': err}), 400
     db = get_db()
     grp = db.execute('SELECT id, work_date FROM overhead_labor_groups WHERE id=%s', (gid,)).fetchone()
     if not grp:
         db.close()
         return jsonify({'success': False, 'error': 'Group not found.'}), 404
+    position_id, err = _labor_position(db, data.get('position_id'))
+    if err:
+        db.close()
+        return jsonify({'success': False, 'error': err}), 400
     crew_pid = projects_module.crew_lock(db, overhead_group_id=grp['id'])
     cur = db.execute("""
         INSERT INTO overhead_labor_requests
@@ -28164,13 +28203,9 @@ def api_overhead_request_add():
     """, (
         gid,
         grp['work_date'],
-        data.get('position_id') or None,
-        _normalize_perf_time((data.get('in_time') or '').strip()),
-        _normalize_perf_time((data.get('out_time') or '').strip()),
-        _normalize_perf_time((data.get('break_start') or '').strip()),
-        _normalize_perf_time((data.get('break_end') or '').strip()),
-        _normalize_perf_time((data.get('break2_start') or '').strip()),
-        _normalize_perf_time((data.get('break2_end') or '').strip()),
+        position_id,
+        times['in_time'], times['out_time'], times['break_start'], times['break_end'],
+        times['break2_start'], times['break2_end'],
         (data.get('requested_name') or '').strip(),
         _max_sort_order(db, 'overhead_labor_requests', 'group_id=%s', (gid,)),
         session.get('user_id'),
@@ -28229,26 +28264,21 @@ def api_overhead_request_update(rid):
 
     updates, params, detail_parts = [], [], []
     if 'position_id' in data:
-        try:
-            pid = _strict_int_or_none(data.get('position_id'))
-        except ValueError:
+        pid, err = _labor_position(db, data.get('position_id'))
+        if err:
             db.close()
-            return jsonify({'success': False, 'error': 'The position is not correct.'}), 400
+            return jsonify({'success': False, 'error': err}), 400
         updates.append('position_id=%s'); params.append(pid)
         detail_parts.append(f'pos={pid}')
-    for f in ('in_time', 'out_time',
-              'break_start', 'break_end', 'break2_start', 'break2_end',
-              'requested_name',
-              'actual_in_time', 'actual_out_time',
-              'actual_break_start', 'actual_break_end',
-              'actual_break2_start', 'actual_break2_end',
-              'notes'):
+    times, err = _labor_times(data, stored=row, labels=_OH_TIME_LABELS)
+    if err:
+        db.close()
+        return jsonify({'success': False, 'error': err}), 400
+    for f in ('requested_name', 'notes'):
         if f in data:
-            val = (data.get(f) or '').strip()
-            if f.endswith('_time') or f.startswith('break_') or f.startswith('break2_') \
-                    or f.startswith('actual_break_') or f.startswith('actual_break2_'):
-                val = _normalize_perf_time(val)
-            updates.append(f'{f}=%s'); params.append(val)
+            times[f] = (data.get(f) or '').strip()
+    for f, val in times.items():
+        updates.append(f'{f}=%s'); params.append(val)
     if 'is_scheduled' in data:
         updates.append('is_scheduled=%s'); params.append(1 if data.get('is_scheduled') else 0)
         detail_parts.append(f"sched={1 if data.get('is_scheduled') else 0}")
@@ -28267,14 +28297,19 @@ def api_overhead_request_update(rid):
             db.close()
             return jsonify({'success': False, 'error': refusal}), 409
         updates.append('scheduled_crew_member_id=%s'); params.append(cmid)
-        updates.append('scheduled_by=%s'); params.append(session['user_id'])
-        updates.append('scheduled_at=CURRENT_TIMESTAMP')
         detail_parts.append(f'crew={cmid}')
-        sched_changed |= cmid != row['scheduled_crew_member_id']
+        new_crew = cmid != row['scheduled_crew_member_id']
+        sched_changed |= new_crew
+        if new_crew:
+            updates.append('scheduled_by=%s'); params.append(session['user_id'])
+            updates.append('scheduled_at=CURRENT_TIMESTAMP')
 
         # Snapshot the crew member's current rate level so future rate edits
-        # don't rewrite the cost history. Cleared when the scheduling is removed.
-        if cmid:
+        # don't rewrite the cost history (the same technician sent again keeps
+        # the frozen rate). Cleared when the scheduling is removed.
+        if cmid and not new_crew and row['pay_rate_snapshot'] is not None:
+            pass
+        elif cmid:
             level = db.execute("""
                 SELECT prl.id, prl.hourly_rate
                 FROM crew_members cm
@@ -28434,14 +28469,16 @@ def _prune_template_requests(db, tid, *, today=None, deleted_out=None):
 _OH_TPL_QTY_MAX = 200       # technicians per template and day
 
 
-def _template_payload_from_request(data):
+def _template_payload_from_request(db, data, stored=None):
     """Normalize an inbound payload into the column tuple/values we INSERT/UPDATE.
     Returns (col_assignments_dict). Raises ValueError(<message for a 400>)
-    for an id, quantity or date that can't be read."""
-    try:
-        position_id = _strict_int_or_none(data.get('position_id'))
-    except ValueError:
-        raise ValueError('The position is not correct.')
+    for an id, quantity, date or time that can't be read. `stored` = the row
+    being edited (its old free-text times may come back unchanged)."""
+    position_id, err = _labor_position(db, data.get('position_id'))
+    if not err:
+        times, err = _labor_times(data, require_all=True, stored=stored)
+    if err:
+        raise ValueError(err)
     try:
         quantity = max(1, _strict_int_or_none(data.get('quantity')) or 1)
     except ValueError:
@@ -28471,12 +28508,7 @@ def _template_payload_from_request(data):
         'days_of_week':           days_csv,
         'start_date':             dates['start_date'],
         'end_date':               dates['end_date'],
-        'in_time':                _normalize_perf_time((data.get('in_time') or '').strip()),
-        'out_time':               _normalize_perf_time((data.get('out_time') or '').strip()),
-        'break_start':            _normalize_perf_time((data.get('break_start') or '').strip()),
-        'break_end':              _normalize_perf_time((data.get('break_end') or '').strip()),
-        'break2_start':           _normalize_perf_time((data.get('break2_start') or '').strip()),
-        'break2_end':             _normalize_perf_time((data.get('break2_end') or '').strip()),
+        **times,
         'default_group_name':     (data.get('default_group_name') or 'Overhead').strip() or 'Overhead',
         'default_contact_name':   (data.get('default_contact_name') or '').strip(),
         'default_contact_email':  (data.get('default_contact_email') or '').strip(),
@@ -28492,13 +28524,15 @@ def api_overhead_templates_add():
     block = _overhead_write_check()
     if block: return block
     data = _json_body()
+    db = get_db()
     try:
-        payload = _template_payload_from_request(data)
+        payload = _template_payload_from_request(db, data)
     except ValueError as e:
+        db.close()
         return jsonify({'success': False, 'error': str(e)}), 400
     if not payload['name']:
+        db.close()
         return jsonify({'success': False, 'error': 'The template name is necessary.'}), 400
-    db = get_db()
     cols = list(payload.keys()) + ['sort_order']
     vals = list(payload.values()) + [_max_sort_order(db, 'overhead_labor_templates')]
     placeholders = ','.join(['%s'] * len(cols))
@@ -28523,18 +28557,19 @@ def api_overhead_templates_update(tid):
     block = _overhead_write_check()
     if block: return block
     data = _json_body()
-    try:
-        payload = _template_payload_from_request(data)
-    except ValueError as e:
-        return jsonify({'success': False, 'error': str(e)}), 400
-    if not payload['name']:
-        return jsonify({'success': False, 'error': 'The template name is necessary.'}), 400
     db = get_db()
-    row = db.execute('SELECT id FROM overhead_labor_templates WHERE id=%s FOR UPDATE',
+    row = db.execute('SELECT * FROM overhead_labor_templates WHERE id=%s FOR UPDATE',
                      (tid,)).fetchone()
     if not row:
         db.close()
         return jsonify({'success': False, 'error': 'Not found.'}), 404
+    try:
+        payload = _template_payload_from_request(db, data, stored=row)
+        if not payload['name']:
+            raise ValueError('The template name is necessary.')
+    except ValueError as e:
+        db.close()
+        return jsonify({'success': False, 'error': str(e)}), 400
     before = _snapshot_row(db, 'overhead_labor_templates', tid)
     set_clause = ', '.join(f'{k}=%s' for k in payload.keys())
     db.execute(
@@ -28591,7 +28626,8 @@ def api_overhead_templates_delete(tid):
 def api_overhead_templates_generate():
     """Generate labor requests from active templates for every date in [from, to]
     that matches a template's days_of_week. Idempotent: skips creating duplicate
-    request lines that already exist for the same (date, group, position, in_time, out_time).
+    request lines that already exist in the group: lines this template made (also
+    when a person changed them) or lines with the same position, in_time and out_time.
 
     Body: {from: 'YYYY-MM-DD', to: 'YYYY-MM-DD', template_id?: int}
     If template_id is omitted, all active templates are applied.
@@ -28693,6 +28729,9 @@ def api_overhead_templates_generate():
             pos_pred  = 'position_id = %s'
             pos_param = [pos_id]
 
+        # A template saved before times were validated may hold free text: it
+        # is applied blank, like a labor preset.
+        times = {c: _labor_time(t[c]) or '' for c in _LABOR_TIME_LABELS}
         cur_date = df
         last_generated = _parse_iso_date(t['last_generated_through']) if t['last_generated_through'] else None
         while cur_date <= dt:
@@ -28731,11 +28770,13 @@ def api_overhead_templates_generate():
                     gid = grp['id']
 
                 # Idempotency: count matching lines once, only insert (qty - existing)
-                # additional ones. Matching = same position + in/out within this group.
+                # additional ones. Matching = made by this template, or same
+                # position + in/out, within this group.
                 existing = db.execute(
                     f"""SELECT COUNT(*) FROM overhead_labor_requests
-                        WHERE group_id=%s AND {pos_pred} AND in_time=%s AND out_time=%s""",
-                    [gid] + pos_param + [t['in_time'] or '', t['out_time'] or ''],
+                        WHERE group_id=%s AND (template_id=%s
+                             OR ({pos_pred} AND in_time=%s AND out_time=%s))""",
+                    [gid, t['id']] + pos_param + [times['in_time'], times['out_time']],
                 ).fetchone()[0] or 0
                 qty = max(1, int(t['quantity'] or 1))
                 to_insert = max(0, qty - existing)
@@ -28744,7 +28785,6 @@ def api_overhead_templates_generate():
                 else:
                     next_sort = _max_sort_order(db, 'overhead_labor_requests', 'group_id=%s', (gid,))
                     for i in range(to_insert):
-                        _t_dict = dict(t)
                         db.execute("""
                             INSERT INTO overhead_labor_requests
                                 (group_id, template_id, work_date, position_id,
@@ -28753,10 +28793,10 @@ def api_overhead_templates_generate():
                                  requested_name, sort_order, created_by)
                             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                         """, (
-                            gid, _t_dict['id'], iso, _t_dict['position_id'],
-                            _t_dict.get('in_time') or '', _t_dict.get('out_time') or '',
-                            _t_dict.get('break_start') or '', _t_dict.get('break_end') or '',
-                            _t_dict.get('break2_start') or '', _t_dict.get('break2_end') or '',
+                            gid, t['id'], iso, pos_id,
+                            times['in_time'], times['out_time'],
+                            times['break_start'], times['break_end'],
+                            times['break2_start'], times['break2_end'],
                             '', next_sort + (i * 10),
                             session.get('user_id'),
                         ))
@@ -28859,15 +28899,9 @@ def crew_tracker():
 @admin_required
 def add_pay_rate_level():
     data = _json_body()
-    name = str(data.get('name') or '').strip()
-    try:
-        rate = float(data.get('hourly_rate') or 0)
-    except (TypeError, ValueError):
-        rate = None
-    if rate is None or not math.isfinite(rate):
-        return jsonify({'success': False, 'error': 'The hourly rate is not correct.'}), 400
-    if not name:
-        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
+    name, rate, bad = _name_and_amount(data, 'hourly_rate', 'hourly rate')
+    if bad:
+        return bad
     include_est = 0 if data.get('include_in_estimate') is False else 1
     db = get_db()
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM pay_rate_levels').fetchone()[0]
@@ -28887,18 +28921,14 @@ def add_pay_rate_level():
 @app.route('/settings/pay-rate-levels/<int:lid>/edit', methods=['POST'])
 @admin_required
 def edit_pay_rate_level(lid):
-    data = _json_body()
-    name = str(data.get('name') or '').strip()
-    try:
-        rate = float(data.get('hourly_rate') or 0)
-    except (TypeError, ValueError):
-        rate = None
-    if rate is None or not math.isfinite(rate):
-        return jsonify({'success': False, 'error': 'The hourly rate is not correct.'}), 400
-    if not name:
-        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
+    name, rate, bad = _name_and_amount(_json_body(), 'hourly_rate', 'hourly rate')
+    if bad:
+        return bad
     db = get_db()
     before = _snapshot_row(db, 'pay_rate_levels', lid)
+    if not before:
+        db.close()
+        return jsonify({'success': False, 'error': 'Pay level not found.'}), 404
     db.execute('UPDATE pay_rate_levels SET name=%s, hourly_rate=%s WHERE id=%s', (name, rate, lid))
     after = _snapshot_row(db, 'pay_rate_levels', lid)
     log_audit_save(db, 'PAY_LEVEL_EDIT', 'pay_rate_level', lid, detail=f'{name} ${rate}/hr',
@@ -28931,6 +28961,9 @@ def toggle_pay_rate_level_estimate(lid):
     include_est = 1 if data.get('include_in_estimate') else 0
     db = get_db()
     before = _snapshot_row(db, 'pay_rate_levels', lid)
+    if not before:
+        db.close()
+        return jsonify({'success': False, 'error': 'Pay level not found.'}), 404
     db.execute('UPDATE pay_rate_levels SET include_in_estimate=%s WHERE id=%s', (include_est, lid))
     after = _snapshot_row(db, 'pay_rate_levels', lid)
     log_audit_save(db, 'PAY_LEVEL_EDIT', 'pay_rate_level', lid,
@@ -29016,6 +29049,9 @@ def edit_crew_member(mid):
     db = get_db()
     rate_level_id = data.get('rate_level_id') or None
     before = _snapshot_row(db, 'crew_members', mid)
+    if not before:
+        db.close()
+        return jsonify({'success': False, 'error': 'Technician not found.'}), 404
     db.execute('UPDATE crew_members SET name=%s, rate_level_id=%s WHERE id=%s', (name, rate_level_id, mid))
     after = _snapshot_row(db, 'crew_members', mid)
     log_audit_save(db, 'CREW_MEMBER_EDIT', 'crew_member', mid, detail=name,
@@ -29255,16 +29291,9 @@ def save_crew_training_notes(mid):
 @app.route('/settings/labor-billable-items/add', methods=['POST'])
 @scheduler_required
 def add_labor_billable_item():
-    data = _json_body()
-    name = str(data.get('name') or '').strip()
-    try:
-        cost = float(data.get('cost_per_crew') or 0)
-    except (TypeError, ValueError):
-        cost = None
-    if cost is None or not math.isfinite(cost):
-        return jsonify({'success': False, 'error': 'The cost per crew is not correct.'}), 400
-    if not name:
-        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
+    name, cost, bad = _name_and_amount(_json_body(), 'cost_per_crew', 'cost per crew')
+    if bad:
+        return bad
     db = get_db()
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM labor_billable_items').fetchone()[0]
     cur = db.execute(
@@ -29282,18 +29311,14 @@ def add_labor_billable_item():
 @app.route('/settings/labor-billable-items/<int:bid>/edit', methods=['POST'])
 @scheduler_required
 def edit_labor_billable_item(bid):
-    data = _json_body()
-    name = str(data.get('name') or '').strip()
-    try:
-        cost = float(data.get('cost_per_crew') or 0)
-    except (TypeError, ValueError):
-        cost = None
-    if cost is None or not math.isfinite(cost):
-        return jsonify({'success': False, 'error': 'The cost per crew is not correct.'}), 400
-    if not name:
-        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
+    name, cost, bad = _name_and_amount(_json_body(), 'cost_per_crew', 'cost per crew')
+    if bad:
+        return bad
     db = get_db()
     before = _snapshot_row(db, 'labor_billable_items', bid)
+    if not before:
+        db.close()
+        return jsonify({'success': False, 'error': 'Item not found.'}), 404
     db.execute('UPDATE labor_billable_items SET name=%s, cost_per_crew=%s WHERE id=%s',
                (name, cost, bid))
     after = _snapshot_row(db, 'labor_billable_items', bid)
@@ -29338,9 +29363,8 @@ def warehouse_location_add():
     db = get_db()
     try:
         max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM warehouse_locations').fetchone()[0]
-        db.execute('INSERT INTO warehouse_locations (name, sort_order) VALUES (%s,%s)', (name, max_order + 1))
-        db.commit()
-        row = db.execute('SELECT * FROM warehouse_locations WHERE name=%s', (name,)).fetchone()
+        row = db.execute('INSERT INTO warehouse_locations (name, sort_order) VALUES (%s,%s) RETURNING *',
+                         (name, max_order + 1)).fetchone()
         log_audit_change(db, 'WAREHOUSE_LOC_ADD', 'warehouse_location', row['id'],
                          detail=name, table='warehouse_locations')
         db.commit()
@@ -29363,6 +29387,9 @@ def warehouse_location_edit(loc_id):
     db = get_db()
     try:
         before = _snapshot_row(db, 'warehouse_locations', loc_id)
+        if not before:
+            db.close()
+            return jsonify({'error': 'Location not found.'}), 404
         db.execute('UPDATE warehouse_locations SET name=%s WHERE id=%s', (name, loc_id))
         after = _snapshot_row(db, 'warehouse_locations', loc_id)
         log_audit_save(db, 'WAREHOUSE_LOC_EDIT', 'warehouse_location', loc_id,
@@ -29498,22 +29525,6 @@ def _external_rental_catalog(db):
              'rate': float(r['rate'] or 0),
              'rate_basis': r['rate_basis'] if r['rate_basis'] in EXT_RATE_BASES else 'flat'}
             for r in rows]
-
-
-@app.route('/api/external-rental-catalog', methods=['GET'])
-@login_required
-def external_rental_catalog_api():
-    """The external-rental catalog (picker-level fields only). ESTIMATES
-    ONLY since 3.95.0 (the owner's call): the Assets tab / Approvals no longer
-    offer it — an external rental there is always the real vendor PDF — so
-    it follows the estimates rule (testers, module on)."""
-    if not _estimates_access():
-        abort(404)
-    db = get_db()
-    try:
-        return jsonify(_external_rental_catalog(db))
-    finally:
-        db.close()
 
 
 def _ext_type_fields(data):
@@ -29684,7 +29695,7 @@ def asset_types_api():
     if not (include_hidden and is_manager):
         where.append('COALESCE(at.hide_from_pm, 0) = 0')
     # External-rental catalog items are not inventory (3.93.0): never offered
-    # as gear — /api/external-rental-catalog serves them.
+    # as gear: estimates read them through _external_rental_catalog().
     where.append(_inv_cat_sql('ac'))
     rows = db.execute(f"""
         SELECT {cols}, {_ASSET_HAS_PHOTO_SQL},
@@ -31138,6 +31149,21 @@ def _compute_locked_price(daily_rate, weekly_rate, rental_start, rental_end,
         # Weekly-only rate: charge per started week (never free under 7 days).
         return math.ceil(days / 7) * weekly
     return daily * days
+
+
+def _name_and_amount(data, key, label):
+    """(name, amount, None) of a Settings price row, or (None, None, 400)."""
+    error = None
+    name = str(data.get('name') or '').strip()
+    try:
+        amount = _finite(data.get(key) or 0)
+    except (TypeError, ValueError):
+        error = f'The {label} is not correct.'
+    if not error and not name:
+        error = 'The name is necessary.'
+    if error:
+        return None, None, (jsonify({'success': False, 'error': error}), 400)
+    return name, amount, None
 
 
 def _finite(v):

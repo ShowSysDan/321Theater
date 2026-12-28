@@ -1316,6 +1316,7 @@ One requested crew shift on a show (Labor Requests tab), later filled by the sch
 | `scheduled_crew_member_id` | INTEGER | Technician scheduled onto the line (crew_members.id, no FK so history survives). NULL = unfilled. |
 | `scheduled_by` | INTEGER, → users.id (SET NULL) | User who last set the scheduled technician. |
 | `scheduled_at` | TIMESTAMP | When the technician was last set (DB clock). |
+| `settlement_removed_at` | TIMESTAMP | When a person deleted this request's line from the settlement (DB clock): Re-sync does not add it again. Cleared by an audit Undo of that delete, or when the technician, position, date, times or scheduled mark of the request change. NULL = not deleted. |
 | `sort_order` | INTEGER, default `0` | Order of lines within a day; 'Sort by call time' rewrites it per day. |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When the row was created (DB clock). |
 | `break2_start` | TEXT, default `''` | Lunch 2 start. Shift time 'HH:MM' or '' (written via _labor_time()); legacy free text tolerated. |
@@ -1570,7 +1571,7 @@ Top level of the Asset Manager catalog (Categories → Groups → Items). Each a
 | `id` | SERIAL PK | Row id. |
 | `name` | TEXT, NOT NULL | Category name shown in the Asset Manager and Add Asset browser. |
 | `sort_order` | INTEGER, default `0` | Display order (ascending). |
-| `is_external_rental` | INTEGER, default `0` | 1 = an External Rentals category (3.93.0): its types are priced vendor items, NOT inventory — no units, show_assets lines, system / package links or company rates; left out of every inventory picker / availability / dashboard / report (app.py `_inv_cat_sql` / `_inv_type_sql`) and served by `/api/external-rental-catalog` to the Estimate tab and the External Rental pre-fill. 0 = inventory. Changing it is refused while any of its types has units, show lines, system links or company rates. Not editable in DB Tools. |
+| `is_external_rental` | INTEGER, default `0` | 1 = an External Rentals category (3.93.0): its types are priced vendor items, NOT inventory — no units, show_assets lines, system / package links or company rates; left out of every inventory picker / availability / dashboard / report (app.py `_inv_cat_sql` / `_inv_type_sql`) and read only by estimates (`_external_rental_catalog()`). 0 = inventory. Changing it is refused while any of its types has units, show lines, system links or company rates. Not editable in DB Tools. |
 
 ### `asset_company_rates`
 

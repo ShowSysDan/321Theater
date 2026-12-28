@@ -6572,9 +6572,10 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       const parts = [];
       if (data.added) parts.push(`copied ${data.added} new scheduled line(s)`);
       if (data.refreshed) parts.push(`updated ${data.refreshed} line(s) from the schedule`);
-      alert(parts.length
+      const kept = data.kept_out ? `\n\n${data.kept_out} scheduled line(s) stay out, because a person removed them here. Use + Add Line to add such a line again.` : '';
+      alert((parts.length
         ? `Re-synced — ${parts.join(' and ')}.`
-        : 'The lines agree with the schedule — there is nothing to copy.');
+        : 'The lines agree with the schedule — there is nothing to copy.') + kept);
     } finally {
       if (btn) btn.disabled = false;
     }
