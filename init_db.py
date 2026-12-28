@@ -494,6 +494,30 @@ CREATE TABLE IF NOT EXISTS app_sessions (
 CREATE INDEX IF NOT EXISTS idx_app_sessions_expires ON app_sessions(expires_at);
 CREATE INDEX IF NOT EXISTS idx_app_sessions_user    ON app_sessions(user_id);
 
+-- Connected apps: the OTHER apps that share this user directory. Each app
+-- writes its own row when it starts (APP_ACCESS_GUIDE.md). 321Theater only
+-- reads the list, and an admin can remove a row.
+CREATE TABLE IF NOT EXISTS app_registry (
+    app_key       TEXT PRIMARY KEY CHECK (app_key ~ '^[a-z][a-z0-9_-]{1,39}$'),
+    name          TEXT NOT NULL CHECK (length(btrim(name)) BETWEEN 1 AND 80),
+    description   TEXT NOT NULL DEFAULT '' CHECK (length(description) <= 300),
+    url           TEXT NOT NULL DEFAULT '' CHECK (length(url) <= 300),
+    version       TEXT NOT NULL DEFAULT '' CHECK (length(version) <= 40),
+    registered_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    last_seen_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- One row = this user may use this app. Written only by 321Theater. The other
+-- apps read the answer from the view app_access_check (_ensure_access_view).
+CREATE TABLE IF NOT EXISTS app_access (
+    app_key    TEXT NOT NULL REFERENCES app_registry(app_key) ON DELETE CASCADE,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    granted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    granted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (app_key, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_app_access_user ON app_access(user_id);
+
 CREATE TABLE IF NOT EXISTS shows (
     id SERIAL PRIMARY KEY,
     name TEXT NOT NULL,
@@ -3047,6 +3071,8 @@ SHARED_TABLES = {
     # Server-side session store — shared so multiple apps can read the
     # same login state when pointed at the same PostgreSQL DB.
     'app_sessions',
+    # The other apps on this user directory and who may use each one.
+    'app_registry', 'app_access',
 }
 
 def _table_for_stmt(stmt):
@@ -4231,6 +4257,60 @@ _DROPPED_INDEXES = ('idx_audit_log_show_id', 'idx_asset_dashboards_slug', 'idx_s
                     'idx_pdf_submissions_show', 'idx_perf_page_stats_date', 'idx_sld_show')
 
 
+# The one place that decides "may this user use this app". The other apps read
+# this view and never repeat the rule, so a later rule change needs no change
+# in them. Raise the version with every change. A change may only ADD columns
+# at the end: CREATE OR REPLACE refuses anything else, and a DROP would lose
+# the GRANTs that the other apps' database roles have on the view.
+_ACCESS_VIEW_VERSION = 1
+_ACCESS_VIEW_SQL = """
+CREATE OR REPLACE VIEW "{s}".app_access_check AS
+SELECT x.app_key, x.user_id,
+       CASE WHEN x.reason = 'ok' THEN 1 ELSE 0 END AS can_access,
+       CASE WHEN x.reason = 'ok' AND x.app_admin = 1 THEN 1 ELSE 0 END AS is_admin,
+       x.reason,
+       x.must_change_password
+  FROM (SELECT r.app_key, u.id AS user_id,
+               COALESCE(u.is_app_admin, 0) AS app_admin,
+               COALESCE(u.must_change_password, 0) AS must_change_password,
+               CASE WHEN COALESCE(u.is_locked, 0) <> 0 THEN 'locked'
+                    WHEN COALESCE(u.pending_approval, 0) <> 0 THEN 'pending'
+                    WHEN COALESCE(u.is_app_user, 0) <> 1
+                     AND COALESCE(u.is_app_admin, 0) <> 1 THEN 'not_app_user'
+                    WHEN a.user_id IS NULL THEN 'no_access'
+                    ELSE 'ok' END AS reason
+          FROM "{s}".app_registry r
+         CROSS JOIN "{s}".users u
+          LEFT JOIN "{s}".app_access a ON a.app_key = r.app_key AND a.user_id = u.id) x
+"""
+
+
+def _ensure_access_view(conn, shared_schema, log_prefix):
+    """Create or update shared.app_access_check. A catalog read only when the
+    stored version is this one or newer (two servers with different releases
+    can share one database: the older one must not put its rule back)."""
+    cur = conn.cursor()
+    try:
+        cur.execute("SELECT obj_description(to_regclass(%s), 'pg_class')",
+                    (f'"{shared_schema}".app_access_check',))
+        m = re.match(r'v(\d+)\b', cur.fetchone()[0] or '')
+        if m and int(m.group(1)) >= _ACCESS_VIEW_VERSION:
+            conn.commit()
+            return
+        cur.execute("SET LOCAL lock_timeout = '5s'")
+        cur.execute(_ACCESS_VIEW_SQL.format(s=shared_schema))
+        cur.execute(f'COMMENT ON VIEW "{shared_schema}".app_access_check IS %s',
+                    (f'v{_ACCESS_VIEW_VERSION} - who may use which connected app. '
+                     'Made by 321Theater (init_db.py), do not edit.',))
+        conn.commit()
+        print(f"{log_prefix} View app_access_check is at version {_ACCESS_VIEW_VERSION}")
+    except Exception as e:
+        conn.rollback()
+        print(f"{log_prefix} View app_access_check not updated, the next start tries again: {e}")
+    finally:
+        cur.close()
+
+
 def _drop_old_indexes(conn, app_schema, log_prefix):
     """Drop them where they still exist: each in its own transaction (one table
     lock at a time) with a short lock wait. A busy table is left for the next
@@ -4274,6 +4354,7 @@ def _migrate(conn, app_schema, shared_schema, log_prefix):
         print(f"{log_prefix} Applied {n} pending column migration(s)")
         if widened:
             print(f"{log_prefix} Widened {widened} REAL (float4) column(s) to DOUBLE PRECISION")
+        _ensure_access_view(conn, shared_schema, log_prefix)
         _drop_old_indexes(conn, app_schema, log_prefix)
     finally:
         try:

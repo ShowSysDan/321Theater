@@ -10,6 +10,10 @@ This document is the porting guide for the **other** Flask app that uses the
 same login system. Follow these steps and the cookie issued by either app
 will be honored by both.
 
+> **Shared sign-in is not access.** Every 321Theater user arrives in your app
+> already signed in. Your app must check on **each request** that the user may
+> open it: follow **[APP_ACCESS_GUIDE.md](APP_ACCESS_GUIDE.md)**.
+
 ---
 
 ## 1. Database
@@ -46,6 +50,7 @@ Both apps must agree on:
 | `SESSION_COOKIE_PATH`       | `/` (Flask default)                  |
 | `SESSION_COOKIE_SAMESITE`   | `Lax`                                |
 | `SESSION_COOKIE_HTTPONLY`   | `True`                               |
+| `PERMANENT_SESSION_LIFETIME`| `timedelta(hours=12)` (Flask's default is 31 days, and each write by your app sets the end of the shared session) |
 
 The cookie value is a random 256-bit token (no signing involved), so the
 apps do **not** need to share `SECRET_KEY` for sessions to work — but you
@@ -76,6 +81,7 @@ class _DBSession(_CallbackDict, _FlaskSessionMixin):
         self.sid = sid
         self.new = new
         self.modified = False
+        self.db_down = False
 
 
 class _DBSessionInterface(_FlaskSessionInterface):
@@ -86,57 +92,43 @@ class _DBSessionInterface(_FlaskSessionInterface):
         return _secrets_mod.token_urlsafe(32)
 
     def _load(self, sid):
-        try:
-            db = get_db()                  # <-- replace with your DB accessor
-        except Exception:
-            return {}, False
+        """The session data, or None for an unknown or expired id. Raises when
+        the store can't be read: that is not the same as signed out."""
+        db = get_db()                      # <-- replace with your DB accessor
         try:
             row = db.execute(
-                "SELECT data, expires_at FROM app_sessions WHERE sid = ?", (sid,)
+                "SELECT data, expires_at FROM app_sessions WHERE sid = %s", (sid,)
             ).fetchone()
-        except Exception:
-            try: db.close()
-            except Exception: pass
-            return {}, False
-        if not row:
-            try: db.close()
-            except Exception: pass
-            return {}, False
-        expires = row['expires_at']
-        if isinstance(expires, str):
-            try:
-                expires_dt = datetime.fromisoformat(expires.split('.')[0].replace('Z', ''))
-            except Exception:
-                expires_dt = datetime.utcnow() - timedelta(seconds=1)
-        else:
-            expires_dt = expires
-        if expires_dt < datetime.utcnow():
-            try:
-                db.execute("DELETE FROM app_sessions WHERE sid = ?", (sid,))
+            if not row:
+                return None
+            if row['expires_at'] < datetime.utcnow():
+                db.execute("DELETE FROM app_sessions WHERE sid = %s", (sid,))
                 db.commit()
-            except Exception:
-                pass
-            try: db.close()
-            except Exception: pass
-            return {}, False
-        try:
-            data = json.loads(row['data']) if row['data'] else {}
-            if not isinstance(data, dict):
+                return None
+            try:
+                data = json.loads(row['data'] or '{}')
+            except ValueError:
                 data = {}
-        except (json.JSONDecodeError, TypeError, ValueError):
-            data = {}
-        try: db.close()
-        except Exception: pass
-        return data, True
+            return data if isinstance(data, dict) else {}
+        finally:
+            db.close()
 
     def open_session(self, app, request):
         cookie_name = app.config.get('SESSION_COOKIE_NAME', 'session')
         sid = request.cookies.get(cookie_name)
         if not sid or not _SID_RE.match(sid):
             return _DBSession(sid=self._new_sid(), new=True)
-        data, ok = self._load(sid)
-        if not ok:
-            return _DBSession(sid=sid, new=True)
+        try:
+            data = self._load(sid)
+        except Exception as e:
+            app.logger.error(f'DB session read failed: {type(e).__name__}')
+            session = _DBSession(sid=self._new_sid(), new=True)
+            session.db_down = True         # theater_access.py answers 503 for this
+            return session
+        if data is None:
+            # Never adopt a sid the store doesn't know: a planted cookie would
+            # otherwise become the victim's session at their next sign-in.
+            return _DBSession(sid=self._new_sid(), new=True)
         return _DBSession(data, sid=sid, new=False)
 
     def save_session(self, app, session, response):
@@ -144,12 +136,14 @@ class _DBSessionInterface(_FlaskSessionInterface):
         path = self.get_cookie_path(app)
         cookie_name = app.config.get('SESSION_COOKIE_NAME', 'session')
 
+        if session.db_down:
+            return                         # keep the browser's cookie: it can still be good
         if not session:
             if session.modified:
                 try:
                     db = get_db()
                     try:
-                        db.execute("DELETE FROM app_sessions WHERE sid = ?", (session.sid,))
+                        db.execute("DELETE FROM app_sessions WHERE sid = %s", (session.sid,))
                         db.commit()
                     finally:
                         db.close()
@@ -171,18 +165,18 @@ class _DBSessionInterface(_FlaskSessionInterface):
         try:
             db = get_db()
             try:
-                # PostgreSQL form — adjust the placeholder style to match
-                # your db driver (psycopg2 uses %s).
-                db.execute(
-                    "INSERT INTO app_sessions (sid, user_id, data, last_seen, expires_at) "
-                    "VALUES (?, ?, ?, CURRENT_TIMESTAMP, ?) "
-                    "ON CONFLICT (sid) DO UPDATE SET "
-                    "  user_id   = EXCLUDED.user_id, "
-                    "  data      = EXCLUDED.data, "
-                    "  last_seen = CURRENT_TIMESTAMP, "
-                    "  expires_at= EXCLUDED.expires_at",
-                    (session.sid, user_id, data_json, expires_dt)
-                )
+                if session.new:
+                    db.execute(
+                        "INSERT INTO app_sessions (sid, user_id, data, last_seen, expires_at) "
+                        "VALUES (%s, %s, %s, CURRENT_TIMESTAMP, %s)",
+                        (session.sid, user_id, data_json, expires_dt))
+                elif not db.execute(
+                        "UPDATE app_sessions SET user_id = %s, data = %s, "
+                        "last_seen = CURRENT_TIMESTAMP, expires_at = %s WHERE sid = %s",
+                        (user_id, data_json, expires_dt, session.sid)).rowcount:
+                    # Ended while this request ran (sign-out, password change,
+                    # locked account): never bring it back.
+                    return
                 db.commit()
             finally:
                 db.close()
@@ -202,13 +196,18 @@ class _DBSessionInterface(_FlaskSessionInterface):
         )
 
 
+app.config['PERMANENT_SESSION_LIFETIME'] = timedelta(hours=12)   # the same as 321Theater
 app.session_interface = _DBSessionInterface()
 ```
 
 Notes:
-- The `?` placeholder works in 321Theater because its `db_adapter` rewrites
-  `?` → `%s` when talking to PostgreSQL. If the other app uses raw
-  `psycopg2`, change the placeholders to `%s` directly.
+- The placeholders are `%s` (psycopg2 / psycopg). `db.execute()` must return a
+  cursor. With a plain connection, use `cur = db.cursor(); cur.execute(...)`.
+- At sign-in, give the browser a new session id before you store the user:
+  `session.clear(); session.sid = _secrets_mod.token_urlsafe(32); session.new = True`.
+- When the store can't be read, `session.db_down` is `True`. The guard in
+  `theater_access.py` then answers 503. If you do not use that file, do the same
+  in your own `before_request`: do not send the user to the sign-in page.
 - `get_db()` is whatever your app uses to open a DB connection. The
   connection's cursor row factory must return dict-like rows so
   `row['data']` and `row['expires_at']` work — or change the accessors to

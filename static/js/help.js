@@ -590,12 +590,13 @@ const _HELP_PAGES = {
           All items always show in your inbox, with all settings of the switches. To change the theme, use the sun button in the sidebar footer.</li>
         <li><strong>Users</strong>: admins add accounts (username, name, e-mail, temporary password, role: User / Staff / Admin / Read-only). Each row has:
           <ul style="${_HELP_UL}">
-            <li><strong>Edit</strong>: the role and more permissions. These are Scheduler, Asset Manager, Piano Tuning Manager, Fire Watch Manager and Document Viewer. A Document Viewer has permitted venues, document types and, if you want, Labor Overview and Show Calendar access. The <em>Other applications</em> flags have no effect in this app.</li>
+            <li><strong>Edit</strong>: the role and more permissions. These are Scheduler, Asset Manager, Piano Tuning Manager, Fire Watch Manager and Document Viewer. A Document Viewer has permitted venues, document types and, if you want, Labor Overview and Show Calendar access. The <em>Other applications</em> flags and the app access below them are for the other apps. They have no effect in this app.</li>
             <li><strong>Reset PW</strong>, <strong>Devices</strong> (the browsers and screen sizes that the user used), <strong>Require PW Change</strong>, <strong>Lock</strong> and <strong>Delete</strong>.</li>
             <li><strong>Last Active</strong>: put the pointer on it to see the accurate time and the last login. It also shows if the user came in from the internal network or through the gateway.</li>
           </ul>
           Users who are not admins see only the list.</li>
         <li><strong>Registrations</strong>: accounts that users made for themselves, which wait for approval. The tab shows how many. Select a role, then click <strong>Approve</strong> or <strong>Deny</strong>. <strong>↻ Refresh</strong> loads the list again.</li>
+        <li><strong>Connected Apps</strong> (admins): the other apps that use these accounts. An app adds itself when it starts, with no users. Select the users of each app, then click <strong>Save</strong>. A user must also have App User or App Admin (Users → Edit). <strong>Remove app</strong> deletes the app and the access of all its users.</li>
         <li><strong>Contacts</strong>: the list of contacts for contact dropdowns and e-mails. It has search, a department filter, <strong>+ Add Contact</strong>, ✎ edit and × delete. A <strong>USER</strong> row is a copy of a user account. Change it in Users. Admins also see the <strong>ALL / ADVANCE / PROD / POST</strong> columns. They show which PDF e-mails each contact gets. Admins set them in ✎, with a venue filter and a shows-only / events-only filter. The <strong>?</strong> adjacent to the title tells who gets which e-mail.</li>
         <li><strong>Technicians</strong>:
           <ul style="${_HELP_UL}">

@@ -13,7 +13,7 @@
 
 ## Version Numbering
 
-**Current version: `3.109.0`**
+**Current version: `3.110.0`**
 
 This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
 
@@ -33,6 +33,7 @@ This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
  select MAJOR or MINOR from the effect of the change
 > - Always commit the version change in the same commit as the function or the correction
 Version history:
+- `3.110.0` — **Connected Apps: set which other apps each user can open.** The other apps that use the same accounts had only two flags for all apps together: App User and App Admin. Thus, a user of one app was a user of all apps. Now each app has its own list of users. **How it operates:** each app writes its name into a shared list when it starts. **Settings → Connected Apps** (new, for admins) shows these apps with their version and last start. Select the users for each app there, or select the apps for one user in **Users → Edit**, below *Other Applications*. A user can open an app only if they have access to that app and also App User or App Admin. A new app has no users. If an admin removes an app from the list, all its users lose access. The Audit Log records each change with the previous and the new list. **For developers:** the new guide [APP_ACCESS_GUIDE.md](APP_ACCESS_GUIDE.md) gives the steps, and `sister_app/theater_access.py` is a file that a Flask app can copy. The apps read one database view (`app_access_check`), so the rule is in one place. **No app changes its behavior until its developer adds the check.** Nothing in 321Theater uses these permissions. The example code in SHARED_SESSIONS.md is also corrected (`%s` parameters, the 12-hour session time, a database failure gives an error and not a sign-out, and two session security problems that 321Theater corrected before). New tables: `app_registry` and `app_access`, in the shared schema. *(Redeploy: main app. The other apps follow the guide when they are prepared.)*
 - `3.109.0` — **Delete show does not delete data.** **Delete** on a show is now a hard archive. The show goes off all lists, reports, searches, calendars and invoices, and only admins can open it. All its data and files stay: documents, schedule, labor, assets, estimates, comments and versions. **To get it back:** Settings → Shows → **Deleted shows** lists the deleted shows. Click a name to see the show and to download its files. Nobody can change a deleted show. **Restore** puts it back in the archive. **What changes at the delete:** shows that copy its schedule keep their copy and become independent. Conversations about the show lose the show tag. Guest comments that the app put on the show go back to *Needs a show*, and a restore puts them back. The app stops AI jobs that use the show, and hides weekly summaries that name it until you restore the show. **A read-only admin** cannot delete or restore a show. **Merge** is not changed: it moves the data to the show that you keep, and removes the duplicate for all time. New columns: `shows.deleted_at` and `deleted_by`. The app adds them at the start. The files that an earlier version deleted with a show are not back; use DB Snapshots for them. Redeploy the **main app**.
 - `3.108.0` — **Weekly executive summary: comments word for word, and each comment one time.** One guest comment could show five times: in *How it went*, in *Issues*, in the weekly lists and in the full comment. **The list of shows** has no AI text. The columns *How it went* and *Issues* are gone. Below each show are the post-show notes and the guest comments, word for word, with their line breaks. The app no longer cuts long notes at 600 characters. If the same text comes two times for one show, it prints one time, with the number of times. The app continues to hide e-mail addresses and phone numbers. It also hides money amounts in the post-show notes, because some readers cannot see costs. **The AI text is only at the top:** the summary, *High praise* (before: *Highlights*), *Issues & incidents*, *Recommendations & follow-ups* and *Patterns & trends*. The AI writes each problem one time, and the app removes repeats between these lists. The issue counts at the top agree with the issues in the list. **Pages:** a report that does not fit on one page has more pages. The app makes the text smaller only if that keeps all the AI text on page 1. **Weekly e-mail:** it has *High praise*, and the *Guest feedback* list is gone. Summaries that the app made before also get the new layout, but notes that the app cut then stay cut. Click **Regenerate** to get the full notes. Redeploy the **main app**.
 - `3.107.0` — **Reports → By Venue, and a weekly e-mail of a saved report.** **By Venue:** the dashboard widget *Shows by Venue* is now also a tab in Reports. All users with Reports can see it. It lists the shows in groups by venue. Each show has its load-in, show dates, load-out, PM, crew, gear lines, issued schedule, advance notes and the latest comments. A table shows the performances and the days booked for each venue. The tab opens on the next 60 days. *Detail* can hide the notes and comments. The filters, CSV, PDF, saved reports and the dashboard widget for saved reports operate as on the other tabs. The report also lists archived shows, and it does not show the readiness score. **Weekly e-mail:** *Reports → Saved ▾ → Manage… → Weekly e-mail…* sends a saved report each week. The owner of the report selects the day, the time and a maximum of 25 people. Each person gets their own e-mail with the summary, the first rows and the full report as a PDF. The report shows only the data that this person has access to at the time of the e-mail. For example, a person without labor reports does not see labor money. A person who cannot open the report gets no e-mail. If the owner cannot open the report, the e-mails stop. The list of saved reports shows the next e-mail and the result of the last e-mail. *Send me a test now* sends one e-mail to the owner only. If the server is off at the send time, the e-mail goes out until 3 hours later. The app never sends the same e-mail two times, and a test server sends no weekly e-mails. **New date ranges:** *Last 7 days*, *Next 7 days*, *Next 30 days* and *Next 60 days*. These ranges move with the date, thus they are good for a weekly e-mail. New tables `saved_report_emails` and `saved_report_email_log` (the app makes them at the start). Redeploy the **main app**.
@@ -354,6 +355,7 @@ Version history:
    - [Contacts](#contacts)
    - [Arts Groups](#arts-groups)
    - [Users & Roles](#users--roles)
+   - [Connected Apps](#connected-apps)
    - [Devices per User](#devices-per-user)
    - [View As (Role Preview)](#view-as-role-preview)
    - [Registration Approval](#registration-approval)
@@ -1283,6 +1285,7 @@ not show the group.
 | You | My Account | All users | Change your password, and **Email notifications** (which inbox items the app also emails to you) | — |
 | People | Users | All users (admins edit) | Accounts, roles, more permissions, password resets, devices, lock / delete | [Users & Roles](#users--roles), [Devices per User](#devices-per-user) |
 | People | Registrations | Admins | Accounts that users registered, which wait for approval (the item shows the count) | [Registration Approval](#registration-approval) |
+| People | Connected Apps → | Admins | The other apps that use these accounts, and the users of each app | [Connected Apps](#connected-apps) |
 | People | Contacts | Staff, admins | The shared contact directory. Admins set which contacts get which PDF emails | [Contacts](#contacts) |
 | People | Technicians | Schedulers, staff, admins | Pay rate levels, the technician list and archive, per-crew billable items | [Technicians & the Archive](#technicians--the-archive), [Pay Rate Levels & Labor Estimating](#pay-rate-levels--labor-estimating) |
 | Shows & Paperwork | Shows → | Staff, admins | The Manage Shows page: archive / restore, auto-archive days, **Clone** (admins) | [Show Archiving](#show-archiving) |
@@ -1733,7 +1736,8 @@ punctuation mark. Each row shows:
 Admin buttons on each row:
 
 - **Edit**: display name, email, role, the permission flags above, the
-  Document Viewer limits (below) and the *Other applications* flags.
+  Document Viewer limits (below), the *Other applications* flags and the
+  connected apps that the user can open.
 - **Reset PW**: set a new password for the person.
 - **Devices**: the browsers and screens that the person used (refer to
   [Devices per User](#devices-per-user)).
@@ -1756,17 +1760,48 @@ for sign-in. Two columns are there only for those *other* apps to read:
 
 | Column | Meaning |
 |--------|---------|
-| `is_app_user`  | The account is a user of the shared application |
-| `is_app_admin` | The account is an administrator of the shared application |
+| `is_app_user`  | The account is a user in each connected app that it can open |
+| `is_app_admin` | The account is an administrator in each connected app that it can open |
 
 - Set them for each user in the Edit User dialog, below **OTHER APPLICATIONS**.
 - **321Theater does not read these columns.** The app does not load them into
   the session, and they do not control access to a route. They have no effect
   on this app. They are data storage only. This page shows them because this
   app is the shared user manager.
-- The two flags have the initial value `0`. A different app reads them directly
-  from the shared `users` row, for example
-  `SELECT is_app_user, is_app_admin FROM users WHERE username = %s`.
+- The two flags have the initial value `0`. One of them is necessary to open an
+  app, but it is not sufficient. The user must also have access to that app.
+  Refer to [Connected Apps](#connected-apps).
+
+#### Connected Apps
+
+**Settings → Connected Apps** (admins) lists the other apps that use these
+accounts. An app adds itself to the list when it starts. You cannot add an app
+by hand. A user can open an app only when all of these conditions are true:
+
+- The account is not locked and does not wait for approval.
+- The account has **App User** or **App Admin**.
+- The account has access to that app.
+
+Each app shows its name, key, version, address and last start, and a list of
+users:
+
+- Select or clear users, then click **Save**. **Select all shown** and **Clear
+  all shown** change all users that the filter shows.
+- The list shows App Users and App Admins first. To see all accounts, select
+  **All users**. The page tells you when a user has access but cannot open the
+  app, and why.
+- **Remove app** deletes the app and the access of all its users. If the app
+  starts again, it adds itself again with no users.
+
+You can also open **Users → Edit** and select the apps for one user. The badge
+of a user (App User, App Admin) shows the names of the apps when you put the
+pointer on it.
+
+A change has an effect in the other app in a short time (30 seconds with the
+supplied file). It is not necessary to sign out. An app that does not have the
+check at this time ignores the list. The guide for developers is
+**[APP_ACCESS_GUIDE.md](APP_ACCESS_GUIDE.md)**. These settings have no effect in
+321Theater.
 
 #### Document Viewer
 
@@ -3344,10 +3379,10 @@ The app uses **two schemas** in one database:
 
 | Schema | Default Name | Contents | Purpose |
 |--------|-------------|----------|---------|
-| **Shared** | `shared` | `users`, `app_settings`, `password_reset_tokens`, `user_pending_registration`, `site_messages`, `site_message_dismissals`, `site_message_views`, `app_sessions` | User, sign-in and session data. Other apps can share this data |
+| **Shared** | `shared` | `users`, `app_settings`, `password_reset_tokens`, `user_pending_registration`, `site_messages`, `site_message_dismissals`, `site_message_views`, `app_sessions`, `app_registry`, `app_access` (and the view `app_access_check`) | User, sign-in and session data. Other apps can share this data |
 | **App** | `theater321` | Shows, schedules, contacts, forms, assets, labor, exports, comments, active_sessions, audit_log and all other app tables | Data of this app only |
 
-Thus, a different app can connect to the same PostgreSQL database and share the user and sign-in system. That app does not touch the theater data. Because the `app_sessions` table is shared, a user who logs in to one app is also signed in to the other app. Refer to **[SHARED_SESSIONS.md](SHARED_SESSIONS.md)** for the porting guide for the companion app.
+Thus, a different app can connect to the same PostgreSQL database and share the user and sign-in system. That app does not touch the theater data. Because the `app_sessions` table is shared, a user who logs in to one app is also signed in to the other app. Refer to **[SHARED_SESSIONS.md](SHARED_SESSIONS.md)** for the porting guide for the companion app, and to **[APP_ACCESS_GUIDE.md](APP_ACCESS_GUIDE.md)** for the access check that each app must do.
 
 **[DB_SCHEMA.md](DB_SCHEMA.md)** gives each table and column and its function. Developers update this file together with `init_db.py`. `python3 tools/check_schema_doc.py` lists all items that are not in the file.
 

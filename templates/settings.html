@@ -221,8 +221,12 @@
               {% if u.is_piano_manager %}<span style="font-size:10px;background:rgba(236,72,153,.15);color:var(--pink-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(236,72,153,.3);margin-left:4px">Piano Mgr</span>{% endif %}
               {% if u.is_fire_watch_manager %}<span style="font-size:10px;background:rgba(239,68,68,.15);color:var(--bad-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(239,68,68,.3);margin-left:4px">Fire Watch Mgr</span>{% endif %}
               {% if u.is_document_viewer %}<span style="font-size:10px;background:rgba(168,85,247,.15);color:var(--violet-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(168,85,247,.3);margin-left:4px">Doc Viewer</span>{% endif %}
-              {% if u.is_app_user %}<span title="Flag for other apps that share this user directory — no effect in 321Theater" style="font-size:10px;background:rgba(45,212,191,.15);color:var(--event);padding:2px 6px;border-radius:99px;border:1px solid rgba(45,212,191,.3);margin-left:4px">App User</span>{% endif %}
-              {% if u.is_app_admin %}<span title="Flag for other apps that share this user directory — no effect in 321Theater" style="font-size:10px;background:rgba(251,146,60,.15);color:var(--orange-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(251,146,60,.3);margin-left:4px">App Admin</span>{% endif %}
+              {% if u.is_app_user or u.is_app_admin %}
+              {%- set _keys = conn_access.get(u.id, []) %}
+              {%- set _apps_tip = 'For the other apps only, no effect in 321Theater.' ~ ((' Can use: ' ~ (conn_apps|selectattr('app_key', 'in', _keys)|map(attribute='name')|join(', ') or 'no app') ~ '.') if user.role == 'admin' and conn_apps else '') %}
+              {% if u.is_app_user %}<span title="{{ _apps_tip }}" style="font-size:10px;background:rgba(45,212,191,.15);color:var(--event);padding:2px 6px;border-radius:99px;border:1px solid rgba(45,212,191,.3);margin-left:4px">App User</span>{% endif %}
+              {% if u.is_app_admin %}<span title="{{ _apps_tip }}" style="font-size:10px;background:rgba(251,146,60,.15);color:var(--orange-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(251,146,60,.3);margin-left:4px">App Admin</span>{% endif %}
+              {% endif %}
               {% if u.is_locked %}<span title="The account is locked. This user cannot log in, but the app keeps their data." style="font-size:10px;background:rgba(239,68,68,.15);color:var(--bad-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(239,68,68,.3);margin-left:4px">🔒 Locked</span>{% endif %}
               {% if u.must_change_password %}<span title="This user must set a new password at their next login." style="font-size:10px;background:rgba(250,204,21,.15);color:var(--warn-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(250,204,21,.3);margin-left:4px">PW Change Due</span>{% endif %}
             </td>
@@ -253,6 +257,7 @@
                         data-show-calendar="{{ 1 if u.viewer_show_calendar else 0 }}"
                         data-app-user="{{ 1 if u.is_app_user else 0 }}"
                         data-app-admin="{{ 1 if u.is_app_admin else 0 }}"
+                        data-apps='{{ conn_access.get(u.id, [])|tojson }}'
                         {# single-quoted on purpose: |tojson emits double quotes,
                            which would truncate a double-quoted attribute and
                            blank the edit dialog's saved selections #}
@@ -3100,18 +3105,33 @@
       <div id="edit-user-app-flags" style="border-top:1px solid var(--border);padding-top:12px;margin-top:12px">
         <div style="font-size:11px;font-weight:600;color:var(--text-dim);letter-spacing:.05em;margin-bottom:4px">OTHER APPLICATIONS</div>
         <div style="font-size:11px;color:var(--text-dim);margin-bottom:8px">
-          Flags for other apps that share this user directory. <strong>No effect in 3&middot;2&middot;1&rarr;Theater</strong>.
+          For the other apps that use these accounts. <strong>No effect in 3&middot;2&middot;1&rarr;Theater</strong>.
+          To open an app, a user must have App User or App Admin, and access to that app.
         </div>
         <div style="display:flex;flex-direction:column;gap:8px">
           <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text);cursor:pointer">
-            <input type="checkbox" id="edit-user-app-user" style="width:auto;margin:0">
-            Is App User — account is a user of the shared application
+            <input type="checkbox" id="edit-user-app-user" style="width:auto;margin:0" onchange="editUserAppsHint()">
+            App User — a user in each app that you select below
           </label>
           <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text);cursor:pointer">
-            <input type="checkbox" id="edit-user-app-admin" style="width:auto;margin:0">
-            Is App Admin — account is an administrator of the shared application
+            <input type="checkbox" id="edit-user-app-admin" style="width:auto;margin:0" onchange="editUserAppsHint()">
+            App Admin — an administrator in each app that you select below
           </label>
         </div>
+        <div style="font-size:11px;font-weight:600;color:var(--text-dim);letter-spacing:.05em;margin:12px 0 4px">APP ACCESS</div>
+        {% if conn_apps %}
+        <div id="edit-user-apps" style="display:flex;flex-direction:column;gap:6px;max-height:180px;overflow-y:auto">
+          {% for a in conn_apps %}
+          <label class="checkbox-label" style="font-size:12px;overflow-wrap:anywhere">
+            <input type="checkbox" class="edit-user-app-cb" value="{{ a.app_key }}" onchange="editUserAppsHint()">
+            {{ a.name }}
+          </label>
+          {% endfor %}
+        </div>
+        <div id="edit-user-apps-hint" style="font-size:11px;color:var(--warn-text);margin-top:6px" hidden>This user has no App User or App Admin permission. Thus, they cannot open these apps.</div>
+        {% else %}
+        <div style="font-size:11px;color:var(--text-dim)">No app is connected. An app adds itself to this list when it starts.</div>
+        {% endif %}
       </div>
       <div id="edit-user-msg" style="color:var(--bad-text);font-size:12px;display:none"></div>
     </div>
@@ -3494,7 +3514,8 @@ async function toggleForcePwChange(id, isForced) {
 document.addEventListener('click', e => {
   const btn = e.target.closest('[data-edit-user]');
   if (!btn) return;
-  let venues = [], docTypes = [];
+  let venues = [], docTypes = [], apps = [];
+  try { apps     = JSON.parse(btn.dataset.apps     || '[]'); } catch(_) {}
   try { venues   = JSON.parse(btn.dataset.venues   || '[]'); } catch(_) {}
   try { docTypes = JSON.parse(btn.dataset.docTypes || '[]'); } catch(_) {}
   openEditUser(
@@ -3514,12 +3535,13 @@ document.addEventListener('click', e => {
     Number(btn.dataset.showCalendar) ? 1 : 0,
     Number(btn.dataset.pianoMgr) ? 1 : 0,
     Number(btn.dataset.fireMgr) ? 1 : 0,
+    apps,
   );
 });
 
 function openEditUser(id, name, email, role, isReadonly, isScheduler, isAssetManager,
                       isDocViewer, viewerVenues, viewerDocTypes, isAppUser, isAppAdmin,
-                      viewerLaborOverview, viewerShowCalendar, isPianoManager, isFireWatchManager) {
+                      viewerLaborOverview, viewerShowCalendar, isPianoManager, isFireWatchManager, apps) {
   document.getElementById('edit-user-id').value = id;
   document.getElementById('edit-user-name').value = name;
   document.getElementById('edit-user-email').value = email;
@@ -3550,8 +3572,20 @@ function openEditUser(id, name, email, role, isReadonly, isScheduler, isAssetMan
   // Cross-app flags — stored only for other apps; inert in 321Theater.
   document.getElementById('edit-user-app-user').checked = !!isAppUser;
   document.getElementById('edit-user-app-admin').checked = !!isAppAdmin;
+  // Which connected apps: the save sends only what differs from this list.
+  _editUserApps = new Set(apps || []);
+  document.querySelectorAll('.edit-user-app-cb').forEach(cb => { cb.checked = _editUserApps.has(cb.value); });
+  editUserAppsHint();
   document.getElementById('edit-user-msg').style.display = 'none';
   document.getElementById('edit-user-modal').style.display = 'flex';
+}
+let _editUserApps = new Set();
+function editUserAppsHint() {
+  const hint = document.getElementById('edit-user-apps-hint');
+  if (!hint) return;
+  hint.hidden = document.getElementById('edit-user-app-user').checked
+    || document.getElementById('edit-user-app-admin').checked
+    || !document.querySelector('.edit-user-app-cb:checked');
 }
 function closeEditUser() { document.getElementById('edit-user-modal').style.display = 'none'; }
 
@@ -3614,6 +3648,12 @@ async function saveEditUser() {
     is_app_user: document.getElementById('edit-user-app-user').checked,
     is_app_admin: document.getElementById('edit-user-app-admin').checked,
   };
+  const appBoxes = Array.from(document.querySelectorAll('.edit-user-app-cb'));
+  const app_access = {
+    add: appBoxes.filter(cb => cb.checked && !_editUserApps.has(cb.value)).map(cb => cb.value),
+    remove: appBoxes.filter(cb => !cb.checked && _editUserApps.has(cb.value)).map(cb => cb.value),
+  };
+  if (app_access.add.length || app_access.remove.length) payload.app_access = app_access;
   const resp = await fetch(`/settings/users/${id}/edit`, {
     method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify(payload)

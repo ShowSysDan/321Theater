@@ -82,6 +82,9 @@ class SnapshotReadError(Exception):
 #   cluster/perf tables — operational churn, meaningless to restore.
 RESTORE_BLOCKED = {
     'users', 'user_pending_registration',
+    # Who may use which other app: a rewind would give back access that an
+    # admin removed. The apps write their own registry rows.
+    'app_registry', 'app_access',
     'app_sessions', 'active_sessions', 'user_presence', 'password_reset_tokens',
     'gateway_otp_codes', 'ai_sessions', 'session_handoffs',
     # AI job queue + weekly e-mail ledger (3.55.0): rewinding the ledger

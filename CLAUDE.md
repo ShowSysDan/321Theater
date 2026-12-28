@@ -438,6 +438,25 @@ apps. For a 321Theater access change, use this app's own flags instead
 (`role` / `is_readonly` / `is_scheduler` / `is_asset_manager` /
 `is_document_viewer`), never `is_app_*`.
 
+## Connected Apps (connected_apps.py, 3.110.0) — who may use each OTHER app
+- ONE `register(app, **deps)`; never imports app.py. Shared tables
+  `app_registry` (each app upserts its OWN row at start; 321T only reads it,
+  an admin can remove it) and `app_access` (app_key, user_id; written only by
+  321T: `/settings/connected-apps` and the Edit User dialog's `app_access`
+  {add, remove}). The rule above holds: never gate 321T on them.
+- **The view `shared.app_access_check` is THE rule and a contract with other
+  apps** (`init_db._ACCESS_VIEW_SQL`): not locked, not pending, is_app_user or
+  is_app_admin, and an app_access row. A change bumps `_ACCESS_VIEW_VERSION`
+  and only ADDS columns at the end (a DROP loses the apps' GRANTs). `users`
+  columns it reads can't be dropped or retyped.
+- Access never starts by itself: a new or re-registered app has no users.
+  Changes are add / remove, never whole lists; one USER_APP_ACCESS audit row
+  per changed user. Lock order: users row, then the registry row.
+- App names, descriptions and URLs are untrusted (textContent / autoescape,
+  link only http(s)). Both tables are RESTORE_BLOCKED.
+- `APP_ACCESS_GUIDE.md` + `sister_app/theater_access.py` (stdlib only, copied
+  into other apps) must stay in step with the view and the registry's CHECKs.
+
 ## Runtime / deployment
 - Served by **Gunicorn, 4 workers × 4 threads** (`start.sh`); each worker imports
   the module independently, so `start_scheduler()` runs once per worker.
