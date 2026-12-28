@@ -2166,7 +2166,7 @@ async function loadLogEntries(itemId) {
   c.innerHTML = entries.map(e => `
     <div class="log-entry" id="log-${e.id}">
       <div style="display:flex;align-items:baseline;gap:6px">
-        <span class="log-type-badge log-type-${e.log_type}">${e.log_type}</span>
+        <span class="log-type-badge log-type-${esc(e.log_type)}">${esc(e.log_type)}</span>
         <span style="color:var(--text-dim);font-size:10px">${e.log_date}</span>
         ${e.author_name?`<span style="color:var(--text-dim);font-size:10px">· ${esc(e.author_name)}</span>`:''}
         ${_RO ? '' : `<button class="btn btn-xs btn-ghost" style="color:#e53e3e;margin-left:auto;font-size:10px" onclick="deleteLogEntry(${e.id})">✕</button>`}

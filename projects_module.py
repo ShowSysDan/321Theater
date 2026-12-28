@@ -232,12 +232,6 @@ class Refuse(Exception):
         self.code, self.message, self.extra = code, message, extra
 
 
-class WriteLost(Exception):
-    """A helper that swallows its own errors (notify_users) lost the
-    transaction. Under `wrap` this is the generic 500 — the person retries;
-    nothing was saved and nothing claims otherwise."""
-
-
 class _Ctx(dict):
     """What ctx() returns: a dict whose keys also read as attributes
     (c.uid / c['uid'])."""
@@ -722,7 +716,8 @@ def notify(db, pid, user_ids, code, link, key, actor_id=None, subject='', budget
     caller names, nobody outside the project (or without access) can receive
     one — the filter is here, not at the call sites. Never reads the session
     (jobs pass no actor). `budget_only`: the subject is budget content, so
-    only members who see the budget are told. Caller commits. Returns the ids notified.
+    only members who see the budget are told. Caller commits. Returns the ids
+    notified, or None when the write failed (never raises for it: the save stands).
     title = the fixed text for `code` (+ ': ' + subject, i.e. a task title),
     body = the project's name (+ ' · by ' + the actor's name); neither is
     ever logged or put in an email subject."""
@@ -760,16 +755,9 @@ def notify(db, pid, user_ids, code, link, key, actor_id=None, subject='', budget
     actor = user_name(db, actor_id) if actor_id else ''
     if actor:
         body += ' · by ' + actor
-    # notify_users never raises — but when one of its statements fails, the
-    # adapter has already rolled the WHOLE transaction back, taking the
-    # caller's own writes with it. Carrying on would commit nothing and
-    # still answer "saved". So: same transaction before and after, or stop.
-    xid = db.execute('SELECT txid_current() AS x').fetchone()['x']
-    _d['notify_users'](db, ids, title, body, link_url=link, kind='project',
-                       coalesce_key=f'pm:{int(pid)}:{key}')
-    if db.execute('SELECT txid_current() AS x').fetchone()['x'] != xid:
-        raise WriteLost()
-    return ids
+    ok = _d['notify_users'](db, ids, title, body, link_url=link, kind='project',
+                            coalesce_key=f'pm:{int(pid)}:{key}')
+    return ids if ok else None
 
 
 def _link(pid, tab=None, **ids):
@@ -1649,7 +1637,8 @@ def _task_fields(db, c, body, cur=None):
     if 'kind' in body:
         out['kind'] = one_of(body['kind'], TASK_KINDS, 'Task type')
     # A whole-day Milestone has no span to mark: turning it on clears the key date.
-    if out.get('is_milestone'):
+    if (('is_milestone' in out or 'milestone_date' in out)
+            and out.get('is_milestone', cur['is_milestone'] if cur is not None else 0)):
         out['milestone_date'] = None
     # People: `assignee_ids` (a list, 3.67.0) — or the single `assignee_id`
     # a page loaded before it sends. Returned as out['assignee_ids'] (NOT a
@@ -2176,12 +2165,11 @@ def run_hourly():
                 'ON CONFLICT DO NOTHING RETURNING task_id',
                 (r['id'], r['kind'], f'{ref}:{int(u)}')).fetchone()]
             if claimed:
-                try:
-                    told = notify(db, r['project_id'], claimed, r['kind'],
-                                  _link(r['project_id'], 'tasks', task=r['id']),
-                                  f"t:{r['id']}:{r['kind']}:{ref}", subject=r['title'])
-                except WriteLost:
-                    db.rollback()   # the claims went with it: next hour retries
+                told = notify(db, r['project_id'], claimed, r['kind'],
+                              _link(r['project_id'], 'tasks', task=r['id']),
+                              f"t:{r['id']}:{r['kind']}:{ref}", subject=r['title'])
+                if told is None:
+                    db.rollback()   # the claims go with it: next hour retries
                     continue
                 sent += len(told)
             db.commit()
@@ -3797,8 +3785,11 @@ def _routes_shows(app):
         db.commit()
         back = _d['confirm_recheck'](show_id, payload)
         if back:
-            # Put back to tentative by the app (gear race); the project's
-            # rev moved above, so open pages refetch and see it.
+            # Put back to tentative by the app (gear race).
+            rev = touch(db, pid)
+            activity(db, c, 'updated', 'show', show_id,
+                     f"the show {_quote(s['name'])} is tentative again: its assets are not available")
+            db.commit()
             return jsonify(dict(back[0], rev=rev)), back[1]
         syslog('PM_SHOW_CONFIRM', pid, show_id=show_id)
         return jsonify({'success': True, 'rev': rev, 'show_id': show_id,
@@ -4415,10 +4406,7 @@ def _routes_admin(app):
         v = _body().get('enabled')
         if not isinstance(v, bool):
             raise Refuse(400, 'Bad request.')
-        enabled = '1' if v else '0'
-        db.execute('INSERT INTO app_settings (key, value) VALUES (%s, %s) '
-                   'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', (_SETTING, enabled))
-        _d['log_audit'](db, 'SETTINGS_CHANGE', 'setting', None, detail=f'{_SETTING}={enabled}')
+        enabled = _d['set_module'](db, v)
         db.commit()
         try:
             _d['syslog_logger'].info(f'MODULE_TOGGLE key={MODULE_KEY} enabled={enabled} by={_username()}')
@@ -4524,46 +4512,38 @@ def on_crew_changed(db, pid, line_id=None, scheduled_changed=False, actor_id=Non
     person who requested it (a current member with access; never the actor).
     Caller commits.
 
-    Never raises while the caller's write is still there to commit — a raise
-    would throw the scheduler's work away for a notification. The one
-    exception: a statement of ours failed, and the adapter has ALREADY
-    rolled the whole transaction back (the scheduler's write with it).
-    Swallowing that would let the caller commit nothing and answer "saved",
-    so it is re-raised (the generic 500 — the person retries)."""
-    xid = None
+    Never raises, and a failure undoes only what is done here: the
+    scheduler's write must not go with a notification."""
     try:
-        xid = db.execute('SELECT txid_current() AS x').fetchone()['x']
-        if not db.execute('UPDATE pm_projects SET rev = rev + 1, updated_at = CURRENT_TIMESTAMP '
-                          'WHERE id = %s RETURNING id', (int(pid),)).fetchone():
-            return
-        if not (scheduled_changed and line_id) or not _module_on(db):
-            return
-        r = db.execute(
-            """SELECT r.id, r.created_by, r.is_scheduled, r.scheduled_crew_member_id,
-                      COALESCE(r.work_date, g.work_date) AS work_date, jp.name AS position
-                 FROM overhead_labor_requests r
-                 JOIN overhead_labor_groups g ON g.id = r.group_id
-                 JOIN overhead_projects op ON op.id = g.project_id
-                 LEFT JOIN job_positions jp ON jp.id = r.position_id
-                WHERE r.id = %s AND op.pm_project_id = %s""", (int(line_id), int(pid))).fetchone()
-        if not r or not r['created_by']:
-            return
-        on = bool(r['is_scheduled']) or r['scheduled_crew_member_id'] is not None
-        d = _d['as_date'](r['work_date'])
-        subject = ' · '.join(x for x in (r['position'] or 'Crew', _fmt_day(d)) if x)
-        notify(db, pid, [r['created_by']], 'crew_set' if on else 'crew_unset',
-               _link(pid, 'crew', line=r['id']), f"crew:{r['id']}", actor_id=actor_id,
-               subject=subject)
+        with db.savepoint():
+            _crew_changed(db, pid, line_id, scheduled_changed, actor_id)
     except Exception as e:
-        lost = True
-        try:
-            lost = xid is None or db.execute('SELECT txid_current() AS x').fetchone()['x'] != xid
-        except Exception:
-            pass
         _log_failure('on_crew_changed', e, project_id=pid,
                      line_id=line_id if isinstance(line_id, int) else None)
-        if lost:
-            raise
+
+
+def _crew_changed(db, pid, line_id, scheduled_changed, actor_id):
+    if not db.execute('UPDATE pm_projects SET rev = rev + 1, updated_at = CURRENT_TIMESTAMP '
+                      'WHERE id = %s RETURNING id', (int(pid),)).fetchone():
+        return
+    if not (scheduled_changed and line_id) or not _module_on(db):
+        return
+    r = db.execute(
+        """SELECT r.id, r.created_by, r.is_scheduled, r.scheduled_crew_member_id,
+                  COALESCE(r.work_date, g.work_date) AS work_date, jp.name AS position
+             FROM overhead_labor_requests r
+             JOIN overhead_labor_groups g ON g.id = r.group_id
+             JOIN overhead_projects op ON op.id = g.project_id
+             LEFT JOIN job_positions jp ON jp.id = r.position_id
+            WHERE r.id = %s AND op.pm_project_id = %s""", (int(line_id), int(pid))).fetchone()
+    if not r or not r['created_by']:
+        return
+    on = bool(r['is_scheduled']) or r['scheduled_crew_member_id'] is not None
+    d = _d['as_date'](r['work_date'])
+    subject = ' · '.join(x for x in (r['position'] or 'Crew', _fmt_day(d)) if x)
+    notify(db, pid, [r['created_by']], 'crew_set' if on else 'crew_unset',
+           _link(pid, 'crew', line=r['id']), f"crew:{r['id']}", actor_id=actor_id,
+           subject=subject)
 
 
 def _crew_dollars(c):

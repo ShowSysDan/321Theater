@@ -915,7 +915,7 @@ def _parse_24h_time(value):
             h = int(parts[0]); m = int(parts[1])
         except ValueError:
             return None
-    elif s.isdigit() and len(s) in (3, 4):
+    elif s.isdecimal() and len(s) in (3, 4):
         h = int(s[:-2]); m = int(s[-2:])
     else:
         return None
@@ -6289,7 +6289,7 @@ def _resolve_alert_recipients(db, alert_departments, alert_contact_ids):
             cids = json.loads(alert_contact_ids) if isinstance(alert_contact_ids, str) else alert_contact_ids
         except (json.JSONDecodeError, TypeError):
             cids = []
-        cids = [int(x) for x in cids if str(x).strip().isdigit()]
+        cids = [int(x) for x in cids if str(x).strip().isdecimal()]
         if cids:
             placeholders = ','.join('%s' for _ in cids)
             for c in db.execute(
@@ -6328,13 +6328,13 @@ def create_notification(db, user_id, title, body='', link_url=None,
 def notify_users(db, user_ids, title, body='', link_url=None, kind='system',
                  show_id=None, coalesce_key=None):
     """In-app notification to several users (3.14.0). Caller owns the commit;
-    never raises. With coalesce_key, a user's still-UNREAD notification of the
+    never raises (False = the rows were not written). With coalesce_key, a user's still-UNREAD notification of the
     same kind + show + key is refreshed (title/body/time) instead of stacking
     a new one per edit — e.g. ten asset edits read as one "gear changed" item.
     The key rides in field_key (that column's original use is field alerts)."""
     ids = sorted({int(u) for u in user_ids if u})
     if not ids:
-        return
+        return True
     try:
         with db.savepoint():    # a failure undoes only these rows
             done = set()
@@ -6353,12 +6353,14 @@ def notify_users(db, user_ids, title, body='', link_url=None, kind='system',
                 db.executemany(
                     'INSERT INTO notifications (user_id, kind, title, body, link_url, show_id, field_key) '
                     'VALUES (%s,%s,%s,%s,%s,%s,%s)', rows)
+        return True
     except Exception as e:
         # A PostgreSQL error can quote the failing row — title and body. For
         # the private kind (the optional module's rows: a task title, a
         # project name) the log gets the exception TYPE only.
         app.logger.warning(f'notify_users failed ({kind}): '
                            f'{type(e).__name__ if kind == "project" else e}')
+        return False
 
 
 _MENTION_SCAN_MAX = 4000      # comment bodies are ≤ 2000 chars
@@ -10000,7 +10002,7 @@ def _normalize_perf_time(raw):
             h = int(parts[0]); m = int(parts[1])
         except ValueError:
             return s
-    elif s.isdigit() and len(s) in (3, 4):
+    elif s.isdecimal() and len(s) in (3, 4):
         h = int(s[:-2]); m = int(s[-2:])
     else:
         return s
@@ -14777,7 +14779,7 @@ def archive_tentative_shows():
     if not isinstance(raw, list):
         return jsonify({'success': False, 'error': 'No shows given.'}), 400
     ids = sorted({int(x) for x in raw
-                  if isinstance(x, (int, str)) and str(x).isdigit() and 0 < int(x) < 2**31})[:500]
+                  if isinstance(x, (int, str)) and str(x).isdecimal() and 0 < int(x) < 2**31})[:500]
     if not ids:
         return jsonify({'success': False, 'error': 'No shows given.'}), 400
     db = get_db()
@@ -15503,7 +15505,7 @@ def bulk_archive_shows():
     """Mass archive — accepts {show_ids: [...]} or {filter: 'past_30_days'}."""
     data = _json_body()
     raw_ids = data.get('show_ids') or []
-    ids = [int(x) for x in raw_ids if str(x).strip().lstrip('-').isdigit()]
+    ids = [int(x) for x in raw_ids if str(x).strip().isdecimal()]
     if not ids:
         return jsonify({'success': False, 'error': 'The request has no show_ids.'}), 400
     db = get_db()
@@ -15541,7 +15543,7 @@ def bulk_delete_shows():
     """Hard-delete shows (cascades to advance_data, schedule, etc.)."""
     data = _json_body()
     raw_ids = data.get('show_ids') or []
-    ids = [int(x) for x in raw_ids if str(x).strip().lstrip('-').isdigit()]
+    ids = [int(x) for x in raw_ids if str(x).strip().isdecimal()]
     if not ids:
         return jsonify({'success': False, 'error': 'The request has no show_ids.'}), 400
     confirm = str(data.get('confirm') or '').strip().upper()
@@ -16596,7 +16598,7 @@ def _audit_entity_labels(db, entries):
     for e in entries:
         etype = _AUDIT_ENTITY_OVERRIDE.get(e.get('action'), e.get('entity_type'))
         eid = str(e.get('entity_id') or '')
-        e['_ent'] = (etype, int(eid)) if eid.isdigit() and len(eid) < 12 else None
+        e['_ent'] = (etype, int(eid)) if eid.isdecimal() and len(eid) < 12 else None
         if e['_ent'] and etype in _AUDIT_ENTITY_SPECS:
             want.setdefault(etype, set()).add(e['_ent'][1])
     found = {}
@@ -16655,7 +16657,7 @@ def _audit_row_summary(d):
 
 
 def _audit_row_name(rid, lower=False):
-    if str(rid).isdigit():
+    if str(rid).isdecimal():
         return f"{'row' if lower else 'Row'} #{rid}"
     return _audit_field_label(rid)
 
@@ -17808,7 +17810,7 @@ def _undo_plan_relink(db, plan, before, values):
                 "second time. After the undo, examine the Post-Show tab.")
         return
     ids = [int(i) for i in (before.get('settlement_lines') or [])
-           if isinstance(i, int) or str(i).isdigit()]
+           if isinstance(i, int) or str(i).isdecimal()]
     if not ids or not sid:
         return
     rows = db.execute(
@@ -18439,6 +18441,9 @@ def _user_audit_row(db, uid):
     return d
 
 
+_USER_ROLES = ('user', 'staff', 'admin')
+
+
 @app.route('/settings/users/add', methods=['POST'])
 @admin_required
 def add_user():
@@ -18448,6 +18453,9 @@ def add_user():
     role     = request.form.get('role','user')
     if not username or not password:
         flash('The username and password are necessary.', 'error')
+        return redirect(url_for('settings') + '#users')
+    if role not in _USER_ROLES:
+        flash('The role is not correct.', 'error')
         return redirect(url_for('settings') + '#users')
     pw_err = _validate_password(password)
     if pw_err:
@@ -18522,7 +18530,7 @@ def edit_user(uid):
     viewer_venues_json    = json.dumps(viewer_venues_list)    if viewer_venues_list    else None
     viewer_doc_types_json = json.dumps(viewer_doc_types_list) if viewer_doc_types_list else None
 
-    if role not in ('user', 'staff', 'admin'):
+    if role not in _USER_ROLES:
         return jsonify({'success': False, 'error': 'The role is not correct'}), 400
     # Guard against admin self-lockout: a doc-viewer cannot reach the settings
     # page (the _viewer_gate redirects them to /viewer), so flipping it on
@@ -18901,9 +18909,9 @@ def _form_field_values(data):
         'upload_button_only': 1 if data.get('upload_button_only') else 0,
         'notes_content': data.get('notes_content') or None,
         'alert_departments': json.dumps(alert_depts) if alert_depts else None,
-        'alert_contact_ids': (json.dumps([int(c) for c in alert_contacts if str(c).strip().isdigit()])
+        'alert_contact_ids': (json.dumps([int(c) for c in alert_contacts if str(c).strip().isdecimal()])
                               if alert_contacts else None),
-        'pdf_template_id': int(pdf_tid) if pdf_tid and str(pdf_tid).strip().isdigit() else None,
+        'pdf_template_id': int(pdf_tid) if pdf_tid and str(pdf_tid).strip().isdecimal() else None,
     }
 
 
@@ -19004,7 +19012,7 @@ def add_form_field():
 
     db = get_db()
     _sec = db.execute('SELECT retired_at FROM form_sections WHERE id=%s',
-                      (section_id,)).fetchone() if str(section_id).isdigit() else None
+                      (section_id,)).fetchone() if str(section_id).isdecimal() else None
     if not _sec or _sec['retired_at']:
         db.close()
         return jsonify({'success': False, 'error': 'Select a section that is on the form.'}), 400
@@ -19055,7 +19063,7 @@ def edit_form_field(fid):
     # vanish from new shows); a retired field's own section is fine.
     _sid = data.get('section_id')
     _sec = db.execute('SELECT retired_at FROM form_sections WHERE id=%s',
-                      (_sid,)).fetchone() if str(_sid or '').isdigit() else None
+                      (_sid,)).fetchone() if str(_sid or '').isdecimal() else None
     if not _sec or (_sec['retired_at'] and str(_sid) != str(before.get('section_id'))):
         db.close()
         return jsonify({'success': False, 'error': 'Select a section that is on the form.'}), 400
@@ -19434,7 +19442,7 @@ def _reorder_rows(table, ids):
     assert table in _REORDER_TABLES
     if not isinstance(ids, list) or not all(
             x is None or (isinstance(x, int) and not isinstance(x, bool))
-            or (isinstance(x, str) and x.isdigit()) for x in ids):
+            or (isinstance(x, str) and x.isdecimal()) for x in ids):
         return jsonify({'success': False, 'error': 'ids must be a list of ids.'}), 400
     db = get_db()
     try:
@@ -20251,7 +20259,7 @@ def add_form_section():
     db = get_db()
     max_order = db.execute('SELECT MAX(sort_order) FROM form_sections').fetchone()[0] or 0
     asset_cat_raw = data.get('asset_category_id')
-    asset_cat_id = int(asset_cat_raw) if str(asset_cat_raw or '').strip().isdigit() else None
+    asset_cat_id = int(asset_cat_raw) if str(asset_cat_raw or '').strip().isdecimal() else None
     try:
         cur = db.execute("""
             INSERT INTO form_sections (section_key, label, sort_order, collapsible, icon, default_open, asset_category_id)
@@ -20283,7 +20291,7 @@ def edit_form_section(sid):
         db.close()
         return jsonify({'success': False, 'error': 'Section not found.'}), 404
     asset_cat_raw = data.get('asset_category_id')
-    asset_cat_id = int(asset_cat_raw) if str(asset_cat_raw or '').strip().isdigit() else None
+    asset_cat_id = int(asset_cat_raw) if str(asset_cat_raw or '').strip().isdecimal() else None
     db.execute("""
         UPDATE form_sections SET label=%s, collapsible=%s, icon=%s, default_open=%s, asset_category_id=%s WHERE id=%s
     """, (str(data.get('label') or ''),
@@ -20873,7 +20881,7 @@ def save_server_settings():
     svc = _detect_service_name() or ''
     if svc.endswith('.service'):
         svc = svc[:-len('.service')]
-    svc_active = svc in ('321theater', 'showadvance')
+    svc_active = svc in ('321theater', 'showadvance') and _can_restart(svc)
 
     if svc_active:
         # Schedule restart after response is sent (1 s delay so the JSON
@@ -20881,12 +20889,11 @@ def save_server_settings():
         def _do_restart():
             time.sleep(1.0)
             try:
-                subprocess.run(
-                    ['sudo', 'systemctl', 'restart', svc],
-                    timeout=10
-                )
+                refused = _restart_service(svc)
             except Exception as exc:
-                app.logger.error(f'Service restart failed: {exc}')
+                refused = exc
+            if refused is not None:
+                app.logger.error(f'Service restart failed: {refused}')
         threading.Thread(target=_do_restart, daemon=True).start()
 
     return jsonify({
@@ -23005,6 +23012,21 @@ def modules_list():
     } for m in APP_INTEGRATIONS]})
 
 
+def _set_module(db, m, on):
+    """Write + audit one module switch on the caller's connection; returns
+    '1' / '0'. The caller commits, then writes MODULE_TOGGLE."""
+    enabled = '1' if on else '0'
+    skey = f"module_{m['key']}_enabled"
+    before = _settings_values(db, [skey])
+    _put_app_setting(db, skey, enabled)
+    if not m.get('unlisted'):
+        # An unlisted module (none today) leaves no Audit Log row: every
+        # admin reads that page, and the setting's name alone would give
+        # it away. The MODULE_TOGGLE syslog line is the trail.
+        audit_settings_save(db, before, defaults={skey: m['default']}, detail=f'{skey}={enabled}')
+    return enabled
+
+
 @app.route('/settings/modules', methods=['POST'])
 @admin_required
 def modules_save():
@@ -23017,25 +23039,10 @@ def modules_save():
     changed = []
     listed = _listed_modules()
     db = get_db()
-    _mod_old = _settings_values(db, [f"module_{m['key']}_enabled" for m in listed
-                                     if m['key'] in data])
     for m in listed:
         if m['key'] not in data:
             continue
-        enabled = '1' if data[m['key']] else '0'
-        skey = f"module_{m['key']}_enabled"
-        was = _mod_old.get(skey)
-        if was is None:
-            was = m['default']
-        _put_app_setting(db, skey, enabled)
-        changed.append((m['key'], enabled))
-        if not m.get('unlisted'):
-            # An unlisted module (none today) leaves no Audit Log row: every
-            # admin reads that page, and the setting's name alone would give
-            # it away. Its MODULE_TOGGLE syslog line below is the trail.
-            log_audit_save(db, 'SETTINGS_CHANGE', 'setting', None,
-                           before={skey: was}, after={skey: enabled},
-                           detail=f"{skey}={enabled}")
+        changed.append((m['key'], _set_module(db, m, data[m['key']])))
     db.commit(); db.close()
     for key, enabled in changed:
         syslog_logger.info(
@@ -26933,7 +26940,7 @@ def api_labor_scheduler_list():
     if include_raw:
         for tok in include_raw.split(','):
             tok = tok.strip()
-            if tok.isdigit():
+            if tok.isdecimal():
                 extra_ids.append(int(tok))
 
     # Group by show
@@ -30663,6 +30670,9 @@ def asset_item_logs_list(item_id):
     return jsonify([_normalize_row_dates(dict(r)) for r in rows])   # ISO log_date / created_at
 
 
+_ASSET_LOG_TYPES = ('note', 'damage', 'service', 'usage')
+
+
 @app.route('/settings/asset-items/<int:item_id>/logs', methods=['POST'])
 @asset_manager_required
 def asset_item_log_add(item_id):
@@ -30671,7 +30681,7 @@ def asset_item_log_add(item_id):
     if not body:
         return jsonify({'error': 'Entry body required'}), 400
     log_type = data.get('log_type', 'note')
-    if log_type not in ('note', 'damage', 'service', 'usage'):
+    if log_type not in _ASSET_LOG_TYPES:
         log_type = 'note'
     log_date = (data.get('log_date') or '').strip()
     if not log_date:
@@ -34046,7 +34056,7 @@ _ASSET_DBT_TABLES = {
         """,
         'search': ['al.body', 'al.log_type', 't.name', 'i.barcode'],
         'order': 'al.id DESC',
-        'editable': {'log_date': 'date_req', 'log_type': 'str_req', 'body': 'str'},
+        'editable': {'log_date': 'date_req', 'log_type': 'log_type', 'body': 'str'},
     },
     'asset_maintenance': {
         'label': 'Maintenance Records',
@@ -34154,6 +34164,11 @@ def _dbt_coerce(db, col, kind, val, row_id=None):
         v = ('' if val is None else str(val)).strip().lower()
         if v not in ('excellent', 'good', 'fair', 'poor', 'retired'):
             raise ValueError('condition must be one of: excellent, good, fair, poor, retired')
+        return v
+    if kind == 'log_type':
+        v = ('' if val is None else str(val)).strip().lower()
+        if v not in _ASSET_LOG_TYPES:
+            raise ValueError('log_type must be one of: ' + ', '.join(_ASSET_LOG_TYPES))
         return v
     if kind == 'maint_status':
         v = ('' if val is None else str(val)).strip().lower()
@@ -34276,7 +34291,7 @@ def asset_dbt_rows(table):
     if q:
         clauses = [f'LOWER({c}) LIKE %s' for c in cfg['search']]
         params.extend([f'%{q.lower()}%'] * len(clauses))
-        if q.isdigit() and cfg.get('id_col'):
+        if q.isdecimal() and cfg.get('id_col'):
             clauses.append(f"{cfg['id_col']} = %s")
             params.append(int(q))
         where = 'WHERE (' + ' OR '.join(clauses) + ')'
@@ -34286,7 +34301,7 @@ def asset_dbt_rows(table):
     total = (db.execute(count_sql, tuple(params)) if params else db.execute(count_sql)).fetchone()[0]
     order = cfg['order']
     row_params = list(params)
-    if q.isdigit() and cfg.get('id_col') and len(q) < 12:
+    if q.isdecimal() and cfg.get('id_col') and len(q) < 12:
         # An exact id match comes first (3.88.0): "#123" links and the Audit
         # Log open the row itself, not a page of rows whose names hold "123".
         order = f"({cfg['id_col']} = %s) DESC, {order}"
@@ -37757,7 +37772,25 @@ def _update_log(msg):
 
 def _update_git(*args, timeout=30):
     return subprocess.run(['git', *args], capture_output=True, text=True,
-                          timeout=timeout, cwd=APP_DIR)
+                          timeout=timeout, cwd=APP_DIR, env=app_config.child_env())
+
+
+def _update_git_lines(*args, timeout=30):
+    """The output lines of a git command. Its own reason is raised when it fails."""
+    r = _update_git(*args, timeout=timeout)
+    if r.returncode != 0:
+        raise RuntimeError(f'git {args[0]} failed: {r.stderr.strip()}')
+    return [l.strip() for l in r.stdout.split('\n') if l.strip()]
+
+
+def _update_fetch():
+    """Fetch, then the files that `git pull` will change. Compares with the
+    branch that pull follows: origin/HEAD can be missing or a different one."""
+    if _update_git('rev-parse', '@{upstream}', timeout=10).returncode != 0:
+        raise RuntimeError('The app folder does not follow a branch of the Git remote. '
+                           'On the server, do "git branch --set-upstream-to=origin/<branch>" in the app folder.')
+    _update_git_lines('fetch')
+    return _update_git_lines('diff', '--name-only', 'HEAD', '@{upstream}', timeout=10)
 
 
 def _update_head():
@@ -37771,6 +37804,28 @@ def _systemctl_restart_cmd(service):
         service = service[:-len('.service')]
     cmd = ['systemctl', 'restart', service]
     return cmd if os.geteuid() == 0 else ['sudo', '-n'] + cmd
+
+
+def _can_restart(service):
+    cmd = _systemctl_restart_cmd(service)
+    if cmd[0] != 'sudo':
+        return True
+    try:
+        return subprocess.run(['sudo', '-n', '-l'] + cmd[2:], capture_output=True, text=True,
+                              timeout=10, env=app_config.child_env()).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _restart_service(service):
+    """Restart `service`. Returns the reason when systemd or sudo refused it.
+    A restart that works also ends this command (a signal: < 0 or >= 128)."""
+    try:
+        r = subprocess.run(_systemctl_restart_cmd(service), capture_output=True, text=True,
+                           timeout=120, env=app_config.child_env())
+    except subprocess.TimeoutExpired:
+        return None
+    return (r.stderr.strip() or f'code {r.returncode}') if 0 < r.returncode < 128 else None
 
 
 def _update_current_state():
@@ -37809,7 +37864,7 @@ def _detect_service_name():
     pid = os.getpid()
     try:
         r = subprocess.run(['systemctl', 'status', str(pid)],
-                           capture_output=True, text=True, timeout=5)
+                           capture_output=True, text=True, timeout=5, env=app_config.child_env())
         for line in r.stdout.split('\n'):
             m = re.search(r'(\S+\.service)', line)
             if m:
@@ -37821,12 +37876,18 @@ def _detect_service_name():
                  'gunicorn', 'gunicorn.service']:
         try:
             r = subprocess.run(['systemctl', 'is-active', name],
-                               capture_output=True, text=True, timeout=2)
+                               capture_output=True, text=True, timeout=2, env=app_config.child_env())
             if r.stdout.strip() == 'active':
                 return name
         except Exception:
             pass
     return None
+
+
+def _own_service_names():
+    """The two names install.sh used, plus the unit this process runs under."""
+    return {'321theater', 'showadvance', (_detect_service_name() or '321theater').removesuffix('.service')}
+
 
 def _update_private(line):
     """True for an updater line (a commit subject, a changed path, a line of
@@ -37865,31 +37926,17 @@ def _run_update_steps(service_name):
     old_head = ''
     try:
         _update_set(phase='checking')
-        if service_name:
-            # Ask BEFORE anything changes: a restart that is refused at the
-            # end would leave new files under a server that runs the old ones.
-            cmd = _systemctl_restart_cmd(service_name)
-            if cmd[0] == 'sudo':
-                try:
-                    allowed = subprocess.run(['sudo', '-n', '-l'] + cmd[2:], capture_output=True,
-                                             text=True, timeout=10).returncode == 0
-                except (OSError, subprocess.TimeoutExpired):
-                    allowed = False
-                if not allowed:
-                    raise RuntimeError(
-                        f'The app does not have permission to restart {service_name}. No files changed. '
-                        'On the server, do "git pull" in the app folder. '
-                        f'Then do "sudo systemctl restart {cmd[-1]}".')
+        # Ask BEFORE anything changes: a restart that is refused at the
+        # end would leave new files under a server that runs the old ones.
+        if service_name and not _can_restart(service_name):
+            raise RuntimeError(
+                f'The app does not have permission to restart {service_name}. No files changed. '
+                'On the server, do "git pull" in the app folder. '
+                f'Then do "sudo systemctl restart {_systemctl_restart_cmd(service_name)[-1]}".')
         old_head = _update_head()
         _update_log('Fetching latest commits from remote…')
-        r = _update_git('fetch', 'origin')
-        if r.returncode != 0:
-            raise RuntimeError(f'git fetch failed: {r.stderr.strip()}')
+        changed = _update_fetch()
         _update_log('Fetch complete.')
-
-        # Get list of files that will change
-        r = _update_git('diff', '--name-only', 'HEAD', 'origin/HEAD', timeout=10)
-        changed = [f.strip() for f in r.stdout.split('\n') if f.strip()]
         if not changed:
             _update_log('The app is up to date. There are no changes to apply.')
             _update_set(phase='done')
@@ -37940,12 +37987,7 @@ def _run_update_steps(service_name):
         _update_set(phase='restarting', target=_update_head())
         _update_log(f'Restarting service {service_name}…')
         syslog_logger.info(f'APP_UPDATE applied, restarting {service_name}')
-        try:
-            r = subprocess.run(_systemctl_restart_cmd(service_name),
-                               capture_output=True, text=True, timeout=120)
-            refused = r.stderr.strip() if 0 < r.returncode < 128 else None
-        except subprocess.TimeoutExpired:
-            refused = None
+        refused = _restart_service(service_name)
         if refused is not None:
             raise RuntimeError(f'Service restart failed: {refused}')
         # Otherwise the command was ended by the restart itself (systemd stops
@@ -37987,20 +38029,15 @@ def _run_update_steps(service_name):
 def update_check():
     """Check whether remote has updates without applying them."""
     try:
-        r = subprocess.run(['git', 'fetch', 'origin'], capture_output=True, text=True, timeout=20,
-                           cwd=os.path.dirname(os.path.abspath(__file__)))
-        r2 = subprocess.run(['git', 'log', 'HEAD..origin/HEAD', '--oneline'],
-                            capture_output=True, text=True, timeout=10,
-                            cwd=os.path.dirname(os.path.abspath(__file__)))
-        commits = [l.strip() for l in r2.stdout.split('\n') if l.strip()]
-        r3 = subprocess.run(['git', 'diff', '--name-only', 'HEAD', 'origin/HEAD'],
-                            capture_output=True, text=True, timeout=10,
-                            cwd=os.path.dirname(os.path.abspath(__file__)))
-        files = [f.strip() for f in r3.stdout.split('\n') if f.strip()]
+        files = _update_fetch()
+        commits = _update_git_lines('log', 'HEAD..@{upstream}', '--oneline', timeout=10)
         return jsonify({'available': bool(commits), 'commits': _update_public(commits),
                         'files': _update_public(files)})
     except Exception as e:
-        return jsonify({'available': False, 'error': str(e)})
+        app.logger.warning(f'[updater] check failed: {e}')
+        # git's own text can list paths: the filter of the update log.
+        return jsonify({'available': False,
+                        'error': '\n'.join(_update_public(_client_error_text(e).split('\n')))})
 
 
 @app.route('/settings/update/apply', methods=['POST'])
@@ -38009,13 +38046,11 @@ def update_apply():
     """Start the update process in a background thread."""
     data = _json_obj()
     service_name = data.get('service_name')
-    # Only a plain systemd unit name (argv, never a shell — but an
-    # option-looking '--…' would still be parsed by systemctl).
+    # Only this app's own unit: as root no sudoers line limits the restart.
     if service_name is not None and not isinstance(service_name, str):
         return jsonify({'error': 'The service name is not correct'}), 400
-    if service_name and (not re.fullmatch(r'[A-Za-z0-9@_.:-]+', service_name)
-                         or service_name.startswith('-')):
-        return jsonify({'error': 'The service name is not correct'}), 400
+    if service_name and service_name.removesuffix('.service') not in _own_service_names():
+        return jsonify({'error': 'The service name is not correct. It must be the service of this app'}), 400
     try:
         lock = server_unit.try_lock('update')
     except OSError as e:
@@ -38950,7 +38985,7 @@ def pending_registrations():
 def approve_registration(reg_id):
     data = _json_body()
     role = data.get('role', 'user')
-    if role not in ('user', 'staff', 'admin'):   # same list as edit_user
+    if role not in _USER_ROLES:
         return jsonify({'error': 'The role is not correct'}), 400
     db = get_db()
     reg = db.execute('SELECT * FROM user_pending_registration WHERE id=%s', (reg_id,)).fetchone()
@@ -44419,6 +44454,8 @@ import find_module  # noqa: E402
 
 ai_module.register(
     app,
+    settings_values=_settings_values,
+    audit_settings_save=audit_settings_save,
     get_db=get_db,
     get_app_setting=get_app_setting,
     syslog_logger=syslog_logger,
@@ -45211,6 +45248,8 @@ projects_module.register(
     log_audit=log_audit,
     syslog_logger=syslog_logger,
     module_enabled=module_enabled,
+    set_module=lambda db, on: _set_module(
+        db, next(m for m in APP_MODULES if m['key'] == 'projects'), on),
     can_access_show=can_access_show,
     ts_out=_ts_out,
     as_date=_as_date,

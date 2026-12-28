@@ -4954,18 +4954,18 @@ async function loadClusterStatus() {
         ? '<span class="role-badge role-admin" style="background:#1a8754">LEADER</span>'
         : '<span class="role-badge" style="background:#6c757d">FOLLOWER</span>';
       const forceLine = d.force_leader && d.force_leader !== 'auto'
-        ? `<br><strong>Override:</strong> <code>${d.force_leader}</code>`
+        ? `<br><strong>Override:</strong> <code>${_esc(d.force_leader)}</code>`
         : '';
       const enabledLine = d.test_mode
         ? '<br><span style="color:#dc3545"><strong>TEST INSTANCE</strong> (TEST_MODE in .env). This server is not in the cluster and is not the leader at any time. Thus, scheduled emails, alerts and Prism auto-sync do not operate here. Email goes only to admins.</span>'
         : d.enabled ? '' : '<br><span style="color:#dc3545">The cluster heartbeat is <strong>disabled</strong>. This instance operates as the only leader.</span>';
       selfEl.innerHTML =
-        `<strong>IP:</strong> <code>${d.self_ip}</code> &nbsp; ` +
-        `<strong>Hostname:</strong> <code>${d.self_hostname}</code> &nbsp; ${leaderBadge}<br>` +
+        `<strong>IP:</strong> <code>${_esc(d.self_ip)}</code> &nbsp; ` +
+        `<strong>Hostname:</strong> <code>${_esc(d.self_hostname)}</code> &nbsp; ${leaderBadge}<br>` +
         `<strong>Answered by worker:</strong> <code title="For each refresh, a free worker of this server answers. Thus, this ID changes between refreshes. That is usual.">${_esc((d.self_id||'').slice(0,12))}…</code>` +
         (selfWorkers > 1 ? ` <span class="text-dim" style="font-size:11px">(one of ${selfWorkers} on this server)</span>` : '') + ` &nbsp; ` +
         `<strong>That worker started:</strong> <span class="text-dim">${_fmtRelTime(d.self_started_at)}</span><br>` +
-        `<strong>Current leader:</strong> <code>${d.leader_ip || '—'}</code>` +
+        `<strong>Current leader:</strong> <code>${_esc(d.leader_ip || '—')}</code>` +
         (serverIsLeader ? ' (this server)' : ' (remote)') +
         forceLine + enabledLine +
         '<br><span class="text-dim" style="font-size:11px">The worker ID changes between refreshes, because each server operates some workers that share the load. The table below puts the workers in groups by server. Only the leader sends scheduled emails.</span>';
@@ -5674,7 +5674,7 @@ async function addCrewMember() {
     document.getElementById('new-crew-name').value = '';
     if (document.getElementById('new-crew-rate-level')) document.getElementById('new-crew-rate-level').value = '';
     document.getElementById('crew-empty')?.remove();
-    const levelLabel = d.level_name ? `${d.level_name} <span class="mono" style="font-size:10px">($${parseFloat(d.level_rate||0).toFixed(2)}/hr)</span>` : '—';
+    const levelLabel = d.level_name ? `${_esc(d.level_name)} <span class="mono" style="font-size:10px">($${parseFloat(d.level_rate||0).toFixed(2)}/hr)</span>` : '—';
     const tr = document.createElement('tr'); tr.dataset.mid = d.id; tr.dataset.rateLevelId = d.rate_level_id || '';
     tr.innerHTML = `<td><span id="crew-name-${d.id}">${_esc(d.name)}</span></td>
       <td id="crew-level-${d.id}" class="text-dim">${levelLabel}</td>
@@ -6921,7 +6921,7 @@ async function loadMessages() {
     }
     return `
     <tr id="msg-row-${m.id}">
-      <td><span class="role-badge">${typeMap[m.msg_type]||m.msg_type}</span></td>
+      <td><span class="role-badge">${typeMap[m.msg_type]||_esc(m.msg_type)}</span></td>
       <td><strong>${_esc(m.title)}</strong>${_audienceIsAll(m.audience) ? '' : `<div class="text-dim text-sm">For: ${_esc(_audienceLabel(m.audience))}</div>`}${m.show_on_login ? '<div class="text-dim text-sm">Also on the sign-in page</div>' : ''}</td>
       <td>${statusHtml}</td>
       <td>

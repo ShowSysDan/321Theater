@@ -53,6 +53,7 @@ from collections import Counter
 from datetime import date, datetime, time as dt_time
 from decimal import Decimal, InvalidOperation
 
+from psycopg2.errors import ForeignKeyViolation
 from flask import jsonify, render_template, request
 
 from web_util import json_obj
@@ -852,6 +853,62 @@ def _plan_hash(tables):
     return hashlib.sha256(canon.encode('utf-8')).hexdigest()
 
 
+def _drop_missing_refs(db, tables):
+    """Take values out of the plan that point at a record which is no longer
+    in the live database (a deleted user, position, asset type). A column that
+    can be empty is set to NULL; else its row stays out of the plan, and so do
+    the rows that need that row. Returns the warnings for the preview."""
+    nulled, left_out = Counter(), {}
+    changed = True
+    while changed:
+        changed = False
+        for t in tables:
+            for fk in db.execute(
+                    """SELECT a.attname AS col, a.attnotnull AS needed, n2.nspname AS schema,
+                              c2.relname AS tbl, a2.attname AS key,
+                              format_type(a2.atttypid, a2.atttypmod) AS typ
+                         FROM pg_constraint k
+                         JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = k.conkey[1]
+                         JOIN pg_class c2 ON c2.oid = k.confrelid
+                         JOIN pg_namespace n2 ON n2.oid = c2.relnamespace
+                         JOIN pg_attribute a2 ON a2.attrelid = c2.oid AND a2.attnum = k.confkey[1]
+                        WHERE k.contype = 'f' AND cardinality(k.conkey) = 1
+                          AND k.conrelid = to_regclass(%s) ORDER BY a.attnum""",
+                    (f'{_qi(t["schema"])}.{_qi(t["table"])}',)).fetchall():
+                col = fk['col']
+                rows = [(kind, r) for kind in ('inserts', 'updates') for r in t[kind]
+                        if r['row'].get(col) is not None
+                        and (kind == 'inserts' or col in r['set_columns'])]
+                want = {r['row'][col] for _, r in rows}
+                want -= {i['row'].get(fk['key']) for o in tables for i in o['inserts']
+                         if (o['schema'], o['table']) == (fk['schema'], fk['tbl'])}
+                if not want:
+                    continue
+                want -= {_norm(x['v']) for x in db.execute(
+                    f'SELECT {_qi(fk["key"])} AS v FROM {_qi(fk["schema"])}.{_qi(fk["tbl"])} '
+                    f'WHERE {_qi(fk["key"])} = ANY(%s::{fk["typ"]}[])', (sorted(want),)).fetchall()}
+                for kind, r in rows:
+                    if r['row'][col] not in want:
+                        continue
+                    if fk['needed']:
+                        t[kind].remove(r)
+                        left_out.setdefault((t['table'], col), []).append(', '.join(map(str, json.loads(r['key']))))
+                        changed = True
+                        continue
+                    r['row'][col] = None
+                    if kind == 'inserts' or r['before'].get(col) is not None:
+                        nulled[(t['table'], col)] += 1
+                        continue
+                    r['set_columns'].remove(col)        # empty in the live row too
+                    if not r['set_columns']:
+                        t[kind].remove(r)
+    return ([f'{table}.{col}: {n} row(s) refer to a record that is not in the live database. '
+             'The restore makes this value empty.' for (table, col), n in nulled.items()]
+            + [f'{table}.{col}: {len(keys)} row(s) need a record that is not in the live database. '
+               f'The restore does not include these rows: {", ".join(keys[:20])}'
+               + (' …' if len(keys) > 20 else '.') for (table, col), keys in left_out.items()])
+
+
 def _build_plan(db, snap, payload):
     """Shared by preview and apply so what was previewed is what runs.
     Returns (plan, error). plan = {'tables': [...], 'hash': ..., 'mode': ...}"""
@@ -914,12 +971,13 @@ def _build_plan(db, snap, payload):
     else:
         return None, 'unknown mode'
 
+    warnings = _drop_missing_refs(db, tables)
     total = sum(len(t['inserts']) + len(t['updates']) + len(t['deletes'])
                 for t in tables)
     if total == 0:
-        return None, 'nothing to change. The live data is the same as the snapshot'
+        return None, ' '.join(warnings) or 'nothing to change. The live data is the same as the snapshot'
     plan = {'mode': mode, 'tables': tables, 'hash': _plan_hash(tables),
-            'total_changes': total}
+            'total_changes': total, 'warnings': warnings}
     return plan, None
 
 
@@ -1219,7 +1277,7 @@ def _preview_summary(plan):
                 {c: _trunc(v) for c, v in d['before'].items()}
                 for d in t['deletes'][:PREVIEW_SAMPLE_CAP]],
         })
-    warnings = []
+    warnings = list(plan['warnings'])
     for t in plan['tables']:
         if t['table'] == 'shows' and t['deletes']:
             warnings.append('This plan DELETES a shows row. The system also deletes all of its child '
@@ -1290,6 +1348,11 @@ def _apply_view():
         except Exception as e:
             db.rollback()
             _d['app'].logger.exception('snapshot restore failed')
+            if isinstance(e, ForeignKeyViolation):
+                col = re.search(r'\((\w+)\)=', e.diag.message_detail or '')
+                return _json_error('The restore failed and the system undid all changes. A row in '
+                                   f'{e.diag.table_name} refers to a record that is not in the live '
+                                   f'database (column {col.group(1) if col else "not known"}).', 409)
             return _json_error('The restore failed and the system undid all changes. '
                                'Refer to the server log for more data.', 500)
         syslog = _d.get('syslog_logger')

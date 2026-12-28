@@ -539,10 +539,11 @@ function fieldControl(col, kind, val) {
     input = '<input type="number" step="0.01" class="field-input" data-col="' + col + '" value="' + esc(v) + '" style="width:100%">';
   } else if (kind === 'date_null' || kind === 'date_req') {
     input = '<input type="date" class="field-input" data-col="' + col + '" value="' + esc(String(v).slice(0,10)) + '" style="width:100%">';
-  } else if (kind === 'item_status' || kind === 'item_condition' || kind === 'maint_status') {
+  } else if (kind === 'item_status' || kind === 'item_condition' || kind === 'maint_status' || kind === 'log_type') {
     const opts = {item_status: ['available','maintenance','retired'],
                   item_condition: ['excellent','good','fair','poor','retired'],
-                  maint_status: ['in_progress','resolved']}[kind];
+                  maint_status: ['in_progress','resolved'],
+                  log_type: ['note','damage','service','usage']}[kind];
     input = '<select class="field-input" data-col="' + col + '" style="width:100%">' +
       opts.map(o => '<option value="' + o + '"' + (o === val ? ' selected' : '') + '>' + o + '</option>').join('') + '</select>';
   } else if (kind === 'fk_category') {
