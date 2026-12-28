@@ -1212,6 +1212,21 @@ def _get_upload_max():
     """Read upload_max_mb from app_settings, default 20."""
     return _int_setting('upload_max_mb', 20) * 1024 * 1024
 
+
+def _read_upload(f, pdf_only=False):
+    """(bytes, None) of an uploaded file, or (None, error response) when it is
+    over the limit in Settings or, with pdf_only, is not a PDF. Reads no more
+    than the limit."""
+    max_size = _get_upload_max()
+    data = f.read(max_size + 1)
+    if len(data) > max_size:
+        return None, (jsonify({'success': False, 'error':
+            f'File too large (max {max_size // (1024 * 1024)} MB).'}), 413)
+    if pdf_only and b'%PDF' not in data[:1024]:   # readers accept bytes before the header
+        return None, (jsonify({'success': False, 'error': 'The file is not a PDF.'}), 400)
+    return data, None
+
+
 DEPARTMENTS = ['Production', 'Programming', 'Event Manager', 'Education Team',
                'Hospitality', 'Guest Services', 'Security', 'Runners']
 
@@ -9499,6 +9514,25 @@ def save_home_layout_prefs():
 # ─── New Show ─────────────────────────────────────────────────────────────────
 
 
+def _seed_new_show(db, show_id, name, show_date, show_time, venue):
+    """The first rows of every new show: its advance answers, and one
+    performance when it has a date. Caller commits."""
+    for key, val in [('show_name', name), ('show_date', show_date or ''),
+                     ('show_time', show_time), ('venue', venue)]:
+        if val:
+            db.execute("""
+                INSERT INTO advance_data (show_id, field_key, field_value)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
+            """, (show_id, key, val))
+
+    if show_date:
+        db.execute("""
+            INSERT INTO show_performances (show_id, perf_date, perf_time, sort_order)
+            VALUES (%s, %s, %s, 0)
+        """, (show_id, show_date, show_time))
+
+
 def _new_show_audit(db, show_id, tentative, estimate=False):
     """SHOW_CREATE / SHOW_CREATE_TENTATIVE for a new show — ONE builder for
     new_show and the Projects create (_pm_create_show), so the two rows stay
@@ -9550,20 +9584,7 @@ def new_show():
               1 if tentative else 0, session['user_id'] if tentative else None))
         show_id = cur.fetchone()['id']
 
-        for key, val in [('show_name', name), ('show_date', show_date or ''),
-                         ('show_time', show_time), ('venue', venue)]:
-            if val:
-                db.execute("""
-                    INSERT INTO advance_data (show_id, field_key, field_value)
-                    VALUES (%s, %s, %s)
-                    ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
-                """, (show_id, key, val))
-
-        if show_date:
-            db.execute("""
-                INSERT INTO show_performances (show_id, perf_date, perf_time, sort_order)
-                VALUES (%s, %s, %s, 0)
-            """, (show_id, show_date, show_time))
+        _seed_new_show(db, show_id, name, show_date, show_time, venue)
 
         if with_estimate:
             estimates_module.create_for_new_show(db, show_id, session['user_id'])
@@ -11588,6 +11609,19 @@ def post_comment(show_id):
     })
 
 
+def _own_comment(db, show_id, cid):
+    """(row, None) of a live comment this user may change (their own, or any
+    for an admin), else (None, the error response)."""
+    comment = db.execute(
+        'SELECT * FROM show_comments WHERE id=%s AND show_id=%s AND deleted_at IS NULL',
+        (cid, show_id)).fetchone()
+    if not comment:
+        return None, (jsonify({'success': False, 'error': 'Comment not found.'}), 404)
+    if comment['user_id'] != session['user_id'] and session.get('user_role') != 'admin':
+        return None, (jsonify({'success': False, 'error': 'Access denied.'}), 403)
+    return comment, None
+
+
 @app.route('/shows/<int:show_id>/comments/<int:cid>/delete', methods=['POST'])
 @login_required
 def delete_comment(show_id, cid):
@@ -11595,16 +11629,10 @@ def delete_comment(show_id, cid):
     if refused:
         return refused
     db = get_db()
-    comment = db.execute(
-        'SELECT * FROM show_comments WHERE id=%s AND show_id=%s AND deleted_at IS NULL',
-        (cid, show_id)
-    ).fetchone()
-    if not comment:
+    comment, err = _own_comment(db, show_id, cid)
+    if err:
         db.close()
-        return jsonify({'success': False, 'error': 'Comment not found.'}), 404
-    if comment['user_id'] != session['user_id'] and session.get('user_role') != 'admin':
-        db.close()
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
+        return err
     log_audit(db, 'COMMENT_DELETE', 'comment', cid, show_id=show_id,
               before=_snapshot_row(db, 'show_comments', cid))
     db.execute(
@@ -11631,16 +11659,10 @@ def edit_comment(show_id, cid):
     if len(new_body) > 2000:
         return jsonify({'success': False, 'error': 'Comment too long (max 2000 chars).'}), 400
     db = get_db()
-    comment = db.execute(
-        'SELECT * FROM show_comments WHERE id=%s AND show_id=%s AND deleted_at IS NULL',
-        (cid, show_id)
-    ).fetchone()
-    if not comment:
+    comment, err = _own_comment(db, show_id, cid)
+    if err:
         db.close()
-        return jsonify({'success': False, 'error': 'Comment not found.'}), 404
-    if comment['user_id'] != session['user_id'] and session.get('user_role') != 'admin':
-        db.close()
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
+        return err
     old_body = comment['body']
     if new_body == old_body:
         # Nothing changed (3.94.0): no new version, no "edited" stamp, no
@@ -11863,11 +11885,9 @@ def upload_attachment(show_id):
     f = request.files.get('file')
     if not f or not f.filename:
         return jsonify({'success': False, 'error': 'No file provided.'}), 400
-    data = f.read()
-    max_size = _get_upload_max()
-    max_mb = max_size // (1024 * 1024)
-    if len(data) > max_size:
-        return jsonify({'success': False, 'error': f'File too large (max {max_mb} MB).'}), 413
+    data, err = _read_upload(f)
+    if err:
+        return err
     filename  = secure_filename(f.filename) or 'file'
     mime_type = f.content_type or 'application/octet-stream'
     # Optional per-form-field association (NULL = general show attachment).
@@ -15689,6 +15709,7 @@ def _show_gear_shortages(db, show_id):
                   JOIN shows s ON s.id = sa.show_id
                   LEFT JOIN asset_items ai ON ai.id = sa.asset_item_id
                  WHERE sa.asset_item_id = %s AND sa.show_id <> %s AND {_SHOW_REAL_SQL}
+                   AND COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_cancelled, 0) = 0
                    AND sa.rental_end >= %s AND sa.rental_start <= %s LIMIT 1""",
                 (r['asset_item_id'], show_id, ws, we)).fetchone()
             if c:
@@ -19533,20 +19554,9 @@ def upload_pdf_template():
     description = (request.form.get('description') or '').strip()
     if not f or not f.filename:
         return jsonify({'success': False, 'error': 'No PDF provided.'}), 400
-    # Reject by Content-Length up front so we don't read a multi-GB body
-    # into memory before discovering it's too large. The body length check
-    # below is a backstop for clients that omit/lie about the header.
-    max_size = _get_upload_max()
-    cl = request.content_length or 0
-    if cl and cl > max_size:
-        max_mb = max_size // (1024 * 1024)
-        return jsonify({'success': False, 'error': f'PDF too large (max {max_mb} MB).'}), 413
-    raw = f.read(max_size + 1)
-    if len(raw) > max_size:
-        max_mb = max_size // (1024 * 1024)
-        return jsonify({'success': False, 'error': f'PDF too large (max {max_mb} MB).'}), 413
-    if not raw[:4] == b'%PDF':
-        return jsonify({'success': False, 'error': 'The file is not a PDF.'}), 400
+    raw, err = _read_upload(f, pdf_only=True)
+    if err:
+        return err
     if not name:
         name = (f.filename or 'Untitled PDF').rsplit('.', 1)[0]
     page_count = _count_pdf_pages(raw)
@@ -28895,6 +28905,18 @@ def crew_tracker():
                            user=get_current_user())
 
 
+def _name_and_amount(data, key, label):
+    """(name, amount, None) of a rate / cost row, or (None, None, the 400)."""
+    name = str(data.get('name') or '').strip()
+    try:
+        amount = _finite(data.get(key) or 0)
+    except (TypeError, ValueError):
+        return None, None, (jsonify({'success': False, 'error': f'The {label} is not correct.'}), 400)
+    if not name:
+        return None, None, (jsonify({'success': False, 'error': 'The name is necessary.'}), 400)
+    return name, amount, None
+
+
 @app.route('/settings/pay-rate-levels/add', methods=['POST'])
 @admin_required
 def add_pay_rate_level():
@@ -29568,7 +29590,6 @@ def asset_category_add():
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM asset_categories').fetchone()[0]
     _new_id = db.execute('INSERT INTO asset_categories (name, sort_order, is_external_rental) '
                          'VALUES (%s,%s,%s) RETURNING id', (name, max_order + 1, ext)).fetchone()['id']
-    db.commit()
     row = db.execute('SELECT * FROM asset_categories WHERE id=%s', (_new_id,)).fetchone()
     log_audit_change(db, 'ASSET_CATEGORY_ADD', 'asset_category', row['id'],
                      detail=name, table='asset_categories')
@@ -29738,13 +29759,13 @@ def _asset_type_numbers(data):
     """(rental_cost, weekly_rate, reserve_count) from an asset-type form
     body; ValueError on junk / non-finite input (the route's own 400)."""
     try:
-        rc = float(data.get('rental_cost') or 0)
-        wr = float(data.get('weekly_rate') or 0)
+        rc = _finite(data.get('rental_cost') or 0)
+        wr = _finite(data.get('weekly_rate') or 0)
         res = int(data.get('reserve_count') or 0)
     except (TypeError, ValueError):
         raise ValueError('The rate or reserve count is not correct')
-    if not (math.isfinite(rc) and math.isfinite(wr)):
-        raise ValueError('The rate or reserve count is not correct')
+    if min(rc, wr, res) < 0:
+        raise ValueError('The rates and the reserve count must be 0 or more')
     return rc, wr, res
 
 
@@ -29840,7 +29861,6 @@ def asset_type_add():
             db.rollback()
             db.close()
             return jsonify({'error': err}), 400
-    db.commit()
     row = db.execute('SELECT * FROM asset_types WHERE id=%s', (_new_id,)).fetchone()
     log_audit(db, 'ASSET_TYPE_ADD', 'asset_type', row['id'],
               after=_asset_type_audit_snap(db, row['id']), detail=name)
@@ -30162,10 +30182,6 @@ def asset_company_rates_export():
             and (not q or q in ' '.join((r['type_name'], r['parent_name'], r['category_name'],
                                          r['company'])).lower())]
 
-    def cell(v):
-        v = '' if v is None else str(v)
-        return "'" + v if v[:1] in ('=', '+', '-', '@', '\t', '\r') else v   # no spreadsheet formulas
-
     import csv as _csv
     import io as _io
     buf = _io.StringIO()
@@ -30173,7 +30189,7 @@ def asset_company_rates_export():
     w.writerow(['Company', 'Asset', 'Group', 'Category', 'Company daily / item', 'Company weekly',
                 'Standard daily / item', 'Standard weekly', 'From', 'Through', 'Status'])
     for r in rows:
-        w.writerow([cell(x) for x in (
+        w.writerow([guest_comments_module._csv_cell(x) for x in (
             r['company'], r['type_name'], r['parent_name'], r['category_name'],
             f"{r['rental_cost']:.2f}", '' if r['is_consumable'] else f"{r['weekly_rate']:.2f}",
             f"{r['std_daily']:.2f}", '' if r['is_consumable'] else f"{r['std_weekly']:.2f}",
@@ -30207,22 +30223,24 @@ def bulk_hide_from_pm():
     if not isinstance(updates, list):
         return jsonify({'error': 'updates must be a list'}), 400
     db = get_db()
-    written = 0
+    flags = {}
     for u in updates:
         try:
-            tid = int(u.get('id'))
-        except (TypeError, ValueError):
+            flags[int(u.get('id'))] = 1 if u.get('hide_from_pm') else 0
+        except (AttributeError, TypeError, ValueError):
             continue
-        flag = 1 if u.get('hide_from_pm') else 0
-        cur = db.execute(
-            'UPDATE asset_types SET hide_from_pm=%s WHERE id=%s',
-            (flag, tid)
-        )
-        if cur.rowcount:
-            written += 1
+    rows = db.execute('SELECT id, name, hide_from_pm FROM asset_types WHERE id = ANY(%s) '
+                      'ORDER BY id FOR UPDATE', (list(flags),)).fetchall()
+    for r in rows:
+        db.execute('UPDATE asset_types SET hide_from_pm=%s WHERE id=%s', (flags[r['id']], r['id']))
+    written = len(rows)
     if written:
-        log_audit(db, 'ASSET_TYPE_BULK_EDIT', 'asset_type', None,
-                  detail=f'hide_from_pm updates={written}')
+        def _key(r):
+            return f"#{r['id']} {r['name']}"
+        log_audit_save(db, 'ASSET_TYPE_BULK_EDIT', 'asset_type', None,
+                       before={_key(r): r['hide_from_pm'] for r in rows},
+                       after={_key(r): flags[r['id']] for r in rows},
+                       detail=f'hide_from_pm updates={written}')
     db.commit()
     db.close()
     syslog_logger.info(
@@ -30236,16 +30254,20 @@ def bulk_hide_from_pm():
 def asset_type_delete(type_id):
     """Retire an asset type (soft delete) — history is preserved."""
     db = get_db()
-    row = db.execute('SELECT name FROM asset_types WHERE id=%s', (type_id,)).fetchone()
+    before = _snapshot_row(db, 'asset_types', type_id)
+    if not before:
+        db.close()
+        return jsonify({'error': 'Type not found.'}), 404
     db.execute("""
         UPDATE asset_types SET is_retired=1, retired_at=CURRENT_TIMESTAMP WHERE id=%s
     """, (type_id,))
     # Retire all active items under this type too
-    db.execute("""
+    units = db.execute("""
         UPDATE asset_items SET status='retired' WHERE asset_type_id=%s AND status='available'
-    """, (type_id,))
-    log_audit(db, 'ASSET_TYPE_RETIRE', 'asset_type', type_id,
-              detail=row['name'] if row else str(type_id))
+    """, (type_id,)).rowcount
+    log_audit_save(db, 'ASSET_TYPE_RETIRE', 'asset_type', type_id, before=before,
+                   after=_snapshot_row(db, 'asset_types', type_id),
+                   detail=f"{before['name']} · {units} unit(s) retired")
     db.commit()
     syslog_logger.info(f"ASSET_TYPE_RETIRE type_id={type_id} by={session.get('username')}")
     db.close()
@@ -30279,11 +30301,12 @@ def _upload_file_bytes(table, row_id, data, mime, s3_key, log_ctx=''):
 _NOT_UPLOADED = object()
 
 
-def _delete_s3_quietly(key, table, row_id):
+def _delete_s3_quietly(key, table, row_id, log_ctx=''):
+    """After the commit only: a rollback must leave the row's file in place."""
     try:
         s3_storage.delete_file(key)
     except Exception as e:
-        syslog_logger.warning(f'S3_DELETE_FAILED table={table} id={row_id} error={e}')
+        syslog_logger.error(f'S3_DELETE_FAILED table={table} id={row_id} key={key}{log_ctx} error={e}')
 
 
 def _store_file_bytes(db, table, row_id, data, mime, s3_key, extra_set=None,
@@ -30323,17 +30346,23 @@ def asset_type_photo_upload(type_id):
     mime = (f.mimetype or 'image/jpeg').lower()
     if mime not in _IMAGE_SAFE_TYPES:
         return jsonify({'error': 'Photo must be a PNG, JPEG, GIF, WebP or BMP image'}), 400
-    data = f.read()
+    data, err = _read_upload(f)
+    if err:
+        return err
     db = get_db()
-    old = db.execute('SELECT photo_s3_key FROM asset_types WHERE id=%s', (type_id,)).fetchone()
-    old_key = old['photo_s3_key'] if old else None
-    key = _store_file_bytes(db, 'asset_types', type_id, data, mime, f"asset-photos/{type_id}",
-                            extra_set={'photo_mime': mime})
+    row = db.execute('SELECT photo_s3_key FROM asset_types WHERE id=%s', (type_id,)).fetchone()
+    if not row:
+        db.close()
+        return jsonify({'error': 'Type not found.'}), 404
+    # A new key each time: the old photo stays until the new one is committed.
+    _store_file_bytes(db, 'asset_types', type_id, data, mime,
+                      f'asset-photos/{type_id}-{uuid.uuid4().hex[:12]}',
+                      extra_set={'photo_mime': mime})
     log_audit(db, 'ASSET_TYPE_PHOTO', 'asset_type', type_id)
     db.commit()
     db.close()
-    if old_key and old_key != key:       # a File Storage copy has its own key
-        _delete_s3_quietly(old_key, 'asset_types', type_id)
+    if row['photo_s3_key']:
+        _delete_s3_quietly(row['photo_s3_key'], 'asset_types', type_id)
     syslog_logger.info(f"ASSET_TYPE_PHOTO type_id={type_id} by={session.get('username')}")
     return jsonify({'success': True})
 
@@ -30342,16 +30371,17 @@ def asset_type_photo_upload(type_id):
 @asset_manager_required
 def asset_type_photo_delete(type_id):
     db = get_db()
-    row = db.execute('SELECT photo_s3_key FROM asset_types WHERE id=%s', (type_id,)).fetchone()
-    if row and row['photo_s3_key']:
-        try:
-            s3_storage.delete_file(row['photo_s3_key'])
-        except Exception as e:
-            app.logger.error(f"S3 delete failed for asset photo type_id={type_id}: {e}")
-            syslog_logger.error(f"S3_DELETE_FAILED table=asset_types id={type_id} error={e}")
+    before = _snapshot_row(db, 'asset_types', type_id)
+    if not before:
+        db.close()
+        return jsonify({'error': 'Type not found.'}), 404
     db.execute("UPDATE asset_types SET photo=NULL, photo_s3_key=NULL, photo_mime='', content_sha256=NULL WHERE id=%s", (type_id,))
+    log_audit_save(db, 'ASSET_TYPE_PHOTO_REMOVE', 'asset_type', type_id, before=before,
+                   after=_snapshot_row(db, 'asset_types', type_id), detail=before['name'])
     db.commit()
     db.close()
+    if before['photo_s3_key']:
+        _delete_s3_quietly(before['photo_s3_key'], 'asset_types', type_id)
     return jsonify({'success': True})
 
 
@@ -30470,17 +30500,20 @@ def asset_type_member_add(type_id):
         db.close()
         return jsonify({'error': 'A system/package cannot be added as a component of another system.'}), 400
     try:
-        db.execute("""
+        added = db.execute("""
             INSERT INTO asset_type_system_members (system_type_id, component_type_id, quantity)
             VALUES (%s, %s, %s)
-            ON CONFLICT DO NOTHING
-        """, (type_id, component_id, quantity))
-        db.commit()
+            ON CONFLICT DO NOTHING RETURNING 1
+        """, (type_id, component_id, quantity)).fetchone()
     except Exception as e:
         app.logger.warning(f'asset_type_member_add type_id={type_id} component={component_id}: {e}')
         db.close()
         return jsonify({'error': 'The system could not add that component.'}), 400
+    if not added:
+        db.close()
+        return jsonify({'error': 'This component is in the system/package. Change its quantity there.'}), 409
     log_audit(db, 'ASSET_MEMBER_ADD', 'asset_type', type_id,
+              after={'component_type_id': component_id, 'quantity': quantity},
               detail=f'component={component_id} qty={quantity}')
     db.commit()
     db.close()
@@ -30491,11 +30524,15 @@ def asset_type_member_add(type_id):
 @asset_manager_required
 def asset_type_member_remove(type_id, component_id):
     db = get_db()
-    db.execute("""
+    gone = db.execute("""
         DELETE FROM asset_type_system_members
-        WHERE system_type_id = %s AND component_type_id = %s
-    """, (type_id, component_id))
-    log_audit(db, 'ASSET_MEMBER_REMOVE', 'asset_type', type_id, detail=f'component={component_id}')
+        WHERE system_type_id = %s AND component_type_id = %s RETURNING component_type_id, quantity
+    """, (type_id, component_id)).fetchone()
+    if not gone:
+        db.close()
+        return jsonify({'error': 'Component is not a member of this system.'}), 404
+    log_audit(db, 'ASSET_MEMBER_REMOVE', 'asset_type', type_id, before=dict(gone),
+              detail=f'component={component_id}')
     db.commit()
     db.close()
     return jsonify({'success': True})
@@ -30513,14 +30550,15 @@ def asset_type_member_set_quantity(type_id, component_id):
     except (TypeError, ValueError):
         return jsonify({'error': 'The quantity is not correct'}), 400
     db = get_db()
-    cur = db.execute("""
-        UPDATE asset_type_system_members SET quantity=%s
-        WHERE system_type_id=%s AND component_type_id=%s
-    """, (quantity, type_id, component_id))
-    if not cur.rowcount:
+    old = db.execute('SELECT quantity FROM asset_type_system_members WHERE system_type_id=%s '
+                     'AND component_type_id=%s FOR UPDATE', (type_id, component_id)).fetchone()
+    if not old:
         db.close()
         return jsonify({'error': 'Component is not a member of this system.'}), 404
-    log_audit(db, 'ASSET_MEMBER_QTY', 'asset_type', type_id,
+    db.execute('UPDATE asset_type_system_members SET quantity=%s WHERE system_type_id=%s '
+               'AND component_type_id=%s', (quantity, type_id, component_id))
+    log_audit_save(db, 'ASSET_MEMBER_QTY', 'asset_type', type_id,
+              before={'quantity': old['quantity']}, after={'quantity': quantity},
               detail=f'component={component_id} qty={quantity}')
     db.commit()
     db.close()
@@ -30568,6 +30606,9 @@ def asset_item_add(type_id):
     if _is_external_type(db, type_id, lock=True):
         db.close()
         return jsonify({'error': 'External rentals have no units.'}), 400
+    if not db.execute('SELECT 1 FROM asset_types WHERE id=%s', (type_id,)).fetchone():
+        db.close()
+        return jsonify({'error': 'Type not found.'}), 404
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM asset_items WHERE asset_type_id=%s',
                            (type_id,)).fetchone()[0]
     added_ids = []
@@ -30576,6 +30617,9 @@ def asset_item_add(type_id):
         _new_id = db.execute('INSERT INTO asset_items (asset_type_id, barcode, status, sort_order) VALUES (%s,%s,%s,%s) RETURNING id',
                    (type_id, bc, 'available', max_order + i + 1)).fetchone()['id']
         added_ids.append(_new_id)
+        log_audit(db, 'ASSET_UNIT_ADD', 'asset_item', _new_id,
+                  after=_snapshot_row(db, 'asset_items', _new_id), detail=bc or None)
+    # The summary row: its entity id is the TYPE (_AUDIT_ENTITY_OVERRIDE).
     log_audit(db, 'ASSET_ITEM_ADD', 'asset_item', type_id, detail=f'count={count}')
     db.commit()
     syslog_logger.info(f"ASSET_ITEM_ADD type_id={type_id} count={count} by={session.get('username')}")
@@ -30592,13 +30636,22 @@ def asset_item_edit(item_id):
         try: return int(v) if v not in (None, '', 'null') else None
         except (ValueError, TypeError): return None
     def _float_or_none(v):
-        try: return float(v) if v not in (None, '', 'null') else None
+        try: return _finite(v) if v not in (None, '', 'null') else None
         except (ValueError, TypeError): return None
     valid_conditions = {'excellent', 'good', 'fair', 'poor', 'retired'}
     condition = data.get('condition', 'good')
     if condition not in valid_conditions:
         condition = 'good'
+    try:
+        warranty, dep_start = (date.fromisoformat(v).isoformat() if v else None for v in (
+            str(data.get(k) or '').strip() for k in ('warranty_expires', 'depreciation_start_date')))
+    except ValueError:
+        db.close()
+        return jsonify({'error': 'The date is not correct. Use YYYY-MM-DD.'}), 400
     audit_before = _snapshot_row(db, 'asset_items', item_id)
+    if audit_before is None:
+        db.close()
+        return jsonify({'error': 'Unit not found.'}), 404
     db.execute("""
         UPDATE asset_items SET
           barcode=%s, condition=%s, year_purchased=%s, purchase_value=%s,
@@ -30612,18 +30665,17 @@ def asset_item_edit(item_id):
         _int_or_none(data.get('year_purchased')),
         _float_or_none(data.get('purchase_value')),
         _int_or_none(data.get('depreciation_years')),
-        (data.get('warranty_expires') or '').strip() or None,
-        (data.get('depreciation_start_date') or '').strip() or None,
+        warranty,
+        dep_start,
         _float_or_none(data.get('replacement_cost')),
         # Only when sent: the item detail panel doesn't send it, and saving
         # there used to un-mark every container.
         (1 if data.get('is_container') else 0) if 'is_container' in data else None,
         item_id,
     ))
-    if audit_before is not None:
-        log_audit_save(db, 'ASSET_ITEM_EDIT', 'asset_item', item_id, before=audit_before,
-                       after=_snapshot_row(db, 'asset_items', item_id),
-                       detail=f"unit {audit_before.get('barcode') or '#' + str(item_id)}")
+    log_audit_save(db, 'ASSET_ITEM_EDIT', 'asset_item', item_id, before=audit_before,
+                   after=_snapshot_row(db, 'asset_items', item_id),
+                   detail=f"unit {audit_before.get('barcode') or '#' + str(item_id)}")
     db.commit()
     db.close()
     return jsonify({'success': True})
@@ -30654,12 +30706,15 @@ def asset_item_log_add(item_id):
     log_type = data.get('log_type', 'note')
     if log_type not in ('note', 'damage', 'service', 'usage'):
         log_type = 'note'
-    log_date = (data.get('log_date') or '').strip()
-    if not log_date:
-        log_date = date.today().isoformat()
-    elif not re.match(r'^\d{4}-\d{2}-\d{2}$', log_date):
+    try:
+        log_date = date.fromisoformat(str(data.get('log_date') or '').strip()
+                                      or date.today().isoformat()).isoformat()
+    except ValueError:
         return jsonify({'error': 'The log_date format is not correct. Use YYYY-MM-DD'}), 400
     db = get_db()
+    if not db.execute('SELECT 1 FROM asset_items WHERE id=%s', (item_id,)).fetchone():
+        db.close()
+        return jsonify({'error': 'Unit not found.'}), 404
     new_log_id = db.execute("""
         INSERT INTO asset_logs (asset_item_id, user_id, log_date, log_type, body)
         VALUES (%s,%s,%s,%s,%s)
@@ -30724,10 +30779,13 @@ def asset_item_maintenance_start(item_id):
     notes = (data.get('notes') or '').strip()
     db = get_db()
     it = db.execute('SELECT asset_type_id, status FROM asset_items WHERE id = %s', (item_id,)).fetchone()
-    if it and _is_external_type(db, it['asset_type_id']):
+    if not it:
+        db.close()
+        return jsonify({'error': 'Unit not found.'}), 404
+    if _is_external_type(db, it['asset_type_id']):
         db.close()
         return jsonify({'error': 'External rentals have no units.'}), 400
-    if it and it['status'] == 'retired':
+    if it['status'] == 'retired':
         db.close()
         return jsonify({'error': 'This unit is retired. You cannot put it in maintenance.'}), 409
     # Close any open maintenance records first
@@ -31151,21 +31209,6 @@ def _compute_locked_price(daily_rate, weekly_rate, rental_start, rental_end,
     return daily * days
 
 
-def _name_and_amount(data, key, label):
-    """(name, amount, None) of a Settings price row, or (None, None, 400)."""
-    error = None
-    name = str(data.get('name') or '').strip()
-    try:
-        amount = _finite(data.get(key) or 0)
-    except (TypeError, ValueError):
-        error = f'The {label} is not correct.'
-    if not error and not name:
-        error = 'The name is necessary.'
-    if error:
-        return None, None, (jsonify({'success': False, 'error': error}), 400)
-    return name, amount, None
-
-
 def _finite(v):
     """float(v), but 'nan' / 'inf' are a ValueError like any other bad number:
     one stored NaN turns every total it reaches into NaN."""
@@ -31323,9 +31366,8 @@ def _price_asset_line(db, show_id, type_row, asset_type_id, rental_start,
 def _find_overbooked_types(db):
     """
     Scan every trackable asset type and report any that are overbooked on at
-    least one day. For each type we sweep all show_asset bookings as
-    (date, +qty)/(date, -qty) events to find the day with peak concurrent
-    demand, then flag if peak > usable units.
+    least one day: the day with peak concurrent demand needs more than the
+    usable units.
 
     Returns a list of dicts: {type_id, type_name, category_name, usable,
     peak_qty, peak_over, peak_dates: [start, end], shows: [...]}.
@@ -31382,43 +31424,15 @@ def _find_overbooked_types(db):
         if not bookings:
             continue
 
-        # Sweep-line: at each event, track concurrent quantity. Use the booking's
-        # LIST INDEX as the event identity — indirect (via-system) rows reuse the
-        # System's show_assets.id, so ids are not unique across the combined list.
-        events = []
-        for idx, b in enumerate(bookings):
-            events.append((b['rental_start'], +b['quantity'], idx))
-            # rental_end is inclusive; the booking ends AFTER that day.
-            events.append((b['rental_end'],   'end_marker',   idx))
-        events.sort(key=lambda e: (e[0], 0 if e[1] != 'end_marker' else 1))
-
-        peak = 0
-        peak_date = None
-        concurrent_ids = set()
-        current = 0
-        # Walk events; when we hit a +qty, add; when we hit end_marker, remove
-        # AFTER measuring (because rental_end is inclusive).
-        i = 0
-        while i < len(events):
-            d = events[i][0]
-            # First apply all additions on this date
-            j = i
-            while j < len(events) and events[j][0] == d and events[j][1] != 'end_marker':
-                current += events[j][1]
-                concurrent_ids.add(events[j][2])
-                j += 1
-            if current > peak:
-                peak = current
-                peak_date = d
-                peak_ids = set(concurrent_ids)
-            # Then apply removals scheduled to end on this date
-            while j < len(events) and events[j][0] == d and events[j][1] == 'end_marker':
-                # Subtract the matching booking's qty by its list index.
-                ev_idx = events[j][2]
-                current -= bookings[ev_idx]['quantity']
-                concurrent_ids.discard(ev_idx)
-                j += 1
-            i = j
+        # The number in use rises only on a day when a booking starts. Identity =
+        # the LIST INDEX: indirect (via-system) rows reuse the System's
+        # show_assets.id, so ids are not unique across the combined list.
+        peak, peak_date, peak_ids = 0, None, []
+        for d in sorted({b['rental_start'] for b in bookings}):
+            on = [i for i, b in enumerate(bookings) if b['rental_start'] <= d <= b['rental_end']]
+            n = sum(bookings[i]['quantity'] for i in on)
+            if n > peak:
+                peak, peak_date, peak_ids = n, d, on
 
         if peak > usable:
             offending = [dict(bookings[i]) for i in peak_ids]
@@ -31590,9 +31604,8 @@ def assets_availability_bulk():
         return jsonify({'by_type': by_type, 'by_show': []})
     if date_from: where.append("COALESCE(s.show_date,'9999-12-31') >= %s"); params.append(date_from)
     if date_to:   where.append("COALESCE(s.show_date,'0001-01-01') <= %s"); params.append(date_to)
-    where_sql = ('WHERE ' + ' AND '.join(where)) if where else ''
     shows_raw = db.execute(f"""
-        SELECT s.id, s.name, s.show_date FROM shows s {where_sql}
+        SELECT s.id, s.name, s.show_date FROM shows s WHERE {' AND '.join(where)}
         ORDER BY s.show_date
     """, params).fetchall()
     # Every listed show's lines in ONE query (was one query per show).
@@ -31664,6 +31677,20 @@ def _get_asset_notification_recipients(db, exclude_user_id=None):
     return out
 
 
+def _send_in_background(addresses, subject, text, html, ctx):
+    """One mail per address from a thread: SMTP latency never holds up the
+    request, and one address that fails does not stop the others."""
+    ctx = _with_actor(ctx)
+
+    def _bg():
+        for addr in addresses:
+            try:
+                _send_simple_email(addr, subject, text, html, ctx)
+            except Exception as exc:
+                app.logger.error(f"{ctx['purpose']} notify to {addr} failed: {exc}")
+    threading.Thread(target=_bg, daemon=True).start()
+
+
 def _notify_asset_recipients(db, subject, body_text, exclude_user_id=None, body_html=None,
                              show_id=None):
     """Send a system notification to all asset-permission holders.
@@ -31681,21 +31708,8 @@ def _notify_asset_recipients(db, subject, body_text, exclude_user_id=None, body_
         return
     if not recipients:
         return
-    ctx = _with_actor({'purpose': 'asset_approval', 'show_id': show_id})
-
-    def _send_all(rcpts, subj, body):
-        for _name, _email in rcpts:
-            try:
-                _send_simple_email(_email, subj, body, body_html, ctx)
-            except Exception as exc:
-                try:
-                    app.logger.error(f'asset notify send to {_email} failed: {exc}')
-                except Exception:
-                    pass
-
-    threading.Thread(
-        target=_send_all, args=(recipients, subject, body_text), daemon=True
-    ).start()
+    _send_in_background([email for _name, email in recipients], subject, body_text, body_html,
+                        {'purpose': 'asset_approval', 'show_id': show_id})
 
 
 def _compute_asset_snapshot_hash(db, show_id):
@@ -32070,7 +32084,6 @@ def show_assets_list(show_id):
     if not can_access_show(session['user_id'], show_id):
         return jsonify({'error': 'Access denied'}), 403
     db = get_db()
-    user_is_restricted = session.get('is_restricted', False)
     user_is_admin = session.get('user_role') == 'admin'
 
     rows = db.execute("""
@@ -32097,14 +32110,14 @@ def show_assets_list(show_id):
 
     # Approval state
     appr = db.execute("""
-        SELECT s.assets_approved, s.assets_approved_at,
+        SELECT s.assets_approved, s.assets_approved_at::timestamptz AS assets_approved_at,
                u.display_name AS approver_name, u.username AS approver_username
         FROM shows s LEFT JOIN users u ON u.id = s.assets_approved_by
         WHERE s.id = %s
     """, (show_id,)).fetchone()
     approval = {
         'approved': bool(appr['assets_approved']) if appr else False,
-        'approved_at': appr['assets_approved_at'] if appr else None,
+        'approved_at': _ts_out(appr['assets_approved_at']) if appr else None,
         'approver_name': (appr['approver_name'] or appr['approver_username']) if appr else None,
     }
 
@@ -32196,6 +32209,29 @@ def _unit_clash(db, item_id, start, end, exclude_sa_id=None):
          + (start, end)).fetchone()
 
 
+_RACED_BOOKING = ' (Possibly, a different user booked {} at the same time.)'
+
+
+def _short_units_response(name, available, quantity, raced=False):
+    """The 409 for a line that needs more units than are free. `raced` = found
+    by the check after the commit."""
+    return jsonify({
+        'error': f'There are not sufficient units of "{name}". '
+                 f'{max(0, available)} unit{"" if available == 1 else "s"} available, '
+                 f'{quantity} requested.' + (_RACED_BOOKING.format('this asset') if raced else ''),
+        'available': available,
+        'requested': quantity,
+    }), 409
+
+
+def _kit_shortage_response(name, shortages, raced=False):
+    return jsonify({
+        'error': _format_shortage_error(name, shortages)
+                 + (_RACED_BOOKING.format('one of these') if raced else ''),
+        'shortages': shortages,
+    }), 409
+
+
 @app.route('/shows/<int:show_id>/assets', methods=['POST'])
 @show_advance_editor_required
 def show_asset_add(show_id):
@@ -32236,17 +32272,22 @@ def show_asset_add(show_id):
         db.close()
         return jsonify({'error': date_err}), 400
 
-    type_row = db.execute('SELECT rental_cost, weekly_rate, hide_from_pm, allow_unit_selection, is_system, is_package, is_consumable, name FROM asset_types WHERE id=%s', (asset_type_id,)).fetchone()
+    type_row = db.execute('SELECT rental_cost, weekly_rate, hide_from_pm, allow_unit_selection, is_system, is_package, is_consumable, is_retired, name FROM asset_types WHERE id=%s', (asset_type_id,)).fetchone()
+    if not type_row or type_row['is_retired']:
+        db.close()
+        return jsonify({'error': 'This asset type is retired or does not exist. You cannot book it.'}), 400
 
     # If a specific unit was requested, validate it belongs to this type, is
     # bookable, and isn't already pinned to an overlapping show. Specific-unit
     # bookings are always qty=1 regardless of what was submitted.
     if asset_item_id is not None:
-        if not type_row or not type_row['allow_unit_selection']:
+        if not type_row['allow_unit_selection']:
             db.close()
             return jsonify({'error': 'For this asset type, you cannot select a specified unit.'}), 400
         item_row = db.execute(
-            'SELECT id, asset_type_id, status, barcode FROM asset_items WHERE id=%s',
+            # Locked until the insert commits: two adds of one unit at the same
+            # time must not both see it free.
+            'SELECT id, asset_type_id, status, barcode FROM asset_items WHERE id=%s FOR UPDATE',
             (asset_item_id,)
         ).fetchone()
         if not item_row or item_row['asset_type_id'] != asset_type_id:
@@ -32276,15 +32317,11 @@ def show_asset_add(show_id):
     # override only when it differs from the STANDARD price — a client that
     # just echoed the standard rate (a preview not yet aware of the company
     # rate) must not knock the line off the company rate.
-    rate_company = None
-    if type_row:
-        locked_price, rate_company = _price_asset_line(
-            db, show_id, type_row, asset_type_id, rental_start, rental_end)
-        standard_price = _compute_locked_price(
-            type_row['rental_cost'], type_row['weekly_rate'], rental_start, rental_end,
-            is_consumable=type_row['is_consumable'])
-    else:
-        locked_price, standard_price = 0.0, 0.0
+    locked_price, rate_company = _price_asset_line(
+        db, show_id, type_row, asset_type_id, rental_start, rental_end)
+    standard_price = _compute_locked_price(
+        type_row['rental_cost'], type_row['weekly_rate'], rental_start, rental_end,
+        is_consumable=type_row['is_consumable'])
     if is_price_authority and data.get('locked_price') is not None:
         try:
             typed = float(data['locked_price'])
@@ -32322,38 +32359,24 @@ def show_asset_add(show_id):
     if pre_avail and not pre_avail.get('unlimited'):
         remaining = pre_avail.get('available')
         if remaining is not None and remaining - quantity < 0:
-            type_name = db.execute(
-                'SELECT name FROM asset_types WHERE id=%s', (asset_type_id,)
-            ).fetchone()
-            type_name = type_name['name'] if type_name else f'Type #{asset_type_id}'
             db.close()
-            return jsonify({
-                'error': f'There are not sufficient units of "{type_name}". '
-                         f'{max(0, remaining)} unit{"" if remaining == 1 else "s"} available, '
-                         f'{quantity} requested.',
-                'available': remaining,
-                'requested': quantity,
-            }), 409
+            return _short_units_response(type_row['name'], remaining, quantity)
 
     # System/Package lines stay a single line but deduct each component's
     # quantity from that component type's GLOBAL inventory. Reject the add if any
     # component is short for the requested window. (The direct check above is
     # skipped for systems because their own availability is unlimited.)
-    if type_row and (type_row['is_system'] or type_row['is_package']) and not skip_counts:
+    if (type_row['is_system'] or type_row['is_package']) and not skip_counts:
         shortages = _system_component_shortages(
             db, asset_type_id, quantity, *_count_window(rental_start, rental_end))
         if shortages:
-            sys_name = type_row['name'] or f'System #{asset_type_id}'
             syslog_logger.info(
                 f"ASSET_SYSTEM_ADD_BLOCKED show_id={show_id} type_id={asset_type_id} "
                 f"qty={quantity} short={[s['component_name'] for s in shortages]} "
                 f"by={session.get('username')}"
             )
             db.close()
-            return jsonify({
-                'error': _format_shortage_error(sys_name, shortages),
-                'shortages': shortages,
-            }), 409
+            return _kit_shortage_response(type_row['name'], shortages)
 
     _new_id = db.execute("""
         INSERT INTO show_assets
@@ -32379,26 +32402,17 @@ def show_asset_add(show_id):
             and post_avail['available'] < 0):
         db.execute('DELETE FROM show_assets WHERE id=%s', (row['id'],))
         db.commit()
-        type_name_row = db.execute('SELECT name FROM asset_types WHERE id=%s', (asset_type_id,)).fetchone()
-        type_name = type_name_row['name'] if type_name_row else f'Type #{asset_type_id}'
-        # The negative count INCLUDES the row we just removed, so add it back
-        # for an accurate "what's still available" message.
-        available_after_rollback = post_avail['available'] + quantity
         db.close()
-        return jsonify({
-            'error': f'There are not sufficient units of "{type_name}". '
-                     f'{max(0, available_after_rollback)} unit{"" if available_after_rollback == 1 else "s"} available, '
-                     f'{quantity} requested. (Possibly, a different user booked this asset at the same time.)',
-            'available': available_after_rollback,
-            'requested': quantity,
-        }), 409
+        # The negative count INCLUDES the row we just removed: add it back.
+        return _short_units_response(type_row['name'], post_avail['available'] + quantity,
+                                     quantity, raced=True)
 
     # Post-commit re-check for System/Package component demand. The inserted line
     # is now visible to _component_demand's indirect query, so two concurrent
     # adders each see the other's draw and at least one rolls back. Passing
     # back_out_system_qty=quantity reduces the test to "did a component go
     # negative?" (mirrors the direct-asset guard above).
-    if type_row and (type_row['is_system'] or type_row['is_package']) and not skip_counts:
+    if (type_row['is_system'] or type_row['is_package']) and not skip_counts:
         post_shortages = _system_component_shortages(
             db, asset_type_id, quantity, *_count_window(rental_start, rental_end),
             back_out_system_qty=quantity
@@ -32406,18 +32420,13 @@ def show_asset_add(show_id):
         if post_shortages:
             db.execute('DELETE FROM show_assets WHERE id=%s', (row['id'],))
             db.commit()
-            sys_name = type_row['name'] or f'System #{asset_type_id}'
             syslog_logger.warning(
                 f"ASSET_SYSTEM_ADD_ROLLBACK show_id={show_id} type_id={asset_type_id} "
                 f"qty={quantity} short={[s['component_name'] for s in post_shortages]} "
                 f"by={session.get('username')}"
             )
             db.close()
-            return jsonify({
-                'error': _format_shortage_error(sys_name, post_shortages) +
-                         ' (Possibly, a different user booked one of these at the same time.)',
-                'shortages': post_shortages,
-            }), 409
+            return _kit_shortage_response(type_row['name'], post_shortages, raced=True)
 
     audit_detail = f'type_id={asset_type_id} qty={quantity}'
     if asset_item_id is not None:
@@ -32493,6 +32502,9 @@ def show_asset_edit(show_id, sa_id):
         db.close()
         return jsonify({'error': _EXT_TYPE_REFUSAL}), 400
     audit_before = _show_asset_audit_snap(db, sa_id)
+    edit_type = db.execute(
+        'SELECT name, is_system, is_package, rental_cost, weekly_rate, is_consumable '
+        'FROM asset_types WHERE id=%s', (existing['asset_type_id'],)).fetchone()
 
     if 'quantity' in data:
         try:
@@ -32532,28 +32544,23 @@ def show_asset_edit(show_id, sa_id):
     rate_company = existing.get('rate_company')
     repriced = False
     if window_changed:
-        rate_row = db.execute(
-            'SELECT rental_cost, weekly_rate, is_consumable '
-            'FROM asset_types WHERE id=%s', (existing['asset_type_id'],)).fetchone()
-        if rate_row:
-            # Re-lock on the show's CURRENT rate card (company rate if any).
-            new_price, rate_company = _price_asset_line(
-                db, show_id, rate_row, existing['asset_type_id'],
-                rental_start, rental_end)
-            repriced = round(float(locked_price or 0), 2) != round(new_price, 2)
-            locked_price = new_price
-            original_locked_price = new_price
+        # Re-lock on the show's CURRENT rate card (company rate if any).
+        new_price, rate_company = _price_asset_line(
+            db, show_id, edit_type, existing['asset_type_id'],
+            rental_start, rental_end)
+        repriced = round(float(locked_price or 0), 2) != round(new_price, 2)
+        locked_price = original_locked_price = new_price
 
     # Unit-pinned rows: qty is always 1, and the new date window must not
     # collide with another show that has booked this specific unit.
     if existing['asset_item_id']:
         quantity = 1
+        unit_label = db.execute(   # locked until the UPDATE commits, as in the add
+            'SELECT barcode FROM asset_items WHERE id=%s FOR UPDATE', (existing['asset_item_id'],)
+        ).fetchone()
         conflict = _unit_clash(db, existing['asset_item_id'], rental_start, rental_end,
                                exclude_sa_id=sa_id)
         if conflict:
-            unit_label = db.execute(
-                'SELECT barcode FROM asset_items WHERE id=%s', (existing['asset_item_id'],)
-            ).fetchone()
             unit_label = (unit_label['barcode'] if unit_label and unit_label['barcode']
                           else f"#{existing['asset_item_id']}")
             db.close()
@@ -32588,44 +32595,26 @@ def show_asset_edit(show_id, sa_id):
         if remaining is not None:
             remaining_excl_self = remaining + (existing['quantity'] if own_overlaps else 0)
             if remaining_excl_self - quantity < 0:
-                type_name_row = db.execute(
-                    'SELECT name FROM asset_types WHERE id=%s', (existing['asset_type_id'],)
-                ).fetchone()
-                type_name = type_name_row['name'] if type_name_row else f"Type #{existing['asset_type_id']}"
                 db.close()
-                return jsonify({
-                    'error': f'There are not sufficient units of "{type_name}". '
-                             f'{max(0, remaining_excl_self)} unit{"" if remaining_excl_self == 1 else "s"} available, '
-                             f'{quantity} requested.',
-                    'available': remaining_excl_self,
-                    'requested': quantity,
-                }), 409
+                return _short_units_response(edit_type['name'], remaining_excl_self, quantity)
 
     # System/Package edits re-check each component's GLOBAL inventory. Credit
     # back this line's CURRENT contribution (old qty) when its old window
     # overlapped, so resizing isn't counted against itself — mirrors the
     # direct-asset self-backout above.
-    edit_type = db.execute(
-        'SELECT is_system, is_package, name FROM asset_types WHERE id=%s',
-        (existing['asset_type_id'],)
-    ).fetchone()
-    if edit_type and (edit_type['is_system'] or edit_type['is_package']) and not draft:
+    if (edit_type['is_system'] or edit_type['is_package']) and not draft:
         shortages = _system_component_shortages(
             db, existing['asset_type_id'], quantity, *_count_window(rental_start, rental_end),
             back_out_system_qty=(existing['quantity'] if own_overlaps else 0)
         )
         if shortages:
-            sys_name = edit_type['name'] or f"System #{existing['asset_type_id']}"
             syslog_logger.info(
                 f"ASSET_SYSTEM_EDIT_BLOCKED show_id={show_id} sa_id={sa_id} "
                 f"type_id={existing['asset_type_id']} qty={quantity} "
                 f"short={[s['component_name'] for s in shortages]} by={session.get('username')}"
             )
             db.close()
-            return jsonify({
-                'error': _format_shortage_error(sys_name, shortages),
-                'shortages': shortages,
-            }), 409
+            return _kit_shortage_response(edit_type['name'], shortages)
 
     db.execute("""
         UPDATE show_assets SET quantity=%s, rental_start=%s, rental_end=%s,
@@ -32647,27 +32636,17 @@ def show_asset_edit(show_id, sa_id):
             and post_avail['available'] < 0):
         _restore_show_asset_line(db, existing, sa_id, show_id)
         db.commit()
-        type_name_row = db.execute(
-            'SELECT name FROM asset_types WHERE id=%s', (existing['asset_type_id'],)
-        ).fetchone()
-        type_name = type_name_row['name'] if type_name_row else f"Type #{existing['asset_type_id']}"
         # Compute headroom against the now-restored state.
         restored_avail = _get_asset_availability(
                       db, existing['asset_type_id'], *_count_window(rental_start, rental_end))
         headroom = (restored_avail.get('available') or 0) + (existing['quantity'] if restored_avail and not restored_avail.get('unlimited') else 0)
         db.close()
-        return jsonify({
-            'error': f'There are not sufficient units of "{type_name}". '
-                     f'{max(0, headroom)} unit{"" if headroom == 1 else "s"} available, '
-                     f'{quantity} requested. (Possibly, a different user booked this asset at the same time.)',
-            'available': headroom,
-            'requested': quantity,
-        }), 409
+        return _short_units_response(edit_type['name'], headroom, quantity, raced=True)
 
     # Post-commit re-check for System/Package edits (see show_asset_add). The
     # updated line is now visible to _component_demand; back_out_system_qty=new
     # qty reduces the test to "did a component go negative?".
-    if edit_type and (edit_type['is_system'] or edit_type['is_package']) and not draft:
+    if (edit_type['is_system'] or edit_type['is_package']) and not draft:
         post_shortages = _system_component_shortages(
             db, existing['asset_type_id'], quantity, *_count_window(rental_start, rental_end),
             back_out_system_qty=quantity
@@ -32675,18 +32654,13 @@ def show_asset_edit(show_id, sa_id):
         if post_shortages:
             _restore_show_asset_line(db, existing, sa_id, show_id)
             db.commit()
-            sys_name = edit_type['name'] or f"System #{existing['asset_type_id']}"
             syslog_logger.warning(
                 f"ASSET_SYSTEM_EDIT_ROLLBACK show_id={show_id} sa_id={sa_id} "
                 f"type_id={existing['asset_type_id']} qty={quantity} "
                 f"short={[s['component_name'] for s in post_shortages]} by={session.get('username')}"
             )
             db.close()
-            return jsonify({
-                'error': _format_shortage_error(sys_name, post_shortages) +
-                         ' (Possibly, a different user booked one of these at the same time.)',
-                'shortages': post_shortages,
-            }), 409
+            return _kit_shortage_response(edit_type['name'], post_shortages, raced=True)
 
     audit_detail = f'qty={quantity}'
     if window_changed:
@@ -32875,38 +32849,51 @@ def external_rental_add(show_id):
         cost = _finite(request.form.get('cost') or 0)
     except (TypeError, ValueError):
         return jsonify({'error': 'The cost is not correct'}), 400
-    db = get_db()
-    pdf_bytes = None
-    pdf_filename = ''
     f = request.files.get('pdf')
+    pdf_bytes = uploaded = None
+    pdf_filename = ''
     if f:
-        pdf_bytes = f.read()
+        pdf_bytes, err = _read_upload(f, pdf_only=True)
+        if err:
+            return err
         pdf_filename = secure_filename(f.filename)
-    max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM show_external_rentals WHERE show_id=%s',
-                           (show_id,)).fetchone()[0]
-    _new_id = db.execute("""
-        INSERT INTO show_external_rentals (show_id, description, cost, pdf_data, pdf_filename, sort_order)
-        VALUES (%s,%s,%s,%s,%s,%s) RETURNING id
-    """, (show_id, description, cost, None, pdf_filename, max_order + 1)).fetchone()['id']
-    db.commit()
-    row = db.execute('SELECT * FROM show_external_rentals WHERE id=%s', (_new_id,)).fetchone()
-    er_id = row['id']
-    # Upload PDF to S3 if provided
+    db = get_db()
+    er_id = db.execute("SELECT nextval(pg_get_serial_sequence('show_external_rentals', 'id')) AS n"
+                       ).fetchone()['n']
+    if pdf_bytes:
+        # To S3 before the first write: the INSERT locks the show row.
+        db.rollback()
+        s3_key = f'external-rentals/{er_id}/{pdf_filename}'
+        uploaded = _upload_file_bytes('show_external_rentals', er_id, pdf_bytes, 'application/pdf',
+                                      s3_key, f' show_id={show_id}')
+    try:
+        max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM show_external_rentals WHERE show_id=%s',
+                               (show_id,)).fetchone()[0]
+        db.execute("""
+            INSERT INTO show_external_rentals (id, show_id, description, cost, pdf_filename, sort_order)
+            VALUES (%s,%s,%s,%s,%s,%s)
+        """, (er_id, show_id, description, cost, pdf_filename, max_order + 1))
+    except Exception:
+        db.close()
+        if uploaded:
+            _delete_s3_quietly(uploaded, 'show_external_rentals', er_id)
+        raise
     if pdf_bytes:
         _store_file_bytes(db, 'show_external_rentals', er_id, pdf_bytes, 'application/pdf',
-                          f"external-rentals/{er_id}/{pdf_filename}",
-                          log_ctx=f' show_id={show_id}')
-        db.commit()
-        row = db.execute(
-            f"SELECT {_cols_except(db, 'show_external_rentals', ('pdf_data', 's3_key'))} "
-            "FROM show_external_rentals WHERE id=%s", (er_id,)).fetchone()
+                          s3_key, uploaded=uploaded)
+    row = db.execute(
+        f"SELECT {_cols_except(db, 'show_external_rentals', ('pdf_data', 's3_key'))} "
+        "FROM show_external_rentals WHERE id=%s", (er_id,)).fetchone()
     log_audit(db, 'EXTERNAL_RENTAL_ADD', 'show_external_rental', er_id, show_id=show_id,
               after=_snapshot_row(db, 'show_external_rentals', er_id),
               detail=f'{description} · ${cost:,.2f}'
                      + (f' · file {pdf_filename}' if pdf_filename else ''))
+    # The INSERT holds the show row and the check below can lock gear lines: in
+    # one transaction that deadlocks with a piano or price save on this show.
+    db.commit()
     _reset_asset_approval(db, show_id, 'external_rental_added')
     db.commit()
-    result = {k: v for k, v in dict(row).items() if k not in ('pdf_data', 's3_key')}
+    result = dict(row)
     db.close()
     syslog_logger.info(f"EXTERNAL_RENTAL_ADD show_id={show_id} er_id={er_id} desc={description!r} by={session.get('username')}")
     return jsonify(result), 201
@@ -32918,6 +32905,13 @@ def external_rental_update(show_id, er_id):
     """Update an existing external rental — description, cost, and optionally
     replace the attached PDF. Sent as multipart/form-data so a new PDF can be
     uploaded; if no file is attached the existing PDF is preserved."""
+    f = request.files.get('pdf')
+    new_bytes = new_filename = new_key = None
+    if f and f.filename:
+        new_bytes, err = _read_upload(f, pdf_only=True)
+        if err:
+            return err
+        new_filename = secure_filename(f.filename)
     db = get_db()
     row = db.execute('SELECT id, s3_key, piano_tuning_id, fire_watch_id FROM show_external_rentals '
                      'WHERE id=%s AND show_id=%s', (er_id, show_id)).fetchone()
@@ -32941,13 +32935,10 @@ def external_rental_update(show_id, er_id):
     audit_before = _snapshot_row(db, 'show_external_rentals', er_id)
 
     # A new PDF goes to S3 before the first write: no row lock is held while
-    # the storage server works.
-    f = request.files.get('pdf')
-    new_bytes = new_filename = new_key = None
-    if f and f.filename:
-        new_bytes = f.read()
-        new_filename = secure_filename(f.filename)
-        new_key = f"external-rentals/{er_id}/{new_filename}"
+    # the storage server works. A new key each time: if this save fails, the
+    # old file must still be there.
+    if new_bytes is not None:
+        new_key = f'external-rentals/{er_id}/{uuid.uuid4().hex[:12]}-{new_filename}'
         uploaded = _upload_file_bytes('show_external_rentals', er_id, new_bytes,
                                       'application/pdf', new_key, f' show_id={show_id}')
 
@@ -32974,11 +32965,7 @@ def external_rental_update(show_id, er_id):
     _reset_asset_approval(db, show_id, 'external_rental_updated')
     db.commit()
     if stale_s3_key:
-        try:
-            s3_storage.delete_file(stale_s3_key)
-        except Exception as e:
-            app.logger.warning(f"S3 delete failed for old external rental PDF {er_id}: {e}")
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_external_rentals id={er_id} show_id={show_id} error={e}")
+        _delete_s3_quietly(stale_s3_key, 'show_external_rentals', er_id, f' show_id={show_id}')
     updated = db.execute(
         f"SELECT {_cols_except(db, 'show_external_rentals', ('pdf_data', 's3_key'))} "
         "FROM show_external_rentals WHERE id=%s", (er_id,)).fetchone()
@@ -33016,11 +33003,7 @@ def external_rental_delete(show_id, er_id):
     db.close()
     # S3 object removed only after the DELETE committed.
     if row and row['s3_key']:
-        try:
-            s3_storage.delete_file(row['s3_key'])
-        except Exception as e:
-            app.logger.error(f"S3 delete failed for external rental {er_id}: {e}")
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_external_rentals id={er_id} show_id={show_id} error={e}")
+        _delete_s3_quietly(row['s3_key'], 'show_external_rentals', er_id, f' show_id={show_id}')
     syslog_logger.info(f"EXTERNAL_RENTAL_DELETE show_id={show_id} er_id={er_id} by={session.get('username')}")
     return jsonify({'success': True})
 
@@ -33096,12 +33079,12 @@ def _ext_labor_file_check(f, max_size=None):
     return data, name, mime, None
 
 
-def _ext_labor_s3_key(xid, name, data):
-    """A key unique to this upload (content hash prefix): replacing a file
+def _ext_labor_s3_key(xid, name):
+    """A key unique to this upload: replacing a file
     with a same-named one never overwrites the committed object before the
     row commits — a rollback keeps the old file, and the post-commit
     stale-key delete removes it once the new row is in."""
-    return f'external-labor/{xid}/{hashlib.sha256(data).hexdigest()[:12]}-{name}'
+    return f'external-labor/{xid}/{uuid.uuid4().hex[:12]}-{name}'
 
 
 def _ext_labor_fields():
@@ -33228,7 +33211,7 @@ def external_labor_add(show_id):
     xid = db.execute("SELECT nextval(pg_get_serial_sequence('show_external_labor', 'id')) AS n"
                      ).fetchone()['n']
     db.rollback()
-    s3_key = _ext_labor_s3_key(xid, name, data) if data is not None else None
+    s3_key = _ext_labor_s3_key(xid, name) if data is not None else None
     uploaded = (_upload_file_bytes('show_external_labor', xid, data, mime, s3_key,
                                    f' show_id={show_id}') if data is not None else None)
     try:
@@ -33261,6 +33244,27 @@ def external_labor_add(show_id):
     return jsonify({'success': True, 'item': out}), 201
 
 
+def _ext_labor_edit_check(db, show_id, xid, base, work_date, lock=False):
+    """(row, None) when this edit may go on, else (None, the refusal)."""
+    row = db.execute('SELECT id, s3_key, work_date, updated_at::timestamptz AS updated_at, '
+                     '(file_data IS NOT NULL OR s3_key IS NOT NULL) AS has_file '
+                     'FROM show_external_labor WHERE id=%s AND show_id=%s'
+                     + (' FOR UPDATE' if lock else ''), (xid, show_id)).fetchone()
+    if not row:
+        return None, (jsonify({'success': False, 'error': 'Not found.'}), 404)
+    # The page saves only the version it opened (multi-user rule): someone
+    # else's newer edit is never silently overwritten.
+    if base != _ext_labor_base(row['updated_at']):
+        return None, (jsonify({'success': False, 'conflict': True,
+                               'item': _ext_labor_row(db, show_id, xid),
+                               'error': 'A different user changed this line after you opened it.'}), 409)
+    if work_date != _as_date(row['work_date']):
+        refusal = _ext_labor_date_refusal(db, show_id, work_date)
+        if refusal:
+            return None, refusal
+    return row, None
+
+
 @app.route('/shows/<int:show_id>/external-labor/<int:xid>', methods=['POST'])
 @show_advance_editor_required
 def external_labor_update(show_id, xid):
@@ -33276,25 +33280,23 @@ def external_labor_update(show_id, xid):
     remove_file = (request.form.get('remove_file') or '') in ('1', 'true', 'on')
     base = (request.form.get('base') or '').strip()
     db = get_db()
-    row = db.execute('SELECT id, s3_key, work_date, updated_at::timestamptz AS updated_at, '
-                     '(file_data IS NOT NULL OR s3_key IS NOT NULL) AS has_file '
-                     'FROM show_external_labor WHERE id=%s AND show_id=%s FOR UPDATE',
-                     (xid, show_id)).fetchone()
-    if not row:
+    row, refusal = _ext_labor_edit_check(db, show_id, xid, base, vals['work_date'])
+    uploaded = new_key = None
+    if data is not None and not refusal:
+        # The file goes to S3 with no row locked and no connection held, then
+        # the same check runs again: the line may have changed meanwhile.
         db.close()
-        return jsonify({'success': False, 'error': 'Not found.'}), 404
-    # The page saves only the version it opened (multi-user rule): someone
-    # else's newer edit is never silently overwritten.
-    if base != _ext_labor_base(row['updated_at']):
-        current = _ext_labor_row(db, show_id, xid)
+        new_key = _ext_labor_s3_key(xid, name)
+        uploaded = _upload_file_bytes('show_external_labor', xid, data, mime, new_key,
+                                      f' show_id={show_id}')
+        db = get_db()
+    if not refusal:
+        row, refusal = _ext_labor_edit_check(db, show_id, xid, base, vals['work_date'], lock=True)
+    if refusal:
         db.close()
-        return jsonify({'success': False, 'conflict': True, 'item': current,
-                        'error': 'A different user changed this line after you opened it.'}), 409
-    if vals['work_date'] != _as_date(row['work_date']):
-        refusal = _ext_labor_date_refusal(db, show_id, vals['work_date'])
-        if refusal:
-            db.close()
-            return refusal
+        if uploaded:
+            _delete_s3_quietly(uploaded, 'show_external_labor', xid)
+        return refusal
     audit_before = _snapshot_row(db, 'show_external_labor', xid)
     db.execute('UPDATE show_external_labor SET description=%s, vendor=%s, work_date=%s, '
                'cost=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s',
@@ -33305,12 +33307,9 @@ def external_labor_update(show_id, xid):
     old_key = row['s3_key']
     file_change = ''
     if data is not None:
-        stored = _store_file_bytes(db, 'show_external_labor', xid, data, mime,
-                                   _ext_labor_s3_key(xid, name, data),
-                                   extra_set={'file_name': name, 'mime_type': mime},
-                                   log_ctx=f' show_id={show_id}')
-        if old_key and old_key != stored:
-            stale_s3_key = old_key
+        _store_file_bytes(db, 'show_external_labor', xid, data, mime, new_key,
+                          extra_set={'file_name': name, 'mime_type': mime}, uploaded=uploaded)
+        stale_s3_key = old_key
         file_change = 'replaced' if row['has_file'] else 'added'
     elif remove_file and row['has_file']:
         db.execute("UPDATE show_external_labor SET file_data=NULL, s3_key=NULL, file_name='', "
@@ -33324,12 +33323,7 @@ def external_labor_update(show_id, xid):
     out = _ext_labor_row(db, show_id, xid)
     db.close()
     if stale_s3_key:
-        try:
-            s3_storage.delete_file(stale_s3_key)
-        except Exception as e:
-            app.logger.warning(f"S3 delete failed for old external labor file {xid}: {e}")
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_external_labor id={xid} "
-                                f"show_id={show_id} error={e}")
+        _delete_s3_quietly(stale_s3_key, 'show_external_labor', xid, f' show_id={show_id}')
     syslog_logger.info(f"EXTERNAL_LABOR_EDIT show_id={show_id} xl_id={xid} "
                        f"file={file_change or 'kept'} by={session.get('username')}")
     return jsonify({'success': True, 'item': out})
@@ -33363,12 +33357,7 @@ def external_labor_delete(show_id, xid):
     db.commit()
     db.close()
     if row['s3_key']:       # only after the DELETE committed
-        try:
-            s3_storage.delete_file(row['s3_key'])
-        except Exception as e:
-            app.logger.error(f"S3 delete failed for external labor {xid}: {e}")
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_external_labor id={xid} "
-                                f"show_id={show_id} error={e}")
+        _delete_s3_quietly(row['s3_key'], 'show_external_labor', xid, f' show_id={show_id}')
     syslog_logger.info(f"EXTERNAL_LABOR_DELETE show_id={show_id} xl_id={xid} by={session.get('username')}")
     return jsonify({'success': True})
 
@@ -33546,7 +33535,7 @@ def asset_approvals():
         end   = date.fromisoformat(end_str)   if end_str   else start + timedelta(days=DEFAULT_WINDOW_DAYS)
         if end < start:
             end = start
-    except ValueError:
+    except (ValueError, OverflowError):
         start = date.today()
         end   = start + timedelta(days=DEFAULT_WINDOW_DAYS)
 
@@ -33654,49 +33643,26 @@ def asset_approvals_pending_count():
     Gated by @asset_manager_required so non-asset users can't see or query
     the queue size at all (admins, content admins, asset managers only).
     """
-    WINDOW_DAYS = _APPROVALS_WINDOW_DAYS
     URGENT_DAYS = 7
     today = date.today()
-    end = today + timedelta(days=WINDOW_DAYS)
-    urgent_end = today + timedelta(days=URGENT_DAYS)
-
     db = get_db()
-    rows = db.execute(f"""
-        SELECT s.id, s.assets_approved,
-               {_APPROVALS_EFFECTIVE_DATE_SQL} AS effective_date,
-               (SELECT COUNT(*) FROM show_assets sa
-                 WHERE sa.show_id = s.id AND sa.is_hidden = 0) AS asset_count,
-               (SELECT COUNT(*) FROM show_external_rentals er
-                 WHERE er.show_id = s.id AND {_UNMANAGED_ER}) AS ext_count
-        FROM shows s
-        WHERE COALESCE(s.status, 'active') = 'active'
-          AND COALESCE(s.assets_approved, 0) = 0
-          AND COALESCE(s.is_tentative, 0) = 0
-    """).fetchall()
-
-    pending = 0
-    urgent = 0
-    for r in rows:
-        if (r['asset_count'] or 0) + (r['ext_count'] or 0) == 0:
-            continue  # nothing to approve
-        eff = r['effective_date']
-        if not eff:
-            continue
-        try:
-            eff_date = date.fromisoformat(str(eff)[:10])
-        except ValueError:
-            continue
-        if not (today <= eff_date <= end):
-            continue
-        pending += 1
-        if eff_date <= urgent_end:
-            urgent += 1
-
+    r = db.execute(f"""
+        SELECT COUNT(*) AS pending, COUNT(*) FILTER (WHERE eff <= %s) AS urgent
+          FROM (SELECT s.id, {_APPROVALS_EFFECTIVE_DATE_SQL} AS eff FROM shows s
+                 WHERE COALESCE(s.status, 'active') = 'active'
+                   AND COALESCE(s.assets_approved, 0) = 0
+                   AND COALESCE(s.is_tentative, 0) = 0) q
+         WHERE eff BETWEEN %s AND %s
+           AND (EXISTS (SELECT 1 FROM show_assets sa WHERE sa.show_id = q.id AND sa.is_hidden = 0)
+                OR EXISTS (SELECT 1 FROM show_external_rentals er
+                            WHERE er.show_id = q.id AND {_UNMANAGED_ER}))
+    """, (today + timedelta(days=URGENT_DAYS), today,
+          today + timedelta(days=_APPROVALS_WINDOW_DAYS))).fetchone()
     db.close()
     return jsonify({
-        'pending':     pending,
-        'urgent':      urgent,
-        'window_days': WINDOW_DAYS,
+        'pending':     r['pending'],
+        'urgent':      r['urgent'],
+        'window_days': _APPROVALS_WINDOW_DAYS,
         'urgent_days': URGENT_DAYS,
     })
 
@@ -33735,8 +33701,9 @@ def show_assets_approve(show_id):
     me = db.execute('SELECT display_name, username FROM users WHERE id=%s',
                     (session['user_id'],)).fetchone()
     approver_name = (me['display_name'] if me else '') or (me['username'] if me else '')
-    approved_at = db.execute('SELECT assets_approved_at FROM shows WHERE id=%s',
-                             (show_id,)).fetchone()['assets_approved_at']
+    appr = db.execute('SELECT assets_approved_at AS at, assets_approved_at::timestamptz AS at_tz '
+                      'FROM shows WHERE id=%s', (show_id,)).fetchone()
+    approved_at = appr['at']
     show_name = row['name'] or f'Show #{show_id}'
     table = _asset_state_table(db, approved_state)
     n_lines = len(table['rows'])
@@ -33764,7 +33731,7 @@ def show_assets_approve(show_id):
     syslog_logger.info(f"ASSET_APPROVAL_GRANTED show_id={show_id} by={session.get('username')}")
     return jsonify({'success': True,
                     'approver_name': approver_name,
-                    'approved_at': approved_at})
+                    'approved_at': _ts_out(appr['at_tz'])})
 
 
 @app.route('/shows/<int:show_id>/assets/unapprove', methods=['POST'])
@@ -33825,14 +33792,26 @@ def show_asset_price_override(show_id, sa_id):
     if not math.isfinite(new_price) or new_price < 0:
         return jsonify({'error': 'The price is not correct'}), 400
     db = get_db()
-    row = db.execute('SELECT locked_price FROM show_assets WHERE id=%s AND show_id=%s',
-                     (sa_id, show_id)).fetchone()
+    # The lines, then the show: no gear edit can slip into the new stamp below.
+    row = {r['id']: r for r in db.execute(
+        'SELECT id, locked_price FROM show_assets WHERE show_id=%s ORDER BY id FOR UPDATE',
+        (show_id,)).fetchall()}.get(sa_id)
     if not row:
         db.close()
         return jsonify({'error': 'Not found'}), 404
+    show = db.execute('SELECT assets_approved, assets_approval_snapshot FROM shows WHERE id=%s '
+                      'FOR UPDATE', (show_id,)).fetchone()
+    in_step = (show['assets_approved'] and show['assets_approval_snapshot']
+               == _compute_asset_snapshot_hash(db, show_id))
     old_price = float(row['locked_price'] or 0)
     db.execute('UPDATE show_assets SET locked_price=%s WHERE id=%s',
                (new_price, sa_id))
+    if in_step:
+        # The price is part of what is approved: stamp it again, or the next
+        # edit of anything reads it as a change and removes the approval.
+        db.execute('UPDATE shows SET assets_approval_snapshot=%s, assets_approval_lines=%s WHERE id=%s',
+                   (_compute_asset_snapshot_hash(db, show_id),
+                    json.dumps(_asset_approval_state(db, show_id), default=str), show_id))
     log_audit_save(db, 'ASSET_PRICE_OVERRIDE', 'show_asset', sa_id, show_id=show_id,
                    before={'locked_price': old_price}, after={'locked_price': new_price},
                    detail=f'old={old_price:.2f} new={new_price:.2f}')
@@ -34114,7 +34093,10 @@ def _dbt_coerce(db, col, kind, val, row_id=None):
             raise ValueError(f'{col} cannot be empty')
         return v
     if kind == 'int':
-        return _as_int(0 if val in (None, '') else val, f'{col} must be a whole number')
+        v = _as_int(0 if val in (None, '') else val, f'{col} must be a whole number')
+        if v < 0 and col == 'reserve_count':   # it would add units that do not exist
+            raise ValueError(f'{col} must be 0 or more')
+        return v
     if kind == 'int_null':
         if val in (None, '', 'null'):
             return None
@@ -34125,9 +34107,12 @@ def _dbt_coerce(db, col, kind, val, row_id=None):
                 return None
             return 0.0
         try:
-            return float(val)
+            v = _finite(val)
         except (TypeError, ValueError):
             raise ValueError(f'{col} must be a number')
+        if v < 0 and col in ('rental_cost', 'weekly_rate'):
+            raise ValueError(f'{col} must be 0 or more')
+        return v
     if kind == 'bool':
         return 1 if val in (True, 1, '1', 'true', 'True', 'on') else 0
     if kind in ('date_null', 'date_req'):
@@ -34205,6 +34190,14 @@ def _dbt_cross_check(db, table, row_id, before, clean):
                     f"not {merged.get('asset_type_id')}. Clear the pin or select a unit of the same type")
             if int(merged.get('quantity') or 1) != 1:
                 raise ValueError('unit-pinned lines must keep quantity 1')
+            if any(str(merged.get(k) or '') != str(before.get(k) or '')
+                   for k in ('asset_item_id', 'rental_start', 'rental_end')):
+                db.execute('SELECT 1 FROM asset_items WHERE id=%s FOR UPDATE', (item_id,))
+                c = _unit_clash(db, item_id, merged.get('rental_start'), merged.get('rental_end'),
+                                exclude_sa_id=row_id)
+                if c:
+                    raise ValueError(f'unit {item_id} has a booking for "{c["show_name"]}" '
+                                     f'({c["rental_start"]} → {c["rental_end"]})')
     elif table == 'asset_items':
         if merged.get('container_item_id') == row_id:
             raise ValueError('an item cannot contain itself')
@@ -34272,7 +34265,7 @@ def asset_dbt_rows(table):
     if q:
         clauses = [f'LOWER({c}) LIKE %s' for c in cfg['search']]
         params.extend([f'%{q.lower()}%'] * len(clauses))
-        if q.isdigit() and cfg.get('id_col'):
+        if q.isdecimal() and cfg.get('id_col'):
             clauses.append(f"{cfg['id_col']} = %s")
             params.append(int(q))
         where = 'WHERE (' + ' OR '.join(clauses) + ')'
@@ -34282,7 +34275,7 @@ def asset_dbt_rows(table):
     total = (db.execute(count_sql, tuple(params)) if params else db.execute(count_sql)).fetchone()[0]
     order = cfg['order']
     row_params = list(params)
-    if q.isdigit() and cfg.get('id_col') and len(q) < 12:
+    if q.isdecimal() and cfg.get('id_col') and len(q) < 12:
         # An exact id match comes first (3.88.0): "#123" links and the Audit
         # Log open the row itself, not a page of rows whose names hold "123".
         order = f"({cfg['id_col']} = %s) DESC, {order}"
@@ -34334,16 +34327,14 @@ def asset_dbt_update(table, row_id):
     set_clause = ', '.join(f'{c}=%s' for c in cols)
     db.execute(f'UPDATE {table} SET {set_clause} WHERE id=%s',
                tuple(clean[c] for c in cols) + (row_id,))
-    db.commit()
     after = _dbt_snapshot(db, table, row_id)
     show_id = before.get('show_id') if table == 'show_assets' else None
     log_audit(db, f"{cfg['entity'].upper()}_EDIT", cfg['entity'], row_id,
               show_id=show_id, before=before, after=after,
               detail=f"DB tools: {', '.join(cols)}")
-    db.commit()
-    if table == 'show_assets' and show_id:
+    if show_id:
         _reset_asset_approval(db, show_id, 'Asset line edited via DB tools', pin_tunings=False)
-        db.commit()
+    db.commit()
     syslog_logger.info(
         f"ASSET_DBT_EDIT table={table} id={row_id} cols={','.join(cols)} "
         f"by={session.get('username')}")
@@ -34408,6 +34399,7 @@ def asset_dbt_delete(table, row_id):
         return jsonify({'error': 'Confirmation required', 'forceable': forceable}), 409
 
     show_id = before.get('show_id') if table == 'show_assets' else None
+    touched = {show_id: 'Asset line deleted via DB tools'} if show_id else {}
     if table == 'asset_categories':
         db.execute('UPDATE form_sections SET asset_category_id=NULL WHERE asset_category_id=%s', (row_id,))
     elif table == 'asset_types':
@@ -34424,21 +34416,24 @@ def asset_dbt_delete(table, row_id):
         db.execute('DELETE FROM asset_type_system_members WHERE system_type_id=%s OR component_type_id=%s',
                    (row_id, row_id))
     elif table == 'asset_items':
-        db.execute('UPDATE show_assets SET asset_item_id=NULL WHERE asset_item_id=%s', (row_id,))
+        # Active shows only: an old unit is on many archived shows, and each
+        # reset sends the asset managers a mail.
+        touched = {r['show_id']: 'Unit deleted via DB tools' for r in db.execute(
+            'UPDATE show_assets sa SET asset_item_id=NULL FROM shows s '
+            'WHERE sa.asset_item_id=%s AND s.id = sa.show_id '
+            'RETURNING sa.show_id, s.status', (row_id,)).fetchall() if r['status'] != 'archived'}
         db.execute('UPDATE asset_items SET container_item_id=NULL WHERE container_item_id=%s', (row_id,))
         db.execute('DELETE FROM asset_logs WHERE asset_item_id=%s', (row_id,))
         db.execute('DELETE FROM asset_maintenance WHERE asset_item_id=%s', (row_id,))
 
     db.execute(f'DELETE FROM {table} WHERE id=%s', (row_id,))
-    db.commit()
     label = before.get('name') or before.get('barcode') or str(row_id)
     log_audit(db, f"{cfg['entity'].upper()}_DELETE", cfg['entity'], row_id,
               show_id=show_id, before=before,
               detail=f'DB tools hard delete: {label}')
+    for sid, reason in touched.items():
+        _reset_asset_approval(db, sid, reason, pin_tunings=False)
     db.commit()
-    if table == 'show_assets' and show_id:
-        _reset_asset_approval(db, show_id, 'Asset line deleted via DB tools', pin_tunings=False)
-        db.commit()
     syslog_logger.info(
         f"ASSET_DBT_DELETE table={table} id={row_id} force={force} "
         f"by={session.get('username')}")
@@ -34904,14 +34899,17 @@ def _pdf_plain(data):
     return _in_upload_child(render_upload.repair, data)
 
 
-def _pdf_left_off_page():
-    """The page that stands in for an attachment that could not be added."""
+def _pdf_left_off_page(missing=None):
+    """The page that stands in for an attachment that could not be added.
+    `missing` = the name of a file whose stored copy could not be read."""
     from weasyprint import HTML as WP_HTML
     return WP_HTML(string=(
         "<style>@page{size:letter;margin:1in}body{font-family:Arial,Helvetica,sans-serif;"
-        "font-size:12pt;color:#222}</style><h2>Attachment not included</h2>"
-        "<p>An attached PDF is not in this document. The file has a password, it is damaged, or it is too large. "
-        "Open the file from the show page.</p>")).write_pdf(font_config=_wp_font_config())
+        "font-size:12pt;color:#222}</style><h2>Attachment not included</h2>" + (
+           f"<p>The file {escape(missing)} is not in this document. The system cannot read it at this time. "
+           "Try again. If the problem stays, upload the file again on the show page.</p>" if missing else
+           "<p>An attached PDF is not in this document. The file has a password, it is damaged, or it is too large. "
+           "Open the file from the show page.</p>"))).write_pdf(font_config=_wp_font_config())
 
 
 def _pdf_extra_pages(data, wm_bytes):
@@ -35335,32 +35333,39 @@ def _external_labor_pdfs(files, show_id):
     return pdfs, missing
 
 
-@app.route('/shows/<int:show_id>/assets/invoice.pdf')
-@login_required
-def show_asset_invoice(show_id):
-    """Generate a PDF invoice for all show assets and external rentals.
-    ?from=&to=[&undated=] = a partial estimate for that date range (3.83.0)."""
+@contextmanager
+def _invoice_db(show_id):
+    """(db, show row, period) for one show's invoice / estimate PDF: the access
+    rule, ?from / ?to, and a connection that closes with the block (lay out and
+    read files after it)."""
     if not can_access_show(session['user_id'], show_id):
         abort(403)
     period, perr = _invoice_period_from_request()
     if perr:
-        return perr, 400
+        abort(make_response(perr, 400))
     db = get_db()
     try:
         show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
         if not show:
             abort(404)
-        period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
+        yield db, show, _invoice_period_resolve(period, _show_rental_window(db, show_id))
+    finally:
+        db.close()
 
+
+@app.route('/shows/<int:show_id>/assets/invoice.pdf')
+@login_required
+def show_asset_invoice(show_id):
+    """Generate a PDF invoice for all show assets and external rentals.
+    ?from=&to=[&undated=] = a partial estimate for that date range (3.83.0)."""
+    with _invoice_db(show_id) as (db, show, period):
         assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings = \
             _fetch_show_assets_and_externals(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
-        pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
+        pdf_colors = _get_venue_pdf_colors(db, show['venue'])
         # The uploaded external rental PDFs to append (a partial invoice
         # carries them only when it bills the undated charges).
         er_rows = _billed_rental_pdf_rows(db, show_id, period)
-    finally:
-        db.close()
     er_pdfs, er_unattached = _read_external_rental_pdfs(er_rows)
 
     html_str = render_template(
@@ -35399,23 +35404,11 @@ def show_labor_estimate(show_id):
     _calc_labor_cost_for_show — position special rates, else the highest
     included tech rate — so it produces a number before any tech is assigned.
     ?from=&to=[&undated=] = a partial estimate for that date range (3.83.0)."""
-    if not can_access_show(session['user_id'], show_id):
-        abort(403)
-    period, perr = _invoice_period_from_request()
-    if perr:
-        return perr, 400
-    db = get_db()
-    try:
-        show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
-        if not show:
-            abort(404)
-        period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
+    with _invoice_db(show_id) as (db, show, period):
         labor_lines, labor_total = _calc_labor_cost_for_show(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
-        logo_data = _get_logo_for_venue(db, show['venue'] if show else '')
-        pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
-    finally:
-        db.close()
+        logo_data = _get_logo_for_venue(db, show['venue'])
+        pdf_colors = _get_venue_pdf_colors(db, show['venue'])
 
     html_str = render_template(
         'pdf/labor_estimate_pdf.html',
@@ -35446,27 +35439,15 @@ def show_pre_show_estimate(show_id):
     rental estimate in one document. Labor comes from _calc_labor_cost_for_show
     (works before scheduling); assets reuse the asset-estimate figures.
     ?from=&to=[&undated=] = a partial estimate for that date range (3.83.0)."""
-    if not can_access_show(session['user_id'], show_id):
-        abort(403)
-    period, perr = _invoice_period_from_request()
-    if perr:
-        return perr, 400
-    db = get_db()
-    try:
-        show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
-        if not show:
-            abort(404)
-        period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
+    with _invoice_db(show_id) as (db, show, period):
         assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings = \
             _fetch_show_assets_and_externals(db, show_id, period)
         labor_lines, labor_total = _calc_labor_cost_for_show(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
         er_rows = _billed_rental_pdf_rows(db, show_id, period)
         xl_files = _billed_external_labor_files(db, show_id, period)
-        logo_data = _get_logo_for_venue(db, show['venue'] if show else '')
-        pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
-    finally:
-        db.close()
+        logo_data = _get_logo_for_venue(db, show['venue'])
+        pdf_colors = _get_venue_pdf_colors(db, show['venue'])
     er_pdfs, er_unattached = _read_external_rental_pdfs(er_rows)
     xl_pdfs, xl_unattached = _external_labor_pdfs(xl_files, show_id)
 
@@ -35515,18 +35496,7 @@ def show_post_invoice(show_id):
     """Generate a combined PDF invoice for show assets, external rentals, and labor.
     ?from=&to=[&undated=] = a PARTIAL invoice: only the gear days and labor
     dates inside that range (3.83.0 — see "Partial invoices")."""
-    if not can_access_show(session['user_id'], show_id):
-        abort(403)
-    period, perr = _invoice_period_from_request()
-    if perr:
-        return perr, 400
-    db = get_db()
-    try:
-        show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
-        if not show:
-            abort(404)
-        period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
-
+    with _invoice_db(show_id) as (db, show, period):
         assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings = \
             _fetch_show_assets_and_externals(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
@@ -35545,10 +35515,8 @@ def show_post_invoice(show_id):
             labor_lines, labor_total = [], 0.0
             xl_files = []
         er_rows = _billed_rental_pdf_rows(db, show_id, period)
-        logo_data = _get_logo_for_venue(db, show['venue'] if show else '')
-        pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
-    finally:
-        db.close()
+        logo_data = _get_logo_for_venue(db, show['venue'])
+        pdf_colors = _get_venue_pdf_colors(db, show['venue'])
     er_pdfs, er_unattached = _read_external_rental_pdfs(er_rows)
     xl_pdfs, xl_unattached = _external_labor_pdfs(xl_files, show_id)
 
@@ -35703,24 +35671,26 @@ def combined_invoice_pdf():
         sections = []
         unsettled = _unsettled_show_ids(db, ids)
         windows = _show_rental_windows(db, ids) if period_req is not None else {}
+        periods = {sid: _invoice_period_resolve(period_req, windows.get(sid)) for sid in ids}
+        settled = [sid for sid in ids if sid not in unsettled]
+        with _show_rows_batched(settled):
+            labor = {sid: _calc_post_show_labor_cost(db, sid, periods[sid]) for sid in settled}
+        perfs = {r['show_id']: r for r in db.execute(
+            'SELECT show_id, MIN(perf_date) AS first_perf, MAX(perf_date) AS last_perf '
+            f'FROM show_performances WHERE show_id IN ({placeholders}) GROUP BY show_id',
+            tuple(ids)).fetchall()}
         for sid in ids:
             show = by_id[sid]
-            period = _invoice_period_resolve(period_req, windows.get(sid))
+            period = periods[sid]
             assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings = \
                 _fetch_show_assets_and_externals(db, sid, period)
             # Same rule as the single-show Final Invoice: actual labor once the
             # show is settled (Settle Now), otherwise none — flagged on the page.
-            if sid in unsettled:
-                labor_lines, labor_total = [], 0.0
-            else:
-                labor_lines, labor_total = _calc_post_show_labor_cost(db, sid, period)
+            labor_lines, labor_total = labor.get(sid, ([], 0.0))
 
-            perf = db.execute(
-                'SELECT MIN(perf_date) AS first_perf, MAX(perf_date) AS last_perf '
-                'FROM show_performances WHERE show_id=%s AND perf_date IS NOT NULL',
-                (sid,)).fetchone()
-            eff_first = _as_date(show.get('show_date')) or _as_date(perf['first_perf'])
-            eff_last = _as_date(perf['last_perf'])
+            perf = perfs.get(sid) or {}
+            eff_first = _as_date(show.get('show_date')) or _as_date(perf.get('first_perf'))
+            eff_last = _as_date(perf.get('last_perf'))
             date_label = eff_first.isoformat() if eff_first else ''
             if eff_first and eff_last and eff_last > eff_first:
                 date_label += f' – {eff_last.isoformat()}'
@@ -35985,7 +35955,7 @@ def _piano_pin_unit(db, show_id, type_id, unit_id, near_date=None, reset=True):
     unit = db.execute("""
         SELECT ai.status, at.allow_unit_selection FROM asset_items ai
         JOIN asset_types at ON at.id = ai.asset_type_id
-        WHERE ai.id=%s AND ai.asset_type_id=%s""", (unit_id, type_id)).fetchone()
+        WHERE ai.id=%s AND ai.asset_type_id=%s FOR UPDATE OF ai""", (unit_id, type_id)).fetchone()
     if not unit:
         return None, 'unit_unavailable'
     if not unit['allow_unit_selection']:
@@ -36013,12 +35983,8 @@ def _piano_pin_unit(db, show_id, type_id, unit_id, near_date=None, reset=True):
         return bool(near and s and e and s <= near <= e)
 
     def free(ln):
-        return not db.execute("""
-            SELECT 1 FROM show_assets sa2 JOIN shows s2 ON s2.id = sa2.show_id
-             WHERE sa2.asset_item_id=%s AND sa2.id <> %s
-               AND COALESCE(s2.is_tentative, 0) = 0
-               AND sa2.rental_end >= %s AND sa2.rental_start <= %s""",
-            (unit_id, ln['id'], ln['rental_start'], ln['rental_end'])).fetchone()
+        return not _unit_clash(db, unit_id, ln['rental_start'], ln['rental_end'],
+                               exclude_sa_id=ln['id'])
 
     # The line covering the tuning date first (the reservation that matters),
     # then single-quantity lines (a plain pin) before splitting a bigger one.
@@ -36403,11 +36369,7 @@ def _sync_piano_external_rental(db, tid, s3_deletes):
 def _piano_s3_cleanup(keys, tid):
     """Delete paperwork objects — only after the DB change committed."""
     for key in keys:
-        try:
-            s3_storage.delete_file(key)
-        except Exception as e:
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_external_rentals key={key} "
-                                f"piano_tuning={tid} error={e}")
+        _delete_s3_quietly(key, 'show_external_rentals', '-', f' piano_tuning={tid}')
 
 
 def _piano_service_unit(db, t, keep_item_id=None):
@@ -36509,14 +36471,13 @@ def _sync_piano_service_log(db, tid, user_id):
 
 
 def _piano_manager_emails(db, exclude_user_id=None):
-    rows = db.execute(
-        "SELECT id, email FROM users WHERE is_piano_manager = 1 "
-        "AND COALESCE(is_locked, 0) = 0 AND COALESCE(email, '') <> ''").fetchall()
-    if not rows:
-        # Nobody flagged yet: admins are piano managers too, so they get it.
+    # Nobody flagged yet: admins are piano managers too, so they get it.
+    for who in ('is_piano_manager = 1', "role = 'admin'"):
         rows = db.execute(
-            "SELECT id, email FROM users WHERE role = 'admin' "
-            "AND COALESCE(is_locked, 0) = 0 AND COALESCE(email, '') <> ''").fetchall()
+            f"SELECT id, email FROM users WHERE {who} AND COALESCE(is_locked, 0) = 0 "
+            "AND COALESCE(pending_approval, 0) = 0 AND COALESCE(email, '') <> ''").fetchall()
+        if rows:
+            break
     out = []
     for r in rows:
         e = r['email'].strip()
@@ -36550,20 +36511,11 @@ def _piano_bell_done(db, tid):
 
 
 def _piano_notify(recipients, subject, mail):
-    """Fire-and-forget: SMTP latency never holds up the request. `mail` is
-    _mail()'s (text, html), or plain text."""
+    """`mail` is _mail()'s (text, html), or plain text."""
     if not recipients:
         return
     body, html = mail if isinstance(mail, tuple) else (mail, None)
-    ctx = _with_actor({'purpose': 'piano_tuning'})
-
-    def _bg():
-        for addr in recipients:
-            try:
-                _send_simple_email(addr, subject, body, html, ctx)
-            except Exception as exc:
-                app.logger.error(f'piano tuning notify to {addr} failed: {exc}')
-    threading.Thread(target=_bg, daemon=True).start()
+    _send_in_background(recipients, subject, body, html, {'purpose': 'piano_tuning'})
 
 
 def _piano_clean(data, fields):
@@ -36912,7 +36864,8 @@ def piano_tuning_update(tid):
         _sync_piano_external_rental(db, tid, s3_deletes)
         db.execute('UPDATE shows SET updated_at=CURRENT_TIMESTAMP WHERE id=%s', (show_id,))
     svc_action, svc_item = _sync_piano_service_log(db, tid, session['user_id'])
-    changed = sorted(k for k in vals if str(vals[k] or '') != str(_piano_out(cur).get(k) or ''))
+    old = _piano_out(cur)
+    changed = sorted(k for k in vals if str(vals[k] or '') != str(old.get(k) or ''))
     # The tuning row old → new (3.94.0): status, dates, unit, vendor, cost,
     # notes, manager notes, bill_on_invoice — only what changed; a save that
     # changed nothing is logged as such. The charge line / service entry /
@@ -36924,7 +36877,6 @@ def piano_tuning_update(tid):
                    detail=f"status={cur['status']}->{status} changed={','.join(changed) or '-'}")
     # Tell the requester when it's scheduled, and again whenever the tuning
     # date/time is set or moved.
-    old = _piano_out(cur)
     when_changed = any(k in vals and str(vals[k] or '') != str(old.get(k) or '')
                        for k in ('tuning_date', 'tuning_start'))
     notify = status == 'scheduled' and (cur['status'] != 'scheduled' or
@@ -37609,13 +37561,12 @@ def piano_tuning_paperwork_upload(tid):
     f = request.files.get('pdf')
     if not f or not f.filename:
         return jsonify({'error': 'Select a PDF to upload.'}), 400
-    data = f.read()
-    if not data.startswith(b'%PDF'):
-        return jsonify({'error': 'Paperwork must be a PDF.'}), 400
+    data, err = _read_upload(f, pdf_only=True)
+    if err:
+        return err
     filename = secure_filename(f.filename) or 'piano_tuning.pdf'
     db = get_db()
-    t = db.execute('SELECT id, show_id, status, cost FROM piano_tunings WHERE id=%s FOR UPDATE',
-                   (tid,)).fetchone()
+    t = db.execute('SELECT show_id, status FROM piano_tunings WHERE id=%s', (tid,)).fetchone()
     if not t:
         db.close()
         return jsonify({'error': 'Not found'}), 404
@@ -37626,14 +37577,13 @@ def piano_tuning_paperwork_upload(tid):
         db.close()
         return jsonify({'error': "A house tuning has no show for the paperwork. "
                                  "Write the invoice number in Manager notes."}), 409
-    # Send the file first, with no row locked (3.101.0), then lock and look
-    # again: the tuning may have changed during the transfer.
-    db.rollback()
-    s3_key = None
-    if s3_storage.is_configured():
-        s3_key = _upload_file_bytes('show_external_rentals', tid, data, 'application/pdf',
-                                    f'external-rentals/piano-{tid}/{uuid.uuid4().hex[:12]}/{filename}',
-                                    f' piano_tuning={tid}')
+    # Send the file first, with no row locked (3.101.0) and no connection
+    # held, then lock and look again: the tuning may have changed meanwhile.
+    db.close()
+    s3_key = _upload_file_bytes('show_external_rentals', tid, data, 'application/pdf',
+                                f'external-rentals/piano-{tid}/{uuid.uuid4().hex[:12]}/{filename}',
+                                f' piano_tuning={tid}')
+    db = get_db()
     t = db.execute('SELECT id, show_id, status, cost FROM piano_tunings WHERE id=%s FOR UPDATE',
                    (tid,)).fetchone()
     if not t or t['status'] == 'cancelled' or t['show_id'] is None:
@@ -44424,6 +44374,7 @@ ai_module.register(
     labor_cost_period=_report_labor_cost_period,
     get_accessible_shows=get_accessible_shows,
     calc_post_show_labor_cost=_calc_post_show_labor_cost,
+    show_rows_batched=_show_rows_batched,
     unsettled_show_ids=_unsettled_show_ids,
     pm_contacts_many=_pm_contacts_many,
     module_enabled=module_enabled,
@@ -44519,20 +44470,7 @@ def _pm_create_show(db, name, show_date, venue, show_mode, user_id, tentative=Fa
           1 if tentative else 0, user_id if tentative else None,
           project_id if tentative else None)).fetchone()['id']
 
-    for key, val in [('show_name', name), ('show_date', show_date or ''),
-                     ('show_time', show_time), ('venue', venue)]:
-        if val:
-            db.execute("""
-                INSERT INTO advance_data (show_id, field_key, field_value)
-                VALUES (%s, %s, %s)
-                ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
-            """, (show_id, key, val))
-
-    if show_date:
-        db.execute("""
-            INSERT INTO show_performances (show_id, perf_date, perf_time, sort_order)
-            VALUES (%s, %s, %s, 0)
-        """, (show_id, show_date, show_time))
+    _seed_new_show(db, show_id, name, show_date, show_time, venue)
 
     _new_show_audit(db, show_id, tentative)
     return show_id

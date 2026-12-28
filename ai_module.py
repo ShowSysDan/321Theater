@@ -2037,6 +2037,31 @@ def build_inputs(db, start, end, with_labor, access=None):
     except Exception as e:
         guest = {}
         _log().warning(f'AI_SUMMARY_GUEST_FAILED err={type(e).__name__}')
+    labor = {}   # {show id: its labor facts}
+    todo = [i for i in ids if i not in unsettled] if with_labor else []
+    with _d['show_rows_batched'](todo):
+        for sid in todo:
+            lf = labor[sid] = {}
+            try:
+                lines, total = _d['calc_post_show_labor_cost'](db, sid)
+                lf['labor_total'] = round(float(total or 0), 2)
+                lf['labor_hours'] = round(sum(float(l.get('hours') or 0) for l in lines
+                                              if not l.get('is_billable_extra')
+                                              and not l.get('is_day_subtotal')), 2)
+            except Exception as e:
+                _log().warning(f'AI_SUMMARY_LABOR_FAILED show_id={sid} err={type(e).__name__}')
+            # 3.91.0: lines worked inside the week (overtime still allocated
+            # over the whole settlement — the partial-invoice engine).
+            if 'labor_total' in lf and 'labor_cost_period' in _d:
+                try:
+                    lines, total = _d['labor_cost_period'](db, sid, start, end)
+                    lf['labor_total_wk'] = round(float(total or 0), 2)
+                    lf['labor_hours_wk'] = round(sum(float(l.get('hours') or 0) for l in lines
+                                                     if not l.get('is_billable_extra')
+                                                     and not l.get('is_day_subtotal')), 2)
+                except Exception as e:
+                    _log().warning(f'AI_SUMMARY_LABOR_FAILED show_id={sid} '
+                                   f'err={type(e).__name__} part=week')
     total_perfs = 0
     for _first, s in picked:
         sid = s['id']
@@ -2066,27 +2091,7 @@ def build_inputs(db, start, end, with_labor, access=None):
                                       _PM_NOTE_PDF_MAX)]
                          for key, label in _NOTE_KEYS if str(n.get(key) or '').strip()]
         total_perfs += len(f['perfs'])
-        if with_labor and settled:
-            try:
-                lines, total = _d['calc_post_show_labor_cost'](db, sid)
-                f['labor_total'] = round(float(total or 0), 2)
-                f['labor_hours'] = round(sum(float(l.get('hours') or 0) for l in lines
-                                             if not l.get('is_billable_extra')
-                                             and not l.get('is_day_subtotal')), 2)
-            except Exception as e:
-                _log().warning(f'AI_SUMMARY_LABOR_FAILED show_id={sid} err={type(e).__name__}')
-            # 3.91.0: lines worked inside the week (overtime still allocated
-            # over the whole settlement — the partial-invoice engine).
-            if 'labor_total' in f and 'labor_cost_period' in _d:
-                try:
-                    lines, total = _d['labor_cost_period'](db, sid, start, end)
-                    f['labor_total_wk'] = round(float(total or 0), 2)
-                    f['labor_hours_wk'] = round(sum(float(l.get('hours') or 0) for l in lines
-                                                    if not l.get('is_billable_extra')
-                                                    and not l.get('is_day_subtotal')), 2)
-                except Exception as e:
-                    _log().warning(f'AI_SUMMARY_LABOR_FAILED show_id={sid} '
-                                   f'err={type(e).__name__} part=week')
+        f.update(labor.get(sid, {}))
         # Rental $ (3.58.0): billed in-house gear and external rentals, from
         # the same reader the Reports use. Facts only, never sent to the
         # model; the PDF prints them only for viewers who can see asset $.

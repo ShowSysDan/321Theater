@@ -2586,7 +2586,16 @@ window.saveType = async function() {
           progressLabel.textContent = pct + '%';
         }
       });
-      xhr.addEventListener('load', () => { _isUploading = false; if (progressWrap) progressWrap.style.display = 'none'; resolve(); });
+      xhr.addEventListener('load', () => {
+        _isUploading = false;
+        if (progressWrap) progressWrap.style.display = 'none';
+        if (xhr.status >= 400) {
+          let msg = '';
+          try { msg = JSON.parse(xhr.responseText).error; } catch (e) {}
+          alert(msg || 'The photo was not saved.');
+        }
+        resolve();
+      });
       xhr.addEventListener('error', () => { _isUploading = false; if (progressWrap) progressWrap.style.display = 'none'; resolve(); });
       xhr.open('POST', `/settings/asset-types/${savedId}/photo`);
       xhr.setRequestHeader('X-Requested-With', 'XMLHttpRequest');

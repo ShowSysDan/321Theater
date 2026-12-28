@@ -2032,7 +2032,8 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
     if (!host) return;
     host.style.display = '';
     if (appr.approved) {
-      const when = appr.approved_at ? ` on ${appr.approved_at}` : '';
+      const at   = parseServerTime(appr.approved_at);
+      const when = at ? ` on ${at.toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})}` : '';
       const who  = appr.approver_name ? ` by ${appr.approver_name}` : '';
       host.className = 'asset-approval-badge approved';
       host.textContent = `✓ APPROVED${who}${when}`;

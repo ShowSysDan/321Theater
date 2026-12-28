@@ -32,8 +32,8 @@ Results are cached for 30 s to avoid re-reading config on every request.
 Key naming scheme (single bucket):
   attachments/{show_id}/{aid}/{filename}
   exports/{show_id}/{export_type}/v{version}.pdf
-  asset-photos/{type_id}
-  external-rentals/{er_id}/{filename}
+  asset-photos/{type_id}-{random}
+  external-rentals/{er_id}/[{random}-]{filename}
 A database -> S3 copy run (file_store) puts the content hash before the last part.
 """
 import logging
