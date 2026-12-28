@@ -32885,6 +32885,9 @@ def external_rental_add(show_id):
               after=_snapshot_row(db, 'show_external_rentals', er_id),
               detail=f'{description} · ${cost:,.2f}'
                      + (f' · file {pdf_filename}' if pdf_filename else ''))
+    # The INSERT holds the show row and the check below can lock gear lines: in
+    # one transaction that deadlocks with a piano or price save on this show.
+    db.commit()
     _reset_asset_approval(db, show_id, 'external_rental_added')
     db.commit()
     result = dict(row)
@@ -34410,9 +34413,12 @@ def asset_dbt_delete(table, row_id):
         db.execute('DELETE FROM asset_type_system_members WHERE system_type_id=%s OR component_type_id=%s',
                    (row_id, row_id))
     elif table == 'asset_items':
+        # Active shows only: an old unit is on many archived shows, and each
+        # reset sends the asset managers a mail.
         touched = {r['show_id']: 'Unit deleted via DB tools' for r in db.execute(
-            'UPDATE show_assets SET asset_item_id=NULL WHERE asset_item_id=%s RETURNING show_id',
-            (row_id,)).fetchall()}
+            'UPDATE show_assets sa SET asset_item_id=NULL FROM shows s '
+            'WHERE sa.asset_item_id=%s AND s.id = sa.show_id '
+            'RETURNING sa.show_id, s.status', (row_id,)).fetchall() if r['status'] != 'archived'}
         db.execute('UPDATE asset_items SET container_item_id=NULL WHERE container_item_id=%s', (row_id,))
         db.execute('DELETE FROM asset_logs WHERE asset_item_id=%s', (row_id,))
         db.execute('DELETE FROM asset_maintenance WHERE asset_item_id=%s', (row_id,))
