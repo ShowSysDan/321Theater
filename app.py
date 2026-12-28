@@ -10037,7 +10037,7 @@ _OH_TIME_LABELS = {**_LABOR_TIME_LABELS,
 def _labor_position(db, raw):
     """(job position id | None, error | None) for a labor line's position_id."""
     try:
-        pid = _strict_int_or_none(raw)
+        pid = _strict_int_or_none(raw) or None
     except ValueError:
         return None, 'The position is not correct.'
     if pid and not db.execute('SELECT 1 FROM job_positions WHERE id=%s', (pid,)).fetchone():
@@ -17888,6 +17888,8 @@ def _undo_execute(db, plan):
             txt = _arts_group_counts_text(c)
             effects.append(f'Renamed back on {txt}.' if txt else
                            'No show uses the name. Thus, nothing else changes.')
+        if table == 'labor_requests':
+            _settlement_reopen(db, eid, cur)
         # The restore routes' rule holds for undo too (3.87.1): the form shows
         # ONE Piano Tuning / Fire Watch panel, so never end with two live ones.
         if table in ('form_fields', 'form_sections'):
@@ -20151,6 +20153,8 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
     # signature fonts the first time they're used on a page.
     _registered = {}  # (page_idx, fontkey) -> True
     uni = _stamp_font()
+    # A character the font does not have prints as nothing: show a '?' for it.
+    plain = lambda s: ''.join(c if c in '\r\n\t' or uni.has_glyph(ord(c)) else '?' for c in str(s))
     long_texts = {}   # text that did not fit in its box: the box's label
 
     def _register_sig_font(page, page_idx, key):
@@ -20189,7 +20193,10 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
             page = doc[pg_idx]
             if page.rotation:
                 # The boxes were placed on the page as displayed; bake the
-                # rotation in, so its coordinates are the same ones.
+                # rotation in, so its coordinates are the same ones. The crop
+                # becomes the page first: remove_rotation() loses the crop box.
+                crop, top = page.cropbox, page.mediabox.y1
+                page.set_mediabox(fitz.Rect(crop.x0, top - crop.y1, crop.x1, top - crop.y0))
                 page.remove_rotation()
             rect = fitz.Rect(
                 float(f['x']),
@@ -20241,7 +20248,7 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
                 # NOTHING (negative result) when the text is too long: then a
                 # smaller font, and if that is not enough the lines that fit,
                 # with the full text on a page at the end.
-                text, font_size = str(v), float(f.get('font_size') or 10)
+                text, font_size = plain(v), float(f.get('font_size') or 10)
                 page.insert_font(fontname='uni', fontbuffer=uni.buffer)
                 if page.insert_textbox(rect, text, fontname='uni', fontsize=font_size, color=(0, 0, 0)) < 0:
                     while True:
@@ -20263,7 +20270,7 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
                 # printed-form fields that are sized for a few words).
                 # Text that would run off the paper gets a smaller font, then
                 # is cut there and printed in full on a page at the end.
-                text, font_size = str(v), float(f.get('font_size') or 10)
+                text, font_size = plain(v), float(f.get('font_size') or 10)
                 baseline = (rect.x0 + 2, rect.y1 - max(2, rect.height * 0.2))
                 lines = text.split('\n')
                 room = page.rect.width - baseline[0] - 4
@@ -20288,7 +20295,7 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
             for i in range(0, len(lines), 54):
                 page = doc.new_page(width=612, height=792)
                 page.insert_font(fontname='uni', fontbuffer=uni.buffer)
-                page.insert_text((54, 54), str(label)[:80], fontname='uni', fontsize=12)
+                page.insert_text((54, 54), plain(label)[:80], fontname='uni', fontsize=12)
                 page.insert_text((54, 80), '\n'.join(lines[i:i + 54]), fontname='uni',
                                  fontsize=10, lineheight=1.2)
         out = doc.tobytes()
@@ -23563,7 +23570,7 @@ _EMAIL_ERROR_RULES = (
     # a 550 that talks about "authentication".
     (r'5\.7\.(?:1|26|5\d\d)\b|SPF|DKIM|DMARC|spam|blocked|block list|blacklist', None,
      *_EMAIL_POLICY_REFUSED),
-    (r'authentication (?:failed|unsuccessful|required|credentials)|SMTP AUTH|'
+    (r'authentication (?:fail|unsuccessful|required|credentials|method|mechanism|error)|SMTP AUTH|'
      r'Username and Password not accepted', None, *_EMAIL_LOGIN_REFUSED),
     (r'quota|mailbox full|over quota|insufficient storage', ('552', '452'),
      'Recipient\'s mailbox is full',
