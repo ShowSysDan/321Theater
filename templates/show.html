@@ -3073,7 +3073,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
           `<span>Stock: ${av.total_items} total · ${av.in_maintenance} maintenance · ${av.reserve_count} reserved · ${av.total_reserved} allocated</span> — ` +
           `<strong style="${avClass}">${av.available} available</strong>`;
       }
-      _populateUnitPicker(av);
+      fillUnitPicker('asset-add-unit-row', 'asset-add-unit', av);
       // Keep a previously pinned unit if it's still selectable for the new dates.
       if (prevUnit && unitSel) {
         const opt = unitSel.querySelector(`option[value="${prevUnit}"]`);
@@ -3083,35 +3083,6 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
     } catch(e) {
       if (seq === _availFetchSeq) availDiv.textContent = '';
     }
-  }
-
-  function _populateUnitPicker(av) {
-    const unitRow = document.getElementById('asset-add-unit-row');
-    const unitSel = document.getElementById('asset-add-unit');
-    if (!unitRow || !unitSel) return;
-    if (!av || !av.allow_unit_selection || !Array.isArray(av.units) || av.units.length === 0) {
-      unitRow.style.display = 'none';
-      unitSel.innerHTML = '<option value="">Any available unit (from pool)</option>';
-      return;
-    }
-    let html = '<option value="">Any available unit (from pool)</option>';
-    av.units.forEach(u => {
-      const label = u.barcode ? `${u.barcode} (#${u.id})` : `#${u.id}`;
-      let suffix = '';
-      let disabled = '';
-      if (u.in_maintenance) { suffix = ' — in maintenance'; disabled = ' disabled'; }
-      else if (u.booked) {
-        const b = (u.bookings && u.bookings[0]) || {};
-        suffix = ` — booked${b.show_name ? ' for ' + b.show_name : ''}`;
-        disabled = ' disabled';
-      } else { suffix = ' — available'; }
-      // Barcodes and show names are user text: escape them (Chromium's
-      // customizable <select> keeps <img> etc. inside an <option>).
-      html += `<option value="${Number(u.id)}"${disabled}>${esc(label + suffix)}</option>`;
-    });
-    unitSel.innerHTML = html;
-    unitSel.value = '';
-    unitRow.style.display = '';
   }
 
   window.onAssetAddUnitChange = function() {

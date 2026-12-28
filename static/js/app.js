@@ -6723,6 +6723,56 @@ function pwRulesBind(newId, confirmId, rulesId, onChange) {
   return update;
 }
 
+/* The unit <select> of an Add Asset dialog, from an availability answer. */
+function fillUnitPicker(rowId, selId, av) {
+  const unitRow = document.getElementById(rowId);
+  const unitSel = document.getElementById(selId);
+  if (!unitRow || !unitSel) return;
+  if (!av || !av.allow_unit_selection || !Array.isArray(av.units) || av.units.length === 0) {
+    unitRow.style.display = 'none';
+    unitSel.innerHTML = '<option value="">Any available unit (from pool)</option>';
+    return;
+  }
+  let html = '<option value="">Any available unit (from pool)</option>';
+  av.units.forEach(u => {
+    const label = u.barcode ? `${u.barcode} (#${u.id})` : `#${u.id}`;
+    let suffix = '';
+    let disabled = '';
+    if (u.in_maintenance) { suffix = ' — in maintenance'; disabled = ' disabled'; }
+    else if (u.booked) {
+      const b = (u.bookings && u.bookings[0]) || {};
+      suffix = ` — booked${b.show_name ? ' for ' + b.show_name : ''}`;
+      disabled = ' disabled';
+    } else { suffix = ' — available'; }
+    // Barcodes and show names are user text: escape them (Chromium's
+    // customizable <select> keeps <img> etc. inside an <option>).
+    html += `<option value="${Number(u.id)}"${disabled}>${_esc(label + suffix)}</option>`;
+  });
+  unitSel.innerHTML = html;
+  unitSel.value = '';
+  unitRow.style.display = '';
+}
+
+/* Change Password on Settings → My Account and the viewer's account page.
+   Each page binds its own rule list (_acctPwRulesUpdate). */
+async function changePassword() {
+  const current = document.getElementById('pw-current').value;
+  const newpw   = document.getElementById('pw-new').value;
+  const msg     = document.getElementById('pw-msg');
+  if (!current) { showMsg(msg,'Enter your current password.','error'); return; }
+  const resp = await fetch('/account/change_password', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({current_password:current, new_password:newpw})
+  });
+  const data = await resp.json();
+  showMsg(msg, data.success ? 'The password is changed.' : data.error,
+          data.success ? 'success' : 'error');
+  if (data.success) {
+    ['pw-current','pw-new','pw-confirm'].forEach(id => document.getElementById(id).value = '');
+    if (_acctPwRulesUpdate) _acctPwRulesUpdate();
+  }
+}
+
 /* ── Hover preloading ─────────────────────────────────────────────────────────
    Chromium browsers handle this natively via the <script type="speculationrules">
    block in base.html (prefetch on hover, "moderate" eagerness). This section

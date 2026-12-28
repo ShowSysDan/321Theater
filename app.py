@@ -6861,7 +6861,8 @@ def _sync_contact_for_user(db, user_id, *, display_name=None, email=None):
     - If a contact with user_id == user_id exists, update its name + email
       (only when non-empty values were supplied).
     - Otherwise: try to match an existing contact by email (preferred) or
-      name; if found, attach user_id. If no match, create a fresh contact."""
+      name; if found, attach user_id. If no match, create a fresh contact.
+    A partial unique index keeps one contact per user."""
     if not user_id:
         return
     # Fetch current user fields if not supplied

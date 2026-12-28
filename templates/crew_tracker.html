@@ -526,7 +526,6 @@ const CAN_EDIT_QUALS = {{ 'true' if can_edit else 'false' }};
 let _modalMemberId = null;
 let _modalNotesTimer = null;
 
-const _DOT_CLASS = {1: 'in-progress', 2: 'qualified'};
 function _applyStatusClass(el, status) {
   el.classList.remove('in-progress', 'qualified');
   if (status === 1) el.classList.add('in-progress');

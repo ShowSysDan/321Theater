@@ -1597,11 +1597,10 @@ window.assignTypeAsComponent = async function(typeId, sysId) {
 };
 
 // ── Availability Calendar ─────────────────────────────────────────────────────
-let _availData = null, _availTypeId = null;
+let _availData = null;
 let _availYear = new Date().getFullYear(), _availMonth = new Date().getMonth();
 
 window.openAvailabilityCalendar = async function(typeId, atDate) {
-  _availTypeId = typeId;
   _availYear = new Date().getFullYear();
   _availMonth = new Date().getMonth();
   const m = /^(\d{4})-(\d{2})-\d{2}$/.exec(atDate || '');
