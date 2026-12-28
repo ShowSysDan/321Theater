@@ -610,16 +610,15 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   day (`_schedPaneDay`), so they follow the date.
 - The heartbeat's "another user saved — reload" banner is suppressed on
   schedule/postnotes (they merge live); keep it for the other tabs.
-- **Row highlight (3.104.0):** `schedule_rows.highlight` = a SLOT '1'–'4' ('' =
-  none), never a hex. Colors come from `_schedule_highlights(palette)` (venue
-  primary / secondary hues, then the middle of the widest hue gap; no venue
-  colors → `_HL_DEFAULT_HUES`, mirrored as `--shl-*` fallbacks in style.css).
+- **Row highlight (3.104.0, fixed colors 3.106.0):** `schedule_rows.highlight` = a SLOT '1'–'4' ('' =
+  none), never a hex: 1 yellow, 2 pink, 3 green, 4 blue for every venue (`--shl-*` in style.css; keep
+  schedule_pdf.html in step; venue colors never affect them).
   In the editor it is `tr.dataset.hl`, the 7th value of `_schedCells` /
   `_schedSig` / `_SCHED_SIG_COLS` — so ops, merge, followers, History,
   templates, clone and import carry it like a cell; a NEW path that copies
   rows must too. A highlight alone is not content (`_sched_row_has_content`,
   `_schedHasText`). Versions carry the key only when set, and schedule_pdf.html
-  renders byte-identically with no highlight (content hash). Piano rows: none.
+  renders byte-identically with no highlight (content hash). Managed rows (piano, fire watch): none.
 - **Dark days (3.31.0):** schedule_meta `dark_day:<YYYY-MM-DD>`='1' (header
   checkbox `.sched-dark`); `_dark_day_dates()` drops those days from the
   schedule PDF only (Day numbers kept; never drop every day).
@@ -1589,7 +1588,7 @@ reuse the hover's copy — don't widen that window or its conditions. Rules:
   (typical price fills an EMPTY cost client-side); tunings keep
   `piano_vendor_id` + a `vendor` name snapshot; vendors archive, never delete.
 - A tuning with a tuning_date (not cancelled) owns ONE schedule row
-  (`schedule_rows.piano_tuning_id`). `_sync_piano_schedule_rows()` is the
+  (`schedule_rows.piano_tuning_id`). `_sync_managed_schedule_rows()` is the
   only writer of those rows and MUST run after anything that rewrites
   schedule_rows (save_schedule, history restore, show merge) — the browser
   rebuilds the schedule wholesale, so without it a stale tab drops the row.
@@ -1635,7 +1634,7 @@ reuse the hover's copy — don't widen that window or its conditions. Rules:
   Paperwork uploads (`/piano-tunings/<id>/paperwork`) go to that row via
   S3/DB like other rental PDFs.
 - 3.10.3 rules: S3 deletes are collected (`s3_deletes`) and run by
-  `_piano_s3_cleanup()` only AFTER `db.commit()`. `_sync_piano_schedule_rows`
+  `_piano_s3_cleanup()` only AFTER `db.commit()`. `_sync_managed_schedule_rows`
   locks the show row first and compacts sort_order. History restore skips
   rows carrying `piano_tuning_id` (the sync re-adds them). A PM may edit/cancel
   only while 'requested'/'seen' AND the manager hasn't set vendor/cost/paperwork. A
@@ -1699,6 +1698,36 @@ reuse the hover's copy — don't widen that window or its conditions. Rules:
   UPDATE, then `_sync_piano_service_log` + `_piano_bell_done`, audit
   username 'system', syslog PIANO_AUTO_COMPLETE. Never auto-complete
   requested / seen (nobody booked the tuner).
+
+## Fire Watch (fire_watch_module.py, 3.106.0) — sandboxed, module `fire_watch`
+- ONE `register(app, **deps)`; never imports app.py. Manager = admin or `users.is_fire_watch_manager` (never `is_app_*`). `fire_watches.show_id` NULL = house watch: never a schedule row or a charge.
+- MANAGED rows: a `schedule_rows` / `show_external_rentals` row with `piano_tuning_id` OR `fire_watch_id`. Every query that means "ordinary rows" uses `_UNMANAGED_SQL` / `_UNMANAGED_SR` / `_UNMANAGED_ER`. `_sync_managed_schedule_rows` is the only writer of managed schedule rows and must run after anything that rewrites schedule_rows. In app.js use `_schedManaged(r)`; `.piano-sched-row` = any managed row, `.fire-sched-row` = fire watch.
+- A fire watch makes its own day in the editor and the schedule PDF when its date is outside the run, and it prints on a dark day. In the PDF builder the "show with no dates" fallback runs BEFORE those off-run days are added, or the undated rows vanish.
+- A show with no dates always has ONE floating dateless day in the editor (`NO_DATE_DAY` = `'__null_day'`, app.js `_SCHED_NO_DATE`); `_build_schedule_days(include_orphans=True)` never returns an empty list. When the show gets a date, `_renderScheduleDays` promotes that pane to the first day. Never let an off-date day be the only pane: new rows would take its date.
+- An off-date day carries `watch`: 'only' (just a fire watch: FIRE WATCH tab, "it prints" note, no Add Row / Tools), 'some' (other rows beside it, which do not print) or ''. The pane keeps it in `data-watch` ('none' for ''); `_schedMerge` redraws the days when it changes. show.html and app.js `_setOrphanNote` / `_schedDayLabel` render the same words: change both.
+- `rate_amount` is a snapshot: settings never reprice a watch (only a changed rate type or the manager's `reprice`). `notice_date` moves only when a PM moves the watch date.
+- Billing: `_ER_BILLED_SQL` covers fire watch lines (`bill_on_invoice`). Never add a second billing path.
+- Send: claim `email_state` ('sending') and commit before the mail; no DB connection across PDF / SMTP; only a good send sets Sent; a repeat needs `resend`; 'uncertain' is never retried automatically. While a claim is live (< `STUCK_SEND_MIN`) every write to the watch or its form is a 409 (`_sending`), so the form that went out always matches the watch. A new write route must call it under the row lock.
+- Opening a closed watch or tuning again clears its cancel request columns.
+- `watch_date` and the rundown preview day are limited to 2000–2100 (the end time and the 7-day window add days).
+- `fw:` source keys are stored in PDF templates: never rename one. A template used by Fire Watch can't be deleted.
+- `manager_notes`, form values and e-mail details go to managers only and are never searchable.
+- `_PANEL_FIELD_TYPES` = one-per-form panel fields. The advance PDF drops fire_watch fields in the loop itself: the blank lines of a skipped field are part of the export hash.
+- security_rundown SECTIONS may have `busy(db, day)`: True = send the day even with no show.
+- The Home timeline reads schedule rows of the viewed day and the TWO days before (a watch can run 48 h).
+- Nav key stays `piano_tuning` (saved layouts); badge `external` reads `/api/external-services/pending-count`.
+
+## External Services + Fire Watch UI
+- `/external-services` (`external_services.html`) = `_piano_column.html` (left, `#xs-piano`) + the fire watch column (right, `#xs-fire`). Each column renders only for its own manager with its module on; both off = 404. `/piano-tuning?…` redirects with its query. Deep links: `?open=<tuning id>`, `?fire=<watch id>`.
+- Lists are `.xs-table` inside `.xs-list` (a CSS size container): a table when the COLUMN is wide, cards when it is narrow. A new column needs `data-l="Label"` or an `xc-*` class. Never put a dialog inside `.xs-list`: containment breaks `position: fixed`.
+- `static/js/fire_watch.js` is one file for the show panel and the manager page. DOM only through `h()` (textContent); the one innerHTML is `renderTaggedText`, which escapes. `watchFields()` is THE form for the PM, manager and house dialogs. `replaceChildren` / `append` print `null` as text: filter optional nodes.
+- `price()` and `span()` in that file only preview the server's `_price` / `_span` (fire_watch_module.py). Change both together; the server's number is what is saved.
+- Every status write sends `base_status` (409 on drift). Sent goes through `saveSent()`: it names the addresses before an automatic e-mail, and a resend always needs a confirm.
+- Fire rows are read-only everywhere and marked red: `.fire-sched-row` (editor), schedule_pdf.html, `.tl-fire` (Home timeline; its rule must stay more specific than the `.tl-sched` lane tint). A new surface that lists schedule rows must mark them too. In the editor the visible note is `.fire-note` text; the `.sched-cell` beside it is hidden and `_schedSetCells` updates both.
+- The panel is a form field type (`fire_watch`), one per form, screen only. The form preview renders it with no `show`, so the script must do nothing without `data-show`.
+
+## PDF form stamping (`_stamp_pdf_form`) — nothing is dropped silently
+- `insert_textbox` draws NOTHING when the text is too long (negative result). Text that does not fit gets a smaller font (to 6 pt), then the part that fits plus a page at the end with the full text (`_wrap_for_box`). Text that fits must keep the old drawing calls.
 
 ## Inbox: Messages, reminders, mentions (chat_module.py, 3.47.0) — SANDBOXED
 - `chat_module.py` never imports app.py: ONE `chat_module.register(app, …)`.
@@ -2729,14 +2758,11 @@ in full. Module key `projects`, default OFF.
   retired in 3.93.0 — rental templates are the External Rentals catalog,
   Settings → Estimate Templates) and
   `show_estimates` (one per show) / `show_estimate_lines`.
-- **ADMIN ONLY for now (3.94.2, the owner's call)** — estimates, budgets,
-  templates, the /estimates page, the Budget & Estimate tab, the nav item and
-  the new-show "Start with a cost estimate" option: role admin and not a
-  document viewer (read-only admins view only). app.py `_estimates_access()`
-  (UI / nav audience `estimates` / new show) and `estimates_module._is_admin`
-  (route guard → 404) must stay EQUAL; a new estimate / budget surface uses
-  one of them, never `module_enabled('estimates')` alone. Going live still
-  locks / seeds the estimate whoever confirms (no estimate UI involved).
+- **TESTERS ONLY.** `estimates_module.tester_access()` is THE rule (module on, not in view-as, not a document viewer, on the list, account usable). No role bypass. app.py `_estimates_access()`, the Jinja global `estimates_access`, the nav audience and every route guard call it; a new estimate / budget surface must too, never `module_enabled('estimates')` or `role == 'admin'`. List = app_setting `module_estimates_testers` (JSON user ids). Page `/settings/estimate-testers`, gated by `can_manage_testers()`: admins who are testers, or any admin while the list holds no usable admin.
+- **No trace for non-testers:** the module entry (`_listed_modules`), Audit Log rows and filters (`AUDIT_TYPES` / `AUDIT_KEYS`; a new estimate audit entity type joins them), presence (`_presence_path`, tab 'estimate' stored as 'advance'), the confirm-tentative response, the nav editor and Search "Edited by" all filter it. Accepted residuals: Performance, DB Snapshots, File Storage labels, DB tools, updater, syslog, the External Rentals category.
+- Go-live still locks and seeds the estimate whoever confirms.
+- **Past shows (`estimates_past.py`, registered by estimates_module; UI `static/js/estimates_past.js`):** shows only from dep `past_shows` (real shows the viewer can open, last day before today). Money only from the app's engines through dep `past_figures`; unsettled labor is None, never 0; internal-group gear is savings, never in a total, and the page leaves gear out of the difference for such a show (an estimate counts gear at its value). `people` = different persons per position and day by `_ot_shift_key` (`who`, server-side only: never send it to the browser). Reads are side-effect-free GETs. `POST …/estimate/past/import` takes ids only and re-reads everything under the estimate row lock: labor = ONE flat fee (house crew only, external labor lines come over one by one), gear through `_new_lines` at today's rate card with the past line's quantity and days, rentals / external labor as flat past cost. `show_estimate_lines.source_ref` (`past:<show>:<kind>:<id>`, no FK) only makes a second copy need `again: true`.
+- **Name match:** needs one distinctive word (`_GENERIC` words, compared as stems, never match alone). A match that rests only on words of the group's own name, or on words that `_COMMON_NAMES` (5) or more DIFFERENT past names have, is `loose`: ranked after the group matches and not counted by the New Show hint. Order: both, name, group, loose. The self-test (`python3 estimates_past.py`) holds the cases; add one with every change to the rule.
 - **Labor on an estimate = EXTERNAL labor, a flat fee + a note (3.102.0, the
   owner's call).** Vendor, one fee, "what it contains"; line amount = qty ×
   fee. Never put job positions, position / pay-level rates or hours math back
@@ -2914,7 +2940,7 @@ in full. Module key `projects`, default OFF.
   `render_adv_field`, `piano_tuning_panel`; import `with context`), a schedule
   meta field is `_sched_fields.html`. show.html AND form_preview.html use them;
   never fork the markup.
-- app.js `parseShowWhen()` is THE condition parser (evaluator +
+- app.js `parseShowWhenGroups()` is THE condition parser (evaluator +
   `static/js/form_conditions.js`), `_condValues()` THE reader of a trigger's
   answer (multi-select = its picks). `FormCond.analyze()` must agree with
   `evaluateAllConditionals()` for closed-choice triggers (fuzzed 1500
@@ -2925,6 +2951,12 @@ in full. Module key `projects`, default OFF.
   polls. A new control in the partials that calls a show endpoint must be added
   to the preview's `STOP` selector. Phone view = the same page in an iframe
   (`?embed=1&site=mobile`).
+- **Builder + OR (3.106.0):**
+  - app.js `parseShowWhenGroups()` is THE condition parser: groups joined by `||` (ANY), clauses joined by `&&` (ALL). `parseShowWhen()` is its flat list, only for readers that need the triggers. `||` is an operator ONLY when a rule (`key=` / `key!=`) follows it (`_COND_OR`), so stored answers with `||` keep their meaning. The value `""` = no answer ('' in `values`). `key=` with nothing is still never true and `key!=` always true: do not give them a new meaning.
+  - Evaluator: a clause with no operator or no trigger on the page is skipped. A group with no live clause is ignored (neither true nor false). No live group = leave the element alone.
+  - `FormCond.analyze()` is exact for closed-choice triggers (`alwaysTrue` enumerates the combinations, limit 50,000, then it claims 'always' only when one group alone proves it). Change the parser, evaluator and analyzer together and fuzz again: old grammar old-vs-new, and new grammar analyzer-vs-evaluator.
+  - Builder `mount()`: text that the user did not change is never written back. A rule SAVED without its answer / key is kept and never blocks a save until a control changes it (`r.raw` = its text, set to '' by every control's change handler; `refresh(true)` = the box now holds the saved text). A new control must clear `r.raw`. `serialize()` puts a rule with a key first after `||`. Its radios have a `name`, and `saveField` skips radios. Every redraw gives the focus back (`focus()` has a fallback): a control that redraws itself must pass an id to `draw()`.
+  - Options: form_conditions.js `_opts` is the truth, the textarea is a view of it. `getOptions()` posts an untouched option as it was stored (blank ones and 'A|B' too). `readText()` keeps the same option object for a changed line, so its open rules and selection stay. `settle()` reads 'Label | condition' typed in a row as the text box does (no redraw on blur: the click that took the focus must find its button). `canLeave()` is THE check before an open rule panel is replaced; use it for any new way to close one. `saveField` refuses to run without FormCond (it would clear the options) and while `FormCond.unfinished()` returns text.
 
 ## Idle tentative drafts (3.93.0) — archive, never delete
 - app_settings `stale_tentative_days` (default 365, 0 = off) +
