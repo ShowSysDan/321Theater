@@ -2340,9 +2340,8 @@ function _schedNewRow(r) {
 
 /* ── Row highlight (3.104.0) ──
    tr[data-hl] = '1'–'4': a slot, never a color. The colors are the --shl-*
-   variables that show.html sets from the venue's paperwork colors
-   (style.css holds the app's own as fallback). It is one more value of the
-   row (_schedCells / _schedSig), so saves, the live merge, templates and
+   variables in style.css (app.py SCHED_HIGHLIGHTS on paper). It is one more
+   value of the row (_schedCells / _schedSig), so saves, the live merge, templates and
    History carry it like a cell. */
 function _schedHl(v) { return /^[1-4]$/.test(String(v || '')) ? String(v) : ''; }
 function _schedSetHl(tr, v) {
@@ -2353,8 +2352,7 @@ function _schedHlBtn() {   // show.html and settings.html render the same markup
   return '<button type="button" class="row-hl-btn" title="Highlight this row" aria-label="Highlight this row" aria-haspopup="menu"></button>';
 }
 function _schedHlName(v) {
-  v = _schedHl(v);
-  return v ? 'color ' + v + ((window.SCHED_HL_NAMES || {})[v] ? ` (${window.SCHED_HL_NAMES[v]})` : '') : 'none';
+  return {1: 'yellow', 2: 'pink', 3: 'green', 4: 'blue'}[_schedHl(v)] || 'none';
 }
 function _schedHlDot(v) {   // a small mark for read-only lists (History, import)
   v = _schedHl(v);

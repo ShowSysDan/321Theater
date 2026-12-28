@@ -41,7 +41,6 @@ import logging.handlers
 import atexit
 import subprocess
 import base64
-import colorsys
 import gzip
 import hashlib
 import threading
@@ -9821,14 +9820,12 @@ def show_page(show_id):
                 'archived': (show['status'] or 'active') != 'active',
             }
         follow_info = _schedule_follow_info(db3, show)
-        sched_highlights = _schedule_highlights(_get_venue_pdf_colors(db3, show['venue']))
     finally:
         db3.close()
     embed = request.args.get('embed') == '1' and tab in ('advance', 'schedule')
     return render_template('show.html',
                            tentative_info=tentative_info,
                            follow_info=follow_info,
-                           sched_highlights=sched_highlights,
                            embed=embed,
                            pdf_form_status=pdf_form_status,
                            security_signin_enabled=security_signin_enabled,
@@ -10207,7 +10204,7 @@ def _sched_clip(v, n=2000):
 
 
 def _sched_highlight(v):
-    """A row highlight as stored: '1'–'4' (a slot of _schedule_highlights),
+    """A row highlight as stored: '1'–'4' (a slot of SCHED_HIGHLIGHTS),
     or '' for none / anything else."""
     v = str(v or '').strip()
     return v if v in ('1', '2', '3', '4') else ''
@@ -13738,7 +13735,7 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
 
     # Highlight colors: only when a printed row has one, so every other
     # schedule keeps its HTML (= its export version).
-    highlights = (_schedule_highlights(pdf_colors)
+    highlights = (SCHED_HIGHLIGHTS
                   if any((r.get('description') or r.get('start_time'))      # = the rows that print
                          and _sched_highlight(r.get('highlight')) and not r.get('piano_tuning_id')
                          for d in schedule_days for r in d['rows']) else [])
@@ -22768,70 +22765,17 @@ def _get_venue_pdf_colors(db, venue_name):
 
 
 # ─── Production schedule highlight colors (3.104.0) ─────────────────────────
-# Four colors a PM can put on a schedule row. A row stores only the slot
-# ('1'–'4'); the colors come from the venue's paperwork colors, so they fit
-# its PDF and follow a later change. style.css holds _HL_DEFAULT_HUES' result
-# as the --shl-* fallbacks (day templates in Settings have no venue) — keep
-# the two in step.
-_HL_DEFAULT_HUES = (27, 173, 212, 262)     # app orange, teal, blue, violet
-_HL_MIN_GAP = 40                           # hues closer than this look alike
-_HL_NAMES = ((15, 'red'), (40, 'orange'), (66, 'yellow'), (160, 'green'), (195, 'teal'),
-             (245, 'blue'), (290, 'purple'), (345, 'pink'), (361, 'red'))
-
-
-def _hex_hls(hex_color):
-    h = hex_color.lstrip('#')
-    r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
-    hue, light, sat = colorsys.rgb_to_hls(r, g, b)
-    return hue * 360, light, sat, max(r, g, b) - min(r, g, b)
-
-
-def _hls_hex(hue, light, sat):
-    return '#' + ''.join(f'{round(c * 255):02x}'
-                         for c in colorsys.hls_to_rgb((hue % 360) / 360.0, light, sat))
-
-
-def _highlight_hues(primary, secondary):
-    """The four highlight hues of a venue: its own two (when they are real
-    colors and differ), then the middle of the widest free part of the color
-    circle, again and again — the complement, then the colors between."""
-    hues = []
-    for c in (primary, secondary):
-        hue, _l, _s, chroma = _hex_hls(c)
-        if chroma < 0.12:
-            continue                        # black / white / grey has no hue
-        if all(min(abs(hue - o), 360 - abs(hue - o)) >= _HL_MIN_GAP for o in hues):
-            hues.append(hue)
-    if not hues:
-        return list(_HL_DEFAULT_HUES)
-    while len(hues) < 4:
-        ring = sorted(hues)
-        gaps = [((ring[(i + 1) % len(ring)] - a) % 360 or 360, a) for i, a in enumerate(ring)]
-        gap, start = max(gaps, key=lambda g: (round(g[0], 3), -g[1]))
-        hues.append((start + gap / 2) % 360)
-    return hues
-
-
-def _schedule_highlights(pdf_colors):
-    """[{n, name, bg, edge, vivid}] for slots 1–4. bg = the row on paper and
-    in the light theme (light enough for the grey notes text, 4.5:1), edge =
-    the dark bar at its left, vivid = the swatch and the dark-theme tint.
-    pdf_colors is _get_venue_pdf_colors()'s palette; None → the app's own."""
-    hues = (_highlight_hues(pdf_colors['primary'], pdf_colors['secondary'])
-            if pdf_colors else _HL_DEFAULT_HUES)
-    out = []
-    for i, hue in enumerate(hues):
-        bg = _hls_hex(hue, 0.87, 0.78)
-        for _ in range(20):
-            if _contrast_ratio('#555555', bg) >= 5.0:
-                break
-            bg = _mix_hex(bg, 0.12)
-        out.append({'n': str(i + 1),
-                    'name': next(n for top, n in _HL_NAMES if hue % 360 < top),
-                    'bg': bg,
-                    'edge': _ensure_contrast(_hls_hex(hue, 0.42, 0.70), '#ffffff', 3.0),
-                    'vivid': _hls_hex(hue, 0.58, 0.75)})
-    return out
+# Four colors a PM can put on a schedule row, the same for every venue. A row
+# stores only the slot ('1'–'4'). bg = the row (every text gray in it reads at
+# 4.5:1 or more), edge = the dark bar at its left. None may look like the red
+# of a fire watch row. style.css holds the same values (--shl-*) for the
+# editor and app.js the names: keep the three in step.
+SCHED_HIGHLIGHTS = (
+    {'n': '1', 'bg': '#fff27a', 'edge': '#a68500'},     # yellow
+    {'n': '2', 'bg': '#ffc4e1', 'edge': '#d11f86'},     # pink
+    {'n': '3', 'bg': '#bdf5a4', 'edge': '#2f8f1b'},     # green
+    {'n': '4', 'bg': '#b3e2ff', 'edge': '#0a74b8'},     # blue
+)
 
 
 @app.route('/settings/venue-colors', methods=['POST'])

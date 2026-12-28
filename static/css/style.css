@@ -1183,29 +1183,30 @@ html[data-theme="light"] select.field-input {
 .row-del-btn:hover { color: var(--red); background: rgba(239,68,68,.1); }
 
 /* ── Schedule row highlight (3.104.0) ──
-   Four slots. show.html sets --shl-N-* on :root from the venue's
-   paperwork colors (app.py _schedule_highlights); these are the app's own. */
+   Four slots, the same in both themes and on paper: keep in step with
+   app.py SCHED_HIGHLIGHTS. A marked row is a light fill with dark text, so it
+   sets the text tokens for itself. */
 :root {
-  --shl-1-bg: #f8dbc4; --shl-1-edge: #b66420; --shl-1-vivid: #e48c44;
-  --shl-2-bg: #c4f8f2; --shl-2-edge: #1da494; --shl-2-vivid: #44e4d1;
-  --shl-3-bg: #c4dcf8; --shl-3-edge: #2066b6; --shl-3-vivid: #448fe4;
-  --shl-4-bg: #e0d1fa; --shl-4-edge: #5720b6; --shl-4-vivid: #7e44e4;
+  --shl-1-bg: #fff27a; --shl-1-edge: #a68500; --shl-1-vivid: #ffe100;
+  --shl-2-bg: #ffc4e1; --shl-2-edge: #d11f86; --shl-2-vivid: #ff4fa3;
+  --shl-3-bg: #bdf5a4; --shl-3-edge: #2f8f1b; --shl-3-vivid: #4fdc2a;
+  --shl-4-bg: #b3e2ff; --shl-4-edge: #0a74b8; --shl-4-vivid: #27a9ff;
 }
 [data-hl="1"] { --shl-bg: var(--shl-1-bg); --shl-edge: var(--shl-1-edge); --shl-vivid: var(--shl-1-vivid); }
 [data-hl="2"] { --shl-bg: var(--shl-2-bg); --shl-edge: var(--shl-2-edge); --shl-vivid: var(--shl-2-vivid); }
 [data-hl="3"] { --shl-bg: var(--shl-3-bg); --shl-edge: var(--shl-3-edge); --shl-vivid: var(--shl-3-vivid); }
 [data-hl="4"] { --shl-bg: var(--shl-4-bg); --shl-edge: var(--shl-4-edge); --shl-vivid: var(--shl-4-vivid); }
-.schedule-table tr.schedule-row[data-hl] td { background: color-mix(in srgb, var(--shl-vivid) 24%, transparent); }
-.schedule-table tr.schedule-row[data-hl]:hover td { background: color-mix(in srgb, var(--shl-vivid) 32%, transparent); }
-.schedule-table tr.schedule-row[data-hl] td:first-child { box-shadow: inset 3px 0 0 var(--shl-vivid); }
-html[data-theme="light"] .schedule-table tr.schedule-row[data-hl] td { background: var(--shl-bg); }
-html[data-theme="light"] .schedule-table tr.schedule-row[data-hl]:hover td { background: color-mix(in srgb, var(--shl-bg) 90%, var(--shl-edge)); }
-html[data-theme="light"] .schedule-table tr.schedule-row[data-hl] td:first-child { box-shadow: inset 3px 0 0 var(--shl-edge); }
+.schedule-table tr.schedule-row[data-hl] td {
+  --text: #1a1a1a; --text-muted: #555; --bg-surface: #fff; --bg-hover: rgba(0,0,0,.08); --red: #b91c1c; --orange-text: #7a3b06;
+  background: var(--shl-bg);
+}
+.schedule-table tr.schedule-row[data-hl]:hover td { background: color-mix(in srgb, var(--shl-bg) 94%, var(--shl-edge)); }
+.schedule-table tr.schedule-row[data-hl] td:first-child { box-shadow: inset 4px 0 0 var(--shl-edge); }
 .row-act-col { white-space: nowrap; text-align: right; }
 .row-hl-btn { width: 24px; height: 24px; padding: 0; background: none; border: none; border-radius: 3px; cursor: pointer; vertical-align: middle; }
 .row-hl-btn::before { content: ''; display: block; width: 12px; height: 12px; margin: auto; border-radius: 50%; border: 1.5px solid var(--text-muted); }
 .row-hl-btn:hover, .row-hl-btn[aria-expanded="true"] { background: var(--bg-hover); }
-tr[data-hl] .row-hl-btn::before { background: var(--shl-vivid); border-color: var(--shl-vivid); }
+tr[data-hl] .row-hl-btn::before { background: var(--shl-vivid); border-color: var(--shl-edge); }
 .sched-hl-menu { position: fixed; z-index: 1350; display: flex; gap: 4px; padding: 6px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
 .sched-hl-opt { width: 28px; height: 28px; padding: 0; border: 2px solid transparent; border-radius: 50%; background: var(--shl-vivid) content-box; cursor: pointer; padding: 2px; }
 .sched-hl-opt[data-v=""] { background: linear-gradient(to top right, transparent 46%, var(--red) 46%, var(--red) 54%, transparent 54%) content-box; box-shadow: inset 0 0 0 3px var(--bg-card), inset 0 0 0 4px var(--text-muted); }
