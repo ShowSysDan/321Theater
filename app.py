@@ -1154,7 +1154,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.106.2'
+APP_VERSION = '3.107.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -3665,6 +3665,8 @@ def _hourly_maintenance_work():
              'UPDATE email_messages SET body_text=NULL, body_html=NULL, '
              'body_purged_at=NOW() WHERE body_purged_at IS NULL '
              "AND created_at < NOW() - %s * INTERVAL '1 day'", (keep_days,)),
+            ('report_email_log', 'DELETE FROM saved_report_email_log '
+             "WHERE send_date < CURRENT_DATE - 400", None),
             # AI queue / slot retention (3.55.0): 30 days of slots, extract
             # payloads gone within the hour, the newest 100 weekly summaries.
             ('ai', ai_module.hourly_trim, None),
@@ -5625,6 +5627,10 @@ def start_scheduler():
         # admin turns it on. One claimed row per send date in
         # security_rundown_log, so a doubled fire mails nothing twice.
         scheduler.add_job(security_rundown.tick, 'cron', minute='*/5', id='security_rundown',
+                          misfire_grace_time=240, coalesce=True, max_instances=1)
+        # Weekly e-mails of saved reports (3.107.0): leader-gated inside; one
+        # claimed row per report, send date and person.
+        scheduler.add_job(report_emails.tick, 'cron', minute='*/5', id='report_emails',
                           misfire_grace_time=240, coalesce=True, max_instances=1)
         scheduler.start()
         return scheduler
@@ -23602,6 +23608,7 @@ _EMAIL_PURPOSE_LABELS = {
     'weekly_summary': 'Weekly post-show summary',
     'tentative_stale': 'Idle draft shows',
     'security_rundown': 'Daily security rundown',
+    'report_email': 'Weekly report e-mail',
 }
 
 
@@ -40043,6 +40050,69 @@ def _venue_ov_clip(text):
     return t if len(t) <= _VENUE_OV_TEXT_MAX else t[:_VENUE_OV_TEXT_MAX - 1].rstrip() + '…'
 
 
+def _venue_ov_details(db, ids, notes=True):
+    """{show_id: {crew, gear_lines, schedule_issued, pm, cover_pms, notes,
+    comments, comment_count}} — what the Shows by Venue widget and the By Venue
+    report both say about a show. Internal: signed-in non-viewers only.
+    notes=False leaves out the advance notes and the comments."""
+    if not ids:
+        return {}
+    out = {i: {'crew': {'requested': 0, 'scheduled': 0}, 'gear_lines': 0, 'schedule_issued': None,
+               'pm': None, 'cover_pms': [], 'notes': [], 'comments': [], 'comment_count': 0}
+           for i in ids}
+    for r in db.execute(
+            'SELECT show_id, COUNT(*) AS n, COUNT(scheduled_crew_member_id) AS sched '
+            'FROM labor_requests WHERE show_id = ANY(%s) GROUP BY show_id', (ids,)).fetchall():
+        out[r['show_id']]['crew'] = {'requested': int(r['n']), 'scheduled': int(r['sched'])}
+    for r in db.execute(
+            'SELECT show_id, COUNT(*) AS n FROM show_assets WHERE show_id = ANY(%s) '
+            'AND COALESCE(is_hidden, 0) = 0 GROUP BY show_id', (ids,)).fetchall():
+        out[r['show_id']]['gear_lines'] = int(r['n'])
+    for r in db.execute(
+            "SELECT show_id, MAX(version) AS v FROM export_log WHERE show_id = ANY(%s) "
+            "AND export_type = 'schedule' AND (pdf_data IS NOT NULL OR s3_key IS NOT NULL) "
+            "GROUP BY show_id", (ids,)).fetchall():
+        out[r['show_id']]['schedule_issued'] = r['v']
+    for sid, pm in _pm_contacts_many(db, ids).items():
+        card = pm.get('show_pm')
+        out[sid]['cover_pms'] = sorted({
+            c['name'] for c in (pm.get('days') or {}).values()
+            if c and c.get('name') and (not card or c['name'] != card['name'])})
+        if card and card.get('name'):
+            out[sid]['pm'] = {'name': card['name'], 'phone': card['phone'], 'email': card['email']}
+    if not notes:
+        return out
+    for r in db.execute("""
+        SELECT a.show_id, f.label, a.field_value
+          FROM advance_data a
+          JOIN form_fields f ON f.field_key = a.field_key
+          JOIN form_sections fs ON fs.id = f.section_id
+         WHERE a.show_id = ANY(%s) AND COALESCE(f.is_notes_field, 0) = 1
+           AND TRIM(COALESCE(a.field_value, '')) NOT IN ('', '-')
+         ORDER BY a.show_id, fs.sort_order, fs.id, f.sort_order, f.id
+    """, (ids,)).fetchall():
+        out[r['show_id']]['notes'].append(
+            {'label': r['label'] or '', 'text': _venue_ov_clip(r['field_value'])})
+    for r in db.execute("""
+        SELECT show_id, body, created_at, author, n FROM (
+            SELECT sc.show_id, sc.body, sc.created_at::timestamptz AS created_at,
+                   COALESCE(NULLIF(TRIM(u.display_name), ''), u.username,
+                            NULLIF(sc.author_name, ''), 'Former user') AS author,
+                   COUNT(*) OVER (PARTITION BY sc.show_id) AS n,
+                   ROW_NUMBER() OVER (PARTITION BY sc.show_id
+                                      ORDER BY sc.created_at DESC, sc.id DESC) AS rn
+              FROM show_comments sc LEFT JOIN users u ON u.id = sc.user_id
+             WHERE sc.show_id = ANY(%s) AND sc.deleted_at IS NULL) x
+         WHERE rn <= %s
+         ORDER BY show_id, created_at DESC
+    """, (ids, _VENUE_OV_COMMENTS)).fetchall():
+        out[r['show_id']]['comment_count'] = int(r['n'])
+        out[r['show_id']]['comments'].append(
+            {'author': r['author'], 'at': _ts_out(r['created_at']),
+             'text': _venue_ov_clip(r['body'])})
+    return out
+
+
 @app.route('/api/dashboard/venue-overview')
 def api_dashboard_venue_overview():
     """Shows by Venue widget data: {from, to, full, truncated, venues: [{venue, shows}]}."""
@@ -40079,8 +40149,7 @@ def api_dashboard_venue_overview():
         truncated = len(rows) > _VENUE_OV_MAX_SHOWS
         rows = rows[:_VENUE_OV_MAX_SHOWS]
         ids = [r['id'] for r in rows]
-        pms, notes, comments, ccount = {}, {}, {}, {}
-        perf_dates, crew, gear, issued, ready = {}, {}, {}, {}, {}
+        perf_dates, details, ready = {}, {}, {}
         if ids:
             for r in db.execute(
                     'SELECT DISTINCT show_id, perf_date FROM show_performances '
@@ -40091,50 +40160,9 @@ def api_dashboard_venue_overview():
         show_ready = (full and session.get('user_role') == 'admin'
                       and module_enabled('readiness'))
         if full and ids:
-            for r in db.execute(
-                    'SELECT show_id, COUNT(*) AS n, COUNT(scheduled_crew_member_id) AS sched '
-                    'FROM labor_requests WHERE show_id = ANY(%s) GROUP BY show_id', (ids,)).fetchall():
-                crew[r['show_id']] = {'requested': int(r['n']), 'scheduled': int(r['sched'])}
-            for r in db.execute(
-                    'SELECT show_id, COUNT(*) AS n FROM show_assets WHERE show_id = ANY(%s) '
-                    'AND COALESCE(is_hidden, 0) = 0 GROUP BY show_id', (ids,)).fetchall():
-                gear[r['show_id']] = int(r['n'])
-            for r in db.execute(
-                    "SELECT show_id, MAX(version) AS v FROM export_log WHERE show_id = ANY(%s) "
-                    "AND export_type = 'schedule' AND (pdf_data IS NOT NULL OR s3_key IS NOT NULL) "
-                    "GROUP BY show_id", (ids,)).fetchall():
-                issued[r['show_id']] = r['v']
+            details = _venue_ov_details(db, ids)
             if show_ready:
                 ready = _show_readiness_many(db, ids)
-            pms = _pm_contacts_many(db, ids)
-            for r in db.execute("""
-                SELECT a.show_id, f.label, a.field_value
-                  FROM advance_data a
-                  JOIN form_fields f ON f.field_key = a.field_key
-                  JOIN form_sections fs ON fs.id = f.section_id
-                 WHERE a.show_id = ANY(%s) AND COALESCE(f.is_notes_field, 0) = 1
-                   AND TRIM(COALESCE(a.field_value, '')) NOT IN ('', '-')
-                 ORDER BY a.show_id, fs.sort_order, fs.id, f.sort_order, f.id
-            """, (ids,)).fetchall():
-                notes.setdefault(r['show_id'], []).append(
-                    {'label': r['label'] or '', 'text': _venue_ov_clip(r['field_value'])})
-            for r in db.execute("""
-                SELECT show_id, body, created_at, author, n FROM (
-                    SELECT sc.show_id, sc.body, sc.created_at::timestamptz AS created_at,
-                           COALESCE(NULLIF(TRIM(u.display_name), ''), u.username,
-                                    NULLIF(sc.author_name, ''), 'Former user') AS author,
-                           COUNT(*) OVER (PARTITION BY sc.show_id) AS n,
-                           ROW_NUMBER() OVER (PARTITION BY sc.show_id
-                                              ORDER BY sc.created_at DESC, sc.id DESC) AS rn
-                      FROM show_comments sc LEFT JOIN users u ON u.id = sc.user_id
-                     WHERE sc.show_id = ANY(%s) AND sc.deleted_at IS NULL) x
-                 WHERE rn <= %s
-                 ORDER BY show_id, created_at DESC
-            """, (ids, _VENUE_OV_COMMENTS)).fetchall():
-                ccount[r['show_id']] = int(r['n'])
-                comments.setdefault(r['show_id'], []).append(
-                    {'author': r['author'], 'at': _ts_out(r['created_at']),
-                     'text': _venue_ov_clip(r['body'])})
     finally:
         db.close()
 
@@ -40153,10 +40181,8 @@ def api_dashboard_venue_overview():
              'perf_dates': perf_dates.get(r['id'], []),
              'start': iso(r['span_start']), 'end': iso(r['span_end'])}
         if full:
-            s['crew'] = crew.get(r['id'], {'requested': 0, 'scheduled': 0})
-            s['gear_lines'] = gear.get(r['id'], 0)
+            s.update(details[r['id']])
             s['gear_approved'] = bool(r['assets_approved'])
-            s['schedule_issued'] = issued.get(r['id'])
             rd = ready.get(r['id'])
             if rd:
                 s['readiness'] = {
@@ -40166,16 +40192,6 @@ def api_dashboard_venue_overview():
                                    for k, c in (rd.get('components') or {}).items()},
                     'issues': [{'sev': i.get('sev'), 'text': i.get('text'), 'tab': i.get('tab')}
                                for i in (rd.get('issues') or [])[:3]]}
-            pm = pms.get(r['id']) or {}
-            card = pm.get('show_pm')
-            covers = sorted({c['name'] for c in (pm.get('days') or {}).values()
-                             if c and c.get('name') and (not card or c['name'] != card['name'])})
-            s['pm'] = ({'name': card['name'], 'phone': card['phone'], 'email': card['email']}
-                       if card and card.get('name') else None)
-            s['cover_pms'] = covers
-            s['notes'] = notes.get(r['id'], [])
-            s['comments'] = comments.get(r['id'], [])
-            s['comment_count'] = ccount.get(r['id'], 0)
         groups.setdefault(venue.lower(), {'venue': venue, 'shows': []})['shows'].append(s)
     venues = sorted(groups.values(), key=lambda g: (g['venue'] == '', g['venue'].lower()))
     return jsonify({'from': d_from.isoformat(), 'to': d_to.isoformat(), 'full': full,
@@ -42235,6 +42251,104 @@ def report_missing_info():
         'rows': rows})
 
 
+_RPT_VENUE_MAX_SHOWS = 1000
+
+
+@app.route('/api/reports/by-venue')
+@reports_required
+def report_by_venue():
+    """By Venue (3.107.0): the dashboard's Shows by Venue as a report — each
+    show with its dates, PM, crew, gear, issued schedule, advance notes and
+    latest comments. `detail` = brief leaves out the notes and comments."""
+    brief = request.args.get('detail') == 'brief'
+    d_from, d_to, _v, _c = _report_filters()
+    db = get_db()
+    try:
+        shows = sorted(_report_shows(db).values(),
+                       key=lambda s: (s['start'] or '9999', (s['name'] or '').lower(), s['id']))
+        perfs = {}
+        for r in db.execute(
+                'SELECT show_id, perf_date, COUNT(*) AS n FROM show_performances '
+                'WHERE show_id = ANY(%s) AND perf_date IS NOT NULL '
+                'GROUP BY show_id, perf_date ORDER BY show_id, perf_date',
+                ([s['id'] for s in shows],)).fetchall():
+            perfs.setdefault(r['show_id'], []).append((r['perf_date'], int(r['n'])))
+        load = {r['id']: r for r in db.execute(
+            'SELECT id, load_in_date, load_out_date, show_date FROM shows WHERE id = ANY(%s)',
+            ([s['id'] for s in shows],)).fetchall()}
+        # Over the limit, the most recent shows stay (undated ones sort last).
+        listed = shows[-_RPT_VENUE_MAX_SHOWS:]
+        details = _venue_ov_details(db, [s['id'] for s in listed], notes=not brief)
+    finally:
+        db.close()
+
+    def _in(d):
+        return (not d_from or d >= d_from) and (not d_to or d <= d_to)
+
+    venues, busy, rows = {}, {}, []
+    listed_ids = {s['id'] for s in listed}
+    for s in shows:
+        # Spellings that differ only in case or spaces are one venue.
+        name = ' '.join(s['venue'].split())
+        key = name.lower()
+        v = venues.setdefault(key, {'venue': name or '(No venue)', 'shows': 0,
+                                    'performances': 0, 'days': 0, 'no_pm': 0})
+        v['shows'] += 1
+        dates = perfs.get(s['id'], [])
+        n_in = sum(n for d, n in dates if _in(d))
+        v['performances'] += n_in
+        a, b = _as_date(s['start']), _as_date(s['end'])
+        if a and b:
+            a, b = max(a, d_from or a), min(b, d_to or b)
+            busy.setdefault(key, set()).update(
+                a.toordinal() + i for i in range(min((b - a).days + 1, _SPAN_FILL_MAX)))
+        if s['id'] not in listed_ids:
+            continue
+        d, ld = details[s['id']], load[s['id']]
+        if not d['pm']:
+            v['no_pm'] += 1
+        first = dates[0][0] if dates else _as_date(ld['show_date'])
+        last = dates[-1][0] if dates else first
+        n = sum(x for _d, x in dates)
+        crew = d['crew']
+        text = [f"{x['label'] or 'Notes'}: {x['text']}" for x in d['notes']]
+        text += [f"{x['author']}: {x['text']}" for x in d['comments']]
+        li, lo = _as_date(ld['load_in_date']), _as_date(ld['load_out_date'])
+        rows.append({
+            'id': s['id'], 'name': s['name'], 'venue': v['venue'], 'company': s['company'],
+            'internal': s['internal'], 'status': s['status'] or 'active',
+            'start': s['start'], 'end': s['end'],
+            'load_in': li.isoformat() if li else None, 'load_out': lo.isoformat() if lo else None,
+            'first_perf': first.isoformat() if first else None,
+            'last_perf': last.isoformat() if last else None, 'performances': n,
+            'load_in_text': _rpt_span_text(li, li) if li else '',
+            'load_out_text': _rpt_span_text(lo, lo) if lo else '',
+            'when': (_rpt_span_text(first, last) if first else '')
+                    + (f' ({n} performances)' if n > 1 else ''),
+            'pm_name': (d['pm'] or {}).get('name') or '',
+            'pm_text': ((d['pm'] or {}).get('name') or 'Not assigned')
+                       + (f" (covering: {', '.join(d['cover_pms'])})" if d['cover_pms'] else ''),
+            'crew_text': f"{crew['scheduled']} of {crew['requested']}" if crew['requested'] else '',
+            'schedule_text': f"v{d['schedule_issued']}" if d['schedule_issued'] else '',
+            'details': '\n'.join(text), **d})
+    for k, v in venues.items():
+        if len(listed) < len(shows):
+            v['no_pm'] = None           # the older shows were not read
+        v['days'] = len(busy.get(k, ()))
+        v['days_pct'] = (round(100.0 * v['days'] / ((d_to - d_from).days + 1), 1)
+                         if d_from and d_to and d_to >= d_from else None)
+    by_venue = sorted(venues.values(), key=lambda v: (v['venue'] == '(No venue)', v['venue'].lower()))
+    order = {v['venue']: i for i, v in enumerate(by_venue)}
+    rows.sort(key=lambda r: order[r['venue']])        # stable: by start date inside a venue
+    return jsonify({
+        'totals': {'shows': len(shows), 'venues': len(by_venue),
+                   'performances': sum(v['performances'] for v in by_venue),
+                   'no_pm': (sum(v['no_pm'] for v in by_venue)
+                             if len(listed) == len(shows) else None)},
+        'by_venue': by_venue, 'rows': rows, 'brief': brief,
+        'not_listed': len(shows) - len(listed)})
+
+
 _RPT_SOUND_GROUPS = (('sensor', 'Sensor'), ('venue', 'Venue'), ('company', 'Arts Group'),
                      ('show', 'Show'), ('month', 'Month'), ('weekday', 'Day of week'),
                      ('hour', 'Start hour'))
@@ -43057,6 +43171,17 @@ _RPT_PDF = {
         ('By venue', 'by_venue', [('venue', 'Venue', 't'), ('shows', 'Shows', 'i'),
                                   ('noted', 'With notes', 'i'),
                                   ('blank', 'Past, no notes', 'i'), ('notes', 'Notes', 'i')])]),
+    'venues': ('Shows by venue', 'report_by_venue', [
+        ('Shows', 'totals.shows', 'i'), ('Venues', 'totals.venues', 'i'),
+        ('Performances in range', 'totals.performances', 'i'),
+        ('Shows with no PM', 'totals.no_pm', 'i')], [
+        ('Venues', 'by_venue', [('venue', 'Venue', 't'), ('shows', 'Shows', 'i'),
+                                ('performances', 'Performances', 'i'), ('days', 'Days booked', 'i'),
+                                ('days_pct', '% of days', 'p'), ('no_pm', 'No PM', 'i')]),
+        ('Shows', 'rows', [('venue', 'Venue', 't'), ('name', 'Show', 't'), ('load_in_text', 'Load-in', 't'),
+                           ('when', 'Show dates', 't'), ('load_out_text', 'Load-out', 't'), ('pm_text', 'PM', 't'),
+                           ('crew_text', 'Crew scheduled', 't'), ('gear_lines', 'Gear lines', 'i'),
+                           ('schedule_text', 'Schedule', 't'), ('details', 'Notes and comments', 'n')])]),
     'missing': ('Missing info', 'report_missing_info', [
         ('Shows in filter', 'totals.shows', 'i'), ('Complete', 'totals.complete', 'i'),
         ('Missing something', 'totals.incomplete', 'i'), ('No show date', 'totals.no_date', 'i'),
@@ -43109,6 +43234,8 @@ def _rpt_shown(data, key, col):
         return bool(data.get('has_internal'))
     if k == 'fire':
         return bool(data.get('has_fire'))
+    if key == 'venues' and k == 'details':
+        return not data.get('brief')
     return True
 
 
@@ -43154,6 +43281,8 @@ def _rpt_filter_summary(db):
             out.append(f"Answer contains: {a.get('q')[:120]}")
         out.append({'all': 'Every show (answered or not)', 'blank': 'Shows with no answer'}
                    .get(a.get('include'), 'Shows with an answer'))
+    if a.get('report') == 'venues' and a.get('detail') == 'brief':
+        out.append('No notes or comments')
     if a.get('report') == 'postnotes':
         note, q, include = _rpt_note_filters()
         out.append('Note type: ' + find_module._POSTNOTE_LABELS.get(note, 'All'))
@@ -43187,7 +43316,12 @@ def _rpt_filter_summary(db):
     return out or ['All shows (no filters)']
 
 
-def _rpt_assemble(key, row_cap):
+# Report key -> the column its long table is split on for print (one table per
+# venue). A dashboard widget keeps the one table.
+_RPT_SPLIT = {'venues': 'venue'}
+
+
+def _rpt_assemble(key, row_cap, split=False):
     """Run report `key` (an _RPT_PDF entry) with the CURRENT request's query
     string and shape it for display: (None, {title, cards, tables, filters})
     or (the view's own refusal response, None). The tab's JSON view function
@@ -43209,9 +43343,18 @@ def _rpt_assemble(key, row_cap):
         title = f"Asset units — {request.args.get('type_name')[:120]}"
     cards = [(label, _rpt_fmt(_rpt_path(data, path), f)) for label, path, f in card_spec
              if _rpt_path(data, path) is not None and _rpt_shown(data, key, path)]
-    tables = []
+    parts = []
     for t_title, rows_key, cols in table_spec:
-        rows = data.get(rows_key) or []
+        rows, by = data.get(rows_key) or [], _RPT_SPLIT.get(key)
+        if split and by and rows_key == 'rows' and rows:
+            groups = {}
+            for r in rows:
+                groups.setdefault(r.get(by), []).append(r)
+            parts += [(str(g), rs, [c for c in cols if c[0] != by]) for g, rs in groups.items()]
+        else:
+            parts.append((t_title, rows, cols))
+    tables = []
+    for t_title, rows, cols in parts:
         cols = [c for c in cols if _rpt_shown(data, key, c[0])]
         mark_col = next((k for k in _RPT_INTERNAL_COLS if any(k == c[0] for c in cols)), None)
 
@@ -43233,6 +43376,8 @@ def _rpt_assemble(key, row_cap):
     finally:
         db.close()
     range_note = [f"{x['name']}{_RPT_INTERNAL_MARK if x['internal'] else ''} ({_rpt_span_text(x['start'], x['end'])})" for x in extends]
+    if data.get('not_listed'):
+        filters.append(f"The {data['not_listed']} oldest shows are not in the list (limit {_RPT_VENUE_MAX_SHOWS})")
     return None, {'title': title, 'cards': cards, 'tables': tables, 'filters': filters,
                   'range_note': range_note}
 
@@ -43256,26 +43401,28 @@ def _rpt_span_text(a, b):
     return f"{_md(a)}, {a.year} – {_md(b)}, {b.year}"
 
 
+def _rpt_pdf_bytes(r, generated_by):
+    """The report PDF of one _rpt_assemble() result."""
+    html = render_template('pdf/report_pdf.html', title=r['title'], cards=r['cards'], tables=r['tables'],
+                           filters=r['filters'], range_note=r.get('range_note') or [],
+                           row_cap=_RPT_PDF_ROW_CAP, logo=get_app_setting('logo_data', ''),
+                           generated=datetime.now().strftime('%Y-%m-%d %H:%M'), generated_by=generated_by,
+                           landscape=any(len(t['cols']) > 7 for t in r['tables']))
+    from weasyprint import HTML as WP_HTML
+    return WP_HTML(string=html).write_pdf(font_config=_wp_font_config())
+
+
 @app.route('/reports/pdf')
 @reports_required
 def report_pdf():
     key = request.args.get('report', '')
     if key not in _RPT_PDF:
         abort(404)
-    refusal, r = _rpt_assemble(key, _RPT_PDF_ROW_CAP)
+    refusal, r = _rpt_assemble(key, _RPT_PDF_ROW_CAP, split=True)
     if refusal is not None:
         return refusal
-    title, cards, tables, filters = r['title'], r['cards'], r['tables'], r['filters']
-    range_note = r.get('range_note') or []
-    logo = get_app_setting('logo_data', '')
     me = get_current_user()
-    html = render_template('pdf/report_pdf.html', title=title, cards=cards, tables=tables,
-                           filters=filters, range_note=range_note, row_cap=_RPT_PDF_ROW_CAP, logo=logo,
-                           generated=datetime.now().strftime('%Y-%m-%d %H:%M'),
-                           generated_by=(me or {}).get('display_name') or session.get('username'),
-                           landscape=any(len(t['cols']) > 7 for t in tables))
-    from weasyprint import HTML as WP_HTML
-    pdf = WP_HTML(string=html).write_pdf(font_config=_wp_font_config())
+    pdf = _rpt_pdf_bytes(r, (me or {}).get('display_name') or session.get('username'))
     syslog_logger.info(f"REPORT_PDF report={key} by={session.get('username')}")
     resp = make_response(pdf)
     resp.headers['Content-Type'] = 'application/pdf'
@@ -43317,17 +43464,17 @@ def report_render():
 # send a copy to other users and pin it to one of their own dashboards.
 # A view is DATA about which filters to apply — opening it runs the normal
 # report endpoints under the OPENER's own permissions, never the saver's.
-_SAVED_RPT_TABS = ('overview', 'income', 'advance', 'postnotes', 'missing', 'groups', 'assets', 'items', 'rentals', 'labor',
+_SAVED_RPT_TABS = ('overview', 'venues', 'income', 'advance', 'postnotes', 'missing', 'groups', 'assets', 'items', 'rentals', 'labor',
                    'lines', 'breaks', 'variance', 'piano', 'sound',
                    'guest')                                            # each is an _RPT_PDF key
-_SAVED_RPT_PRESETS = ('month', 'year', '12m', 'next12', 'all')
+_SAVED_RPT_PRESETS = ('last7', 'next7', 'next30', 'next60', 'month', 'year', '12m', 'next12', 'all')
 # Every query parameter a report tab reads. Anything else is dropped.
 _SAVED_RPT_PARAMS = ('from', 'to', 'venue', 'company', 'show', 'has_type', 'has_category',
                      'position', 'tech', 'type_ids', 'unit_ids', 'types', 'types_mode',
                      'field', 'answer', 'q', 'include', 'asset_category_id', 'asset_type_id',
                      'min_diff', 'group', 'monitors', 'limit', 'peak_limit',
                      'scope', 'area', 'sentiment', 'missing', 'when', 'undated',
-                     'note', 'note_q', 'note_shows')
+                     'note', 'note_q', 'note_shows', 'detail')
 _SAVED_RPT_MAX_PER_USER = 100
 _SAVED_RPT_NAME_MAX = 80
 _SAVED_RPT_VALUE_MAX = 600
@@ -43442,6 +43589,10 @@ def _saved_report_preset_dates(preset, today=None):
         return _shift_year(t, -1).isoformat(), t.isoformat()
     if preset == 'next12':
         return t.isoformat(), _shift_year(t, 1).isoformat()
+    if preset == 'last7':           # the 7 full days before today: weekly mails never overlap
+        return (t - timedelta(days=7)).isoformat(), (t - timedelta(days=1)).isoformat()
+    if preset in ('next7', 'next30', 'next60'):
+        return t.isoformat(), (t + timedelta(days=int(preset[4:]) - 1)).isoformat()
     return '', ''
 
 
@@ -43529,9 +43680,10 @@ def saved_reports_list():
                           'ORDER BY LOWER(name), id', (uid,)).fetchall()
         dashes = db.execute('SELECT id, name FROM asset_dashboards WHERE user_id = %s '
                             'ORDER BY LOWER(name), id', (uid,)).fetchall()
+        emails = report_emails.states(db, [r['id'] for r in rows])
     finally:
         db.close()
-    return jsonify({'reports': [_saved_report_out(r) for r in rows],
+    return jsonify({'reports': [dict(_saved_report_out(r), email=emails.get(r['id'])) for r in rows],
                     'dashboards': [{'id': d['id'], 'name': d['name']} for d in dashes],
                     'max': _SAVED_RPT_MAX_PER_USER})
 
@@ -43627,31 +43779,41 @@ def saved_reports_edit(rid):
     return jsonify({'success': True, 'report': _saved_report_out(row)})
 
 
+def _saved_report_people(db, tab):
+    """Every account that can open Reports: {id, name, role, access, can_open
+    (this tab), email ('' = none that is confirmed)}, by name."""
+    area = _SAVED_RPT_TAB_AREA.get(tab)
+    piano_on = module_enabled('piano_tuning')
+    emails = {p['id']: p['email'] for p in _audience_people(db)}
+    out = []
+    for r in db.execute(
+            f"""SELECT u.id, COALESCE(NULLIF(TRIM(u.display_name), ''), u.username) AS name,
+                       {_SAVED_RPT_USER_FLAGS}
+                  FROM users u WHERE {_saved_report_recipient_sql()}
+                 ORDER BY LOWER(COALESCE(NULLIF(TRIM(u.display_name), ''), u.username)), u.id""").fetchall():
+        areas = _saved_report_user_areas(r, piano_on)
+        out.append({'id': r['id'], 'name': r['name'], 'role': r['role'] or '',
+                    'access': _saved_report_access_label(areas, piano_on),
+                    'can_open': area is None or area in areas,
+                    'email': emails.get(r['id'], '')})
+    return out
+
+
 @app.route('/api/reports/saved/people')
 @reports_required
 def saved_reports_people():
     """Who a saved report can be sent to (accounts that can open Reports).
     `?tab=<tab>`: per person, whether they can open THAT tab (`can_open`),
     plus a plain `access` label ('Assets reports', 'All reports' …)."""
-    area = _SAVED_RPT_TAB_AREA.get(request.args.get('tab') or '')
-    piano_on = module_enabled('piano_tuning')
     db = get_db()
     try:
-        rows = db.execute(
-            f"""SELECT u.id, COALESCE(NULLIF(TRIM(u.display_name), ''), u.username) AS name,
-                       {_SAVED_RPT_USER_FLAGS}
-                  FROM users u WHERE {_saved_report_recipient_sql()} AND u.id <> %s
-                 ORDER BY LOWER(COALESCE(NULLIF(TRIM(u.display_name), ''), u.username)), u.id""",
-            (session['user_id'],)).fetchall()
+        people = _saved_report_people(db, request.args.get('tab') or '')
     finally:
         db.close()
-    out = []
-    for r in rows:
-        areas = _saved_report_user_areas(r, piano_on)
-        out.append({'id': r['id'], 'name': r['name'], 'role': r['role'] or '',
-                    'access': _saved_report_access_label(areas, piano_on),
-                    'can_open': area is None or area in areas})
-    return jsonify({'people': out})
+    out = [dict({k: v for k, v in p.items() if k != 'email'}, has_email=bool(p['email']))
+           for p in people if p['id'] != session['user_id']]
+    me = next((p for p in people if p['id'] == session['user_id']), None)
+    return jsonify({'people': out, 'me': {'id': session['user_id'], 'has_email': bool(me and me['email'])}})
 
 
 @app.route('/api/reports/saved/<int:rid>/send', methods=['POST'])
@@ -43833,6 +43995,58 @@ def saved_reports_widget(rid):
                     'owner': row['owner_name'] or '',
                     'query': urlencode(q),
                     'open_url': f'/reports?saved={int(rid)}' if mine else ''})
+
+
+# ── Weekly e-mail of a saved report (3.107.0) ────────────────────────────────
+# Schedule, claims and send are in report_emails.py; only the parts that need
+# the report engine are here.
+
+def _report_email_access_key(user):
+    """People with the same key see the same report."""
+    return (user['role'] in ('admin', 'staff'), user['role'] == 'admin',
+            *(bool(user[k]) for k in ('is_scheduler', 'is_asset_manager', 'is_piano_manager',
+                                      'is_fire_watch_manager')))
+
+
+def _report_email_render(report, user, by):
+    """(report for the e-mail body, PDF bytes) of a saved report as `user`
+    may see it, or None when it refuses them. Runs in its own request context
+    signed in as that person: nothing of the caller's session is used, and the
+    session is never stored."""
+    view = _saved_report_view(report)
+    q = dict(_saved_report_query(view), report=view['tab'])
+    with app.app_context(), app.test_request_context('/reports/pdf', query_string=q):
+        _populate_session_from_user(user)
+        try:
+            refusal, r = _rpt_assemble(view['tab'], report_emails.MAIL_ROWS)
+            if refusal is not None:
+                return None
+            _refusal, full = _rpt_assemble(view['tab'], _RPT_PDF_ROW_CAP, split=True)
+        except HTTPException:           # a module that is off, a role decorator
+            return None
+        return (r, _rpt_pdf_bytes(full, by)) if full else None
+
+
+import report_emails  # noqa: E402
+
+report_emails.register(
+    app,
+    get_db=get_db,
+    am_i_leader=am_i_leader,
+    reports_required=reports_required,
+    rate_limit=_rate_limit,
+    json_obj=_json_obj,
+    syslog_logger=syslog_logger,
+    log_audit_save=log_audit_save,
+    user_cols=_SESSION_USER_COLS,
+    people=_saved_report_people,
+    access_key=_report_email_access_key,
+    render=_report_email_render,
+    mail=_mail,
+    mail_url=_mail_url,
+    send_email=_send_email,
+    reason=lambda msg: _email_error_explain('', msg)['title'],
+)
 
 
 @app.route('/reports/assets')

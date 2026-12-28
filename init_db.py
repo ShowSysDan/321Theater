@@ -1008,6 +1008,31 @@ CREATE TABLE IF NOT EXISTS saved_reports (
 );
 CREATE INDEX IF NOT EXISTS idx_saved_reports_user ON saved_reports(user_id);
 
+-- Weekly e-mail of a saved report (3.107.0): the schedule, and one claimed
+-- row per report, send date and person (report_emails.py).
+CREATE TABLE IF NOT EXISTS saved_report_emails (
+    report_id  INTEGER PRIMARY KEY REFERENCES saved_reports(id) ON DELETE CASCADE,
+    enabled    INTEGER NOT NULL DEFAULT 0,
+    weekday    INTEGER NOT NULL DEFAULT 0,
+    send_time  TEXT NOT NULL DEFAULT '07:00',
+    recipients TEXT NOT NULL DEFAULT '[]',
+    skip_empty INTEGER NOT NULL DEFAULT 0,
+    since      TIMESTAMP,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS saved_report_email_log (
+    report_id  INTEGER NOT NULL REFERENCES saved_reports(id) ON DELETE CASCADE,
+    send_date  DATE NOT NULL,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    status     TEXT NOT NULL,
+    attempts   INTEGER NOT NULL DEFAULT 1,
+    message    TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (report_id, send_date, user_id)
+);
+
 -- Per-user email preferences for the inbox (3.47.0): a missing row = every
 -- switch at its default (1). 321Theater's own table — never the shared users
 -- table, whose columns other apps read.

@@ -54,7 +54,7 @@ Any change that adds, removes, renames or changes the meaning of a table or colu
 
 ## Contents
 
-- [Accounts, sessions, settings & system](#accounts-sessions-settings--system) (24 tables): [`active_sessions`](#active_sessions), [`app_sessions`](#app_sessions), [`app_settings`](#app_settings), [`audit_log`](#audit_log), [`cluster_instances`](#cluster_instances), [`gateway_otp_codes`](#gateway_otp_codes), [`maintenance_notices`](#maintenance_notices), [`notifications`](#notifications), [`password_reset_tokens`](#password_reset_tokens), [`perf_hourly_stats`](#perf_hourly_stats), [`perf_page_stats`](#perf_page_stats), [`perf_request_log`](#perf_request_log), [`perf_slow_queries`](#perf_slow_queries), [`rate_limits`](#rate_limits), [`saved_reports`](#saved_reports), [`session_handoffs`](#session_handoffs), [`site_message_dismissals`](#site_message_dismissals), [`site_message_views`](#site_message_views), [`site_messages`](#site_messages), [`user_clients`](#user_clients), [`user_notify_prefs`](#user_notify_prefs), [`user_pending_registration`](#user_pending_registration), [`user_presence`](#user_presence), [`users`](#users)
+- [Accounts, sessions, settings & system](#accounts-sessions-settings--system) (26 tables): [`active_sessions`](#active_sessions), [`app_sessions`](#app_sessions), [`app_settings`](#app_settings), [`audit_log`](#audit_log), [`cluster_instances`](#cluster_instances), [`gateway_otp_codes`](#gateway_otp_codes), [`maintenance_notices`](#maintenance_notices), [`notifications`](#notifications), [`password_reset_tokens`](#password_reset_tokens), [`perf_hourly_stats`](#perf_hourly_stats), [`perf_page_stats`](#perf_page_stats), [`perf_request_log`](#perf_request_log), [`perf_slow_queries`](#perf_slow_queries), [`rate_limits`](#rate_limits), [`saved_reports`](#saved_reports), [`saved_report_emails`](#saved_report_emails), [`saved_report_email_log`](#saved_report_email_log), [`session_handoffs`](#session_handoffs), [`site_message_dismissals`](#site_message_dismissals), [`site_message_views`](#site_message_views), [`site_messages`](#site_messages), [`user_clients`](#user_clients), [`user_notify_prefs`](#user_notify_prefs), [`user_pending_registration`](#user_pending_registration), [`user_presence`](#user_presence), [`users`](#users)
 - [Shows, advance forms, schedules & paperwork](#shows-advance-forms-schedules--paperwork) (30 tables): [`advance_data`](#advance_data), [`advance_reads`](#advance_reads), [`arts_group_contacts`](#arts_group_contacts), [`arts_groups`](#arts_groups), [`comment_versions`](#comment_versions), [`contacts`](#contacts), [`estimate_documents`](#estimate_documents), [`export_log`](#export_log), [`field_alert_state`](#field_alert_state), [`form_fields`](#form_fields), [`form_history`](#form_history), [`form_sections`](#form_sections), [`pdf_submissions`](#pdf_submissions), [`pdf_templates`](#pdf_templates), [`post_show_notes`](#post_show_notes), [`schedule_meta`](#schedule_meta), [`schedule_meta_fields`](#schedule_meta_fields), [`schedule_rows`](#schedule_rows), [`schedule_template_rows`](#schedule_template_rows), [`schedule_templates`](#schedule_templates), [`security_signin_names`](#security_signin_names), [`show_attachments`](#show_attachments), [`show_budgets`](#show_budgets), [`show_comments`](#show_comments), [`show_estimate_lines`](#show_estimate_lines), [`show_estimates`](#show_estimates), [`show_performances`](#show_performances), [`shows`](#shows), [`venue_colors`](#venue_colors), [`venue_logos`](#venue_logos)
 - [Labor: technicians, positions, requests & settlement](#labor-technicians-positions-requests--settlement) (18 tables): [`crew_members`](#crew_members), [`crew_qualifications`](#crew_qualifications), [`estimate_labor_blocks`](#estimate_labor_blocks), [`job_positions`](#job_positions), [`labor_billable_items`](#labor_billable_items), [`labor_preset_rows`](#labor_preset_rows), [`labor_presets`](#labor_presets), [`labor_requests`](#labor_requests), [`overhead_labor_groups`](#overhead_labor_groups), [`overhead_labor_requests`](#overhead_labor_requests), [`overhead_labor_templates`](#overhead_labor_templates), [`overhead_projects`](#overhead_projects), [`pay_rate_levels`](#pay_rate_levels), [`position_categories`](#position_categories), [`post_show_labor`](#post_show_labor), [`show_external_labor`](#show_external_labor), [`show_labor_billable_items`](#show_labor_billable_items), [`show_labor_days`](#show_labor_days)
 - [Assets (gear) & piano tuning](#assets-gear--piano-tuning) (14 tables): [`asset_categories`](#asset_categories), [`asset_company_rates`](#asset_company_rates), [`asset_dashboards`](#asset_dashboards), [`asset_items`](#asset_items), [`asset_logs`](#asset_logs), [`asset_maintenance`](#asset_maintenance), [`asset_type_system_members`](#asset_type_system_members), [`asset_types`](#asset_types), [`fire_watches`](#fire_watches), [`piano_tunings`](#piano_tunings), [`piano_vendors`](#piano_vendors), [`show_assets`](#show_assets), [`show_external_rentals`](#show_external_rentals), [`warehouse_locations`](#warehouse_locations)
@@ -356,6 +356,41 @@ Saved Reports views (3.48.0): a Reports tab plus its filters kept under a name b
 | `sent_by_name` | TEXT, default `''` | Sender's name at send time. |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When saved/received (DB clock). |
 | `updated_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When last changed (DB clock). |
+
+### `saved_report_emails`
+
+*Schema:* app
+
+Weekly e-mail schedule of a saved report (3.107.0, `report_emails.py`). One row per report that ever had one; set by the report's owner.
+
+| Column | Type | Notes |
+|---|---|---|
+| `report_id` | INTEGER PK, → saved_reports.id (CASCADE) | The saved report. |
+| `enabled` | INTEGER, NOT NULL, default 0 | 1 = send each week. |
+| `weekday` | INTEGER, NOT NULL, default 0 | 0 = Monday … 6 = Sunday. |
+| `send_time` | TEXT, NOT NULL, default `'07:00'` | 'HH:MM', app server local time. |
+| `recipients` | TEXT, NOT NULL, default `'[]'` | JSON list of user ids (≤ 25). Access and address are read again at each send. |
+| `skip_empty` | INTEGER, NOT NULL, default 0 | 1 = no e-mail when the report has no rows. |
+| `since` | TIMESTAMP | When the schedule was turned on or its day / time changed (Python clock). A send time before it is never acted on. |
+| `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
+| `updated_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
+
+### `saved_report_email_log`
+
+*Schema:* app
+
+One row per report, send date and person (3.107.0): the claim that stops a double send, and the result shown in the Saved reports dialog. Rows older than 400 days are deleted by the hourly maintenance.
+
+| Column | Type | Notes |
+|---|---|---|
+| `report_id` | INTEGER, NOT NULL, PK part, → saved_reports.id (CASCADE) | The saved report. |
+| `send_date` | DATE, NOT NULL, PK part | The scheduled day. |
+| `user_id` | INTEGER, NOT NULL, PK part, → users.id (CASCADE) | The recipient. |
+| `status` | TEXT, NOT NULL | 'sending' (claimed; never retried), 'sent', 'failed' (retried, ≤ 3 attempts), 'stopped' (the mail server did not confirm; never retried), 'skipped' (no access, no address, no rows). |
+| `attempts` | INTEGER, NOT NULL, default 1 | Claims taken. |
+| `message` | TEXT | Reason when not sent. |
+| `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
+| `updated_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | DB clock. |
 
 ### `session_handoffs`
 

@@ -2295,6 +2295,21 @@ in full. Module key `projects`, default OFF.
     `dashboard_edit` keeps a stored saved-report widget the saving page
     never knew of (`base_saved`), so a dashboard tab opened before the pin
     can't wipe it.
+- **By Venue (3.107.0)** `/api/reports/by-venue?detail=brief` (any Reports user,
+  `venues` in `_RPT_PDF`): `_venue_ov_details()` is the ONE reader of a show's PM /
+  crew / gear / notes / comments, shared with the dashboard's Shows by Venue
+  widget. No readiness here (admin-only beta). The PDF prints one table per
+  venue (`_rpt_assemble(split=True)`, `_RPT_SPLIT`); widgets keep one table.
+- **Weekly e-mail of a saved report (3.107.0, `report_emails.py`, sandboxed: ONE
+  `register`)**: owner only, `saved_report_emails` + `saved_report_email_log`
+  (both RESTORE_BLOCKED; one claimed row per report / date / person). The
+  report runs with the RECIPIENT's access (`_report_email_render`: own request
+  context + `_populate_session_from_user`), never the owner's; people share a
+  render only when `_report_email_access_key` matches: a new flag that a
+  report view reads must join that key. The owner must still be able to open it.
+  'sending' / 'stopped' are never retried. A new preset goes in
+  `_SAVED_RPT_PRESETS`, `_saved_report_preset_dates`, reports.js `preset()` +
+  `PRESET_LABEL` and a button.
 - **Advance Fields (3.20.0)** `/api/reports/advance-field?field=&answer=&q=&include=`
   (any Reports user, `advance` in `_RPT_PDF`): one form field's value per
   `_report_shows()` show. `_report_adv_values()` is the one decoder of

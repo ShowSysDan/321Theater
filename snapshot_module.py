@@ -89,6 +89,9 @@ RESTORE_BLOCKED = {
     'ai_jobs', 'ai_weekly_email_log',
     # Daily security rundown ledger (3.103.0): a rewind would mail a day twice.
     'security_rundown_log',
+    # Weekly report e-mails (3.107.0): the same, and a restored schedule would
+    # start mailing people again.
+    'saved_report_emails', 'saved_report_email_log',
     'audit_log', 'email_send_log', 'email_outbox_log', 'export_log',
     'email_messages', 'email_message_attachments',
     'cluster_instances', 'rate_limits', 'perf_page_stats', 'perf_slow_queries',

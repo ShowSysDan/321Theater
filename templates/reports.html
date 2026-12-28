@@ -43,6 +43,10 @@
       <div class="rpt-filter-actions">
         <button type="button" class="btn btn-xs btn-ghost" id="rf-more-btn" onclick="rptToggleMore()">More filters <span id="rf-more-count" class="rpt-more-count"></span></button>
         <div class="rpt-presets">
+          <button type="button" class="btn btn-xs btn-ghost" data-preset="last7" title="The 7 full days before today">Last 7 days</button>
+          <button type="button" class="btn btn-xs btn-ghost" data-preset="next7" title="Today and the 6 days after">Next 7 days</button>
+          <button type="button" class="btn btn-xs btn-ghost" data-preset="next30">Next 30 days</button>
+          <button type="button" class="btn btn-xs btn-ghost" data-preset="next60">Next 60 days</button>
           <button type="button" class="btn btn-xs btn-ghost" data-preset="month">This month</button>
           <button type="button" class="btn btn-xs btn-ghost" data-preset="year">This year</button>
           <button type="button" class="btn btn-xs btn-ghost" data-preset="12m">Last 12 months</button>
@@ -66,6 +70,7 @@
       <span id="rs-bar-from" class="text-dim"></span>
       <span id="rs-bar-changed" class="rpt-pill rpt-pill-warn" hidden>filters changed</span>
       <button type="button" class="btn btn-xs btn-ghost" id="rs-bar-update" onclick="rptSavedUpdateActive()" hidden title="Save the filters on screen into this saved report">Update</button>
+      <button type="button" class="btn btn-xs btn-ghost" id="rs-bar-mail" onclick="rptSavedMail()">Weekly e-mail…</button>
       <button type="button" class="btn btn-xs btn-ghost" onclick="rptSavedClose()" title="Stop the link to this saved report (the filters do not change)">×</button>
     </div>
     <div class="rpt-saved-bar rpt-saved-warn" id="rs-warn" hidden></div>
@@ -120,6 +125,7 @@
 
 <div class="rpt-tabs" role="tablist">
   <button type="button" class="rpt-tab" data-tab="overview">Overview</button>
+  <button type="button" class="rpt-tab" data-tab="venues" title="Shows by venue, with dates, PM, crew, gear, notes and comments">By Venue</button>
   <button type="button" class="rpt-tab" data-tab="advance">Advance Fields</button>
   <button type="button" class="rpt-tab" data-tab="postnotes" title="The full post-show notes of each show, by venue">Post-Show Notes</button>
   <button type="button" class="rpt-tab" data-tab="missing" title="Shows with no show date, show time, length, production schedule or PM">Missing Info</button>
@@ -303,6 +309,19 @@
   </div>
 </template>
 
+{# By Venue (3.107.0): the dashboard's Shows by Venue as a report. #}
+<template id="rpt-venues-filters">
+  <div class="rpt-subfilters">
+    <div class="field-group">
+      <label class="field-label" for="rv-detail">DETAIL</label>
+      <select id="rv-detail" class="field-input" onchange="rptVenueApply()">
+        <option value="">With notes and comments</option>
+        <option value="brief">No notes or comments</option>
+      </select>
+    </div>
+  </div>
+</template>
+
 {# Post-Show Notes (3.105.0): the notes of every filtered show, by venue. #}
 <template id="rpt-postnotes-filters">
   <div class="rpt-subfilters">
@@ -453,6 +472,10 @@ html.has-inbox:not(.mobile-view) #rpt-body { padding-bottom: 72px; }
 .psn-head .sub { font-size: 12px; color: var(--text-dim); }
 .psn-note { margin-top: 8px; max-width: 900px; }
 .psn-note .t { font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.psn-facts { display: flex; gap: 3px 16px; flex-wrap: wrap; margin-top: 5px; font-size: 12.5px; }
+.psn-facts b { font-weight: 600; }
+.psn-facts .k { color: var(--text-dim); font-size: 11.5px; }
+.psn-facts .none { color: var(--warn-text); }
 .psn-none { margin-top: 6px; font-size: 12px; color: var(--text-dim); }
 /* Saved reports (3.48.0) */
 .rpt-saved-bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--border); font-size: 12.5px; }
@@ -479,6 +502,11 @@ html.has-inbox:not(.mobile-view) #rpt-body { padding-bottom: 72px; }
 .rs-person .sub { margin-left: auto; font-size: 11px; color: var(--text-dim); }
 .rs-panel-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .rs-panel-row select, .rs-panel-row input[type=text] { flex: 1 1 180px; min-width: 0; }
+.rs-mail-on { color: var(--ok-text); }
+.rs-mail-bad { color: var(--bad-text); }
+.rs-panel .checkbox-label { font-size: 12.5px; }
+.rs-panel-row .field-label { margin: 0; }
+.rs-panel-row select.rs-day, .rs-panel-row input[type=time] { flex: 0 1 150px; }
 .rpt-find { margin-left: auto; width: 170px; max-width: 40vw; height: 26px; padding: 2px 8px; font-size: 12px; font-weight: 400; }
 .rpt-over td { background: color-mix(in srgb, #e5484d 9%, transparent); }
 /* Multi-select picker (items / units), 3.47.0 */

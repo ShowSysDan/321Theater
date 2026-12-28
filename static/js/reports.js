@@ -370,6 +370,18 @@
     _notes.shows = _notesShowsOk(_val('rn-shows'));
     rptLoad();
   };
+  // By Venue (3.107.0): '' = with notes and comments, 'brief' = without.
+  const _ven = {detail: _q0.get('detail') === 'brief' ? 'brief' : ''};
+  const _venParams = () => ({detail: _ven.detail});
+  window.rptVenueApply = function() {
+    _ven.detail = _val('rv-detail') === 'brief' ? 'brief' : '';
+    try {
+      const u = new URL(location.href);
+      if (_ven.detail) u.searchParams.set('detail', _ven.detail); else u.searchParams.delete('detail');
+      history.replaceState(null, '', u);
+    } catch (e) {}
+    rptLoad();
+  };
   const _advParams = () => ({field: _adv.field, answer: _adv.answer, q: _adv.q,
                              include: _adv.include === 'answered' ? '' : _adv.include});
   window.rptAdvApply = function() {
@@ -379,7 +391,7 @@
     _adv.field = f; _adv.q = _val('ra-q').trim(); _adv.include = _val('ra-include') || 'answered';
     rptLoad();
   };
-  const PDF_KEY = {income: 'income', missing: 'missing', advance: 'advance', items: 'items', overview: 'overview', groups: 'groups', assets: 'assets', rentals: 'rentals',
+  const PDF_KEY = {venues: 'venues', income: 'income', missing: 'missing', advance: 'advance', items: 'items', overview: 'overview', groups: 'groups', assets: 'assets', rentals: 'rentals',
                    labor: 'labor', lines: 'lines', breaks: 'breaks', variance: 'variance', piano: 'piano',
                    sound: 'sound', guest: 'guest', postnotes: 'postnotes'};
   function openPdf(report, extra) {
@@ -395,6 +407,7 @@
     if (_tab === 'breaks') extra.min_diff = _brk.min;
     if (_tab === 'advance') Object.assign(extra, _advParams());
     if (_tab === 'missing') Object.assign(extra, _missParams());
+    if (_tab === 'venues') Object.assign(extra, _venParams());
     if (_tab === 'postnotes') Object.assign(extra, _notesParams());
     if (_tab === 'items') Object.assign(extra, _itemParams());
     if (_tab === 'assets') Object.assign(extra, _assetParams());
@@ -547,12 +560,16 @@
     if (kind === 'year')  { from = `${now.getFullYear()}-01-01`; to = `${now.getFullYear()}-12-31`; }
     if (kind === '12m')   { const p = new Date(now); p.setFullYear(p.getFullYear() - 1); from = localIsoDate(p); to = localIsoDate(now); }
     if (kind === 'next12') { const p = new Date(now); p.setFullYear(p.getFullYear() + 1); from = localIsoDate(now); to = localIsoDate(p); }
+    // Same rules as the server's _saved_report_preset_dates().
+    const day = n => localIsoDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() + n));
+    if (kind === 'last7') { from = day(-7); to = day(-1); }
+    if (/^next(7|30|60)$/.test(kind || '')) { from = day(0); to = day(Number(kind.slice(4)) - 1); }
     document.getElementById('rf-from').value = from;
     document.getElementById('rf-to').value = to;
   }
   // Guest Comments opens on the last nine days — one weekly survey pull —
   // instead of the page default. Deliberately NOT a named preset: the server
-  // stores only the five named ranges above, so a saved Guest report keeps
+  // stores only the named ranges above, so a saved Guest report keeps
   // the dates it was saved with.
   const GUEST_RANGE_DAYS = 9;
   // What the shared range was before the guest tab borrowed it, so leaving
@@ -560,9 +577,12 @@
   // walking away narrowed every other tab to nine days with nothing on
   // screen saying why.
   let _preGuest = null;
+  function borrowRange() {
+    if (_preGuest === null) _preGuest = {from: _val('rf-from'), to: _val('rf-to'), preset: _preset};
+  }
   function guestRange() {
     const f = document.getElementById('rf-from'), t = document.getElementById('rf-to');
-    if (_preGuest === null) _preGuest = {from: f.value, to: t.value, preset: _preset};
+    borrowRange();
     const now = new Date(), from = new Date(now);
     from.setDate(from.getDate() - GUEST_RANGE_DAYS);
     _preset = null;
@@ -585,8 +605,10 @@
     // The guest survey is pulled once a week, so that tab lands on its own
     // nine-day window unless a range was already chosen here. Every other
     // tab keeps the page default.
+    // By Venue lands on the next 60 days, like the dashboard widget.
     if (tab === 'guest' && !_rangeChosen) guestRange();
-    else if (tab !== 'guest' && !_rangeChosen) guestRangeRestore();
+    else if (tab === 'venues' && !_rangeChosen) { borrowRange(); preset('next60'); }
+    else if (!_rangeChosen) guestRangeRestore();
     document.querySelectorAll('.rpt-tab').forEach(b => {
       b.classList.toggle('active', b.dataset.tab === tab);
       if (b.dataset.tab === tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
@@ -1002,6 +1024,60 @@
         + (d.values.length ? table('t-adv-values', 'Answers', [
           {key: 'value', label: 'Answer'}, {key: 'shows', label: 'Shows', num: true},
         ], d.values, {sortKey: 'shows', note: 'All answers in the filtered shows (the list ignores Answer and Answer contains).'}) : '');
+    },
+    async venues(onDrawn) {
+      const head = document.getElementById('rpt-venues-filters').innerHTML;
+      const d = await get('/api/reports/by-venue?' + params(_venParams()));
+      onDrawn(() => { const s = document.getElementById('rv-detail'); if (s) s.value = _ven.detail; });
+      const t = d.totals, today = localTodayIso(), venues = [];
+      d.rows.forEach(r => {                      // sorted by venue, then first day
+        const v = venues[venues.length - 1];
+        if (!v || v.name !== r.venue) venues.push({name: r.venue, shows: [r]}); else v.shows.push(r);
+      });
+      const cnt = (n, w) => `${num(n)} ${w}${n === 1 ? '' : 's'}`;
+      // Never drawn as a table: it gives the CSV button its rows and columns.
+      const raw = k => r => r[k] == null ? '' : r[k];
+      table('t-ven', 'Shows by venue', [
+        ...[['venue', 'Venue'], ['name', 'Show'], ['company', 'Arts Group'], ['load_in', 'Load-in'], ['first_perf', 'First show date'],
+            ['last_perf', 'Last show date'], ['performances', 'Performances'], ['load_out', 'Load-out'], ['pm_name', 'PM']]
+          .map(([key, label]) => ({key, label, csv: raw(key)})),
+        {key: 'cover_pms', label: 'Covering PMs', csv: r => r.cover_pms.join(', ')},
+        {key: 'crew', label: 'Crew requested', csv: r => r.crew.requested}, {key: 'crew', label: 'Crew scheduled', csv: r => r.crew.scheduled},
+        {key: 'gear_lines', label: 'Gear lines', csv: raw('gear_lines')}, {key: 'schedule_text', label: 'Schedule issued', csv: raw('schedule_text')},
+        ...(d.brief ? [] : [{key: 'details', label: 'Notes and comments', csv: raw('details')}]),
+      ], d.rows);
+      const fact = (k, v, cls) => v ? `<span><span class="k">${k}</span> <b${cls ? ` class="${cls}"` : ''}>${esc(v)}</b></span>` : '';
+      const at = c => { const x = parseServerTime(c.at); return x && !isNaN(x) ? ', ' + x.toLocaleDateString(undefined, {month: 'short', day: 'numeric'}) : ''; };
+      const showHtml = r => {
+        const url = `/shows/${encodeURIComponent(r.id)}`, more = r.comment_count - r.comments.length;
+        return `<div class="psn-show"><div class="psn-head"><a href="${url}?tab=advance">${esc(r.name)}</a>${internalTag(r.internal)}
+            ${r.start && r.start <= today && r.end >= today ? '<span class="rpt-pill rpt-pill-ok">In house now</span>' : ''}
+            ${r.status === 'archived' ? '<span class="rpt-pill rpt-pill-dim">Archived</span>' : ''}
+            ${r.company ? `<span class="sub">${esc(r.company)}</span>` : ''}</div>
+          <div class="psn-facts">${fact('Load-in', r.load_in_text)}${fact(r.performances > 1 ? 'Shows' : 'Show', r.when || 'No date', r.when ? '' : 'none')}${fact('Load-out', r.load_out_text)}</div>
+          <div class="psn-facts">${fact('PM', r.pm_text, r.pm ? '' : 'none')}${r.pm && (r.pm.phone || r.pm.email) ? `<span class="k">${esc([r.pm.phone, r.pm.email].filter(Boolean).join(' · '))}</span>` : ''}
+            ${fact('Crew scheduled', r.crew_text)}${fact('Gear', r.gear_lines ? cnt(r.gear_lines, 'line') : '')}${fact('Schedule issued', r.schedule_text)}</div>
+          ${r.notes.map(n => `<div class="psn-note"><div class="field-label">${esc(n.label || 'Notes')}</div><div class="t">${esc(n.text)}</div></div>`).join('')}
+          ${r.comments.length ? `<div class="psn-note"><div class="field-label">Latest comments</div>${r.comments.map(c =>
+            `<div class="t"><span class="k text-dim">${esc(c.author + at(c))}:</span> ${esc(c.text)}</div>`).join('')}
+            ${more > 0 ? `<a class="sub" href="${url}?tab=comments">All ${r.comment_count} comments →</a>` : ''}</div>` : ''}</div>`;
+      };
+      return head + cards([
+        [num(t.shows), 'Shows'], [num(t.venues), 'Venues'], [num(t.performances), 'Performances in these dates'],
+        t.no_pm == null ? null : [num(t.no_pm), 'Shows with no PM'],
+      ]) + (d.not_listed ? `<div class="rpt-range-note" role="note">The list does not show the ${cnt(d.not_listed, 'oldest show')}. To see them, make the date range shorter.</div>` : '')
+        + (d.by_venue.length > 1 ? table('t-ven-sum', 'Venues', [
+          {key: 'venue', label: 'Venue'}, {key: 'shows', label: 'Shows', num: true},
+          {key: 'performances', label: 'Performances', num: true}, {key: 'days', label: 'Days booked', num: true},
+          ...(d.by_venue[0].days_pct == null ? [] : [{key: 'days_pct', label: '% of days', num: true, fmt: v => num(v, 1) + '%'}]),
+          {key: 'no_pm', label: 'No PM', num: true},
+        ], d.by_venue, {note: 'Days booked = days in these dates from the first day to the last day of each show. Two shows on one day are one day.'}) : '')
+        + (d.rows.length ? `<div class="psn-head" style="margin-bottom:8px"><span class="sub">By venue, earliest show first. Click a venue to close or open it.</span>
+          <button type="button" class="btn btn-xs btn-ghost" style="margin-left:auto" onclick="rptCsv('t-ven')">CSV</button></div>`
+          + venues.map(v => `<details class="form-section rpt-section psn-venue" open>
+              <summary class="form-section-header"><span class="section-icon">◈</span> ${esc(v.name)} <span class="n">${cnt(v.shows.length, 'show')}</span></summary>
+              <div class="form-section-body no-pad">${v.shows.map(showHtml).join('')}</div></details>`).join('')
+        : '<div class="rpt-loading text-dim">No shows for these filters.</div>');
     },
     async postnotes(onDrawn) {
       const head = document.getElementById('rpt-postnotes-filters').innerHTML;
@@ -1531,11 +1607,11 @@
   const RS = {list: [], dashboards: [], people: {}, active: null, loaded: false};
   const TAB_LABEL = {};
   document.querySelectorAll('.rpt-tab').forEach(b => { TAB_LABEL[b.dataset.tab] = b.textContent.trim(); });
-  const ALL_TAB_LABEL = {overview: 'Overview', income: 'Income & Savings', advance: 'Advance Fields', postnotes: 'Post-Show Notes', missing: 'Missing Info', groups: 'Arts Groups', assets: 'Assets',
+  const ALL_TAB_LABEL = {overview: 'Overview', venues: 'By Venue', income: 'Income & Savings', advance: 'Advance Fields', postnotes: 'Post-Show Notes', missing: 'Missing Info', groups: 'Arts Groups', assets: 'Assets',
     items: 'Item History', rentals: 'Rental Lines', labor: 'Labor & Techs', lines: 'Labor Lines',
     breaks: 'Break Exceptions', variance: 'Estimate vs Settlement', piano: 'Piano Tuning', sound: 'Sound Levels',
     guest: 'Guest Comments'};
-  const PRESET_LABEL = {month: 'This month', year: 'This year', '12m': 'Last 12 months', next12: 'Next 12 months', all: 'All time'};
+  const PRESET_LABEL = {last7: 'Last 7 days', next7: 'Next 7 days', next30: 'Next 30 days', next60: 'Next 60 days', month: 'This month', year: 'This year', '12m': 'Last 12 months', next12: 'Next 12 months', all: 'All time'};
   const J = {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'};
   async function send(url, method, body) {
     const r = await fetch(url, {method, headers: J, body: body === undefined ? undefined : JSON.stringify(body)});
@@ -1637,6 +1713,7 @@
       _miss.when = ['past', 'upcoming'].includes(p.when) ? p.when : 'all';
       _miss.undated = p.undated !== '0';
     }
+    if (v.tab === 'venues') _ven.detail = p.detail === 'brief' ? 'brief' : '';
     if (v.tab === 'advance') { _adv.field = p.field || ''; _adv.answer = p.answer || ''; _adv.q = p.q || ''; _adv.include = p.include || 'answered'; }
     if (v.tab === 'postnotes') {
       _notes.note = _noteOk(p.note); _notes.q = p.note_q || ''; _notes.shows = _notesShowsOk(p.note_shows);
@@ -1668,6 +1745,7 @@
     document.getElementById('rs-bar-name').textContent = a.name;
     document.getElementById('rs-bar-from').textContent = a.sent_by_name ? `from ${a.sent_by_name}` : '';
     const changed = RS.activeKey && viewKey(currentView()) !== RS.activeKey;
+    document.getElementById('rs-bar-mail').textContent = a.email && a.email.enabled ? `Weekly e-mail: ${mailWhen(a.email)}…` : 'Weekly e-mail…';
     document.getElementById('rs-bar-changed').hidden = !changed;
     document.getElementById('rs-bar-update').hidden = !changed;
   }
@@ -1733,14 +1811,17 @@
     m.textContent = text || ''; m.hidden = !text; m.classList.toggle('err', !!isErr);
     if (text && document.getElementById('rs-modal').style.display === 'none') alert(text);
   }
-  window.rptSavedOpen = async function() {
-    if (_tab === 'weekly') { alert('You cannot save weekly summaries as reports. Open a previous summary from the list below.'); return; }
+  window.rptSavedOpen = async function(mail) {
+    // Weekly Summary has nothing to save, but the bar's e-mail panel still opens.
+    const noSave = _tab === 'weekly';
+    if (noSave && !mail) { alert('You cannot save weekly summaries as reports. Open a previous summary from the list below.'); return; }
     document.getElementById('rs-modal').style.display = 'flex';
-    document.getElementById('rs-what').textContent = 'Saves: ' + describe(currentView()) + '. A named range such as “This year” moves with the date. Typed dates do not change.';
+    document.getElementById('rs-name').closest('.rs-save').hidden = noSave;
+    if (!noSave) document.getElementById('rs-what').textContent = 'Saves: ' + describe(currentView()) + '. A named range such as “This year” moves with the date. Typed dates do not change.';
     msg('');
     drawSaved();
     try { await loadSaved(); drawSaved(); } catch (e) { msg(e.message, true); }
-    const nm = document.getElementById('rs-name'); if (!nm.value) nm.focus();
+    const nm = document.getElementById('rs-name'); if (!nm.value && !_rsOpenPanel) nm.focus();
   };
   if (window.ToolsMenu) ToolsMenu.register('rpt-saved', () => {
     const weekly = _tab === 'weekly';
@@ -1755,7 +1836,7 @@
       {label: 'Save current view…', onSelect: () => rptSavedOpen(), disabled: weekly,
        title: weekly ? 'You cannot save weekly summaries as reports' : 'Name this tab and its filters'},
       {label: 'Manage…', onSelect: () => rptSavedOpen(), disabled: weekly,
-       title: 'Rename, send, delete or add a saved report to a dashboard'},
+       title: 'Rename, send, delete, e-mail each week or add a saved report to a dashboard'},
     ];
   });
   window.rptSavedCloseModal = function() { document.getElementById('rs-modal').style.display = 'none'; };
@@ -1795,6 +1876,14 @@
       paintBar();
     } catch (e) { alert(e.message); }
   };
+  // From the bar of the open report: straight to its weekly e-mail.
+  window.rptSavedMail = async function() {
+    if (!RS.active) return;
+    _rsOpenPanel = {id: RS.active.id, kind: 'mail'};
+    await rptSavedOpen(true);
+    const p = document.querySelector('#rs-list .rs-panel');
+    if (p) p.scrollIntoView({block: 'nearest'});
+  };
   let _rsOpenPanel = null;       // {id, kind}
   function drawSaved() {
     const host = document.getElementById('rs-list');
@@ -1811,6 +1900,8 @@
       head.appendChild(name);
       head.appendChild(mk('span', 'rs-item-meta', describe(r.view) + (r.sent_by_name ? ` · from ${r.sent_by_name}` : '')));
       item.appendChild(head);
+      const ml = mailLine(r);
+      if (ml) item.appendChild(ml);
       const acts = mk('div', 'rs-item-actions');
       const btn = (label, fn, title) => { const b = mk('button', 'btn btn-xs btn-ghost', label); b.type = 'button'; if (title) b.title = title; b.addEventListener('click', fn); acts.appendChild(b); return b; };
       btn('Open', () => { if (openSaved(r)) rptSavedCloseModal(); });
@@ -1820,9 +1911,10 @@
         try { await send(`/api/reports/saved/${r.id}`, 'PUT', {name: n.trim()}); await loadSaved(); drawSaved(); } catch (e) { msg(e.message, true); }
       });
       btn('Send to…', () => togglePanel(r, 'send'), 'Send a copy of this report to a different person');
+      btn('Weekly e-mail…', () => togglePanel(r, 'mail'), 'E-mail this report each week');
       btn('Add to dashboard…', () => togglePanel(r, 'dash'), 'Show this report as a widget on one of your dashboards');
       const del = btn('Delete', async () => {
-        if (!confirm(`Delete the saved report “${r.name}”? It is also removed from your dashboards; copies you sent others are kept.`)) return;
+        if (!confirm(`Delete the saved report “${r.name}”? It is also removed from your dashboards${r.email && r.email.enabled ? ', and its weekly e-mail stops' : ''}; copies you sent others are kept.`)) return;
         try {
           await send(`/api/reports/saved/${r.id}`, 'DELETE');
           if (RS.active && RS.active.id === r.id) rptSavedClose();
@@ -1831,7 +1923,7 @@
       });
       del.style.color = '#e5484d';
       item.appendChild(acts);
-      if (_rsOpenPanel && _rsOpenPanel.id === r.id) item.appendChild(_rsOpenPanel.kind === 'send' ? sendPanel(r) : dashPanel(r));
+      if (_rsOpenPanel && _rsOpenPanel.id === r.id) item.appendChild({send: sendPanel, dash: dashPanel, mail: mailPanel}[_rsOpenPanel.kind](r));
       host.appendChild(item);
     });
   }
@@ -1843,37 +1935,127 @@
   // whether they can open it: `can_open`).
   const TAB_AREA = {income: 'Assets', groups: 'Assets', assets: 'Assets', items: 'Assets', rentals: 'Assets',
     labor: 'Labor', lines: 'Labor', breaks: 'Labor', variance: 'Labor', piano: 'Piano Tuning'};
-  function sendPanel(r) {
-    const tab = r.view.tab;
-    const box = mk('div', 'rs-panel');
-    box.appendChild(mk('div', 'rpt-note', 'Each person gets a copy and a notification. The app sends only the tab and filters. Each person sees only the data that they have access to. The app does not send changes that you make after.'));
+  // The people list of Send to… and Weekly e-mail…: [search box, list].
+  // o.mail = also list the user, and only people with an address can be ticked.
+  function peoplePicker(tab, picked, onChange, o = {}) {
     const find = mk('input', 'field-input');
     find.type = 'search'; find.placeholder = 'Search people…'; find.setAttribute('aria-label', 'Search people');
-    box.appendChild(find);
     const list = mk('div', 'rs-people');
-    box.appendChild(list);
-    const picked = new Set();
     const draw = () => {
       list.textContent = '';
-      const people = RS.people[tab];
-      if (!people) { list.appendChild(mk('div', 'rpt-loading text-dim', 'Loading…')); return; }
+      const got = RS.people[tab];
+      if (!got) { list.appendChild(mk('div', 'rpt-loading text-dim', 'Loading…')); return; }
+      const people = o.mail ? [{id: got.me.id, name: 'Me', can_open: true, has_email: got.me.has_email, access: ''}, ...got.people] : got.people;
       const q = find.value.trim().toLowerCase();
       const rows = people.filter(p => !q || p.name.toLowerCase().includes(q));
       if (!rows.length) { list.appendChild(mk('div', 'rpt-loading text-dim', people.length ? 'No one by that name.' : 'No other user can open Reports.')); return; }
       rows.forEach(p => {
         // Someone who can't open this tab is listed but can't be picked —
         // a copy would only greet them with "you don't have access".
-        const off = p.can_open === false;
+        const denied = p.can_open === false, off = denied || (o.mail && !p.has_email);
         const l = mk('label', 'rs-person' + (off ? ' off' : ''));
         const c = mk('input'); c.type = 'checkbox'; c.checked = !off && picked.has(p.id); c.disabled = off;
-        c.addEventListener('change', () => { c.checked ? picked.add(p.id) : picked.delete(p.id); go.disabled = !picked.size; });
-        const sub = off ? `can't open ${TAB_AREA[tab] || ALL_TAB_LABEL[tab] || ''} reports` : (p.access || p.role || '');
+        if (off) picked.delete(p.id);
+        c.addEventListener('change', () => { c.checked ? picked.add(p.id) : picked.delete(p.id); onChange(); });
+        const sub = denied ? `can't open ${TAB_AREA[tab] || ALL_TAB_LABEL[tab] || ''} reports` : off ? 'no confirmed e-mail address' : (p.access || p.role || '');
         l.append(c, mk('span', null, p.name), mk('span', 'sub', sub));
-        if (off) l.title = `${p.name} cannot open the ${ALL_TAB_LABEL[tab] || tab} report.`;
+        if (denied) l.title = `${p.name} cannot open the ${ALL_TAB_LABEL[tab] || tab} report.`;
         list.appendChild(l);
       });
     };
     find.addEventListener('input', draw);
+    if (!RS.people[tab]) {
+      get('/api/reports/saved/people?tab=' + encodeURIComponent(tab))
+        .then(d => { RS.people[tab] = d; draw(); onChange(); }).catch(e => { list.textContent = e.message; });
+    }
+    draw();
+    return [find, list];
+  }
+  // ── Weekly e-mail (3.107.0) ──
+  const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const clock = t => { const [h, m] = t.split(':').map(Number); return `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`; };
+  const mailWhen = e => `${DAYS[e.weekday]} ${clock(e.time)}`;
+  function mailLine(r) {
+    const e = r.email;
+    if (!e || (!e.enabled && !e.last)) return null;
+    const box = mk('div', 'rs-item-meta');
+    if (e.enabled) box.appendChild(mk('span', 'rs-mail-on', `✉ Each ${mailWhen(e)} · ${e.recipients.length} ${_plural(e.recipients.length, 'person', 'people')} · next ${e.next_send.slice(0, 10)}`));
+    else box.appendChild(mk('span', null, 'Weekly e-mail is off'));
+    if (e.last) {
+      box.appendChild(document.createTextNode(` · last ${e.last.date}: ${e.last.sent} sent`));
+      e.last.other.forEach(x => {
+        const bad = x.status !== 'skipped';
+        const label = {skipped: 'skipped', failed: 'failed', stopped: 'not confirmed', sending: 'not confirmed'}[x.status] || x.status;
+        const sp = mk('span', bad ? 'rs-mail-bad' : null, `, ${x.count} ${label}`);
+        box.append(sp, document.createTextNode(x.message ? ` (${x.message})` : ''));
+      });
+    }
+    return box;
+  }
+  function mailPanel(r) {
+    const tab = r.view.tab, e = r.email || {enabled: true, weekday: 0, time: '07:00', recipients: null, skip_empty: false};
+    const box = mk('div', 'rs-panel');
+    box.appendChild(mk('div', 'rpt-note', 'Each person gets their own e-mail with the summary, the first rows and the full report as a PDF. The report shows only the data that the person has access to.'));
+    const p = r.view.params || {};
+    if (!r.view.preset && (p.from || p.to)) {
+      box.appendChild(mk('div', 'rpt-note rpt-warn-text', 'This report has typed dates, so each e-mail shows the same dates. For dates that move, open the report, click a range such as “Next 7 days”, then click Update.'));
+    }
+    const check = (text, on) => {
+      const l = mk('label', 'checkbox-label'), c = mk('input');
+      c.type = 'checkbox'; c.checked = on; l.append(c, document.createTextNode(' ' + text));
+      box.appendChild(l);
+      return c;
+    };
+    const on = check('Send this report each week', !!e.enabled);
+    const when = mk('div', 'rs-panel-row');
+    const day = mk('select', 'field-input rs-day'); day.setAttribute('aria-label', 'Day');
+    DAYS.forEach((n, i) => { const o = mk('option', null, n); o.value = i; day.appendChild(o); });
+    day.value = e.weekday;
+    const time = mk('input', 'field-input'); time.type = 'time'; time.value = e.time; time.setAttribute('aria-label', 'Time');
+    when.append(mk('span', 'field-label', 'SEND ON'), day, mk('span', 'field-label', 'AT'), time);
+    box.appendChild(when);
+    const picked = new Set(e.recipients || []);
+    // A new schedule starts with the user ticked.
+    const first = () => { const g = RS.people[tab]; if (g && e.recipients === null) { e.recipients = []; if (g.me.has_email) picked.add(g.me.id); } };
+    first();
+    const count = mk('span', 'rpt-note');
+    const upd = () => { count.textContent = `${picked.size} ${_plural(picked.size, 'person', 'people')} selected`; };
+    if (RS.people[tab]) box.append(...peoplePicker(tab, picked, upd, {mail: true}));
+    else {
+      const wait = mk('div', 'rs-people'); wait.appendChild(mk('div', 'rpt-loading text-dim', 'Loading…'));
+      box.appendChild(wait);
+      get('/api/reports/saved/people?tab=' + encodeURIComponent(tab)).then(d => {
+        RS.people[tab] = d; first(); wait.replaceWith(...peoplePicker(tab, picked, upd, {mail: true})); upd();
+      }).catch(err => { wait.textContent = err.message; });
+    }
+    const skip = check('Do not send when the report has no rows', !!e.skip_empty);
+    const row = mk('div', 'rs-panel-row');
+    const act = (label, cls, fn) => {
+      const b = mk('button', 'btn btn-sm ' + cls, label); b.type = 'button';
+      b.addEventListener('click', async () => { b.disabled = true; try { await fn(); } catch (x) { msg(x.message, true); } b.disabled = false; });
+      row.appendChild(b);
+      return b;
+    };
+    act('Save', 'btn-primary', async () => {
+      if (!RS.people[tab]) return;
+      const d = await send(`/api/reports/saved/${r.id}/email`, 'PUT', {enabled: on.checked, weekday: Number(day.value),
+        time: time.value, recipients: Array.from(picked), skip_empty: skip.checked});
+      _rsOpenPanel = null;
+      await loadSaved(); drawSaved();
+      msg(d.email && d.email.enabled ? `The app e-mails “${r.name}” each ${mailWhen(d.email)}. The next e-mail goes out on ${d.email.next_send.slice(0, 10)}.`
+        : `The weekly e-mail of “${r.name}” is off.`);
+    });
+    act('Send me a test now', 'btn-ghost', async () => { msg('The app makes the report…'); msg((await send(`/api/reports/saved/${r.id}/email/test`, 'POST')).message); });
+    row.appendChild(count); upd();
+    box.appendChild(row);
+    return box;
+  }
+  function sendPanel(r) {
+    const tab = r.view.tab;
+    const box = mk('div', 'rs-panel');
+    box.appendChild(mk('div', 'rpt-note', 'Each person gets a copy and a notification. The app sends only the tab and filters. Each person sees only the data that they have access to. The app does not send changes that you make after.'));
+    const picked = new Set();
+    box.append(...peoplePicker(tab, picked, () => { go.disabled = !picked.size; }));
     const row = mk('div', 'rs-panel-row');
     const go = mk('button', 'btn btn-sm btn-primary', 'Send');
     go.type = 'button'; go.disabled = true;
@@ -1889,8 +2071,6 @@
     });
     row.appendChild(go);
     box.appendChild(row);
-    if (!RS.people[tab]) get('/api/reports/saved/people?tab=' + encodeURIComponent(tab)).then(d => { RS.people[tab] = d.people || []; draw(); }).catch(e => { list.textContent = e.message; });
-    draw();
     return box;
   }
   function dashPanel(r) {
