@@ -64,9 +64,10 @@ import threading
 import time
 from collections import OrderedDict
 
-from flask import jsonify, request, session
+from flask import jsonify, session
 
 import s3_storage
+from web_util import json_body, json_obj
 
 _d = {}   # dependencies injected by register()
 
@@ -757,13 +758,6 @@ def _bool(v):
     return v is True or str(v).strip().lower() in ('1', 'true', 'yes', 'on')
 
 
-def _json_obj():
-    """The request's JSON body when it is an object, else {} (a bare string /
-    number / list body must not 500 on .get())."""
-    d = request.get_json(force=True, silent=True)
-    return d if isinstance(d, dict) else {}
-
-
 def register(app, **deps):
     """Wire the module into the Flask app. Required deps: get_db,
     get_app_setting, admin_required, log_audit, syslog_logger, instance_id."""
@@ -797,7 +791,7 @@ def register(app, **deps):
     @app.route('/settings/file-storage', methods=['POST'])
     @admin_required
     def file_storage_save():
-        data = _json_obj()
+        data = json_body()
         dual = '1' if _bool(data.get('dual_write')) else '0'
         pref = str(data.get('read_preference') or 's3').strip().lower()
         if pref not in ('s3', 'db'):
@@ -820,7 +814,7 @@ def register(app, **deps):
     @app.route('/settings/file-storage/migrate', methods=['POST'])
     @admin_required
     def file_storage_migrate():
-        data = _json_obj()
+        data = json_obj()
         direction = str(data.get('direction') or '')
         if direction not in DIRECTIONS:
             return jsonify({'success': False, 'error': 'Unknown direction.'}), 400

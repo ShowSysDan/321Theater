@@ -67,6 +67,7 @@ from io import BytesIO
 import app_config
 import project_docs
 import render_upload  # uploaded content -> PDF in a limited child process
+from web_util import json_body as _json_body, json_obj as _json_obj
 import server_unit  # dependency-free; one lead worker + shared slots per server
 import db_adapter
 from db_adapter import DBIntegrityError
@@ -1183,16 +1184,18 @@ try:
         storage_uri='theaterpg://' if db_adapter.is_configured() else 'memory://',
         in_memory_fallback_enabled=True,
     )
-    _limiter_available = True
 except ImportError:
     limiter = None
-    _limiter_available = False
     import warnings
     warnings.warn(
         'flask-limiter is not installed — login rate limiting is DISABLED. '
         'Install it: pip install flask-limiter',
         stacklevel=1,
     )
+
+
+def _rate_limit(rule, **kw):
+    return limiter.limit(rule, **kw) if limiter else (lambda f: f)
 
 
 def _get_upload_max():
@@ -2409,22 +2412,18 @@ def stop_cluster_heartbeat():
 
 # ─── Auth Decorators ──────────────────────────────────────────────────────────
 
+def _to_login():
+    """Signed out → the sign-in page, which returns to this address, query
+    string included. A write has no page to return to."""
+    return redirect(url_for('login', next=request.full_path.rstrip('?')
+                            if request.method in ('GET', 'HEAD') else None))
+
+
 def login_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
         if 'user_id' not in session:
-            return redirect(url_for('login', next=request.path))
-        return f(*args, **kwargs)
-    return decorated
-
-
-def admin_required(f):
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        if 'user_id' not in session:
-            return redirect(url_for('login'))
-        if session.get('user_role') != 'admin':
-            abort(403)
+            return _to_login()
         return f(*args, **kwargs)
     return decorated
 
@@ -2441,34 +2440,22 @@ def _readonly_guard(f, *args, **kwargs):
     return f(*args, **kwargs)
 
 
-def content_admin_required(f):
-    """Allow system admins and content admins (staff role)."""
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        if 'user_id' not in session:
-            return redirect(url_for('login'))
-        if session.get('user_role') == 'admin':
+def _role_required(allowed):
+    """Route decorator: signed in, `allowed()`, and the read-only guard."""
+    def deco(f):
+        @wraps(f)
+        def decorated(*args, **kwargs):
+            if 'user_id' not in session:
+                return _to_login()
+            if not allowed():
+                abort(403)
             return _readonly_guard(f, *args, **kwargs)
-        if session.get('is_content_admin'):
-            return _readonly_guard(f, *args, **kwargs)
-        abort(403)
-    return decorated
-
-
-def staff_or_admin_required(f):
-    """Allow staff and admin roles (but not plain users) to access a route."""
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        if 'user_id' not in session:
-            return redirect(url_for('login'))
-        if session.get('user_role') not in ('admin', 'staff'):
-            abort(403)
-        return _readonly_guard(f, *args, **kwargs)
-    return decorated
+        return decorated
+    return deco
 
 
 def _can_schedule_labor():
-    """Mirror of scheduler_required's permission check, usable inline.
+    """The scheduler_required rule, usable inline.
     Returns True if the current session may toggle scheduled / assign techs."""
     if 'user_id' not in session:
         return False
@@ -2481,18 +2468,6 @@ def _can_schedule_labor():
     return False
 
 
-def scheduler_required(f):
-    """Allow admins, staff, or users with the is_scheduler flag."""
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        if 'user_id' not in session:
-            return redirect(url_for('login'))
-        if _can_schedule_labor():
-            return _readonly_guard(f, *args, **kwargs)
-        abort(403)
-    return decorated
-
-
 def _is_asset_authority():
     """Admin, content admin or asset manager — the asset_manager_required
     rule (display / override checks; the decorator adds the read-only guard)."""
@@ -2500,37 +2475,18 @@ def _is_asset_authority():
                 or session.get('is_asset_manager'))
 
 
-def asset_manager_required(f):
-    """Allow admins, content-admins, or users with is_asset_manager flag."""
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        if 'user_id' not in session:
-            return redirect(url_for('login'))
-        if session.get('user_role') == 'admin':
-            return _readonly_guard(f, *args, **kwargs)
-        if session.get('is_content_admin'):
-            return _readonly_guard(f, *args, **kwargs)
-        if session.get('is_asset_manager'):
-            return _readonly_guard(f, *args, **kwargs)
-        abort(403)
-    return decorated
-
-
-def piano_manager_required(f):
-    """Allow admins or users with the is_piano_manager flag (3.9.0)."""
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        if 'user_id' not in session:
-            return redirect(url_for('login'))
-        if _is_piano_manager():
-            return _readonly_guard(f, *args, **kwargs)
-        abort(403)
-    return decorated
-
-
 def _is_piano_manager():
     """Piano Tuning manager: admins, or the per-user is_piano_manager flag."""
     return session.get('user_role') == 'admin' or bool(session.get('is_piano_manager'))
+
+
+admin_required = _role_required(lambda: session.get('user_role') == 'admin')
+content_admin_required = _role_required(
+    lambda: session.get('user_role') == 'admin' or session.get('is_content_admin'))
+staff_or_admin_required = _role_required(lambda: session.get('user_role') in ('admin', 'staff'))
+scheduler_required = _role_required(_can_schedule_labor)
+asset_manager_required = _role_required(_is_asset_authority)
+piano_manager_required = _role_required(_is_piano_manager)
 
 
 def _is_fire_watch_manager():
@@ -2556,7 +2512,7 @@ def show_advance_editor_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
         if 'user_id' not in session:
-            return redirect(url_for('login'))
+            return _to_login()
         show_id = kwargs.get('show_id')
         if show_id is None:
             abort(403)
@@ -6562,9 +6518,7 @@ def account_notify_prefs():
         if request.method == 'POST':
             if session.get('is_document_viewer'):
                 return jsonify({'success': False, 'error': 'Not available.'}), 403
-            data = request.get_json(silent=True)
-            if not isinstance(data, dict):
-                data = {}
+            data = _json_obj()
             given = [(k, 1 if data[k] else 0) for k in keys if k in data]
             _np_before = _notify_prefs(db, [uid])[uid]
             if given:
@@ -7748,7 +7702,9 @@ def _render_login():
                            login_messages=_login_page_messages())
 
 
-def _login_route():
+@app.route('/login', methods=['GET', 'POST'])
+@_rate_limit('15 per minute', methods=['POST'])
+def login():
     if 'user_id' in session:
         return redirect(url_for('index'))
 
@@ -7843,17 +7799,6 @@ def _login_route():
         flash('The username or password is not correct.', 'error')
 
     return _render_login()
-
-
-if _limiter_available and limiter:
-    @app.route('/login', methods=['GET', 'POST'])
-    @limiter.limit("15 per minute", methods=["POST"])
-    def login():
-        return _login_route()
-else:
-    @app.route('/login', methods=['GET', 'POST'])
-    def login():
-        return _login_route()
 
 
 @app.route('/logout')
@@ -7983,7 +7928,9 @@ def _handoff_host(url):
     return (url or '').split('://', 1)[-1][:80]
 
 
-def _auth_handoff_start_route():
+@app.route('/auth/handoff/start', methods=['POST'])
+@_rate_limit('20 per minute')
+def auth_handoff_start():
     if TEST_MODE or _connection_path() == 'gateway':
         abort(404)
     if not session.get('user_id') or session.get('must_change_password'):
@@ -8120,7 +8067,9 @@ def _handoff_complete(db, row, user, data, own):
     return resp
 
 
-def _auth_handoff_route():
+@app.route('/auth/handoff', methods=['GET', 'POST'])
+@_rate_limit('30 per minute')
+def auth_handoff():
     if TEST_MODE or _connection_path() == 'gateway':
         abort(404)
     own = _cluster_self_url()
@@ -8202,26 +8151,6 @@ def _auth_handoff_route():
         return _handoff_complete(db, row, user, data, own)
     finally:
         db.close()
-
-
-if _limiter_available and limiter:
-    @app.route('/auth/handoff/start', methods=['POST'])
-    @limiter.limit("20 per minute")
-    def auth_handoff_start():
-        return _auth_handoff_start_route()
-
-    @app.route('/auth/handoff', methods=['GET', 'POST'])
-    @limiter.limit("30 per minute")
-    def auth_handoff():
-        return _auth_handoff_route()
-else:
-    @app.route('/auth/handoff/start', methods=['POST'])
-    def auth_handoff_start():
-        return _auth_handoff_start_route()
-
-    @app.route('/auth/handoff', methods=['GET', 'POST'])
-    def auth_handoff():
-        return _auth_handoff_route()
 
 
 # ─── Session expiry status (expiry-warning watchdog) ──────────────────────────
@@ -8359,12 +8288,6 @@ def _gateway_db():
         return None
 
 
-def _gateway_json_body():
-    """Parsed JSON body as a dict — never raises on junk payloads."""
-    data = request.get_json(force=True, silent=True)
-    return data if isinstance(data, dict) else {}
-
-
 def _gw_log(event, client_ip, email=None, extra=''):
     """One consistent, fail2ban-parseable syslog line per gateway auth event.
     Emails are logged as truncated hashes, never raw addresses."""
@@ -8493,7 +8416,7 @@ def gateway_log_relay():
         abort(404)
     if (request.content_length or 0) > _GATEWAY_LOG_MAX_BODY:
         return jsonify({'ok': False}), 413
-    events = _gateway_json_body().get('events')
+    events = _json_obj().get('events')
     if not isinstance(events, list):
         return jsonify({'ok': False}), 400
     events = [e for e in events[:_GATEWAY_LOG_MAX_EVENTS] if isinstance(e, dict)]
@@ -8526,7 +8449,7 @@ def gateway_log_relay():
 def gateway_otp_request():
     if not _gateway_auth_ok():
         abort(404)
-    data = _gateway_json_body()
+    data = _json_obj()
     email = str(data.get('email') or '').strip().lower()
     client_ip = str(data.get('client_ip') or '')[:64]
     generic = {'status': 'ok'}
@@ -8602,7 +8525,7 @@ def gateway_otp_request():
 def gateway_otp_verify():
     if not _gateway_auth_ok():
         abort(404)
-    data = _gateway_json_body()
+    data = _json_obj()
     email = str(data.get('email') or '').strip().lower()
     code = str(data.get('code') or '').strip()
     client_ip = str(data.get('client_ip') or '')[:64]
@@ -10185,7 +10108,7 @@ def add_performance(show_id):
     if refused:
         return refused
     get_show_or_404(show_id)
-    data = _json_obj()
+    data = _json_body()
     perf_date, perf_time, bad = _perf_inputs(data)
     if bad:
         return jsonify({'success': False, 'error': bad}), 400
@@ -10221,7 +10144,7 @@ def update_performance(show_id, perf_id):
     if not perf:
         db.close()
         return jsonify({'success': False, 'error': 'Not found.'}), 404
-    perf_date, perf_time, bad = _perf_inputs(_json_obj())
+    perf_date, perf_time, bad = _perf_inputs(_json_body())
     if bad:
         db.close()
         return jsonify({'success': False, 'error': bad}), 400
@@ -13242,14 +13165,6 @@ _LO_HARDENED_XCU = '''<?xml version="1.0" encoding="UTF-8"?>
 '''
 
 
-def _json_obj():
-    """The request's JSON body as a dict — {} for a missing, invalid or
-    non-object body (a bare string / number / list): routes then answer with
-    their own 400 instead of an AttributeError 500 (3.49.0 review)."""
-    data = request.get_json(force=True, silent=True)
-    return data if isinstance(data, dict) else {}
-
-
 # Concurrent LibreOffice runs on this SERVER, all workers together (3.101.0;
 # it was 2 per worker = up to 8). Each soffice is hundreds of MB and a CPU
 # core; without a cap one user could start one per request thread. A caller that can't get a slot within
@@ -14738,21 +14653,13 @@ def manage_shows():
             t['project'] = (pnames.get(pid) or 'a project') if pid else ''
     db.close()
 
-    def _norm(v):
-        if v is None or isinstance(v, str):
-            return v
-        try:
-            return v.strftime('%Y-%m-%d')
-        except AttributeError:
-            return str(v)
-
     grace = _auto_archive_days()
     today = date.today()
     shows = []
     for r in rows:
         d = dict(r)
-        d['first_date'] = _norm(d['first_date'])
-        d['last_perf'] = _norm(d['last_perf'])
+        d['first_date'] = _iso_or_raw(d['first_date'])
+        d['last_perf'] = _iso_or_raw(d['last_perf'])
         # Active shows past their last date: when they'll auto-archive.
         last = _show_last_date(d['raw_show_date'], d['load_out_date'], [d['last_perf']])
         d['is_past'] = (d['status'] != 'archived' and not d['has_undated_perf']
@@ -14804,9 +14711,7 @@ def _save_days_setting(key, max_days, default=None):
                                'error': f'Days must be between 0 and {max_days}.'}), 400)
     db = get_db()
     before = _settings_values(db, [key])
-    db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) '
-               'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-               (key, str(days)))
+    _put_app_setting(db, key, str(days))
     audit_settings_save(db, before, detail=f'{key}={days}',
                         defaults=None if default is None else {key: str(default)})
     db.commit(); db.close()
@@ -15007,7 +14912,7 @@ def toggle_show_test_mode(show_id):
     """Flag a show as test/demo so reporting can exclude it. Idempotent."""
     if session.get('user_role') != 'admin' and not can_access_show(session['user_id'], show_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     is_test = 1 if data.get('is_test') else 0
     db = get_db()
     before = _show_audit_cols(db, show_id, ('is_test',))
@@ -15030,7 +14935,7 @@ def toggle_show_cancelled(show_id):
     Same access rule as the test flag. Idempotent."""
     if session.get('user_role') != 'admin' and not can_access_show(session['user_id'], show_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    val = 1 if _json_obj().get('is_cancelled') else 0
+    val = 1 if _json_body().get('is_cancelled') else 0
     db = get_db()
     before = _show_audit_cols(db, show_id, ('is_cancelled',))
     row = db.execute("UPDATE shows SET is_cancelled=%s, updated_at=CURRENT_TIMESTAMP "
@@ -15062,7 +14967,7 @@ def toggle_show_mode(show_id):
     Available to any user with edit access to the show (not just admins);
     read-only / restricted users are blocked by the decorator.
     """
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     mode = 'event' if data.get('show_mode') == 'event' else 'show'
     db = get_db()
     before = _show_audit_cols(db, show_id, ('show_mode',))
@@ -15615,7 +15520,7 @@ def clone_show(show_id):
 @admin_required
 def bulk_archive_shows():
     """Mass archive — accepts {show_ids: [...]} or {filter: 'past_30_days'}."""
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     raw_ids = data.get('show_ids') or []
     ids = [int(x) for x in raw_ids if str(x).strip().lstrip('-').isdigit()]
     if not ids:
@@ -15653,12 +15558,12 @@ def bulk_archive_shows():
 @admin_required
 def bulk_delete_shows():
     """Hard-delete shows (cascades to advance_data, schedule, etc.)."""
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     raw_ids = data.get('show_ids') or []
     ids = [int(x) for x in raw_ids if str(x).strip().lstrip('-').isdigit()]
     if not ids:
         return jsonify({'success': False, 'error': 'The request has no show_ids.'}), 400
-    confirm = (data.get('confirm') or '').strip().upper()
+    confirm = str(data.get('confirm') or '').strip().upper()
     if confirm != 'DELETE':
         return jsonify({'success': False,
                         'error': 'To delete more than one show, send confirm="DELETE".'}), 400
@@ -16216,12 +16121,12 @@ def merge_shows_preview(keeper_id):
 @app.route('/shows/<int:keeper_id>/merge', methods=['POST'])
 @admin_required
 def merge_shows(keeper_id):
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     try:
         source_id = int(data.get('source_id'))
     except (TypeError, ValueError):
         return jsonify({'success': False, 'error': 'Select the duplicate show.'}), 400
-    if (data.get('confirm') or '').strip().upper() != 'MERGE':
+    if str(data.get('confirm') or '').strip().upper() != 'MERGE':
         return jsonify({'success': False, 'error': 'Type MERGE to confirm.'}), 400
     if source_id == keeper_id:
         return jsonify({'success': False, 'error': 'Select two different shows.'}), 400
@@ -16378,7 +16283,7 @@ def merge_shows(keeper_id):
 @admin_required
 def move_attachment(show_id, aid):
     """Re-home a single file to another show (used standalone and by merge)."""
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     try:
         target_id = int(data.get('target_show_id'))
     except (TypeError, ValueError):
@@ -16466,7 +16371,7 @@ def s3_settings_save():
     """Save S3 storage config. `source` picks ini (db_config.ini, the
     historical default) or gui (the values saved here). The secret key is
     write-only: blank on save keeps the stored one."""
-    data = _json_obj()
+    data = _json_body()
     source = (data.get('source') or 'ini').strip().lower()
     if source not in ('ini', 'gui'):
         return jsonify({'success': False, 'error': "The source must be 'ini' or 'gui'."}), 400
@@ -18452,7 +18357,7 @@ def add_contact():
 @app.route('/settings/contacts/<int:cid>/edit', methods=['POST'])
 @content_admin_required
 def edit_contact(cid):
-    data = _json_obj()
+    data = _json_body()
     db = get_db()
     before = _snapshot_row(db, 'contacts', cid)
     if not before:
@@ -18598,7 +18503,7 @@ def add_user():
 @app.route('/settings/users/<int:uid>/edit', methods=['POST'])
 @admin_required
 def edit_user(uid):
-    data = _json_obj()
+    data = _json_body()
     display_name = (data.get('display_name') or '').strip()
     email = (data.get('email') or '').strip()
     role = data.get('role', 'user')
@@ -18896,7 +18801,7 @@ def set_view_mode():
 @app.route('/account/theme', methods=['POST'])
 @login_required
 def set_theme():
-    data = _json_obj()
+    data = _json_body()
     theme = data.get('theme', 'dark')
     if theme not in ('dark', 'light', 'auto'):   # auto = follow the OS (3.15.0)
         theme = 'dark'
@@ -19115,8 +19020,8 @@ def form_preview_page():
 def add_form_field():
     data = _json_obj()
     section_id = data.get('section_id')
-    field_key  = data.get('field_key','').strip().lower().replace(' ','_')
-    label      = data.get('label','').strip()
+    field_key  = str(data.get('field_key') or '').strip().lower().replace(' ','_')
+    label      = str(data.get('label') or '').strip()
     if not section_id or not field_key or not label:
         return jsonify({'success': False, 'error': 'The section_id, field_key, and label are necessary.'}), 400
 
@@ -19159,7 +19064,7 @@ def add_form_field():
 @app.route('/settings/form-fields/<int:fid>/edit', methods=['POST'])
 @content_admin_required
 def edit_form_field(fid):
-    data = _json_obj()
+    data = _json_body()
     vals = _form_field_values(data)
     db = get_db()
     ftype = data.get('field_type')
@@ -19737,7 +19642,7 @@ def pdf_template_file(tid):
 @app.route('/settings/pdf-templates/<int:tid>/fields', methods=['POST'])
 @content_admin_required
 def save_pdf_template_fields(tid):
-    data = _json_obj()
+    data = _json_body()
     fields = data.get('fields', [])
     if not isinstance(fields, list):
         return jsonify({'success': False, 'error': 'fields must be a list.'}), 400
@@ -20364,8 +20269,8 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
 @content_admin_required
 def add_form_section():
     data = _json_obj()
-    section_key = data.get('section_key','').strip().lower().replace(' ','_')
-    label = data.get('label','').strip()
+    section_key = str(data.get('section_key') or '').strip().lower().replace(' ','_')
+    label = str(data.get('label') or '').strip()
     if not section_key or not label:
         return jsonify({'success': False, 'error': 'The section_key and label are necessary.'}), 400
     db = get_db()
@@ -20396,7 +20301,7 @@ def add_form_section():
 @app.route('/settings/form-sections/<int:sid>/edit', methods=['POST'])
 @content_admin_required
 def edit_form_section(sid):
-    data = _json_obj()
+    data = _json_body()
     db = get_db()
     before = _snapshot_row(db, 'form_sections', sid)
     if not before:
@@ -20406,7 +20311,7 @@ def edit_form_section(sid):
     asset_cat_id = int(asset_cat_raw) if str(asset_cat_raw or '').strip().isdigit() else None
     db.execute("""
         UPDATE form_sections SET label=%s, collapsible=%s, icon=%s, default_open=%s, asset_category_id=%s WHERE id=%s
-    """, (data.get('label',''),
+    """, (str(data.get('label') or ''),
           1 if data.get('collapsible', True) else 0,
           data.get('icon','◈'),
           0 if str(data.get('default_open', '1')) == '0' else 1,
@@ -20816,8 +20721,8 @@ def api_schedule_meta_fields():
 @content_admin_required
 def add_sched_meta_field():
     data = _json_obj()
-    field_key = data.get('field_key', '').strip().lower().replace(' ', '_')
-    label = data.get('label', '').strip()
+    field_key = str(data.get('field_key') or '').strip().lower().replace(' ', '_')
+    label = str(data.get('label') or '').strip()
     if not field_key or not label:
         return jsonify({'success': False, 'error': 'The field_key and label are necessary.'}), 400
     db = get_db()
@@ -20829,7 +20734,7 @@ def add_sched_meta_field():
             VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id
         """, (field_key, label,
               data.get('field_type', 'text'),
-              data.get('advance_field_key', '').strip() or None,
+              str(data.get('advance_field_key') or '').strip() or None,
               max_order + 10,
               data.get('width_hint', 'half'),
               1 if data.get('show_in_contacts') else 0))
@@ -20863,7 +20768,7 @@ def edit_sched_meta_field(fid):
         WHERE id=%s
     """, (data.get('label', ''),
           data.get('field_type', 'text'),
-          data.get('advance_field_key', '').strip() or None,
+          str(data.get('advance_field_key') or '').strip() or None,
           data.get('width_hint', 'half'),
           1 if data.get('show_in_contacts') else 0,
           fid))
@@ -20968,7 +20873,7 @@ def save_server_settings():
     now = _time_mod.time()
     if now - _last_port_change < 30:
         return jsonify({'success': False, 'error': 'A user changed the port a short time ago. Wait 30 seconds.'}), 429
-    data = _json_obj()
+    data = _json_body()
     port_str = str(data.get('app_port', '5400')).strip()
     try:
         port_val = int(port_str)
@@ -21024,7 +20929,7 @@ def save_server_settings():
 @app.route('/settings/syslog', methods=['POST'])
 @admin_required
 def save_syslog_settings():
-    data = _json_obj()
+    data = _json_body()
     # Validate syslog host — block metadata/link-local to prevent exfiltration
     syslog_host = data.get('syslog_host', '')
     if syslog_host and _is_blocked_host(syslog_host):
@@ -21512,7 +21417,7 @@ def _schedule_template_state(db, tid):
 @content_admin_required
 def add_schedule_template():
     data = _json_obj()
-    name = data.get('name', '').strip()
+    name = str(data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'Name required.'}), 400
     db = get_db()
@@ -21532,7 +21437,7 @@ def add_schedule_template():
 @content_admin_required
 def edit_schedule_template(tid):
     data = _json_obj()
-    name = data.get('name', '').strip()
+    name = str(data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'Name required.'}), 400
     db = get_db()
@@ -21825,7 +21730,7 @@ def save_paperwork_time_settings():
     """Toggle the 12-hour hint on printed paperwork times (see the
     `dualtime` template filter). The app UI itself is 24-hour only —
     this setting affects PDF output exclusively."""
-    data = _json_obj()
+    data = _json_body()
     enabled = '1' if data.get('paperwork_dual_time') else '0'
     db = get_db()
     before = _settings_values(db, ['paperwork_dual_time'])
@@ -22560,7 +22465,7 @@ def arts_groups_merge(gid):
 @app.route('/settings/arts-groups/<int:gid>/contacts/add', methods=['POST'])
 @content_admin_required
 def arts_group_contact_add(gid):
-    data = _json_obj()
+    data = _json_body()
     c_name = (data.get('name') or '').strip()
     db = get_db()
     try:
@@ -22590,7 +22495,7 @@ def arts_group_contact_add(gid):
 @app.route('/settings/arts-groups/<int:gid>/contacts/<int:cid>/edit', methods=['POST'])
 @content_admin_required
 def arts_group_contact_edit(gid, cid):
-    data = _json_obj()
+    data = _json_body()
     c_name = (data.get('name') or '').strip()
     db = get_db()
     try:
@@ -22713,7 +22618,7 @@ def save_logo():
         if err:
             return err
     else:
-        data_uri = str(_json_obj().get('logo_data', '') or '')
+        data_uri = str(_json_body().get('logo_data', '') or '')
         # Only an inline image: the value lands in every PDF's <img src>, and
         # WeasyPrint would fetch an http:// or file:// URL from the server (3.29.0).
         if data_uri and not re.match(r'^data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$', data_uri):
@@ -23170,7 +23075,7 @@ def modules_save():
 @app.route('/settings/upload-size', methods=['POST'])
 @admin_required
 def save_upload_size():
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     try:
         mb = int(data.get('upload_max_mb', 20))
         mb = max(1, min(mb, 500))
@@ -23551,7 +23456,7 @@ def test_ai_node():
 @app.route('/settings/smtp', methods=['POST'])
 @admin_required
 def save_smtp_settings():
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     db = get_db()
     _smtp_keys = ('smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass',
                   'smtp_from', 'smtp_tls')
@@ -23571,7 +23476,7 @@ def save_smtp_settings():
 @admin_required
 def test_smtp_connection():
     import smtplib
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     host     = data.get('smtp_host', '')
     try:
         port = int(data.get('smtp_port') or 587)
@@ -23634,7 +23539,7 @@ def test_smtp_connection():
 @app.route('/settings/email-provider', methods=['POST'])
 @admin_required
 def save_email_provider_settings():
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     db = get_db()
     provider = data.get('email_provider', 'smtp')
     if provider not in ('smtp', 'direct'):
@@ -23656,8 +23561,8 @@ def save_email_provider_settings():
 @admin_required
 def test_email_provider():
     """Send a test email through the currently configured email provider."""
-    data = request.get_json(force=True) or {}
-    to_addr = data.get('test_to', '').strip()
+    data = _json_body()
+    to_addr = str(data.get('test_to') or '').strip()
     if not to_addr:
         return jsonify({'success': False, 'message': 'The address of the test recipient is necessary.'})
     success, message = _send_email(
@@ -23928,7 +23833,7 @@ def email_message_resend(mid):
     """Resend a stored message to its original recipient or to corrected /
     extra addresses. Body: {"to": "a@x, b@y", "log_id": <row it came from>}.
     Same subject, bodies and attachments; logged as new rows (resend_of)."""
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     to = [t.strip() for t in re.split(r'[,;\s]+', str(data.get('to') or '')) if t.strip()]
     bad = [t for t in to if not _EMAIL_ADDR_RE.match(t)]
     if not to or bad:
@@ -23980,7 +23885,7 @@ def email_retention_save():
     """How long stored email content (for preview / resend) is kept.
     Body: {"days": one of EMAIL_RETENTION_CHOICES}. The log rows never expire."""
     try:
-        days = int((request.get_json(force=True) or {}).get('days'))
+        days = int(_json_body().get('days'))
     except (TypeError, ValueError):
         days = 0
     if days not in EMAIL_RETENTION_CHOICES:
@@ -24133,7 +24038,7 @@ def email_errors_clear():
 @app.route('/settings/pdf-emails', methods=['POST'])
 @admin_required
 def save_pdf_email_settings():
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     db = get_db()
     keys = ('pdf_email_send_hour',
             'advance_email_enabled',   'advance_email_days_before',
@@ -24311,7 +24216,7 @@ def api_cluster_peers():
 @admin_required
 def save_cluster_settings():
     """Save cluster heartbeat settings. Restarts heartbeat thread if needed."""
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     valid_force = {'auto', 'always', 'never'}
     keys = ('cluster_heartbeat_enabled',
             'cluster_heartbeat_interval_sec',
@@ -24521,8 +24426,8 @@ def _position_category_dup(db, name, exclude_id=None):
 @app.route('/settings/position-categories/add', methods=['POST'])
 @scheduler_required
 def add_position_category():
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
+    data = _json_body()
+    name = str(data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     db = get_db()
@@ -24548,8 +24453,8 @@ def add_position_category():
 @app.route('/settings/position-categories/<int:cid>/edit', methods=['POST'])
 @scheduler_required
 def edit_position_category(cid):
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
+    data = _json_body()
+    name = str(data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     db = get_db()
@@ -24610,8 +24515,8 @@ def _job_override_rate(raw):
 @app.route('/settings/job-positions/add', methods=['POST'])
 @scheduler_required
 def add_job_position():
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
+    data = _json_body()
+    name = str(data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     category_id = data.get('category_id') or None
@@ -24638,8 +24543,8 @@ def add_job_position():
 @app.route('/settings/job-positions/<int:pid>/edit', methods=['POST'])
 @scheduler_required
 def edit_job_position(pid):
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
+    data = _json_body()
+    name = str(data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     category_id = data.get('category_id') or None
@@ -24708,7 +24613,7 @@ def save_show_labor_notes(show_id):
     r = _show_write_refusal(show_id)
     if r:
         return r
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     notes = (data.get('labor_notes') or '').strip()
     db = get_db()
     prev = db.execute('SELECT labor_notes FROM shows WHERE id=%s FOR NO KEY UPDATE',
@@ -25160,9 +25065,7 @@ def add_labor_request(show_id):
     r = _show_write_refusal(show_id)
     if r:
         return r
-    data = request.get_json(force=True, silent=True)
-    if not isinstance(data, dict):
-        return jsonify({'success': False, 'error': 'The request is not correct.'}), 400
+    data = _json_body()
     times, err = _labor_times(data, require_all=True)
     if err:
         return jsonify({'success': False, 'error': err}), 400
@@ -25188,9 +25091,7 @@ def update_labor_request(show_id, rid):
     r = _show_write_refusal(show_id)
     if r:
         return r
-    data = request.get_json(force=True, silent=True)
-    if not isinstance(data, dict):
-        return jsonify({'success': False, 'error': 'The request is not correct.'}), 400
+    data = _json_body()
     # Times must read as HH:MM (or blank) — free text is refused, never stored.
     times, err = _labor_times(data)
     if err:
@@ -25831,7 +25732,7 @@ def set_show_billable_items(show_id):
     r = _show_write_refusal(show_id)
     if r:
         return r
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     raw_ids = data.get('billable_item_ids') or []
     ids = []
     for v in raw_ids:
@@ -26438,7 +26339,7 @@ def set_post_show_hide_billable(show_id):
     r = _show_write_refusal(show_id)
     if r:
         return r
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     val = '1' if data.get('hide') else '0'
     db = get_db()
     was = '1' if _post_show_hide_billable(db, show_id) else '0'
@@ -26469,7 +26370,7 @@ def add_post_show_labor(show_id):
     r = _show_write_refusal(show_id)
     if r:
         return r
-    data = _json_obj()
+    data = _json_body()
     # Times must read as HH:MM (or blank) and work_date as a date — free text
     # stored here billed 0 hours, a bad date was a PG 500.
     times, err = _labor_times(data, require_all=True)
@@ -27196,9 +27097,7 @@ def api_labor_scheduler_update(rid):
     """Update only the scheduling fields on a labor request."""
     if session.get('is_readonly'):
         return jsonify({'success': False, 'error': 'Read-only access.'}), 403
-    data = request.get_json(force=True, silent=True)
-    if not isinstance(data, dict):
-        return jsonify({'success': False, 'error': 'The request is not correct.'}), 400
+    data = _json_body()
     try:
         work_date = _labor_work_date(data.get('work_date'))
     except ValueError:
@@ -27346,9 +27245,7 @@ def api_labor_scheduler_delete(rid):
 @scheduler_required
 def api_labor_scheduler_add():
     """Add a new labor request from the scheduler view."""
-    data = request.get_json(force=True, silent=True)
-    if not isinstance(data, dict):
-        return jsonify({'success': False, 'error': 'The request is not correct.'}), 400
+    data = _json_body()
     show_id = data.get('show_id')
     if not show_id:
         return jsonify({'success': False, 'error': 'show_id required'}), 400
@@ -27393,7 +27290,7 @@ def api_labor_scheduler_create_show():
     to come back later via the normal advance flow and fill in the rest."""
     if session.get('is_readonly'):
         return jsonify({'success': False, 'error': 'Read-only access.'}), 403
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'The show name is necessary.'}), 400
@@ -27875,7 +27772,7 @@ def _find_or_create_project(db, name, *, defaults=None):
 def api_overhead_projects_add():
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     payload = _project_payload(data)
     if not payload['name']:
         return jsonify({'success': False, 'error': 'The project name is necessary.'}), 400
@@ -27901,7 +27798,7 @@ def api_overhead_projects_add():
 def api_overhead_projects_update(pid):
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     payload = _project_payload(data)
     if not payload['name']:
         return jsonify({'success': False, 'error': 'The project name is necessary.'}), 400
@@ -28111,7 +28008,7 @@ def api_overhead_group_add():
     """
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     wd = _parse_iso_date(data.get('work_date'))
     if not wd:
         return jsonify({'success': False, 'error': 'A correct work_date is necessary.'}), 400
@@ -28189,7 +28086,7 @@ def api_overhead_group_update(gid):
     """
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     db = get_db()
     try:
         row = db.execute('SELECT * FROM overhead_labor_groups WHERE id=%s', (gid,)).fetchone()
@@ -28308,7 +28205,7 @@ def api_overhead_request_add():
     """Add a labor line to a sub-group."""
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     gid = data.get('group_id')
     if not gid:
         return jsonify({'success': False, 'error': 'group_id required'}), 400
@@ -28358,7 +28255,7 @@ def api_overhead_request_update(rid):
     requested_name, is_scheduled, scheduled_crew_member_id."""
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     db = get_db()
     row = db.execute('SELECT * FROM overhead_labor_requests WHERE id=%s', (rid,)).fetchone()
     if not row:
@@ -28653,7 +28550,7 @@ def _template_payload_from_request(data):
 def api_overhead_templates_add():
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     try:
         payload = _template_payload_from_request(data)
     except ValueError as e:
@@ -28684,7 +28581,7 @@ def api_overhead_templates_add():
 def api_overhead_templates_update(tid):
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     try:
         payload = _template_payload_from_request(data)
     except ValueError as e:
@@ -28760,7 +28657,7 @@ def api_overhead_templates_generate():
     """
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     df = _parse_iso_date(data.get('from'))
     dt = _parse_iso_date(data.get('to'))
     if not df or not dt:
@@ -29020,8 +28917,8 @@ def crew_tracker():
 @app.route('/settings/pay-rate-levels/add', methods=['POST'])
 @admin_required
 def add_pay_rate_level():
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
+    data = _json_body()
+    name = str(data.get('name') or '').strip()
     try:
         rate = float(data.get('hourly_rate') or 0)
     except (TypeError, ValueError):
@@ -29049,8 +28946,8 @@ def add_pay_rate_level():
 @app.route('/settings/pay-rate-levels/<int:lid>/edit', methods=['POST'])
 @admin_required
 def edit_pay_rate_level(lid):
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
+    data = _json_body()
+    name = str(data.get('name') or '').strip()
     try:
         rate = float(data.get('hourly_rate') or 0)
     except (TypeError, ValueError):
@@ -29089,7 +28986,7 @@ def toggle_pay_rate_level_estimate(lid):
     """Include/exclude a pay-rate level from the pre-show labor estimate. Test /
     placeholder levels can be excluded so they never become the "highest tech
     rate" the estimate reaches for."""
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     include_est = 1 if data.get('include_in_estimate') else 0
     db = get_db()
     before = _snapshot_row(db, 'pay_rate_levels', lid)
@@ -29140,8 +29037,8 @@ def api_crew_members():
 @app.route('/settings/crew-members/add', methods=['POST'])
 @scheduler_required
 def add_crew_member():
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
+    data = _json_body()
+    name = str(data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     rate_level_id = data.get('rate_level_id') or None
@@ -29171,8 +29068,8 @@ def add_crew_member():
 @app.route('/settings/crew-members/<int:mid>/edit', methods=['POST'])
 @scheduler_required
 def edit_crew_member(mid):
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
+    data = _json_body()
+    name = str(data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     db = get_db()
@@ -29340,7 +29237,7 @@ def toggle_crew_qualification():
     Body: {crew_member_id, position_id, status}  status: 0 (clear),
     1 (in_progress), 2 (qualified).
     """
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     crew_member_id = data.get('crew_member_id')
     position_id = data.get('position_id')
     if not crew_member_id or not position_id:
@@ -29394,7 +29291,7 @@ def toggle_crew_qualification():
 def save_crew_training_notes(mid):
     """Persist per-technician training notes shown only in the Edit
     Qualifications dialog."""
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     notes = (data.get('training_notes') or '').strip()
     db = get_db()
     exists = db.execute('SELECT training_notes FROM crew_members WHERE id=%s',
@@ -29417,8 +29314,8 @@ def save_crew_training_notes(mid):
 @app.route('/settings/labor-billable-items/add', methods=['POST'])
 @scheduler_required
 def add_labor_billable_item():
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
+    data = _json_body()
+    name = str(data.get('name') or '').strip()
     try:
         cost = float(data.get('cost_per_crew') or 0)
     except (TypeError, ValueError):
@@ -29444,8 +29341,8 @@ def add_labor_billable_item():
 @app.route('/settings/labor-billable-items/<int:bid>/edit', methods=['POST'])
 @scheduler_required
 def edit_labor_billable_item(bid):
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
+    data = _json_body()
+    name = str(data.get('name') or '').strip()
     try:
         cost = float(data.get('cost_per_crew') or 0)
     except (TypeError, ValueError):
@@ -29493,7 +29390,7 @@ def warehouse_locations_list():
 @app.route('/settings/warehouse-locations', methods=['POST'])
 @admin_required
 def warehouse_location_add():
-    data = request.get_json() or {}
+    data = _json_body()
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'Name required'}), 400
@@ -29518,7 +29415,7 @@ def warehouse_location_add():
 @app.route('/settings/warehouse-locations/<int:loc_id>', methods=['PUT'])
 @admin_required
 def warehouse_location_edit(loc_id):
-    data = request.get_json() or {}
+    data = _json_body()
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'Name required'}), 400
@@ -29710,7 +29607,7 @@ def asset_categories_list():
 @app.route('/settings/asset-categories', methods=['POST'])
 @asset_manager_required
 def asset_category_add():
-    data = request.get_json() or {}
+    data = _json_body()
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'Name required'}), 400
@@ -29733,7 +29630,7 @@ def asset_category_add():
 @app.route('/settings/asset-categories/<int:cat_id>', methods=['PUT'])
 @asset_manager_required
 def asset_category_edit(cat_id):
-    data = request.get_json() or {}
+    data = _json_body()
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'Name required'}), 400
@@ -29933,7 +29830,7 @@ def _asset_notes(data):
 @app.route('/settings/asset-types', methods=['POST'])
 @asset_manager_required
 def asset_type_add():
-    data = request.get_json() or {}
+    data = _json_body()
     name = (data.get('name') or '').strip()
     category_id = data.get('category_id')
     if not name or not category_id:
@@ -30006,7 +29903,7 @@ def asset_type_add():
 @app.route('/settings/asset-types/<int:type_id>', methods=['PUT'])
 @asset_manager_required
 def asset_type_edit(type_id):
-    data = request.get_json() or {}
+    data = _json_body()
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'Name required'}), 400
@@ -30353,7 +30250,7 @@ def bulk_hide_from_pm():
     skipped. Returns the count of rows actually written so the UI can
     confirm.
     """
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     updates = data.get('updates') or []
     if not isinstance(updates, list):
         return jsonify({'error': 'updates must be a list'}), 400
@@ -30581,7 +30478,7 @@ def asset_type_members_list(type_id):
 @app.route('/settings/asset-types/<int:type_id>/members', methods=['POST'])
 @asset_manager_required
 def asset_type_member_add(type_id):
-    data = request.get_json() or {}
+    data = _json_body()
     component_id = data.get('component_type_id')
     if not component_id:
         return jsonify({'error': 'component_type_id required'}), 400
@@ -30654,7 +30551,7 @@ def asset_type_member_set_quantity(type_id, component_id):
     """Set how many of a component a system/package holds (e.g. 2 microphones).
     This quantity is what gets deducted from the component's global inventory
     when the system is placed on a show."""
-    data = request.get_json() or {}
+    data = _json_body()
     try:
         quantity = max(1, int(data.get('quantity')))
     except (TypeError, ValueError):
@@ -30703,7 +30600,7 @@ def asset_items_list(type_id):
 @app.route('/settings/asset-types/<int:type_id>/items', methods=['POST'])
 @asset_manager_required
 def asset_item_add(type_id):
-    data = request.get_json() or {}
+    data = _json_body()
     try:
         count = int(data.get('count') or 1)
     except (TypeError, ValueError):
@@ -30733,7 +30630,7 @@ def asset_item_add(type_id):
 @app.route('/settings/asset-items/<int:item_id>', methods=['PUT'])
 @asset_manager_required
 def asset_item_edit(item_id):
-    data = request.get_json() or {}
+    data = _json_body()
     db = get_db()
     def _int_or_none(v):
         try: return int(v) if v not in (None, '', 'null') else None
@@ -30794,7 +30691,7 @@ def asset_item_logs_list(item_id):
 @app.route('/settings/asset-items/<int:item_id>/logs', methods=['POST'])
 @asset_manager_required
 def asset_item_log_add(item_id):
-    data = request.get_json() or {}
+    data = _json_body()
     body = (data.get('body') or '').strip()
     if not body:
         return jsonify({'error': 'Entry body required'}), 400
@@ -30866,7 +30763,7 @@ def asset_item_delete(item_id):
 @app.route('/settings/asset-items/<int:item_id>/maintenance', methods=['POST'])
 @asset_manager_required
 def asset_item_maintenance_start(item_id):
-    data = request.get_json() or {}
+    data = _json_body()
     reason = (data.get('reason') or '').strip()
     notes = (data.get('notes') or '').strip()
     db = get_db()
@@ -32331,7 +32228,7 @@ def _unit_clash(db, item_id, start, end, exclude_sa_id=None):
 @app.route('/shows/<int:show_id>/assets', methods=['POST'])
 @show_advance_editor_required
 def show_asset_add(show_id):
-    data = request.get_json() or {}
+    data = _json_body()
     # The Add dialog reads the type id from a hidden <input>, so it arrives as
     # a STRING — coerce it, or the pinned-unit check below compared the
     # unit's int asset_type_id against '17' and refused every unit (3.16.1).
@@ -32612,7 +32509,7 @@ def _restore_show_asset_line(db, existing, sa_id, show_id):
 @app.route('/shows/<int:show_id>/assets/<int:sa_id>', methods=['PUT'])
 @show_advance_editor_required
 def show_asset_edit(show_id, sa_id):
-    data = request.get_json() or {}
+    data = _json_body()
     db = get_db()
     existing = db.execute(
         'SELECT * FROM show_assets WHERE id=%s AND show_id=%s',
@@ -33949,7 +33846,7 @@ def show_asset_price_override(show_id, sa_id):
     """Approver-only price override — edits the per-show locked_price
     without touching the catalog or other shows, and does NOT reset the
     show's approval state."""
-    data = request.get_json() or {}
+    data = _json_body()
     try:
         new_price = float(data.get('locked_price'))
     except (TypeError, ValueError):
@@ -34434,7 +34331,7 @@ def asset_dbt_update(table, row_id):
         return jsonify({'error': 'Unknown table'}), 404
     if not cfg['editable'] or cfg.get('composite'):
         return jsonify({'error': 'You cannot edit this table here'}), 400
-    data = request.get_json() or {}
+    data = _json_body()
     updates = data.get('updates') or {}
     if not isinstance(updates, dict) or not updates:
         return jsonify({'error': 'No updates supplied'}), 400
@@ -34584,7 +34481,7 @@ def asset_dbt_reassign_children(type_id):
     """Move every child of a type to a different (top-level) group, or to no
     group at all. This is the unblock step before deleting or merging a row
     that accidentally became a folder."""
-    data = request.get_json() or {}
+    data = _json_body()
     raw = data.get('new_parent_id')
     new_parent_id = None
     if raw not in (None, '', 'null'):
@@ -34634,7 +34531,7 @@ def asset_dbt_merge_type(src_id):
     """Fold a duplicate type into another: units, show lines, system links
     and member rows are repointed at the target, then the source row is
     deleted. Show history survives with its locked prices intact."""
-    data = request.get_json() or {}
+    data = _json_body()
     try:
         target_id = int(data.get('target_id'))
     except (TypeError, ValueError):
@@ -36824,7 +36721,7 @@ def show_piano_tunings(show_id):
 def show_piano_tuning_create(show_id):
     if not _piano_module_on():
         abort(404)
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     vals, err = _piano_clean(data, _PIANO_REQUEST_FIELDS)
     if err:
         return jsonify({'error': err}), 400
@@ -36917,7 +36814,7 @@ def piano_tuning_update(tid):
     refusal = _piano_readonly_refusal(tid)
     if refusal:
         return refusal
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     db = get_db()
     cur = db.execute("SELECT t.*, COALESCE(s.name, 'House piano tuning') AS show_name "
                      'FROM piano_tunings t LEFT JOIN shows s ON s.id = t.show_id '
@@ -37413,7 +37310,7 @@ def piano_tuning_house_create():
     no show charge; its cost is reported under Piano Tuning reports."""
     if not _piano_module_on():
         abort(404)
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     vals, err = _piano_clean(data, _PIANO_REQUEST_FIELDS + _PIANO_MANAGER_FIELDS)
     if err:
         return jsonify({'error': err}), 400
@@ -37512,7 +37409,7 @@ def piano_vendors_list():
 def piano_vendor_create():
     if not _piano_module_on():
         abort(404)
-    vals, err = _piano_vendor_clean(request.get_json(force=True) or {})
+    vals, err = _piano_vendor_clean(_json_body())
     if err:
         return jsonify({'error': err}), 400
     db = get_db()
@@ -37540,7 +37437,7 @@ def piano_vendor_update(vid):
     Renaming doesn't rewrite past tunings' vendor name."""
     if not _piano_module_on():
         abort(404)
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     db = get_db()
     audit_before = _snapshot_row(db, 'piano_vendors', vid)
     if audit_before is None:
@@ -37650,7 +37547,7 @@ def piano_tuning_cancel_request(tid):
             t['status'], t['status']).lower() + '.'}), 409
     who = session.get('display_name') or session.get('username') or 'Someone'
     if request.method == 'POST':
-        note = str((request.get_json(force=True) or {}).get('note') or '').strip()[:2000]
+        note = str(_json_body().get('note') or '').strip()[:2000]
         db.execute('UPDATE piano_tunings SET cancel_requested_at=CURRENT_TIMESTAMP, '
                    'cancel_requested_by=%s, cancel_request_note=%s WHERE id=%s',
                    (session['user_id'], note, tid))
@@ -38694,7 +38591,7 @@ def _readiness_list_ids(db, window, include_test, q):
         where.append('COALESCE(s.is_test, 0) = 0')
     if q:
         where.append("(s.name ILIKE %s OR COALESCE(s.venue, '') ILIKE %s)")
-        pat = '%' + q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+        pat = _audit_like(q)
         params += [pat, pat]
     rows = db.execute(f"""
         SELECT s.id,
@@ -38822,7 +38719,7 @@ def readiness_config_save():
     from its effective default is stored (one equal to it is deleted), so an
     untouched labor_grace_days keeps following the no-labor alert setting.
     A save that changes nothing writes no audit row and no syslog line."""
-    data = _json_obj()
+    data = _json_body()
     keys = ['readiness_' + k for k in readiness.DEFAULTS]
     db = get_db()
     try:
@@ -38925,7 +38822,9 @@ def _form_int(name, default=0):
 _EMAIL_RE = re.compile(r'^[^@\s<>"\'(),;:\\]+@[^@\s<>"\'(),;:\\]+\.[^@\s<>"\'(),;:\\]+$')
 
 
-def _register_route():
+@app.route('/register', methods=['GET', 'POST'])
+@_rate_limit('10 per minute', methods=['POST'])
+def register():
     if session.get('user_id'):
         return redirect(url_for('index'))
     error = None
@@ -39033,17 +38932,6 @@ def _register_route():
     return render_template('register.html', error=error, user=None)
 
 
-if _limiter_available and limiter:
-    @app.route('/register', methods=['GET', 'POST'])
-    @limiter.limit("10 per minute", methods=["POST"])
-    def register():
-        return _register_route()
-else:
-    @app.route('/register', methods=['GET', 'POST'])
-    def register():
-        return _register_route()
-
-
 @app.route('/confirm-email/<token>')
 def confirm_email(token):
     db = get_db()
@@ -39085,7 +38973,7 @@ def pending_registrations():
 @app.route('/settings/pending-registrations/<int:reg_id>/approve', methods=['POST'])
 @admin_required
 def approve_registration(reg_id):
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     role = data.get('role', 'user')
     if role not in ('user', 'staff', 'admin'):   # same list as edit_user
         return jsonify({'error': 'The role is not correct'}), 400
@@ -39159,7 +39047,9 @@ def deny_registration(reg_id):
     return jsonify({'success': True})
 
 
-def _forgot_password_route():
+@app.route('/forgot-password', methods=['GET', 'POST'])
+@_rate_limit('5 per minute', methods=['POST'])
+def forgot_password():
     if session.get('user_id'):
         return redirect(url_for('index'))
     sent = False
@@ -39216,17 +39106,6 @@ def _forgot_password_route():
             db.close()
             sent = True
     return render_template('forgot_password.html', sent=sent, error=error, user=None)
-
-
-if _limiter_available and limiter:
-    @app.route('/forgot-password', methods=['GET', 'POST'])
-    @limiter.limit("5 per minute", methods=["POST"])
-    def forgot_password():
-        return _forgot_password_route()
-else:
-    @app.route('/forgot-password', methods=['GET', 'POST'])
-    def forgot_password():
-        return _forgot_password_route()
 
 
 @app.route('/reset-password/<token>', methods=['GET', 'POST'])
@@ -39470,7 +39349,7 @@ def message_receipts(msg_id):
 @app.route('/settings/messages', methods=['POST'])
 @admin_required
 def message_create():
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     title = (data.get('title') or '').strip()
     body_html = _sanitize_html((data.get('body_html') or '').strip())
     if not title:
@@ -39513,7 +39392,7 @@ def message_create():
 @app.route('/settings/messages/<int:msg_id>', methods=['PUT'])
 @admin_required
 def message_edit(msg_id):
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     audience, aud_err = _message_audience_from(data)
     if aud_err:
         return jsonify({'error': aud_err}), 400
@@ -39891,7 +39770,7 @@ def maintenance_notice_save(notice_id=None):
     audience (group keys), extra_recipients (text), email_subject,
     high_priority, post_banner, banner_dismissible, banner_on_login,
     send_email."""
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     title = (data.get('title') or '').strip()
     if not title:
         return jsonify({'error': 'Title required'}), 400
@@ -40010,7 +39889,7 @@ def maintenance_notice_complete(notice_id):
 
     Payload: subject, body_html, audience, extra_recipients, high_priority,
     send_email, remove_banner, post_banner."""
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     send_email = bool(data.get('send_email'))
     post_banner = bool(data.get('post_banner'))
     audience = _clean_audience(data.get('audience'))
@@ -40969,7 +40848,7 @@ def reports_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
         if 'user_id' not in session:
-            return redirect(url_for('login'))
+            return _to_login()
         if _can_view_reports():
             return f(*args, **kwargs)
         abort(403)
@@ -45438,6 +45317,7 @@ spot_module.register(
     log_audit_save=log_audit_save,
     settings_values=_settings_values,
     audit_settings_save=audit_settings_save,
+    put_app_setting=_put_app_setting,
     syslog_logger=syslog_logger,
     db_adapter=db_adapter,
     parse_time=_parse_24h_time,

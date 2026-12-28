@@ -75,7 +75,9 @@ from datetime import date, datetime, timedelta
 from functools import wraps
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from flask import abort, jsonify, render_template, request, session
+from flask import abort, jsonify, render_template, session
+
+from web_util import json_obj
 
 _d = {}
 
@@ -817,7 +819,7 @@ def _show_pull_view(show_id):
         abort(403)
     if session.get('is_readonly') or session.get('is_restricted'):
         return jsonify({'success': False, 'error': 'Read-only access.'}), 403
-    perf_key = str((request.get_json(silent=True) or {}).get('perf_key') or '')
+    perf_key = str(json_obj().get('perf_key') or '')
     item, cfg, err = _pull_item(show_id, perf_key)
     if not is_configured(cfg):
         return jsonify({'success': False, 'error': 'Spot is not set up.'}), 409
@@ -854,7 +856,7 @@ def _settings_page_view():
 
 
 def _settings_save_view():
-    data = request.get_json(silent=True) or {}
+    data = json_obj()
     updates = {}
     try:
         if 'spot_base_url' in data:
@@ -899,8 +901,7 @@ def _settings_save_view():
     try:
         before = _d['settings_values'](db, list(updates))
         for k, v in updates.items():
-            db.execute('INSERT INTO app_settings (key, value) VALUES (%s, %s) '
-                       'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', (k, v))
+            _d['put_app_setting'](db, k, v)
         changed = ','.join(sorted(updates))
         # Old → new per key; the API key only as "(changed)", never a value.
         _d['audit_settings_save'](db, before, entity_type='settings',
@@ -916,7 +917,7 @@ def _settings_save_view():
 def _settings_test_view():
     """Test the connection — with the form's (unsaved) URL/key when given.
     The SAVED key is only ever sent to the SAVED URL."""
-    data = request.get_json(silent=True) or {}
+    data = json_obj()
     db = _d['get_db']()
     try:
         cfg = load_settings(db)
@@ -979,7 +980,7 @@ def _mapping_get_view():
 
 def _mapping_save_view():
     """Replace one venue's sensors: {venue, monitors:[{id,name,unit}], ref}."""
-    data = request.get_json(silent=True) or {}
+    data = json_obj()
     venue = ' '.join(str(data.get('venue') or '').split())[:200]
     if not venue:
         return jsonify({'success': False, 'error': 'Venue required.'}), 400
@@ -1063,7 +1064,7 @@ def _run_now_view():
 
 def _admin_pull_view():
     """Settings → Spot "Pull now" for any show in the queue (admin)."""
-    data = request.get_json(silent=True) or {}
+    data = json_obj()
     try:
         show_id = int(data.get('show_id'))
     except (TypeError, ValueError):
@@ -1088,7 +1089,7 @@ def _admin_pull_view():
 def register(app, **deps):
     """Wire the module in. deps: get_db, get_current_user, login_required,
     admin_required, can_access_show, module_enabled, am_i_leader, log_audit,
-    log_audit_save, settings_values, audit_settings_save,
+    log_audit_save, settings_values, audit_settings_save, put_app_setting,
     syslog_logger, db_adapter, parse_time, get_distinct_venues,
     store_show_attachment, archive_show_attachment, test_mode."""
     _d.update(deps, app=app)
