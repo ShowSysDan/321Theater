@@ -1323,7 +1323,6 @@ function _advKeepUnshowable(el, key, value) {
   if (!_advBaseline || !(key in _advBaseline)) return;
   const local = _advFieldValue(el);
   if (local === value) return;
-  if (el.type === 'checkbox' && (value === '' || value === 'false')) return;  // '' = unticked
   _advBaseline[key] = local;
 }
 

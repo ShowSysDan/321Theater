@@ -1358,7 +1358,7 @@ select option { background: var(--bg-surface); color: var(--text); }
   .two-col { grid-template-columns: 1fr; }
   .export-grid { grid-template-columns: 1fr; }
   .form-row.cols-2, .form-row.cols-3 { grid-template-columns: 1fr; }
-  .adv-form-grid { grid-template-columns: 1fr !important; }
+  .adv-form-grid { grid-template-columns: minmax(0, 1fr) !important; }
   .adv-form-grid [style*="grid-column"] { grid-column: 1 / -1 !important; }
   .history-drawer { width: 100% !important; right: 0; }
 }
