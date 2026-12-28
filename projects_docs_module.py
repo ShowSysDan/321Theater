@@ -1111,7 +1111,7 @@ def _ws_clean_rows(raw, cur_by_id, position_ids):
     if not isinstance(raw, list):
         raise _refuse(400, 'Bad request.')
     if len(raw) > core.limits['worksheet_rows']:
-        raise _refuse(400, f'A worksheet can have a maximum of {core.limits['worksheet_rows']} rows.')
+        raise _refuse(400, f"A worksheet can have a maximum of {core.limits['worksheet_rows']} rows.")
     out, seen = [], set()
     for i, r in enumerate(raw, 1):
         if not isinstance(r, dict):

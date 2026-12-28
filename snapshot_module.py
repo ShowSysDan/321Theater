@@ -149,7 +149,7 @@ RESTORE_BLOCKED |= UNLISTED_TABLES
 #       AI something; to an admin reading a backup the module's tables do
 #       not exist, so neither do these rows.
 # The filter sits in the FOUR functions every path reads rows or counts
-# through — _scan_pg_dump and _read_pg_dump_table for the snapshot side,
+# through — _scan_pg_dump and _read_pg_dump_tables for the snapshot side,
 # _live_count and _read_live_table for the live side — so the table list, the
 # diff (both sides), restore preview and restore apply all see a table that
 # simply does not contain those rows: they can't be listed, counted, compared,

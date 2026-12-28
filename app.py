@@ -37792,10 +37792,10 @@ def _update_git_lines(*args, timeout=30):
 def _update_fetch():
     """Fetch, then the files that `git pull` will change. Compares with the
     branch that pull follows: origin/HEAD can be missing or a different one."""
+    _update_git_lines('fetch')
     if _update_git('rev-parse', '@{upstream}', timeout=10).returncode != 0:
         raise RuntimeError('The app folder does not follow a branch of the Git remote. '
                            'On the server, do "git branch --set-upstream-to=origin/<branch>" in the app folder.')
-    _update_git_lines('fetch')
     return _update_git_lines('diff', '--name-only', 'HEAD', '@{upstream}', timeout=10)
 
 

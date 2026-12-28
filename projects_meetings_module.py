@@ -1122,8 +1122,8 @@ def _routes_meetings(app):
                 raise _refuse(400, f"An agenda can have a maximum of {core.limits['agenda_items']} items.")
             plan = []           # [(id or None, task_id, text)]
             # The tasks of the items that stay, wherever they are in the list.
-            sent = [it.get('id') for it in items if isinstance(it, dict)]
-            seen_ids, seen_tasks = set(), {r['task_id'] for r in cur if r['id'] in sent} - {None}
+            sent = {str(it.get('id')).strip() for it in items if isinstance(it, dict)}
+            seen_ids, seen_tasks = set(), {r['task_id'] for r in cur if str(r['id']) in sent} - {None}
             for it in items:
                 if not isinstance(it, dict):
                     raise _refuse(400, 'An agenda item is not valid.')
