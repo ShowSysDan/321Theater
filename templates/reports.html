@@ -661,13 +661,9 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
                             ['mixed', 'Mixed'], ['neutral', 'Neutral']];
   const GUEST_PILL = {positive: 'ok', negative: 'bad', mixed: 'warn', neutral: 'dim'};
   const _guestOk = (pairs, v) => pairs.some(p => p[0] === String(v || '')) ? String(v) : '';
-  const _guest = {scope: _q0.get('scope') === 'all' ? 'all' : 'technical',
-                  area: _guestOk(GUEST_AREAS, _q0.get('area')),
+  const _guest = {area: _guestOk(GUEST_AREAS, _q0.get('area')),
                   sentiment: _guestOk(GUEST_SENTIMENTS, _q0.get('sentiment'))};
-  // Technical only is the default, so it is not written into the URL or a
-  // saved report — the endpoint assumes it.
-  const _guestParams = () => ({scope: _guest.scope === 'all' ? 'all' : '',
-                               area: _guest.area, sentiment: _guest.sentiment});
+  const _guestParams = () => ({area: _guest.area, sentiment: _guest.sentiment});
   function _guestUrl() {
     try {
       const u = new URL(location.href);
@@ -676,7 +672,6 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     } catch (e) {}
   }
   window.rptGuestApply = function() {
-    _guest.scope = _val('rg-scope') === 'all' ? 'all' : 'technical';
     _guest.area = _guestOk(GUEST_AREAS, _val('rg-area'));
     _guest.sentiment = _guestOk(GUEST_SENTIMENTS, _val('rg-sentiment'));
     rptLoad();
@@ -1726,11 +1721,10 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       _guestUrl();
       const d = await get('/api/reports/guest-comments?' + params(_guestParams()));
       onDrawn(() => {
-        const sc = document.getElementById('rg-scope'); if (sc) sc.value = _guest.scope;
         guestFill('rg-area', GUEST_AREAS, _guest.area);
         guestFill('rg-sentiment', GUEST_SENTIMENTS, _guest.sentiment);
       });
-      const t = d.totals || {}, rows = d.rows || [], all = _guest.scope === 'all';
+      const t = d.totals || {}, rows = d.rows || [];
       const pill = v => `<span class="rpt-pill rpt-pill-${GUEST_PILL[v] || 'dim'}">${esc(v || '—')}</span>`;
       if (!rows.length) {
         return head + '<div class="rpt-loading text-dim">No guest comments for these filters. Comments come with the weekly survey export (Settings → Guest Comments). The dates above are the show date of the comment.</div>';
@@ -1739,9 +1733,8 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
       // blank line — prepending d.subject too put the subject in twice.
       const mail = d.email_text || '';
       return head + cards([
-        [num(t.comments), all ? 'Comments' : 'Technical comments'],
+        [num(t.comments), 'Technical comments'],
         [num(t.positive), 'Positive'], [num(t.negative), 'Negative'], [num(t.other), 'Mixed / neutral'],
-        all ? [num(t.technical), 'Technical'] : null,
         [num(t.shows), 'Shows'], [num(t.venues), 'Venues'],
         [num(t.unmatched), 'Not matched to a show'],
       ]) + table('t-guest-area', 'By technical area', [
@@ -2182,7 +2175,6 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
     if (v.tab === 'rentals') { _rent.cat = p.asset_category_id || ''; _rent.type = p.asset_type_id || ''; }
     if (v.tab === 'breaks') _brk.min = p.min_diff || '5';
     if (v.tab === 'guest') {
-      _guest.scope = p.scope === 'all' ? 'all' : 'technical';
       // An area or sentiment this build no longer classifies into is dropped
       // and SAID — a filter quietly ignored would widen the report.
       _guest.area = _guestOk(GUEST_AREAS, p.area);

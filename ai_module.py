@@ -2033,7 +2033,7 @@ def build_inputs(db, start, end, with_labor, access=None):
     guest = {}
     try:
         gcm = _guest_module()
-        guest = gcm.comments_for_shows(db, ids, technical_only=True) if gcm else {}
+        guest = gcm.comments_for_shows(db, ids) if gcm else {}
     except Exception as e:
         guest = {}
         _log().warning(f'AI_SUMMARY_GUEST_FAILED err={type(e).__name__}')

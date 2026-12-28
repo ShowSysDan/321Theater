@@ -337,32 +337,20 @@ def _row_out(r):
     }
 
 
-def comments_for_show(db, show_id, technical_only=True):
-    """This show's guest comments, oldest first.
-
-    The Post Show tab passes the default — the owner's decision is that only
-    TECHNICAL comments render there; the rest are imported and counted but
-    never shown on a show. Hidden comments are excluded, always."""
-    # technical_only is kept for callers; since 3.71.0 nothing non-technical
-    # is ever shown, whatever they pass.
-    tech = f' AND {_TECH_SQL}'
-    rows = db.execute(
-        f'SELECT {_COLS} FROM guest_comments '
-        f'WHERE show_id = %s AND is_hidden = 0{tech} '
-        f'ORDER BY show_date, id', (show_id,)).fetchall()
-    return [_row_out(r) for r in rows]
+def comments_for_show(db, show_id):
+    """This show's guest comments, oldest first: technical ones only (3.71.0,
+    the owner's decision) and never a hidden one."""
+    return comments_for_shows(db, [show_id]).get(show_id, [])
 
 
-def comments_for_shows(db, show_ids, technical_only=False):
-    """{show_id: [CommentDict]} for several shows in one query — the weekly
-    summary reads every comment, technical or not. A show with none is absent
-    from the dict."""
+def comments_for_shows(db, show_ids):
+    """{show_id: [CommentDict]} for several shows in one query — technical
+    comments only. A show with none is absent from the dict."""
     if not show_ids:
         return {}
-    tech = f' AND {_TECH_SQL}'          # always, since 3.71.0
     rows = db.execute(
         f'SELECT {_COLS} FROM guest_comments '
-        f'WHERE show_id = ANY(%s) AND is_hidden = 0{tech} '
+        f'WHERE show_id = ANY(%s) AND is_hidden = 0 AND {_TECH_SQL} '
         f'ORDER BY show_date, id', (list(show_ids),)).fetchall()
     out = {}
     for r in rows:
@@ -396,7 +384,7 @@ def counts_for_shows(db, show_ids):
 
 
 def comments_for_report(db, show_ids=None, d_from=None, d_to=None,
-                        venue=None, technical_only=True):
+                        venue=None):
     """The weekly report's rows.
 
     The filters are on the COMMENT, not on a show: `show_date` for the range
@@ -955,7 +943,9 @@ def _read_upload():
 
 def _keys_in(db, table, response_ids):
     """The (response_id, field_key) pairs of `response_ids` present in
-    `table` (guest_comments or guest_comment_discards), probed in chunks."""
+    `table`: guest_comments (stored already) or guest_comment_discards (an
+    import does not store them again). Probed in chunks: the parser allows
+    50 000 responses."""
     assert table in ('guest_comments', 'guest_comment_discards')
     out = set()
     ids = sorted({r for r in response_ids if r})
@@ -965,13 +955,6 @@ def _keys_in(db, table, response_ids):
                             (ids[i:i + _EXISTS_CHUNK],)).fetchall():
             out.add((r['response_id'], r['field_key']))
     return out
-
-
-def _existing_keys(db, response_ids):
-    """The (response_id, field_key) pairs already stored, so the preview can
-    say how much of the file is last week's overlap. Probed in chunks: a
-    weekly export is small, but the parser allows 50 000 responses."""
-    return _keys_in(db, 'guest_comments', response_ids)
 
 
 def _prepare(db, parsed):
@@ -998,8 +981,9 @@ def _prepare(db, parsed):
             counts['ignored'] += 1
             continue
         kept.append((c, venue))
-    existing = _existing_keys(db, [c['response_id'] for c, _ in kept])
-    discarded = _discarded_keys(db, [c['response_id'] for c, _ in kept])
+    rids = [c['response_id'] for c, _ in kept]
+    existing = _keys_in(db, 'guest_comments', rids)
+    discarded = _keys_in(db, 'guest_comment_discards', rids)
     cands = _candidates(db, parsed['date_from'], parsed['date_to'])
     rows, sample = [], []
     for c, venue in kept:
@@ -1821,12 +1805,6 @@ def _ai_will_review():
     return enabled() and _ai_enabled()
 
 
-def _discarded_keys(db, response_ids):
-    """The (response_id, field_key) pairs discarded before, so an import
-    does not store them again."""
-    return _keys_in(db, 'guest_comment_discards', response_ids)
-
-
 def refile(db):
     """Make "only technical comments sit on a show" true again after the
     verdicts changed: unfile the non-technical ones, then run the ordinary
@@ -2165,7 +2143,7 @@ def _show_view(show_id):
     try:
         if not db.execute('SELECT 1 FROM shows WHERE id = %s', (show_id,)).fetchone():
             abort(404)
-        comments = comments_for_show(db, show_id, technical_only=True)
+        comments = comments_for_show(db, show_id)
         counts = counts_for_shows(db, [show_id])[show_id]
     finally:
         db.close()
