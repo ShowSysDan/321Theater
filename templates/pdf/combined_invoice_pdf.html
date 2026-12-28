@@ -216,6 +216,7 @@
     </tr>
   </tbody>
 </table>
+{% for d in sec.er_unattached %}<p class="unsettled-note"><strong>Paperwork for “{{ d }}” could not be attached</strong> to this invoice.</p>{% endfor %}
 {% endif %}
 
 {% if not sec.labor_settled %}

@@ -232,6 +232,7 @@
       {% endfor %}
     </tbody>
   </table>
+  {% for d in er_unattached %}<p style="color:{{ C2_DARK }};background:{{ C2_BG }};font-size:10px;padding:7px 10px;margin:6px 0 0 0"><strong>Paperwork for “{{ d }}” could not be attached</strong> to this document.</p>{% endfor %}
   {% endif %}
   {% if gear_savings is not none and assets %}
   <p class="text-dim" style="text-align:right;margin:6px 0 0 0">Asset Savings (information only, not in the total): ${{ '%.2f' | format(gear_savings) }}</p>
