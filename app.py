@@ -1154,7 +1154,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.106.0'
+APP_VERSION = '3.106.1'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -18504,7 +18504,7 @@ def add_user():
         flash(pw_err, 'error')
         return redirect(url_for('settings') + '#users')
     email    = request.form.get('email','').strip()
-    is_readonly = 1 if request.form.get('is_readonly') else 0
+    is_readonly = 1 if request.form.get('is_readonly') == '1' else 0
     db = get_db()
     try:
         cur = db.execute("""INSERT INTO users (username, password_hash, display_name, role, email, is_readonly, theme)

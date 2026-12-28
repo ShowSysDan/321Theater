@@ -296,6 +296,7 @@ in threaded workers).
   passes everything (its template prints only fields with a value — keeps
   every other show's HTML / export hash identical). A field in a retired
   section counts as retired (`f['retired']`; SQL `_ff_live_sql(alias)`).
+- A live schedule field may link only to a live advance field (`_sched_link_refusal`: add, edit, restore, Undo).
 - Live-only readers: field-change alerts (retire also clears
   `field_alert_state`), AI Extract hints, arts-group auto-create, piano
   one-per-form, `_pm_show_progress`, readiness `counted` (retired stay `known`),
@@ -377,8 +378,30 @@ in threaded workers).
   package itself just wrote is replaced).
 
 ## Request bodies and small shared rules (3.49.0 review)
-- JSON bodies: `_json_obj()` (app.py and chat_module) — a dict or {}; a bare
-  string / number / list body must give the route's own 400, not a 500.
+- JSON bodies: `web_util.py` (imports nothing of the app; app.py keeps the names `_json_obj` / `_json_body`).
+  `json_body()` = the body as a dict, else a JSON 400: use it on every route that would write defaults from an
+  empty body. `json_obj()` = a dict or {}: only where the route itself refuses or ignores {}. Never
+  `request.get_json() or {}`. `like_pattern(q)` is THE LIKE / ILIKE escape.
+- 3.106.1 shared helpers: role decorators = `_role_required(allowed)`; signed out = `_to_login()` (keeps the
+  query string); rate limits = `@_rate_limit(...)` on the route. JS `_esc()` / `escJsAttr()` are defined once in
+  the base.html head: never write a copy. PDFs from uploaded or typed content pass
+  `url_fetcher=render_upload.data_only_fetcher()`. Whole-number app_settings = `_int_setting`. The db_config.ini
+  path is `app_config.INI_PATH` only. Uploads are read with `_read_upload` (Settings size limit, optional PDF check).
+- `str.isdecimal()`, not `isdigit()`, before `int()`. The app must parse on Python 3.11 (no nested same quotes in
+  an f-string).
+- Many shows for one user: `accessible_show_ids(user_id, ids)`, never `can_access_show()` in a loop.
+- A session that cannot be READ sets `db_down` → 503 (`_refuse_without_session_store`, all but `login`); never
+  treat a failed read as signed out. `/static/` does no session lookup.
+- `_refuse_big_years` also refuses years before 1900. `_SPAN_FILL_MAX` (1098 days, `_schedule_span_dates`) ==
+  show.html `_loadRangeDates`.
+- A replaced file always gets a NEW S3 key; the old object is deleted after the commit (`_delete_s3_quietly`).
+- init_db: an index on a MIGRATED column goes only in `_apply_column_migrations` after its ADD COLUMN; ADD COLUMN
+  lines carry their REFERENCES; a removed index goes in `_DROPPED_INDEXES`.
+- Small colored text uses `var(--ok-text / --warn-text / --bad-text / --info-text / --violet-text / --pink-text)`,
+  never a raw light hex. A Settings pane that loads once goes in `_STAB_LOAD_ONCE`. `LaborDays.move` (app.js) is
+  the one way to move a labor day's PM and notes.
+- Page scripts of Reports, Overhead crew and Asset Approvals are in `static/js/reports.js`, `overhead_crew.js`,
+  `asset_approvals.js` (server values: `window.RPT_DATA` / `window.OH_DATA`).
 - Jobs that claim notification rows to e-mail use `… WHERE id IN (SELECT …
   FOR UPDATE SKIP LOCKED)` — never wait on a row someone is marking read
   (that deadlocked against "mark all read").
@@ -501,6 +524,10 @@ apps. For a 321Theater access change, use this app's own flags instead
   cleared only untouched automatic snapshots on shows not yet happened
   (POST_SHOW_LABOR_RESET audit rows) and marked every other show with
   settlement data settled.
+- **A settlement line that a person deleted stays out (3.106.1):** the delete stamps
+  `labor_requests.settlement_removed_at`; `_pull_scheduled_into_post_show` skips it (`kept_out`). Undo of the delete
+  and `_settlement_reopen()` clear it; every route that changes a request's shift must call `_settlement_reopen()`.
+  Overhead lines / templates also use `_labor_times`; every labor position id goes through `_labor_position()`.
 - **Worked by** = `post_show_labor.crew_member_id` on every line (added-hours
   lines already used it as their technician). Pulls pre-fill it with the
   scheduled crew member. Tracking only: never on paperwork, and changing it
@@ -920,7 +947,7 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   transaction under `pg_advisory_xact_lock(hashtext('ai_sessions'))` (the
   ai_max_sessions limit; slots stay alive via `heartbeat_at`). `worker_tick`
   (10 s, not leader-gated; with AI off it returns after one EXISTS read
-  unless jobs are pending) also recovers: running + heartbeat > 4 min →
+  unless jobs are pending) also recovers: running + heartbeat > 6 min →
   re-queued (≤ 2 attempts) else interrupted; queued too long →
   `no_ai_server` only when NO server is capable, else `ai_busy` after a
   longer wait (15 min extract / 120 min weekly — it is only waiting for a
@@ -2211,7 +2238,7 @@ in full. Module key `projects`, default OFF.
   `unit_ids` (comma lists via `_report_id_list`; the old single `type_id` /
   `unit_id` still work) and returns `by_unit` (idle units included, pool
   bookings on a "(no unit picked)" row), `by_item`, `unit_choices`.
-  `asset-types` takes `types` + `types_mode=exclude`. reports.html's
+  `asset-types` takes `types` + `types_mode=exclude`. reports.js's
   `rptMulti()` is THE multi-select picker (textContent only; applies on
   close).
 - **Sound Levels (3.47.0)** `/api/reports/sound` (any Reports user; 404
@@ -2227,7 +2254,7 @@ in full. Module key `projects`, default OFF.
   through `_saved_report_clean_view` (tab whitelist `_SAVED_RPT_TABS`, param
   whitelist `_SAVED_RPT_PARAMS`, short strings) on the way in AND out. A
   view is filter DATA only — nothing ever stores or replays report results.
-  A new tab filter = add its param to `_SAVED_RPT_PARAMS`, to reports.html
+  A new tab filter = add its param to `_SAVED_RPT_PARAMS`, to reports.js
   `tabExtras()` (the ONE builder of a tab's extra params, shared with the
   PDF) and to `applyView()`. A named date preset is stored as the preset
   and resolved when opened (`_saved_report_preset_dates` mirrors
@@ -2269,7 +2296,7 @@ in full. Module key `projects`, default OFF.
   JSON view function (`app.view_functions[...]`, same request args, so its
   gate applies) and renders `templates/pdf/report_pdf.html` from the
   declarative `_RPT_PDF` spec (cards + tables, `_rpt_fmt`). A new tab = a
-  new `_RPT_PDF` entry (+ `PDF_KEY` in reports.html). Rows capped at
+  new `_RPT_PDF` entry (+ `PDF_KEY` in reports.js). Rows capped at
   `_RPT_PDF_ROW_CAP`; passes `font_config=_wp_font_config()`. `/reports/pdf`
   is covered by the `*/pdf` hover-prefetch exclusions.
 - **Post-Show Notes (3.105.0)** `/api/reports/post-show-notes?note=&note_q=&note_shows=`
@@ -2837,8 +2864,8 @@ in full. Module key `projects`, default OFF.
   estimates (`rental_type_id` lines, dep `external_catalog`; the line is a
   COPY). The show Assets tab's External rental dialog and Approvals have NO
   catalog picker — an external rental on a show is always the real vendor
-  quote / PDF, typed in — and `/api/external-rental-catalog` follows
-  `_estimates_access()` (404 otherwise). Never put a catalog prefill back on
+  quote / PDF, typed in; estimates read the catalog
+  only through `_external_rental_catalog()`. Never put a catalog prefill back on
   the Assets tab / Approvals. A locked estimate copies only its in-house GEAR
   lines to the show (see "Show estimates" → copy-gear), never its rentals.
 - **Overbooked = today onward (3.95.0):** `_find_overbooked_types` drops
@@ -2865,7 +2892,7 @@ in full. Module key `projects`, default OFF.
   SUGGESTION only, never saved).
 - Edit / delete carry `base` (`_ext_labor_base`: updated_at to the
   microsecond) → 409 + current row on drift; the dialog keeps typed values.
-  S3 key per upload `_ext_labor_s3_key` (content hash in the key, old object
+  S3 key per upload `_ext_labor_s3_key` (random part in the key, old object
   deleted after commit). Work dates outside the run are refused
   (`_ext_labor_date_refusal`; only when the date changes on edit).
 - Billing: BOTH engines append `_external_labor_lines` (`xl-<id>`, hours 0,
