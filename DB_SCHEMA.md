@@ -1571,7 +1571,7 @@ Top level of the Asset Manager catalog (Categories → Groups → Items). Each a
 | `id` | SERIAL PK | Row id. |
 | `name` | TEXT, NOT NULL | Category name shown in the Asset Manager and Add Asset browser. |
 | `sort_order` | INTEGER, default `0` | Display order (ascending). |
-| `is_external_rental` | INTEGER, default `0` | 1 = an External Rentals category (3.93.0): its types are priced vendor items, NOT inventory — no units, show_assets lines, system / package links or company rates; left out of every inventory picker / availability / dashboard / report (app.py `_inv_cat_sql` / `_inv_type_sql`) and served by `/api/external-rental-catalog` to the Estimate tab and the External Rental pre-fill. 0 = inventory. Changing it is refused while any of its types has units, show lines, system links or company rates. Not editable in DB Tools. |
+| `is_external_rental` | INTEGER, default `0` | 1 = an External Rentals category (3.93.0): its types are priced vendor items, NOT inventory — no units, show_assets lines, system / package links or company rates; left out of every inventory picker / availability / dashboard / report (app.py `_inv_cat_sql` / `_inv_type_sql`) and read only by estimates (`_external_rental_catalog()`). 0 = inventory. Changing it is refused while any of its types has units, show lines, system links or company rates. Not editable in DB Tools. |
 
 ### `asset_company_rates`
 

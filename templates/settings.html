@@ -381,9 +381,8 @@
         {# Retired (removed) sections + fields (3.87.0): kept for the shows that
            hold a value. Not draggable, no .field-row / data-section-id (the
            reorder code must never pick them up). #}
-        {% set _rf = retired_form if retired_form is defined else {'sections': [], 'fields': [], 'orphans': []} %}
-        {% if _rf.sections or _rf.fields or _rf.orphans %}
-        <details class="retired-list" id="retired-form-list">
+        {% set _rf = retired_form if retired_form is defined else {'sections': [], 'fields': []} %}
+        <details class="retired-list" id="retired-form-list"{% if not (_rf.sections or _rf.fields) %} hidden{% endif %}>
           <summary>Retired fields ({{ _rf.fields|length }}{% if _rf.sections %} · {{ _rf.sections|length }} section{{ '' if _rf.sections|length == 1 else 's' }}{% endif %})</summary>
           <p class="text-dim" style="font-size:12px;margin:6px 0 0">These items are removed from the form. New shows do not get them. If a show has a value, the page and the PDF continue to show that value. Thus, the app keeps all data. <strong>Restore</strong> puts the item back in its initial position. You can use <strong>Delete permanently</strong> only when no show has a value.</p>
           {% if _rf.sections %}
@@ -434,25 +433,14 @@
             </tbody>
           </table>
           {% endif %}
-          {% if _rf.orphans %}
+          <div id="orphan-form" hidden>
           <p class="text-dim" style="font-size:12px;margin:12px 0 0"><strong>Values with no field.</strong> Fields that an earlier version of the app deleted left these values. The shows keep the values, but no page shows them. <strong>Recover</strong> makes the field again as a retired field in “Recovered fields”. Then those shows show the value again. You can then restore or edit the field the same as all other fields.</p>
           <table class="field-editor-table">
             <thead><tr><th>FIELD KEY</th><th style="width:110px">SHOWS WITH DATA</th>{% if not readonly_view %}<th style="width:220px">ACTIONS</th>{% endif %}</tr></thead>
-            <tbody>
-              {% for o in _rf.orphans %}
-              <tr>
-                <td><code style="font-size:11px;font-family:var(--font-mono)">{{ o.key }}</code>{% if o.kind and o.kind != 'text' %} <span class="field-type-badge">{{ 'PDF form' if o.kind == 'pdf_form' else 'files' }}</span>{% endif %}</td>
-                <td class="text-dim">{{ o.shows }}</td>
-                {% if not readonly_view %}
-                <td><button class="btn btn-xs btn-ghost" data-key="{{ o.key }}" onclick="recoverField(this.dataset.key, 'form')">Recover</button></td>
-                {% endif %}
-              </tr>
-              {% endfor %}
-            </tbody>
+            <tbody></tbody>
           </table>
-          {% endif %}
+          </div>
         </details>
-        {% endif %}
       </div>
     </div>
   </div>{# end ftab-advance #}
@@ -537,11 +525,9 @@
             {% endfor %}
           </tbody>
         </table>
-        {% set _rsx = retired_sched if retired_sched is defined else {'fields': [], 'orphans': []} %}
-        {% set _rs = _rsx.fields %}
-        {% if _rs or _rsx.orphans %}
-        <details class="retired-list" id="retired-sched-list" style="padding:0 14px 12px">
-          <summary>Retired schedule fields ({{ _rs|length }}{% if _rsx.orphans %} · {{ _rsx.orphans|length }} with no field{% endif %})</summary>
+        {% set _rs = retired_sched if retired_sched is defined else [] %}
+        <details class="retired-list" id="retired-sched-list" style="padding:0 14px 12px"{% if not _rs %} hidden{% endif %}>
+          <summary>Retired schedule fields ({{ _rs|length }})</summary>
           <p class="text-dim" style="font-size:12px;margin:6px 0 0">These fields are removed from the schedule. New shows do not get them. If a show has a value, the page and the schedule PDF continue to show that value.</p>
           <table class="field-editor-table">
             <thead><tr><th>LABEL</th><th style="width:170px">FIELD KEY</th><th style="width:110px">SHOWS WITH DATA</th>{% if not readonly_view %}<th style="width:220px">ACTIONS</th>{% endif %}</tr></thead>
@@ -560,20 +546,9 @@
                 {% endif %}
               </tr>
               {% endfor %}
-              {% for o in _rsx.orphans %}
-              <tr>
-                <td class="text-dim"><em>No field</em> (deleted in an earlier version)</td>
-                <td><code style="font-size:11px;font-family:var(--font-mono)">{{ o.key }}</code></td>
-                <td class="text-dim">{{ o.shows }}</td>
-                {% if not readonly_view %}
-                <td><button class="btn btn-xs btn-ghost" data-key="{{ o.key }}" onclick="recoverField(this.dataset.key, 'schedule')" title="Make the field again as a retired field. Then the shows that have a value show it again.">Recover</button></td>
-                {% endif %}
-              </tr>
-              {% endfor %}
             </tbody>
           </table>
         </details>
-        {% endif %}
       </div>
     </div>
   </div>{# end ftab-schedule #}
@@ -3231,6 +3206,51 @@ function switchFieldsTab(name) {
 const ALL_STABS = ['contacts','users','fields','arts-groups','positions','technicians','registrations','messages','update','branding','syslog','backups','files','database','ai','cluster','account','godmode','modules','email','dashboards'];
 const _STAB_ALIASES = { system: 'messages' };
 
+// Values with no field: added to the Retired lists when the pane first opens
+// (the server reads every stored answer to find them).
+let _orphansAsked = false;
+async function loadOrphanValues() {
+  if (_orphansAsked) return;
+  _orphansAsked = true;
+  let data;
+  try {
+    const r = await fetch('/settings/form-fields/orphans');
+    if (!r.ok) throw new Error(r.status);
+    data = await r.json();
+  } catch (e) { _orphansAsked = false; return; }
+  const td = (tr, cls, text) => { const c = tr.insertCell(); c.className = cls; c.textContent = text; return c; };
+  const add = (tbody, kind, o) => {
+    const tr = tbody.insertRow();
+    if (kind === 'schedule') td(tr, 'text-dim', 'No field (deleted in an earlier version)');
+    const key = td(tr, '', '').appendChild(document.createElement('code'));
+    key.style.cssText = 'font-size:11px;font-family:var(--font-mono)';
+    key.textContent = o.key;
+    if (o.kind && o.kind !== 'text') {
+      const b = document.createElement('span');
+      b.className = 'field-type-badge';
+      b.textContent = o.kind === 'pdf_form' ? 'PDF form' : 'files';
+      key.after(' ', b);
+    }
+    td(tr, 'text-dim', o.shows);
+    if (window.READONLY_VIEW) return;
+    const btn = td(tr, '', '').appendChild(document.createElement('button'));
+    btn.className = 'btn btn-xs btn-ghost';
+    btn.textContent = 'Recover';
+    btn.title = 'Make the field again as a retired field. Then the shows that have a value show it again.';
+    btn.onclick = () => recoverField(o.key, kind);
+  };
+  for (const [kind, list, box] of [['form', data.advance, 'retired-form-list'], ['schedule', data.schedule, 'retired-sched-list']]) {
+    const det = document.getElementById(box);
+    if (!det || !list.length) continue;
+    const orphans = document.getElementById('orphan-' + kind);
+    const tbody = (orphans || det).querySelector('tbody');
+    list.forEach(o => add(tbody, kind, o));
+    if (orphans) orphans.hidden = false;
+    det.querySelector('summary').textContent += ` · ${list.length} with no field`;
+    det.hidden = false;
+  }
+}
+
 function switchSettingsTab(name) {
   name = _STAB_ALIASES[name] || name;
   if (!document.getElementById('stab-' + name)) return;
@@ -3255,6 +3275,7 @@ function switchSettingsTab(name) {
   if (name === 'godmode')       startGodModePolling(); else stopGodModePolling();
   if (name === 'modules')       loadModules();
   if (name === 'fields' && window.FormCond) window.FormCond.paintCells();
+  if (name === 'fields')        loadOrphanValues();
   if (name === 'files')         loadFileManager();
   if (name === 'backups')       loadBackupStatus();
   if (name === 'registrations') loadPendingRegs();

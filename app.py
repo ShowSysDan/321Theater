@@ -19207,19 +19207,29 @@ def _retired_definitions():
     try:
         counts = _adv_key_data_counts(db, [f['field_key'] for f in fields])
         scounts = _sched_key_data_counts(db, [f['field_key'] for f in sched])
-        orphans = _orphan_values(db)
     finally:
         db.close()
     for f in fields:
         f['shows'] = counts.get(f['field_key'], 0)
     for f in sched:
         f['shows'] = scounts.get(f['field_key'], 0)
-    return {'sections': sections, 'fields': fields, 'orphans': orphans['advance']}, \
-        {'fields': sched, 'orphans': orphans['schedule']}
+    return {'sections': sections, 'fields': fields}, sched
 
 
 _ORPHAN_KEY_RE = re.compile(r'^[a-z0-9_]{1,100}$')
 _RECOVERED_SECTION_KEY = 'recovered_fields'
+
+
+@app.route('/settings/form-fields/orphans')
+@content_admin_required
+def form_field_orphans():
+    """The "no field" rows of the Retired lists, read when the Form Fields
+    pane opens: the query reads every stored answer."""
+    db = get_db()
+    try:
+        return jsonify(_orphan_values(db))
+    finally:
+        db.close()
 
 
 def _orphan_values(db):
@@ -19439,7 +19449,6 @@ def purge_form_field(fid):
         if not before.get('retired_at') and not (sec_retired and sec_retired['retired_at']):
             return jsonify({'success': False, 'error': 'Remove (retire) the field first.'}), 409
         key = before['field_key']
-        db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('form_field_purge:' + key,))
         n = _adv_key_data_counts(db, [key]).get(key, 0)
         if n:
             return jsonify({'success': False, 'shows_with_data': n,
@@ -19893,10 +19902,9 @@ def pdf_form_data(show_id, field_key):
 @app.route('/shows/<int:show_id>/pdf-form/<field_key>/save', methods=['POST'])
 @login_required
 def pdf_form_save(show_id, field_key):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     data = _json_obj()
     # Only the boxes this person changed (3.101.0), merged into what the
     # server holds. `defaults` = pre-filled boxes nobody typed in: they fill
@@ -20454,9 +20462,6 @@ def reorder_form_sections():
 # size sections (and per-section fields) for the 5 PDF exports. Layouts are
 # stored as JSON in app_settings under `pdf_layout_<type>`. See pdf_layouts.py
 # for the catalog (what's configurable) and PdfLayout (template-side helper).
-# Phase rollout: only `advance` is enabled in v1; other types return 404.
-
-PDF_DESIGNER_ENABLED_TYPES = {'advance', 'postnotes', 'asset_invoice', 'post_show_invoice', 'schedule'}
 
 
 def _resolve_advance_form_sections():
@@ -20498,20 +20503,9 @@ def pdf_designer_page():
     db.close()
     return render_template('pdf_designer.html',
                            pdf_types=list(pdf_layouts.PDF_TYPES),
-                           enabled_types=sorted(PDF_DESIGNER_ENABLED_TYPES),
                            recent_shows=[dict(r) for r in recent_shows],
                            font_size_choices=list(pdf_layouts.FONT_SIZE_CHOICES),
                            user=get_current_user())
-
-
-@app.route('/admin/pdf-designer/<pdf_type>/catalog.json')
-@content_admin_required
-def pdf_designer_catalog(pdf_type):
-    if pdf_type not in pdf_layouts.PDF_TYPES:
-        abort(404)
-    if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return jsonify({'error': 'This PDF type is not enabled at this time'}), 404
-    return jsonify({'pdf_type': pdf_type, 'catalog': _pdf_designer_catalog(pdf_type)})
 
 
 @app.route('/admin/pdf-designer/<pdf_type>/layout.json', methods=['GET'])
@@ -20519,8 +20513,6 @@ def pdf_designer_catalog(pdf_type):
 def pdf_designer_layout_get(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
-    if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return jsonify({'error': 'This PDF type is not enabled at this time'}), 404
     catalog = _pdf_designer_catalog(pdf_type)
     raw = get_app_setting(f'pdf_layout_{pdf_type}', '')
     layout = pdf_layouts._parse_or_default(raw, catalog, pdf_type)
@@ -20542,8 +20534,6 @@ def _app_setting_json(key):
 def pdf_designer_layout_save(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
-    if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return jsonify({'error': 'This PDF type is not enabled at this time'}), 404
     payload = request.get_json(force=True, silent=True)
     if payload is None:
         return jsonify({'error': 'invalid JSON body'}), 400
@@ -20567,8 +20557,6 @@ def pdf_designer_layout_save(pdf_type):
 def pdf_designer_layout_reset(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
-    if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return jsonify({'error': 'This PDF type is not enabled at this time'}), 404
     key = f'pdf_layout_{pdf_type}'
     before_obj = _app_setting_json(key)
     db = get_db()
@@ -20584,8 +20572,6 @@ def pdf_designer_layout_reset(pdf_type):
 def pdf_designer_preview(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
-    if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return ('This PDF type is not enabled at this time', 404)
     try:
         show_id = int(request.args.get('show_id', '0'))
     except (TypeError, ValueError):
@@ -20887,7 +20873,6 @@ def purge_sched_meta_field(fid):
         if not before.get('retired_at'):
             return jsonify({'success': False, 'error': 'Remove (retire) the field first.'}), 409
         key = before['field_key']
-        db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('sched_field_purge:' + key,))
         n = _sched_key_data_counts(db, [key]).get(key, 0)
         if n:
             return jsonify({'success': False, 'shows_with_data': n,
@@ -21065,26 +21050,6 @@ def download_backup(kind, filename):
 
 # ─── API ──────────────────────────────────────────────────────────────────────
 
-@app.route('/api/contacts')
-@login_required
-def api_contacts():
-    db = get_db()
-    contacts = db.execute('SELECT * FROM contacts ORDER BY department, name').fetchall()
-    db.close()
-    return jsonify([dict(c) for c in contacts])
-
-
-@app.route('/api/users')
-@admin_required
-def api_users():
-    db = get_db()
-    users = db.execute(
-        'SELECT id, username, display_name, role FROM users ORDER BY display_name'
-    ).fetchall()
-    db.close()
-    return jsonify([dict(u) for u in users])
-
-
 # ─── Notifications (in-app bell) ──────────────────────────────────────────────
 
 @app.route('/api/notifications')
@@ -21180,15 +21145,6 @@ def api_shows():
 
 # ─── API Time ─────────────────────────────────────────────────────────────────
 
-@app.route('/api/time')
-@login_required
-def api_time():
-    return jsonify({
-        'utc': datetime.utcnow().isoformat(),
-        'local': datetime.now().isoformat()
-    })
-
-
 # ─── God Mode (Admin) ─────────────────────────────────────────────────────────
 
 @app.route('/api/admin/god-mode')
@@ -21277,75 +21233,65 @@ def api_god_mode():
 @admin_required
 def api_file_manager():
     db = get_db()
-    # file_size is None for a file only in S3 whose table has no size column.
     files = []
 
-    def _stored_in(r):
+    def add(file_type, r, path, **more):
         # Where the bytes live — 'S3', 'DB' or 'S3+DB' (File Redundancy, 3.1.0).
-        return '+'.join(w for w, on in (('S3', r['in_s3']), ('DB', r['in_db'])) if on)
+        stored = '+'.join(w for w, on in (('S3', r['in_s3']), ('DB', r['in_db'])) if on)
+        files.append({
+            'id':           r['id'],
+            'file_type':    file_type,
+            'show_id':      r['show_id'],
+            'show_name':    r['show_name'],
+            'filename':     r['filename'],
+            'mime_type':    r['mime_type'],
+            # None for a file only in S3 whose table has no size column.
+            'file_size':    r['file_size'],
+            'created_at':   r['created_at'],
+            'uploader':     r['uploader'],
+            'stored_in':    stored,
+            'download_url': f"/shows/{r['show_id']}/{path}" if r['show_id'] else None,
+            'delete_url':   None,
+            **more})
 
     for r in db.execute("""
         SELECT sa.id, sa.filename, sa.mime_type, sa.file_size, sa.created_at,
                sa.deleted_at,
                (sa.s3_key IS NOT NULL) AS in_s3, (sa.file_data IS NOT NULL) AS in_db,
                s.id as show_id, COALESCE(s.name, 'Deleted Show') as show_name,
-               u.display_name, u.username,
-               du.display_name as deleter_display, du.username as deleter_username
+               COALESCE(NULLIF(u.display_name, ''), NULLIF(u.username, ''), 'Unknown') AS uploader,
+               COALESCE(NULLIF(du.display_name, ''), du.username, '') AS deleter
         FROM show_attachments sa
         LEFT JOIN shows s ON sa.show_id = s.id
         LEFT JOIN users u ON sa.uploaded_by = u.id
         LEFT JOIN users du ON sa.deleted_by = du.id
     """).fetchall():
         archived = bool(r['deleted_at'])
-        files.append({
-            'id':           r['id'],
-            'file_type':    'attachment',
-            'show_id':      r['show_id'],
-            'show_name':    r['show_name'],
-            'filename':     r['filename'],
-            'mime_type':    r['mime_type'],
-            'file_size':    r['file_size'],
-            'created_at':   r['created_at'],
-            'uploader':     r['display_name'] or r['username'] or 'Unknown',
-            'stored_in':    _stored_in(r),
-            'archived':     archived,
-            'archived_at':  r['deleted_at'],
-            'archived_by':  (r['deleter_display'] or r['deleter_username'] or '') if archived else '',
-            'download_url': f"/shows/{r['show_id']}/attachments/{r['id']}/download" if r['show_id'] else None,
-            'delete_url':   f"/shows/{r['show_id']}/attachments/{r['id']}/delete" if (r['show_id'] and not archived) else None,
-            'restore_url':  f"/shows/{r['show_id']}/attachments/{r['id']}/restore" if (r['show_id'] and archived) else None,
-            'purge_url':    f"/shows/{r['show_id']}/attachments/{r['id']}/purge" if (r['show_id'] and archived) else None,
-        })
+        path = f"attachments/{r['id']}"
+        url = lambda verb, on: f"/shows/{r['show_id']}/{path}/{verb}" if r['show_id'] and on else None
+        add('attachment', r, f'{path}/download',
+            archived=archived, archived_at=r['deleted_at'],
+            archived_by=r['deleter'] if archived else '',
+            delete_url=url('delete', not archived),
+            restore_url=url('restore', archived), purge_url=url('purge', archived))
 
     for r in db.execute("""
-        SELECT el.id, el.export_type, el.version, el.exported_at, el.s3_key,
+        SELECT el.id, el.exported_at AS created_at, 'application/pdf' AS mime_type,
                (el.s3_key IS NOT NULL) AS in_s3, (el.pdf_data IS NOT NULL) AS in_db,
                COALESCE(NULLIF(el.filename,''), el.export_type || '_v' || CAST(el.version AS TEXT) || '.pdf') as filename,
                LENGTH(el.pdf_data) as file_size,
                s.id as show_id, COALESCE(s.name, 'Deleted Show') as show_name,
-               u.display_name, u.username
+               COALESCE(NULLIF(u.display_name, ''), NULLIF(u.username, ''), 'Unknown') AS uploader
         FROM export_log el
         LEFT JOIN shows s ON el.show_id = s.id
         LEFT JOIN users u ON el.exported_by = u.id
         WHERE el.pdf_data IS NOT NULL OR el.s3_key IS NOT NULL
     """).fetchall():
-        files.append({
-            'id':           r['id'],
-            'file_type':    'export',
-            'show_id':      r['show_id'],
-            'show_name':    r['show_name'],
-            'filename':     r['filename'],
-            'mime_type':    'application/pdf',
-            'file_size':    r['file_size'],
-            'created_at':   r['exported_at'],
-            'uploader':     r['display_name'] or r['username'] or 'Unknown',
-            'stored_in':    _stored_in(r),
-            'download_url': f"/shows/{r['show_id']}/export/history/{r['id']}/download" if r['show_id'] else None,
-            'delete_url':   None,
-        })
+        add('export', r, f"export/history/{r['id']}/download")
 
     for r in db.execute("""
-        SELECT er.id, er.pdf_filename, er.s3_key, er.created_at,
+        SELECT er.id, COALESCE(NULLIF(er.pdf_filename, ''), 'rental.pdf') AS filename,
+               er.created_at, 'application/pdf' AS mime_type, '—' AS uploader,
                (er.s3_key IS NOT NULL) AS in_s3, (er.pdf_data IS NOT NULL) AS in_db,
                LENGTH(er.pdf_data) as file_size,
                s.id as show_id, COALESCE(s.name, 'Deleted Show') as show_name
@@ -21353,47 +21299,22 @@ def api_file_manager():
         LEFT JOIN shows s ON er.show_id = s.id
         WHERE er.pdf_data IS NOT NULL OR er.s3_key IS NOT NULL
     """).fetchall():
-        files.append({
-            'id':           r['id'],
-            'file_type':    'rental',
-            'show_id':      r['show_id'],
-            'show_name':    r['show_name'],
-            'filename':     r['pdf_filename'] or 'rental.pdf',
-            'mime_type':    'application/pdf',
-            'file_size':    r['file_size'],
-            'created_at':   r['created_at'],
-            'uploader':     '—',
-            'stored_in':    _stored_in(r),
-            'download_url': f"/shows/{r['show_id']}/external-rentals/{r['id']}/pdf" if r['show_id'] else None,
-            'delete_url':   None,
-        })
+        add('rental', r, f"external-rentals/{r['id']}/pdf")
 
     for r in db.execute("""
-        SELECT xl.id, xl.file_name, xl.mime_type, xl.s3_key, xl.created_at,
+        SELECT xl.id, COALESCE(NULLIF(xl.file_name, ''), 'labor-file') AS filename,
+               COALESCE(NULLIF(xl.mime_type, ''), 'application/octet-stream') AS mime_type,
+               xl.created_at,
                (xl.s3_key IS NOT NULL) AS in_s3, (xl.file_data IS NOT NULL) AS in_db,
                LENGTH(xl.file_data) as file_size,
                s.id as show_id, COALESCE(s.name, 'Deleted Show') as show_name,
-               u.display_name, u.username
+               COALESCE(NULLIF(u.display_name, ''), NULLIF(u.username, ''), '—') AS uploader
         FROM show_external_labor xl
         LEFT JOIN shows s ON xl.show_id = s.id
         LEFT JOIN users u ON u.id = xl.created_by
         WHERE xl.file_data IS NOT NULL OR xl.s3_key IS NOT NULL
     """).fetchall():
-        files.append({
-            'id':           r['id'],
-            'file_type':    'labor',
-            'show_id':      r['show_id'],
-            'show_name':    r['show_name'],
-            'filename':     r['file_name'] or 'labor-file',
-            'mime_type':    r['mime_type'] or 'application/octet-stream',
-            'file_size':    r['file_size'],
-            'created_at':   r['created_at'],
-            'uploader':     r['display_name'] or r['username'] or '—',
-            'stored_in':    _stored_in(r),
-            'download_url': (f"/shows/{r['show_id']}/external-labor/{r['id']}/download"
-                             if r['show_id'] else None),
-            'delete_url':   None,
-        })
+        add('labor', r, f"external-labor/{r['id']}/download")
 
     # Archived attachments first — they're the designated first candidates
     # when an admin needs to free up space — then everything else, newest first.
@@ -21416,11 +21337,10 @@ def api_schedule_templates():
     templates = [dict(t) for t in db.execute(
         'SELECT * FROM schedule_templates ORDER BY sort_order, name'
     ).fetchall()]
-    for t in templates:
-        t['rows'] = [dict(r) for r in db.execute(
-            'SELECT * FROM schedule_template_rows WHERE template_id=%s ORDER BY sort_order',
-            (t['id'],)
-        ).fetchall()]
+    rows = {t['id']: t.setdefault('rows', []) for t in templates}
+    for r in db.execute('SELECT * FROM schedule_template_rows WHERE template_id = ANY(%s) '
+                        'ORDER BY sort_order', (list(rows),)).fetchall():
+        rows[r['template_id']].append(dict(r))
     db.close()
     return jsonify(templates)
 
@@ -21696,10 +21616,9 @@ def apply_labor_preset(show_id, pid):
     work_date, inserted in a single transaction. Rows are always APPENDED to
     the day — applying a preset never removes or alters existing requests.
     """
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     data = _json_obj()
     try:
         wd = date.fromisoformat(str(data.get('work_date') or '').strip()).isoformat()
@@ -21712,31 +21631,15 @@ def apply_labor_preset(show_id, pid):
     rows = db.execute(
         'SELECT * FROM labor_preset_rows WHERE preset_id=%s ORDER BY sort_order, id',
         (pid,)).fetchall()
-    max_order = db.execute(
-        'SELECT MAX(sort_order) FROM labor_requests WHERE show_id=%s', (show_id,)
-    ).fetchone()[0] or 0
-    created = 0
     new_ids = []
     for r in rows:
         # A preset saved before times were validated may hold free text:
         # it's applied blank, never copied onto the show.
         t = {c: _labor_time(r[c]) or '' for c in _LABOR_TIME_LABELS}
         for _ in range(max(1, r['quantity'] or 1)):
-            max_order += 10
-            cur = db.execute("""
-                INSERT INTO labor_requests (show_id, position_id, work_date,
-                                            in_time, out_time, break_start, break_end,
-                                            break2_start, break2_end,
-                                            requested_name, notes, sort_order)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, '', %s, %s)
-                RETURNING id
-            """, (show_id, r['position_id'], wd,
-                  t['in_time'], t['out_time'],
-                  t['break_start'], t['break_end'],
-                  t['break2_start'], t['break2_end'],
-                  r['notes'] or '', max_order))
-            new_ids.append(cur.fetchone()['id'])
-            created += 1
+            new_ids.append(_insert_labor_request(
+                db, show_id, {'position_id': r['position_id']}, t, wd, r['notes'] or ''))
+    created = len(new_ids)
     # One creation row per new line (so "Labor request #N" has its start),
     # plus the summary row.
     snaps = _audit_snapshot_many(db, 'labor_requests', new_ids)
@@ -22632,7 +22535,6 @@ _ALLOWED_LOGO_MIMES = ('image/png', 'image/jpeg', 'image/gif', 'image/webp')
 def _logo_file_to_data_url(f):
     """An uploaded logo file → (data-URL, None), or (None, error response)
     when it is over 2 MB or not an allowed image type."""
-    import base64
     data = f.read()
     if len(data) > 2 * 1024 * 1024:
         return None, (jsonify({'success': False, 'error': 'Logo too large (max 2 MB).'}), 413)
@@ -23832,7 +23734,6 @@ def _email_message_detail(db, mid):
     html = m['body_html'] or ''
     logo = email_layout.logo_png()
     if html and logo:
-        import base64
         html = html.replace(f'cid:{email_layout.LOGO_CID}',
                             'data:image/png;base64,' + base64.b64encode(logo).decode())
     why_not = None
@@ -24462,15 +24363,6 @@ def api_job_positions():
     """).fetchall()
     db.close()
     return jsonify([dict(r) for r in rows])
-
-
-@app.route('/api/position-categories')
-@login_required
-def api_position_categories():
-    db = get_db()
-    cats = db.execute('SELECT * FROM position_categories ORDER BY sort_order, id').fetchall()
-    db.close()
-    return jsonify([dict(c) for c in cats])
 
 
 def _position_category_dup(db, name, exclude_id=None):
@@ -29032,15 +28924,9 @@ def crew_tracker():
 @admin_required
 def add_pay_rate_level():
     data = _json_body()
-    name = str(data.get('name') or '').strip()
-    try:
-        rate = float(data.get('hourly_rate') or 0)
-    except (TypeError, ValueError):
-        rate = None
-    if rate is None or not math.isfinite(rate):
-        return jsonify({'success': False, 'error': 'The hourly rate is not correct.'}), 400
-    if not name:
-        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
+    name, rate, bad = _name_and_amount(data, 'hourly_rate', 'hourly rate')
+    if bad:
+        return bad
     include_est = 0 if data.get('include_in_estimate') is False else 1
     db = get_db()
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM pay_rate_levels').fetchone()[0]
@@ -29060,16 +28946,9 @@ def add_pay_rate_level():
 @app.route('/settings/pay-rate-levels/<int:lid>/edit', methods=['POST'])
 @admin_required
 def edit_pay_rate_level(lid):
-    data = _json_body()
-    name = str(data.get('name') or '').strip()
-    try:
-        rate = float(data.get('hourly_rate') or 0)
-    except (TypeError, ValueError):
-        rate = None
-    if rate is None or not math.isfinite(rate):
-        return jsonify({'success': False, 'error': 'The hourly rate is not correct.'}), 400
-    if not name:
-        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
+    name, rate, bad = _name_and_amount(_json_body(), 'hourly_rate', 'hourly rate')
+    if bad:
+        return bad
     db = get_db()
     before = _snapshot_row(db, 'pay_rate_levels', lid)
     if not before:
@@ -29437,16 +29316,9 @@ def save_crew_training_notes(mid):
 @app.route('/settings/labor-billable-items/add', methods=['POST'])
 @scheduler_required
 def add_labor_billable_item():
-    data = _json_body()
-    name = str(data.get('name') or '').strip()
-    try:
-        cost = float(data.get('cost_per_crew') or 0)
-    except (TypeError, ValueError):
-        cost = None
-    if cost is None or not math.isfinite(cost):
-        return jsonify({'success': False, 'error': 'The cost per crew is not correct.'}), 400
-    if not name:
-        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
+    name, cost, bad = _name_and_amount(_json_body(), 'cost_per_crew', 'cost per crew')
+    if bad:
+        return bad
     db = get_db()
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM labor_billable_items').fetchone()[0]
     cur = db.execute(
@@ -29464,16 +29336,9 @@ def add_labor_billable_item():
 @app.route('/settings/labor-billable-items/<int:bid>/edit', methods=['POST'])
 @scheduler_required
 def edit_labor_billable_item(bid):
-    data = _json_body()
-    name = str(data.get('name') or '').strip()
-    try:
-        cost = float(data.get('cost_per_crew') or 0)
-    except (TypeError, ValueError):
-        cost = None
-    if cost is None or not math.isfinite(cost):
-        return jsonify({'success': False, 'error': 'The cost per crew is not correct.'}), 400
-    if not name:
-        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
+    name, cost, bad = _name_and_amount(_json_body(), 'cost_per_crew', 'cost per crew')
+    if bad:
+        return bad
     db = get_db()
     before = _snapshot_row(db, 'labor_billable_items', bid)
     if not before:
@@ -29523,9 +29388,8 @@ def warehouse_location_add():
     db = get_db()
     try:
         max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM warehouse_locations').fetchone()[0]
-        db.execute('INSERT INTO warehouse_locations (name, sort_order) VALUES (%s,%s)', (name, max_order + 1))
-        db.commit()
-        row = db.execute('SELECT * FROM warehouse_locations WHERE name=%s', (name,)).fetchone()
+        row = db.execute('INSERT INTO warehouse_locations (name, sort_order) VALUES (%s,%s) RETURNING *',
+                         (name, max_order + 1)).fetchone()
         log_audit_change(db, 'WAREHOUSE_LOC_ADD', 'warehouse_location', row['id'],
                          detail=name, table='warehouse_locations')
         db.commit()
@@ -29686,22 +29550,6 @@ def _external_rental_catalog(db):
              'rate': float(r['rate'] or 0),
              'rate_basis': r['rate_basis'] if r['rate_basis'] in EXT_RATE_BASES else 'flat'}
             for r in rows]
-
-
-@app.route('/api/external-rental-catalog', methods=['GET'])
-@login_required
-def external_rental_catalog_api():
-    """The external-rental catalog (picker-level fields only). ESTIMATES
-    ONLY since 3.95.0 (the owner's call): the Assets tab / Approvals no longer
-    offer it — an external rental there is always the real vendor PDF — so
-    it follows the estimates rule (testers, module on)."""
-    if not _estimates_access():
-        abort(404)
-    db = get_db()
-    try:
-        return jsonify(_external_rental_catalog(db))
-    finally:
-        db.close()
 
 
 def _ext_type_fields(data):
@@ -29872,7 +29720,7 @@ def asset_types_api():
     if not (include_hidden and is_manager):
         where.append('COALESCE(at.hide_from_pm, 0) = 0')
     # External-rental catalog items are not inventory (3.93.0): never offered
-    # as gear — /api/external-rental-catalog serves them.
+    # as gear: estimates read them through _external_rental_catalog().
     where.append(_inv_cat_sql('ac'))
     rows = db.execute(f"""
         SELECT {cols}, {_ASSET_HAS_PHOTO_SQL},
@@ -31322,6 +31170,21 @@ def _compute_locked_price(daily_rate, weekly_rate, rental_start, rental_end,
         # Weekly-only rate: charge per started week (never free under 7 days).
         return math.ceil(days / 7) * weekly
     return daily * days
+
+
+def _name_and_amount(data, key, label):
+    """(name, amount, None) of a Settings price row, or (None, None, 400)."""
+    error = None
+    name = str(data.get('name') or '').strip()
+    try:
+        amount = _finite(data.get(key) or 0)
+    except (TypeError, ValueError):
+        error = f'The {label} is not correct.'
+    if not error and not name:
+        error = 'The name is necessary.'
+    if error:
+        return None, None, (jsonify({'success': False, 'error': error}), 400)
+    return name, amount, None
 
 
 def _finite(v):
