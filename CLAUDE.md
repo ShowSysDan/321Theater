@@ -238,6 +238,12 @@ server may share production's database, so it must never act for production:
   are logged to email_outbox_log as not sent; returns False when nobody is
   left so callers never write a "sent"/dedup row. Never add a send path that
   bypasses `_send_email()`.
+- **Test shows never e-mail (3.106.2, the owner's call; all servers, not only
+  TEST_MODE):** `_send_email()` refuses any send whose `error_context` names a
+  show with `is_test = 1` (`_is_test_show`, logged as not sent). So EVERY show
+  e-mail must pass `show_id` in its context. Planners skip test shows
+  themselves, so no job retries one. Bells still work. Person-to-person inbox
+  messages are not show e-mails and still go out.
 - Syslog keeps forwarding; `_SYSLOG_FORMAT` (the message body both the
   stderr and the remote handler use) starts every message with
   `[TEST INSTANCE]`.
@@ -1473,8 +1479,11 @@ gate features by view mode — mobile hides nothing; it only restyles.
 - A job that mails CLAIMS its rows first (`email_send_log` recipient_count -1,
   or a conditional UPDATE … RETURNING); a crash after the claim means no mail,
   never two.
-- Technician pay (`_hide_pay`, `pay_hidden`) and training notes leave the
-  server only for `_can_schedule_labor()`.
+- A technician's BILLED rate is a client-facing number (the owner's call,
+  3.106.2): every user who can open the show sees it on the labor estimate and
+  the settlement. Don't hide it there. Overhead & Project Crew still drops
+  rates and costs for non-schedulers (`_hide_pay`, `pay_hidden`), and training
+  notes leave the server only for `_can_schedule_labor()`.
 - PDF forms save `{changes, defaults}` (merged under the row lock); `values`
   = a page from before 3.101.0. The template snapshot counts only while
   `submission.template_id` is the field's template.

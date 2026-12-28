@@ -85,7 +85,7 @@
     {% if session.get('user_role') == 'admin' or (session.get('user_role') == 'staff' and not session.get('is_readonly')) %}
     <button type="button" class="btn btn-ghost btn-sm" id="test-mode-btn"
             data-is-test="{{ '1' if show.is_test else '0' }}"
-            title="Mark this show as test / demo. Reports do not include a test show."
+            title="Mark this show as test / demo. Reports do not include a test show, and it does not send emails."
             onclick="toggleShowTestMode(this, {{ show.id }})">
       {{ 'Unmark test' if show.is_test else 'Mark as test' }}
     </button>

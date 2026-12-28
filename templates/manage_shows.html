@@ -240,7 +240,7 @@
                     onclick="openCloneShow({{ s.id }})">Clone</button>
             {% endif %}
             <button type="button" class="btn btn-xs btn-ghost" data-is-test="{{ '1' if s.is_test else '0' }}"
-                    title="Reports do not include test / demo shows"
+                    title="Reports do not include test / demo shows, and these shows do not send emails"
                     onclick="toggleShowTestMode(this, {{ s.id }}, true)">{{ 'Unmark test' if s.is_test else 'Mark as test' }}</button>
             {% if s.status == 'archived' %}
             <button type="button" class="btn btn-xs btn-ghost" data-is-cancelled="{{ '1' if s.is_cancelled else '0' }}"

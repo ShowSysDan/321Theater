@@ -259,7 +259,8 @@ def _sync_show(db, w):
 
 # ── output ────────────────────────────────────────────────────────────────────
 
-_SELECT = """SELECT w.*, s.name AS show_name, s.venue AS show_venue
+_SELECT = """SELECT w.*, s.name AS show_name, s.venue AS show_venue,
+                      COALESCE(s.is_test, 0) AS show_is_test
                FROM fire_watches w LEFT JOIN shows s ON s.id = w.show_id"""
 _STAMPS = ('created_at', 'updated_at', 'seen_at', 'sent_at', 'completed_at',
            'cancel_requested_at', 'email_state_at', 'emailed_at')
@@ -698,7 +699,7 @@ def watch_update(wid):
         # "Sent" with the automatic e-mail on: save the edits, then the send
         # itself moves the watch to Sent.
         mail_it = (manager and status == 'sent' and cur['status'] in ('requested', 'seen')
-                   and cfg['auto_email'] and not data.get('no_email'))
+                   and cfg['auto_email'] and not data.get('no_email') and not cur['show_is_test'])
         if mail_it:
             status = cur['status']
         _write(db, cur, vals, status)
@@ -1042,6 +1043,13 @@ def _send(wid, resend=False, message=None):
         finally:
             db.close()
         return jsonify({'error': msg, 'watch': _out(w, True) if w else None, **extra}), code
+    db = _d['get_db']()
+    try:
+        w = _load(db, wid)
+    finally:
+        db.close()
+    if w and w['show_is_test']:                    # a test show sends no e-mail (3.106.2)
+        return fail(_d['test_show_no_email'], 409)
     if not to:
         return fail('There is no address for the fire watch form. Add an address in the Fire Watch settings, '
                     'or download the form and send it yourself.', 409, no_recipients=True)

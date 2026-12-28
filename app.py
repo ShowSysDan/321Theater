@@ -1154,7 +1154,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.106.1'
+APP_VERSION = '3.106.2'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -4181,6 +4181,25 @@ def _test_mode_email_allowlist():
     return allow
 
 
+TEST_SHOW_NO_EMAIL = ('This is a test show. A test show does not send emails. '
+                      'To send emails, remove the test mark from the show.')
+
+
+def _is_test_show(show_id, db=None):
+    """Is this show marked as test? (No show = no.)"""
+    if not isinstance(show_id, int):
+        return False
+    own = db is None
+    db = db or get_db()
+    try:
+        r = db.execute('SELECT COALESCE(is_test, 0) AS t FROM shows WHERE id = %s',
+                       (show_id,)).fetchone()
+        return bool(r and r['t'])
+    finally:
+        if own:
+            db.close()
+
+
 def _send_email(subject, recipients, body_text=None, body_html=None,
                 attachments=None, from_address=None, error_context=None,
                 high_priority=False):
@@ -4210,11 +4229,20 @@ def _send_email(subject, recipients, body_text=None, body_html=None,
     call returns False when nobody is left, so no caller records a
     dedup/"sent" row for mail that never went.
 
+    A TEST SHOW never sends (3.106.2): a send whose error_context names a show
+    marked is_test is logged as not sent and returns False. Every show e-mail
+    must therefore pass show_id.
+
     Text-only callers (an admin's custom PDF-email template, anything not yet
     given its own layout) still go out branded: the text is wrapped in
     email_layout's card, as the HTML part beside the text part (3.22.0).
     """
     ctx = dict(error_context or {})
+    if _is_test_show(ctx.get('show_id')):
+        _log_outbox_send(recipients, subject, False, TEST_SHOW_NO_EMAIL, ctx)
+        syslog_logger.info(f"TEST_SHOW_EMAIL_SUPPRESSED show_id={ctx['show_id']} "
+                           f"recipients={len(recipients or [])}")
+        return False, TEST_SHOW_NO_EMAIL
     ctx['collector'] = {}
     if body_text and not body_html:
         try:
@@ -4362,8 +4390,7 @@ def _pdf_email_recipients(db, show_id, pdf_type):
     venue_filter JSON fails open (contact is kept) so a bad row never silently
     drops a recipient.
 
-    Shared by _send_pdf_email() and the scheduled-email diagnostics so they
-    always agree on exactly who would receive a given document.
+    Used by _send_pdf_email().
     """
     recip_col = {
         'advance':   'advance_recipient',
@@ -4452,13 +4479,14 @@ def _send_pdf_email(show_id, pdf_type, triggered_by, exported_by_id=None, days_b
         if not smtp_cfg.get('smtp_host'):
             return _not_sent('SMTP not configured.')
 
-    # Fetch recipients based on pdf_type, honoring each contact's venue_filter
-    # (shared helper so the diagnostics agree on who would receive).
+    # Fetch recipients based on pdf_type, honoring each contact's venue_filter.
     db = get_db()
     try:
         if _is_tentative(db, show_id):
             # A tentative draft (3.79.0) is never mailed to the report list.
             return _not_sent('This is a tentative show. Confirm the show before you e-mail its PDFs.')
+        if _is_test_show(show_id, db):
+            return _not_sent(TEST_SHOW_NO_EMAIL)
         recipients = _pdf_email_recipients(db, show_id, pdf_type)
     finally:
         db.close()
@@ -4710,7 +4738,7 @@ def _plan_scheduled_emails(db, target_date):
 
     shows = db.execute(
         "SELECT id, name, show_date FROM shows WHERE status='active' "
-        "AND COALESCE(is_tentative, 0) = 0"   # a tentative draft is never e-mailed (3.79.0)
+        "AND COALESCE(is_tentative, 0) = 0 AND COALESCE(is_test, 0) = 0"   # drafts and test shows are never e-mailed
     ).fetchall()
     if not shows:
         return []
@@ -4763,8 +4791,8 @@ def _plan_scheduled_emails(db, target_date):
 
 def _pdf_email_send_hour():
     """The saved auto-email send hour (0-23, default 6). ONE reader for the
-    scheduled-email job, the no-labor job, the Settings preview and the
-    diagnostics page, so they can never disagree."""
+    scheduled-email job, the no-labor job and the Settings preview, so they
+    can never disagree."""
     return _int_setting('pdf_email_send_hour', 6, 0, 23)
 
 
@@ -6596,8 +6624,13 @@ def run_inbox_emails():
                                 AND created_at <= NOW() - %s * INTERVAL '1 minute'
                               ORDER BY id FOR UPDATE SKIP LOCKED)
                   AND read_at IS NULL AND emailed_at IS NULL
-            RETURNING user_id, title, body, link_url""", (_INBOX_MENTION_DELAY_MIN,)).fetchall()
+            RETURNING user_id, title, body, link_url,
+                      (SELECT COALESCE(s.is_test, 0) FROM shows s
+                        WHERE s.id = notifications.show_id) AS is_test""",
+            (_INBOX_MENTION_DELAY_MIN,)).fetchall()
         for m in mentions:
+            if m['is_test']:
+                continue        # a test show sends no e-mail; the bell shows it
             items.setdefault(m['user_id'], {'messages': [], 'reminders': []}) \
                  .setdefault('mentions', []).append(dict(m))
         if module_enabled('projects'):
@@ -6743,7 +6776,7 @@ def run_field_change_alerts():
                       s.pending_value, s.pending_prev_value, s.pending_hash,
                       s.pending_updated_by, s.pending_updated_at, s.last_alerted_hash,
                       f.label, f.alert_departments, f.alert_contact_ids,
-                      sh.name AS show_name
+                      sh.name AS show_name, COALESCE(sh.is_test, 0) AS is_test
                  FROM field_alert_state s
                  JOIN form_fields f ON f.field_key = s.field_key
             LEFT JOIN shows sh ON sh.id = s.show_id
@@ -6793,7 +6826,9 @@ def run_field_change_alerts():
         contact_rows, user_ids = _resolve_alert_recipients(
             db, r['alert_departments'], r['alert_contact_ids']
         )
-        emails = sorted({(c['email'] or '').strip() for c in contact_rows if c.get('email')})
+        # A test show sends no e-mail; the in-app notices below still go out.
+        emails = [] if r['is_test'] else sorted(
+            {(c['email'] or '').strip() for c in contact_rows if c.get('email')})
 
         show_name = r['show_name'] or f"Show #{r['show_id']}"
         field_label = r['label'] or r['field_key']
@@ -14280,6 +14315,8 @@ def email_pdf(show_id, pdf_type):
         if _is_tentative(_db, show_id):
             return jsonify({'success': False, 'error': 'This is a tentative show. Confirm the show '
                             'before you e-mail its PDFs to the distribution list.'}), 409
+        if _is_test_show(show_id, _db):
+            return jsonify({'success': False, 'error': TEST_SHOW_NO_EMAIL}), 409
     finally:
         _db.close()
     triggered_by = session.get('username') or session.get('user_display') or 'user'
@@ -15503,77 +15540,6 @@ def clone_show(show_id):
     return jsonify({'success': True, 'show_id': new_id, 'copied': copied,
                     'warnings': warnings,
                     'url': url_for('show_page', show_id=new_id)})
-
-
-@app.route('/settings/shows/bulk-archive', methods=['POST'])
-@admin_required
-def bulk_archive_shows():
-    """Mass archive — accepts {show_ids: [...]} or {filter: 'past_30_days'}."""
-    data = _json_body()
-    raw_ids = data.get('show_ids') or []
-    ids = [int(x) for x in raw_ids if str(x).strip().isdecimal()]
-    if not ids:
-        return jsonify({'success': False, 'error': 'The request has no show_ids.'}), 400
-    db = get_db()
-    placeholders = ','.join('%s' for _ in ids)
-    rows = db.execute(
-        f"SELECT id, name FROM shows WHERE id IN ({placeholders}) AND status='active' "
-        f"AND COALESCE(is_tentative, 0) = 0",
-        tuple(ids)
-    ).fetchall()
-    archived = [r['id'] for r in rows]
-    if archived:
-        _acols = ('status', 'archived_on', 'is_cancelled')
-        befores = {r['id']: {c: _audit_norm(r[c]) for c in _acols} for r in db.execute(
-            f"SELECT id, {', '.join(_acols)} FROM shows WHERE id = ANY(%s)", (archived,)).fetchall()}
-        afters = {r['id']: {c: _audit_norm(r[c]) for c in _acols} for r in db.execute(
-            f"UPDATE shows s SET {_SHOW_ARCHIVE_SET_SQL}, "
-            f"updated_at=CURRENT_TIMESTAMP "
-            f"WHERE s.id IN ({','.join('%s' for _ in archived)}) "
-            f"RETURNING s.id, s.status, s.archived_on, s.is_cancelled",
-            (date.today().isoformat(),) + tuple(archived)
-        ).fetchall()}
-        for r in rows:
-            log_audit_save(db, 'SHOW_ARCHIVE', 'show', r['id'], show_id=r['id'],
-                           before=befores.get(r['id']), after=afters.get(r['id']),
-                           detail=f'bulk: {r["name"]}')
-    db.commit(); db.close()
-    syslog_logger.info(f"SHOW_BULK_ARCHIVE count={len(archived)} "
-                       f"by={session.get('username')}")
-    return jsonify({'success': True, 'archived': archived})
-
-
-@app.route('/settings/shows/bulk-delete', methods=['POST'])
-@admin_required
-def bulk_delete_shows():
-    """Hard-delete shows (cascades to advance_data, schedule, etc.)."""
-    data = _json_body()
-    raw_ids = data.get('show_ids') or []
-    ids = [int(x) for x in raw_ids if str(x).strip().isdecimal()]
-    if not ids:
-        return jsonify({'success': False, 'error': 'The request has no show_ids.'}), 400
-    confirm = str(data.get('confirm') or '').strip().upper()
-    if confirm != 'DELETE':
-        return jsonify({'success': False,
-                        'error': 'To delete more than one show, send confirm="DELETE".'}), 400
-    db = get_db()
-    placeholders = ','.join('%s' for _ in ids)
-    rows = db.execute(
-        f"SELECT id, name FROM shows WHERE id IN ({placeholders}) AND COALESCE(is_tentative, 0) = 0",
-        tuple(ids)
-    ).fetchall()
-    deleted_ids = [r['id'] for r in rows]
-    for r in rows:
-        _show_delete_audit(db, r['id'], f'bulk: {r["name"]}')
-    # Same path as a single delete: _purge_show takes the chat / project
-    # locks in order, drops stored AI output, export_log rows and the other
-    # non-cascading children (notifications included); FKs cascade the rest.
-    for sid in sorted(deleted_ids):
-        _purge_show(db, sid)
-    db.commit(); db.close()
-    syslog_logger.info(f"SHOW_BULK_DELETE count={len(deleted_ids)} "
-                       f"by={session.get('username')}")
-    return jsonify({'success': True, 'deleted': deleted_ids})
 
 
 # ── Per-show child tables NOT covered by ON DELETE CASCADE (or scrubbed
@@ -23556,6 +23522,8 @@ _EMAIL_POLICY_REFUSED = (
 # Plain-English reasons for a failed send (3.23.0): (title, what it means /
 # what to do). First match wins; matched on the SMTP code, then the text.
 _EMAIL_ERROR_RULES = (
+    (r'This is a test show', None, 'Not sent: test show',
+     'A test show does not send emails. To send emails, remove the test mark from the show.'),
     (r'TEST MODE', None, 'Not sent — test server',
      'This server operates in TEST_MODE. Thus, it sends email only to admins. The address is correct.'),
     (r'SMTP not configured', None, 'Email is not set up',
@@ -24080,93 +24048,6 @@ def pdf_email_preview():
         'next_send_iso':   next_send.isoformat(),
         'next_send_human': next_send_human,
         'items':           items,
-    })
-
-
-@app.route('/settings/pdf-emails/diagnose', methods=['GET'])
-@admin_required
-def pdf_email_diagnose():
-    """Definitive "why won't the SCHEDULED auto-email fire?" check. Read-only —
-    it sends nothing.
-
-    Manual sends (the per-show Email button) spawn their own thread and call
-    _send_pdf_email directly, bypassing APScheduler and the leader/hour gates —
-    so they can work perfectly while the scheduled job silently never fires.
-    This reports, for THIS worker, every gate run_scheduled_pdf_emails() must
-    pass:
-      1. Is the APScheduler cron job actually registered + scheduled here, and
-         in what timezone (vs. server local time)?
-      2. Is this worker the cluster leader? (the am_i_leader gate)
-      3. Does the send-hour gate pass right now?
-      4. Is the active DB really PostgreSQL, and is the plan non-empty?
-
-    Gunicorn round-robins requests across its 4 workers, so refresh a few times
-    to sample each worker's scheduler/leader view."""
-    now = datetime.now()
-    send_hour = _pdf_email_send_hour()
-
-    # 1. APScheduler state in THIS worker (each worker runs its own scheduler).
-    sched = globals().get('_scheduler')
-    sched_info = {'scheduler_started': sched is not None}
-    try:
-        if sched is not None:
-            job = sched.get_job('pdf_email_check')
-            sched_info.update({
-                'running':        bool(getattr(sched, 'running', False)),
-                'timezone':       str(getattr(sched, 'timezone', None)),
-                'job_registered': job is not None,
-                'job_next_run':   (job.next_run_time.isoformat()
-                                   if job and job.next_run_time else None),
-            })
-    except Exception as e:
-        sched_info['error'] = repr(e)
-
-    # 2. Cluster / leader state (global election + this worker's verdict).
-    cluster = get_cluster_status()
-
-    # 3. The plan the real job would build right now.
-    db = get_db()
-    try:
-        plan = _plan_scheduled_emails(db, date.today())
-        # Resolve recipients per planned document. A due show whose venue has no
-        # matching recipients sends nothing AND is never logged (so it can't be
-        # deduped) — it reappears in the plan forever while no mail goes out.
-        for p in plan:
-            try:
-                p['_recipient_count'] = len(_pdf_email_recipients(db, p['show_id'], p['pdf_type']))
-            except Exception:
-                p['_recipient_count'] = None
-    finally:
-        db.close()
-
-    return jsonify({
-        'server_now':            now.isoformat(),
-        'server_hour':           now.hour,
-        'send_hour':             send_hour,
-        'hour_gate_passes_now':  now.hour == send_hour,
-        'hour_gate_note':        ('sends only during the send hour; this is '
-                                  'false except during that hour — that is normal'),
-        'scheduler':             sched_info,
-        'this_worker_is_leader': cluster.get('is_leader'),
-        'test_mode':             TEST_MODE,
-        'cluster': {
-            'enabled':      cluster.get('enabled'),
-            'force_leader': cluster.get('force_leader'),
-            'leader_id':    cluster.get('leader_id'),
-            'leader_ip':    cluster.get('leader_ip'),
-            'self_id':      cluster.get('self_id'),
-            'peers':        cluster.get('peers'),
-        },
-        'plan_count': len(plan),
-        'plan': [{
-            'show_id':         p['show_id'],
-            'show_name':       p['show_name'],
-            'pdf_type':        p['pdf_type'],
-            'days_until':      p['days_until'],
-            'trigger_days':    p['trigger_days'],
-            'recipient_count': p.get('_recipient_count'),
-            'would_send':      bool(p.get('_recipient_count')),
-        } for p in plan],
     })
 
 
@@ -36573,12 +36454,12 @@ def _piano_bell_done(db, tid):
                "AND field_key=%s AND read_at IS NULL", (f'piano:{tid}',))
 
 
-def _piano_notify(recipients, subject, mail):
-    """`mail` is _mail()'s (text, html), or plain text."""
+def _piano_notify(recipients, subject, mail, show_id):
+    """`mail` is _mail()'s (text, html), or plain text. show_id None = house tuning."""
     if not recipients:
         return
     body, html = mail if isinstance(mail, tuple) else (mail, None)
-    _send_in_background(recipients, subject, body, html, {'purpose': 'piano_tuning'})
+    _send_in_background(recipients, subject, body, html, {'purpose': 'piano_tuning', 'show_id': show_id})
 
 
 def _piano_clean(data, fields):
@@ -36765,7 +36646,8 @@ def show_piano_tuning_create(show_id):
                   ('Needed', _piano_when(vals.get('requested_date'), vals.get('requested_time'))),
                   ('Requested by', who)],
               blocks=[{'heading': 'Notes', 'text': vals['notes']}] if vals.get('notes') else [],
-              button=('Open on External Services', _mail_url(f'/external-services?open={tid}'))))
+              button=('Open on External Services', _mail_url(f'/external-services?open={tid}'))),
+        show_id)
     return jsonify({'success': True, 'id': tid}), 201
 
 
@@ -36994,7 +36876,8 @@ def piano_tuning_update(tid):
                          ('Piano', r['piano'] or '—'), ('Vendor', r['vendor'] or ''),
                          ('Needed', _piano_when(r['requested_date'], r['requested_time']))],
                   button=('Open the show', _mail_url(f'/shows/{show_id}?tab=advance#piano-tuning-section')
-                          if show_id else '')))
+                          if show_id else '')),
+            show_id)
     return jsonify({'success': True, 'tuning': _piano_out(row)})
 
 
@@ -37553,7 +37436,8 @@ def piano_tuning_cancel_request(tid):
                   blocks=[{'heading': 'Reason', 'text': note or '—'},
                           {'text': 'Cancel it with the vendor if you can, then mark it '
                                    'Cancelled — or decline the request on External Services.'}],
-                  button=('Open on External Services', _mail_url(f'/external-services?open={tid}'))))
+                  button=('Open on External Services', _mail_url(f'/external-services?open={tid}'))),
+            t['show_id'])
         return jsonify({'success': True})
     # DELETE — withdraw (asker / show editor) or decline (manager)
     if not t['cancel_requested_at']:
@@ -37601,7 +37485,8 @@ def piano_tuning_cancel_request(tid):
                          ('Vendor', t['vendor'] or '')],
                   button=('Open the show', _mail_url(
                       f"/shows/{t['show_id']}?tab=advance#piano-tuning-section")
-                          if t['show_id'] else '')))
+                          if t['show_id'] else '')),
+            t['show_id'])
     return jsonify({'success': True})
 
 
@@ -44346,6 +44231,7 @@ fire_watch_module.register(
     mail=_mail,
     mail_url=_mail_url,
     mail_date=_mail_date,
+    test_show_no_email=TEST_SHOW_NO_EMAIL,
     mail_value=_mail_value,
     send_email=_send_email,
     send_simple=_send_simple_email,

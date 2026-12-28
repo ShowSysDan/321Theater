@@ -398,9 +398,13 @@
   /* "Sent" from the list or the status menu. With the automatic e-mail on,
      the server mails the form: say so first. Resolves to the saved watch, or
      null when it did not become Sent. */
+  // Automatic e-mail applies to this watch? A test show sends no e-mail.
+  const TEST_NOTE = 'This is a test show. A test show does not send emails.';
+  const autoMail = w => L.auto_email && !w.show_is_test;
+  // ask = the watch to name the addresses for before an automatic e-mail, or null.
   async function saveSent(id, body, ask) {
     const to = L.recipients.join(', ');
-    if (ask && L.auto_email && to && !body.no_email         // no address: the server refuses and says so
+    if (ask && autoMail(ask) && to && !body.no_email         // no address: the server refuses and says so
         && !confirm(`Automatic e-mail is on. The app sends the filled form to ${to} now. Continue?`)) return null;
     let r = await api(`/fire-watches/${id}`, 'PUT', body);
     if (!r.ok && r.d.needs_resend) {
@@ -413,8 +417,8 @@
   }
   async function markSent(w) {
     if (RO) return;
-    if (!L.auto_email && !confirm('Mark this fire watch Sent? The app does not send an e-mail with the form. Use this after you sent the form yourself.')) return;
-    await saveSent(w.id, {status: 'sent', base_status: w.status}, true);
+    if (!autoMail(w) && !confirm('Mark this fire watch Sent? The app does not send an e-mail with the form. Use this after you sent the form yourself.')) return;
+    await saveSent(w.id, {status: 'sent', base_status: w.status}, w);
     load();
   }
 
@@ -450,12 +454,13 @@
       const sends = st && st.value === 'sent' && (w.status === 'requested' || w.status === 'seen');
       sentNote.hidden = !sends;
       if (sends) {
-        sentNote.replaceChildren(...(L.auto_email
+        sentNote.replaceChildren(...(autoMail(w)
           ? [h('div', {text: noMail.checked ? 'When you click Save, the app does not send an e-mail.'
               : !L.recipients.length ? 'Automatic e-mail is on, but there is no address in Settings. Add an address first.'
               : `When you click Save, the app sends the filled form to ${L.recipients.join(', ')}. Then it marks the fire watch Sent.`}),
              h('label', {class: 'fw-check'}, noMail, ' I sent the form myself. Do not send an e-mail.')]
-          : [h('div', {text: 'Save marks the fire watch Sent. It does not send an e-mail. To send the form from here, use Form and send.'})]));
+          : [h('div', {text: w.show_is_test ? 'Save marks the fire watch Sent. ' + TEST_NOTE
+            : 'Save marks the fire watch Sent. It does not send an e-mail. To send the form from here, use Form and send.'})]));
       }
     }
     noMail.addEventListener('change', onchange);
@@ -488,7 +493,7 @@
         : 'Cancel this fire watch? The app removes its schedule row and its charge from the show.')) return null;
       if (b.status === 'sent' && ['requested', 'seen'].includes(w.status)) {
         if (noMail.checked) b.no_email = true;
-        const s = await saveSent(w.id, b, false);
+        const s = await saveSent(w.id, b, null);
         if (!s) { load(); const cur = await api(`/fire-watches/${w.id}`); if (cur.ok) { x.close(); manage(cur.d.watch); } }
         return s;
       }
@@ -632,7 +637,8 @@
             boxes),
           view),
           canSend ? h('div', {class: 'fw-area'}, h('div', {class: 'fw-area-h', text: 'SEND BY E-MAIL'}),
-            D.recipients.length ? h('div', {class: 'fw-to', text: 'To: ' + D.recipients.join(', ')})
+            w.show_is_test ? h('div', {class: 'fw-to fw-warn', text: TEST_NOTE + ' Download the form to examine it.'})
+              : D.recipients.length ? h('div', {class: 'fw-to', text: 'To: ' + D.recipients.join(', ')})
               : h('div', {class: 'fw-to fw-warn'}, 'There is no address for the form. ', btn('Add an address', 'btn-xs btn-ghost', () => { x.close(); settingsDialog(); })),
             field('E-MAIL TEXT', msg)) : null].filter(Boolean));
         x.msg = msg;
@@ -643,14 +649,14 @@
         const g = await api(`/fire-watches/${w.id}`); x.close(); if (g.ok) manage(g.d.watch); }));
       x.foot.append(h('span', {style: 'margin-right:auto'}));
       if (D.template) x.foot.append(h('a', {class: 'btn btn-ghost no-prefetch', href: `/fire-watches/${w.id}/form.pdf?download=1`, text: 'Download'}));
-      if (canSend && early()) x.foot.append(btn(D.auto_email ? 'Mark as Sent, no e-mail' : 'Mark as Sent', 'btn-ghost', async function () {
+      if (canSend && early()) x.foot.append(btn(D.auto_email && !w.show_is_test ? 'Mark as Sent, no e-mail' : 'Mark as Sent', 'btn-ghost', async function () {
         this.disabled = true;
-        const s = await saveSent(w.id, {status: 'sent', base_status: w.status, no_email: true}, false);
+        const s = await saveSent(w.id, {status: 'sent', base_status: w.status, no_email: true}, null);
         if (s) x.close(); else this.disabled = false;
       }, 'Use this after you sent the form yourself. The app does not send an e-mail.'));
       if (canSend && D.template) {
         const b = btn(w.emailed_at ? 'Send again' : 'Send by e-mail', 'btn-primary', () => send(b, false));
-        b.disabled = !D.recipients.length;
+        b.disabled = !D.recipients.length || !!w.show_is_test;
         x.foot.append(b);
       }
       if (!canSend) x.foot.append(btn('Close', 'btn-ghost', () => x.close()));
