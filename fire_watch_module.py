@@ -1324,7 +1324,7 @@ def settings_view():
 
 # As for piano tunings: the show's last day, or the watch's own end when that
 # is later; a house watch uses its end.
-_END_SQL = "(w.watch_date + w.start_time::time + w.blocks * INTERVAL '4 hours')"
+_END_SQL = "(w.watch_date + COALESCE(NULLIF(w.start_time, ''), '00:00')::time + w.blocks * INTERVAL '4 hours')"
 _DONE_SQL = f"""GREATEST({_END_SQL}::date,
     (SELECT MAX(p.perf_date) FROM show_performances p WHERE p.show_id = w.show_id),
     s.load_out_date, s.show_date)"""
