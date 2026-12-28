@@ -25,6 +25,7 @@
   ('People', [
     ('users', 'Users', S ~ '#users', true, true, 'Accounts, roles and permissions.', 'accounts roles permissions lock password reset'),
     ('registrations', 'Registrations', S ~ '#registrations', true, admin, 'Account requests that wait for approval.', 'pending sign up approve'),
+    ('connected-apps', 'Connected Apps', url_for('connected_apps_page'), false, admin, 'The other apps that use these accounts, and who can use each app.', 'apps access permission app user app admin shared directory sso'),
     ('contacts', 'Contacts', S ~ '#contacts', true, ca, 'The contact directory: PMs, recipients, show contacts.', 'directory pm phone recipients'),
     ('technicians', 'Technicians', S ~ '#technicians', true, crew, 'Technicians and their skills.', 'crew skills qualifications archive'),
   ]),

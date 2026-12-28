@@ -32,7 +32,8 @@ Any change that adds, removes, renames or changes the meaning of a table or colu
 - **Two schemas.** Tables marked *shared* live in the shared schema (`PG_SHARED_SCHEMA`, default
   `shared`) because other apps on the same database read them: `users`, `app_settings`,
   `app_sessions`, `password_reset_tokens`, `user_pending_registration`, `site_messages`,
-  `site_message_dismissals`, `site_message_views` (`init_db.SHARED_TABLES`). Everything else is in the
+  `site_message_dismissals`, `site_message_views`, `app_registry`, `app_access`
+  (`init_db.SHARED_TABLES`). Everything else is in the
   app schema (`PG_APP_SCHEMA`, default `theater321`). The connection's `search_path` covers both.
 - **Booleans are `INTEGER` 0 / 1** (compare with `= 1`), never `BOOLEAN`.
 - **Money, rates and hours are `DOUBLE PRECISION`.** Never `REAL` (32-bit in PostgreSQL) and never
@@ -82,6 +83,39 @@ Live presence on show pages: one row per user per show, upserted by the 2 s adva
 | `idle_secs` | INTEGER | (3.88.0) Seconds since the last input in that tab, clamped 0–86400; NULL = not reported. |
 
 *Keys / constraints:* `PRIMARY KEY (user_id, show_id)`
+
+### `app_access`
+
+*Schema:* **shared** (cross-app)
+
+Who may use which connected app: one row = this user may use this app (3.110.0). Written ONLY by 321Theater (Settings → Connected Apps, Users → Edit; `connected_apps.py`, audit USER_APP_ACCESS). The other apps never read it directly: they read the view `app_access_check`. A row alone is not enough, the account also needs is_app_user or is_app_admin. Never used for any 321Theater permission. Restore-blocked in DB Snapshots.
+
+The view **`app_access_check`** (shared schema, `init_db._ACCESS_VIEW_SQL`, versioned by its COMMENT, `_ACCESS_VIEW_VERSION`) has one row per app × user: `app_key`, `user_id`, `can_access` (1 / 0), `is_admin` (1 only when can_access = 1 and users.is_app_admin = 1), `reason` ('locked' \| 'pending' \| 'not_app_user' \| 'no_access' \| 'ok', first match), `must_change_password`. It is a contract with other apps (APP_ACCESS_GUIDE.md): columns may only be added at the end.
+
+| Column | Type | Notes |
+|---|---|---|
+| `app_key` | TEXT, NOT NULL, → app_registry.app_key (CASCADE) | The app. Removing the app removes all its rows. |
+| `user_id` | INTEGER, NOT NULL, → users.id (CASCADE) | The user who may use it. |
+| `granted_by` | INTEGER, → users.id (SET NULL) | Admin who gave the access. |
+| `granted_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When (DB clock). |
+
+*Keys / constraints:* `PRIMARY KEY (app_key, user_id)`; index `idx_app_access_user (user_id)`
+
+### `app_registry`
+
+*Schema:* **shared** (cross-app)
+
+The other apps on this user directory (3.110.0). Each app upserts ITS OWN row when it starts; 321Theater never adds or edits one, an admin can only remove it (audit CONNECTED_APP_REMOVE). Every text here comes from the other app: untrusted on output. 321Theater has no row. Restore-blocked in DB Snapshots.
+
+| Column | Type | Notes |
+|---|---|---|
+| `app_key` | TEXT PK | Permanent id, CHECK `^[a-z][a-z0-9_-]{1,39}$`. |
+| `name` | TEXT, NOT NULL | Name shown to admins, CHECK 1–80 characters. |
+| `description` | TEXT, NOT NULL, default `''` | One sentence, ≤ 300. |
+| `url` | TEXT, NOT NULL, default `''` | Address of the app, ≤ 300; linked only when http(s). |
+| `version` | TEXT, NOT NULL, default `''` | The app's own version, ≤ 40. |
+| `registered_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | First registration (DB clock). |
+| `last_seen_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | Last start of the app (DB clock). |
 
 ### `app_sessions`
 
@@ -587,8 +621,8 @@ One row per sign-in account in the SHARED cross-app user directory (sister apps 
 | `viewer_show_calendar` | INTEGER, default `0` | 1 = document viewer also gets a Show Calendar limited to their allowed venues. |
 | `home_layout` | TEXT, default `'columns'` | Shows board layout preference: 'columns' \| 'stacked'. |
 | `home_density` | TEXT, default `'normal'` | Shows board card density: 'normal' \| 'slim'. |
-| `is_app_user` | INTEGER, default `0` | Cross-app flag owned by sister apps; 321Theater only displays/edits it and never gates behavior on it. |
-| `is_app_admin` | INTEGER, default `0` | Cross-app admin flag owned by sister apps; never used for any 321Theater permission. |
+| `is_app_user` | INTEGER, default `0` | 1 = a user in each connected app it has access to (`app_access`). Read by the other apps through `app_access_check`; 321Theater only displays/edits it and never gates behavior on it. |
+| `is_app_admin` | INTEGER, default `0` | 1 = an administrator in each connected app it has access to (`app_access`); never used for any 321Theater permission. |
 | `is_locked` | INTEGER, default `0` | 1 = account locked: sign-in refused and sessions ended on next role refresh; authored data kept. |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When the account was created (DB clock). |
 

@@ -82,6 +82,7 @@ import security_module  # security sign-in sheets — wired up near the bottom
 import snapshot_module  # DB snapshot inspection & recovery — wired up near the bottom
 import spot_module  # Spot sound-level integration — wired up near the bottom
 import guest_comments_module  # guest survey comments — wired up near the bottom
+import connected_apps  # who may use each app that shares the user directory — wired up near the bottom
 import chat_module  # Messages / inbox — wired up near the bottom
 import fire_watch_module  # Fire Watch — wired up near the bottom
 import ai_module  # Local Ollama per server, AI job queue, weekly summary — wired up near the bottom
@@ -1154,7 +1155,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.109.0'
+APP_VERSION = '3.110.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -18167,6 +18168,11 @@ def settings():
         ud['viewer_venues_list']    = _decode_json_list(ud.get('viewer_venues'))
         ud['viewer_doc_types_list'] = _decode_json_list(ud.get('viewer_doc_types'))
         users.append(ud)
+    # The other apps on this user directory (Edit User dialog, admins only).
+    conn_apps, conn_access = [], {}
+    if session.get('user_role') == 'admin':
+        conn_apps = connected_apps.list_apps(db)
+        conn_access = connected_apps.access_by_user(db)
     all_settings = {r['key']: r['value'] for r in
                     db.execute("SELECT key, value FROM app_settings").fetchall()}
 
@@ -18312,7 +18318,7 @@ def settings():
 
     return render_template('settings.html',
                            contacts=contacts,
-                           users=users,
+                           users=users, conn_apps=conn_apps, conn_access=conn_access,
                            form_sections=form_sections,
                            asset_categories=asset_categories,
                            arts_groups=arts_groups,
@@ -18588,6 +18594,8 @@ def edit_user(uid):
     # Extra read-only grant: doc viewers can also reach the Show Calendar page.
     # Only meaningful alongside is_document_viewer, so clear it otherwise.
     viewer_show_calendar = 1 if (is_document_viewer and data.get('viewer_show_calendar')) else 0
+    # Which other apps this person may use travels with them as `app_access`
+    # {add, remove} (connected_apps.py) and is just as inert here.
     # Cross-app account flags. Stored on the shared user row purely so OTHER
     # apps that share this user directory can read them; 321Theater applies
     # NO behavior to them. NEVER gate any 321Theater logic (auth, routes,
@@ -18671,6 +18679,13 @@ def edit_user(uid):
                       f'viewer_show_calendar={viewer_show_calendar} '
                       f'app_user={is_app_user} app_admin={is_app_admin} '
                       f'by={session.get("username")}'))
+    if data.get('app_access') is not None:
+        try:
+            connected_apps.change_for_user(db, uid, row['username'], data['app_access'])
+        except connected_apps.Refuse as e:
+            db.rollback()       # nothing of this save is kept
+            db.close()
+            return jsonify({'success': False, 'error': str(e)}), 409
     # Keep the linked contact row's name + email in sync with this user.
     _sync_contact_for_user(db, uid, display_name=display_name or row['username'],
                            email=email)
@@ -18707,6 +18722,8 @@ def delete_user(uid):
             'SELECT id FROM contacts WHERE user_id=%s ORDER BY id', (uid,)).fetchall()],
         'show_comments': db.execute('SELECT COUNT(*) AS n FROM show_comments WHERE user_id=%s',
                                     (uid,)).fetchone()['n'],
+        'connected_apps': [r['app_key'] for r in db.execute(
+            'SELECT app_key FROM app_access WHERE user_id=%s ORDER BY app_key', (uid,)).fetchall()],
     }
     log_audit(db, 'USER_DELETE', 'user', uid, detail=row['username'],
               before=row, after={'unlinked': _unlinked})
@@ -44596,6 +44613,21 @@ security_rundown.register(
     schedule_pdf=_rundown_schedule_pdf,
     signin_pdf=_rundown_signin_pdf,
     fire_watch_days=fire_watch_module.rundown_days,
+)
+
+
+# ─── Connected Apps (sandboxed, 3.110.0) ─────────────────────────────────────
+connected_apps.register(
+    app,
+    get_db=get_db,
+    admin_required=admin_required,
+    json_obj=_json_obj,
+    log_audit=log_audit,
+    log_audit_save=log_audit_save,
+    syslog_logger=syslog_logger,
+    ts_out=_ts_out,
+    get_current_user=get_current_user,
+    actor=lambda: session.get('username'),
 )
 
 

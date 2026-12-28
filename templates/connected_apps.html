@@ -1,0 +1,193 @@
+{#
+  3·2·1→Theater
+  © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
+  MIT Licensed — see LICENSE for details.
+
+  Settings → Connected Apps (3.110.0, connected_apps.py): the other apps that
+  share the user directory, and who may use each one. Admins only. Every name,
+  description and address comes from the other app: textContent only.
+#}
+{% extends "base.html" %}
+{% block title %}Connected Apps — 3·2·1→Theater{% endblock %}
+{% block main_class %} settings-shell{% endblock %}
+
+{% block content %}
+{% from "_settings_nav.html" import settings_nav_open, settings_nav_close with context %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Connected Apps</h1>
+    <p class="page-sub">The other apps that use these accounts, and the users who can open each app.</p>
+  </div>
+</div>
+{{ settings_nav_open('connected-apps') }}
+
+<p id="ca-msg" class="field-msg" role="status" hidden></p>
+<div class="form-section">
+  <div class="form-section-header"><span class="section-icon">◈</span> HOW ACCESS OPERATES</div>
+  <div class="form-section-body">
+    <ul class="ca-rules">
+      <li>An app adds itself to this page when it starts. A new app has no users.</li>
+      <li>To open an app, a user must have access to that app here. They must also have <strong>App User</strong> or <strong>App Admin</strong> in <a href="{{ url_for('settings') }}#users">Users</a>.</li>
+      <li>App Admin makes the user an administrator in each app that they can open.</li>
+      <li>A locked account cannot open an app. These settings have no effect in 3·2·1→Theater.</li>
+    </ul>
+  </div>
+</div>
+<div id="ca-apps"><p class="text-dim">Loading…</p></div>
+{{ settings_nav_close() }}
+
+<style>
+  .ca-rules { margin: 0; padding-left: 18px; font-size: 12.5px; line-height: 1.6; color: var(--text-dim); }
+  .ca-facts { display: flex; flex-wrap: wrap; gap: 2px 18px; font-size: 12px; color: var(--text-dim); overflow-wrap: anywhere; }
+  .ca-desc { margin: 0 0 6px; font-size: 13px; overflow-wrap: anywhere; }
+  .ca-bar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0 6px; }
+  .ca-bar .field-input { max-width: 260px; }
+  .ca-people { max-height: 300px; overflow-y: auto; border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; }
+  .ca-people .checkbox-label { padding: 3px 0; overflow-wrap: anywhere; }
+  .ca-people .checkbox-label.ca-changed { font-weight: 600; }
+  .ca-note { font-size: 11.5px; color: var(--text-dim); font-weight: 400; }
+  .ca-note.warn { color: var(--warn-text); }
+  .ca-end { margin-left: auto; }
+  .ca-bar [hidden] { display: none; }   /* .btn sets display */
+</style>
+
+<script>
+(function () {
+  const BASE = {{ url_for('connected_apps_page')|tojson }};
+  const $ = id => document.getElementById(id);
+  let D = null;
+  const edits = new Map();     // app key → Map(user id → wanted), only real changes
+  const views = new Map();     // app key → {q, show}: a save draws all cards again
+
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text != null) e.textContent = text;
+    return e;
+  }
+  function button(cls, text, fn) {
+    const b = el('button', 'btn btn-sm ' + cls, text);
+    b.type = 'button'; b.addEventListener('click', fn);
+    return b;
+  }
+  function say(ok, text) {
+    const m = $('ca-msg');
+    m.hidden = !text; m.textContent = text || '';
+    m.className = 'field-msg ' + (ok ? 'field-msg-success' : 'field-msg-error');
+  }
+  async function call(url, body) {
+    const opt = body ? {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)} : {};
+    let r;
+    try { r = await fetch(url, opt); } catch (e) { throw new Error('Network error. Try again.'); }
+    const d = await r.json().catch(() => null);
+    if (!r.ok || !d) throw new Error((d && d.error) || 'The server could not do this. Load the page again.');
+    return d;
+  }
+  // No change while the server works: the answer draws all cards again.
+  function busy(on) { const a = $('ca-apps'); a.inert = on; a.setAttribute('aria-busy', on); }
+  const when = v => { const t = v && parseServerTime(v); return t ? t.toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'}) : '—'; };
+
+  function card(app) {
+    const box = el('div', 'form-section'), body = el('div', 'form-section-body');
+    const head = el('div', 'form-section-header', app.name), count = el('span', 'section-count ml-auto text-dim');
+    head.append(count);
+    const saved = new Set(app.users);
+    if (!edits.has(app.key)) edits.set(app.key, new Map());
+    const ed = edits.get(app.key);
+    const has = id => ed.has(id) ? ed.get(id) : saved.has(id);
+
+    if (app.description) body.append(el('p', 'ca-desc', app.description));
+    const facts = el('div', 'ca-facts');
+    facts.append(el('span', '', 'Key: ' + app.key));
+    if (app.version) facts.append(el('span', '', 'Version: ' + app.version));
+    facts.append(el('span', '', 'Added: ' + when(app.registered_at)), el('span', '', 'Last start: ' + when(app.last_seen_at)));
+    if (app.url) {
+      const a = el('a', 'no-prefetch', 'Open app');
+      a.href = app.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.title = app.url;
+      facts.append(a);
+    }
+    body.append(facts);
+
+    const find = el('input', 'field-input field-input-sm'), show = el('select', 'field-input field-input-sm');
+    find.type = 'search'; find.placeholder = 'Find user…'; find.setAttribute('aria-label', 'Find user for ' + app.name);
+    show.setAttribute('aria-label', 'Users to show for ' + app.name);
+    [['app', 'App users and admins'], ['on', 'Users with access'], ['all', 'All users']].forEach(([v, t]) => { const o = el('option', '', t); o.value = v; show.append(o); });
+    const view = views.get(app.key) || {q: '', show: 'app'};
+    views.set(app.key, view);
+    find.value = view.q; show.value = view.show;
+    const list = el('div', 'ca-people');
+    const save = button('btn-primary', 'Save', doSave), cancel = button('btn-ghost', 'Cancel', () => { ed.clear(); draw(); });
+
+    const visible = () => {
+      const q = find.value.trim().toLowerCase();
+      return D.people.filter(p => (show.value === 'all' || has(p.id) || saved.has(p.id) || (show.value === 'app' && (p.app_user || p.app_admin)))
+        && (!q || (p.name + ' ' + p.username).toLowerCase().includes(q)));
+    };
+    function set(id, on) { if (on === saved.has(id)) ed.delete(id); else ed.set(id, on); }
+    function state() {
+      const n = D.people.filter(p => has(p.id)).length;
+      count.textContent = n + (n === 1 ? ' user' : ' users');
+      save.disabled = !ed.size; cancel.hidden = !ed.size;
+      save.textContent = ed.size ? 'Save (' + ed.size + ')' : 'Save';
+    }
+    function draw() {
+      const people = visible();
+      list.replaceChildren(...(people.length ? people.map(p => {
+        const l = el('label', 'checkbox-label'), c = el('input'), t = el('span', '', p.name);
+        c.type = 'checkbox'; c.checked = has(p.id);
+        l.classList.toggle('ca-changed', ed.has(p.id));
+        c.addEventListener('change', () => { set(p.id, c.checked); l.classList.toggle('ca-changed', ed.has(p.id)); state(); });
+        const flag = p.app_admin ? 'App Admin' : p.app_user ? 'App User' : '';
+        t.append(el('span', 'ca-note', (p.name === p.username ? '' : ' (' + p.username + ')') + (flag ? ' · ' + flag : '')));
+        if (p.blocked) t.append(el('span', 'ca-note warn', ' · locked or not approved: cannot open the app'));
+        else if (!flag) t.append(el('span', 'ca-note warn', ' · no App User or App Admin permission: cannot open the app'));
+        l.append(c, t);
+        return l;
+      }) : [el('span', 'text-dim', 'No user found.')]));
+      state();
+    }
+    async function doSave() {
+      const add = [], remove = [];
+      ed.forEach((on, id) => (on ? add : remove).push(id));
+      save.disabled = true; say(true, ''); busy(true);
+      try {
+        const d = await call(BASE + '/' + encodeURIComponent(app.key) + '/access', {add, remove});
+        edits.delete(app.key); render(d); say(true, '✓ Saved: ' + app.name);
+      } catch (e) { say(false, e.message); state(); }
+      finally { busy(false); }
+    }
+    async function doRemove() {
+      if (!confirm('Remove "' + app.name + '" from the list?\n\nNumber of users who cannot open it after this: ' + app.users.length
+        + '. If the app starts again, it adds itself again with no users.')) return;
+      busy(true);
+      try {
+        const d = await call(BASE + '/' + encodeURIComponent(app.key) + '/remove', {expected: app.users.length});
+        edits.delete(app.key); render(d); say(true, '✓ Removed: ' + app.name);
+      } catch (e) { say(false, e.message); }
+      finally { busy(false); }
+    }
+    find.addEventListener('input', () => { view.q = find.value; draw(); });
+    show.addEventListener('change', () => { view.show = show.value; draw(); });
+    const bar = el('div', 'ca-bar'), foot = el('div', 'ca-bar');
+    bar.append(find, show,
+      button('btn-ghost', 'Select all shown', () => { visible().forEach(p => set(p.id, true)); draw(); }),
+      button('btn-ghost', 'Clear all shown', () => { visible().forEach(p => set(p.id, false)); draw(); }));
+    const rm = button('btn-danger-ghost ca-end', 'Remove app', doRemove);
+    foot.append(save, cancel, rm);
+    body.append(bar, list, foot);
+    box.append(head, body);
+    draw();
+    return box;
+  }
+  function render(d) {
+    D = d;
+    $('ca-apps').replaceChildren(...(d.apps.length ? d.apps.map(card)
+      : [el('p', 'text-dim', 'No app is connected. The developer of an app connects it with the guide APP_ACCESS_GUIDE.md.')]));
+  }
+  window.addEventListener('beforeunload', e => { if ([...edits.values()].some(m => m.size)) e.preventDefault(); });
+  // app.js (parseServerTime) loads after this script.
+  document.addEventListener('DOMContentLoaded', () =>
+    call(BASE + '/data').then(render).catch(e => $('ca-apps').replaceChildren(el('p', 'text-dim', e.message))));
+})();
+</script>
+{% endblock %}
