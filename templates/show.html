@@ -5558,7 +5558,8 @@ window._psSettlement = {{ post_show_settlement | tojson }};
     if (!li || !lo) return [];
     const d1 = new Date(li + 'T00:00:00');
     const d2 = new Date(lo + 'T00:00:00');
-    if (isNaN(d1) || isNaN(d2) || d2 < d1) return [];
+    // 1098 days = app.py _SPAN_FILL_MAX: longer is a mistyped year.
+    if (isNaN(d1) || isNaN(d2) || d2 < d1 || d2 - d1 > 1098 * 864e5) return [];
     const out = [];
     const cur = new Date(d1);
     while (cur <= d2) {

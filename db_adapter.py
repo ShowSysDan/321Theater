@@ -39,8 +39,7 @@ import app_config
 _log = logging.getLogger('showadvance')
 
 # Legacy config file (deprecated fallback for any PG_* key missing from .env).
-CONFIG_PATH = app_config.get('THEATER_DB_CONFIG') or os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), 'db_config.ini')
+CONFIG_PATH = app_config.INI_PATH
 
 DEFAULT_APP_SCHEMA = 'theater321'
 DEFAULT_SHARED_SCHEMA = 'shared'

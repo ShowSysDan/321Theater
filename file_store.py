@@ -511,7 +511,10 @@ def _copy_db_to_s3(db, kind, spec, r, run):
         run.problem(kind, r, 'mismatched',
                     'database copy does not match the recorded SHA-256 — not copied')
         return
-    key = spec['s3_key_for'](r)
+    # The content hash in the key: a file that a user replaces during this copy
+    # is stored under its own key and can't be overwritten with the old bytes.
+    folder, _, name = spec['s3_key_for'](r).rpartition('/')
+    key = f'{folder}/{sha[:12]}/{name}'
     s3_storage.upload_file(key, raw, r.get('mime') or 'application/octet-stream')
     back = s3_storage.download_file(key)
     if sha256_hex(back) != sha:
@@ -524,6 +527,7 @@ def _copy_db_to_s3(db, kind, spec, r, run):
         (key, sha, r['id'], stored_md5))
     if cur.rowcount != 1:
         db.rollback()
+        s3_storage.delete_file(key)   # only this run can own it
         run.bump(kind, 'skipped')   # row changed mid-copy; the next run re-checks it
         return
     db.commit()
@@ -760,7 +764,8 @@ def _bool(v):
 
 def register(app, **deps):
     """Wire the module into the Flask app. Required deps: get_db,
-    get_app_setting, admin_required, log_audit, syslog_logger, instance_id."""
+    get_app_setting, admin_required, log_audit, put_app_setting,
+    settings_values, audit_settings_save, syslog_logger, instance_id."""
     _d.update(deps)
     admin_required = deps['admin_required']
 
@@ -798,11 +803,13 @@ def register(app, **deps):
             return jsonify({'success': False, 'error': "read_preference must be 's3' or 'db'."}), 400
         db = _d['get_db']()
         try:
-            for k, v in (('file_dual_write_enabled', dual), ('file_read_preference', pref)):
-                db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) '
-                           'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', (k, v))
-            _d['log_audit'](db, 'SETTINGS_CHANGE', 'setting', None,
-                            detail=f'file_storage dual_write={dual} read_preference={pref}')
+            new = {'file_dual_write_enabled': dual, 'file_read_preference': pref}
+            before = _d['settings_values'](db, new)
+            for k, v in new.items():
+                _d['put_app_setting'](db, k, v)
+            _d['audit_settings_save'](
+                db, before, detail=f'file_storage dual_write={dual} read_preference={pref}',
+                defaults={'file_dual_write_enabled': '0', 'file_read_preference': 's3'})
             db.commit()
         finally:
             db.close()

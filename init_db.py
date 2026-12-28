@@ -380,10 +380,12 @@ def _seed_job_positions(db):
     print(f"  Seeded {len(POSITION_CATEGORIES_SEED)} position categories and {len(JOB_POSITIONS_SEED)} job positions")
 
 
-def _seed_app_settings(db):
+def _seed_app_settings(db, app_schema):
     """Seed app_settings defaults if the table is empty (fresh install only —
-    never back-fills keys into a live deployment)."""
-    if db.execute('SELECT COUNT(*) FROM app_settings').fetchone()[0] > 0:
+    never back-fills keys into a live deployment). The one-time markers that the
+    migration just wrote ('<what>:<app schema>') don't count."""
+    if db.execute('SELECT COUNT(*) FROM app_settings WHERE key NOT LIKE %s',
+                  (f'%:{app_schema}',)).fetchone()[0] > 0:
         return
     for (key, value) in APP_SETTINGS_SEED:
         db.execute(
@@ -3232,7 +3234,8 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'CREATE INDEX IF NOT EXISTS idx_shows_follows ON "{app_schema}".shows(schedule_follows_show_id) '
         f'WHERE schedule_follows_show_id IS NOT NULL',
         f"ALTER TABLE \"{app_schema}\".pm_tasks ADD COLUMN IF NOT EXISTS kind TEXT DEFAULT 'task'",
-        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_by INTEGER',
+        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_at TIMESTAMP',
         f"ALTER TABLE \"{app_schema}\".shows ADD COLUMN IF NOT EXISTS performance_company TEXT DEFAULT ''",
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS load_in_date DATE DEFAULT NULL',
@@ -3285,7 +3288,8 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )''',
         f'ALTER TABLE "{app_schema}".pay_rate_levels ADD COLUMN IF NOT EXISTS include_in_estimate INTEGER DEFAULT 1',
-        f'ALTER TABLE "{app_schema}".crew_members ADD COLUMN IF NOT EXISTS rate_level_id INTEGER',
+        f'ALTER TABLE "{app_schema}".crew_members ADD COLUMN IF NOT EXISTS rate_level_id INTEGER '
+        f'REFERENCES "{app_schema}".pay_rate_levels(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".job_positions ADD COLUMN IF NOT EXISTS override_rate DOUBLE PRECISION DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".job_positions ADD COLUMN IF NOT EXISTS venue TEXT DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".job_positions ADD COLUMN IF NOT EXISTS is_training INTEGER DEFAULT 0',
@@ -3426,10 +3430,12 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS work_date DATE',
         f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS is_scheduled INTEGER DEFAULT 0',
         f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS scheduled_crew_member_id INTEGER',
-        f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS scheduled_by INTEGER',
+        f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS scheduled_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMP',
         f'ALTER TABLE "{app_schema}".show_comments ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP',
-        f'ALTER TABLE "{app_schema}".show_comments ADD COLUMN IF NOT EXISTS deleted_by INTEGER',
+        f'ALTER TABLE "{app_schema}".show_comments ADD COLUMN IF NOT EXISTS deleted_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".show_comments ADD COLUMN IF NOT EXISTS edited_at TIMESTAMP',
         # 3.25.0: a comment outlives its author's account (FK swap below).
         f"ALTER TABLE \"{app_schema}\".show_comments ADD COLUMN IF NOT EXISTS author_name TEXT DEFAULT ''",
@@ -3447,18 +3453,24 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".asset_items ADD COLUMN IF NOT EXISTS depreciation_start_date DATE DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".asset_items ADD COLUMN IF NOT EXISTS replacement_cost DOUBLE PRECISION DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".asset_items ADD COLUMN IF NOT EXISTS is_container INTEGER DEFAULT 0',
-        f'ALTER TABLE "{app_schema}".asset_items ADD COLUMN IF NOT EXISTS container_item_id INTEGER',
-        f'ALTER TABLE "{app_schema}".asset_items ADD COLUMN IF NOT EXISTS system_type_id INTEGER',
+        f'ALTER TABLE "{app_schema}".asset_items ADD COLUMN IF NOT EXISTS container_item_id INTEGER '
+        f'REFERENCES "{app_schema}".asset_items(id) ON DELETE SET NULL',
+        f'ALTER TABLE "{app_schema}".asset_items ADD COLUMN IF NOT EXISTS system_type_id INTEGER '
+        f'REFERENCES "{app_schema}".asset_types(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS undone_at TIMESTAMP',
-        f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS undone_by INTEGER',
-        f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS undone_by_log_id INTEGER',
+        f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS undone_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
+        f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS undone_by_log_id INTEGER '
+        f'REFERENCES "{app_schema}".audit_log(id) ON DELETE SET NULL',
         # 3.94.0: field-level audit — show name stamped per row (survives a
         # deleted show), and "saved with no changes" rows.
         f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS show_name TEXT',
         f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS no_change INTEGER NOT NULL DEFAULT 0',
         # ── Overhead & Project Crew ──────────────────────────────────────
-        f'ALTER TABLE "{app_schema}".overhead_labor_groups ADD COLUMN IF NOT EXISTS project_id INTEGER',
-        f'ALTER TABLE "{app_schema}".overhead_labor_groups ADD COLUMN IF NOT EXISTS created_by INTEGER',
+        f'ALTER TABLE "{app_schema}".overhead_labor_groups ADD COLUMN IF NOT EXISTS project_id INTEGER '
+        f'REFERENCES "{app_schema}".overhead_projects(id) ON DELETE SET NULL',
+        f'ALTER TABLE "{app_schema}".overhead_labor_groups ADD COLUMN IF NOT EXISTS created_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".overhead_labor_requests ADD COLUMN IF NOT EXISTS template_id INTEGER',
         f'ALTER TABLE "{app_schema}".overhead_labor_requests ADD COLUMN IF NOT EXISTS pay_rate_snapshot DOUBLE PRECISION DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".overhead_labor_requests ADD COLUMN IF NOT EXISTS pay_rate_level_id_snapshot INTEGER DEFAULT NULL',
@@ -3467,19 +3479,22 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f"ALTER TABLE \"{app_schema}\".overhead_labor_requests ADD COLUMN IF NOT EXISTS actual_break_start TEXT DEFAULT ''",
         f"ALTER TABLE \"{app_schema}\".overhead_labor_requests ADD COLUMN IF NOT EXISTS actual_break_end TEXT DEFAULT ''",
         f"ALTER TABLE \"{app_schema}\".overhead_labor_requests ADD COLUMN IF NOT EXISTS notes TEXT DEFAULT ''",
-        f'ALTER TABLE "{app_schema}".overhead_labor_requests ADD COLUMN IF NOT EXISTS created_by INTEGER',
+        f'ALTER TABLE "{app_schema}".overhead_labor_requests ADD COLUMN IF NOT EXISTS created_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         f"ALTER TABLE \"{app_schema}\".overhead_projects ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''",
         f"ALTER TABLE \"{app_schema}\".overhead_projects ADD COLUMN IF NOT EXISTS client_name TEXT DEFAULT ''",
         f"ALTER TABLE \"{app_schema}\".overhead_projects ADD COLUMN IF NOT EXISTS billing_code TEXT DEFAULT ''",
         f"ALTER TABLE \"{app_schema}\".overhead_projects ADD COLUMN IF NOT EXISTS color TEXT DEFAULT ''",
         f'ALTER TABLE "{app_schema}".overhead_projects ADD COLUMN IF NOT EXISTS archived INTEGER DEFAULT 0',
-        f'ALTER TABLE "{app_schema}".overhead_projects ADD COLUMN IF NOT EXISTS created_by INTEGER',
+        f'ALTER TABLE "{app_schema}".overhead_projects ADD COLUMN IF NOT EXISTS created_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".show_assets ADD COLUMN IF NOT EXISTS original_locked_price DOUBLE PRECISION DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS cast_count INTEGER DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS crew_count INTEGER DEFAULT NULL',
         # Attachment archive (soft delete) — 2.36.0
         f'ALTER TABLE "{app_schema}".show_attachments ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP DEFAULT NULL',
-        f'ALTER TABLE "{app_schema}".show_attachments ADD COLUMN IF NOT EXISTS deleted_by INTEGER',
+        f'ALTER TABLE "{app_schema}".show_attachments ADD COLUMN IF NOT EXISTS deleted_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".show_attachments ADD COLUMN IF NOT EXISTS is_compressed INTEGER DEFAULT 0',
         f'CREATE INDEX IF NOT EXISTS idx_show_attachments_show ON "{app_schema}".show_attachments(show_id)',
         # Manually added billable hours (prep work etc.) — 2.44.0
@@ -3496,7 +3511,8 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS schedule_auto_issued_for DATE DEFAULT NULL',
         # "Settle Now" — post-show labor settled explicitly — 3.6.0
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS labor_settled_at TIMESTAMP DEFAULT NULL',
-        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS labor_settled_by INTEGER',
+        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS labor_settled_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         # Performance Company special asset rates — 3.8.0
         f'ALTER TABLE "{app_schema}".show_assets ADD COLUMN IF NOT EXISTS rate_company TEXT DEFAULT NULL',
         # Company rates get effective month ranges + an id key — 3.19.0
@@ -3683,6 +3699,11 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
                          and (app_schema, 'estimate_labor_blocks', 'flat_fee') not in cat['cols'])
     crew_archive_is_new = ((app_schema, 'crew_members') in cat['tables']
                            and (app_schema, 'crew_members', 'is_archived') not in cat['cols'])
+    # Older one-time steps, in the transaction that first adds their column.
+    piano_vendor_is_new, locked_price_is_new, cast_is_new, crew_is_new = (
+        (app_schema, t) in cat['tables'] and (app_schema, t, c) not in cat['cols']
+        for t, c in (('piano_tunings', 'piano_vendor_id'), ('show_assets', 'original_locked_price'),
+                     ('shows', 'cast_count'), ('shows', 'crew_count')))
     n = 0
     for sql in app_alters + shared_alters:
         if 'INSERT INTO' in sql and 'show_labor_billable_items' in sql:
@@ -3859,9 +3880,10 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
 
     # 3.10.2: Piano Tuning's 'sent' (to vendor) status merged into
     # 'scheduled' — touches only rows still marked 'sent'.
-    _backfill('piano tuning sent→scheduled', f"""
-        UPDATE "{app_schema}".piano_tunings SET status = 'scheduled'
-        WHERE status = 'sent'""")
+    if piano_vendor_is_new:
+        _backfill('piano tuning sent→scheduled', f"""
+            UPDATE "{app_schema}".piano_tunings SET status = 'scheduled'
+            WHERE status = 'sent'""")
 
     if pm_assignees_is_new:
         _backfill('project task assignees', f"""
@@ -4048,13 +4070,13 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
             INSERT INTO "{shared_schema}".app_settings (key, value) VALUES (%s, '1')
             ON CONFLICT (key) DO NOTHING''', (_nav_est_marker,))
 
-    # original_locked_price for legacy show_assets rows that pre-date the
-    # column (new rows always set it, so this is a no-op on current data).
-    _backfill('original_locked_price', f"""
-        UPDATE "{app_schema}".show_assets
-           SET original_locked_price = locked_price
-         WHERE original_locked_price IS NULL AND locked_price IS NOT NULL
-    """)
+    # original_locked_price for show_assets rows that pre-date the column.
+    if locked_price_is_new:
+        _backfill('original_locked_price', f"""
+            UPDATE "{app_schema}".show_assets
+               SET original_locked_price = locked_price
+             WHERE original_locked_price IS NULL AND locked_price IS NOT NULL
+        """)
 
     # Dedupe contacts duplicated by the pre-index user→contact backfill race,
     # then create the partial unique index so future inserts can't double up.
@@ -4072,17 +4094,18 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
                 ON "{app_schema}".contacts(user_id) WHERE user_id IS NOT NULL
         """)
 
-    # shows.cast_count / crew_count from post_show_notes — only for shows that
-    # actually HAVE a numeric note (the old form rewrote every NULL-count show
-    # to NULL on every start, row-locking most of `shows`).
-    for col in ('cast_count', 'crew_count'):
+    # shows.cast_count / crew_count from post_show_notes, once: a count that
+    # a person cleared later must stay clear.
+    for col, is_new in (('cast_count', cast_is_new), ('crew_count', crew_is_new)):
+        if not is_new:
+            continue
         _backfill(col, f"""
             UPDATE "{app_schema}".shows AS s
                SET {col} = CAST(p.field_value AS INTEGER)
               FROM "{app_schema}".post_show_notes p
              WHERE p.show_id = s.id
                AND p.field_key = %s
-               AND p.field_value ~ '^[0-9]+$'
+               AND p.field_value ~ '^[0-9]{{1,9}}$'
                AND s.{col} IS NULL
         """, (col,))
 
@@ -4331,7 +4354,7 @@ def init_db_postgres(settings=None, seed=True):
         db = db_adapter.connect(settings)
         try:
             created_admin = _seed_admin_user(db)
-            _seed_app_settings(db)
+            _seed_app_settings(db, app_schema)
             _seed_form_data(db)
             _seed_schedule_meta_fields(db)
             _seed_job_positions(db)

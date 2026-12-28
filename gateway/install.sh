@@ -313,9 +313,15 @@ fi
 # ── fail2ban ──────────────────────────────────────────────────────────────────
 step "fail2ban jail for OTP guessing..."
 if command -v fail2ban-client &>/dev/null; then
+    # Anchored to the start of OUR line: the same journal holds the access log,
+    # and a visitor must not be able to write a ban for another address into it.
     cat > /etc/fail2ban/filter.d/321gateway.conf << 'EOF'
+[INCLUDES]
+before = common.conf
+
 [Definition]
-failregex = GATE_OTP_FAIL ip=<HOST>
+_daemon = 321gateway
+failregex = ^%(__prefix_line)sGATE_OTP_FAIL ip=<HOST>(?:\s|$)
 journalmatch = _SYSTEMD_UNIT=321gateway.service
 EOF
     cat > /etc/fail2ban/jail.d/321gateway.conf << 'EOF'

@@ -20,10 +20,14 @@ PORT=5400  # will be updated after DB is ready
 
 # Options: --with-ollama  also install Ollama (local AI) on THIS server,
 #                         bound to 127.0.0.1 only (3.55.0). Idempotent.
+#          --user=NAME    the account the service runs as (default: the one it
+#                         already runs as, else the account that used sudo).
 WITH_OLLAMA=0
+RUN_USER=""
 for _arg in "$@"; do
     case "$_arg" in
         --with-ollama) WITH_OLLAMA=1 ;;
+        --user=*) RUN_USER="${_arg#--user=}" ;;
     esac
 done
 
@@ -39,6 +43,28 @@ echo -e "${CYAN}╔════════════════════�
 echo -e "${CYAN}║    3·2·1→THEATER — Production Manager    ║${NC}"
 echo -e "${CYAN}╚══════════════════════════════════════════╝${NC}"
 echo ""
+
+# ── Service account (root only) ───────────────────────────────────────────────
+# Decided before anything is changed. An update keeps the account the unit
+# already has, whoever runs it; root only where it was root or was asked for.
+if [ "$(id -u)" -eq 0 ]; then
+    UNIT_USER=$(sed -n '/^User=/{s///p;q}' "$SERVICE_FILE" 2>/dev/null || true)
+    if [ -n "$RUN_USER" ]; then
+        id -u "$RUN_USER" &>/dev/null || error "--user=${RUN_USER}: there is no such account."
+    elif [ -n "$UNIT_USER" ] && [ "$UNIT_USER" != "root" ] && id -u "$UNIT_USER" &>/dev/null; then
+        RUN_USER="$UNIT_USER"
+    elif [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
+        RUN_USER="$SUDO_USER"
+    else
+        RUN_USER="$(logname 2>/dev/null || echo root)"
+        if [ "$RUN_USER" = "root" ] && [ ! -f "$SERVICE_FILE" ]; then
+            error "The service must not run as root. Use sudo from a normal account, or add --user=NAME."
+        fi
+    fi
+    if [ "$RUN_USER" = "root" ]; then
+        warn "The service runs as root. Use --user=NAME to give it a normal account."
+    fi
+fi
 
 # ── Python check ──────────────────────────────────────────────────────────────
 step "Checking Python 3..."
@@ -267,12 +293,6 @@ info "App port: ${PORT}"
 if [ "$(id -u)" -eq 0 ]; then
     step "Configuring systemd service (running as root)..."
 
-    # Determine service user (prefer the SUDO_USER who invoked sudo)
-    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != "root" ]; then
-        RUN_USER="$SUDO_USER"
-    else
-        RUN_USER="$(logname 2>/dev/null || echo root)"
-    fi
     info "Service will run as user: ${RUN_USER}"
 
     # Ensure all app files are owned by the service user
@@ -290,6 +310,8 @@ if [ "$(id -u)" -eq 0 ]; then
         if [ -f "$ENV_FILE" ] && grep -q '^SECRET_KEY=[[:space:]]*$' "$ENV_FILE"; then
             sed -i "s/^SECRET_KEY=[[:space:]]*\$/SECRET_KEY=${SECRET_KEY}/" "$ENV_FILE"
         else
+            # A last line without a newline would take the key as part of its value.
+            if [ -s "$ENV_FILE" ] && [ -n "$(tail -c1 "$ENV_FILE")" ]; then echo >> "$ENV_FILE"; fi
             echo "SECRET_KEY=${SECRET_KEY}" >> "$ENV_FILE"
         fi
         info "Generated new SECRET_KEY → ${ENV_FILE}"

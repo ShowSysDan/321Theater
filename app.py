@@ -384,6 +384,7 @@ class _DBSession(_CallbackDict, _FlaskSessionMixin):
         self.sid = sid
         self.new = new
         self.modified = False
+        self.db_down = False     # the store could not be read (_refuse_without_session_store)
 
 
 class _DBSessionInterface(_FlaskSessionInterface):
@@ -395,50 +396,39 @@ class _DBSessionInterface(_FlaskSessionInterface):
         return secrets.token_urlsafe(32)
 
     def _load(self, sid):
-        """Return (data_dict, ok). ok=False if the row is missing or expired."""
-        try:
-            db = get_db()
-        except Exception:
-            return {}, False
+        """Return (data_dict, ok). ok=False if the row is missing or expired.
+        Raises when the store can't be read: that is not a signed-out user."""
+        db = get_db()
         try:
             row = db.execute(
                 "SELECT data, expires_at, user_id FROM app_sessions WHERE sid = %s", (sid,)
             ).fetchone()
-        except Exception:
-            try: db.close()
-            except Exception: pass
-            return {}, False
-        if not row:
-            try: db.close()
-            except Exception: pass
-            return {}, False
-        expires_dt = _session_expires_dt(row['expires_at'])
-        if expires_dt < datetime.utcnow():
-            try:
-                db.execute("DELETE FROM app_sessions WHERE sid = %s", (sid,))
-                db.commit()
-            except Exception:
-                pass
-            # A browser just presented a session that ran out — this user is
-            # about to be bounced to login. One line per death: the row is
-            # deleted above, so the same sid can't re-fire this.
-            try:
-                syslog_logger.info(
-                    f"SESSION_EXPIRED user_id={row['user_id']} "
-                    f"sid={sid[:8]}… ip={request.remote_addr}")
-            except Exception:
-                pass
-            try: db.close()
-            except Exception: pass
-            return {}, False
+            if not row:
+                return {}, False
+            if _session_expires_dt(row['expires_at']) < datetime.utcnow():
+                try:
+                    db.execute("DELETE FROM app_sessions WHERE sid = %s", (sid,))
+                    db.commit()
+                except Exception:
+                    pass
+                # A browser just presented a session that ran out — this user is
+                # about to be bounced to login. One line per death: the row is
+                # deleted above, so the same sid can't re-fire this.
+                try:
+                    syslog_logger.info(
+                        f"SESSION_EXPIRED user_id={row['user_id']} "
+                        f"sid={sid[:8]}… ip={request.remote_addr}")
+                except Exception:
+                    pass
+                return {}, False
+        finally:
+            db.close()
         try:
             data = json.loads(row['data']) if row['data'] else {}
             if not isinstance(data, dict):
                 data = {}
         except (json.JSONDecodeError, TypeError, ValueError):
             data = {}
-        try: db.close()
-        except Exception: pass
         return data, True
 
     def get_cookie_domain(self, app):
@@ -446,6 +436,8 @@ class _DBSessionInterface(_FlaskSessionInterface):
         return _request_cookie_domain()
 
     def open_session(self, app, request):
+        if request.path.startswith('/static/'):
+            return _DBSession()          # nothing there reads it: no database trip
         cookie_name = app.config.get('SESSION_COOKIE_NAME', 'session')
         # With SESSION_COOKIE_DOMAIN set, a browser can hold BOTH an old
         # host-only cookie and the new domain cookie under one name; try each
@@ -460,7 +452,13 @@ class _DBSessionInterface(_FlaskSessionInterface):
         if len(sids) > 1 and self.get_cookie_domain(app):
             sids.reverse()
         for sid in sids[:3]:
-            data, ok = self._load(sid)
+            try:
+                data, ok = self._load(sid)
+            except Exception as e:
+                app.logger.error(f'session lookup failed: {e}')
+                down = _DBSession(sid=self._new_sid(), new=True)
+                down.db_down = True
+                return down
             if ok:
                 return _DBSession(data, sid=sid, new=False)
         # Never adopt a client-supplied sid that doesn't exist in our store —
@@ -674,10 +672,22 @@ _CSRF_SAFE_METHODS = frozenset(('GET', 'HEAD', 'OPTIONS'))
 _CSRF_EXEMPT_ENDPOINTS = frozenset(('login', 'static'))
 
 
+@app.before_request
+def _refuse_without_session_store():
+    """A session that could not be READ is not a signed-out person: answer 503
+    (never the sign-in page, never "session expired"). The sign-in page itself
+    stays up in an outage."""
+    if getattr(session, 'db_down', False) and request.endpoint != 'login':
+        raise db_adapter.DatabaseUnavailable('the session could not be read')
+
+
 # A date box in Chromium accepts a 5- or 6-digit year ("62026-12-07");
-# PostgreSQL stores it, Python can't read it back. Refuse such a value on
-# EVERY write (form or JSON, any depth) before a route sees it (3.79.2).
-_BIG_YEAR_RE = re.compile(r'^\s*[+-]?\d{5,}-\d{1,2}-\d{1,2}([ T].*)?$')
+# PostgreSQL stores it, Python can't read it back. A two-digit year typed there
+# is year 0026. Refuse both on EVERY write (form or JSON, any depth) before a
+# route sees it (3.79.2).
+_BIG_YEAR_RE = re.compile(
+    r'^\s*(?:[+-]?\d{5,}-\d{1,2}-\d{1,2}'
+    r'|(?:0\d{3}|1[0-8]\d\d)-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))([ T].*)?$')
 
 
 def _has_big_year(v, depth=0):
@@ -708,7 +718,7 @@ def _refuse_big_years():
         return
     syslog_logger.warning(f"DATE_YEAR_REFUSED endpoint={request.endpoint} "
                           f"by={session.get('username')}")
-    msg = 'A date has a year with more than four digits. Check the year and try again.'
+    msg = 'A date has a year that is not correct. Type the year with four digits and try again.'
     if request.is_json or request.headers.get('X-Requested-With'):
         return jsonify({'success': False, 'error': msg}), 400
     return msg, 400
@@ -858,14 +868,13 @@ def autolink_filter(value):
     if not value:
         return ''
     text = str(value)
-    escaped = escape(text)  # turns < > & into entities, returns Markup
-    url_re = re.compile(r'(https?://[^\s<>"\']+)')
-    linked = url_re.sub(
-        lambda m: f'<a href="{m.group(1)}" target="_blank" rel="noopener">{m.group(1)}</a>',
-        str(escaped)
-    )
-    linked = linked.replace('\n', '<br>')
-    return Markup(linked)
+    # Split the RAW text (odd parts = URLs), then escape every part: an escaped
+    # quote after a URL would read as part of it.
+    linked = ''.join(
+        f'<a href="{part}" target="_blank" rel="noopener">{part}</a>' if i % 2 else part
+        for i, part in enumerate(str(escape(p)) for p in
+                                 re.split(r'(https?://[^\s<>"\']+)', text)))
+    return Markup(linked.replace('\n', '<br>'))
 
 
 @app.template_filter('multi')
@@ -3604,40 +3613,52 @@ def _hourly_maintenance_work():
         syslog_logger.error(f'HOURLY_MAINTENANCE_SKIPPED reason=database_unavailable detail={e}')
         return
     try:
-        cur = db.execute('DELETE FROM app_sessions WHERE expires_at < %s',
-                         (datetime.utcnow(),))
-        # Browser/screen records (3.33.0): keep 180 days of last use.
-        db.execute("DELETE FROM user_clients WHERE last_seen < NOW() - INTERVAL '180 days'")
-        # "Switch server" hand-off tokens live 60 s; keep a day for tracing.
-        db.execute("DELETE FROM session_handoffs WHERE expires_at < NOW() - INTERVAL '1 day'")
-        db.execute('DELETE FROM rate_limits WHERE expires_at < NOW()')
-        try:
-            harvested = cur.rowcount or 0
-        except Exception:
-            harvested = 0
-        # Perf stats retention: 3 years of daily page rollups (they're tiny —
-        # one row per page per day), 90 days of the individual slow-query log.
-        db.execute('DELETE FROM perf_page_stats WHERE stat_date < %s',
-                   ((date.today() - timedelta(days=1095)).isoformat(),))
-        db.execute('DELETE FROM perf_slow_queries WHERE occurred_at < %s',
-                   (datetime.now() - timedelta(days=90),))
-        # 3.14.0: hourly rollups 90 days, the live request feed 2 days.
-        db.execute('DELETE FROM perf_hourly_stats WHERE stat_date < %s',
-                   ((date.today() - timedelta(days=90)).isoformat(),))
-        db.execute('DELETE FROM perf_request_log WHERE occurred_at < %s',
-                   (datetime.now() - timedelta(days=2),))
-        # 3.23.0: stored email bodies + attachments (for preview / resend)
-        # are kept email_body_retention_days; the log rows stay.
+        today, now = date.today(), datetime.now()
         keep_days = _email_body_retention_days()
-        db.execute('DELETE FROM email_message_attachments WHERE message_id IN ('
-                   'SELECT id FROM email_messages WHERE body_purged_at IS NULL '
-                   'AND created_at < NOW() - %s * INTERVAL \'1 day\')', (keep_days,))
-        db.execute('UPDATE email_messages SET body_text=NULL, body_html=NULL, '
-                   'body_purged_at=NOW() WHERE body_purged_at IS NULL '
-                   'AND created_at < NOW() - %s * INTERVAL \'1 day\'', (keep_days,))
-        # AI queue / slot retention (3.55.0): 30 days of slots, extract
-        # payloads gone within the hour, the newest 100 weekly summaries.
-        ai_module.hourly_trim(db)
+        harvested = 0
+        # One savepoint per step: a step that fails must not undo the others.
+        for step, sql, params in (
+            ('app_sessions', 'DELETE FROM app_sessions WHERE expires_at < %s', (datetime.utcnow(),)),
+            # Browser/screen records (3.33.0): keep 180 days of last use.
+            ('user_clients', "DELETE FROM user_clients WHERE last_seen < NOW() - INTERVAL '180 days'", None),
+            # "Switch server" hand-off tokens live 60 s; keep a day for tracing.
+            ('session_handoffs', "DELETE FROM session_handoffs WHERE expires_at < NOW() - INTERVAL '1 day'", None),
+            ('rate_limits', 'DELETE FROM rate_limits WHERE expires_at < NOW()', None),
+            # Perf stats retention: 3 years of daily page rollups (they're tiny —
+            # one row per page per day), 90 days of the individual slow-query log.
+            ('perf_page_stats', 'DELETE FROM perf_page_stats WHERE stat_date < %s',
+             ((today - timedelta(days=1095)).isoformat(),)),
+            ('perf_slow_queries', 'DELETE FROM perf_slow_queries WHERE occurred_at < %s',
+             (now - timedelta(days=90),)),
+            # 3.14.0: hourly rollups 90 days, the live request feed 2 days.
+            ('perf_hourly_stats', 'DELETE FROM perf_hourly_stats WHERE stat_date < %s',
+             ((today - timedelta(days=90)).isoformat(),)),
+            ('perf_request_log', 'DELETE FROM perf_request_log WHERE occurred_at < %s',
+             (now - timedelta(days=2),)),
+            # 3.23.0: stored email bodies + attachments (for preview / resend)
+            # are kept email_body_retention_days; the log rows stay.
+            ('email_attachments',
+             'DELETE FROM email_message_attachments WHERE message_id IN ('
+             'SELECT id FROM email_messages WHERE body_purged_at IS NULL '
+             "AND created_at < NOW() - %s * INTERVAL '1 day')", (keep_days,)),
+            ('email_bodies',
+             'UPDATE email_messages SET body_text=NULL, body_html=NULL, '
+             'body_purged_at=NOW() WHERE body_purged_at IS NULL '
+             "AND created_at < NOW() - %s * INTERVAL '1 day'", (keep_days,)),
+            # AI queue / slot retention (3.55.0): 30 days of slots, extract
+            # payloads gone within the hour, the newest 100 weekly summaries.
+            ('ai', ai_module.hourly_trim, None),
+        ):
+            try:
+                with db.savepoint():
+                    if callable(sql):
+                        sql(db)
+                    else:
+                        count = db.execute(sql, params).rowcount
+                if step == 'app_sessions':
+                    harvested = count
+            except Exception as e:
+                syslog_logger.error(f'HOURLY_MAINTENANCE_STEP_FAILED step={step} error={e}')
         db.commit()
         # Sessions that died unnoticed (logout-less departures, the login
         # sid-rotation orphans). SESSION_EXPIRED in the session loader covers
@@ -3700,22 +3721,25 @@ def _log_email_error(recipients, subject, error, *,
     pdf_str  = (pdf_type or purpose or '')[:50]
     try:
         db = get_db()
-        if by_uid is not None:
-            u = db.execute('SELECT username FROM users WHERE id=%s', (by_uid,)).fetchone()
-            by_str = (u['username'] if u else str(by_uid))[:100]
-        for r in recipients:
-            try:
-                db.execute("""
-                    INSERT INTO email_send_errors
-                        (recipient, subject, error_msg, smtp_code,
-                         pdf_type, show_id, triggered_by, message_id)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-                """, (str(r)[:200], subj_str, err_str, code_str,
-                      pdf_str, show_id, by_str, message_id))
-            except Exception:
-                pass
-        db.commit()
-        db.close()
+        try:
+            if by_uid is not None:
+                u = db.execute('SELECT username FROM users WHERE id=%s', (by_uid,)).fetchone()
+                by_str = (u['username'] if u else str(by_uid))[:100]
+            for r in recipients:
+                try:
+                    with db.savepoint():
+                        db.execute("""
+                            INSERT INTO email_send_errors
+                                (recipient, subject, error_msg, smtp_code,
+                                 pdf_type, show_id, triggered_by, message_id)
+                            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                        """, (str(r)[:200], subj_str, err_str, code_str,
+                              pdf_str, show_id, by_str, message_id))
+                except Exception:
+                    pass
+            db.commit()
+        finally:
+            db.close()
     except Exception as e:
         app.logger.warning(f'_log_email_error: could not write error row: {e}')
 
@@ -3931,6 +3955,9 @@ def _send_email_direct(subject, recipients, body_text=None, body_html=None,
     for addr in recipients:
         if '@' in addr:
             by_domain[addr.split('@')[1].lower()].append(addr)
+        else:
+            _log_email_error(addr, subject, 'The e-mail address is not correct.',
+                             **(error_context or {}))
 
     if not by_domain:
         return False, 'There is no correct recipient address.'
@@ -4043,26 +4070,29 @@ def _log_outbox_send(recipients, subject, success, error_message, error_context)
         subj = (subject or '')[:255]
         err  = (error_message or '')[:500]
         db = get_db()
-        for r in recipients or []:
-            failed = collector.get((r or '').strip().lower())
-            ok = success and not failed
-            msg = (failed[0] if failed else err) if not ok else ''
-            code = failed[1] if failed else ''
-            try:
-                db.execute(
-                    "INSERT INTO email_outbox_log "
-                    "(recipient, subject, purpose, success, error_message, triggered_by, "
-                    " message_id, smtp_code, show_id, resend_of) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                    ((r or '')[:255], subj, (purpose or '')[:64],
-                     1 if ok else 0, msg[:500], triggered_by,
-                     ctx.get('message_id'), (code or '')[:50], show_id,
-                     ctx.get('resend_of'))
-                )
-            except Exception:
-                pass
-        db.commit()
-        db.close()
+        try:
+            for r in recipients or []:
+                failed = collector.get((r or '').strip().lower())
+                ok = success and not failed
+                msg = (failed[0] if failed else err) if not ok else ''
+                code = failed[1] if failed else ''
+                try:
+                    with db.savepoint():
+                        db.execute(
+                            "INSERT INTO email_outbox_log "
+                            "(recipient, subject, purpose, success, error_message, triggered_by, "
+                            " message_id, smtp_code, show_id, resend_of) "
+                            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                            ((r or '')[:255], subj, (purpose or '')[:64],
+                             1 if ok else 0, msg[:500], triggered_by,
+                             ctx.get('message_id'), (code or '')[:50], show_id,
+                             ctx.get('resend_of'))
+                        )
+                except Exception:
+                    pass
+            db.commit()
+        finally:
+            db.close()
     except Exception:
         pass
 
@@ -4393,11 +4423,17 @@ def _send_pdf_email(show_id, pdf_type, triggered_by, exported_by_id=None, days_b
 
     Returns (success: bool, message: str, recipient_count: int)
     """
+    def _not_sent(msg):
+        # _send_email records its own failures; these never reach it.
+        _log_email_error(None, f'{pdf_type} for show {show_id}', msg, pdf_type=pdf_type,
+                         show_id=show_id, triggered_by=triggered_by)
+        return False, msg, 0
+
     provider = get_app_setting('email_provider', 'smtp')
     if provider == 'smtp':
         smtp_cfg = _get_smtp_settings()
         if not smtp_cfg.get('smtp_host'):
-            return False, 'SMTP not configured.', 0
+            return _not_sent('SMTP not configured.')
 
     # Fetch recipients based on pdf_type, honoring each contact's venue_filter
     # (shared helper so the diagnostics agree on who would receive).
@@ -4405,13 +4441,13 @@ def _send_pdf_email(show_id, pdf_type, triggered_by, exported_by_id=None, days_b
     try:
         if _is_tentative(db, show_id):
             # A tentative draft (3.79.0) is never mailed to the report list.
-            return False, 'This is a tentative show. Confirm the show before you e-mail its PDFs.', 0
+            return _not_sent('This is a tentative show. Confirm the show before you e-mail its PDFs.')
         recipients = _pdf_email_recipients(db, show_id, pdf_type)
     finally:
         db.close()
 
     if not recipients:
-        return False, 'There are no report recipients in the settings.', 0
+        return _not_sent('There are no report recipients in the settings.')
 
     # Build PDF bytes — run inside app context, no request context needed
     try:
@@ -4430,7 +4466,7 @@ def _send_pdf_email(show_id, pdf_type, triggered_by, exported_by_id=None, days_b
                 )
     except Exception as e:
         app.logger.error(f'PDF build failed for email show={show_id} type={pdf_type}: {e}')
-        return False, f'PDF generation failed: {e}', 0
+        return _not_sent(f'PDF generation failed: {e}')
 
     # Push PDF to S3 for archival (synchronous — no user waiting on this path).
     # Skip when we reused an existing version — its bytes are already archived.
@@ -4444,7 +4480,7 @@ def _send_pdf_email(show_id, pdf_type, triggered_by, exported_by_id=None, days_b
             syslog_logger.error(f"S3_PUSH_FAILED context=email_pdf show_id={show_id} type={pdf_type} error={e}")
 
     if not pdf_bytes:
-        return False, 'The PDF is empty. The system did not make a PDF.', 0
+        return _not_sent('The PDF is empty. The system did not make a PDF.')
 
     # Build email subject
     show_name  = show_dict.get('name', 'Show')
@@ -5659,6 +5695,9 @@ def auto_archive_past_shows():
                            f"ids={','.join(str(r['id']) for r in done[:50])}")
 
 
+_SPAN_FILL_MAX = 1098      # days (3 years): a longer span is a mistyped year
+
+
 def _schedule_span_dates(load_in, load_out, perf_dates):
     """Return the sorted list of ISO calendar dates the production schedule
     should cover: one entry for every day from load-in to load-out, unioned
@@ -5670,7 +5709,9 @@ def _schedule_span_dates(load_in, load_out, perf_dates):
     load-in date still gets a day for every date through its last performance
     (and vice versa). With neither endpoint set, only the performance dates are
     returned — we don't gap-fill between disjoint performances when there's no
-    load-in/out context to define a run.
+    load-in/out context to define a run. A span of more than _SPAN_FILL_MAX days
+    is not filled either (one mistyped year made a page of 700,000 days): only
+    its two ends and the performances count, so the date can be corrected.
     """
     def _norm(v):
         s = str(v)[:10] if v else ''
@@ -5685,7 +5726,9 @@ def _schedule_span_dates(load_in, load_out, perf_dates):
         try:
             _d1 = date.fromisoformat(start)
             _d2 = date.fromisoformat(end)
-            if _d2 >= _d1:
+            if (_d2 - _d1).days > _SPAN_FILL_MAX:
+                dates.update((_d1.isoformat(), _d2.isoformat()))
+            elif _d2 >= _d1:
                 _cur = _d1
                 while _cur <= _d2:
                     dates.add(_cur.isoformat())
@@ -8743,17 +8786,17 @@ def dashboard_legacy():
 
 
 def _my_pm_names(db, user_id):
-    """Lower-cased contact names the PM fields may hold for this user. The
+    """Contact names (_name_key form) the PM fields may hold for this user. The
     `production_manager` advance field and `show_labor_days.cover_pm` store
     the contact NAME, so 'me' = every contact linked to my account
     (contacts.user_id); with none linked, my display name is the fallback."""
-    names = {(r['name'] or '').strip().lower() for r in db.execute(
+    names = {_name_key(r['name']) for r in db.execute(
         'SELECT name FROM contacts WHERE user_id=%s', (user_id,)).fetchall()}
     names.discard('')
     if not names:
         u = db.execute('SELECT display_name FROM users WHERE id=%s',
                        (user_id,)).fetchone()
-        dn = ((u and u['display_name']) or '').strip().lower()
+        dn = _name_key(u and u['display_name'])
         if dn:
             names.add(dn)
     return names
@@ -8771,10 +8814,10 @@ def _my_pm_show_ids(db, user_id):
         WHERE s.status = 'active' AND COALESCE(s.is_tentative, 0) = 0 AND (
           EXISTS (SELECT 1 FROM advance_data ad
                   WHERE ad.show_id = s.id AND ad.field_key = 'production_manager'
-                    AND LOWER(TRIM(ad.field_value)) IN ({ph}))
+                    AND {pg_name_key('ad.field_value')} IN ({ph}))
           OR EXISTS (SELECT 1 FROM show_labor_days ld
                      WHERE ld.show_id = s.id
-                       AND LOWER(TRIM(ld.cover_pm)) IN ({ph})))
+                       AND {pg_name_key('ld.cover_pm')} IN ({ph})))
     """, names + names).fetchall()
     return {r['id'] for r in rows}
 
@@ -30348,11 +30391,15 @@ def asset_type_photo_upload(type_id):
         return jsonify({'error': 'Photo must be a PNG, JPEG, GIF, WebP or BMP image'}), 400
     data = f.read()
     db = get_db()
-    _store_file_bytes(db, 'asset_types', type_id, data, mime, f"asset-photos/{type_id}",
-                      extra_set={'photo_mime': mime})
+    old = db.execute('SELECT photo_s3_key FROM asset_types WHERE id=%s', (type_id,)).fetchone()
+    old_key = old['photo_s3_key'] if old else None
+    key = _store_file_bytes(db, 'asset_types', type_id, data, mime, f"asset-photos/{type_id}",
+                            extra_set={'photo_mime': mime})
     log_audit(db, 'ASSET_TYPE_PHOTO', 'asset_type', type_id)
     db.commit()
     db.close()
+    if old_key and old_key != key:       # a File Storage copy has its own key
+        _delete_s3_quietly(old_key, 'asset_types', type_id)
     syslog_logger.info(f"ASSET_TYPE_PHOTO type_id={type_id} by={session.get('username')}")
     return jsonify({'success': True})
 
@@ -45364,6 +45411,9 @@ file_store.register(
     get_app_setting=get_app_setting,
     admin_required=admin_required,
     log_audit=log_audit,
+    put_app_setting=_put_app_setting,
+    settings_values=_settings_values,
+    audit_settings_save=audit_settings_save,
     syslog_logger=syslog_logger,
     instance_id=f'{socket.gethostname()}:{os.getpid()}',
 )
