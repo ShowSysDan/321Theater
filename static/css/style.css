@@ -2139,6 +2139,8 @@ html[data-theme="light"] .modal-overlay {
 .piano-sched-lock { display: inline-block; font-size: 13px; padding: 0 6px; cursor: help; }
 /* A fire watch row: red box + a label, never colour alone. */
 .fire-sched-row { outline: 2px solid #DC2626; outline-offset: -2px; }
+.fire-note { display: block; padding: 6px 8px; font-size: 13px; line-height: 1.35; overflow-wrap: anywhere; }
+.sched-day-pane[data-watch="only"] .sched-orphan-note { background: none; }
 .fire-sched-row .sched-cell { background: rgba(220,38,38,0.07); }
 .fire-tag { display: inline-block; margin: 0 6px; padding: 2px 7px; border-radius: 4px; background: #DC2626; color: #fff; font-size: 11px; font-weight: 600; letter-spacing: .04em; white-space: nowrap; }
 .piano-status { font-size: 10px; font-weight: 700; letter-spacing: .04em; padding: 2px 7px; border-radius: 10px; white-space: nowrap; text-transform: uppercase; }

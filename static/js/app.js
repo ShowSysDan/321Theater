@@ -1617,16 +1617,14 @@ function _maybeAutoSortAfterEdit(el) {
   if (!tbody || !tbody.id) return;
   const m = /^schedule-rows-(.*)$/.exec(tbody.id);
   if (!m) return;
-  const dayKey = (m[1] === 'null') ? null : m[1];
-  sortSchedRowsByTime(dayKey);
+  sortSchedRowsByTime(m[1]);
 }
 
-/* Add a row to the day identified by dayKey (date string, or null for legacy single-day) */
+/* Add a row to the day identified by dayKey (date string, or null for a dateless show) */
 // The <tbody> of a day: dayKey = date string, or null / undefined / '' for
-// the legacy single-day pane ('schedule-rows-null').
+// a dateless show's one pane.
 function _schedTbody(dayKey) {
-  const k = (dayKey === null || dayKey === undefined || dayKey === '') ? 'null' : dayKey;
-  return document.getElementById(`schedule-rows-${k}`);
+  return document.getElementById(`schedule-rows-${dayKey || _SCHED_NO_DATE}`);
 }
 
 function addScheduleRow(dayKey) {
@@ -1743,9 +1741,12 @@ function _shortDateLabel(iso) {
 }
 
 /* Tab / header label of a day: "DAY n" or, for a date outside the show's
-   dates that still holds rows (server flag `orphan`), "OFF-DATE". */
+   dates that still holds rows (server flag `orphan`), "OFF-DATE" — or
+   "FIRE WATCH" when a fire watch is all it has (`watch` 'only': it prints). */
 function _schedDayLabel(d, short) {
   const date = d.perf_date ? (short ? _shortDateLabel(d.perf_date) : d.perf_date) : '';
+  if (d.watch === 'only') return 'FIRE WATCH' + (date ? (short ? ' · ' : ': ') + date : '');
+  if (d.floating && !d.perf_date) return 'NO DATE';
   if (d.orphan) return (short ? '⚠ OFF-DATE' : 'OFF-DATE') + (date ? (short ? ' · ' : ': ') + date : '');
   return `DAY ${d.day_num || ''}` + (date ? (short ? ' · ' : ': ') + date : '');
 }
@@ -1768,43 +1769,40 @@ function _schedSetFloating(pane, d) {
   });
 }
 
+const _SCHED_NO_DATE = '__null_day';   // app.py NO_DATE_DAY
 function _renderScheduleDays(days) {
   const form = document.getElementById('schedule-form');
-  if (!form || !days.length) return;  // empty → leave fallback HTML alone
+  if (!form || !days.length) return;
   days = days.slice();
+  // The no-date pane (a show with no dates) becomes the first real day, so
+  // unsaved rows typed before any date existed move with it.
+  const existing = {};
+  form.querySelectorAll('.sched-day-pane').forEach(p => { existing[p.dataset.dayKey] = p; });
+  const fallback = !days.some(d => d.date_key === _SCHED_NO_DATE) && !existing[days[0].date_key]
+    ? existing[_SCHED_NO_DATE] : null;
   // A pane this tab still holds rows in (e.g. its date just left the show's
   // range and the rows aren't saved there yet) stays listed as OFF-DATE:
   // hiding it would make the next save drop those rows.
   form.querySelectorAll('.sched-day-pane[data-day-key]').forEach(p => {
     const k = p.dataset.dayKey || '';
     if (!k || days.some(d => d.date_key === k)) return;
-    if (!p.querySelector('.schedule-row')) return;
-    days.push({date_key: k, perf_date: /^\d{4}-\d{2}-\d{2}$/.test(k) ? k : null,
+    if (p === fallback) return;
+    if (!p.querySelector('.schedule-row')) { if (p.dataset.watch) p.remove(); return; }
+    days.push({date_key: k, watch: p.dataset.watch, perf_date: /^\d{4}-\d{2}-\d{2}$/.test(k) ? k : null,
                perfs: [], perf_ids: [], primary_perf_id: null, orphan: true, day_num: 0});
   });
   days.sort((a, b) => ((a.orphan ? 1 : 0) - (b.orphan ? 1 : 0)) ||
     String(a.perf_date || '~' + a.date_key).localeCompare(String(b.perf_date || '~' + b.date_key)));
 
-  // Index existing panes by data-day-key. Capture the fallback pane (no
-  // data-day-key) so we can promote it into the first day if needed.
-  const existing = {};
-  let fallback = null;
-  form.querySelectorAll('.sched-day-pane').forEach(p => {
-    const key = p.dataset.dayKey || '';
-    if (key) existing[key] = p;
-    else fallback = p;
-  });
-
-  // Promote the fallback pane into the first day's pane so any unsaved rows
-  // the user added before any performance existed move with them.
-  if (fallback && !existing[days[0].date_key]) {
+  if (fallback) {
     const firstKey = days[0].date_key;
+    delete existing[_SCHED_NO_DATE];
     fallback.dataset.dayKey = firstKey;
+    delete fallback.dataset.floating;     // _schedSetFloating below sets it again
     fallback.dataset.perfId = days[0].primary_perf_id || '';
     const tbody = fallback.querySelector('tbody');
     if (tbody) tbody.id = `schedule-rows-${firstKey}`;
-    // The fallback pane's footer button was rendered with dayKey=null —
-    // re-bind it to the new date_key so clicking "+ Add Row" targets the
+    // The footer button was rendered with the old day key: re-bind it to the new date_key so clicking "+ Add Row" targets the
     // promoted day's tbody. (The header — Tools menu included — is fully
     // replaced below by _updateDayPaneHeader; the menus read the pane's
     // data-day-key when they open.)
@@ -1829,7 +1827,7 @@ function _renderScheduleDays(days) {
           _schedRowBase.set(id, _schedSig(fallback, _schedCells(tr)));
         }
       });
-      if (_schedOrderBase[''] !== undefined) { _schedOrderBase[firstKey] = _schedOrderBase['']; delete _schedOrderBase['']; }
+      if (_schedOrderBase[_SCHED_NO_DATE] !== undefined) { _schedOrderBase[firstKey] = _schedOrderBase[_SCHED_NO_DATE]; delete _schedOrderBase[_SCHED_NO_DATE]; }
     }
   }
 
@@ -2002,7 +2000,7 @@ function _buildPaneHeader(d, dayNum, totalDays) {
     : '';
   const keyArg = JSON.stringify(d.date_key);
   let actions = '';
-  if (!_schedRO()) {
+  if (!_schedRO() && d.watch !== 'only') {
     // Same markup as show.html's day header: the per-day Tools menu (built
     // when it opens — ToolsMenu 'sched-day') + the visible "+ Add Row".
     const tools = _showToolsOk()
@@ -2041,13 +2039,18 @@ function _updateDayPaneHeader(pane, d, dayNum, totalDays) {
 
 function _setOrphanNote(pane, d) {
   const sec = pane.querySelector('.form-section');
-  let note = pane.querySelector('.sched-orphan-note');
-  if (!d.orphan) { note?.remove(); return; }
-  if (note || !sec) return;
-  note = document.createElement('div');
+  pane.querySelector('.sched-orphan-note')?.remove();
+  // A day with only a fire watch takes no rows: they would not print.
+  pane.querySelector('.form-section-footer')?.classList.toggle('hidden', d.watch === 'only');
+  if (!d.orphan) { delete pane.dataset.watch; return; }
+  pane.dataset.watch = d.watch || 'none';
+  if (!sec) return;
+  const fire = d.watch === 'only' || d.watch === 'some';
+  const note = document.createElement('div');
   note.className = 'sched-orphan-note';
   note.innerHTML = `<strong>${_esc(d.perf_date || d.date_key)} is not in the dates of this show.</strong>
-    The app does not print these rows. Copy them to a different day (Tools → Copy from day on that day) or delete them.`;
+    ${fire ? 'The fire watch on this date prints on the production schedule.' : ''}
+    ${d.watch === 'only' ? '' : `${fire ? 'The other rows' : 'These rows'} do not print. Copy them to a different day (Tools → Copy from day on that day) or delete them.`}`;
   sec.querySelector('.form-section-header')?.insertAdjacentElement('afterend', note);
 }
 
@@ -2132,7 +2135,7 @@ function _syncDayTabs(form, days) {
     btn.type = 'button';
     const isActive = d.date_key === activeKey;
     btn.className = `btn btn-sm ${isActive ? 'btn-primary' : 'btn-ghost'} sched-day-tab` +
-                    (d.orphan ? ' sched-day-tab-orphan' : '');
+                    (d.orphan && d.watch !== 'only' ? ' sched-day-tab-orphan' : '');
     btn.dataset.dayKey = d.date_key;
     btn.dataset.perfId = d.primary_perf_id || '';
     btn.setAttribute('onclick', `switchSchedDay(${JSON.stringify(d.date_key)}, this)`);
@@ -3015,7 +3018,7 @@ function _schedServerRow(r) {
       <td><input type="text" class="sched-cell" value="${_esc(r.start_time)}" readonly tabindex="-1"></td>
       <td><input type="text" class="sched-cell" value="${_esc(r.end_time)}" readonly tabindex="-1"></td>
       <td><span class="fire-tag">FIRE WATCH</span><input type="hidden" class="sched-cell" value="${_esc(r.description)}"></td>
-      <td><input type="text" class="sched-cell" value="${_esc(r.notes)}" readonly tabindex="-1"></td>
+      <td><span class="fire-note">${_esc(r.notes)}</span><input type="hidden" class="sched-cell" value="${_esc(r.notes)}"></td>
       ${_schedRO() ? '' : '<td></td>'}`;
     return tr;
   }
@@ -3050,6 +3053,8 @@ function _schedSetCells(tr, r) {
   ['start_time', 'end_time', 'description', 'notes'].forEach((f, i) => {
     if (c[i] && c[i].value !== (r[f] || '')) { c[i].value = r[f] || ''; changed = true; }
   });
+  const note = tr.querySelector('.fire-note');
+  if (note) note.textContent = r.notes || '';
   return changed;
 }
 
@@ -3123,6 +3128,14 @@ function _schedMerge(form, st) {
   const serverManaged = (st.rows || []).map(_schedManaged).filter(Boolean);
   let changes = 0, needStructure = false, skipped = 0;
   const touchedPanes = new Set();
+  // An off-date day whose fire watch came, left or got rows beside it: its
+  // note, buttons and tab change.
+  Object.entries(panes).forEach(([key, pane]) => {
+    if (!pane.dataset.watch) return;
+    const rows = byDay[key] || [], fire = rows.some(r => r.fire_id);
+    const now = !fire ? 'none' : rows.some(r => !_schedManaged(r)) ? 'some' : 'only';
+    if (!rows.length || now !== pane.dataset.watch) needStructure = true;
+  });
 
   Object.entries(byDay).forEach(([key, rows]) => {
     const pane = panes[key];
@@ -3258,8 +3271,7 @@ function _schedPlaceByTime(tbody, serverRows) {
 }
 
 /* ── Day PM bar on the schedule editor (3.35.0) ──────────────────────────
-   Each DATED day pane (off-date days too; never a __null_* day or the
-   no-days fallback pane) has a bar between its header and its table: the
+   Each DATED day pane (off-date days too; never a __null_* day) has a bar between its header and its table: the
    day's covering PM picker and the on-duty PM's contact. The value is
    show_labor_days.cover_pm — the SAME setting as the Labor Requests tab's
    "Day PM" — saved via LaborDays.save (PUT /labor-days), never through the

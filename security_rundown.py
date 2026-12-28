@@ -561,9 +561,10 @@ def _day_arg(raw):
     """The day asked for, else the day the next rundown would cover."""
     if raw:
         try:
-            return date.fromisoformat(str(raw))
+            d = date.fromisoformat(str(raw))
         except ValueError:
             return None
+        return d if 2000 <= d.year <= 2100 else None
     return date.today() + timedelta(days=settings()['day_offset'])
 
 

@@ -23,8 +23,9 @@ Rules this file keeps:
   * SENDING: the e-mail is claimed (email_state 'sending') and committed before
     anything is mailed, so two clicks / workers can't send twice; a repeat
     needs `resend`. No connection is held while the PDF is made or mailed. Only
-    a send that worked moves the watch to Sent. Always through app.py's
-    _send_email (TEST_MODE gate).
+    a send that worked moves the watch to Sent. While one runs, edits are
+    refused (_sending), so the watch and the form that went out agree.
+    Always through app.py's _send_email (TEST_MODE gate).
   * manager_notes, form values and e-mail details go to managers only.
 Syslog: FIRE_WATCH_* (ids and codes only).
 """
@@ -311,6 +312,16 @@ def _stale(w):
     return now - at > timedelta(minutes=STUCK_SEND_MIN)
 
 
+SENDING_NOW = ('The app sends the form of this fire watch at this time. Wait a minute, then try '
+               'again.')
+
+
+def _sending(w):
+    """The form is on its way: an edit now would leave the watch Sent with
+    text that the form does not have."""
+    return w['email_state'] == 'sending' and not _stale(w)
+
+
 def _load(db, wid):
     return db.execute(_SELECT_TZ + ' WHERE w.id=%s', (wid,)).fetchone()
 
@@ -476,6 +487,8 @@ def _clean(data, fields, cfg, cur=None):
                 out[k] = date.fromisoformat(str(v or '').strip())
             except ValueError:
                 return None, 'Select the date of the fire watch.'
+            if not 2000 <= out[k].year <= 2100:
+                return None, 'Select a date from 2000 to 2100.'
         elif k == 'start_time':
             t = _d['labor_time'](v)
             if not t:
@@ -647,6 +660,8 @@ def watch_update(wid):
                               'Use Request cancellation, or tell the manager to change it.', 409)
             if any(k in data for k in _MANAGER_KEYS) or data.get('status') not in (None, 'requested', 'cancelled'):
                 return denied('manager_field', 'Only the fire watch manager can change that.', 403)
+        if _sending(cur):
+            return jsonify({'error': SENDING_NOW}), 409
         status = data.get('status') or cur['status']
         if status not in STATUSES:
             return jsonify({'error': 'Unknown status'}), 400
@@ -740,6 +755,9 @@ def _write(db, cur, vals, status):
         sets.append('completed_at=NULL')
     elif not cur['completed_at']:
         sets.append('completed_at=CURRENT_TIMESTAMP')
+    if cur['status'] not in OPEN_STATUSES and status in OPEN_STATUSES:
+        # Opened again: the old cancellation request was answered.
+        sets += ['cancel_requested_at=NULL', 'cancel_requested_by=NULL', "cancel_request_note=''"]
     db.execute(f"UPDATE fire_watches SET {', '.join(sets + ['status=%s', 'updated_by=%s'])}, "
                'updated_at=CURRENT_TIMESTAMP WHERE id=%s', params + [status, uid, wid])
     _sync_show(db, {'id': wid, 'show_id': cur['show_id']})
@@ -962,6 +980,8 @@ def form_view(wid):
             if not t:
                 return jsonify({'error': NO_TEMPLATE, 'no_template': True}), 409
             vals = _d['json_obj']().get('values')
+            if _sending(w):
+                return jsonify({'error': SENDING_NOW}), 409
             names = {f['name'] for f in fields}
             if not isinstance(vals, dict) or not set(vals) <= names:
                 return jsonify({'error': 'The form changed after you opened it. Load the page again.'}), 409

@@ -5772,6 +5772,9 @@ def _show_span_dates(db, show_row):
                                show_row['show_date'])
 
 
+NO_DATE_DAY = '__null_day'      # date_key of a dateless show's one editor day (app.js too)
+
+
 def _build_schedule_days(db, show_id, show_row=None, include_orphans=False):
     """
     Build the canonical list of schedule "days" for a show: one entry per
@@ -5785,7 +5788,10 @@ def _build_schedule_days(db, show_id, show_row=None, include_orphans=False):
     a performance date or inside the load range (3.30.0). The editor posts
     back only the rows it rendered, so a row on a date that left the range
     used to be invisible and was deleted by the next autosave — a year typo
-    on load-in wiped the whole schedule that way.
+    on load-in wiped the whole schedule that way. Such a day has `watch`: 'only' (just a
+    fire watch, which prints), 'some' (a fire watch beside rows that do not
+    print) or ''. A show with no dates gets one floating day with no date,
+    so its rows never land on an off-date day.
     """
     if show_row is None:
         show_row = db.execute('SELECT * FROM shows WHERE id = %s', (show_id,)).fetchone()
@@ -5833,16 +5839,22 @@ def _build_schedule_days(db, show_id, show_row=None, include_orphans=False):
             })
 
     if include_orphans:
+        if not schedule_days:
+            _floating = NO_DATE_DAY
+            schedule_days.append({'perf_date': None, 'date_key': NO_DATE_DAY,
+                                  'perfs': [], 'perf_ids': []})
         for r in db.execute(
-                "SELECT DISTINCT day_date FROM schedule_rows WHERE show_id=%s "
-                "AND day_date IS NOT NULL AND piano_tuning_id IS NULL",
+                "SELECT day_date, BOOL_OR(fire_watch_id IS NOT NULL) AS fire, "
+                "BOOL_OR(fire_watch_id IS NULL) AS other FROM schedule_rows WHERE show_id=%s "
+                "AND day_date IS NOT NULL AND piano_tuning_id IS NULL GROUP BY day_date",
                 (show_id,)).fetchall():
             _k = _as_date(r['day_date'])
             _k = _k.isoformat() if _k else None
             if _k and _k not in _date_to_idx:
                 _date_to_idx[_k] = len(schedule_days)
                 schedule_days.append({'perf_date': _k, 'date_key': _k,
-                                      'perfs': [], 'perf_ids': [], 'orphan': True})
+                                      'perfs': [], 'perf_ids': [], 'orphan': True,
+                                      'watch': ('some' if r['other'] else 'only') if r['fire'] else ''})
 
     def _sort_key(d):
         pd = d.get('perf_date')
@@ -9165,8 +9177,8 @@ def _tl_label(minutes, day):
 
 def _tl_schedule_items(rows, day, shift):
     """One editor day's schedule rows → (timed, untimed) timeline items on
-    the viewed `day`. `shift` is 0 for the day's own rows, -1440 for the
-    previous day's, which are kept only while they run past midnight."""
+    the viewed `day`. `shift` is 0 for the day's own rows, -1440 / -2880 for
+    the ones of the two days before, which are kept only while they run past midnight."""
     from bisect import bisect_right
     parsed = [(r, _tl_minutes(r.get('start_time')), _tl_minutes(r.get('end_time')))
               for r in rows]
@@ -9265,9 +9277,11 @@ def _timeline_day(db, day, include_test=False, accessible=None):
     d_iso = day.isoformat()
     prev = day - timedelta(days=1)
     p_iso = prev.isoformat()
+    # Two days before: a long fire watch is still on.
+    pp_iso = (day - timedelta(days=2)).isoformat()
     # A cancelled show never happened: not on any day.
     where, params = (['COALESCE(s.is_cancelled, 0) = 0', 'COALESCE(s.is_tentative, 0) = 0'],
-                     [d_iso, p_iso, p_iso, d_iso, p_iso, d_iso])
+                     [d_iso, p_iso, pp_iso, p_iso, d_iso, p_iso, d_iso])
     if accessible is not None:
         where.append('s.id = ANY(%s)')
         params.append(list(accessible) or [0])
@@ -9298,7 +9312,7 @@ def _timeline_day(db, day, include_test=False, accessible=None):
         WHERE ((LEAST(s.load_in_date, pe.pmin, s.show_date) <= %s
                 AND GREATEST(s.load_out_date, pe.pmax, s.show_date) >= %s)
                OR EXISTS (SELECT 1 FROM schedule_rows sr WHERE sr.show_id = s.id
-                          AND sr.day_date IN (%s, %s))
+                          AND sr.day_date IN (%s, %s, %s))
                OR EXISTS (SELECT 1 FROM labor_requests lr WHERE lr.show_id = s.id
                           AND COALESCE(lr.work_date, s.show_date) IN (%s, %s)
                           AND (COALESCE(s.status, 'active') != 'archived'
@@ -9323,8 +9337,8 @@ def _timeline_day(db, day, include_test=False, accessible=None):
         for r in db.execute(
                 'SELECT id, show_id, perf_id, day_date, sort_order, start_time, '
                 'end_time, description, notes, piano_tuning_id, fire_watch_id FROM schedule_rows '
-                'WHERE show_id = ANY(%s) AND (day_date IN (%s, %s) OR day_date IS NULL) '
-                'ORDER BY show_id, sort_order, id', (ids, p_iso, d_iso)).fetchall():
+                'WHERE show_id = ANY(%s) AND (day_date IN (%s, %s, %s) OR day_date IS NULL) '
+                'ORDER BY show_id, sort_order, id', (ids, pp_iso, p_iso, d_iso)).fetchall():
             r = dict(r)
             rows_by.setdefault(r['show_id'], []).append(r)
             if not r['day_date']:
@@ -9379,7 +9393,8 @@ def _timeline_day(db, day, include_test=False, accessible=None):
                                 if any(not x['piano_tuning_id'] for x in rs)}
             by_day = {k: rs for k, rs in by_day.items() if k in real}
         sched, untimed = _tl_schedule_items(by_day.get(d_iso, []), day, 0)
-        carry, _ = _tl_schedule_items(by_day.get(p_iso, []), day, -1440)
+        carry = (_tl_schedule_items(by_day.get(p_iso, []), day, -1440)[0]
+                 + _tl_schedule_items(by_day.get(pp_iso, []), day, -2880)[0])
 
         crew, crew_untimed = [], []
         for r in labor_by.get((sid, d_iso), []):
@@ -12432,8 +12447,6 @@ def schedule_import_source(show_id, src_id):
     rows = db.execute(f'SELECT * FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
                       'ORDER BY sort_order, id', (src_id,)).fetchall()
     db.close()
-    if not days:
-        days = [{'date_key': '', 'perf_date': None, 'perf_ids': [], 'orphan': False, 'day_num': 1}]
     grouped = _schedule_rows_by_editor_day(rows, days)
     out = []
     for d in days:
@@ -13741,6 +13754,10 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
                                   'day_num': day_num})
             day_num += 1
 
+    if not schedule_days:  # Fallback: show with no performances & no load-in/out
+        schedule_days = [{'perf': {'perf_date': show['show_date'], 'perf_time': show['show_time']},
+                          'rows': rows_by_perf.get(None, []), 'day_num': 1}]
+
     # A fire watch prints even when its date is not one of the show's days (the
     # guard must be there): its own table, in date order, with no Day number.
     off_run = [iso for iso in sorted(rows_by_date) if iso not in seen_dates
@@ -13751,11 +13768,6 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
                    if (_iso_pdf(d['perf'].get('perf_date')) or '9999') > iso), len(schedule_days))
         schedule_days.insert(at, {'perf': {'perf_date': iso, 'perf_time': ''}, 'day_num': None,
                                   'rows': [r for r in rows_by_date[iso] if r.get('fire_watch_id')]})
-
-    if not run_days and not schedule_days:  # Fallback: show with no performances & no load-in/out
-        schedule_days = [{'perf': {'perf_date': show['show_date'], 'perf_time': show['show_time']},
-                          'rows': rows_by_perf.get(None, []), 'day_num': 1}]
-        run_days = 1
 
     # Days marked dark on the Schedule tab are left off (they keep their Day
     # number, so the gap shows). Never drop every day. A dark day with a fire
@@ -20097,6 +20109,30 @@ class PdfStampLibraryMissing(RuntimeError):
     downloading an unstamped 'success'."""
 
 
+def _wrap_for_box(text, width, fontsize):
+    """`text` as lines that fit `width` in the stamper's font."""
+    import fitz
+    wide = lambda s: fitz.get_text_length(s, fontsize=fontsize) > width
+    out = []
+    for para in text.replace('\t', ' ').split('\n'):
+        line = ''
+        for word in para.split(' '):
+            if not wide(f'{line} {word}' if line else word):
+                line = f'{line} {word}' if line else word
+                continue
+            if line:
+                out.append(line)
+            while len(word) > 1 and wide(word):      # one word longer than the box
+                n = max(1, int(len(word) * width / fitz.get_text_length(word, fontsize=fontsize)))
+                while n > 1 and wide(word[:n]):
+                    n -= 1
+                out.append(word[:n])
+                word = word[n:]
+            line = word
+        out.append(line)
+    return out
+
+
 def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
     """Overlay text + checkbox marks + signatures onto pdf_bytes.
 
@@ -20127,6 +20163,7 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
     # PyMuPDF requires fonts to be registered per-page. We lazy-register
     # signature fonts the first time they're used on a page.
     _registered = {}  # (page_idx, fontkey) -> True
+    long_texts = {}   # text that did not fit in its box: the box's label
 
     def _register_sig_font(page, page_idx, key):
         cache_key = (page_idx, key)
@@ -20208,28 +20245,56 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
                 baseline = (rect.x0 + 2, rect.y1 - max(2, rect.height * 0.15))
                 page.insert_text(baseline, sig_text, **kwargs)
             elif ftype == 'multiline':
-                # Multi-line text — use insert_textbox so it wraps inside
-                # the rect. Overflow still drops silently here, but the
-                # author intentionally sized the rect for wrap.
-                font_size = float(f.get('font_size') or 10)
-                page.insert_textbox(
-                    rect, str(v),
-                    fontsize=font_size,
-                    color=(0, 0, 0)
-                )
+                # Multi-line text wraps inside the rect. insert_textbox draws
+                # NOTHING (negative result) when the text is too long: then a
+                # smaller font, and if that is not enough the lines that fit,
+                # with the full text on a page at the end.
+                text, font_size = str(v), float(f.get('font_size') or 10)
+                if page.insert_textbox(rect, text, fontsize=font_size, color=(0, 0, 0)) < 0:
+                    while True:
+                        lines = _wrap_for_box(text, rect.width, font_size)
+                        rows = max(1, int(rect.height / (font_size * 1.2)))
+                        if len(lines) <= rows or font_size <= 6:
+                            break
+                        font_size = max(6, font_size - 1)
+                    if len(lines) > rows:
+                        long_texts.setdefault(text, f.get('label') or name)
+                        lines = lines[:rows - 1] + ['... (all of the text: last page)']
+                    page.insert_text((rect.x0, rect.y0 + font_size), '\n'.join(lines),
+                                     fontsize=font_size, lineheight=1.2, color=(0, 0, 0))
             else:
                 # text / date / today / unknown → single-line, positional.
                 # Using insert_text instead of insert_textbox guarantees the
                 # value lands on the page even if the rect is narrower than
                 # the text (which is the common case — users draw rects on
                 # printed-form fields that are sized for a few words).
-                font_size = float(f.get('font_size') or 10)
+                # Text that would run off the paper gets a smaller font, then
+                # is cut there and printed in full on a page at the end.
+                text, font_size = str(v), float(f.get('font_size') or 10)
                 baseline = (rect.x0 + 2, rect.y1 - max(2, rect.height * 0.2))
+                lines = text.split('\n')
+                room = page.rect.width - baseline[0] - 4
+                off = lambda s, fs: fitz.get_text_length(s, fontsize=fs) > room
+                while font_size > 6 and any(off(s, font_size) for s in lines):
+                    font_size = max(6, font_size - 0.5)
+                rows = max(1, int((page.rect.height - baseline[1]) / (font_size * 1.2)) + 1)
+                if room > 40 and (len(lines) > rows or any(off(s, font_size) for s in lines)):
+                    long_texts.setdefault(text, f.get('label') or name)
+                    for i, s in enumerate(lines):
+                        if off(s, font_size):
+                            lines[i] = _wrap_for_box(s, room - 3 * font_size, font_size)[0] + ' ...'
+                    text = '\n'.join(lines[:rows])
                 page.insert_text(
-                    baseline, str(v),
+                    baseline, text,
                     fontsize=font_size,
                     color=(0, 0, 0)
                 )
+        for text, label in long_texts.items():
+            lines = _wrap_for_box(text, 504, 10)
+            for i in range(0, len(lines), 54):
+                page = doc.new_page(width=612, height=792)
+                page.insert_text((54, 54), str(label)[:80], fontsize=12)
+                page.insert_text((54, 80), '\n'.join(lines[i:i + 54]), fontsize=10, lineheight=1.2)
         out = doc.tobytes()
     finally:
         doc.close()
@@ -36881,6 +36946,9 @@ def piano_tuning_update(tid):
         sets.append('completed_at=NULL')
     if status in ('requested', 'seen') and cur['sent_at']:
         sets += ['sent_at=NULL', 'sent_by=NULL']
+    if cur['status'] not in PIANO_OPEN_STATUSES and status in PIANO_OPEN_STATUSES:
+        # Opened again: the old cancellation request was answered.
+        sets += ['cancel_requested_at=NULL', 'cancel_requested_by=NULL', "cancel_request_note=''"]
     params.append(tid)
     db.execute(f"UPDATE piano_tunings SET {', '.join(sets)} WHERE id=%s", params)
     s3_deletes = []

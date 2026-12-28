@@ -724,12 +724,12 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
   <div class="sched-day-tabs" style="display:flex;gap:6px;padding:0 0 0 0;margin-bottom:0">
     {% for d in schedule_days %}
     <button type="button"
-            class="btn btn-sm {% if loop.first %}btn-primary{% else %}btn-ghost{% endif %} sched-day-tab{% if d.orphan %} sched-day-tab-orphan{% endif %}"
+            class="btn btn-sm {% if loop.first %}btn-primary{% else %}btn-ghost{% endif %} sched-day-tab{% if d.orphan and d.watch != 'only' %} sched-day-tab-orphan{% endif %}"
             data-day-key="{{ d.date_key }}"
             data-perf-id="{{ d.primary_perf_id or '' }}"
-            {% if d.orphan %}title="This date is not in the show dates. The app keeps its rows until you move or delete them."{% endif %}
+            {% if d.orphan %}title="{% if d.watch == 'only' %}This date is not in the show dates. It has a fire watch.{% else %}This date is not in the show dates. The app keeps its rows until you move or delete them.{% endif %}"{% endif %}
             onclick='switchSchedDay({{ d.date_key | tojson }}, this)'>
-      {% if d.orphan %}⚠ OFF-DATE{% else %}DAY {{ d.day_num }}{% endif %}{% if d.perf_date %} · {{ (d.perf_date|string)[5:] | replace('-','/') }}{% endif %}
+      {% if d.watch == 'only' %}FIRE WATCH{% elif d.orphan %}⚠ OFF-DATE{% elif d.floating and not d.perf_date %}NO DATE{% else %}DAY {{ d.day_num }}{% endif %}{% if d.perf_date %} · {{ (d.perf_date|string)[5:] | replace('-','/') }}{% endif %}
     </button>
     {% endfor %}
   </div>
@@ -754,13 +754,13 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
   {% endif %}
   <div class="sched-day-pane {% if not loop.first %}hidden{% endif %}"
        data-day-key="{{ d.date_key }}"
-       data-perf-id="{{ d.primary_perf_id or '' }}"{% if d.floating %} data-floating="1"{% endif %}
+       data-perf-id="{{ d.primary_perf_id or '' }}"{% if d.floating %} data-floating="1"{% endif %}{% if d.orphan %} data-watch="{{ d.watch or 'none' }}"{% endif %}
        style="{% if not loop.first %}display:none{% endif %}">
 
     <div class="form-section">
       <div class="form-section-header">
         <span class="section-icon">◈</span>
-        TIMELINE{% if d.orphan %} — OFF-DATE: {{ d.perf_date }}{% elif schedule_days | length > 1 %} — DAY {{ d.day_num }}{% if d.perf_date %}: {{ d.perf_date }}{% endif %}{% endif %}
+        TIMELINE{% if d.watch == 'only' %} — FIRE WATCH: {{ d.perf_date }}{% elif d.orphan %} — OFF-DATE: {{ d.perf_date }}{% elif schedule_days | length > 1 and d.floating and not d.perf_date %} — NO DATE{% elif schedule_days | length > 1 %} — DAY {{ d.day_num }}{% if d.perf_date %}: {{ d.perf_date }}{% endif %}{% endif %}
         {% set _times = d.perfs | selectattr('perf_time') | map(attribute='perf_time') | list %}
         {% if _times %} <span class="text-dim" style="font-weight:400">({% for t in _times %}{{ t | hhmm }}{% if not loop.last %}, {% endif %}{% endfor %})</span>{% endif %}
         {% if schedule_days | length > 1 and d.perf_date and not d.orphan %}
@@ -771,7 +771,7 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
                  {% if restricted %}disabled{% endif %}> Dark day — omit from print
         </label>
         {% endif %}
-        {% if not restricted %}
+        {% if not restricted and d.watch != 'only' %}
         {# Day actions — the SAME markup as app.js _buildPaneHeader: a Tools
            menu (Templates ▸ / Copy from day / Pull show time(s) / Sort by
            time — built when it opens, ToolsMenu 'sched-day') + "+ Add Row". #}
@@ -783,8 +783,10 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
       </div>
       {% if d.orphan %}
       <div class="sched-orphan-note">
-        <strong>{{ d.perf_date }} is not in the dates of this show.</strong> These rows do not print. Copy them to
-        a day of the show (Tools → Copy from day) or delete them.
+        <strong>{{ d.perf_date }} is not in the dates of this show.</strong>
+        {% if d.watch %}The fire watch on this date prints on the production schedule.{% endif %}
+        {% if d.watch != 'only' %}{% if d.watch %}The other rows{% else %}These rows{% endif %} do not print. Copy them to
+        a day of the show (Tools → Copy from day) or delete them.{% endif %}
       </div>
       {% endif %}
       {% if d.date_key in sched_day_pm.days %}{{ sched_day_pm_bar(d.date_key, sched_day_pm.days[d.date_key], sched_day_pm.show_pm, day_pm_can_edit) }}{% endif %}
@@ -819,7 +821,7 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
               <td><input type="text" class="sched-cell" value="{{ row.start_time }}" readonly tabindex="-1"></td>
               <td><input type="text" class="sched-cell" value="{{ row.end_time }}" readonly tabindex="-1"></td>
               <td><span class="fire-tag">FIRE WATCH</span><input type="hidden" class="sched-cell" value="{{ row.description }}"></td>
-              <td><input type="text" class="sched-cell" value="{{ row.notes }}" readonly tabindex="-1"></td>
+              <td><span class="fire-note">{{ row.notes }}</span><input type="hidden" class="sched-cell" value="{{ row.notes }}"></td>
               {% if not restricted %}<td></td>{% endif %}
             </tr>
             {% else %}
@@ -836,72 +838,9 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
           </tbody>
         </table>
       </div>
-      {% if not restricted %}
+      {% if not restricted and d.watch != 'only' %}
       <div class="form-section-footer">
         <button type="button" class="btn btn-ghost btn-sm" onclick='addScheduleRow({{ d.date_key | tojson }})'>+ Add Row</button>
-      </div>
-      {% endif %}
-    </div>
-  </div>
-  {% else %}
-  {# Fallback: show has no performances recorded — single legacy table #}
-  <div class="sched-day-pane" data-perf-id="">
-    <div class="form-section">
-      <div class="form-section-header">
-        <span class="section-icon">◈</span> TIMELINE
-        {% if not restricted %}
-        <div class="sched-day-actions">
-          {% if show_tools_ok %}{{ tools_menu('sched-day', 'Day tools', []) }}{% endif %}
-          <button type="button" class="btn btn-sm btn-ghost" onclick="addScheduleRow(null)">+ Add Row</button>
-        </div>
-        {% endif %}
-      </div>
-      <div class="form-section-body no-pad">
-        <table class="schedule-table">
-          <thead><tr>
-            {% if not restricted %}<th style="width:22px"></th>{% endif %}
-            <th style="width:90px">START</th><th style="width:90px">END</th>
-            <th>DESCRIPTION</th><th style="width:160px">NOTES</th>
-            {% if not restricted %}<th style="width:64px"></th>{% endif %}
-          </tr></thead>
-          <tbody id="schedule-rows-null">
-            {% set null_rows = schedule_rows | selectattr('perf_id', 'none') | list %}
-            {% for row in null_rows %}
-            {% if row.piano_tuning_id %}
-            <tr class="schedule-row piano-sched-row" data-piano-id="{{ row.piano_tuning_id }}" title="Piano Tuning added this row. To change it, use the Piano Tuning panel on the Advance tab.">
-              {% if not restricted %}<td class="drag-col"></td>{% endif %}
-              <td><input type="text" class="sched-cell" value="{{ row.start_time }}" readonly tabindex="-1"></td>
-              <td><input type="text" class="sched-cell" value="{{ row.end_time }}" readonly tabindex="-1"></td>
-              <td><input type="text" class="sched-cell" value="{{ row.description }}" readonly tabindex="-1"></td>
-              <td><input type="text" class="sched-cell" value="{{ row.notes }}" readonly tabindex="-1"></td>
-              {% if not restricted %}<td><span class="piano-sched-lock" title="Piano Tuning controls this row">🎹</span></td>{% endif %}
-            </tr>
-            {% elif row.fire_watch_id %}
-            <tr class="schedule-row piano-sched-row fire-sched-row" data-fire-id="{{ row.fire_watch_id }}" title="Fire Watch added this row. To change it, use the Fire Watch panel on the Advance tab.">
-              {% if not restricted %}<td class="drag-col"></td>{% endif %}
-              <td><input type="text" class="sched-cell" value="{{ row.start_time }}" readonly tabindex="-1"></td>
-              <td><input type="text" class="sched-cell" value="{{ row.end_time }}" readonly tabindex="-1"></td>
-              <td><span class="fire-tag">FIRE WATCH</span><input type="hidden" class="sched-cell" value="{{ row.description }}"></td>
-              <td><input type="text" class="sched-cell" value="{{ row.notes }}" readonly tabindex="-1"></td>
-              {% if not restricted %}<td></td>{% endif %}
-            </tr>
-            {% else %}
-            <tr class="schedule-row" data-row-id="{{ row.id }}"{% if row.highlight %} data-hl="{{ row.highlight }}"{% endif %}>
-              {% if not restricted %}<td class="drag-col"><span class="row-drag-handle" title="Drag to reorder">⠿</span></td>{% endif %}
-              <td><input type="text" class="sched-cell" maxlength="40" placeholder="15:00" title="After midnight? Type 1+00:30" value="{{ row.start_time }}" {% if restricted %}readonly{% endif %}></td>
-              <td><input type="text" class="sched-cell" maxlength="40" placeholder="16:00" title="After midnight? Type 1+00:30" value="{{ row.end_time }}" {% if restricted %}readonly{% endif %}></td>
-              <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Description" value="{{ row.description }}" {% if restricted %}readonly{% endif %}></td>
-              <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Notes" value="{{ row.notes }}" {% if restricted %}readonly{% endif %}></td>
-              {% if not restricted %}<td class="row-act-col"><button type="button" class="row-hl-btn" title="Highlight this row" aria-label="Highlight this row" aria-haspopup="menu"></button><button type="button" class="row-del-btn" onclick="removeRow(this)">×</button></td>{% endif %}
-            </tr>
-            {% endif %}
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      {% if not restricted %}
-      <div class="form-section-footer">
-        <button type="button" class="btn btn-ghost btn-sm" onclick="addScheduleRow(null)">+ Add Row</button>
       </div>
       {% endif %}
     </div>
