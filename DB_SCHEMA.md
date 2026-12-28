@@ -1316,6 +1316,7 @@ One requested crew shift on a show (Labor Requests tab), later filled by the sch
 | `scheduled_crew_member_id` | INTEGER | Technician scheduled onto the line (crew_members.id, no FK so history survives). NULL = unfilled. |
 | `scheduled_by` | INTEGER, → users.id (SET NULL) | User who last set the scheduled technician. |
 | `scheduled_at` | TIMESTAMP | When the technician was last set (DB clock). |
+| `settlement_removed_at` | TIMESTAMP | When a person deleted this request's line from the settlement (DB clock): Re-sync does not add it again. Cleared by an audit Undo of that delete, or when the technician, position, date, times or scheduled mark of the request change. NULL = not deleted. |
 | `sort_order` | INTEGER, default `0` | Order of lines within a day; 'Sort by call time' rewrites it per day. |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When the row was created (DB clock). |
 | `break2_start` | TEXT, default `''` | Lunch 2 start. Shift time 'HH:MM' or '' (written via _labor_time()); legacy free text tolerated. |

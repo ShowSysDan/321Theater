@@ -1164,6 +1164,7 @@ CREATE TABLE IF NOT EXISTS labor_requests (
     scheduled_crew_member_id  INTEGER,
     scheduled_by              INTEGER REFERENCES users(id) ON DELETE SET NULL,
     scheduled_at              TIMESTAMP,
+    settlement_removed_at     TIMESTAMP DEFAULT NULL,
     sort_order                INTEGER DEFAULT 0,
     created_at                TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -3428,6 +3429,7 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS scheduled_crew_member_id INTEGER',
         f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS scheduled_by INTEGER',
         f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMP',
+        f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS settlement_removed_at TIMESTAMP DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".show_comments ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP',
         f'ALTER TABLE "{app_schema}".show_comments ADD COLUMN IF NOT EXISTS deleted_by INTEGER',
         f'ALTER TABLE "{app_schema}".show_comments ADD COLUMN IF NOT EXISTS edited_at TIMESTAMP',

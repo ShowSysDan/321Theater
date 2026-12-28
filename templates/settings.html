@@ -5126,6 +5126,8 @@ async function loadFileManager() {
     const data = await resp.json();
     if (infoEl) {
       let info = `Total: ${_fmtBytes(data.total_bytes)} across ${data.files.length} files`;
+      const noSize = data.files.filter(f => f.file_size == null).length;
+      if (noSize) info += ` (the total does not include ${noSize} file(s) that are only in S3: their size is not in the records)`;
       if (data.archived_count) {
         info += ` · ${data.archived_count} archived (purge them to get back ${_fmtBytes(data.archived_bytes)})`;
       }
@@ -5154,7 +5156,7 @@ async function loadFileManager() {
         <td style="font-size:11px">${f.show_id ? `<a href="/shows/${encodeURIComponent(f.show_id)}" style="color:var(--accent)">${_esc(f.show_name)}</a>` : `<span class="text-dim">${_esc(f.show_name)}</span>`}</td>
         <td style="font-size:11px" class="text-dim">${_esc(typeLabel[f.file_type] || f.file_type)}</td>
         <td style="font-size:11px">${f.download_url ? `<a href="${_esc(f.download_url)}">${_esc(f.filename)}</a>` : _esc(f.filename)}${archivedBadge}</td>
-        <td style="font-size:11px" class="text-dim">${_fmtBytes(f.file_size)}</td>
+        <td style="font-size:11px" class="text-dim">${f.file_size == null ? '—' : _fmtBytes(f.file_size)}</td>
         <td style="font-size:11px" class="text-dim" title="The location of the bytes of this file (Database → File Redundancy)">${_esc(f.stored_in) || '—'}</td>
         <td style="font-size:11px">${_esc(f.uploader)}</td>
         <td style="font-size:11px" class="text-dim">${fmtDate(f.created_at)}</td>

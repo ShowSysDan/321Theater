@@ -227,7 +227,7 @@ const _HELP_PAGES = {
             <li><strong>Changes here go on the invoice to the client. They do not change the labor schedule.</strong></li>
           </ul></li>
         <li>The small <strong>#number</strong> below the Position of a line is the number of that line. The Audit Log uses this number (<em>Settlement line #123</em>). Admins can click it to see all changes to that line.</li>
-        <li><strong>Re-sync from Schedule</strong> (after the settlement): adds the lines that were scheduled after the settlement. It keeps your changes.</li>
+        <li><strong>Re-sync from Schedule</strong> (after the settlement): adds the lines that were scheduled after the settlement. It keeps your changes. It does not add a line that you removed here, unless the scheduler changes that shift.</li>
         <li><strong>+ Add Line</strong> adds more crew.</li>
         <li><strong>+ Add Hours</strong>: bill hours of work that are not on the schedule, for example preparation work some weeks before. Select the technician and position. The app finds the rate automatically. Enter the hours and a <strong>justification</strong> (necessary). Added hours always bill at straight time and do not count in the 40 h overtime week.</li>
         <li>The header has the <strong>Final Invoice PDF</strong>, <strong>Export PDF</strong> (post-show report) and <strong>Email</strong> buttons. Email sends the post-show report to its recipients.</li>
@@ -340,7 +340,7 @@ const _HELP_PAGES = {
   labor_no_labor: {
     title: 'Shows Without Labor',
     html: `
-      <p>All active shows that have no labor requests at this time. The scheduled no-labor alert e-mail uses the same list. The count at the top shows how many shows must get labor, or <em>All caught up</em>.</p>
+      <p>All active shows that have no labor requests and no external labor at this time. Test shows are not in the list. The scheduled no-labor alert e-mail uses the same list. The count at the top shows how many shows must get labor, or <em>All caught up</em>.</p>
       <ul style="${_HELP_UL}">
         <li>Each row shows the show, the date, the time until the show (Today, Tomorrow, in N days, N days ago, No date), the venue, the PM and <strong>Add labor ↗</strong>. Add labor opens the Labor Requests tab of that show in a new browser tab.</li>
         <li>Initially, the list shows shows with dates from today and shows with no date. <strong>Include past shows</strong> / <strong>Hide past shows</strong> changes this.</li>
@@ -383,7 +383,7 @@ const _HELP_PAGES = {
       <p>Labor that is not for a show: internal work and projects, billed to a project catalog. The page lists the days with the nearest date first. Set <strong>From / To</strong> to change the range. The page loads when you set the two dates.</p>
       <ul style="${_HELP_UL}">
         <li><strong>Projects</strong>: the shared catalog. Each project has a name, client / department, billing code, color, active mark, description, usual contact and notes. <strong>Archive</strong> removes a project from the pickers. Its earlier days keep their data.</li>
-        <li><strong>Recurring Templates</strong>: for example "2× Overhead Tech, Mon–Fri 8–17". A template has a project, position, quantity, times, weekdays and optional start and end dates. <strong>Run Now</strong> applies one template to the From / To range. <strong>Generate from Templates</strong> applies all active templates to that range.</li>
+        <li><strong>Recurring Templates</strong>: for example "2× Overhead Tech, Mon–Fri 8–17". A template has a project, position, quantity, times, weekdays and optional start and end dates. <strong>Run Now</strong> applies one template to the From / To range. <strong>Generate from Templates</strong> applies all active templates to that range. A day that has the lines of a template does not get them again. This is also true if you changed those lines or the template.</li>
         <li><strong>+ Add Day</strong> tells you to enter a date. Then select a project (or a new one) for the first <strong>sub-group</strong> of the day. A day header has <strong>+ Sub-group</strong> and <strong>Delete Day</strong>.</li>
         <li>Each sub-group has <strong>↺ Project</strong> (link to a different project), <strong>▾ Quick Fill</strong> (set the same times on all lines), <strong>+ Add Labor Line</strong>, <strong>Change Date</strong> and <strong>×</strong> (delete). It also has a contact and notes. If they are blank, the sub-group uses the values of the project.</li>
         <li>Each line has a position, In, Lunch 1 / Lunch 2 (start <strong>S</strong> above end <strong>E</strong>), Out, hours and the requested technician (<strong>REQ</strong>). The Labor Scheduler sets <strong>✓</strong> and the scheduled technician (<strong>SCHED</strong>). They are read-only here.</li>
