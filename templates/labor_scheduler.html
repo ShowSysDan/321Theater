@@ -1033,8 +1033,8 @@
       method: 'PUT',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(payload),
-    });
-    if (!r.ok) return null;
+    }).catch(() => null);
+    if (!r || !r.ok) return null;
     try { return await r.json(); } catch (e) { return { success: true }; }
   }
 
