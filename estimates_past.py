@@ -36,6 +36,7 @@ from collections import Counter
 from flask import jsonify, request
 
 import estimates_module as em
+from web_util import json_obj
 
 LIST_MAX = 25
 PICKS_MAX = 300
@@ -315,7 +316,7 @@ def _import(show_id):
     g = em._show_guard(show_id, write=True)
     if g:
         return g
-    data = em._json_body()
+    data = json_obj()
     sid, picks = data.get('source_show_id'), data.get('picks')
     db = em._db()
     try:
