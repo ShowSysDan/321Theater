@@ -5041,7 +5041,8 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       method: 'PUT',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(changes),
-    });
+    }).catch(() => null);
+    if (!resp) { showSaveToast('✗ Network error', 'error'); return false; }
     if (resp.ok) {
       tr._laborBase = Object.assign({}, tr._laborBase || {}, changes);
       if ('position_id' in changes) tr._laborBase.position_id = changes.position_id || '';

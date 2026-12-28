@@ -555,9 +555,9 @@
   <main class="main-content{% block main_class %}{% endblock %}">
     {% if session.get('_view_as') %}
     <div style="background:rgba(246,173,85,.15);border-bottom:1px solid rgba(246,173,85,.35);padding:7px 20px;display:flex;align-items:center;gap:10px;font-size:12px;position:sticky;top:0;z-index:50">
-      <span style="color:#F6AD55;font-weight:700;letter-spacing:.05em">PREVIEW MODE</span>
-      <span style="color:var(--text-dim)">You see the site as a <strong style="color:#F6AD55">{{ session['_view_as'].replace('_',' ') }}</strong>. The changes that you make are saved and use the permissions of that role.</span>
-      <button onclick="resetViewAs()" style="margin-left:auto;font-size:11px;padding:3px 10px;background:rgba(246,173,85,.2);border:1px solid rgba(246,173,85,.5);color:#F6AD55;border-radius:4px;cursor:pointer;font-weight:600">Exit Preview</button>
+      <span style="color:var(--warn-text);font-weight:700;letter-spacing:.05em">PREVIEW MODE</span>
+      <span style="color:var(--text-dim)">You see the site as a <strong style="color:var(--warn-text)">{{ session['_view_as'].replace('_',' ') }}</strong>. The changes that you make are saved and use the permissions of that role.</span>
+      <button onclick="resetViewAs()" style="margin-left:auto;font-size:11px;padding:3px 10px;background:rgba(246,173,85,.2);border:1px solid rgba(246,173,85,.5);color:var(--warn-text);border-radius:4px;cursor:pointer;font-weight:600">Exit Preview</button>
     </div>
     {% endif %}
     {% with messages = get_flashed_messages(with_categories=true) %}
