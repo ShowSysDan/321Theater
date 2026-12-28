@@ -201,7 +201,7 @@ function dt(v) { return v ? '<span style="white-space:nowrap">' + esc(String(v).
 function trunc(v, n) { const s = String(v == null ? '' : v); return esc(s.length > n ? s.slice(0, n) + '…' : s); }
 function badge(text, color) {
   return '<span style="font-size:9px;font-weight:700;letter-spacing:.04em;border-radius:3px;padding:1px 5px;background:' +
-         color + '22;color:' + color + '">' + esc(text) + '</span>';
+         'color-mix(in srgb, ' + color + ' 14%, transparent);color:' + color + '">' + esc(text) + '</span>';
 }
 function typeRole(r) {
   if (r.is_system) return badge('SYSTEM', '#8b5cf6');
@@ -768,7 +768,7 @@ window.confirmChildrenMove = async function() {
 };
 
 // ── Integrity scan ────────────────────────────────────────────────────────────
-const SEV = {error: ['#e53e3e', 'ERROR'], warn: ['#f59e0b', 'WARN'], info: ['#64748b', 'INFO']};
+const SEV = {error: ['#e53e3e', 'ERROR'], warn: ['var(--warn-text)', 'WARN'], info: ['#64748b', 'INFO']};
 
 function integrityRowLabel(check, row) {
   if (check.table === 'asset_type_system_members') {

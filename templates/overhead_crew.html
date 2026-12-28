@@ -727,7 +727,6 @@
   function buildRequestedTechSelect(selectEl, positionId, selectedName) {
     selectEl.innerHTML = '<option value="">— Select Tech —</option>';
     const crew = crewForPicker(_crewMembers, m => m.name === selectedName);
-    if (!crew.length) return;
     const addList = (label, list) => {
       if (!list.length) return;
       const og = document.createElement('optgroup');
@@ -1269,33 +1268,26 @@
      nothing (no control that calls them is drawn then — this is the backstop). */
   const _RO_REFUSED = { success: false, error: 'Read-only access.' };
 
-  async function postJSON(url, payload) {
+  // The server's answer, or {success: false, error} — never a throw.
+  async function _send(method, url, payload) {
     if (!CAN_EDIT) return _RO_REFUSED;
-    const r = await fetch(url, {
-      method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify(payload || {}),
-    });
-    return await r.json();
+    try {
+      const r = await fetch(url, {
+        method, headers: {'Content-Type':'application/json'},
+        body: method === 'DELETE' ? undefined : JSON.stringify(payload || {}),
+      });
+      return await r.json();
+    } catch (e) { return { success: false, error: 'The app could not connect to the server. Try again.' }; }
   }
-  async function putJSON(url, payload) {
-    if (!CAN_EDIT) return _RO_REFUSED;
-    const r = await fetch(url, {
-      method: 'PUT', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify(payload || {}),
-    });
-    return await r.json();
-  }
-  async function delJSON(url) {
-    if (!CAN_EDIT) return _RO_REFUSED;
-    const r = await fetch(url, { method: 'DELETE' });
-    return await r.json();
-  }
+  const postJSON = (url, payload) => _send('POST', url, payload);
+  const putJSON  = (url, payload) => _send('PUT', url, payload);
+  const delJSON  = (url) => _send('DELETE', url);
 
   async function saveGroup(groupEl, payload) {
     const gid = groupEl.dataset.groupId;
     const res = await putJSON(`/api/overhead-crew/groups/${gid}`, payload);
     if (res && res.success) showSaveToast('✓ Saved');
-    else showSaveToast('✗ The save was not successful', 'error');
+    else showSaveToast('✗ ' + ((res && res.error) || 'The save was not successful'), 'error');
   }
   async function saveRequest(tr, payload) {
     const rid = tr.dataset.rid;
@@ -1312,7 +1304,7 @@
       recomputeDayTotals(tr.closest('.oh-day'));
       showSaveToast('✓ Saved');
     } else {
-      showSaveToast('✗ The save was not successful', 'error');
+      showSaveToast('✗ ' + ((res && res.error) || 'The save was not successful'), 'error');
     }
   }
 
@@ -1383,16 +1375,18 @@
     if (choice === null) return;
     const idx = parseInt(choice);
     if (isNaN(idx) || idx < 0 || idx >= opts.length) return;
+    let link;
     if (idx === 0) {
-      await putJSON(`/api/overhead-crew/groups/${gid}`, { project_id: null });
+      link = { project_id: null };
     } else if (idx === opts.length - 1) {
       const newName = prompt('Enter the new project name:', '');
       if (!newName || !newName.trim()) return;
-      await putJSON(`/api/overhead-crew/groups/${gid}`, { project_name: newName.trim() });
+      link = { project_name: newName.trim() };
     } else {
-      const proj = _projects.filter(p => !p.archived)[idx - 1];
-      await putJSON(`/api/overhead-crew/groups/${gid}`, { project_id: proj.id });
+      link = { project_id: _projects.filter(p => !p.archived)[idx - 1].id };
     }
+    const res = await putJSON(`/api/overhead-crew/groups/${gid}`, link);
+    if (!res || !res.success) alert('The project did not change: ' + ((res && res.error) || 'unknown'));
     await loadProjects(true);
     await load();
   }
@@ -1433,7 +1427,7 @@
     if (trimmed === workDate) return;
     const res = await putJSON(`/api/overhead-crew/groups/${gid}`, { work_date: trimmed });
     if (!res || !res.success) {
-      showSaveToast('✗ The sub-group did not move', 'error');
+      showSaveToast('✗ ' + ((res && res.error) || 'The sub-group did not move'), 'error');
       return;
     }
     // Make sure the visible range covers the new date so the moved group shows up.
@@ -1454,8 +1448,11 @@
       `Delete ${dayLabel(workDate)} — ${groups.length} sub-group${groups.length===1?'':'s'} and ${reqCount} labor line${reqCount===1?'':'s'}?`
     )) return;
     for (const g of groups) {
-      const gid = g.dataset.groupId;
-      await delJSON(`/api/overhead-crew/groups/${gid}`);
+      const res = await delJSON(`/api/overhead-crew/groups/${g.dataset.groupId}`);
+      if (!res || !res.success) {
+        alert('The delete was not successful: ' + ((res && res.error) || 'unknown'));
+        break;
+      }
     }
     await load();
   }

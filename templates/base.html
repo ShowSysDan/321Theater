@@ -574,7 +574,7 @@
     {% endwith %}
 
     {% if deps_alert %}{# admins only (inject_version): what `sudo bash install.sh` fixes #}
-    <div class="flash-container"><div class="flash flash-error" role="alert">
+    <div class="flash-container deps-alert"><div class="flash flash-error" role="alert">
       <span><strong>This server does not have an item that 321Theater must have</strong> — {{ deps_alert|join('; ') }}. Run <code>sudo bash install.sh</code> on this server.
         <a href="{{ url_for('about_page') }}">About 321Theater →</a></span>
     </div></div>

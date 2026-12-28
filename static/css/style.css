@@ -236,10 +236,10 @@ html.force-rail .sidebar-test-flag .test-instance-badge::after { content: 'TEST'
   padding: 10px 14px; border-radius: var(--radius); margin-bottom: 6px; font-size: 13px;
 }
 .flash button { background: none; border: none; font-size: 18px; cursor: pointer; color: inherit; opacity: .6; }
-.flash-success { background: rgba(34,197,94,.12); border: 1px solid rgba(34,197,94,.3); color: #22C55E; }
+.flash-success { background: rgba(34,197,94,.12); border: 1px solid rgba(34,197,94,.3); color: var(--ok-text); }
 .flash-error   { background: rgba(239,68,68,.12); border: 1px solid rgba(239,68,68,.3); color: #EF4444; }
-.flash-warning { background: rgba(251,191,36,.12); border: 1px solid rgba(251,191,36,.3); color: #FBBF24; }
-.flash-info    { background: rgba(74,158,255,.12); border: 1px solid rgba(74,158,255,.3); color: #4A9EFF; }
+.flash-warning { background: rgba(251,191,36,.12); border: 1px solid rgba(251,191,36,.3); color: var(--warn-text); }
+.flash-info    { background: rgba(74,158,255,.12); border: 1px solid rgba(74,158,255,.3); color: var(--info-text); }
 
 /* ── Buttons ───────────────────────────────────────────────────── */
 .btn {
@@ -774,7 +774,7 @@ html[data-theme="light"] select.field-input {
   padding: 5px 10px; font-size: 13px; cursor: pointer;
   color: var(--text);
 }
-.multi-check-item:hover { background: var(--bg-elevated); }
+.multi-check-item:hover { background: var(--bg-hover); }
 .multi-check-item input[type=checkbox] { accent-color: var(--accent); flex-shrink: 0; }
 .multi-check-disabled .multi-check-item { cursor: default; }
 
@@ -800,7 +800,7 @@ html[data-theme="light"] select.field-input {
   margin-left: 6px;
   white-space: nowrap;
 }
-.prism-tag-hold         { background: rgba(245,158,11,.18); color: #f59e0b; }
+.prism-tag-hold         { background: rgba(245,158,11,.18); color: var(--warn-text); }
 .prism-tag-confirmed    { background: rgba(34,197,94,.15);  color: var(--green); }
 .prism-tag-insettlement,
 .prism-tag-settled      { background: rgba(148,163,184,.15); color: var(--text-muted); }
@@ -965,7 +965,7 @@ html[data-theme="light"] select.field-input {
   font-size: 11px;
   letter-spacing: .06em;
   font-weight: 700;
-  color: #5db8ff;
+  color: var(--info-text);
   text-transform: uppercase;
   margin-bottom: 4px;
 }
@@ -979,8 +979,8 @@ html[data-theme="light"] select.field-input {
   text-transform: uppercase;
 }
 .pdf-chip-empty { background: rgba(255,255,255,0.08); color: var(--text-dim); }
-.pdf-chip-draft { background: rgba(246,173,85,0.18); color: #F6AD55; }
-.pdf-chip-ok    { background: rgba(64,200,120,0.18); color: #40c878; }
+.pdf-chip-draft { background: rgba(246,173,85,0.18); color: var(--warn-text); }
+.pdf-chip-ok    { background: rgba(64,200,120,0.18); color: var(--ok-text); }
 .adv-pdf-form-actions { display: flex; gap: 6px; align-items: center; }
 
 /* ── Cursive (signature) Fonts — self-hosted under static/fonts/ ── */
@@ -1612,7 +1612,7 @@ select option { background: var(--bg-surface); color: var(--text); }
 
 /* ── Field message colours (shared by settings forms) ─────────────── */
 .field-msg-warning {
-  color: #f59e0b;
+  color: var(--warn-text);
   font-size: 12px;
   margin-top: 6px;
 }
@@ -1620,14 +1620,14 @@ select option { background: var(--bg-surface); color: var(--text); }
 /* ── Save status indicator (header) ──────────────────────────────── */
 .save-status.pending { color: var(--text-muted); }
 .save-status.saving  { color: var(--text-muted); }
-.save-status.saved   { color: #4ade80; }
-.save-status.error   { color: #f87171; }
+.save-status.saved   { color: var(--ok-text); }
+.save-status.error   { color: var(--bad-text); }
 
 /* ── Presence Indicator ───────────────────────────────────────────── */
 /* "● Jane (advance)" badge shown when another user is on the same show */
 .presence-indicator {
   font-size: 11px;
-  color: #f59e0b;
+  color: var(--warn-text);
   letter-spacing: 0.02em;
   white-space: nowrap;
   padding: 3px 8px;
@@ -2319,6 +2319,17 @@ html[data-theme="light"] .modal-card { box-shadow: var(--hl), 0 24px 70px rgba(0
   --border-light: rgba(255,255,255,.14);
   --line-strong:  rgba(255,255,255,.18);
   --orange-text:  #F08A3C;   /* orange used as text / icons */
+  --ok-text:      #4ade80;   /* small text: badges, warnings (darker in light) */
+  --warn-text:    #fbbf24;
+  --bad-text:     #f87171;
+  --info-text:    #60a5fa;
+  --violet-text:  #c084fc;
+  --pink-text:    #f472b6;
+  --danger:       var(--red);        /* other names in use for the same tokens */
+  --fg:           var(--text);
+  --surface:      var(--bg-surface);
+  --text-secondary: var(--text-dim);
+  --bg-tertiary:  var(--bg-hover);
   --orange-soft:  #F5A262;
   --glass:        rgba(34,36,42,.72);
   --glass-line:   rgba(255,255,255,.09);
@@ -2339,6 +2350,12 @@ html[data-theme="light"] {
   --border-light: rgba(15,23,42,.16);
   --line-strong:  rgba(15,23,42,.18);
   --orange-text:  #B85A12;   /* darker so it passes 4.5:1 on white */
+  --ok-text:      #15803d;
+  --warn-text:    #92400e;
+  --bad-text:     #b91c1c;
+  --info-text:    #1d4ed8;
+  --violet-text:  #7e22ce;
+  --pink-text:    #be185d;
   --orange-soft:  #B85A12;
   --glass:        rgba(255,255,255,.72);
   --glass-line:   rgba(15,23,42,.09);

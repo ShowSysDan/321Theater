@@ -96,7 +96,7 @@
       <em>Show hidden venues</em>. Then select the events and click <em>Restore to New</em>.</p>
 
     <p style="margin:0 0 10px"><strong>Badges.</strong>
-      <span style="font-size:9px;background:rgba(245,158,11,.15);color:#f59e0b;padding:1px 5px;border-radius:3px">CHANGED IN PRISM</span>
+      <span style="font-size:9px;background:rgba(245,158,11,.15);color:var(--warn-text);padding:1px 5px;border-radius:3px">CHANGED IN PRISM</span>
       = Prism changed this event after the import. Examine the linked show. ·
       <span style="font-size:9px;background:rgba(239,68,68,.15);color:var(--red);padding:1px 5px;border-radius:3px">NOT IN LAST SYNC</span>
       = the last sync did not get this event (possibly canceled or moved in Prism).</p>
@@ -362,7 +362,7 @@
                   title="The last sync did not get this event — possibly canceled or moved in Prism">NOT IN LAST SYNC</span>
             {% endif %}
             {% if e.changed_since_import %}
-            <span style="font-size:9px;background:rgba(245,158,11,.15);color:#f59e0b;padding:1px 5px;border-radius:3px;margin-left:4px"
+            <span style="font-size:9px;background:rgba(245,158,11,.15);color:var(--warn-text);padding:1px 5px;border-radius:3px;margin-left:4px"
                   title="Prism changed this event after the import — examine the 321T show">CHANGED IN PRISM</span>
             {% endif %}
           </td>

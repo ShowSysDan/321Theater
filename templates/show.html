@@ -3067,7 +3067,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
       } else if (av.unlimited) {
         availDiv.textContent = 'Consumable — unlimited stock.';
       } else {
-        const avClass = av.available > 2 ? 'color:#48BB78' : (av.available > 0 ? 'color:#FBBF24' : 'color:#FC8181');
+        const avClass = av.available > 2 ? 'color:var(--ok-text)' : (av.available > 0 ? 'color:var(--warn-text)' : 'color:var(--bad-text)');
         availDiv.innerHTML =
           `<span>Stock: ${av.total_items} total · ${av.in_maintenance} maintenance · ${av.reserve_count} reserved · ${av.total_reserved} allocated</span> — ` +
           `<strong style="${avClass}">${av.available} available</strong>`;
@@ -3862,7 +3862,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       </div>
       <p class="export-card-desc">The last invoice for the show: internal &amp; external assets, actual labor, and costs.</p>
       {% if not post_show_settlement %}
-      <p class="ps-unsettled-hint" style="font-size:11px;color:#f59e0b;margin:0 0 10px">
+      <p class="ps-unsettled-hint" style="font-size:11px;color:var(--warn-text);margin:0 0 10px">
         ⚠ Labor not settled. This invoice shows no labor until you click
         <a href="#" onclick="switchTab('postnotes');return false;" style="color:inherit;text-decoration:underline">Settle Now on the Post Show tab</a>.
       </p>
@@ -3900,7 +3900,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
           <span>Include external rentals &amp; undated charges <span class="text-dim">(this includes undated external labor — put these on one invoice only, usually the first invoice)</span></span></label>
       </div>
       {% if not post_show_settlement %}
-      <p class="ps-unsettled-hint" style="font-size:11px;color:#f59e0b;margin:0 0 10px">
+      <p class="ps-unsettled-hint" style="font-size:11px;color:var(--warn-text);margin:0 0 10px">
         ⚠ Labor not settled. This invoice shows no labor until you click
         <a href="#" onclick="switchTab('postnotes');return false;" style="color:inherit;text-decoration:underline">Settle Now on the Post Show tab</a>.
       </p>
@@ -4312,12 +4312,12 @@ window._psSettlement = {{ post_show_settlement | tojson }};
 }
 .asset-approval-badge.approved {
   background: rgba(34,197,94,0.12);
-  color: #22c55e;
+  color: var(--ok-text);
   border: 1px solid rgba(34,197,94,0.35);
 }
 .asset-approval-badge.pending {
   background: rgba(245,158,11,0.12);
-  color: #f59e0b;
+  color: var(--warn-text);
   border: 1px solid rgba(245,158,11,0.35);
 }
 
@@ -5074,9 +5074,10 @@ window._psSettlement = {{ post_show_settlement | tojson }};
     if (resp.ok) {
       tr._laborBase = Object.assign({}, tr._laborBase || {}, changes);
       if ('position_id' in changes) tr._laborBase.position_id = changes.position_id || '';
-    } else if (resp.status === 404) {
+    } else {
       const d = await resp.json().catch(() => ({}));
-      if (d.deleted) {
+      if (!d.deleted) showSaveToast('✗ ' + (d.error || 'Save failed'), 'error');
+      else {
         showSaveToast('✗ A different person removed this request', 'error');
         tr.remove();
         if (typeof _refreshLaborData === 'function') _refreshLaborData();
@@ -5112,7 +5113,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       `}
     `;
     block.appendChild(header);
-    _buildLaborDayPmSelect(header.querySelector('.labor-day-pm'), dayInfo.cover_pm || '');
+    LaborDays.buildPmSelect(header.querySelector('.labor-day-pm'), dayInfo.cover_pm || '');
 
     const tableWrap = document.createElement('div');
     tableWrap.className = 'form-section-body no-pad';
@@ -5171,9 +5172,17 @@ window._psSettlement = {{ post_show_settlement | tojson }};
         block.dataset.workDate = newDate;
         header.querySelector('.labor-day-label').textContent = newDate ? _dayLabel(newDate).toUpperCase() : 'UNSCHEDULED';
         const rids = Array.from(tbody.querySelectorAll('tr')).map(tr => tr.dataset.rid).filter(Boolean);
-        for (const rid of rids) { await _putLabor(rid, {work_date: newDate}); }
-        await _moveLaborDayInfo(block, oldDate, newDate);
+        let allMoved = true;
+        for (const rid of rids) { if (!(await _putLabor(rid, {work_date: newDate}))) allMoved = false; }
+        const mv = await LaborDays.move(SHOW_ID, oldDate, newDate, header.querySelector('.labor-day-pm').value,
+                                        header.querySelector('.labor-day-notes').value.trim(), allMoved,
+                                        async (d, p) => ({success: await _saveLaborDay(d, p)}));
+        if (mv.note) alert(mv.note);
+        if (!mv.ok || !allMoved) { await _refreshLaborData(); return; }   // show what the server holds
         _mergeDuplicateDayBlocks();
+        const kept = document.querySelector(`#labor-days-container .labor-day[data-work-date="${newDate}"]`);
+        LaborDays.buildPmSelect(kept.querySelector('.labor-day-pm'), mv.day.cover_pm || '');
+        kept.querySelector('.labor-day-notes').value = mv.day.day_notes || '';
       });
     }
 
@@ -5238,8 +5247,6 @@ window._psSettlement = {{ post_show_settlement | tojson }};
   window.saveShowLaborNotes = saveShowLaborNotes;
 
   /* ── Per-day covering PM + day notes (show_labor_days) ─────────────────── */
-  let _pmNamesList = null;
-
   /* Re-read every day's PM / notes → true. An error reply (503 / 403 come
      back as JSON too) keeps the map this page has → false, so a caller
      never acts on an empty map that only means "couldn't ask". */
@@ -5258,75 +5265,31 @@ window._psSettlement = {{ post_show_settlement | tojson }};
     }
   }
 
-  async function _loadPMNames() {
-    if (_pmNamesList) return _pmNamesList;
-    try {
-      const r = await fetch('/api/production-managers');
-      const data = await r.json();
-      _pmNamesList = data.names || [];
-    } catch (e) { _pmNamesList = []; }
-    return _pmNamesList;
-  }
-
-  function _buildLaborDayPmSelect(selectEl, selected) {
-    if (!selectEl) return;
-    selectEl.innerHTML = '';
-    const def = document.createElement('option');
-    def.value = '';
-    def.textContent = '— Show PM —';
-    selectEl.appendChild(def);
-    (_pmNamesList || []).forEach(name => {
-      const opt = document.createElement('option');
-      opt.value = name;
-      opt.textContent = name;
-      if (name === selected) opt.selected = true;
-      selectEl.appendChild(opt);
-    });
-    // Keep a saved name visible even if the contact left the department.
-    if (selected && selectEl.value !== selected) {
-      const ghost = document.createElement('option');
-      ghost.value = selected;
-      ghost.textContent = selected;
-      ghost.selected = true;
-      selectEl.appendChild(ghost);
-    }
-  }
-
   /* PUT one day's PM / notes → true; false once a toast has said why (the
      server's own message, e.g. the per-show day cap), so callers add no
      toast of their own on failure. */
   async function _saveLaborDay(workDate, payload) {
     if (!workDate) { showSaveToast('✗ Set the date of the day first', 'error'); return false; }
-    try {
-      const r = await fetch(`/shows/${SHOW_ID}/labor-days`, {
-        method: 'PUT',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(Object.assign({ work_date: workDate }, payload)),
-      });
-      const data = await r.json().catch(() => null);
-      if (!r.ok || !data) {
-        showSaveToast('✗ ' + ((data && data.error) || 'Save failed'), 'error');
-        return false;
-      }
-      window._laborDaysMap = window._laborDaysMap || {};
-      if (data.day && (data.day.cover_pm || data.day.day_notes)) {
-        window._laborDaysMap[workDate] = { cover_pm: data.day.cover_pm, day_notes: data.day.day_notes };
-      } else {
-        delete window._laborDaysMap[workDate];
-      }
-      // Same value as the Production Schedule's Day PM bar (3.35.0).
-      if ('cover_pm' in payload && typeof window.schedDayPmExternal === 'function') {
-        window.schedDayPmExternal(workDate, (data.day && data.day.cover_pm) || '');
-      }
-      return true;
-    } catch (e) { showSaveToast('✗ Network error', 'error'); return false; }
+    const data = await LaborDays.save(SHOW_ID, workDate, payload);
+    if (!data.success) { showSaveToast('✗ ' + (data.error || 'Save failed'), 'error'); return false; }
+    window._laborDaysMap = window._laborDaysMap || {};
+    if (data.day && (data.day.cover_pm || data.day.day_notes)) {
+      window._laborDaysMap[workDate] = { cover_pm: data.day.cover_pm, day_notes: data.day.day_notes };
+    } else {
+      delete window._laborDaysMap[workDate];
+    }
+    // Same value as the Production Schedule's Day PM bar (3.35.0).
+    if ('cover_pm' in payload && typeof window.schedDayPmExternal === 'function') {
+      window.schedDayPmExternal(workDate, (data.day && data.day.cover_pm) || '');
+    }
+    return true;
   }
 
   /* A failed save puts the control back to what the server holds. */
   async function onLaborDayPmChange(select) {
     const date = select.closest('.labor-day').dataset.workDate;
     if (await _saveLaborDay(date, { cover_pm: select.value })) showSaveToast('✓ Day PM saved');
-    else _buildLaborDayPmSelect(select, ((window._laborDaysMap || {})[date] || {}).cover_pm || '');
+    else LaborDays.buildPmSelect(select, ((window._laborDaysMap || {})[date] || {}).cover_pm || '');
   }
   window.onLaborDayPmChange = onLaborDayPmChange;
 
@@ -5337,24 +5300,15 @@ window._psSettlement = {{ post_show_settlement | tojson }};
   }
   window.onLaborDayNotesChange = onLaborDayNotesChange;
 
-  /* When a day-block is re-dated, its covering PM / notes travel with it. */
-  async function _moveLaborDayInfo(block, oldDate, newDate) {
-    const pm = block.querySelector('.labor-day-pm')?.value || '';
-    const notes = block.querySelector('.labor-day-notes')?.value.trim() || '';
-    if (!pm && !notes) return;
-    if (newDate) await _saveLaborDay(newDate, { cover_pm: pm, day_notes: notes });
-    if (oldDate) await _saveLaborDay(oldDate, { cover_pm: '', day_notes: '' });
-  }
-
   async function _putLabor(rid, fields) {
     const tr = document.querySelector(`tr[data-rid="${rid}"]`);
-    if (!tr) return;
+    if (!tr) return true;
     _laborNormalizeTimes(tr);
     const changes = _laborRowChanges(tr, fields);
-    if (!Object.keys(changes).length) return;
+    if (!Object.keys(changes).length) return true;
     const ok = await _putLaborChanges(tr, changes);
     if (ok) showSaveToast('✓ Saved');
-    else showSaveToast('✗ Save failed', 'error');
+    return ok;
   }
 
   async function saveLaborRow(el) {
@@ -5496,7 +5450,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
 
   async function initLaborTab() {
     await Promise.all([_loadLaborPositions(), _loadCrewMembers(),
-                       _loadLaborDays(), _loadPMNames(), _loadLaborPresets()]);
+                       _loadLaborDays(), LaborDays.pmNames(), _loadLaborPresets()]);
     const container = document.getElementById('labor-days-container');
     if (!container) return;
     // Remove any previously rendered day-blocks (safe to re-init)
