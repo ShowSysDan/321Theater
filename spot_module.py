@@ -301,23 +301,9 @@ def _perf_start(d, t, tz):
 def _schedule_end(sched, perf_id, d, start):
     """End of the production-schedule row on that performance's day that
     starts at the performance time; None when there isn't one."""
-    best = None
-    ds = d.isoformat() if hasattr(d, 'isoformat') else str(d or '')[:10]
-    for r in sched:
-        on_day = (perf_id is not None and r['perf_id'] == perf_id) or \
-            (r['day_date'] or '')[:10] == ds
-        if not on_day:
-            continue
-        st = _d['parse_time'](r['start_time'])
-        en = _d['parse_time'](r['end_time'])
-        if st is None or en is None or st != (start.hour, start.minute):
-            continue
-        end = start.replace(hour=en[0], minute=en[1])
-        if end <= start:
-            end += timedelta(days=1)   # runs past midnight
-        if best is None or end > best:
-            best = end
-    return best
+    end = _d['schedule_end'](sched, perf_id, d, (start.hour, start.minute),
+                             floating=perf_id is None)
+    return None if end is None else start.replace(hour=0, minute=0) + timedelta(minutes=end)
 
 
 def plan(db, cfg, *, show_id=None, start_date=None, end_date=None, mapping=None):
@@ -455,6 +441,18 @@ def _slim_stats(st):
     return {k: st.get(k) for k in _STAT_KEYS if k in st} if isinstance(st, dict) else {}
 
 
+def _has_readings(mons):
+    return any(((m.get('stats') or {}).get('count') or 0) > 0 for m in mons)
+
+
+def _stored_monitors(raw):
+    """spot_captures.stats_json decoded ([] when blank or unreadable)."""
+    try:
+        return json.loads(raw or '[]')
+    except ValueError:
+        return []
+
+
 def _fmt_title(item):
     t = item['start'].strftime('%a %b %d, %Y %H:%M') if item['start'] else item['date']
     return f"{item['show_name']} — {t}"[:200]
@@ -483,7 +481,7 @@ def capture(item, cfg, *, by='auto', user_id=None):
              WHERE perf_key=%s AND (status <> 'running'
                    OR claimed_at IS NULL
                    OR claimed_at < NOW() - INTERVAL '{CLAIM_STALE_MINUTES} minutes')
-            RETURNING id, attachment_id, status""",
+            RETURNING id, attachment_id, stats_json""",
             (item['show_id'], item['perf_key'])).fetchone()
         db.commit()
     finally:
@@ -508,7 +506,7 @@ def capture(item, cfg, *, by='auto', user_id=None):
         mons = [{'id': m.get('id'), 'name': m.get('name'), 'unit': m.get('unit'),
                  'location': m.get('location'), 'stats': _slim_stats(m.get('stats'))}
                 for m in (stats.get('monitors') or []) if isinstance(m, dict)]
-        has_data = any((m['stats'].get('count') or 0) > 0 for m in mons)
+        has_data = _has_readings(mons)
         if has_data and _on(cfg, 'spot_attach_pdf'):
             pdf = _call(cfg, '/report.pdf', dict(params, title=_fmt_title(item)), want='pdf')
     except SpotError as e:
@@ -540,19 +538,25 @@ def capture(item, cfg, *, by='auto', user_id=None):
                 if old is not None and old['show_id'] == item['show_id']:
                     _d['log_audit'](db, 'FILE_ARCHIVE', 'attachment', old_aid,
                                     show_id=item['show_id'], detail=f"{old['filename']} (Spot re-pull)")
-        db.execute("""
-            UPDATE spot_captures SET status=%s, error=NULL,
-                   attempts=CASE WHEN %s = 'captured' THEN 0 ELSE attempts + 1 END,
-                   last_attempt_at=NOW(), claimed_at=NULL,
-                   sched_start=%s, sched_end=%s, monitor_ids=%s, end_source=%s,
-                   report_start=%s, report_end=%s, stats_json=%s, detection_json=%s,
-                   attachment_id=%s, captured_at=NOW(), captured_by=%s
-             WHERE id=%s""",
-            (status, status, sig[0], sig[1], sig[2], item['end_source'],
-             str(stats.get('start') or '')[:64], str(stats.get('end') or '')[:64],
-             json.dumps(mons, default=str),
-             json.dumps(detection, default=str) if detection else None,
-             new_aid, by[:80], cap_id))
+        if not has_data and _has_readings(_stored_monitors(row['stats_json'])):
+            # Spot has no readings now (it keeps them for a time only): the
+            # levels, window and PDF captured before stay.
+            db.execute("""UPDATE spot_captures SET status=%s, error=NULL, attempts=attempts+1,
+                          last_attempt_at=NOW(), claimed_at=NULL WHERE id=%s""", (status, cap_id))
+        else:
+            db.execute("""
+                UPDATE spot_captures SET status=%s, error=NULL,
+                       attempts=CASE WHEN %s = 'captured' THEN 0 ELSE attempts + 1 END,
+                       last_attempt_at=NOW(), claimed_at=NULL,
+                       sched_start=%s, sched_end=%s, monitor_ids=%s, end_source=%s,
+                       report_start=%s, report_end=%s, stats_json=%s, detection_json=%s,
+                       attachment_id=%s, captured_at=NOW(), captured_by=%s
+                 WHERE id=%s""",
+                (status, status, sig[0], sig[1], sig[2], item['end_source'],
+                 str(stats.get('start') or '')[:64], str(stats.get('end') or '')[:64],
+                 json.dumps(mons, default=str),
+                 json.dumps(detection, default=str) if detection else None,
+                 new_aid, by[:80], cap_id))
         _d['log_audit'](db, 'SPOT_CAPTURE', 'spot_capture', cap_id,
                         show_id=item['show_id'],
                         detail=f"{item['perf_key']} status={status} by={by}")
@@ -673,21 +677,20 @@ def _item_json(item, cfg, now, *, admin):
 def _captured_rows(db, show_ids):
     """Captured performances of `show_ids` (the one row filter shared by
     captures_for_show / captures_for_report): yields (row, monitors,
-    detection) with stats_json / detection_json decoded ([] / None when
-    unreadable)."""
+    detection). A row counts when it holds readings, whatever `status` says:
+    that is how the LAST pull ended, and a failed re-pull keeps the levels."""
     rows = db.execute("""
         SELECT c.show_id, c.perf_key, c.stats_json, c.detection_json,
                c.report_start, c.report_end, c.sched_start, c.sched_end
           FROM spot_captures c
           LEFT JOIN show_performances p ON p.id = c.perf_id
-         WHERE c.show_id = ANY(%s) AND c.status='captured' AND c.stats_json IS NOT NULL
+         WHERE c.show_id = ANY(%s) AND c.stats_json IS NOT NULL
            AND (c.perf_id IS NULL OR p.id IS NOT NULL)
          ORDER BY c.sched_start, c.id""", (list(show_ids),)).fetchall()
     for r in rows:
-        try:
-            mons = json.loads(r['stats_json'] or '[]')
-        except ValueError:
-            mons = []
+        mons = _stored_monitors(r['stats_json'])
+        if not _has_readings(mons):
+            continue
         try:
             det = json.loads(r['detection_json']) if r['detection_json'] else None
         except ValueError:

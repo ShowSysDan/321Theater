@@ -309,11 +309,9 @@ def _names_save_view(show_id):
                                     'error': f'With the names that a different user saved, there would be '
                                              f'{len(names)} names. The sheet holds {MAX_NAMES}.'}), 409
         db.execute('DELETE FROM security_signin_names WHERE show_id=%s', (show_id,))
-        for i, name in enumerate(names):
-            db.execute(
-                'INSERT INTO security_signin_names (show_id, name, sort_order, created_by) '
-                'VALUES (%s,%s,%s,%s)',
-                (show_id, name, i, session.get('user_id')))
+        db.execute('INSERT INTO security_signin_names (show_id, name, sort_order, created_by) '
+                   'SELECT %s, n, i - 1, %s FROM unnest(%s::text[]) WITH ORDINALITY AS t(n, i)',
+                   (show_id, session.get('user_id'), names))
         if names != before:
             _d['log_audit'](db, 'SECURITY_SIGNIN_SAVE', 'security_signin', show_id,
                             show_id=show_id,

@@ -470,16 +470,11 @@ def _audit(db, *a, **kw):
 
 
 def _audit_save(db, *a, **kw):
-    fn = _d.get('log_audit_save')
-    if fn is not None:
-        return fn(db, *a, **kw)
-    _d['log_audit'](db, *a[:3], show_id=kw.get('show_id'), detail=kw.get('detail'))
-    return True
+    return _d['log_audit_save'](db, *a, **kw)
 
 
 def _snap(db, table, row_id):
-    fn = _d.get('snapshot_row')
-    return fn(db, table, row_id) if fn is not None else None
+    return _d['snapshot_row'](db, table, row_id)
 
 
 def _line_label(l):
@@ -664,7 +659,11 @@ def _show_row(db, show_id):
 
 def _est_row(db, show_id, lock=False):
     return db.execute(
-        'SELECT * FROM show_estimates WHERE show_id = %s' + (' FOR UPDATE' if lock else ''),
+        # Sent to the browser through _ts(), so with their time zone.
+        'SELECT *, locked_at::timestamptz AS locked_at, updated_at::timestamptz AS updated_at, '
+        'gear_copied_at::timestamptz AS gear_copied_at, '
+        'rentals_copied_at::timestamptz AS rentals_copied_at '
+        'FROM show_estimates WHERE show_id = %s' + (' FOR UPDATE' if lock else ''),
         (show_id,)).fetchone()
 
 
@@ -768,7 +767,8 @@ def _state(db, show_id):
 
 def _budget_row(db, show_id, lock=False):
     return db.execute(
-        'SELECT * FROM show_budgets WHERE show_id = %s' + (' FOR UPDATE' if lock else ''),
+        'SELECT *, updated_at::timestamptz AS updated_at FROM show_budgets '
+        'WHERE show_id = %s' + (' FOR UPDATE' if lock else ''),
         (show_id,)).fetchone()
 
 
@@ -911,6 +911,15 @@ def _conflict(db, show_id, e):
 
 # ── Public hooks for app.py ──────────────────────────────────────────────────
 
+def _budget_follow(db, bid, vals, uid):
+    """Write the estimate's amounts over an existing budget."""
+    db.execute("UPDATE show_budgets SET total = %s, labor = %s, gear = %s, rental = %s, "
+               "other = %s, source = 'estimate', rev = COALESCE(rev, 0) + 1, "
+               "updated_by = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
+               (vals['total'], vals['labor'], vals['gear'], vals['rental'],
+                vals['other'], uid, bid))
+
+
 def lock(db, show_id, user_id, reason='confirmed'):
     """Lock a DRAFT estimate inside the caller's transaction (a tentative
     show's confirm, or "Lock estimate"). When the show has no budget yet and
@@ -949,11 +958,7 @@ def lock(db, show_id, user_id, reason='confirmed'):
             if b is not None and b['source'] == 'estimate' and any(
                     (None if b[k] is None else round(float(b[k]), 2)) != vals[k]
                     for k in ('total',) + BUDGET_PARTS):
-                db.execute('UPDATE show_budgets SET total = %s, labor = %s, gear = %s, '
-                           'rental = %s, other = %s, rev = COALESCE(rev, 0) + 1, updated_by = %s, '
-                           'updated_at = CURRENT_TIMESTAMP WHERE id = %s',
-                           (vals['total'], vals['labor'], vals['gear'], vals['rental'],
-                            vals['other'], user_id, b['id']))
+                _budget_follow(db, b['id'], vals, user_id)
                 info['budget_refreshed'] = b['id']
                 _audit_save(db, 'SHOW_BUDGET_FROM_ESTIMATE', 'show_budget', b['id'],
                             show_id=show_id, before=dict(b),
@@ -1466,7 +1471,8 @@ def _copy_gear(show_id):
         except Refuse as e:
             return _conflict(db, show_id, e)
         row = db.execute('UPDATE show_estimates SET gear_copied_at = CURRENT_TIMESTAMP '
-                         'WHERE id = %s RETURNING gear_copied_at', (est['id'],)).fetchone()
+                         'WHERE id = %s RETURNING gear_copied_at::timestamptz AS gear_copied_at',
+                         (est['id'],)).fetchone()
         _touch(db, est['id'])
         claim = _ts(row['gear_copied_at'])
         _audit(db, 'SHOW_ESTIMATE_GEAR_COPY', 'show_estimate', est['id'], show_id=show_id,
@@ -1506,7 +1512,6 @@ def _estimate_pdf(show_id):
     from weasyprint import HTML as WP_HTML
     pdf = WP_HTML(string=html, base_url=request.host_url).write_pdf(
         font_config=_d['pdf_font_config']())
-    from flask import make_response
     resp = make_response(pdf)
     resp.headers['Content-Type'] = 'application/pdf'
     name = ''.join(c if c.isalnum() or c in '-_' else '_' for c in st['show']['name'])[:80]
@@ -1570,28 +1575,28 @@ def _s3_delete(key, show_id, why):
                                   f'reason={why} error={type(e).__name__}')
 
 
+def _archive_doc_row(db, did, uid):
+    """Archive one live rider: gzip a DB copy in place, keep S3. Reads the
+    bytes itself, so a caller's loop holds one file at a time (3.101.0)."""
+    r = db.execute('SELECT file_data FROM estimate_documents WHERE id = %s '
+                   'AND file_data IS NOT NULL AND COALESCE(is_compressed, 0) = 0', (did,)).fetchone()
+    if r:
+        packed = gzip.compress(r['file_data'])
+        if len(packed) < len(r['file_data']):
+            db.execute('UPDATE estimate_documents SET file_data = %s, is_compressed = 1 '
+                       'WHERE id = %s', (packed, did))
+    db.execute('UPDATE estimate_documents SET deleted_at = CURRENT_TIMESTAMP, '
+               'deleted_by = %s WHERE id = %s', (uid, did))
+
+
 def _archive_live_docs(db, show_id, uid):
-    """Archive every live rider of a show (gzip a DB copy in place, keep
-    S3). Caller holds the transaction and commits. Returns [{id, file_name}]
-    of the rows archived (metadata only)."""
-    rows = db.execute('SELECT id, file_name, is_compressed, (file_data IS NOT NULL) AS in_db '
-                      'FROM estimate_documents '
+    """Archive every live rider of a show. Caller holds the transaction and
+    commits. Returns [{id, file_name}] of the rows archived (metadata only)."""
+    rows = db.execute('SELECT id, file_name FROM estimate_documents '
                       'WHERE show_id = %s AND deleted_at IS NULL ORDER BY id FOR UPDATE',
                       (show_id,)).fetchall()
     for r in rows:
-        if r['in_db'] and not r['is_compressed']:
-            # One file in memory at a time (3.101.0).
-            raw = bytes(db.execute('SELECT file_data FROM estimate_documents WHERE id = %s',
-                                   (r['id'],)).fetchone()['file_data'])
-            packed = gzip.compress(raw)
-            if len(packed) < len(raw):
-                db.execute('UPDATE estimate_documents SET file_data = %s, is_compressed = 1 '
-                           'WHERE id = %s', (packed, r['id']))
-            del raw, packed
-    if rows:
-        db.execute('UPDATE estimate_documents SET deleted_at = CURRENT_TIMESTAMP, '
-                   'deleted_by = %s WHERE show_id = %s AND deleted_at IS NULL',
-                   (uid, show_id))
+        _archive_doc_row(db, r['id'], uid)
     return [{'id': r['id'], 'file_name': r['file_name']} for r in rows]
 
 
@@ -1672,7 +1677,7 @@ def _doc_archive(show_id, did):
     try:
         try:
             _doc_estimate(db, show_id, lock=True)
-            row = db.execute('SELECT id, file_name, file_data, is_compressed, deleted_at '
+            row = db.execute('SELECT id, file_name, deleted_at '
                              'FROM estimate_documents WHERE id = %s AND show_id = %s FOR UPDATE',
                              (did, show_id)).fetchone()
             if not row:
@@ -1683,14 +1688,7 @@ def _doc_archive(show_id, did):
         except Refuse as e:
             return _conflict(db, show_id, e)
         before = _doc_meta(db, did)
-        if row['file_data'] is not None and not row['is_compressed']:
-            raw = bytes(row['file_data'])
-            packed = gzip.compress(raw)
-            if len(packed) < len(raw):
-                db.execute('UPDATE estimate_documents SET file_data = %s, is_compressed = 1 '
-                           'WHERE id = %s', (packed, did))
-        db.execute('UPDATE estimate_documents SET deleted_at = CURRENT_TIMESTAMP, '
-                   'deleted_by = %s WHERE id = %s', (session['user_id'], did))
+        _archive_doc_row(db, did, session['user_id'])
         # An edit of the row (3.94.0 rule): only the fields that changed,
         # old → new; the file is named in the detail (metadata, never bytes).
         _audit_save(db, 'ESTIMATE_DOC_ARCHIVE', 'estimate_document', did, show_id=show_id,
@@ -1738,14 +1736,8 @@ def _doc_download(show_id, did):
 
 # ── Show budget routes ───────────────────────────────────────────────────────
 
-def _budget_guard(show_id, write=False):
-    if session.get('is_document_viewer'):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    return _show_guard(show_id, write)
-
-
 def _budget_get(show_id):
-    g = _budget_guard(show_id)
+    g = _show_guard(show_id)
     if g:
         return g
     db = _db()
@@ -1763,7 +1755,7 @@ def _budget_get(show_id):
 def _budget_put(show_id):
     """Partial: only the keys present (amounts: blank = clear). Creates the
     row when the show has none. Changing an amount makes the source 'manual'."""
-    g = _budget_guard(show_id, write=True)
+    g = _show_guard(show_id, write=True)
     if g:
         return g
     data = json_obj()
@@ -1837,7 +1829,7 @@ def _budget_put(show_id):
 
 
 def _budget_delete(show_id):
-    g = _budget_guard(show_id, write=True)
+    g = _show_guard(show_id, write=True)
     if g:
         return g
     data = json_obj()
@@ -1865,7 +1857,7 @@ def _budget_from_estimate(show_id):
     """Copy the estimate's current kind totals into the budget (contingency
     folded into Other, total = the estimate's grand total). An existing
     budget is replaced only with {replace: true}."""
-    g = _budget_guard(show_id, write=True)
+    g = _show_guard(show_id, write=True)
     if g:
         return g
     data = json_obj()
@@ -1890,11 +1882,7 @@ def _budget_from_estimate(show_id):
                 bid = row['id']
             else:
                 bid = b['id']
-                db.execute("UPDATE show_budgets SET total = %s, labor = %s, gear = %s, rental = %s, "
-                           "other = %s, source = 'estimate', rev = COALESCE(rev, 0) + 1, "
-                           "updated_by = %s, updated_at = CURRENT_TIMESTAMP WHERE id = %s",
-                           (vals['total'], vals['labor'], vals['gear'], vals['rental'],
-                            vals['other'], uid, bid))
+                _budget_follow(db, bid, vals, uid)
             _bk = ('total',) + BUDGET_PARTS + ('notes', 'source')
             if b is None:
                 _audit(db, 'SHOW_BUDGET_FROM_ESTIMATE', 'show_budget', bid, show_id=show_id,
@@ -1930,8 +1918,6 @@ def _list_api():
     for the LIST_PROGRESS_MAX most recently updated budgets, labor from the
     engines (current_figures) only for the newest LIST_LABOR_MAX of them —
     older rows show gear + rentals only (`labor_known` False)."""
-    if session.get('is_document_viewer'):
-        abort(403)
     status = request.args.get('status', 'all')
     db = _db()
     try:
@@ -2140,7 +2126,7 @@ def register(app, **deps):
     ot_threshold, ot_multiplier, current_figures (db, show_id → {labor, gear,
     rental, labor_settled, labor_basis, internal}), rental_totals (db, show_ids →
     {show_id: (gear, rental)}), tentative_can_manage (db, show row), tentative_visible (db,
-    uid, row), is_asset_authority, can_schedule_labor, reset_asset_approval,
+    uid, row), is_asset_authority,
     get_logo_for_venue, get_venue_pdf_colors, pdf_font_config,
     safe_content_disposition, external_catalog (db → the external-rental
     catalog the CURRENT viewer may pick from: [{id, name, category, group,
