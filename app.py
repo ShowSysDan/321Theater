@@ -15905,7 +15905,7 @@ def _merge_first_days(db, keeper_id, source_id):
     perfs = k[2] + d[2]
     if d[2] and not k[2] and k[3]:
         perfs.append(k[3])          # _merge_day_data makes a performance of it
-    both = (k[0] or d[0], k[1] or d[1], perfs, k[3])
+    both = (k[0] or d[0], k[1] or d[1], perfs, k[3] or d[3])
     return [(_schedule_day_dates(*x) or [''])[0] for x in (k, d, both)]
 
 
@@ -16184,7 +16184,7 @@ def merge_shows(keeper_id):
                 sets.append(f'{key}=%s'); params.append(source.get(key))
                 filled_cols[key] = _audit_norm(source.get(key))
         for key in _ADVANCE_SHOW_KEYS:
-            if key in filled_adv:
+            if key in filled_adv and (key != 'show_date' or _sched_day_date(filled_adv[key])):
                 sets.append(f'{key}=%s'); params.append(filled_adv[key])
                 filled_cols[key] = filled_adv[key]
         if sets:
