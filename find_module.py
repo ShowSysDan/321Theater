@@ -812,6 +812,8 @@ def _api_search_view():
                   SELECT show_id, "timestamp" AS ts FROM audit_log
                    WHERE user_id = %s AND show_id IS NOT NULL AND action <> 'FORM_SAVE'
                      AND COALESCE(no_change, 0) = 0
+                     AND COALESCE(entity_type, '') NOT IN ('show_estimate', 'show_estimate_line',
+                                                           'show_budget', 'estimate_document')
                   UNION ALL
                   SELECT show_id, saved_at FROM form_history WHERE saved_by = %s
                 ) x WHERE show_id = ANY(%s) GROUP BY show_id

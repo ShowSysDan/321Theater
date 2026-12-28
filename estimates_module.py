@@ -12,12 +12,20 @@ plain 404 and the show page has no Estimate tab. Data is always kept.
 
 The model
 ---------
-* ADMIN ONLY for now (3.94.2, the owner's call): every route here 404s for
-  anyone but role admin (not a document viewer; read-only admins view, their
-  writes are refused) — `_is_admin()` in the guard, kept EQUAL to app.py
-  `_estimates_access()` (tab, nav item, new-show option). Going live still
-  locks / seeds an estimate whoever confirms the show.
-* Templates (Settings → Estimate Templates; admins only):
+* TESTERS ONLY while the feature is in test (the owner's call): the accounts
+  on the tester list (app_setting `module_estimates_testers`, a JSON list of
+  user ids) have ALL of it, whatever their role; every other account —
+  admins included — gets the 404 of a feature that does not exist and no
+  mention of it anywhere. `tester_access()` is THE rule: the guard here and
+  app.py `_estimates_access()` (tab, nav, new-show option, catalog) both
+  call it. No role bypass; "View site as" previews drop it. Read-only
+  testers view, their writes are refused. Show access rules stay on top.
+  The list is kept on Settings → Modules → Testers by ADMINS who are
+  testers (`can_manage_testers()`); only while the list holds no usable
+  admin may any admin open that page (first set-up / lock-out) — the page,
+  never the feature. Going live still locks / seeds an estimate whoever
+  confirms the show.
+* Templates (Settings → Estimate Templates; every tester):
     - EXTERNAL LABOR  `estimate_labor_blocks` (3.102.0, the owner's call) —
       a named bucket (e.g. "IATSE load-in"): vendor, ONE flat fee and a note
       that says what it contains. It has NO link to the internal labor
@@ -57,7 +65,7 @@ The model
 * GOING LIVE leaves the numbers as they are. A tentative show's confirm
   (app.py `_confirm_tentative_show`, both the show page's and a project's)
   calls `lock()`; an ordinary show is locked with "Lock estimate". Locked =
-  read-only, `locked_total` keeps the quoted total; an admin may reopen. The
+  read-only, `locked_total` keeps the quoted total; a tester may reopen. The
   tab then compares the estimate with the show as the PM advances it
   (labor estimate, in-house gear, external rentals — the same engines the
   show's own estimates / invoices use, `current_figures`). "Copy gear to
@@ -95,11 +103,14 @@ The model
       drift).
   Both are refused (409) while the estimate is LOCKED (lock / go-live
   leaves them as they are; reopen to change) and for read-only accounts;
-  uploads need an estimate. Admin only like everything here. Audit
+  uploads need an estimate. Audit
   ESTIMATE_DOC_UPLOAD (metadata, never bytes) / ESTIMATE_DOC_ARCHIVE /
   SHOW_ESTIMATE_EDIT; syslog verbs + ids + byte counts. A merge always moves
   the duplicate's riders (archived when the keeper keeps its own
   estimate); discarding a draft archives the show's live riders. Not in find_module.
+
+* PAST SHOWS beside the estimate (match, compare, copy): estimates_past.py.
+  Lines copied from there carry `source_ref`.
 
 Show budgets
 ------------
@@ -139,7 +150,7 @@ import math
 import secrets
 from datetime import date, timedelta
 
-from flask import abort, has_request_context, jsonify, make_response, render_template, request, session, url_for
+from flask import abort, g, has_request_context, jsonify, make_response, render_template, request, session, url_for
 from werkzeug.utils import secure_filename
 
 _d = {}
@@ -496,16 +507,152 @@ def _can_write():
     return not (session.get('is_readonly') or session.get('is_restricted'))
 
 
-def _is_admin():
-    return session.get('user_role') == 'admin' and not session.get('is_document_viewer')
+# ── Testers ──────────────────────────────────────────────────────────────────
+# The key starts with module_ on purpose: app.py reads all module_* flags of a
+# request in one query, so the rule costs a non-tester's page nothing.
+
+TESTERS_KEY = 'module_estimates_testers'
+TESTERS_MAX = 200
+_USABLE = ('COALESCE(is_locked, 0) = 0 AND COALESCE(pending_approval, 0) = 0 '
+           'AND COALESCE(is_document_viewer, 0) = 0')
+
+# What app.py leaves out of the Audit Log for everyone else: these entity
+# types, setting rows whose detail starts with AUDIT_DETAIL_PREFIX, and these
+# keys inside an ordinary row (a show's SHOW_CREATE, a sidebar layout).
+AUDIT_TYPES = ('show_estimate', 'show_estimate_line', 'show_budget', 'estimate_document',
+               'estimate_labor_block', 'estimate_testers')
+AUDIT_DETAIL_PREFIX = 'module_estimates_'
+AUDIT_KEYS = frozenset(('estimate_created', 'estimate_locked', 'budget_seeded'))
 
 
-def _templates_rights():
-    """(can_view, can_edit) for Settings → Estimate Templates."""
-    # Admins only (3.94.2); admins are exempt from read-only here, as on
-    # every other Settings page.
-    ok = _is_admin()
-    return ok, ok
+def parse_testers(raw):
+    """The user ids in the stored setting (bad JSON / values = nobody)."""
+    try:
+        v = json.loads(raw or '[]')
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(v, list):
+        return []
+    return list(dict.fromkeys(i for i in v if type(i) is int and i > 0))
+
+
+def tester_access():
+    """May this session see Show Estimates & Budgets? THE one rule."""
+    uid = session.get('user_id')
+    if (not uid or session.get('_view_as') or session.get('is_document_viewer')
+            or not _d['module_enabled']('estimates')
+            or uid not in parse_testers(_d['get_app_setting'](TESTERS_KEY, ''))):
+        return False
+    memo = g.get('_est_tester')
+    if memo is None or memo[0] != uid:
+        db = _db()
+        try:
+            ok = db.execute(f'SELECT 1 FROM users WHERE id = %s AND {_USABLE}', (uid,)).fetchone()
+        finally:
+            db.close()
+        memo = g._est_tester = (uid, ok is not None)
+    return memo[1]
+
+
+def _stored_testers(db):
+    r = db.execute('SELECT value FROM app_settings WHERE key = %s', (TESTERS_KEY,)).fetchone()
+    return parse_testers(r['value'] if r else '')
+
+
+def _admin_testers(db, ids):
+    return {r['id'] for r in db.execute(
+        f"SELECT id FROM users WHERE id = ANY(%s) AND role = 'admin' AND {_USABLE}",
+        (list(ids),)).fetchall()} if ids else set()
+
+
+def _may_manage(db):
+    if session.get('user_role') != 'admin' or session.get('is_document_viewer'):
+        return False
+    admins = _admin_testers(db, _stored_testers(db))
+    return not admins or session.get('user_id') in admins
+
+
+def can_manage_testers():
+    """May this admin see the module entry and the Testers page? Works with
+    the module off too: that is where it is switched on again."""
+    if session.get('user_role') != 'admin':
+        return False
+    db = _db()
+    try:
+        return _may_manage(db)
+    finally:
+        db.close()
+
+
+def _testers_payload(db):
+    ids = _stored_testers(db)
+    rows = db.execute(
+        "SELECT id, username, COALESCE(NULLIF(TRIM(display_name), ''), username) AS name, role, "
+        f"COALESCE(is_readonly, 0) AS ro, ({_USABLE}) AS usable FROM users "
+        f"WHERE id = ANY(%s) OR ({_USABLE}) ORDER BY LOWER(COALESCE(NULLIF(TRIM(display_name), ''), "
+        "username)), id", (ids,)).fetchall()
+    return {'users': [{'id': r['id'], 'name': r['name'], 'username': r['username'],
+                       'role': r['role'], 'readonly': bool(r['ro']), 'usable': bool(r['usable']),
+                       'tester': r['id'] in ids} for r in rows],
+            'me': session.get('user_id'), 'has_admin': bool(_admin_testers(db, ids))}
+
+
+def _testers_page():
+    return render_template('estimate_testers.html', user=_d['get_current_user'](),
+                           is_tester=tester_access(), module_on=_d['module_enabled']('estimates'))
+
+
+def _testers_get():
+    db = _db()
+    try:
+        return jsonify(_testers_payload(db))
+    finally:
+        db.close()
+
+
+def _testers_save():
+    """{add: user id} or {remove: user id}, one at a time. Two changes ask
+    first (409 needs_confirm, then `confirm: true`): the one that would close
+    this page to the person who makes it, and removing the last admin."""
+    data = _json_body()
+    add = type(data.get('add')) is int
+    uid = data.get('add') if add else data.get('remove')
+    if type(uid) is not int or not 0 < uid < 2**31:
+        return jsonify({'success': False, 'error': 'Select a user.'}), 400
+    db = _db()
+    try:
+        db.execute("SELECT pg_advisory_xact_lock(hashtext('estimate_testers'))")
+        if not _may_manage(db):
+            abort(404)
+        old = _stored_testers(db)
+        new = [i for i in old if i != uid] + ([uid] if add else [])
+        if add and not db.execute(f'SELECT 1 FROM users WHERE id = %s AND {_USABLE}',
+                                  (uid,)).fetchone():
+            return jsonify({'success': False, 'error': 'This account cannot be a tester. It is '
+                            'locked, not approved, or a document viewer.'}), 400
+        if len(new) > TESTERS_MAX:
+            return jsonify({'success': False,
+                            'error': f'The list can have {TESTERS_MAX} testers at most.'}), 400
+        before, after = _admin_testers(db, old), _admin_testers(db, new)
+        ask = None
+        if before and not after:
+            ask = ('This is the last admin on the list. If you remove it, all admins can see this '
+                   'page and the module entry again, until an admin is on the list.')
+        elif after and session.get('user_id') not in after:
+            ask = ('You are not a tester. After this change, only the admins on the list can see '
+                   'this page. You cannot open it again.')
+        if ask and data.get('confirm') is not True:
+            return jsonify({'success': False, 'needs_confirm': True, 'error': ask}), 409
+        _d['put_app_setting'](db, TESTERS_KEY, json.dumps(new))
+        _d['log_audit_save'](db, 'SETTINGS_CHANGE', 'estimate_testers', None,
+                             before={TESTERS_KEY: old}, after={TESTERS_KEY: new},
+                             detail=f"{'add' if add else 'remove'} user_id={uid}")
+        out = _testers_payload(db) if _may_manage(db) else {'closed': True}
+        db.commit()
+    finally:
+        db.close()
+    _log(f"ESTIMATE_TESTERS {'add' if add else 'remove'} user_id={uid} by={_user()}")
+    return jsonify({'success': True, **out})
 
 
 def _ts(v):
@@ -535,7 +682,7 @@ def _lines(db, show_id):
     out = []
     for r in rows:
         l = {k: r[k] for k in ('id', 'kind', 'section', 'label', 'asset_type_id',
-                               'source_id', 'vendor', 'quantity', 'hours', 'days', 'rate',
+                               'source_id', 'source_ref', 'vendor', 'quantity', 'hours', 'days', 'rate',
                                'weekly_rate', 'rate_basis', 'amount', 'note', 'sort_order')}
         for k in ('quantity', 'hours', 'rate', 'weekly_rate', 'amount'):
             if l[k] is not None:
@@ -590,7 +737,8 @@ def _state(db, show_id):
     s['can_confirm'] = bool(show['is_tentative'] and (show['status'] or 'active') == 'active'
                             and _d['tentative_can_manage'](db, show))
     out = {'show': s, 'estimate': None, 'lines': [], 'totals': totals([], 0),
-           'can_edit': _can_write(), 'can_reopen': _is_admin() and _can_write(),
+           'can_edit': _can_write(), 'can_reopen': _can_write(),
+           'can_assets': bool(_d['is_asset_authority']()),
            'kinds': KIND_LABELS, 'bases': BASIS_LABELS,
            'ot': {'threshold': _d['ot_threshold'], 'multiplier': _d['ot_multiplier']}}
     if est:
@@ -1025,12 +1173,12 @@ def _insert_line(db, show_id, est_id, l):
     return db.execute(
         'INSERT INTO show_estimate_lines (show_id, estimate_id, kind, section, label, '
         'asset_type_id, source_id, vendor, quantity, hours, days, rate, weekly_rate, rate_basis, '
-        'amount, note, sort_order) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '
-        '%s, %s, %s, %s, %s) RETURNING id',
+        'amount, note, source_ref, sort_order) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, '
+        '%s, %s, %s, %s, %s, %s, %s) RETURNING id',
         (show_id, est_id, l['kind'], l.get('section') or '', l['label'],
          l.get('asset_type_id'), l.get('source_id'), l.get('vendor') or '', l['quantity'],
          l.get('hours'), l['days'], l['rate'], l.get('weekly_rate'), l['rate_basis'], amt,
-         l.get('note') or '', pos)).fetchone()['id']
+         l.get('note') or '', l.get('source_ref') or '', pos)).fetchone()['id']
 
 
 # A page loaded before 3.102.0 sends an hourly rate; read as a flat fee it
@@ -1254,12 +1402,10 @@ def _estimate_lock(show_id):
 
 
 def _estimate_reopen(show_id):
-    """Admin only: back to draft (a mistake at lock time)."""
+    """Back to draft (a mistake at lock time)."""
     g = _show_guard(show_id, write=True)
     if g:
         return g
-    if not _is_admin():
-        return jsonify({'success': False, 'error': 'Only an admin can reopen a locked estimate.'}), 403
     data = _json_body()
     db = _db()
     try:
@@ -1410,7 +1556,7 @@ def _doc_estimate(db, show_id, lock=False):
         raise Refuse('Start the estimate first. Then attach the rider.', 404)
     if est['status'] != 'draft':
         raise Refuse('This estimate is locked. Thus, you cannot change the items it was built from. '
-                     'An admin can reopen it.', 409)
+                     'Reopen it first.', 409)
     return est
 
 
@@ -1776,8 +1922,6 @@ def _budget_from_estimate(show_id):
 # ── Estimates list page ──────────────────────────────────────────────────────
 
 def _list_page():
-    if session.get('is_document_viewer'):
-        abort(403)
     return render_template('estimates.html', user=_d['get_current_user'](),
                            can_create=_can_write())
 
@@ -1897,10 +2041,7 @@ def _templates_payload(db):
 
 
 def _templates_api():
-    """The templates for the Estimate tab's pickers (admins, like every
-    route here)."""
-    if session.get('is_document_viewer'):
-        abort(403)
+    """The templates for the Estimate tab's pickers."""
     db = _db()
     try:
         return jsonify(_templates_payload(db))
@@ -1909,16 +2050,13 @@ def _templates_api():
 
 
 def _templates_page():
-    ok, edit = _templates_rights()
-    if not ok:
-        abort(403)
     return render_template('estimate_templates.html', user=_d['get_current_user'](),
-                           can_edit=edit)
+                           can_edit=_can_write(), can_assets=_d['is_asset_authority'](),
+                           can_testers=can_manage_testers())
 
 
 def _tpl_write_guard():
-    ok, edit = _templates_rights()
-    if not ok or not edit:
+    if not _can_write():
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     return None
 
@@ -2002,7 +2140,8 @@ def _block_delete(bid):
 
 def register(app, **deps):
     """Wire the module in. `deps`: get_db, login_required, can_access_show,
-    module_enabled, log_audit, syslog_logger, get_current_user, ts_out,
+    module_enabled, get_app_setting, put_app_setting (db, key, value; the caller
+    commits), log_audit, syslog_logger, get_current_user, ts_out,
     compute_locked_price,
     ot_threshold, ot_multiplier, current_figures (db, show_id → {labor, gear,
     rental, labor_settled, labor_basis, internal}), rental_totals (db, show_ids →
@@ -2012,25 +2151,39 @@ def register(app, **deps):
     safe_content_disposition, external_catalog (db → the external-rental
     catalog the CURRENT viewer may pick from: [{id, name, category, group,
     vendor, description, rate, rate_basis}]), is_external_type (db, type id
-    → bool), upload_max (→ bytes), file_store, s3_storage (the modules)."""
+    → bool), upload_max (→ bytes), file_store, s3_storage (the modules); past_shows (db → the past
+    shows this person can open), past_defaults (db, show_id → {name, group,
+    groups}), past_figures (db, ids → {id: figures}), past_items (db, id →
+    {gear, rentals, external_labor}), company_key."""
     _d.update(deps, app=app)
     login = deps['login_required']
-    on = deps['module_enabled']
     from functools import wraps
 
     def guard(view):
         @wraps(view)
         def wrapped(*a, **kw):
-            # Admins only for now (3.94.2, the owner's call): everyone else
-            # gets the same 404 as with the module off. Keep in step with
-            # app.py _estimates_access().
-            if not on('estimates') or not _is_admin():
+            # Everyone else gets the same 404 as with the module off.
+            if not tester_access():
                 abort(404)
             return view(*a, **kw)
         return login(wrapped)
 
     def rule(path, endpoint, view, methods=('GET',)):
         app.add_url_rule(path, endpoint, guard(view), methods=list(methods))
+
+    def manage(view):
+        @wraps(view)
+        def wrapped(*a, **kw):
+            if not can_manage_testers():
+                abort(404)
+            return view(*a, **kw)
+        return login(wrapped)
+
+    app.add_url_rule('/settings/estimate-testers', 'estimate_testers_page', manage(_testers_page))
+    app.add_url_rule('/settings/estimate-testers/data', 'estimate_testers_data',
+                     manage(_testers_get))
+    app.add_url_rule('/settings/estimate-testers/data', 'estimate_testers_save',
+                     manage(_testers_save), methods=['POST'])
 
     rule('/estimates', 'estimates_page', _list_page)
     rule('/api/estimates', 'estimates_list', _list_api)
@@ -2048,6 +2201,8 @@ def register(app, **deps):
     rule('/shows/<int:show_id>/estimate/reopen', 'estimate_reopen', _estimate_reopen, ('POST',))
     rule('/shows/<int:show_id>/estimate/copy-gear', 'estimate_copy_gear', _copy_gear,
          ('POST',))
+    import estimates_past       # past shows beside the estimate (needs this module loaded)
+    estimates_past.register(rule)
     rule('/shows/<int:show_id>/estimate.pdf', 'estimate_pdf', _estimate_pdf)
     rule('/shows/<int:show_id>/estimate/documents', 'estimate_doc_upload', _doc_upload,
          ('POST',))

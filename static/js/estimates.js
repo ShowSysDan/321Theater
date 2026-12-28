@@ -178,6 +178,7 @@
   // What is typed in the custom line form ({field: value}), kept across
   // redraws until the line is added.
   let CUSTOM = null;
+  let PAST = null;         // the Past shows panel (estimates_past.js), one node for the page
   function render() {
     if (!S) return;
     // A write's redraw keeps the field someone moved on to: same key, and
@@ -189,6 +190,7 @@
       keep = {fk: a.dataset.fk, value: a.value, orig: a.dataset.orig, dirty: a.value !== a.dataset.orig};
       try { keep.sel = [a.selectionStart, a.selectionEnd]; } catch (e) { /* number inputs */ }
     }
+    const inPast = a && PAST && PAST.node.contains(a) ? a : null;
     root.textContent = '';
     // Two zones, top to bottom: the LIVE budget the show is tracked
     // against, then the estimate builder (a planning tool that only
@@ -197,16 +199,26 @@
     const zone = el('section', {class: 'est-zone est-zone-builder', 'aria-label': 'Estimate builder'}, renderBuilderIntro());
     root.appendChild(zone);
     const est = S.estimate;
-    if (!est) { zone.appendChild(renderEmpty()); restoreFocus(keep); reapplyAll(keep); return; }
+    if (!PAST) PAST = window.EstPast({el, money, field, write, base: BASE, state: () => S,
+      editable: () => !!(CAN_EDIT && S && S.can_edit && S.estimate && S.estimate.status === 'draft')});
+    PAST.paint();
+    if (!est) {
+      zone.append(renderEmpty(), PAST.node);
+      restoreFocus(keep); reapplyAll(keep);
+      if (inPast) inPast.focus();
+      return;
+    }
     const draft = est.status === 'draft';
     const edit = CAN_EDIT && S.can_edit && draft;
     zone.appendChild(renderHead(est, draft));
     zone.appendChild(renderBasis(est, edit));
+    zone.appendChild(PAST.node);
     if (edit) zone.appendChild(renderAdd());
     zone.appendChild(renderLines(edit));
     zone.appendChild(renderBottom(est, edit));
     restoreFocus(keep);
     reapplyAll(keep);
+    if (inPast) inPast.focus();
   }
   function reapplyAll(keep) {
     for (const [fk, v] of Array.from(UNSAVED)) if (!keep || keep.fk !== fk) reapply(fk, v);
@@ -395,7 +407,7 @@
         if (S.show.can_confirm) acts.appendChild(el('button', {class: 'btn btn-primary btn-sm', type: 'button', onclick: pullLive}, 'Pull show live'));
       } else {
         acts.appendChild(el('button', {class: 'btn btn-primary btn-sm', type: 'button', onclick: () => {
-          if (confirm('Lock this estimate? Its numbers stay the same from this time on. An admin can open it again.'))
+          if (confirm('Lock this estimate? Its numbers stay the same from this time on. You can open it again.'))
             write('POST', '/lock', {});
         }}, 'Lock estimate'));
       }
@@ -405,7 +417,7 @@
     }
     if (!draft && S.can_reopen && CAN_EDIT) {
       acts.appendChild(el('button', {class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => {
-        if (confirm('Open this locked estimate again as a draft? (Admin)')) write('POST', '/reopen', {});
+        if (confirm('Open this locked estimate again as a draft?')) write('POST', '/reopen', {});
       }}, 'Reopen'));
     }
     return el('div', {class: 'est-head'},
@@ -605,7 +617,7 @@
     const list = T.rentals || [];
     if (!list.length) {
       return el('div', {class: 'text-dim'}, 'No external rentals in the catalog at this time. ',
-        el('a', {href: '/assets'}, 'Add them in the Asset Manager'),
+        S.can_assets ? el('a', {href: '/assets'}, 'Add them in the Asset Manager') : 'An asset manager adds them in the Asset Manager',
         ' (in a category marked External rentals). Or, add a custom line.');
     }
     const sel = el('select', {class: 'field-input field-input-sm', style: 'max-width:100%'});

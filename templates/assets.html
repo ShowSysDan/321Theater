@@ -216,7 +216,7 @@
          inventory (no units / show lines / systems / company rates). #}
       <label class="te-check" style="margin-top:10px">
         <input type="checkbox" id="cat-external">
-        <span><strong>External rentals</strong><small>Vendor items with a price. They are not inventory. Show estimates and the External Rental dialog of the Assets tab use them.</small></span>
+        <span><strong>External rentals</strong><small>Vendor items with a price. They are not inventory. You cannot book them on the Assets tab of a show.</small></span>
       </label>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
         <button class="btn btn-ghost" onclick="closeCatModal()">Cancel</button>
@@ -341,7 +341,7 @@
                 </select>
               </div>
             </div>
-            <p class="te-help">This is not inventory. It has no units, availability or company rates. On an estimate and in the External Rental dialog, the cost is qty × rate (× days, or × started weeks).</p>
+            <p class="te-help">This is not inventory. It has no units, availability or company rates. The cost is qty × rate (× days, or × started weeks).</p>
           </section>
 
           {# Notes (3.93.0): every item — what it includes, what a price

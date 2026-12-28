@@ -1488,9 +1488,9 @@ APP_MODULES = [
         # with no dates / venue yet, locked when the show goes live.
         'key': 'estimates',
         'name': 'Show Estimates & Budgets',
-        'description': 'Rough cost estimates and a production budget for each show. When the show goes live, the system locks the quote. Admins only at this time.',
+        'description': 'Rough cost estimates and a production budget for each show. When the show goes live, the system locks the quote. In test: only the users that you select can see it.',
         'default': '1',
-        'settings_endpoint': 'estimate_templates_page',
+        'settings_endpoint': 'estimate_testers_page',
     },
 ]
 
@@ -1506,7 +1506,8 @@ APP_INTEGRATIONS = [
 ]
 
 
-_MODULE_FLAG_KEYS = [f"module_{m['key']}_enabled" for m in APP_MODULES]
+_MODULE_FLAG_KEYS = ([f"module_{m['key']}_enabled" for m in APP_MODULES]
+                     + [estimates_module.TESTERS_KEY])     # read with them, one query
 
 
 def module_enabled(key):
@@ -3051,13 +3052,22 @@ def _viewer_gate():
 
 
 def _estimates_access():
-    """Show Estimates & Budgets are ADMIN ONLY for now (3.94.2, the owner's
-    call): module on AND role admin AND not a document viewer. Read-only
-    admins may look (every write route still refuses them). The module's
-    routes apply the same rule (estimates_module._is_admin) — keep the two
-    equal. Going live still locks / seeds an estimate whoever confirms."""
-    return (module_enabled('estimates') and session.get('user_role') == 'admin'
-            and not session.get('is_document_viewer'))
+    """Show Estimates & Budgets are in test: only the accounts on the tester
+    list see them, whatever their role (estimates_module.tester_access, the
+    one rule its own routes use too). Going live still locks / seeds an
+    estimate whoever confirms."""
+    return estimates_module.tester_access()
+
+
+app.jinja_env.globals['estimates_access'] = _estimates_access
+
+
+def _listed_modules():
+    """The APP_MODULES this admin may see and switch. A module in test is
+    not there for an admin who does not keep its tester list."""
+    return [m for m in APP_MODULES
+            if m['key'] != 'estimates' or estimates_module.can_manage_testers()]
+
 
 def _nav_audience_ok(audience):
     """Session-aware visibility predicate for nav_layout audiences. Mirrors
@@ -9569,7 +9579,10 @@ def new_show():
         name = request.form.get('name', '').strip()
         if not name:
             flash('The show name is necessary.', 'error')
-            return render_template('new_show.html', user=get_current_user())
+            return render_template('new_show.html', user=get_current_user(),
+                                   tentative_default=request.form.get('tentative') == '1',
+                                   estimates_enabled=_estimates_access(),
+                                   estimate_default=request.form.get('estimate') == '1')
 
         show_date = request.form.get('show_date') or None
         show_time = request.form.get('show_time', '')
@@ -12141,6 +12154,8 @@ def _upsert_active_session(db, user_id, show_id, tab, focused_field=None,
     activity / idle_secs (3.88.0) are clamped the same way
     (_presence_activity) and read only by the admin Who's Online pane."""
     tab = _plain_text(str(tab or ''))[:40]
+    if tab == 'estimate':
+        tab = 'advance'       # in test: other people's screens must not name it
     focused_field = _plain_text(str(focused_field))[:80] if focused_field else None
     activity, idle_secs = _presence_activity(activity, idle_secs)
     db.execute("""
@@ -12509,8 +12524,10 @@ def _presence_path(raw):
     m = re.match(r'^/shows/\d+$', path)
     if m and query:
         tab = re.search(r'(?:^|&)tab=([a-z_]{1,20})(?:&|$)', query)
-        if tab:
+        if tab and tab.group(1) != 'estimate':
             path += '?tab=' + tab.group(1)
+    if re.match(r'^/(estimates|settings/estimate-)', path):
+        return ''             # in test (_estimates_access): Who's Online must not name it
     return path
 
 
@@ -12524,7 +12541,7 @@ def api_presence():
     act, idle = _presence_activity(data.get('act'), data.get('idle'))
     path = _presence_path(data.get('path'))
     # A project page's title names the project: keep only its ids (path).
-    title = '' if path.startswith('/projects') else \
+    title = '' if not path or path.startswith('/projects') else \
         ''.join(c for c in str(data.get('title') or '') if c.isprintable())[:120]
     db = get_db()
     try:
@@ -15796,7 +15813,8 @@ def _confirm_tentative_show(db, show_id, override):
               detail='confirmed tentative show' + (' availability_override=1' if shortages else ''))
     return True, {'success': True, 'show_id': show_id,
                   'override': bool(shortages), 'overridden': bool(override and can_override),
-                  'estimate_locked': est['locked'], 'budget_seeded': bool(est['budget_id']),
+                  **({'estimate_locked': est['locked'], 'budget_seeded': bool(est['budget_id'])}
+                     if _estimates_access() else {}),
                   '_restore': (show['tentative_owner_id'], show['tentative_project_id'],
                                est)}, 200
 
@@ -16827,6 +16845,34 @@ def _audit_like(v):
     return f'%{v}%'
 
 
+# Show estimates are in test (_estimates_access): for everyone else the Audit
+# Log has no rows about them, and ordinary rows do not name them.
+_AUDIT_NO_ESTIMATES_SQL = ("(al.entity_type IS NULL OR al.entity_type <> ALL(%s)) "
+                           "AND (al.detail IS NULL OR NOT starts_with(al.detail, %s))")
+_AUDIT_NO_ESTIMATES_PARAMS = [list(estimates_module.AUDIT_TYPES),
+                              estimates_module.AUDIT_DETAIL_PREFIX]
+
+
+def _audit_drop_estimates(raw):
+    """A row's before / after JSON without its estimate keys and without the
+    sidebar layout's estimates entry. Unchanged text when it has neither."""
+    if not raw or 'estimate' not in raw and 'budget_seeded' not in raw:
+        return raw
+    try:
+        v = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw
+
+    def walk(x):
+        if isinstance(x, dict):
+            return {k: walk(y) for k, y in x.items() if k not in estimates_module.AUDIT_KEYS}
+        if isinstance(x, list):
+            return [walk(y) for y in x if not (isinstance(y, dict) and y.get('key') == 'estimates')]
+        return x
+    out = walk(v)
+    return raw if out == v else json.dumps(out, default=str)
+
+
 _AUDIT_Q_DAYS = 90     # default reach of an Audit Log text search (no From date)
 
 
@@ -16854,8 +16900,12 @@ def audit_log_view():
         except (TypeError, ValueError):
             return None
 
+    see_est = _estimates_access()
     filters = []
     params = []
+    if not see_est:
+        filters.append(_AUDIT_NO_ESTIMATES_SQL)
+        params += _AUDIT_NO_ESTIMATES_PARAMS
     uid = _int_arg('user_id')
     if uid:
         filters.append('al.user_id = %s')
@@ -16953,8 +17003,15 @@ def audit_log_view():
             app.logger.warning(f'audit filter lists: {type(ex).__name__}')
             entity_types, deleted_shows = [], []
 
+        if not see_est:
+            entity_types = [t for t in entity_types if t not in estimates_module.AUDIT_TYPES]
+
         entries = []
         for r in rows:
+            r = dict(r)
+            if not see_est:
+                for k in ('before_json', 'after_json'):
+                    r[k] = _audit_drop_estimates(r[k])
             entry = dict(r)
             if r['user_id'] is None and (r['username'] or '') == 'system':
                 entry['display_name'] = 'System'
@@ -17352,7 +17409,7 @@ _UNDO_REF_NAMES = {
     'show_performances': ('performance', 'performances'),
     'show_external_rentals': ('external rental', 'external rentals'),
     'show_external_labor': ('external labor line', 'external labor lines'),
-    'estimate_documents': ('estimate rider', 'estimate riders'),
+    'estimate_documents': ('document', 'documents'),
     'schedule_rows': ('schedule row', 'schedule rows'),
     'piano_tunings': ('piano tuning', 'piano tunings'),
     'contacts': ('contact', 'contacts'),
@@ -17878,11 +17935,13 @@ def _undo_public(plan, row):
 
 
 def _undo_audit_row(db, log_id, lock=False):
+    see = _estimates_access()
     return db.execute("""
         SELECT id, action, entity_type, entity_id, show_id,
                before_json, after_json, undone_at
-        FROM audit_log WHERE id = %s""" + (' FOR UPDATE' if lock else ''),
-                      (log_id,)).fetchone()
+        FROM audit_log al WHERE id = %s""" + ('' if see else ' AND ' + _AUDIT_NO_ESTIMATES_SQL)
+                      + (' FOR UPDATE' if lock else ''),
+                      [log_id] + ([] if see else _AUDIT_NO_ESTIMATES_PARAMS)).fetchone()
 
 
 def _undo_preview_payload(db, log_id):
@@ -20508,12 +20567,37 @@ def nav_editor_page():
     return render_template('nav_editor.html', user=get_current_user())
 
 
+def _nav_layout_shown(layout):
+    """The layout as this admin may see it: without the estimates item for
+    an admin who is not one of its testers."""
+    if _estimates_access():
+        return layout
+    return {**layout, 'entries': [e for e in layout['entries'] if e.get('key') != 'estimates']}
+
+
+def _nav_keep_unseen(payload):
+    """Put the estimates item an admin could not see back where it was: after
+    the same neighbour, else at the end."""
+    if _estimates_access() or not isinstance(payload.get('entries'), list):
+        return payload
+    old = nav_layout.parse_or_default(get_app_setting(nav_layout.NAV_SETTING_KEY, ''))['entries']
+    at = next((i for i, e in enumerate(old) if e.get('key') == 'estimates'), None)
+    new = [e for e in payload['entries'] if not (isinstance(e, dict) and e.get('key') == 'estimates')]
+    if at is not None:
+        name = lambda e: (e.get('type'), e.get('key') or e.get('label')) if isinstance(e, dict) else None
+        prev = name(old[at - 1]) if at else None
+        new.insert(next((i + 1 for i, e in enumerate(new) if prev and name(e) == prev),
+                        0 if not at else len(new)), old[at])
+    return {**payload, 'entries': new}
+
+
 @app.route('/admin/navigation/layout.json', methods=['GET'])
 @admin_required
 def nav_editor_layout_get():
     raw = get_app_setting(nav_layout.NAV_SETTING_KEY, '')
-    return jsonify({'layout': nav_layout.parse_or_default(raw),
-                    'catalog': nav_layout.catalog_for_editor()})
+    return jsonify({'layout': _nav_layout_shown(nav_layout.parse_or_default(raw)),
+                    'catalog': [c for c in nav_layout.catalog_for_editor()
+                                if c['key'] != 'estimates' or _estimates_access()]})
 
 
 @app.route('/admin/navigation/layout.json', methods=['POST'])
@@ -20522,6 +20606,8 @@ def nav_editor_layout_save():
     payload = request.get_json(force=True, silent=True)
     if payload is None:
         return jsonify({'error': 'invalid JSON body'}), 400
+    if isinstance(payload, dict):
+        payload = _nav_keep_unseen(payload)
     cleaned, err = nav_layout.validate_payload(payload)
     if err:
         return jsonify({'error': err}), 400
@@ -20531,7 +20617,7 @@ def nav_editor_layout_save():
     log_audit_save(db, 'LAYOUT_EDIT', 'nav_layout', None, detail='sidebar',
                    before={'layout': before_obj}, after={'layout': cleaned})
     db.commit(); db.close()
-    return jsonify({'success': True, 'layout': cleaned})
+    return jsonify({'success': True, 'layout': _nav_layout_shown(cleaned)})
 
 
 @app.route('/admin/navigation/reset', methods=['POST'])
@@ -20543,7 +20629,7 @@ def nav_editor_layout_reset():
     log_audit_change(db, 'LAYOUT_RESET', 'nav_layout', None,
                      detail='sidebar', before=before_obj, after=None)
     db.commit(); db.close()
-    return jsonify({'success': True, 'layout': nav_layout.default_layout()})
+    return jsonify({'success': True, 'layout': _nav_layout_shown(nav_layout.default_layout())})
 
 
 @app.route('/api/form-fields')
@@ -22920,7 +23006,7 @@ def modules_list():
         'description': m['description'],
         'enabled': module_enabled(m['key']),
         'settings_url': _url(m),
-    } for m in APP_MODULES if see_unlisted or not m.get('unlisted')], 'integrations': [{
+    } for m in _listed_modules() if see_unlisted or not m.get('unlisted')], 'integrations': [{
         'key': m['key'], 'name': m['name'], 'description': m['description'],
         'settings_url': _url(m),
     } for m in APP_INTEGRATIONS]})
@@ -22936,10 +23022,11 @@ def modules_save():
     to a caller who named it or may see it listed."""
     data = _json_obj()
     changed = []
+    listed = _listed_modules()
     db = get_db()
-    _mod_old = _settings_values(db, [f"module_{m['key']}_enabled" for m in APP_MODULES
+    _mod_old = _settings_values(db, [f"module_{m['key']}_enabled" for m in listed
                                      if m['key'] in data])
-    for m in APP_MODULES:
+    for m in listed:
         if m['key'] not in data:
             continue
         enabled = '1' if data[m['key']] else '0'
@@ -22963,7 +23050,7 @@ def modules_save():
     see_unlisted = _modules_see_unlisted()
     return jsonify({'success': True, 'modules': [{
         'key': m['key'], 'enabled': module_enabled(m['key']),
-    } for m in APP_MODULES
+    } for m in listed
         if see_unlisted or not m.get('unlisted') or m['key'] in data]})
 
 
@@ -29467,7 +29554,7 @@ def external_rental_catalog_api():
     """The external-rental catalog (picker-level fields only). ESTIMATES
     ONLY since 3.95.0 (the owner's call): the Assets tab / Approvals no longer
     offer it — an external rental there is always the real vendor PDF — so
-    it follows the estimates rule (admins, module on)."""
+    it follows the estimates rule (testers, module on)."""
     if not _estimates_access():
         abort(404)
     db = get_db()
@@ -44016,9 +44103,109 @@ def _estimate_current_figures(db, show_id):
             'labor_basis': 'settled' if settled else 'scheduled'}
 
 
+def _estimate_past_shows(db):
+    """The past shows an estimate may be compared with: real shows the
+    signed-in person can open, whose last day is before today. Names and
+    dates only, one query (the match is on words, in Python)."""
+    ok = get_accessible_shows(session['user_id'])
+    rows = db.execute("""
+        SELECT s.id, s.name, s.venue, pf.n AS performances,
+               LEAST(s.show_date, s.load_in_date, s.load_out_date, pf.first_perf) AS first_day,
+               GREATEST(s.show_date, s.load_in_date, s.load_out_date, pf.last_perf) AS last_day,
+               COALESCE(NULLIF(TRIM(ad.field_value), ''),
+                        NULLIF(TRIM(s.performance_company), ''), '') AS company
+          FROM shows s
+          LEFT JOIN (SELECT show_id, MIN(perf_date) AS first_perf, MAX(perf_date) AS last_perf,
+                            COUNT(perf_date) AS n
+                       FROM show_performances GROUP BY show_id) pf ON pf.show_id = s.id
+          LEFT JOIN advance_data ad ON ad.show_id = s.id AND ad.field_key = 'performance_company'
+         WHERE COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_cancelled, 0) = 0
+           AND COALESCE(s.is_tentative, 0) = 0
+           AND GREATEST(s.show_date, s.load_in_date, s.load_out_date, pf.last_perf) < %s""",
+        (date.today(),)).fetchall()
+    rows = [r for r in rows if ok is None or r['id'] in ok]
+    unsettled = _unsettled_show_ids(db, [r['id'] for r in rows])
+    internal = _internal_company_keys(db)
+    out = []
+    for r in rows:
+        a, b, key = _as_date(r['first_day']), _as_date(r['last_day']), _company_key(r['company'])
+        out.append({'id': r['id'], 'name': r['name'] or '', 'venue': (r['venue'] or '').strip(),
+                    'group': r['company'].strip(), 'group_key': key, 'internal': key in internal,
+                    'start': a.isoformat(), 'end': b.isoformat(), 'days': (b - a).days + 1,
+                    'performances': int(r['performances'] or 0) or 1,
+                    'settled': r['id'] not in unsettled})
+    return out
+
+
+def _estimate_past_defaults(db, show_id):
+    """What the Past shows search starts from, and the groups it can pick."""
+    s = db.execute('SELECT name, performance_company FROM shows WHERE id = %s', (show_id,)).fetchone()
+    if not s:
+        return None
+    return {'name': s['name'] or '',
+            'group': (_show_performance_company(db, show_id) or s['performance_company'] or '').strip(),
+            'groups': _performance_company_options(db, include_rates=False)}
+
+
+def _estimate_past_figures(db, show_ids):
+    """{show_id: figures} of past shows, from the engines the Final Invoice
+    uses. labor = the settled house crew (None = not settled, never 0);
+    external labor apart; gear = what was charged, savings = the value of our
+    gear on an internal arts group's show (never in a total). who = {labor
+    line id: person}, by overtime's own rule (_ot_shift_key): to count, never
+    to show."""
+    ids = list(show_ids)
+    unsettled = _unsettled_show_ids(db, ids)
+    raw, billed = _report_rental_totals(db, ids), _estimate_rental_totals(db, ids)
+    internal = _internal_show_ids(db, ids)
+    out = {}
+    with _show_rows_batched(ids):
+        for sid in ids:
+            lines, labor, who, slots = [], None, {}, {}
+            ext = _external_labor_lines(db, sid)[1]
+            if sid not in unsettled:
+                lines, total = _calc_post_show_labor_cost(db, sid)
+                labor = round(total - ext, 2)
+                who = {d['id']: _ot_shift_key(
+                    slots, d.get('crew_member_id') or d.get('src_crew_member_id'), d.get('sched_crew_name'),
+                    d.get('position_id') or (d.get('position_name') or ''), d.get('work_date') or '')
+                    for d in _post_show_labor_rows(db, sid)}
+            gear, rental = billed.get(sid, (0.0, 0.0))
+            out[sid] = {'labor': labor, 'external_labor': ext, 'lines': lines, 'who': who,
+                        'gear': round(gear, 2), 'rental': round(rental, 2),
+                        'savings': round(raw.get(sid, (0.0, 0.0))[0], 2) if sid in internal else None}
+    return out
+
+
+def _estimate_past_items(db, show_id):
+    """The lines behind those figures: billed gear, billed external rentals,
+    external labor. `cost` is what the past show had."""
+    gear = db.execute("""
+        SELECT sa.id, sa.asset_type_id, sa.quantity, sa.locked_price, sa.rental_start, sa.rental_end,
+               at.name, COALESCE(at.is_retired, 0) AS retired,
+               COALESCE(at.hide_from_pm, 0) AS hidden
+          FROM show_assets sa JOIN asset_types at ON at.id = sa.asset_type_id
+         WHERE sa.show_id = %s AND sa.is_hidden = 0 ORDER BY at.name, sa.id""", (show_id,)).fetchall()
+    rent = db.execute('SELECT er.id, er.description, er.cost FROM show_external_rentals er '
+                      f'WHERE er.show_id = %s AND {_ER_BILLED_SQL} ORDER BY er.sort_order, er.id',
+                      (show_id,)).fetchall()
+    return {'gear': [{'id': r['id'], 'type_id': r['asset_type_id'], 'name': r['name'] or '',
+                      'quantity': int(r['quantity'] or 1), 'retired': bool(r['retired']), 'hidden': bool(r['hidden']),
+                      'days': _rental_days(r['rental_start'], r['rental_end']),
+                      'cost': round(float(r['locked_price'] or 0) * int(r['quantity'] or 1), 2)}
+                     for r in gear],
+            'rentals': [{'id': r['id'], 'name': r['description'] or '', 'vendor': '',
+                         'cost': round(float(r['cost'] or 0), 2)} for r in rent],
+            'external_labor': [{'id': l['external_labor_id'], 'name': l['position_name'],
+                                'vendor': l['vendor'], 'cost': l['line_total']}
+                               for l in _external_labor_lines(db, show_id)[0]]}
+
+
 estimates_module.register(
     app,
     get_db=get_db,
+    get_app_setting=get_app_setting,
+    put_app_setting=_put_app_setting,
     login_required=login_required,
     can_access_show=can_access_show,
     module_enabled=module_enabled,
@@ -44044,6 +44231,11 @@ estimates_module.register(
     safe_content_disposition=_safe_content_disposition,
     external_catalog=lambda db: _external_rental_catalog(db),
     is_external_type=lambda db, tid: _is_external_type(db, tid),
+    past_shows=_estimate_past_shows,
+    past_defaults=_estimate_past_defaults,
+    past_figures=_estimate_past_figures,
+    past_items=_estimate_past_items,
+    company_key=_company_key,
     upload_max=_get_upload_max,
     file_store=file_store,
     s3_storage=s3_storage,
