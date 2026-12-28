@@ -262,7 +262,7 @@
       <span class="appr-show-badge past" title="The load-in date is before today{% if not readonly_view %} — you can continue to edit it to correct costs at the last minute{% endif %}">Past</span>
     {% endif %}
     {% if s.assets_approved %}
-      <span class="appr-show-badge approved" title="Approved{% if s.approver_name %} by {{ s.approver_name }}{% endif %}{% if s.assets_approved_at %} on {{ s.assets_approved_at }}{% endif %}">
+      <span class="appr-show-badge approved" title="Approved{% if s.approver_name %} by {{ s.approver_name }}{% endif %}{% if s.assets_approved_at %} on {{ s.assets_approved_at.strftime('%Y-%m-%d %H:%M') }}{% endif %}">
         ✓ Approved{% if s.approver_name %} · {{ s.approver_name }}{% endif %}
       </span>
     {% elif s.has_any %}
@@ -1164,7 +1164,11 @@ async function submitExt(ev) {
   const f = document.getElementById('ext-pdf').files[0];
   if (f) fd.append('pdf', f);
   const r = await fetch(`/shows/${showId}/external-rentals`, {method: 'POST', body: fd});
-  if (!r.ok) { alert('The addition was not successful'); return; }
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    alert(e.error || 'The addition was not successful');
+    return;
+  }
   closeExt();
   location.reload();
 }
