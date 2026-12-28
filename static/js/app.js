@@ -3558,18 +3558,24 @@ function _normalizeCondPunct(s) {
 /* THE parser of a show-when condition (3.99.0): the evaluator below, the
    checker / builder in Settings (form_conditions.js) and the form preview all
    read it, so what they say is what the form does.
-   → [{raw, key, op: 'is' | 'not' | null, values: []}]; clauses are joined by
-   '&&' and ALL must be true. '=' = the value is one of the list, '!=' = it is
-   none of them; a comma always splits. op null = no '=' in it: skipped. */
-function parseShowWhen(cond) {
-  return _normalizeCondPunct(cond).split('&&').map(c => c.trim()).filter(Boolean).map(raw => {
+   → groups joined by '||' (ANY must be true), each a list of clauses joined
+   by '&&' (ALL must be true): [[{raw, key, op: 'is' | 'not' | null, values}]].
+   '=' = the value is one of the list, '!=' = it is none of them; a comma
+   always splits; the value "" (two quotes) = no answer. op null = no '=' in
+   it: skipped. '||' is an operator only when a rule (key=, key!=) follows it,
+   so an answer with '||' in its text stays an answer. */
+const _COND_OR = /\|\|(?=\s*(?:(?!&&)[^\s=!|,])+\s*!?=)/;
+function parseShowWhenGroups(cond) {
+  return _normalizeCondPunct(cond).split(_COND_OR).map(g => g.split('&&').map(c => c.trim()).filter(Boolean).map(raw => {
     const neq = raw.indexOf('!='), eq = raw.indexOf('=');
     if (eq === -1) return {raw, key: '', op: null, values: []};
     const at = neq !== -1 ? neq : eq;
     return {raw, key: raw.slice(0, at).trim(), op: neq !== -1 ? 'not' : 'is',
-            values: raw.slice(at + (neq !== -1 ? 2 : 1)).split(',').map(v => v.trim()).filter(Boolean)};
-  });
+            values: raw.slice(at + (neq !== -1 ? 2 : 1)).split(',').map(v => v.trim()).filter(Boolean).map(v => v === '""' ? '' : v)};
+  })).filter(g => g.length);
 }
+/* Every clause of every group, for readers that only need the triggers. */
+function parseShowWhen(cond) { return parseShowWhenGroups(cond).flat(); }
 /* The control that holds a trigger's value. Never a bare [data-key] lookup:
    a form section, a multi-select list and the arts-group picker carry
    data-key on a <div> too, which has no value — conditions on those fields
@@ -3604,18 +3610,22 @@ function _evaluateAllConditionalsImpl() {
   // reset them in a second pass.
   const _affectedSelects = new Set();
   document.querySelectorAll('[data-show-when]').forEach(el => {
-    let matches = true;
+    let matches = false;
     let evaluated = false;
     let edited = false;   // a trigger was changed on THIS page (3.87.1)
-    for (const {key, op, values} of parseShowWhen(el.dataset.showWhen)) {
-      if (!op) continue;
-      const trigger = _condTrigger(key);
-      if (!trigger) continue;
-      evaluated = true;
-      if (_condTriggerEdited(trigger, key)) edited = true;
-      const hit = _condValues(trigger).some(v => values.includes(v));
-      const ok = op === 'not' ? !hit : hit;
-      if (!ok) { matches = false; break; }
+    for (const group of parseShowWhenGroups(el.dataset.showWhen)) {
+      let ok = true, live = false;
+      for (const {key, op, values} of group) {
+        if (!op) continue;
+        const trigger = _condTrigger(key);
+        if (!trigger) continue;
+        live = true;
+        if (_condTriggerEdited(trigger, key)) edited = true;
+        const hit = _condValues(trigger).some(v => values.includes(v));
+        if (op === 'not' ? hit : !hit) { ok = false; break; }
+      }
+      // A group with no live rule says nothing: it can't make the whole true.
+      if (live) { evaluated = true; if (ok) { matches = true; break; } }
     }
     // No parseable clause with a live trigger → leave the element alone
     // (same lenient behavior the single-condition parser had).
@@ -4045,20 +4055,7 @@ function _populateFieldModal(field) {
   if (pdfSel && field.pdf_template_id != null && field.pdf_template_id !== '') {
     pdfSel.dataset.pendingValue = String(field.pdf_template_id);
   }
-  if (field.options && field.options.length) {
-    const optEl = modal.querySelector('[name="options_text"]');
-    if (optEl) {
-      // Options can be plain strings or {value, show_when} objects.
-      optEl.value = field.options.map(o => {
-        if (typeof o === 'string') return o;
-        if (o && typeof o === 'object') {
-          const v = o.value || '';
-          return o.show_when ? `${v} | ${o.show_when}` : v;
-        }
-        return String(o ?? '');
-      }).join('\n');
-    }
-  }
+  if (window.FormCond) window.FormCond.setOptions(field.options);
   // Restore alert config from arrays delivered by /api/form-fields.
   const alertDepts = field.alert_departments || [];
   const alertContacts = (field.alert_contact_ids || []).map(String);
@@ -4071,7 +4068,7 @@ function _populateFieldModal(field) {
   const notesEl = modal.querySelector('[name="notes_content"]');
   if (notesEl) notesEl.value = field.notes_content || '';
   _toggleFieldTypeOptions(field.field_type);
-  if (window.FormCond) window.FormCond.refreshModal();
+  if (window.FormCond) window.FormCond.refreshModal(true);
 }
 
 function _toggleFieldTypeOptions(type) {
@@ -4135,22 +4132,18 @@ function closeFieldModal() {
 async function saveField() {
   const modal = document.getElementById('field-modal');
   if (!modal) return;
+  // Without the script there are no options to send: a save would clear them.
+  if (!window.FormCond) { alert('The page did not load fully. Load the page again.'); return; }
+  const open = window.FormCond.unfinished();
+  if (open) { alert(open); return; }
   const data = {};
   modal.querySelectorAll('[name]').forEach(el => {
-    if (el.name === 'options_text') return;
+    if (el.name === 'options_text' || el.type === 'radio') return;   // radios: the condition builder's own
     if (el.type === 'checkbox') data[el.name] = el.checked;
     else data[el.name] = el.value;
   });
-  // Parse options. Each line is either "Label" or "Label | field_key=value"
-  // (the latter renders as a conditional <option> in the advance form).
-  const optText = modal.querySelector('[name="options_text"]')?.value || '';
-  data.options = optText.split('\n').map(s => s.trim()).filter(Boolean).map(line => {
-    const idx = line.indexOf('|');
-    if (idx === -1) return line;
-    const value = line.slice(0, idx).trim();
-    const cond  = line.slice(idx + 1).trim();
-    return cond ? {value, show_when: cond} : value;
-  });
+  // 'Label' or {value, show_when} per option (form_conditions.js holds them).
+  data.options = window.FormCond.getOptions();
   // Collect alert config — empty arrays mean "no alerts on this field".
   data.alert_departments = Array.from(
     modal.querySelectorAll('input[data-alert-dept]:checked')

@@ -340,7 +340,7 @@
                   <th>LABEL</th>
                   <th style="width:180px">FIELD KEY</th>
                   <th style="width:120px">TYPE</th>
-                  <th style="width:140px">CONDITION</th>
+                  <th style="width:220px">CONDITION</th>
                   {% if not readonly_view %}<th style="width:80px">ACTIONS</th>{% endif %}
                 </tr>
               </thead>
@@ -354,7 +354,7 @@
                   </td>
                   <td><code class="field-key-code" title="Click to copy" onclick="copyToClipboard(this.textContent, this)" style="font-size:11px;font-family:var(--font-mono);background:var(--bg-hover);color:var(--text-muted);padding:2px 6px;border-radius:4px;cursor:pointer;user-select:all">{{ field.field_key }}</code></td>
                   <td><span class="field-type-badge">{{ field.field_type }}</span></td>
-                  <td class="text-dim" style="font-size:11px;font-family:var(--font-mono)">{{ field.conditional_show_when or '—' }}</td>
+                  <td class="text-dim fc-cell"{% if field.conditional_show_when %} data-fc-cond="{{ field.conditional_show_when }}" data-fc-key="{{ field.field_key }}" title="{{ field.conditional_show_when }}"{% endif %}>{{ field.conditional_show_when or '—' }}</td>
                   {% if not readonly_view %}
                   <td>
                     <div class="action-btns">
@@ -461,7 +461,7 @@
     <div class="form-section">
       <div class="form-section-header"><span class="section-icon">◈</span> CHECK A CONDITION</div>
       <div class="form-section-body">
-        <p class="text-dim" style="font-size:12px;margin:0">Paste or type a condition. The app tells you what it does and finds problems. You can also build a condition with <strong>+ Add a rule</strong>, then copy it. Nothing here changes the form.</p>
+        <p class="text-dim" style="font-size:12px;margin:0">Paste or type a condition. The app tells you what it does and finds problems. You can also build a condition with the rules below the text, then copy it. Nothing here changes the form.</p>
         <div style="display:flex;gap:8px;align-items:center">
           <input type="text" id="fc-try" class="field-input fc-code" placeholder="Example: runner_needed=Yes && venue!=Walt Disney Theater" aria-label="Condition to check" autocorrect="off" autocapitalize="off" spellcheck="false">
           <button type="button" class="btn btn-sm btn-ghost" id="fc-copy">Copy</button>
@@ -2682,7 +2682,7 @@
 {% if user.role == 'admin' or is_content_admin %}
 <!-- Add/Edit Form Field Modal -->
 <div id="field-modal" class="modal-overlay" style="display:none" onclick="if(event.target===this)closeFieldModal()">
-  <div class="modal-card" style="max-width:560px;max-height:88vh;overflow-y:auto">
+  <div class="modal-card" style="width:680px;max-width:96vw;max-height:88vh;overflow-y:auto">
     <div class="modal-header">
       <span id="field-modal-title">Add Field</span>
       <button onclick="closeFieldModal()" class="modal-close">×</button>
@@ -2738,15 +2738,13 @@
       </div>
       <div class="options-group" style="display:none">
         <div class="field-group">
-          <label class="field-label">OPTIONS (one per line)</label>
-          <textarea name="options_text" class="field-input field-textarea" rows="5" placeholder="-&#10;Concert&#10;Pit | venue=Walt Disney Theater&#10;Stage | venue=Steinmetz Hall,Pugh Theater"></textarea>
-          <p class="field-hint" style="font-size:11px;color:var(--text-muted);margin-top:4px">
-            To show an option only in some conditions, add a condition:
-            <code style="background:var(--bg-hover);padding:1px 4px;border-radius:3px">| venue=Steinmetz Hall,Pugh Theater</code>,
-            <code style="background:var(--bg-hover);padding:1px 4px;border-radius:3px">| venue!=Walt Disney Theater</code>,
-            <code style="background:var(--bg-hover);padding:1px 4px;border-radius:3px">| runner_needed=Yes &amp;&amp; venue!=Walt Disney Theater</code>.
-          </p>
+          <label class="field-label">OPTIONS</label>
           <div id="fc-options-host"></div>
+          <details class="fc-adv" id="fc-options-adv">
+            <summary>Edit as text</summary>
+            <textarea name="options_text" class="field-input field-textarea fc-code" rows="6" aria-label="Options as text, one on each line" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="-&#10;Concert&#10;Pit | venue=Walt Disney Theater&#10;Stage | venue=Steinmetz Hall,Pugh Theater"></textarea>
+            <p class="field-hint">Write one option on each line. To add a condition to an option, write <code>|</code> and the condition after the label.</p>
+          </details>
         </div>
         <div class="field-group" style="margin-top:4px">
           <label class="checkbox-label">
@@ -2825,29 +2823,28 @@
         </div>
       </div>
       <div class="field-group">
-        <label class="field-label">CONDITIONAL SHOW WHEN
-          <span class="help-popover">
-            <button type="button" class="help-popover-btn" onclick="toggleHelpPopover('cond-help', event)" aria-label="Conditional syntax help">?</button>
-            <div id="cond-help" class="help-popover-panel" hidden>
-              <button type="button" class="pop-close" onclick="toggleHelpPopover('cond-help', event)">×</button>
-              <h4>Conditional Show-When Syntax</h4>
-              <p style="margin:0 0 8px">Hides this full field if the value of a different field does not agree with the condition. You can also use the same syntax on one <strong>option</strong> in a select dropdown. Add <code>| field_key=value</code> after the label of the option.</p>
-              <table>
-                <thead><tr><th>Pattern</th><th>Behavior</th></tr></thead>
-                <tbody>
-                  <tr><td><code>runner_needed=Yes</code></td><td>Show when <code>runner_needed</code> equals <em>Yes</em>.</td></tr>
-                  <tr><td><code>venue=Steinmetz Hall,Pugh Theater</code></td><td>Show when the value is <em>one</em> of the items in the comma-separated list.</td></tr>
-                  <tr><td><code>venue!=Walt Disney Theater</code></td><td>Show when the value is <em>not</em> WDT (an empty value also shows the field).</td></tr>
-                  <tr><td><code>venue!=A,B,C</code></td><td>Show when the value is not A, B or C.</td></tr>
-                  <tr><td><code>runner_needed=Yes && venue!=Judson's Live</code></td><td>Use <code>&amp;&amp;</code> to put conditions together. Show only when <em>all</em> conditions are true.</td></tr>
-                </tbody>
-              </table>
-              <p style="margin:8px 0 0;font-size:11px;color:var(--text-muted)">The trigger field must be on the same form. Use its FIELD KEY (not the label) as written. Keys are case-sensitive. Yes/no toggles use <code>Yes</code> / <code>No</code>. Checkboxes use <code>true</code> / <code>false</code>. When you save, the app changes a <code>≠</code> or curly quotes from your keyboard to <code>!=</code> and straight quotes.</p>
-            </div>
-          </span>
-        </label>
-        <input type="text" name="conditional_show_when" class="field-input" placeholder="field_key=Value, field_key!=Value, or cond1 && cond2" autocorrect="off" autocapitalize="off" spellcheck="false" style="font-family:var(--font-mono);font-size:12px">
+        <label class="field-label">WHEN TO SHOW THIS FIELD</label>
         <div id="fc-field-host"></div>
+        <details class="fc-adv" id="fc-field-adv">
+          <summary>Advanced: edit as text</summary>
+          <input type="text" name="conditional_show_when" class="field-input fc-code" aria-label="Condition as text" placeholder="Example: runner_needed=Yes && venue!=Walt Disney Theater" autocorrect="off" autocapitalize="off" spellcheck="false">
+          <div class="fc-syntax">
+            <p>The rules above and this text are the same condition. A change in one of them changes the other.</p>
+            <table>
+              <thead><tr><th>Text</th><th>The field shows when</th></tr></thead>
+              <tbody>
+                <tr><td><code>runner_needed=Yes</code></td><td>The answer is <em>Yes</em>.</td></tr>
+                <tr><td><code>venue=Steinmetz Hall,Pugh Theater</code></td><td>The answer is one of the items in the list.</td></tr>
+                <tr><td><code>venue!=Walt Disney Theater</code></td><td>The answer is a different item, or there is no answer.</td></tr>
+                <tr><td><code>runner_time=""</code></td><td>There is no answer. Use <code>!=""</code> for “has an answer”.</td></tr>
+                <tr><td><code>a=Yes && b=No</code></td><td>The two rules are true (AND).</td></tr>
+                <tr><td><code>a=Yes || b=No</code></td><td>One or more of the rules are true (OR).</td></tr>
+                <tr><td><code>a=Yes && b=No || c=Yes</code></td><td>The first two rules are true, or the last rule is true. The app reads <code>&amp;&amp;</code> before <code>||</code>.</td></tr>
+              </tbody>
+            </table>
+            <p>Use the field key, not the label. Capital letters must agree. A yes/no field uses <code>Yes</code>, <code>No</code> and <code>-</code> (no answer). A checkbox uses <code>true</code> and <code>false</code>.</p>
+          </div>
+        </details>
       </div>
       <div class="form-row cols-2">
         <div class="field-group">
@@ -3211,7 +3208,7 @@ function copyToClipboard(text, el) {
 function switchFieldsTab(name) {
   // Kept for this browser tab: a save reloads the page.
   try { sessionStorage.setItem('settings.ftab', name); } catch (_) {}
-  if (name === 'conditions' && window.FormCond) window.FormCond.openList();
+  if (window.FormCond) { if (name === 'conditions') window.FormCond.openList(); if (name === 'advance') window.FormCond.paintCells(); }
   ['advance','schedule','conditions','templates'].forEach(t => {
     const pane = document.getElementById('ftab-' + t);
     const btn  = document.getElementById('ftab-btn-' + t);
@@ -3250,6 +3247,7 @@ function switchSettingsTab(name) {
   history.replaceState({}, '', '#' + name);
   if (name === 'godmode')       startGodModePolling(); else stopGodModePolling();
   if (name === 'modules')       loadModules();
+  if (name === 'fields' && window.FormCond) window.FormCond.paintCells();
   if (name === 'files')         loadFileManager();
   if (name === 'backups')       loadBackupStatus();
   if (name === 'registrations') loadPendingRegs();

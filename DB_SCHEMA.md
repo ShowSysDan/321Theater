@@ -749,9 +749,9 @@ Field definitions of the Advance Sheet form (one per field_key), edited by admin
 | `label` | TEXT, NOT NULL | Field label on form and PDF. |
 | `field_type` | TEXT, NOT NULL, default `'text'` | 'text' \| 'textarea' \| 'date' \| 'time' \| 'number' \| 'select' \| 'yes_no' \| 'checkbox' \| 'contact_dropdown' \| 'arts_group_dropdown' \| 'file_upload' \| 'notes' \| 'pdf_form' \| 'piano_tuning'. |
 | `sort_order` | INTEGER, default `0` | Order within the section. |
-| `options_json` | TEXT | JSON list of option strings for select fields; an option may carry a '\| key=value' show-when condition. |
+| `options_json` | TEXT | JSON list of option strings for select fields; an option with a condition is {"value": …, "show_when": …}, same grammar as `conditional_show_when`. |
 | `contact_dept` | TEXT | contact_dropdown only: department whose contacts fill the list. |
-| `conditional_show_when` | TEXT | Show-when rule ('key=A,B', 'key!=X', conditions joined with &&); NULL = always shown. |
+| `conditional_show_when` | TEXT | Show-when rule: 'key=A,B' (one of), 'key!=X' (none of), 'key=""' / 'key!=""' (no answer / has an answer); rules joined with && (AND), groups of rules joined with \|\| (OR, && binds first; an operator only when a rule follows it). NULL = always shown. |
 | `help_text` | TEXT | Help text shown under the field. |
 | `placeholder` | TEXT, default `''` | Input placeholder text. |
 | `width_hint` | TEXT, default `'full'` | 'full' \| 'half' \| 'third' \| 'quarter' \| 'sixth' layout width. |
