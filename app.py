@@ -1154,7 +1154,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.108.0'
+APP_VERSION = '3.109.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -2801,7 +2801,10 @@ def accessible_show_ids(user_id, ids):
         db = get_db()
         try:
             for row in db.execute(_TENTATIVE_ROW_SQL.replace('= %s', '= ANY(%s)'), (ask,)).fetchall():
-                ok[row['id']] = _tentative_visible(db, user_id, row)
+                # A deleted show is open to nobody here, admins too: only
+                # _tentative_guard lets an admin look (its verdict is above).
+                ok[row['id']] = (row['is_tentative'] < _SHOW_DELETED
+                                 and _tentative_visible(db, user_id, row))
         finally:
             db.close()
     return [i for i in ids if ok.get(i, True)]
@@ -2840,21 +2843,29 @@ _TENTATIVE_ROW_SQL = ('SELECT id, COALESCE(is_tentative, 0) AS is_tentative, ten
                       'tentative_project_id FROM shows WHERE id = %s')
 
 
+# DELETED shows (3.109.0): Delete is a hard archive. Nothing is removed; the
+# show gets is_tentative + 2 (2 = was an ordinary show, 3 = was a draft), so
+# every query above that asks for 0 or 1 already leaves it out. Only an admin
+# can open it, view-only (_tentative_guard), and Restore subtracts the 2 again.
+_SHOW_DELETED = 2
+
+
 def _tentative_visible(db, user_id, row):
     """True when `row` (_TENTATIVE_ROW_SQL) is an ordinary show, missing, or a
     tentative show this user may see: owner, admin (role admin, not a
-    document viewer), or a member of its project."""
+    document viewer), or a member of its project. A DELETED show: admins only."""
     if not row or not row['is_tentative']:
         return True
     if not user_id:
         return False
-    if row['tentative_owner_id'] and int(row['tentative_owner_id']) == int(user_id):
+    deleted = row['is_tentative'] >= _SHOW_DELETED
+    if not deleted and row['tentative_owner_id'] and int(row['tentative_owner_id']) == int(user_id):
         return True
     u = db.execute('SELECT role, COALESCE(is_document_viewer, 0) AS viewer FROM users WHERE id = %s',
                    (user_id,)).fetchone()
     if u and u['role'] == 'admin' and not u['viewer']:
         return True
-    if row['tentative_project_id']:
+    if row['tentative_project_id'] and not deleted:
         try:
             return projects_module.can_see_project(db, row['tentative_project_id'], user_id)
         except db_adapter.DatabaseUnavailable:
@@ -2876,7 +2887,8 @@ def _tentative_guard():
     """ONE chokepoint for every route with a `show_id` in its URL: a
     tentative show the caller may not see is a plain 404, exactly like a
     show that doesn't exist — whatever the route's own checks (many show
-    routes only check the role). Ordinary shows cost one PK read."""
+    routes only check the role). Ordinary shows cost one PK read. A deleted
+    show is view-only: an admin may GET it or restore it, nothing else."""
     va = request.view_args or {}
     sid = va.get('show_id')
     if not isinstance(sid, int):
@@ -2887,6 +2899,10 @@ def _tentative_guard():
         uid = session.get('user_id')
         if row and row['is_tentative'] and not _tentative_visible(db, uid, row):
             abort(404)
+        if row and row['is_tentative'] >= _SHOW_DELETED and request.endpoint != 'undelete_show' \
+                and request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            return jsonify({'success': False, 'deleted': True,
+                            'error': 'This show is deleted. Restore the show before you change it.'}), 409
         # Visible: can_access_show() in the route reuses this verdict
         # instead of reading the same row again (2 s / 3 s show polls).
         g._tent_visible = ((uid, sid), True)
@@ -7391,7 +7407,7 @@ def _log_form_audit(db, action, entity_type, entity_id, show_id, form_type, befo
 # test / tentative confirm / owner) changes — what those audit rows compare.
 _SHOW_LIFECYCLE_COLS = ('status', 'archived_on', 'restored_on', 'is_cancelled', 'show_mode',
                         'is_test', 'is_tentative', 'tentative_owner_id', 'tentative_project_id',
-                        'tentative_stale_alerted_at')
+                        'tentative_stale_alerted_at', 'deleted_at', 'deleted_by')
 
 
 def _show_audit_cols(db, show_id, cols=_SHOW_LIFECYCLE_COLS):
@@ -9526,6 +9542,8 @@ def archived_shows_page():
                            can_restore=(session.get('user_role') == 'admin'
                                         or (session.get('user_role') == 'staff'
                                             and not session.get('is_readonly'))),
+                           can_delete=(session.get('user_role') == 'admin'
+                                       and not session.get('is_readonly')),
                            user=get_current_user())
 
 
@@ -9765,7 +9783,8 @@ def show_page(show_id):
     # disables an editing control whose save route refuses read-only
     # accounts. is_restricted itself is always False now, so it must carry
     # is_readonly or read-only users get controls that only 403.
-    restricted = bool(session.get('is_restricted') or session.get('is_readonly'))
+    deleted = (show['is_tentative'] or 0) >= _SHOW_DELETED      # a deleted show is view-only
+    restricted = bool(session.get('is_restricted') or session.get('is_readonly') or deleted)
     can_edit_advance = (
         not session.get('is_readonly')
         and not restricted
@@ -9837,7 +9856,7 @@ def show_page(show_id):
     db3 = get_db()
     try:
         tentative_info = None
-        if show['is_tentative']:
+        if show['is_tentative'] == 1:
             o = db3.execute("SELECT COALESCE(NULLIF(display_name, ''), username) AS n FROM users "
                             "WHERE id = %s", (show['tentative_owner_id'],)).fetchone() \
                 if show['tentative_owner_id'] else None
@@ -9858,6 +9877,8 @@ def show_page(show_id):
     embed = request.args.get('embed') == '1' and tab in ('advance', 'schedule')
     return render_template('show.html',
                            tentative_info=tentative_info,
+                           deleted_info=({'on': _iso_or_raw(show['deleted_at'])[:10] if show['deleted_at'] else '',
+                                          'can_restore': not session.get('is_readonly')} if deleted else None),
                            follow_info=follow_info,
                            embed=embed,
                            pdf_form_status=pdf_form_status,
@@ -12411,7 +12432,7 @@ def schedule_import_sources(show_id):
           FROM shows s
           JOIN schedule_rows sr ON sr.show_id = s.id AND {_UNMANAGED_SR}
                AND (COALESCE(sr.description, '') <> '' OR COALESCE(sr.start_time, '') <> '')
-         WHERE s.id <> %s {where}
+         WHERE s.id <> %s AND COALESCE(s.is_tentative, 0) < 2 {where}
          GROUP BY s.id
          ORDER BY COALESCE(s.show_date, s.load_in_date) DESC NULLS LAST, s.id DESC
     """, params).fetchall()
@@ -12437,7 +12458,7 @@ def schedule_import_source(show_id, src_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     db = get_db()
     src = db.execute('SELECT * FROM shows WHERE id=%s', (src_id,)).fetchone()
-    if not src:
+    if not src or src['is_tentative'] >= _SHOW_DELETED:
         db.close()
         return jsonify({'success': False, 'error': 'Show not found.'}), 404
     _, days = _build_schedule_days(db, src_id, src, include_orphans=True)
@@ -14645,7 +14666,7 @@ def manage_shows():
     """).fetchall()
     # Tentative shows (3.79.0): their own list, for admins only (staff reach
     # this page too, and a tentative show is private to its owner / project).
-    tentative, owner_choices = [], []
+    tentative, owner_choices, deleted_shows = [], [], []
     stale_days = _stale_tentative_days()
     if session.get('user_role') == 'admin':
         tentative = [dict(r) for r in db.execute(f"""
@@ -14674,6 +14695,15 @@ def manage_shows():
                 "WHERE COALESCE(is_locked, 0) = 0 AND COALESCE(pending_approval, 0) = 0 "
                 "AND COALESCE(is_document_viewer, 0) = 0 ORDER BY LOWER(COALESCE(NULLIF(display_name, ''), username))"
             ).fetchall()]
+        deleted_shows = [dict(r) for r in db.execute(f"""
+            SELECT s.id, s.name, s.venue, {eff_date} AS first_date, s.deleted_at::date AS deleted_on,
+                   s.is_tentative = {_SHOW_DELETED + 1} AS was_draft,
+                   COALESCE(NULLIF(u.display_name, ''), u.username) AS deleted_by,
+                   (SELECT COUNT(*) FROM show_attachments a
+                     WHERE a.show_id = s.id AND a.deleted_at IS NULL) AS files
+              FROM shows s LEFT JOIN users u ON u.id = s.deleted_by
+             WHERE s.is_tentative >= {_SHOW_DELETED}
+             ORDER BY s.deleted_at DESC NULLS LAST, s.id DESC""").fetchall()]
         for t in tentative:
             for k in ('first_date', 'created_on', 'last_activity', 'archived_on'):
                 t[k] = t[k].isoformat() if hasattr(t[k], 'isoformat') else t[k]
@@ -14708,7 +14738,7 @@ def manage_shows():
                            auto_archive_days_max=AUTO_ARCHIVE_DAYS_MAX,
                            schedule_auto_issue_days=_schedule_auto_issue_days(),
                            schedule_auto_issue_max=SCHEDULE_AUTO_ISSUE_MAX,
-                           tentative=tentative, owner_choices=owner_choices,
+                           tentative=tentative, owner_choices=owner_choices, deleted_shows=deleted_shows,
                            stale_tentative_days=stale_days,
                            stale_tentative_days_max=STALE_TENTATIVE_DAYS_MAX,
                            stale_tentative_email=_stale_tentative_email(),
@@ -15606,26 +15636,6 @@ def _purge_show(db, show_id):
     db.execute('DELETE FROM shows WHERE id=%s', (show_id,))
 
 
-def _show_delete_audit(db, show_id, detail):
-    """SHOW_DELETE audit row for a show about to be purged (3.94.0): the
-    show row + how many child rows go with it. Written BEFORE the delete so
-    show_name is stamped; show_id is kept (no FK), so the show's history
-    stays filterable. No row when the show doesn't exist."""
-    snap = _snapshot_row(db, 'shows', show_id)
-    if not snap:
-        return False
-    counts = {}
-    for tbl in _SHOW_PURGE_TABLES + _SHOW_MERGE_MOVE_TABLES:
-        if tbl in ('notifications', 'chat_threads'):
-            continue
-        n = db.execute(f'SELECT COUNT(*) AS c FROM {tbl} WHERE show_id=%s', (show_id,)).fetchone()['c']
-        if n:
-            counts[tbl] = n
-    snap['child_rows'] = counts
-    log_audit(db, 'SHOW_DELETE', 'show', show_id, show_id=show_id, before=snap, detail=detail)
-    return True
-
-
 def _show_child_counts(db, show_id):
     """Counts of the reassign-on-merge child rows for a show (merge preview)."""
     out = {}
@@ -15649,18 +15659,76 @@ def _advance_field_catalog():
     return out
 
 
+def _show_deletion_refusal():
+    """Delete / restore of a show writes show data: a read-only admin can't."""
+    if session.get('is_readonly'):
+        flash('Your account is read-only.', 'error')
+        return _redirect_after_show_action()
+    return None
+
+
 @app.route('/shows/<int:show_id>/delete', methods=['POST'])
 @admin_required
 def delete_show(show_id):
+    """Delete = a hard archive (3.109.0, the owner's call): no row and no file
+    is removed. Only a merge or a failed clone really purges (_purge_show)."""
+    refused = _show_deletion_refusal()
+    if refused:
+        return refused
     db = get_db()
-    show = db.execute('SELECT name FROM shows WHERE id=%s', (show_id,)).fetchone()
-    show_name = show['name'] if show else str(show_id)
-    _show_delete_audit(db, show_id, show_name)   # before the purge; none if it didn't exist
-    _purge_show(db, show_id)
+    # The purge's lock order: conversations, projects, then the show row.
+    db.execute('UPDATE chat_threads SET show_id = NULL WHERE show_id = %s', (show_id,))
+    projects_module.on_show_delete(db, show_id)
+    ai_module.on_show_delete(db, show_id, keep_done=True)
+    db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (show_id,))
+    before = _show_audit_cols(db, show_id)
+    if before is None or (before['is_tentative'] or 0) >= _SHOW_DELETED:
+        db.rollback(); db.close()
+        abort(404)
+    # Shows that copy this schedule keep their copy and become independent.
+    for f in db.execute('SELECT id FROM shows WHERE id = %s OR schedule_follows_show_id = %s ORDER BY id',
+                        (show_id, show_id)).fetchall():
+        _clear_schedule_follow(db, f['id'])
+    db.execute(f"UPDATE shows s SET {_SHOW_ARCHIVE_SET_SQL} "
+               "WHERE s.id = %s AND COALESCE(s.status, 'active') != 'archived'",
+               (date.today().isoformat(), show_id))
+    db.execute('UPDATE shows SET is_tentative = COALESCE(is_tentative, 0) + %s, deleted_at = CURRENT_TIMESTAMP, '
+               'deleted_by = %s WHERE id = %s', (_SHOW_DELETED, session['user_id'], show_id))
+    db.execute('DELETE FROM notifications WHERE show_id = %s', (show_id,))      # their links are dead
+    # A field alert that waits must not go out after a restore months later.
+    db.execute(f'UPDATE field_alert_state SET {_FIELD_ALERT_CLEAR_PENDING} WHERE show_id = %s', (show_id,))
+    guest_comments_module.on_show_deleted(db, show_id)
+    log_audit_save(db, 'SHOW_DELETE', 'show', show_id, show_id=show_id,
+                   before=before, after=_show_audit_cols(db, show_id), detail='all data and files kept')
     db.commit(); db.close()
     syslog_logger.info(f"SHOW_DELETE show_id={show_id} by={session.get('username')}")
-    flash('Show permanently deleted.', 'success')
-    return redirect(url_for('dashboard'))
+    flash('Show deleted. Its data and files stay. To get it back, go to Settings → Shows → Deleted shows.', 'success')
+    return _redirect_after_show_action()
+
+
+@app.route('/shows/<int:show_id>/undelete', methods=['POST'])
+@admin_required
+def undelete_show(show_id):
+    """Put a deleted show back where Delete took it from: the archive."""
+    refused = _show_deletion_refusal()
+    if refused:
+        return refused
+    db = get_db()
+    projects_module.on_show_delete(db, show_id)      # linked projects redraw (project locks first)
+    before = _show_audit_cols(db, show_id)
+    row = db.execute('UPDATE shows SET is_tentative = is_tentative - %s, deleted_at = NULL, deleted_by = NULL '
+                     'WHERE id = %s AND is_tentative >= %s RETURNING is_tentative',
+                     (_SHOW_DELETED, show_id, _SHOW_DELETED)).fetchone()
+    if not row:
+        db.rollback(); db.close()
+        abort(404)
+    guest_comments_module.on_show_restored(db, show_id)
+    log_audit_save(db, 'SHOW_UNDELETE', 'show', show_id, show_id=show_id,
+                   before=before, after=_show_audit_cols(db, show_id))
+    db.commit(); db.close()
+    syslog_logger.info(f"SHOW_UNDELETE show_id={show_id} by={session.get('username')}")
+    flash('Show restored to the archive' + (' as a draft.' if row['is_tentative'] else '.'), 'success')
+    return _redirect_after_show_action()
 
 
 # ─── Tentative shows: confirm / owner (3.79.0) ──────────────────────────────
@@ -17570,6 +17638,9 @@ def _undo_plan(db, row):
     if table in _UNDO_SHOW_DATA_TABLES and session.get('is_readonly'):
         # Before any lock: the preview shows it and no token is issued.
         raise _UndoRefused(403, 'Read-only access.')
+    if row['show_id'] and db.execute('SELECT 1 FROM shows WHERE id = %s AND COALESCE(is_tentative, 0) >= %s',
+                                     (row['show_id'], _SHOW_DELETED)).fetchone():
+        raise _UndoRefused(409, 'This show is deleted. Restore the show first.')
     try:
         eid = int(row['entity_id'])
     except (TypeError, ValueError):
@@ -21695,12 +21766,14 @@ def _get_distinct_venues(db):
 
     # Secondary sources: values actually saved on shows
     for row in db.execute(
-        "SELECT DISTINCT venue FROM shows WHERE venue IS NOT NULL AND TRIM(venue) != ''"
+        "SELECT DISTINCT venue FROM shows WHERE venue IS NOT NULL AND TRIM(venue) != '' "
+        "AND COALESCE(is_tentative, 0) < 2"
     ).fetchall():
         venues.add(row[0].strip())
 
     for row in db.execute(
-        "SELECT DISTINCT field_value FROM advance_data WHERE field_key='venue' AND field_value IS NOT NULL AND TRIM(field_value) != ''"
+        "SELECT DISTINCT field_value FROM advance_data WHERE field_key='venue' AND field_value IS NOT NULL AND TRIM(field_value) != '' "
+        "AND NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = advance_data.show_id AND COALESCE(s.is_tentative, 0) >= 2)"
     ).fetchall():
         venues.add(row[0].strip())
 
@@ -21766,7 +21839,7 @@ def _arts_group_usage(db, name, show_limit=20):
     preview). Tentative drafts are counted but never named."""
     key = _company_key(name)
     adv_keys = _arts_group_adv_keys(db)
-    rows = _arts_group_matches(db, key, adv_keys)
+    rows = [r for r in _arts_group_matches(db, key, adv_keys) if r['is_tentative'] < 2]    # not deleted shows
     show_ids, shows, drafts = set(), [], set()
     for r in rows:
         if r['show_id'] in show_ids:
@@ -21777,13 +21850,15 @@ def _arts_group_usage(db, name, show_limit=20):
         elif len(shows) < show_limit:
             shows.append({'id': r['show_id'], 'name': r['show_name'], 'status': r['status']})
     legacy = [r['id'] for r in db.execute(
-        "SELECT id, performance_company FROM shows WHERE COALESCE(performance_company, '') <> ''"
+        "SELECT id, performance_company FROM shows WHERE COALESCE(performance_company, '') <> '' "
+        "AND COALESCE(is_tentative, 0) < 2"
     ).fetchall() if _company_key(r['performance_company']) == key]
     show_ids.update(legacy)
     cards = [r for r in db.execute('SELECT company FROM asset_company_rates').fetchall()
              if _company_key(r['company']) == key]
     lines = [r for r in db.execute(
-        'SELECT rate_company FROM show_assets WHERE rate_company IS NOT NULL').fetchall()
+        'SELECT sa.rate_company FROM show_assets sa JOIN shows s ON s.id = sa.show_id '
+        'WHERE sa.rate_company IS NOT NULL AND COALESCE(s.is_tentative, 0) < 2').fetchall()
         if _company_key(r['rate_company']) == key]
     return {'show_count': len(show_ids), 'draft_count': len(drafts),
             'shows': shows, 'advance_values': len(rows),
@@ -22229,7 +22304,9 @@ def arts_groups_duplicates():
         uses = {}
         for r in db.execute(
                 "SELECT DISTINCT show_id, field_value FROM advance_data "
-                "WHERE field_key = ANY(%s) AND COALESCE(field_value, '') <> ''",
+                "WHERE NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = advance_data.show_id "
+                "AND COALESCE(s.is_tentative, 0) >= 2) AND "
+                "field_key = ANY(%s) AND COALESCE(field_value, '') <> ''",
                 (adv_keys,)).fetchall():
             uses.setdefault(_company_key(r['field_value']), set()).add(r['show_id'])
     finally:
@@ -22610,7 +22687,7 @@ def venue_branding_list():
     # error that LOWER(venue) triggers there.
     venues = [r['venue'] for r in db.execute(
         "SELECT DISTINCT venue FROM shows "
-        "WHERE venue IS NOT NULL AND TRIM(venue) != ''"
+        "WHERE venue IS NOT NULL AND TRIM(venue) != '' AND COALESCE(is_tentative, 0) < 2"
     ).fetchall()]
     logos = {r['venue_name']: r['logo_data'] for r in db.execute(
         'SELECT venue_name, logo_data FROM venue_logos'
@@ -36685,7 +36762,7 @@ def piano_tuning_update(tid):
     db = get_db()
     cur = db.execute("SELECT t.*, COALESCE(s.name, 'House piano tuning') AS show_name "
                      'FROM piano_tunings t LEFT JOIN shows s ON s.id = t.show_id '
-                     'WHERE t.id=%s FOR UPDATE OF t', (tid,)).fetchone()
+                     'WHERE t.id=%s AND COALESCE(s.is_tentative, 0) < 2 FOR UPDATE OF t', (tid,)).fetchone()
     if not cur:
         db.close()
         return jsonify({'error': 'Not found'}), 404
@@ -37120,7 +37197,7 @@ def piano_tunings_list():
     if not _piano_module_on():
         abort(404)
     status = request.args.get('status', 'open')
-    where, params = [], []
+    where, params = ['COALESCE(s.is_tentative, 0) < 2'], []
     if status == 'open':
         where.append('t.status = ANY(%s)')
         params.append(list(PIANO_OPEN_STATUSES))
@@ -37144,7 +37221,8 @@ def piano_tunings_list():
         ORDER BY COALESCE(t.tuning_date, t.requested_date) NULLS LAST, t.id
     """, params).fetchall()
     counts = {r['status']: r['n'] for r in db.execute(
-        'SELECT status, COUNT(*) AS n FROM piano_tunings GROUP BY status').fetchall()}
+        'SELECT t.status, COUNT(*) AS n FROM piano_tunings t LEFT JOIN shows s ON s.id = t.show_id '
+        'WHERE COALESCE(s.is_tentative, 0) < 2 GROUP BY t.status').fetchall()}
     booked = _piano_booked(db, [r['show_id'] for r in rows])
     pinned = _piano_pinned(db, [r['show_id'] for r in rows])
     pianos = _piano_asset_types(db)
@@ -37350,7 +37428,8 @@ def piano_tuning_pin_unit(tid):
         return refusal
     db = get_db()
     t = db.execute('SELECT id, show_id, status, piano_asset_type_id, piano_asset_item_id, '
-                   'tuning_date, requested_date FROM piano_tunings WHERE id=%s', (tid,)).fetchone()
+                   'tuning_date, requested_date FROM piano_tunings WHERE id=%s '
+                   'AND NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = piano_tunings.show_id AND COALESCE(s.is_tentative, 0) >= 2)', (tid,)).fetchone()
     if not t or t['show_id'] is None:
         db.close()
         return jsonify({'error': 'Not found'}), 404
@@ -37392,7 +37471,7 @@ def piano_tuning_cancel_request(tid):
         return refusal
     db = get_db()
     t = db.execute('SELECT t.*, s.name AS show_name FROM piano_tunings t '
-                   'JOIN shows s ON s.id = t.show_id WHERE t.id=%s FOR UPDATE OF t',
+                   'JOIN shows s ON s.id = t.show_id WHERE t.id=%s AND COALESCE(s.is_tentative, 0) < 2 FOR UPDATE OF t',
                    (tid,)).fetchone()
     if not t:
         db.close()
@@ -37521,7 +37600,8 @@ def piano_tuning_paperwork_upload(tid):
         return err
     filename = secure_filename(f.filename) or 'piano_tuning.pdf'
     db = get_db()
-    t = db.execute('SELECT show_id, status FROM piano_tunings WHERE id=%s', (tid,)).fetchone()
+    t = db.execute('SELECT show_id, status FROM piano_tunings WHERE id=%s '
+                   'AND NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = piano_tunings.show_id AND COALESCE(s.is_tentative, 0) >= 2)', (tid,)).fetchone()
     if not t:
         db.close()
         return jsonify({'error': 'Not found'}), 404
@@ -37539,7 +37619,8 @@ def piano_tuning_paperwork_upload(tid):
                                 f'external-rentals/piano-{tid}/{uuid.uuid4().hex[:12]}/{filename}',
                                 f' piano_tuning={tid}')
     db = get_db()
-    t = db.execute('SELECT id, show_id, status, cost FROM piano_tunings WHERE id=%s FOR UPDATE',
+    t = db.execute('SELECT id, show_id, status, cost FROM piano_tunings WHERE id=%s '
+                   'AND NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = piano_tunings.show_id AND COALESCE(s.is_tentative, 0) >= 2) FOR UPDATE',
                    (tid,)).fetchone()
     if not t or t['status'] == 'cancelled' or t['show_id'] is None:
         db.close()
@@ -37593,7 +37674,8 @@ def piano_tuning_paperwork_remove(tid):
     er = db.execute('SELECT er.id, er.s3_key, er.pdf_filename, er.content_sha256, er.cost, '
                     't.show_id FROM show_external_rentals er '
                     'JOIN piano_tunings t ON t.id = er.piano_tuning_id '
-                    'WHERE er.piano_tuning_id=%s ORDER BY er.id LIMIT 1', (tid,)).fetchone()
+                    'WHERE er.piano_tuning_id=%s '
+                    'AND NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = t.show_id AND COALESCE(s.is_tentative, 0) >= 2) ORDER BY er.id LIMIT 1', (tid,)).fetchone()
     if not er:
         db.close()
         return jsonify({'success': True})
@@ -41032,7 +41114,7 @@ def reports_page():
     db = get_db()
     venues = [r['venue'] for r in db.execute(
         "SELECT DISTINCT TRIM(venue) AS venue FROM shows "
-        "WHERE COALESCE(TRIM(venue), '') <> '' ORDER BY 1").fetchall()]
+        "WHERE COALESCE(TRIM(venue), '') <> '' AND COALESCE(is_tentative, 0) < 2 ORDER BY 1").fetchall()]
     companies = _performance_company_options(db)
     _ikeys = _internal_company_keys(db)
     internal_companies = [c for c in companies if _company_key(c) in _ikeys]
@@ -41465,6 +41547,7 @@ def report_asset_units():
             SELECT piano_asset_item_id AS uid, COUNT(*) AS n,
                    MAX(COALESCE(tuning_date, requested_date)) AS last
             FROM piano_tunings WHERE piano_asset_item_id = ANY(%s) AND status <> 'cancelled'
+              AND NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = piano_tunings.show_id AND COALESCE(s.is_tentative, 0) >= 2)
             GROUP BY piano_asset_item_id""", (list(items),)).fetchall():
             it = items.get(t['uid'])
             if it:
@@ -43266,7 +43349,8 @@ def _rpt_filter_summary(db):
     for k, label, table in lookups:
         v = f.get(k) if k in f else request.args.get(k, type=int)
         if v:
-            r = db.execute(f'SELECT name FROM {table} WHERE id=%s', (v,)).fetchone()
+            real = ' AND COALESCE(is_tentative, 0) = 0' if k == 'show' else ''
+            r = db.execute(f'SELECT name FROM {table} WHERE id=%s{real}', (v,)).fetchone()
             out.append(f"{label}: {r['name'] if r else '#' + str(v)}")
     if a.get('report') == 'assets' and _report_id_list('types'):
         ids = _report_id_list('types')
@@ -44675,7 +44759,7 @@ def _pm_show_bars(db, show_ids):
         SELECT id, name, venue, show_mode, status, show_date, load_in_date,
                load_out_date, prism_status, is_test, COALESCE(is_tentative, 0) AS is_tentative,
                schedule_follows_show_id, COALESCE(schedule_follow_offset, 0) AS follow_offset
-          FROM shows WHERE id = ANY(%s)
+          FROM shows WHERE id = ANY(%s) AND COALESCE(is_tentative, 0) < 2
     """, (ids,)).fetchall():
         pd = perfs.get(r['id'], [])
         show_date = _as_date(r['show_date'])
@@ -44778,7 +44862,7 @@ def _pm_show_figures(db, show_ids):
             'labor_estimate': 'labor', 'labor_actual': 'labor'}
     uid = session.get('user_id')
     rows = [r for r in db.execute(
-        'SELECT id, name FROM shows WHERE id = ANY(%s) ORDER BY id', (ids,)).fetchall()
+        'SELECT id, name FROM shows WHERE id = ANY(%s) AND COALESCE(is_tentative, 0) < 2 ORDER BY id', (ids,)).fetchall()
         if can_access_show(uid, r['id'])] if ids else []
     ids = [r['id'] for r in rows]
     shows = {r['id']: {'show_id': r['id'], 'name': r['name'],

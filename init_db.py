@@ -540,7 +540,11 @@ CREATE TABLE IF NOT EXISTS shows (
     -- (board, Home, reports, labor scheduling, asset demand, e-mails, search)
     -- it does not exist. Confirming it clears the flag. No FKs on the owner /
     -- project columns (the same as the ALTERs that add them).
+    -- A DELETED show (3.109.0) keeps everything and carries + 2: 2 = was an
+    -- ordinary show, 3 = was a draft. Only admins can open or restore it.
     is_tentative INTEGER DEFAULT 0,
+    deleted_at TIMESTAMP DEFAULT NULL,
+    deleted_by INTEGER DEFAULT NULL,
     tentative_owner_id INTEGER DEFAULT NULL,
     tentative_project_id INTEGER DEFAULT NULL,
     -- A FOLLOWER schedule (3.79.0): this show's production schedule is a
@@ -3236,6 +3240,8 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'CREATE INDEX IF NOT EXISTS idx_pm_files_task ON "{app_schema}".pm_files(task_id)',
         # Tentative shows, follower schedules, show tasks — 3.79.0
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS is_tentative INTEGER DEFAULT 0',
+        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP DEFAULT NULL',
+        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS deleted_by INTEGER DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS tentative_owner_id INTEGER DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS tentative_project_id INTEGER DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS schedule_follows_show_id INTEGER '

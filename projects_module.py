@@ -902,7 +902,9 @@ def live_task(db, pid, tid, code=400):
     if tid is None:
         return None
     tid = _ref_id(tid, code, 'Task')
-    r = db.execute('SELECT * FROM pm_tasks WHERE id = %s AND project_id = %s AND deleted_at IS NULL',
+    # A deleted show reads as no show, so the task can get a new one.
+    r = db.execute('SELECT t.*, (SELECT s.id FROM shows s WHERE s.id = t.show_id '
+                   'AND COALESCE(s.is_tentative, 0) < 2) AS show_id FROM pm_tasks t WHERE t.id = %s AND project_id = %s AND deleted_at IS NULL',
                    (tid, pid)).fetchone()
     if not r:
         raise _not_on(code, 'task')
@@ -1330,7 +1332,8 @@ def _shift_token(moves):
 
 
 _TASK_COLS = """t.id, t.title, t.description, t.status, t.priority, t.assignee_id, t.group_name,
-       t.start_date, t.due_date, t.is_milestone, t.milestone_date, t.sort_order, t.show_id, t.contact_id,
+       t.start_date, t.due_date, t.is_milestone, t.milestone_date, t.sort_order, t.contact_id,
+       (SELECT s.id FROM shows s WHERE s.id = t.show_id AND COALESCE(s.is_tentative, 0) < 2) AS show_id,
        t.meeting_id, t.completed_at::timestamptz AS completed_at, t.created_at::timestamptz AS created_at,
        t.updated_at::timestamptz AS updated_at, t.updated_name, COALESCE(t.requires_file, 0) AS requires_file,
        COALESCE(t.kind, 'task') AS kind,
@@ -2358,7 +2361,8 @@ def _routes_projects(app):
         owner = _acting_owner_id(db, pid)
         sched = _sched(db, pid)
         show_ids = [r['show_id'] for r in db.execute(
-            'SELECT show_id FROM pm_shows WHERE project_id = %s ORDER BY id', (pid,)).fetchall()]
+            'SELECT l.show_id FROM pm_shows l JOIN shows s ON s.id = l.show_id '
+                'WHERE l.project_id = %s AND COALESCE(s.is_tentative, 0) < 2 ORDER BY l.id', (pid,)).fetchall()]
         show_ids = _d['accessible_show_ids'](uid, show_ids)
         shows = _show_bars(db, show_ids)
         # Progress of each show's schedule / advance (3.79.0, counts only)
@@ -3614,6 +3618,7 @@ def _routes_shows(app):
                   AND (COALESCE(s.is_tentative, 0) = 0
                        OR s.tentative_project_id = %s
                        OR (s.tentative_project_id IS NULL AND s.tentative_owner_id = %s))
+                  AND COALESCE(s.is_tentative, 0) < 2
                   AND (s.name ILIKE %s OR COALESCE(s.venue, '') ILIKE %s)
                 ORDER BY (COALESCE(s.status, 'active') <> 'active'), (s.show_date IS NULL),
                          ABS(s.show_date - %s), s.id DESC LIMIT 60""",
@@ -3673,7 +3678,8 @@ def _routes_shows(app):
                 ids.append(sid)
         srows = {r['id']: r for r in db.execute(
             'SELECT id, name, COALESCE(is_tentative, 0) AS is_tentative, tentative_project_id, '
-            'tentative_owner_id FROM shows WHERE id = ANY(%s::int[])', (ids,)).fetchall()}
+            'tentative_owner_id FROM shows WHERE id = ANY(%s::int[]) '
+            'AND COALESCE(is_tentative, 0) < 2', (ids,)).fetchall()}
         names = {k: r['name'] for k, r in srows.items()}
         adopt = []
         for sid in ids:
@@ -3754,7 +3760,7 @@ def _routes_shows(app):
     def _linked_show(db, pid, uid, sid, what='That show'):
         r = db.execute('SELECT s.id, s.name, COALESCE(s.is_tentative, 0) AS is_tentative, '
                        's.schedule_follows_show_id FROM pm_shows l JOIN shows s ON s.id = l.show_id '
-                       'WHERE l.project_id = %s AND l.show_id = %s', (pid, sid)).fetchone()
+                       'WHERE l.project_id = %s AND l.show_id = %s AND COALESCE(s.is_tentative, 0) < 2', (pid, sid)).fetchone()
         if not r or not _d['can_access_show'](uid, sid):
             raise Refuse(400, f"{what} is not linked to this project.")
         return r

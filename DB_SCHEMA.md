@@ -1166,7 +1166,9 @@ One row per show or event: its name, dates, venue and lifecycle flags. Created o
 | `archived_on` | DATE | Date the show was archived; cleared by restore. NULL on an archived show = archived before 3.51.0. |
 | `is_cancelled` | INTEGER, default `0` | 1 = archived show that never happened (archived before its first date, or set by hand). Cleared on restore. |
 | `schedule_auto_issued_for` | DATE | First show date the production schedule was auto-issued for by `run_schedule_auto_issue`; NULL = not yet. |
-| `is_tentative` | INTEGER, default `0` | 1 = tentative (private draft) show, visible only to its owner, its project's members and admins; no side effects until confirmed. |
+| `is_tentative` | INTEGER, default `0` | 0 = ordinary show. 1 = tentative (private draft) show, visible only to its owner, its project's members and admins; no side effects until confirmed. 2 / 3 = DELETED show (3.109.0) that was ordinary / a draft: all data and files kept, admins only, view-only until restored. |
+| `deleted_at` | TIMESTAMP | When the show was deleted (DB clock); NULL = not deleted. The state itself is `is_tentative` >= 2. |
+| `deleted_by` | INTEGER | User who deleted the show (no FK); NULL = not deleted. |
 | `tentative_owner_id` | INTEGER | User who owns the tentative draft (no FK); NULL once confirmed or owner deleted. |
 | `tentative_project_id` | INTEGER | Projects-module project the draft belongs to (no FK); NULL = owner-only. |
 | `schedule_follows_show_id` | INTEGER, → shows.id (SET NULL) | Primary show whose schedule this show copies read-only (follower); NULL = own schedule. No chains. |

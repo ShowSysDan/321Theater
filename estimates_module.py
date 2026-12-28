@@ -723,13 +723,14 @@ def _state(db, show_id):
         return None
     est = _est_row(db, show_id)
     s = {'id': show['id'], 'name': show['name'], 'venue': show['venue'] or '',
-         'status': show['status'], 'tentative': bool(show['is_tentative']),
+         'status': show['status'], 'tentative': show['is_tentative'] == 1,
          'has_dates': bool(show['show_date'] or show['load_in_date'] or show['load_out_date']
                            or show['has_perf'])}
     s['can_confirm'] = bool(show['is_tentative'] and (show['status'] or 'active') == 'active'
                             and _d['tentative_can_manage'](db, show))
     out = {'show': s, 'estimate': None, 'lines': [], 'totals': totals([], 0),
-           'can_edit': _can_write(), 'can_reopen': _can_write(),
+           'can_edit': _can_write() and show['is_tentative'] < 2,
+           'can_reopen': _can_write() and show['is_tentative'] < 2,
            'can_assets': bool(_d['is_asset_authority']()),
            'kinds': KIND_LABELS, 'bases': BASIS_LABELS,
            'ot': {'threshold': _d['ot_threshold'], 'multiplier': _d['ot_multiplier']}}
@@ -1946,7 +1947,7 @@ def _list_api():
                            FROM show_estimate_lines GROUP BY show_id) l ON l.show_id = s.id
               LEFT JOIN (SELECT show_id, COUNT(*) AS n FROM estimate_documents
                           WHERE deleted_at IS NULL GROUP BY show_id) dc ON dc.show_id = s.id
-             WHERE e.id IS NOT NULL OR b.id IS NOT NULL
+             WHERE (e.id IS NOT NULL OR b.id IS NOT NULL) AND COALESCE(s.is_tentative, 0) < 2
              ORDER BY GREATEST(e.updated_at, b.updated_at) DESC NULLS LAST, s.id DESC
              LIMIT 1000""").fetchall()
         uid = session['user_id']

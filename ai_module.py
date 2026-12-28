@@ -3154,7 +3154,7 @@ def _weekly_runs_view():
     db = _d['get_db']()
     try:
         rows = db.execute(f"SELECT {_RUN_COLS} FROM ai_jobs WHERE kind=%s AND test_mode=%s "
-                          "AND (with_labor=0 OR %s) ORDER BY id DESC LIMIT 60",
+                          "AND (with_labor=0 OR %s)" + _RUN_LIVE_SQL + " ORDER BY id DESC LIMIT 60",
                           (WEEKLY, _tm(), bool(_d['can_report_labor']()))).fetchall()
     finally:
         db.close()
@@ -3165,7 +3165,7 @@ def _weekly_runs_view():
 def _load_run(run_id, cols=_RUN_COLS):
     db = _d['get_db']()
     try:
-        r = db.execute(f'SELECT {cols} FROM ai_jobs WHERE id=%s', (run_id,)).fetchone()
+        r = db.execute(f'SELECT {cols} FROM ai_jobs WHERE id=%s' + _RUN_LIVE_SQL, (run_id,)).fetchone()
     finally:
         db.close()
     if not _run_visible(r):
@@ -3898,7 +3898,12 @@ def _send_weekly(period_end, job_id):
 
 # ── a show is deleted (app.py _purge_show: delete + merge) ────────────────────
 
-def on_show_delete(db, show_id):
+# A stored run that names a deleted show is out of sight until a restore.
+_RUN_LIVE_SQL = (" AND NOT EXISTS (SELECT 1 FROM shows d WHERE d.is_tentative >= 2 "
+                 "AND ai_jobs.show_ids ~ ('(^|[^0-9])' || d.id || '([^0-9]|$)'))")
+
+
+def on_show_delete(db, show_id, keep_done=False):
     """Forget AI output built from a show that is being deleted (3.56.2).
     A stored weekly result keeps the show's name, venue, PM and the model's
     summary of its notes / comments; ai_jobs.show_id going NULL does not
@@ -3906,6 +3911,8 @@ def on_show_delete(db, show_id):
     payload + result; a finished one reads as an error ("run it again"), a
     queued / running one is cancelled (the worker's guarded writes then stop
     it and its slot is released). Its hashes go too, so nothing reuses it.
+    keep_done (Delete show, 3.109.0: nothing is destroyed): only cancel what
+    still runs; _RUN_LIVE_SQL hides the finished ones.
     Caller commits (inside the purge's transaction)."""
     sid = int(show_id)
     # show_ids is a JSON list of ints: a digit-bounded match, never a
@@ -3917,6 +3924,8 @@ def on_show_delete(db, show_id):
         " cancel_requested=1, payload_json=NULL, result_json=NULL, input_hash=NULL, "
         " model_hash=NULL, transcript_json=NULL, message='A show in this run was deleted.' "
         f"WHERE status IN ('queued', 'running') AND {hit}", args)
+    if keep_done:
+        return
     db.execute(
         "UPDATE ai_jobs SET status=CASE WHEN status='done' THEN 'error' ELSE status END, "
         " error_code=CASE WHEN status='done' THEN 'show_deleted' ELSE error_code END, "

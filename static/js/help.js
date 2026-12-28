@@ -800,7 +800,7 @@ const _HELP_PAGES = {
       <ul style="${_HELP_UL}">
         <li><strong>Search</strong> finds the show name, venue and Arts Group. The "Search the archive →" link on the board fills it in. The date pickers and venue pills make the list smaller. The count below the title shows how many shows agree with the filters.</li>
         <li><strong>View</strong> (or click the card) opens the show with an ARCHIVED mark.</li>
-        <li><strong>Restore</strong> (staff and admins) puts a show back on the Shows board. The archive count of days starts again from the restore. Admins can also <strong>Delete</strong> a show for all time, with all its data. The page tells you to make sure first.</li>
+        <li><strong>Restore</strong> (staff and admins) puts a show back on the Shows board. The archive count of days starts again from the restore. Admins can also <strong>Delete</strong> a show. It goes off all lists, but its data and files stay. To get it back, go to Settings → Shows → <strong>Deleted shows</strong>. The page tells you to make sure first.</li>
         <li><strong>Active</strong> goes back to the board. Search (sidebar) also finds archived shows.</li>
       </ul>
     `

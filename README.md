@@ -13,7 +13,7 @@
 
 ## Version Numbering
 
-**Current version: `3.108.0`**
+**Current version: `3.109.0`**
 
 This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
 
@@ -33,6 +33,7 @@ This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
  select MAJOR or MINOR from the effect of the change
 > - Always commit the version change in the same commit as the function or the correction
 Version history:
+- `3.109.0` — **Delete show does not delete data.** **Delete** on a show is now a hard archive. The show goes off all lists, reports, searches, calendars and invoices, and only admins can open it. All its data and files stay: documents, schedule, labor, assets, estimates, comments and versions. **To get it back:** Settings → Shows → **Deleted shows** lists the deleted shows. Click a name to see the show and to download its files. Nobody can change a deleted show. **Restore** puts it back in the archive. **What changes at the delete:** shows that copy its schedule keep their copy and become independent. Conversations about the show lose the show tag. Guest comments that the app put on the show go back to *Needs a show*, and a restore puts them back. The app stops AI jobs that use the show, and hides weekly summaries that name it until you restore the show. **A read-only admin** cannot delete or restore a show. **Merge** is not changed: it moves the data to the show that you keep, and removes the duplicate for all time. New columns: `shows.deleted_at` and `deleted_by`. The app adds them at the start. The files that an earlier version deleted with a show are not back; use DB Snapshots for them. Redeploy the **main app**.
 - `3.108.0` — **Weekly executive summary: comments word for word, and each comment one time.** One guest comment could show five times: in *How it went*, in *Issues*, in the weekly lists and in the full comment. **The list of shows** has no AI text. The columns *How it went* and *Issues* are gone. Below each show are the post-show notes and the guest comments, word for word, with their line breaks. The app no longer cuts long notes at 600 characters. If the same text comes two times for one show, it prints one time, with the number of times. The app continues to hide e-mail addresses and phone numbers. It also hides money amounts in the post-show notes, because some readers cannot see costs. **The AI text is only at the top:** the summary, *High praise* (before: *Highlights*), *Issues & incidents*, *Recommendations & follow-ups* and *Patterns & trends*. The AI writes each problem one time, and the app removes repeats between these lists. The issue counts at the top agree with the issues in the list. **Pages:** a report that does not fit on one page has more pages. The app makes the text smaller only if that keeps all the AI text on page 1. **Weekly e-mail:** it has *High praise*, and the *Guest feedback* list is gone. Summaries that the app made before also get the new layout, but notes that the app cut then stay cut. Click **Regenerate** to get the full notes. Redeploy the **main app**.
 - `3.107.0` — **Reports → By Venue, and a weekly e-mail of a saved report.** **By Venue:** the dashboard widget *Shows by Venue* is now also a tab in Reports. All users with Reports can see it. It lists the shows in groups by venue. Each show has its load-in, show dates, load-out, PM, crew, gear lines, issued schedule, advance notes and the latest comments. A table shows the performances and the days booked for each venue. The tab opens on the next 60 days. *Detail* can hide the notes and comments. The filters, CSV, PDF, saved reports and the dashboard widget for saved reports operate as on the other tabs. The report also lists archived shows, and it does not show the readiness score. **Weekly e-mail:** *Reports → Saved ▾ → Manage… → Weekly e-mail…* sends a saved report each week. The owner of the report selects the day, the time and a maximum of 25 people. Each person gets their own e-mail with the summary, the first rows and the full report as a PDF. The report shows only the data that this person has access to at the time of the e-mail. For example, a person without labor reports does not see labor money. A person who cannot open the report gets no e-mail. If the owner cannot open the report, the e-mails stop. The list of saved reports shows the next e-mail and the result of the last e-mail. *Send me a test now* sends one e-mail to the owner only. If the server is off at the send time, the e-mail goes out until 3 hours later. The app never sends the same e-mail two times, and a test server sends no weekly e-mails. **New date ranges:** *Last 7 days*, *Next 7 days*, *Next 30 days* and *Next 60 days*. These ranges move with the date, thus they are good for a weekly e-mail. New tables `saved_report_emails` and `saved_report_email_log` (the app makes them at the start). Redeploy the **main app**.
 - `3.106.2` — **Test shows do not send emails, and two groups of old addresses are removed.** **Test shows:** a show with the TEST mark no longer sends emails. This applies to the automatic PDF emails, *Email PDF* on the show page, advance change alerts, asset approval, piano tuning and fire watch emails, and emails about a mention in a comment. The app tells you why when you try to send a PDF or a fire watch form. The notification bell operates as before. Messages that one user sends to another user still send an email. If you mark a fire watch of a test show as Sent, the app changes the status and sends no email. If you remove the TEST mark, the emails of the show start again. **Removed:** three addresses that had no button in the app: `POST /settings/shows/bulk-archive`, `POST /settings/shows/bulk-delete` and `GET /settings/pdf-emails/diagnose`. Archive and delete shows one at a time in Settings → Shows and on the Archived page. To see the next automatic emails, use Settings → Email → *Next Scheduled Send*. **Redeploy: main app only.**
@@ -636,7 +637,7 @@ Default credentials: **admin / admin123**
 **Archived shows** (`/shows/archived`, the **Archived** tab of the board) lists all archived shows, the newest first. It has a search box (show name, venue, Arts Group), a date range and venue pills.
 - **View** opens the show (with the tag ARCHIVED).
 - **Restore** (staff and admins) puts the show back on the board, and starts its archive time again.
-- Admins can also **Delete** a show for all time, with all of its data (the app shows a confirmation message first).
+- Admins can also **Delete** a show. It goes off all lists, but its data and files stay (refer to [Show Archiving](#show-archiving)).
 
 **My Work:** users with [Projects](#projects) access see the sidebar item as **My Work**, not *My Shows*. It is the same board with two more lists below it:
 - **My projects**: the projects that you are on and that are not archived, with **All projects →**.
@@ -1194,7 +1195,7 @@ also records exports and saves (`SECURITY_SIGNIN_SAVE`,
 `SECURITY_SIGNIN_EXPORT`).
 
 **Notes:** the names move with a show merge. You can restore them with the
-show restore of DB Snapshots. When you delete the show, the app deletes
+show restore of DB Snapshots. When you delete the show, the app keeps
 the names. You can turn off this function in [Feature Modules](#feature-modules).
 Then the tab, the card and the endpoints go out of view. The app keeps the
 saved lists, and shows them again when you enable the module again.
@@ -1857,8 +1858,11 @@ The app does not delete data. You can restore an archived show at any time.
   (`shows.restored_on`). Before 3.6.0, the app archived a restored show again in one
   minute if its dates were before today.
 
-Manage Shows has no delete. Only an admin can delete a show for all time
-(**Delete** on the Archived page).
+- **Delete** (admins, on the Archived page and in the list of drafts): a hard
+  archive. The show goes off all lists, reports and searches. Only admins can
+  open it, and nobody can change it. The app keeps all its data and files.
+  Settings → Shows → **Deleted shows** lists these shows. **Restore** puts a
+  show back in the archive.
 
 ### Clone a Show
 
@@ -2433,7 +2437,7 @@ The **AI History** panel on Settings → AI lists the last 100 AI jobs (filter *
 Use this panel to find the cause of an incorrect extraction or summary.
 
 - The app keeps conversations 30 days. Only admins can see them.
-- Conversations do not go to the syslog or the Audit Log. When a person deletes their show, the app removes them.
+- Conversations do not go to the syslog or the Audit Log. When an admin deletes a show, its conversations stay, without the show tag.
 - Production servers list production jobs. A test server lists only its jobs (it does not list the jobs of production).
 - Jobs from before 3.58.0 have no conversation.
 

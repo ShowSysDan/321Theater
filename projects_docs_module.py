@@ -754,7 +754,8 @@ def _linked_show_ids(db, uid, pid):
     """Linked shows the CALLER can open (the state bundle applies the same
     filter): a show they have no access to is not named anywhere here."""
     ids = [r['show_id'] for r in db.execute(
-        'SELECT show_id FROM pm_shows WHERE project_id = %s ORDER BY id', (pid,)).fetchall()]
+        'SELECT l.show_id FROM pm_shows l JOIN shows s ON s.id = l.show_id '
+                'WHERE l.project_id = %s AND COALESCE(s.is_tentative, 0) < 2 ORDER BY l.id', (pid,)).fetchall()]
     return core.d['accessible_show_ids'](uid, ids)
 
 

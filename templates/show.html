@@ -82,7 +82,7 @@
     </button>
     {% endif %}
     {# Roles toggle_show_test_mode() accepts: admin, or staff not read-only. #}
-    {% if session.get('user_role') == 'admin' or (session.get('user_role') == 'staff' and not session.get('is_readonly')) %}
+    {% if not deleted_info and (session.get('user_role') == 'admin' or (session.get('user_role') == 'staff' and not session.get('is_readonly'))) %}
     <button type="button" class="btn btn-ghost btn-sm" id="test-mode-btn"
             data-is-test="{{ '1' if show.is_test else '0' }}"
             title="Mark this show as test / demo. Reports do not include a test show, and it does not send emails."
@@ -120,6 +120,21 @@
   <button type="button" class="btn btn-primary btn-sm" onclick="confirmTentativeShow({{ show.id }}, this)">Confirm show</button>
   {% endif %}
   {% if tentative_info.archived %}<span class="text-dim" style="font-size:12px">Archived — restore the show before you confirm it.</span>{% endif %}
+</div>
+{% endif %}
+
+{% if deleted_info %}
+<div class="tentative-banner deleted-banner" id="deleted-banner">
+  <span class="tentative-badge">DELETED</span>
+  <span class="tb-text">
+    This show was deleted{% if deleted_info.on %} on {{ deleted_info.on }}{% endif %}. Only admins can see it. Its data and files stay, but nobody can change them.
+  </span>
+  {% if deleted_info.can_restore %}
+  <form method="post" action="{{ url_for('undelete_show', show_id=show.id) }}">
+    <input type="hidden" name="next" value="{{ url_for('show_page', show_id=show.id) }}">
+    <button class="btn btn-primary btn-sm">Restore to the archive</button>
+  </form>
+  {% endif %}
 </div>
 {% endif %}
 

@@ -278,9 +278,9 @@ def _sources_sql(cond, cond_params=(), show_ids=None, off=None):
             continue
         conds = [where] if where else []
         # Tentative (draft) shows are private to their owner / project:
-        # never indexed, for anyone (3.79.0).
+        # never indexed, for anyone (3.79.0). Nor is a deleted show (2 / 3).
         conds.append(f'NOT EXISTS (SELECT 1 FROM shows tz WHERE tz.id = {show} '
-                     f'AND tz.is_tentative = 1)')
+                     f'AND tz.is_tentative <> 0)')
         if show_ids is not None:
             conds.append(f'{show} = ANY(%s)')
             params.append(list(show_ids))

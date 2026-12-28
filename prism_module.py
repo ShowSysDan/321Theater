@@ -835,7 +835,7 @@ def import_staged_events(db, ids, user_id, username, auto=False):
         # first date, so a manually-created show isn't doubled).
         if first_date:
             dup = db.execute(
-                "SELECT id FROM shows WHERE LOWER(name)=LOWER(%s) AND ("
+                "SELECT id FROM shows WHERE COALESCE(is_tentative, 0) < 2 AND LOWER(name)=LOWER(%s) AND ("
                 " show_date=%s OR id IN (SELECT show_id FROM show_performances"
                 "  WHERE perf_date=%s))",
                 (row['name'], first_date, first_date)).fetchone()
@@ -932,11 +932,11 @@ def _page_view():
                 -- are most of the row. Past the limit, the oldest events go.
                 SELECT e.id, e.prism_event_id, e.name, e.event_status, e.first_date,
                        e.last_date, e.venue_name, e.stage_names, e.tour_name,
-                       e.number_of_shows, e.is_rental, e.import_state, e.imported_show_id,
+                       e.number_of_shows, e.is_rental, e.import_state, s.id AS imported_show_id,
                        e.imported_at, e.first_seen_at, e.last_synced_at, e.last_changed_at,
                        s.name AS show_name_321
                 FROM prism_events e
-                LEFT JOIN shows s ON s.id = e.imported_show_id
+                LEFT JOIN shows s ON s.id = e.imported_show_id AND COALESCE(s.is_tentative, 0) < 2
                 ORDER BY COALESCE(e.last_date, e.first_date) DESC NULLS FIRST, e.id
                 LIMIT 5000) x
             ORDER BY x.first_date ASC NULLS LAST, x.name

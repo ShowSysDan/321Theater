@@ -724,6 +724,20 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   selects `status='active'` sees them: side-effecting jobs must keep their own
   date guards (the email/no-labor planners require days_until ≥ 0).
 
+## Delete show = hard archive (3.109.0, the owner's call) — nothing is destroyed
+- `delete_show` adds 2 to `shows.is_tentative` (2 = was ordinary, 3 = was a draft; `_SHOW_DELETED`), stamps
+  `deleted_at` / `deleted_by`, archives. No row and no file goes. `undelete_show` subtracts 2 → the archive.
+  Never add a hard delete; `_purge_show` is only for merge and a failed clone.
+- Queries that ask `is_tentative` = 0 or = 1 leave it out by themselves. A query that wants drafts AND shows
+  uses `COALESCE(s.is_tentative, 0) < 2`. Never test `is_tentative` for truth in text or lists (`== 1` = draft).
+  A child table read without its show (piano, fire watch, guest comments, venues, tags) needs the check too.
+- `_tentative_guard`: admins may GET `/shows/<id>/…`; every write but `undelete_show` is a 409.
+  `accessible_show_ids` / `can_access_show` say no for everyone where the show id comes from a body, a query
+  string or a child row: a route by child id (`/piano-tunings/<tid>`…) must check the show itself.
+- At the delete: chat tags cleared, schedule links detached both ways, waiting field alerts cleared, automatic
+  guest matches undone (`on_show_deleted` / `on_show_restored`), live AI jobs cancelled, finished weekly runs
+  hidden by `_RUN_LIVE_SQL`. Admin forensic tools (Audit Log, File Manager, DB Snapshots) still show the show.
+
 ## Show file attachments — deletion is ARCHIVE, never destroy (2.36.0)
 - `show_attachments` soft-deletes: `deleted_at`/`deleted_by` stamp the row,
   DB-stored blobs are gzip-compressed in place (`is_compressed`; decompressed

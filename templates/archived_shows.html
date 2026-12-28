@@ -62,8 +62,9 @@
         <button class="btn btn-sm btn-ghost">Restore</button>
       </form>
       {% endif %}
-      {% if user.role == 'admin' %}
-      <form method="post" action="{{ url_for('delete_show', show_id=s.id) }}" style="display:inline" onsubmit="return confirm('Delete this show and all its data permanently?')">
+      {% if can_delete %}
+      <form method="post" action="{{ url_for('delete_show', show_id=s.id) }}" style="display:inline" onsubmit="return confirm('Delete this show? It goes off all lists and reports. Its data and files stay, and an admin can restore it.')">
+        <input type="hidden" name="next" value="{{ url_for('archived_shows_page') }}">
         <button class="btn btn-sm btn-danger-ghost">Delete</button>
       </form>
       {% endif %}

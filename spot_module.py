@@ -1046,7 +1046,7 @@ def _queue_view():
                    c.attempts, c.captured_by, c.attachment_id,
                    c.captured_at::timestamptz AS captured_at,
                    c.last_attempt_at::timestamptz AS last_attempt_at
-              FROM spot_captures c JOIN shows s ON s.id = c.show_id
+              FROM spot_captures c JOIN shows s ON s.id = c.show_id AND COALESCE(s.is_tentative, 0) < 2
              ORDER BY COALESCE(c.last_attempt_at, c.captured_at) DESC NULLS LAST
              LIMIT 50""").fetchall()
     finally:

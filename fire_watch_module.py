@@ -325,7 +325,7 @@ def _sending(w):
 
 
 def _load(db, wid):
-    return db.execute(_SELECT_TZ + ' WHERE w.id=%s', (wid,)).fetchone()
+    return db.execute(_SELECT_TZ + ' WHERE w.id=%s AND COALESCE(s.is_tentative, 0) < 2', (wid,)).fetchone()
 
 
 def _lock(db, wid):
@@ -336,7 +336,7 @@ def _lock(db, wid):
         return None
     if r['show_id'] is not None:
         db.execute('SELECT 1 FROM shows WHERE id=%s FOR UPDATE', (r['show_id'],))
-    return db.execute(_SELECT + ' WHERE w.id=%s FOR UPDATE OF w', (wid,)).fetchone()
+    return db.execute(_SELECT + ' WHERE w.id=%s AND COALESCE(s.is_tentative, 0) < 2 FOR UPDATE OF w', (wid,)).fetchone()
 
 
 # ── access ────────────────────────────────────────────────────────────────────
@@ -566,7 +566,7 @@ def show_list(show_id):
     return jsonify({
         'watches': out, 'can_manage': manager,
         'can_request': bool(_editor(show_id)) and not show['is_tentative'],
-        'tentative': bool(show['is_tentative']),
+        'tentative': show['is_tentative'] == 1,
         'defaults': {'watch_date': first.isoformat() if first else '', 'start_time': '', 'blocks': 1,
                      'effect': '', 'venue': show['venue'] or '', 'notes': ''},
         'effects': cfg['effects'], 'venues': venues, 'rates': _rates_out(cfg),
@@ -1048,7 +1048,9 @@ def _send(wid, resend=False, message=None):
         w = _load(db, wid)
     finally:
         db.close()
-    if w and w['show_is_test']:                    # a test show sends no e-mail (3.106.2)
+    if not w:
+        return jsonify({'error': 'Not found'}), 404
+    if w['show_is_test']:                    # a test show sends no e-mail (3.106.2)
         return fail(_d['test_show_no_email'], 409)
     if not to:
         return fail('There is no address for the fire watch form. Add an address in the Fire Watch settings, '
@@ -1153,7 +1155,7 @@ def send_route(wid):
 
 def list_all():
     status = request.args.get('status', 'open')
-    where, params = [], []
+    where, params = ['COALESCE(s.is_tentative, 0) < 2'], []
     if status == 'open':
         where.append('w.status = ANY(%s)')
         params.append(list(OPEN_STATUSES))
@@ -1176,7 +1178,8 @@ def list_all():
             + f" ORDER BY w.watch_date {'DESC' if done else ''}, w.start_time, w.id LIMIT 1000",
             tuple(params)).fetchall()
         counts = {r['status']: r['n'] for r in db.execute(
-            'SELECT status, COUNT(*) AS n FROM fire_watches GROUP BY status').fetchall()}
+            'SELECT w.status, COUNT(*) AS n FROM fire_watches w LEFT JOIN shows s ON s.id = w.show_id '
+            'WHERE COALESCE(s.is_tentative, 0) < 2 GROUP BY w.status').fetchall()}
         venues = _d['venues'](db)
         t = db.execute('SELECT name FROM pdf_templates WHERE id=%s', (cfg['pdf_template_id'],)
                        ).fetchone() if cfg['pdf_template_id'] else None

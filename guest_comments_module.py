@@ -383,6 +383,32 @@ def counts_for_shows(db, show_ids):
     return out
 
 
+# _COLS, but a comment on a DELETED show reads as "not on a show" (3.109.0).
+_COLS_LIVE_SHOW = _COLS.replace(
+    'show_id', '(SELECT s.id FROM shows s WHERE s.id = guest_comments.show_id '
+               'AND COALESCE(s.is_tentative, 0) < 2) AS show_id', 1)
+
+
+def on_show_deleted(db, show_id):
+    """Delete show (3.109.0): comments that the app filed on it go back to
+    "needs a show", so they can go to the correct one. One that a person
+    filed by hand stays. The note says where each one was, for
+    on_show_restored. Caller commits."""
+    db.execute("UPDATE guest_comments SET show_id = NULL, match_method = '', "
+               "match_note = 'show #' || %s || ' was deleted; it was matched by: ' || COALESCE(match_method, '') "
+               "WHERE show_id = %s AND COALESCE(match_method, '') <> 'manual'", (str(int(show_id)), show_id))
+
+
+def on_show_restored(db, show_id):
+    """Put back what on_show_deleted took off, but not a comment that is on
+    a different show now; then match the rest again. Caller commits."""
+    note = f'show #{int(show_id)} was deleted; it was matched by: '
+    db.execute('UPDATE guest_comments SET show_id = %s, match_method = substr(match_note, %s), match_note = %s '
+               'WHERE show_id IS NULL AND starts_with(match_note, %s)',
+               (show_id, len(note) + 1, 'the show was restored', note))
+    _rematch(db)
+
+
 def comments_for_report(db, show_ids=None, d_from=None, d_to=None,
                         venue=None):
     """The weekly report's rows.
@@ -421,7 +447,7 @@ def comments_for_report(db, show_ids=None, d_from=None, d_to=None,
         conds.append('lower(venue_raw) = ANY(%s)')
         params.append(sorted(keys))
     rows = db.execute(
-        f'SELECT {_COLS} FROM guest_comments WHERE {" AND ".join(conds)} '
+        f'SELECT {_COLS_LIVE_SHOW} FROM guest_comments WHERE {" AND ".join(conds)} '
         f'ORDER BY show_date, venue_raw, id', tuple(params)).fetchall()
     return [_row_out(r) for r in rows]
 
