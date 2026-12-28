@@ -73,7 +73,7 @@ const _HELP_PAGES = {
             <li><strong>File fields</strong>: <strong>⤴ Upload file</strong>. The app adds PDFs, images and Word files to the end of the Advance PDF.</li>
             <li><strong>PDF forms</strong>: <strong>Fill out form →</strong> opens the form in a dialog. The status is <em>Not started / Draft saved / Filled</em>. <strong>Download filled PDF</strong> gives the completed form.</li>
           </ul></li>
-        <li>Some fields and dropdown items show only when a different field has a specified value. Each field has a "Conditional show when" setting in Settings → Form Fields. You can join conditions with <code>&amp;&amp;</code>.</li>
+        <li>Some fields and dropdown items show only when a different field has a specified value. Each field has a "When to show this field" setting in Settings → Form Fields. An admin selects the field, the comparison and the answer from lists. A condition can have more than one rule: all of them or any of them must be true.</li>
         <li><strong>Piano Tuning</strong> panel: the form sets its position. The usual position is below Backline.
           <ul style="${_HELP_UL}">
             <li><strong>+ Request Tuning</strong> sends a request to the piano tuning manager. Give the piano (from the Piano category of the Asset Manager, and if you want, the unit / S/N), the date and time, and notes.</li>
@@ -600,7 +600,7 @@ const _HELP_PAGES = {
         <li><strong>Merge Duplicates</strong>: move all data from a duplicate show onto the show that you keep.</li>
         <li><strong>Form Fields</strong>:
           <ul style="${_HELP_UL}">
-            <li><strong>Advance Fields</strong>: <strong>+ Add Section</strong>, Edit / Delete sections and fields, and drag <strong>⠿</strong> to change the sequence. Each field has a type (text, date, dropdown, yes/no, contact, arts group, file upload, notes, PDF form, piano tuning and other types), items, a width, an optional "show when" condition, change alerts and an AI hint. You can remove a field from the PDF. Changes apply to all shows immediately.</li>
+            <li><strong>Advance Fields</strong>: <strong>+ Add Section</strong>, Edit / Delete sections and fields, and drag <strong>⠿</strong> to change the sequence. Each field has a type (text, date, dropdown, yes/no, contact, arts group, file upload, notes, PDF form, piano tuning and other types), a list of options, a width, change alerts and an AI hint. <strong>When to show this field</strong> sets the condition of a field: select <strong>Only when…</strong>, then add rules. An option can have a condition also. To give one condition to more than one option, select the options, then click <strong>Show the selected options only when…</strong>. You can remove a field from the PDF. Changes apply to all shows immediately.</li>
             <li><strong>Schedule Fields</strong>: the Venue &amp; Tech Info fields on the Production Schedule. Link one to an advance field to show a read-only copy of it, or list it with the contacts.</li>
             <li><strong>Day Templates</strong>: <strong>+ New Template</strong>, Edit and Delete. A template is a schedule with a name (start, end, description, notes). A schedule day applies it from its Tools menu.</li>
             <li><strong>PDF Form Templates →</strong>: fillable PDFs for pdf_form fields (a different page).</li>
