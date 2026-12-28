@@ -3780,6 +3780,13 @@ html.embed-view body { padding: 0 !important; }
 .retired-list td, .retired-list th { padding: 4px 6px; text-align: left; vertical-align: top; }
 
 /* ── Show estimates (3.92.0) — Estimate tab, Estimates page, templates ─── */
+.est-testing { margin: 0 0 12px; font-size: 12px; color: var(--text-dim); }
+.est-testing-tag { display: inline-block; font-size: 9px; font-weight: 700; padding: 2px 7px; border-radius: 3px; letter-spacing: .06em;
+  background: color-mix(in srgb, var(--yellow) 22%, transparent); color: var(--orange-text, var(--yellow)); }
+.et-testers { list-style: none; margin: 0; padding: 0; }
+.et-testers li { display: flex; gap: 8px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+.et-testers li > span:first-child { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+#et-found { max-height: 320px; overflow-y: auto; }
 .est-root { display: flex; flex-direction: column; gap: 14px; }
 .est-empty { max-width: 640px; padding: 22px 4px; }
 .est-empty h3 { margin: 0 0 6px; font-size: 16px; }

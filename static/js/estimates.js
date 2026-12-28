@@ -395,7 +395,7 @@
         if (S.show.can_confirm) acts.appendChild(el('button', {class: 'btn btn-primary btn-sm', type: 'button', onclick: pullLive}, 'Pull show live'));
       } else {
         acts.appendChild(el('button', {class: 'btn btn-primary btn-sm', type: 'button', onclick: () => {
-          if (confirm('Lock this estimate? Its numbers stay the same from this time on. An admin can open it again.'))
+          if (confirm('Lock this estimate? Its numbers stay the same from this time on. You can open it again.'))
             write('POST', '/lock', {});
         }}, 'Lock estimate'));
       }
@@ -405,7 +405,7 @@
     }
     if (!draft && S.can_reopen && CAN_EDIT) {
       acts.appendChild(el('button', {class: 'btn btn-ghost btn-sm', type: 'button', onclick: () => {
-        if (confirm('Open this locked estimate again as a draft? (Admin)')) write('POST', '/reopen', {});
+        if (confirm('Open this locked estimate again as a draft?')) write('POST', '/reopen', {});
       }}, 'Reopen'));
     }
     return el('div', {class: 'est-head'},
@@ -605,7 +605,7 @@
     const list = T.rentals || [];
     if (!list.length) {
       return el('div', {class: 'text-dim'}, 'No external rentals in the catalog at this time. ',
-        el('a', {href: '/assets'}, 'Add them in the Asset Manager'),
+        S.can_assets ? el('a', {href: '/assets'}, 'Add them in the Asset Manager') : 'An asset manager adds them in the Asset Manager',
         ' (in a category marked External rentals). Or, add a custom line.');
     }
     const sel = el('select', {class: 'field-input field-input-sm', style: 'max-width:100%'});

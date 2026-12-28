@@ -38,7 +38,7 @@ AUDIENCE_LABELS = {
     'asset_manager':   'Admins, content admins & asset managers',
     'labor_scheduler': 'Labor schedulers (staff, admins & users with the Scheduler permission)',
     'piano_manager':   'Admins & piano tuning managers (when the Piano Tuning module is on)',
-    'estimates':       'Admins only (when the Show Estimates & Budgets module is on)',
+    'estimates':       'The testers of Show Estimates & Budgets (Settings → Modules)',
     'reports':         'Anyone with a report: admins, content admins, asset managers, labor schedulers, piano tuning managers',
 }
 

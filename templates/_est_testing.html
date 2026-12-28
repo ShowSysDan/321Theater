@@ -1,0 +1,3 @@
+{# The mark on every Show Estimates page while the feature is in test. #}
+<p class="est-testing"><span class="est-testing-tag">TESTING</span> Only selected users can see this feature. Do not show it to other users.
+  {%- if can_testers %} <a href="{{ url_for('estimate_testers_page') }}">Testers</a>{% endif %}</p>

@@ -11,6 +11,7 @@
 <div id="tab-estimate" class="tab-pane {% if tab == 'estimate' %}active{% endif %}"
      data-show-id="{{ show.id }}"
      data-can-edit="{{ '0' if restricted else '1' }}">
+  {% include "_est_testing.html" %}
   <div id="est-root" class="est-root">
     <p class="text-dim" style="padding:18px 4px">Loading the estimate…</p>
   </div>

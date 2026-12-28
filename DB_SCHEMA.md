@@ -106,7 +106,7 @@ Key/value store of app-wide settings edited in Settings (SMTP, modules `module_<
 
 | Column | Type | Notes |
 |---|---|---|
-| `key` | TEXT PK | Setting name (e.g. `pdf_email_send_hour`, `module_spot_enabled`). |
+| `key` | TEXT PK | Setting name (e.g. `pdf_email_send_hour`, `module_spot_enabled`; `module_estimates_testers` = JSON list of the user ids that may see Show Estimates & Budgets while it is in test, missing = nobody). |
 | `value` | TEXT, default `''` | Setting value as text ('1'/'0' for switches, JSON for lists, data-URL for logos). |
 
 ### `audit_log`
