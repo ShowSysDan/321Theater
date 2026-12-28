@@ -31239,7 +31239,10 @@ def _compute_locked_price(daily_rate, weekly_rate, rental_start, rental_end,
 def _finite(v):
     """float(v), but 'nan' / 'inf' are a ValueError like any other bad number:
     one stored NaN turns every total it reaches into NaN."""
-    f = float(v)
+    try:
+        f = float(v)
+    except OverflowError as e:      # a JSON integer with hundreds of digits
+        raise ValueError(str(e)) from None
     if not math.isfinite(f):
         raise ValueError('not a finite number')
     return f
