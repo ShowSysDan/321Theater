@@ -189,10 +189,7 @@ let _cats = [], _types = [];
 let _editRow = null, _delRow = null, _mergeSrc = null, _childrenSrc = null;
 let _searchTimer = null;
 
-function esc(s) {
-  return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
-    {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
+const esc = _esc;
 function toast(msg) {
   const t = document.getElementById('dbt-toast');
   t.textContent = msg; t.style.display = '';

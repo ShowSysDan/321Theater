@@ -67,6 +67,8 @@ from flask import (abort, has_request_context, jsonify, redirect,
                    render_template, request, session, url_for)
 from markupsafe import Markup, escape
 
+from web_util import like_pattern
+
 # Filled by register().
 _d = {}
 
@@ -293,10 +295,6 @@ def _sources_sql(cond, cond_params=(), show_ids=None, off=None):
     return '\nUNION ALL\n'.join(parts), params
 
 
-def _like_escape(s):
-    return s.replace('\\', '\\\\').replace('%', r'\%').replace('_', r'\_')
-
-
 # ─── Access ───────────────────────────────────────────────────────────────────
 
 def _accessible_ids():
@@ -404,7 +402,7 @@ def content_hits(db, q, show_ids):
     for a case-insensitive phrase anywhere in the tag sources."""
     if not q or (show_ids is not None and not show_ids):
         return {}
-    like = '%' + _like_escape(q) + '%'
+    like = like_pattern(q)
     src, params = _sources_sql('{body} ILIKE %s', (like,), show_ids)
     rows = _d['get_db_rows'](db, f"""
         SELECT * FROM (

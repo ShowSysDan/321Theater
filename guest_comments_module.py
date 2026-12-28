@@ -102,6 +102,7 @@ from functools import wraps
 from flask import Response, abort, jsonify, render_template, request, session
 
 import guest_survey
+from web_util import json_obj, like_pattern
 
 _d = {}
 
@@ -181,14 +182,6 @@ def _readonly_refusal():
     if session.get('is_readonly'):
         return jsonify({'success': False, 'error': 'Read-only access.'}), 403
     return None
-
-
-def _body():
-    """The request's JSON body as a dict — {} for a missing, invalid or
-    non-object body (a bare string / number / list), so a malformed body gets
-    the route's own 400 instead of an AttributeError 500 (app.py `_json_obj`)."""
-    data = request.get_json(silent=True)
-    return data if isinstance(data, dict) else {}
 
 
 # ─── Value coercion ───────────────────────────────────────────────────────────
@@ -1221,7 +1214,7 @@ def _import_delete_view(iid):
         # Hidden rows stay for the same reason hand-assigned ones do: both are
         # a person's decision about that comment. Dropping a hidden one would
         # bring it back, visible, on the next import of the same week.
-        everything = _body().get('everything') is True
+        everything = json_obj().get('everything') is True
         keep = '' if everything else "AND COALESCE(match_method, '') <> 'manual' AND is_hidden = 0 "
         deleted = len(db.execute(
             f"DELETE FROM guest_comments WHERE import_id = %s {keep}"
@@ -1254,11 +1247,6 @@ _HOW = {
 }
 
 
-def _like(q):
-    """`q` as a LIKE pattern matching it anywhere, its own % _ \\ escaped."""
-    return '%' + q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
-
-
 def _browse_where(src):
     """(sql, params, error) for the Browse filters in `src` (request.args or a
     JSON body — any mapping). Every key is optional; an empty value is no
@@ -1273,7 +1261,7 @@ def _browse_where(src):
     if q:
         conds.append("(gc.comment_text ILIKE %s ESCAPE '\\' OR gc.show_raw ILIKE %s ESCAPE '\\' "
                      "OR gc.venue_raw ILIKE %s ESCAPE '\\' OR s.name ILIKE %s ESCAPE '\\')")
-        params += [_like(q)] * 4
+        params += [like_pattern(q)] * 4
     if g('show_id'):
         sid = _int(g('show_id'))
         if sid is None:
@@ -1473,7 +1461,7 @@ def _export_view():
     if q:
         dconds.append("(x.comment_text ILIKE %s ESCAPE '\\' OR x.show_raw ILIKE %s ESCAPE '\\' "
                       "OR x.venue_raw ILIKE %s ESCAPE '\\')")
-        dargs += [_like(q)] * 3
+        dargs += [like_pattern(q)] * 3
     db = _d['get_db']()
     try:
         if scope == 'reviewed':
@@ -1572,7 +1560,7 @@ def _delete_view():
     refused = _readonly_refusal()
     if refused:
         return refused
-    ids, err = _ids_from(_body())
+    ids, err = _ids_from(json_obj())
     if err:
         return err
     db = _d['get_db']()
@@ -1598,7 +1586,7 @@ def _delete_matching_view():
     refused = _readonly_refusal()
     if refused:
         return refused
-    body = _body()
+    body = json_obj()
     where, params, err = _browse_where(body)
     if err:
         return jsonify({'success': False, 'error': err}), 400
@@ -1640,7 +1628,7 @@ def _reset_view():
     refused = _readonly_refusal()
     if refused:
         return refused
-    if _body().get('confirm') != 'DELETE':
+    if json_obj().get('confirm') != 'DELETE':
         return jsonify({'success': False, 'error': 'Type DELETE to make sure.'}), 400
     db = _d['get_db']()
     try:
@@ -1670,7 +1658,7 @@ def _assign_view():
     refused = _readonly_refusal()
     if refused:
         return refused
-    data = _body()
+    data = json_obj()
     cid = _int(data.get('id'))
     if cid is None:
         return jsonify({'success': False, 'error': 'Which comment?'}), 400
@@ -1718,7 +1706,7 @@ def _hide_view():
     refused = _readonly_refusal()
     if refused:
         return refused
-    data = _body()
+    data = json_obj()
     ids, err = _ids_from(data)
     if err:
         return err
@@ -1892,7 +1880,7 @@ def _review_view():
     if not _ai_enabled():
         return jsonify({'success': False,
                         'error': 'AI is off (Settings → AI).'}), 404
-    redo = _body().get('redo') in (True, 1, '1', 'true', 'on')
+    redo = json_obj().get('redo') in (True, 1, '1', 'true', 'on')
     ai = _ai_module()
     db = _d['get_db']()
     try:
@@ -1927,7 +1915,7 @@ def _ai_clear_view():
     refused = _readonly_refusal()
     if refused:
         return refused
-    data = _body()
+    data = json_obj()
     want_all = data.get('all') in (True, 1, '1', 'true', 'on')
     ids = None
     if not want_all:
@@ -1958,7 +1946,7 @@ def _venue_map_view():
     refused = _readonly_refusal()
     if refused:
         return refused
-    data = _body()
+    data = json_obj()
     key = guest_survey.venue_key(data.get('survey_venue'))[:200]
     if not key:
         return jsonify({'success': False, 'error': 'Select the survey venue.'}), 400

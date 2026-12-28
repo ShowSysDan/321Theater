@@ -160,14 +160,7 @@
 </style>
 
 <script>
-function esc(s) {
-  return String(s == null ? '' : s)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+const esc = _esc;
 
 async function toggleTypeUnits(typeId) {
   const container = document.getElementById(`type-units-${typeId}`);

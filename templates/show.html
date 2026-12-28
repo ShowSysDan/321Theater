@@ -376,7 +376,7 @@
   const CAN_EDIT = {{ 'true' if can_edit_advance else 'false' }};
   let _tunings = [], _defaults = {}, _canManage = false, _pianos = [];
   const H = {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'};
-  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = _esc;
   const money = v => (v === null || v === undefined) ? '' : `$${Number(v).toFixed(2)}`;
 
   let _pianoSeq = 0;
@@ -2172,9 +2172,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
       + (erOff > 0 ? `${grandTotal > 0 ? ' · ' : ''}$${erOff.toFixed(2)} not on invoice` : '');
   }
 
-  function esc(s) {
-    return String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  }
+  const esc = _esc;
 
   window.applyCompanyRates = async function() {
     if (!confirm('Re-price these lines at the rates of the Performance Company of the show? Prices that the approver typed do not change. If the rental has approval, it must get approval again.')) return;
@@ -2185,15 +2183,6 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
     if (d.skipped_override) alert(`${d.changed} line(s) re-priced. ${d.skipped_override} line(s) with a price that the approver typed did not change.`);
     loadAssetsTab();
   };
-
-  // For strings embedded in a single-quoted JS literal inside a double-quoted
-  // inline onclick attribute: JS-escape FIRST, then HTML-escape. esc() alone
-  // isn't enough — an unescaped " ended the attribute early (an asset named
-  // `Macbook Air (13")` broke the whole add-asset picker with a SyntaxError),
-  // and HTML-escaping ' without the JS escape breaks names with apostrophes.
-  function escJsAttr(s) {
-    return esc(String(s||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'"));
-  }
 
   // ── Add Asset browser (3.35.0) ───────────────────────────────────────────
   // Search stays PRIMARY: the box sits on top, is focused on open, and typing
@@ -7101,7 +7090,7 @@ async function emailPdf(showId, pdfType, btn) {
   const ITAB = {{ tab | tojson }};
   const body = document.getElementById('spot-levels-body');
   if (!body) return;
-  const E = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const E = _esc;
   const N = v => (typeof v === 'number' && isFinite(v)) ? v.toFixed(1) : '—';
   const HM = iso => { const d = iso ? parseServerTime(iso) : null;
     return d && !isNaN(d) ? d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false}) : ''; };

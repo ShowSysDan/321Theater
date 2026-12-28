@@ -530,7 +530,7 @@ html[data-theme="light"] .rpt-warn-text { color: #8a5a00; }
 <script>
 (function() {
   const H = {'X-Requested-With': 'XMLHttpRequest'};
-  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = _esc;
   // A negative amount reads −$2,726.25 (sign before the dollar sign).
   const money = v => (v === null || v === undefined) ? '—'
     : (Number(v) < 0 ? '−' : '') + '$' + Math.abs(Number(v)).toLocaleString(undefined, {minimumFractionDigits: 2, maximumFractionDigits: 2});

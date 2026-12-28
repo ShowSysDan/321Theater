@@ -1,4 +1,4 @@
-"""Small request helpers that app.py and its modules share.
+"""Small request / SQL helpers that app.py and its modules share.
 Imports nothing of the app."""
 from flask import abort, jsonify, make_response, request
 
@@ -25,3 +25,9 @@ def json_body():
         abort(make_response(jsonify({'success': False,
                                      'error': 'The request is not correct.'}), 400))
     return data
+
+
+def like_pattern(q):
+    """A bound LIKE / ILIKE pattern that matches `q` anywhere, its own
+    % _ \\ taken literally."""
+    return '%' + str(q).replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'

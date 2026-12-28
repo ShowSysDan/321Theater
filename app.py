@@ -67,7 +67,7 @@ from io import BytesIO
 import app_config
 import project_docs
 import render_upload  # uploaded content -> PDF in a limited child process
-from web_util import json_body as _json_body, json_obj as _json_obj
+from web_util import json_body as _json_body, json_obj as _json_obj, like_pattern
 import server_unit  # dependency-free; one lead worker + shared slots per server
 import db_adapter
 from db_adapter import DBIntegrityError
@@ -13316,25 +13316,6 @@ def _libreoffice_convert_to_pdf(data, filename):
 _libreoffice_convert_to_pdf.was_busy = lambda: getattr(_LO_LAST, 'busy', False)
 
 
-def _wp_data_only_fetcher():
-    """WeasyPrint URL fetcher for PDFs built around UPLOADED content: inline
-    data: URLs and NOTHING else, so an uploaded SVG (or any other file) can
-    never make the server fetch an address or read a local file. Newer
-    WeasyPrint takes a URLFetcher object (and refuses a plain function);
-    older ones take a function. Same as projects_docs_module's."""
-    try:
-        from weasyprint.urls import URLFetcher
-    except ImportError:
-        from weasyprint import default_url_fetcher
-
-        def data_only(url, *args, **kwargs):
-            if str(url)[:5].lower() == 'data:':
-                return default_url_fetcher(url, *args, **kwargs)
-            raise ValueError('external resources are not loaded')
-        return data_only
-    return URLFetcher(allowed_protocols=('data',), allow_redirects=False)
-
-
 def _render_omitted_files_index_pdf(omitted, base_url):
     """Build a single trailing index page listing attachments that couldn't be
     embedded (video, audio, archives, unknown). Returns PDF bytes or None."""
@@ -13390,7 +13371,7 @@ def _render_omitted_files_index_pdf(omitted, base_url):
             </table>
         </body></html>"""
         from weasyprint import HTML as WP_HTML
-        return WP_HTML(string=html, url_fetcher=_wp_data_only_fetcher()).write_pdf(
+        return WP_HTML(string=html, url_fetcher=render_upload.data_only_fetcher()).write_pdf(
             font_config=_wp_font_config())
     except Exception as e:
         app.logger.warning(f"Omitted-files index render failed: {e}")
@@ -13572,7 +13553,7 @@ def _render_attachment_wrapper_pdf(data, mime, filename, section_label,
                 app.logger.warning(f'Wrapper PDF for {filename}: stopped by the time or memory limit')
             return pdf
         from weasyprint import HTML as WP_HTML
-        return WP_HTML(string=html, url_fetcher=_wp_data_only_fetcher()).write_pdf(
+        return WP_HTML(string=html, url_fetcher=render_upload.data_only_fetcher()).write_pdf(
             font_config=_wp_font_config())
     except Exception as e:
         app.logger.warning(f"Wrapper PDF render failed for {filename}: {e}")
@@ -16833,12 +16814,6 @@ def _audit_filter_lists(db):
     return c['types'], c['deleted_shows']
 
 
-def _audit_like(v):
-    """An ILIKE pattern matching `v` literally anywhere (\\ % _ escaped)."""
-    v = str(v).replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
-    return f'%{v}%'
-
-
 # Show estimates are in test (_estimates_access): for everyone else the Audit
 # Log has no rows about them, and ordinary rows do not name them.
 _AUDIT_NO_ESTIMATES_SQL = ("(al.entity_type IS NULL OR al.entity_type <> ALL(%s)) "
@@ -16949,7 +16924,7 @@ def audit_log_view():
             # Display-name matches become user ids first, so the search
             # predicate stays on audit_log alone (an OR across the users
             # join can't use anything and probed users once per row).
-            pat = _audit_like(q)
+            pat = like_pattern(q)
             name_ids = [r['id'] for r in db.execute(
                 "SELECT id FROM users WHERE display_name ILIKE %s ESCAPE '\\' LIMIT 500",
                 (pat,)).fetchall()]
@@ -23677,7 +23652,7 @@ def _email_log_filters(args):
     q = (args.get('q') or '').strip()
     if q:
         where.append('(l.recipient ILIKE %s OR l.subject ILIKE %s)')
-        like = '%' + q.replace('\\', '\\\\').replace('%', r'\%').replace('_', r'\_') + '%'
+        like = like_pattern(q)
         params += [like, like]
     rcpt = (args.get('recipient') or '').strip().lower()
     if rcpt:
@@ -38591,7 +38566,7 @@ def _readiness_list_ids(db, window, include_test, q):
         where.append('COALESCE(s.is_test, 0) = 0')
     if q:
         where.append("(s.name ILIKE %s OR COALESCE(s.venue, '') ILIKE %s)")
-        pat = _audit_like(q)
+        pat = like_pattern(q)
         params += [pat, pat]
     rows = db.execute(f"""
         SELECT s.id,

@@ -153,6 +153,8 @@ from datetime import date, timedelta
 from flask import abort, g, has_request_context, jsonify, make_response, render_template, request, session, url_for
 from werkzeug.utils import secure_filename
 
+from web_util import json_obj
+
 _d = {}
 
 KINDS = ('labor', 'gear', 'rental', 'other')
@@ -484,14 +486,6 @@ def _line_label(l):
     return f"{l.get('kind') or ''} line: {l.get('label') or ''}".strip()
 
 
-def _json_body():
-    try:
-        data = request.get_json(force=True, silent=True)
-    except Exception:
-        data = None
-    return data if isinstance(data, dict) else {}
-
-
 def _price_card(daily, weekly, days, consumable):
     start = date(2000, 1, 3)
     return float(_d['compute_locked_price'](daily, weekly, start.isoformat(),
@@ -614,7 +608,7 @@ def _testers_save():
     """{add: user id} or {remove: user id}, one at a time. Two changes ask
     first (409 needs_confirm, then `confirm: true`): the one that would close
     this page to the person who makes it, and removing the last admin."""
-    data = _json_body()
+    data = json_obj()
     add = type(data.get('add')) is int
     uid = data.get('add') if add else data.get('remove')
     if type(uid) is not int or not 0 < uid < 2**31:
@@ -1041,7 +1035,7 @@ def _estimate_create(show_id):
     g = _show_guard(show_id, write=True)
     if g:
         return g
-    data = _json_body()
+    data = json_obj()
     db = _db()
     try:
         try:
@@ -1077,7 +1071,7 @@ def _estimate_update(show_id):
     g = _show_guard(show_id, write=True)
     if g:
         return g
-    data = _json_body()
+    data = json_obj()
     db = _db()
     try:
         try:
@@ -1138,7 +1132,7 @@ def _estimate_delete(show_id):
     g = _show_guard(show_id, write=True)
     if g:
         return g
-    data = _json_body()
+    data = json_obj()
     db = _db()
     try:
         try:
@@ -1263,7 +1257,7 @@ def _lines_add(show_id):
     g = _show_guard(show_id, write=True)
     if g:
         return g
-    data = _json_body()
+    data = json_obj()
     db = _db()
     try:
         try:
@@ -1292,7 +1286,7 @@ def _line_update(show_id, lid):
     g = _show_guard(show_id, write=True)
     if g:
         return g
-    data = _json_body()
+    data = json_obj()
     db = _db()
     try:
         try:
@@ -1349,7 +1343,7 @@ def _line_delete(show_id, lid):
     g = _show_guard(show_id, write=True)
     if g:
         return g
-    data = _json_body()
+    data = json_obj()
     db = _db()
     try:
         try:
@@ -1380,7 +1374,7 @@ def _estimate_lock(show_id):
     g = _show_guard(show_id, write=True)
     if g:
         return g
-    data = _json_body()
+    data = json_obj()
     db = _db()
     try:
         try:
@@ -1406,7 +1400,7 @@ def _estimate_reopen(show_id):
     g = _show_guard(show_id, write=True)
     if g:
         return g
-    data = _json_body()
+    data = json_obj()
     db = _db()
     try:
         try:
@@ -1444,7 +1438,7 @@ def _copy_gear(show_id):
     g = _show_guard(show_id, write=True)
     if g:
         return g
-    data = _json_body()
+    data = json_obj()
     db = _db()
     try:
         try:
@@ -1772,7 +1766,7 @@ def _budget_put(show_id):
     g = _budget_guard(show_id, write=True)
     if g:
         return g
-    data = _json_body()
+    data = json_obj()
     db = _db()
     try:
         try:
@@ -1846,7 +1840,7 @@ def _budget_delete(show_id):
     g = _budget_guard(show_id, write=True)
     if g:
         return g
-    data = _json_body()
+    data = json_obj()
     db = _db()
     try:
         try:
@@ -1874,7 +1868,7 @@ def _budget_from_estimate(show_id):
     g = _budget_guard(show_id, write=True)
     if g:
         return g
-    data = _json_body()
+    data = json_obj()
     db = _db()
     try:
         try:
@@ -2076,7 +2070,7 @@ def _block_save(bid=None):
     g = _tpl_write_guard()
     if g:
         return g
-    data = _json_body()
+    data = json_obj()
     db = _db()
     try:
         try:

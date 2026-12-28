@@ -41,6 +41,7 @@ from flask import abort, jsonify, make_response, request, session
 from werkzeug.utils import secure_filename
 
 import db_adapter
+from web_util import like_pattern
 
 _d = {}
 
@@ -1153,7 +1154,7 @@ def list_all():
         params.append(status)
     q = request.args.get('q', '').strip()[:100]
     if q:
-        like = '%' + q.replace('\\', '\\\\').replace('%', r'\%').replace('_', r'\_') + '%'
+        like = like_pattern(q)
         cols = ('s.name', 'w.purpose', 'w.venue', 'w.effect', 'w.notes', 'w.manager_notes',
                 'w.requested_by_name')
         where.append('(' + ' OR '.join(f'{c} ILIKE %s' for c in cols) + ')')

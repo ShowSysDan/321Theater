@@ -413,8 +413,7 @@ async function perfReset(scope) {
   const pauseBtn = document.getElementById('perf-live-pause');
   let rows = [], cursor = 0, paused = false, stopped = false, timer = null, renewTimer = null;
 
-  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g,
-    c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = _esc;
   const msCls = ms => ms >= 1000 ? 'perf-vslow' : (ms >= 250 ? 'perf-slow' : '');
   function visible(r) {
     if (hidePoll.checked && POLL_RE.test(r.endpoint)) return false;

@@ -578,12 +578,7 @@
 
   /* ── helpers ──────────────────────────────────────────────────── */
 
-  function escapeHtml(s) {
-    if (s == null) return '';
-    return String(s).replace(/[&<>"']/g, c => ({
-      '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
-    }[c]));
-  }
+  const escapeHtml = _esc;
   /* Project crew tag (3.66.0): `pm_project` = {id, name, member} on a bucket
      that belongs to a Project, else null. Only a member gets the link — the
      project answers 404 to anyone else. Built with textContent only. */

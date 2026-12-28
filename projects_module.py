@@ -118,6 +118,8 @@ from flask import (abort, g, has_request_context, jsonify, redirect, render_temp
                    request, send_file, session)
 from werkzeug.exceptions import HTTPException
 
+from web_util import like_pattern
+
 MODULE_KEY = 'projects'
 _SETTING = 'module_projects_enabled'
 
@@ -667,11 +669,6 @@ def iso(d):
 def ts(v):
     """A timestamp for browser JS — select the column `::timestamptz`."""
     return _d['ts_out'](v) if v is not None else None
-
-
-def _like(q):
-    """A bound ILIKE pattern for user text (%, _ and \\ taken literally)."""
-    return '%' + q.replace('\\', '\\\\').replace('%', r'\%').replace('_', r'\_') + '%'
 
 
 def _quote(title):
@@ -2343,7 +2340,7 @@ def _routes_projects(app):
         n = to_int(body['limit'], 'Limit', 1, 50) if body.get('limit') is not None else 8
         if len(q) < 2:
             return jsonify({'results': []})
-        like = _like(q)
+        like = like_pattern(q)
         projects = db.execute(
             """SELECT p.id, p.name, p.status FROM pm_projects p
                  JOIN pm_members m ON m.project_id = p.id AND m.user_id = %s
@@ -3623,7 +3620,7 @@ def _routes_shows(app):
         then nearest to today. '' lists the nearest ones."""
         ctx(db, pid, 'edit')
         q = clean_text(_body().get('q'), CAPS['q'], 'Search', line=True)
-        like = _like(q)
+        like = like_pattern(q)
         rows = db.execute(
             """SELECT s.id, s.name, s.show_date, s.venue, s.show_mode, s.status,
                       COALESCE(s.is_test, 0) AS is_test
@@ -4120,7 +4117,7 @@ def _routes_contacts(app):
         copy an entry into the project."""
         ctx(db, pid, 'edit')
         q = clean_text(_body().get('q'), CAPS['q'], 'Search', line=True)
-        like = _like(q)
+        like = like_pattern(q)
         rows = db.execute(
             """SELECT id, name, title, department, email, phone FROM contacts
                 WHERE name ILIKE %s OR COALESCE(title, '') ILIKE %s OR COALESCE(department, '') ILIKE %s
@@ -4144,7 +4141,7 @@ def _routes_search(app):
         q = clean_text(_body().get('q'), CAPS['q'], 'Search', line=True)
         if len(q) < 2:
             raise Refuse(400, 'Type a minimum of 2 characters.')
-        like, out = _like(q), []
+        like, out = like_pattern(q), []
         span = 120 + len(q)
 
         def add(kind, rid, title, text, tab, cut=(False, False), **params):

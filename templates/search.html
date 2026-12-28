@@ -113,10 +113,7 @@
   let tags = [], status = 'all';
   let seq = 0, timer = null, committed = null, lastWasTyping = false;
 
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, c =>
-      ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
-  }
+  const esc = _esc;
   function normTag(s) {
     s = String(s || '').trim().replace(/^#/, '').toLowerCase();
     return s && s.length <= 50 && TAG_OK.test(s) ? s : null;

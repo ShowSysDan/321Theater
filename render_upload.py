@@ -77,6 +77,14 @@ def _smaller(m):
             f'{base64.b64encode(out.getvalue()).decode()}"')
 
 
+def data_only_fetcher():
+    """THE WeasyPrint URL fetcher for uploaded or typed content: inline data:
+    URLs and nothing else, so it can never make the server request an address
+    or read a local file."""
+    from weasyprint.urls import URLFetcher
+    return URLFetcher(allowed_protocols=('data',), allow_redirects=False)
+
+
 def _child(mode):
     resource.setrlimit(resource.RLIMIT_CPU, (_CPU_S, _CPU_S + 2))
     resource.setrlimit(resource.RLIMIT_AS, (_MEMORY, _MEMORY))
@@ -92,9 +100,7 @@ def _child(mode):
     else:
         html = re.sub(r'src="data:image/[^";,]*;base64,([A-Za-z0-9+/=]+)"', _smaller, data.decode('utf-8'))
         from weasyprint import HTML
-        from weasyprint.urls import URLFetcher
-        pdf = HTML(string=html, url_fetcher=URLFetcher(
-            allowed_protocols=('data',), allow_redirects=False)).write_pdf()
+        pdf = HTML(string=html, url_fetcher=data_only_fetcher()).write_pdf()
     sys.stdout.buffer.write(pdf)
 
 

@@ -38,11 +38,7 @@
     return /(https?:\/\/[^\s<>"']+)|(^|[^A-Za-z0-9_&\/#])#([A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)|@([A-Za-z0-9_][\w.'-]*?)(?=\s|$)/g;
   }
 
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
-    });
-  }
+  var esc = window._esc;
   function href(tag) { return '/tags/' + encodeURIComponent(tag); }
 
   function normalize(s) {

@@ -5426,13 +5426,6 @@ function crewLabel(m) {
   return m.name + (m.is_archived ? ' (archived)' : '');
 }
 
-function _esc(str) {
-  return String(str ?? '')
-    .replace(/&/g,'&amp;').replace(/</g,'&lt;')
-    .replace(/>/g,'&gt;').replace(/"/g,'&quot;')
-    .replace(/'/g,'&#39;');
-}
-
 function _renderCommentBody(text) {
   // 3.35.0: URL | #tag | @mention are tokenized on the RAW text by tags.js
   // (Tags.richHtml — each segment escaped, #tags link to their tag page,
