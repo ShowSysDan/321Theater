@@ -9547,6 +9547,25 @@ def save_home_layout_prefs():
 # ─── New Show ─────────────────────────────────────────────────────────────────
 
 
+def _seed_new_show(db, show_id, name, show_date, show_time, venue):
+    """The first rows of every new show: its advance answers, and one
+    performance when it has a date. Caller commits."""
+    for key, val in [('show_name', name), ('show_date', show_date or ''),
+                     ('show_time', show_time), ('venue', venue)]:
+        if val:
+            db.execute("""
+                INSERT INTO advance_data (show_id, field_key, field_value)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
+            """, (show_id, key, val))
+
+    if show_date:
+        db.execute("""
+            INSERT INTO show_performances (show_id, perf_date, perf_time, sort_order)
+            VALUES (%s, %s, %s, 0)
+        """, (show_id, show_date, show_time))
+
+
 def _new_show_audit(db, show_id, tentative, estimate=False):
     """SHOW_CREATE / SHOW_CREATE_TENTATIVE for a new show — ONE builder for
     new_show and the Projects create (_pm_create_show), so the two rows stay
@@ -9598,20 +9617,7 @@ def new_show():
               1 if tentative else 0, session['user_id'] if tentative else None))
         show_id = cur.fetchone()['id']
 
-        for key, val in [('show_name', name), ('show_date', show_date or ''),
-                         ('show_time', show_time), ('venue', venue)]:
-            if val:
-                db.execute("""
-                    INSERT INTO advance_data (show_id, field_key, field_value)
-                    VALUES (%s, %s, %s)
-                    ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
-                """, (show_id, key, val))
-
-        if show_date:
-            db.execute("""
-                INSERT INTO show_performances (show_id, perf_date, perf_time, sort_order)
-                VALUES (%s, %s, %s, 0)
-            """, (show_id, show_date, show_time))
+        _seed_new_show(db, show_id, name, show_date, show_time, venue)
 
         if with_estimate:
             estimates_module.create_for_new_show(db, show_id, session['user_id'])
@@ -11622,24 +11628,30 @@ def post_comment(show_id):
     })
 
 
+def _own_comment(db, show_id, cid):
+    """(row, None) of a live comment this user may change (their own, or any
+    for an admin), else (None, the error response)."""
+    comment = db.execute(
+        'SELECT * FROM show_comments WHERE id=%s AND show_id=%s AND deleted_at IS NULL',
+        (cid, show_id)).fetchone()
+    if not comment:
+        return None, (jsonify({'success': False, 'error': 'Comment not found.'}), 404)
+    if comment['user_id'] != session['user_id'] and session.get('user_role') != 'admin':
+        return None, (jsonify({'success': False, 'error': 'Access denied.'}), 403)
+    return comment, None
+
+
 @app.route('/shows/<int:show_id>/comments/<int:cid>/delete', methods=['POST'])
 @login_required
 def delete_comment(show_id, cid):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refusal = _show_write_refusal(show_id)
+    if refusal:
+        return refusal
     db = get_db()
-    comment = db.execute(
-        'SELECT * FROM show_comments WHERE id=%s AND show_id=%s AND deleted_at IS NULL',
-        (cid, show_id)
-    ).fetchone()
-    if not comment:
+    comment, err = _own_comment(db, show_id, cid)
+    if err:
         db.close()
-        return jsonify({'success': False, 'error': 'Comment not found.'}), 404
-    if comment['user_id'] != session['user_id'] and session.get('user_role') != 'admin':
-        db.close()
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
+        return err
     log_audit(db, 'COMMENT_DELETE', 'comment', cid, show_id=show_id,
               before=_snapshot_row(db, 'show_comments', cid))
     db.execute(
@@ -11657,26 +11669,19 @@ def delete_comment(show_id, cid):
 @app.route('/shows/<int:show_id>/comments/<int:cid>', methods=['PUT'])
 @login_required
 def edit_comment(show_id, cid):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refusal = _show_write_refusal(show_id)
+    if refusal:
+        return refusal
     new_body = _plain_text(_json_obj().get('body')).strip()
     if not new_body:
         return jsonify({'success': False, 'error': 'Comment cannot be empty.'}), 400
     if len(new_body) > 2000:
         return jsonify({'success': False, 'error': 'Comment too long (max 2000 chars).'}), 400
     db = get_db()
-    comment = db.execute(
-        'SELECT * FROM show_comments WHERE id=%s AND show_id=%s AND deleted_at IS NULL',
-        (cid, show_id)
-    ).fetchone()
-    if not comment:
+    comment, err = _own_comment(db, show_id, cid)
+    if err:
         db.close()
-        return jsonify({'success': False, 'error': 'Comment not found.'}), 404
-    if comment['user_id'] != session['user_id'] and session.get('user_role') != 'admin':
-        db.close()
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
+        return err
     old_body = comment['body']
     if new_body == old_body:
         # Nothing changed (3.94.0): no new version, no "edited" stamp, no
@@ -28892,19 +28897,25 @@ def crew_tracker():
                            user=get_current_user())
 
 
+def _name_and_amount(data, key, label):
+    """(name, amount, None) of a rate / cost row, or (None, None, the 400)."""
+    name = str(data.get('name') or '').strip()
+    try:
+        amount = _finite(data.get(key) or 0)
+    except (TypeError, ValueError):
+        return None, None, (jsonify({'success': False, 'error': f'The {label} is not correct.'}), 400)
+    if not name:
+        return None, None, (jsonify({'success': False, 'error': 'The name is necessary.'}), 400)
+    return name, amount, None
+
+
 @app.route('/settings/pay-rate-levels/add', methods=['POST'])
 @admin_required
 def add_pay_rate_level():
     data = _json_body()
-    name = str(data.get('name') or '').strip()
-    try:
-        rate = float(data.get('hourly_rate') or 0)
-    except (TypeError, ValueError):
-        rate = None
-    if rate is None or not math.isfinite(rate):
-        return jsonify({'success': False, 'error': 'The hourly rate is not correct.'}), 400
-    if not name:
-        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
+    name, rate, err = _name_and_amount(data, 'hourly_rate', 'hourly rate')
+    if err:
+        return err
     include_est = 0 if data.get('include_in_estimate') is False else 1
     db = get_db()
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM pay_rate_levels').fetchone()[0]
@@ -28925,15 +28936,9 @@ def add_pay_rate_level():
 @admin_required
 def edit_pay_rate_level(lid):
     data = _json_body()
-    name = str(data.get('name') or '').strip()
-    try:
-        rate = float(data.get('hourly_rate') or 0)
-    except (TypeError, ValueError):
-        rate = None
-    if rate is None or not math.isfinite(rate):
-        return jsonify({'success': False, 'error': 'The hourly rate is not correct.'}), 400
-    if not name:
-        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
+    name, rate, err = _name_and_amount(data, 'hourly_rate', 'hourly rate')
+    if err:
+        return err
     db = get_db()
     before = _snapshot_row(db, 'pay_rate_levels', lid)
     db.execute('UPDATE pay_rate_levels SET name=%s, hourly_rate=%s WHERE id=%s', (name, rate, lid))
@@ -29293,15 +29298,9 @@ def save_crew_training_notes(mid):
 @scheduler_required
 def add_labor_billable_item():
     data = _json_body()
-    name = str(data.get('name') or '').strip()
-    try:
-        cost = float(data.get('cost_per_crew') or 0)
-    except (TypeError, ValueError):
-        cost = None
-    if cost is None or not math.isfinite(cost):
-        return jsonify({'success': False, 'error': 'The cost per crew is not correct.'}), 400
-    if not name:
-        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
+    name, cost, err = _name_and_amount(data, 'cost_per_crew', 'cost per crew')
+    if err:
+        return err
     db = get_db()
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM labor_billable_items').fetchone()[0]
     cur = db.execute(
@@ -29320,15 +29319,9 @@ def add_labor_billable_item():
 @scheduler_required
 def edit_labor_billable_item(bid):
     data = _json_body()
-    name = str(data.get('name') or '').strip()
-    try:
-        cost = float(data.get('cost_per_crew') or 0)
-    except (TypeError, ValueError):
-        cost = None
-    if cost is None or not math.isfinite(cost):
-        return jsonify({'success': False, 'error': 'The cost per crew is not correct.'}), 400
-    if not name:
-        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
+    name, cost, err = _name_and_amount(data, 'cost_per_crew', 'cost per crew')
+    if err:
+        return err
     db = get_db()
     before = _snapshot_row(db, 'labor_billable_items', bid)
     db.execute('UPDATE labor_billable_items SET name=%s, cost_per_crew=%s WHERE id=%s',
@@ -30186,10 +30179,6 @@ def asset_company_rates_export():
             and (not q or q in ' '.join((r['type_name'], r['parent_name'], r['category_name'],
                                          r['company'])).lower())]
 
-    def cell(v):
-        v = '' if v is None else str(v)
-        return "'" + v if v[:1] in ('=', '+', '-', '@', '\t', '\r') else v   # no spreadsheet formulas
-
     import csv as _csv
     import io as _io
     buf = _io.StringIO()
@@ -30197,7 +30186,7 @@ def asset_company_rates_export():
     w.writerow(['Company', 'Asset', 'Group', 'Category', 'Company daily / item', 'Company weekly',
                 'Standard daily / item', 'Standard weekly', 'From', 'Through', 'Status'])
     for r in rows:
-        w.writerow([cell(x) for x in (
+        w.writerow([guest_comments_module._csv_cell(x) for x in (
             r['company'], r['type_name'], r['parent_name'], r['category_name'],
             f"{r['rental_cost']:.2f}", '' if r['is_consumable'] else f"{r['weekly_rate']:.2f}",
             f"{r['std_daily']:.2f}", '' if r['is_consumable'] else f"{r['std_weekly']:.2f}",
@@ -30309,11 +30298,12 @@ def _upload_file_bytes(table, row_id, data, mime, s3_key, log_ctx=''):
 _NOT_UPLOADED = object()
 
 
-def _delete_s3_quietly(key, table, row_id):
+def _delete_s3_quietly(key, table, row_id, log_ctx=''):
+    """After the commit only: a rollback must leave the row's file in place."""
     try:
         s3_storage.delete_file(key)
     except Exception as e:
-        syslog_logger.warning(f'S3_DELETE_FAILED table={table} id={row_id} error={e}')
+        syslog_logger.error(f'S3_DELETE_FAILED table={table} id={row_id} key={key}{log_ctx} error={e}')
 
 
 def _store_file_bytes(db, table, row_id, data, mime, s3_key, extra_set=None,
@@ -31373,9 +31363,8 @@ def _price_asset_line(db, show_id, type_row, asset_type_id, rental_start,
 def _find_overbooked_types(db):
     """
     Scan every trackable asset type and report any that are overbooked on at
-    least one day. For each type we sweep all show_asset bookings as
-    (date, +qty)/(date, -qty) events to find the day with peak concurrent
-    demand, then flag if peak > usable units.
+    least one day: the day with peak concurrent demand needs more than the
+    usable units.
 
     Returns a list of dicts: {type_id, type_name, category_name, usable,
     peak_qty, peak_over, peak_dates: [start, end], shows: [...]}.
@@ -31432,43 +31421,15 @@ def _find_overbooked_types(db):
         if not bookings:
             continue
 
-        # Sweep-line: at each event, track concurrent quantity. Use the booking's
-        # LIST INDEX as the event identity — indirect (via-system) rows reuse the
-        # System's show_assets.id, so ids are not unique across the combined list.
-        events = []
-        for idx, b in enumerate(bookings):
-            events.append((b['rental_start'], +b['quantity'], idx))
-            # rental_end is inclusive; the booking ends AFTER that day.
-            events.append((b['rental_end'],   'end_marker',   idx))
-        events.sort(key=lambda e: (e[0], 0 if e[1] != 'end_marker' else 1))
-
-        peak = 0
-        peak_date = None
-        concurrent_ids = set()
-        current = 0
-        # Walk events; when we hit a +qty, add; when we hit end_marker, remove
-        # AFTER measuring (because rental_end is inclusive).
-        i = 0
-        while i < len(events):
-            d = events[i][0]
-            # First apply all additions on this date
-            j = i
-            while j < len(events) and events[j][0] == d and events[j][1] != 'end_marker':
-                current += events[j][1]
-                concurrent_ids.add(events[j][2])
-                j += 1
-            if current > peak:
-                peak = current
-                peak_date = d
-                peak_ids = set(concurrent_ids)
-            # Then apply removals scheduled to end on this date
-            while j < len(events) and events[j][0] == d and events[j][1] == 'end_marker':
-                # Subtract the matching booking's qty by its list index.
-                ev_idx = events[j][2]
-                current -= bookings[ev_idx]['quantity']
-                concurrent_ids.discard(ev_idx)
-                j += 1
-            i = j
+        # The number in use rises only on a day when a booking starts. Identity =
+        # the LIST INDEX: indirect (via-system) rows reuse the System's
+        # show_assets.id, so ids are not unique across the combined list.
+        peak, peak_date, peak_ids = 0, None, []
+        for d in sorted({b['rental_start'] for b in bookings}):
+            on = [i for i, b in enumerate(bookings) if b['rental_start'] <= d <= b['rental_end']]
+            n = sum(bookings[i]['quantity'] for i in on)
+            if n > peak:
+                peak, peak_date, peak_ids = n, d, on
 
         if peak > usable:
             offending = [dict(bookings[i]) for i in peak_ids]
@@ -31640,9 +31601,8 @@ def assets_availability_bulk():
         return jsonify({'by_type': by_type, 'by_show': []})
     if date_from: where.append("COALESCE(s.show_date,'9999-12-31') >= %s"); params.append(date_from)
     if date_to:   where.append("COALESCE(s.show_date,'0001-01-01') <= %s"); params.append(date_to)
-    where_sql = ('WHERE ' + ' AND '.join(where)) if where else ''
     shows_raw = db.execute(f"""
-        SELECT s.id, s.name, s.show_date FROM shows s {where_sql}
+        SELECT s.id, s.name, s.show_date FROM shows s WHERE {' AND '.join(where)}
         ORDER BY s.show_date
     """, params).fetchall()
     # Every listed show's lines in ONE query (was one query per show).
@@ -31714,6 +31674,20 @@ def _get_asset_notification_recipients(db, exclude_user_id=None):
     return out
 
 
+def _send_in_background(addresses, subject, text, html, ctx):
+    """One mail per address from a thread: SMTP latency never holds up the
+    request, and one address that fails does not stop the others."""
+    ctx = _with_actor(ctx)
+
+    def _bg():
+        for addr in addresses:
+            try:
+                _send_simple_email(addr, subject, text, html, ctx)
+            except Exception as exc:
+                app.logger.error(f"{ctx['purpose']} notify to {addr} failed: {exc}")
+    threading.Thread(target=_bg, daemon=True).start()
+
+
 def _notify_asset_recipients(db, subject, body_text, exclude_user_id=None, body_html=None,
                              show_id=None):
     """Send a system notification to all asset-permission holders.
@@ -31731,21 +31705,8 @@ def _notify_asset_recipients(db, subject, body_text, exclude_user_id=None, body_
         return
     if not recipients:
         return
-    ctx = _with_actor({'purpose': 'asset_approval', 'show_id': show_id})
-
-    def _send_all(rcpts, subj, body):
-        for _name, _email in rcpts:
-            try:
-                _send_simple_email(_email, subj, body, body_html, ctx)
-            except Exception as exc:
-                try:
-                    app.logger.error(f'asset notify send to {_email} failed: {exc}')
-                except Exception:
-                    pass
-
-    threading.Thread(
-        target=_send_all, args=(recipients, subject, body_text), daemon=True
-    ).start()
+    _send_in_background([email for _name, email in recipients], subject, body_text, body_html,
+                        {'purpose': 'asset_approval', 'show_id': show_id})
 
 
 def _compute_asset_snapshot_hash(db, show_id):
@@ -32120,7 +32081,6 @@ def show_assets_list(show_id):
     if not can_access_show(session['user_id'], show_id):
         return jsonify({'error': 'Access denied'}), 403
     db = get_db()
-    user_is_restricted = session.get('is_restricted', False)
     user_is_admin = session.get('user_role') == 'admin'
 
     rows = db.execute("""
@@ -32246,6 +32206,29 @@ def _unit_clash(db, item_id, start, end, exclude_sa_id=None):
          + (start, end)).fetchone()
 
 
+_RACED_BOOKING = ' (Possibly, a different user booked {} at the same time.)'
+
+
+def _short_units_response(name, available, quantity, raced=False):
+    """The 409 for a line that needs more units than are free. `raced` = found
+    by the check after the commit."""
+    return jsonify({
+        'error': f'There are not sufficient units of "{name}". '
+                 f'{max(0, available)} unit{"" if available == 1 else "s"} available, '
+                 f'{quantity} requested.' + (_RACED_BOOKING.format('this asset') if raced else ''),
+        'available': available,
+        'requested': quantity,
+    }), 409
+
+
+def _kit_shortage_response(name, shortages, raced=False):
+    return jsonify({
+        'error': _format_shortage_error(name, shortages)
+                 + (_RACED_BOOKING.format('one of these') if raced else ''),
+        'shortages': shortages,
+    }), 409
+
+
 @app.route('/shows/<int:show_id>/assets', methods=['POST'])
 @show_advance_editor_required
 def show_asset_add(show_id):
@@ -32295,7 +32278,7 @@ def show_asset_add(show_id):
     # bookable, and isn't already pinned to an overlapping show. Specific-unit
     # bookings are always qty=1 regardless of what was submitted.
     if asset_item_id is not None:
-        if not type_row or not type_row['allow_unit_selection']:
+        if not type_row['allow_unit_selection']:
             db.close()
             return jsonify({'error': 'For this asset type, you cannot select a specified unit.'}), 400
         item_row = db.execute(
@@ -32331,15 +32314,11 @@ def show_asset_add(show_id):
     # override only when it differs from the STANDARD price — a client that
     # just echoed the standard rate (a preview not yet aware of the company
     # rate) must not knock the line off the company rate.
-    rate_company = None
-    if type_row:
-        locked_price, rate_company = _price_asset_line(
-            db, show_id, type_row, asset_type_id, rental_start, rental_end)
-        standard_price = _compute_locked_price(
-            type_row['rental_cost'], type_row['weekly_rate'], rental_start, rental_end,
-            is_consumable=type_row['is_consumable'])
-    else:
-        locked_price, standard_price = 0.0, 0.0
+    locked_price, rate_company = _price_asset_line(
+        db, show_id, type_row, asset_type_id, rental_start, rental_end)
+    standard_price = _compute_locked_price(
+        type_row['rental_cost'], type_row['weekly_rate'], rental_start, rental_end,
+        is_consumable=type_row['is_consumable'])
     if is_price_authority and data.get('locked_price') is not None:
         try:
             typed = float(data['locked_price'])
@@ -32377,38 +32356,24 @@ def show_asset_add(show_id):
     if pre_avail and not pre_avail.get('unlimited'):
         remaining = pre_avail.get('available')
         if remaining is not None and remaining - quantity < 0:
-            type_name = db.execute(
-                'SELECT name FROM asset_types WHERE id=%s', (asset_type_id,)
-            ).fetchone()
-            type_name = type_name['name'] if type_name else f'Type #{asset_type_id}'
             db.close()
-            return jsonify({
-                'error': f'There are not sufficient units of "{type_name}". '
-                         f'{max(0, remaining)} unit{"" if remaining == 1 else "s"} available, '
-                         f'{quantity} requested.',
-                'available': remaining,
-                'requested': quantity,
-            }), 409
+            return _short_units_response(type_row['name'], remaining, quantity)
 
     # System/Package lines stay a single line but deduct each component's
     # quantity from that component type's GLOBAL inventory. Reject the add if any
     # component is short for the requested window. (The direct check above is
     # skipped for systems because their own availability is unlimited.)
-    if type_row and (type_row['is_system'] or type_row['is_package']) and not skip_counts:
+    if (type_row['is_system'] or type_row['is_package']) and not skip_counts:
         shortages = _system_component_shortages(
             db, asset_type_id, quantity, *_count_window(rental_start, rental_end))
         if shortages:
-            sys_name = type_row['name'] or f'System #{asset_type_id}'
             syslog_logger.info(
                 f"ASSET_SYSTEM_ADD_BLOCKED show_id={show_id} type_id={asset_type_id} "
                 f"qty={quantity} short={[s['component_name'] for s in shortages]} "
                 f"by={session.get('username')}"
             )
             db.close()
-            return jsonify({
-                'error': _format_shortage_error(sys_name, shortages),
-                'shortages': shortages,
-            }), 409
+            return _kit_shortage_response(type_row['name'], shortages)
 
     _new_id = db.execute("""
         INSERT INTO show_assets
@@ -32434,26 +32399,17 @@ def show_asset_add(show_id):
             and post_avail['available'] < 0):
         db.execute('DELETE FROM show_assets WHERE id=%s', (row['id'],))
         db.commit()
-        type_name_row = db.execute('SELECT name FROM asset_types WHERE id=%s', (asset_type_id,)).fetchone()
-        type_name = type_name_row['name'] if type_name_row else f'Type #{asset_type_id}'
-        # The negative count INCLUDES the row we just removed, so add it back
-        # for an accurate "what's still available" message.
-        available_after_rollback = post_avail['available'] + quantity
         db.close()
-        return jsonify({
-            'error': f'There are not sufficient units of "{type_name}". '
-                     f'{max(0, available_after_rollback)} unit{"" if available_after_rollback == 1 else "s"} available, '
-                     f'{quantity} requested. (Possibly, a different user booked this asset at the same time.)',
-            'available': available_after_rollback,
-            'requested': quantity,
-        }), 409
+        # The negative count INCLUDES the row we just removed: add it back.
+        return _short_units_response(type_row['name'], post_avail['available'] + quantity,
+                                     quantity, raced=True)
 
     # Post-commit re-check for System/Package component demand. The inserted line
     # is now visible to _component_demand's indirect query, so two concurrent
     # adders each see the other's draw and at least one rolls back. Passing
     # back_out_system_qty=quantity reduces the test to "did a component go
     # negative?" (mirrors the direct-asset guard above).
-    if type_row and (type_row['is_system'] or type_row['is_package']) and not skip_counts:
+    if (type_row['is_system'] or type_row['is_package']) and not skip_counts:
         post_shortages = _system_component_shortages(
             db, asset_type_id, quantity, *_count_window(rental_start, rental_end),
             back_out_system_qty=quantity
@@ -32461,18 +32417,13 @@ def show_asset_add(show_id):
         if post_shortages:
             db.execute('DELETE FROM show_assets WHERE id=%s', (row['id'],))
             db.commit()
-            sys_name = type_row['name'] or f'System #{asset_type_id}'
             syslog_logger.warning(
                 f"ASSET_SYSTEM_ADD_ROLLBACK show_id={show_id} type_id={asset_type_id} "
                 f"qty={quantity} short={[s['component_name'] for s in post_shortages]} "
                 f"by={session.get('username')}"
             )
             db.close()
-            return jsonify({
-                'error': _format_shortage_error(sys_name, post_shortages) +
-                         ' (Possibly, a different user booked one of these at the same time.)',
-                'shortages': post_shortages,
-            }), 409
+            return _kit_shortage_response(type_row['name'], post_shortages, raced=True)
 
     audit_detail = f'type_id={asset_type_id} qty={quantity}'
     if asset_item_id is not None:
@@ -32548,6 +32499,9 @@ def show_asset_edit(show_id, sa_id):
         db.close()
         return jsonify({'error': _EXT_TYPE_REFUSAL}), 400
     audit_before = _show_asset_audit_snap(db, sa_id)
+    edit_type = db.execute(
+        'SELECT name, is_system, is_package, rental_cost, weekly_rate, is_consumable '
+        'FROM asset_types WHERE id=%s', (existing['asset_type_id'],)).fetchone()
 
     if 'quantity' in data:
         try:
@@ -32587,17 +32541,12 @@ def show_asset_edit(show_id, sa_id):
     rate_company = existing.get('rate_company')
     repriced = False
     if window_changed:
-        rate_row = db.execute(
-            'SELECT rental_cost, weekly_rate, is_consumable '
-            'FROM asset_types WHERE id=%s', (existing['asset_type_id'],)).fetchone()
-        if rate_row:
-            # Re-lock on the show's CURRENT rate card (company rate if any).
-            new_price, rate_company = _price_asset_line(
-                db, show_id, rate_row, existing['asset_type_id'],
-                rental_start, rental_end)
-            repriced = round(float(locked_price or 0), 2) != round(new_price, 2)
-            locked_price = new_price
-            original_locked_price = new_price
+        # Re-lock on the show's CURRENT rate card (company rate if any).
+        new_price, rate_company = _price_asset_line(
+            db, show_id, edit_type, existing['asset_type_id'],
+            rental_start, rental_end)
+        repriced = round(float(locked_price or 0), 2) != round(new_price, 2)
+        locked_price = original_locked_price = new_price
 
     # Unit-pinned rows: qty is always 1, and the new date window must not
     # collide with another show that has booked this specific unit.
@@ -32643,44 +32592,26 @@ def show_asset_edit(show_id, sa_id):
         if remaining is not None:
             remaining_excl_self = remaining + (existing['quantity'] if own_overlaps else 0)
             if remaining_excl_self - quantity < 0:
-                type_name_row = db.execute(
-                    'SELECT name FROM asset_types WHERE id=%s', (existing['asset_type_id'],)
-                ).fetchone()
-                type_name = type_name_row['name'] if type_name_row else f"Type #{existing['asset_type_id']}"
                 db.close()
-                return jsonify({
-                    'error': f'There are not sufficient units of "{type_name}". '
-                             f'{max(0, remaining_excl_self)} unit{"" if remaining_excl_self == 1 else "s"} available, '
-                             f'{quantity} requested.',
-                    'available': remaining_excl_self,
-                    'requested': quantity,
-                }), 409
+                return _short_units_response(edit_type['name'], remaining_excl_self, quantity)
 
     # System/Package edits re-check each component's GLOBAL inventory. Credit
     # back this line's CURRENT contribution (old qty) when its old window
     # overlapped, so resizing isn't counted against itself — mirrors the
     # direct-asset self-backout above.
-    edit_type = db.execute(
-        'SELECT is_system, is_package, name FROM asset_types WHERE id=%s',
-        (existing['asset_type_id'],)
-    ).fetchone()
-    if edit_type and (edit_type['is_system'] or edit_type['is_package']) and not draft:
+    if (edit_type['is_system'] or edit_type['is_package']) and not draft:
         shortages = _system_component_shortages(
             db, existing['asset_type_id'], quantity, *_count_window(rental_start, rental_end),
             back_out_system_qty=(existing['quantity'] if own_overlaps else 0)
         )
         if shortages:
-            sys_name = edit_type['name'] or f"System #{existing['asset_type_id']}"
             syslog_logger.info(
                 f"ASSET_SYSTEM_EDIT_BLOCKED show_id={show_id} sa_id={sa_id} "
                 f"type_id={existing['asset_type_id']} qty={quantity} "
                 f"short={[s['component_name'] for s in shortages]} by={session.get('username')}"
             )
             db.close()
-            return jsonify({
-                'error': _format_shortage_error(sys_name, shortages),
-                'shortages': shortages,
-            }), 409
+            return _kit_shortage_response(edit_type['name'], shortages)
 
     db.execute("""
         UPDATE show_assets SET quantity=%s, rental_start=%s, rental_end=%s,
@@ -32702,27 +32633,17 @@ def show_asset_edit(show_id, sa_id):
             and post_avail['available'] < 0):
         _restore_show_asset_line(db, existing, sa_id, show_id)
         db.commit()
-        type_name_row = db.execute(
-            'SELECT name FROM asset_types WHERE id=%s', (existing['asset_type_id'],)
-        ).fetchone()
-        type_name = type_name_row['name'] if type_name_row else f"Type #{existing['asset_type_id']}"
         # Compute headroom against the now-restored state.
         restored_avail = _get_asset_availability(
                       db, existing['asset_type_id'], *_count_window(rental_start, rental_end))
         headroom = (restored_avail.get('available') or 0) + (existing['quantity'] if restored_avail and not restored_avail.get('unlimited') else 0)
         db.close()
-        return jsonify({
-            'error': f'There are not sufficient units of "{type_name}". '
-                     f'{max(0, headroom)} unit{"" if headroom == 1 else "s"} available, '
-                     f'{quantity} requested. (Possibly, a different user booked this asset at the same time.)',
-            'available': headroom,
-            'requested': quantity,
-        }), 409
+        return _short_units_response(edit_type['name'], headroom, quantity, raced=True)
 
     # Post-commit re-check for System/Package edits (see show_asset_add). The
     # updated line is now visible to _component_demand; back_out_system_qty=new
     # qty reduces the test to "did a component go negative?".
-    if edit_type and (edit_type['is_system'] or edit_type['is_package']) and not draft:
+    if (edit_type['is_system'] or edit_type['is_package']) and not draft:
         post_shortages = _system_component_shortages(
             db, existing['asset_type_id'], quantity, *_count_window(rental_start, rental_end),
             back_out_system_qty=quantity
@@ -32730,18 +32651,13 @@ def show_asset_edit(show_id, sa_id):
         if post_shortages:
             _restore_show_asset_line(db, existing, sa_id, show_id)
             db.commit()
-            sys_name = edit_type['name'] or f"System #{existing['asset_type_id']}"
             syslog_logger.warning(
                 f"ASSET_SYSTEM_EDIT_ROLLBACK show_id={show_id} sa_id={sa_id} "
                 f"type_id={existing['asset_type_id']} qty={quantity} "
                 f"short={[s['component_name'] for s in post_shortages]} by={session.get('username')}"
             )
             db.close()
-            return jsonify({
-                'error': _format_shortage_error(sys_name, post_shortages) +
-                         ' (Possibly, a different user booked one of these at the same time.)',
-                'shortages': post_shortages,
-            }), 409
+            return _kit_shortage_response(edit_type['name'], post_shortages, raced=True)
 
     audit_detail = f'qty={quantity}'
     if window_changed:
@@ -33043,11 +32959,7 @@ def external_rental_update(show_id, er_id):
     _reset_asset_approval(db, show_id, 'external_rental_updated')
     db.commit()
     if stale_s3_key:
-        try:
-            s3_storage.delete_file(stale_s3_key)
-        except Exception as e:
-            app.logger.warning(f"S3 delete failed for old external rental PDF {er_id}: {e}")
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_external_rentals id={er_id} show_id={show_id} error={e}")
+        _delete_s3_quietly(stale_s3_key, 'show_external_rentals', er_id, f' show_id={show_id}')
     updated = db.execute(
         f"SELECT {_cols_except(db, 'show_external_rentals', ('pdf_data', 's3_key'))} "
         "FROM show_external_rentals WHERE id=%s", (er_id,)).fetchone()
@@ -33085,11 +32997,7 @@ def external_rental_delete(show_id, er_id):
     db.close()
     # S3 object removed only after the DELETE committed.
     if row and row['s3_key']:
-        try:
-            s3_storage.delete_file(row['s3_key'])
-        except Exception as e:
-            app.logger.error(f"S3 delete failed for external rental {er_id}: {e}")
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_external_rentals id={er_id} show_id={show_id} error={e}")
+        _delete_s3_quietly(row['s3_key'], 'show_external_rentals', er_id, f' show_id={show_id}')
     syslog_logger.info(f"EXTERNAL_RENTAL_DELETE show_id={show_id} er_id={er_id} by={session.get('username')}")
     return jsonify({'success': True})
 
@@ -33409,12 +33317,7 @@ def external_labor_update(show_id, xid):
     out = _ext_labor_row(db, show_id, xid)
     db.close()
     if stale_s3_key:
-        try:
-            s3_storage.delete_file(stale_s3_key)
-        except Exception as e:
-            app.logger.warning(f"S3 delete failed for old external labor file {xid}: {e}")
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_external_labor id={xid} "
-                                f"show_id={show_id} error={e}")
+        _delete_s3_quietly(stale_s3_key, 'show_external_labor', xid, f' show_id={show_id}')
     syslog_logger.info(f"EXTERNAL_LABOR_EDIT show_id={show_id} xl_id={xid} "
                        f"file={file_change or 'kept'} by={session.get('username')}")
     return jsonify({'success': True, 'item': out})
@@ -33448,12 +33351,7 @@ def external_labor_delete(show_id, xid):
     db.commit()
     db.close()
     if row['s3_key']:       # only after the DELETE committed
-        try:
-            s3_storage.delete_file(row['s3_key'])
-        except Exception as e:
-            app.logger.error(f"S3 delete failed for external labor {xid}: {e}")
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_external_labor id={xid} "
-                                f"show_id={show_id} error={e}")
+        _delete_s3_quietly(row['s3_key'], 'show_external_labor', xid, f' show_id={show_id}')
     syslog_logger.info(f"EXTERNAL_LABOR_DELETE show_id={show_id} xl_id={xid} by={session.get('username')}")
     return jsonify({'success': True})
 
@@ -33739,49 +33637,26 @@ def asset_approvals_pending_count():
     Gated by @asset_manager_required so non-asset users can't see or query
     the queue size at all (admins, content admins, asset managers only).
     """
-    WINDOW_DAYS = _APPROVALS_WINDOW_DAYS
     URGENT_DAYS = 7
     today = date.today()
-    end = today + timedelta(days=WINDOW_DAYS)
-    urgent_end = today + timedelta(days=URGENT_DAYS)
-
     db = get_db()
-    rows = db.execute(f"""
-        SELECT s.id, s.assets_approved,
-               {_APPROVALS_EFFECTIVE_DATE_SQL} AS effective_date,
-               (SELECT COUNT(*) FROM show_assets sa
-                 WHERE sa.show_id = s.id AND sa.is_hidden = 0) AS asset_count,
-               (SELECT COUNT(*) FROM show_external_rentals er
-                 WHERE er.show_id = s.id AND {_UNMANAGED_ER}) AS ext_count
-        FROM shows s
-        WHERE COALESCE(s.status, 'active') = 'active'
-          AND COALESCE(s.assets_approved, 0) = 0
-          AND COALESCE(s.is_tentative, 0) = 0
-    """).fetchall()
-
-    pending = 0
-    urgent = 0
-    for r in rows:
-        if (r['asset_count'] or 0) + (r['ext_count'] or 0) == 0:
-            continue  # nothing to approve
-        eff = r['effective_date']
-        if not eff:
-            continue
-        try:
-            eff_date = date.fromisoformat(str(eff)[:10])
-        except ValueError:
-            continue
-        if not (today <= eff_date <= end):
-            continue
-        pending += 1
-        if eff_date <= urgent_end:
-            urgent += 1
-
+    r = db.execute(f"""
+        SELECT COUNT(*) AS pending, COUNT(*) FILTER (WHERE eff <= %s) AS urgent
+          FROM (SELECT s.id, {_APPROVALS_EFFECTIVE_DATE_SQL} AS eff FROM shows s
+                 WHERE COALESCE(s.status, 'active') = 'active'
+                   AND COALESCE(s.assets_approved, 0) = 0
+                   AND COALESCE(s.is_tentative, 0) = 0) q
+         WHERE eff BETWEEN %s AND %s
+           AND (EXISTS (SELECT 1 FROM show_assets sa WHERE sa.show_id = q.id AND sa.is_hidden = 0)
+                OR EXISTS (SELECT 1 FROM show_external_rentals er
+                            WHERE er.show_id = q.id AND {_UNMANAGED_ER}))
+    """, (today + timedelta(days=URGENT_DAYS), today,
+          today + timedelta(days=_APPROVALS_WINDOW_DAYS))).fetchone()
     db.close()
     return jsonify({
-        'pending':     pending,
-        'urgent':      urgent,
-        'window_days': WINDOW_DAYS,
+        'pending':     r['pending'],
+        'urgent':      r['urgent'],
+        'window_days': _APPROVALS_WINDOW_DAYS,
         'urgent_days': URGENT_DAYS,
     })
 
@@ -35460,54 +35335,61 @@ def _external_labor_pdfs(files, show_id):
     return pdfs, missing
 
 
-@app.route('/shows/<int:show_id>/assets/invoice.pdf')
-@login_required
-def show_asset_invoice(show_id):
-    """Generate a PDF invoice for all show assets and external rentals.
-    ?from=&to=[&undated=] = a partial estimate for that date range (3.83.0)."""
+@contextmanager
+def _invoice_db(show_id):
+    """(db, show row, period) for one show's invoice / estimate PDF: the access
+    rule, ?from / ?to, and a connection that closes with the block (lay out and
+    read files after it)."""
     if not can_access_show(session['user_id'], show_id):
         abort(403)
     period, perr = _invoice_period_from_request()
     if perr:
-        return perr, 400
+        abort(make_response(perr, 400))
     db = get_db()
     try:
         show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
         if not show:
             abort(404)
-        period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
+        yield db, show, _invoice_period_resolve(period, _show_rental_window(db, show_id))
+    finally:
+        db.close()
 
+
+@app.route('/shows/<int:show_id>/assets/invoice.pdf')
+@login_required
+def show_asset_invoice(show_id):
+    """Generate a PDF invoice for all show assets and external rentals.
+    ?from=&to=[&undated=] = a partial estimate for that date range (3.83.0)."""
+    with _invoice_db(show_id) as (db, show, period):
         assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings = \
             _fetch_show_assets_and_externals(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
-        pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
-        grand_total = assets_subtotal + external_subtotal
-
-        html_str = render_template(
-            'pdf/asset_invoice_pdf.html',
-            show=dict(show),
-            pdf_colors=pdf_colors,
-            assets=assets_list,
-            external_rentals=ext_list,
-            assets_subtotal=assets_subtotal,
-            gear_savings=gear_savings,
-            external_subtotal=external_subtotal,
-            grand_total=grand_total,
-            performance_company=performance_company,
-            layout=pdf_layouts.PdfLayout('asset_invoice', get_app_setting),
-            generated_date=date.today().isoformat(),
-            **_invoice_period_ctx(period),
-        )
-
-        pdf_bytes, err = _render_invoice_pdf(html_str, 'invoice')
-        if err:
-            return err
-
+        pdf_colors = _get_venue_pdf_colors(db, show['venue'])
         # Append any uploaded external rental PDFs (a partial invoice carries
         # them only when it bills the undated charges).
         er_rows = _billed_rental_pdf_rows(db, show_id, period)
-    finally:
-        db.close()
+
+    grand_total = assets_subtotal + external_subtotal
+
+    html_str = render_template(
+        'pdf/asset_invoice_pdf.html',
+        show=dict(show),
+        pdf_colors=pdf_colors,
+        assets=assets_list,
+        external_rentals=ext_list,
+        assets_subtotal=assets_subtotal,
+        gear_savings=gear_savings,
+        external_subtotal=external_subtotal,
+        grand_total=grand_total,
+        performance_company=performance_company,
+        layout=pdf_layouts.PdfLayout('asset_invoice', get_app_setting),
+        generated_date=date.today().isoformat(),
+        **_invoice_period_ctx(period),
+    )
+
+    pdf_bytes, err = _render_invoice_pdf(html_str, 'invoice')
+    if err:
+        return err
     if er_rows:
         pdf_bytes = _merge_pdfs(pdf_bytes, _read_external_rental_pdfs(er_rows))
 
@@ -35523,23 +35405,11 @@ def show_labor_estimate(show_id):
     _calc_labor_cost_for_show — position special rates, else the highest
     included tech rate — so it produces a number before any tech is assigned.
     ?from=&to=[&undated=] = a partial estimate for that date range (3.83.0)."""
-    if not can_access_show(session['user_id'], show_id):
-        abort(403)
-    period, perr = _invoice_period_from_request()
-    if perr:
-        return perr, 400
-    db = get_db()
-    try:
-        show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
-        if not show:
-            abort(404)
-        period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
+    with _invoice_db(show_id) as (db, show, period):
         labor_lines, labor_total = _calc_labor_cost_for_show(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
-        logo_data = _get_logo_for_venue(db, show['venue'] if show else '')
-        pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
-    finally:
-        db.close()
+        logo_data = _get_logo_for_venue(db, show['venue'])
+        pdf_colors = _get_venue_pdf_colors(db, show['venue'])
 
     html_str = render_template(
         'pdf/labor_estimate_pdf.html',
@@ -35570,27 +35440,15 @@ def show_pre_show_estimate(show_id):
     rental estimate in one document. Labor comes from _calc_labor_cost_for_show
     (works before scheduling); assets reuse the asset-estimate figures.
     ?from=&to=[&undated=] = a partial estimate for that date range (3.83.0)."""
-    if not can_access_show(session['user_id'], show_id):
-        abort(403)
-    period, perr = _invoice_period_from_request()
-    if perr:
-        return perr, 400
-    db = get_db()
-    try:
-        show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
-        if not show:
-            abort(404)
-        period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
+    with _invoice_db(show_id) as (db, show, period):
         assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings = \
             _fetch_show_assets_and_externals(db, show_id, period)
         labor_lines, labor_total = _calc_labor_cost_for_show(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
         er_rows = _billed_rental_pdf_rows(db, show_id, period)
         xl_files = _billed_external_labor_files(db, show_id, period)
-        logo_data = _get_logo_for_venue(db, show['venue'] if show else '')
-        pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
-    finally:
-        db.close()
+        logo_data = _get_logo_for_venue(db, show['venue'])
+        pdf_colors = _get_venue_pdf_colors(db, show['venue'])
     er_pdfs = _read_external_rental_pdfs(er_rows)
     xl_pdfs, xl_unattached = _external_labor_pdfs(xl_files, show_id)
 
@@ -35638,18 +35496,7 @@ def show_post_invoice(show_id):
     """Generate a combined PDF invoice for show assets, external rentals, and labor.
     ?from=&to=[&undated=] = a PARTIAL invoice: only the gear days and labor
     dates inside that range (3.83.0 — see "Partial invoices")."""
-    if not can_access_show(session['user_id'], show_id):
-        abort(403)
-    period, perr = _invoice_period_from_request()
-    if perr:
-        return perr, 400
-    db = get_db()
-    try:
-        show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
-        if not show:
-            abort(404)
-        period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
-
+    with _invoice_db(show_id) as (db, show, period):
         assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings = \
             _fetch_show_assets_and_externals(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
@@ -35668,10 +35515,8 @@ def show_post_invoice(show_id):
             labor_lines, labor_total = [], 0.0
             xl_files = []
         er_rows = _billed_rental_pdf_rows(db, show_id, period)
-        logo_data = _get_logo_for_venue(db, show['venue'] if show else '')
-        pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
-    finally:
-        db.close()
+        logo_data = _get_logo_for_venue(db, show['venue'])
+        pdf_colors = _get_venue_pdf_colors(db, show['venue'])
     er_pdfs = _read_external_rental_pdfs(er_rows)
     xl_pdfs, xl_unattached = _external_labor_pdfs(xl_files, show_id)
 
@@ -35825,24 +35670,26 @@ def combined_invoice_pdf():
         sections = []
         unsettled = _unsettled_show_ids(db, ids)
         windows = _show_rental_windows(db, ids) if period_req is not None else {}
+        periods = {sid: _invoice_period_resolve(period_req, windows.get(sid)) for sid in ids}
+        settled = [sid for sid in ids if sid not in unsettled]
+        with _show_rows_batched(settled):
+            labor = {sid: _calc_post_show_labor_cost(db, sid, periods[sid]) for sid in settled}
+        perfs = {r['show_id']: r for r in db.execute(
+            'SELECT show_id, MIN(perf_date) AS first_perf, MAX(perf_date) AS last_perf '
+            f'FROM show_performances WHERE show_id IN ({placeholders}) GROUP BY show_id',
+            tuple(ids)).fetchall()}
         for sid in ids:
             show = by_id[sid]
-            period = _invoice_period_resolve(period_req, windows.get(sid))
+            period = periods[sid]
             assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings = \
                 _fetch_show_assets_and_externals(db, sid, period)
             # Same rule as the single-show Final Invoice: actual labor once the
             # show is settled (Settle Now), otherwise none — flagged on the page.
-            if sid in unsettled:
-                labor_lines, labor_total = [], 0.0
-            else:
-                labor_lines, labor_total = _calc_post_show_labor_cost(db, sid, period)
+            labor_lines, labor_total = labor.get(sid, ([], 0.0))
 
-            perf = db.execute(
-                'SELECT MIN(perf_date) AS first_perf, MAX(perf_date) AS last_perf '
-                'FROM show_performances WHERE show_id=%s AND perf_date IS NOT NULL',
-                (sid,)).fetchone()
-            eff_first = _as_date(show.get('show_date')) or _as_date(perf['first_perf'])
-            eff_last = _as_date(perf['last_perf'])
+            perf = perfs.get(sid) or {}
+            eff_first = _as_date(show.get('show_date')) or _as_date(perf.get('first_perf'))
+            eff_last = _as_date(perf.get('last_perf'))
             date_label = eff_first.isoformat() if eff_first else ''
             if eff_first and eff_last and eff_last > eff_first:
                 date_label += f' – {eff_last.isoformat()}'
@@ -36524,11 +36371,7 @@ def _sync_piano_external_rental(db, tid, s3_deletes):
 def _piano_s3_cleanup(keys, tid):
     """Delete paperwork objects — only after the DB change committed."""
     for key in keys:
-        try:
-            s3_storage.delete_file(key)
-        except Exception as e:
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_external_rentals key={key} "
-                                f"piano_tuning={tid} error={e}")
+        _delete_s3_quietly(key, 'show_external_rentals', '-', f' piano_tuning={tid}')
 
 
 def _piano_service_unit(db, t, keep_item_id=None):
@@ -36670,20 +36513,11 @@ def _piano_bell_done(db, tid):
 
 
 def _piano_notify(recipients, subject, mail):
-    """Fire-and-forget: SMTP latency never holds up the request. `mail` is
-    _mail()'s (text, html), or plain text."""
+    """`mail` is _mail()'s (text, html), or plain text."""
     if not recipients:
         return
     body, html = mail if isinstance(mail, tuple) else (mail, None)
-    ctx = _with_actor({'purpose': 'piano_tuning'})
-
-    def _bg():
-        for addr in recipients:
-            try:
-                _send_simple_email(addr, subject, body, html, ctx)
-            except Exception as exc:
-                app.logger.error(f'piano tuning notify to {addr} failed: {exc}')
-    threading.Thread(target=_bg, daemon=True).start()
+    _send_in_background(recipients, subject, body, html, {'purpose': 'piano_tuning'})
 
 
 def _piano_clean(data, fields):
@@ -37032,7 +36866,8 @@ def piano_tuning_update(tid):
         _sync_piano_external_rental(db, tid, s3_deletes)
         db.execute('UPDATE shows SET updated_at=CURRENT_TIMESTAMP WHERE id=%s', (show_id,))
     svc_action, svc_item = _sync_piano_service_log(db, tid, session['user_id'])
-    changed = sorted(k for k in vals if str(vals[k] or '') != str(_piano_out(cur).get(k) or ''))
+    old = _piano_out(cur)
+    changed = sorted(k for k in vals if str(vals[k] or '') != str(old.get(k) or ''))
     # The tuning row old → new (3.94.0): status, dates, unit, vendor, cost,
     # notes, manager notes, bill_on_invoice — only what changed; a save that
     # changed nothing is logged as such. The charge line / service entry /
@@ -37044,7 +36879,6 @@ def piano_tuning_update(tid):
                    detail=f"status={cur['status']}->{status} changed={','.join(changed) or '-'}")
     # Tell the requester when it's scheduled, and again whenever the tuning
     # date/time is set or moved.
-    old = _piano_out(cur)
     when_changed = any(k in vals and str(vals[k] or '') != str(old.get(k) or '')
                        for k in ('tuning_date', 'tuning_start'))
     notify = status == 'scheduled' and (cur['status'] != 'scheduled' or
@@ -44544,6 +44378,7 @@ ai_module.register(
     labor_cost_period=_report_labor_cost_period,
     get_accessible_shows=get_accessible_shows,
     calc_post_show_labor_cost=_calc_post_show_labor_cost,
+    show_rows_batched=_show_rows_batched,
     unsettled_show_ids=_unsettled_show_ids,
     pm_contacts_many=_pm_contacts_many,
     module_enabled=module_enabled,
@@ -44639,20 +44474,7 @@ def _pm_create_show(db, name, show_date, venue, show_mode, user_id, tentative=Fa
           1 if tentative else 0, user_id if tentative else None,
           project_id if tentative else None)).fetchone()['id']
 
-    for key, val in [('show_name', name), ('show_date', show_date or ''),
-                     ('show_time', show_time), ('venue', venue)]:
-        if val:
-            db.execute("""
-                INSERT INTO advance_data (show_id, field_key, field_value)
-                VALUES (%s, %s, %s)
-                ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
-            """, (show_id, key, val))
-
-    if show_date:
-        db.execute("""
-            INSERT INTO show_performances (show_id, perf_date, perf_time, sort_order)
-            VALUES (%s, %s, %s, 0)
-        """, (show_id, show_date, show_time))
+    _seed_new_show(db, show_id, name, show_date, show_time, venue)
 
     _new_show_audit(db, show_id, tentative)
     return show_id
