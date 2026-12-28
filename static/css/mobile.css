@@ -258,12 +258,15 @@ html.mobile-view .vbm-logo-ctl { width: 100%; }
 html.mobile-view .vbm-card .modal-footer { flex-wrap: wrap; }
 html.mobile-view .vbm-msg { flex: 1 1 100%; order: -1; }
 
-/* Piano Tuning (3.9.0): the show panel + manager list are wide tables —
-   scroll them sideways (their wrappers are overflow-x:auto) instead of
-   squeezing every column to a word per line. */
-html.mobile-view .piano-table { min-width: 640px; }
-html.mobile-view #piano-list-table { min-width: 860px; }
-html.mobile-view .piano-toolbar #piano-search { max-width: none; }
+/* Piano Tuning (3.9.0): the show panel is a wide table — scroll it sideways
+   (its wrapper is overflow-x:auto) instead of squeezing every column to a
+   word per line. The External Services lists (.xs-table) become cards. */
+html.mobile-view .piano-table:not(.xs-table) { min-width: 640px; }
+html.mobile-view .piano-toolbar > input { max-width: none; }
+html.mobile-view .xs-col { scroll-margin-top: 110px; }
+html.mobile-view .adv-fire-block .btn { white-space: nowrap; padding-left: 10px; padding-right: 10px; }
+html.mobile-view .fw-foot { flex-wrap: wrap; }
+html.mobile-view .fw-card .modal-body { padding: 14px; }
 
 /* TEST_MODE frame (3.12.0): on phones the header already carries the TEST
    badge and both edges hold fixed chrome, so keep just the red frame. */

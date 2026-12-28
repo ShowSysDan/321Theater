@@ -16580,7 +16580,7 @@ _AUDIT_ENTITY_SPECS = {
                      lambda r: (_aud_join(r['piano'] or 'Piano tuning',
                                           _aud_d(r['tuning_date'] or r['requested_date'])),
                                 [_aud_join('Piano tuning', r['status']), r['show_name'] or 'house tuning'],
-                                f"/piano-tuning?open={r['id']}")),
+                                f"/external-services?open={r['id']}")),
     'fire_watch': ("SELECT f.id, f.effect, f.status, f.watch_date, s.name AS show_name "
                    "FROM fire_watches f LEFT JOIN shows s ON s.id = f.show_id WHERE f.id = ANY(%s)",
                    lambda r: (_aud_join('Fire watch', _aud_d(r['watch_date'])),
@@ -36516,18 +36516,18 @@ def _piano_manager_emails(db, exclude_user_id=None):
 def _piano_bell(db, tid, show_id, show_name, title, body, *, to_managers=True,
                 user_id=None):
     """In-app bell notification for a piano tuning (3.14.0). Managers get one
-    coalesced item per tuning linking to /piano-tuning?open=<id>; a requester
+    coalesced item per tuning linking to /external-services?open=<id>; a requester
     gets one per tuning linking to the show's piano panel."""
     if to_managers:
         notify_users(db, _role_user_ids(db, 'is_piano_manager',
                                         exclude_user_id=session.get('user_id')),
                      title=f'{title} — {show_name}', body=body,
-                     link_url=f'/piano-tuning?open={tid}', kind='piano_tuning',
+                     link_url=f'/external-services?open={tid}', kind='piano_tuning',
                      show_id=show_id, coalesce_key=f'piano:{tid}')
     elif user_id and user_id != session.get('user_id'):
         notify_users(db, [user_id], title=f'{title} — {show_name}', body=body,
                      link_url=(f'/shows/{show_id}?tab=advance#piano-tuning-section' if show_id
-                               else f'/piano-tuning?open={tid}'),   # a house tuning has no show
+                               else f'/external-services?open={tid}'),   # a house tuning has no show
                      kind='piano_tuning', show_id=show_id, coalesce_key=f'piano_req:{tid}')
 
 
@@ -36738,7 +36738,7 @@ def show_piano_tuning_create(show_id):
                   ('Needed', _piano_when(vals.get('requested_date'), vals.get('requested_time'))),
                   ('Requested by', who)],
               blocks=[{'heading': 'Notes', 'text': vals['notes']}] if vals.get('notes') else [],
-              button=('Open on the Piano Tuning list', _mail_url(f'/piano-tuning?open={tid}'))))
+              button=('Open on External Services', _mail_url(f'/external-services?open={tid}'))))
     return jsonify({'success': True, 'id': tid}), 201
 
 
@@ -37525,8 +37525,8 @@ def piano_tuning_cancel_request(tid):
                          ('Tuning', when), ('Vendor', t['vendor'] or '—')],
                   blocks=[{'heading': 'Reason', 'text': note or '—'},
                           {'text': 'Cancel it with the vendor if you can, then mark it '
-                                   'Cancelled — or decline the request on the Piano Tuning list.'}],
-                  button=('Open on the Piano Tuning list', _mail_url(f'/piano-tuning?open={tid}'))))
+                                   'Cancelled — or decline the request on External Services.'}],
+                  button=('Open on External Services', _mail_url(f'/external-services?open={tid}'))))
         return jsonify({'success': True})
     # DELETE — withdraw (asker / show editor) or decline (manager)
     if not t['cancel_requested_at']:

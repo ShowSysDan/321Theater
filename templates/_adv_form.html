@@ -17,7 +17,7 @@
     <div class="adv-piano-head">
       <div class="adv-piano-label"><span aria-hidden="true">🎹</span> {{ label }}</div>
       <div style="display:flex;gap:6px;align-items:center;margin-left:auto">
-        <a href="{{ url_for('external_services_page') }}" id="piano-manage-link" class="btn btn-sm btn-ghost" style="display:none">Piano Tuning list →</a>
+        <a href="{{ url_for('external_services_page') }}" id="piano-manage-link" class="btn btn-sm btn-ghost" style="display:none">External Services →</a>
         {% if can_edit_advance %}
         <button type="button" class="btn btn-sm btn-primary" onclick="openPianoRequest()">+ Request Tuning</button>
         {% endif %}
@@ -33,10 +33,16 @@
   <div class="adv-fire-block adv-field-wrapper" id="fire-watch-section" style="grid-column:span 12"
        {% if show_when %}data-show-when="{{ show_when }}"{% endif %}>
     <div class="adv-piano-head">
-      <div class="adv-piano-label">{{ label }}</div>
+      <div class="adv-piano-label"><span aria-hidden="true">🔥</span> {{ label }}</div>
+      <div style="display:flex;gap:6px;align-items:center;margin-left:auto">
+        <a href="{{ url_for('external_services_page') }}#xs-fire" id="fire-manage-link" class="btn btn-sm btn-ghost" style="display:none">External Services →</a>
+        {% if can_edit_advance %}
+        <button type="button" class="btn btn-sm btn-primary" id="fire-request-btn">+ Request Fire Watch</button>
+        {% endif %}
+      </div>
     </div>
     {% if help %}<p class="field-hint" style="margin:0 0 8px">{{ help }}</p>{% endif %}
-    <div id="fire-watch-list"></div>
+    <div id="fire-watch-list"{% if show %} data-show="{{ show.id }}"{% endif %} data-can-edit="{{ 1 if can_edit_advance else 0 }}"><p class="text-dim" style="font-size:12px;margin:0">Loading…</p></div>
   </div>
 {% endmacro %}
 

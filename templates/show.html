@@ -4176,6 +4176,9 @@ window._psSettlement = {{ post_show_settlement | tojson }};
 {% if estimates_enabled %}
 <script src="{{ url_for('static', filename='js/estimates.js') }}?v={{ app_version }}" defer></script>
 {% endif %}
+{% if fire_watch_enabled %}
+<script src="{{ url_for('static', filename='js/fire_watch.js') }}?v={{ app_version }}" defer></script>
+{% endif %}
 <style>
 /* ── Actual Labor day headers ────────────────────── */
 #ps-labor-table tr.ps-day-header td {

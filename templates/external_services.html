@@ -1,7 +1,68 @@
+{#
+  3·2·1→Theater
+  © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
+  MIT Licensed — see LICENSE for details.
+#}
 {% extends "base.html" %}
-{% block title %}External Services{% endblock %}
+{% block title %}External Services — 3·2·1→Theater{% endblock %}
+{% block main_class %} xs-shell{% endblock %}
+
+{# Piano Tuning (left) and Fire Watch (right), each for its own manager. The
+   lists are tables that turn into cards when their COLUMN is narrow
+   (container query), so nothing is cut off at any width. #}
 {% block content %}
-<div class="page-header"><h1 class="page-title">External Services</h1></div>
-{% if piano_column %}<section id="xs-piano"><h2>Piano Tuning</h2></section>{% endif %}
-{% if fire_column %}<section id="xs-fire"><h2>Fire Watch</h2></section>{% endif %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">External Services{% if readonly_view %}<span class="rv-badge" title="Read-only account: you can see this page, but you cannot change it">VIEW ONLY</span>{% endif %}</h1>
+    <p class="page-sub">Work that other companies do for our shows.</p>
+  </div>
+  <div class="header-actions">
+    {% if piano_column and fire_column %}
+    <a href="#xs-piano" class="btn btn-ghost btn-sm xs-jump">Piano Tuning</a>
+    <a href="#xs-fire" class="btn btn-ghost btn-sm xs-jump">Fire Watch</a>
+    {% endif %}
+    {% if user and user.role == 'admin' %}<a href="{{ url_for('settings') }}#modules" class="btn btn-ghost btn-sm">← Modules</a>{% endif %}
+  </div>
+</div>
+
+<div class="xs-cols">
+  {% if piano_column %}<section id="xs-piano" class="xs-col">{% include "_piano_column.html" %}</section>{% endif %}
+  {% if fire_column %}
+  <section id="xs-fire" class="xs-col">
+    <div class="xs-head">
+      <div>
+        <h2>Fire Watch</h2>
+        <p class="page-sub">Fire watches requested from shows, plus house fire watches. A watch is one person for one or more 4-hour blocks.</p>
+      </div>
+      <div class="xs-actions">
+        <button type="button" class="btn btn-ghost btn-sm" id="fw-settings">Settings</button>
+        <button type="button" class="btn btn-primary btn-sm rv-hide" id="fw-house">+ Add House Fire Watch</button>
+      </div>
+    </div>
+    <div class="piano-toolbar">
+      <div class="piano-filter" id="fw-filter" role="group" aria-label="Filter by status">
+        <button type="button" class="btn btn-sm btn-primary" data-status="open">Open <span class="piano-count" data-count="open"></span></button>
+        {% for key, label in fire_statuses %}
+        <button type="button" class="btn btn-sm btn-ghost" data-status="{{ key }}">{{ label }} <span class="piano-count" data-count="{{ key }}"></span></button>
+        {% endfor %}
+        <button type="button" class="btn btn-sm btn-ghost" data-status="all">All</button>
+      </div>
+      <input type="text" id="fw-search" class="field-input field-input-sm" placeholder="Search show, room, effect, notes…" autocomplete="off" maxlength="100">
+    </div>
+    <div id="fw-setup" class="xs-setup" hidden></div>
+    <div class="form-section xs-list">
+      <div class="form-section-body no-pad" style="overflow-x:auto">
+        <table class="data-table piano-table xs-table" id="fire-list-table">
+          <thead><tr><th>Status</th><th>Show</th><th>Date and time</th><th>Room</th><th>Effect</th><th class="num">Cost</th><th>Requested by</th><th></th></tr></thead>
+          <tbody id="fw-list"><tr><td colspan="8" class="text-dim">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+  {% endif %}
+</div>
+{% endblock %}
+
+{% block scripts %}
+{% if fire_column %}<script src="{{ url_for('static', filename='js/fire_watch.js') }}?v={{ app_version }}"></script>{% endif %}
 {% endblock %}
