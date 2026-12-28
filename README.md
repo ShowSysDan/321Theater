@@ -13,7 +13,7 @@
 
 ## Version Numbering
 
-**Current version: `3.105.0`**
+**Current version: `3.109.0`**
 
 This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
 
@@ -33,6 +33,12 @@ This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
  select MAJOR or MINOR from the effect of the change
 > - Always commit the version change in the same commit as the function or the correction
 Version history:
+- `3.109.0` — **Delete show does not delete data.** **Delete** on a show is now a hard archive. The show goes off all lists, reports, searches, calendars and invoices, and only admins can open it. All its data and files stay: documents, schedule, labor, assets, estimates, comments and versions. **To get it back:** Settings → Shows → **Deleted shows** lists the deleted shows. Click a name to see the show and to download its files. Nobody can change a deleted show. **Restore** puts it back in the archive. **What changes at the delete:** shows that copy its schedule keep their copy and become independent. Conversations about the show lose the show tag. Guest comments that the app put on the show go back to *Needs a show*, and a restore puts them back. The app stops AI jobs that use the show, and hides weekly summaries that name it until you restore the show. **A read-only admin** cannot delete or restore a show. **Merge** is not changed: it moves the data to the show that you keep, and removes the duplicate for all time. New columns: `shows.deleted_at` and `deleted_by`. The app adds them at the start. The files that an earlier version deleted with a show are not back; use DB Snapshots for them. Redeploy the **main app**.
+- `3.108.0` — **Weekly executive summary: comments word for word, and each comment one time.** One guest comment could show five times: in *How it went*, in *Issues*, in the weekly lists and in the full comment. **The list of shows** has no AI text. The columns *How it went* and *Issues* are gone. Below each show are the post-show notes and the guest comments, word for word, with their line breaks. The app no longer cuts long notes at 600 characters. If the same text comes two times for one show, it prints one time, with the number of times. The app continues to hide e-mail addresses and phone numbers. It also hides money amounts in the post-show notes, because some readers cannot see costs. **The AI text is only at the top:** the summary, *High praise* (before: *Highlights*), *Issues & incidents*, *Recommendations & follow-ups* and *Patterns & trends*. The AI writes each problem one time, and the app removes repeats between these lists. The issue counts at the top agree with the issues in the list. **Pages:** a report that does not fit on one page has more pages. The app makes the text smaller only if that keeps all the AI text on page 1. **Weekly e-mail:** it has *High praise*, and the *Guest feedback* list is gone. Summaries that the app made before also get the new layout, but notes that the app cut then stay cut. Click **Regenerate** to get the full notes. Redeploy the **main app**.
+- `3.107.0` — **Reports → By Venue, and a weekly e-mail of a saved report.** **By Venue:** the dashboard widget *Shows by Venue* is now also a tab in Reports. All users with Reports can see it. It lists the shows in groups by venue. Each show has its load-in, show dates, load-out, PM, crew, gear lines, issued schedule, advance notes and the latest comments. A table shows the performances and the days booked for each venue. The tab opens on the next 60 days. *Detail* can hide the notes and comments. The filters, CSV, PDF, saved reports and the dashboard widget for saved reports operate as on the other tabs. The report also lists archived shows, and it does not show the readiness score. **Weekly e-mail:** *Reports → Saved ▾ → Manage… → Weekly e-mail…* sends a saved report each week. The owner of the report selects the day, the time and a maximum of 25 people. Each person gets their own e-mail with the summary, the first rows and the full report as a PDF. The report shows only the data that this person has access to at the time of the e-mail. For example, a person without labor reports does not see labor money. A person who cannot open the report gets no e-mail. If the owner cannot open the report, the e-mails stop. The list of saved reports shows the next e-mail and the result of the last e-mail. *Send me a test now* sends one e-mail to the owner only. If the server is off at the send time, the e-mail goes out until 3 hours later. The app never sends the same e-mail two times, and a test server sends no weekly e-mails. **New date ranges:** *Last 7 days*, *Next 7 days*, *Next 30 days* and *Next 60 days*. These ranges move with the date, thus they are good for a weekly e-mail. New tables `saved_report_emails` and `saved_report_email_log` (the app makes them at the start). Redeploy the **main app**.
+- `3.106.2` — **Test shows do not send emails, and two groups of old addresses are removed.** **Test shows:** a show with the TEST mark no longer sends emails. This applies to the automatic PDF emails, *Email PDF* on the show page, advance change alerts, asset approval, piano tuning and fire watch emails, and emails about a mention in a comment. The app tells you why when you try to send a PDF or a fire watch form. The notification bell operates as before. Messages that one user sends to another user still send an email. If you mark a fire watch of a test show as Sent, the app changes the status and sends no email. If you remove the TEST mark, the emails of the show start again. **Removed:** three addresses that had no button in the app: `POST /settings/shows/bulk-archive`, `POST /settings/shows/bulk-delete` and `GET /settings/pdf-emails/diagnose`. Archive and delete shows one at a time in Settings → Shows and on the Archived page. To see the next automatic emails, use Settings → Email → *Next Scheduled Send*. **Redeploy: main app only.**
+- `3.106.1` — **Full review of the app: corrections, security, speed and less code.** Two of the corrections are important for security: an asset log entry or a pay level name could run a script in the browser of an admin, and a visitor of the public gateway could block the address of a different person. **Sign-in and requests.** When you open a link while you are signed out, the app now opens the correct tab or dialog after you sign in. Before, it opened the default tab, or Home for manager pages. A request with incorrect data now gets a clear error. Before, it could cause a server error, or it could put default values in a user, a contact, a form field or a setting. Security: the asset log, the site messages list and some Settings values show stored text as text, not as HTML. Asset DB Tools accept only the four log types. Digits such as "²" no longer cause an error page. Add user refuses an unknown role. Updates: the app compares with the branch that "git pull" follows, shows the reason when a check is not successful, and can restart only its own service. DB Snapshots: a restore continues when a user, position or asset type is deleted. The preview tells you which values become empty and which rows are not included. The preview of a show restore is much faster, and the Backend column is removed. Projects: a due or overdue notice that the app could not write is sent again the next hour. A task cannot be on a meeting agenda two times, and a milestone cannot get a key date. A new meeting series and the project page use fewer database queries. Audit Log: the weekly summary email settings and the Projects module switch show the old and the new value. **Core, storage, install and gateway fixes.** If the app cannot read a session because of a database fault, it shows the "not available" page. Before, it signed the person out. The app refuses a date with a year before 1900 and tells you why. The load-out date copies the load-in date only when the year is complete. A very long load range no longer makes a page with thousands of days. **Email Send Errors** now also shows PDF e-mails that stopped before the send step, and addresses that are not correct. One failed step in the hourly cleanup no longer stops the other steps. **My Shows** finds your shows when a PM name has extra spaces. Links in advance notes no longer include the quotation mark after the link. A file that you replace during a File Storage copy keeps its new content. File Storage settings show the old and new values in the Audit Log. A new installation gets its default settings again. At the first start, the app removes six database indexes that it does not use. `install.sh` keeps the account of the service, does not make a new service that runs as root, and has a new option `--user=NAME`. If `THEATER_DB_CONFIG` is set and the `[seaweedfs]` keys are in the `db_config.ini` of the app folder, move these keys to `.env` (or to the file that `THEATER_DB_CONFIG` gives) before you update. **Gateway:** a visitor can no longer make fail2ban block a different address, and the access log no longer keeps the browser name or the referring page. Shows. If a day has two or more performances, the show time is now the earliest one, also on the schedule PDF. If you delete the last performance, the Advance tab also clears the date. If you restore an advance version of a show that has a date but no performance, the show keeps its date. A merge now also fills the venue, date, time and labor notes on the show, and open Advance tabs get the new values. If the system cannot read an attached file, the advance PDF and the invoices give its name, and the next advance export tries again. If a new schedule version fails, the last good version stays available. The import list of the production schedule no longer loses shows because of drafts that you cannot see. Cast and crew counts follow a restore and a merge. The Wi-Fi QR code works with special characters in the name or password. A schedule save reads less data. **Settings, labor and paperwork: audit repairs.** **Settlement:** if you delete a line from the settlement, **Re-sync** does not add it again. The message tells you how many lines stay out. If the scheduler changes that shift, Re-sync can add the line again. **Filled PDF forms:** curly quotes, dashes, the euro sign and letters with accents print correctly. Text is in the correct position on a rotated page. **Labor:** cancelled shows are not in the Labor Overview and the Labor Scheduler. **Shows without labor** does not list test shows or shows with external labor. Overhead lines and templates accept only correct times (HH:MM). The pay rate of a scheduled Overhead line stays the same when you save the line again with the same technician. **Generate** does not add the lines of a template two times on one day. **Form fields:** a schedule field cannot link to an advance field that is not on the form. **Email:** a message that the recipient's server refused because of SPF, DKIM or DMARC does not show as a login problem. The SMTP test is in the email log, and it obeys TEST_MODE. **Users:** if the app cannot end the sessions of a user, it does not lock the user, and it shows an error. **File Manager:** it opens when a file has no date, and it does not show 0 B for files that are only in S3. **Speed:** the Settings page opens faster. The app has one new column (`labor_requests.settlement_removed_at`), and it adds the column at the start. Six JSON addresses that no page used are removed: `/api/users`, `/api/contacts`, `/api/time`, `/api/position-categories`, `/api/external-rental-catalog` and `/admin/pdf-designer/<type>/catalog.json`. **Assets: corrections and faster invoices.** Two users cannot book the same unit at the same time. A price change on an approved show keeps the approval. Test shows and cancelled shows do not block a unit. You cannot book a retired asset type. Rates and reserve counts must be 0 or more. The upload limit in Settings applies to rental PDFs, piano paperwork and asset photos, and the page shows why a file was refused. If a save is not successful, the old file stays. If you delete a unit in DB Tools, each show that had the unit must be approved again. The Audit Log shows each new unit, and the old and new values for system components, removed photos and retired types. The combined invoice, the weekly summary and the approvals badge use fewer or faster database reads. The amounts do not change. **Reports, dashboards and sound levels: corrections.** On the Assets and Item History reports, utilization now counts only the rental days in the From and To dates. The Assets report also shows retired items and groups that have rentals, so its income agrees with the Overview. A show that ends after midnight (for example 1+00:30), or a show with a date but no performance, now has its correct length in Missing Info and in Spot. If Spot has no data when the system gets the levels again, the levels from before stay. Dashboards do not show items that are hidden from PMs, and the shows calendar does not show test shows. When you add a saved report to an empty dashboard, only that report is added. Estimate and budget times use the correct time zone. A site message with an incorrect date now gives a clear error. The audit log records all dashboard changes. The labor and estimate reports load faster. Page fixes. On the Advance Sheet, the multi-select, arts group and Yes / No answers of other people now show at once, and the fields that depend on them show or hide correctly. When you move a labor day to a different date, the app keeps the Day PM of the new day and joins the notes. If the server refuses the move, the old day keeps its information. When the server refuses a change in Settings, Overhead & Project Crew or the Labor Scheduler, the page now shows the reason. In Form Fields, you can move a field only in its own section. The Labor Scheduler no longer shows the result of an older date range. In the light theme, badges and warnings are easier to read. The PDF Designer fits on a phone. Settings opens with 8 fewer requests, and Reports, Overhead & Project Crew and Asset Approvals send less data each time you open them. If the file storage lost an attached file, the advance PDF gives its name, and the app does not make a new version at each export. On a phone, the Advance tab with a piano tuning fits the screen, and the buttons of Overhead & Project Crew, Email Send Errors and Backups are not cut off. **Users:** a new account is read-only only if you select the Read-only role. Before, *Add User* made each new account read-only. Examine the accounts that you added before this version. **Redeploy: main app (each server) and VPS gateway** (`cd /opt/321gateway-src && git pull && sudo bash gateway/install.sh`).
+- `3.106.0` — **Fire watch, a condition builder, testers for estimates, and fixed highlighter colors.** **Fire Watch, External Services and fixed highlighter colors.** The Piano Tuning page is now **External Services**. It has two columns: Piano Tuning (left) and Fire Watch (right). On a small screen, Fire Watch is below Piano Tuning. Each manager sees only the lists that they manage. The old `/piano-tuning` address and its links continue to operate. **Request:** the Advance Sheet has a Fire Watch panel. A show can have more than one fire watch. The PM gives the date, start time, number of 4-hour blocks, type of effect, room and notes. Each fire watch is one person. The dialog shows the end time, each block and the cost before the PM sends the request. **Cost:** a block has a short-notice rate or a standard rate. The app selects the rate from the days between the request and the fire watch. The limit is a setting (14 days at first). The manager can enter a different cost. The cost is on the Assets tab and in Reports. The invoices include it only if the manager selects this. **Form:** the app fills a PDF form from the fire watch and the Advance Sheet, one PDF for each fire watch. The manager can change each box, see the result, download the PDF or send it by e-mail. A setting sends the form automatically when the manager marks the fire watch Sent. If the e-mail is not successful, the status does not change. While the app sends a form, it does not accept changes to that fire watch. **Status:** Submitted, Seen, Sent, Completed or Cancelled. Completion can be manual or automatic. **House fire watch:** the manager can add a fire watch that is not for a show. **Schedule:** a fire watch goes on the production schedule immediately. Its row has a red border and a FIRE WATCH label in the editor, on the schedule PDF and on the Home timeline. The Notes of the row give the effect. The word "Requested" shows until the form is sent. A fire watch on a date that is not a day of the show has its own tab and also prints. The daily security rundown lists the fire watches of the next 7 days. **Permission:** Fire Watch Manager (Settings → Users). Fire Watch is an optional module (Settings → Modules). **Schedule highlighters:** the four colors are now yellow, pink, green and blue for all venues. They do not come from the venue colors. **PDF forms (Advance Sheet and Fire Watch):** text that is too long for its box was missing from the PDF. The app now makes the text smaller. If it is still too long, the box shows the first part and the full text is on a page at the end. **Fixes:** when a cancelled piano tuning is opened again, its old cancellation request does not come back. The security rundown preview does not fail on a date in the year 9999. **Conditions on the advance form: lists in place of text, and OR.** In Settings → Form Fields, the field dialog now has **When to show this field**. Select **Always** or **Only when…**, then select a field, a comparison (is, is not, is one of, is none of, has an answer, has no answer) and an answer. A condition can have more than one rule. For each group of rules, select **ALL** or **ANY**. **+ Add a group** makes "these rules, OR those rules". The options of a dropdown or multi-select are now a list. You can add, move, rename and remove options, and paste many lines at one time. Each option shows its condition in a sentence. **Show the selected options only when…** gives one condition to more than one option. The app tells you before it closes rules that you did not complete or apply. The text of a condition is below **Advanced: edit as text**, and the text of the options is below **Edit as text**. The rules and the text always agree. The text has two new items: `||` (OR) and `""` (no answer). Conditions from earlier versions operate the same, with one exception: if a rule comes after a `||` in the text, the app now reads the `||` as OR. The Conditions tab, the form preview and the CONDITION column show OR also. The CONDITION column now shows a sentence, not the text. A blank option now stays when you save the field. In an option, `|` is only for a condition: a new label cannot contain it. **Show Estimates: a test function for selected users.** Only the users on a tester list can see Show Estimates & Budgets. The role is not important: an admin who is not on the list sees nothing of it. The list is empty after the update, thus no user sees the estimates until an admin adds testers. To add testers, open Settings → Modules → Show Estimates & Budgets. Add your own account first. While the list has no admin, all admins can open the list, but not the estimates. A read-only tester can only look. Existing estimates and budgets do not change. A TESTING mark shows on the estimate pages. **Show Estimates: past shows beside the estimate.** The Budget & Estimate tab has a Past shows panel. It finds past shows that have the same arts group or a similar name. A word that many past shows have is not sufficient to put a show above the shows of the same group. You can also find a past show yourself. Compare a maximum of three past shows with the estimate: labor, in-house gear, external rentals and total. If the labor of a past show is not settled, the panel tells you, and shows no total. Gear of an internal arts group shows as savings, not as a cost, and the difference does not include it. You can copy selected items to a draft estimate: the house labor as one flat fee, gear with the quantity and days of the past show at the rates in the catalog, and external rentals and external labor at the past cost. If an item is in the estimate, the app asks before it copies the item again. The New Show form tells testers how many past shows have a similar name. Schema: new column `show_estimate_lines.source_ref` (the app adds it when it starts). **Redeploy: main app only.**
 - `3.105.0` — **Reports → Post-Show Notes: read the notes of all shows on one page.** Before, you had to open each show to read its post-show notes. The new tab shows the full text of the notes for the dates, venue and Arts Group that you select. The notes are in groups by venue, with the most recent show first. **Note type** shows only one type, for example *Equipment / Maintenance Issues*. **Note contains** finds a word. **Shows** can also list the completed shows that have no notes. CSV, PDF, saved reports and the dashboard widget operate as on the other tabs. All users with Reports can see the tab. *Correction:* on some tabs (Missing Info, Advance Fields, Assets, Item History, Sound Levels), the filters of the tab sometimes did not operate after the page loaded. This occurred when the list of shows with days not in the dates loaded last. No schema change. Redeploy the **main app**.
 - `3.104.1` — **Corrections after a review of 3.102.0, 3.103.0 and 3.104.0.** *Security rundown:* if the mail server does not confirm a send, the system does not send the e-mail again. Before, each person could get it three times. A performance without a time shows as "no time entered", not as "No performance". A show that has only a show date uses the show time. A dark day does not hide a performance or its sign-in sheet. *Highlights:* the picker shows the names of the colors. History and the import dialog use the colors of the venue. On a phone, the picker opens in front of the day template dialog. That dialog asks before it discards a highlight. A highlight on a row that does not print does not make a new PDF version. *Estimates:* the custom line form keeps your text when the tab loads again. A long link in a note does not push the amounts off the PDF page. Redeploy the **main app**.
 - `3.104.0` — **Highlight rows of the production schedule.** Each row on the Schedule tab has a ○ button. Click it and select one of four colors, or remove the highlight. The row gets the color for all users immediately, and the schedule PDF prints it. The app makes the four colors from the paperwork colors of the venue: the two colors of the venue and two colors that complement them. If a venue has no colors, the app uses its own orange, teal, blue and violet. The colors are always light enough for the text on the row. A row keeps the number of the color. Thus, if an admin changes the colors of a venue, the highlighted rows change also. Day templates, *Copy from day*, *Import from another show*, Clone show, shows that follow a schedule, and History keep the highlights. You can also highlight the rows of a day template in Settings. The PDF of a schedule without highlights does not change. Schema: new column `highlight` on `schedule_rows` and `schedule_template_rows` (the app adds it on restart). Redeploy the **main app**.
@@ -322,6 +328,7 @@ Version history:
    - [Assets Tab](#assets-tab)
    - [Asset Availability Dashboards](#asset-availability-dashboards)
    - [Piano Tuning](#piano-tuning)
+   - [Fire Watch](#fire-watch)
    - [Comments](#comments)
    - [Inbox: Messages, Reminders & Mentions](#inbox-messages-reminders--mentions)
    - [Export & Files](#export--files)
@@ -358,7 +365,7 @@ Version history:
    - [Notification Bell](#notification-bell)
    - [Performance Stats](#performance-stats)
    - [Contacts ↔ Users](#contacts--users)
-   - [Test Mode & Bulk Archive / Delete](#test-mode--bulk-archive--delete)
+   - [Test Shows](#test-shows)
    - [Venues](#venues)
    - [WiFi Defaults](#wifi-defaults)
    - [Paperwork Time Format](#paperwork-time-format)
@@ -630,7 +637,7 @@ Default credentials: **admin / admin123**
 **Archived shows** (`/shows/archived`, the **Archived** tab of the board) lists all archived shows, the newest first. It has a search box (show name, venue, Arts Group), a date range and venue pills.
 - **View** opens the show (with the tag ARCHIVED).
 - **Restore** (staff and admins) puts the show back on the board, and starts its archive time again.
-- Admins can also **Delete** a show for all time, with all of its data (the app shows a confirmation message first).
+- Admins can also **Delete** a show. It goes off all lists, but its data and files stay (refer to [Show Archiving](#show-archiving)).
 
 **My Work:** users with [Projects](#projects) access see the sidebar item as **My Work**, not *My Shows*. It is the same board with two more lists below it:
 - **My projects**: the projects that you are on and that are not archived, with **All projects →**.
@@ -681,7 +688,7 @@ All of the pre-show data for one show. This includes engagement and show dates, 
   - The app puts the additions that one person makes in a short time into one version. Each removal or replacement starts a new version. A large removal has a flag.
   - The app keeps the last 100 versions.
 - **Show Mode / Event Mode** — changes the show to an event. Home and the Shows Board then show a teal accent and an EVENT badge. Contacts that get only show emails or only event emails (Settings → Contacts) follow this mode.
-- **Mark as test / Unmark test** (admins, staff and content admins) — sets a flag for a test or demo show. The show gets a TEST badge, and reports do not include it. Home and Search do not show it, unless you include test shows.
+- **Mark as test / Unmark test** (admins, staff and content admins) — sets a flag for a test or demo show. The show gets a TEST badge, reports do not include it, and it does not send emails. Home and Search do not show it, unless you include test shows.
 - **AI Extract** (only when AI is enabled) — upload a rider or technical specification, or select an attached file. Then examine the values that the AI gives, and apply the values that you want. Refer to [AI Extraction (Ollama)](#ai-extraction-ollama).
 - **Save** — saves immediately (Ctrl+S / Cmd+S also saves).
 
@@ -750,7 +757,7 @@ The timeline of the day, the venue and technical data, and the show contacts. Th
 
 The menus also operate from the keyboard: Enter or ↓ opens a menu, ↑ / ↓ move, Esc closes. (Before 3.35.0, these were different *Apply template…*, *Copy from…* and *⇅ Sort* controls on each day.)
 
-**Highlight a row** — click the ○ button at the end of a row and select one of four colors, or remove the highlight. The colors come from the paperwork colors of the venue (Settings → Branding & Paperwork). A venue without colors uses the standard colors of the app. The schedule PDF prints the highlight. Piano tuning rows cannot have a highlight.
+**Highlight a row** — click the ○ button at the end of a row and select one of four colors, or remove the highlight. The colors are yellow, pink, green and blue for all venues. The schedule PDF prints the highlight. Piano tuning rows and fire watch rows cannot have a highlight.
 
 **Dark day — omit from print** (shows with more than one day) — a checkbox in the day header. When it is selected, the printed Production Schedule does not include that day. The other days keep their Day numbers. The day shows a DARK badge on Home.
 
@@ -820,7 +827,7 @@ The **SCHED** checkbox and the **SCHEDULED TECH** column in each day are read-on
 
 **Estimated Labor Cost (a quote for the client before scheduling):** below the day blocks, the **Estimated Labor Cost** box gives the price of the labor requests. It does this before the scheduler schedules a technician. You can use it to give a quote to a client.
 - Each line bills at the **special rate** of its position, if the position has one. If not, it bills at the **highest standard technician rate** (refer to [Pay Rate Levels & Labor Estimating](#pay-rate-levels--labor-estimating) for the rates that the app uses).
-- Lines that are not scheduled have the tag **"est."**. When a technician is scheduled on a line, the line shows the rate of that technician automatically.
+- Lines that are not scheduled have the tag **"est."**. When a technician is scheduled on a line, the line shows the rate of that technician automatically. This is the billed rate. All users who can open the show can see it.
 - Day subtotals and the estimated total follow. **Refresh** calculates the values again.
 - If extras are set up, the **Per-Crew Billable Extras** picker and the **Fold extras into the hourly rate** switch are directly above the box (the same settings as on the Post-Show tab). Thus, the estimate includes extras such as parking.
 - To export the estimate as a branded quote, use **Labor Estimate PDF** in the header of the box.
@@ -865,7 +872,7 @@ On a phone, the grids scroll to the side. For rows with no `work_date` (previous
 
 The scheduler endpoint accepts the query parameter `include_show_ids=` to show these shows with no labor. The page adds this parameter automatically.
 
-**Shows without labor:** the **Shows without labor** link in the header opens a subpage (`/labor-scheduler/no-labor`). It lists all active shows that have no labor requests. Each show has its date, the time until the date (Today, Tomorrow, in N days, N days ago, No date), venue and PM. It also has an **Add labor ↗** link to the Labor Requests of that show. At first, the page shows shows with a date in the future and shows with no date. **Include past shows** adds previous shows. A venue picker shows only one venue. Or, with *All venues*, use the **Hide** chips to remove the venues that you select. This is the live list of the shows that the scheduled no-labor alert emails tell about.
+**Shows without labor:** the **Shows without labor** link in the header opens a subpage (`/labor-scheduler/no-labor`). It lists all active shows that have no labor requests and no external labor. It does not list test shows. Each show has its date, the time until the date (Today, Tomorrow, in N days, N days ago, No date), venue and PM. It also has an **Add labor ↗** link to the Labor Requests of that show. At first, the page shows shows with a date in the future and shows with no date. **Include past shows** adds previous shows. A venue picker shows only one venue. Or, with *All venues*, use the **Hide** chips to remove the venues that you select. This is the live list of the shows that the scheduled no-labor alert emails tell about.
 
 ### Labor Overview
 
@@ -974,7 +981,7 @@ Open it with **SYSTEM → Dashboards** (`/dashboards`). Make personal or public 
 
 ### Piano Tuning
 
-This is an optional module (Settings → Modules, on by default). PMs send tuning requests from the show page. The **Piano Tuning manager** (admins, and users with the Piano Tuning Manager permission) does the work on the requests from **SYSTEM → Piano Tuning** (`/piano-tuning`).
+This is an optional module (Settings → Modules, on by default). PMs send tuning requests from the show page. The **Piano Tuning manager** (admins, and users with the Piano Tuning Manager permission) does the work on the requests from **SYSTEM → External Services** (left column).
 
 **Requests (PMs):** the *Piano Tuning* panel is at the position of the `piano_tuning` field on the advance form. **+ Request Tuning** shows fields for:
 - the piano (model, and if necessary the unit / S/N),
@@ -1002,7 +1009,7 @@ The pin resets asset approval, the same as a line edit. If the conditions are no
 
 While a request is *Requested* or *Seen*, the PM can edit or cancel it. This stops when the manager sets a vendor, cost or paperwork. After that, the PM can only **Request cancellation**. The manager accepts or declines the cancellation. The cost and paperwork bill as one *External Rentals* line on the invoices of the show. Asset approval does not see this line.
 
-**The page of the manager** (`/piano-tuning`):
+**The page of the manager** (`/external-services`, left column; the old `/piano-tuning` address opens the same page):
 
 - **Filter buttons** with counts: **Open** (Requested, Seen / In progress and Scheduled — the default), one button for each status, and **All**. The search box finds show, piano, vendor and PM.
 - Each row shows the status, the show (or 🏠 **House** and its purpose) and the piano. It also shows when the tuning must be complete, when it is scheduled, the vendor, the cost (with a 📄 PDF link to the paperwork) and the requester. Warnings:
@@ -1014,6 +1021,25 @@ While a request is *Requested* or *Seen*, the PM can edit or cancel it. This sto
 - **Vendors** — the vendor list: name, typical price, contact and notes. **Edit**, and **Archive** / **Restore** (previous tunings keep the vendor name).
 - **+ Add House Tuning** — a tuning with no show (maintenance, a rehearsal, a recording…), with a purpose and not a show. House tunings get no schedule row and no show charge. Reports → Piano Tuning continues to include their cost.
 - Admins also get **← Modules**, which goes back to Settings → Modules. The bell tells managers about new requests, PM edits and cancellation requests. A notification opens the dialog of that tuning (`/piano-tuning?open=<id>`).
+
+### Fire Watch
+
+This is an optional module (Settings → Modules). PMs request a fire watch from the show page. The **Fire Watch manager** (admins, and users with the Fire Watch Manager permission) does the work on the requests from **SYSTEM → External Services** (right column).
+
+**Requests (PMs):** the *Fire Watch* panel is at the position of the `fire_watch` field on the advance form. A show can have more than one fire watch. Each fire watch is one person for one or more 4-hour blocks. The PM gives the date, the start time, the number of blocks, the type of effect, the room and notes.
+
+**Schedule:** the fire watch goes on the production schedule immediately, with a red border and a FIRE WATCH label. The Notes give the type of effect. Only a change to the fire watch can change this row.
+
+**Settings** (the button above the list):
+- the short-notice rate and the standard rate for one block, and the number of days that is the limit between them (14 at first),
+- the types of effect,
+- the PDF form, from Settings → PDF Form Templates. Link each box of the form to a source in the *Fire watch* group,
+- the addresses for the form, and if the app sends it when the status changes to Sent,
+- manual or automatic completion.
+
+**Status:** Submitted, Seen, Sent, Completed or Cancelled. In **Manage**, the manager can change the form, see it, download it or send it.
+
+**Cost:** the cost is on the Assets tab and in Reports. The invoices include it only if the manager selects this. A change to the rates does not change the fire watches that are in the list. **+ Add House Fire Watch** adds a fire watch that is not for a show. It has no schedule row and no show charge.
 
 ### Comments
 
@@ -1169,7 +1195,7 @@ also records exports and saves (`SECURITY_SIGNIN_SAVE`,
 `SECURITY_SIGNIN_EXPORT`).
 
 **Notes:** the names move with a show merge. You can restore them with the
-show restore of DB Snapshots. When you delete the show, the app deletes
+show restore of DB Snapshots. When you delete the show, the app keeps
 the names. You can turn off this function in [Feature Modules](#feature-modules).
 Then the tab, the card and the endpoints go out of view. The app keeps the
 saved lists, and shows them again when you enable the module again.
@@ -1195,6 +1221,7 @@ turns it on.
   of persons, so select the recipients carefully.
 - **Schedule versions:** if the schedule changed after its last issued
   version, the rundown issues a new version.
+- **Fire watch, next 7 days:** an optional section that lists the fire watches of shows and of the house.
 - **Preview** shows the rundown of a day. **Send me a test** sends it only to
   you, with drafts of the schedules.
 - **Last rundowns** shows the status of each day. After a failure, the app
@@ -1497,7 +1524,7 @@ All records are **read-only**, and the app keeps them for all time. **← Asset 
 **REPORTS → Reports** (`/reports`). One filter bar applies to all tabs:
 - A **FROM / TO** date range on the effective date of each show (the show date, if not, the load-in, if not, the first performance).
 - **Venue** and **Arts Group**.
-- Presets — *This month*, *This year*, *Last 12 months*, *Next 12 months*, *All time* — fill the dates. **Run** loads the tab again.
+- Presets — *Last 7 days* (the 7 full days before today), *Next 7 days*, *Next 30 days*, *Next 60 days*, *This month*, *This year*, *Last 12 months*, *Next 12 months*, *All time* — fill the dates. **Run** loads the tab again.
 - **More filters** gives more filters. **Clear** resets them. The button shows how many are set. The filters are:
   - one **Show** (type to find it),
   - shows that **had an item booked** (a group counts its child items, and systems and packages count their components),
@@ -1507,7 +1534,7 @@ All records are **read-only**, and the app keeps them for all time. **← Asset 
 Reports do not include test or demo shows at any time. You can link to a tab with `?tab=<key>`. For example, the **Work history** of an archived technician opens `?tab=lines&tech=<id>`.
 
 Any person who can see one or more tabs can open the page. You see only the tabs that your permissions let you see:
-- Overview, Advance Fields and Post-Show Notes: all users with Reports.
+- Overview, By Venue, Advance Fields and Post-Show Notes: all users with Reports.
 - Arts Groups, Assets, Item History and Rental Lines: admins, content admins and Asset Managers.
 - The four labor tabs: labor schedulers (admins, staff, content admins, Scheduler flag).
 - Piano Tuning: Piano Tuning managers, while the module is on.
@@ -1517,6 +1544,7 @@ Any person who can see one or more tabs can open the page. You see only the tabs
 | Tab | What it tells you |
 |---|---|
 | Overview | Shows by venue, month and status. The money by area (assets, external costs, settled labor, piano). The list of shows that agree with the filters, and if their labor is settled |
+| By Venue | The shows in groups by venue, with the earliest show first. Each show has its load-in, show dates, load-out, PM, crew, gear lines, issued schedule, advance notes and latest comments. A table shows the performances and days booked for each venue. It opens on the next 60 days. **Detail** can hide the notes and comments |
 | Advance Fields | Select one field of the advance form. The tab shows the answer of each show that agrees with the filters. Use **Answer** (the answers, with the number of shows for each) or **Answer contains** to make the list shorter. List shows *With an answer*, *All* or *Not answered*. For example: Runner = Yes at one venue for a season. Notes, file-upload, PDF-form and piano fields are not in the list |
 | Post-Show Notes | The full post-show notes of each show, in groups by venue, with the most recent show first. **Note type** shows only one of: Show Notes (Tour/Client), House Notes, Equipment / Maintenance Issues, Miscellaneous. **Note contains** finds text. **Shows** lists shows with notes, all shows, or past shows with no notes. Click a show to open its Post-Show tab |
 | Income & Savings | Asset income (shows that are not internal) and asset savings (shows of an [internal arts group](#arts-groups)), always as two figures, with the external cost. By show, month, Arts Group and venue. With From / To dates, also the part in those dates |
@@ -1540,6 +1568,13 @@ Click a column heading to sort. You can export each table to **CSV**. A table wi
 While a saved report is on the screen, a **Saved report** bar shows its name. The bar shows *filters changed* if you changed the filters. **Update** saves the filters on the screen into the report. **×** stops the link to the saved report. Sometimes a saved filter has no data at this time (somebody removed an item, venue or field). In this condition, the page tells you. It does not make the report wider without a message. In the list, each report has **Open**, **Rename**, **Delete** and:
 
 - **Send to…** — gives each selected person (a person who can open Reports) a copy and a notification with a link to it. If you send the same report again, the app uses their copy again. Received copies are not part of their limit of 100.
+- **Weekly e-mail…** — sends the report by e-mail each week. Select the day, the time and a maximum of 25 people, then click **Save**.
+  - Each person gets their own e-mail with the summary, the first rows and the full report as a PDF.
+  - The report shows only the data that the person has access to. A person who cannot open the tab gets no e-mail.
+  - Use a range that moves, for example *Next 7 days*. Typed dates give the same dates each week.
+  - **Send me a test now** sends one e-mail to you only.
+  - The list of saved reports shows the next e-mail and the result of the last e-mail.
+  - The e-mails stop when you turn them off, when you delete the report, or when you cannot open the report.
 - **Add to dashboard…** — shows the report as a widget on one of your dashboards. The widget always uses the permissions of the person who **looks** at it. If that person cannot open the tab, the widget shows nothing. On a public dashboard, visitors who are not signed in get no report data.
 
 You cannot save weekly summaries as reports. To open a previous weekly summary, use the list on the Weekly Summary tab.
@@ -1680,6 +1715,7 @@ Each group keeps a primary contact (name, email, phone), notes, and more contact
 | `is_scheduler` | Gives access to the Labor Scheduler page, the Job Positions / Technicians settings and the labor presets |
 | `is_asset_manager` | Gives access to Asset Manager, Approvals, Retired Archive, Asset DB Tools and the asset tabs of Reports |
 | `is_piano_manager` | Piano Tuning Manager: does the work on the Piano Tuning request list (vendor, schedule, cost) |
+| `is_fire_watch_manager` | Fire Watch Manager: does the work on the fire watch list (form, status, cost, settings) |
 | `is_document_viewer` | A read-only viewer that can open `/viewer` only. The viewer sees only the permitted venues and PDF types (and, if the admin sets it, the Labor Overview and a Show Calendar) |
 
 **Settings → Users.** An admin adds an account at the top of the page. Give
@@ -1781,6 +1817,7 @@ Admins can see the site as a different role sees it, without a log out. The **Vi
 | **Scheduler** | A user with the Scheduler permission |
 | **Asset Manager** | A user with the Asset Manager permission |
 | **Piano Tuning Manager** | A user with the Piano Tuning Manager permission |
+| **Fire Watch Manager** | A user with the Fire Watch Manager permission |
 
 In preview mode, an amber banner shows at the top of each page. The sidebar shows *viewing as …* below your name. All changes that you make have an effect as if you had that role. To get full admin access again, click **Exit Preview** (or **↩ RETURN TO ADMIN** in the sidebar). The app keeps your real session. The role in the database does not change.
 
@@ -1821,9 +1858,11 @@ The app does not delete data. You can restore an archived show at any time.
   (`shows.restored_on`). Before 3.6.0, the app archived a restored show again in one
   minute if its dates were before today.
 
-Manage Shows has no delete. Only an admin can delete a show for all time
-(**Delete** on the Archived page, or the bulk API with an explicit
-confirmation).
+- **Delete** (admins, on the Archived page and in the list of drafts): a hard
+  archive. The show goes off all lists, reports and searches. Only admins can
+  open it, and nobody can change it. The app keeps all its data and files.
+  Settings → Shows → **Deleted shows** lists these shows. **Restore** puts a
+  show back in the archive.
 
 ### Clone a Show
 
@@ -1914,9 +1953,11 @@ Schedule (and its PDF). Each field has:
 
 Drag ⠿ to change the sequence.
 
-Field types: `text`, `textarea`, `date`, `time`, `number`, `yes_no`, `select`, `checkbox`, `contact_dropdown`, `arts_group_dropdown`, `file_upload`, `notes`, `pdf_form`, `piano_tuning`
+Field types: `text`, `textarea`, `date`, `time`, `number`, `yes_no`, `select`, `checkbox`, `contact_dropdown`, `arts_group_dropdown`, `file_upload`, `notes`, `pdf_form`, `piano_tuning`, `fire_watch`
 
 **Preview form** (3.99.0): opens the Advance Sheet and the Production Schedule as a new, empty show gets them. Enter answers to see the conditional fields show and hide. The app does not save them. **Show hidden fields** shows the hidden fields and why they are hidden. **Phone view** shows the form on a phone.
+
+**When to show this field**: in the field dialog, select **Only when…**, then select a field, a comparison and an answer. You can add more rules (ALL or ANY of them) and more groups. The options of a dropdown or multi-select can have rules also. The app keeps the rules as text, and you can edit the text below **Advanced: edit as text**.
 
 **Conditions** (*conditional show-when*): `field_key=Value`, for example `runner_needed=Yes`.
 
@@ -1926,8 +1967,10 @@ Field types: `text`, `textarea`, `date`, `time`, `number`, `yes_no`, `select`, `
 | `key=A,B` | the answer is A or B |
 | `key!=A` | the answer is not A (no answer is also OK) |
 | `key1=A && key2=B` | the two rules are true |
+| `key1=A \|\| key2=B` | one or the two rules are true (OR) |
+| `key=""` | the field has no answer |
 
-- There is no OR between two different fields. An answer that has a comma cannot be in a condition.
+- An answer that has a comma, `&&` or `||` cannot be in a condition.
 - An option of a dropdown can have its own condition: `Option | key=Value`.
 - The **Conditions** sub-tab (3.99.0) tells you in plain words what each condition does and shows the problems. **Check a condition** examines a condition that you paste, or lets you make one from lists. The field dialog has the same help.
 - A condition only hides a field on the page. The field keeps its saved value, and the advance PDF prints that value.
@@ -2032,12 +2075,14 @@ Each system user has a related `contacts` row. The app uses it for emails and fo
 - At startup, a one-time backfill makes sure that each user has a contact row.
 - The contacts list shows a `USER` badge on linked rows. You cannot delete a linked row from the UI (delete the user).
 
-### Test Mode & Bulk Archive / Delete
+### Test Shows
 
-- **`is_test` flag on shows**: mark a show as a test / demo show. Then reports can filter it out.
-  - Endpoint: `POST /shows/<id>/test-mode` with `{ "is_test": true|false }`
-- **Bulk archive**: `POST /settings/shows/bulk-archive` with `{ "show_ids": [...] }`
-- **Bulk delete**: `POST /settings/shows/bulk-delete` with `{ "show_ids": [...], "confirm": "DELETE" }` (admin only. The confirm string must be the literal text `DELETE`).
+**Mark as test** (on the show page and in Settings → Shows) sets a flag for a test or demo show:
+
+- Reports do not include the show.
+- The show does not send emails: no PDF emails, change alerts, approval emails, piano tuning emails or fire watch emails. The notification bell operates as usual.
+
+**Unmark test** removes the flag. Then the show sends emails again.
 
 ### Venues
 
@@ -2207,7 +2252,8 @@ Settings → Email (admin), two panels:
   - direct delivery could not get to the domain
   - a temporary failure
   - email is not set up
-  - the app stopped the email on a test server.
+  - the app stopped the email on a test server
+  - the show is a test show.
 
   If a server refuses some recipients of a send, the app records only those recipients as failed, each with its error.
 - **Preview + Resend:** the dialog shows the message as the app sent it and lists its attached files. **Resend** sends the same subject, body and attached files again. You can send it to the initial address, or to a corrected or an added address. A resend is a new log row with a link to the initial row (audit `EMAIL_RESEND`, syslog).
@@ -2391,7 +2437,7 @@ The **AI History** panel on Settings → AI lists the last 100 AI jobs (filter *
 Use this panel to find the cause of an incorrect extraction or summary.
 
 - The app keeps conversations 30 days. Only admins can see them.
-- Conversations do not go to the syslog or the Audit Log. When a person deletes their show, the app removes them.
+- Conversations do not go to the syslog or the Audit Log. When an admin deletes a show, its conversations stay, without the show tag.
 - Production servers list production jobs. A test server lists only its jobs (it does not list the jobs of production).
 - Jobs from before 3.58.0 have no conversation.
 
@@ -2422,9 +2468,13 @@ Reports → **Weekly Summary**: each user who can open Reports can use it, while
 
 A server with AI makes a summary of the post-show notes and comments of each show, then of the week. It shows the progress. **Cancel** stops a run that operates.
 
-**Open PDF** gives a Letter page with counts, a headline, highlights, problems by severity, patterns & trends, recommendations, follow-ups, the labor settlement and a table of all shows.
+**Open PDF** gives a report on Letter pages:
 
-- The app makes the page smaller to fit one sheet. But a long show table continues on page 2. The app does not remove data.
+- **At the top, the AI text**: a headline, a summary, high praise, issues by severity, recommendations & follow-ups, and patterns & trends. Counts and the labor settlement are also there.
+- **Below, the list of shows**, with no AI text. Each show has its facts, then its post-show notes and guest comments word for word. If the same text comes two times for one show, it prints one time, with the number of times. The app hides e-mail addresses and phone numbers, and money amounts in the post-show notes.
+
+
+- If the report can fit on one page, the app makes the text smaller to fit it. If not, the report has more pages. The text is smaller only if that keeps all the AI text on page 1.
 - The header gives the model that wrote it. If the run is partial, the footer shows "Some sections generated without AI".
 - The Reports filters do not apply to this tab, and you cannot save it as a report. The Reports **PDF** button tells you to use **Open PDF**.
 
@@ -2462,7 +2512,7 @@ Refer to [When AI can't run](#when-ai-cant-run) for the busy / no-server message
 More rules:
 
 - The e-mail is for the 7 days that end the day before the send day. It includes **all** shows of that week, and the show access of each recipient has no effect. It does not include labor or rental dollars.
-- The body has the AI text (headline, summary, problems with severity, patterns, recommendations, follow-ups), the note "AI-assisted draft. Verify against each show's Post-Show tab.", an **Open Reports** button, and the attached PDF.
+- The body has the AI text (headline, summary, high praise, issues with severity, patterns, recommendations, follow-ups), the note "AI-assisted draft. Verify against each show's Post-Show tab.", an **Open Reports** button, and the attached PDF.
 - Only the cluster leader sends it (thus a test server does not send it), and only while AI is enabled. It checks each 15 minutes. It sends only in the 24 hours after the slot. If the app misses a slot for longer, it does not send that week.
 - The app does each week one time and does not try again.
   - If there are no shows, the app does not send.
@@ -2641,6 +2691,7 @@ Modules at this time:
 |--------|---------|---------------|
 | Security Sign-In Sheets | On | The personnel list of each show + the sign-in sheet PDF ([user guide](#security-sign-in-sheet)) |
 | Piano Tuning | On | Tuning requests, the list of the manager, schedule rows and tuning charges ([user guide](#piano-tuning)) |
+| Fire Watch | On | Fire watch requests, the filled PDF form, schedule rows and charges ([user guide](#fire-watch)) |
 | Messages | On | Private conversations from the inbox button. You can tag a show and post the conversation to the comments of that show (optional). It also has notes to self and reminders ([user guide](#inbox-messages-reminders--mentions)). Off = the inbox shows only notifications. The app keeps the conversations |
 | Spot Sound Levels | Off | Gets the dB levels of each performance and the PDF report of Spot into the show ([Spot Sound Levels](#spot-sound-levels)), and the Reports → Sound Levels tab |
 | Projects | Off | Private project workspaces ([Projects](#projects)). Set it on here. Select **who** can use it, person by person, below **Open settings →**. When it is on, other users see nothing of it |

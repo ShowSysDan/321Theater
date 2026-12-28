@@ -17,12 +17,16 @@ EnvironmentFile=/etc/321gateway/gateway.env
 # threads so slow OTP submissions (each holds a thread for up to the 10s
 # tunnel timeout) can never starve the sub-millisecond forward_auth
 # /__gate/check calls that every proxied request depends on.
+# The access log leaves out Referer, User-Agent and the Basic-auth user name: a
+# visitor writes those (the name can hold a line break = a line of its own), and
+# fail2ban reads this journal.
 ExecStart=/opt/321gateway/venv/bin/gunicorn \
     --workers 1 \
     --threads 16 \
     --bind 127.0.0.1:8100 \
     --timeout 30 \
     --access-logfile - \
+    --access-logformat '%%(h)s - - %%(t)s "%%(r)s" %%(s)s %%(b)s' \
     gateway_app:app
 Restart=always
 RestartSec=5

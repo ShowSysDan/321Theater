@@ -103,7 +103,7 @@
               <div style="font-weight:500">
                 <span data-field="name">{{ c.name }}</span>
                 {% if c.user_id %}
-                <span style="font-size:9px;background:rgba(0,170,255,.15);color:#5db8ff;padding:1px 5px;border-radius:3px;letter-spacing:.05em;margin-left:4px;vertical-align:middle"
+                <span style="font-size:9px;background:rgba(0,170,255,.15);color:var(--info-text);padding:1px 5px;border-radius:3px;letter-spacing:.05em;margin-left:4px;vertical-align:middle"
                       title="Linked to a user account. The name and email come from the account.">USER</span>
                 {% endif %}
               </div>
@@ -216,14 +216,15 @@
             <td class="mono text-sm">{{ u.username }}</td>
             <td>
               <span class="role-badge role-{{ u.role }}">{% if u.is_document_viewer %}Doc Viewer{% elif u.is_readonly %}Read-only{% else %}{{ u.role }}{% endif %}</span>
-              {% if u.is_scheduler %}<span style="font-size:10px;background:rgba(74,158,255,.15);color:#4A9EFF;padding:2px 6px;border-radius:99px;border:1px solid rgba(74,158,255,.3);margin-left:4px">Scheduler</span>{% endif %}
-              {% if u.is_asset_manager %}<span style="font-size:10px;background:rgba(72,187,120,.15);color:#68D391;padding:2px 6px;border-radius:99px;border:1px solid rgba(72,187,120,.3);margin-left:4px">Asset Mgr</span>{% endif %}
-              {% if u.is_piano_manager %}<span style="font-size:10px;background:rgba(236,72,153,.15);color:#F472B6;padding:2px 6px;border-radius:99px;border:1px solid rgba(236,72,153,.3);margin-left:4px">Piano Mgr</span>{% endif %}
-              {% if u.is_document_viewer %}<span style="font-size:10px;background:rgba(168,85,247,.15);color:#C084FC;padding:2px 6px;border-radius:99px;border:1px solid rgba(168,85,247,.3);margin-left:4px">Doc Viewer</span>{% endif %}
-              {% if u.is_app_user %}<span title="Flag for other apps that share this user directory — no effect in 321Theater" style="font-size:10px;background:rgba(45,212,191,.15);color:#2DD4BF;padding:2px 6px;border-radius:99px;border:1px solid rgba(45,212,191,.3);margin-left:4px">App User</span>{% endif %}
-              {% if u.is_app_admin %}<span title="Flag for other apps that share this user directory — no effect in 321Theater" style="font-size:10px;background:rgba(251,146,60,.15);color:#FB923C;padding:2px 6px;border-radius:99px;border:1px solid rgba(251,146,60,.3);margin-left:4px">App Admin</span>{% endif %}
-              {% if u.is_locked %}<span title="The account is locked. This user cannot log in, but the app keeps their data." style="font-size:10px;background:rgba(239,68,68,.15);color:#F87171;padding:2px 6px;border-radius:99px;border:1px solid rgba(239,68,68,.3);margin-left:4px">🔒 Locked</span>{% endif %}
-              {% if u.must_change_password %}<span title="This user must set a new password at their next login." style="font-size:10px;background:rgba(250,204,21,.15);color:#FACC15;padding:2px 6px;border-radius:99px;border:1px solid rgba(250,204,21,.3);margin-left:4px">PW Change Due</span>{% endif %}
+              {% if u.is_scheduler %}<span style="font-size:10px;background:rgba(74,158,255,.15);color:var(--info-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(74,158,255,.3);margin-left:4px">Scheduler</span>{% endif %}
+              {% if u.is_asset_manager %}<span style="font-size:10px;background:rgba(72,187,120,.15);color:var(--ok-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(72,187,120,.3);margin-left:4px">Asset Mgr</span>{% endif %}
+              {% if u.is_piano_manager %}<span style="font-size:10px;background:rgba(236,72,153,.15);color:var(--pink-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(236,72,153,.3);margin-left:4px">Piano Mgr</span>{% endif %}
+              {% if u.is_fire_watch_manager %}<span style="font-size:10px;background:rgba(239,68,68,.15);color:var(--bad-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(239,68,68,.3);margin-left:4px">Fire Watch Mgr</span>{% endif %}
+              {% if u.is_document_viewer %}<span style="font-size:10px;background:rgba(168,85,247,.15);color:var(--violet-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(168,85,247,.3);margin-left:4px">Doc Viewer</span>{% endif %}
+              {% if u.is_app_user %}<span title="Flag for other apps that share this user directory — no effect in 321Theater" style="font-size:10px;background:rgba(45,212,191,.15);color:var(--event);padding:2px 6px;border-radius:99px;border:1px solid rgba(45,212,191,.3);margin-left:4px">App User</span>{% endif %}
+              {% if u.is_app_admin %}<span title="Flag for other apps that share this user directory — no effect in 321Theater" style="font-size:10px;background:rgba(251,146,60,.15);color:var(--orange-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(251,146,60,.3);margin-left:4px">App Admin</span>{% endif %}
+              {% if u.is_locked %}<span title="The account is locked. This user cannot log in, but the app keeps their data." style="font-size:10px;background:rgba(239,68,68,.15);color:var(--bad-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(239,68,68,.3);margin-left:4px">🔒 Locked</span>{% endif %}
+              {% if u.must_change_password %}<span title="This user must set a new password at their next login." style="font-size:10px;background:rgba(250,204,21,.15);color:var(--warn-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(250,204,21,.3);margin-left:4px">PW Change Due</span>{% endif %}
             </td>
             <td class="text-dim text-sm">{{ (u.created_at|string)[:10] if u.created_at else '—' }}</td>
             {# Last activity = last_conn_at (refreshed at most every 5 min by
@@ -246,6 +247,7 @@
                         data-scheduler="{{ 1 if u.is_scheduler else 0 }}"
                         data-asset-mgr="{{ 1 if u.is_asset_manager else 0 }}"
                         data-piano-mgr="{{ 1 if u.is_piano_manager else 0 }}"
+                        data-fire-mgr="{{ 1 if u.is_fire_watch_manager else 0 }}"
                         data-doc-viewer="{{ 1 if u.is_document_viewer else 0 }}"
                         data-labor-overview="{{ 1 if u.viewer_labor_overview else 0 }}"
                         data-show-calendar="{{ 1 if u.viewer_show_calendar else 0 }}"
@@ -340,7 +342,7 @@
                   <th>LABEL</th>
                   <th style="width:180px">FIELD KEY</th>
                   <th style="width:120px">TYPE</th>
-                  <th style="width:140px">CONDITION</th>
+                  <th style="width:220px">CONDITION</th>
                   {% if not readonly_view %}<th style="width:80px">ACTIONS</th>{% endif %}
                 </tr>
               </thead>
@@ -354,7 +356,7 @@
                   </td>
                   <td><code class="field-key-code" title="Click to copy" onclick="copyToClipboard(this.textContent, this)" style="font-size:11px;font-family:var(--font-mono);background:var(--bg-hover);color:var(--text-muted);padding:2px 6px;border-radius:4px;cursor:pointer;user-select:all">{{ field.field_key }}</code></td>
                   <td><span class="field-type-badge">{{ field.field_type }}</span></td>
-                  <td class="text-dim" style="font-size:11px;font-family:var(--font-mono)">{{ field.conditional_show_when or '—' }}</td>
+                  <td class="text-dim fc-cell"{% if field.conditional_show_when %} data-fc-cond="{{ field.conditional_show_when }}" data-fc-key="{{ field.field_key }}" title="{{ field.conditional_show_when }}"{% endif %}>{{ field.conditional_show_when or '—' }}</td>
                   {% if not readonly_view %}
                   <td>
                     <div class="action-btns">
@@ -379,9 +381,8 @@
         {# Retired (removed) sections + fields (3.87.0): kept for the shows that
            hold a value. Not draggable, no .field-row / data-section-id (the
            reorder code must never pick them up). #}
-        {% set _rf = retired_form if retired_form is defined else {'sections': [], 'fields': [], 'orphans': []} %}
-        {% if _rf.sections or _rf.fields or _rf.orphans %}
-        <details class="retired-list" id="retired-form-list">
+        {% set _rf = retired_form if retired_form is defined else {'sections': [], 'fields': []} %}
+        <details class="retired-list" id="retired-form-list"{% if not (_rf.sections or _rf.fields) %} hidden{% endif %}>
           <summary>Retired fields ({{ _rf.fields|length }}{% if _rf.sections %} · {{ _rf.sections|length }} section{{ '' if _rf.sections|length == 1 else 's' }}{% endif %})</summary>
           <p class="text-dim" style="font-size:12px;margin:6px 0 0">These items are removed from the form. New shows do not get them. If a show has a value, the page and the PDF continue to show that value. Thus, the app keeps all data. <strong>Restore</strong> puts the item back in its initial position. You can use <strong>Delete permanently</strong> only when no show has a value.</p>
           {% if _rf.sections %}
@@ -432,25 +433,14 @@
             </tbody>
           </table>
           {% endif %}
-          {% if _rf.orphans %}
+          <div id="orphan-form" hidden>
           <p class="text-dim" style="font-size:12px;margin:12px 0 0"><strong>Values with no field.</strong> Fields that an earlier version of the app deleted left these values. The shows keep the values, but no page shows them. <strong>Recover</strong> makes the field again as a retired field in “Recovered fields”. Then those shows show the value again. You can then restore or edit the field the same as all other fields.</p>
           <table class="field-editor-table">
             <thead><tr><th>FIELD KEY</th><th style="width:110px">SHOWS WITH DATA</th>{% if not readonly_view %}<th style="width:220px">ACTIONS</th>{% endif %}</tr></thead>
-            <tbody>
-              {% for o in _rf.orphans %}
-              <tr>
-                <td><code style="font-size:11px;font-family:var(--font-mono)">{{ o.key }}</code>{% if o.kind and o.kind != 'text' %} <span class="field-type-badge">{{ 'PDF form' if o.kind == 'pdf_form' else 'files' }}</span>{% endif %}</td>
-                <td class="text-dim">{{ o.shows }}</td>
-                {% if not readonly_view %}
-                <td><button class="btn btn-xs btn-ghost" data-key="{{ o.key }}" onclick="recoverField(this.dataset.key, 'form')">Recover</button></td>
-                {% endif %}
-              </tr>
-              {% endfor %}
-            </tbody>
+            <tbody></tbody>
           </table>
-          {% endif %}
+          </div>
         </details>
-        {% endif %}
       </div>
     </div>
   </div>{# end ftab-advance #}
@@ -461,7 +451,7 @@
     <div class="form-section">
       <div class="form-section-header"><span class="section-icon">◈</span> CHECK A CONDITION</div>
       <div class="form-section-body">
-        <p class="text-dim" style="font-size:12px;margin:0">Paste or type a condition. The app tells you what it does and finds problems. You can also build a condition with <strong>+ Add a rule</strong>, then copy it. Nothing here changes the form.</p>
+        <p class="text-dim" style="font-size:12px;margin:0">Paste or type a condition. The app tells you what it does and finds problems. You can also build a condition with the rules below the text, then copy it. Nothing here changes the form.</p>
         <div style="display:flex;gap:8px;align-items:center">
           <input type="text" id="fc-try" class="field-input fc-code" placeholder="Example: runner_needed=Yes && venue!=Walt Disney Theater" aria-label="Condition to check" autocorrect="off" autocapitalize="off" spellcheck="false">
           <button type="button" class="btn btn-sm btn-ghost" id="fc-copy">Copy</button>
@@ -535,11 +525,9 @@
             {% endfor %}
           </tbody>
         </table>
-        {% set _rsx = retired_sched if retired_sched is defined else {'fields': [], 'orphans': []} %}
-        {% set _rs = _rsx.fields %}
-        {% if _rs or _rsx.orphans %}
-        <details class="retired-list" id="retired-sched-list" style="padding:0 14px 12px">
-          <summary>Retired schedule fields ({{ _rs|length }}{% if _rsx.orphans %} · {{ _rsx.orphans|length }} with no field{% endif %})</summary>
+        {% set _rs = retired_sched if retired_sched is defined else [] %}
+        <details class="retired-list" id="retired-sched-list" style="padding:0 14px 12px"{% if not _rs %} hidden{% endif %}>
+          <summary>Retired schedule fields ({{ _rs|length }})</summary>
           <p class="text-dim" style="font-size:12px;margin:6px 0 0">These fields are removed from the schedule. New shows do not get them. If a show has a value, the page and the schedule PDF continue to show that value.</p>
           <table class="field-editor-table">
             <thead><tr><th>LABEL</th><th style="width:170px">FIELD KEY</th><th style="width:110px">SHOWS WITH DATA</th>{% if not readonly_view %}<th style="width:220px">ACTIONS</th>{% endif %}</tr></thead>
@@ -558,20 +546,9 @@
                 {% endif %}
               </tr>
               {% endfor %}
-              {% for o in _rsx.orphans %}
-              <tr>
-                <td class="text-dim"><em>No field</em> (deleted in an earlier version)</td>
-                <td><code style="font-size:11px;font-family:var(--font-mono)">{{ o.key }}</code></td>
-                <td class="text-dim">{{ o.shows }}</td>
-                {% if not readonly_view %}
-                <td><button class="btn btn-xs btn-ghost" data-key="{{ o.key }}" onclick="recoverField(this.dataset.key, 'schedule')" title="Make the field again as a retired field. Then the shows that have a value show it again.">Recover</button></td>
-                {% endif %}
-              </tr>
-              {% endfor %}
             </tbody>
           </table>
         </details>
-        {% endif %}
       </div>
     </div>
   </div>{# end ftab-schedule #}
@@ -1075,7 +1052,7 @@
       <button class="btn btn-sm btn-ghost ml-auto" onclick="loadClusterStatus()">Refresh</button>
     </div>
     <div class="form-section-body" style="max-width:720px">
-      <div id="cluster-self" class="field-hint" style="background:var(--bg-2,#23272e);border:1px solid var(--border,#333);border-radius:6px;padding:12px 14px;line-height:1.8">
+      <div id="cluster-self" class="field-hint" style="background:var(--bg-surface);border:1px solid var(--border,#333);border-radius:6px;padding:12px 14px;line-height:1.8">
         <p class="text-dim text-sm">Loading...</p>
       </div>
     </div>
@@ -1165,8 +1142,8 @@
     .god-srv { padding:2px 8px; border-radius:9px; background:var(--surface); border:1px solid var(--border); color:var(--text) }
     .god-srv-self { border-color:rgba(245,127,32,.55) }
     .god-conn { display:inline-block; padding:0 5px; border-radius:4px; font-size:9.5px; font-weight:600;
-                background:rgba(60,180,110,.16); color:#5FB574 }
-    .god-conn-gw { background:rgba(245,127,32,.18); color:#F0A050 }
+                background:rgba(60,180,110,.16); color:var(--ok-text) }
+    .god-conn-gw { background:rgba(245,127,32,.18); color:var(--orange-text) }
     .god-row-gone td { opacity:.55 }
     .god-pages-table { min-width:720px }
     .god-page-cell { max-width:360px; overflow-wrap:anywhere }
@@ -1223,7 +1200,7 @@
     <div class="form-section-header"><span class="section-icon">◈</span> DATABASE STATUS</div>
     <div class="form-section-body" style="max-width:600px">
       <p class="field-hint" style="margin-bottom:16px">The PostgreSQL connection settings come from the <code>.env</code> file of the server (<code>PG_*</code> keys).</p>
-      <div class="field-hint" style="background:var(--bg-2,#23272e);border:1px solid var(--border,#333);border-radius:6px;padding:12px 14px;line-height:1.8;overflow-wrap:anywhere">
+      <div class="field-hint" style="background:var(--bg-surface);border:1px solid var(--border,#333);border-radius:6px;padding:12px 14px;line-height:1.8;overflow-wrap:anywhere">
         <strong>Backend:</strong> <code>PostgreSQL</code><br>
         <strong>Host:</strong> <code>{{ db_settings.pg_host }}:{{ db_settings.pg_port }}/{{ db_settings.pg_dbname }}</code><br>
         <strong>App schema:</strong> <code>{{ db_settings.pg_app_schema }}</code> &nbsp; <strong>Shared schema:</strong> <code>{{ db_settings.pg_shared_schema }}</code><br>
@@ -1565,7 +1542,7 @@
             <td>{{ r.display_name or '—' }}</td>
             <td class="text-sm">{{ r.email }}</td>
             <td class="text-dim text-sm">{{ (r.created_at|string)[:10] if r.created_at else '—' }}</td>
-            <td>{% if r.email_confirmed %}<span style="color:#22C55E">✓ Yes</span>{% else %}<span style="color:#FBBF24">Pending</span>{% endif %}</td>
+            <td>{% if r.email_confirmed %}<span style="color:var(--ok-text)">✓ Yes</span>{% else %}<span style="color:var(--warn-text)">Pending</span>{% endif %}</td>
             <td>
               <div class="action-btns">
                 <select id="role-{{ r.id }}" class="field-input field-input-sm" style="width:90px">
@@ -2334,7 +2311,7 @@
       <span class="section-icon">◈</span>
       EMAIL SEND ERRORS
       <span id="email-errors-count" class="oh-pill"
-            style="display:none;font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(239,68,68,.15);color:#F56565;border:1px solid rgba(239,68,68,.3)"></span>
+            style="display:none;font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(239,68,68,.15);color:var(--bad-text);border:1px solid rgba(239,68,68,.3)"></span>
       <div style="margin-left:auto;display:flex;gap:6px;align-items:center">
         <select id="email-errors-status" class="field-input field-input-sm"
                 style="width:auto" onchange="loadEmailErrors()">
@@ -2502,7 +2479,7 @@
         {# Only in the page of someone with the optional Projects module, and
            shown only once the GET returned the switch (same rule, server side). #}
         <label class="np-row" id="np-tasks-row" hidden><input type="checkbox" id="np-tasks"> <span><strong>Tasks and projects</strong><span class="text-dim np-sub">A person added you to a project, gave you a task or used an @mention for you, or your task gets to its due date. You did not open the notification.</span></span></label>{% endif %}
-        <p class="text-dim" style="font-size:12px;line-height:1.5;margin:0 0 12px">Approval, piano and advance-change notifications always show in your inbox. An administrator sets the email for those notifications.</p>
+        <p class="text-dim" style="font-size:12px;line-height:1.5;margin:0 0 12px">Approval, piano, fire watch and advance-change notifications always show in your inbox. An administrator sets the email for those notifications.</p>
         <div id="np-msg" class="field-msg" style="display:none"></div>
         <button class="btn btn-primary" type="button" onclick="saveNotifyPrefs()">Save</button>
       </div>
@@ -2682,7 +2659,7 @@
 {% if user.role == 'admin' or is_content_admin %}
 <!-- Add/Edit Form Field Modal -->
 <div id="field-modal" class="modal-overlay" style="display:none" onclick="if(event.target===this)closeFieldModal()">
-  <div class="modal-card" style="max-width:560px;max-height:88vh;overflow-y:auto">
+  <div class="modal-card" style="width:680px;max-width:96vw;max-height:88vh;overflow-y:auto">
     <div class="modal-header">
       <span id="field-modal-title">Add Field</span>
       <button onclick="closeFieldModal()" class="modal-close">×</button>
@@ -2716,6 +2693,7 @@
             <option value="notes">notes (instructions/text/links — screen only, not on PDF)</option>
             <option value="pdf_form">pdf_form (fillable PDF template — opens in a popup)</option>
             <option value="piano_tuning">piano_tuning (Piano Tuning request panel — one per form, screen only)</option>
+            <option value="fire_watch">fire_watch (Fire Watch request panel — one per form, screen only)</option>
           </select>
         </div>
         <div class="field-group">
@@ -2738,15 +2716,13 @@
       </div>
       <div class="options-group" style="display:none">
         <div class="field-group">
-          <label class="field-label">OPTIONS (one per line)</label>
-          <textarea name="options_text" class="field-input field-textarea" rows="5" placeholder="-&#10;Concert&#10;Pit | venue=Walt Disney Theater&#10;Stage | venue=Steinmetz Hall,Pugh Theater"></textarea>
-          <p class="field-hint" style="font-size:11px;color:var(--text-muted);margin-top:4px">
-            To show an option only in some conditions, add a condition:
-            <code style="background:var(--bg-hover);padding:1px 4px;border-radius:3px">| venue=Steinmetz Hall,Pugh Theater</code>,
-            <code style="background:var(--bg-hover);padding:1px 4px;border-radius:3px">| venue!=Walt Disney Theater</code>,
-            <code style="background:var(--bg-hover);padding:1px 4px;border-radius:3px">| runner_needed=Yes &amp;&amp; venue!=Walt Disney Theater</code>.
-          </p>
+          <label class="field-label">OPTIONS</label>
           <div id="fc-options-host"></div>
+          <details class="fc-adv" id="fc-options-adv">
+            <summary>Edit as text</summary>
+            <textarea name="options_text" class="field-input field-textarea fc-code" rows="6" aria-label="Options as text, one on each line" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="-&#10;Concert&#10;Pit | venue=Walt Disney Theater&#10;Stage | venue=Steinmetz Hall,Pugh Theater"></textarea>
+            <p class="field-hint">Write one option on each line. To add a condition to an option, write <code>|</code> and the condition after the label.</p>
+          </details>
         </div>
         <div class="field-group" style="margin-top:4px">
           <label class="checkbox-label">
@@ -2825,29 +2801,28 @@
         </div>
       </div>
       <div class="field-group">
-        <label class="field-label">CONDITIONAL SHOW WHEN
-          <span class="help-popover">
-            <button type="button" class="help-popover-btn" onclick="toggleHelpPopover('cond-help', event)" aria-label="Conditional syntax help">?</button>
-            <div id="cond-help" class="help-popover-panel" hidden>
-              <button type="button" class="pop-close" onclick="toggleHelpPopover('cond-help', event)">×</button>
-              <h4>Conditional Show-When Syntax</h4>
-              <p style="margin:0 0 8px">Hides this full field if the value of a different field does not agree with the condition. You can also use the same syntax on one <strong>option</strong> in a select dropdown. Add <code>| field_key=value</code> after the label of the option.</p>
-              <table>
-                <thead><tr><th>Pattern</th><th>Behavior</th></tr></thead>
-                <tbody>
-                  <tr><td><code>runner_needed=Yes</code></td><td>Show when <code>runner_needed</code> equals <em>Yes</em>.</td></tr>
-                  <tr><td><code>venue=Steinmetz Hall,Pugh Theater</code></td><td>Show when the value is <em>one</em> of the items in the comma-separated list.</td></tr>
-                  <tr><td><code>venue!=Walt Disney Theater</code></td><td>Show when the value is <em>not</em> WDT (an empty value also shows the field).</td></tr>
-                  <tr><td><code>venue!=A,B,C</code></td><td>Show when the value is not A, B or C.</td></tr>
-                  <tr><td><code>runner_needed=Yes && venue!=Judson's Live</code></td><td>Use <code>&amp;&amp;</code> to put conditions together. Show only when <em>all</em> conditions are true.</td></tr>
-                </tbody>
-              </table>
-              <p style="margin:8px 0 0;font-size:11px;color:var(--text-muted)">The trigger field must be on the same form. Use its FIELD KEY (not the label) as written. Keys are case-sensitive. Yes/no toggles use <code>Yes</code> / <code>No</code>. Checkboxes use <code>true</code> / <code>false</code>. When you save, the app changes a <code>≠</code> or curly quotes from your keyboard to <code>!=</code> and straight quotes.</p>
-            </div>
-          </span>
-        </label>
-        <input type="text" name="conditional_show_when" class="field-input" placeholder="field_key=Value, field_key!=Value, or cond1 && cond2" autocorrect="off" autocapitalize="off" spellcheck="false" style="font-family:var(--font-mono);font-size:12px">
+        <label class="field-label">WHEN TO SHOW THIS FIELD</label>
         <div id="fc-field-host"></div>
+        <details class="fc-adv" id="fc-field-adv">
+          <summary>Advanced: edit as text</summary>
+          <input type="text" name="conditional_show_when" class="field-input fc-code" aria-label="Condition as text" placeholder="Example: runner_needed=Yes && venue!=Walt Disney Theater" autocorrect="off" autocapitalize="off" spellcheck="false">
+          <div class="fc-syntax">
+            <p>The rules above and this text are the same condition. A change in one of them changes the other.</p>
+            <table>
+              <thead><tr><th>Text</th><th>The field shows when</th></tr></thead>
+              <tbody>
+                <tr><td><code>runner_needed=Yes</code></td><td>The answer is <em>Yes</em>.</td></tr>
+                <tr><td><code>venue=Steinmetz Hall,Pugh Theater</code></td><td>The answer is one of the items in the list.</td></tr>
+                <tr><td><code>venue!=Walt Disney Theater</code></td><td>The answer is a different item, or there is no answer.</td></tr>
+                <tr><td><code>runner_time=""</code></td><td>There is no answer. Use <code>!=""</code> for “has an answer”.</td></tr>
+                <tr><td><code>a=Yes && b=No</code></td><td>The two rules are true (AND).</td></tr>
+                <tr><td><code>a=Yes || b=No</code></td><td>One or more of the rules are true (OR).</td></tr>
+                <tr><td><code>a=Yes && b=No || c=Yes</code></td><td>The first two rules are true, or the last rule is true. The app reads <code>&amp;&amp;</code> before <code>||</code>.</td></tr>
+              </tbody>
+            </table>
+            <p>Use the field key, not the label. Capital letters must agree. A yes/no field uses <code>Yes</code>, <code>No</code> and <code>-</code> (no answer). A checkbox uses <code>true</code> and <code>false</code>.</p>
+          </div>
+        </details>
       </div>
       <div class="form-row cols-2">
         <div class="field-group">
@@ -3066,6 +3041,10 @@
             Piano Tuning Manager — does the work on the Piano Tuning request list (vendor, schedule, cost)
           </label>
           <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text);cursor:pointer">
+            <input type="checkbox" id="edit-user-fire-watch-manager" style="width:auto;margin:0">
+            Fire Watch Manager — does the work on the fire watch requests (form, rates, cost)
+          </label>
+          <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text);cursor:pointer">
             <input type="checkbox" id="edit-user-doc-viewer" style="width:auto;margin:0"
                    onchange="document.getElementById('edit-user-viewer-extras').style.display = this.checked ? '' : 'none'">
             Document Viewer — read-only, can see only filtered documents
@@ -3134,7 +3113,7 @@
           </label>
         </div>
       </div>
-      <div id="edit-user-msg" style="color:#FC8181;font-size:12px;display:none"></div>
+      <div id="edit-user-msg" style="color:var(--bad-text);font-size:12px;display:none"></div>
     </div>
     <div class="modal-footer">
       <button class="btn btn-ghost" onclick="closeEditUser()">Cancel</button>
@@ -3211,7 +3190,7 @@ function copyToClipboard(text, el) {
 function switchFieldsTab(name) {
   // Kept for this browser tab: a save reloads the page.
   try { sessionStorage.setItem('settings.ftab', name); } catch (_) {}
-  if (name === 'conditions' && window.FormCond) window.FormCond.openList();
+  if (window.FormCond) { if (name === 'conditions') window.FormCond.openList(); if (name === 'advance') window.FormCond.paintCells(); }
   ['advance','schedule','conditions','templates'].forEach(t => {
     const pane = document.getElementById('ftab-' + t);
     const btn  = document.getElementById('ftab-btn-' + t);
@@ -3226,6 +3205,59 @@ function switchFieldsTab(name) {
    its key is the #hash. '#system' (the old System tab) opens Site Messages. */
 const ALL_STABS = ['contacts','users','fields','arts-groups','positions','technicians','registrations','messages','update','branding','syslog','backups','files','database','ai','cluster','account','godmode','modules','email','dashboards'];
 const _STAB_ALIASES = { system: 'messages' };
+/* Loaded the FIRST time the pane opens, not on each switch: these panes hold
+   form fields, and a second load would drop typed text that is not saved. */
+const _STAB_LOAD_ONCE = {
+  account:   () => loadNotifyPrefs(),
+  positions: () => { if (document.getElementById('labor-preset-list')) loadLaborPresets(); },
+  database:  () => { loadS3Settings(); loadFileRedundancy(); },
+  email:     () => { loadPdfEmailPreview(); loadEmailErrors(); loadEmailLog(); },
+};
+
+// Values with no field: added to the Retired lists when the pane first opens
+// (the server reads every stored answer to find them).
+let _orphansAsked = false;
+async function loadOrphanValues() {
+  if (_orphansAsked) return;
+  _orphansAsked = true;
+  let data;
+  try {
+    const r = await fetch('/settings/form-fields/orphans');
+    if (!r.ok) throw new Error(r.status);
+    data = await r.json();
+  } catch (e) { _orphansAsked = false; return; }
+  const td = (tr, cls, text) => { const c = tr.insertCell(); c.className = cls; c.textContent = text; return c; };
+  const add = (tbody, kind, o) => {
+    const tr = tbody.insertRow();
+    if (kind === 'schedule') td(tr, 'text-dim', 'No field (deleted in an earlier version)');
+    const key = td(tr, '', '').appendChild(document.createElement('code'));
+    key.style.cssText = 'font-size:11px;font-family:var(--font-mono)';
+    key.textContent = o.key;
+    if (o.kind && o.kind !== 'text') {
+      const b = document.createElement('span');
+      b.className = 'field-type-badge';
+      b.textContent = o.kind === 'pdf_form' ? 'PDF form' : 'files';
+      key.after(' ', b);
+    }
+    td(tr, 'text-dim', o.shows);
+    if (window.READONLY_VIEW) return;
+    const btn = td(tr, '', '').appendChild(document.createElement('button'));
+    btn.className = 'btn btn-xs btn-ghost';
+    btn.textContent = 'Recover';
+    btn.title = 'Make the field again as a retired field. Then the shows that have a value show it again.';
+    btn.onclick = () => recoverField(o.key, kind);
+  };
+  for (const [kind, list, box] of [['form', data.advance, 'retired-form-list'], ['schedule', data.schedule, 'retired-sched-list']]) {
+    const det = document.getElementById(box);
+    if (!det || !list.length) continue;
+    const orphans = document.getElementById('orphan-' + kind);
+    const tbody = (orphans || det).querySelector('tbody');
+    list.forEach(o => add(tbody, kind, o));
+    if (orphans) orphans.hidden = false;
+    det.querySelector('summary').textContent += ` · ${list.length} with no field`;
+    det.hidden = false;
+  }
+}
 
 function switchSettingsTab(name) {
   name = _STAB_ALIASES[name] || name;
@@ -3248,8 +3280,11 @@ function switchSettingsTab(name) {
     document.title = link.firstChild.textContent.trim() + ' — Settings — 3·2·1→Theater';
   }
   history.replaceState({}, '', '#' + name);
+  if (_STAB_LOAD_ONCE[name])    { _STAB_LOAD_ONCE[name](); delete _STAB_LOAD_ONCE[name]; }
   if (name === 'godmode')       startGodModePolling(); else stopGodModePolling();
   if (name === 'modules')       loadModules();
+  if (name === 'fields' && window.FormCond) window.FormCond.paintCells();
+  if (name === 'fields')        loadOrphanValues();
   if (name === 'files')         loadFileManager();
   if (name === 'backups')       loadBackupStatus();
   if (name === 'registrations') loadPendingRegs();
@@ -3337,10 +3372,9 @@ async function saveContact() {
     // '' = both shows & events (backend normalises to NULL).
     mode_filter: document.getElementById('edit-mode-filter')?.value || '',
   };
-  const resp = await fetch(`/settings/contacts/${id}/edit`, {
+  if (await fetchOk(`/settings/contacts/${id}/edit`, {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
-  });
-  if ((await resp.json()).success) {
+  })) {
     closeEditModal();
     location.reload();
   }
@@ -3348,8 +3382,7 @@ async function saveContact() {
 
 async function deleteContact(id, btn) {
   if (!confirm('Delete this contact?')) return;
-  const resp = await fetch(`/settings/contacts/${id}/delete`, {method:'POST'});
-  if ((await resp.json()).success) btn.closest('tr').remove();
+  if (await fetchOk(`/settings/contacts/${id}/delete`, {method:'POST'})) btn.closest('tr').remove();
 }
 
 /* ── Users ─────────────────────────────────────────────────────── */
@@ -3480,12 +3513,13 @@ document.addEventListener('click', e => {
     Number(btn.dataset.laborOverview) ? 1 : 0,
     Number(btn.dataset.showCalendar) ? 1 : 0,
     Number(btn.dataset.pianoMgr) ? 1 : 0,
+    Number(btn.dataset.fireMgr) ? 1 : 0,
   );
 });
 
 function openEditUser(id, name, email, role, isReadonly, isScheduler, isAssetManager,
                       isDocViewer, viewerVenues, viewerDocTypes, isAppUser, isAppAdmin,
-                      viewerLaborOverview, viewerShowCalendar, isPianoManager) {
+                      viewerLaborOverview, viewerShowCalendar, isPianoManager, isFireWatchManager) {
   document.getElementById('edit-user-id').value = id;
   document.getElementById('edit-user-name').value = name;
   document.getElementById('edit-user-email').value = email;
@@ -3493,6 +3527,7 @@ function openEditUser(id, name, email, role, isReadonly, isScheduler, isAssetMan
   document.getElementById('edit-user-scheduler').checked = !!isScheduler;
   document.getElementById('edit-user-asset-manager').checked = !!isAssetManager;
   document.getElementById('edit-user-piano-manager').checked = !!isPianoManager;
+  document.getElementById('edit-user-fire-watch-manager').checked = !!isFireWatchManager;
   const docViewer = !!isDocViewer;
   const docViewerCb = document.getElementById('edit-user-doc-viewer');
   if (docViewerCb) {
@@ -3570,6 +3605,7 @@ async function saveEditUser() {
     is_scheduler: document.getElementById('edit-user-scheduler').checked,
     is_asset_manager: document.getElementById('edit-user-asset-manager').checked,
     is_piano_manager: document.getElementById('edit-user-piano-manager').checked,
+    is_fire_watch_manager: document.getElementById('edit-user-fire-watch-manager').checked,
     is_document_viewer: isDocViewer,
     viewer_venues,
     viewer_doc_types,
@@ -3599,24 +3635,6 @@ async function saveEditUser() {
 // client-side (the server re-validates regardless).
 const _acctPwRulesUpdate = pwRulesBind('pw-new', 'pw-confirm', 'pw-rules',
   ok => { document.getElementById('pw-submit').disabled = !ok; });
-
-async function changePassword() {
-  const current = document.getElementById('pw-current').value;
-  const newpw   = document.getElementById('pw-new').value;
-  const msg     = document.getElementById('pw-msg');
-  if (!current) { showMsg(msg,'Enter your current password.','error'); return; }
-  const resp = await fetch('/account/change_password', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({current_password:current, new_password:newpw})
-  });
-  const data = await resp.json();
-  showMsg(msg, data.success ? 'The password is changed.' : data.error,
-          data.success ? 'success' : 'error');
-  if (data.success) {
-    ['pw-current','pw-new','pw-confirm'].forEach(id => document.getElementById(id).value = '');
-    if (_acctPwRulesUpdate) _acctPwRulesUpdate();
-  }
-}
 
 /* Inbox email switches (My Account) */
 async function loadNotifyPrefs() {
@@ -3648,7 +3666,6 @@ async function saveNotifyPrefs() {
     showMsg(msg, d.success ? 'Saved.' : (d.error || 'Could not save.'), d.success ? 'success' : 'error');
   } catch (e) { showMsg(msg, 'Could not save.', 'error'); }
 }
-document.addEventListener('DOMContentLoaded', loadNotifyPrefs);
 
 /* ── Arts Groups ────────────────────────────────────────────────── */
 
@@ -4105,14 +4122,11 @@ async function uploadLogo(form) {
 
 async function deleteLogo() {
   if (!confirm('Remove the logo?')) return;
-  const resp = await fetch('/settings/logo/delete', {method:'POST'});
-  const d = await resp.json();
-  if (d.success) location.reload();
+  if (await fetchOk('/settings/logo/delete', {method:'POST'})) location.reload();
 }
 
 // ── Per-Venue Logos ──────────────────────────────────────────────
 // Quote-safe: used inside value="…" attributes too (app.js _esc).
-function _venueLogoEsc(s) { return _esc(s); }
 
 /* ── Venue Branding: logos + paperwork colors, one panel, one dataset ──
    The list is one summary line per venue; Edit opens #venue-branding-modal
@@ -4203,7 +4217,7 @@ async function loadVenueBranding() {
       return;
     }
     host.innerHTML = _vbVenues.map((v, i) => {
-      const safe = _venueLogoEsc(v.name);
+      const safe = _esc(v.name);
       const hasLogo = !!v.logo_data;
       const hasColors = !!(v.primary_color || v.secondary_color);
       const pal = _vcPalette(v.primary_color || _VC_DEFAULT_PRIMARY,
@@ -4221,7 +4235,7 @@ async function loadVenueBranding() {
       </div>`;
     }).join('');
   } catch (e) {
-    host.innerHTML = '<p class="text-dim" style="font-size:12px;color:#F56565">Could not load the venue list.</p>';
+    host.innerHTML = '<p class="text-dim" style="font-size:12px;color:var(--bad-text)">Could not load the venue list.</p>';
   }
 }
 
@@ -4391,10 +4405,6 @@ async function resetVenueBrandingColors() {
   loadVenueBranding();
 }
 
-if (document.getElementById('venue-branding-list')) {
-  loadVenueBranding();
-}
-
 /* ── File Storage (SeaweedFS / S3) settings ─────────────────────── */
 async function loadS3Settings() {
   const host = document.getElementById('s3-settings-body');
@@ -4406,13 +4416,13 @@ async function loadS3Settings() {
     const active = d.active || {};
     const eps = (gui.endpoints && gui.endpoints.length) ? gui.endpoints : [''];
     const epInputs = eps.map(e =>
-      `<input type="text" class="field-input s3-endpoint" value="${_venueLogoEsc(e)}"
+      `<input type="text" class="field-input s3-endpoint" value="${_esc(e)}"
               placeholder="http://10.201.2.50:8333" style="margin-bottom:6px">`).join('');
     const iniSummary = ini.present
-      ? `<code>${_venueLogoEsc(ini.endpoint || '(no endpoint)')}</code> · bucket <code>${_venueLogoEsc(ini.bucket || '—')}</code> · key ${ini.access_key ? '<code>' + _venueLogoEsc(ini.access_key) + '</code>' : '—'}`
+      ? `<code>${_esc(ini.endpoint || '(no endpoint)')}</code> · bucket <code>${_esc(ini.bucket || '—')}</code> · key ${ini.access_key ? '<code>' + _esc(ini.access_key) + '</code>' : '—'}`
       : '<span class="text-dim">no S3_* keys in .env and no db_config.ini [seaweedfs] section</span>';
     const activeSummary = active.configured
-      ? `${(active.endpoints || []).map(e => '<code>' + _venueLogoEsc(e) + '</code>').join(' → ')} · bucket <code>${_venueLogoEsc(active.bucket)}</code>`
+      ? `${(active.endpoints || []).map(e => '<code>' + _esc(e) + '</code>').join(' → ')} · bucket <code>${_esc(active.bucket)}</code>`
       : '<span style="color:var(--danger)">not configured — the app keeps files in the database</span>';
     host.innerHTML = `
       <div class="field-group" style="margin-bottom:10px">
@@ -4434,7 +4444,7 @@ async function loadS3Settings() {
       <div class="form-row cols-2">
         <div class="field-group">
           <label class="field-label">ACCESS KEY</label>
-          <input type="text" id="s3-access-key" class="field-input" value="${_venueLogoEsc(gui.access_key || '')}" autocomplete="off">
+          <input type="text" id="s3-access-key" class="field-input" value="${_esc(gui.access_key || '')}" autocomplete="off">
         </div>
         <div class="field-group">
           <label class="field-label">SECRET KEY ${gui.secret_set ? '<span class="text-dim">(saved — an empty field keeps it)</span>' : ''}</label>
@@ -4443,7 +4453,7 @@ async function loadS3Settings() {
       </div>
       <div class="field-group" style="max-width:250px">
         <label class="field-label">BUCKET</label>
-        <input type="text" id="s3-bucket" class="field-input" value="${_venueLogoEsc(gui.bucket || '321theater')}">
+        <input type="text" id="s3-bucket" class="field-input" value="${_esc(gui.bucket || '321theater')}">
       </div>
       <p class="field-hint" style="margin:8px 0">Active right now: ${activeSummary}</p>
       <div id="s3-settings-msg" class="field-msg" style="display:none;margin-bottom:8px"></div>
@@ -4453,7 +4463,7 @@ async function loadS3Settings() {
       </div>
       <div id="s3-test-results" style="margin-top:10px"></div>`;
   } catch (e) {
-    host.innerHTML = '<p class="text-dim" style="font-size:12px;color:#F56565">Could not load the S3 settings.</p>';
+    host.innerHTML = '<p class="text-dim" style="font-size:12px;color:var(--bad-text)">Could not load the S3 settings.</p>';
   }
 }
 
@@ -4511,20 +4521,16 @@ async function testS3Settings(btn) {
     const d = await (await fetch('/admin/s3-test')).json();
     const rows = (d.endpoints || []).map(r =>
       `<div style="font-size:12px;padding:3px 0">
-         ${r.success ? '✅' : '❌'} <code>${_venueLogoEsc(r.endpoint)}</code>
-         <span class="${r.success ? 'text-dim' : ''}" ${r.success ? '' : 'style="color:var(--danger)"'}>${_venueLogoEsc(r.message)}</span>
+         ${r.success ? '✅' : '❌'} <code>${_esc(r.endpoint)}</code>
+         <span class="${r.success ? 'text-dim' : ''}" ${r.success ? '' : 'style="color:var(--danger)"'}>${_esc(r.message)}</span>
        </div>`).join('');
     if (out) out.innerHTML =
-      `<div style="font-size:12px;font-weight:600;margin-bottom:4px;color:${d.success ? 'var(--accent)' : 'var(--danger)'}">${_venueLogoEsc(d.message || '')} <span class="text-dim">(source: ${_venueLogoEsc(d.source || '')}, bucket: ${_venueLogoEsc(d.bucket || '')})</span></div>` + rows;
+      `<div style="font-size:12px;font-weight:600;margin-bottom:4px;color:${d.success ? 'var(--accent)' : 'var(--danger)'}">${_esc(d.message || '')} <span class="text-dim">(source: ${_esc(d.source || '')}, bucket: ${_esc(d.bucket || '')})</span></div>` + rows;
   } catch (e) {
     if (out) out.innerHTML = '<p style="font-size:12px;color:var(--danger)">The test request was not successful.</p>';
   } finally {
     btn.disabled = false;
   }
-}
-
-if (document.getElementById('s3-settings-body')) {
-  loadS3Settings();
 }
 
 /* ── File Redundancy (S3 ⇄ database copy / verify) ─────────────── */
@@ -4533,7 +4539,7 @@ let _frPollTimer = null;
 function _frStatusBadge(st) {
   const colors = { running: 'var(--accent)', completed: '#48BB78', cancelled: '#A0AEC0',
                    interrupted: '#ED8936', failed: 'var(--danger)' };
-  return `<span style="font-size:10px;font-weight:700;letter-spacing:.04em;color:${colors[st] || 'inherit'}">${_venueLogoEsc((st || '').toUpperCase())}</span>`;
+  return `<span style="font-size:10px;font-weight:700;letter-spacing:.04em;color:${colors[st] || 'inherit'}">${_esc((st || '').toUpperCase())}</span>`;
 }
 
 function _frCounts(r) {
@@ -4555,10 +4561,10 @@ async function loadFileRedundancy() {
   try {
     d = await (await fetch('/settings/file-storage')).json();
   } catch (e) {
-    host.innerHTML = '<p class="text-dim" style="font-size:12px;color:#F56565">Could not load the file redundancy status.</p>';
+    host.innerHTML = '<p class="text-dim" style="font-size:12px;color:var(--bad-text)">Could not load the file redundancy status.</p>';
     return;
   }
-  const esc = _venueLogoEsc;
+  const esc = _esc;
   const checked = Object.fromEntries(prevKinds);
   const tot = { total: 0, s3_only: 0, db_only: 0, both_copies: 0, db_bytes: 0 };
   const kindRows = d.kinds.map(k => {
@@ -4632,12 +4638,12 @@ function _frRenderProgress(run) {
   if (!run) { el.innerHTML = ''; return; }
   const pct = run.total ? Math.min(100, Math.round(run.processed * 100 / run.total)) : 0;
   el.innerHTML = `
-    <div style="font-size:12px;font-weight:600;margin-bottom:4px">${_venueLogoEsc(run.direction_label)} — run #${run.id} ${_frStatusBadge(run.status)}</div>
+    <div style="font-size:12px;font-weight:600;margin-bottom:4px">${_esc(run.direction_label)} — run #${run.id} ${_frStatusBadge(run.status)}</div>
     <div style="height:8px;background:var(--border, rgba(128,128,128,.25));border-radius:4px;overflow:hidden">
       <div style="height:100%;width:${pct}%;background:var(--accent);transition:width .4s"></div>
     </div>
     <div class="text-dim" style="font-size:11px;margin-top:4px">${pct}% · ${_frCounts(run)}</div>
-    ${run.current_item ? `<div class="text-dim" style="font-size:11px;overflow-wrap:anywhere">Now: ${_venueLogoEsc(run.current_item)}</div>` : ''}
+    ${run.current_item ? `<div class="text-dim" style="font-size:11px;overflow-wrap:anywhere">Now: ${_esc(run.current_item)}</div>` : ''}
     ${run.status === 'running' ? `<button class="btn btn-xs btn-danger-ghost" style="margin-top:6px" onclick="cancelFileMigration(${run.id}, this)">Cancel run</button>` : ''}`;
 }
 
@@ -4649,11 +4655,11 @@ function _frRenderHistory(runs) {
     <div style="overflow-x:auto"><table class="data-table"><thead><tr><th>#</th><th>RUN</th><th>STATUS</th><th>RESULT</th><th>STARTED</th><th>BY</th><th></th></tr></thead><tbody>` +
     runs.map(r => `<tr>
       <td style="font-size:11px">${r.id}</td>
-      <td style="font-size:11px">${_venueLogoEsc(r.direction_label)}</td>
+      <td style="font-size:11px">${_esc(r.direction_label)}</td>
       <td>${_frStatusBadge(r.status)}</td>
-      <td style="font-size:11px" class="text-dim">${_frCounts(r)}${r.message ? '<br>' + _venueLogoEsc(r.message) : ''}</td>
+      <td style="font-size:11px" class="text-dim">${_frCounts(r)}${r.message ? '<br>' + _esc(r.message) : ''}</td>
       <td style="font-size:11px" class="text-dim">${fmtDate(r.started_at)}</td>
-      <td style="font-size:11px">${_venueLogoEsc(r.started_by_name || '')}</td>
+      <td style="font-size:11px">${_esc(r.started_by_name || '')}</td>
       <td>${r.error_count ? `<button class="btn btn-xs btn-ghost" onclick="showFileMigrationRun(${r.id})">${r.error_count} issue${r.error_count === 1 ? '' : 's'}</button>` : ''}</td>
     </tr>`).join('') + '</tbody></table></div>';
 }
@@ -4739,20 +4745,16 @@ async function showFileMigrationRun(runId) {
         <button class="btn btn-xs btn-ghost" onclick="document.getElementById('fr-run-detail').innerHTML=''">Close</button></div>
       <div style="overflow-x:auto"><table class="data-table"><thead><tr><th>TYPE</th><th>ROW</th><th>SHOW</th><th>FILE</th><th>OUTCOME</th><th>DETAIL</th></tr></thead><tbody>` +
       errs.map(e => `<tr>
-        <td style="font-size:11px">${_venueLogoEsc(e.kind)}</td>
+        <td style="font-size:11px">${_esc(e.kind)}</td>
         <td style="font-size:11px">${e.id}</td>
         <td style="font-size:11px">${e.show_id ? `<a href="/shows/${e.show_id}" style="color:var(--accent)">${e.show_id}</a>` : '—'}</td>
-        <td style="font-size:11px;overflow-wrap:anywhere">${_venueLogoEsc(e.name || '')}</td>
-        <td style="font-size:11px">${_venueLogoEsc(e.outcome)}</td>
-        <td style="font-size:11px;overflow-wrap:anywhere" class="text-dim">${_venueLogoEsc(e.error)}</td>
+        <td style="font-size:11px;overflow-wrap:anywhere">${_esc(e.name || '')}</td>
+        <td style="font-size:11px">${_esc(e.outcome)}</td>
+        <td style="font-size:11px;overflow-wrap:anywhere" class="text-dim">${_esc(e.error)}</td>
       </tr>`).join('') + '</tbody></table></div>';
   } catch (e) {
     el.innerHTML = '<p style="font-size:12px;color:var(--danger)">Could not load the run details.</p>';
   }
-}
-
-if (document.getElementById('file-redundancy-body')) {
-  loadFileRedundancy();
 }
 
 async function saveUploadSize(form) {
@@ -4775,7 +4777,7 @@ function godConnCell(u) {
   const label = isGw ? 'GATEWAY' : 'INTERNAL';
   // amber for gateway (came in from the public internet), green for internal
   const bg = isGw ? 'rgba(245,127,32,.18)' : 'rgba(60,180,110,.16)';
-  const fg = isGw ? '#F0A050' : '#5FB574';
+  const fg = isGw ? "var(--orange-text)" : "var(--ok-text)";
   const ip = u.last_conn_ip ? ` <span class="mono" style="opacity:.7">${_esc(u.last_conn_ip)}</span>` : '';
   const when = u.last_conn_at ? ` · ${fmtDate(u.last_conn_at)}` : '';
   return `<span style="display:inline-block;padding:1px 6px;border-radius:4px;`
@@ -4944,21 +4946,21 @@ async function loadClusterStatus() {
       const leaderBadge = d.test_mode
         ? '<span class="test-instance-badge">TEST INSTANCE</span>'
         : serverIsLeader
-        ? '<span class="role-badge role-admin" style="background:#1a8754">LEADER</span>'
+        ? '<span class="role-badge role-admin" style="background:#1a8754;color:#fff">LEADER</span>'
         : '<span class="role-badge" style="background:#6c757d">FOLLOWER</span>';
       const forceLine = d.force_leader && d.force_leader !== 'auto'
-        ? `<br><strong>Override:</strong> <code>${d.force_leader}</code>`
+        ? `<br><strong>Override:</strong> <code>${_esc(d.force_leader)}</code>`
         : '';
       const enabledLine = d.test_mode
         ? '<br><span style="color:#dc3545"><strong>TEST INSTANCE</strong> (TEST_MODE in .env). This server is not in the cluster and is not the leader at any time. Thus, scheduled emails, alerts and Prism auto-sync do not operate here. Email goes only to admins.</span>'
         : d.enabled ? '' : '<br><span style="color:#dc3545">The cluster heartbeat is <strong>disabled</strong>. This instance operates as the only leader.</span>';
       selfEl.innerHTML =
-        `<strong>IP:</strong> <code>${d.self_ip}</code> &nbsp; ` +
-        `<strong>Hostname:</strong> <code>${d.self_hostname}</code> &nbsp; ${leaderBadge}<br>` +
+        `<strong>IP:</strong> <code>${_esc(d.self_ip)}</code> &nbsp; ` +
+        `<strong>Hostname:</strong> <code>${_esc(d.self_hostname)}</code> &nbsp; ${leaderBadge}<br>` +
         `<strong>Answered by worker:</strong> <code title="For each refresh, a free worker of this server answers. Thus, this ID changes between refreshes. That is usual.">${_esc((d.self_id||'').slice(0,12))}…</code>` +
         (selfWorkers > 1 ? ` <span class="text-dim" style="font-size:11px">(one of ${selfWorkers} on this server)</span>` : '') + ` &nbsp; ` +
         `<strong>That worker started:</strong> <span class="text-dim">${_fmtRelTime(d.self_started_at)}</span><br>` +
-        `<strong>Current leader:</strong> <code>${d.leader_ip || '—'}</code>` +
+        `<strong>Current leader:</strong> <code>${_esc(d.leader_ip || '—')}</code>` +
         (serverIsLeader ? ' (this server)' : ' (remote)') +
         forceLine + enabledLine +
         '<br><span class="text-dim" style="font-size:11px">The worker ID changes between refreshes, because each server operates some workers that share the load. The table below puts the workers in groups by server. Only the leader sends scheduled emails.</span>';
@@ -4973,7 +4975,7 @@ async function loadClusterStatus() {
       } else {
         tbody.innerHTML = d.peers.map(p => {
           const role = p.is_leader
-            ? '<span class="role-badge role-admin" style="background:#1a8754">LEADER</span>'
+            ? '<span class="role-badge role-admin" style="background:#1a8754;color:#fff">LEADER</span>'
             : '<span class="text-dim">follower</span>';
           const selfMark = p.is_self ? ' <span class="text-dim" style="font-size:10px">(this)</span>' : '';
           return `<tr>
@@ -5119,6 +5121,8 @@ async function loadFileManager() {
     const data = await resp.json();
     if (infoEl) {
       let info = `Total: ${_fmtBytes(data.total_bytes)} across ${data.files.length} files`;
+      const noSize = data.files.filter(f => f.file_size == null).length;
+      if (noSize) info += ` (the total does not include ${noSize} file(s) that are only in S3: their size is not in the records)`;
       if (data.archived_count) {
         info += ` · ${data.archived_count} archived (purge them to get back ${_fmtBytes(data.archived_bytes)})`;
       }
@@ -5147,7 +5151,7 @@ async function loadFileManager() {
         <td style="font-size:11px">${f.show_id ? `<a href="/shows/${encodeURIComponent(f.show_id)}" style="color:var(--accent)">${_esc(f.show_name)}</a>` : `<span class="text-dim">${_esc(f.show_name)}</span>`}</td>
         <td style="font-size:11px" class="text-dim">${_esc(typeLabel[f.file_type] || f.file_type)}</td>
         <td style="font-size:11px">${f.download_url ? `<a href="${_esc(f.download_url)}">${_esc(f.filename)}</a>` : _esc(f.filename)}${archivedBadge}</td>
-        <td style="font-size:11px" class="text-dim">${_fmtBytes(f.file_size)}</td>
+        <td style="font-size:11px" class="text-dim">${f.file_size == null ? '—' : _fmtBytes(f.file_size)}</td>
         <td style="font-size:11px" class="text-dim" title="The location of the bytes of this file (Database → File Redundancy)">${_esc(f.stored_in) || '—'}</td>
         <td style="font-size:11px">${_esc(f.uploader)}</td>
         <td style="font-size:11px" class="text-dim">${fmtDate(f.created_at)}</td>
@@ -5188,7 +5192,6 @@ async function adminPurgeFile(purgeUrl, btn) {
   initFieldDrag();
   initSectionDrag();
   initSchedMetaDrag();
-  if (document.getElementById('labor-preset-list')) loadLaborPresets();
   // Activate the pane from the URL hash or the server-side default, once
   // every loader below is defined.
   document.addEventListener('DOMContentLoaded', () => {
@@ -5651,6 +5654,9 @@ async function deletePayRateLevel(lid) {
 }
 
 /* ── Crew Members ────────────────────────────────────────────── */
+function _crewLevelHtml(d) {
+  return d.level_name ? `${_esc(d.level_name)} <span class="mono" style="font-size:10px">($${parseFloat(d.level_rate||0).toFixed(2)}/hr)</span>` : '—';
+}
 async function addCrewMember() {
   const name = document.getElementById('new-crew-name').value.trim();
   const rateLevelId = document.getElementById('new-crew-rate-level')?.value || '';
@@ -5667,10 +5673,9 @@ async function addCrewMember() {
     document.getElementById('new-crew-name').value = '';
     if (document.getElementById('new-crew-rate-level')) document.getElementById('new-crew-rate-level').value = '';
     document.getElementById('crew-empty')?.remove();
-    const levelLabel = d.level_name ? `${d.level_name} <span class="mono" style="font-size:10px">($${parseFloat(d.level_rate||0).toFixed(2)}/hr)</span>` : '—';
     const tr = document.createElement('tr'); tr.dataset.mid = d.id; tr.dataset.rateLevelId = d.rate_level_id || '';
     tr.innerHTML = `<td><span id="crew-name-${d.id}">${_esc(d.name)}</span></td>
-      <td id="crew-level-${d.id}" class="text-dim">${levelLabel}</td>
+      <td id="crew-level-${d.id}" class="text-dim">${_crewLevelHtml(d)}</td>
       <td><div class="action-btns">
         <button class="btn btn-xs btn-ghost" onclick="editCrewMember(this)" title="Edit">✎</button>
         <button class="btn btn-xs btn-ghost" onclick="archiveCrewMember(${d.id})" title="Archive. The app keeps the skills and the work history.">Archive</button>
@@ -5727,7 +5732,7 @@ function editCrewMember(btn) {
     if (d.success) {
       nameEl.textContent = name;
       tr.dataset.rateLevelId = rateLevelId || '';
-      levelEl.innerHTML = d.level_name ? `${_esc(d.level_name)} <span class="mono" style="font-size:10px">($${parseFloat(d.level_rate||0).toFixed(2)}/hr)</span>` : '—';
+      levelEl.innerHTML = _crewLevelHtml(d);
     } else {
       revert();
       alert(d.error || 'Could not update the technician.');
@@ -6016,7 +6021,7 @@ async function loadPdfEmailPreview() {
     const resp = await fetch('/settings/pdf-emails/preview');
     d = await resp.json();
   } catch (e) {
-    box.innerHTML = '<span style="color:#F56565">Could not load the preview.</span>';
+    box.innerHTML = '<span style="color:var(--bad-text)">Could not load the preview.</span>';
     return;
   }
   if (!d.enabled) {
@@ -6027,7 +6032,7 @@ async function loadPdfEmailPreview() {
   let html = 'Next run: <strong>' + _esc(d.next_send_human) + '</strong> '
     + '<span style="opacity:.6">(server time)</span>';
   if (!d.delivery_ok) {
-    html += '<div style="margin-top:8px;color:#F6AD55">⚠ No send method is configured above. '
+    html += '<div style="margin-top:8px;color:var(--warn-text)">⚠ No send method is configured above. '
       + 'The app sends no email until you set one.</div>';
   }
   if (!d.items || d.items.length === 0) {
@@ -6050,7 +6055,6 @@ async function loadPdfEmailPreview() {
 
 // Initialize email mode toggle on page load
 if (document.getElementById('email_provider')) toggleEmailMode();
-if (document.getElementById('pdf-email-preview')) loadPdfEmailPreview();
 
 // ── Email Send Errors panel ──────────────────────────────────────────────────
 function _emailErrFmtTime(iso) {
@@ -6160,19 +6164,12 @@ async function clearEmailErrors(scope) {
   loadEmailErrors();
 }
 
-// Auto-load when the Email tab becomes visible (the existing switchSettingsTab
-// hides/shows panes; we just load whenever the section is on screen).
-if (document.getElementById('email-errors-tbody')) {
-  loadEmailErrors();
-}
-
 // ── Recent Email Activity ─────────────────────────────────────────────────────
-function _emailLogEsc(s) { return _esc(s); }
 
 function _emailLogFmtWhen(ts) {
   if (!ts) return '';
   const d = parseServerTime(ts);   // app.js: offset-aware (3.3.3)
-  if (!d) return _emailLogEsc(ts);
+  if (!d) return _esc(ts);
   return d.toLocaleString([], { year: 'numeric', month: 'short', day: '2-digit',
                                 hour: '2-digit', minute: '2-digit' });
 }
@@ -6195,11 +6192,11 @@ function _emailLogParams(offset) {
 }
 
 function _emailResultCell(e) {
-  if (e.success) return '<span style="color:#48BB78;font-weight:600">✓ Sent</span>'
+  if (e.success) return '<span style="color:var(--ok-text);font-weight:600">✓ Sent</span>'
     + (e.resend_of ? ' <span class="text-dim" style="font-size:10px">resend</span>' : '');
   const why = e.explain ? e.explain.title : 'Failed';
-  return `<span style="color:#F56565;font-weight:600">✗ Failed</span>`
-    + `<div style="font-size:10px;color:var(--text-dim);margin-top:2px">${_emailLogEsc(why)}</div>`;
+  return `<span style="color:var(--bad-text);font-weight:600">✗ Failed</span>`
+    + `<div style="font-size:10px;color:var(--text-dim);margin-top:2px">${_esc(why)}</div>`;
 }
 
 async function loadEmailLog(more) {
@@ -6226,13 +6223,13 @@ async function loadEmailLog(more) {
     if (sel && d.purposes) {
       const cur = sel.value;
       sel.innerHTML = '<option value="">All types</option>' + d.purposes.map(p =>
-        `<option value="${_emailLogEsc(p.key)}">${_emailLogEsc(p.label)}</option>`).join('');
+        `<option value="${_esc(p.key)}">${_esc(p.label)}</option>`).join('');
       sel.value = cur;
     }
     const chip = document.getElementById('email-log-rcpt-chip');
     if (chip) {
       chip.style.display = _emailLogRecipient ? '' : 'none';
-      chip.innerHTML = _emailLogRecipient ? `To: <strong>${_emailLogEsc(_emailLogRecipient)}</strong>
+      chip.innerHTML = _emailLogRecipient ? `To: <strong>${_esc(_emailLogRecipient)}</strong>
         <button type="button" onclick="filterEmailLogRecipient('')" title="Show all recipients">×</button>` : '';
     }
     document.getElementById('email-log-more').style.display =
@@ -6245,11 +6242,11 @@ async function loadEmailLog(more) {
       const who = e.triggered_by_display || e.triggered_by_name || '';
       return `<tr class="email-log-row" onclick="openEmailDetail(${e.id})" title="Details, preview and resend">
         <td class="text-dim" style="font-size:11px;white-space:nowrap">${_emailLogFmtWhen(e.sent_at)}</td>
-        <td style="font-size:12px;font-family:var(--font-mono,monospace);word-break:break-all">${_emailLogEsc(e.recipient || '')}</td>
-        <td style="font-size:12px">${_emailLogEsc(e.subject || '')}</td>
-        <td class="text-dim" style="font-size:11px">${_emailLogEsc(e.purpose_label || e.purpose || '')}</td>
+        <td style="font-size:12px;font-family:var(--font-mono,monospace);word-break:break-all">${_esc(e.recipient || '')}</td>
+        <td style="font-size:12px">${_esc(e.subject || '')}</td>
+        <td class="text-dim" style="font-size:11px">${_esc(e.purpose_label || e.purpose || '')}</td>
         <td style="font-size:11px">${_emailResultCell(e)}</td>
-        <td class="text-dim" style="font-size:11px">${_emailLogEsc(who)}</td>
+        <td class="text-dim" style="font-size:11px">${_esc(who)}</td>
       </tr>`;
     }).join('');
   } catch (err) {
@@ -6297,7 +6294,7 @@ function _emailFmtBytes(n) {
 async function openEmailDetail(logId) {
   const modal = document.getElementById('email-detail-modal');
   const body = document.getElementById('email-detail-body');
-  const E = _emailLogEsc;
+  const E = _esc;
   modal.style.display = 'flex';
   body.innerHTML = '<p class="text-dim">Loading…</p>';
   let d;
@@ -6331,8 +6328,8 @@ async function openEmailDetail(logId) {
   if ((d.resends || []).length) {
     h += '<div class="email-detail-h">Resends</div><ul class="email-detail-list">' + d.resends.map(x =>
       `<li><a href="#" onclick="openEmailDetail(${x.id});return false">${E(_emailLogFmtWhen(x.sent_at))}</a>
-        to ${E(x.recipient)} by ${E(x.by || 'System')} — ${x.success ? '<span style="color:#48BB78">sent</span>'
-        : '<span style="color:#F56565">failed</span>'}</li>`).join('') + '</ul>';
+        to ${E(x.recipient)} by ${E(x.by || 'System')} — ${x.success ? '<span style="color:var(--ok-text)">sent</span>'
+        : '<span style="color:var(--bad-text)">failed</span>'}</li>`).join('') + '</ul>';
   }
   if (m) {
     h += '<div class="email-detail-h">Resend</div>';
@@ -6378,13 +6375,13 @@ async function resendEmail(mid, logId) {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({to, log_id: logId})});
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) { out.innerHTML = `<span style="color:#F56565">${_emailLogEsc(d.error || 'The resend was not successful')}</span>`; return; }
+    if (!r.ok) { out.innerHTML = `<span style="color:var(--bad-text)">${_esc(d.error || 'The resend was not successful')}</span>`; return; }
     if (d.success) {
-      out.innerHTML = '<span style="color:#48BB78">✓ Sent.</span> The log shows it as a new row.';
+      out.innerHTML = '<span style="color:var(--ok-text)">✓ Sent.</span> The log shows it as a new row.';
       showSaveToast('✓ Email resent');
     } else {
-      out.innerHTML = `<span style="color:#F56565">✗ ${_emailLogEsc(d.explain ? d.explain.title : 'Failed')}</span>
-        <div class="text-dim">${_emailLogEsc(d.message || '')}</div>`;
+      out.innerHTML = `<span style="color:var(--bad-text)">✗ ${_esc(d.explain ? d.explain.title : 'Failed')}</span>
+        <div class="text-dim">${_esc(d.message || '')}</div>`;
     }
     loadEmailLog();
     loadEmailErrors();
@@ -6398,10 +6395,6 @@ async function saveEmailRetention(days) {
   const d = await r.json().catch(() => ({}));
   if (!r.ok) { showSaveToast('✗ ' + (d.error || 'Could not save'), 'error'); loadEmailLog(); return; }
   showSaveToast(`✓ The app keeps the email content for ${d.days} days`);
-}
-
-if (document.getElementById('email-log-tbody')) {
-  loadEmailLog();
 }
 
 async function saveAiNumCtx() {
@@ -6855,7 +6848,7 @@ async function loadPendingRegs() {
       <td>${_esc(r.display_name) || '—'}</td>
       <td class="text-sm">${_esc(r.email)}</td>
       <td class="text-dim text-sm">${_esc(String(r.created_at||'').slice(0,10)) || '—'}</td>
-      <td>${r.email_confirmed ? '<span style="color:#22C55E">✓ Yes</span>' : '<span style="color:#FBBF24">Pending</span>'}</td>
+      <td>${r.email_confirmed ? '<span style="color:var(--ok-text)">✓ Yes</span>' : '<span style="color:var(--warn-text)">Pending</span>'}</td>
       <td>
         <div class="action-btns">
           <select id="role-${r.id}" class="field-input field-input-sm" style="width:90px">
@@ -6881,9 +6874,7 @@ async function approveReg(id) {
 
 async function denyReg(id) {
   if (!confirm('Deny and delete this registration request?')) return;
-  const resp = await fetch(`/settings/pending-registrations/${id}/deny`, { method:'POST' });
-  const d = await resp.json();
-  if (d.success) { document.getElementById('reg-row-'+id)?.remove(); showSaveToast('Registration denied'); }
+  if (await fetchOk(`/settings/pending-registrations/${id}/deny`, { method:'POST' })) { document.getElementById('reg-row-'+id)?.remove(); showSaveToast('Registration denied'); }
 }
 
 // ── Site Messages ─────────────────────────────────────────────────────────────
@@ -6907,15 +6898,15 @@ async function loadMessages() {
     if (!m.is_active) {
       statusHtml = '<span style="color:var(--text-dim)">Inactive</span>';
     } else if (m.scheduled_for && m.scheduled_for > now) {
-      statusHtml = `<span style="color:#FBBF24" title="Shows from ${m.scheduled_for.slice(0,16)}">Scheduled</span>`;
+      statusHtml = `<span style="color:var(--warn-text)" title="Shows from ${m.scheduled_for.slice(0,16)}">Scheduled</span>`;
     } else if (m.expires_at && m.expires_at < now) {
       statusHtml = '<span style="color:var(--text-dim)">Expired</span>';
     } else {
-      statusHtml = '<span style="color:#22C55E">Active</span>';
+      statusHtml = '<span style="color:var(--ok-text)">Active</span>';
     }
     return `
     <tr id="msg-row-${m.id}">
-      <td><span class="role-badge">${typeMap[m.msg_type]||m.msg_type}</span></td>
+      <td><span class="role-badge">${typeMap[m.msg_type]||_esc(m.msg_type)}</span></td>
       <td><strong>${_esc(m.title)}</strong>${_audienceIsAll(m.audience) ? '' : `<div class="text-dim text-sm">For: ${_esc(_audienceLabel(m.audience))}</div>`}${m.show_on_login ? '<div class="text-dim text-sm">Also on the sign-in page</div>' : ''}</td>
       <td>${statusHtml}</td>
       <td>
@@ -7055,7 +7046,7 @@ async function checkUpdates() {
   const commitEl = document.getElementById('update-commits');
   const filesEl  = document.getElementById('update-files');
   if (!d.available) {
-    commitEl.innerHTML = '<div style="color:#22C55E;font-weight:600">✓ Up to date — no updates.</div>';
+    commitEl.innerHTML = '<div style="color:var(--ok-text);font-weight:600">✓ Up to date — no updates.</div>';
     filesEl.innerHTML  = '';
     logEl.innerHTML    = '';
     document.getElementById('update-apply-btn').style.display = 'none';
@@ -7063,7 +7054,7 @@ async function checkUpdates() {
   }
   commitEl.innerHTML = `<div style="margin-bottom:8px"><strong>${d.commits.length} commit(s) available:</strong><ul style="margin:4px 0 0 16px;font-size:12px;color:var(--text-dim)">${d.commits.map(c=>`<li>${_esc(c)}</li>`).join('')}</ul></div>`;
   filesEl.innerHTML  = d.files.length ? `<div style="font-size:11px;color:var(--text-dim)">Changed files: ${d.files.map(_esc).join(', ')}</div>` : '';
-  logEl.innerHTML    = '<div style="color:#FBBF24">Updates are available. Click "Apply Update" to continue.</div>';
+  logEl.innerHTML    = '<div style="color:var(--warn-text)">Updates are available. Click "Apply Update" to continue.</div>';
   document.getElementById('update-apply-btn').style.display = 'inline-flex';
 }
 
@@ -7120,7 +7111,7 @@ async function pollUpdateStatus() {
     const resp = await fetch('/api/update/status');
     if (!resp.ok) {
       // Flask is restarting — show reconnecting state
-      document.getElementById('update-log').innerHTML += '<div style="color:#FBBF24">Service restarting…</div>';
+      document.getElementById('update-log').innerHTML += '<div style="color:var(--warn-text)">Service restarting…</div>';
       return;
     }
     const d = await resp.json();
@@ -7129,7 +7120,7 @@ async function pollUpdateStatus() {
     if (d.log && d.log.length) logEl.innerHTML = d.log.map(l=>`<div>${_esc(l)}</div>`).join('');
     const phaseEl = document.getElementById('update-phase-badge');
     if (d.phase === 'done') {
-      phaseEl.innerHTML = '<span style="color:#22C55E">✓ Update complete!</span>';
+      phaseEl.innerHTML = '<span style="color:var(--ok-text)">✓ Update complete!</span>';
       clearInterval(_updatePollTimer);
       setTimeout(() => location.reload(), 2000);
     } else if (d.phase === 'failed') {
@@ -7137,10 +7128,10 @@ async function pollUpdateStatus() {
       clearInterval(_updatePollTimer);
       document.getElementById('update-apply-btn').disabled=false;
     } else {
-      phaseEl.innerHTML = `<span style="color:#FBBF24">${_esc(d.phase)}…</span>`;
+      phaseEl.innerHTML = `<span style="color:var(--warn-text)">${_esc(d.phase)}…</span>`;
     }
   } catch(e) {
-    document.getElementById('update-log').innerHTML += '<div style="color:#FBBF24">Waiting for the service to start again…</div>';
+    document.getElementById('update-log').innerHTML += '<div style="color:var(--warn-text)">Waiting for the service to start again…</div>';
   }
 }
 
@@ -7643,11 +7634,11 @@ async function loadMaintNotices() {
   }
   tbody.innerHTML = rows.map(n => {
     let status;
-    if (n.status === 'completed') status = `<span style="color:#22C55E">✓ Complete</span><div class="text-dim text-sm">${_fmtStamp(n.completed_at)}</div>`;
-    else if (n.status === 'posted') status = '<span style="color:#FBBF24">Posted</span>';
+    if (n.status === 'completed') status = `<span style="color:var(--ok-text)">✓ Complete</span><div class="text-dim text-sm">${_fmtStamp(n.completed_at)}</div>`;
+    else if (n.status === 'posted') status = '<span style="color:var(--warn-text)">Posted</span>';
     else status = '<span style="color:var(--text-dim)">Draft</span>';
-    if (n.banner_active) status += `<div class="text-sm" style="color:#FBBF24">▣ Banner live${n.banner_show_on_login ? ' + sign-in page' : ''}</div>`;
-    if (n.completion_banner_active) status += '<div class="text-sm" style="color:#22C55E">▣ "Complete" banner live</div>';
+    if (n.banner_active) status += `<div class="text-sm" style="color:var(--warn-text)">▣ Banner live${n.banner_show_on_login ? ' + sign-in page' : ''}</div>`;
+    if (n.completion_banner_active) status += '<div class="text-sm" style="color:var(--ok-text)">▣ "Complete" banner live</div>';
     const hp = on => on ? ' <span title="Sent as high priority" style="color:#EF4444;font-weight:700">!</span>' : '';
     const emailLine = (label, at, count, err, prio) => {
       if (!at) return '';

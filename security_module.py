@@ -58,6 +58,7 @@ from flask import (abort, jsonify, make_response, redirect, render_template,
 from werkzeug.utils import secure_filename
 
 import db_adapter
+from web_util import json_obj
 
 # Filled by register() — mirrors prism_module's dependency-dict pattern.
 _d = {}
@@ -223,12 +224,6 @@ def _parse_names_csv(text):
     return names
 
 
-def _json_obj():
-    """The JSON body as a dict, or {} (a list / string body must not 500)."""
-    d = request.get_json(silent=True)
-    return d if isinstance(d, dict) else {}
-
-
 def _parse_names_payload():
     """The shared parser behind POST .../security/parse: multipart `file`
     (CSV) or JSON {'text': ...} (paste box). Returns (names, error)."""
@@ -249,7 +244,7 @@ def _parse_names_payload():
         except csv.Error:
             return None, 'The CSV file is not correct.'
 
-    data = _json_obj()
+    data = json_obj()
     text = str(data.get('text') or '')
     if len(text) > MAX_PARSE_BYTES:
         return None, 'The pasted text is too large (maximum 512 KB).'
@@ -283,7 +278,7 @@ def _names_save_view(show_id):
     show = _require_show(show_id)
     if not _is_editor():
         abort(403)
-    data = _json_obj()
+    data = json_obj()
     raw = data.get('names')
     if not isinstance(raw, list):
         return jsonify({'success': False, 'error': 'names must be a list.'}), 400
@@ -314,11 +309,9 @@ def _names_save_view(show_id):
                                     'error': f'With the names that a different user saved, there would be '
                                              f'{len(names)} names. The sheet holds {MAX_NAMES}.'}), 409
         db.execute('DELETE FROM security_signin_names WHERE show_id=%s', (show_id,))
-        for i, name in enumerate(names):
-            db.execute(
-                'INSERT INTO security_signin_names (show_id, name, sort_order, created_by) '
-                'VALUES (%s,%s,%s,%s)',
-                (show_id, name, i, session.get('user_id')))
+        db.execute('INSERT INTO security_signin_names (show_id, name, sort_order, created_by) '
+                   'SELECT %s, n, i - 1, %s FROM unnest(%s::text[]) WITH ORDINALITY AS t(n, i)',
+                   (show_id, session.get('user_id'), names))
         if names != before:
             _d['log_audit'](db, 'SECURITY_SIGNIN_SAVE', 'security_signin', show_id,
                             show_id=show_id,

@@ -63,7 +63,7 @@ async function loadShows() {
   document.getElementById('source-select').innerHTML = blank + SHOWS.map(opt).join('');
 }
 
-function _e(s) { const d = document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; }
+const _e = _esc;
 
 async function loadPreview() {
   const keeper = document.getElementById('keeper-select').value;

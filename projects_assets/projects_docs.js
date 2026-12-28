@@ -2021,7 +2021,7 @@
     }
 
     /* ── From linked shows (on demand, never stored) ─────────────────────── */
-    const SHOW_COLS = [['assets', 'Assets', 'assets'], ['external', 'External rentals', 'assets'], ['piano', 'Piano', 'piano'],
+    const SHOW_COLS = [['assets', 'Assets', 'assets'], ['external', 'External rentals', 'assets'], ['piano', 'Piano', 'piano'], ['fire', 'Fire watch', 'fire'],
                        ['labor_estimate', 'Labor estimate', 'labor'], ['labor_actual', 'Labor actual', 'labor']];
     function loadShows() {
       if (showsBusy || !PM.can.budget) return;
@@ -2051,6 +2051,7 @@
         const cols = SHOW_COLS.flatMap(c => split && c[0] === 'assets'
           ? [['assets_income', 'Asset income', 'assets'], ['assets_savings', 'Asset savings', 'assets']] : [c]).filter(c => can[c[2]]);
         const hidden = ['assets', 'labor', 'piano'].filter(k => !can[k]);
+        if (shows.fire_hidden) hidden.push('fire');
         if (!cols.length) {
           // Everything is hidden from this person: say why, show no numbers.
           showsBox.appendChild(h('p', {class: 'pm-note', text: 'Persons with Reports access to assets, labor or piano see the show costs.'}));
@@ -2078,7 +2079,7 @@
           showsBox.appendChild(h('div', {class: 'pm-scroll-x pm-b-scroll'}, table));
         }
         if (hidden.length) {
-          const names = {assets: 'assets and external rentals', labor: 'labor', piano: 'piano'};
+          const names = {assets: 'assets and external rentals', labor: 'labor', piano: 'piano', fire: 'fire watches'};
           showsBox.appendChild(h('p', {class: 'pm-note', text: 'Not shown: ' + hidden.map(k => names[k]).join(', ') +
             ' — you must have Reports access to see those figures.'}));
         }

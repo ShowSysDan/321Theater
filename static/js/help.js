@@ -56,7 +56,7 @@ const _HELP_PAGES = {
             <li><strong>History</strong>: the saved versions of the Advance Sheet, Production Schedule or Post-Show Notes. It opens on the tab that you are on. You can change the tab at the top. Each version shows who saved it, when, and a summary. <strong>Changes ▾</strong> shows each change accurately. <strong>View</strong> shows that version. <strong>Restore…</strong> shows a preview of the restore before you give approval. The page puts small additions from one person into one version. The page keeps the last 100 versions.</li>
             <li><strong>Audit log</strong> (admins): each recorded change to this show, who made it, when, and the previous and new values.</li>
             <li><strong>Show Mode / Event Mode</strong>: changes the show to an event. An event has a teal accent and an EVENT badge on the Timeline and the Shows board. Contacts that get only show e-mails (or only event e-mails) follow this setting.</li>
-            <li><strong>Mark as test</strong> (admins and staff): marks a test or demo show. The show gets a TEST badge and is not in reports. The Timeline and Search hide it, if you do not include test shows. <strong>Unmark test</strong> removes the mark.</li>
+            <li><strong>Mark as test</strong> (admins and staff): marks a test or demo show. The show gets a TEST badge, is not in reports, and does not send emails. The Timeline and Search hide it, if you do not include test shows. <strong>Unmark test</strong> removes the mark.</li>
             <li><strong>Mark as cancelled</strong> (archived shows, admins and staff): the show did not occur. The show gets a CANCELLED badge and is not in reports, asset availability or the Timeline. If you archive a show before its show date, the app marks it as canceled automatically. If the show did occur, click <strong>Unmark cancelled</strong>. A restore of the show removes the mark. You can also do this in Settings → Shows.</li>
             <li><strong>AI Extract</strong> (when an admin turned on AI): upload a rider or tech spec, or select an attached file. Examine the values that the AI finds, and apply the values that you want.</li>
           </ul></li>
@@ -73,7 +73,7 @@ const _HELP_PAGES = {
             <li><strong>File fields</strong>: <strong>⤴ Upload file</strong>. The app adds PDFs, images and Word files to the end of the Advance PDF.</li>
             <li><strong>PDF forms</strong>: <strong>Fill out form →</strong> opens the form in a dialog. The status is <em>Not started / Draft saved / Filled</em>. <strong>Download filled PDF</strong> gives the completed form.</li>
           </ul></li>
-        <li>Some fields and dropdown items show only when a different field has a specified value. Each field has a "Conditional show when" setting in Settings → Form Fields. You can join conditions with <code>&amp;&amp;</code>.</li>
+        <li>Some fields and dropdown items show only when a different field has a specified value. Each field has a "When to show this field" setting in Settings → Form Fields. An admin selects the field, the comparison and the answer from lists. A condition can have more than one rule: all of them or any of them must be true.</li>
         <li><strong>Piano Tuning</strong> panel: the form sets its position. The usual position is below Backline.
           <ul style="${_HELP_UL}">
             <li><strong>+ Request Tuning</strong> sends a request to the piano tuning manager. Give the piano (from the Piano category of the Asset Manager, and if you want, the unit / S/N), the date and time, and notes.</li>
@@ -82,7 +82,14 @@ const _HELP_PAGES = {
             <li>You can edit or cancel the request until the manager starts work on it. After that, <strong>Request cancellation</strong> tells the manager to cancel it with the vendor. <strong>Withdraw</strong> removes your cancellation request.</li>
             <li>When the manager sets the tuning time, a read-only 🎹 row shows on the Production Schedule.</li>
             <li>The cost shows on the Assets tab as a show expense. The invoices include it only if the piano tuning manager ticks <strong>Bill on the show's invoices</strong>.</li>
-            <li>Managers get a <strong>Piano Tuning list →</strong> link.</li>
+            <li>Managers get an <strong>External Services →</strong> link.</li>
+          </ul></li>
+        <li><strong>Fire Watch</strong> panel: the form sets its position. The usual position is in Special Elements. A show can have more than one fire watch.
+          <ul style="${_HELP_UL}">
+            <li><strong>+ Request Fire Watch</strong>: give the date, the start time, the number of 4-hour blocks, the type of effect, the room and notes. The dialog shows the end time and the cost.</li>
+            <li>The cost uses the short-notice rate if the date is near. If you change the date, the notice starts again on that day.</li>
+            <li>The fire watch goes on the Production Schedule immediately, as a read-only row with a red border. The Notes of the row give the effect.</li>
+            <li>You can edit or cancel the request until the manager prepares it. After that, <strong>Request cancellation</strong> tells the manager to cancel it. <strong>Withdraw</strong> removes your cancellation request.</li>
           </ul></li>
         <li><strong>#tags</strong>: in a text or notes box, type <code>#</code> and a word. The word can have letters, digits, <code>_</code> and <code>-</code>, for example <code>#pyro</code> or <code>#load-in</code>. Tags work in these boxes: Advance fields, schedule rows, Venue &amp; Tech info, labor notes, Post Show notes and labor request notes. They also work in comments, Assets line notes, external rental descriptions, piano tuning notes and file descriptions. Chips that you can click show below the box. The <strong>Tags</strong> line below the show name lists all tags in the show. A chip opens the page of the tag, with all shows that use it.</li>
       </ul>
@@ -108,15 +115,16 @@ const _HELP_PAGES = {
             <li>When you go out of the cell, times change to 24-hour times (<code>4pm</code> → <code>16:00</code>). A change to a Start sorts the day again.</li>
             <li>For a time after midnight on the same show day, type <code>1+00:30</code>. You can also type <code>+0030</code> or <code>24:30</code>. The PDF prints it with the next date, for example <code>11/2 00:30</code>.</li>
             <li>Drag the ⠿ handle to change the sequence. Click × to delete a row. Click <strong>+ Add Row</strong> (in the day header and below the table) to add a row at the end.</li>
-            <li>The ○ at the end of a row highlights the row. Select one of four colors, or ⃠ to remove the highlight. The colors come from the paperwork colors of the venue. The highlight also prints on the schedule PDF.</li>
+            <li>The ○ at the end of a row highlights the row. Select yellow, pink, green or blue, or ⃠ to remove the highlight. The highlight also prints on the schedule PDF.</li>
             <li>🎹 rows come from Piano Tuning and are read-only here.</li>
+            <li>Rows with a red border and a <strong>FIRE WATCH</strong> label come from the Fire Watch panel on the Advance tab. They are read-only here. The schedule PDF also shows the red border.</li>
             <li>If you remove all rows from a schedule that had rows, the page tells you to make sure first.</li>
           </ul></li>
         <li><strong>Tools ▾ above the day tabs</strong>: <strong>Import from another show…</strong> copies the schedule of a different show onto the days that you select. You can add to the rows or replace them. <strong>Save day as template…</strong> is for admins and content admins. <strong>History</strong> shows all saved versions and the changes.</li>
         <li><strong>Tools ▾ in the header of each day</strong>:
           <ul style="${_HELP_UL}">
             <li><strong>Templates ▸</strong>: put the pointer on it or click it to see the list. Select a template to add a prepared schedule. If the day has rows, you can replace them or merge. You make templates in Settings → Form Fields → Day Templates, or save a day here as a template.</li>
-            <li><strong>Copy from day</strong>: replaces the rows of this day with a copy of the rows of a different day. Piano tuning rows do not change.</li>
+            <li><strong>Copy from day</strong>: replaces the rows of this day with a copy of the rows of a different day. Piano tuning and fire watch rows do not change.</li>
             <li><strong>Pull show time(s)</strong>: adds a SHOW START row for each performance on that date. This shows only on days that have performance times.</li>
             <li><strong>Sort by time</strong>: puts the rows in the sequence of their start times. A change to a START also sorts the rows.</li>
           </ul></li>
@@ -185,7 +193,7 @@ const _HELP_PAGES = {
             <li><strong>✕</strong> removes the line.</li>
             <li>Tags on a line: <strong>UNIT …</strong> (pinned to that S/N), <strong>COMPANY RATE</strong>, <strong>⚠ OVERBOOKED</strong>.</li>
           </ul></li>
-        <li><strong>+ External Rental</strong>: a description, a cost and, if you want, a rental PDF. <strong>✎</strong> edits a rental. <strong>✕</strong> removes it. <strong>View PDF</strong> opens its file. A <em>🎹 Piano Tuning</em> line is the tuning charge. The piano tuning manager sets it, and asset approval does not include it.</li>
+        <li><strong>+ External Rental</strong>: a description, a cost and, if you want, a rental PDF. <strong>✎</strong> edits a rental. <strong>✕</strong> removes it. <strong>View PDF</strong> opens its file. A <em>🎹 Piano Tuning</em> line is the tuning charge. The piano tuning manager sets it, and asset approval does not include it. A <em>Fire Watch</em> line is the same: the fire watch manager sets it.</li>
         <li>The <strong>approval badge</strong> shows <em>⚠ AWAITING APPROVAL</em> or <em>✓ APPROVED</em> (with who and when). A change to the assets resets the approval.</li>
         <li>The header has the <strong>Asset Estimate PDF</strong> button and a total (assets + external rentals). Read-only accounts can see the list but cannot change it.</li>
       </ul>
@@ -219,7 +227,7 @@ const _HELP_PAGES = {
             <li><strong>Changes here go on the invoice to the client. They do not change the labor schedule.</strong></li>
           </ul></li>
         <li>The small <strong>#number</strong> below the Position of a line is the number of that line. The Audit Log uses this number (<em>Settlement line #123</em>). Admins can click it to see all changes to that line.</li>
-        <li><strong>Re-sync from Schedule</strong> (after the settlement): adds the lines that were scheduled after the settlement. It keeps your changes.</li>
+        <li><strong>Re-sync from Schedule</strong> (after the settlement): adds the lines that were scheduled after the settlement. It keeps your changes. It does not add a line that you removed here, unless the scheduler changes that shift.</li>
         <li><strong>+ Add Line</strong> adds more crew.</li>
         <li><strong>+ Add Hours</strong>: bill hours of work that are not on the schedule, for example preparation work some weeks before. Select the technician and position. The app finds the rate automatically. Enter the hours and a <strong>justification</strong> (necessary). Added hours always bill at straight time and do not count in the 40 h overtime week.</li>
         <li>The header has the <strong>Final Invoice PDF</strong>, <strong>Export PDF</strong> (post-show report) and <strong>Email</strong> buttons. Email sends the post-show report to its recipients.</li>
@@ -332,7 +340,7 @@ const _HELP_PAGES = {
   labor_no_labor: {
     title: 'Shows Without Labor',
     html: `
-      <p>All active shows that have no labor requests at this time. The scheduled no-labor alert e-mail uses the same list. The count at the top shows how many shows must get labor, or <em>All caught up</em>.</p>
+      <p>All active shows that have no labor requests and no external labor at this time. Test shows are not in the list. The scheduled no-labor alert e-mail uses the same list. The count at the top shows how many shows must get labor, or <em>All caught up</em>.</p>
       <ul style="${_HELP_UL}">
         <li>Each row shows the show, the date, the time until the show (Today, Tomorrow, in N days, N days ago, No date), the venue, the PM and <strong>Add labor ↗</strong>. Add labor opens the Labor Requests tab of that show in a new browser tab.</li>
         <li>Initially, the list shows shows with dates from today and shows with no date. <strong>Include past shows</strong> / <strong>Hide past shows</strong> changes this.</li>
@@ -375,7 +383,7 @@ const _HELP_PAGES = {
       <p>Labor that is not for a show: internal work and projects, billed to a project catalog. The page lists the days with the nearest date first. Set <strong>From / To</strong> to change the range. The page loads when you set the two dates.</p>
       <ul style="${_HELP_UL}">
         <li><strong>Projects</strong>: the shared catalog. Each project has a name, client / department, billing code, color, active mark, description, usual contact and notes. <strong>Archive</strong> removes a project from the pickers. Its earlier days keep their data.</li>
-        <li><strong>Recurring Templates</strong>: for example "2× Overhead Tech, Mon–Fri 8–17". A template has a project, position, quantity, times, weekdays and optional start and end dates. <strong>Run Now</strong> applies one template to the From / To range. <strong>Generate from Templates</strong> applies all active templates to that range.</li>
+        <li><strong>Recurring Templates</strong>: for example "2× Overhead Tech, Mon–Fri 8–17". A template has a project, position, quantity, times, weekdays and optional start and end dates. <strong>Run Now</strong> applies one template to the From / To range. <strong>Generate from Templates</strong> applies all active templates to that range. A day that has the lines of a template does not get them again. This is also true if you changed those lines or the template.</li>
         <li><strong>+ Add Day</strong> tells you to enter a date. Then select a project (or a new one) for the first <strong>sub-group</strong> of the day. A day header has <strong>+ Sub-group</strong> and <strong>Delete Day</strong>.</li>
         <li>Each sub-group has <strong>↺ Project</strong> (link to a different project), <strong>▾ Quick Fill</strong> (set the same times on all lines), <strong>+ Add Labor Line</strong>, <strong>Change Date</strong> and <strong>×</strong> (delete). It also has a contact and notes. If they are blank, the sub-group uses the values of the project.</li>
         <li>Each line has a position, In, Lunch 1 / Lunch 2 (start <strong>S</strong> above end <strong>E</strong>), Out, hours and the requested technician (<strong>REQ</strong>). The Labor Scheduler sets <strong>✓</strong> and the scheduled technician (<strong>SCHED</strong>). They are read-only here.</li>
@@ -392,7 +400,7 @@ const _HELP_PAGES = {
       <ul style="${_HELP_UL}">
         <li>Tick shows in the <strong>All Shows</strong> table. Search finds the name, company, venue or year. The venue and status filters make the list smaller. The status filter starts on <em>Active</em>. For earlier shows, select <em>Archived</em> or <em>All statuses</em>. The ticked shows show as chips in <strong>Selected Shows</strong>, and you can remove them there. <strong>Clear selection</strong> removes all of them.</li>
         <li><strong>NOT SETTLED</strong> marks a show with labor that is not settled (Post-Show → Settle Now). The invoice bills no labor for that show and shows "Labor not settled yet". <strong>TEST</strong> marks a test or demo show.</li>
-        <li><strong>Generate Combined Invoice</strong> opens the PDF in a new browser tab. It shows the shows in date sequence. Each show has its settled labor, internal assets and external costs, and a subtotal. For an internal show, the invoice lists our gear with its value but does not charge it. A piano tuning is included only if its manager ticked Bill on the show's invoices. The PDF has one grand total and adds the rental PDFs from other companies at the end.</li>
+        <li><strong>Generate Combined Invoice</strong> opens the PDF in a new browser tab. It shows the shows in date sequence. Each show has its settled labor, internal assets and external costs, and a subtotal. For an internal show, the invoice lists our gear with its value but does not charge it. A piano tuning or a fire watch is included only if its manager ticked Bill on the show's invoices. The PDF has one grand total and adds the rental PDFs from other companies at the end.</li>
       </ul>
     `
   },
@@ -445,8 +453,9 @@ const _HELP_PAGES = {
     html: `
       <p><strong>One filter bar for all tabs.</strong> The report includes a show if a day of the show is between From and To. Shows that continue after the range are listed above the tab. The figures are for the full show. Venue and Arts Group make the list smaller. Reports do not include test shows. The preset buttons fill the dates. The report starts again when you change a filter, and <strong>Refresh</strong> starts the tab again. <strong>More filters</strong> limits the report to one show, a booked item or category, a job position or a technician (<strong>Clear</strong> resets). You see only the tabs that your permissions let you see.</p>
       <ul style="${_HELP_UL}">
-        <li><strong>Overview</strong>: shows by venue, month and status, the money by area (assets, external costs, settled labor, piano tunings), and the list of shows in the filter.</li>
+        <li><strong>Overview</strong>: shows by venue, month and status, the money by area (assets, external costs, settled labor, piano tunings, fire watches), and the list of shows in the filter.</li>
         <li><strong>Advance Fields</strong>: select one advance form field and see the answer of each show in the filter. Limit by <strong>Answer</strong> (each answer, with its show count) or <strong>Answer contains</strong>. Select <em>With an answer</em>, <em>All</em> or <em>Not answered</em>, then click <strong>Apply</strong>. For example, Runner = Yes at one venue for a season.</li>
+        <li><strong>By Venue</strong>: each show in the filter, in groups by venue, with the earliest show first. It shows the load-in, show dates, load-out, PM, crew, gear lines, issued schedule, advance notes and the latest comments. It opens on the next 60 days. A table shows the days booked for each venue. <em>Detail</em> can hide the notes and comments. The dashboard widget <em>Shows by Venue</em> shows the same data.</li>
         <li><strong>Post-Show Notes</strong>: read the full post-show notes of each show in the filter. The notes are in groups by venue, with the most recent show first. Use <strong>Note type</strong> to see only one type, for example equipment problems. Use <strong>Note contains</strong> to find a word. To find completed shows that have no notes, set <strong>Shows</strong> to <em>Past shows with no notes</em>. Click a show to open its Post-Show tab.</li>
         <li><strong>Arts Groups</strong>: for each company, its shows, how frequently it rented assets, its top items and its costs. Click a row to see all items that it rented and its shows.</li>
         <li><strong>Assets</strong>: for each item type, the number of rentals, unit-days, revenue, last use and utilization. Assets that are not in use are also in the list. Click a row to see the units.</li>
@@ -466,7 +475,7 @@ const _HELP_PAGES = {
             <li>To find what louder shows have in common, also use <em>More filters</em>: Had item booked, Job position, Technician.</li>
             <li>The averages use the energy scale. The report does not mix dBA and dBC.</li>
           </ul></li>
-        <li><strong>Weekly Summary</strong> (when AI is on): select the week and click <strong>Generate</strong>. A server with the AI model writes a one-page summary of the post-show notes and comments of that week. It has a headline, highlights, problems, patterns across shows, recommendations, follow-ups, labor settlement and each show.
+        <li><strong>Weekly Summary</strong> (when AI is on): select the week and click <strong>Generate</strong>. A server with the AI model writes a summary of the post-show notes and comments of that week. The AI text is at the top: a headline, a summary, high praise, issues, recommendations and patterns. Below it, each show has its post-show notes and guest comments word for word.
           <ul style="${_HELP_UL}">
             <li>The summary operates in the background. <strong>Open PDF</strong> opens a completed summary and does not start the AI again. <strong>Regenerate</strong> writes it again.</li>
             <li>A <strong>Billed</strong> column and totals show the bill of each show. In-house assets and external rentals show if you can see asset reports. Settled labor shows if you can see labor reports. These are show totals, not only the totals of that week.</li>
@@ -486,6 +495,7 @@ const _HELP_PAGES = {
             <li>A range from a preset button stays relative. <em>This year</em> stays this year next January. Typed dates do not change.</li>
             <li>If a saved filter is not there at this time, the page tells you which filter.</li>
             <li><strong>Send to…</strong> gives each person that you tick a copy and a notification that opens it. The app sends only the tab and filters. Each person sees only the data that their access lets them see. Your changes after the send do not go to their copy.</li>
+            <li><strong>Weekly e-mail…</strong> sends the report by e-mail each week. Select the day, the time and the people, then click <strong>Save</strong>. Each person gets their own e-mail with the summary, the first rows and a PDF. It shows only the data that the person has access to. Use a range that moves, for example <em>Next 7 days</em>. <em>Send me a test now</em> sends one e-mail to you only. The e-mail stops when you clear the box or delete the report.</li>
             <li><strong>Add to dashboard…</strong> shows the report as a widget on one of your dashboards (or on a new one). The widget shows summary figures and the first rows. It starts again each time the dashboard opens.</li>
             <li><strong>Rename</strong> and <strong>Delete</strong> change only your copy. You can keep 100. Reports that other users send to you do not count.</li>
           </ul></li>
@@ -580,7 +590,7 @@ const _HELP_PAGES = {
           All items always show in your inbox, with all settings of the switches. To change the theme, use the sun button in the sidebar footer.</li>
         <li><strong>Users</strong>: admins add accounts (username, name, e-mail, temporary password, role: User / Staff / Admin / Read-only). Each row has:
           <ul style="${_HELP_UL}">
-            <li><strong>Edit</strong>: the role and more permissions. These are Scheduler, Asset Manager, Piano Tuning Manager and Document Viewer. A Document Viewer has permitted venues, document types and, if you want, Labor Overview and Show Calendar access. The <em>Other applications</em> flags have no effect in this app.</li>
+            <li><strong>Edit</strong>: the role and more permissions. These are Scheduler, Asset Manager, Piano Tuning Manager, Fire Watch Manager and Document Viewer. A Document Viewer has permitted venues, document types and, if you want, Labor Overview and Show Calendar access. The <em>Other applications</em> flags have no effect in this app.</li>
             <li><strong>Reset PW</strong>, <strong>Devices</strong> (the browsers and screen sizes that the user used), <strong>Require PW Change</strong>, <strong>Lock</strong> and <strong>Delete</strong>.</li>
             <li><strong>Last Active</strong>: put the pointer on it to see the accurate time and the last login. It also shows if the user came in from the internal network or through the gateway.</li>
           </ul>
@@ -600,7 +610,7 @@ const _HELP_PAGES = {
         <li><strong>Merge Duplicates</strong>: move all data from a duplicate show onto the show that you keep.</li>
         <li><strong>Form Fields</strong>:
           <ul style="${_HELP_UL}">
-            <li><strong>Advance Fields</strong>: <strong>+ Add Section</strong>, Edit / Delete sections and fields, and drag <strong>⠿</strong> to change the sequence. Each field has a type (text, date, dropdown, yes/no, contact, arts group, file upload, notes, PDF form, piano tuning and other types), items, a width, an optional "show when" condition, change alerts and an AI hint. You can remove a field from the PDF. Changes apply to all shows immediately.</li>
+            <li><strong>Advance Fields</strong>: <strong>+ Add Section</strong>, Edit / Delete sections and fields, and drag <strong>⠿</strong> to change the sequence. Each field has a type (text, date, dropdown, yes/no, contact, arts group, file upload, notes, PDF form, piano tuning, fire watch and other types), a list of options, a width, change alerts and an AI hint. <strong>When to show this field</strong> sets the condition of a field: select <strong>Only when…</strong>, then add rules. An option can have a condition also. To give one condition to more than one option, select the options, then click <strong>Show the selected options only when…</strong>. You can remove a field from the PDF. Changes apply to all shows immediately.</li>
             <li><strong>Schedule Fields</strong>: the Venue &amp; Tech Info fields on the Production Schedule. Link one to an advance field to show a read-only copy of it, or list it with the contacts.</li>
             <li><strong>Day Templates</strong>: <strong>+ New Template</strong>, Edit and Delete. A template is a schedule with a name (start, end, description, notes). A schedule day applies it from its Tools menu.</li>
             <li><strong>PDF Form Templates →</strong>: fillable PDFs for pdf_form fields (a different page).</li>
@@ -625,7 +635,7 @@ const _HELP_PAGES = {
       </ul>
       <p style="margin:10px 0 0"><strong>Features</strong> (admin)</p>
       <ul style="${_HELP_UL}">
-        <li><strong>Modules</strong>: tick a box to turn an optional module on or off for all users immediately. The modules are Security Sign-In Sheets, Piano Tuning, Messages and Spot Sound Levels. The app keeps the data while a module is off. When Messages is off, the inbox shows only notifications. <strong>Open settings →</strong> is for Piano Tuning, Spot Sound Levels and Prism Sync.</li>
+        <li><strong>Modules</strong>: tick a box to turn an optional module on or off for all users immediately. The modules are Security Sign-In Sheets, Piano Tuning, Fire Watch, Messages and Spot Sound Levels. The app keeps the data while a module is off. When Messages is off, the inbox shows only notifications. <strong>Open settings →</strong> is for Piano Tuning, Fire Watch, Spot Sound Levels and Prism Sync.</li>
         <li><strong>AI</strong>:
           <ul style="${_HELP_UL}">
             <li>Turn AI on. Set the model and the Ollama URL of this server (localhost only). Test this server.</li>
@@ -658,11 +668,11 @@ const _HELP_PAGES = {
   pdf_templates: {
     title: 'PDF Form Templates',
     html: `
-      <p>Fillable forms that you make from your PDFs (admins and content admins). Use a template in a <strong>pdf_form</strong> advance field. Users fill the form in a dialog on the show and export the completed PDF.</p>
+      <p>Fillable forms that you make from your PDFs (admins and content admins). Use a template in a <strong>pdf_form</strong> advance field. Users fill the form in a dialog on the show and export the completed PDF. The Fire Watch list can also use a template (External Services → Fire Watch → Settings).</p>
       <ul style="${_HELP_UL}">
         <li><strong>Upload New Template</strong>: a name, a PDF file and an optional description. <strong>Upload PDF</strong> opens the builder immediately.</li>
         <li>The list shows the pages, placed fields and last update of each template, with <strong>Open builder</strong>, <strong>PDF</strong> (the initial file) and <strong>×</strong> delete. Before you delete a template, change the advance fields that use it to a different template.</li>
-        <li><strong>Builder</strong>: click and drag on the page to put a field there. Click a placed field to rename it or change its type (text, multiline, date, today, checkbox, signature). You can also link it with <strong>Pull from advance</strong>, which fills in the value of each show, or <strong>Delete field</strong>. Drag a corner to change the size.</li>
+        <li><strong>Builder</strong>: click and drag on the page to put a field there. Click a placed field to rename it or change its type (text, multiline, date, today, checkbox, signature). You can also link it with <strong>Pull from advance</strong>, which fills in the value of each show, or <strong>Delete field</strong>. The <strong>Fire watch</strong> group in that list has the date, times, room, effect, rate and cost. These sources have a value only on a fire watch form. Drag a corner to change the size.</li>
         <li><strong>Default new-field type</strong> sets the type of the next field that you draw. <strong>View advance field keys</strong> lists all keys that you can pull from. Click the title to rename the template.</li>
         <li>The page saves changes automatically after a short pause. <strong>Save</strong> saves immediately.</li>
       </ul>
@@ -790,15 +800,33 @@ const _HELP_PAGES = {
       <ul style="${_HELP_UL}">
         <li><strong>Search</strong> finds the show name, venue and Arts Group. The "Search the archive →" link on the board fills it in. The date pickers and venue pills make the list smaller. The count below the title shows how many shows agree with the filters.</li>
         <li><strong>View</strong> (or click the card) opens the show with an ARCHIVED mark.</li>
-        <li><strong>Restore</strong> (staff and admins) puts a show back on the Shows board. The archive count of days starts again from the restore. Admins can also <strong>Delete</strong> a show for all time, with all its data. The page tells you to make sure first.</li>
+        <li><strong>Restore</strong> (staff and admins) puts a show back on the Shows board. The archive count of days starts again from the restore. Admins can also <strong>Delete</strong> a show. It goes off all lists, but its data and files stay. To get it back, go to Settings → Shows → <strong>Deleted shows</strong>. The page tells you to make sure first.</li>
         <li><strong>Active</strong> goes back to the board. Search (sidebar) also finds archived shows.</li>
       </ul>
     `
   },
-  piano_tuning: {
-    title: 'Piano Tuning',
+  external_services: {
+    title: 'External Services',
     html: `
-      <p><strong>The list of all piano tunings</strong> that users requested from show pages (Advance tab → Piano Tuning). It is for admins and for users with the <em>Piano Tuning Manager</em> permission.</p>
+      <p>This page has two lists: <strong>Piano Tuning</strong> (left) and <strong>Fire Watch</strong> (right). On a small screen, Fire Watch is below Piano Tuning. You see only the lists that you manage. The badge in the sidebar counts the new requests and the cancellation requests.</p><h4 style="margin:0">Fire Watch</h4><p>PMs request fire watches from show pages (Advance tab → Fire Watch). The list is for admins and for users with the <em>Fire Watch Manager</em> permission.</p>
+      <ul style="${_HELP_UL}">
+        <li><strong>Open</strong> is Submitted, Seen and Sent. The status buttons (with counts) filter the list. Search finds the show, room, effect and notes.</li>
+        <li><strong>Mark seen</strong> tells the requester that you started work on it.</li>
+        <li><strong>Form / send</strong> opens the PDF form. The app fills its boxes from the fire watch and the Advance Sheet. You can change a box. The preview shows the result.
+          <ul style="${_HELP_UL}">
+            <li><strong>Send by e-mail</strong> sends the form to the addresses in Settings and marks the fire watch <strong>Sent</strong>.</li>
+            <li><strong>Download</strong> gives you the PDF. After you send it yourself, click <strong>Mark as Sent</strong>.</li>
+            <li>If the e-mail is not successful, the fire watch does not change to Sent.</li>
+          </ul></li>
+        <li><strong>Mark sent</strong>: if automatic e-mail is on, the app shows the addresses first. Then it sends the form.</li>
+        <li><strong>Completed</strong> closes the fire watch. Settings can also do this automatically.</li>
+        <li><strong>⚠ Cancellation requested</strong>: the PM wants to cancel. Click <strong>Cancel watch</strong> or <strong>Decline cancel</strong>.</li>
+        <li><strong>Manage</strong>: status, date, start time, number of 4-hour blocks, effect, room, cost and notes. The PM cannot see the manager notes.</li>
+        <li><strong>Cost</strong> = the rate of one block × the number of blocks. The app selects the short-notice rate or the standard rate from the days between the request and the fire watch. You can enter a different cost.</li>
+        <li>The cost is on the <strong>Assets tab</strong> and in <strong>Reports</strong>. The invoices include it only if you tick <strong>Bill on the show's invoices</strong>.</li>
+        <li><strong>+ Add House Fire Watch</strong>: a fire watch that is not for a show. The security rundown includes it.</li>
+        <li><strong>Settings</strong>: the days for short notice, the two rates, the effect types, the PDF form, the addresses, automatic e-mail and automatic completion. To make the PDF form, go to Settings → PDF Form Templates. In the source list of a box, use the <strong>Fire watch</strong> group.</li>
+      </ul><h4 style="margin:0">Piano Tuning</h4><p><strong>The list of all piano tunings</strong> that users requested from show pages (Advance tab → Piano Tuning). It is for admins and for users with the <em>Piano Tuning Manager</em> permission.</p>
       <ul style="${_HELP_UL}">
         <li><strong>Open</strong> is Requested, Seen / In progress and Scheduled. The status buttons (with counts) filter the list. Search finds the show, piano, vendor and PM.</li>
         <li><strong>Mark seen</strong> tells the requester that you started work on the tuning (with a bell notification). It also removes the tuning from the sidebar badge.</li>
@@ -908,7 +936,7 @@ const _HELP_PAGES = {
    longest matching prefix wins — but keep specific paths (e.g. /settings/…)
    listed so they don't fall through to their parent page's entry. */
 const _HELP_ROUTES = [
-  ['/shows', 'shows'], ['/dashboard', 'shows'], ['/my-shows', 'my_shows'], ['/shows/archived', 'archived_shows'], ['/piano-tuning', 'piano_tuning'], ['/shows/new', 'new_show'],
+  ['/shows', 'shows'], ['/dashboard', 'shows'], ['/my-shows', 'my_shows'], ['/shows/archived', 'archived_shows'], ['/external-services', 'external_services'], ['/shows/new', 'new_show'],
   ['/settings/shows', 'manage_shows'], ['/settings/pdf-templates', 'pdf_templates'],
   ['/settings/spot', 'spot'], ['/settings/technicians/archived', 'archived_technicians'],
   ['/settings', 'settings'],
@@ -965,7 +993,7 @@ const _HELP_INBOX = `
     <li><strong>Also post to the show's comments</strong> (a show is necessary): after you turn this on, the app also adds each message in that conversation to the Comments tab of the show. This applies to messages from all persons in the conversation. All users who work on the show can read them there. All persons in the conversation see an orange notice, an orange message box and a <strong>Send + post to comments</strong> button. When you turn it on or off, the app tells you to make sure first and adds a line to the conversation. Earlier messages stay private.</li>
     <li><strong>Notes to self</strong>: keep <em>To</em> empty. Only you can see the note.</li>
     <li><strong>Remind me</strong> (the clock, or below one of your messages): select a time. At that time, the reminder counts in the badge and stays above the message box. It stays there until you click <strong>Done</strong> or <strong>Later…</strong>. Only you can see your reminders.</li>
-    <li><strong>Notifications</strong>: approvals, piano tunings, advance changes, @mentions and reports that users sent to you. Click a notification to open it.</li>
+    <li><strong>Notifications</strong>: approvals, piano tunings, fire watches, advance changes, @mentions and reports that users sent to you. Click a notification to open it.</li>
     <li>To set which items the app also sends to you by e-mail, use Settings → My Account → Email notifications. You cannot edit or delete a message after you send it.</li>
   </ul>
   </details>`;

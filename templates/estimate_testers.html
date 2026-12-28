@@ -1,0 +1,101 @@
+{#
+  3·2·1→Theater
+  © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
+  MIT Licensed — see LICENSE for details.
+
+  Settings → Modules → Show Estimates & Budgets: who can see the feature while
+  it is in test (estimates_module.can_manage_testers — admins on the list, or
+  any admin while no admin is on it). DOM via textContent only.
+#}
+{% extends "base.html" %}
+{% block title %}Testers — 3·2·1→Theater{% endblock %}
+{% block main_class %} settings-shell{% endblock %}
+
+{% block content %}
+{% from "_settings_nav.html" import settings_nav_open, settings_nav_close with context %}
+<div class="page-header">
+  <div>
+    <h1 class="page-title">Show Estimates &amp; Budgets: Testers <span class="est-testing-tag">TESTING</span></h1>
+    <p class="page-sub">Only the users on this list can see the function. All other users, and all other admins, see nothing of it.</p>
+  </div>
+  {% if is_tester %}
+  <div class="header-actions">
+    <a href="{{ url_for('estimate_templates_page') }}" class="btn btn-ghost btn-sm">Templates</a>
+    <a href="{{ url_for('estimates_page') }}" class="btn btn-ghost btn-sm">Estimates &amp; Budgets</a>
+  </div>
+  {% endif %}
+</div>
+{{ settings_nav_open('modules') }}
+
+{% if not module_on %}<p class="est-basis-status est-basis-warn">The module is off. No tester can see the function. Turn it on in <a href="{{ url_for('settings') }}#modules">Modules</a>.</p>{% endif %}
+<p id="et-boot" class="est-basis-status est-basis-warn" hidden>No admin is on the list. Thus, all admins can open this page. Add yourself first. Then only the admins on the list can open this page.</p>
+<p id="et-msg" class="est-over" role="alert" style="margin:0 0 10px"></p>
+
+<div class="form-section">
+  <div class="form-section-header"><span class="section-icon">◈</span> TESTERS</div>
+  <div class="form-section-body">
+    <p class="text-dim est-sub" style="margin:0 0 8px">A tester can use all of the function. The role of the user is not important. A read-only user can only look. When you remove a tester, all estimates stay.</p>
+    <ul id="et-list" class="et-testers"></ul>
+  </div>
+</div>
+
+<div class="form-section">
+  <div class="form-section-header"><span class="section-icon">◈</span> ADD A TESTER</div>
+  <div class="form-section-body">
+    <input type="search" id="et-q" class="field-input" style="max-width:360px" placeholder="Find a user…" aria-label="Find a user" autocomplete="off">
+    <ul id="et-found" class="et-testers" style="margin-top:8px"></ul>
+  </div>
+</div>
+{{ settings_nav_close() }}
+
+<script>
+(function () {
+  const URL_ = {{ url_for('estimate_testers_data')|tojson }};
+  let D = {users: []};
+  const $ = id => document.getElementById(id);
+  function row(u, text, cls, body) {
+    const li = document.createElement('li');
+    const n = document.createElement('span');
+    n.textContent = u.name + (u.name === u.username ? '' : ' (' + u.username + ')') + (u.id === D.me ? ' (you)' : '');
+    li.appendChild(n);
+    const tags = [u.role === 'admin' ? 'admin' : '', u.readonly ? 'read-only' : '', u.usable ? '' : 'cannot use it'].filter(Boolean);
+    if (tags.length) { const t = document.createElement('span'); t.className = 'text-dim est-sub'; t.textContent = tags.join(' · '); li.appendChild(t); }
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'btn btn-xs ' + cls; b.textContent = text;
+    b.addEventListener('click', () => save(body, b));
+    li.appendChild(b);
+    return li;
+  }
+  function empty(ul, text) { const li = document.createElement('li'); li.className = 'text-dim'; li.textContent = text; ul.appendChild(li); }
+  function render() {
+    $('et-boot').hidden = D.has_admin;
+    const list = $('et-list'), found = $('et-found'), q = $('et-q').value.trim().toLowerCase();
+    list.textContent = found.textContent = '';
+    const on = D.users.filter(u => u.tester);
+    on.forEach(u => list.appendChild(row(u, 'Remove', 'btn-ghost', {remove: u.id})));
+    if (!on.length) empty(list, 'There are no testers. No user can see the function.');
+    const off = D.users.filter(u => !u.tester && (!q || (u.name + ' ' + u.username).toLowerCase().includes(q)));
+    off.forEach(u => found.appendChild(row(u, 'Add', 'btn-primary', {add: u.id})));
+    if (!off.length) empty(found, q ? 'No user agrees with this text.' : 'All users are testers.');
+  }
+  async function save(body, b) {
+    b.disabled = true; $('et-msg').textContent = '';
+    try {
+      const r = await fetch(URL_, {method: 'POST', headers: {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'}, body: JSON.stringify(body)});
+      const d = await r.json().catch(() => ({}));
+      if (r.status === 409 && d.needs_confirm) {
+        if (confirm(d.error + '\n\nContinue?')) return save({...body, confirm: true}, b);
+      } else if (!r.ok) {
+        $('et-msg').textContent = d.error || 'The system could not save the data.';
+      } else if (d.closed) {
+        location.href = {{ url_for('settings')|tojson }};
+      } else { D = d; render(); }
+    } catch (e) { $('et-msg').textContent = 'A network error stopped the save.'; }
+    b.disabled = false;
+  }
+  $('et-q').addEventListener('input', render);
+  fetch(URL_).then(r => r.json()).then(d => { D = d; render(); })
+    .catch(() => { $('et-msg').textContent = 'The system could not load the users.'; });
+})();
+</script>
+{% endblock %}

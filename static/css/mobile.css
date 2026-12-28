@@ -145,13 +145,11 @@ html.mobile-view .show-grid,
 html.mobile-view .two-col,
 html.mobile-view .export-grid,
 html.mobile-view .form-row.cols-2,
-html.mobile-view .form-row.cols-3,
-html.mobile-view .form-row.cols-4,
-html.mobile-view .form-row.cols-5 { grid-template-columns: 1fr; }
+html.mobile-view .form-row.cols-3 { grid-template-columns: 1fr; }
 /* Settings → Job Positions: venues / categories stack above the positions
    table (the inline 280px column left that card ~60px wide on a phone). */
 html.mobile-view .positions-grid { grid-template-columns: 1fr !important; }
-html.mobile-view .adv-form-grid { grid-template-columns: 1fr !important; }
+html.mobile-view .adv-form-grid { grid-template-columns: minmax(0, 1fr) !important; }
 html.mobile-view .adv-form-grid [style*="grid-column"] { grid-column: 1 / -1 !important; }
 html.mobile-view .history-drawer { width: 100% !important; right: 0; }
 
@@ -258,12 +256,15 @@ html.mobile-view .vbm-logo-ctl { width: 100%; }
 html.mobile-view .vbm-card .modal-footer { flex-wrap: wrap; }
 html.mobile-view .vbm-msg { flex: 1 1 100%; order: -1; }
 
-/* Piano Tuning (3.9.0): the show panel + manager list are wide tables —
-   scroll them sideways (their wrappers are overflow-x:auto) instead of
-   squeezing every column to a word per line. */
-html.mobile-view .piano-table { min-width: 640px; }
-html.mobile-view #piano-list-table { min-width: 860px; }
-html.mobile-view .piano-toolbar #piano-search { max-width: none; }
+/* Piano Tuning (3.9.0): the show panel is a wide table — scroll it sideways
+   (its wrapper is overflow-x:auto) instead of squeezing every column to a
+   word per line. The External Services lists (.xs-table) become cards. */
+html.mobile-view .piano-table:not(.xs-table) { min-width: 640px; }
+html.mobile-view .piano-toolbar > input { max-width: none; }
+html.mobile-view .xs-col { scroll-margin-top: 110px; }
+html.mobile-view .adv-fire-block .btn { white-space: nowrap; padding-left: 10px; padding-right: 10px; }
+html.mobile-view .fw-foot { flex-wrap: wrap; }
+html.mobile-view .fw-card .modal-body { padding: 14px; }
 
 /* TEST_MODE frame (3.12.0): on phones the header already carries the TEST
    badge and both edges hold fixed chrome, so keep just the red frame. */
@@ -634,7 +635,6 @@ html.mobile-view .est-table input[type=text].est-in { min-width: 150px; }
 html.mobile-view .est-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 html.mobile-view .est-scroll > .est-table { min-width: 640px; }
 html.mobile-view #etb-rows select { min-width: 9rem; }
-html.mobile-view .est-table input.est-num { min-width: 64px; }
 html.mobile-view .est-table select { min-width: 110px; }
 html.mobile-view .est-add-row .est-f { flex: 1 1 40%; }
 html.mobile-view .est-add-row .est-f-wide { flex-basis: 100%; }
@@ -654,3 +654,27 @@ html.mobile-view .est-prog-top { flex-wrap: wrap; }
 /* Asset Approvals (3.99.0): "Savings $ · External $" of an internal show needs its own line */
 html.mobile-view .appr-show-head { flex-wrap: wrap; }
 html.mobile-view .appr-show-total { white-space: normal; }
+
+/* Condition builder: one control on each line; × beside the field */
+html.mobile-view .fc-rule { grid-template-columns: minmax(0, 1fr) auto; }
+html.mobile-view .fc-rule > .fc-op { grid-area: 2 / 1 / 3 / -1; }
+html.mobile-view .fc-rule > .fc-ans,
+html.mobile-view .fc-rule > .fc-ans:has(.fc-vals) { grid-area: 3 / 1 / 4 / -1; }
+html.mobile-view .fc-rule > .fc-del { grid-area: 1 / 2; }
+html.mobile-view .fc-box-h select.fc-join { min-width: 86px; }
+html.mobile-view .fc-opt-c { padding-left: 0; }
+
+/* PDF Designer: the edit pane above the preview (side by side they overflow) */
+html.mobile-view .pd-layout { flex-direction: column; height: auto; }
+html.mobile-view .pd-edit-pane { width: 100%; min-width: 0; max-width: none; }
+html.mobile-view .pd-preview-pane { flex: none; width: 100%; height: 70vh; }
+html.mobile-view .pd-toolbar label, html.mobile-view .pd-toolbar select { max-width: 100%; }
+
+/* Cards clip (overflow: hidden): wrap these rows, or their last buttons are cut off */
+html.mobile-view .oh-day-header { flex-wrap: wrap; }
+html.mobile-view .oh-day-actions { margin-left: auto; }
+html.mobile-view .oh-group-meta-compact { grid-template-columns: minmax(0, 1fr) !important; }
+html.mobile-view #stab-email .form-section-header,
+html.mobile-view #stab-email .form-section-header > div { flex-wrap: wrap; }
+html.mobile-view #backup-list-hourly > div,
+html.mobile-view #backup-list-daily > div { flex-wrap: wrap; }

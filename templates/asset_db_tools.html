@@ -189,10 +189,7 @@ let _cats = [], _types = [];
 let _editRow = null, _delRow = null, _mergeSrc = null, _childrenSrc = null;
 let _searchTimer = null;
 
-function esc(s) {
-  return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
-    {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-}
+const esc = _esc;
 function toast(msg) {
   const t = document.getElementById('dbt-toast');
   t.textContent = msg; t.style.display = '';
@@ -204,7 +201,7 @@ function dt(v) { return v ? '<span style="white-space:nowrap">' + esc(String(v).
 function trunc(v, n) { const s = String(v == null ? '' : v); return esc(s.length > n ? s.slice(0, n) + '…' : s); }
 function badge(text, color) {
   return '<span style="font-size:9px;font-weight:700;letter-spacing:.04em;border-radius:3px;padding:1px 5px;background:' +
-         color + '22;color:' + color + '">' + esc(text) + '</span>';
+         'color-mix(in srgb, ' + color + ' 14%, transparent);color:' + color + '">' + esc(text) + '</span>';
 }
 function typeRole(r) {
   if (r.is_system) return badge('SYSTEM', '#8b5cf6');
@@ -542,10 +539,11 @@ function fieldControl(col, kind, val) {
     input = '<input type="number" step="0.01" class="field-input" data-col="' + col + '" value="' + esc(v) + '" style="width:100%">';
   } else if (kind === 'date_null' || kind === 'date_req') {
     input = '<input type="date" class="field-input" data-col="' + col + '" value="' + esc(String(v).slice(0,10)) + '" style="width:100%">';
-  } else if (kind === 'item_status' || kind === 'item_condition' || kind === 'maint_status') {
+  } else if (kind === 'item_status' || kind === 'item_condition' || kind === 'maint_status' || kind === 'log_type') {
     const opts = {item_status: ['available','maintenance','retired'],
                   item_condition: ['excellent','good','fair','poor','retired'],
-                  maint_status: ['in_progress','resolved']}[kind];
+                  maint_status: ['in_progress','resolved'],
+                  log_type: ['note','damage','service','usage']}[kind];
     input = '<select class="field-input" data-col="' + col + '" style="width:100%">' +
       opts.map(o => '<option value="' + o + '"' + (o === val ? ' selected' : '') + '>' + o + '</option>').join('') + '</select>';
   } else if (kind === 'fk_category') {
@@ -771,7 +769,7 @@ window.confirmChildrenMove = async function() {
 };
 
 // ── Integrity scan ────────────────────────────────────────────────────────────
-const SEV = {error: ['#e53e3e', 'ERROR'], warn: ['#f59e0b', 'WARN'], info: ['#64748b', 'INFO']};
+const SEV = {error: ['#e53e3e', 'ERROR'], warn: ['var(--warn-text)', 'WARN'], info: ['#64748b', 'INFO']};
 
 function integrityRowLabel(check, row) {
   if (check.table === 'asset_type_system_members') {

@@ -41,7 +41,6 @@ import logging.handlers
 import atexit
 import subprocess
 import base64
-import colorsys
 import gzip
 import hashlib
 import threading
@@ -61,13 +60,16 @@ from datetime import datetime, date, timedelta
 from decimal import Decimal
 from urllib.parse import urlencode
 from werkzeug.exceptions import HTTPException
-from functools import wraps
+import functools
+from functools import cache, wraps
 from collections import namedtuple, OrderedDict
+from itertools import islice
 from io import BytesIO
 
 import app_config
 import project_docs
 import render_upload  # uploaded content -> PDF in a limited child process
+from web_util import json_body as _json_body, json_obj as _json_obj, like_pattern
 import server_unit  # dependency-free; one lead worker + shared slots per server
 import db_adapter
 from db_adapter import DBIntegrityError
@@ -81,6 +83,7 @@ import snapshot_module  # DB snapshot inspection & recovery — wired up near th
 import spot_module  # Spot sound-level integration — wired up near the bottom
 import guest_comments_module  # guest survey comments — wired up near the bottom
 import chat_module  # Messages / inbox — wired up near the bottom
+import fire_watch_module  # Fire Watch — wired up near the bottom
 import ai_module  # Local Ollama per server, AI job queue, weekly summary — wired up near the bottom
 import ollama_client  # The ONE (localhost-only) Ollama HTTP client
 import readiness  # show readiness % (pure scorer, Settings → Readiness)
@@ -383,6 +386,7 @@ class _DBSession(_CallbackDict, _FlaskSessionMixin):
         self.sid = sid
         self.new = new
         self.modified = False
+        self.db_down = False     # the store could not be read (_refuse_without_session_store)
 
 
 class _DBSessionInterface(_FlaskSessionInterface):
@@ -394,50 +398,39 @@ class _DBSessionInterface(_FlaskSessionInterface):
         return secrets.token_urlsafe(32)
 
     def _load(self, sid):
-        """Return (data_dict, ok). ok=False if the row is missing or expired."""
-        try:
-            db = get_db()
-        except Exception:
-            return {}, False
+        """Return (data_dict, ok). ok=False if the row is missing or expired.
+        Raises when the store can't be read: that is not a signed-out user."""
+        db = get_db()
         try:
             row = db.execute(
                 "SELECT data, expires_at, user_id FROM app_sessions WHERE sid = %s", (sid,)
             ).fetchone()
-        except Exception:
-            try: db.close()
-            except Exception: pass
-            return {}, False
-        if not row:
-            try: db.close()
-            except Exception: pass
-            return {}, False
-        expires_dt = _session_expires_dt(row['expires_at'])
-        if expires_dt < datetime.utcnow():
-            try:
-                db.execute("DELETE FROM app_sessions WHERE sid = %s", (sid,))
-                db.commit()
-            except Exception:
-                pass
-            # A browser just presented a session that ran out — this user is
-            # about to be bounced to login. One line per death: the row is
-            # deleted above, so the same sid can't re-fire this.
-            try:
-                syslog_logger.info(
-                    f"SESSION_EXPIRED user_id={row['user_id']} "
-                    f"sid={sid[:8]}… ip={request.remote_addr}")
-            except Exception:
-                pass
-            try: db.close()
-            except Exception: pass
-            return {}, False
+            if not row:
+                return {}, False
+            if _session_expires_dt(row['expires_at']) < datetime.utcnow():
+                try:
+                    db.execute("DELETE FROM app_sessions WHERE sid = %s", (sid,))
+                    db.commit()
+                except Exception:
+                    pass
+                # A browser just presented a session that ran out — this user is
+                # about to be bounced to login. One line per death: the row is
+                # deleted above, so the same sid can't re-fire this.
+                try:
+                    syslog_logger.info(
+                        f"SESSION_EXPIRED user_id={row['user_id']} "
+                        f"sid={sid[:8]}… ip={request.remote_addr}")
+                except Exception:
+                    pass
+                return {}, False
+        finally:
+            db.close()
         try:
             data = json.loads(row['data']) if row['data'] else {}
             if not isinstance(data, dict):
                 data = {}
         except (json.JSONDecodeError, TypeError, ValueError):
             data = {}
-        try: db.close()
-        except Exception: pass
         return data, True
 
     def get_cookie_domain(self, app):
@@ -445,6 +438,8 @@ class _DBSessionInterface(_FlaskSessionInterface):
         return _request_cookie_domain()
 
     def open_session(self, app, request):
+        if request.path.startswith('/static/'):
+            return _DBSession()          # nothing there reads it: no database trip
         cookie_name = app.config.get('SESSION_COOKIE_NAME', 'session')
         # With SESSION_COOKIE_DOMAIN set, a browser can hold BOTH an old
         # host-only cookie and the new domain cookie under one name; try each
@@ -459,7 +454,13 @@ class _DBSessionInterface(_FlaskSessionInterface):
         if len(sids) > 1 and self.get_cookie_domain(app):
             sids.reverse()
         for sid in sids[:3]:
-            data, ok = self._load(sid)
+            try:
+                data, ok = self._load(sid)
+            except Exception as e:
+                app.logger.error(f'session lookup failed: {e}')
+                down = _DBSession(sid=self._new_sid(), new=True)
+                down.db_down = True
+                return down
             if ok:
                 return _DBSession(data, sid=sid, new=False)
         # Never adopt a client-supplied sid that doesn't exist in our store —
@@ -673,10 +674,22 @@ _CSRF_SAFE_METHODS = frozenset(('GET', 'HEAD', 'OPTIONS'))
 _CSRF_EXEMPT_ENDPOINTS = frozenset(('login', 'static'))
 
 
+@app.before_request
+def _refuse_without_session_store():
+    """A session that could not be READ is not a signed-out person: answer 503
+    (never the sign-in page, never "session expired"). The sign-in page itself
+    stays up in an outage."""
+    if getattr(session, 'db_down', False) and request.endpoint != 'login':
+        raise db_adapter.DatabaseUnavailable('the session could not be read')
+
+
 # A date box in Chromium accepts a 5- or 6-digit year ("62026-12-07");
-# PostgreSQL stores it, Python can't read it back. Refuse such a value on
-# EVERY write (form or JSON, any depth) before a route sees it (3.79.2).
-_BIG_YEAR_RE = re.compile(r'^\s*[+-]?\d{5,}-\d{1,2}-\d{1,2}([ T].*)?$')
+# PostgreSQL stores it, Python can't read it back. A two-digit year typed there
+# is year 0026. Refuse both on EVERY write (form or JSON, any depth) before a
+# route sees it (3.79.2).
+_BIG_YEAR_RE = re.compile(
+    r'^\s*(?:[+-]?\d{5,}-\d{1,2}-\d{1,2}'
+    r'|(?:0\d{3}|1[0-8]\d\d)-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01]))([ T].*)?$')
 
 
 def _has_big_year(v, depth=0):
@@ -707,7 +720,7 @@ def _refuse_big_years():
         return
     syslog_logger.warning(f"DATE_YEAR_REFUSED endpoint={request.endpoint} "
                           f"by={session.get('username')}")
-    msg = 'A date has a year with more than four digits. Check the year and try again.'
+    msg = 'A date has a year that is not correct. Type the year with four digits and try again.'
     if request.is_json or request.headers.get('X-Requested-With'):
         return jsonify({'success': False, 'error': msg}), 400
     return msg, 400
@@ -857,14 +870,13 @@ def autolink_filter(value):
     if not value:
         return ''
     text = str(value)
-    escaped = escape(text)  # turns < > & into entities, returns Markup
-    url_re = re.compile(r'(https?://[^\s<>"\']+)')
-    linked = url_re.sub(
-        lambda m: f'<a href="{m.group(1)}" target="_blank" rel="noopener">{m.group(1)}</a>',
-        str(escaped)
-    )
-    linked = linked.replace('\n', '<br>')
-    return Markup(linked)
+    # Split the RAW text (odd parts = URLs), then escape every part: an escaped
+    # quote after a URL would read as part of it.
+    linked = ''.join(
+        f'<a href="{part}" target="_blank" rel="noopener">{part}</a>' if i % 2 else part
+        for i, part in enumerate(str(escape(p)) for p in
+                                 re.split(r'(https?://[^\s<>"\']+)', text)))
+    return Markup(linked.replace('\n', '<br>'))
 
 
 @app.template_filter('multi')
@@ -914,7 +926,7 @@ def _parse_24h_time(value):
             h = int(parts[0]); m = int(parts[1])
         except ValueError:
             return None
-    elif s.isdigit() and len(s) in (3, 4):
+    elif s.isdecimal() and len(s) in (3, 4):
         h = int(s[:-2]); m = int(s[-2:])
     else:
         return None
@@ -1142,7 +1154,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.105.0'
+APP_VERSION = '3.109.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -1183,10 +1195,8 @@ try:
         storage_uri='theaterpg://' if db_adapter.is_configured() else 'memory://',
         in_memory_fallback_enabled=True,
     )
-    _limiter_available = True
 except ImportError:
     limiter = None
-    _limiter_available = False
     import warnings
     warnings.warn(
         'flask-limiter is not installed — login rate limiting is DISABLED. '
@@ -1195,13 +1205,28 @@ except ImportError:
     )
 
 
+def _rate_limit(rule, **kw):
+    return limiter.limit(rule, **kw) if limiter else (lambda f: f)
+
+
 def _get_upload_max():
     """Read upload_max_mb from app_settings, default 20."""
-    try:
-        mb = int(get_app_setting('upload_max_mb', '20') or 20)
-    except (TypeError, ValueError):
-        mb = 20
-    return mb * 1024 * 1024
+    return _int_setting('upload_max_mb', 20) * 1024 * 1024
+
+
+def _read_upload(f, pdf_only=False):
+    """(bytes, None) of an uploaded file, or (None, error response) when it is
+    over the limit in Settings or, with pdf_only, is not a PDF. Reads no more
+    than the limit."""
+    max_size = _get_upload_max()
+    data = f.read(max_size + 1)
+    if len(data) > max_size:
+        return None, (jsonify({'success': False, 'error':
+            f'File too large (max {max_size // (1024 * 1024)} MB).'}), 413)
+    if pdf_only and b'%PDF' not in data[:1024]:   # readers accept bytes before the header
+        return None, (jsonify({'success': False, 'error': 'The file is not a PDF.'}), 400)
+    return data, None
+
 
 DEPARTMENTS = ['Production', 'Programming', 'Event Manager', 'Education Team',
                'Hospitality', 'Guest Services', 'Security', 'Runners']
@@ -1390,6 +1415,18 @@ def get_app_setting(key, default=''):
         return default
 
 
+def _int_setting(key, default, lo=None, hi=None):
+    """An app_settings value as a whole number; unreadable = default. lo / hi clamp it."""
+    try:
+        n = int(get_app_setting(key, str(default)))
+    except (TypeError, ValueError):
+        return default
+    if lo is not None:
+        n = max(lo, n)
+    return n if hi is None else min(n, hi)
+
+
+
 _MODULE_FLAGS_LOADED = object()     # memo marker: every module_* flag read
 
 
@@ -1438,7 +1475,15 @@ APP_MODULES = [
         'name': 'Piano Tuning',
         'description': 'PMs send tuning requests on the Advance tab. The piano manager schedules the tunings and records the cost.',
         'default': '1',
-        'settings_endpoint': 'piano_tuning_page',
+        'settings_endpoint': 'external_services_page',
+    },
+    {
+        'key': 'fire_watch',
+        'name': 'Fire Watch',
+        'description': 'PMs request fire watches on the Advance tab. The fire watch manager fills and sends the form. '
+                       'The watch shows on the production schedule.',
+        'default': '1',
+        'settings_endpoint': 'external_services_page',
     },
     {
         'key': 'messages',
@@ -1488,9 +1533,9 @@ APP_MODULES = [
         # with no dates / venue yet, locked when the show goes live.
         'key': 'estimates',
         'name': 'Show Estimates & Budgets',
-        'description': 'Rough cost estimates and a production budget for each show. When the show goes live, the system locks the quote. Admins only at this time.',
+        'description': 'Rough cost estimates and a production budget for each show. When the show goes live, the system locks the quote. In test: only the users that you select can see it.',
         'default': '1',
-        'settings_endpoint': 'estimate_templates_page',
+        'settings_endpoint': 'estimate_testers_page',
     },
 ]
 
@@ -1506,7 +1551,8 @@ APP_INTEGRATIONS = [
 ]
 
 
-_MODULE_FLAG_KEYS = [f"module_{m['key']}_enabled" for m in APP_MODULES]
+_MODULE_FLAG_KEYS = ([f"module_{m['key']}_enabled" for m in APP_MODULES]
+                     + [estimates_module.TESTERS_KEY])     # read with them, one query
 
 
 def module_enabled(key):
@@ -2135,24 +2181,14 @@ def _cluster_heartbeat_loop():
     while not _cluster_stop_event.is_set():
         if get_app_setting('cluster_heartbeat_enabled', '1') in ('1', 'true'):
             _cluster_heartbeat_iteration()
-        try:
-            interval = int(get_app_setting('cluster_heartbeat_interval_sec', '10'))
-        except ValueError:
-            interval = 10
-        if interval < 2:
-            interval = 2
         # Use Event.wait so a stop signal interrupts immediately
-        if _cluster_stop_event.wait(timeout=interval):
+        if _cluster_stop_event.wait(timeout=_int_setting('cluster_heartbeat_interval_sec', 10, lo=2)):
             break
 
 
 def _query_live_peers():
     """Return list of dicts for instances seen within the timeout window."""
-    try:
-        timeout = int(get_app_setting('cluster_peer_timeout_sec', '30'))
-    except ValueError:
-        timeout = 30
-    cutoff = datetime.utcnow() - timedelta(seconds=timeout)
+    cutoff = datetime.utcnow() - timedelta(seconds=_int_setting('cluster_peer_timeout_sec', 30))
     db = get_db()
     try:
         rows = db.execute(
@@ -2400,22 +2436,18 @@ def stop_cluster_heartbeat():
 
 # ─── Auth Decorators ──────────────────────────────────────────────────────────
 
+def _to_login():
+    """Signed out → the sign-in page, which returns to this address, query
+    string included. A write has no page to return to."""
+    return redirect(url_for('login', next=request.full_path.rstrip('?')
+                            if request.method in ('GET', 'HEAD') else None))
+
+
 def login_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
         if 'user_id' not in session:
-            return redirect(url_for('login', next=request.path))
-        return f(*args, **kwargs)
-    return decorated
-
-
-def admin_required(f):
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        if 'user_id' not in session:
-            return redirect(url_for('login'))
-        if session.get('user_role') != 'admin':
-            abort(403)
+            return _to_login()
         return f(*args, **kwargs)
     return decorated
 
@@ -2432,34 +2464,22 @@ def _readonly_guard(f, *args, **kwargs):
     return f(*args, **kwargs)
 
 
-def content_admin_required(f):
-    """Allow system admins and content admins (staff role)."""
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        if 'user_id' not in session:
-            return redirect(url_for('login'))
-        if session.get('user_role') == 'admin':
+def _role_required(allowed):
+    """Route decorator: signed in, `allowed()`, and the read-only guard."""
+    def deco(f):
+        @wraps(f)
+        def decorated(*args, **kwargs):
+            if 'user_id' not in session:
+                return _to_login()
+            if not allowed():
+                abort(403)
             return _readonly_guard(f, *args, **kwargs)
-        if session.get('is_content_admin'):
-            return _readonly_guard(f, *args, **kwargs)
-        abort(403)
-    return decorated
-
-
-def staff_or_admin_required(f):
-    """Allow staff and admin roles (but not plain users) to access a route."""
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        if 'user_id' not in session:
-            return redirect(url_for('login'))
-        if session.get('user_role') not in ('admin', 'staff'):
-            abort(403)
-        return _readonly_guard(f, *args, **kwargs)
-    return decorated
+        return decorated
+    return deco
 
 
 def _can_schedule_labor():
-    """Mirror of scheduler_required's permission check, usable inline.
+    """The scheduler_required rule, usable inline.
     Returns True if the current session may toggle scheduled / assign techs."""
     if 'user_id' not in session:
         return False
@@ -2472,18 +2492,6 @@ def _can_schedule_labor():
     return False
 
 
-def scheduler_required(f):
-    """Allow admins, staff, or users with the is_scheduler flag."""
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        if 'user_id' not in session:
-            return redirect(url_for('login'))
-        if _can_schedule_labor():
-            return _readonly_guard(f, *args, **kwargs)
-        abort(403)
-    return decorated
-
-
 def _is_asset_authority():
     """Admin, content admin or asset manager — the asset_manager_required
     rule (display / override checks; the decorator adds the read-only guard)."""
@@ -2491,37 +2499,30 @@ def _is_asset_authority():
                 or session.get('is_asset_manager'))
 
 
-def asset_manager_required(f):
-    """Allow admins, content-admins, or users with is_asset_manager flag."""
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        if 'user_id' not in session:
-            return redirect(url_for('login'))
-        if session.get('user_role') == 'admin':
-            return _readonly_guard(f, *args, **kwargs)
-        if session.get('is_content_admin'):
-            return _readonly_guard(f, *args, **kwargs)
-        if session.get('is_asset_manager'):
-            return _readonly_guard(f, *args, **kwargs)
-        abort(403)
-    return decorated
-
-
-def piano_manager_required(f):
-    """Allow admins or users with the is_piano_manager flag (3.9.0)."""
-    @wraps(f)
-    def decorated(*args, **kwargs):
-        if 'user_id' not in session:
-            return redirect(url_for('login'))
-        if _is_piano_manager():
-            return _readonly_guard(f, *args, **kwargs)
-        abort(403)
-    return decorated
-
-
 def _is_piano_manager():
     """Piano Tuning manager: admins, or the per-user is_piano_manager flag."""
     return session.get('user_role') == 'admin' or bool(session.get('is_piano_manager'))
+
+
+admin_required = _role_required(lambda: session.get('user_role') == 'admin')
+content_admin_required = _role_required(
+    lambda: session.get('user_role') == 'admin' or session.get('is_content_admin'))
+staff_or_admin_required = _role_required(lambda: session.get('user_role') in ('admin', 'staff'))
+scheduler_required = _role_required(_can_schedule_labor)
+asset_manager_required = _role_required(_is_asset_authority)
+piano_manager_required = _role_required(_is_piano_manager)
+
+
+def _is_fire_watch_manager():
+    """Fire Watch manager: admins, or the per-user is_fire_watch_manager flag."""
+    return session.get('user_role') == 'admin' or bool(session.get('is_fire_watch_manager'))
+
+
+def _external_services_columns():
+    """(piano, fire): the External Services columns this user gets — the
+    module is on and the user is its manager."""
+    return (_is_piano_manager() and module_enabled('piano_tuning'),
+            _is_fire_watch_manager() and module_enabled('fire_watch'))
 
 
 def show_advance_editor_required(f):
@@ -2535,7 +2536,7 @@ def show_advance_editor_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
         if 'user_id' not in session:
-            return redirect(url_for('login'))
+            return _to_login()
         show_id = kwargs.get('show_id')
         if show_id is None:
             abort(403)
@@ -2568,6 +2569,12 @@ def _end_view_as_keys():
         session.pop(k, None)
 
 
+# What _populate_session_from_user reads (+ is_locked, for its callers).
+_SESSION_USER_COLS = ('id, role, display_name, is_readonly, is_scheduler, is_asset_manager, '
+                      'is_piano_manager, is_fire_watch_manager, is_document_viewer, viewer_venues, '
+                      'viewer_doc_types, viewer_labor_overview, viewer_show_calendar, is_locked')
+
+
 def _populate_session_from_user(user, ts=None):
     """Copy role / permission flags from a users row into the Flask session.
     Used by both the login route (initial population) and the periodic role
@@ -2591,6 +2598,7 @@ def _populate_session_from_user(user, ts=None):
     session['is_scheduler']       = bool(user.get('is_scheduler', 0))
     session['is_asset_manager']   = bool(user.get('is_asset_manager', 0))
     session['is_piano_manager']   = bool(user.get('is_piano_manager', 0))
+    session['is_fire_watch_manager'] = bool(user.get('is_fire_watch_manager', 0))
     session['is_document_viewer'] = bool(user.get('is_document_viewer', 0))
     session['viewer_venues']      = _decode_json_list(user.get('viewer_venues'))
     session['viewer_doc_types']   = _decode_json_list(user.get('viewer_doc_types'))
@@ -2607,9 +2615,6 @@ def _populate_session_from_user(user, ts=None):
     # the viewer gate overrides any preview and refuses its Exit button.
     if session.get('_view_as'):
         if user['role'] == 'admin' and not session['is_document_viewer']:
-            for k in ('is_readonly', 'is_content_admin', 'is_labor_scheduler',
-                      'is_scheduler', 'is_asset_manager', 'is_piano_manager'):
-                session['_real_' + k] = session[k]
             session['_real_role'] = 'admin'
             _apply_view_as_override(session['_view_as'])
         else:
@@ -2695,10 +2700,7 @@ def _refresh_session_roles():
         db = get_db()
         try:
             user = db.execute(
-                'SELECT id, role, display_name, is_readonly, is_scheduler, is_asset_manager, '
-                '       is_piano_manager, is_document_viewer, viewer_venues, viewer_doc_types, '
-                '       viewer_labor_overview, viewer_show_calendar, is_locked, '
-                '       COALESCE(pending_approval, 0) AS pending_approval '
+                f'SELECT {_SESSION_USER_COLS}, COALESCE(pending_approval, 0) AS pending_approval '
                 'FROM users WHERE id=%s',
                 (session['user_id'],)
             ).fetchone()
@@ -2746,6 +2748,7 @@ def get_current_user():
             'is_scheduler': session.get('is_scheduler', False),
             'is_asset_manager': session.get('is_asset_manager', False),
             'is_piano_manager': session.get('is_piano_manager', False),
+            'is_fire_watch_manager': session.get('is_fire_watch_manager', False),
         }
     return None
 
@@ -2778,24 +2781,33 @@ def can_access_show(user_id, show_id):
     show (3.79.0): only its owner, the members of its project and admins
     (_tentative_visible). A show id that doesn't exist answers True so the
     route's own lookup gives its usual 404."""
-    accessible = get_accessible_shows(user_id)
-    if accessible is not None and show_id not in accessible:
-        return False
     try:
-        sid = int(show_id)
+        return bool(accessible_show_ids(user_id, [int(show_id)]))
     except (TypeError, ValueError):
         return True
-    if has_request_context():
-        # _tentative_guard already decided this (user, show) in this request
-        seen = g.get('_tent_visible')
-        if seen and seen[0] == (user_id, sid):
-            return seen[1]
-    db = get_db()
-    try:
-        row = db.execute(_TENTATIVE_ROW_SQL, (sid,)).fetchone()
-        return _tentative_visible(db, user_id, row)
-    finally:
-        db.close()
+
+
+def accessible_show_ids(user_id, ids):
+    """can_access_show for many shows in one query: the ids (ints) this user
+    may open, in the same order."""
+    accessible = get_accessible_shows(user_id)
+    if accessible is not None:
+        ids = [i for i in ids if i in accessible]
+    # _tentative_guard already decided one (user, show) in this request
+    seen = has_request_context() and g.get('_tent_visible')
+    ok = {seen[0][1]: seen[1]} if seen and seen[0][0] == user_id else {}
+    ask = [i for i in ids if i not in ok]
+    if ask:
+        db = get_db()
+        try:
+            for row in db.execute(_TENTATIVE_ROW_SQL.replace('= %s', '= ANY(%s)'), (ask,)).fetchall():
+                # A deleted show is open to nobody here, admins too: only
+                # _tentative_guard lets an admin look (its verdict is above).
+                ok[row['id']] = (row['is_tentative'] < _SHOW_DELETED
+                                 and _tentative_visible(db, user_id, row))
+        finally:
+            db.close()
+    return [i for i in ids if ok.get(i, True)]
 
 
 # ─── Tentative shows (3.79.0) ───────────────────────────────────────────────
@@ -2818,25 +2830,42 @@ def _real_show_sql(alias='s'):
     return f'COALESCE({alias}.is_tentative, 0) = 0'
 
 
+# Rows of schedule_rows / show_external_rentals that no module owns. The rest
+# ("managed": a piano tuning's or a fire watch's) are written by
+# _sync_managed_schedule_rows / the module's own charge sync, never by an
+# editor, a copy or a merge.
+_UNMANAGED_SQL = '(piano_tuning_id IS NULL AND fire_watch_id IS NULL)'
+_UNMANAGED_SR = '(sr.piano_tuning_id IS NULL AND sr.fire_watch_id IS NULL)'
+_UNMANAGED_ER = '(er.piano_tuning_id IS NULL AND er.fire_watch_id IS NULL)'
+
+
 _TENTATIVE_ROW_SQL = ('SELECT id, COALESCE(is_tentative, 0) AS is_tentative, tentative_owner_id, '
                       'tentative_project_id FROM shows WHERE id = %s')
+
+
+# DELETED shows (3.109.0): Delete is a hard archive. Nothing is removed; the
+# show gets is_tentative + 2 (2 = was an ordinary show, 3 = was a draft), so
+# every query above that asks for 0 or 1 already leaves it out. Only an admin
+# can open it, view-only (_tentative_guard), and Restore subtracts the 2 again.
+_SHOW_DELETED = 2
 
 
 def _tentative_visible(db, user_id, row):
     """True when `row` (_TENTATIVE_ROW_SQL) is an ordinary show, missing, or a
     tentative show this user may see: owner, admin (role admin, not a
-    document viewer), or a member of its project."""
+    document viewer), or a member of its project. A DELETED show: admins only."""
     if not row or not row['is_tentative']:
         return True
     if not user_id:
         return False
-    if row['tentative_owner_id'] and int(row['tentative_owner_id']) == int(user_id):
+    deleted = row['is_tentative'] >= _SHOW_DELETED
+    if not deleted and row['tentative_owner_id'] and int(row['tentative_owner_id']) == int(user_id):
         return True
     u = db.execute('SELECT role, COALESCE(is_document_viewer, 0) AS viewer FROM users WHERE id = %s',
                    (user_id,)).fetchone()
     if u and u['role'] == 'admin' and not u['viewer']:
         return True
-    if row['tentative_project_id']:
+    if row['tentative_project_id'] and not deleted:
         try:
             return projects_module.can_see_project(db, row['tentative_project_id'], user_id)
         except db_adapter.DatabaseUnavailable:
@@ -2858,7 +2887,8 @@ def _tentative_guard():
     """ONE chokepoint for every route with a `show_id` in its URL: a
     tentative show the caller may not see is a plain 404, exactly like a
     show that doesn't exist — whatever the route's own checks (many show
-    routes only check the role). Ordinary shows cost one PK read."""
+    routes only check the role). Ordinary shows cost one PK read. A deleted
+    show is view-only: an admin may GET it or restore it, nothing else."""
     va = request.view_args or {}
     sid = va.get('show_id')
     if not isinstance(sid, int):
@@ -2869,6 +2899,10 @@ def _tentative_guard():
         uid = session.get('user_id')
         if row and row['is_tentative'] and not _tentative_visible(db, uid, row):
             abort(404)
+        if row and row['is_tentative'] >= _SHOW_DELETED and request.endpoint != 'undelete_show' \
+                and request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            return jsonify({'success': False, 'deleted': True,
+                            'error': 'This show is deleted. Restore the show before you change it.'}), 409
         # Visible: can_access_show() in the route reuses this verdict
         # instead of reading the same row again (2 s / 3 s show polls).
         g._tent_visible = ((uid, sid), True)
@@ -3051,13 +3085,22 @@ def _viewer_gate():
 
 
 def _estimates_access():
-    """Show Estimates & Budgets are ADMIN ONLY for now (3.94.2, the owner's
-    call): module on AND role admin AND not a document viewer. Read-only
-    admins may look (every write route still refuses them). The module's
-    routes apply the same rule (estimates_module._is_admin) — keep the two
-    equal. Going live still locks / seeds an estimate whoever confirms."""
-    return (module_enabled('estimates') and session.get('user_role') == 'admin'
-            and not session.get('is_document_viewer'))
+    """Show Estimates & Budgets are in test: only the accounts on the tester
+    list see them, whatever their role (estimates_module.tester_access, the
+    one rule its own routes use too). Going live still locks / seeds an
+    estimate whoever confirms."""
+    return estimates_module.tester_access()
+
+
+app.jinja_env.globals['estimates_access'] = _estimates_access
+
+
+def _listed_modules():
+    """The APP_MODULES this admin may see and switch. A module in test is
+    not there for an admin who does not keep its tester list."""
+    return [m for m in APP_MODULES
+            if m['key'] != 'estimates' or estimates_module.can_manage_testers()]
+
 
 def _nav_audience_ok(audience):
     """Session-aware visibility predicate for nav_layout audiences. Mirrors
@@ -3074,8 +3117,8 @@ def _nav_audience_ok(audience):
                 or bool(session.get('is_asset_manager')))
     if audience == 'reports':
         return _can_view_reports()
-    if audience == 'piano_manager':
-        return _is_piano_manager() and module_enabled('piano_tuning')
+    if audience == 'external_services':
+        return any(_external_services_columns())
     if audience == 'estimates':
         return _estimates_access()
     if audience == 'labor_scheduler':
@@ -3231,7 +3274,7 @@ _ADV_PROTECTED_KEYS = frozenset({
     'load_out_time'})
 # Field types that never hold a value of their own: once retired they are
 # never drawn again.
-_ADV_VALUELESS_TYPES = ('notes', 'piano_tuning')
+_ADV_VALUELESS_TYPES = ('notes', 'piano_tuning', 'fire_watch')
 # What counts as "no value" when deciding whether a show still shows a
 # retired field (same set the advance PDF treats as blank, plus an empty
 # multi-select list).
@@ -3606,40 +3649,54 @@ def _hourly_maintenance_work():
         syslog_logger.error(f'HOURLY_MAINTENANCE_SKIPPED reason=database_unavailable detail={e}')
         return
     try:
-        cur = db.execute('DELETE FROM app_sessions WHERE expires_at < %s',
-                         (datetime.utcnow(),))
-        # Browser/screen records (3.33.0): keep 180 days of last use.
-        db.execute("DELETE FROM user_clients WHERE last_seen < NOW() - INTERVAL '180 days'")
-        # "Switch server" hand-off tokens live 60 s; keep a day for tracing.
-        db.execute("DELETE FROM session_handoffs WHERE expires_at < NOW() - INTERVAL '1 day'")
-        db.execute('DELETE FROM rate_limits WHERE expires_at < NOW()')
-        try:
-            harvested = cur.rowcount or 0
-        except Exception:
-            harvested = 0
-        # Perf stats retention: 3 years of daily page rollups (they're tiny —
-        # one row per page per day), 90 days of the individual slow-query log.
-        db.execute('DELETE FROM perf_page_stats WHERE stat_date < %s',
-                   ((date.today() - timedelta(days=1095)).isoformat(),))
-        db.execute('DELETE FROM perf_slow_queries WHERE occurred_at < %s',
-                   (datetime.now() - timedelta(days=90),))
-        # 3.14.0: hourly rollups 90 days, the live request feed 2 days.
-        db.execute('DELETE FROM perf_hourly_stats WHERE stat_date < %s',
-                   ((date.today() - timedelta(days=90)).isoformat(),))
-        db.execute('DELETE FROM perf_request_log WHERE occurred_at < %s',
-                   (datetime.now() - timedelta(days=2),))
-        # 3.23.0: stored email bodies + attachments (for preview / resend)
-        # are kept email_body_retention_days; the log rows stay.
+        today, now = date.today(), datetime.now()
         keep_days = _email_body_retention_days()
-        db.execute('DELETE FROM email_message_attachments WHERE message_id IN ('
-                   'SELECT id FROM email_messages WHERE body_purged_at IS NULL '
-                   'AND created_at < NOW() - %s * INTERVAL \'1 day\')', (keep_days,))
-        db.execute('UPDATE email_messages SET body_text=NULL, body_html=NULL, '
-                   'body_purged_at=NOW() WHERE body_purged_at IS NULL '
-                   'AND created_at < NOW() - %s * INTERVAL \'1 day\'', (keep_days,))
-        # AI queue / slot retention (3.55.0): 30 days of slots, extract
-        # payloads gone within the hour, the newest 100 weekly summaries.
-        ai_module.hourly_trim(db)
+        harvested = 0
+        # One savepoint per step: a step that fails must not undo the others.
+        for step, sql, params in (
+            ('app_sessions', 'DELETE FROM app_sessions WHERE expires_at < %s', (datetime.utcnow(),)),
+            # Browser/screen records (3.33.0): keep 180 days of last use.
+            ('user_clients', "DELETE FROM user_clients WHERE last_seen < NOW() - INTERVAL '180 days'", None),
+            # "Switch server" hand-off tokens live 60 s; keep a day for tracing.
+            ('session_handoffs', "DELETE FROM session_handoffs WHERE expires_at < NOW() - INTERVAL '1 day'", None),
+            ('rate_limits', 'DELETE FROM rate_limits WHERE expires_at < NOW()', None),
+            # Perf stats retention: 3 years of daily page rollups (they're tiny —
+            # one row per page per day), 90 days of the individual slow-query log.
+            ('perf_page_stats', 'DELETE FROM perf_page_stats WHERE stat_date < %s',
+             ((today - timedelta(days=1095)).isoformat(),)),
+            ('perf_slow_queries', 'DELETE FROM perf_slow_queries WHERE occurred_at < %s',
+             (now - timedelta(days=90),)),
+            # 3.14.0: hourly rollups 90 days, the live request feed 2 days.
+            ('perf_hourly_stats', 'DELETE FROM perf_hourly_stats WHERE stat_date < %s',
+             ((today - timedelta(days=90)).isoformat(),)),
+            ('perf_request_log', 'DELETE FROM perf_request_log WHERE occurred_at < %s',
+             (now - timedelta(days=2),)),
+            # 3.23.0: stored email bodies + attachments (for preview / resend)
+            # are kept email_body_retention_days; the log rows stay.
+            ('email_attachments',
+             'DELETE FROM email_message_attachments WHERE message_id IN ('
+             'SELECT id FROM email_messages WHERE body_purged_at IS NULL '
+             "AND created_at < NOW() - %s * INTERVAL '1 day')", (keep_days,)),
+            ('email_bodies',
+             'UPDATE email_messages SET body_text=NULL, body_html=NULL, '
+             'body_purged_at=NOW() WHERE body_purged_at IS NULL '
+             "AND created_at < NOW() - %s * INTERVAL '1 day'", (keep_days,)),
+            ('report_email_log', 'DELETE FROM saved_report_email_log '
+             "WHERE send_date < CURRENT_DATE - 400", None),
+            # AI queue / slot retention (3.55.0): 30 days of slots, extract
+            # payloads gone within the hour, the newest 100 weekly summaries.
+            ('ai', ai_module.hourly_trim, None),
+        ):
+            try:
+                with db.savepoint():
+                    if callable(sql):
+                        sql(db)
+                    else:
+                        count = db.execute(sql, params).rowcount
+                if step == 'app_sessions':
+                    harvested = count
+            except Exception as e:
+                syslog_logger.error(f'HOURLY_MAINTENANCE_STEP_FAILED step={step} error={e}')
         db.commit()
         # Sessions that died unnoticed (logout-less departures, the login
         # sid-rotation orphans). SESSION_EXPIRED in the session loader covers
@@ -3702,22 +3759,25 @@ def _log_email_error(recipients, subject, error, *,
     pdf_str  = (pdf_type or purpose or '')[:50]
     try:
         db = get_db()
-        if by_uid is not None:
-            u = db.execute('SELECT username FROM users WHERE id=%s', (by_uid,)).fetchone()
-            by_str = (u['username'] if u else str(by_uid))[:100]
-        for r in recipients:
-            try:
-                db.execute("""
-                    INSERT INTO email_send_errors
-                        (recipient, subject, error_msg, smtp_code,
-                         pdf_type, show_id, triggered_by, message_id)
-                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
-                """, (str(r)[:200], subj_str, err_str, code_str,
-                      pdf_str, show_id, by_str, message_id))
-            except Exception:
-                pass
-        db.commit()
-        db.close()
+        try:
+            if by_uid is not None:
+                u = db.execute('SELECT username FROM users WHERE id=%s', (by_uid,)).fetchone()
+                by_str = (u['username'] if u else str(by_uid))[:100]
+            for r in recipients:
+                try:
+                    with db.savepoint():
+                        db.execute("""
+                            INSERT INTO email_send_errors
+                                (recipient, subject, error_msg, smtp_code,
+                                 pdf_type, show_id, triggered_by, message_id)
+                            VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                        """, (str(r)[:200], subj_str, err_str, code_str,
+                              pdf_str, show_id, by_str, message_id))
+                except Exception:
+                    pass
+            db.commit()
+        finally:
+            db.close()
     except Exception as e:
         app.logger.warning(f'_log_email_error: could not write error row: {e}')
 
@@ -3933,6 +3993,9 @@ def _send_email_direct(subject, recipients, body_text=None, body_html=None,
     for addr in recipients:
         if '@' in addr:
             by_domain[addr.split('@')[1].lower()].append(addr)
+        else:
+            _log_email_error(addr, subject, 'The e-mail address is not correct.',
+                             **(error_context or {}))
 
     if not by_domain:
         return False, 'There is no correct recipient address.'
@@ -4045,35 +4108,35 @@ def _log_outbox_send(recipients, subject, success, error_message, error_context)
         subj = (subject or '')[:255]
         err  = (error_message or '')[:500]
         db = get_db()
-        for r in recipients or []:
-            failed = collector.get((r or '').strip().lower())
-            ok = success and not failed
-            msg = (failed[0] if failed else err) if not ok else ''
-            code = failed[1] if failed else ''
-            try:
-                db.execute(
-                    "INSERT INTO email_outbox_log "
-                    "(recipient, subject, purpose, success, error_message, triggered_by, "
-                    " message_id, smtp_code, show_id, resend_of) "
-                    "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
-                    ((r or '')[:255], subj, (purpose or '')[:64],
-                     1 if ok else 0, msg[:500], triggered_by,
-                     ctx.get('message_id'), (code or '')[:50], show_id,
-                     ctx.get('resend_of'))
-                )
-            except Exception:
-                pass
-        db.commit()
-        db.close()
+        try:
+            for r in recipients or []:
+                failed = collector.get((r or '').strip().lower())
+                ok = success and not failed
+                msg = (failed[0] if failed else err) if not ok else ''
+                code = failed[1] if failed else ''
+                try:
+                    with db.savepoint():
+                        db.execute(
+                            "INSERT INTO email_outbox_log "
+                            "(recipient, subject, purpose, success, error_message, triggered_by, "
+                            " message_id, smtp_code, show_id, resend_of) "
+                            "VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                            ((r or '')[:255], subj, (purpose or '')[:64],
+                             1 if ok else 0, msg[:500], triggered_by,
+                             ctx.get('message_id'), (code or '')[:50], show_id,
+                             ctx.get('resend_of'))
+                        )
+                except Exception:
+                    pass
+            db.commit()
+        finally:
+            db.close()
     except Exception:
         pass
 
 
 def _email_body_retention_days():
-    try:
-        return max(1, min(int(get_app_setting('email_body_retention_days', '60') or 60), 3650))
-    except (TypeError, ValueError):
-        return 60
+    return _int_setting('email_body_retention_days', 60, 1, 3650)
 
 
 def _store_email_message(subject, body_text, body_html, attachments, ctx, high_priority):
@@ -4136,6 +4199,25 @@ def _test_mode_email_allowlist():
     return allow
 
 
+TEST_SHOW_NO_EMAIL = ('This is a test show. A test show does not send emails. '
+                      'To send emails, remove the test mark from the show.')
+
+
+def _is_test_show(show_id, db=None):
+    """Is this show marked as test? (No show = no.)"""
+    if not isinstance(show_id, int):
+        return False
+    own = db is None
+    db = db or get_db()
+    try:
+        r = db.execute('SELECT COALESCE(is_test, 0) AS t FROM shows WHERE id = %s',
+                       (show_id,)).fetchone()
+        return bool(r and r['t'])
+    finally:
+        if own:
+            db.close()
+
+
 def _send_email(subject, recipients, body_text=None, body_html=None,
                 attachments=None, from_address=None, error_context=None,
                 high_priority=False):
@@ -4165,11 +4247,20 @@ def _send_email(subject, recipients, body_text=None, body_html=None,
     call returns False when nobody is left, so no caller records a
     dedup/"sent" row for mail that never went.
 
+    A TEST SHOW never sends (3.106.2): a send whose error_context names a show
+    marked is_test is logged as not sent and returns False. Every show e-mail
+    must therefore pass show_id.
+
     Text-only callers (an admin's custom PDF-email template, anything not yet
     given its own layout) still go out branded: the text is wrapped in
     email_layout's card, as the HTML part beside the text part (3.22.0).
     """
     ctx = dict(error_context or {})
+    if _is_test_show(ctx.get('show_id')):
+        _log_outbox_send(recipients, subject, False, TEST_SHOW_NO_EMAIL, ctx)
+        syslog_logger.info(f"TEST_SHOW_EMAIL_SUPPRESSED show_id={ctx['show_id']} "
+                           f"recipients={len(recipients or [])}")
+        return False, TEST_SHOW_NO_EMAIL
     ctx['collector'] = {}
     if body_text and not body_html:
         try:
@@ -4317,8 +4408,7 @@ def _pdf_email_recipients(db, show_id, pdf_type):
     venue_filter JSON fails open (contact is kept) so a bad row never silently
     drops a recipient.
 
-    Shared by _send_pdf_email() and the scheduled-email diagnostics so they
-    always agree on exactly who would receive a given document.
+    Used by _send_pdf_email().
     """
     recip_col = {
         'advance':   'advance_recipient',
@@ -4395,44 +4485,43 @@ def _send_pdf_email(show_id, pdf_type, triggered_by, exported_by_id=None, days_b
 
     Returns (success: bool, message: str, recipient_count: int)
     """
+    def _not_sent(msg):
+        # _send_email records its own failures; these never reach it.
+        _log_email_error(None, f'{pdf_type} for show {show_id}', msg, pdf_type=pdf_type,
+                         show_id=show_id, triggered_by=triggered_by)
+        return False, msg, 0
+
     provider = get_app_setting('email_provider', 'smtp')
     if provider == 'smtp':
         smtp_cfg = _get_smtp_settings()
         if not smtp_cfg.get('smtp_host'):
-            return False, 'SMTP not configured.', 0
+            return _not_sent('SMTP not configured.')
 
-    # Fetch recipients based on pdf_type, honoring each contact's venue_filter
-    # (shared helper so the diagnostics agree on who would receive).
+    # Fetch recipients based on pdf_type, honoring each contact's venue_filter.
     db = get_db()
     try:
         if _is_tentative(db, show_id):
             # A tentative draft (3.79.0) is never mailed to the report list.
-            return False, 'This is a tentative show. Confirm the show before you e-mail its PDFs.', 0
+            return _not_sent('This is a tentative show. Confirm the show before you e-mail its PDFs.')
+        if _is_test_show(show_id, db):
+            return _not_sent(TEST_SHOW_NO_EMAIL)
         recipients = _pdf_email_recipients(db, show_id, pdf_type)
     finally:
         db.close()
 
     if not recipients:
-        return False, 'There are no report recipients in the settings.', 0
+        return _not_sent('There are no report recipients in the settings.')
 
     # Build PDF bytes — run inside app context, no request context needed
     try:
         with app.app_context():
-            if pdf_type == 'advance':
-                _, pdf_version, show_dict, pdf_bytes, pdf_log_id, pdf_is_new = _build_advance_pdf(
-                    show_id, exported_by_id=exported_by_id, base_url='/'
-                )
-            elif pdf_type == 'postnotes':
-                _, pdf_version, show_dict, pdf_bytes, pdf_log_id, pdf_is_new = _build_postnotes_pdf(
-                    show_id, exported_by_id=exported_by_id, base_url='/'
-                )
-            else:
-                _, pdf_version, show_dict, pdf_bytes, pdf_log_id, pdf_is_new = _build_schedule_pdf(
-                    show_id, exported_by_id=exported_by_id, base_url='/'
-                )
+            build = {'advance': _build_advance_pdf,
+                     'postnotes': _build_postnotes_pdf}.get(pdf_type, _build_schedule_pdf)
+            _, pdf_version, show_dict, pdf_bytes, pdf_log_id, pdf_is_new = build(
+                show_id, exported_by_id=exported_by_id, base_url='/')
     except Exception as e:
         app.logger.error(f'PDF build failed for email show={show_id} type={pdf_type}: {e}')
-        return False, f'PDF generation failed: {e}', 0
+        return _not_sent(f'PDF generation failed: {e}')
 
     # Push PDF to S3 for archival (synchronous — no user waiting on this path).
     # Skip when we reused an existing version — its bytes are already archived.
@@ -4446,7 +4535,7 @@ def _send_pdf_email(show_id, pdf_type, triggered_by, exported_by_id=None, days_b
             syslog_logger.error(f"S3_PUSH_FAILED context=email_pdf show_id={show_id} type={pdf_type} error={e}")
 
     if not pdf_bytes:
-        return False, 'The PDF is empty. The system did not make a PDF.', 0
+        return _not_sent('The PDF is empty. The system did not make a PDF.')
 
     # Build email subject
     show_name  = show_dict.get('name', 'Show')
@@ -4629,10 +4718,7 @@ def _scheduled_email_triggers():
     ):
         if get_app_setting(enabled_key, '0') not in ('1', 'true'):
             continue
-        try:
-            trigger_days = int(get_app_setting(days_key, '0'))
-        except (TypeError, ValueError):
-            continue
+        trigger_days = _int_setting(days_key, 0)
         if trigger_days > 0:
             triggers.append((pdf_type, trigger_days))
     return triggers
@@ -4670,7 +4756,7 @@ def _plan_scheduled_emails(db, target_date):
 
     shows = db.execute(
         "SELECT id, name, show_date FROM shows WHERE status='active' "
-        "AND COALESCE(is_tentative, 0) = 0"   # a tentative draft is never e-mailed (3.79.0)
+        "AND COALESCE(is_tentative, 0) = 0 AND COALESCE(is_test, 0) = 0"   # drafts and test shows are never e-mailed
     ).fetchall()
     if not shows:
         return []
@@ -4723,13 +4809,9 @@ def _plan_scheduled_emails(db, target_date):
 
 def _pdf_email_send_hour():
     """The saved auto-email send hour (0-23, default 6). ONE reader for the
-    scheduled-email job, the no-labor job, the Settings preview and the
-    diagnostics page, so they can never disagree."""
-    try:
-        h = int(get_app_setting('pdf_email_send_hour', '6'))
-    except (TypeError, ValueError):
-        h = 6
-    return max(0, min(23, h))
+    scheduled-email job, the no-labor job and the Settings preview, so they
+    can never disagree."""
+    return _int_setting('pdf_email_send_hour', 6, 0, 23)
 
 
 def _claim_scheduled_email(item):
@@ -4868,10 +4950,7 @@ def _no_labor_alert_triggers():
         return []
     triggers = []
     for days_key in ('no_labor_alert_days_1', 'no_labor_alert_days_2'):
-        try:
-            d = int(get_app_setting(days_key, '0'))
-        except (TypeError, ValueError):
-            continue
+        d = _int_setting(days_key, 0)
         if d > 0:
             triggers.append(d)
     return sorted(set(triggers))
@@ -4977,11 +5056,7 @@ SCHEDULE_AUTO_ISSUE_MAX = 120
 
 
 def _schedule_auto_issue_days():
-    try:
-        n = int(get_app_setting('schedule_auto_issue_days', str(SCHEDULE_AUTO_ISSUE_DEFAULT)))
-    except (TypeError, ValueError):
-        n = SCHEDULE_AUTO_ISSUE_DEFAULT
-    return max(0, min(n, SCHEDULE_AUTO_ISSUE_MAX))
+    return _int_setting('schedule_auto_issue_days', SCHEDULE_AUTO_ISSUE_DEFAULT, 0, SCHEDULE_AUTO_ISSUE_MAX)
 
 
 def _audit_schedule_issue(action, show_id, version, is_new, log_id, detail=''):
@@ -5088,7 +5163,7 @@ def run_schedule_auto_issue():
 # newest advance_data.updated_at, show_estimates.updated_at,
 # show_estimate_lines / labor_requests / show_assets / show_attachments /
 # show_external_rentals / show_performances created_at, labor_requests
-# scheduled_at, show_budgets / show_external_labor / piano_tunings created /
+# scheduled_at, show_budgets / show_external_labor / piano_tunings / fire_watches created /
 # updated time and show_comments created / edited time. All are DB-clock
 # timestamps, compared with NOW(). Stale = an ACTIVE (status 'active'),
 # non-test draft whose last activity is older than N days.
@@ -5117,17 +5192,15 @@ _TENTATIVE_LAST_ACTIVITY_SQL = '''GREATEST(s.created_at, s.updated_at, s.last_sa
         (SELECT MAX(x.created_at) FROM show_performances x WHERE x.show_id = s.id),
         (SELECT MAX(GREATEST(x.created_at, x.updated_at)) FROM piano_tunings x
           WHERE x.show_id = s.id),
+        (SELECT MAX(GREATEST(x.created_at, x.updated_at)) FROM fire_watches x
+          WHERE x.show_id = s.id),
         (SELECT MAX(x.created_at) FROM show_attachments x WHERE x.show_id = s.id),
         (SELECT MAX(COALESCE(x.edited_at, x.created_at)) FROM show_comments x
           WHERE x.show_id = s.id))'''
 
 
 def _stale_tentative_days():
-    try:
-        n = int(get_app_setting('stale_tentative_days', str(STALE_TENTATIVE_DAYS_DEFAULT)))
-    except (TypeError, ValueError):
-        n = STALE_TENTATIVE_DAYS_DEFAULT
-    return max(0, min(n, STALE_TENTATIVE_DAYS_MAX))
+    return _int_setting('stale_tentative_days', STALE_TENTATIVE_DAYS_DEFAULT, 0, STALE_TENTATIVE_DAYS_MAX)
 
 
 def _stale_tentative_email():
@@ -5543,6 +5616,10 @@ def start_scheduler():
         scheduler.add_job(run_piano_auto_complete, 'cron', minute=45,
                           id='piano_auto_complete', misfire_grace_time=3600,
                           coalesce=True, max_instances=1)
+        # Fire watch auto-complete: same rules as the piano job above.
+        scheduler.add_job(fire_watch_module.run_auto_complete, 'cron', minute=50,
+                          id='fire_watch_auto_complete', misfire_grace_time=3600,
+                          coalesce=True, max_instances=1)
         # Stale draft shows (3.93.0): daily, leader-gated inside; each draft
         # is claimed (tentative_stale_alerted_at) before admins are told.
         scheduler.add_job(run_stale_tentative_alerts, 'cron', hour=7, minute=25,
@@ -5567,6 +5644,10 @@ def start_scheduler():
         # security_rundown_log, so a doubled fire mails nothing twice.
         scheduler.add_job(security_rundown.tick, 'cron', minute='*/5', id='security_rundown',
                           misfire_grace_time=240, coalesce=True, max_instances=1)
+        # Weekly e-mails of saved reports (3.107.0): leader-gated inside; one
+        # claimed row per report, send date and person.
+        scheduler.add_job(report_emails.tick, 'cron', minute='*/5', id='report_emails',
+                          misfire_grace_time=240, coalesce=True, max_instances=1)
         scheduler.start()
         return scheduler
     except ImportError:
@@ -5585,11 +5666,7 @@ AUTO_ARCHIVE_DAYS_MAX = 365
 def _auto_archive_days():
     """Settings → Shows 'auto-archive N days after the show's last date'
     (app_settings key auto_archive_days, 3.6.0). Default 3; clamped 0–365."""
-    try:
-        n = int(get_app_setting('auto_archive_days', str(AUTO_ARCHIVE_DAYS_DEFAULT)))
-    except (TypeError, ValueError):
-        n = AUTO_ARCHIVE_DAYS_DEFAULT
-    return max(0, min(n, AUTO_ARCHIVE_DAYS_MAX))
+    return _int_setting('auto_archive_days', AUTO_ARCHIVE_DAYS_DEFAULT, 0, AUTO_ARCHIVE_DAYS_MAX)
 
 
 def _show_last_date(show_date, load_out_date, perf_dates):
@@ -5655,6 +5732,9 @@ def auto_archive_past_shows():
                            f"ids={','.join(str(r['id']) for r in done[:50])}")
 
 
+_SPAN_FILL_MAX = 1098      # days (3 years): a longer span is a mistyped year
+
+
 def _schedule_span_dates(load_in, load_out, perf_dates):
     """Return the sorted list of ISO calendar dates the production schedule
     should cover: one entry for every day from load-in to load-out, unioned
@@ -5666,7 +5746,9 @@ def _schedule_span_dates(load_in, load_out, perf_dates):
     load-in date still gets a day for every date through its last performance
     (and vice versa). With neither endpoint set, only the performance dates are
     returned — we don't gap-fill between disjoint performances when there's no
-    load-in/out context to define a run.
+    load-in/out context to define a run. A span of more than _SPAN_FILL_MAX days
+    is not filled either (one mistyped year made a page of 700,000 days): only
+    its two ends and the performances count, so the date can be corrected.
     """
     def _norm(v):
         s = str(v)[:10] if v else ''
@@ -5681,7 +5763,9 @@ def _schedule_span_dates(load_in, load_out, perf_dates):
         try:
             _d1 = date.fromisoformat(start)
             _d2 = date.fromisoformat(end)
-            if _d2 >= _d1:
+            if (_d2 - _d1).days > _SPAN_FILL_MAX:
+                dates.update((_d1.isoformat(), _d2.isoformat()))
+            elif _d2 >= _d1:
                 _cur = _d1
                 while _cur <= _d2:
                     dates.add(_cur.isoformat())
@@ -5734,6 +5818,9 @@ def _show_span_dates(db, show_row):
                                show_row['show_date'])
 
 
+NO_DATE_DAY = '__null_day'      # date_key of a dateless show's one editor day (app.js too)
+
+
 def _build_schedule_days(db, show_id, show_row=None, include_orphans=False):
     """
     Build the canonical list of schedule "days" for a show: one entry per
@@ -5747,7 +5834,10 @@ def _build_schedule_days(db, show_id, show_row=None, include_orphans=False):
     a performance date or inside the load range (3.30.0). The editor posts
     back only the rows it rendered, so a row on a date that left the range
     used to be invisible and was deleted by the next autosave — a year typo
-    on load-in wiped the whole schedule that way.
+    on load-in wiped the whole schedule that way. Such a day has `watch`: 'only' (just a
+    fire watch, which prints), 'some' (a fire watch beside rows that do not
+    print) or ''. A show with no dates gets one floating day with no date,
+    so its rows never land on an off-date day.
     """
     if show_row is None:
         show_row = db.execute('SELECT * FROM shows WHERE id = %s', (show_id,)).fetchone()
@@ -5795,16 +5885,22 @@ def _build_schedule_days(db, show_id, show_row=None, include_orphans=False):
             })
 
     if include_orphans:
+        if not schedule_days:
+            _floating = NO_DATE_DAY
+            schedule_days.append({'perf_date': None, 'date_key': NO_DATE_DAY,
+                                  'perfs': [], 'perf_ids': []})
         for r in db.execute(
-                "SELECT DISTINCT day_date FROM schedule_rows WHERE show_id=%s "
-                "AND day_date IS NOT NULL AND piano_tuning_id IS NULL",
+                "SELECT day_date, BOOL_OR(fire_watch_id IS NOT NULL) AS fire, "
+                "BOOL_OR(fire_watch_id IS NULL) AS other FROM schedule_rows WHERE show_id=%s "
+                "AND day_date IS NOT NULL AND piano_tuning_id IS NULL GROUP BY day_date",
                 (show_id,)).fetchall():
             _k = _as_date(r['day_date'])
             _k = _k.isoformat() if _k else None
             if _k and _k not in _date_to_idx:
                 _date_to_idx[_k] = len(schedule_days)
                 schedule_days.append({'perf_date': _k, 'date_key': _k,
-                                      'perfs': [], 'perf_ids': [], 'orphan': True})
+                                      'perfs': [], 'perf_ids': [], 'orphan': True,
+                                      'watch': ('some' if r['other'] else 'only') if r['fire'] else ''})
 
     def _sort_key(d):
         pd = d.get('perf_date')
@@ -5871,12 +5967,12 @@ def _schedule_rows_for_editor(rows, schedule_days):
 
 
 def _schedule_canon_rows(rows):
-    """The PM-owned schedule rows (piano rows are re-derived, so excluded)
+    """The PM-owned schedule rows (piano / fire watch rows are re-derived, so excluded)
     in order, as comparable tuples. Shared by the revision hash and the
     history diff so they agree on what counts as a change."""
     out = []
     for r in rows:
-        if r.get('piano_tuning_id'):
+        if r.get('piano_tuning_id') or r.get('fire_watch_id'):
             continue
         dd = r.get('day_date')
         dd = _as_date(dd).isoformat() if dd and _as_date(dd) else None
@@ -5899,8 +5995,8 @@ def _schedule_rev(db, show_id):
     copy. Piano rows are left out — their sync re-places them without any
     PM edit and must not invalidate open tabs."""
     rows = [dict(r) for r in db.execute(
-        'SELECT day_date, perf_id, start_time, end_time, description, notes, piano_tuning_id, highlight '
-        'FROM schedule_rows WHERE show_id=%s ORDER BY sort_order, id', (show_id,)).fetchall()]
+        'SELECT day_date, perf_id, start_time, end_time, description, notes, piano_tuning_id, '
+        'fire_watch_id, highlight FROM schedule_rows WHERE show_id=%s ORDER BY sort_order, id', (show_id,)).fetchall()]
     canon = _schedule_canon_rows(rows)
     return hashlib.md5(json.dumps(canon).encode('utf-8')).hexdigest()[:16], canon
 
@@ -5911,28 +6007,25 @@ def _sched_row_has_content(r):
 
 
 def _sync_show_primary_date(db, show_id):
-    """Keep shows.show_date/show_time in sync with the earliest performance."""
+    """Keep shows.show_date/show_time (and the two advance values) in sync with
+    the earliest performance; with none left, both are cleared. Not for a
+    date-only show: its date has no performance to come from."""
     first = db.execute("""
         SELECT perf_date, perf_time FROM show_performances
         WHERE show_id = %s
-        ORDER BY CASE WHEN perf_date IS NULL THEN 1 ELSE 0 END, perf_date, id
+        ORDER BY perf_date NULLS LAST, NULLIF(perf_time, '') NULLS LAST, id
         LIMIT 1
     """, (show_id,)).fetchone()
-    if first:
+    perf_date, perf_time = (first['perf_date'], first['perf_time']) if first else (None, '')
+    db.execute("""
+        UPDATE shows SET show_date=%s, show_time=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s
+    """, (perf_date, perf_time, show_id))
+    for key, val in [('show_date', perf_date or ''), ('show_time', perf_time or '')]:
         db.execute("""
-            UPDATE shows SET show_date=%s, show_time=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s
-        """, (first['perf_date'], first['perf_time'], show_id))
-        for key, val in [('show_date', first['perf_date'] or ''),
-                         ('show_time', first['perf_time'] or '')]:
-            db.execute("""
-                INSERT INTO advance_data (show_id, field_key, field_value, updated_at)
-                VALUES (%s, %s, %s, CURRENT_TIMESTAMP)
-                ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value, updated_at = EXCLUDED.updated_at
-            """, (show_id, key, val))
-    else:
-        db.execute("""
-            UPDATE shows SET show_date=NULL, show_time='', updated_at=CURRENT_TIMESTAMP WHERE id=%s
-        """, (show_id,))
+            INSERT INTO advance_data (show_id, field_key, field_value, updated_at)
+            VALUES (%s, %s, %s, CURRENT_TIMESTAMP)
+            ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value, updated_at = EXCLUDED.updated_at
+        """, (show_id, key, val))
 
 
 def _sync_cursor(v):
@@ -6102,12 +6195,11 @@ def _snapshot_form_history(db, show_id, form_type, snapshot_data, note=None):
     """, (show_id, form_type, show_id, form_type, _HISTORY_KEEP))
 
 
-def _history_entry_summary(db, show_id, form_type, prev, new):
+def _history_entry_summary(db, show_id, form_type, prev, new, ctx=None):
     """The list entry's summary of what a version changed vs the one before
     it, computed ONCE when the version is written (form_history.summary_json,
     3.32.2) — the list used to parse and diff up to 100 snapshots per open."""
-    ctx = _hist_context(db, show_id, form_type)
-    d = _hist_diff(form_type, prev or {}, new, ctx)
+    d = _hist_diff(form_type, prev or {}, new, ctx or _hist_context(db, show_id, form_type))
     summ = d['summary']
     out = {'summary': summ, 'first': prev is None,
            'warn': prev is not None and _hist_warn(form_type, summ)}
@@ -6134,21 +6226,11 @@ def _schedule_state_snapshot(db, show_id):
     """The show's whole saved production schedule (meta + PM rows) — what a
     schedule history version stores. Built from the DB, not the request: the
     editor now posts rows only when they changed."""
-    meta = {r['field_key']: r['field_value'] or '' for r in db.execute(
-        'SELECT field_key, field_value FROM schedule_meta WHERE show_id=%s ORDER BY field_key',
-        (show_id,)).fetchall()}
-    rows = []
-    for r in db.execute(
-            'SELECT perf_id, day_date, start_time, end_time, description, notes, highlight '
-            'FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
-            'ORDER BY sort_order, id', (show_id,)).fetchall():
-        rows.append(_schedule_snapshot_row(r))
-    return {'meta': meta, 'rows': rows}
+    return _schedule_snapshot_from_audit(_schedule_audit_state(db, show_id))
 
 
 def _schedule_snapshot_from_audit(state):
-    """_schedule_state_snapshot()'s value built from a _schedule_audit_state()
-    read in the same transaction (same rows, same order, same values), so a
+    """_schedule_state_snapshot()'s value from a _schedule_audit_state(), so a
     save that already read the post-write state for its audit row doesn't
     read the whole schedule again for its history version."""
     meta = {k: state['meta'][k] for k in sorted(state['meta'])}
@@ -6186,7 +6268,7 @@ def _stage_field_alerts(db, show_id, data, prev_values, actor_user_id):
               FROM form_fields
              WHERE field_key IN ({placeholders})
                AND (alert_departments IS NOT NULL OR alert_contact_ids IS NOT NULL)
-               AND field_type NOT IN ('notes', 'piano_tuning')
+               AND field_type NOT IN ('notes', 'piano_tuning', 'fire_watch')
                AND {_ff_live_sql()}""",
         tuple(keys)
     ).fetchall()
@@ -6273,7 +6355,7 @@ def _resolve_alert_recipients(db, alert_departments, alert_contact_ids):
             cids = json.loads(alert_contact_ids) if isinstance(alert_contact_ids, str) else alert_contact_ids
         except (json.JSONDecodeError, TypeError):
             cids = []
-        cids = [int(x) for x in cids if str(x).strip().isdigit()]
+        cids = [int(x) for x in cids if str(x).strip().isdecimal()]
         if cids:
             placeholders = ','.join('%s' for _ in cids)
             for c in db.execute(
@@ -6312,13 +6394,13 @@ def create_notification(db, user_id, title, body='', link_url=None,
 def notify_users(db, user_ids, title, body='', link_url=None, kind='system',
                  show_id=None, coalesce_key=None):
     """In-app notification to several users (3.14.0). Caller owns the commit;
-    never raises. With coalesce_key, a user's still-UNREAD notification of the
+    never raises (False = the rows were not written). With coalesce_key, a user's still-UNREAD notification of the
     same kind + show + key is refreshed (title/body/time) instead of stacking
     a new one per edit — e.g. ten asset edits read as one "gear changed" item.
     The key rides in field_key (that column's original use is field alerts)."""
     ids = sorted({int(u) for u in user_ids if u})
     if not ids:
-        return
+        return True
     try:
         with db.savepoint():    # a failure undoes only these rows
             done = set()
@@ -6337,12 +6419,14 @@ def notify_users(db, user_ids, title, body='', link_url=None, kind='system',
                 db.executemany(
                     'INSERT INTO notifications (user_id, kind, title, body, link_url, show_id, field_key) '
                     'VALUES (%s,%s,%s,%s,%s,%s,%s)', rows)
+        return True
     except Exception as e:
         # A PostgreSQL error can quote the failing row — title and body. For
         # the private kind (the optional module's rows: a task title, a
         # project name) the log gets the exception TYPE only.
         app.logger.warning(f'notify_users failed ({kind}): '
                            f'{type(e).__name__ if kind == "project" else e}')
+        return False
 
 
 _MENTION_SCAN_MAX = 4000      # comment bodies are ≤ 2000 chars
@@ -6502,9 +6586,7 @@ def account_notify_prefs():
         if request.method == 'POST':
             if session.get('is_document_viewer'):
                 return jsonify({'success': False, 'error': 'Not available.'}), 403
-            data = request.get_json(silent=True)
-            if not isinstance(data, dict):
-                data = {}
+            data = _json_obj()
             given = [(k, 1 if data[k] else 0) for k in keys if k in data]
             _np_before = _notify_prefs(db, [uid])[uid]
             if given:
@@ -6564,8 +6646,13 @@ def run_inbox_emails():
                                 AND created_at <= NOW() - %s * INTERVAL '1 minute'
                               ORDER BY id FOR UPDATE SKIP LOCKED)
                   AND read_at IS NULL AND emailed_at IS NULL
-            RETURNING user_id, title, body, link_url""", (_INBOX_MENTION_DELAY_MIN,)).fetchall()
+            RETURNING user_id, title, body, link_url,
+                      (SELECT COALESCE(s.is_test, 0) FROM shows s
+                        WHERE s.id = notifications.show_id) AS is_test""",
+            (_INBOX_MENTION_DELAY_MIN,)).fetchall()
         for m in mentions:
+            if m['is_test']:
+                continue        # a test show sends no e-mail; the bell shows it
             items.setdefault(m['user_id'], {'messages': [], 'reminders': []}) \
                  .setdefault('mentions', []).append(dict(m))
         if module_enabled('projects'):
@@ -6669,9 +6756,9 @@ def run_inbox_emails():
 
 def _role_user_ids(db, flag, exclude_user_id=None):
     """Active users holding a 321Theater manager flag (`is_asset_manager` /
-    `is_piano_manager`); when nobody holds it, the admins (who can do the
+    `is_piano_manager` / `is_fire_watch_manager`); when nobody holds it, the admins (who can do the
     job anyway). For in-app notifications — no email needed."""
-    assert flag in ('is_asset_manager', 'is_piano_manager')
+    assert flag in ('is_asset_manager', 'is_piano_manager', 'is_fire_watch_manager')
     q = ("SELECT id FROM users WHERE {} AND COALESCE(is_locked, 0) = 0 "
          "AND COALESCE(pending_approval, 0) = 0")
     try:
@@ -6711,7 +6798,7 @@ def run_field_change_alerts():
                       s.pending_value, s.pending_prev_value, s.pending_hash,
                       s.pending_updated_by, s.pending_updated_at, s.last_alerted_hash,
                       f.label, f.alert_departments, f.alert_contact_ids,
-                      sh.name AS show_name
+                      sh.name AS show_name, COALESCE(sh.is_test, 0) AS is_test
                  FROM field_alert_state s
                  JOIN form_fields f ON f.field_key = s.field_key
             LEFT JOIN shows sh ON sh.id = s.show_id
@@ -6761,7 +6848,9 @@ def run_field_change_alerts():
         contact_rows, user_ids = _resolve_alert_recipients(
             db, r['alert_departments'], r['alert_contact_ids']
         )
-        emails = sorted({(c['email'] or '').strip() for c in contact_rows if c.get('email')})
+        # A test show sends no e-mail; the in-app notices below still go out.
+        emails = [] if r['is_test'] else sorted(
+            {(c['email'] or '').strip() for c in contact_rows if c.get('email')})
 
         show_name = r['show_name'] or f"Show #{r['show_id']}"
         field_label = r['label'] or r['field_key']
@@ -6823,17 +6912,14 @@ def run_field_change_alerts():
 
 # ─── Contact ↔ User Sync ─────────────────────────────────────────────────────
 
-def _sync_contact_for_user(db, user_id, *, display_name=None, email=None,
-                           also_unlink_others=True):
+def _sync_contact_for_user(db, user_id, *, display_name=None, email=None):
     """Ensure a contact row exists and stays in sync for the given user.
 
     - If a contact with user_id == user_id exists, update its name + email
       (only when non-empty values were supplied).
     - Otherwise: try to match an existing contact by email (preferred) or
       name; if found, attach user_id. If no match, create a fresh contact.
-    - When also_unlink_others is True (default), any other contacts that
-      were linked to this user get unlinked first to maintain the
-      one-contact-per-user invariant."""
+    A partial unique index keeps one contact per user."""
     if not user_id:
         return
     # Fetch current user fields if not supplied
@@ -7182,7 +7268,7 @@ def _schedule_audit_state(db, show_id):
     rows, order = {}, {}
     for r in db.execute(
             'SELECT id, day_date, perf_id, start_time, end_time, description, notes, highlight '
-            'FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
+            f'FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
             'ORDER BY sort_order, id', (show_id,)).fetchall():
         row = {c: _audit_norm(r[c]) for c in _SCHED_AUDIT_COLS}
         for c in ('start_time', 'end_time', 'description', 'notes', 'highlight'):
@@ -7191,8 +7277,7 @@ def _schedule_audit_state(db, show_id):
         rows[rid] = row
         day = row['day_date'] or (f"perf:{row['perf_id']}" if row['perf_id'] else '')
         order.setdefault(day, []).append(rid)
-    meta = {r['field_key']: r['field_value'] or '' for r in db.execute(
-        'SELECT field_key, field_value FROM schedule_meta WHERE show_id=%s', (show_id,)).fetchall()}
+    meta = {k: v or '' for k, v in _show_kv(db, 'schedule_meta', show_id).items()}
     return {'rows': rows, 'order': order, 'meta': meta}
 
 
@@ -7278,9 +7363,7 @@ def _form_audit_state(db, show_id, form_type):
         return _schedule_audit_state(db, show_id)
     if form_type == 'advance':
         return _show_kv(db, 'advance_data', show_id)
-    st = {r['field_key']: r['field_value'] for r in db.execute(
-        'SELECT field_key, field_value FROM post_show_notes WHERE show_id=%s', (show_id,)).fetchall()
-        if r['field_key'] not in _POSTNOTES_INTERNAL_KEYS}
+    st = _post_notes(db, show_id)
     c = db.execute('SELECT cast_count, crew_count FROM shows WHERE id=%s', (show_id,)).fetchone()
     if c:
         st['shows.cast_count'], st['shows.crew_count'] = c['cast_count'], c['crew_count']
@@ -7324,7 +7407,7 @@ def _log_form_audit(db, action, entity_type, entity_id, show_id, form_type, befo
 # test / tentative confirm / owner) changes — what those audit rows compare.
 _SHOW_LIFECYCLE_COLS = ('status', 'archived_on', 'restored_on', 'is_cancelled', 'show_mode',
                         'is_test', 'is_tentative', 'tentative_owner_id', 'tentative_project_id',
-                        'tentative_stale_alerted_at')
+                        'tentative_stale_alerted_at', 'deleted_at', 'deleted_by')
 
 
 def _show_audit_cols(db, show_id, cols=_SHOW_LIFECYCLE_COLS):
@@ -7688,7 +7771,9 @@ def _render_login():
                            login_messages=_login_page_messages())
 
 
-def _login_route():
+@app.route('/login', methods=['GET', 'POST'])
+@_rate_limit('15 per minute', methods=['POST'])
+def login():
     if 'user_id' in session:
         return redirect(url_for('index'))
 
@@ -7785,17 +7870,6 @@ def _login_route():
     return _render_login()
 
 
-if _limiter_available and limiter:
-    @app.route('/login', methods=['GET', 'POST'])
-    @limiter.limit("15 per minute", methods=["POST"])
-    def login():
-        return _login_route()
-else:
-    @app.route('/login', methods=['GET', 'POST'])
-    def login():
-        return _login_route()
-
-
 @app.route('/logout')
 def logout():
     syslog_logger.info(f"LOGOUT user={session.get('username')}")
@@ -7872,11 +7946,7 @@ def _handoff_peers():
         return c['peers']
     c['at'] = now
     try:
-        try:
-            timeout = int(get_app_setting('cluster_peer_timeout_sec', '30'))
-        except ValueError:
-            timeout = 30
-        cutoff = datetime.utcnow() - timedelta(seconds=timeout)
+        cutoff = datetime.utcnow() - timedelta(seconds=_int_setting('cluster_peer_timeout_sec', 30))
         db = get_db()
         try:
             rows = db.execute(
@@ -7923,7 +7993,9 @@ def _handoff_host(url):
     return (url or '').split('://', 1)[-1][:80]
 
 
-def _auth_handoff_start_route():
+@app.route('/auth/handoff/start', methods=['POST'])
+@_rate_limit('20 per minute')
+def auth_handoff_start():
     if TEST_MODE or _connection_path() == 'gateway':
         abort(404)
     if not session.get('user_id') or session.get('must_change_password'):
@@ -8060,7 +8132,9 @@ def _handoff_complete(db, row, user, data, own):
     return resp
 
 
-def _auth_handoff_route():
+@app.route('/auth/handoff', methods=['GET', 'POST'])
+@_rate_limit('30 per minute')
+def auth_handoff():
     if TEST_MODE or _connection_path() == 'gateway':
         abort(404)
     own = _cluster_self_url()
@@ -8142,26 +8216,6 @@ def _auth_handoff_route():
         return _handoff_complete(db, row, user, data, own)
     finally:
         db.close()
-
-
-if _limiter_available and limiter:
-    @app.route('/auth/handoff/start', methods=['POST'])
-    @limiter.limit("20 per minute")
-    def auth_handoff_start():
-        return _auth_handoff_start_route()
-
-    @app.route('/auth/handoff', methods=['GET', 'POST'])
-    @limiter.limit("30 per minute")
-    def auth_handoff():
-        return _auth_handoff_route()
-else:
-    @app.route('/auth/handoff/start', methods=['POST'])
-    def auth_handoff_start():
-        return _auth_handoff_start_route()
-
-    @app.route('/auth/handoff', methods=['GET', 'POST'])
-    def auth_handoff():
-        return _auth_handoff_route()
 
 
 # ─── Session expiry status (expiry-warning watchdog) ──────────────────────────
@@ -8299,12 +8353,6 @@ def _gateway_db():
         return None
 
 
-def _gateway_json_body():
-    """Parsed JSON body as a dict — never raises on junk payloads."""
-    data = request.get_json(force=True, silent=True)
-    return data if isinstance(data, dict) else {}
-
-
 def _gw_log(event, client_ip, email=None, extra=''):
     """One consistent, fail2ban-parseable syslog line per gateway auth event.
     Emails are logged as truncated hashes, never raw addresses."""
@@ -8433,7 +8481,7 @@ def gateway_log_relay():
         abort(404)
     if (request.content_length or 0) > _GATEWAY_LOG_MAX_BODY:
         return jsonify({'ok': False}), 413
-    events = _gateway_json_body().get('events')
+    events = _json_obj().get('events')
     if not isinstance(events, list):
         return jsonify({'ok': False}), 400
     events = [e for e in events[:_GATEWAY_LOG_MAX_EVENTS] if isinstance(e, dict)]
@@ -8466,7 +8514,7 @@ def gateway_log_relay():
 def gateway_otp_request():
     if not _gateway_auth_ok():
         abort(404)
-    data = _gateway_json_body()
+    data = _json_obj()
     email = str(data.get('email') or '').strip().lower()
     client_ip = str(data.get('client_ip') or '')[:64]
     generic = {'status': 'ok'}
@@ -8542,7 +8590,7 @@ def gateway_otp_request():
 def gateway_otp_verify():
     if not _gateway_auth_ok():
         abort(404)
-    data = _gateway_json_body()
+    data = _json_obj()
     email = str(data.get('email') or '').strip().lower()
     code = str(data.get('code') or '').strip()
     client_ip = str(data.get('client_ip') or '')[:64]
@@ -8604,6 +8652,7 @@ _VIEW_AS_PROFILES = {
     'scheduler':     {'user_role': 'user',  'is_scheduler': True},
     'asset_manager': {'user_role': 'user',  'is_asset_manager': True},
     'piano_manager': {'user_role': 'user',  'is_piano_manager': True},
+    'fire_watch_manager': {'user_role': 'user', 'is_fire_watch_manager': True},
 }
 
 
@@ -8617,12 +8666,9 @@ def _apply_view_as_override(view_as):
     if profile is None:
         return
     session['user_role']          = profile.get('user_role', 'user')
-    session['is_readonly']        = profile.get('is_readonly', False)
-    session['is_content_admin']   = profile.get('is_content_admin', False)
-    session['is_labor_scheduler'] = profile.get('is_labor_scheduler', False)
-    session['is_scheduler']       = profile.get('is_scheduler', False)
-    session['is_asset_manager']   = profile.get('is_asset_manager', False)
-    session['is_piano_manager']   = profile.get('is_piano_manager', False)
+    for k in ('is_readonly', 'is_content_admin', 'is_labor_scheduler', 'is_scheduler',
+              'is_asset_manager', 'is_piano_manager', 'is_fire_watch_manager'):
+        session[k] = profile.get(k, False)
 
 
 @app.route('/admin/view-as', methods=['POST'])
@@ -8639,15 +8685,7 @@ def admin_view_as():
     view_as = data.get('role', '')
     if not isinstance(view_as, str) or view_as not in _VIEW_AS_PROFILES:
         return jsonify({'error': 'The role is not correct'}), 400
-    # Save real values if not already saved
-    if '_real_role' not in session:
-        session['_real_role'] = session.get('user_role')
-        session['_real_is_readonly'] = session.get('is_readonly', False)
-        session['_real_is_content_admin'] = session.get('is_content_admin', False)
-        session['_real_is_labor_scheduler'] = session.get('is_labor_scheduler', False)
-        session['_real_is_scheduler'] = session.get('is_scheduler', False)
-        session['_real_is_asset_manager'] = session.get('is_asset_manager', False)
-        session['_real_is_piano_manager'] = session.get('is_piano_manager', False)
+    session['_real_role'] = real_role
     session['_view_as'] = view_as
     syslog_logger.info(f"ADMIN_VIEW_AS view_as={view_as} by={session.get('username')}")
     _apply_view_as_override(view_as)
@@ -8666,10 +8704,7 @@ def admin_view_as_reset():
     db = get_db()
     try:
         user = db.execute(
-            'SELECT id, role, display_name, is_readonly, is_scheduler, is_asset_manager, '
-            '       is_piano_manager, is_document_viewer, viewer_venues, viewer_doc_types, '
-            '       viewer_labor_overview, viewer_show_calendar, is_locked '
-            'FROM users WHERE id=%s', (session['user_id'],)).fetchone()
+            f'SELECT {_SESSION_USER_COLS} FROM users WHERE id=%s', (session['user_id'],)).fetchone()
     finally:
         db.close()
     if not user or user['is_locked']:
@@ -8757,17 +8792,17 @@ def dashboard_legacy():
 
 
 def _my_pm_names(db, user_id):
-    """Lower-cased contact names the PM fields may hold for this user. The
+    """Contact names (_name_key form) the PM fields may hold for this user. The
     `production_manager` advance field and `show_labor_days.cover_pm` store
     the contact NAME, so 'me' = every contact linked to my account
     (contacts.user_id); with none linked, my display name is the fallback."""
-    names = {(r['name'] or '').strip().lower() for r in db.execute(
+    names = {_name_key(r['name']) for r in db.execute(
         'SELECT name FROM contacts WHERE user_id=%s', (user_id,)).fetchall()}
     names.discard('')
     if not names:
         u = db.execute('SELECT display_name FROM users WHERE id=%s',
                        (user_id,)).fetchone()
-        dn = ((u and u['display_name']) or '').strip().lower()
+        dn = _name_key(u and u['display_name'])
         if dn:
             names.add(dn)
     return names
@@ -8785,10 +8820,10 @@ def _my_pm_show_ids(db, user_id):
         WHERE s.status = 'active' AND COALESCE(s.is_tentative, 0) = 0 AND (
           EXISTS (SELECT 1 FROM advance_data ad
                   WHERE ad.show_id = s.id AND ad.field_key = 'production_manager'
-                    AND LOWER(TRIM(ad.field_value)) IN ({ph}))
+                    AND {pg_name_key('ad.field_value')} IN ({ph}))
           OR EXISTS (SELECT 1 FROM show_labor_days ld
                      WHERE ld.show_id = s.id
-                       AND LOWER(TRIM(ld.cover_pm)) IN ({ph})))
+                       AND {pg_name_key('ld.cover_pm')} IN ({ph})))
     """, names + names).fetchall()
     return {r['id'] for r in rows}
 
@@ -9124,8 +9159,8 @@ def _tl_label(minutes, day):
 
 def _tl_schedule_items(rows, day, shift):
     """One editor day's schedule rows → (timed, untimed) timeline items on
-    the viewed `day`. `shift` is 0 for the day's own rows, -1440 for the
-    previous day's, which are kept only while they run past midnight."""
+    the viewed `day`. `shift` is 0 for the day's own rows, -1440 / -2880 for
+    the ones of the two days before, which are kept only while they run past midnight."""
     from bisect import bisect_right
     parsed = [(r, _tl_minutes(r.get('start_time')), _tl_minutes(r.get('end_time')))
               for r in rows]
@@ -9135,7 +9170,7 @@ def _tl_schedule_items(rows, day, shift):
         base = {'id': r['id'],
                 'desc': (r.get('description') or '').strip()[:300],
                 'notes': (r.get('notes') or '').strip()[:500],
-                'piano': bool(r.get('piano_tuning_id'))}
+                'piano': bool(r.get('piano_tuning_id')), 'fire': bool(r.get('fire_watch_id'))}
         if s is None:
             if shift == 0 and (base['desc'] or base['notes']
                                or (r.get('start_time') or '').strip()):
@@ -9224,9 +9259,11 @@ def _timeline_day(db, day, include_test=False, accessible=None):
     d_iso = day.isoformat()
     prev = day - timedelta(days=1)
     p_iso = prev.isoformat()
+    # Two days before: a long fire watch is still on.
+    pp_iso = (day - timedelta(days=2)).isoformat()
     # A cancelled show never happened: not on any day.
     where, params = (['COALESCE(s.is_cancelled, 0) = 0', 'COALESCE(s.is_tentative, 0) = 0'],
-                     [d_iso, p_iso, p_iso, d_iso, p_iso, d_iso])
+                     [d_iso, p_iso, pp_iso, p_iso, d_iso, p_iso, d_iso])
     if accessible is not None:
         where.append('s.id = ANY(%s)')
         params.append(list(accessible) or [0])
@@ -9257,7 +9294,7 @@ def _timeline_day(db, day, include_test=False, accessible=None):
         WHERE ((LEAST(s.load_in_date, pe.pmin, s.show_date) <= %s
                 AND GREATEST(s.load_out_date, pe.pmax, s.show_date) >= %s)
                OR EXISTS (SELECT 1 FROM schedule_rows sr WHERE sr.show_id = s.id
-                          AND sr.day_date IN (%s, %s))
+                          AND sr.day_date IN (%s, %s, %s))
                OR EXISTS (SELECT 1 FROM labor_requests lr WHERE lr.show_id = s.id
                           AND COALESCE(lr.work_date, s.show_date) IN (%s, %s)
                           AND (COALESCE(s.status, 'active') != 'archived'
@@ -9281,9 +9318,9 @@ def _timeline_day(db, day, include_test=False, accessible=None):
                  'perf_time': p['perf_time'] or ''})
         for r in db.execute(
                 'SELECT id, show_id, perf_id, day_date, sort_order, start_time, '
-                'end_time, description, notes, piano_tuning_id FROM schedule_rows '
-                'WHERE show_id = ANY(%s) AND (day_date IN (%s, %s) OR day_date IS NULL) '
-                'ORDER BY show_id, sort_order, id', (ids, p_iso, d_iso)).fetchall():
+                'end_time, description, notes, piano_tuning_id, fire_watch_id FROM schedule_rows '
+                'WHERE show_id = ANY(%s) AND (day_date IN (%s, %s, %s) OR day_date IS NULL) '
+                'ORDER BY show_id, sort_order, id', (ids, pp_iso, p_iso, d_iso)).fetchall():
             r = dict(r)
             rows_by.setdefault(r['show_id'], []).append(r)
             if not r['day_date']:
@@ -9332,12 +9369,14 @@ def _timeline_day(db, day, include_test=False, accessible=None):
             for r in rows:
                 by_day.setdefault(_as_date(r['day_date']).isoformat()
                                   if _as_date(r['day_date']) else '', []).append(r)
-            # The editor shows a piano row only on one of the show's days.
+            # The editor shows a piano row only on one of the show's days (a
+            # fire watch makes its own day, like an ordinary row).
             real = set(span) | {k for k, rs in by_day.items()
                                 if any(not x['piano_tuning_id'] for x in rs)}
             by_day = {k: rs for k, rs in by_day.items() if k in real}
         sched, untimed = _tl_schedule_items(by_day.get(d_iso, []), day, 0)
-        carry, _ = _tl_schedule_items(by_day.get(p_iso, []), day, -1440)
+        carry = (_tl_schedule_items(by_day.get(p_iso, []), day, -1440)[0]
+                 + _tl_schedule_items(by_day.get(pp_iso, []), day, -2880)[0])
 
         crew, crew_untimed = [], []
         for r in labor_by.get((sid, d_iso), []):
@@ -9503,6 +9542,8 @@ def archived_shows_page():
                            can_restore=(session.get('user_role') == 'admin'
                                         or (session.get('user_role') == 'staff'
                                             and not session.get('is_readonly'))),
+                           can_delete=(session.get('user_role') == 'admin'
+                                       and not session.get('is_readonly')),
                            user=get_current_user())
 
 
@@ -9542,6 +9583,25 @@ def save_home_layout_prefs():
 # ─── New Show ─────────────────────────────────────────────────────────────────
 
 
+def _seed_new_show(db, show_id, name, show_date, show_time, venue):
+    """The first rows of every new show: its advance answers, and one
+    performance when it has a date. Caller commits."""
+    for key, val in [('show_name', name), ('show_date', show_date or ''),
+                     ('show_time', show_time), ('venue', venue)]:
+        if val:
+            db.execute("""
+                INSERT INTO advance_data (show_id, field_key, field_value)
+                VALUES (%s, %s, %s)
+                ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
+            """, (show_id, key, val))
+
+    if show_date:
+        db.execute("""
+            INSERT INTO show_performances (show_id, perf_date, perf_time, sort_order)
+            VALUES (%s, %s, %s, 0)
+        """, (show_id, show_date, show_time))
+
+
 def _new_show_audit(db, show_id, tentative, estimate=False):
     """SHOW_CREATE / SHOW_CREATE_TENTATIVE for a new show — ONE builder for
     new_show and the Projects create (_pm_create_show), so the two rows stay
@@ -9569,7 +9629,10 @@ def new_show():
         name = request.form.get('name', '').strip()
         if not name:
             flash('The show name is necessary.', 'error')
-            return render_template('new_show.html', user=get_current_user())
+            return render_template('new_show.html', user=get_current_user(),
+                                   tentative_default=request.form.get('tentative') == '1',
+                                   estimates_enabled=_estimates_access(),
+                                   estimate_default=request.form.get('estimate') == '1')
 
         show_date = request.form.get('show_date') or None
         show_time = request.form.get('show_time', '')
@@ -9590,20 +9653,7 @@ def new_show():
               1 if tentative else 0, session['user_id'] if tentative else None))
         show_id = cur.fetchone()['id']
 
-        for key, val in [('show_name', name), ('show_date', show_date or ''),
-                         ('show_time', show_time), ('venue', venue)]:
-            if val:
-                db.execute("""
-                    INSERT INTO advance_data (show_id, field_key, field_value)
-                    VALUES (%s, %s, %s)
-                    ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
-                """, (show_id, key, val))
-
-        if show_date:
-            db.execute("""
-                INSERT INTO show_performances (show_id, perf_date, perf_time, sort_order)
-                VALUES (%s, %s, %s, 0)
-            """, (show_id, show_date, show_time))
+        _seed_new_show(db, show_id, name, show_date, show_time, venue)
 
         if with_estimate:
             estimates_module.create_for_new_show(db, show_id, session['user_id'])
@@ -9733,7 +9783,8 @@ def show_page(show_id):
     # disables an editing control whose save route refuses read-only
     # accounts. is_restricted itself is always False now, so it must carry
     # is_readonly or read-only users get controls that only 403.
-    restricted = bool(session.get('is_restricted') or session.get('is_readonly'))
+    deleted = (show['is_tentative'] or 0) >= _SHOW_DELETED      # a deleted show is view-only
+    restricted = bool(session.get('is_restricted') or session.get('is_readonly') or deleted)
     can_edit_advance = (
         not session.get('is_readonly')
         and not restricted
@@ -9805,7 +9856,7 @@ def show_page(show_id):
     db3 = get_db()
     try:
         tentative_info = None
-        if show['is_tentative']:
+        if show['is_tentative'] == 1:
             o = db3.execute("SELECT COALESCE(NULLIF(display_name, ''), username) AS n FROM users "
                             "WHERE id = %s", (show['tentative_owner_id'],)).fetchone() \
                 if show['tentative_owner_id'] else None
@@ -9821,14 +9872,14 @@ def show_page(show_id):
                 'archived': (show['status'] or 'active') != 'active',
             }
         follow_info = _schedule_follow_info(db3, show)
-        sched_highlights = _schedule_highlights(_get_venue_pdf_colors(db3, show['venue']))
     finally:
         db3.close()
     embed = request.args.get('embed') == '1' and tab in ('advance', 'schedule')
     return render_template('show.html',
                            tentative_info=tentative_info,
+                           deleted_info=({'on': _iso_or_raw(show['deleted_at'])[:10] if show['deleted_at'] else '',
+                                          'can_restore': not session.get('is_readonly')} if deleted else None),
                            follow_info=follow_info,
-                           sched_highlights=sched_highlights,
                            embed=embed,
                            pdf_form_status=pdf_form_status,
                            security_signin_enabled=security_signin_enabled,
@@ -9836,6 +9887,7 @@ def show_page(show_id):
                            spot_enabled=module_enabled('spot'),
                            guest_comments_enabled=module_enabled('guest_comments'),
                            piano_tuning_enabled=module_enabled('piano_tuning'),
+                           fire_watch_enabled=module_enabled('fire_watch'),
                            security_max_names=security_module.MAX_NAMES,
                            show=show,
                            tab=tab,
@@ -10008,7 +10060,7 @@ def _normalize_perf_time(raw):
             h = int(parts[0]); m = int(parts[1])
         except ValueError:
             return s
-    elif s.isdigit() and len(s) in (3, 4):
+    elif s.isdecimal() and len(s) in (3, 4):
         h = int(s[:-2]); m = int(s[-2:])
     else:
         return s
@@ -10037,14 +10089,36 @@ def _labor_time(raw):
     return v if (not v or _LABOR_TIME_RE.fullmatch(v)) else None
 
 
-def _labor_times(data, require_all=False):
+# Overhead lines also record the times really worked.
+_OH_TIME_LABELS = {**_LABOR_TIME_LABELS,
+                   **{f'actual_{c}': f'Actual {n}' for c, n in _LABOR_TIME_LABELS.items()}}
+
+
+def _labor_position(db, raw):
+    """(job position id | None, error | None) for a labor line's position_id."""
+    try:
+        pid = _strict_int_or_none(raw) or None
+    except ValueError:
+        return None, 'The position is not correct.'
+    if pid and not db.execute('SELECT 1 FROM job_positions WHERE id=%s', (pid,)).fetchone():
+        return None, 'The position is not in the list.'
+    return pid, None
+
+
+def _labor_times(data, require_all=False, stored=None, labels=None):
     """({col: 'HH:MM' | ''} for the labor time columns in `data` — every
-    column when require_all, a missing one as '' — , error | None)."""
+    column when require_all, a missing one as '' — , error | None). A value
+    sent back exactly as in the `stored` row is kept: an old free-text time
+    must not block the row's other changes."""
     out = {}
-    for col, label in _LABOR_TIME_LABELS.items():
+    for col, label in (labels or _LABOR_TIME_LABELS).items():
         if col not in data and not require_all:
             continue
-        v = _labor_time(data.get(col))
+        raw = data.get(col)
+        if stored and isinstance(raw, str) and raw.strip() and raw.strip() == (stored[col] or '').strip():
+            out[col] = stored[col]
+            continue
+        v = _labor_time(raw)
         if v is None:
             return None, f'"{label}" is not a time. Use HH:MM (24-hour).'
         out[col] = v
@@ -10116,7 +10190,7 @@ def add_performance(show_id):
     if refused:
         return refused
     get_show_or_404(show_id)
-    data = _json_obj()
+    data = _json_body()
     perf_date, perf_time, bad = _perf_inputs(data)
     if bad:
         return jsonify({'success': False, 'error': bad}), 400
@@ -10152,7 +10226,7 @@ def update_performance(show_id, perf_id):
     if not perf:
         db.close()
         return jsonify({'success': False, 'error': 'Not found.'}), 404
-    perf_date, perf_time, bad = _perf_inputs(_json_obj())
+    perf_date, perf_time, bad = _perf_inputs(_json_body())
     if bad:
         db.close()
         return jsonify({'success': False, 'error': bad}), 400
@@ -10207,7 +10281,7 @@ def _sched_clip(v, n=2000):
 
 
 def _sched_highlight(v):
-    """A row highlight as stored: '1'–'4' (a slot of _schedule_highlights),
+    """A row highlight as stored: '1'–'4' (a slot of SCHED_HIGHLIGHTS),
     or '' for none / anything else."""
     v = str(v or '').strip()
     return v if v in ('1', '2', '3', '4') else ''
@@ -10227,7 +10301,7 @@ def _apply_schedule_ops(db, show_id, ops):
         except (TypeError, ValueError):
             pass
     if dels:
-        db.execute('DELETE FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
+        db.execute(f'DELETE FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
                    'AND id = ANY(%s)', (show_id, dels))
     for u in ops.get('upsert') or []:
         if not isinstance(u, dict):
@@ -10257,7 +10331,7 @@ def _apply_schedule_ops(db, show_id, ops):
             if not sel:
                 continue
             cur = db.execute(f"UPDATE schedule_rows SET {', '.join(f'{c}=%s' for c, _ in sel)} "
-                             'WHERE id=%s AND show_id=%s AND piano_tuning_id IS NULL',
+                             f'WHERE id=%s AND show_id=%s AND {_UNMANAGED_SQL}',
                              [v for _, v in sel] + [rid, show_id])
             if cur.rowcount:
                 continue
@@ -10280,7 +10354,7 @@ def _apply_schedule_ops(db, show_id, ops):
         show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
         _, days = _build_schedule_days(db, show_id, show, include_orphans=True)
         rows = [dict(r) for r in db.execute(
-            'SELECT * FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
+            f'SELECT * FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
             'ORDER BY sort_order, id', (show_id,)).fetchall()]
         by_day = _schedule_rows_by_editor_day(rows, days)
         # `place` (3.32.3): the day keeps its saved order; each new row goes
@@ -10346,7 +10420,7 @@ def _apply_schedule_ops(db, show_id, ops):
             db.execute('UPDATE schedule_rows sr SET sort_order = t.n FROM '
                        'unnest(%s::int[], %s::int[]) AS t(id, n) WHERE sr.id = t.id',
                        (seq, list(range(len(seq)))))
-    _sync_piano_schedule_rows(db, show_id)
+    _sync_managed_schedule_rows(db, show_id)
     return created
 
 
@@ -10358,6 +10432,7 @@ _SCHEDULE_SYNC_HASH_SQL = """
                                         || '|' || coalesce(start_time, '') || '|' || coalesce(end_time, '')
                                         || '|' || coalesce(description, '') || '|' || coalesce(notes, '')
                                         || '|' || coalesce(piano_tuning_id::text, '')
+                                        || '|' || coalesce(fire_watch_id::text, '')
                                         || '|' || coalesce(highlight, ''), E'\\n' ORDER BY sort_order, id)
                       FROM schedule_rows WHERE show_id = s.id), '')
             || '#' || coalesce((SELECT string_agg(field_key || '=' || coalesce(field_value, ''), E'\\n' ORDER BY field_key)
@@ -10510,10 +10585,10 @@ def _schedule_live_state(db, show_id, h):
     if not show:
         return None
     rows = [dict(r) for r in db.execute(
-        'SELECT id, day_date, perf_id, start_time, end_time, description, notes, piano_tuning_id, highlight '
+        'SELECT id, day_date, perf_id, start_time, end_time, description, notes, piano_tuning_id, '
+        'fire_watch_id, highlight '
         'FROM schedule_rows WHERE show_id=%s ORDER BY sort_order, id', (show_id,)).fetchall()]
-    meta = {r['field_key']: r['field_value'] or '' for r in db.execute(
-        'SELECT field_key, field_value FROM schedule_meta WHERE show_id=%s', (show_id,)).fetchall()}
+    meta = {k: v or '' for k, v in _show_kv(db, 'schedule_meta', show_id).items()}
     _, days = _build_schedule_days(db, show_id, show, include_orphans=True)
     out = []
     for key, day_rows in _schedule_rows_by_editor_day(rows, days).items():
@@ -10521,6 +10596,7 @@ def _schedule_live_state(db, show_id, h):
             out.append({'id': r['id'], 'day': key, 'start_time': r['start_time'] or '',
                         'end_time': r['end_time'] or '', 'description': r['description'] or '',
                         'notes': r['notes'] or '', 'piano_id': r['piano_tuning_id'],
+                        'fire_id': r['fire_watch_id'],
                         'highlight': _sched_highlight(r['highlight'])})
     return {'hash': h, 'rows': out, 'meta': meta,
             'day_pm': _schedule_day_pm(db, show_id, days)}
@@ -10555,9 +10631,7 @@ def sync_postnotes(show_id):
     if not can_access_show(session['user_id'], show_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     db = get_db()
-    notes = {r['field_key']: r['field_value'] or '' for r in db.execute(
-        'SELECT field_key, field_value FROM post_show_notes WHERE show_id=%s', (show_id,)).fetchall()
-        if r['field_key'] not in _POSTNOTES_INTERNAL_KEYS}
+    notes = {k: v or '' for k, v in _post_notes(db, show_id).items()}
     db.close()
     h = hashlib.md5(json.dumps(sorted(notes.items())).encode()).hexdigest()[:16]
     if request.args.get('h') == h:
@@ -10644,13 +10718,15 @@ def _schedule_legacy_rows_save(db, show_id, data):
                         'rev': rev_now}), 409
     db.execute('DELETE FROM schedule_rows WHERE show_id = %s', (show_id,))
     for i, row in enumerate(r for r in data['rows'] if isinstance(r, dict)):
+        if row.get('fire_watch_id'):
+            continue               # the sync below writes it again
         try:
             perf_id = int(row.get('perf_id')) if row.get('perf_id') else None
         except (TypeError, ValueError):
             perf_id = None
         day_date = _sched_day_date(row.get('day_date'))
         # A piano-tuning row keeps its link (its text is re-derived by
-        # _sync_piano_schedule_rows, so edits to it don't stick).
+        # _sync_managed_schedule_rows, so edits to it don't stick).
         try:
             piano_id = int(row.get('piano_tuning_id') or 0) or None
         except (TypeError, ValueError):
@@ -10662,7 +10738,7 @@ def _schedule_legacy_rows_save(db, show_id, data):
               _sched_clip(row.get('start_time'), 40), _sched_clip(row.get('end_time'), 40),
               _sched_clip(row.get('description')), _sched_clip(row.get('notes')), piano_id,
               _sched_highlight(row.get('highlight'))))
-    _sync_piano_schedule_rows(db, show_id)
+    _sync_managed_schedule_rows(db, show_id)
     return None
 
 
@@ -10705,24 +10781,25 @@ def save_schedule(show_id):
                 ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
             """, (show_id, key, _sched_clip(val)))
 
-    def _content_rows():
-        return sum(1 for r in _schedule_rev(db, show_id)[1] if _sched_row_has_content(r))
+    def _content_rows(state):       # text only: a highlight is not content
+        return sum(1 for r in state['rows'].values()
+                   if any(r[c].strip() for c in ('start_time', 'end_time', 'description', 'notes')))
 
     rows_before = None
     ids_out = {}
     if ops is not None:
-        rows_before = _content_rows()
+        rows_before = _content_rows(audit_before)
         ids_out = _apply_schedule_ops(db, show_id, ops)
     elif isinstance(data.get('rows'), list):
-        rows_before = _content_rows()
+        rows_before = _content_rows(audit_before)
         refused = _schedule_legacy_rows_save(db, show_id, data)
         if refused:
             db.rollback(); db.close()
             return refused
-    rows_after = _content_rows()
-    total = db.execute('SELECT count(*) AS n FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL',
-                       (show_id,)).fetchone()['n']
-    if total > _SCHED_ROWS_MAX_PER_SHOW:
+    # ONE read of the saved state serves the checks, the history version and the audit.
+    audit_after = _schedule_audit_state(db, show_id)
+    rows_after = _content_rows(audit_after)
+    if len(audit_after['rows']) > _SCHED_ROWS_MAX_PER_SHOW:
         db.rollback(); db.close()
         return jsonify({'success': False,
                         'error': f'A production schedule holds at most {_SCHED_ROWS_MAX_PER_SHOW} rows.'}), 400
@@ -10738,8 +10815,6 @@ def save_schedule(show_id):
     db.execute("""
         UPDATE shows SET updated_at=CURRENT_TIMESTAMP, last_saved_by=%s, last_saved_at=CURRENT_TIMESTAMP
         WHERE id=%s""", (session['user_id'], show_id))
-    # ONE read of the saved state serves the history version and the audit.
-    audit_after = _schedule_audit_state(db, show_id)
     _snapshot_form_history(db, show_id, 'schedule', _schedule_snapshot_from_audit(audit_after),
                            note=note)
     rows_note = (f' rows={rows_after} was={rows_before}' if rows_before is not None
@@ -10788,9 +10863,9 @@ def _copy_schedule_to_follower(db, primary_id, follower_id, offset):
         'SELECT id, perf_date FROM show_performances WHERE show_id = %s', (primary_id,)).fetchall()}
     rows = db.execute(
         'SELECT day_date, perf_id, sort_order, start_time, end_time, description, notes, highlight '
-        'FROM schedule_rows WHERE show_id = %s AND piano_tuning_id IS NULL ORDER BY sort_order, id',
+        f'FROM schedule_rows WHERE show_id = %s AND {_UNMANAGED_SQL} ORDER BY sort_order, id',
         (primary_id,)).fetchall()
-    db.execute('DELETE FROM schedule_rows WHERE show_id = %s AND piano_tuning_id IS NULL', (follower_id,))
+    db.execute(f'DELETE FROM schedule_rows WHERE show_id = %s AND {_UNMANAGED_SQL}', (follower_id,))
     for i, r in enumerate(rows):
         day = r['day_date']
         if not day and r['perf_id'] and perf_dates.get(r['perf_id']):
@@ -10814,7 +10889,7 @@ def _copy_schedule_to_follower(db, primary_id, follower_id, offset):
         db.execute('INSERT INTO schedule_meta (show_id, field_key, field_value) VALUES (%s, %s, %s) '
                    'ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value',
                    (follower_id, key, m['field_value']))
-    _sync_piano_schedule_rows(db, follower_id)
+    _sync_managed_schedule_rows(db, follower_id)
     db.execute('UPDATE shows SET updated_at = CURRENT_TIMESTAMP WHERE id = %s', (follower_id,))
     audit_after = _schedule_audit_state(db, follower_id)
     _log_form_audit(db, 'SCHEDULE_FOLLOW_COPY', 'show', follower_id, follower_id, 'schedule',
@@ -10951,10 +11026,9 @@ def _schedule_follow_info(db, show):
 @login_required
 def schedule_follow_detach(show_id):
     """The follower's banner "Detach": anyone who may edit this show."""
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     db = get_db()
     try:
         db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (show_id,))
@@ -10967,13 +11041,28 @@ def schedule_follow_detach(show_id):
     return jsonify({'success': True})
 
 
+def _mirror_show_counts(db, show_id):
+    """Copy the two counts from the Post-Show notes to their columns on shows:
+    a reporting copy, the notes stay the form's source. Every write of the
+    notes (save, restore, merge) calls it."""
+    notes = _show_kv(db, 'post_show_notes', show_id)
+    for col in ('cast_count', 'crew_count'):
+        if col not in notes:
+            continue
+        try:
+            n = int((notes[col] or '').strip())
+        except ValueError:
+            n = -1
+        db.execute(f'UPDATE shows SET {col}=%s WHERE id=%s',
+                   (n if 0 <= n < 2 ** 31 else None, show_id))
+
+
 @app.route('/shows/<int:show_id>/save/postnotes', methods=['POST'])
 @login_required
 def save_postnotes(show_id):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
 
     get_show_or_404(show_id)
     data = _json_obj()
@@ -10992,28 +11081,8 @@ def save_postnotes(show_id):
             ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
         """, (show_id, key, str(val or '')))
 
-    # Mirror the two numeric counts to typed columns on shows so future
-    # report queries don't have to CAST out of the EAV post_show_notes
-    # table. The EAV row is still the authoritative form-display source;
-    # this is purely a reporting projection.
-    def _parse_count(raw):
-        if raw is None:
-            return None
-        s = str(raw).strip()
-        if not s:
-            return None
-        try:
-            n = int(s)
-            return n if n >= 0 else None
-        except (TypeError, ValueError):
-            return None
-
-    if 'cast_count' in data:
-        db.execute('UPDATE shows SET cast_count=%s WHERE id=%s',
-                   (_parse_count(data.get('cast_count')), show_id))
-    if 'crew_count' in data:
-        db.execute('UPDATE shows SET crew_count=%s WHERE id=%s',
-                   (_parse_count(data.get('crew_count')), show_id))
+    if 'cast_count' in data or 'crew_count' in data:
+        _mirror_show_counts(db, show_id)
 
     db.execute('UPDATE shows SET updated_at=CURRENT_TIMESTAMP WHERE id=%s', (show_id,))
     db.execute("""
@@ -11186,14 +11255,17 @@ def _hist_warn(form_type, summary):
 _POSTNOTES_INTERNAL_KEYS = frozenset({'hide_billable_in_rate', '_post_show_labor_initialized'})
 
 
+def _post_notes(db, show_id):
+    return {k: v for k, v in _show_kv(db, 'post_show_notes', show_id).items()
+            if k not in _POSTNOTES_INTERNAL_KEYS}
+
+
 def _current_form_state(db, show_id, form_type):
     if form_type == 'schedule':
         return _schedule_state_snapshot(db, show_id)
     if form_type == 'advance':
         return {'advance_data': _show_kv(db, 'advance_data', show_id)}
-    return {'notes_data': {r['field_key']: r['field_value'] for r in db.execute(
-        'SELECT field_key, field_value FROM post_show_notes WHERE show_id=%s', (show_id,)).fetchall()
-        if r['field_key'] not in _POSTNOTES_INTERNAL_KEYS}}
+    return {'notes_data': _post_notes(db, show_id)}
 
 
 def _form_state_token(state):
@@ -11243,13 +11315,8 @@ def form_history_list(show_id, form_type):
             if ctx is None:
                 ctx = _hist_context(db, show_id, form_type)
             prev = _hist_load(snaps.get(entries[i + 1]['id'])) if i + 1 < len(entries) else None
-            d = _hist_diff(form_type, prev or {}, _hist_load(snaps.get(e['id'])), ctx)
-            summ = {'summary': d['summary'], 'first': prev is None,
-                    'warn': prev is not None and _hist_warn(form_type, d['summary'])}
-            if form_type == 'schedule':
-                summ['day_labels'] = [dd['label'] for dd in d['days'][:3]]
-            else:
-                summ['field_labels'] = [f['label'] for f in d['fields'][:4]]
+            summ = _history_entry_summary(db, show_id, form_type, prev,
+                                          _hist_load(snaps.get(e['id'])), ctx)
         out.append(dict(summ, id=e['id'], saved_at=_ts_out(e['saved_at']), form_type=e['form_type'],
                         note=e['note'] or '',
                         saved_by_name=e['saved_by_name'] or e['saved_by_username'] or 'Unknown'))
@@ -11333,10 +11400,9 @@ def history_diff(show_id, hist_id):
 @app.route('/shows/<int:show_id>/history/<int:hist_id>/restore', methods=['POST'])
 @login_required
 def restore_history(show_id, hist_id):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
 
     db = get_db()
     entry = db.execute(
@@ -11408,13 +11474,18 @@ def restore_history(show_id, hist_id):
             """, (show_id, key, str(val) if val is not None else ''))
         # Name / venue / load range come back with the form; show_date and
         # show_time are owned by the Performances panel, so they're re-derived
-        # from show_performances instead of taken from the old version.
-        show_sets = [(c, v) for c, v in _advance_show_sets(adv) if c not in ('show_date', 'show_time')]
+        # from show_performances instead of taken from the old version — but a
+        # date-only show has no performance: its date is the form's.
+        has_perf = db.execute('SELECT 1 FROM show_performances WHERE show_id=%s LIMIT 1',
+                              (show_id,)).fetchone()
+        show_sets = [(c, v) for c, v in _advance_show_sets(adv)
+                     if not has_perf or c not in ('show_date', 'show_time')]
         if show_sets:
             db.execute(f"UPDATE shows SET {''.join(f'{c}=%s, ' for c, _ in show_sets)}"
                        f"updated_at=CURRENT_TIMESTAMP WHERE id=%s",
                        [v for _, v in show_sets] + [show_id])
-        _sync_show_primary_date(db, show_id)
+        if has_perf:
+            _sync_show_primary_date(db, show_id)
 
     elif form_type == 'schedule':
         if 'meta' in snapshot:
@@ -11434,15 +11505,15 @@ def restore_history(show_id, hist_id):
             # what's left over deleted. Same validation/clipping as a save.
             pool = {}
             for r in db.execute('SELECT id, day_date, perf_id, start_time, end_time, description, notes, highlight '
-                                'FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
+                                f'FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
                                 'ORDER BY sort_order, id', (show_id,)).fetchall():
                 pool.setdefault((_sched_day_date(r['day_date']), r['perf_id'], r['start_time'] or '',
                                  r['end_time'] or '', r['description'] or '', r['notes'] or '',
                                  _sched_highlight(r['highlight'])), []).append(r['id'])
             keep = []
             for i, row in enumerate(snapshot['rows']):
-                if not isinstance(row, dict) or row.get('piano_tuning_id'):
-                    continue  # piano rows are re-derived by the sync below
+                if not isinstance(row, dict) or row.get('piano_tuning_id') or row.get('fire_watch_id'):
+                    continue  # managed rows are re-derived by the sync below
                 try:
                     perf_id = int(row.get('perf_id')) if row.get('perf_id') else None
                 except (TypeError, ValueError):
@@ -11461,9 +11532,9 @@ def restore_history(show_id, hist_id):
                         VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id
                     """, (show_id,) + vals + (i,)).fetchone()['id']
                 keep.append(rid)
-            db.execute('DELETE FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
+            db.execute(f'DELETE FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
                        'AND NOT (id = ANY(%s))', (show_id, keep or [0]))
-            _sync_piano_schedule_rows(db, show_id)
+            _sync_managed_schedule_rows(db, show_id)
 
     elif form_type == 'postnotes':
         notes = snapshot.get('notes_data', {})
@@ -11475,6 +11546,7 @@ def restore_history(show_id, hist_id):
                 VALUES (%s, %s, %s)
                 ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
             """, (show_id, key, val or ''))
+        _mirror_show_counts(db, show_id)
 
     db.execute("""
         UPDATE shows SET last_saved_by=%s, last_saved_at=CURRENT_TIMESTAMP WHERE id=%s
@@ -11566,10 +11638,9 @@ def _plain_text(v):
 @app.route('/shows/<int:show_id>/comments', methods=['POST'])
 @login_required
 def post_comment(show_id):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     data = _json_obj()
     body = _plain_text(data.get('body')).strip()
     if not body:
@@ -11610,24 +11681,30 @@ def post_comment(show_id):
     })
 
 
+def _own_comment(db, show_id, cid):
+    """(row, None) of a live comment this user may change (their own, or any
+    for an admin), else (None, the error response)."""
+    comment = db.execute(
+        'SELECT * FROM show_comments WHERE id=%s AND show_id=%s AND deleted_at IS NULL',
+        (cid, show_id)).fetchone()
+    if not comment:
+        return None, (jsonify({'success': False, 'error': 'Comment not found.'}), 404)
+    if comment['user_id'] != session['user_id'] and session.get('user_role') != 'admin':
+        return None, (jsonify({'success': False, 'error': 'Access denied.'}), 403)
+    return comment, None
+
+
 @app.route('/shows/<int:show_id>/comments/<int:cid>/delete', methods=['POST'])
 @login_required
 def delete_comment(show_id, cid):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     db = get_db()
-    comment = db.execute(
-        'SELECT * FROM show_comments WHERE id=%s AND show_id=%s AND deleted_at IS NULL',
-        (cid, show_id)
-    ).fetchone()
-    if not comment:
+    comment, err = _own_comment(db, show_id, cid)
+    if err:
         db.close()
-        return jsonify({'success': False, 'error': 'Comment not found.'}), 404
-    if comment['user_id'] != session['user_id'] and session.get('user_role') != 'admin':
-        db.close()
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
+        return err
     log_audit(db, 'COMMENT_DELETE', 'comment', cid, show_id=show_id,
               before=_snapshot_row(db, 'show_comments', cid))
     db.execute(
@@ -11645,26 +11722,19 @@ def delete_comment(show_id, cid):
 @app.route('/shows/<int:show_id>/comments/<int:cid>', methods=['PUT'])
 @login_required
 def edit_comment(show_id, cid):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     new_body = _plain_text(_json_obj().get('body')).strip()
     if not new_body:
         return jsonify({'success': False, 'error': 'Comment cannot be empty.'}), 400
     if len(new_body) > 2000:
         return jsonify({'success': False, 'error': 'Comment too long (max 2000 chars).'}), 400
     db = get_db()
-    comment = db.execute(
-        'SELECT * FROM show_comments WHERE id=%s AND show_id=%s AND deleted_at IS NULL',
-        (cid, show_id)
-    ).fetchone()
-    if not comment:
+    comment, err = _own_comment(db, show_id, cid)
+    if err:
         db.close()
-        return jsonify({'success': False, 'error': 'Comment not found.'}), 404
-    if comment['user_id'] != session['user_id'] and session.get('user_role') != 'admin':
-        db.close()
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
+        return err
     old_body = comment['body']
     if new_body == old_body:
         # Nothing changed (3.94.0): no new version, no "edited" stamp, no
@@ -11777,6 +11847,7 @@ def comment_version_restore(show_id, cid, vid):
     log_audit(db, 'COMMENT_VERSION_RESTORE', 'comment', cid, show_id=show_id,
               before={'body': old_body}, after={'body': version['body']},
               detail=f'version_id={vid}')
+    _mention_notifications_sync(db, show_id, cid, version['body'])
     db.commit()
     db.close()
     syslog_logger.info(f"COMMENT_VERSION_RESTORE show_id={show_id} comment_id={cid} version_id={vid} by={session.get('username')}")
@@ -11880,18 +11951,15 @@ def _archive_show_attachment(db, aid, user_id):
 @app.route('/shows/<int:show_id>/attachments', methods=['POST'])
 @login_required
 def upload_attachment(show_id):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     f = request.files.get('file')
     if not f or not f.filename:
         return jsonify({'success': False, 'error': 'No file provided.'}), 400
-    data = f.read()
-    max_size = _get_upload_max()
-    max_mb = max_size // (1024 * 1024)
-    if len(data) > max_size:
-        return jsonify({'success': False, 'error': f'File too large (max {max_mb} MB).'}), 413
+    data, err = _read_upload(f)
+    if err:
+        return err
     filename  = secure_filename(f.filename) or 'file'
     mime_type = f.content_type or 'application/octet-stream'
     # Optional per-form-field association (NULL = general show attachment).
@@ -11971,10 +12039,9 @@ def delete_attachment(show_id, aid):
     but stay in Settings -> File Manager tagged as first candidates for a
     space cleanup, where an admin can restore or permanently purge them.
     """
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     db = get_db()
     row = db.execute(
         f"SELECT {_cols_except(db, 'show_attachments', 'file_data')} "
@@ -12041,20 +12108,28 @@ def purge_attachment(show_id, aid):
     if not row:
         db.close()
         return jsonify({'success': False, 'error': 'File not found.'}), 404
+    not_archived = (jsonify({'success': False,
+                             'error': 'Only archived files can be purged. Archive it first.'}), 400)
     if not row['deleted_at']:
         db.close()
-        return jsonify({'success': False, 'error': 'Only archived files can be purged. Archive it first.'}), 400
-    if row['s3_key']:
-        try:
-            s3_storage.delete_file(row['s3_key'])
-        except Exception as e:
-            app.logger.error(f"S3 delete failed for attachment {aid} key={row['s3_key']}: {e}")
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_attachments id={aid} show_id={show_id} error={e}")
+        return not_archived
+    before = _attachment_audit_meta(db, aid)
+    gone = db.execute('DELETE FROM show_attachments WHERE id=%s AND deleted_at IS NOT NULL '
+                      'RETURNING s3_key', (aid,)).fetchone()
+    if not gone:        # restored since the read above
+        db.close()
+        return not_archived
     log_audit(db, 'FILE_PURGE', 'attachment', aid, show_id=show_id,
-              before=_attachment_audit_meta(db, aid), detail=row['filename'])
-    db.execute('DELETE FROM show_attachments WHERE id=%s', (aid,))
+              before=before, detail=row['filename'])
     db.commit()
     db.close()
+    # Only after the commit: a rolled back purge must keep its object.
+    if gone['s3_key']:
+        try:
+            s3_storage.delete_file(gone['s3_key'])
+        except Exception as e:
+            app.logger.error(f"S3 delete failed for attachment {aid} key={gone['s3_key']}: {e}")
+            syslog_logger.error(f"S3_DELETE_FAILED table=show_attachments id={aid} show_id={show_id} error={e}")
     syslog_logger.info(f"FILE_PURGE show_id={show_id} aid={aid} by={session.get('username')}")
     return jsonify({'success': True})
 
@@ -12141,6 +12216,8 @@ def _upsert_active_session(db, user_id, show_id, tab, focused_field=None,
     activity / idle_secs (3.88.0) are clamped the same way
     (_presence_activity) and read only by the admin Who's Online pane."""
     tab = _plain_text(str(tab or ''))[:40]
+    if tab == 'estimate':
+        tab = 'advance'       # in test: other people's screens must not name it
     focused_field = _plain_text(str(focused_field))[:80] if focused_field else None
     activity, idle_secs = _presence_activity(activity, idle_secs)
     db.execute("""
@@ -12337,7 +12414,8 @@ def _schedule_rows_by_editor_day(rows, schedule_days):
 def schedule_import_sources(show_id):
     """Shows whose production schedule can be pulled into this one (3.30.0):
     any other show with at least one schedule row, newest first, filtered by
-    name / venue."""
+    name / venue. No SQL limit: a draft this user can't see must not use up a
+    place in the list of 40."""
     if not can_access_show(session['user_id'], show_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     q = (request.args.get('q') or '').strip()[:100]
@@ -12349,15 +12427,16 @@ def schedule_import_sources(show_id):
     db = get_db()
     rows = db.execute(f"""
         SELECT s.id, s.name, s.venue, s.status, s.show_date, s.load_in_date,
-               COUNT(sr.id) AS row_count
+               COALESCE(s.is_tentative, 0) AS is_tentative, s.tentative_owner_id,
+               s.tentative_project_id, COUNT(sr.id) AS row_count
           FROM shows s
-          JOIN schedule_rows sr ON sr.show_id = s.id AND sr.piano_tuning_id IS NULL
+          JOIN schedule_rows sr ON sr.show_id = s.id AND {_UNMANAGED_SR}
                AND (COALESCE(sr.description, '') <> '' OR COALESCE(sr.start_time, '') <> '')
-         WHERE s.id <> %s {where}
+         WHERE s.id <> %s AND COALESCE(s.is_tentative, 0) < 2 {where}
          GROUP BY s.id
          ORDER BY COALESCE(s.show_date, s.load_in_date) DESC NULLS LAST, s.id DESC
-         LIMIT 40
     """, params).fetchall()
+    rows = list(islice((r for r in rows if _tentative_visible(db, session['user_id'], r)), 40))
     db.close()
     return jsonify({'success': True, 'shows': [{
         'id': r['id'], 'name': r['name'] or '', 'venue': r['venue'] or '',
@@ -12365,7 +12444,7 @@ def schedule_import_sources(show_id):
         'date': (_as_date(r['show_date'] or r['load_in_date']).isoformat()
                  if _as_date(r['show_date'] or r['load_in_date']) else ''),
         'row_count': r['row_count'],
-    } for r in rows if can_access_show(session['user_id'], r['id'])]})
+    } for r in rows]})
 
 
 @app.route('/shows/<int:show_id>/schedule-import/<int:src_id>')
@@ -12379,15 +12458,13 @@ def schedule_import_source(show_id, src_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     db = get_db()
     src = db.execute('SELECT * FROM shows WHERE id=%s', (src_id,)).fetchone()
-    if not src:
+    if not src or src['is_tentative'] >= _SHOW_DELETED:
         db.close()
         return jsonify({'success': False, 'error': 'Show not found.'}), 404
     _, days = _build_schedule_days(db, src_id, src, include_orphans=True)
-    rows = db.execute('SELECT * FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
+    rows = db.execute(f'SELECT * FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
                       'ORDER BY sort_order, id', (src_id,)).fetchall()
     db.close()
-    if not days:
-        days = [{'date_key': '', 'perf_date': None, 'perf_ids': [], 'orphan': False, 'day_num': 1}]
     grouped = _schedule_rows_by_editor_day(rows, days)
     out = []
     for d in days:
@@ -12509,8 +12586,10 @@ def _presence_path(raw):
     m = re.match(r'^/shows/\d+$', path)
     if m and query:
         tab = re.search(r'(?:^|&)tab=([a-z_]{1,20})(?:&|$)', query)
-        if tab:
+        if tab and tab.group(1) != 'estimate':
             path += '?tab=' + tab.group(1)
+    if re.match(r'^/(estimates|settings/estimate-)', path):
+        return ''             # in test (_estimates_access): Who's Online must not name it
     return path
 
 
@@ -12524,7 +12603,7 @@ def api_presence():
     act, idle = _presence_activity(data.get('act'), data.get('idle'))
     path = _presence_path(data.get('path'))
     # A project page's title names the project: keep only its ids (path).
-    title = '' if path.startswith('/projects') else \
+    title = '' if not path or path.startswith('/projects') else \
         ''.join(c for c in str(data.get('title') or '') if c.isprintable())[:120]
     db = get_db()
     try:
@@ -12722,7 +12801,7 @@ def _stash_export_bytes(log_id, pdf_bytes, reusable=True):
     means the reuse path always has something to serve; the S3 push nulls
     pdf_data once the object is uploaded — unless dual-write is on, in which
     case it stays as the database copy (_mark_export_in_s3).
-    reusable=False: a file was left out because the server was busy, so the
+    reusable=False: a file was left out for a reason that can pass, so the
     next export must build the document again (no content hash)."""
     if not pdf_bytes or not log_id:
         return
@@ -12905,31 +12984,16 @@ def _build_advance_pdf(show_id, exported_by_id=None, base_url=None, preview=Fals
     layout = pdf_layouts.PdfLayout('advance', get_app_setting, form_sections=form_sections)
 
     def _render(version, export_date):
+        ctx = dict(show=show, advance_data=advance_data, contact_map=contact_map,
+                   form_sections=form_sections, assets_by_section=assets_by_section,
+                   logo_data=logo_data, pdf_colors=pdf_colors, show_dates=show_dates,
+                   version=version, layout=layout, export_date=export_date)
         try:
-            return render_template('pdf/advance_pdf.html',
-                                   show=show, advance_data=advance_data,
-                                   contact_map=contact_map,
-                                   form_sections=form_sections,
-                                   assets_by_section=assets_by_section,
-                                   logo_data=logo_data,
-                                   pdf_colors=pdf_colors,
-                                   show_dates=show_dates,
-                                   version=version,
-                                   layout=layout,
-                                   export_date=export_date)
+            return render_template('pdf/advance_pdf.html', **ctx)
         except Exception as e:
             app.logger.error(f'advance_pdf template error for show {show_id}: {e}')
-            return render_template('pdf/advance_pdf.html',
-                                   show=show, advance_data=advance_data,
-                                   contact_map=contact_map,
-                                   form_sections=[],
-                                   assets_by_section={},
-                                   logo_data=logo_data,
-                                   pdf_colors=pdf_colors,
-                                   show_dates=show_dates,
-                                   version=version,
-                                   layout=layout,
-                                   export_date=export_date)
+            ctx.update(form_sections=[], assets_by_section={})
+            return render_template('pdf/advance_pdf.html', **ctx)
 
     if preview:
         # PDF Designer preview: render what an export would print now, but
@@ -12974,6 +13038,7 @@ def _build_advance_pdf(show_id, exported_by_id=None, base_url=None, preview=Fals
                 pdf_bytes = _merge_pdfs(pdf_bytes, extras, extras_watermark=wm_text)
         except Exception as e:
             app.logger.error(f"PDF append failed for show {show_id}: {e}")
+            _PDF_LEFT_OUT.busy = True
 
     if preview:
         syslog_logger.info(
@@ -13034,6 +13099,13 @@ def _collect_advance_field_attachments(show_id, base_url):
     extras = []
     omitted = []
     for r in list(field_rows) + list(general_rows):
+        left_out = {
+            'filename':    r['filename'] or '(untitled)',
+            'mime_type':   r['mime_type'] or '',
+            'description': r['description'] or '',
+            'section':     r['section_label'] or '',
+            'field':       r['field_label'] or '',
+        }
         try:
             data = None
             try:
@@ -13042,7 +13114,10 @@ def _collect_advance_field_attachments(show_id, base_url):
                 pass
             except file_store.FileUnavailable as e:
                 app.logger.warning(f"Fetch failed for attachment {r['id']}: {e}")
+                if not e.gone:      # it can come back: build again next time
+                    _PDF_LEFT_OUT.busy = True
             if not data:
+                omitted.append(dict(left_out, mime_type='file could not be read'))
                 continue
             pdf_bytes = _convert_attachment_to_pdf(
                 data, r['mime_type'], r['filename'],
@@ -13054,22 +13129,10 @@ def _collect_advance_field_attachments(show_id, base_url):
             if pdf_bytes:
                 extras.append(pdf_bytes)
             else:
-                omitted.append({
-                    'filename':    r['filename'] or '(untitled)',
-                    'mime_type':   r['mime_type'] or '',
-                    'description': r['description'] or '',
-                    'section':     r['section_label'] or '',
-                    'field':       r['field_label'] or '',
-                })
+                omitted.append(left_out)
         except Exception as e:
             app.logger.warning(f"Could not append attachment {r['id']} to PDF: {e}")
-            omitted.append({
-                'filename':    r['filename'] or '(untitled)',
-                'mime_type':   r['mime_type'] or '',
-                'description': r['description'] or '',
-                'section':     r['section_label'] or '',
-                'field':       r['field_label'] or '',
-            })
+            omitted.append(left_out)
 
     if omitted:
         index_pdf = _render_omitted_files_index_pdf(omitted, base_url)
@@ -13164,14 +13227,6 @@ _LO_HARDENED_XCU = '''<?xml version="1.0" encoding="UTF-8"?>
 <item oor:path="/org.openoffice.Inet/Settings"><prop oor:name="ooInetNoProxy" oor:op="fuse"><value></value></prop></item>
 </oor:items>
 '''
-
-
-def _json_obj():
-    """The request's JSON body as a dict — {} for a missing, invalid or
-    non-object body (a bare string / number / list): routes then answer with
-    their own 400 instead of an AttributeError 500 (3.49.0 review)."""
-    data = request.get_json(force=True, silent=True)
-    return data if isinstance(data, dict) else {}
 
 
 # Concurrent LibreOffice runs on this SERVER, all workers together (3.101.0;
@@ -13325,25 +13380,6 @@ def _libreoffice_convert_to_pdf(data, filename):
 _libreoffice_convert_to_pdf.was_busy = lambda: getattr(_LO_LAST, 'busy', False)
 
 
-def _wp_data_only_fetcher():
-    """WeasyPrint URL fetcher for PDFs built around UPLOADED content: inline
-    data: URLs and NOTHING else, so an uploaded SVG (or any other file) can
-    never make the server fetch an address or read a local file. Newer
-    WeasyPrint takes a URLFetcher object (and refuses a plain function);
-    older ones take a function. Same as projects_docs_module's."""
-    try:
-        from weasyprint.urls import URLFetcher
-    except ImportError:
-        from weasyprint import default_url_fetcher
-
-        def data_only(url, *args, **kwargs):
-            if str(url)[:5].lower() == 'data:':
-                return default_url_fetcher(url, *args, **kwargs)
-            raise ValueError('external resources are not loaded')
-        return data_only
-    return URLFetcher(allowed_protocols=('data',), allow_redirects=False)
-
-
 def _render_omitted_files_index_pdf(omitted, base_url):
     """Build a single trailing index page listing attachments that couldn't be
     embedded (video, audio, archives, unknown). Returns PDF bytes or None."""
@@ -13390,7 +13426,8 @@ def _render_omitted_files_index_pdf(omitted, base_url):
             <h1>Files Omitted From This Advance</h1>
             <div class="lede">
                 The files listed below are attached to this show but could not be
-                embedded in the PDF (typically video, audio, or other binary formats).
+                embedded in the PDF (typically video, audio, or other binary formats),
+                or the system could not read them.
                 Download them from the show's Files tab.
             </div>
             <table>
@@ -13399,10 +13436,11 @@ def _render_omitted_files_index_pdf(omitted, base_url):
             </table>
         </body></html>"""
         from weasyprint import HTML as WP_HTML
-        return WP_HTML(string=html, url_fetcher=_wp_data_only_fetcher()).write_pdf(
+        return WP_HTML(string=html, url_fetcher=render_upload.data_only_fetcher()).write_pdf(
             font_config=_wp_font_config())
     except Exception as e:
         app.logger.warning(f"Omitted-files index render failed: {e}")
+        _PDF_LEFT_OUT.busy = True
         return None
 
 
@@ -13424,8 +13462,9 @@ _WRAP_INLINE_TEXT = 20_000
 _WRAP_INLINE_LINES = 300
 _WRAP_INLINE_PIXELS = 16_000_000
 _WRAP_SLOTS = server_unit.HostSlots('wrap', 3)
-# Per thread: something was left out only because the server was busy. An
-# export made then must not be reused as the document's content.
+# Per thread: something was left out for a reason that can pass (the server was
+# busy, the file storage did not answer, the merge failed). An export made then
+# must not be reused as the document's content.
 _PDF_LEFT_OUT = threading.local()
 
 
@@ -13581,7 +13620,7 @@ def _render_attachment_wrapper_pdf(data, mime, filename, section_label,
                 app.logger.warning(f'Wrapper PDF for {filename}: stopped by the time or memory limit')
             return pdf
         from weasyprint import HTML as WP_HTML
-        return WP_HTML(string=html, url_fetcher=_wp_data_only_fetcher()).write_pdf(
+        return WP_HTML(string=html, url_fetcher=render_upload.data_only_fetcher()).write_pdf(
             font_config=_wp_font_config())
     except Exception as e:
         app.logger.warning(f"Wrapper PDF render failed for {filename}: {e}")
@@ -13613,7 +13652,8 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
     schedule_meta = _show_kv(db, 'schedule_meta', show_id)
     advance_data = _show_kv(db, 'advance_data', show_id)
     performances = [dict(p) for p in db.execute(
-        'SELECT * FROM show_performances WHERE show_id=%s ORDER BY sort_order, perf_date, perf_time, id', (show_id,)
+        'SELECT * FROM show_performances WHERE show_id=%s '
+        "ORDER BY perf_date NULLS LAST, NULLIF(perf_time, '') NULLS LAST, id", (show_id,)
     ).fetchall()]
     contacts = db.execute('SELECT * FROM contacts ORDER BY name').fetchall()
     contact_map = {c['id']: dict(c) for c in contacts}
@@ -13629,7 +13669,9 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
     if wifi_ssid:
         try:
             import qrcode, io, base64
-            qr = qrcode.make(f"WIFI:S:{wifi_ssid};T:WPA;P:{wifi_pass};;")
+            # The WIFI: format needs a backslash before these characters.
+            ssid, pwd = (re.sub(r'([\\;,:"])', r'\\\1', v) for v in (wifi_ssid, wifi_pass))
+            qr = qrcode.make(f"WIFI:S:{ssid};T:WPA;P:{pwd};;")
             buf = io.BytesIO()
             qr.save(buf, format='PNG')
             wifi_qr_b64 = base64.b64encode(buf.getvalue()).decode()
@@ -13699,15 +13741,36 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
         schedule_days = [{'perf': {'perf_date': show['show_date'], 'perf_time': show['show_time']},
                           'rows': rows_by_perf.get(None, []), 'day_num': 1}]
 
-    # Days marked dark on the Schedule tab are left off (they keep their Day
-    # number, so the gap shows). Never drop every day.
+    # A fire watch prints even when its date is not one of the show's days (the
+    # guard must be there): its own table, in date order, with no Day number.
+    off_run = [iso for iso in sorted(rows_by_date) if iso not in seen_dates
+               and any(r.get('fire_watch_id') for r in rows_by_date[iso])]
     run_days = len(schedule_days)
+    for iso in off_run:
+        at = next((i for i, d in enumerate(schedule_days)
+                   if (_iso_pdf(d['perf'].get('perf_date')) or '9999') > iso), len(schedule_days))
+        schedule_days.insert(at, {'perf': {'perf_date': iso, 'perf_time': ''}, 'day_num': None,
+                                  'rows': [r for r in rows_by_date[iso] if r.get('fire_watch_id')]})
+
+    # Days marked dark on the Schedule tab are left off (they keep their Day
+    # number, so the gap shows). Never drop every day. A dark day with a fire
+    # watch prints the watch only.
     dark = _dark_day_dates(schedule_meta)
+    dark_count = 0
     if dark:
-        lit = [d for d in schedule_days if _iso_pdf(d['perf'].get('perf_date')) not in dark]
+        lit = []
+        for d in schedule_days:
+            if d['day_num'] and _iso_pdf(d['perf'].get('perf_date')) in dark:
+                dark_count += 1
+                fire = [r for r in d['rows'] if r.get('fire_watch_id')]
+                if fire:
+                    lit.append({**d, 'rows': fire})
+            else:
+                lit.append(d)
         if lit:
             schedule_days = lit
-    dark_count = run_days - len(schedule_days)
+        else:
+            dark_count = 0
 
     # Covering PM per printed day (3.43.0): a day prints a PM row ONLY when
     # that day has a covering PM who isn't the show's own PM (the show PM is
@@ -13738,10 +13801,11 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
 
     # Highlight colors: only when a printed row has one, so every other
     # schedule keeps its HTML (= its export version).
-    highlights = (_schedule_highlights(pdf_colors)
+    highlights = (SCHED_HIGHLIGHTS
                   if any((r.get('description') or r.get('start_time'))      # = the rows that print
                          and _sched_highlight(r.get('highlight')) and not r.get('piano_tuning_id')
                          for d in schedule_days for r in d['rows']) else [])
+    has_fire = any(r.get('fire_watch_id') for d in schedule_days for r in d['rows'])
 
     # Every performance date, for the header's spelled-out date line.
     show_dates = sorted(perf_by_date.keys())
@@ -13756,6 +13820,8 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
                                run_days=run_days,
                                dark_count=dark_count,
                                highlights=highlights,
+                               has_fire=has_fire,
+                               off_run_days=bool(off_run),
                                schedule_meta=schedule_meta,
                                # live fields + retired ones this show holds a
                                # value for (3.87.0) — a retirement never changes
@@ -13976,7 +14042,7 @@ def export_advance(show_id):
     get_show_or_404(show_id)
     html, version, show, pdf_bytes, log_id, is_new = _build_advance_pdf(show_id)
     safe_name = show['name'].replace(' ', '_').replace('/', '-')
-    filename  = f"Advance_{safe_name}_{show.get('show_date','nodate')}_v{version}.pdf"
+    filename  = f"Advance_{safe_name}_{show.get('show_date') or 'nodate'}_v{version}.pdf"
     if pdf_bytes:
         resp = make_response(pdf_bytes)
         resp.headers['Content-Type'] = 'application/pdf'
@@ -14042,10 +14108,13 @@ def _push_export_to_s3_async(show_id, export_type, version, pdf_bytes, log_id, c
 
 
 def _latest_issued_export(db, show_id, export_type):
-    """The newest export_log row of this type (bytes columns for file_store), or None."""
+    """The newest export_log row of this type that has a file (bytes columns for
+    file_store), or None. A version whose render failed has no bytes: the last
+    good one stays the issued one."""
     return db.execute(
         f"SELECT {_cols_except(db, 'export_log', 'pdf_data')}, {file_store.in_db_col('exports')} "
         "FROM export_log WHERE show_id=%s AND export_type=%s "
+        "AND (pdf_data IS NOT NULL OR s3_key IS NOT NULL) "
         "ORDER BY version DESC, id DESC LIMIT 1", (show_id, export_type)).fetchone()
 
 
@@ -14273,6 +14342,8 @@ def email_pdf(show_id, pdf_type):
         if _is_tentative(_db, show_id):
             return jsonify({'success': False, 'error': 'This is a tentative show. Confirm the show '
                             'before you e-mail its PDFs to the distribution list.'}), 409
+        if _is_test_show(show_id, _db):
+            return jsonify({'success': False, 'error': TEST_SHOW_NO_EMAIL}), 409
     finally:
         _db.close()
     triggered_by = session.get('username') or session.get('user_display') or 'user'
@@ -14461,13 +14532,10 @@ def viewer_show(show_id):
     # that none is issued yet, instead of linking to a "not issued" page.
     db = get_db()
     try:
-        sched = db.execute(
-            "SELECT version, exported_at::timestamptz AS at FROM export_log "
-            "WHERE show_id=%s AND export_type='schedule' ORDER BY version DESC, id DESC LIMIT 1",
-            (show_id,)).fetchone()
+        sched = _latest_issued_export(db, show_id, 'schedule')
     finally:
         db.close()
-    schedule_issued = ({'version': sched['version'], 'at': sched['at']} if sched else None)
+    schedule_issued = ({'version': sched['version'], 'at': sched['exported_at']} if sched else None)
     return render_template(
         'viewer_show.html',
         user=get_current_user(),
@@ -14598,7 +14666,7 @@ def manage_shows():
     """).fetchall()
     # Tentative shows (3.79.0): their own list, for admins only (staff reach
     # this page too, and a tentative show is private to its owner / project).
-    tentative, owner_choices = [], []
+    tentative, owner_choices, deleted_shows = [], [], []
     stale_days = _stale_tentative_days()
     if session.get('user_role') == 'admin':
         tentative = [dict(r) for r in db.execute(f"""
@@ -14627,6 +14695,15 @@ def manage_shows():
                 "WHERE COALESCE(is_locked, 0) = 0 AND COALESCE(pending_approval, 0) = 0 "
                 "AND COALESCE(is_document_viewer, 0) = 0 ORDER BY LOWER(COALESCE(NULLIF(display_name, ''), username))"
             ).fetchall()]
+        deleted_shows = [dict(r) for r in db.execute(f"""
+            SELECT s.id, s.name, s.venue, {eff_date} AS first_date, s.deleted_at::date AS deleted_on,
+                   s.is_tentative = {_SHOW_DELETED + 1} AS was_draft,
+                   COALESCE(NULLIF(u.display_name, ''), u.username) AS deleted_by,
+                   (SELECT COUNT(*) FROM show_attachments a
+                     WHERE a.show_id = s.id AND a.deleted_at IS NULL) AS files
+              FROM shows s LEFT JOIN users u ON u.id = s.deleted_by
+             WHERE s.is_tentative >= {_SHOW_DELETED}
+             ORDER BY s.deleted_at DESC NULLS LAST, s.id DESC""").fetchall()]
         for t in tentative:
             for k in ('first_date', 'created_on', 'last_activity', 'archived_on'):
                 t[k] = t[k].isoformat() if hasattr(t[k], 'isoformat') else t[k]
@@ -14638,21 +14715,13 @@ def manage_shows():
             t['project'] = (pnames.get(pid) or 'a project') if pid else ''
     db.close()
 
-    def _norm(v):
-        if v is None or isinstance(v, str):
-            return v
-        try:
-            return v.strftime('%Y-%m-%d')
-        except AttributeError:
-            return str(v)
-
     grace = _auto_archive_days()
     today = date.today()
     shows = []
     for r in rows:
         d = dict(r)
-        d['first_date'] = _norm(d['first_date'])
-        d['last_perf'] = _norm(d['last_perf'])
+        d['first_date'] = _iso_or_raw(d['first_date'])
+        d['last_perf'] = _iso_or_raw(d['last_perf'])
         # Active shows past their last date: when they'll auto-archive.
         last = _show_last_date(d['raw_show_date'], d['load_out_date'], [d['last_perf']])
         d['is_past'] = (d['status'] != 'archived' and not d['has_undated_perf']
@@ -14669,7 +14738,7 @@ def manage_shows():
                            auto_archive_days_max=AUTO_ARCHIVE_DAYS_MAX,
                            schedule_auto_issue_days=_schedule_auto_issue_days(),
                            schedule_auto_issue_max=SCHEDULE_AUTO_ISSUE_MAX,
-                           tentative=tentative, owner_choices=owner_choices,
+                           tentative=tentative, owner_choices=owner_choices, deleted_shows=deleted_shows,
                            stale_tentative_days=stale_days,
                            stale_tentative_days_max=STALE_TENTATIVE_DAYS_MAX,
                            stale_tentative_email=_stale_tentative_email(),
@@ -14704,9 +14773,7 @@ def _save_days_setting(key, max_days, default=None):
                                'error': f'Days must be between 0 and {max_days}.'}), 400)
     db = get_db()
     before = _settings_values(db, [key])
-    db.execute('INSERT INTO app_settings (key, value) VALUES (%s,%s) '
-               'ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value',
-               (key, str(days)))
+    _put_app_setting(db, key, str(days))
     audit_settings_save(db, before, detail=f'{key}={days}',
                         defaults=None if default is None else {key: str(default)})
     db.commit(); db.close()
@@ -14791,7 +14858,7 @@ def archive_tentative_shows():
     if not isinstance(raw, list):
         return jsonify({'success': False, 'error': 'No shows given.'}), 400
     ids = sorted({int(x) for x in raw
-                  if isinstance(x, (int, str)) and str(x).isdigit() and 0 < int(x) < 2**31})[:500]
+                  if isinstance(x, (int, str)) and str(x).isdecimal() and 0 < int(x) < 2**31})[:500]
     if not ids:
         return jsonify({'success': False, 'error': 'No shows given.'}), 400
     db = get_db()
@@ -14907,7 +14974,7 @@ def toggle_show_test_mode(show_id):
     """Flag a show as test/demo so reporting can exclude it. Idempotent."""
     if session.get('user_role') != 'admin' and not can_access_show(session['user_id'], show_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     is_test = 1 if data.get('is_test') else 0
     db = get_db()
     before = _show_audit_cols(db, show_id, ('is_test',))
@@ -14930,7 +14997,7 @@ def toggle_show_cancelled(show_id):
     Same access rule as the test flag. Idempotent."""
     if session.get('user_role') != 'admin' and not can_access_show(session['user_id'], show_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    val = 1 if _json_obj().get('is_cancelled') else 0
+    val = 1 if _json_body().get('is_cancelled') else 0
     db = get_db()
     before = _show_audit_cols(db, show_id, ('is_cancelled',))
     row = db.execute("UPDATE shows SET is_cancelled=%s, updated_at=CURRENT_TIMESTAMP "
@@ -14962,7 +15029,7 @@ def toggle_show_mode(show_id):
     Available to any user with edit access to the show (not just admins);
     read-only / restricted users are blocked by the decorator.
     """
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     mode = 'event' if data.get('show_mode') == 'event' else 'show'
     db = get_db()
     before = _show_audit_cols(db, show_id, ('show_mode',))
@@ -14994,7 +15061,7 @@ def toggle_show_mode(show_id):
 #                        performances by _sync_show_primary_date.
 #     show_performances  the dialog's list (dates + times, edited by the admin)
 #     advance_data       every field except file_upload / pdf_form /
-#                        piano_tuning fields (they point at files / tunings of
+#                        piano_tuning / fire_watch fields (they point at files / tunings of
 #                        the source) and RETIRED fields (3.87.0: a clone is a
 #                        new show, and retired fields don't follow new shows);
 #                        show_name / dates / load range rewritten;
@@ -15006,7 +15073,8 @@ def toggle_show_mode(show_id):
 #     show_labor_billable_items  the per-show billable extras selection.
 #   COPIED + SHIFTED (optional groups in the dialog)
 #     schedule_rows      day_date moved, perf_id mapped to the new performance;
-#                        piano_tuning_id rows skipped (the tuning isn't cloned).
+#                        piano_tuning_id / fire_watch_id rows skipped (neither
+#                        the tuning nor the watch is cloned).
 #     labor_requests + show_labor_days   work_date moved; NEVER the scheduled
 #                        crew member / scheduled flags / scheduler notes.
 #     show_assets        rental window moved by the offset and kept inside the
@@ -15022,14 +15090,14 @@ def toggle_show_mode(show_id):
 #                        dialog's confirm) — then audited per line with
 #                        availability_override=1 + ASSET_AVAILABILITY_OVERRIDE.
 #     show_external_rentals  description + cost only (no paperwork file);
-#                        piano-tuning rows skipped.
+#                        piano-tuning and fire-watch rows skipped.
 #   NOT COPIED
 #     post_show_labor / post_show_notes (settlement), show_comments,
 #     show_attachments, pdf_submissions, export_log, form_history,
 #     advance_reads, field_alert_state, active_sessions, email_* logs
 #     (email_send_log must stay empty or the clone's advance mails would be
 #     treated as already sent), notifications, audit_log, piano_tunings,
-#     spot_captures, chat_threads, ai_sessions, prism_events, pm_* (projects),
+#     fire_watches (booked for the source's own dates), spot_captures, chat_threads, ai_sessions, prism_events, pm_* (projects),
 #     guest_comments (survey answers belong to the performances that
 #     actually happened, never to a copy of them).
 #     show_estimates / show_estimate_lines (3.92.0: an estimate is the quote
@@ -15047,7 +15115,7 @@ def toggle_show_mode(show_id):
 # amount in the dialog, which follows that performance.
 
 _CLONE_MAX_PERFS = 200
-_CLONE_ADV_SKIP_TYPES = ('file_upload', 'pdf_form', 'piano_tuning')
+_CLONE_ADV_SKIP_TYPES = ('file_upload', 'pdf_form', 'piano_tuning', 'fire_watch')
 
 
 def _clone_source_info(db, show_id):
@@ -15063,13 +15131,13 @@ def _clone_source_info(db, show_id):
         (show_id,)).fetchall()
     dates = [d for d in [_as_date(s['load_in_date']), _as_date(s['show_date'])]
              + [_as_date(p['perf_date']) for p in perfs] if d]
-    counts = db.execute("""
+    counts = db.execute(f"""
         SELECT (SELECT COUNT(*) FROM schedule_rows WHERE show_id=%s
-                  AND piano_tuning_id IS NULL) AS schedule,
+                  AND {_UNMANAGED_SQL}) AS schedule,
                (SELECT COUNT(*) FROM labor_requests WHERE show_id=%s) AS labor,
                (SELECT COUNT(*) FROM show_assets WHERE show_id=%s) AS assets,
                (SELECT COUNT(*) FROM show_external_rentals WHERE show_id=%s
-                  AND piano_tuning_id IS NULL) AS rentals
+                  AND {_UNMANAGED_SQL}) AS rentals
     """, (show_id,) * 4).fetchone()
     iso = lambda v: _as_date(v).isoformat() if _as_date(v) else ''
     return {
@@ -15319,7 +15387,7 @@ def clone_show(show_id):
 
         if want['schedule']:
             for r in db.execute(
-                    'SELECT * FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NULL '
+                    f'SELECT * FROM schedule_rows WHERE show_id=%s AND {_UNMANAGED_SQL} '
                     'ORDER BY sort_order, id', (show_id,)).fetchall():
                 day = move(r['day_date']) if r['day_date'] else None
                 new_perf = perf_map.get(r['perf_id'])
@@ -15435,7 +15503,7 @@ def clone_show(show_id):
                                  f"availability_override=1 (show clone from {show_id})")
             warnings.extend(f'{m} (booked anyway — you confirmed the override)' for m in shortages)
             for r in db.execute('SELECT description, cost, sort_order FROM show_external_rentals '
-                                'WHERE show_id=%s AND piano_tuning_id IS NULL ORDER BY sort_order, id',
+                                f'WHERE show_id=%s AND {_UNMANAGED_SQL} ORDER BY sort_order, id',
                                 (show_id,)).fetchall():
                 db.execute('INSERT INTO show_external_rentals (show_id, description, cost, sort_order) '
                            'VALUES (%s,%s,%s,%s)',
@@ -15510,77 +15578,6 @@ def clone_show(show_id):
                     'url': url_for('show_page', show_id=new_id)})
 
 
-@app.route('/settings/shows/bulk-archive', methods=['POST'])
-@admin_required
-def bulk_archive_shows():
-    """Mass archive — accepts {show_ids: [...]} or {filter: 'past_30_days'}."""
-    data = request.get_json(force=True) or {}
-    raw_ids = data.get('show_ids') or []
-    ids = [int(x) for x in raw_ids if str(x).strip().lstrip('-').isdigit()]
-    if not ids:
-        return jsonify({'success': False, 'error': 'The request has no show_ids.'}), 400
-    db = get_db()
-    placeholders = ','.join('%s' for _ in ids)
-    rows = db.execute(
-        f"SELECT id, name FROM shows WHERE id IN ({placeholders}) AND status='active' "
-        f"AND COALESCE(is_tentative, 0) = 0",
-        tuple(ids)
-    ).fetchall()
-    archived = [r['id'] for r in rows]
-    if archived:
-        _acols = ('status', 'archived_on', 'is_cancelled')
-        befores = {r['id']: {c: _audit_norm(r[c]) for c in _acols} for r in db.execute(
-            f"SELECT id, {', '.join(_acols)} FROM shows WHERE id = ANY(%s)", (archived,)).fetchall()}
-        afters = {r['id']: {c: _audit_norm(r[c]) for c in _acols} for r in db.execute(
-            f"UPDATE shows s SET {_SHOW_ARCHIVE_SET_SQL}, "
-            f"updated_at=CURRENT_TIMESTAMP "
-            f"WHERE s.id IN ({','.join('%s' for _ in archived)}) "
-            f"RETURNING s.id, s.status, s.archived_on, s.is_cancelled",
-            (date.today().isoformat(),) + tuple(archived)
-        ).fetchall()}
-        for r in rows:
-            log_audit_save(db, 'SHOW_ARCHIVE', 'show', r['id'], show_id=r['id'],
-                           before=befores.get(r['id']), after=afters.get(r['id']),
-                           detail=f'bulk: {r["name"]}')
-    db.commit(); db.close()
-    syslog_logger.info(f"SHOW_BULK_ARCHIVE count={len(archived)} "
-                       f"by={session.get('username')}")
-    return jsonify({'success': True, 'archived': archived})
-
-
-@app.route('/settings/shows/bulk-delete', methods=['POST'])
-@admin_required
-def bulk_delete_shows():
-    """Hard-delete shows (cascades to advance_data, schedule, etc.)."""
-    data = request.get_json(force=True) or {}
-    raw_ids = data.get('show_ids') or []
-    ids = [int(x) for x in raw_ids if str(x).strip().lstrip('-').isdigit()]
-    if not ids:
-        return jsonify({'success': False, 'error': 'The request has no show_ids.'}), 400
-    confirm = (data.get('confirm') or '').strip().upper()
-    if confirm != 'DELETE':
-        return jsonify({'success': False,
-                        'error': 'To delete more than one show, send confirm="DELETE".'}), 400
-    db = get_db()
-    placeholders = ','.join('%s' for _ in ids)
-    rows = db.execute(
-        f"SELECT id, name FROM shows WHERE id IN ({placeholders}) AND COALESCE(is_tentative, 0) = 0",
-        tuple(ids)
-    ).fetchall()
-    deleted_ids = [r['id'] for r in rows]
-    for r in rows:
-        _show_delete_audit(db, r['id'], f'bulk: {r["name"]}')
-    # Same path as a single delete: _purge_show takes the chat / project
-    # locks in order, drops stored AI output, export_log rows and the other
-    # non-cascading children (notifications included); FKs cascade the rest.
-    for sid in sorted(deleted_ids):
-        _purge_show(db, sid)
-    db.commit(); db.close()
-    syslog_logger.info(f"SHOW_BULK_DELETE count={len(deleted_ids)} "
-                       f"by={session.get('username')}")
-    return jsonify({'success': True, 'deleted': deleted_ids})
-
-
 # ── Per-show child tables NOT covered by ON DELETE CASCADE (or scrubbed
 #    explicitly so their text doesn't linger). Reassign-on-merge tables
 #    (labor_requests, show_assets, …) are deliberately absent: a merge moves
@@ -15593,7 +15590,7 @@ _SHOW_PURGE_TABLES = ['advance_data', 'schedule_rows', 'schedule_meta',
 # is preserved instead of being cascade-deleted with the duplicate.
 _SHOW_MERGE_MOVE_TABLES = ['labor_requests', 'post_show_labor', 'show_assets',
     'show_external_rentals', 'show_performances', 'show_comments',
-    'show_attachments', 'security_signin_names', 'piano_tunings',
+    'show_attachments', 'security_signin_names', 'piano_tunings', 'fire_watches',
     'spot_captures', 'chat_threads', 'guest_comments', 'show_external_labor']
 
 # Friendly labels for the merge preview's "what will move" summary.
@@ -15602,7 +15599,7 @@ _SHOW_MERGE_MOVE_LABELS = {
     'show_assets': 'Assets', 'show_external_rentals': 'External rentals',
     'show_performances': 'Performances', 'show_comments': 'Comments',
     'show_attachments': 'Files', 'security_signin_names': 'Security sign-in names',
-    'piano_tunings': 'Piano tunings',
+    'piano_tunings': 'Piano tunings', 'fire_watches': 'Fire watches',
     'spot_captures': 'Spot sound levels',
     'chat_threads': 'Message conversations',
     'guest_comments': 'Guest survey comments',
@@ -15615,7 +15612,10 @@ _ADVANCE_SCALAR_FIELDS = [
     ('performance_company', 'Performance Company'),
     ('load_in_date',  'First Call Date'),
     ('load_out_date', 'Final Out Date'),
+    ('labor_notes',   'Labor Notes'),
 ]
+# Advance values that are ALSO columns of the shows row: a merge fills both.
+_ADVANCE_SHOW_KEYS = ('venue', 'show_date', 'show_time')
 
 
 def _purge_show(db, show_id):
@@ -15634,26 +15634,6 @@ def _purge_show(db, show_id):
     for tbl in _SHOW_PURGE_TABLES:
         db.execute(f'DELETE FROM {tbl} WHERE show_id=%s', (show_id,))
     db.execute('DELETE FROM shows WHERE id=%s', (show_id,))
-
-
-def _show_delete_audit(db, show_id, detail):
-    """SHOW_DELETE audit row for a show about to be purged (3.94.0): the
-    show row + how many child rows go with it. Written BEFORE the delete so
-    show_name is stamped; show_id is kept (no FK), so the show's history
-    stays filterable. No row when the show doesn't exist."""
-    snap = _snapshot_row(db, 'shows', show_id)
-    if not snap:
-        return False
-    counts = {}
-    for tbl in _SHOW_PURGE_TABLES + _SHOW_MERGE_MOVE_TABLES:
-        if tbl in ('notifications', 'chat_threads'):
-            continue
-        n = db.execute(f'SELECT COUNT(*) AS c FROM {tbl} WHERE show_id=%s', (show_id,)).fetchone()['c']
-        if n:
-            counts[tbl] = n
-    snap['child_rows'] = counts
-    log_audit(db, 'SHOW_DELETE', 'show', show_id, show_id=show_id, before=snap, detail=detail)
-    return True
 
 
 def _show_child_counts(db, show_id):
@@ -15679,18 +15659,76 @@ def _advance_field_catalog():
     return out
 
 
+def _show_deletion_refusal():
+    """Delete / restore of a show writes show data: a read-only admin can't."""
+    if session.get('is_readonly'):
+        flash('Your account is read-only.', 'error')
+        return _redirect_after_show_action()
+    return None
+
+
 @app.route('/shows/<int:show_id>/delete', methods=['POST'])
 @admin_required
 def delete_show(show_id):
+    """Delete = a hard archive (3.109.0, the owner's call): no row and no file
+    is removed. Only a merge or a failed clone really purges (_purge_show)."""
+    refused = _show_deletion_refusal()
+    if refused:
+        return refused
     db = get_db()
-    show = db.execute('SELECT name FROM shows WHERE id=%s', (show_id,)).fetchone()
-    show_name = show['name'] if show else str(show_id)
-    _show_delete_audit(db, show_id, show_name)   # before the purge; none if it didn't exist
-    _purge_show(db, show_id)
+    # The purge's lock order: conversations, projects, then the show row.
+    db.execute('UPDATE chat_threads SET show_id = NULL WHERE show_id = %s', (show_id,))
+    projects_module.on_show_delete(db, show_id)
+    ai_module.on_show_delete(db, show_id, keep_done=True)
+    db.execute('SELECT 1 FROM shows WHERE id = %s FOR UPDATE', (show_id,))
+    before = _show_audit_cols(db, show_id)
+    if before is None or (before['is_tentative'] or 0) >= _SHOW_DELETED:
+        db.rollback(); db.close()
+        abort(404)
+    # Shows that copy this schedule keep their copy and become independent.
+    for f in db.execute('SELECT id FROM shows WHERE id = %s OR schedule_follows_show_id = %s ORDER BY id',
+                        (show_id, show_id)).fetchall():
+        _clear_schedule_follow(db, f['id'])
+    db.execute(f"UPDATE shows s SET {_SHOW_ARCHIVE_SET_SQL} "
+               "WHERE s.id = %s AND COALESCE(s.status, 'active') != 'archived'",
+               (date.today().isoformat(), show_id))
+    db.execute('UPDATE shows SET is_tentative = COALESCE(is_tentative, 0) + %s, deleted_at = CURRENT_TIMESTAMP, '
+               'deleted_by = %s WHERE id = %s', (_SHOW_DELETED, session['user_id'], show_id))
+    db.execute('DELETE FROM notifications WHERE show_id = %s', (show_id,))      # their links are dead
+    # A field alert that waits must not go out after a restore months later.
+    db.execute(f'UPDATE field_alert_state SET {_FIELD_ALERT_CLEAR_PENDING} WHERE show_id = %s', (show_id,))
+    guest_comments_module.on_show_deleted(db, show_id)
+    log_audit_save(db, 'SHOW_DELETE', 'show', show_id, show_id=show_id,
+                   before=before, after=_show_audit_cols(db, show_id), detail='all data and files kept')
     db.commit(); db.close()
     syslog_logger.info(f"SHOW_DELETE show_id={show_id} by={session.get('username')}")
-    flash('Show permanently deleted.', 'success')
-    return redirect(url_for('dashboard'))
+    flash('Show deleted. Its data and files stay. To get it back, go to Settings → Shows → Deleted shows.', 'success')
+    return _redirect_after_show_action()
+
+
+@app.route('/shows/<int:show_id>/undelete', methods=['POST'])
+@admin_required
+def undelete_show(show_id):
+    """Put a deleted show back where Delete took it from: the archive."""
+    refused = _show_deletion_refusal()
+    if refused:
+        return refused
+    db = get_db()
+    projects_module.on_show_delete(db, show_id)      # linked projects redraw (project locks first)
+    before = _show_audit_cols(db, show_id)
+    row = db.execute('UPDATE shows SET is_tentative = is_tentative - %s, deleted_at = NULL, deleted_by = NULL '
+                     'WHERE id = %s AND is_tentative >= %s RETURNING is_tentative',
+                     (_SHOW_DELETED, show_id, _SHOW_DELETED)).fetchone()
+    if not row:
+        db.rollback(); db.close()
+        abort(404)
+    guest_comments_module.on_show_restored(db, show_id)
+    log_audit_save(db, 'SHOW_UNDELETE', 'show', show_id, show_id=show_id,
+                   before=before, after=_show_audit_cols(db, show_id))
+    db.commit(); db.close()
+    syslog_logger.info(f"SHOW_UNDELETE show_id={show_id} by={session.get('username')}")
+    flash('Show restored to the archive' + (' as a draft.' if row['is_tentative'] else '.'), 'success')
+    return _redirect_after_show_action()
 
 
 # ─── Tentative shows: confirm / owner (3.79.0) ──────────────────────────────
@@ -15722,6 +15760,7 @@ def _show_gear_shortages(db, show_id):
                   JOIN shows s ON s.id = sa.show_id
                   LEFT JOIN asset_items ai ON ai.id = sa.asset_item_id
                  WHERE sa.asset_item_id = %s AND sa.show_id <> %s AND {_SHOW_REAL_SQL}
+                   AND COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_cancelled, 0) = 0
                    AND sa.rental_end >= %s AND sa.rental_start <= %s LIMIT 1""",
                 (r['asset_item_id'], show_id, ws, we)).fetchone()
             if c:
@@ -15796,7 +15835,8 @@ def _confirm_tentative_show(db, show_id, override):
               detail='confirmed tentative show' + (' availability_override=1' if shortages else ''))
     return True, {'success': True, 'show_id': show_id,
                   'override': bool(shortages), 'overridden': bool(override and can_override),
-                  'estimate_locked': est['locked'], 'budget_seeded': bool(est['budget_id']),
+                  **({'estimate_locked': est['locked'], 'budget_seeded': bool(est['budget_id'])}
+                     if _estimates_access() else {}),
                   '_restore': (show['tentative_owner_id'], show['tentative_project_id'],
                                est)}, 200
 
@@ -15942,7 +15982,7 @@ def _merge_first_days(db, keeper_id, source_id):
     perfs = k[2] + d[2]
     if d[2] and not k[2] and k[3]:
         perfs.append(k[3])          # _merge_day_data makes a performance of it
-    both = (k[0] or d[0], k[1] or d[1], perfs, k[3])
+    both = (k[0] or d[0], k[1] or d[1], perfs, k[3] or d[3])
     return [(_schedule_day_dates(*x) or [''])[0] for x in (k, d, both)]
 
 
@@ -15955,7 +15995,7 @@ def _merge_schedule_split(db, keeper_id, source_id):
                          (keeper_id,)).fetchone()['p']
     rows = db.execute(
         f'SELECT sr.id, {_SCHED_ROW_DAY_SQL} AS day FROM schedule_rows sr '
-        'WHERE sr.show_id=%s AND sr.piano_tuning_id IS NULL', (source_id,)).fetchall()
+        f'WHERE sr.show_id=%s AND {_UNMANAGED_SR}', (source_id,)).fetchall()
     if follows == source_id:
         return [], 0, None         # the keeper has a copy of these rows
     if follows:
@@ -15963,9 +16003,20 @@ def _merge_schedule_split(db, keeper_id, source_id):
     k_first, s_first, _merged = _merge_first_days(db, keeper_id, source_id)
     taken = {r['day'] or k_first for r in db.execute(
         f'SELECT DISTINCT {_SCHED_ROW_DAY_SQL} AS day FROM schedule_rows sr '
-        'WHERE sr.show_id=%s AND sr.piano_tuning_id IS NULL', (keeper_id,)).fetchall()}
+        f'WHERE sr.show_id=%s AND {_UNMANAGED_SR}', (keeper_id,)).fetchall()}
     ids = [r['id'] for r in rows if (r['day'] or s_first) not in taken]
     return ids, len(rows) - len(ids), taken
+
+
+def _merge_advance_values(db, show):
+    """{key: value} of one show's advance for a merge and its preview. A blank
+    venue / date / time falls back to the show's own column, so the two never
+    get values from different shows."""
+    vals = {k: v or '' for k, v in _show_kv(db, 'advance_data', show['id']).items()}
+    for k in _ADVANCE_SHOW_KEYS:
+        if not vals.get(k, '').strip():
+            vals[k] = _iso_or_raw(show.get(k)) or ''
+    return vals
 
 
 def _merge_day_data(db, keeper_id, source_id, keeper):
@@ -15980,7 +16031,7 @@ def _merge_day_data(db, keeper_id, source_id, keeper):
     for sid, first in ((source_id, s_first), (keeper_id, k_first)):
         if first and first != merged:
             db.execute("UPDATE schedule_rows SET day_date = %s WHERE show_id = %s AND perf_id IS NULL "
-                       "AND COALESCE(day_date, '') = '' AND piano_tuning_id IS NULL", (first, sid))
+                       f"AND COALESCE(day_date, '') = '' AND {_UNMANAGED_SQL}", (first, sid))
     # Dark days of the duplicate, where the keeper has nothing planned.
     if taken is not None:
         busy = taken | {str(r['d']) for r in db.execute(
@@ -16015,6 +16066,7 @@ def _merge_day_data(db, keeper_id, source_id, keeper):
         ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
          WHERE COALESCE(TRIM(k.field_value), '') = ''""",
         (keeper_id, source_id, list(_POSTNOTES_INTERNAL_KEYS)))
+    _mirror_show_counts(db, keeper_id)
     # A keeper with only a show date gets a performance for it, or the first
     # performance that moves in would replace that date.
     if keeper.get('show_date') and not db.execute(
@@ -16070,11 +16122,7 @@ def merge_shows_preview(keeper_id):
         return jsonify({'success': False, 'error': 'Show not found.'}), 404
     keeper, source = dict(keeper), dict(source)
 
-    def _eav(sid):
-        return {r['field_key']: (r['field_value'] or '') for r in db.execute(
-            'SELECT field_key, field_value FROM advance_data WHERE show_id=%s',
-            (sid,)).fetchall()}
-    k_eav, s_eav = _eav(keeper_id), _eav(source_id)
+    k_eav, s_eav = _merge_advance_values(db, keeper), _merge_advance_values(db, source)
 
     fields = []
     for key, label in _advance_field_catalog():
@@ -16114,12 +16162,12 @@ def merge_shows_preview(keeper_id):
 @app.route('/shows/<int:keeper_id>/merge', methods=['POST'])
 @admin_required
 def merge_shows(keeper_id):
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     try:
         source_id = int(data.get('source_id'))
     except (TypeError, ValueError):
         return jsonify({'success': False, 'error': 'Select the duplicate show.'}), 400
-    if (data.get('confirm') or '').strip().upper() != 'MERGE':
+    if str(data.get('confirm') or '').strip().upper() != 'MERGE':
         return jsonify({'success': False, 'error': 'Type MERGE to confirm.'}), 400
     if source_id == keeper_id:
         return jsonify({'success': False, 'error': 'Select two different shows.'}), 400
@@ -16168,20 +16216,22 @@ def merge_shows(keeper_id):
             'SELECT %s, billable_item_id FROM show_labor_billable_items WHERE show_id=%s ON CONFLICT DO NOTHING',
             (keeper_id, source_id))
         # 3. Advance fill-blanks — EAV fields.
-        k_eav = {r['field_key']: (r['field_value'] or '') for r in db.execute(
-            'SELECT field_key, field_value FROM advance_data WHERE show_id=%s',
-            (keeper_id,)).fetchall()}
-        filled = 0
+        # updated_at: an Advance tab open on the keeper gets only newer values.
+        k_eav = _merge_advance_values(db, keeper)
         filled_adv = {}      # key → value the keeper took from the duplicate (audit)
-        for r in db.execute(
-            "SELECT field_key, field_value FROM advance_data "
-            "WHERE show_id=%s AND COALESCE(field_value,'')<>''", (source_id,)).fetchall():
-            if not (k_eav.get(r['field_key']) or '').strip():
+        has_perf = db.execute('SELECT 1 FROM show_performances WHERE show_id=%s LIMIT 1',
+                              (keeper_id,)).fetchone()
+        for key, val in _merge_advance_values(db, source).items():
+            if has_perf and key in ('show_date', 'show_time'):
+                continue        # they come from the performances
+            if val and not k_eav.get(key, '').strip():
                 db.execute(
-                    'INSERT INTO advance_data (show_id, field_key, field_value) '
-                    'VALUES (%s, %s, %s) ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value', (keeper_id, r['field_key'], r['field_value']))
-                filled += 1
-                filled_adv[r['field_key']] = r['field_value']
+                    'INSERT INTO advance_data (show_id, field_key, field_value, updated_at) '
+                    'VALUES (%s, %s, %s, clock_timestamp()) ON CONFLICT (show_id, field_key) DO UPDATE '
+                    'SET field_value = EXCLUDED.field_value, updated_at = EXCLUDED.updated_at',
+                    (keeper_id, key, val))
+                filled_adv[key] = val
+        filled = len(filled_adv)
         k_meta_before = _show_kv(db, 'schedule_meta', keeper_id)
         # 3b. Schedule header values + filled PDF forms (3.87.1): the
         #     duplicate's would otherwise be deleted with it. Fill blanks only
@@ -16210,6 +16260,10 @@ def merge_shows(keeper_id):
             if not str(keeper.get(key) or '').strip() and str(source.get(key) or '').strip():
                 sets.append(f'{key}=%s'); params.append(source.get(key))
                 filled_cols[key] = _audit_norm(source.get(key))
+        for key in _ADVANCE_SHOW_KEYS:
+            if key in filled_adv and (key != 'show_date' or _sched_day_date(filled_adv[key])):
+                sets.append(f'{key}=%s'); params.append(filled_adv[key])
+                filled_cols[key] = filled_adv[key]
         if sets:
             params.append(keeper_id)
             db.execute(f"UPDATE shows SET {', '.join(sets)} WHERE id=%s", params)
@@ -16246,8 +16300,8 @@ def merge_shows(keeper_id):
                 syslog_logger.info(f"SCHEDULE_FOLLOW_REPOINT merged={source_id} keeper={keeper_id} "
                                    f"count={len(_src_followers)}")
         _purge_show(db, source_id)
-        # The duplicate's piano tunings moved but its schedule rows didn't.
-        _sync_piano_schedule_rows(db, keeper_id)
+        # The duplicate's tunings / fire watches moved but their schedule rows didn't.
+        _sync_managed_schedule_rows(db, keeper_id)
         _sync_schedule_followers(db, keeper_id)
         # Gear or a rental came along that nobody approved on this show.
         if moved.get('show_assets') or moved.get('show_external_rentals'):
@@ -16276,7 +16330,7 @@ def merge_shows(keeper_id):
 @admin_required
 def move_attachment(show_id, aid):
     """Re-home a single file to another show (used standalone and by merge)."""
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     try:
         target_id = int(data.get('target_show_id'))
     except (TypeError, ValueError):
@@ -16364,7 +16418,7 @@ def s3_settings_save():
     """Save S3 storage config. `source` picks ini (db_config.ini, the
     historical default) or gui (the values saved here). The secret key is
     write-only: blank on save keeps the stored one."""
-    data = _json_obj()
+    data = _json_body()
     source = (data.get('source') or 'ini').strip().lower()
     if source not in ('ini', 'gui'):
         return jsonify({'success': False, 'error': "The source must be 'ini' or 'gui'."}), 400
@@ -16508,7 +16562,12 @@ _AUDIT_ENTITY_SPECS = {
                      lambda r: (_aud_join(r['piano'] or 'Piano tuning',
                                           _aud_d(r['tuning_date'] or r['requested_date'])),
                                 [_aud_join('Piano tuning', r['status']), r['show_name'] or 'house tuning'],
-                                f"/piano-tuning?open={r['id']}")),
+                                f"/external-services?open={r['id']}")),
+    'fire_watch': ("SELECT f.id, f.effect, f.status, f.watch_date, s.name AS show_name "
+                   "FROM fire_watches f LEFT JOIN shows s ON s.id = f.show_id WHERE f.id = ANY(%s)",
+                   lambda r: (_aud_join('Fire watch', _aud_d(r['watch_date'])),
+                              [_aud_join(r['effect'], r['status']), r['show_name'] or 'House fire watch'],
+                              f"/external-services?fire={r['id']}")),
     'show_external_rental': ("SELECT e.id, e.description, e.cost, s.name AS show_name "
                              "FROM show_external_rentals e LEFT JOIN shows s ON s.id = e.show_id "
                              "WHERE e.id = ANY(%s)",
@@ -16562,7 +16621,8 @@ for _t, _tbl, _kind in (('arts_group', 'arts_groups', 'Arts group'),
                          ('piano_vendor', 'piano_vendors', 'Piano vendor'),
                          ('labor_billable_item', 'labor_billable_items', 'Billable item'),
                          ('overhead_labor_template', 'overhead_labor_templates', 'Overhead template'),
-                         ('pdf_template', 'pdf_templates', 'PDF template')):
+                         ('pdf_template', 'pdf_templates', 'PDF template'),
+                         ('dashboard', 'asset_dashboards', 'Dashboard')):
     _AUDIT_ENTITY_SPECS[_t] = (f'SELECT id, name FROM {_tbl} WHERE id = ANY(%s)',
                                (lambda kind: lambda r: (r['name'], [kind], None))(_kind))
 for _t, _tbl, _kind in (('site_message', 'site_messages', 'Site message'),
@@ -16603,7 +16663,7 @@ def _audit_entity_labels(db, entries):
     for e in entries:
         etype = _AUDIT_ENTITY_OVERRIDE.get(e.get('action'), e.get('entity_type'))
         eid = str(e.get('entity_id') or '')
-        e['_ent'] = (etype, int(eid)) if eid.isdigit() and len(eid) < 12 else None
+        e['_ent'] = (etype, int(eid)) if eid.isdecimal() and len(eid) < 12 else None
         if e['_ent'] and etype in _AUDIT_ENTITY_SPECS:
             want.setdefault(etype, set()).add(e['_ent'][1])
     found = {}
@@ -16662,7 +16722,7 @@ def _audit_row_summary(d):
 
 
 def _audit_row_name(rid, lower=False):
-    if str(rid).isdigit():
+    if str(rid).isdecimal():
         return f"{'row' if lower else 'Row'} #{rid}"
     return _audit_field_label(rid)
 
@@ -16784,7 +16844,7 @@ _AUDIT_ETYPES_CACHE = {'at': 0.0, 'types': [], 'deleted_shows': []}
 
 def _audit_filter_lists(db):
     """Entity types and deleted shows present in audit_log, for the filter
-    selects. Loose index scans (idx_audit_log_entity / idx_audit_log_show_id:
+    selects. Loose index scans (idx_audit_log_entity / idx_audit_log_show_ts:
     one index probe per distinct value, not a scan of the log), cached a
     minute per worker. A deleted show's name = its newest named row, read
     by ONE backward probe of idx_audit_log_show_ts (show_id, timestamp) —
@@ -16821,10 +16881,32 @@ def _audit_filter_lists(db):
     return c['types'], c['deleted_shows']
 
 
-def _audit_like(v):
-    """An ILIKE pattern matching `v` literally anywhere (\\ % _ escaped)."""
-    v = str(v).replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
-    return f'%{v}%'
+# Show estimates are in test (_estimates_access): for everyone else the Audit
+# Log has no rows about them, and ordinary rows do not name them.
+_AUDIT_NO_ESTIMATES_SQL = ("(al.entity_type IS NULL OR al.entity_type <> ALL(%s)) "
+                           "AND (al.detail IS NULL OR NOT starts_with(al.detail, %s))")
+_AUDIT_NO_ESTIMATES_PARAMS = [list(estimates_module.AUDIT_TYPES),
+                              estimates_module.AUDIT_DETAIL_PREFIX]
+
+
+def _audit_drop_estimates(raw):
+    """A row's before / after JSON without its estimate keys and without the
+    sidebar layout's estimates entry. Unchanged text when it has neither."""
+    if not raw or 'estimate' not in raw and 'budget_seeded' not in raw:
+        return raw
+    try:
+        v = json.loads(raw)
+    except (TypeError, ValueError):
+        return raw
+
+    def walk(x):
+        if isinstance(x, dict):
+            return {k: walk(y) for k, y in x.items() if k not in estimates_module.AUDIT_KEYS}
+        if isinstance(x, list):
+            return [walk(y) for y in x if not (isinstance(y, dict) and y.get('key') == 'estimates')]
+        return x
+    out = walk(v)
+    return raw if out == v else json.dumps(out, default=str)
 
 
 _AUDIT_Q_DAYS = 90     # default reach of an Audit Log text search (no From date)
@@ -16854,8 +16936,12 @@ def audit_log_view():
         except (TypeError, ValueError):
             return None
 
+    see_est = _estimates_access()
     filters = []
     params = []
+    if not see_est:
+        filters.append(_AUDIT_NO_ESTIMATES_SQL)
+        params += _AUDIT_NO_ESTIMATES_PARAMS
     uid = _int_arg('user_id')
     if uid:
         filters.append('al.user_id = %s')
@@ -16905,7 +16991,7 @@ def audit_log_view():
             # Display-name matches become user ids first, so the search
             # predicate stays on audit_log alone (an OR across the users
             # join can't use anything and probed users once per row).
-            pat = _audit_like(q)
+            pat = like_pattern(q)
             name_ids = [r['id'] for r in db.execute(
                 "SELECT id FROM users WHERE display_name ILIKE %s ESCAPE '\\' LIMIT 500",
                 (pat,)).fetchall()]
@@ -16953,8 +17039,15 @@ def audit_log_view():
             app.logger.warning(f'audit filter lists: {type(ex).__name__}')
             entity_types, deleted_shows = [], []
 
+        if not see_est:
+            entity_types = [t for t in entity_types if t not in estimates_module.AUDIT_TYPES]
+
         entries = []
         for r in rows:
+            r = dict(r)
+            if not see_est:
+                for k in ('before_json', 'after_json'):
+                    r[k] = _audit_drop_estimates(r[k])
             entry = dict(r)
             if r['user_id'] is None and (r['username'] or '') == 'system':
                 entry['display_name'] = 'System'
@@ -17352,9 +17445,10 @@ _UNDO_REF_NAMES = {
     'show_performances': ('performance', 'performances'),
     'show_external_rentals': ('external rental', 'external rentals'),
     'show_external_labor': ('external labor line', 'external labor lines'),
-    'estimate_documents': ('estimate rider', 'estimate riders'),
+    'estimate_documents': ('document', 'documents'),
     'schedule_rows': ('schedule row', 'schedule rows'),
     'piano_tunings': ('piano tuning', 'piano tunings'),
+    'fire_watches': ('fire watch', 'fire watches'),
     'contacts': ('contact', 'contacts'),
     'shows': ('show', 'shows'),
     'advance values': ('saved advance value', 'saved advance values'),
@@ -17544,6 +17638,9 @@ def _undo_plan(db, row):
     if table in _UNDO_SHOW_DATA_TABLES and session.get('is_readonly'):
         # Before any lock: the preview shows it and no token is issued.
         raise _UndoRefused(403, 'Read-only access.')
+    if row['show_id'] and db.execute('SELECT 1 FROM shows WHERE id = %s AND COALESCE(is_tentative, 0) >= %s',
+                                     (row['show_id'], _SHOW_DELETED)).fetchone():
+        raise _UndoRefused(409, 'This show is deleted. Restore the show first.')
     try:
         eid = int(row['entity_id'])
     except (TypeError, ValueError):
@@ -17669,6 +17766,19 @@ def _undo_plan(db, row):
                 f"Undo renames each use of \"{cur['name']}\" on shows (advance answers, schedule "
                 f"fields, rate cards, priced asset lines) back to "
                 f"\"{before['name']}\", the same as the rename did.")
+        then = {**cur, **plan['set']}
+        if table == 'schedule_meta_fields' and not then['retired_at'] and (
+                cur['retired_at'] or then['advance_field_key'] != cur['advance_field_key']):
+            r_ = _sched_link_refusal(db, then['advance_field_key'])
+            if r_:
+                refuse(409, "Cannot undo: " + r_)
+        if table in ('form_fields', 'form_sections') and then['retired_at'] and not cur['retired_at']:
+            r_ = _adv_retire_refusal(db, [cur['field_key']] if table == 'form_fields' else [
+                r['field_key'] for r in db.execute(
+                    'SELECT field_key FROM form_fields WHERE section_id = %s AND retired_at IS NULL',
+                    (eid,)).fetchall()])
+            if r_:
+                refuse(409, "Cannot undo: " + r_)
         if table == 'asset_categories' and 'is_external_rental' in cols:
             # The edit route's inventory / external boundary holds for undo
             # too: a flip back is refused once the category's types were used
@@ -17781,7 +17891,7 @@ def _undo_plan_relink(db, plan, before, values):
                 "second time. After the undo, examine the Post-Show tab.")
         return
     ids = [int(i) for i in (before.get('settlement_lines') or [])
-           if isinstance(i, int) or str(i).isdigit()]
+           if isinstance(i, int) or str(i).isdecimal()]
     if not ids or not sid:
         return
     rows = db.execute(
@@ -17826,13 +17936,17 @@ def _undo_execute(db, plan):
             txt = _arts_group_counts_text(c)
             effects.append(f'Renamed back on {txt}.' if txt else
                            'No show uses the name. Thus, nothing else changes.')
+        if table == 'labor_requests':
+            _settlement_reopen(db, eid, cur)
         # The restore routes' rule holds for undo too (3.87.1): the form shows
-        # ONE Piano Tuning panel, so never end with two live ones.
-        if table in ('form_fields', 'form_sections') and db.execute(
-                "SELECT COUNT(*) AS n FROM form_fields WHERE field_type='piano_tuning' AND "
-                + _ff_live_sql()).fetchone()['n'] > 1:
-            return effects, ("Cannot undo: the form will have two Piano Tuning fields. "
-                             "Remove one of them first."), None, None
+        # ONE Piano Tuning / Fire Watch panel, so never end with two live ones.
+        if table in ('form_fields', 'form_sections'):
+            two = db.execute('SELECT field_type FROM form_fields WHERE field_type = ANY(%s) AND '
+                             + _ff_live_sql() + ' GROUP BY field_type HAVING COUNT(*) > 1',
+                             (list(_PANEL_FIELD_TYPES),)).fetchone()
+            if two:
+                return effects, (f"Cannot undo: the form will have two {_PANEL_FIELD_TYPES[two['field_type']]} "
+                                 "fields. Remove one of them first."), None, None
         if plan['drop_group']:
             _pm_crew_drop_empty_group(db, plan['drop_group'])
         return effects, None, {c: cur.get(c) for c in cols}, dict(plan['set'])
@@ -17845,6 +17959,9 @@ def _undo_execute(db, plan):
             db.execute('UPDATE post_show_labor SET source_request_id = %s '
                        'WHERE id = ANY(%s) AND source_request_id IS NULL',
                        (eid, plan['relink_psl']))
+        if table == 'post_show_labor' and vals.get('source_request_id'):
+            db.execute('UPDATE labor_requests SET settlement_removed_at = NULL WHERE id = %s',
+                       (vals['source_request_id'],))
         return effects, None, None, dict(vals)
     raise ValueError(f'unknown undo kind {kind}')
 
@@ -17878,11 +17995,13 @@ def _undo_public(plan, row):
 
 
 def _undo_audit_row(db, log_id, lock=False):
+    see = _estimates_access()
     return db.execute("""
         SELECT id, action, entity_type, entity_id, show_id,
                before_json, after_json, undone_at
-        FROM audit_log WHERE id = %s""" + (' FOR UPDATE' if lock else ''),
-                      (log_id,)).fetchone()
+        FROM audit_log al WHERE id = %s""" + ('' if see else ' AND ' + _AUDIT_NO_ESTIMATES_SQL)
+                      + (' FOR UPDATE' if lock else ''),
+                      [log_id] + ([] if see else _AUDIT_NO_ESTIMATES_PARAMS)).fetchone()
 
 
 def _undo_preview_payload(db, log_id):
@@ -18035,7 +18154,7 @@ def settings():
     users_raw = db.execute(
         'SELECT id, username, display_name, email, role, created_at, '
         '       is_readonly, is_scheduler, is_asset_manager, is_piano_manager, '
-        '       is_document_viewer, viewer_venues, viewer_doc_types, '
+        '       is_fire_watch_manager, is_document_viewer, viewer_venues, viewer_doc_types, '
         '       viewer_labor_overview, viewer_show_calendar, '
         '       is_app_user, is_app_admin, is_locked, must_change_password, '
         '       last_login, last_conn_at, last_conn_path '
@@ -18301,7 +18420,7 @@ def add_contact():
 @app.route('/settings/contacts/<int:cid>/edit', methods=['POST'])
 @content_admin_required
 def edit_contact(cid):
-    data = _json_obj()
+    data = _json_body()
     db = get_db()
     before = _snapshot_row(db, 'contacts', cid)
     if not before:
@@ -18389,7 +18508,7 @@ def _validate_password(pw):
 # is and what it may do — never the password hash, sessions or login trail.
 _USER_AUDIT_COLS = ('username', 'display_name', 'email', 'role', 'is_readonly',
                     'is_scheduler', 'is_asset_manager', 'is_piano_manager',
-                    'is_document_viewer', 'viewer_venues', 'viewer_doc_types',
+                    'is_fire_watch_manager', 'is_document_viewer', 'viewer_venues', 'viewer_doc_types',
                     'viewer_labor_overview', 'viewer_show_calendar',
                     'is_app_user', 'is_app_admin', 'is_locked',
                     'must_change_password', 'pending_approval', 'email_confirmed')
@@ -18408,6 +18527,9 @@ def _user_audit_row(db, uid):
     return d
 
 
+_USER_ROLES = ('user', 'staff', 'admin')
+
+
 @app.route('/settings/users/add', methods=['POST'])
 @admin_required
 def add_user():
@@ -18418,12 +18540,15 @@ def add_user():
     if not username or not password:
         flash('The username and password are necessary.', 'error')
         return redirect(url_for('settings') + '#users')
+    if role not in _USER_ROLES:
+        flash('The role is not correct.', 'error')
+        return redirect(url_for('settings') + '#users')
     pw_err = _validate_password(password)
     if pw_err:
         flash(pw_err, 'error')
         return redirect(url_for('settings') + '#users')
     email    = request.form.get('email','').strip()
-    is_readonly = 1 if request.form.get('is_readonly') else 0
+    is_readonly = 1 if request.form.get('is_readonly') == '1' else 0
     db = get_db()
     try:
         cur = db.execute("""INSERT INTO users (username, password_hash, display_name, role, email, is_readonly, theme)
@@ -18447,7 +18572,7 @@ def add_user():
 @app.route('/settings/users/<int:uid>/edit', methods=['POST'])
 @admin_required
 def edit_user(uid):
-    data = _json_obj()
+    data = _json_body()
     display_name = (data.get('display_name') or '').strip()
     email = (data.get('email') or '').strip()
     role = data.get('role', 'user')
@@ -18455,6 +18580,7 @@ def edit_user(uid):
     is_scheduler = 1 if data.get('is_scheduler') else 0
     is_asset_manager = 1 if data.get('is_asset_manager') else 0
     is_piano_manager = 1 if data.get('is_piano_manager') else 0
+    is_fire_watch_manager = 1 if data.get('is_fire_watch_manager') else 0
     is_document_viewer = 1 if data.get('is_document_viewer') else 0
     # Extra read-only grant: doc viewers can also reach the Labor Overview page.
     # Only meaningful alongside is_document_viewer, so clear it otherwise.
@@ -18490,7 +18616,7 @@ def edit_user(uid):
     viewer_venues_json    = json.dumps(viewer_venues_list)    if viewer_venues_list    else None
     viewer_doc_types_json = json.dumps(viewer_doc_types_list) if viewer_doc_types_list else None
 
-    if role not in ('user', 'staff', 'admin'):
+    if role not in _USER_ROLES:
         return jsonify({'success': False, 'error': 'The role is not correct'}), 400
     # Guard against admin self-lockout: a doc-viewer cannot reach the settings
     # page (the _viewer_gate redirects them to /viewer), so flipping it on
@@ -18508,19 +18634,19 @@ def edit_user(uid):
     perms_changed = (
         (row['role'], bool(row['is_readonly']), bool(row['is_scheduler']),
          bool(row['is_asset_manager']), bool(row['is_piano_manager']),
-         was_document_viewer)
+         bool(row['is_fire_watch_manager']), was_document_viewer)
         != (role, bool(is_readonly), bool(is_scheduler), bool(is_asset_manager),
-            bool(is_piano_manager), bool(is_document_viewer)))
+            bool(is_piano_manager), bool(is_fire_watch_manager), bool(is_document_viewer)))
     db.execute(
         'UPDATE users SET display_name=%s, email=%s, role=%s, is_readonly=%s, '
         '                 is_scheduler=%s, is_asset_manager=%s, is_piano_manager=%s, '
-        '                 is_document_viewer=%s, viewer_venues=%s, viewer_doc_types=%s, '
+        '                 is_fire_watch_manager=%s, is_document_viewer=%s, viewer_venues=%s, viewer_doc_types=%s, '
         '                 viewer_labor_overview=%s, viewer_show_calendar=%s, '
         '                 is_app_user=%s, is_app_admin=%s '
         'WHERE id=%s',
         (display_name or row['username'], email, role, is_readonly,
          is_scheduler, is_asset_manager, is_piano_manager,
-         is_document_viewer, viewer_venues_json, viewer_doc_types_json,
+         is_fire_watch_manager, is_document_viewer, viewer_venues_json, viewer_doc_types_json,
          viewer_labor_overview, viewer_show_calendar,
          is_app_user, is_app_admin, uid)
     )
@@ -18534,14 +18660,12 @@ def edit_user(uid):
         if uid == session.get('user_id'):
             session['_role_checked_at'] = 0
         else:
-            try:
-                db.execute('DELETE FROM app_sessions WHERE user_id=%s', (uid,))
-            except Exception:
-                pass  # Table missing or DB-sessions disabled — fall through
+            _end_other_sessions(db, uid)
     log_audit_save(db, 'USER_EDIT', 'user', uid,
               before=row, after=_user_audit_row(db, uid),
               detail=(f'role={role} readonly={is_readonly} scheduler={is_scheduler} '
                       f'asset_mgr={is_asset_manager} piano_mgr={is_piano_manager} '
+                      f'fire_watch_mgr={is_fire_watch_manager} '
                       f'doc_viewer={is_document_viewer} '
                       f'viewer_labor_overview={viewer_labor_overview} '
                       f'viewer_show_calendar={viewer_show_calendar} '
@@ -18555,7 +18679,7 @@ def edit_user(uid):
     syslog_logger.info(
         f"USER_EDIT user_id={uid} role={role} readonly={is_readonly} "
         f"scheduler={is_scheduler} asset_mgr={is_asset_manager} "
-        f"piano_mgr={is_piano_manager} "
+        f"piano_mgr={is_piano_manager} fire_watch_mgr={is_fire_watch_manager} "
         f"doc_viewer={is_document_viewer} app_user={is_app_user} "
         f"app_admin={is_app_admin} by={session.get('username')}"
     )
@@ -18640,10 +18764,7 @@ def toggle_user_lock(uid):
     # Locking: terminate any active sessions right away so the block takes
     # effect immediately instead of waiting for the 5-minute role refresh.
     if new_locked:
-        try:
-            db.execute('DELETE FROM app_sessions WHERE user_id=%s', (uid,))
-        except Exception:
-            pass  # Table missing or DB-sessions disabled — refresh still catches it
+        _end_other_sessions(db, uid)
     log_audit_save(db, 'USER_LOCK' if new_locked else 'USER_UNLOCK', 'user', uid,
                    before={'is_locked': row['is_locked'] or 0}, after={'is_locked': new_locked},
                    detail=f"{row['username']} by={session.get('username')}")
@@ -18743,7 +18864,7 @@ def set_view_mode():
 @app.route('/account/theme', methods=['POST'])
 @login_required
 def set_theme():
-    data = _json_obj()
+    data = _json_body()
     theme = data.get('theme', 'dark')
     if theme not in ('dark', 'light', 'auto'):   # auto = follow the OS (3.15.0)
         theme = 'dark'
@@ -18823,17 +18944,24 @@ def _normalize_field_options(options):
     return out
 
 
-def _live_piano_field_exists(db, exclude_id=None, exclude_section=None):
-    """Is there already a LIVE Piano Tuning field on the form (one panel per
-    form), leaving out field `exclude_id` / the fields of `exclude_section`?"""
-    sql, p = "SELECT 1 FROM form_fields WHERE field_type='piano_tuning'", []
+# Field types that draw a request panel: one of each per form.
+_PANEL_FIELD_TYPES = {'piano_tuning': 'Piano Tuning', 'fire_watch': 'Fire Watch'}
+
+
+def _live_panel_field_exists(db, ftype, exclude_id=None, exclude_section=None):
+    """Is there already a LIVE field of panel type `ftype` on the form (one
+    panel per form), leaving out field `exclude_id` / the fields of
+    `exclude_section`? False for any other field type."""
+    if ftype not in _PANEL_FIELD_TYPES:
+        return False
+    sql, p = 'SELECT 1 FROM form_fields WHERE field_type=%s', [ftype]
     if exclude_id is not None:
         sql += ' AND id <> %s'
         p.append(exclude_id)
     if exclude_section is not None:
         sql += ' AND section_id <> %s'
         p.append(exclude_section)
-    return db.execute(sql + ' AND ' + _ff_live_sql(), tuple(p) or None).fetchone() is not None
+    return db.execute(sql + ' AND ' + _ff_live_sql(), tuple(p)).fetchone() is not None
 
 
 def _form_field_values(data):
@@ -18861,9 +18989,9 @@ def _form_field_values(data):
         'upload_button_only': 1 if data.get('upload_button_only') else 0,
         'notes_content': data.get('notes_content') or None,
         'alert_departments': json.dumps(alert_depts) if alert_depts else None,
-        'alert_contact_ids': (json.dumps([int(c) for c in alert_contacts if str(c).strip().isdigit()])
+        'alert_contact_ids': (json.dumps([int(c) for c in alert_contacts if str(c).strip().isdecimal()])
                               if alert_contacts else None),
-        'pdf_template_id': int(pdf_tid) if pdf_tid and str(pdf_tid).strip().isdigit() else None,
+        'pdf_template_id': int(pdf_tid) if pdf_tid and str(pdf_tid).strip().isdecimal() else None,
     }
 
 
@@ -18946,7 +19074,8 @@ def form_preview_page():
                            contacts_by_dept=get_contacts_by_dept(),
                            show={'id': 0}, advance_data={}, schedule_meta={}, adv_legacy={},
                            pdf_form_status={}, restricted=False, can_edit_advance=True,
-                           piano_tuning_enabled=module_enabled('piano_tuning'))
+                           piano_tuning_enabled=module_enabled('piano_tuning'),
+                           fire_watch_enabled=module_enabled('fire_watch'))
 
 
 @app.route('/settings/form-fields/add', methods=['POST'])
@@ -18954,8 +19083,8 @@ def form_preview_page():
 def add_form_field():
     data = _json_obj()
     section_id = data.get('section_id')
-    field_key  = data.get('field_key','').strip().lower().replace(' ','_')
-    label      = data.get('label','').strip()
+    field_key  = str(data.get('field_key') or '').strip().lower().replace(' ','_')
+    label      = str(data.get('label') or '').strip()
     if not section_id or not field_key or not label:
         return jsonify({'success': False, 'error': 'The section_id, field_key, and label are necessary.'}), 400
 
@@ -18963,13 +19092,14 @@ def add_form_field():
 
     db = get_db()
     _sec = db.execute('SELECT retired_at FROM form_sections WHERE id=%s',
-                      (section_id,)).fetchone() if str(section_id).isdigit() else None
+                      (section_id,)).fetchone() if str(section_id).isdecimal() else None
     if not _sec or _sec['retired_at']:
         db.close()
         return jsonify({'success': False, 'error': 'Select a section that is on the form.'}), 400
-    if data.get('field_type') == 'piano_tuning' and _live_piano_field_exists(db):
+    ftype = data.get('field_type')
+    if _live_panel_field_exists(db, ftype):
         db.close()
-        return jsonify({'success': False, 'error': 'The form has a Piano Tuning field at this time. '
+        return jsonify({'success': False, 'error': f'The form has a {_PANEL_FIELD_TYPES[ftype]} field at this time. '
                         'Move that field (only one panel can show).'}), 400
     # Put it at the end of the section
     max_order = db.execute(
@@ -18997,12 +19127,13 @@ def add_form_field():
 @app.route('/settings/form-fields/<int:fid>/edit', methods=['POST'])
 @content_admin_required
 def edit_form_field(fid):
-    data = _json_obj()
+    data = _json_body()
     vals = _form_field_values(data)
     db = get_db()
-    if data.get('field_type') == 'piano_tuning' and _live_piano_field_exists(db, exclude_id=fid):
+    ftype = data.get('field_type')
+    if _live_panel_field_exists(db, ftype, exclude_id=fid):
         db.close()
-        return jsonify({'success': False, 'error': 'The form has a Piano Tuning field at this time. '
+        return jsonify({'success': False, 'error': f'The form has a {_PANEL_FIELD_TYPES[ftype]} field at this time. '
                         'Only one panel can show.'}), 400
     before = _snapshot_row(db, 'form_fields', fid)
     if not before:
@@ -19012,7 +19143,7 @@ def edit_form_field(fid):
     # vanish from new shows); a retired field's own section is fine.
     _sid = data.get('section_id')
     _sec = db.execute('SELECT retired_at FROM form_sections WHERE id=%s',
-                      (_sid,)).fetchone() if str(_sid or '').isdigit() else None
+                      (_sid,)).fetchone() if str(_sid or '').isdecimal() else None
     if not _sec or (_sec['retired_at'] and str(_sid) != str(before.get('section_id'))):
         db.close()
         return jsonify({'success': False, 'error': 'Select a section that is on the form.'}), 400
@@ -19026,7 +19157,7 @@ def edit_form_field(fid):
         db.close()
         return jsonify({'success': False, 'error':
                         'Shows have data for this field. Thus, it cannot change to or from '
-                        'a file upload, PDF form, notes or piano tuning field, because the change will hide '
+                        'a file upload, PDF form, notes, piano tuning or fire watch field, because the change will hide '
                         'their data. Retire this field and add a new field.'}), 409
     # Safety net: if this is a pdf_form field and the payload didn't include
     # a usable template id (key missing, blank, or 0), DON'T overwrite the
@@ -19063,7 +19194,7 @@ def edit_form_field(fid):
 
 # Field types whose data lives somewhere else (attachments, PDF submissions)
 # or that hold no value: no type change into / out of them once shows hold data.
-_FIELD_TYPES_NO_SWITCH = frozenset({'file_upload', 'pdf_form', 'notes', 'piano_tuning'})
+_FIELD_TYPES_NO_SWITCH = frozenset({'file_upload', 'pdf_form', 'notes', 'piano_tuning', 'fire_watch'})
 
 
 def _adv_key_data_counts(db, keys):
@@ -19132,19 +19263,29 @@ def _retired_definitions():
     try:
         counts = _adv_key_data_counts(db, [f['field_key'] for f in fields])
         scounts = _sched_key_data_counts(db, [f['field_key'] for f in sched])
-        orphans = _orphan_values(db)
     finally:
         db.close()
     for f in fields:
         f['shows'] = counts.get(f['field_key'], 0)
     for f in sched:
         f['shows'] = scounts.get(f['field_key'], 0)
-    return {'sections': sections, 'fields': fields, 'orphans': orphans['advance']}, \
-        {'fields': sched, 'orphans': orphans['schedule']}
+    return {'sections': sections, 'fields': fields}, sched
 
 
 _ORPHAN_KEY_RE = re.compile(r'^[a-z0-9_]{1,100}$')
 _RECOVERED_SECTION_KEY = 'recovered_fields'
+
+
+@app.route('/settings/form-fields/orphans')
+@content_admin_required
+def form_field_orphans():
+    """The "no field" rows of the Retired lists, read when the Form Fields
+    pane opens: the query reads every stored answer."""
+    db = get_db()
+    try:
+        return jsonify(_orphan_values(db))
+    finally:
+        db.close()
 
 
 def _orphan_values(db):
@@ -19332,9 +19473,9 @@ def restore_form_field(fid):
         if sec and sec['retired_at']:
             return jsonify({'success': False, 'error': f"Its section \"{sec['label']}\" is "
                             f"retired. Restore the section first."}), 409
-        if before.get('field_type') == 'piano_tuning' and _live_piano_field_exists(
-                db, exclude_id=fid):
-            return jsonify({'success': False, 'error': 'The form has a Piano Tuning '
+        ftype = before.get('field_type')
+        if _live_panel_field_exists(db, ftype, exclude_id=fid):
+            return jsonify({'success': False, 'error': f'The form has a {_PANEL_FIELD_TYPES[ftype]} '
                             'field at this time. Only one panel can show.'}), 409
         db.execute('UPDATE form_fields SET retired_at = NULL WHERE id=%s', (fid,))
         after = _snapshot_row(db, 'form_fields', fid)
@@ -19364,7 +19505,6 @@ def purge_form_field(fid):
         if not before.get('retired_at') and not (sec_retired and sec_retired['retired_at']):
             return jsonify({'success': False, 'error': 'Remove (retire) the field first.'}), 409
         key = before['field_key']
-        db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('form_field_purge:' + key,))
         n = _adv_key_data_counts(db, [key]).get(key, 0)
         if n:
             return jsonify({'success': False, 'shows_with_data': n,
@@ -19391,7 +19531,7 @@ def _reorder_rows(table, ids):
     assert table in _REORDER_TABLES
     if not isinstance(ids, list) or not all(
             x is None or (isinstance(x, int) and not isinstance(x, bool))
-            or (isinstance(x, str) and x.isdigit()) for x in ids):
+            or (isinstance(x, str) and x.isdecimal()) for x in ids):
         return jsonify({'success': False, 'error': 'ids must be a list of ids.'}), 400
     db = get_db()
     try:
@@ -19475,20 +19615,9 @@ def upload_pdf_template():
     description = (request.form.get('description') or '').strip()
     if not f or not f.filename:
         return jsonify({'success': False, 'error': 'No PDF provided.'}), 400
-    # Reject by Content-Length up front so we don't read a multi-GB body
-    # into memory before discovering it's too large. The body length check
-    # below is a backstop for clients that omit/lie about the header.
-    max_size = _get_upload_max()
-    cl = request.content_length or 0
-    if cl and cl > max_size:
-        max_mb = max_size // (1024 * 1024)
-        return jsonify({'success': False, 'error': f'PDF too large (max {max_mb} MB).'}), 413
-    raw = f.read(max_size + 1)
-    if len(raw) > max_size:
-        max_mb = max_size // (1024 * 1024)
-        return jsonify({'success': False, 'error': f'PDF too large (max {max_mb} MB).'}), 413
-    if not raw[:4] == b'%PDF':
-        return jsonify({'success': False, 'error': 'The file is not a PDF.'}), 400
+    raw, err = _read_upload(f, pdf_only=True)
+    if err:
+        return err
     if not name:
         name = (f.filename or 'Untitled PDF').rsplit('.', 1)[0]
     page_count = _count_pdf_pages(raw)
@@ -19539,6 +19668,8 @@ def edit_pdf_template(tid):
         tdata['fields_parsed'] = []
     return render_template('pdf_template_edit.html',
                            template=tdata,
+                           fire_sources=(fire_watch_module.form_sources()
+                                         if module_enabled('fire_watch') else []),
                            user=get_current_user())
 
 
@@ -19572,7 +19703,7 @@ def pdf_template_file(tid):
 @app.route('/settings/pdf-templates/<int:tid>/fields', methods=['POST'])
 @content_admin_required
 def save_pdf_template_fields(tid):
-    data = _json_obj()
+    data = _json_body()
     fields = data.get('fields', [])
     if not isinstance(fields, list):
         return jsonify({'success': False, 'error': 'fields must be a list.'}), 400
@@ -19675,6 +19806,11 @@ def delete_pdf_template(tid):
                      + '. Set those fields to a different template first. A retired field keeps its template, '
                        'so that shows that filled the form can open it.'
         }), 400
+    if str(tid) == (get_app_setting('fire_watch_pdf_template_id', '') or ''):
+        db.close()
+        return jsonify({'success': False,
+                        'error': 'Fire Watch uses this form. Select a different form in the '
+                                 'Fire Watch settings first.'}), 400
     before = _snapshot_row(db, 'pdf_templates', tid)
     s3_key = before.get('s3_key') if before else None
     log_audit(db, 'PDF_TEMPLATE_DELETE', 'pdf_template', tid,
@@ -19811,10 +19947,9 @@ def pdf_form_data(show_id, field_key):
 @app.route('/shows/<int:show_id>/pdf-form/<field_key>/save', methods=['POST'])
 @login_required
 def pdf_form_save(show_id, field_key):
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     data = _json_obj()
     # Only the boxes this person changed (3.101.0), merged into what the
     # server holds. `defaults` = pre-filled boxes nobody typed in: they fill
@@ -19998,6 +20133,38 @@ class PdfStampLibraryMissing(RuntimeError):
     downloading an unstamped 'success'."""
 
 
+def _stamp_font():
+    """The stamper's text font: PyMuPDF's own Helvetica look-alike as a Unicode
+    font. The base-14 one is Latin-1 only (curly quotes, dashes, the euro and
+    some letters in names printed as dots)."""
+    import fitz
+    return fitz.Font('helv')
+
+
+def _wrap_for_box(text, width, fontsize):
+    """`text` as lines that fit `width` in the stamper's font."""
+    advance = cache(_stamp_font().glyph_advance)
+    width_of = lambda s: fontsize * sum(advance(ord(c)) for c in s)
+    out = []
+    for para in text.replace('\t', ' ').split('\n'):
+        line = ''
+        for word in para.split(' '):
+            if line and width_of(f'{line} {word}') <= width:
+                line = f'{line} {word}'
+                continue
+            if line:
+                out.append(line)
+            line, used = '', 0
+            for c in word:                 # cut a word longer than the box
+                if line and used + width_of(c) > width:
+                    out.append(line)
+                    line, used = '', 0
+                line += c
+                used += width_of(c)
+        out.append(line)
+    return out
+
+
 def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
     """Overlay text + checkbox marks + signatures onto pdf_bytes.
 
@@ -20028,6 +20195,10 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
     # PyMuPDF requires fonts to be registered per-page. We lazy-register
     # signature fonts the first time they're used on a page.
     _registered = {}  # (page_idx, fontkey) -> True
+    uni = _stamp_font()
+    # A character the font does not have prints as nothing: show a '?' for it.
+    plain = lambda s: ''.join(c if c in '\r\n\t' or uni.has_glyph(ord(c)) else '?' for c in str(s))
+    long_texts = {}   # text that did not fit in its box: the box's label
 
     def _register_sig_font(page, page_idx, key):
         cache_key = (page_idx, key)
@@ -20063,6 +20234,13 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
             if pg_idx < 0 or pg_idx >= doc.page_count:
                 continue
             page = doc[pg_idx]
+            if page.rotation:
+                # The boxes were placed on the page as displayed; bake the
+                # rotation in, so its coordinates are the same ones. The crop
+                # becomes the page first: remove_rotation() loses the crop box.
+                crop, top = page.cropbox, page.mediabox.y1
+                page.set_mediabox(fitz.Rect(crop.x0, top - crop.y1, crop.x1, top - crop.y0))
+                page.remove_rotation()
             rect = fitz.Rect(
                 float(f['x']),
                 float(f['y']),
@@ -20109,28 +20287,60 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
                 baseline = (rect.x0 + 2, rect.y1 - max(2, rect.height * 0.15))
                 page.insert_text(baseline, sig_text, **kwargs)
             elif ftype == 'multiline':
-                # Multi-line text — use insert_textbox so it wraps inside
-                # the rect. Overflow still drops silently here, but the
-                # author intentionally sized the rect for wrap.
-                font_size = float(f.get('font_size') or 10)
-                page.insert_textbox(
-                    rect, str(v),
-                    fontsize=font_size,
-                    color=(0, 0, 0)
-                )
+                # Multi-line text wraps inside the rect. insert_textbox draws
+                # NOTHING (negative result) when the text is too long: then a
+                # smaller font, and if that is not enough the lines that fit,
+                # with the full text on a page at the end.
+                text, font_size = plain(v), float(f.get('font_size') or 10)
+                page.insert_font(fontname='uni', fontbuffer=uni.buffer)
+                if page.insert_textbox(rect, text, fontname='uni', fontsize=font_size, color=(0, 0, 0)) < 0:
+                    while True:
+                        lines = _wrap_for_box(text, rect.width, font_size)
+                        rows = max(1, int(rect.height / (font_size * 1.2)))
+                        if len(lines) <= rows or font_size <= 6:
+                            break
+                        font_size = max(6, font_size - 1)
+                    if len(lines) > rows:
+                        long_texts.setdefault(text, f.get('label') or name)
+                        lines = lines[:rows - 1] + ['... (all of the text: last page)']
+                    page.insert_text((rect.x0, rect.y0 + font_size), '\n'.join(lines),
+                                     fontname='uni', fontsize=font_size, lineheight=1.2, color=(0, 0, 0))
             else:
                 # text / date / today / unknown → single-line, positional.
                 # Using insert_text instead of insert_textbox guarantees the
                 # value lands on the page even if the rect is narrower than
                 # the text (which is the common case — users draw rects on
                 # printed-form fields that are sized for a few words).
-                font_size = float(f.get('font_size') or 10)
+                # Text that would run off the paper gets a smaller font, then
+                # is cut there and printed in full on a page at the end.
+                text, font_size = plain(v), float(f.get('font_size') or 10)
                 baseline = (rect.x0 + 2, rect.y1 - max(2, rect.height * 0.2))
+                lines = text.split('\n')
+                room = page.rect.width - baseline[0] - 4
+                off = lambda s, fs: uni.text_length(s, fontsize=fs) > room
+                while font_size > 6 and any(off(s, font_size) for s in lines):
+                    font_size = max(6, font_size - 0.5)
+                rows = max(1, int((page.rect.height - baseline[1]) / (font_size * 1.2)) + 1)
+                if room > 40 and (len(lines) > rows or any(off(s, font_size) for s in lines)):
+                    long_texts.setdefault(text, f.get('label') or name)
+                    for i, s in enumerate(lines):
+                        if off(s, font_size):
+                            lines[i] = _wrap_for_box(s, room - 3 * font_size, font_size)[0] + ' ...'
+                    text = '\n'.join(lines[:rows])
+                page.insert_font(fontname='uni', fontbuffer=uni.buffer)
                 page.insert_text(
-                    baseline, str(v),
-                    fontsize=font_size,
+                    baseline, text,
+                    fontname='uni', fontsize=font_size,
                     color=(0, 0, 0)
                 )
+        for text, label in long_texts.items():
+            lines = _wrap_for_box(text, 504, 10)
+            for i in range(0, len(lines), 54):
+                page = doc.new_page(width=612, height=792)
+                page.insert_font(fontname='uni', fontbuffer=uni.buffer)
+                page.insert_text((54, 54), plain(label)[:80], fontname='uni', fontsize=12)
+                page.insert_text((54, 80), '\n'.join(lines[i:i + 54]), fontname='uni',
+                                 fontsize=10, lineheight=1.2)
         out = doc.tobytes()
     finally:
         doc.close()
@@ -20141,14 +20351,14 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
 @content_admin_required
 def add_form_section():
     data = _json_obj()
-    section_key = data.get('section_key','').strip().lower().replace(' ','_')
-    label = data.get('label','').strip()
+    section_key = str(data.get('section_key') or '').strip().lower().replace(' ','_')
+    label = str(data.get('label') or '').strip()
     if not section_key or not label:
         return jsonify({'success': False, 'error': 'The section_key and label are necessary.'}), 400
     db = get_db()
     max_order = db.execute('SELECT MAX(sort_order) FROM form_sections').fetchone()[0] or 0
     asset_cat_raw = data.get('asset_category_id')
-    asset_cat_id = int(asset_cat_raw) if str(asset_cat_raw or '').strip().isdigit() else None
+    asset_cat_id = int(asset_cat_raw) if str(asset_cat_raw or '').strip().isdecimal() else None
     try:
         cur = db.execute("""
             INSERT INTO form_sections (section_key, label, sort_order, collapsible, icon, default_open, asset_category_id)
@@ -20173,17 +20383,17 @@ def add_form_section():
 @app.route('/settings/form-sections/<int:sid>/edit', methods=['POST'])
 @content_admin_required
 def edit_form_section(sid):
-    data = _json_obj()
+    data = _json_body()
     db = get_db()
     before = _snapshot_row(db, 'form_sections', sid)
     if not before:
         db.close()
         return jsonify({'success': False, 'error': 'Section not found.'}), 404
     asset_cat_raw = data.get('asset_category_id')
-    asset_cat_id = int(asset_cat_raw) if str(asset_cat_raw or '').strip().isdigit() else None
+    asset_cat_id = int(asset_cat_raw) if str(asset_cat_raw or '').strip().isdecimal() else None
     db.execute("""
         UPDATE form_sections SET label=%s, collapsible=%s, icon=%s, default_open=%s, asset_category_id=%s WHERE id=%s
-    """, (data.get('label',''),
+    """, (str(data.get('label') or ''),
           1 if data.get('collapsible', True) else 0,
           data.get('icon','◈'),
           0 if str(data.get('default_open', '1')) == '0' else 1,
@@ -20241,13 +20451,15 @@ def restore_form_section(sid):
         before = _snapshot_row(db, 'form_sections', sid)
         if not before:
             return jsonify({'success': False, 'error': 'Section not found.'}), 404
-        # Two live Piano Tuning fields can't coexist (one panel).
-        if db.execute("""SELECT 1 FROM form_fields f
-                          WHERE f.section_id = %s AND f.field_type = 'piano_tuning'
-                            AND f.retired_at IS NULL""", (sid,)).fetchone() and \
-                _live_piano_field_exists(db, exclude_section=sid):
-            return jsonify({'success': False, 'error': 'This section has a Piano Tuning field, '
-                            'and the form has one at this time. Remove one of them first.'}), 409
+        # Two live Piano Tuning / Fire Watch fields can't coexist (one panel each).
+        for r in db.execute("""SELECT DISTINCT f.field_type FROM form_fields f
+                                WHERE f.section_id = %s AND f.field_type = ANY(%s)
+                                  AND f.retired_at IS NULL""",
+                            (sid, list(_PANEL_FIELD_TYPES))).fetchall():
+            if _live_panel_field_exists(db, r['field_type'], exclude_section=sid):
+                return jsonify({'success': False, 'error':
+                                f"This section has a {_PANEL_FIELD_TYPES[r['field_type']]} field, "
+                                'and the form has one at this time. Remove one of them first.'}), 409
         db.execute('UPDATE form_sections SET retired_at = NULL WHERE id=%s', (sid,))
         after = _snapshot_row(db, 'form_sections', sid)
         log_audit_save(db, 'SECTION_RESTORE', 'form_section', sid,
@@ -20300,9 +20512,6 @@ def reorder_form_sections():
 # size sections (and per-section fields) for the 5 PDF exports. Layouts are
 # stored as JSON in app_settings under `pdf_layout_<type>`. See pdf_layouts.py
 # for the catalog (what's configurable) and PdfLayout (template-side helper).
-# Phase rollout: only `advance` is enabled in v1; other types return 404.
-
-PDF_DESIGNER_ENABLED_TYPES = {'advance', 'postnotes', 'asset_invoice', 'post_show_invoice', 'schedule'}
 
 
 def _resolve_advance_form_sections():
@@ -20344,20 +20553,9 @@ def pdf_designer_page():
     db.close()
     return render_template('pdf_designer.html',
                            pdf_types=list(pdf_layouts.PDF_TYPES),
-                           enabled_types=sorted(PDF_DESIGNER_ENABLED_TYPES),
                            recent_shows=[dict(r) for r in recent_shows],
                            font_size_choices=list(pdf_layouts.FONT_SIZE_CHOICES),
                            user=get_current_user())
-
-
-@app.route('/admin/pdf-designer/<pdf_type>/catalog.json')
-@content_admin_required
-def pdf_designer_catalog(pdf_type):
-    if pdf_type not in pdf_layouts.PDF_TYPES:
-        abort(404)
-    if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return jsonify({'error': 'This PDF type is not enabled at this time'}), 404
-    return jsonify({'pdf_type': pdf_type, 'catalog': _pdf_designer_catalog(pdf_type)})
 
 
 @app.route('/admin/pdf-designer/<pdf_type>/layout.json', methods=['GET'])
@@ -20365,8 +20563,6 @@ def pdf_designer_catalog(pdf_type):
 def pdf_designer_layout_get(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
-    if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return jsonify({'error': 'This PDF type is not enabled at this time'}), 404
     catalog = _pdf_designer_catalog(pdf_type)
     raw = get_app_setting(f'pdf_layout_{pdf_type}', '')
     layout = pdf_layouts._parse_or_default(raw, catalog, pdf_type)
@@ -20388,8 +20584,6 @@ def _app_setting_json(key):
 def pdf_designer_layout_save(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
-    if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return jsonify({'error': 'This PDF type is not enabled at this time'}), 404
     payload = request.get_json(force=True, silent=True)
     if payload is None:
         return jsonify({'error': 'invalid JSON body'}), 400
@@ -20413,8 +20607,6 @@ def pdf_designer_layout_save(pdf_type):
 def pdf_designer_layout_reset(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
-    if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return jsonify({'error': 'This PDF type is not enabled at this time'}), 404
     key = f'pdf_layout_{pdf_type}'
     before_obj = _app_setting_json(key)
     db = get_db()
@@ -20430,8 +20622,6 @@ def pdf_designer_layout_reset(pdf_type):
 def pdf_designer_preview(pdf_type):
     if pdf_type not in pdf_layouts.PDF_TYPES:
         abort(404)
-    if pdf_type not in PDF_DESIGNER_ENABLED_TYPES:
-        return ('This PDF type is not enabled at this time', 404)
     try:
         show_id = int(request.args.get('show_id', '0'))
     except (TypeError, ValueError):
@@ -20508,12 +20698,37 @@ def nav_editor_page():
     return render_template('nav_editor.html', user=get_current_user())
 
 
+def _nav_layout_shown(layout):
+    """The layout as this admin may see it: without the estimates item for
+    an admin who is not one of its testers."""
+    if _estimates_access():
+        return layout
+    return {**layout, 'entries': [e for e in layout['entries'] if e.get('key') != 'estimates']}
+
+
+def _nav_keep_unseen(payload):
+    """Put the estimates item an admin could not see back where it was: after
+    the same neighbour, else at the end."""
+    if _estimates_access() or not isinstance(payload.get('entries'), list):
+        return payload
+    old = nav_layout.parse_or_default(get_app_setting(nav_layout.NAV_SETTING_KEY, ''))['entries']
+    at = next((i for i, e in enumerate(old) if e.get('key') == 'estimates'), None)
+    new = [e for e in payload['entries'] if not (isinstance(e, dict) and e.get('key') == 'estimates')]
+    if at is not None:
+        name = lambda e: (e.get('type'), e.get('key') or e.get('label')) if isinstance(e, dict) else None
+        prev = name(old[at - 1]) if at else None
+        new.insert(next((i + 1 for i, e in enumerate(new) if prev and name(e) == prev),
+                        0 if not at else len(new)), old[at])
+    return {**payload, 'entries': new}
+
+
 @app.route('/admin/navigation/layout.json', methods=['GET'])
 @admin_required
 def nav_editor_layout_get():
     raw = get_app_setting(nav_layout.NAV_SETTING_KEY, '')
-    return jsonify({'layout': nav_layout.parse_or_default(raw),
-                    'catalog': nav_layout.catalog_for_editor()})
+    return jsonify({'layout': _nav_layout_shown(nav_layout.parse_or_default(raw)),
+                    'catalog': [c for c in nav_layout.catalog_for_editor()
+                                if c['key'] != 'estimates' or _estimates_access()]})
 
 
 @app.route('/admin/navigation/layout.json', methods=['POST'])
@@ -20522,6 +20737,8 @@ def nav_editor_layout_save():
     payload = request.get_json(force=True, silent=True)
     if payload is None:
         return jsonify({'error': 'invalid JSON body'}), 400
+    if isinstance(payload, dict):
+        payload = _nav_keep_unseen(payload)
     cleaned, err = nav_layout.validate_payload(payload)
     if err:
         return jsonify({'error': err}), 400
@@ -20531,7 +20748,7 @@ def nav_editor_layout_save():
     log_audit_save(db, 'LAYOUT_EDIT', 'nav_layout', None, detail='sidebar',
                    before={'layout': before_obj}, after={'layout': cleaned})
     db.commit(); db.close()
-    return jsonify({'success': True, 'layout': cleaned})
+    return jsonify({'success': True, 'layout': _nav_layout_shown(cleaned)})
 
 
 @app.route('/admin/navigation/reset', methods=['POST'])
@@ -20543,7 +20760,7 @@ def nav_editor_layout_reset():
     log_audit_change(db, 'LAYOUT_RESET', 'nav_layout', None,
                      detail='sidebar', before=before_obj, after=None)
     db.commit(); db.close()
-    return jsonify({'success': True, 'layout': nav_layout.default_layout()})
+    return jsonify({'success': True, 'layout': _nav_layout_shown(nav_layout.default_layout())})
 
 
 @app.route('/api/form-fields')
@@ -20560,15 +20777,30 @@ def api_schedule_meta_fields():
     return jsonify(get_schedule_meta_fields())
 
 
+def _sched_link_refusal(db, key):
+    """Why a live schedule field can't mirror advance field `key`, or None:
+    the other half of the _adv_retire_refusal rule."""
+    if not key or db.execute(f'SELECT 1 FROM form_fields WHERE field_key=%s AND {_ff_live_sql()}',
+                             (key,)).fetchone():
+        return None
+    return (f'The linked advance field "{key}" is not on the form. Restore that field first, '
+            'or select a different field.')
+
+
 @app.route('/settings/schedule-meta-fields/add', methods=['POST'])
 @content_admin_required
 def add_sched_meta_field():
     data = _json_obj()
-    field_key = data.get('field_key', '').strip().lower().replace(' ', '_')
-    label = data.get('label', '').strip()
+    field_key = str(data.get('field_key') or '').strip().lower().replace(' ', '_')
+    label = str(data.get('label') or '').strip()
     if not field_key or not label:
         return jsonify({'success': False, 'error': 'The field_key and label are necessary.'}), 400
+    link = str(data.get('advance_field_key') or '').strip() or None
     db = get_db()
+    why = _sched_link_refusal(db, link)
+    if why:
+        db.close()
+        return jsonify({'success': False, 'error': why}), 409
     max_order = db.execute('SELECT MAX(sort_order) FROM schedule_meta_fields').fetchone()[0] or 0
     try:
         cur = db.execute("""
@@ -20577,7 +20809,7 @@ def add_sched_meta_field():
             VALUES (%s, %s, %s, %s, %s, %s, %s) RETURNING id
         """, (field_key, label,
               data.get('field_type', 'text'),
-              data.get('advance_field_key', '').strip() or None,
+              link,
               max_order + 10,
               data.get('width_hint', 'half'),
               1 if data.get('show_in_contacts') else 0))
@@ -20605,13 +20837,19 @@ def edit_sched_meta_field(fid):
     if not before:
         db.close()
         return jsonify({'success': False, 'error': 'Field not found.'}), 404
+    link = str(data.get('advance_field_key') or '').strip() or None
+    # Only a CHANGED link: a field with an old one can still get a new label.
+    why = _sched_link_refusal(db, link) if link != before['advance_field_key'] else None
+    if why:
+        db.close()
+        return jsonify({'success': False, 'error': why}), 409
     db.execute("""
         UPDATE schedule_meta_fields
         SET label=%s, field_type=%s, advance_field_key=%s, width_hint=%s, show_in_contacts=%s
         WHERE id=%s
     """, (data.get('label', ''),
           data.get('field_type', 'text'),
-          data.get('advance_field_key', '').strip() or None,
+          link,
           data.get('width_hint', 'half'),
           1 if data.get('show_in_contacts') else 0,
           fid))
@@ -20657,6 +20895,9 @@ def restore_sched_meta_field(fid):
         before = _snapshot_row(db, 'schedule_meta_fields', fid)
         if not before:
             return jsonify({'success': False, 'error': 'Field not found.'}), 404
+        why = _sched_link_refusal(db, before['advance_field_key'])
+        if why:
+            return jsonify({'success': False, 'error': why}), 409
         db.execute('UPDATE schedule_meta_fields SET retired_at = NULL WHERE id=%s', (fid,))
         after = _snapshot_row(db, 'schedule_meta_fields', fid)
         log_audit_save(db, 'SCHED_FIELD_RESTORE', 'schedule_meta_field', fid,
@@ -20682,7 +20923,6 @@ def purge_sched_meta_field(fid):
         if not before.get('retired_at'):
             return jsonify({'success': False, 'error': 'Remove (retire) the field first.'}), 409
         key = before['field_key']
-        db.execute('SELECT pg_advisory_xact_lock(hashtext(%s))', ('sched_field_purge:' + key,))
         n = _sched_key_data_counts(db, [key]).get(key, 0)
         if n:
             return jsonify({'success': False, 'shows_with_data': n,
@@ -20716,7 +20956,7 @@ def save_server_settings():
     now = _time_mod.time()
     if now - _last_port_change < 30:
         return jsonify({'success': False, 'error': 'A user changed the port a short time ago. Wait 30 seconds.'}), 429
-    data = _json_obj()
+    data = _json_body()
     port_str = str(data.get('app_port', '5400')).strip()
     try:
         port_val = int(port_str)
@@ -20741,7 +20981,7 @@ def save_server_settings():
     svc = _detect_service_name() or ''
     if svc.endswith('.service'):
         svc = svc[:-len('.service')]
-    svc_active = svc in ('321theater', 'showadvance')
+    svc_active = svc in ('321theater', 'showadvance') and _can_restart(svc)
 
     if svc_active:
         # Schedule restart after response is sent (1 s delay so the JSON
@@ -20749,12 +20989,11 @@ def save_server_settings():
         def _do_restart():
             time.sleep(1.0)
             try:
-                subprocess.run(
-                    ['sudo', 'systemctl', 'restart', svc],
-                    timeout=10
-                )
+                refused = _restart_service(svc)
             except Exception as exc:
-                app.logger.error(f'Service restart failed: {exc}')
+                refused = exc
+            if refused is not None:
+                app.logger.error(f'Service restart failed: {refused}')
         threading.Thread(target=_do_restart, daemon=True).start()
 
     return jsonify({
@@ -20772,7 +21011,7 @@ def save_server_settings():
 @app.route('/settings/syslog', methods=['POST'])
 @admin_required
 def save_syslog_settings():
-    data = _json_obj()
+    data = _json_body()
     # Validate syslog host — block metadata/link-local to prevent exfiltration
     syslog_host = data.get('syslog_host', '')
     if syslog_host and _is_blocked_host(syslog_host):
@@ -20791,9 +21030,9 @@ def save_syslog_settings():
         return jsonify({'success': False, 'error': 'The syslog facility is not correct.'}), 400
     if data.get('syslog_format') and data['syslog_format'] not in SYSLOG_FORMATS:
         return jsonify({'success': False, 'error': 'The syslog message format is not correct.'}), 400
-    db = get_db()
     if 'syslog_audit' in data and str(data['syslog_audit']) not in ('0', '1'):
         return jsonify({'success': False, 'error': 'The audit forwarding value is not correct.'}), 400
+    db = get_db()
     _sl_keys = ('syslog_host', 'syslog_port', 'syslog_facility', 'syslog_enabled',
                 'syslog_format', 'syslog_audit')
     before = _settings_values(db, [k for k in _sl_keys if k in data])
@@ -20859,26 +21098,6 @@ def download_backup(kind, filename):
 
 
 # ─── API ──────────────────────────────────────────────────────────────────────
-
-@app.route('/api/contacts')
-@login_required
-def api_contacts():
-    db = get_db()
-    contacts = db.execute('SELECT * FROM contacts ORDER BY department, name').fetchall()
-    db.close()
-    return jsonify([dict(c) for c in contacts])
-
-
-@app.route('/api/users')
-@admin_required
-def api_users():
-    db = get_db()
-    users = db.execute(
-        'SELECT id, username, display_name, role FROM users ORDER BY display_name'
-    ).fetchall()
-    db.close()
-    return jsonify([dict(u) for u in users])
-
 
 # ─── Notifications (in-app bell) ──────────────────────────────────────────────
 
@@ -20975,15 +21194,6 @@ def api_shows():
 
 # ─── API Time ─────────────────────────────────────────────────────────────────
 
-@app.route('/api/time')
-@login_required
-def api_time():
-    return jsonify({
-        'utc': datetime.utcnow().isoformat(),
-        'local': datetime.now().isoformat()
-    })
-
-
 # ─── God Mode (Admin) ─────────────────────────────────────────────────────────
 
 @app.route('/api/admin/god-mode')
@@ -21074,127 +21284,93 @@ def api_file_manager():
     db = get_db()
     files = []
 
-    def _stored_in(r):
+    def add(file_type, r, path, **more):
         # Where the bytes live — 'S3', 'DB' or 'S3+DB' (File Redundancy, 3.1.0).
-        return '+'.join(w for w, on in (('S3', r['in_s3']), ('DB', r['in_db'])) if on)
+        stored = '+'.join(w for w, on in (('S3', r['in_s3']), ('DB', r['in_db'])) if on)
+        files.append({
+            'id':           r['id'],
+            'file_type':    file_type,
+            'show_id':      r['show_id'],
+            'show_name':    r['show_name'],
+            'filename':     r['filename'],
+            'mime_type':    r['mime_type'],
+            # None for a file only in S3 whose table has no size column.
+            'file_size':    r['file_size'],
+            'created_at':   r['created_at'],
+            'uploader':     r['uploader'],
+            'stored_in':    stored,
+            'download_url': f"/shows/{r['show_id']}/{path}" if r['show_id'] else None,
+            'delete_url':   None,
+            **more})
 
     for r in db.execute("""
         SELECT sa.id, sa.filename, sa.mime_type, sa.file_size, sa.created_at,
                sa.deleted_at,
                (sa.s3_key IS NOT NULL) AS in_s3, (sa.file_data IS NOT NULL) AS in_db,
                s.id as show_id, COALESCE(s.name, 'Deleted Show') as show_name,
-               u.display_name, u.username,
-               du.display_name as deleter_display, du.username as deleter_username
+               COALESCE(NULLIF(u.display_name, ''), NULLIF(u.username, ''), 'Unknown') AS uploader,
+               COALESCE(NULLIF(du.display_name, ''), du.username, '') AS deleter
         FROM show_attachments sa
         LEFT JOIN shows s ON sa.show_id = s.id
         LEFT JOIN users u ON sa.uploaded_by = u.id
         LEFT JOIN users du ON sa.deleted_by = du.id
     """).fetchall():
         archived = bool(r['deleted_at'])
-        files.append({
-            'id':           r['id'],
-            'file_type':    'attachment',
-            'show_id':      r['show_id'],
-            'show_name':    r['show_name'],
-            'filename':     r['filename'],
-            'mime_type':    r['mime_type'],
-            'file_size':    r['file_size'] or 0,
-            'created_at':   r['created_at'],
-            'uploader':     r['display_name'] or r['username'] or 'Unknown',
-            'stored_in':    _stored_in(r),
-            'archived':     archived,
-            'archived_at':  r['deleted_at'],
-            'archived_by':  (r['deleter_display'] or r['deleter_username'] or '') if archived else '',
-            'download_url': f"/shows/{r['show_id']}/attachments/{r['id']}/download" if r['show_id'] else None,
-            'delete_url':   f"/shows/{r['show_id']}/attachments/{r['id']}/delete" if (r['show_id'] and not archived) else None,
-            'restore_url':  f"/shows/{r['show_id']}/attachments/{r['id']}/restore" if (r['show_id'] and archived) else None,
-            'purge_url':    f"/shows/{r['show_id']}/attachments/{r['id']}/purge" if (r['show_id'] and archived) else None,
-        })
+        path = f"attachments/{r['id']}"
+        url = lambda verb, on: f"/shows/{r['show_id']}/{path}/{verb}" if r['show_id'] and on else None
+        add('attachment', r, f'{path}/download',
+            archived=archived, archived_at=r['deleted_at'],
+            archived_by=r['deleter'] if archived else '',
+            delete_url=url('delete', not archived),
+            restore_url=url('restore', archived), purge_url=url('purge', archived))
 
     for r in db.execute("""
-        SELECT el.id, el.export_type, el.version, el.exported_at, el.s3_key,
+        SELECT el.id, el.exported_at AS created_at, 'application/pdf' AS mime_type,
                (el.s3_key IS NOT NULL) AS in_s3, (el.pdf_data IS NOT NULL) AS in_db,
                COALESCE(NULLIF(el.filename,''), el.export_type || '_v' || CAST(el.version AS TEXT) || '.pdf') as filename,
-               CASE WHEN el.pdf_data IS NOT NULL THEN LENGTH(el.pdf_data) ELSE 0 END as file_size,
+               LENGTH(el.pdf_data) as file_size,
                s.id as show_id, COALESCE(s.name, 'Deleted Show') as show_name,
-               u.display_name, u.username
+               COALESCE(NULLIF(u.display_name, ''), NULLIF(u.username, ''), 'Unknown') AS uploader
         FROM export_log el
         LEFT JOIN shows s ON el.show_id = s.id
         LEFT JOIN users u ON el.exported_by = u.id
         WHERE el.pdf_data IS NOT NULL OR el.s3_key IS NOT NULL
     """).fetchall():
-        files.append({
-            'id':           r['id'],
-            'file_type':    'export',
-            'show_id':      r['show_id'],
-            'show_name':    r['show_name'],
-            'filename':     r['filename'],
-            'mime_type':    'application/pdf',
-            'file_size':    r['file_size'] or 0,
-            'created_at':   r['exported_at'],
-            'uploader':     r['display_name'] or r['username'] or 'Unknown',
-            'stored_in':    _stored_in(r),
-            'download_url': f"/shows/{r['show_id']}/export/history/{r['id']}/download" if r['show_id'] else None,
-            'delete_url':   None,
-        })
+        add('export', r, f"export/history/{r['id']}/download")
 
     for r in db.execute("""
-        SELECT er.id, er.pdf_filename, er.s3_key, er.created_at,
+        SELECT er.id, COALESCE(NULLIF(er.pdf_filename, ''), 'rental.pdf') AS filename,
+               er.created_at, 'application/pdf' AS mime_type, '—' AS uploader,
                (er.s3_key IS NOT NULL) AS in_s3, (er.pdf_data IS NOT NULL) AS in_db,
-               CASE WHEN er.pdf_data IS NOT NULL THEN LENGTH(er.pdf_data) ELSE 0 END as file_size,
+               LENGTH(er.pdf_data) as file_size,
                s.id as show_id, COALESCE(s.name, 'Deleted Show') as show_name
         FROM show_external_rentals er
         LEFT JOIN shows s ON er.show_id = s.id
         WHERE er.pdf_data IS NOT NULL OR er.s3_key IS NOT NULL
     """).fetchall():
-        files.append({
-            'id':           r['id'],
-            'file_type':    'rental',
-            'show_id':      r['show_id'],
-            'show_name':    r['show_name'],
-            'filename':     r['pdf_filename'] or 'rental.pdf',
-            'mime_type':    'application/pdf',
-            'file_size':    r['file_size'] or 0,
-            'created_at':   r['created_at'],
-            'uploader':     '—',
-            'stored_in':    _stored_in(r),
-            'download_url': f"/shows/{r['show_id']}/external-rentals/{r['id']}/pdf" if r['show_id'] else None,
-            'delete_url':   None,
-        })
+        add('rental', r, f"external-rentals/{r['id']}/pdf")
 
     for r in db.execute("""
-        SELECT xl.id, xl.file_name, xl.mime_type, xl.s3_key, xl.created_at,
+        SELECT xl.id, COALESCE(NULLIF(xl.file_name, ''), 'labor-file') AS filename,
+               COALESCE(NULLIF(xl.mime_type, ''), 'application/octet-stream') AS mime_type,
+               xl.created_at,
                (xl.s3_key IS NOT NULL) AS in_s3, (xl.file_data IS NOT NULL) AS in_db,
-               CASE WHEN xl.file_data IS NOT NULL THEN LENGTH(xl.file_data) ELSE 0 END as file_size,
+               LENGTH(xl.file_data) as file_size,
                s.id as show_id, COALESCE(s.name, 'Deleted Show') as show_name,
-               u.display_name, u.username
+               COALESCE(NULLIF(u.display_name, ''), NULLIF(u.username, ''), '—') AS uploader
         FROM show_external_labor xl
         LEFT JOIN shows s ON xl.show_id = s.id
         LEFT JOIN users u ON u.id = xl.created_by
         WHERE xl.file_data IS NOT NULL OR xl.s3_key IS NOT NULL
     """).fetchall():
-        files.append({
-            'id':           r['id'],
-            'file_type':    'labor',
-            'show_id':      r['show_id'],
-            'show_name':    r['show_name'],
-            'filename':     r['file_name'] or 'labor-file',
-            'mime_type':    r['mime_type'] or 'application/octet-stream',
-            'file_size':    r['file_size'] or 0,
-            'created_at':   r['created_at'],
-            'uploader':     r['display_name'] or r['username'] or '—',
-            'stored_in':    _stored_in(r),
-            'download_url': (f"/shows/{r['show_id']}/external-labor/{r['id']}/download"
-                             if r['show_id'] else None),
-            'delete_url':   None,
-        })
+        add('labor', r, f"external-labor/{r['id']}/download")
 
     # Archived attachments first — they're the designated first candidates
     # when an admin needs to free up space — then everything else, newest first.
-    files.sort(key=lambda f: f['created_at'] or '', reverse=True)
+    files.sort(key=lambda f: f['created_at'] or datetime.min, reverse=True)
     files.sort(key=lambda f: 0 if f.get('archived') else 1)
-    total_bytes = sum(f['file_size'] for f in files)
-    archived_bytes = sum(f['file_size'] for f in files if f.get('archived'))
+    total_bytes = sum(f['file_size'] or 0 for f in files)
+    archived_bytes = sum(f['file_size'] or 0 for f in files if f.get('archived'))
     archived_count = sum(1 for f in files if f.get('archived'))
     db.close()
     return jsonify({'files': files, 'total_bytes': total_bytes,
@@ -21210,11 +21386,10 @@ def api_schedule_templates():
     templates = [dict(t) for t in db.execute(
         'SELECT * FROM schedule_templates ORDER BY sort_order, name'
     ).fetchall()]
-    for t in templates:
-        t['rows'] = [dict(r) for r in db.execute(
-            'SELECT * FROM schedule_template_rows WHERE template_id=%s ORDER BY sort_order',
-            (t['id'],)
-        ).fetchall()]
+    rows = {t['id']: t.setdefault('rows', []) for t in templates}
+    for r in db.execute('SELECT * FROM schedule_template_rows WHERE template_id = ANY(%s) '
+                        'ORDER BY sort_order', (list(rows),)).fetchall():
+        rows[r['template_id']].append(dict(r))
     db.close()
     return jsonify(templates)
 
@@ -21260,7 +21435,7 @@ def _schedule_template_state(db, tid):
 @content_admin_required
 def add_schedule_template():
     data = _json_obj()
-    name = data.get('name', '').strip()
+    name = str(data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'Name required.'}), 400
     db = get_db()
@@ -21280,7 +21455,7 @@ def add_schedule_template():
 @content_admin_required
 def edit_schedule_template(tid):
     data = _json_obj()
-    name = data.get('name', '').strip()
+    name = str(data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'Name required.'}), 400
     db = get_db()
@@ -21351,7 +21526,7 @@ def _insert_preset_rows(db, pid, rows):
         db.execute("""INSERT INTO labor_preset_rows
                       (preset_id, sort_order, position_id, quantity, in_time, out_time,
                        break_start, break_end, break2_start, break2_end, notes)
-                      VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)""",
+                      VALUES (%s,%s,(SELECT id FROM job_positions WHERE id=%s),%s,%s,%s,%s,%s,%s,%s,%s)""",
                    (pid, i, r['position_id'], r['quantity'], r['in_time'], r['out_time'],
                     r['break_start'], r['break_end'], r['break2_start'], r['break2_end'],
                     r['notes']))
@@ -21490,10 +21665,9 @@ def apply_labor_preset(show_id, pid):
     work_date, inserted in a single transaction. Rows are always APPENDED to
     the day — applying a preset never removes or alters existing requests.
     """
-    if not can_access_show(session['user_id'], show_id):
-        return jsonify({'success': False, 'error': 'Access denied.'}), 403
-    if session.get('is_readonly') or session.get('is_restricted'):
-        return jsonify({'success': False, 'error': 'Read-only access.'}), 403
+    refused = _show_write_refusal(show_id)
+    if refused:
+        return refused
     data = _json_obj()
     try:
         wd = date.fromisoformat(str(data.get('work_date') or '').strip()).isoformat()
@@ -21506,31 +21680,15 @@ def apply_labor_preset(show_id, pid):
     rows = db.execute(
         'SELECT * FROM labor_preset_rows WHERE preset_id=%s ORDER BY sort_order, id',
         (pid,)).fetchall()
-    max_order = db.execute(
-        'SELECT MAX(sort_order) FROM labor_requests WHERE show_id=%s', (show_id,)
-    ).fetchone()[0] or 0
-    created = 0
     new_ids = []
     for r in rows:
         # A preset saved before times were validated may hold free text:
         # it's applied blank, never copied onto the show.
         t = {c: _labor_time(r[c]) or '' for c in _LABOR_TIME_LABELS}
         for _ in range(max(1, r['quantity'] or 1)):
-            max_order += 10
-            cur = db.execute("""
-                INSERT INTO labor_requests (show_id, position_id, work_date,
-                                            in_time, out_time, break_start, break_end,
-                                            break2_start, break2_end,
-                                            requested_name, notes, sort_order)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, '', %s, %s)
-                RETURNING id
-            """, (show_id, r['position_id'], wd,
-                  t['in_time'], t['out_time'],
-                  t['break_start'], t['break_end'],
-                  t['break2_start'], t['break2_end'],
-                  r['notes'] or '', max_order))
-            new_ids.append(cur.fetchone()['id'])
-            created += 1
+            new_ids.append(_insert_labor_request(
+                db, show_id, {'position_id': r['position_id']}, t, wd, r['notes'] or ''))
+    created = len(new_ids)
     # One creation row per new line (so "Labor request #N" has its start),
     # plus the summary row.
     snaps = _audit_snapshot_many(db, 'labor_requests', new_ids)
@@ -21573,7 +21731,7 @@ def save_paperwork_time_settings():
     """Toggle the 12-hour hint on printed paperwork times (see the
     `dualtime` template filter). The app UI itself is 24-hour only —
     this setting affects PDF output exclusively."""
-    data = _json_obj()
+    data = _json_body()
     enabled = '1' if data.get('paperwork_dual_time') else '0'
     db = get_db()
     before = _settings_values(db, ['paperwork_dual_time'])
@@ -21608,12 +21766,14 @@ def _get_distinct_venues(db):
 
     # Secondary sources: values actually saved on shows
     for row in db.execute(
-        "SELECT DISTINCT venue FROM shows WHERE venue IS NOT NULL AND TRIM(venue) != ''"
+        "SELECT DISTINCT venue FROM shows WHERE venue IS NOT NULL AND TRIM(venue) != '' "
+        "AND COALESCE(is_tentative, 0) < 2"
     ).fetchall():
         venues.add(row[0].strip())
 
     for row in db.execute(
-        "SELECT DISTINCT field_value FROM advance_data WHERE field_key='venue' AND field_value IS NOT NULL AND TRIM(field_value) != ''"
+        "SELECT DISTINCT field_value FROM advance_data WHERE field_key='venue' AND field_value IS NOT NULL AND TRIM(field_value) != '' "
+        "AND NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = advance_data.show_id AND COALESCE(s.is_tentative, 0) >= 2)"
     ).fetchall():
         venues.add(row[0].strip())
 
@@ -21679,7 +21839,7 @@ def _arts_group_usage(db, name, show_limit=20):
     preview). Tentative drafts are counted but never named."""
     key = _company_key(name)
     adv_keys = _arts_group_adv_keys(db)
-    rows = _arts_group_matches(db, key, adv_keys)
+    rows = [r for r in _arts_group_matches(db, key, adv_keys) if r['is_tentative'] < 2]    # not deleted shows
     show_ids, shows, drafts = set(), [], set()
     for r in rows:
         if r['show_id'] in show_ids:
@@ -21690,13 +21850,15 @@ def _arts_group_usage(db, name, show_limit=20):
         elif len(shows) < show_limit:
             shows.append({'id': r['show_id'], 'name': r['show_name'], 'status': r['status']})
     legacy = [r['id'] for r in db.execute(
-        "SELECT id, performance_company FROM shows WHERE COALESCE(performance_company, '') <> ''"
+        "SELECT id, performance_company FROM shows WHERE COALESCE(performance_company, '') <> '' "
+        "AND COALESCE(is_tentative, 0) < 2"
     ).fetchall() if _company_key(r['performance_company']) == key]
     show_ids.update(legacy)
     cards = [r for r in db.execute('SELECT company FROM asset_company_rates').fetchall()
              if _company_key(r['company']) == key]
     lines = [r for r in db.execute(
-        'SELECT rate_company FROM show_assets WHERE rate_company IS NOT NULL').fetchall()
+        'SELECT sa.rate_company FROM show_assets sa JOIN shows s ON s.id = sa.show_id '
+        'WHERE sa.rate_company IS NOT NULL AND COALESCE(s.is_tentative, 0) < 2').fetchall()
         if _company_key(r['rate_company']) == key]
     return {'show_count': len(show_ids), 'draft_count': len(drafts),
             'shows': shows, 'advance_values': len(rows),
@@ -22142,7 +22304,9 @@ def arts_groups_duplicates():
         uses = {}
         for r in db.execute(
                 "SELECT DISTINCT show_id, field_value FROM advance_data "
-                "WHERE field_key = ANY(%s) AND COALESCE(field_value, '') <> ''",
+                "WHERE NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = advance_data.show_id "
+                "AND COALESCE(s.is_tentative, 0) >= 2) AND "
+                "field_key = ANY(%s) AND COALESCE(field_value, '') <> ''",
                 (adv_keys,)).fetchall():
             uses.setdefault(_company_key(r['field_value']), set()).add(r['show_id'])
     finally:
@@ -22308,7 +22472,7 @@ def arts_groups_merge(gid):
 @app.route('/settings/arts-groups/<int:gid>/contacts/add', methods=['POST'])
 @content_admin_required
 def arts_group_contact_add(gid):
-    data = _json_obj()
+    data = _json_body()
     c_name = (data.get('name') or '').strip()
     db = get_db()
     try:
@@ -22338,7 +22502,7 @@ def arts_group_contact_add(gid):
 @app.route('/settings/arts-groups/<int:gid>/contacts/<int:cid>/edit', methods=['POST'])
 @content_admin_required
 def arts_group_contact_edit(gid, cid):
-    data = _json_obj()
+    data = _json_body()
     c_name = (data.get('name') or '').strip()
     db = get_db()
     try:
@@ -22426,7 +22590,6 @@ _ALLOWED_LOGO_MIMES = ('image/png', 'image/jpeg', 'image/gif', 'image/webp')
 def _logo_file_to_data_url(f):
     """An uploaded logo file → (data-URL, None), or (None, error response)
     when it is over 2 MB or not an allowed image type."""
-    import base64
     data = f.read()
     if len(data) > 2 * 1024 * 1024:
         return None, (jsonify({'success': False, 'error': 'Logo too large (max 2 MB).'}), 413)
@@ -22461,7 +22624,7 @@ def save_logo():
         if err:
             return err
     else:
-        data_uri = str(_json_obj().get('logo_data', '') or '')
+        data_uri = str(_json_body().get('logo_data', '') or '')
         # Only an inline image: the value lands in every PDF's <img src>, and
         # WeasyPrint would fetch an http:// or file:// URL from the server (3.29.0).
         if data_uri and not re.match(r'^data:image/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=\s]+$', data_uri):
@@ -22524,7 +22687,7 @@ def venue_branding_list():
     # error that LOWER(venue) triggers there.
     venues = [r['venue'] for r in db.execute(
         "SELECT DISTINCT venue FROM shows "
-        "WHERE venue IS NOT NULL AND TRIM(venue) != ''"
+        "WHERE venue IS NOT NULL AND TRIM(venue) != '' AND COALESCE(is_tentative, 0) < 2"
     ).fetchall()]
     logos = {r['venue_name']: r['logo_data'] for r in db.execute(
         'SELECT venue_name, logo_data FROM venue_logos'
@@ -22768,70 +22931,17 @@ def _get_venue_pdf_colors(db, venue_name):
 
 
 # ─── Production schedule highlight colors (3.104.0) ─────────────────────────
-# Four colors a PM can put on a schedule row. A row stores only the slot
-# ('1'–'4'); the colors come from the venue's paperwork colors, so they fit
-# its PDF and follow a later change. style.css holds _HL_DEFAULT_HUES' result
-# as the --shl-* fallbacks (day templates in Settings have no venue) — keep
-# the two in step.
-_HL_DEFAULT_HUES = (27, 173, 212, 262)     # app orange, teal, blue, violet
-_HL_MIN_GAP = 40                           # hues closer than this look alike
-_HL_NAMES = ((15, 'red'), (40, 'orange'), (66, 'yellow'), (160, 'green'), (195, 'teal'),
-             (245, 'blue'), (290, 'purple'), (345, 'pink'), (361, 'red'))
-
-
-def _hex_hls(hex_color):
-    h = hex_color.lstrip('#')
-    r, g, b = (int(h[i:i + 2], 16) / 255.0 for i in (0, 2, 4))
-    hue, light, sat = colorsys.rgb_to_hls(r, g, b)
-    return hue * 360, light, sat, max(r, g, b) - min(r, g, b)
-
-
-def _hls_hex(hue, light, sat):
-    return '#' + ''.join(f'{round(c * 255):02x}'
-                         for c in colorsys.hls_to_rgb((hue % 360) / 360.0, light, sat))
-
-
-def _highlight_hues(primary, secondary):
-    """The four highlight hues of a venue: its own two (when they are real
-    colors and differ), then the middle of the widest free part of the color
-    circle, again and again — the complement, then the colors between."""
-    hues = []
-    for c in (primary, secondary):
-        hue, _l, _s, chroma = _hex_hls(c)
-        if chroma < 0.12:
-            continue                        # black / white / grey has no hue
-        if all(min(abs(hue - o), 360 - abs(hue - o)) >= _HL_MIN_GAP for o in hues):
-            hues.append(hue)
-    if not hues:
-        return list(_HL_DEFAULT_HUES)
-    while len(hues) < 4:
-        ring = sorted(hues)
-        gaps = [((ring[(i + 1) % len(ring)] - a) % 360 or 360, a) for i, a in enumerate(ring)]
-        gap, start = max(gaps, key=lambda g: (round(g[0], 3), -g[1]))
-        hues.append((start + gap / 2) % 360)
-    return hues
-
-
-def _schedule_highlights(pdf_colors):
-    """[{n, name, bg, edge, vivid}] for slots 1–4. bg = the row on paper and
-    in the light theme (light enough for the grey notes text, 4.5:1), edge =
-    the dark bar at its left, vivid = the swatch and the dark-theme tint.
-    pdf_colors is _get_venue_pdf_colors()'s palette; None → the app's own."""
-    hues = (_highlight_hues(pdf_colors['primary'], pdf_colors['secondary'])
-            if pdf_colors else _HL_DEFAULT_HUES)
-    out = []
-    for i, hue in enumerate(hues):
-        bg = _hls_hex(hue, 0.87, 0.78)
-        for _ in range(20):
-            if _contrast_ratio('#555555', bg) >= 5.0:
-                break
-            bg = _mix_hex(bg, 0.12)
-        out.append({'n': str(i + 1),
-                    'name': next(n for top, n in _HL_NAMES if hue % 360 < top),
-                    'bg': bg,
-                    'edge': _ensure_contrast(_hls_hex(hue, 0.42, 0.70), '#ffffff', 3.0),
-                    'vivid': _hls_hex(hue, 0.58, 0.75)})
-    return out
+# Four colors a PM can put on a schedule row, the same for every venue. A row
+# stores only the slot ('1'–'4'). bg = the row (every text gray in it reads at
+# 4.5:1 or more), edge = the dark bar at its left. None may look like the red
+# of a fire watch row. style.css holds the same values (--shl-*) for the
+# editor and app.js the names: keep the three in step.
+SCHED_HIGHLIGHTS = (
+    {'n': '1', 'bg': '#fff27a', 'edge': '#a68500'},     # yellow
+    {'n': '2', 'bg': '#ffc4e1', 'edge': '#d11f86'},     # pink
+    {'n': '3', 'bg': '#bdf5a4', 'edge': '#2f8f1b'},     # green
+    {'n': '4', 'bg': '#b3e2ff', 'edge': '#0a74b8'},     # blue
+)
 
 
 @app.route('/settings/venue-colors', methods=['POST'])
@@ -22920,10 +23030,25 @@ def modules_list():
         'description': m['description'],
         'enabled': module_enabled(m['key']),
         'settings_url': _url(m),
-    } for m in APP_MODULES if see_unlisted or not m.get('unlisted')], 'integrations': [{
+    } for m in _listed_modules() if see_unlisted or not m.get('unlisted')], 'integrations': [{
         'key': m['key'], 'name': m['name'], 'description': m['description'],
         'settings_url': _url(m),
     } for m in APP_INTEGRATIONS]})
+
+
+def _set_module(db, m, on):
+    """Write + audit one module switch on the caller's connection; returns
+    '1' / '0'. The caller commits, then writes MODULE_TOGGLE."""
+    enabled = '1' if on else '0'
+    skey = f"module_{m['key']}_enabled"
+    before = _settings_values(db, [skey])
+    _put_app_setting(db, skey, enabled)
+    if not m.get('unlisted'):
+        # An unlisted module (none today) leaves no Audit Log row: every
+        # admin reads that page, and the setting's name alone would give
+        # it away. The MODULE_TOGGLE syslog line is the trail.
+        audit_settings_save(db, before, defaults={skey: m['default']}, detail=f'{skey}={enabled}')
+    return enabled
 
 
 @app.route('/settings/modules', methods=['POST'])
@@ -22936,26 +23061,12 @@ def modules_save():
     to a caller who named it or may see it listed."""
     data = _json_obj()
     changed = []
+    listed = _listed_modules()
     db = get_db()
-    _mod_old = _settings_values(db, [f"module_{m['key']}_enabled" for m in APP_MODULES
-                                     if m['key'] in data])
-    for m in APP_MODULES:
+    for m in listed:
         if m['key'] not in data:
             continue
-        enabled = '1' if data[m['key']] else '0'
-        skey = f"module_{m['key']}_enabled"
-        was = _mod_old.get(skey)
-        if was is None:
-            was = m['default']
-        _put_app_setting(db, skey, enabled)
-        changed.append((m['key'], enabled))
-        if not m.get('unlisted'):
-            # An unlisted module (none today) leaves no Audit Log row: every
-            # admin reads that page, and the setting's name alone would give
-            # it away. Its MODULE_TOGGLE syslog line below is the trail.
-            log_audit_save(db, 'SETTINGS_CHANGE', 'setting', None,
-                           before={skey: was}, after={skey: enabled},
-                           detail=f"{skey}={enabled}")
+        changed.append((m['key'], _set_module(db, m, data[m['key']])))
     db.commit(); db.close()
     for key, enabled in changed:
         syslog_logger.info(
@@ -22963,14 +23074,14 @@ def modules_save():
     see_unlisted = _modules_see_unlisted()
     return jsonify({'success': True, 'modules': [{
         'key': m['key'], 'enabled': module_enabled(m['key']),
-    } for m in APP_MODULES
+    } for m in listed
         if see_unlisted or not m.get('unlisted') or m['key'] in data]})
 
 
 @app.route('/settings/upload-size', methods=['POST'])
 @admin_required
 def save_upload_size():
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     try:
         mb = int(data.get('upload_max_mb', 20))
         mb = max(1, min(mb, 500))
@@ -23004,11 +23115,7 @@ def _public_export_pdf(show_id, export_type, label):
     """The newest stored `export_type` PDF of an active, non-tentative show
     (the public advance / schedule links)."""
     db = get_db()
-    row = db.execute(f"""
-        SELECT id, s3_key, {file_store.in_db_col('exports')} FROM export_log
-        WHERE show_id=%s AND export_type=%s
-        ORDER BY exported_at DESC LIMIT 1
-    """, (show_id, export_type)).fetchone()
+    row = _latest_issued_export(db, show_id, export_type)
     show = db.execute("SELECT * FROM shows WHERE id=%s AND status='active' AND COALESCE(is_tentative, 0) = 0", (show_id,)).fetchone()
     db.close()
     if not show or not row:
@@ -23351,7 +23458,7 @@ def test_ai_node():
 @app.route('/settings/smtp', methods=['POST'])
 @admin_required
 def save_smtp_settings():
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     db = get_db()
     _smtp_keys = ('smtp_host', 'smtp_port', 'smtp_user', 'smtp_pass',
                   'smtp_from', 'smtp_tls')
@@ -23371,7 +23478,7 @@ def save_smtp_settings():
 @admin_required
 def test_smtp_connection():
     import smtplib
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     host     = data.get('smtp_host', '')
     try:
         port = int(data.get('smtp_port') or 587)
@@ -23398,6 +23505,10 @@ def test_smtp_connection():
         return jsonify({'success': False, 'message': 'The from address is not correct.'})
     if to_addr and not _EMAIL_ADDR_RE.match(to_addr):
         return jsonify({'success': False, 'message': 'The address of the test recipient is not correct.'})
+    if TEST_MODE and to_addr and to_addr.lower() not in _test_mode_email_allowlist():
+        return jsonify({'success': False, 'message': 'This server operates in TEST_MODE. It sends email only to admins.'})
+    subject = (f'{TEST_INSTANCE_TAG} ' if TEST_MODE else '') + '3·2·1→Theater SMTP Test'
+    log = lambda ok, err='': to_addr and _log_outbox_send([to_addr], subject, ok, err, {'purpose': 'smtp_test'})
     server = None
     try:
         if use_tls:
@@ -23411,10 +23522,11 @@ def test_smtp_connection():
         if to_addr:
             from email.mime.text import MIMEText
             msg = MIMEText('3·2·1→Theater SMTP test — connection successful.')
-            msg['Subject'] = '3·2·1→Theater SMTP Test'
+            msg['Subject'] = subject
             msg['From'] = from_addr
             msg['To']   = to_addr
             server.sendmail(from_addr, [to_addr], msg.as_string())
+            log(True)
             server.quit()
             syslog_logger.info(f"SMTP_TEST to={to_addr} by={session.get('username')}")
             return jsonify({'success': True, 'message': f'Test email sent to {to_addr}.'})
@@ -23422,6 +23534,7 @@ def test_smtp_connection():
         return jsonify({'success': True, 'message': 'Connected (the system did not send a test email).'})
     except Exception as e:
         app.logger.warning(f'SMTP test failed: {e}')
+        log(False, str(e))
         return jsonify({'success': False, 'message': 'The SMTP connection was not successful. Examine the host, port, and credentials.'})
     finally:
         if server is not None:
@@ -23434,7 +23547,7 @@ def test_smtp_connection():
 @app.route('/settings/email-provider', methods=['POST'])
 @admin_required
 def save_email_provider_settings():
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     db = get_db()
     provider = data.get('email_provider', 'smtp')
     if provider not in ('smtp', 'direct'):
@@ -23456,8 +23569,8 @@ def save_email_provider_settings():
 @admin_required
 def test_email_provider():
     """Send a test email through the currently configured email provider."""
-    data = request.get_json(force=True) or {}
-    to_addr = data.get('test_to', '').strip()
+    data = _json_body()
+    to_addr = str(data.get('test_to') or '').strip()
     if not to_addr:
         return jsonify({'success': False, 'message': 'The address of the test recipient is necessary.'})
     success, message = _send_email(
@@ -23480,17 +23593,31 @@ def test_email_provider():
     return jsonify({'success': success, 'message': message})
 
 
+_EMAIL_LOGIN_REFUSED = (
+    'The mail server rejected our login',
+    'The SMTP username or password in Settings → Email is incorrect or expired. Or the account '
+    'must have an app password. Correct the login. Send a test. Then resend.')
+_EMAIL_POLICY_REFUSED = (
+    'Rejected as spam or by policy',
+    'The server of the recipient did not accept the message because of a policy (spam filter, SPF/DKIM/DMARC, '
+    'or a block on our IP address). Usually, IT must do the repair. Examine the DNS records of the sending domain, '
+    'or use the SMTP relay, not direct delivery.')
 # Plain-English reasons for a failed send (3.23.0): (title, what it means /
 # what to do). First match wins; matched on the SMTP code, then the text.
 _EMAIL_ERROR_RULES = (
+    (r'This is a test show', None, 'Not sent: test show',
+     'A test show does not send emails. To send emails, remove the test mark from the show.'),
     (r'TEST MODE', None, 'Not sent — test server',
      'This server operates in TEST_MODE. Thus, it sends email only to admins. The address is correct.'),
     (r'SMTP not configured', None, 'Email is not set up',
      'There is no SMTP server in the settings. Fill in Settings → Email → provider settings. Then resend.'),
-    (r'auth|535|534|530 5\.7\.0|Username and Password not accepted', ('535', '534', '530'),
-     'The mail server rejected our login',
-     'The SMTP username or password in Settings → Email is incorrect or expired. Or the account '
-     'must have an app password. Correct the login. Send a test. Then resend.'),
+    (r'\b53[45][ -]|530 5\.7\.0', ('535', '534', '530'), *_EMAIL_LOGIN_REFUSED),
+    # Before the login words and the 550 rule: an SPF / DKIM / DMARC refusal is
+    # a 550 that talks about "authentication".
+    (r'5\.7\.(?:1|26|5\d\d)\b|SPF|DKIM|DMARC|spam|blocked|block list|blacklist', None,
+     *_EMAIL_POLICY_REFUSED),
+    (r'authentication (?:fail|unsuccessful|required|credentials|method|mechanism|error)|SMTP AUTH|'
+     r'Username and Password not accepted', None, *_EMAIL_LOGIN_REFUSED),
     (r'quota|mailbox full|over quota|insufficient storage', ('552', '452'),
      'Recipient\'s mailbox is full',
      'The mailbox of the recipient has no space. The recipient must clear space. A resend after some time usually operates correctly.'),
@@ -23499,11 +23626,7 @@ _EMAIL_ERROR_RULES = (
      ('550', '551', '553'), 'The address was rejected',
      'The mail server of the recipient tells that this address is not correct or does not accept mail. '
      'Make sure that the spelling on the contact / user record is correct. Then resend to the corrected address.'),
-    (r'spam|blocked|block list|blacklist|policy|SPF|DKIM|DMARC|reputation|5\.7\.', ('554', '571'),
-     'Rejected as spam or by policy',
-     'The server of the recipient did not accept the message because of a policy (spam filter, SPF/DKIM/DMARC, '
-     'or a block on our IP address). Usually, IT must do the repair. Examine the DNS records of the sending domain, '
-     'or use the SMTP relay, not direct delivery.'),
+    (r'policy|reputation|5\.7\.', ('554', '571'), *_EMAIL_POLICY_REFUSED),
     (r'All MX hosts failed|No MX|NXDOMAIN|no answer|dns', None,
      'Could not reach the recipient\'s mail servers',
      'Direct delivery could not connect to a mail server of the domain. Many networks '
@@ -23549,8 +23672,10 @@ def _email_error_explain(code, msg):
 
 
 _EMAIL_PURPOSE_LABELS = {
+    'smtp_test': 'SMTP test',
     'advance': 'Advance PDF', 'schedule': 'Production schedule PDF', 'postnotes': 'Post-show PDF',
     'asset_approval': 'Asset approval', 'piano_tuning': 'Piano tuning',
+    'fire_watch': 'Fire watch', 'fire_watch_form': 'Fire watch form',
     'no_labor_alert': 'No-labor alert', 'field_alert': 'Advance change alert',
     'field_change_alert': 'Advance change alert', 'account': 'Account',
     'password_reset': 'Password reset', 'email_confirm': 'Email confirmation',
@@ -23560,6 +23685,7 @@ _EMAIL_PURPOSE_LABELS = {
     'weekly_summary': 'Weekly post-show summary',
     'tentative_stale': 'Idle draft shows',
     'security_rundown': 'Daily security rundown',
+    'report_email': 'Weekly report e-mail',
 }
 
 
@@ -23571,7 +23697,7 @@ def _email_log_filters(args):
     q = (args.get('q') or '').strip()
     if q:
         where.append('(l.recipient ILIKE %s OR l.subject ILIKE %s)')
-        like = '%' + q.replace('\\', '\\\\').replace('%', r'\%').replace('_', r'\_') + '%'
+        like = like_pattern(q)
         params += [like, like]
     rcpt = (args.get('recipient') or '').strip().lower()
     if rcpt:
@@ -23662,7 +23788,6 @@ def _email_message_detail(db, mid):
     html = m['body_html'] or ''
     logo = email_layout.logo_png()
     if html and logo:
-        import base64
         html = html.replace(f'cid:{email_layout.LOGO_CID}',
                             'data:image/png;base64,' + base64.b64encode(logo).decode())
     why_not = None
@@ -23727,7 +23852,7 @@ def email_message_resend(mid):
     """Resend a stored message to its original recipient or to corrected /
     extra addresses. Body: {"to": "a@x, b@y", "log_id": <row it came from>}.
     Same subject, bodies and attachments; logged as new rows (resend_of)."""
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     to = [t.strip() for t in re.split(r'[,;\s]+', str(data.get('to') or '')) if t.strip()]
     bad = [t for t in to if not _EMAIL_ADDR_RE.match(t)]
     if not to or bad:
@@ -23779,7 +23904,7 @@ def email_retention_save():
     """How long stored email content (for preview / resend) is kept.
     Body: {"days": one of EMAIL_RETENTION_CHOICES}. The log rows never expire."""
     try:
-        days = int((request.get_json(force=True) or {}).get('days'))
+        days = int(_json_body().get('days'))
     except (TypeError, ValueError):
         days = 0
     if days not in EMAIL_RETENTION_CHOICES:
@@ -23932,7 +24057,7 @@ def email_errors_clear():
 @app.route('/settings/pdf-emails', methods=['POST'])
 @admin_required
 def save_pdf_email_settings():
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     db = get_db()
     keys = ('pdf_email_send_hour',
             'advance_email_enabled',   'advance_email_days_before',
@@ -24010,93 +24135,6 @@ def pdf_email_preview():
     })
 
 
-@app.route('/settings/pdf-emails/diagnose', methods=['GET'])
-@admin_required
-def pdf_email_diagnose():
-    """Definitive "why won't the SCHEDULED auto-email fire?" check. Read-only —
-    it sends nothing.
-
-    Manual sends (the per-show Email button) spawn their own thread and call
-    _send_pdf_email directly, bypassing APScheduler and the leader/hour gates —
-    so they can work perfectly while the scheduled job silently never fires.
-    This reports, for THIS worker, every gate run_scheduled_pdf_emails() must
-    pass:
-      1. Is the APScheduler cron job actually registered + scheduled here, and
-         in what timezone (vs. server local time)?
-      2. Is this worker the cluster leader? (the am_i_leader gate)
-      3. Does the send-hour gate pass right now?
-      4. Is the active DB really PostgreSQL, and is the plan non-empty?
-
-    Gunicorn round-robins requests across its 4 workers, so refresh a few times
-    to sample each worker's scheduler/leader view."""
-    now = datetime.now()
-    send_hour = _pdf_email_send_hour()
-
-    # 1. APScheduler state in THIS worker (each worker runs its own scheduler).
-    sched = globals().get('_scheduler')
-    sched_info = {'scheduler_started': sched is not None}
-    try:
-        if sched is not None:
-            job = sched.get_job('pdf_email_check')
-            sched_info.update({
-                'running':        bool(getattr(sched, 'running', False)),
-                'timezone':       str(getattr(sched, 'timezone', None)),
-                'job_registered': job is not None,
-                'job_next_run':   (job.next_run_time.isoformat()
-                                   if job and job.next_run_time else None),
-            })
-    except Exception as e:
-        sched_info['error'] = repr(e)
-
-    # 2. Cluster / leader state (global election + this worker's verdict).
-    cluster = get_cluster_status()
-
-    # 3. The plan the real job would build right now.
-    db = get_db()
-    try:
-        plan = _plan_scheduled_emails(db, date.today())
-        # Resolve recipients per planned document. A due show whose venue has no
-        # matching recipients sends nothing AND is never logged (so it can't be
-        # deduped) — it reappears in the plan forever while no mail goes out.
-        for p in plan:
-            try:
-                p['_recipient_count'] = len(_pdf_email_recipients(db, p['show_id'], p['pdf_type']))
-            except Exception:
-                p['_recipient_count'] = None
-    finally:
-        db.close()
-
-    return jsonify({
-        'server_now':            now.isoformat(),
-        'server_hour':           now.hour,
-        'send_hour':             send_hour,
-        'hour_gate_passes_now':  now.hour == send_hour,
-        'hour_gate_note':        ('sends only during the send hour; this is '
-                                  'false except during that hour — that is normal'),
-        'scheduler':             sched_info,
-        'this_worker_is_leader': cluster.get('is_leader'),
-        'test_mode':             TEST_MODE,
-        'cluster': {
-            'enabled':      cluster.get('enabled'),
-            'force_leader': cluster.get('force_leader'),
-            'leader_id':    cluster.get('leader_id'),
-            'leader_ip':    cluster.get('leader_ip'),
-            'self_id':      cluster.get('self_id'),
-            'peers':        cluster.get('peers'),
-        },
-        'plan_count': len(plan),
-        'plan': [{
-            'show_id':         p['show_id'],
-            'show_name':       p['show_name'],
-            'pdf_type':        p['pdf_type'],
-            'days_until':      p['days_until'],
-            'trigger_days':    p['trigger_days'],
-            'recipient_count': p.get('_recipient_count'),
-            'would_send':      bool(p.get('_recipient_count')),
-        } for p in plan],
-    })
-
-
 # ─── Cluster (multi-server heartbeat & leader election) ──────────────────────
 
 @app.route('/api/cluster/peers', methods=['GET'])
@@ -24110,7 +24148,7 @@ def api_cluster_peers():
 @admin_required
 def save_cluster_settings():
     """Save cluster heartbeat settings. Restarts heartbeat thread if needed."""
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     valid_force = {'auto', 'always', 'never'}
     keys = ('cluster_heartbeat_enabled',
             'cluster_heartbeat_interval_sec',
@@ -24294,15 +24332,6 @@ def api_job_positions():
     return jsonify([dict(r) for r in rows])
 
 
-@app.route('/api/position-categories')
-@login_required
-def api_position_categories():
-    db = get_db()
-    cats = db.execute('SELECT * FROM position_categories ORDER BY sort_order, id').fetchall()
-    db.close()
-    return jsonify([dict(c) for c in cats])
-
-
 def _position_category_dup(db, name, exclude_id=None):
     """Another Job Position category already called `name` (case and
     spacing ignored)? Takes a transaction lock first so two saves of the
@@ -24320,8 +24349,8 @@ def _position_category_dup(db, name, exclude_id=None):
 @app.route('/settings/position-categories/add', methods=['POST'])
 @scheduler_required
 def add_position_category():
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
+    data = _json_body()
+    name = str(data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     db = get_db()
@@ -24347,8 +24376,8 @@ def add_position_category():
 @app.route('/settings/position-categories/<int:cid>/edit', methods=['POST'])
 @scheduler_required
 def edit_position_category(cid):
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
+    data = _json_body()
+    name = str(data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     db = get_db()
@@ -24358,6 +24387,9 @@ def edit_position_category(cid):
         return jsonify({'success': False,
                         'error': f'A category with the name "{dup}" is in the list at this time.'}), 409
     before = _snapshot_row(db, 'position_categories', cid)
+    if not before:
+        db.close()
+        return jsonify({'success': False, 'error': 'Category not found.'}), 404
     db.execute('UPDATE position_categories SET name=%s WHERE id=%s', (name, cid))
     after = _snapshot_row(db, 'position_categories', cid)
     log_audit_save(db, 'POSITION_CATEGORY_EDIT', 'position_category', cid, detail=name,
@@ -24409,8 +24441,8 @@ def _job_override_rate(raw):
 @app.route('/settings/job-positions/add', methods=['POST'])
 @scheduler_required
 def add_job_position():
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
+    data = _json_body()
+    name = str(data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     category_id = data.get('category_id') or None
@@ -24437,8 +24469,8 @@ def add_job_position():
 @app.route('/settings/job-positions/<int:pid>/edit', methods=['POST'])
 @scheduler_required
 def edit_job_position(pid):
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
+    data = _json_body()
+    name = str(data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     category_id = data.get('category_id') or None
@@ -24449,6 +24481,9 @@ def edit_job_position(pid):
     is_training = 1 if data.get('is_training') else 0
     db = get_db()
     before = _snapshot_row(db, 'job_positions', pid)
+    if not before:
+        db.close()
+        return jsonify({'success': False, 'error': 'Position not found.'}), 404
     db.execute(
         'UPDATE job_positions SET name=%s, category_id=%s, venue=%s, override_rate=%s, is_training=%s WHERE id=%s',
         (name, category_id, venue, override_rate, is_training, pid)
@@ -24507,7 +24542,7 @@ def save_show_labor_notes(show_id):
     r = _show_write_refusal(show_id)
     if r:
         return r
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     notes = (data.get('labor_notes') or '').strip()
     db = get_db()
     prev = db.execute('SELECT labor_notes FROM shows WHERE id=%s FOR NO KEY UPDATE',
@@ -24959,9 +24994,7 @@ def add_labor_request(show_id):
     r = _show_write_refusal(show_id)
     if r:
         return r
-    data = request.get_json(force=True, silent=True)
-    if not isinstance(data, dict):
-        return jsonify({'success': False, 'error': 'The request is not correct.'}), 400
+    data = _json_body()
     times, err = _labor_times(data, require_all=True)
     if err:
         return jsonify({'success': False, 'error': err}), 400
@@ -24970,6 +25003,10 @@ def add_labor_request(show_id):
     except ValueError:
         return jsonify({'success': False, 'error': 'The work date is not correct.'}), 400
     db = get_db()
+    data['position_id'], err = _labor_position(db, data.get('position_id'))
+    if err:
+        db.close()
+        return jsonify({'success': False, 'error': err}), 400
     rid = _insert_labor_request(db, show_id, data, times, work_date,
                                 notes=(data.get('notes') or '').strip())
     snap = _snapshot_row(db, 'labor_requests', rid)
@@ -24987,9 +25024,7 @@ def update_labor_request(show_id, rid):
     r = _show_write_refusal(show_id)
     if r:
         return r
-    data = request.get_json(force=True, silent=True)
-    if not isinstance(data, dict):
-        return jsonify({'success': False, 'error': 'The request is not correct.'}), 400
+    data = _json_body()
     # Times must read as HH:MM (or blank) — free text is refused, never stored.
     times, err = _labor_times(data)
     if err:
@@ -25001,17 +25036,21 @@ def update_labor_request(show_id, rid):
     # Only the columns the request carries (3.32.0). Writing every column
     # blanked `notes` on every show-page save (the page never sends it — the
     # Labor Scheduler owns it) and let a stale tab put back old times/names.
+    db = get_db()
     vals = dict(times)
     if 'work_date' in data:
         vals['work_date'] = work_date
-    for col, conv in (('position_id', lambda v: v or None),
-                      ('requested_name', lambda v: v or ''),
+    if 'position_id' in data:
+        vals['position_id'], err = _labor_position(db, data.get('position_id'))
+        if err:
+            db.close()
+            return jsonify({'success': False, 'error': err}), 400
+    for col, conv in (('requested_name', lambda v: v or ''),
                       ('notes', lambda v: (v or '').strip())):
         if col in data:
             vals[col] = conv(data.get(col) or '')
     sets = [f'{col}=%s' for col in vals]
     params = list(vals.values())
-    db = get_db()
     # The row as it was (locked), so the audit row can say old → new.
     found = db.execute('SELECT id FROM labor_requests WHERE id=%s AND show_id=%s '
                        'FOR UPDATE', (rid, show_id)).fetchone()
@@ -25029,6 +25068,7 @@ def update_labor_request(show_id, rid):
         db.close()
         return jsonify({'success': False, 'deleted': True,
                         'error': 'A different user removed this request.'}), 404
+    _settlement_reopen(db, rid, before)
     _audit_labor_save(db, 'LABOR_REQUEST_EDIT', 'labor_requests', 'labor_request',
                       rid, before, show_id=show_id, keys=list(vals))
     db.commit()
@@ -25060,6 +25100,17 @@ def delete_labor_request(show_id, rid):
 
 
 _LABOR_REORDER_MAX = 2000
+
+
+def _settlement_reopen(db, rid, before):
+    """After a schedule write: a line that a person deleted from the settlement
+    can be pulled again once its shift really changed."""
+    if before and before.get('settlement_removed_at'):
+        cols = ('position_id', 'work_date', 'is_scheduled', 'scheduled_crew_member_id',
+                *_LABOR_TIME_LABELS)
+        db.execute(f"UPDATE labor_requests SET settlement_removed_at = NULL WHERE id=%s "
+                   f"AND ({', '.join(cols)}) IS DISTINCT FROM ({', '.join(['%s'] * len(cols))})",
+                   [rid] + [before[c] for c in cols])
 
 
 def _labor_request_settlement_lines(db, rid):
@@ -25163,12 +25214,18 @@ def _estimate_hourly_rate(db):
     assigned. Only pay-rate levels flagged ``include_in_estimate`` count, so
     test / placeholder levels (e.g. an $834/hr "Super Technician") can stay in
     the system for testing without inflating client estimates. Returns 0.0 when
-    no level qualifies."""
+    no level qualifies. Read once inside a _show_rows_batched block."""
+    state = getattr(_show_batch, 'state', None)
+    if state and 'estimate_rate' in state[1]:
+        return state[1]['estimate_rate']
     row = db.execute(
         'SELECT MAX(hourly_rate) AS r FROM pay_rate_levels '
         'WHERE COALESCE(include_in_estimate, 1) = 1'
     ).fetchone()
-    return float(row['r']) if row and row['r'] is not None else 0.0
+    rate = float(row['r']) if row and row['r'] is not None else 0.0
+    if state:
+        state[1]['estimate_rate'] = rate
+    return rate
 
 
 # ─── Technician overtime (per work week, within a show / event) ──────────────
@@ -25551,6 +25608,7 @@ def _calc_labor_cost_for_show(db, show_id, period=None):
     return _insert_labor_day_subtotals(lines) + xl_lines, round(total + xl_total, 2)
 
 
+@functools.lru_cache(maxsize=4096)      # reports read the same few shifts thousands of times
 def _calc_hours(in_time, out_time, break_start=None, break_end=None,
                 break2_start=None, break2_end=None):
     """Calculate hours between in/out times, minus up to two unpaid breaks.
@@ -25630,7 +25688,7 @@ def set_show_billable_items(show_id):
     r = _show_write_refusal(show_id)
     if r:
         return r
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     raw_ids = data.get('billable_item_ids') or []
     ids = []
     for v in raw_ids:
@@ -25993,7 +26051,8 @@ _PSL_INIT_KEY = '_post_show_labor_initialized'
 
 def _pull_scheduled_into_post_show(db, show_id, ids_out=None):
     """Insert post_show_labor rows for SCHEDULED labor_requests (is_scheduled=1)
-    not already pulled (matched by source_request_id). The scheduled in/out/lunch
+    not already pulled (matched by source_request_id) and not deleted from the
+    settlement by a person (settlement_removed_at). The scheduled in/out/lunch
     times are copied into BOTH the read-only sched_* reference columns AND the
     editable billable columns, so each line arrives PRE-FILLED for the PM to
     tweak rather than starting blank; the scheduled crew member becomes the
@@ -26012,10 +26071,12 @@ def _pull_scheduled_into_post_show(db, show_id, ids_out=None):
     Returns (added, refreshed): newly inserted lines and existing lines whose
     reference data was backfilled. The caller is responsible for committing.
     `ids_out` (a dict, optional) receives the post_show_labor ids: 'created'
-    and 'refreshed' lists (for the audit row, 3.94.0)."""
+    and 'refreshed' lists (for the audit row, 3.94.0), and 'kept_out', the
+    number of deleted lines it did not add again."""
     if ids_out is not None:
         ids_out.setdefault('created', [])
         ids_out.setdefault('refreshed', [])
+        ids_out['kept_out'] = 0
     existing = {r['source_request_id']: r for r in db.execute(
         'SELECT id, source_request_id, sched_crew_name, pay_rate_snapshot, crew_member_id '
         'FROM post_show_labor '
@@ -26059,6 +26120,10 @@ def _pull_scheduled_into_post_show(db, show_id, ids_out=None):
                 refreshed += 1
                 if ids_out is not None:
                     ids_out['refreshed'].append(prev['id'])
+            continue
+        if s['settlement_removed_at']:
+            if ids_out is not None:
+                ids_out['kept_out'] += 1
             continue
         rate = _resolve_labor_rate(db, s['position_id'], s['scheduled_crew_member_id'])
         cur = db.execute("""
@@ -26194,7 +26259,7 @@ def _settle_or_pull(show_id, kind):
     rows = _post_show_labor_rows(db, show_id)
     settlement = _post_show_settlement(db, show_id)
     db.close()
-    out = {'success': True, 'added': added, 'refreshed': refreshed}
+    out = {'success': True, 'added': added, 'refreshed': refreshed, 'kept_out': ids['kept_out']}
     if kind == 'settle':
         syslog_logger.info(
             f"POST_SHOW_LABOR_SETTLE show_id={show_id} added={added} "
@@ -26237,7 +26302,7 @@ def set_post_show_hide_billable(show_id):
     r = _show_write_refusal(show_id)
     if r:
         return r
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     val = '1' if data.get('hide') else '0'
     db = get_db()
     was = '1' if _post_show_hide_billable(db, show_id) else '0'
@@ -26268,7 +26333,7 @@ def add_post_show_labor(show_id):
     r = _show_write_refusal(show_id)
     if r:
         return r
-    data = _json_obj()
+    data = _json_body()
     # Times must read as HH:MM (or blank) and work_date as a date — free text
     # stored here billed 0 hours, a bad date was a PG 500.
     times, err = _labor_times(data, require_all=True)
@@ -26279,12 +26344,10 @@ def add_post_show_labor(show_id):
     except ValueError:
         return jsonify({'success': False, 'error': 'The work date is not correct.'}), 400
     db = get_db()
-    position_id = data.get('position_id') or None
-    if position_id:
-        try:
-            position_id = int(position_id)
-        except (TypeError, ValueError):
-            position_id = None
+    position_id, err = _labor_position(db, data.get('position_id'))
+    if err:
+        db.close()
+        return jsonify({'success': False, 'error': err}), 400
     crew_member_id = data.get('crew_member_id') or None
     if crew_member_id:
         try:
@@ -26380,11 +26443,10 @@ def update_post_show_labor(show_id, pid):
     updates, params = [], []
     pidv = crew_v = None
     if 'position_id' in data:
-        pidv = data.get('position_id')
-        try:
-            pidv = int(pidv) if pidv else None
-        except (TypeError, ValueError):
-            pidv = None
+        pidv, err = _labor_position(db, data.get('position_id'))
+        if err:
+            db.close()
+            return jsonify({'success': False, 'error': err}), 400
         updates.append('position_id=%s'); params.append(pidv)
     if 'crew_member_id' in data:
         crew_v = data.get('crew_member_id')
@@ -26449,6 +26511,9 @@ def delete_post_show_labor(show_id, pid):
         before = None
     cur = db.execute('DELETE FROM post_show_labor WHERE id=%s AND show_id=%s', (pid, show_id))
     if before and cur.rowcount:
+        # Re-sync must not bring the line back (its request is still scheduled).
+        db.execute('UPDATE labor_requests SET settlement_removed_at = CURRENT_TIMESTAMP WHERE id=%s',
+                   (before.get('source_request_id'),))
         log_audit(db, 'POST_SHOW_LABOR_DELETE', 'post_show_labor', pid, show_id=show_id,
                   before=before, detail=_labor_audit_detail(db, before, verb='deleted'))
     db.commit()
@@ -26467,7 +26532,8 @@ def labor_scheduler():
 @app.route('/labor-scheduler/no-labor')
 @scheduler_required
 def labor_scheduler_no_labor():
-    """Labor Scheduler subpage: active shows with NO labor requested yet, so
+    """Labor Scheduler subpage: active shows with NO labor yet (neither
+    requests nor external / IATSE labor; no test shows), so
     schedulers see the whole backlog at a glance and jump straight in. This is
     the same "no labor requested" signal the scheduled no-labor alert acts on,
     presented as a live list. Upcoming + undated shows show by default;
@@ -26496,6 +26562,8 @@ def labor_scheduler_no_labor():
                 {_pm_join_sql('ad')}
                 WHERE COALESCE(s.status, 'active') != 'archived'
                   AND COALESCE(s.is_tentative, 0) = 0
+                  AND COALESCE(s.is_test, 0) = 0
+                  AND NOT EXISTS (SELECT 1 FROM show_external_labor xl WHERE xl.show_id = s.id)
                   AND lr.show_id IS NULL   -- the join column: lets PG anti-join on idx_labor_requests_show
             """
             params = []
@@ -26547,6 +26615,7 @@ def _labor_active_day(db, now):
         FROM labor_requests lr
         JOIN shows s ON s.id = lr.show_id
         WHERE (COALESCE(s.status, 'active') != 'archived' OR lr.is_scheduled = 1)
+          AND COALESCE(s.is_cancelled, 0) = 0
           AND COALESCE(s.is_tentative, 0) = 0
           AND COALESCE(lr.work_date, s.show_date) = %s
         UNION ALL
@@ -26635,6 +26704,7 @@ def labor_overview():
         -- Archived shows normally drop off this view, but scheduled labor on a
         -- past show must stay visible so hours worked can still be referenced.
         WHERE (COALESCE(s.status, 'active') != 'archived' OR lr.is_scheduled = 1)
+          AND COALESCE(s.is_cancelled, 0) = 0
           AND COALESCE(s.is_tentative, 0) = 0
           AND COALESCE(lr.work_date, s.show_date) BETWEEN %s AND %s
         ORDER BY work_date, s.name, lr.sort_order, lr.id
@@ -26833,6 +26903,7 @@ def api_labor_scheduler_list():
         -- Archived shows normally drop off the scheduler, but scheduled labor on
         -- a past show must stay visible so hours worked can still be referenced.
         WHERE (s.status != 'archived' OR lr.is_scheduled = 1)
+          AND COALESCE(s.is_cancelled, 0) = 0
           AND COALESCE(s.is_tentative, 0) = 0
           AND COALESCE(lr.work_date, s.show_date) BETWEEN %s AND %s
     """
@@ -26856,7 +26927,7 @@ def api_labor_scheduler_list():
     if include_raw:
         for tok in include_raw.split(','):
             tok = tok.strip()
-            if tok.isdigit():
+            if tok.isdecimal():
                 extra_ids.append(int(tok))
 
     # Group by show
@@ -26995,9 +27066,7 @@ def api_labor_scheduler_update(rid):
     """Update only the scheduling fields on a labor request."""
     if session.get('is_readonly'):
         return jsonify({'success': False, 'error': 'Read-only access.'}), 403
-    data = request.get_json(force=True, silent=True)
-    if not isinstance(data, dict):
-        return jsonify({'success': False, 'error': 'The request is not correct.'}), 400
+    data = _json_body()
     try:
         work_date = _labor_work_date(data.get('work_date'))
     except ValueError:
@@ -27020,11 +27089,10 @@ def api_labor_scheduler_update(rid):
     params = []
     detail_parts = []
     if 'position_id' in data:
-        try:
-            pid = _strict_int_or_none(data.get('position_id'))
-        except ValueError:
+        pid, err = _labor_position(db, data.get('position_id'))
+        if err:
             db.close()
-            return jsonify({'success': False, 'error': 'The position is not correct.'}), 400
+            return jsonify({'success': False, 'error': err}), 400
         updates.append('position_id=%s')
         params.append(pid)
         detail_parts.append(f"position_id={pid}")
@@ -27053,18 +27121,11 @@ def api_labor_scheduler_update(rid):
     # cell sent back exactly as stored is kept as is: the scheduler's Save
     # All re-sends every cell, and an old free-text value must not block the
     # row's other changes.
-    for field, label in _LABOR_TIME_LABELS.items():
-        if field not in data:
-            continue
-        raw = data[field]
-        if isinstance(raw, str) and raw.strip() and raw.strip() == (row[field] or '').strip():
-            val = row[field]
-        else:
-            val = _labor_time(raw)
-            if val is None:
-                db.close()
-                return jsonify({'success': False,
-                                'error': f'"{label}" is not a time. Use HH:MM (24-hour).'}), 400
+    times, err = _labor_times(data, stored=row)
+    if err:
+        db.close()
+        return jsonify({'success': False, 'error': err}), 400
+    for field, val in times.items():
         updates.append(f'{field}=%s')
         params.append(val)
         detail_parts.append(f"{field}={val}")
@@ -27096,6 +27157,7 @@ def api_labor_scheduler_update(rid):
         f"UPDATE labor_requests SET {', '.join(updates)} WHERE id=%s",
         params,
     )
+    _settlement_reopen(db, rid, before)
     _audit_labor_save(db, 'LABOR_SCHEDULED', 'labor_requests', 'labor_request',
                       rid, before, show_id=show_id, keys=sent_cols, via='scheduler')
     db.commit()
@@ -27145,10 +27207,11 @@ def api_labor_scheduler_delete(rid):
 @scheduler_required
 def api_labor_scheduler_add():
     """Add a new labor request from the scheduler view."""
-    data = request.get_json(force=True, silent=True)
-    if not isinstance(data, dict):
-        return jsonify({'success': False, 'error': 'The request is not correct.'}), 400
-    show_id = data.get('show_id')
+    data = _json_body()
+    try:
+        show_id = _strict_int_or_none(data.get('show_id'))
+    except ValueError:
+        show_id = None
     if not show_id:
         return jsonify({'success': False, 'error': 'show_id required'}), 400
     if not can_access_show(session['user_id'], show_id):
@@ -27161,6 +27224,13 @@ def api_labor_scheduler_add():
     except ValueError:
         return jsonify({'success': False, 'error': 'The work date is not correct.'}), 400
     db = get_db()
+    if not db.execute('SELECT 1 FROM shows WHERE id=%s', (show_id,)).fetchone():
+        db.close()
+        return jsonify({'success': False, 'error': 'Show not found.'}), 404
+    data['position_id'], err = _labor_position(db, data.get('position_id'))
+    if err:
+        db.close()
+        return jsonify({'success': False, 'error': err}), 400
     rid = _insert_labor_request(db, show_id, data, times, work_date)
     snap = _snapshot_row(db, 'labor_requests', rid)
     log_audit(db, 'LABOR_REQUEST_ADD', 'labor_request', rid, show_id=show_id,
@@ -27192,7 +27262,7 @@ def api_labor_scheduler_create_show():
     to come back later via the normal advance flow and fill in the rest."""
     if session.get('is_readonly'):
         return jsonify({'success': False, 'error': 'Read-only access.'}), 403
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'The show name is necessary.'}), 400
@@ -27674,7 +27744,7 @@ def _find_or_create_project(db, name, *, defaults=None):
 def api_overhead_projects_add():
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     payload = _project_payload(data)
     if not payload['name']:
         return jsonify({'success': False, 'error': 'The project name is necessary.'}), 400
@@ -27700,7 +27770,7 @@ def api_overhead_projects_add():
 def api_overhead_projects_update(pid):
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     payload = _project_payload(data)
     if not payload['name']:
         return jsonify({'success': False, 'error': 'The project name is necessary.'}), 400
@@ -27910,7 +27980,7 @@ def api_overhead_group_add():
     """
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     wd = _parse_iso_date(data.get('work_date'))
     if not wd:
         return jsonify({'success': False, 'error': 'A correct work_date is necessary.'}), 400
@@ -27988,7 +28058,7 @@ def api_overhead_group_update(gid):
     """
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     db = get_db()
     try:
         row = db.execute('SELECT * FROM overhead_labor_groups WHERE id=%s', (gid,)).fetchone()
@@ -28107,15 +28177,22 @@ def api_overhead_request_add():
     """Add a labor line to a sub-group."""
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     gid = data.get('group_id')
     if not gid:
         return jsonify({'success': False, 'error': 'group_id required'}), 400
+    times, err = _labor_times(data, require_all=True)
+    if err:
+        return jsonify({'success': False, 'error': err}), 400
     db = get_db()
     grp = db.execute('SELECT id, work_date FROM overhead_labor_groups WHERE id=%s', (gid,)).fetchone()
     if not grp:
         db.close()
         return jsonify({'success': False, 'error': 'Group not found.'}), 404
+    position_id, err = _labor_position(db, data.get('position_id'))
+    if err:
+        db.close()
+        return jsonify({'success': False, 'error': err}), 400
     crew_pid = projects_module.crew_lock(db, overhead_group_id=grp['id'])
     cur = db.execute("""
         INSERT INTO overhead_labor_requests
@@ -28125,13 +28202,9 @@ def api_overhead_request_add():
     """, (
         gid,
         grp['work_date'],
-        data.get('position_id') or None,
-        _normalize_perf_time((data.get('in_time') or '').strip()),
-        _normalize_perf_time((data.get('out_time') or '').strip()),
-        _normalize_perf_time((data.get('break_start') or '').strip()),
-        _normalize_perf_time((data.get('break_end') or '').strip()),
-        _normalize_perf_time((data.get('break2_start') or '').strip()),
-        _normalize_perf_time((data.get('break2_end') or '').strip()),
+        position_id,
+        times['in_time'], times['out_time'], times['break_start'], times['break_end'],
+        times['break2_start'], times['break2_end'],
         (data.get('requested_name') or '').strip(),
         _max_sort_order(db, 'overhead_labor_requests', 'group_id=%s', (gid,)),
         session.get('user_id'),
@@ -28157,7 +28230,7 @@ def api_overhead_request_update(rid):
     requested_name, is_scheduled, scheduled_crew_member_id."""
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     db = get_db()
     row = db.execute('SELECT * FROM overhead_labor_requests WHERE id=%s', (rid,)).fetchone()
     if not row:
@@ -28190,26 +28263,21 @@ def api_overhead_request_update(rid):
 
     updates, params, detail_parts = [], [], []
     if 'position_id' in data:
-        try:
-            pid = _strict_int_or_none(data.get('position_id'))
-        except ValueError:
+        pid, err = _labor_position(db, data.get('position_id'))
+        if err:
             db.close()
-            return jsonify({'success': False, 'error': 'The position is not correct.'}), 400
+            return jsonify({'success': False, 'error': err}), 400
         updates.append('position_id=%s'); params.append(pid)
         detail_parts.append(f'pos={pid}')
-    for f in ('in_time', 'out_time',
-              'break_start', 'break_end', 'break2_start', 'break2_end',
-              'requested_name',
-              'actual_in_time', 'actual_out_time',
-              'actual_break_start', 'actual_break_end',
-              'actual_break2_start', 'actual_break2_end',
-              'notes'):
+    times, err = _labor_times(data, stored=row, labels=_OH_TIME_LABELS)
+    if err:
+        db.close()
+        return jsonify({'success': False, 'error': err}), 400
+    for f in ('requested_name', 'notes'):
         if f in data:
-            val = (data.get(f) or '').strip()
-            if f.endswith('_time') or f.startswith('break_') or f.startswith('break2_') \
-                    or f.startswith('actual_break_') or f.startswith('actual_break2_'):
-                val = _normalize_perf_time(val)
-            updates.append(f'{f}=%s'); params.append(val)
+            times[f] = (data.get(f) or '').strip()
+    for f, val in times.items():
+        updates.append(f'{f}=%s'); params.append(val)
     if 'is_scheduled' in data:
         updates.append('is_scheduled=%s'); params.append(1 if data.get('is_scheduled') else 0)
         detail_parts.append(f"sched={1 if data.get('is_scheduled') else 0}")
@@ -28228,14 +28296,19 @@ def api_overhead_request_update(rid):
             db.close()
             return jsonify({'success': False, 'error': refusal}), 409
         updates.append('scheduled_crew_member_id=%s'); params.append(cmid)
-        updates.append('scheduled_by=%s'); params.append(session['user_id'])
-        updates.append('scheduled_at=CURRENT_TIMESTAMP')
         detail_parts.append(f'crew={cmid}')
-        sched_changed |= cmid != row['scheduled_crew_member_id']
+        new_crew = cmid != row['scheduled_crew_member_id']
+        sched_changed |= new_crew
+        if new_crew:
+            updates.append('scheduled_by=%s'); params.append(session['user_id'])
+            updates.append('scheduled_at=CURRENT_TIMESTAMP')
 
         # Snapshot the crew member's current rate level so future rate edits
-        # don't rewrite the cost history. Cleared when the scheduling is removed.
-        if cmid:
+        # don't rewrite the cost history (the same technician sent again keeps
+        # the frozen rate). Cleared when the scheduling is removed.
+        if cmid and not new_crew and row['pay_rate_snapshot'] is not None:
+            pass
+        elif cmid:
             level = db.execute("""
                 SELECT prl.id, prl.hourly_rate
                 FROM crew_members cm
@@ -28395,14 +28468,16 @@ def _prune_template_requests(db, tid, *, today=None, deleted_out=None):
 _OH_TPL_QTY_MAX = 200       # technicians per template and day
 
 
-def _template_payload_from_request(data):
+def _template_payload_from_request(db, data, stored=None):
     """Normalize an inbound payload into the column tuple/values we INSERT/UPDATE.
     Returns (col_assignments_dict). Raises ValueError(<message for a 400>)
-    for an id, quantity or date that can't be read."""
-    try:
-        position_id = _strict_int_or_none(data.get('position_id'))
-    except ValueError:
-        raise ValueError('The position is not correct.')
+    for an id, quantity, date or time that can't be read. `stored` = the row
+    being edited (its old free-text times may come back unchanged)."""
+    position_id, err = _labor_position(db, data.get('position_id'))
+    if not err:
+        times, err = _labor_times(data, require_all=True, stored=stored)
+    if err:
+        raise ValueError(err)
     try:
         quantity = max(1, _strict_int_or_none(data.get('quantity')) or 1)
     except ValueError:
@@ -28432,12 +28507,7 @@ def _template_payload_from_request(data):
         'days_of_week':           days_csv,
         'start_date':             dates['start_date'],
         'end_date':               dates['end_date'],
-        'in_time':                _normalize_perf_time((data.get('in_time') or '').strip()),
-        'out_time':               _normalize_perf_time((data.get('out_time') or '').strip()),
-        'break_start':            _normalize_perf_time((data.get('break_start') or '').strip()),
-        'break_end':              _normalize_perf_time((data.get('break_end') or '').strip()),
-        'break2_start':           _normalize_perf_time((data.get('break2_start') or '').strip()),
-        'break2_end':             _normalize_perf_time((data.get('break2_end') or '').strip()),
+        **times,
         'default_group_name':     (data.get('default_group_name') or 'Overhead').strip() or 'Overhead',
         'default_contact_name':   (data.get('default_contact_name') or '').strip(),
         'default_contact_email':  (data.get('default_contact_email') or '').strip(),
@@ -28452,14 +28522,16 @@ def _template_payload_from_request(data):
 def api_overhead_templates_add():
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
+    db = get_db()
     try:
-        payload = _template_payload_from_request(data)
+        payload = _template_payload_from_request(db, data)
     except ValueError as e:
+        db.close()
         return jsonify({'success': False, 'error': str(e)}), 400
     if not payload['name']:
+        db.close()
         return jsonify({'success': False, 'error': 'The template name is necessary.'}), 400
-    db = get_db()
     cols = list(payload.keys()) + ['sort_order']
     vals = list(payload.values()) + [_max_sort_order(db, 'overhead_labor_templates')]
     placeholders = ','.join(['%s'] * len(cols))
@@ -28483,19 +28555,20 @@ def api_overhead_templates_add():
 def api_overhead_templates_update(tid):
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
-    try:
-        payload = _template_payload_from_request(data)
-    except ValueError as e:
-        return jsonify({'success': False, 'error': str(e)}), 400
-    if not payload['name']:
-        return jsonify({'success': False, 'error': 'The template name is necessary.'}), 400
+    data = _json_body()
     db = get_db()
-    row = db.execute('SELECT id FROM overhead_labor_templates WHERE id=%s FOR UPDATE',
+    row = db.execute('SELECT * FROM overhead_labor_templates WHERE id=%s FOR UPDATE',
                      (tid,)).fetchone()
     if not row:
         db.close()
         return jsonify({'success': False, 'error': 'Not found.'}), 404
+    try:
+        payload = _template_payload_from_request(db, data, stored=row)
+        if not payload['name']:
+            raise ValueError('The template name is necessary.')
+    except ValueError as e:
+        db.close()
+        return jsonify({'success': False, 'error': str(e)}), 400
     before = _snapshot_row(db, 'overhead_labor_templates', tid)
     set_clause = ', '.join(f'{k}=%s' for k in payload.keys())
     db.execute(
@@ -28552,14 +28625,15 @@ def api_overhead_templates_delete(tid):
 def api_overhead_templates_generate():
     """Generate labor requests from active templates for every date in [from, to]
     that matches a template's days_of_week. Idempotent: skips creating duplicate
-    request lines that already exist for the same (date, group, position, in_time, out_time).
+    request lines that already exist in the group: lines this template made (also
+    when a person changed them) or lines with the same position, in_time and out_time.
 
     Body: {from: 'YYYY-MM-DD', to: 'YYYY-MM-DD', template_id?: int}
     If template_id is omitted, all active templates are applied.
     """
     block = _overhead_write_check()
     if block: return block
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     df = _parse_iso_date(data.get('from'))
     dt = _parse_iso_date(data.get('to'))
     if not df or not dt:
@@ -28654,6 +28728,9 @@ def api_overhead_templates_generate():
             pos_pred  = 'position_id = %s'
             pos_param = [pos_id]
 
+        # A template saved before times were validated may hold free text: it
+        # is applied blank, like a labor preset.
+        times = {c: _labor_time(t[c]) or '' for c in _LABOR_TIME_LABELS}
         cur_date = df
         last_generated = _parse_iso_date(t['last_generated_through']) if t['last_generated_through'] else None
         while cur_date <= dt:
@@ -28692,11 +28769,13 @@ def api_overhead_templates_generate():
                     gid = grp['id']
 
                 # Idempotency: count matching lines once, only insert (qty - existing)
-                # additional ones. Matching = same position + in/out within this group.
+                # additional ones. Matching = made by this template, or same
+                # position + in/out, within this group.
                 existing = db.execute(
                     f"""SELECT COUNT(*) FROM overhead_labor_requests
-                        WHERE group_id=%s AND {pos_pred} AND in_time=%s AND out_time=%s""",
-                    [gid] + pos_param + [t['in_time'] or '', t['out_time'] or ''],
+                        WHERE group_id=%s AND (template_id=%s
+                             OR ({pos_pred} AND in_time=%s AND out_time=%s))""",
+                    [gid, t['id']] + pos_param + [times['in_time'], times['out_time']],
                 ).fetchone()[0] or 0
                 qty = max(1, int(t['quantity'] or 1))
                 to_insert = max(0, qty - existing)
@@ -28705,7 +28784,6 @@ def api_overhead_templates_generate():
                 else:
                     next_sort = _max_sort_order(db, 'overhead_labor_requests', 'group_id=%s', (gid,))
                     for i in range(to_insert):
-                        _t_dict = dict(t)
                         db.execute("""
                             INSERT INTO overhead_labor_requests
                                 (group_id, template_id, work_date, position_id,
@@ -28714,10 +28792,10 @@ def api_overhead_templates_generate():
                                  requested_name, sort_order, created_by)
                             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                         """, (
-                            gid, _t_dict['id'], iso, _t_dict['position_id'],
-                            _t_dict.get('in_time') or '', _t_dict.get('out_time') or '',
-                            _t_dict.get('break_start') or '', _t_dict.get('break_end') or '',
-                            _t_dict.get('break2_start') or '', _t_dict.get('break2_end') or '',
+                            gid, t['id'], iso, pos_id,
+                            times['in_time'], times['out_time'],
+                            times['break_start'], times['break_end'],
+                            times['break2_start'], times['break2_end'],
                             '', next_sort + (i * 10),
                             session.get('user_id'),
                         ))
@@ -28816,19 +28894,25 @@ def crew_tracker():
                            user=get_current_user())
 
 
+def _name_and_amount(data, key, label):
+    """(name, amount, None) of a rate / cost row, or (None, None, the 400)."""
+    name = str(data.get('name') or '').strip()
+    try:
+        amount = _finite(data.get(key) or 0)
+    except (TypeError, ValueError):
+        return None, None, (jsonify({'success': False, 'error': f'The {label} is not correct.'}), 400)
+    if not name:
+        return None, None, (jsonify({'success': False, 'error': 'The name is necessary.'}), 400)
+    return name, amount, None
+
+
 @app.route('/settings/pay-rate-levels/add', methods=['POST'])
 @admin_required
 def add_pay_rate_level():
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
-    try:
-        rate = float(data.get('hourly_rate') or 0)
-    except (TypeError, ValueError):
-        rate = None
-    if rate is None or not math.isfinite(rate):
-        return jsonify({'success': False, 'error': 'The hourly rate is not correct.'}), 400
-    if not name:
-        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
+    data = _json_body()
+    name, rate, bad = _name_and_amount(data, 'hourly_rate', 'hourly rate')
+    if bad:
+        return bad
     include_est = 0 if data.get('include_in_estimate') is False else 1
     db = get_db()
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM pay_rate_levels').fetchone()[0]
@@ -28848,18 +28932,14 @@ def add_pay_rate_level():
 @app.route('/settings/pay-rate-levels/<int:lid>/edit', methods=['POST'])
 @admin_required
 def edit_pay_rate_level(lid):
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
-    try:
-        rate = float(data.get('hourly_rate') or 0)
-    except (TypeError, ValueError):
-        rate = None
-    if rate is None or not math.isfinite(rate):
-        return jsonify({'success': False, 'error': 'The hourly rate is not correct.'}), 400
-    if not name:
-        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
+    name, rate, bad = _name_and_amount(_json_body(), 'hourly_rate', 'hourly rate')
+    if bad:
+        return bad
     db = get_db()
     before = _snapshot_row(db, 'pay_rate_levels', lid)
+    if not before:
+        db.close()
+        return jsonify({'success': False, 'error': 'Pay level not found.'}), 404
     db.execute('UPDATE pay_rate_levels SET name=%s, hourly_rate=%s WHERE id=%s', (name, rate, lid))
     after = _snapshot_row(db, 'pay_rate_levels', lid)
     log_audit_save(db, 'PAY_LEVEL_EDIT', 'pay_rate_level', lid, detail=f'{name} ${rate}/hr',
@@ -28888,10 +28968,13 @@ def toggle_pay_rate_level_estimate(lid):
     """Include/exclude a pay-rate level from the pre-show labor estimate. Test /
     placeholder levels can be excluded so they never become the "highest tech
     rate" the estimate reaches for."""
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     include_est = 1 if data.get('include_in_estimate') else 0
     db = get_db()
     before = _snapshot_row(db, 'pay_rate_levels', lid)
+    if not before:
+        db.close()
+        return jsonify({'success': False, 'error': 'Pay level not found.'}), 404
     db.execute('UPDATE pay_rate_levels SET include_in_estimate=%s WHERE id=%s', (include_est, lid))
     after = _snapshot_row(db, 'pay_rate_levels', lid)
     log_audit_save(db, 'PAY_LEVEL_EDIT', 'pay_rate_level', lid,
@@ -28939,8 +29022,8 @@ def api_crew_members():
 @app.route('/settings/crew-members/add', methods=['POST'])
 @scheduler_required
 def add_crew_member():
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
+    data = _json_body()
+    name = str(data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     rate_level_id = data.get('rate_level_id') or None
@@ -28970,13 +29053,16 @@ def add_crew_member():
 @app.route('/settings/crew-members/<int:mid>/edit', methods=['POST'])
 @scheduler_required
 def edit_crew_member(mid):
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
+    data = _json_body()
+    name = str(data.get('name') or '').strip()
     if not name:
         return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
     db = get_db()
     rate_level_id = data.get('rate_level_id') or None
     before = _snapshot_row(db, 'crew_members', mid)
+    if not before:
+        db.close()
+        return jsonify({'success': False, 'error': 'Technician not found.'}), 404
     db.execute('UPDATE crew_members SET name=%s, rate_level_id=%s WHERE id=%s', (name, rate_level_id, mid))
     after = _snapshot_row(db, 'crew_members', mid)
     log_audit_save(db, 'CREW_MEMBER_EDIT', 'crew_member', mid, detail=name,
@@ -29139,7 +29225,7 @@ def toggle_crew_qualification():
     Body: {crew_member_id, position_id, status}  status: 0 (clear),
     1 (in_progress), 2 (qualified).
     """
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     crew_member_id = data.get('crew_member_id')
     position_id = data.get('position_id')
     if not crew_member_id or not position_id:
@@ -29193,7 +29279,7 @@ def toggle_crew_qualification():
 def save_crew_training_notes(mid):
     """Persist per-technician training notes shown only in the Edit
     Qualifications dialog."""
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     notes = (data.get('training_notes') or '').strip()
     db = get_db()
     exists = db.execute('SELECT training_notes FROM crew_members WHERE id=%s',
@@ -29216,16 +29302,9 @@ def save_crew_training_notes(mid):
 @app.route('/settings/labor-billable-items/add', methods=['POST'])
 @scheduler_required
 def add_labor_billable_item():
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
-    try:
-        cost = float(data.get('cost_per_crew') or 0)
-    except (TypeError, ValueError):
-        cost = None
-    if cost is None or not math.isfinite(cost):
-        return jsonify({'success': False, 'error': 'The cost per crew is not correct.'}), 400
-    if not name:
-        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
+    name, cost, bad = _name_and_amount(_json_body(), 'cost_per_crew', 'cost per crew')
+    if bad:
+        return bad
     db = get_db()
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM labor_billable_items').fetchone()[0]
     cur = db.execute(
@@ -29243,18 +29322,14 @@ def add_labor_billable_item():
 @app.route('/settings/labor-billable-items/<int:bid>/edit', methods=['POST'])
 @scheduler_required
 def edit_labor_billable_item(bid):
-    data = request.get_json(force=True) or {}
-    name = data.get('name', '').strip()
-    try:
-        cost = float(data.get('cost_per_crew') or 0)
-    except (TypeError, ValueError):
-        cost = None
-    if cost is None or not math.isfinite(cost):
-        return jsonify({'success': False, 'error': 'The cost per crew is not correct.'}), 400
-    if not name:
-        return jsonify({'success': False, 'error': 'The name is necessary.'}), 400
+    name, cost, bad = _name_and_amount(_json_body(), 'cost_per_crew', 'cost per crew')
+    if bad:
+        return bad
     db = get_db()
     before = _snapshot_row(db, 'labor_billable_items', bid)
+    if not before:
+        db.close()
+        return jsonify({'success': False, 'error': 'Item not found.'}), 404
     db.execute('UPDATE labor_billable_items SET name=%s, cost_per_crew=%s WHERE id=%s',
                (name, cost, bid))
     after = _snapshot_row(db, 'labor_billable_items', bid)
@@ -29292,16 +29367,15 @@ def warehouse_locations_list():
 @app.route('/settings/warehouse-locations', methods=['POST'])
 @admin_required
 def warehouse_location_add():
-    data = request.get_json() or {}
+    data = _json_body()
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'Name required'}), 400
     db = get_db()
     try:
         max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM warehouse_locations').fetchone()[0]
-        db.execute('INSERT INTO warehouse_locations (name, sort_order) VALUES (%s,%s)', (name, max_order + 1))
-        db.commit()
-        row = db.execute('SELECT * FROM warehouse_locations WHERE name=%s', (name,)).fetchone()
+        row = db.execute('INSERT INTO warehouse_locations (name, sort_order) VALUES (%s,%s) RETURNING *',
+                         (name, max_order + 1)).fetchone()
         log_audit_change(db, 'WAREHOUSE_LOC_ADD', 'warehouse_location', row['id'],
                          detail=name, table='warehouse_locations')
         db.commit()
@@ -29317,13 +29391,16 @@ def warehouse_location_add():
 @app.route('/settings/warehouse-locations/<int:loc_id>', methods=['PUT'])
 @admin_required
 def warehouse_location_edit(loc_id):
-    data = request.get_json() or {}
+    data = _json_body()
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'Name required'}), 400
     db = get_db()
     try:
         before = _snapshot_row(db, 'warehouse_locations', loc_id)
+        if not before:
+            db.close()
+            return jsonify({'error': 'Location not found.'}), 404
         db.execute('UPDATE warehouse_locations SET name=%s WHERE id=%s', (name, loc_id))
         after = _snapshot_row(db, 'warehouse_locations', loc_id)
         log_audit_save(db, 'WAREHOUSE_LOC_EDIT', 'warehouse_location', loc_id,
@@ -29461,22 +29538,6 @@ def _external_rental_catalog(db):
             for r in rows]
 
 
-@app.route('/api/external-rental-catalog', methods=['GET'])
-@login_required
-def external_rental_catalog_api():
-    """The external-rental catalog (picker-level fields only). ESTIMATES
-    ONLY since 3.95.0 (the owner's call): the Assets tab / Approvals no longer
-    offer it — an external rental there is always the real vendor PDF — so
-    it follows the estimates rule (admins, module on)."""
-    if not _estimates_access():
-        abort(404)
-    db = get_db()
-    try:
-        return jsonify(_external_rental_catalog(db))
-    finally:
-        db.close()
-
-
 def _ext_type_fields(data):
     """(ext_rate, ext_rate_basis, description) from a type form body;
     ValueError with a plain message on bad input."""
@@ -29509,7 +29570,7 @@ def asset_categories_list():
 @app.route('/settings/asset-categories', methods=['POST'])
 @asset_manager_required
 def asset_category_add():
-    data = request.get_json() or {}
+    data = _json_body()
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'Name required'}), 400
@@ -29518,7 +29579,6 @@ def asset_category_add():
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM asset_categories').fetchone()[0]
     _new_id = db.execute('INSERT INTO asset_categories (name, sort_order, is_external_rental) '
                          'VALUES (%s,%s,%s) RETURNING id', (name, max_order + 1, ext)).fetchone()['id']
-    db.commit()
     row = db.execute('SELECT * FROM asset_categories WHERE id=%s', (_new_id,)).fetchone()
     log_audit_change(db, 'ASSET_CATEGORY_ADD', 'asset_category', row['id'],
                      detail=name, table='asset_categories')
@@ -29532,7 +29592,7 @@ def asset_category_add():
 @app.route('/settings/asset-categories/<int:cat_id>', methods=['PUT'])
 @asset_manager_required
 def asset_category_edit(cat_id):
-    data = request.get_json() or {}
+    data = _json_body()
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'Name required'}), 400
@@ -29645,7 +29705,7 @@ def asset_types_api():
     if not (include_hidden and is_manager):
         where.append('COALESCE(at.hide_from_pm, 0) = 0')
     # External-rental catalog items are not inventory (3.93.0): never offered
-    # as gear — /api/external-rental-catalog serves them.
+    # as gear: estimates read them through _external_rental_catalog().
     where.append(_inv_cat_sql('ac'))
     rows = db.execute(f"""
         SELECT {cols}, {_ASSET_HAS_PHOTO_SQL},
@@ -29688,13 +29748,13 @@ def _asset_type_numbers(data):
     """(rental_cost, weekly_rate, reserve_count) from an asset-type form
     body; ValueError on junk / non-finite input (the route's own 400)."""
     try:
-        rc = float(data.get('rental_cost') or 0)
-        wr = float(data.get('weekly_rate') or 0)
+        rc = _finite(data.get('rental_cost') or 0)
+        wr = _finite(data.get('weekly_rate') or 0)
         res = int(data.get('reserve_count') or 0)
     except (TypeError, ValueError):
         raise ValueError('The rate or reserve count is not correct')
-    if not (math.isfinite(rc) and math.isfinite(wr)):
-        raise ValueError('The rate or reserve count is not correct')
+    if min(rc, wr, res) < 0:
+        raise ValueError('The rates and the reserve count must be 0 or more')
     return rc, wr, res
 
 
@@ -29732,7 +29792,7 @@ def _asset_notes(data):
 @app.route('/settings/asset-types', methods=['POST'])
 @asset_manager_required
 def asset_type_add():
-    data = request.get_json() or {}
+    data = _json_body()
     name = (data.get('name') or '').strip()
     category_id = data.get('category_id')
     if not name or not category_id:
@@ -29790,7 +29850,6 @@ def asset_type_add():
             db.rollback()
             db.close()
             return jsonify({'error': err}), 400
-    db.commit()
     row = db.execute('SELECT * FROM asset_types WHERE id=%s', (_new_id,)).fetchone()
     log_audit(db, 'ASSET_TYPE_ADD', 'asset_type', row['id'],
               after=_asset_type_audit_snap(db, row['id']), detail=name)
@@ -29805,7 +29864,7 @@ def asset_type_add():
 @app.route('/settings/asset-types/<int:type_id>', methods=['PUT'])
 @asset_manager_required
 def asset_type_edit(type_id):
-    data = request.get_json() or {}
+    data = _json_body()
     name = (data.get('name') or '').strip()
     if not name:
         return jsonify({'error': 'Name required'}), 400
@@ -30112,10 +30171,6 @@ def asset_company_rates_export():
             and (not q or q in ' '.join((r['type_name'], r['parent_name'], r['category_name'],
                                          r['company'])).lower())]
 
-    def cell(v):
-        v = '' if v is None else str(v)
-        return "'" + v if v[:1] in ('=', '+', '-', '@', '\t', '\r') else v   # no spreadsheet formulas
-
     import csv as _csv
     import io as _io
     buf = _io.StringIO()
@@ -30123,7 +30178,7 @@ def asset_company_rates_export():
     w.writerow(['Company', 'Asset', 'Group', 'Category', 'Company daily / item', 'Company weekly',
                 'Standard daily / item', 'Standard weekly', 'From', 'Through', 'Status'])
     for r in rows:
-        w.writerow([cell(x) for x in (
+        w.writerow([guest_comments_module._csv_cell(x) for x in (
             r['company'], r['type_name'], r['parent_name'], r['category_name'],
             f"{r['rental_cost']:.2f}", '' if r['is_consumable'] else f"{r['weekly_rate']:.2f}",
             f"{r['std_daily']:.2f}", '' if r['is_consumable'] else f"{r['std_weekly']:.2f}",
@@ -30152,27 +30207,29 @@ def bulk_hide_from_pm():
     skipped. Returns the count of rows actually written so the UI can
     confirm.
     """
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     updates = data.get('updates') or []
     if not isinstance(updates, list):
         return jsonify({'error': 'updates must be a list'}), 400
     db = get_db()
-    written = 0
+    flags = {}
     for u in updates:
         try:
-            tid = int(u.get('id'))
-        except (TypeError, ValueError):
+            flags[int(u.get('id'))] = 1 if u.get('hide_from_pm') else 0
+        except (AttributeError, TypeError, ValueError):
             continue
-        flag = 1 if u.get('hide_from_pm') else 0
-        cur = db.execute(
-            'UPDATE asset_types SET hide_from_pm=%s WHERE id=%s',
-            (flag, tid)
-        )
-        if cur.rowcount:
-            written += 1
+    rows = db.execute('SELECT id, name, hide_from_pm FROM asset_types WHERE id = ANY(%s) '
+                      'ORDER BY id FOR UPDATE', (list(flags),)).fetchall()
+    for r in rows:
+        db.execute('UPDATE asset_types SET hide_from_pm=%s WHERE id=%s', (flags[r['id']], r['id']))
+    written = len(rows)
     if written:
-        log_audit(db, 'ASSET_TYPE_BULK_EDIT', 'asset_type', None,
-                  detail=f'hide_from_pm updates={written}')
+        def _key(r):
+            return f"#{r['id']} {r['name']}"
+        log_audit_save(db, 'ASSET_TYPE_BULK_EDIT', 'asset_type', None,
+                       before={_key(r): r['hide_from_pm'] for r in rows},
+                       after={_key(r): flags[r['id']] for r in rows},
+                       detail=f'hide_from_pm updates={written}')
     db.commit()
     db.close()
     syslog_logger.info(
@@ -30186,16 +30243,20 @@ def bulk_hide_from_pm():
 def asset_type_delete(type_id):
     """Retire an asset type (soft delete) — history is preserved."""
     db = get_db()
-    row = db.execute('SELECT name FROM asset_types WHERE id=%s', (type_id,)).fetchone()
+    before = _snapshot_row(db, 'asset_types', type_id)
+    if not before:
+        db.close()
+        return jsonify({'error': 'Type not found.'}), 404
     db.execute("""
         UPDATE asset_types SET is_retired=1, retired_at=CURRENT_TIMESTAMP WHERE id=%s
     """, (type_id,))
     # Retire all active items under this type too
-    db.execute("""
+    units = db.execute("""
         UPDATE asset_items SET status='retired' WHERE asset_type_id=%s AND status='available'
-    """, (type_id,))
-    log_audit(db, 'ASSET_TYPE_RETIRE', 'asset_type', type_id,
-              detail=row['name'] if row else str(type_id))
+    """, (type_id,)).rowcount
+    log_audit_save(db, 'ASSET_TYPE_RETIRE', 'asset_type', type_id, before=before,
+                   after=_snapshot_row(db, 'asset_types', type_id),
+                   detail=f"{before['name']} · {units} unit(s) retired")
     db.commit()
     syslog_logger.info(f"ASSET_TYPE_RETIRE type_id={type_id} by={session.get('username')}")
     db.close()
@@ -30229,11 +30290,12 @@ def _upload_file_bytes(table, row_id, data, mime, s3_key, log_ctx=''):
 _NOT_UPLOADED = object()
 
 
-def _delete_s3_quietly(key, table, row_id):
+def _delete_s3_quietly(key, table, row_id, log_ctx=''):
+    """After the commit only: a rollback must leave the row's file in place."""
     try:
         s3_storage.delete_file(key)
     except Exception as e:
-        syslog_logger.warning(f'S3_DELETE_FAILED table={table} id={row_id} error={e}')
+        syslog_logger.error(f'S3_DELETE_FAILED table={table} id={row_id} key={key}{log_ctx} error={e}')
 
 
 def _store_file_bytes(db, table, row_id, data, mime, s3_key, extra_set=None,
@@ -30273,13 +30335,23 @@ def asset_type_photo_upload(type_id):
     mime = (f.mimetype or 'image/jpeg').lower()
     if mime not in _IMAGE_SAFE_TYPES:
         return jsonify({'error': 'Photo must be a PNG, JPEG, GIF, WebP or BMP image'}), 400
-    data = f.read()
+    data, err = _read_upload(f)
+    if err:
+        return err
     db = get_db()
-    _store_file_bytes(db, 'asset_types', type_id, data, mime, f"asset-photos/{type_id}",
+    row = db.execute('SELECT photo_s3_key FROM asset_types WHERE id=%s', (type_id,)).fetchone()
+    if not row:
+        db.close()
+        return jsonify({'error': 'Type not found.'}), 404
+    # A new key each time: the old photo stays until the new one is committed.
+    _store_file_bytes(db, 'asset_types', type_id, data, mime,
+                      f'asset-photos/{type_id}-{uuid.uuid4().hex[:12]}',
                       extra_set={'photo_mime': mime})
     log_audit(db, 'ASSET_TYPE_PHOTO', 'asset_type', type_id)
     db.commit()
     db.close()
+    if row['photo_s3_key']:
+        _delete_s3_quietly(row['photo_s3_key'], 'asset_types', type_id)
     syslog_logger.info(f"ASSET_TYPE_PHOTO type_id={type_id} by={session.get('username')}")
     return jsonify({'success': True})
 
@@ -30288,16 +30360,17 @@ def asset_type_photo_upload(type_id):
 @asset_manager_required
 def asset_type_photo_delete(type_id):
     db = get_db()
-    row = db.execute('SELECT photo_s3_key FROM asset_types WHERE id=%s', (type_id,)).fetchone()
-    if row and row['photo_s3_key']:
-        try:
-            s3_storage.delete_file(row['photo_s3_key'])
-        except Exception as e:
-            app.logger.error(f"S3 delete failed for asset photo type_id={type_id}: {e}")
-            syslog_logger.error(f"S3_DELETE_FAILED table=asset_types id={type_id} error={e}")
+    before = _snapshot_row(db, 'asset_types', type_id)
+    if not before:
+        db.close()
+        return jsonify({'error': 'Type not found.'}), 404
     db.execute("UPDATE asset_types SET photo=NULL, photo_s3_key=NULL, photo_mime='', content_sha256=NULL WHERE id=%s", (type_id,))
+    log_audit_save(db, 'ASSET_TYPE_PHOTO_REMOVE', 'asset_type', type_id, before=before,
+                   after=_snapshot_row(db, 'asset_types', type_id), detail=before['name'])
     db.commit()
     db.close()
+    if before['photo_s3_key']:
+        _delete_s3_quietly(before['photo_s3_key'], 'asset_types', type_id)
     return jsonify({'success': True})
 
 
@@ -30380,7 +30453,7 @@ def asset_type_members_list(type_id):
 @app.route('/settings/asset-types/<int:type_id>/members', methods=['POST'])
 @asset_manager_required
 def asset_type_member_add(type_id):
-    data = request.get_json() or {}
+    data = _json_body()
     component_id = data.get('component_type_id')
     if not component_id:
         return jsonify({'error': 'component_type_id required'}), 400
@@ -30416,17 +30489,20 @@ def asset_type_member_add(type_id):
         db.close()
         return jsonify({'error': 'A system/package cannot be added as a component of another system.'}), 400
     try:
-        db.execute("""
+        added = db.execute("""
             INSERT INTO asset_type_system_members (system_type_id, component_type_id, quantity)
             VALUES (%s, %s, %s)
-            ON CONFLICT DO NOTHING
-        """, (type_id, component_id, quantity))
-        db.commit()
+            ON CONFLICT DO NOTHING RETURNING 1
+        """, (type_id, component_id, quantity)).fetchone()
     except Exception as e:
         app.logger.warning(f'asset_type_member_add type_id={type_id} component={component_id}: {e}')
         db.close()
         return jsonify({'error': 'The system could not add that component.'}), 400
+    if not added:
+        db.close()
+        return jsonify({'error': 'This component is in the system/package. Change its quantity there.'}), 409
     log_audit(db, 'ASSET_MEMBER_ADD', 'asset_type', type_id,
+              after={'component_type_id': component_id, 'quantity': quantity},
               detail=f'component={component_id} qty={quantity}')
     db.commit()
     db.close()
@@ -30437,11 +30513,15 @@ def asset_type_member_add(type_id):
 @asset_manager_required
 def asset_type_member_remove(type_id, component_id):
     db = get_db()
-    db.execute("""
+    gone = db.execute("""
         DELETE FROM asset_type_system_members
-        WHERE system_type_id = %s AND component_type_id = %s
-    """, (type_id, component_id))
-    log_audit(db, 'ASSET_MEMBER_REMOVE', 'asset_type', type_id, detail=f'component={component_id}')
+        WHERE system_type_id = %s AND component_type_id = %s RETURNING component_type_id, quantity
+    """, (type_id, component_id)).fetchone()
+    if not gone:
+        db.close()
+        return jsonify({'error': 'Component is not a member of this system.'}), 404
+    log_audit(db, 'ASSET_MEMBER_REMOVE', 'asset_type', type_id, before=dict(gone),
+              detail=f'component={component_id}')
     db.commit()
     db.close()
     return jsonify({'success': True})
@@ -30453,20 +30533,21 @@ def asset_type_member_set_quantity(type_id, component_id):
     """Set how many of a component a system/package holds (e.g. 2 microphones).
     This quantity is what gets deducted from the component's global inventory
     when the system is placed on a show."""
-    data = request.get_json() or {}
+    data = _json_body()
     try:
         quantity = max(1, int(data.get('quantity')))
     except (TypeError, ValueError):
         return jsonify({'error': 'The quantity is not correct'}), 400
     db = get_db()
-    cur = db.execute("""
-        UPDATE asset_type_system_members SET quantity=%s
-        WHERE system_type_id=%s AND component_type_id=%s
-    """, (quantity, type_id, component_id))
-    if not cur.rowcount:
+    old = db.execute('SELECT quantity FROM asset_type_system_members WHERE system_type_id=%s '
+                     'AND component_type_id=%s FOR UPDATE', (type_id, component_id)).fetchone()
+    if not old:
         db.close()
         return jsonify({'error': 'Component is not a member of this system.'}), 404
-    log_audit(db, 'ASSET_MEMBER_QTY', 'asset_type', type_id,
+    db.execute('UPDATE asset_type_system_members SET quantity=%s WHERE system_type_id=%s '
+               'AND component_type_id=%s', (quantity, type_id, component_id))
+    log_audit_save(db, 'ASSET_MEMBER_QTY', 'asset_type', type_id,
+              before={'quantity': old['quantity']}, after={'quantity': quantity},
               detail=f'component={component_id} qty={quantity}')
     db.commit()
     db.close()
@@ -30502,7 +30583,7 @@ def asset_items_list(type_id):
 @app.route('/settings/asset-types/<int:type_id>/items', methods=['POST'])
 @asset_manager_required
 def asset_item_add(type_id):
-    data = request.get_json() or {}
+    data = _json_body()
     try:
         count = int(data.get('count') or 1)
     except (TypeError, ValueError):
@@ -30514,6 +30595,9 @@ def asset_item_add(type_id):
     if _is_external_type(db, type_id, lock=True):
         db.close()
         return jsonify({'error': 'External rentals have no units.'}), 400
+    if not db.execute('SELECT 1 FROM asset_types WHERE id=%s', (type_id,)).fetchone():
+        db.close()
+        return jsonify({'error': 'Type not found.'}), 404
     max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM asset_items WHERE asset_type_id=%s',
                            (type_id,)).fetchone()[0]
     added_ids = []
@@ -30522,6 +30606,9 @@ def asset_item_add(type_id):
         _new_id = db.execute('INSERT INTO asset_items (asset_type_id, barcode, status, sort_order) VALUES (%s,%s,%s,%s) RETURNING id',
                    (type_id, bc, 'available', max_order + i + 1)).fetchone()['id']
         added_ids.append(_new_id)
+        log_audit(db, 'ASSET_UNIT_ADD', 'asset_item', _new_id,
+                  after=_snapshot_row(db, 'asset_items', _new_id), detail=bc or None)
+    # The summary row: its entity id is the TYPE (_AUDIT_ENTITY_OVERRIDE).
     log_audit(db, 'ASSET_ITEM_ADD', 'asset_item', type_id, detail=f'count={count}')
     db.commit()
     syslog_logger.info(f"ASSET_ITEM_ADD type_id={type_id} count={count} by={session.get('username')}")
@@ -30532,19 +30619,28 @@ def asset_item_add(type_id):
 @app.route('/settings/asset-items/<int:item_id>', methods=['PUT'])
 @asset_manager_required
 def asset_item_edit(item_id):
-    data = request.get_json() or {}
+    data = _json_body()
     db = get_db()
     def _int_or_none(v):
         try: return int(v) if v not in (None, '', 'null') else None
         except (ValueError, TypeError): return None
     def _float_or_none(v):
-        try: return float(v) if v not in (None, '', 'null') else None
+        try: return _finite(v) if v not in (None, '', 'null') else None
         except (ValueError, TypeError): return None
     valid_conditions = {'excellent', 'good', 'fair', 'poor', 'retired'}
     condition = data.get('condition', 'good')
     if condition not in valid_conditions:
         condition = 'good'
+    try:
+        warranty, dep_start = (date.fromisoformat(v).isoformat() if v else None for v in (
+            str(data.get(k) or '').strip() for k in ('warranty_expires', 'depreciation_start_date')))
+    except ValueError:
+        db.close()
+        return jsonify({'error': 'The date is not correct. Use YYYY-MM-DD.'}), 400
     audit_before = _snapshot_row(db, 'asset_items', item_id)
+    if audit_before is None:
+        db.close()
+        return jsonify({'error': 'Unit not found.'}), 404
     db.execute("""
         UPDATE asset_items SET
           barcode=%s, condition=%s, year_purchased=%s, purchase_value=%s,
@@ -30558,18 +30654,17 @@ def asset_item_edit(item_id):
         _int_or_none(data.get('year_purchased')),
         _float_or_none(data.get('purchase_value')),
         _int_or_none(data.get('depreciation_years')),
-        (data.get('warranty_expires') or '').strip() or None,
-        (data.get('depreciation_start_date') or '').strip() or None,
+        warranty,
+        dep_start,
         _float_or_none(data.get('replacement_cost')),
         # Only when sent: the item detail panel doesn't send it, and saving
         # there used to un-mark every container.
         (1 if data.get('is_container') else 0) if 'is_container' in data else None,
         item_id,
     ))
-    if audit_before is not None:
-        log_audit_save(db, 'ASSET_ITEM_EDIT', 'asset_item', item_id, before=audit_before,
-                       after=_snapshot_row(db, 'asset_items', item_id),
-                       detail=f"unit {audit_before.get('barcode') or '#' + str(item_id)}")
+    log_audit_save(db, 'ASSET_ITEM_EDIT', 'asset_item', item_id, before=audit_before,
+                   after=_snapshot_row(db, 'asset_items', item_id),
+                   detail=f"unit {audit_before.get('barcode') or '#' + str(item_id)}")
     db.commit()
     db.close()
     return jsonify({'success': True})
@@ -30590,22 +30685,28 @@ def asset_item_logs_list(item_id):
     return jsonify([_normalize_row_dates(dict(r)) for r in rows])   # ISO log_date / created_at
 
 
+_ASSET_LOG_TYPES = ('note', 'damage', 'service', 'usage')
+
+
 @app.route('/settings/asset-items/<int:item_id>/logs', methods=['POST'])
 @asset_manager_required
 def asset_item_log_add(item_id):
-    data = request.get_json() or {}
+    data = _json_body()
     body = (data.get('body') or '').strip()
     if not body:
         return jsonify({'error': 'Entry body required'}), 400
     log_type = data.get('log_type', 'note')
-    if log_type not in ('note', 'damage', 'service', 'usage'):
+    if log_type not in _ASSET_LOG_TYPES:
         log_type = 'note'
-    log_date = (data.get('log_date') or '').strip()
-    if not log_date:
-        log_date = date.today().isoformat()
-    elif not re.match(r'^\d{4}-\d{2}-\d{2}$', log_date):
+    try:
+        log_date = date.fromisoformat(str(data.get('log_date') or '').strip()
+                                      or date.today().isoformat()).isoformat()
+    except ValueError:
         return jsonify({'error': 'The log_date format is not correct. Use YYYY-MM-DD'}), 400
     db = get_db()
+    if not db.execute('SELECT 1 FROM asset_items WHERE id=%s', (item_id,)).fetchone():
+        db.close()
+        return jsonify({'error': 'Unit not found.'}), 404
     new_log_id = db.execute("""
         INSERT INTO asset_logs (asset_item_id, user_id, log_date, log_type, body)
         VALUES (%s,%s,%s,%s,%s)
@@ -30665,15 +30766,18 @@ def asset_item_delete(item_id):
 @app.route('/settings/asset-items/<int:item_id>/maintenance', methods=['POST'])
 @asset_manager_required
 def asset_item_maintenance_start(item_id):
-    data = request.get_json() or {}
+    data = _json_body()
     reason = (data.get('reason') or '').strip()
     notes = (data.get('notes') or '').strip()
     db = get_db()
     it = db.execute('SELECT asset_type_id, status FROM asset_items WHERE id = %s', (item_id,)).fetchone()
-    if it and _is_external_type(db, it['asset_type_id']):
+    if not it:
+        db.close()
+        return jsonify({'error': 'Unit not found.'}), 404
+    if _is_external_type(db, it['asset_type_id']):
         db.close()
         return jsonify({'error': 'External rentals have no units.'}), 400
-    if it and it['status'] == 'retired':
+    if it['status'] == 'retired':
         db.close()
         return jsonify({'error': 'This unit is retired. You cannot put it in maintenance.'}), 409
     # Close any open maintenance records first
@@ -31100,7 +31204,10 @@ def _compute_locked_price(daily_rate, weekly_rate, rental_start, rental_end,
 def _finite(v):
     """float(v), but 'nan' / 'inf' are a ValueError like any other bad number:
     one stored NaN turns every total it reaches into NaN."""
-    f = float(v)
+    try:
+        f = float(v)
+    except OverflowError as e:      # a JSON integer with hundreds of digits
+        raise ValueError(str(e)) from None
     if not math.isfinite(f):
         raise ValueError('not a finite number')
     return f
@@ -31254,9 +31361,8 @@ def _price_asset_line(db, show_id, type_row, asset_type_id, rental_start,
 def _find_overbooked_types(db):
     """
     Scan every trackable asset type and report any that are overbooked on at
-    least one day. For each type we sweep all show_asset bookings as
-    (date, +qty)/(date, -qty) events to find the day with peak concurrent
-    demand, then flag if peak > usable units.
+    least one day: the day with peak concurrent demand needs more than the
+    usable units.
 
     Returns a list of dicts: {type_id, type_name, category_name, usable,
     peak_qty, peak_over, peak_dates: [start, end], shows: [...]}.
@@ -31313,43 +31419,15 @@ def _find_overbooked_types(db):
         if not bookings:
             continue
 
-        # Sweep-line: at each event, track concurrent quantity. Use the booking's
-        # LIST INDEX as the event identity — indirect (via-system) rows reuse the
-        # System's show_assets.id, so ids are not unique across the combined list.
-        events = []
-        for idx, b in enumerate(bookings):
-            events.append((b['rental_start'], +b['quantity'], idx))
-            # rental_end is inclusive; the booking ends AFTER that day.
-            events.append((b['rental_end'],   'end_marker',   idx))
-        events.sort(key=lambda e: (e[0], 0 if e[1] != 'end_marker' else 1))
-
-        peak = 0
-        peak_date = None
-        concurrent_ids = set()
-        current = 0
-        # Walk events; when we hit a +qty, add; when we hit end_marker, remove
-        # AFTER measuring (because rental_end is inclusive).
-        i = 0
-        while i < len(events):
-            d = events[i][0]
-            # First apply all additions on this date
-            j = i
-            while j < len(events) and events[j][0] == d and events[j][1] != 'end_marker':
-                current += events[j][1]
-                concurrent_ids.add(events[j][2])
-                j += 1
-            if current > peak:
-                peak = current
-                peak_date = d
-                peak_ids = set(concurrent_ids)
-            # Then apply removals scheduled to end on this date
-            while j < len(events) and events[j][0] == d and events[j][1] == 'end_marker':
-                # Subtract the matching booking's qty by its list index.
-                ev_idx = events[j][2]
-                current -= bookings[ev_idx]['quantity']
-                concurrent_ids.discard(ev_idx)
-                j += 1
-            i = j
+        # The number in use rises only on a day when a booking starts. Identity =
+        # the LIST INDEX: indirect (via-system) rows reuse the System's
+        # show_assets.id, so ids are not unique across the combined list.
+        peak, peak_date, peak_ids = 0, None, []
+        for d in sorted({b['rental_start'] for b in bookings}):
+            on = [i for i, b in enumerate(bookings) if b['rental_start'] <= d <= b['rental_end']]
+            n = sum(bookings[i]['quantity'] for i in on)
+            if n > peak:
+                peak, peak_date, peak_ids = n, d, on
 
         if peak > usable:
             offending = [dict(bookings[i]) for i in peak_ids]
@@ -31487,6 +31565,7 @@ def assets_availability_bulk():
     db = get_db()
     type_ids = [r['id'] for r in db.execute(
         f'SELECT at.id FROM asset_types at WHERE at.is_retired=0 AND {_inv_type_sql("at")}'
+        + _pm_hidden_sql()
     ).fetchall()]
     avail = _get_asset_availability_many(db, type_ids, date_from, date_to)
     by_type = {}
@@ -31521,9 +31600,8 @@ def assets_availability_bulk():
         return jsonify({'by_type': by_type, 'by_show': []})
     if date_from: where.append("COALESCE(s.show_date,'9999-12-31') >= %s"); params.append(date_from)
     if date_to:   where.append("COALESCE(s.show_date,'0001-01-01') <= %s"); params.append(date_to)
-    where_sql = ('WHERE ' + ' AND '.join(where)) if where else ''
     shows_raw = db.execute(f"""
-        SELECT s.id, s.name, s.show_date FROM shows s {where_sql}
+        SELECT s.id, s.name, s.show_date FROM shows s WHERE {' AND '.join(where)}
         ORDER BY s.show_date
     """, params).fetchall()
     # Every listed show's lines in ONE query (was one query per show).
@@ -31595,6 +31673,20 @@ def _get_asset_notification_recipients(db, exclude_user_id=None):
     return out
 
 
+def _send_in_background(addresses, subject, text, html, ctx):
+    """One mail per address from a thread: SMTP latency never holds up the
+    request, and one address that fails does not stop the others."""
+    ctx = _with_actor(ctx)
+
+    def _bg():
+        for addr in addresses:
+            try:
+                _send_simple_email(addr, subject, text, html, ctx)
+            except Exception as exc:
+                app.logger.error(f"{ctx['purpose']} notify to {addr} failed: {exc}")
+    threading.Thread(target=_bg, daemon=True).start()
+
+
 def _notify_asset_recipients(db, subject, body_text, exclude_user_id=None, body_html=None,
                              show_id=None):
     """Send a system notification to all asset-permission holders.
@@ -31612,21 +31704,8 @@ def _notify_asset_recipients(db, subject, body_text, exclude_user_id=None, body_
         return
     if not recipients:
         return
-    ctx = _with_actor({'purpose': 'asset_approval', 'show_id': show_id})
-
-    def _send_all(rcpts, subj, body):
-        for _name, _email in rcpts:
-            try:
-                _send_simple_email(_email, subj, body, body_html, ctx)
-            except Exception as exc:
-                try:
-                    app.logger.error(f'asset notify send to {_email} failed: {exc}')
-                except Exception:
-                    pass
-
-    threading.Thread(
-        target=_send_all, args=(recipients, subject, body_text), daemon=True
-    ).start()
+    _send_in_background([email for _name, email in recipients], subject, body_text, body_html,
+                        {'purpose': 'asset_approval', 'show_id': show_id})
 
 
 def _compute_asset_snapshot_hash(db, show_id):
@@ -31646,10 +31725,10 @@ def _compute_asset_snapshot_hash(db, show_id):
     """, (show_id,)).fetchall()
     # Piano Tuning lines (3.9.1) are the piano manager's, not gear the asset
     # approver signs off on — they never reset asset approval.
-    externals = db.execute("""
+    externals = db.execute(f"""
         SELECT description, cost, pdf_filename
         FROM show_external_rentals
-        WHERE show_id = %s AND piano_tuning_id IS NULL
+        WHERE show_id = %s AND {_UNMANAGED_SQL}
     """, (show_id,)).fetchall()
     asset_tuples = sorted(
         (
@@ -31695,9 +31774,9 @@ def _asset_approval_state(db, show_id):
                    locked_price, is_hidden
             FROM show_assets WHERE show_id=%s ORDER BY id""", (show_id,)).fetchall()]
     x = [{'d': r['description'], 'c': r['cost'], 'f': r['pdf_filename'] or ''}
-         for r in db.execute("""
+         for r in db.execute(f"""
             SELECT description, cost, pdf_filename FROM show_external_rentals
-            WHERE show_id=%s AND piano_tuning_id IS NULL ORDER BY id""", (show_id,)).fetchall()]
+            WHERE show_id=%s AND {_UNMANAGED_SQL} ORDER BY id""", (show_id,)).fetchall()]
     return {'a': a, 'x': x}
 
 
@@ -32001,7 +32080,6 @@ def show_assets_list(show_id):
     if not can_access_show(session['user_id'], show_id):
         return jsonify({'error': 'Access denied'}), 403
     db = get_db()
-    user_is_restricted = session.get('is_restricted', False)
     user_is_admin = session.get('user_role') == 'admin'
 
     rows = db.execute("""
@@ -32028,14 +32106,14 @@ def show_assets_list(show_id):
 
     # Approval state
     appr = db.execute("""
-        SELECT s.assets_approved, s.assets_approved_at,
+        SELECT s.assets_approved, s.assets_approved_at::timestamptz AS assets_approved_at,
                u.display_name AS approver_name, u.username AS approver_username
         FROM shows s LEFT JOIN users u ON u.id = s.assets_approved_by
         WHERE s.id = %s
     """, (show_id,)).fetchone()
     approval = {
         'approved': bool(appr['assets_approved']) if appr else False,
-        'approved_at': appr['assets_approved_at'] if appr else None,
+        'approved_at': _ts_out(appr['assets_approved_at']) if appr else None,
         'approver_name': (appr['approver_name'] or appr['approver_username']) if appr else None,
     }
 
@@ -32127,10 +32205,33 @@ def _unit_clash(db, item_id, start, end, exclude_sa_id=None):
          + (start, end)).fetchone()
 
 
+_RACED_BOOKING = ' (Possibly, a different user booked {} at the same time.)'
+
+
+def _short_units_response(name, available, quantity, raced=False):
+    """The 409 for a line that needs more units than are free. `raced` = found
+    by the check after the commit."""
+    return jsonify({
+        'error': f'There are not sufficient units of "{name}". '
+                 f'{max(0, available)} unit{"" if available == 1 else "s"} available, '
+                 f'{quantity} requested.' + (_RACED_BOOKING.format('this asset') if raced else ''),
+        'available': available,
+        'requested': quantity,
+    }), 409
+
+
+def _kit_shortage_response(name, shortages, raced=False):
+    return jsonify({
+        'error': _format_shortage_error(name, shortages)
+                 + (_RACED_BOOKING.format('one of these') if raced else ''),
+        'shortages': shortages,
+    }), 409
+
+
 @app.route('/shows/<int:show_id>/assets', methods=['POST'])
 @show_advance_editor_required
 def show_asset_add(show_id):
-    data = request.get_json() or {}
+    data = _json_body()
     # The Add dialog reads the type id from a hidden <input>, so it arrives as
     # a STRING — coerce it, or the pinned-unit check below compared the
     # unit's int asset_type_id against '17' and refused every unit (3.16.1).
@@ -32167,17 +32268,22 @@ def show_asset_add(show_id):
         db.close()
         return jsonify({'error': date_err}), 400
 
-    type_row = db.execute('SELECT rental_cost, weekly_rate, hide_from_pm, allow_unit_selection, is_system, is_package, is_consumable, name FROM asset_types WHERE id=%s', (asset_type_id,)).fetchone()
+    type_row = db.execute('SELECT rental_cost, weekly_rate, hide_from_pm, allow_unit_selection, is_system, is_package, is_consumable, is_retired, name FROM asset_types WHERE id=%s', (asset_type_id,)).fetchone()
+    if not type_row or type_row['is_retired']:
+        db.close()
+        return jsonify({'error': 'This asset type is retired or does not exist. You cannot book it.'}), 400
 
     # If a specific unit was requested, validate it belongs to this type, is
     # bookable, and isn't already pinned to an overlapping show. Specific-unit
     # bookings are always qty=1 regardless of what was submitted.
     if asset_item_id is not None:
-        if not type_row or not type_row['allow_unit_selection']:
+        if not type_row['allow_unit_selection']:
             db.close()
             return jsonify({'error': 'For this asset type, you cannot select a specified unit.'}), 400
         item_row = db.execute(
-            'SELECT id, asset_type_id, status, barcode FROM asset_items WHERE id=%s',
+            # Locked until the insert commits: two adds of one unit at the same
+            # time must not both see it free.
+            'SELECT id, asset_type_id, status, barcode FROM asset_items WHERE id=%s FOR UPDATE',
             (asset_item_id,)
         ).fetchone()
         if not item_row or item_row['asset_type_id'] != asset_type_id:
@@ -32207,15 +32313,11 @@ def show_asset_add(show_id):
     # override only when it differs from the STANDARD price — a client that
     # just echoed the standard rate (a preview not yet aware of the company
     # rate) must not knock the line off the company rate.
-    rate_company = None
-    if type_row:
-        locked_price, rate_company = _price_asset_line(
-            db, show_id, type_row, asset_type_id, rental_start, rental_end)
-        standard_price = _compute_locked_price(
-            type_row['rental_cost'], type_row['weekly_rate'], rental_start, rental_end,
-            is_consumable=type_row['is_consumable'])
-    else:
-        locked_price, standard_price = 0.0, 0.0
+    locked_price, rate_company = _price_asset_line(
+        db, show_id, type_row, asset_type_id, rental_start, rental_end)
+    standard_price = _compute_locked_price(
+        type_row['rental_cost'], type_row['weekly_rate'], rental_start, rental_end,
+        is_consumable=type_row['is_consumable'])
     if is_price_authority and data.get('locked_price') is not None:
         try:
             typed = float(data['locked_price'])
@@ -32253,38 +32355,24 @@ def show_asset_add(show_id):
     if pre_avail and not pre_avail.get('unlimited'):
         remaining = pre_avail.get('available')
         if remaining is not None and remaining - quantity < 0:
-            type_name = db.execute(
-                'SELECT name FROM asset_types WHERE id=%s', (asset_type_id,)
-            ).fetchone()
-            type_name = type_name['name'] if type_name else f'Type #{asset_type_id}'
             db.close()
-            return jsonify({
-                'error': f'There are not sufficient units of "{type_name}". '
-                         f'{max(0, remaining)} unit{"" if remaining == 1 else "s"} available, '
-                         f'{quantity} requested.',
-                'available': remaining,
-                'requested': quantity,
-            }), 409
+            return _short_units_response(type_row['name'], remaining, quantity)
 
     # System/Package lines stay a single line but deduct each component's
     # quantity from that component type's GLOBAL inventory. Reject the add if any
     # component is short for the requested window. (The direct check above is
     # skipped for systems because their own availability is unlimited.)
-    if type_row and (type_row['is_system'] or type_row['is_package']) and not skip_counts:
+    if (type_row['is_system'] or type_row['is_package']) and not skip_counts:
         shortages = _system_component_shortages(
             db, asset_type_id, quantity, *_count_window(rental_start, rental_end))
         if shortages:
-            sys_name = type_row['name'] or f'System #{asset_type_id}'
             syslog_logger.info(
                 f"ASSET_SYSTEM_ADD_BLOCKED show_id={show_id} type_id={asset_type_id} "
                 f"qty={quantity} short={[s['component_name'] for s in shortages]} "
                 f"by={session.get('username')}"
             )
             db.close()
-            return jsonify({
-                'error': _format_shortage_error(sys_name, shortages),
-                'shortages': shortages,
-            }), 409
+            return _kit_shortage_response(type_row['name'], shortages)
 
     _new_id = db.execute("""
         INSERT INTO show_assets
@@ -32310,26 +32398,17 @@ def show_asset_add(show_id):
             and post_avail['available'] < 0):
         db.execute('DELETE FROM show_assets WHERE id=%s', (row['id'],))
         db.commit()
-        type_name_row = db.execute('SELECT name FROM asset_types WHERE id=%s', (asset_type_id,)).fetchone()
-        type_name = type_name_row['name'] if type_name_row else f'Type #{asset_type_id}'
-        # The negative count INCLUDES the row we just removed, so add it back
-        # for an accurate "what's still available" message.
-        available_after_rollback = post_avail['available'] + quantity
         db.close()
-        return jsonify({
-            'error': f'There are not sufficient units of "{type_name}". '
-                     f'{max(0, available_after_rollback)} unit{"" if available_after_rollback == 1 else "s"} available, '
-                     f'{quantity} requested. (Possibly, a different user booked this asset at the same time.)',
-            'available': available_after_rollback,
-            'requested': quantity,
-        }), 409
+        # The negative count INCLUDES the row we just removed: add it back.
+        return _short_units_response(type_row['name'], post_avail['available'] + quantity,
+                                     quantity, raced=True)
 
     # Post-commit re-check for System/Package component demand. The inserted line
     # is now visible to _component_demand's indirect query, so two concurrent
     # adders each see the other's draw and at least one rolls back. Passing
     # back_out_system_qty=quantity reduces the test to "did a component go
     # negative?" (mirrors the direct-asset guard above).
-    if type_row and (type_row['is_system'] or type_row['is_package']) and not skip_counts:
+    if (type_row['is_system'] or type_row['is_package']) and not skip_counts:
         post_shortages = _system_component_shortages(
             db, asset_type_id, quantity, *_count_window(rental_start, rental_end),
             back_out_system_qty=quantity
@@ -32337,18 +32416,13 @@ def show_asset_add(show_id):
         if post_shortages:
             db.execute('DELETE FROM show_assets WHERE id=%s', (row['id'],))
             db.commit()
-            sys_name = type_row['name'] or f'System #{asset_type_id}'
             syslog_logger.warning(
                 f"ASSET_SYSTEM_ADD_ROLLBACK show_id={show_id} type_id={asset_type_id} "
                 f"qty={quantity} short={[s['component_name'] for s in post_shortages]} "
                 f"by={session.get('username')}"
             )
             db.close()
-            return jsonify({
-                'error': _format_shortage_error(sys_name, post_shortages) +
-                         ' (Possibly, a different user booked one of these at the same time.)',
-                'shortages': post_shortages,
-            }), 409
+            return _kit_shortage_response(type_row['name'], post_shortages, raced=True)
 
     audit_detail = f'type_id={asset_type_id} qty={quantity}'
     if asset_item_id is not None:
@@ -32411,7 +32485,7 @@ def _restore_show_asset_line(db, existing, sa_id, show_id):
 @app.route('/shows/<int:show_id>/assets/<int:sa_id>', methods=['PUT'])
 @show_advance_editor_required
 def show_asset_edit(show_id, sa_id):
-    data = request.get_json() or {}
+    data = _json_body()
     db = get_db()
     existing = db.execute(
         'SELECT * FROM show_assets WHERE id=%s AND show_id=%s',
@@ -32424,6 +32498,9 @@ def show_asset_edit(show_id, sa_id):
         db.close()
         return jsonify({'error': _EXT_TYPE_REFUSAL}), 400
     audit_before = _show_asset_audit_snap(db, sa_id)
+    edit_type = db.execute(
+        'SELECT name, is_system, is_package, rental_cost, weekly_rate, is_consumable '
+        'FROM asset_types WHERE id=%s', (existing['asset_type_id'],)).fetchone()
 
     if 'quantity' in data:
         try:
@@ -32463,28 +32540,23 @@ def show_asset_edit(show_id, sa_id):
     rate_company = existing.get('rate_company')
     repriced = False
     if window_changed:
-        rate_row = db.execute(
-            'SELECT rental_cost, weekly_rate, is_consumable '
-            'FROM asset_types WHERE id=%s', (existing['asset_type_id'],)).fetchone()
-        if rate_row:
-            # Re-lock on the show's CURRENT rate card (company rate if any).
-            new_price, rate_company = _price_asset_line(
-                db, show_id, rate_row, existing['asset_type_id'],
-                rental_start, rental_end)
-            repriced = round(float(locked_price or 0), 2) != round(new_price, 2)
-            locked_price = new_price
-            original_locked_price = new_price
+        # Re-lock on the show's CURRENT rate card (company rate if any).
+        new_price, rate_company = _price_asset_line(
+            db, show_id, edit_type, existing['asset_type_id'],
+            rental_start, rental_end)
+        repriced = round(float(locked_price or 0), 2) != round(new_price, 2)
+        locked_price = original_locked_price = new_price
 
     # Unit-pinned rows: qty is always 1, and the new date window must not
     # collide with another show that has booked this specific unit.
     if existing['asset_item_id']:
         quantity = 1
+        unit_label = db.execute(   # locked until the UPDATE commits, as in the add
+            'SELECT barcode FROM asset_items WHERE id=%s FOR UPDATE', (existing['asset_item_id'],)
+        ).fetchone()
         conflict = _unit_clash(db, existing['asset_item_id'], rental_start, rental_end,
                                exclude_sa_id=sa_id)
         if conflict:
-            unit_label = db.execute(
-                'SELECT barcode FROM asset_items WHERE id=%s', (existing['asset_item_id'],)
-            ).fetchone()
             unit_label = (unit_label['barcode'] if unit_label and unit_label['barcode']
                           else f"#{existing['asset_item_id']}")
             db.close()
@@ -32519,44 +32591,26 @@ def show_asset_edit(show_id, sa_id):
         if remaining is not None:
             remaining_excl_self = remaining + (existing['quantity'] if own_overlaps else 0)
             if remaining_excl_self - quantity < 0:
-                type_name_row = db.execute(
-                    'SELECT name FROM asset_types WHERE id=%s', (existing['asset_type_id'],)
-                ).fetchone()
-                type_name = type_name_row['name'] if type_name_row else f"Type #{existing['asset_type_id']}"
                 db.close()
-                return jsonify({
-                    'error': f'There are not sufficient units of "{type_name}". '
-                             f'{max(0, remaining_excl_self)} unit{"" if remaining_excl_self == 1 else "s"} available, '
-                             f'{quantity} requested.',
-                    'available': remaining_excl_self,
-                    'requested': quantity,
-                }), 409
+                return _short_units_response(edit_type['name'], remaining_excl_self, quantity)
 
     # System/Package edits re-check each component's GLOBAL inventory. Credit
     # back this line's CURRENT contribution (old qty) when its old window
     # overlapped, so resizing isn't counted against itself — mirrors the
     # direct-asset self-backout above.
-    edit_type = db.execute(
-        'SELECT is_system, is_package, name FROM asset_types WHERE id=%s',
-        (existing['asset_type_id'],)
-    ).fetchone()
-    if edit_type and (edit_type['is_system'] or edit_type['is_package']) and not draft:
+    if (edit_type['is_system'] or edit_type['is_package']) and not draft:
         shortages = _system_component_shortages(
             db, existing['asset_type_id'], quantity, *_count_window(rental_start, rental_end),
             back_out_system_qty=(existing['quantity'] if own_overlaps else 0)
         )
         if shortages:
-            sys_name = edit_type['name'] or f"System #{existing['asset_type_id']}"
             syslog_logger.info(
                 f"ASSET_SYSTEM_EDIT_BLOCKED show_id={show_id} sa_id={sa_id} "
                 f"type_id={existing['asset_type_id']} qty={quantity} "
                 f"short={[s['component_name'] for s in shortages]} by={session.get('username')}"
             )
             db.close()
-            return jsonify({
-                'error': _format_shortage_error(sys_name, shortages),
-                'shortages': shortages,
-            }), 409
+            return _kit_shortage_response(edit_type['name'], shortages)
 
     db.execute("""
         UPDATE show_assets SET quantity=%s, rental_start=%s, rental_end=%s,
@@ -32578,27 +32632,17 @@ def show_asset_edit(show_id, sa_id):
             and post_avail['available'] < 0):
         _restore_show_asset_line(db, existing, sa_id, show_id)
         db.commit()
-        type_name_row = db.execute(
-            'SELECT name FROM asset_types WHERE id=%s', (existing['asset_type_id'],)
-        ).fetchone()
-        type_name = type_name_row['name'] if type_name_row else f"Type #{existing['asset_type_id']}"
         # Compute headroom against the now-restored state.
         restored_avail = _get_asset_availability(
                       db, existing['asset_type_id'], *_count_window(rental_start, rental_end))
         headroom = (restored_avail.get('available') or 0) + (existing['quantity'] if restored_avail and not restored_avail.get('unlimited') else 0)
         db.close()
-        return jsonify({
-            'error': f'There are not sufficient units of "{type_name}". '
-                     f'{max(0, headroom)} unit{"" if headroom == 1 else "s"} available, '
-                     f'{quantity} requested. (Possibly, a different user booked this asset at the same time.)',
-            'available': headroom,
-            'requested': quantity,
-        }), 409
+        return _short_units_response(edit_type['name'], headroom, quantity, raced=True)
 
     # Post-commit re-check for System/Package edits (see show_asset_add). The
     # updated line is now visible to _component_demand; back_out_system_qty=new
     # qty reduces the test to "did a component go negative?".
-    if edit_type and (edit_type['is_system'] or edit_type['is_package']) and not draft:
+    if (edit_type['is_system'] or edit_type['is_package']) and not draft:
         post_shortages = _system_component_shortages(
             db, existing['asset_type_id'], quantity, *_count_window(rental_start, rental_end),
             back_out_system_qty=quantity
@@ -32606,18 +32650,13 @@ def show_asset_edit(show_id, sa_id):
         if post_shortages:
             _restore_show_asset_line(db, existing, sa_id, show_id)
             db.commit()
-            sys_name = edit_type['name'] or f"System #{existing['asset_type_id']}"
             syslog_logger.warning(
                 f"ASSET_SYSTEM_EDIT_ROLLBACK show_id={show_id} sa_id={sa_id} "
                 f"type_id={existing['asset_type_id']} qty={quantity} "
                 f"short={[s['component_name'] for s in post_shortages]} by={session.get('username')}"
             )
             db.close()
-            return jsonify({
-                'error': _format_shortage_error(sys_name, post_shortages) +
-                         ' (Possibly, a different user booked one of these at the same time.)',
-                'shortages': post_shortages,
-            }), 409
+            return _kit_shortage_response(edit_type['name'], post_shortages, raced=True)
 
     audit_detail = f'qty={quantity}'
     if window_changed:
@@ -32806,38 +32845,51 @@ def external_rental_add(show_id):
         cost = _finite(request.form.get('cost') or 0)
     except (TypeError, ValueError):
         return jsonify({'error': 'The cost is not correct'}), 400
-    db = get_db()
-    pdf_bytes = None
-    pdf_filename = ''
     f = request.files.get('pdf')
+    pdf_bytes = uploaded = None
+    pdf_filename = ''
     if f:
-        pdf_bytes = f.read()
+        pdf_bytes, err = _read_upload(f, pdf_only=True)
+        if err:
+            return err
         pdf_filename = secure_filename(f.filename)
-    max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM show_external_rentals WHERE show_id=%s',
-                           (show_id,)).fetchone()[0]
-    _new_id = db.execute("""
-        INSERT INTO show_external_rentals (show_id, description, cost, pdf_data, pdf_filename, sort_order)
-        VALUES (%s,%s,%s,%s,%s,%s) RETURNING id
-    """, (show_id, description, cost, None, pdf_filename, max_order + 1)).fetchone()['id']
-    db.commit()
-    row = db.execute('SELECT * FROM show_external_rentals WHERE id=%s', (_new_id,)).fetchone()
-    er_id = row['id']
-    # Upload PDF to S3 if provided
+    db = get_db()
+    er_id = db.execute("SELECT nextval(pg_get_serial_sequence('show_external_rentals', 'id')) AS n"
+                       ).fetchone()['n']
+    if pdf_bytes:
+        # To S3 before the first write: the INSERT locks the show row.
+        db.rollback()
+        s3_key = f'external-rentals/{er_id}/{pdf_filename}'
+        uploaded = _upload_file_bytes('show_external_rentals', er_id, pdf_bytes, 'application/pdf',
+                                      s3_key, f' show_id={show_id}')
+    try:
+        max_order = db.execute('SELECT COALESCE(MAX(sort_order),0) FROM show_external_rentals WHERE show_id=%s',
+                               (show_id,)).fetchone()[0]
+        db.execute("""
+            INSERT INTO show_external_rentals (id, show_id, description, cost, pdf_filename, sort_order)
+            VALUES (%s,%s,%s,%s,%s,%s)
+        """, (er_id, show_id, description, cost, pdf_filename, max_order + 1))
+    except Exception:
+        db.close()
+        if uploaded:
+            _delete_s3_quietly(uploaded, 'show_external_rentals', er_id)
+        raise
     if pdf_bytes:
         _store_file_bytes(db, 'show_external_rentals', er_id, pdf_bytes, 'application/pdf',
-                          f"external-rentals/{er_id}/{pdf_filename}",
-                          log_ctx=f' show_id={show_id}')
-        db.commit()
-        row = db.execute(
-            f"SELECT {_cols_except(db, 'show_external_rentals', ('pdf_data', 's3_key'))} "
-            "FROM show_external_rentals WHERE id=%s", (er_id,)).fetchone()
+                          s3_key, uploaded=uploaded)
+    row = db.execute(
+        f"SELECT {_cols_except(db, 'show_external_rentals', ('pdf_data', 's3_key'))} "
+        "FROM show_external_rentals WHERE id=%s", (er_id,)).fetchone()
     log_audit(db, 'EXTERNAL_RENTAL_ADD', 'show_external_rental', er_id, show_id=show_id,
               after=_snapshot_row(db, 'show_external_rentals', er_id),
               detail=f'{description} · ${cost:,.2f}'
                      + (f' · file {pdf_filename}' if pdf_filename else ''))
+    # The INSERT holds the show row and the check below can lock gear lines: in
+    # one transaction that deadlocks with a piano or price save on this show.
+    db.commit()
     _reset_asset_approval(db, show_id, 'external_rental_added')
     db.commit()
-    result = {k: v for k, v in dict(row).items() if k not in ('pdf_data', 's3_key')}
+    result = dict(row)
     db.close()
     syslog_logger.info(f"EXTERNAL_RENTAL_ADD show_id={show_id} er_id={er_id} desc={description!r} by={session.get('username')}")
     return jsonify(result), 201
@@ -32849,15 +32901,23 @@ def external_rental_update(show_id, er_id):
     """Update an existing external rental — description, cost, and optionally
     replace the attached PDF. Sent as multipart/form-data so a new PDF can be
     uploaded; if no file is attached the existing PDF is preserved."""
+    f = request.files.get('pdf')
+    new_bytes = new_filename = new_key = None
+    if f and f.filename:
+        new_bytes, err = _read_upload(f, pdf_only=True)
+        if err:
+            return err
+        new_filename = secure_filename(f.filename)
     db = get_db()
-    row = db.execute('SELECT id, s3_key, piano_tuning_id FROM show_external_rentals '
+    row = db.execute('SELECT id, s3_key, piano_tuning_id, fire_watch_id FROM show_external_rentals '
                      'WHERE id=%s AND show_id=%s', (er_id, show_id)).fetchone()
     if not row:
         db.close()
         return jsonify({'error': 'Not found'}), 404
-    if row['piano_tuning_id'] and module_enabled('piano_tuning'):
+    locked = _managed_rental_refusal(row)
+    if locked:
         db.close()
-        return jsonify({'error': _PIANO_ER_LOCKED}), 409
+        return jsonify({'error': locked}), 409
 
     description = (request.form.get('description') or '').strip()
     if not description:
@@ -32871,13 +32931,10 @@ def external_rental_update(show_id, er_id):
     audit_before = _snapshot_row(db, 'show_external_rentals', er_id)
 
     # A new PDF goes to S3 before the first write: no row lock is held while
-    # the storage server works.
-    f = request.files.get('pdf')
-    new_bytes = new_filename = new_key = None
-    if f and f.filename:
-        new_bytes = f.read()
-        new_filename = secure_filename(f.filename)
-        new_key = f"external-rentals/{er_id}/{new_filename}"
+    # the storage server works. A new key each time: if this save fails, the
+    # old file must still be there.
+    if new_bytes is not None:
+        new_key = f'external-rentals/{er_id}/{uuid.uuid4().hex[:12]}-{new_filename}'
         uploaded = _upload_file_bytes('show_external_rentals', er_id, new_bytes,
                                       'application/pdf', new_key, f' show_id={show_id}')
 
@@ -32904,11 +32961,7 @@ def external_rental_update(show_id, er_id):
     _reset_asset_approval(db, show_id, 'external_rental_updated')
     db.commit()
     if stale_s3_key:
-        try:
-            s3_storage.delete_file(stale_s3_key)
-        except Exception as e:
-            app.logger.warning(f"S3 delete failed for old external rental PDF {er_id}: {e}")
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_external_rentals id={er_id} show_id={show_id} error={e}")
+        _delete_s3_quietly(stale_s3_key, 'show_external_rentals', er_id, f' show_id={show_id}')
     updated = db.execute(
         f"SELECT {_cols_except(db, 'show_external_rentals', ('pdf_data', 's3_key'))} "
         "FROM show_external_rentals WHERE id=%s", (er_id,)).fetchone()
@@ -32925,12 +32978,13 @@ def external_rental_update(show_id, er_id):
 @show_advance_editor_required
 def external_rental_delete(show_id, er_id):
     db = get_db()
-    row = db.execute('SELECT s3_key, piano_tuning_id FROM show_external_rentals '
+    row = db.execute('SELECT s3_key, piano_tuning_id, fire_watch_id FROM show_external_rentals '
                      'WHERE id=%s AND show_id=%s', (er_id, show_id)).fetchone()
     # Module off: the line is an ordinary rental again, so it can be removed.
-    if row and row['piano_tuning_id'] and module_enabled('piano_tuning'):
+    locked = _managed_rental_refusal(row) if row else None
+    if locked:
         db.close()
-        return jsonify({'error': _PIANO_ER_LOCKED}), 409
+        return jsonify({'error': locked}), 409
     audit_before = _snapshot_row(db, 'show_external_rentals', er_id) if row else None
     db.execute('DELETE FROM show_external_rentals WHERE id=%s AND show_id=%s', (er_id, show_id))
     if audit_before:
@@ -32945,11 +32999,7 @@ def external_rental_delete(show_id, er_id):
     db.close()
     # S3 object removed only after the DELETE committed.
     if row and row['s3_key']:
-        try:
-            s3_storage.delete_file(row['s3_key'])
-        except Exception as e:
-            app.logger.error(f"S3 delete failed for external rental {er_id}: {e}")
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_external_rentals id={er_id} show_id={show_id} error={e}")
+        _delete_s3_quietly(row['s3_key'], 'show_external_rentals', er_id, f' show_id={show_id}')
     syslog_logger.info(f"EXTERNAL_RENTAL_DELETE show_id={show_id} er_id={er_id} by={session.get('username')}")
     return jsonify({'success': True})
 
@@ -33025,12 +33075,12 @@ def _ext_labor_file_check(f, max_size=None):
     return data, name, mime, None
 
 
-def _ext_labor_s3_key(xid, name, data):
-    """A key unique to this upload (content hash prefix): replacing a file
+def _ext_labor_s3_key(xid, name):
+    """A key unique to this upload: replacing a file
     with a same-named one never overwrites the committed object before the
     row commits — a rollback keeps the old file, and the post-commit
     stale-key delete removes it once the new row is in."""
-    return f'external-labor/{xid}/{hashlib.sha256(data).hexdigest()[:12]}-{name}'
+    return f'external-labor/{xid}/{uuid.uuid4().hex[:12]}-{name}'
 
 
 def _ext_labor_fields():
@@ -33157,7 +33207,7 @@ def external_labor_add(show_id):
     xid = db.execute("SELECT nextval(pg_get_serial_sequence('show_external_labor', 'id')) AS n"
                      ).fetchone()['n']
     db.rollback()
-    s3_key = _ext_labor_s3_key(xid, name, data) if data is not None else None
+    s3_key = _ext_labor_s3_key(xid, name) if data is not None else None
     uploaded = (_upload_file_bytes('show_external_labor', xid, data, mime, s3_key,
                                    f' show_id={show_id}') if data is not None else None)
     try:
@@ -33190,6 +33240,27 @@ def external_labor_add(show_id):
     return jsonify({'success': True, 'item': out}), 201
 
 
+def _ext_labor_edit_check(db, show_id, xid, base, work_date, lock=False):
+    """(row, None) when this edit may go on, else (None, the refusal)."""
+    row = db.execute('SELECT id, s3_key, work_date, updated_at::timestamptz AS updated_at, '
+                     '(file_data IS NOT NULL OR s3_key IS NOT NULL) AS has_file '
+                     'FROM show_external_labor WHERE id=%s AND show_id=%s'
+                     + (' FOR UPDATE' if lock else ''), (xid, show_id)).fetchone()
+    if not row:
+        return None, (jsonify({'success': False, 'error': 'Not found.'}), 404)
+    # The page saves only the version it opened (multi-user rule): someone
+    # else's newer edit is never silently overwritten.
+    if base != _ext_labor_base(row['updated_at']):
+        return None, (jsonify({'success': False, 'conflict': True,
+                               'item': _ext_labor_row(db, show_id, xid),
+                               'error': 'A different user changed this line after you opened it.'}), 409)
+    if work_date != _as_date(row['work_date']):
+        refusal = _ext_labor_date_refusal(db, show_id, work_date)
+        if refusal:
+            return None, refusal
+    return row, None
+
+
 @app.route('/shows/<int:show_id>/external-labor/<int:xid>', methods=['POST'])
 @show_advance_editor_required
 def external_labor_update(show_id, xid):
@@ -33205,25 +33276,23 @@ def external_labor_update(show_id, xid):
     remove_file = (request.form.get('remove_file') or '') in ('1', 'true', 'on')
     base = (request.form.get('base') or '').strip()
     db = get_db()
-    row = db.execute('SELECT id, s3_key, work_date, updated_at::timestamptz AS updated_at, '
-                     '(file_data IS NOT NULL OR s3_key IS NOT NULL) AS has_file '
-                     'FROM show_external_labor WHERE id=%s AND show_id=%s FOR UPDATE',
-                     (xid, show_id)).fetchone()
-    if not row:
+    row, refusal = _ext_labor_edit_check(db, show_id, xid, base, vals['work_date'])
+    uploaded = new_key = None
+    if data is not None and not refusal:
+        # The file goes to S3 with no row locked and no connection held, then
+        # the same check runs again: the line may have changed meanwhile.
         db.close()
-        return jsonify({'success': False, 'error': 'Not found.'}), 404
-    # The page saves only the version it opened (multi-user rule): someone
-    # else's newer edit is never silently overwritten.
-    if base != _ext_labor_base(row['updated_at']):
-        current = _ext_labor_row(db, show_id, xid)
+        new_key = _ext_labor_s3_key(xid, name)
+        uploaded = _upload_file_bytes('show_external_labor', xid, data, mime, new_key,
+                                      f' show_id={show_id}')
+        db = get_db()
+    if not refusal:
+        row, refusal = _ext_labor_edit_check(db, show_id, xid, base, vals['work_date'], lock=True)
+    if refusal:
         db.close()
-        return jsonify({'success': False, 'conflict': True, 'item': current,
-                        'error': 'A different user changed this line after you opened it.'}), 409
-    if vals['work_date'] != _as_date(row['work_date']):
-        refusal = _ext_labor_date_refusal(db, show_id, vals['work_date'])
-        if refusal:
-            db.close()
-            return refusal
+        if uploaded:
+            _delete_s3_quietly(uploaded, 'show_external_labor', xid)
+        return refusal
     audit_before = _snapshot_row(db, 'show_external_labor', xid)
     db.execute('UPDATE show_external_labor SET description=%s, vendor=%s, work_date=%s, '
                'cost=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s',
@@ -33234,12 +33303,9 @@ def external_labor_update(show_id, xid):
     old_key = row['s3_key']
     file_change = ''
     if data is not None:
-        stored = _store_file_bytes(db, 'show_external_labor', xid, data, mime,
-                                   _ext_labor_s3_key(xid, name, data),
-                                   extra_set={'file_name': name, 'mime_type': mime},
-                                   log_ctx=f' show_id={show_id}')
-        if old_key and old_key != stored:
-            stale_s3_key = old_key
+        _store_file_bytes(db, 'show_external_labor', xid, data, mime, new_key,
+                          extra_set={'file_name': name, 'mime_type': mime}, uploaded=uploaded)
+        stale_s3_key = old_key
         file_change = 'replaced' if row['has_file'] else 'added'
     elif remove_file and row['has_file']:
         db.execute("UPDATE show_external_labor SET file_data=NULL, s3_key=NULL, file_name='', "
@@ -33253,12 +33319,7 @@ def external_labor_update(show_id, xid):
     out = _ext_labor_row(db, show_id, xid)
     db.close()
     if stale_s3_key:
-        try:
-            s3_storage.delete_file(stale_s3_key)
-        except Exception as e:
-            app.logger.warning(f"S3 delete failed for old external labor file {xid}: {e}")
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_external_labor id={xid} "
-                                f"show_id={show_id} error={e}")
+        _delete_s3_quietly(stale_s3_key, 'show_external_labor', xid, f' show_id={show_id}')
     syslog_logger.info(f"EXTERNAL_LABOR_EDIT show_id={show_id} xl_id={xid} "
                        f"file={file_change or 'kept'} by={session.get('username')}")
     return jsonify({'success': True, 'item': out})
@@ -33292,12 +33353,7 @@ def external_labor_delete(show_id, xid):
     db.commit()
     db.close()
     if row['s3_key']:       # only after the DELETE committed
-        try:
-            s3_storage.delete_file(row['s3_key'])
-        except Exception as e:
-            app.logger.error(f"S3 delete failed for external labor {xid}: {e}")
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_external_labor id={xid} "
-                                f"show_id={show_id} error={e}")
+        _delete_s3_quietly(row['s3_key'], 'show_external_labor', xid, f' show_id={show_id}')
     syslog_logger.info(f"EXTERNAL_LABOR_DELETE show_id={show_id} xl_id={xid} by={session.get('username')}")
     return jsonify({'success': True})
 
@@ -33475,7 +33531,7 @@ def asset_approvals():
         end   = date.fromisoformat(end_str)   if end_str   else start + timedelta(days=DEFAULT_WINDOW_DAYS)
         if end < start:
             end = start
-    except ValueError:
+    except (ValueError, OverflowError):
         start = date.today()
         end   = start + timedelta(days=DEFAULT_WINDOW_DAYS)
 
@@ -33531,12 +33587,12 @@ def asset_approvals():
             ORDER BY ac.name, at.name, sa.created_at, sa.id
         """, (show_ids,)).fetchall():
             assets_by_show.setdefault(r['show_id'], []).append(r)
-        for r in db.execute("""
+        for r in db.execute(f"""
             SELECT show_id, id, description, cost, pdf_filename, piano_tuning_id,
                    (pdf_data IS NOT NULL OR s3_key IS NOT NULL) AS has_pdf
             FROM show_external_rentals
             -- Piano Tuning charges are the piano manager's, not asset approval's.
-            WHERE show_id = ANY(%s) AND piano_tuning_id IS NULL
+            WHERE show_id = ANY(%s) AND {_UNMANAGED_SQL}
             ORDER BY sort_order, id
         """, (show_ids,)).fetchall():
             d = dict(r)
@@ -33583,49 +33639,26 @@ def asset_approvals_pending_count():
     Gated by @asset_manager_required so non-asset users can't see or query
     the queue size at all (admins, content admins, asset managers only).
     """
-    WINDOW_DAYS = _APPROVALS_WINDOW_DAYS
     URGENT_DAYS = 7
     today = date.today()
-    end = today + timedelta(days=WINDOW_DAYS)
-    urgent_end = today + timedelta(days=URGENT_DAYS)
-
     db = get_db()
-    rows = db.execute(f"""
-        SELECT s.id, s.assets_approved,
-               {_APPROVALS_EFFECTIVE_DATE_SQL} AS effective_date,
-               (SELECT COUNT(*) FROM show_assets sa
-                 WHERE sa.show_id = s.id AND sa.is_hidden = 0) AS asset_count,
-               (SELECT COUNT(*) FROM show_external_rentals er
-                 WHERE er.show_id = s.id AND er.piano_tuning_id IS NULL) AS ext_count
-        FROM shows s
-        WHERE COALESCE(s.status, 'active') = 'active'
-          AND COALESCE(s.assets_approved, 0) = 0
-          AND COALESCE(s.is_tentative, 0) = 0
-    """).fetchall()
-
-    pending = 0
-    urgent = 0
-    for r in rows:
-        if (r['asset_count'] or 0) + (r['ext_count'] or 0) == 0:
-            continue  # nothing to approve
-        eff = r['effective_date']
-        if not eff:
-            continue
-        try:
-            eff_date = date.fromisoformat(str(eff)[:10])
-        except ValueError:
-            continue
-        if not (today <= eff_date <= end):
-            continue
-        pending += 1
-        if eff_date <= urgent_end:
-            urgent += 1
-
+    r = db.execute(f"""
+        SELECT COUNT(*) AS pending, COUNT(*) FILTER (WHERE eff <= %s) AS urgent
+          FROM (SELECT s.id, {_APPROVALS_EFFECTIVE_DATE_SQL} AS eff FROM shows s
+                 WHERE COALESCE(s.status, 'active') = 'active'
+                   AND COALESCE(s.assets_approved, 0) = 0
+                   AND COALESCE(s.is_tentative, 0) = 0) q
+         WHERE eff BETWEEN %s AND %s
+           AND (EXISTS (SELECT 1 FROM show_assets sa WHERE sa.show_id = q.id AND sa.is_hidden = 0)
+                OR EXISTS (SELECT 1 FROM show_external_rentals er
+                            WHERE er.show_id = q.id AND {_UNMANAGED_ER}))
+    """, (today + timedelta(days=URGENT_DAYS), today,
+          today + timedelta(days=_APPROVALS_WINDOW_DAYS))).fetchone()
     db.close()
     return jsonify({
-        'pending':     pending,
-        'urgent':      urgent,
-        'window_days': WINDOW_DAYS,
+        'pending':     r['pending'],
+        'urgent':      r['urgent'],
+        'window_days': _APPROVALS_WINDOW_DAYS,
         'urgent_days': URGENT_DAYS,
     })
 
@@ -33664,8 +33697,9 @@ def show_assets_approve(show_id):
     me = db.execute('SELECT display_name, username FROM users WHERE id=%s',
                     (session['user_id'],)).fetchone()
     approver_name = (me['display_name'] if me else '') or (me['username'] if me else '')
-    approved_at = db.execute('SELECT assets_approved_at FROM shows WHERE id=%s',
-                             (show_id,)).fetchone()['assets_approved_at']
+    appr = db.execute('SELECT assets_approved_at AS at, assets_approved_at::timestamptz AS at_tz '
+                      'FROM shows WHERE id=%s', (show_id,)).fetchone()
+    approved_at = appr['at']
     show_name = row['name'] or f'Show #{show_id}'
     table = _asset_state_table(db, approved_state)
     n_lines = len(table['rows'])
@@ -33693,7 +33727,7 @@ def show_assets_approve(show_id):
     syslog_logger.info(f"ASSET_APPROVAL_GRANTED show_id={show_id} by={session.get('username')}")
     return jsonify({'success': True,
                     'approver_name': approver_name,
-                    'approved_at': approved_at})
+                    'approved_at': _ts_out(appr['at_tz'])})
 
 
 @app.route('/shows/<int:show_id>/assets/unapprove', methods=['POST'])
@@ -33746,7 +33780,7 @@ def show_asset_price_override(show_id, sa_id):
     """Approver-only price override — edits the per-show locked_price
     without touching the catalog or other shows, and does NOT reset the
     show's approval state."""
-    data = request.get_json() or {}
+    data = _json_body()
     try:
         new_price = float(data.get('locked_price'))
     except (TypeError, ValueError):
@@ -33754,14 +33788,26 @@ def show_asset_price_override(show_id, sa_id):
     if not math.isfinite(new_price) or new_price < 0:
         return jsonify({'error': 'The price is not correct'}), 400
     db = get_db()
-    row = db.execute('SELECT locked_price FROM show_assets WHERE id=%s AND show_id=%s',
-                     (sa_id, show_id)).fetchone()
+    # The lines, then the show: no gear edit can slip into the new stamp below.
+    row = {r['id']: r for r in db.execute(
+        'SELECT id, locked_price FROM show_assets WHERE show_id=%s ORDER BY id FOR UPDATE',
+        (show_id,)).fetchall()}.get(sa_id)
     if not row:
         db.close()
         return jsonify({'error': 'Not found'}), 404
+    show = db.execute('SELECT assets_approved, assets_approval_snapshot FROM shows WHERE id=%s '
+                      'FOR UPDATE', (show_id,)).fetchone()
+    in_step = (show['assets_approved'] and show['assets_approval_snapshot']
+               == _compute_asset_snapshot_hash(db, show_id))
     old_price = float(row['locked_price'] or 0)
     db.execute('UPDATE show_assets SET locked_price=%s WHERE id=%s',
                (new_price, sa_id))
+    if in_step:
+        # The price is part of what is approved: stamp it again, or the next
+        # edit of anything reads it as a change and removes the approval.
+        db.execute('UPDATE shows SET assets_approval_snapshot=%s, assets_approval_lines=%s WHERE id=%s',
+                   (_compute_asset_snapshot_hash(db, show_id),
+                    json.dumps(_asset_approval_state(db, show_id), default=str), show_id))
     log_audit_save(db, 'ASSET_PRICE_OVERRIDE', 'show_asset', sa_id, show_id=show_id,
                    before={'locked_price': old_price}, after={'locked_price': new_price},
                    detail=f'old={old_price:.2f} new={new_price:.2f}')
@@ -33971,7 +34017,7 @@ _ASSET_DBT_TABLES = {
         """,
         'search': ['al.body', 'al.log_type', 't.name', 'i.barcode'],
         'order': 'al.id DESC',
-        'editable': {'log_date': 'date_req', 'log_type': 'str_req', 'body': 'str'},
+        'editable': {'log_date': 'date_req', 'log_type': 'log_type', 'body': 'str'},
     },
     'asset_maintenance': {
         'label': 'Maintenance Records',
@@ -34043,7 +34089,10 @@ def _dbt_coerce(db, col, kind, val, row_id=None):
             raise ValueError(f'{col} cannot be empty')
         return v
     if kind == 'int':
-        return _as_int(0 if val in (None, '') else val, f'{col} must be a whole number')
+        v = _as_int(0 if val in (None, '') else val, f'{col} must be a whole number')
+        if v < 0 and col == 'reserve_count':   # it would add units that do not exist
+            raise ValueError(f'{col} must be 0 or more')
+        return v
     if kind == 'int_null':
         if val in (None, '', 'null'):
             return None
@@ -34054,9 +34103,12 @@ def _dbt_coerce(db, col, kind, val, row_id=None):
                 return None
             return 0.0
         try:
-            return float(val)
+            v = _finite(val)
         except (TypeError, ValueError):
             raise ValueError(f'{col} must be a number')
+        if v < 0 and col in ('rental_cost', 'weekly_rate'):
+            raise ValueError(f'{col} must be 0 or more')
+        return v
     if kind == 'bool':
         return 1 if val in (True, 1, '1', 'true', 'True', 'on') else 0
     if kind in ('date_null', 'date_req'):
@@ -34079,6 +34131,11 @@ def _dbt_coerce(db, col, kind, val, row_id=None):
         v = ('' if val is None else str(val)).strip().lower()
         if v not in ('excellent', 'good', 'fair', 'poor', 'retired'):
             raise ValueError('condition must be one of: excellent, good, fair, poor, retired')
+        return v
+    if kind == 'log_type':
+        v = ('' if val is None else str(val)).strip().lower()
+        if v not in _ASSET_LOG_TYPES:
+            raise ValueError('log_type must be one of: ' + ', '.join(_ASSET_LOG_TYPES))
         return v
     if kind == 'maint_status':
         v = ('' if val is None else str(val)).strip().lower()
@@ -34134,6 +34191,14 @@ def _dbt_cross_check(db, table, row_id, before, clean):
                     f"not {merged.get('asset_type_id')}. Clear the pin or select a unit of the same type")
             if int(merged.get('quantity') or 1) != 1:
                 raise ValueError('unit-pinned lines must keep quantity 1')
+            if any(str(merged.get(k) or '') != str(before.get(k) or '')
+                   for k in ('asset_item_id', 'rental_start', 'rental_end')):
+                db.execute('SELECT 1 FROM asset_items WHERE id=%s FOR UPDATE', (item_id,))
+                c = _unit_clash(db, item_id, merged.get('rental_start'), merged.get('rental_end'),
+                                exclude_sa_id=row_id)
+                if c:
+                    raise ValueError(f'unit {item_id} has a booking for "{c["show_name"]}" '
+                                     f'({c["rental_start"]} → {c["rental_end"]})')
     elif table == 'asset_items':
         if merged.get('container_item_id') == row_id:
             raise ValueError('an item cannot contain itself')
@@ -34201,7 +34266,7 @@ def asset_dbt_rows(table):
     if q:
         clauses = [f'LOWER({c}) LIKE %s' for c in cfg['search']]
         params.extend([f'%{q.lower()}%'] * len(clauses))
-        if q.isdigit() and cfg.get('id_col'):
+        if q.isdecimal() and cfg.get('id_col'):
             clauses.append(f"{cfg['id_col']} = %s")
             params.append(int(q))
         where = 'WHERE (' + ' OR '.join(clauses) + ')'
@@ -34211,7 +34276,7 @@ def asset_dbt_rows(table):
     total = (db.execute(count_sql, tuple(params)) if params else db.execute(count_sql)).fetchone()[0]
     order = cfg['order']
     row_params = list(params)
-    if q.isdigit() and cfg.get('id_col') and len(q) < 12:
+    if q.isdecimal() and cfg.get('id_col') and len(q) < 12:
         # An exact id match comes first (3.88.0): "#123" links and the Audit
         # Log open the row itself, not a page of rows whose names hold "123".
         order = f"({cfg['id_col']} = %s) DESC, {order}"
@@ -34231,7 +34296,7 @@ def asset_dbt_update(table, row_id):
         return jsonify({'error': 'Unknown table'}), 404
     if not cfg['editable'] or cfg.get('composite'):
         return jsonify({'error': 'You cannot edit this table here'}), 400
-    data = request.get_json() or {}
+    data = _json_body()
     updates = data.get('updates') or {}
     if not isinstance(updates, dict) or not updates:
         return jsonify({'error': 'No updates supplied'}), 400
@@ -34263,16 +34328,14 @@ def asset_dbt_update(table, row_id):
     set_clause = ', '.join(f'{c}=%s' for c in cols)
     db.execute(f'UPDATE {table} SET {set_clause} WHERE id=%s',
                tuple(clean[c] for c in cols) + (row_id,))
-    db.commit()
     after = _dbt_snapshot(db, table, row_id)
     show_id = before.get('show_id') if table == 'show_assets' else None
     log_audit(db, f"{cfg['entity'].upper()}_EDIT", cfg['entity'], row_id,
               show_id=show_id, before=before, after=after,
               detail=f"DB tools: {', '.join(cols)}")
-    db.commit()
-    if table == 'show_assets' and show_id:
+    if show_id:
         _reset_asset_approval(db, show_id, 'Asset line edited via DB tools', pin_tunings=False)
-        db.commit()
+    db.commit()
     syslog_logger.info(
         f"ASSET_DBT_EDIT table={table} id={row_id} cols={','.join(cols)} "
         f"by={session.get('username')}")
@@ -34337,6 +34400,7 @@ def asset_dbt_delete(table, row_id):
         return jsonify({'error': 'Confirmation required', 'forceable': forceable}), 409
 
     show_id = before.get('show_id') if table == 'show_assets' else None
+    touched = {show_id: 'Asset line deleted via DB tools'} if show_id else {}
     if table == 'asset_categories':
         db.execute('UPDATE form_sections SET asset_category_id=NULL WHERE asset_category_id=%s', (row_id,))
     elif table == 'asset_types':
@@ -34353,21 +34417,24 @@ def asset_dbt_delete(table, row_id):
         db.execute('DELETE FROM asset_type_system_members WHERE system_type_id=%s OR component_type_id=%s',
                    (row_id, row_id))
     elif table == 'asset_items':
-        db.execute('UPDATE show_assets SET asset_item_id=NULL WHERE asset_item_id=%s', (row_id,))
+        # Active shows only: an old unit is on many archived shows, and each
+        # reset sends the asset managers a mail.
+        touched = {r['show_id']: 'Unit deleted via DB tools' for r in db.execute(
+            'UPDATE show_assets sa SET asset_item_id=NULL FROM shows s '
+            'WHERE sa.asset_item_id=%s AND s.id = sa.show_id '
+            'RETURNING sa.show_id, s.status', (row_id,)).fetchall() if r['status'] != 'archived'}
         db.execute('UPDATE asset_items SET container_item_id=NULL WHERE container_item_id=%s', (row_id,))
         db.execute('DELETE FROM asset_logs WHERE asset_item_id=%s', (row_id,))
         db.execute('DELETE FROM asset_maintenance WHERE asset_item_id=%s', (row_id,))
 
     db.execute(f'DELETE FROM {table} WHERE id=%s', (row_id,))
-    db.commit()
     label = before.get('name') or before.get('barcode') or str(row_id)
     log_audit(db, f"{cfg['entity'].upper()}_DELETE", cfg['entity'], row_id,
               show_id=show_id, before=before,
               detail=f'DB tools hard delete: {label}')
+    for sid, reason in touched.items():
+        _reset_asset_approval(db, sid, reason, pin_tunings=False)
     db.commit()
-    if table == 'show_assets' and show_id:
-        _reset_asset_approval(db, show_id, 'Asset line deleted via DB tools', pin_tunings=False)
-        db.commit()
     syslog_logger.info(
         f"ASSET_DBT_DELETE table={table} id={row_id} force={force} "
         f"by={session.get('username')}")
@@ -34381,7 +34448,7 @@ def asset_dbt_reassign_children(type_id):
     """Move every child of a type to a different (top-level) group, or to no
     group at all. This is the unblock step before deleting or merging a row
     that accidentally became a folder."""
-    data = request.get_json() or {}
+    data = _json_body()
     raw = data.get('new_parent_id')
     new_parent_id = None
     if raw not in (None, '', 'null'):
@@ -34431,7 +34498,7 @@ def asset_dbt_merge_type(src_id):
     """Fold a duplicate type into another: units, show lines, system links
     and member rows are repointed at the target, then the source row is
     deleted. Show history survives with its locked prices intact."""
-    data = request.get_json() or {}
+    data = _json_body()
     try:
         target_id = int(data.get('target_id'))
     except (TypeError, ValueError):
@@ -34809,7 +34876,6 @@ class _BoundedInflate:
 
 def _pdf_reader(data):
     """THE way to open a PDF with pdfrw: bounded. Raises on a bad file."""
-    import functools
     import pdfrw.pdfreader as _pr
     from pdfrw.uncompress import uncompress
     if not getattr(_pr.uncompress, 'bounded_321', False):
@@ -34833,14 +34899,17 @@ def _pdf_plain(data):
     return _in_upload_child(render_upload.repair, data)
 
 
-def _pdf_left_off_page():
-    """The page that stands in for an attachment that could not be added."""
+def _pdf_left_off_page(missing=None):
+    """The page that stands in for an attachment that could not be added.
+    `missing` = the name of a file whose stored copy could not be read."""
     from weasyprint import HTML as WP_HTML
     return WP_HTML(string=(
         "<style>@page{size:letter;margin:1in}body{font-family:Arial,Helvetica,sans-serif;"
-        "font-size:12pt;color:#222}</style><h2>Attachment not included</h2>"
-        "<p>An attached PDF is not in this document. The file has a password, it is damaged, or it is too large. "
-        "Open the file from the show page.</p>")).write_pdf(font_config=_wp_font_config())
+        "font-size:12pt;color:#222}</style><h2>Attachment not included</h2>" + (
+           f"<p>The file {escape(missing)} is not in this document. The system cannot read it at this time. "
+           "Try again. If the problem stays, upload the file again on the show page.</p>" if missing else
+           "<p>An attached PDF is not in this document. The file has a password, it is damaged, or it is too large. "
+           "Open the file from the show page.</p>"))).write_pdf(font_config=_wp_font_config())
 
 
 def _pdf_extra_pages(data, wm_bytes):
@@ -34914,6 +34983,7 @@ def _merge_pdf_groups(base_pdf_bytes, groups):
         return buf.getvalue()
     except Exception as e:
         app.logger.error(f'PDF merge failed: {e}')
+        _PDF_LEFT_OUT.busy = True
         return base_pdf_bytes
 
 
@@ -34922,9 +34992,12 @@ def _merge_pdf_groups(base_pdf_bytes, groups):
 # expense, but is settled separately: it reaches the Asset Estimate / Final /
 # Combined Invoice (line, total and appended paperwork) only when the piano
 # manager ticked "Bill on the show's invoices" (piano_tunings.bill_on_invoice,
-# default 0). Every billing query filters with this; alias the table `er`.
-_ER_BILLED_SQL = ("(er.piano_tuning_id IS NULL OR EXISTS (SELECT 1 FROM piano_tunings pt "
-                  "WHERE pt.id = er.piano_tuning_id AND pt.bill_on_invoice = 1))")
+# default 0). A fire watch's line (fire_watch_id) follows the same rule
+# (fire_watches.bill_on_invoice). Every billing query filters with this; alias the table `er`.
+_ER_BILLED_SQL = ("((er.piano_tuning_id IS NULL OR EXISTS (SELECT 1 FROM piano_tunings pt "
+                  "WHERE pt.id = er.piano_tuning_id AND pt.bill_on_invoice = 1)) "
+                  "AND (er.fire_watch_id IS NULL OR EXISTS (SELECT 1 FROM fire_watches fw "
+                  "WHERE fw.id = er.fire_watch_id AND fw.bill_on_invoice = 1)))")
 
 
 def _external_rental_pdf_rows(db, show_id):
@@ -34932,7 +35005,7 @@ def _external_rental_pdf_rows(db, show_id):
     (see _ER_BILLED_SQL) — appended to the invoices. Rows only: read the
     files with _read_external_rental_pdfs() after db.close()."""
     return db.execute(
-        f"SELECT er.id, er.s3_key, er.pdf_filename, {file_store.in_db_col('rentals')} "
+        f"SELECT er.id, er.description, er.s3_key, er.pdf_filename, {file_store.in_db_col('rentals')} "
         "FROM show_external_rentals er WHERE er.show_id=%s "
         f"AND COALESCE(er.pdf_filename, '') <> '' AND {_ER_BILLED_SQL} "
         'ORDER BY er.sort_order',
@@ -34941,27 +35014,18 @@ def _external_rental_pdf_rows(db, show_id):
 
 
 def _read_external_rental_pdfs(rows):
-    """PDF byte-strings of _external_rental_pdf_rows(). No DB connection is
-    held during the downloads."""
-    result = []
+    """(PDF byte-strings, descriptions left off) of _external_rental_pdf_rows().
+    No DB connection is held during the downloads. A file that cannot be read
+    is NAMED in the second list so the document can say it is missing."""
+    pdfs, missing = [], []
     for row in rows:
-        if not row['pdf_filename']:
-            continue  # no PDF was ever attached to this rental
         try:
-            result.append(file_store.read_bytes('rentals', row))
-        except file_store.FileUnavailable as e:
-            app.logger.error(
-                f'PDF merge: download failed for external_rental id={row["id"]} '
-                f'key={row["s3_key"]!r}: {e}'
-            )
-        except file_store.FileMissing:
-            app.logger.warning(
-                f'PDF merge: external_rental id={row["id"]} has pdf_filename={row["pdf_filename"]!r} '
-                f'but no s3_key and no pdf_data — PDF was lost (run S3 migration or re-upload)'
-            )
-    return result
-
-
+            pdfs.append(file_store.read_bytes('rentals', row))
+        except (file_store.FileUnavailable, file_store.FileMissing) as e:
+            app.logger.error(f'PDF merge: cannot read the paperwork of external_rental '
+                             f'id={row["id"]} key={row["s3_key"]!r}: {e}')
+            missing.append(row['description'] or row['pdf_filename'])
+    return pdfs, missing
 
 
 # ─── Partial invoices (3.83.0) ───────────────────────────────────────────────
@@ -35269,56 +35333,64 @@ def _external_labor_pdfs(files, show_id):
     return pdfs, missing
 
 
-@app.route('/shows/<int:show_id>/assets/invoice.pdf')
-@login_required
-def show_asset_invoice(show_id):
-    """Generate a PDF invoice for all show assets and external rentals.
-    ?from=&to=[&undated=] = a partial estimate for that date range (3.83.0)."""
+@contextmanager
+def _invoice_db(show_id):
+    """(db, show row, period) for one show's invoice / estimate PDF: the access
+    rule, ?from / ?to, and a connection that closes with the block (lay out and
+    read files after it)."""
     if not can_access_show(session['user_id'], show_id):
         abort(403)
     period, perr = _invoice_period_from_request()
     if perr:
-        return perr, 400
+        abort(make_response(perr, 400))
     db = get_db()
     try:
         show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
         if not show:
             abort(404)
-        period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
+        yield db, show, _invoice_period_resolve(period, _show_rental_window(db, show_id))
+    finally:
+        db.close()
 
+
+@app.route('/shows/<int:show_id>/assets/invoice.pdf')
+@login_required
+def show_asset_invoice(show_id):
+    """Generate a PDF invoice for all show assets and external rentals.
+    ?from=&to=[&undated=] = a partial estimate for that date range (3.83.0)."""
+    with _invoice_db(show_id) as (db, show, period):
         assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings = \
             _fetch_show_assets_and_externals(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
-        pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
-        grand_total = assets_subtotal + external_subtotal
-
-        html_str = render_template(
-            'pdf/asset_invoice_pdf.html',
-            show=dict(show),
-            pdf_colors=pdf_colors,
-            assets=assets_list,
-            external_rentals=ext_list,
-            assets_subtotal=assets_subtotal,
-            gear_savings=gear_savings,
-            external_subtotal=external_subtotal,
-            grand_total=grand_total,
-            performance_company=performance_company,
-            layout=pdf_layouts.PdfLayout('asset_invoice', get_app_setting),
-            generated_date=date.today().isoformat(),
-            **_invoice_period_ctx(period),
-        )
-
-        pdf_bytes, err = _render_invoice_pdf(html_str, 'invoice')
-        if err:
-            return err
-
-        # Append any uploaded external rental PDFs (a partial invoice carries
-        # them only when it bills the undated charges).
+        pdf_colors = _get_venue_pdf_colors(db, show['venue'])
+        # The uploaded external rental PDFs to append (a partial invoice
+        # carries them only when it bills the undated charges).
         er_rows = _billed_rental_pdf_rows(db, show_id, period)
-    finally:
-        db.close()
-    if er_rows:
-        pdf_bytes = _merge_pdfs(pdf_bytes, _read_external_rental_pdfs(er_rows))
+    er_pdfs, er_unattached = _read_external_rental_pdfs(er_rows)
+
+    html_str = render_template(
+        'pdf/asset_invoice_pdf.html',
+        show=dict(show),
+        pdf_colors=pdf_colors,
+        assets=assets_list,
+        external_rentals=ext_list,
+        assets_subtotal=assets_subtotal,
+        gear_savings=gear_savings,
+        external_subtotal=external_subtotal,
+        grand_total=assets_subtotal + external_subtotal,
+        performance_company=performance_company,
+        layout=pdf_layouts.PdfLayout('asset_invoice', get_app_setting),
+        generated_date=date.today().isoformat(),
+        er_unattached=er_unattached,
+        **_invoice_period_ctx(period),
+    )
+
+    pdf_bytes, err = _render_invoice_pdf(html_str, 'invoice')
+    if err:
+        return err
+
+    if er_pdfs:
+        pdf_bytes = _merge_pdfs(pdf_bytes, er_pdfs)
 
     safe_name = secure_filename(show['name'] or f'show_{show_id}')
     return _pdf_response(
@@ -35332,23 +35404,11 @@ def show_labor_estimate(show_id):
     _calc_labor_cost_for_show — position special rates, else the highest
     included tech rate — so it produces a number before any tech is assigned.
     ?from=&to=[&undated=] = a partial estimate for that date range (3.83.0)."""
-    if not can_access_show(session['user_id'], show_id):
-        abort(403)
-    period, perr = _invoice_period_from_request()
-    if perr:
-        return perr, 400
-    db = get_db()
-    try:
-        show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
-        if not show:
-            abort(404)
-        period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
+    with _invoice_db(show_id) as (db, show, period):
         labor_lines, labor_total = _calc_labor_cost_for_show(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
-        logo_data = _get_logo_for_venue(db, show['venue'] if show else '')
-        pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
-    finally:
-        db.close()
+        logo_data = _get_logo_for_venue(db, show['venue'])
+        pdf_colors = _get_venue_pdf_colors(db, show['venue'])
 
     html_str = render_template(
         'pdf/labor_estimate_pdf.html',
@@ -35379,28 +35439,16 @@ def show_pre_show_estimate(show_id):
     rental estimate in one document. Labor comes from _calc_labor_cost_for_show
     (works before scheduling); assets reuse the asset-estimate figures.
     ?from=&to=[&undated=] = a partial estimate for that date range (3.83.0)."""
-    if not can_access_show(session['user_id'], show_id):
-        abort(403)
-    period, perr = _invoice_period_from_request()
-    if perr:
-        return perr, 400
-    db = get_db()
-    try:
-        show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
-        if not show:
-            abort(404)
-        period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
+    with _invoice_db(show_id) as (db, show, period):
         assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings = \
             _fetch_show_assets_and_externals(db, show_id, period)
         labor_lines, labor_total = _calc_labor_cost_for_show(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
         er_rows = _billed_rental_pdf_rows(db, show_id, period)
         xl_files = _billed_external_labor_files(db, show_id, period)
-        logo_data = _get_logo_for_venue(db, show['venue'] if show else '')
-        pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
-    finally:
-        db.close()
-    er_pdfs = _read_external_rental_pdfs(er_rows)
+        logo_data = _get_logo_for_venue(db, show['venue'])
+        pdf_colors = _get_venue_pdf_colors(db, show['venue'])
+    er_pdfs, er_unattached = _read_external_rental_pdfs(er_rows)
     xl_pdfs, xl_unattached = _external_labor_pdfs(xl_files, show_id)
 
     assets_total = assets_subtotal + external_subtotal
@@ -35422,6 +35470,7 @@ def show_pre_show_estimate(show_id):
         performance_company=performance_company,
         generated_date=date.today().isoformat(),
         logo_data=logo_data,
+        er_unattached=er_unattached,
         xl_unattached=xl_unattached,
         **_invoice_period_ctx(period),
     )
@@ -35447,18 +35496,7 @@ def show_post_invoice(show_id):
     """Generate a combined PDF invoice for show assets, external rentals, and labor.
     ?from=&to=[&undated=] = a PARTIAL invoice: only the gear days and labor
     dates inside that range (3.83.0 — see "Partial invoices")."""
-    if not can_access_show(session['user_id'], show_id):
-        abort(403)
-    period, perr = _invoice_period_from_request()
-    if perr:
-        return perr, 400
-    db = get_db()
-    try:
-        show = db.execute('SELECT * FROM shows WHERE id=%s', (show_id,)).fetchone()
-        if not show:
-            abort(404)
-        period = _invoice_period_resolve(period, _show_rental_window(db, show_id))
-
+    with _invoice_db(show_id) as (db, show, period):
         assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings = \
             _fetch_show_assets_and_externals(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
@@ -35477,11 +35515,9 @@ def show_post_invoice(show_id):
             labor_lines, labor_total = [], 0.0
             xl_files = []
         er_rows = _billed_rental_pdf_rows(db, show_id, period)
-        logo_data = _get_logo_for_venue(db, show['venue'] if show else '')
-        pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
-    finally:
-        db.close()
-    er_pdfs = _read_external_rental_pdfs(er_rows)
+        logo_data = _get_logo_for_venue(db, show['venue'])
+        pdf_colors = _get_venue_pdf_colors(db, show['venue'])
+    er_pdfs, er_unattached = _read_external_rental_pdfs(er_rows)
     xl_pdfs, xl_unattached = _external_labor_pdfs(xl_files, show_id)
 
     grand_total = assets_subtotal + external_subtotal + labor_total
@@ -35503,6 +35539,7 @@ def show_post_invoice(show_id):
         layout=pdf_layouts.PdfLayout('post_show_invoice', get_app_setting),
         generated_date=date.today().isoformat(),
         logo_data=logo_data,
+        er_unattached=er_unattached,
         xl_unattached=xl_unattached,
         **_invoice_period_ctx(period),
     )
@@ -35634,24 +35671,26 @@ def combined_invoice_pdf():
         sections = []
         unsettled = _unsettled_show_ids(db, ids)
         windows = _show_rental_windows(db, ids) if period_req is not None else {}
+        periods = {sid: _invoice_period_resolve(period_req, windows.get(sid)) for sid in ids}
+        settled = [sid for sid in ids if sid not in unsettled]
+        with _show_rows_batched(settled):
+            labor = {sid: _calc_post_show_labor_cost(db, sid, periods[sid]) for sid in settled}
+        perfs = {r['show_id']: r for r in db.execute(
+            'SELECT show_id, MIN(perf_date) AS first_perf, MAX(perf_date) AS last_perf '
+            f'FROM show_performances WHERE show_id IN ({placeholders}) GROUP BY show_id',
+            tuple(ids)).fetchall()}
         for sid in ids:
             show = by_id[sid]
-            period = _invoice_period_resolve(period_req, windows.get(sid))
+            period = periods[sid]
             assets_list, ext_list, assets_subtotal, external_subtotal, gear_savings = \
                 _fetch_show_assets_and_externals(db, sid, period)
             # Same rule as the single-show Final Invoice: actual labor once the
             # show is settled (Settle Now), otherwise none — flagged on the page.
-            if sid in unsettled:
-                labor_lines, labor_total = [], 0.0
-            else:
-                labor_lines, labor_total = _calc_post_show_labor_cost(db, sid, period)
+            labor_lines, labor_total = labor.get(sid, ([], 0.0))
 
-            perf = db.execute(
-                'SELECT MIN(perf_date) AS first_perf, MAX(perf_date) AS last_perf '
-                'FROM show_performances WHERE show_id=%s AND perf_date IS NOT NULL',
-                (sid,)).fetchone()
-            eff_first = _as_date(show.get('show_date')) or _as_date(perf['first_perf'])
-            eff_last = _as_date(perf['last_perf'])
+            perf = perfs.get(sid) or {}
+            eff_first = _as_date(show.get('show_date')) or _as_date(perf.get('first_perf'))
+            eff_last = _as_date(perf.get('last_perf'))
             date_label = eff_first.isoformat() if eff_first else ''
             if eff_first and eff_last and eff_last > eff_first:
                 date_label += f' – {eff_last.isoformat()}'
@@ -35689,7 +35728,7 @@ def combined_invoice_pdf():
             pdfs = (_external_rental_pdf_rows(db, sec['show']['id'])
                     if sec['bill_undated'] else [])
             if pdfs:
-                attachment_groups.append((f'3rd-party rental attachment — {name}', None, pdfs))
+                attachment_groups.append((f'3rd-party rental attachment — {name}', sec, 'er', pdfs))
             # External / IATSE labor paperwork bills with the show's labor:
             # settled shows only, same period rule as its lines.
             # The files are read here; converting waits until the DB
@@ -35697,7 +35736,7 @@ def combined_invoice_pdf():
             files = (_billed_external_labor_files(db, sec['show']['id'], sec['period'])
                      if sec['labor_settled'] else [])
             if files:
-                attachment_groups.append((f'External labor paperwork — {name}', sec, files))
+                attachment_groups.append((f'External labor paperwork — {name}', sec, 'xl', files))
         # Venue colors apply only when every billed show shares one venue — a
         # mixed-venue combined invoice keeps the default theme.
         _venues = {(sec['show'].get('venue') or '').strip() for sec in sections}
@@ -35708,13 +35747,10 @@ def combined_invoice_pdf():
 
     # External labor sheets are converted with no connection checked out;
     # paperwork that could not be attached is named on the show's section.
-    for i, (watermark, xl_sec, payload) in enumerate(attachment_groups):
-        if xl_sec is None:
-            attachment_groups[i] = (watermark, None, _read_external_rental_pdfs(payload))
-            continue
-        pdfs, missing = _external_labor_pdfs(payload, xl_sec['show']['id'])
-        xl_sec['xl_unattached'] = missing
-        attachment_groups[i] = (watermark, None, pdfs)
+    for i, (watermark, sec, kind, payload) in enumerate(attachment_groups):
+        pdfs, sec[f'{kind}_unattached'] = (_read_external_rental_pdfs(payload) if kind == 'er'
+                                           else _external_labor_pdfs(payload, sec['show']['id']))
+        attachment_groups[i] = (watermark, pdfs)
 
     combined_assets = round(sum(sec['assets_subtotal'] for sec in sections), 2)
     combined_external = round(sum(sec['external_subtotal'] for sec in sections), 2)
@@ -35753,9 +35789,9 @@ def combined_invoice_pdf():
     if err:
         return err
 
-    if any(pdfs for _wm, _sec, pdfs in attachment_groups):
+    if any(pdfs for _wm, pdfs in attachment_groups):
         pdf_bytes = _merge_pdf_groups(
-            pdf_bytes, [(wm, pdfs) for wm, _sec, pdfs in attachment_groups if pdfs])
+            pdf_bytes, [(wm, pdfs) for wm, pdfs in attachment_groups if pdfs])
 
     base = secure_filename(companies[0]) if len(companies) == 1 else ''
     if period_req is not None:
@@ -35773,7 +35809,7 @@ def combined_invoice_pdf():
 # piano manager (admin or users.is_piano_manager) works the running list on
 # /piano-tuning: sends it to the vendor, sets the tuning date/time — which
 # puts ONE read-only row on that day of the show's production schedule
-# (schedule_rows.piano_tuning_id, kept by _sync_piano_schedule_rows) — and
+# (schedule_rows.piano_tuning_id, kept by _sync_managed_schedule_rows) — and
 # the cost, billed on the Final / Combined Invoice. Optional module
 # 'piano_tuning' (Settings → Modules); a disabled module hides the
 # UI and 404s the routes, while existing schedule rows and billed costs stay.
@@ -35919,7 +35955,7 @@ def _piano_pin_unit(db, show_id, type_id, unit_id, near_date=None, reset=True):
     unit = db.execute("""
         SELECT ai.status, at.allow_unit_selection FROM asset_items ai
         JOIN asset_types at ON at.id = ai.asset_type_id
-        WHERE ai.id=%s AND ai.asset_type_id=%s""", (unit_id, type_id)).fetchone()
+        WHERE ai.id=%s AND ai.asset_type_id=%s FOR UPDATE OF ai""", (unit_id, type_id)).fetchone()
     if not unit:
         return None, 'unit_unavailable'
     if not unit['allow_unit_selection']:
@@ -35947,12 +35983,8 @@ def _piano_pin_unit(db, show_id, type_id, unit_id, near_date=None, reset=True):
         return bool(near and s and e and s <= near <= e)
 
     def free(ln):
-        return not db.execute("""
-            SELECT 1 FROM show_assets sa2 JOIN shows s2 ON s2.id = sa2.show_id
-             WHERE sa2.asset_item_id=%s AND sa2.id <> %s
-               AND COALESCE(s2.is_tentative, 0) = 0
-               AND sa2.rental_end >= %s AND sa2.rental_start <= %s""",
-            (unit_id, ln['id'], ln['rental_start'], ln['rental_end'])).fetchone()
+        return not _unit_clash(db, unit_id, ln['rental_start'], ln['rental_end'],
+                               exclude_sa_id=ln['id'])
 
     # The line covering the tuning date first (the reservation that matters),
     # then single-quantity lines (a plain pin) before splitting a bigger one.
@@ -36175,7 +36207,7 @@ def _piano_schedule_refresh(db, show_id):
     want = db.execute(_PIANO_SCHED_SQL, (show_id,)).fetchall()
     if len(want) != len(have) or any(
             have.get(t['id']) != _piano_schedule_text(t, pins)[0] for t in want):
-        _sync_piano_schedule_rows(db, show_id)
+        _sync_managed_schedule_rows(db, show_id)
 
 
 def _hhmm_minutes(v):
@@ -36192,10 +36224,39 @@ def _hhmm_minutes(v):
     return h * 60 + mi if h < 24 and mi < 60 else None
 
 
-def _sync_piano_schedule_rows(db, show_id):
-    """Make the show's piano-tuning schedule rows match piano_tunings: one row
-    per tuning that has a tuning date and isn't cancelled, on that date,
-    with the module's text, IN TIME ORDER within its day. Called after every
+@functools.lru_cache(maxsize=4096)
+def _sched_minutes(v):
+    """A schedule time as minutes from its day's midnight ('1+00:30' = 1470), or None."""
+    off, t = _sched_time_offset(v)
+    p = _parse_24h_time(t)
+    return off * 1440 + p[0] * 60 + p[1] if p else None
+
+
+def _schedule_end_minutes(rows, perf_id, day, start, floating=False):
+    """The show length on the schedule: the latest end, in minutes from the
+    midnight that starts `day`, of the rows that start at the performance time
+    `start` (hour, minute) on that performance's day; None when there is none.
+    Ends read '1+00:30' / '24:30' (next day) or a plain time, which is the
+    next day when it is not after the start. `floating` = the show has no
+    performances: the editor saves a date-only show's rows with no day."""
+    day = day.isoformat() if hasattr(day, 'isoformat') else str(day or '')[:10]
+    begin, best = start[0] * 60 + start[1], None
+    for r in rows:
+        r_day = str(r['day_date'] or '')[:10]
+        if not ((perf_id is not None and r['perf_id'] == perf_id) or (day and r_day == day)
+                or (floating and not r_day and r['perf_id'] is None)):
+            continue
+        end = _sched_minutes(r['end_time']) if _sched_minutes(r['start_time']) == begin else None
+        if end is not None:
+            best = max(best or 0, end if end > begin else end + 1440)
+    return best
+
+
+def _sync_managed_schedule_rows(db, show_id):
+    """Make the show's managed schedule rows match piano_tunings and
+    fire_watches (the one writer of both kinds): one row per tuning that has a
+    tuning date and isn't cancelled, and per fire watch that isn't cancelled,
+    on that date, with the module's text, IN TIME ORDER within its day. Called after every
     write to either side — including save_schedule, which rebuilds
     schedule_rows wholesale from the browser — so a stale tab can't drop the
     row. Every call re-places each row (delete + insert before the day's
@@ -36205,12 +36266,16 @@ def _sync_piano_schedule_rows(db, show_id):
     # Serialize with any other sync / schedule save on this show, or two
     # concurrent delete+insert rounds could each leave a row behind.
     db.execute('SELECT 1 FROM shows WHERE id=%s FOR UPDATE', (show_id,))
-    want = db.execute(_PIANO_SCHED_SQL, (show_id,)).fetchall()
-    pins = _piano_show_pins(db, show_id) if want else {}
-    db.execute('DELETE FROM schedule_rows WHERE show_id=%s AND piano_tuning_id IS NOT NULL',
-               (show_id,))
-    for t in want:
-        day = _as_date(t['tuning_date']).isoformat()
+    tunings = db.execute(_PIANO_SCHED_SQL, (show_id,)).fetchall()
+    pins = _piano_show_pins(db, show_id) if tunings else {}
+    want = []   # (owner column, owner id, date, start, end, description, notes)
+    for t in tunings:
+        want.append(('piano_tuning_id', t['id'], t['tuning_date'], t['tuning_start'] or '', '')
+                    + _piano_schedule_text(t, pins))
+    want += fire_watch_module.schedule_rows(db, show_id)
+    db.execute(f'DELETE FROM schedule_rows WHERE show_id=%s AND NOT {_UNMANAGED_SQL}', (show_id,))
+    for col, owner_id, date_, start, end, desc, notes in want:
+        day = _as_date(date_).isoformat()
         # The day's rows: stamped with its date, or legacy rows (no day_date)
         # tied to a performance on that date — the same rows the schedule
         # tab shows under that day.
@@ -36219,7 +36284,7 @@ def _sync_piano_schedule_rows(db, show_id):
             'WHERE sr.show_id=%s AND (sr.day_date=%s OR (sr.day_date IS NULL AND sr.perf_id IN '
             '  (SELECT p.id FROM show_performances p WHERE p.show_id=%s AND p.perf_date=%s))) '
             'ORDER BY sr.sort_order, sr.id', (show_id, day, show_id, day)).fetchall()
-        start_m = _hhmm_minutes(t['tuning_start'])
+        start_m = _hhmm_minutes(start)
         pos = None
         if start_m is not None:
             for dr in day_rows:
@@ -36236,12 +36301,11 @@ def _sync_piano_schedule_rows(db, show_id):
                                  (show_id,)).fetchone()['n']
         db.execute('UPDATE schedule_rows SET sort_order = sort_order + 1 '
                    'WHERE show_id=%s AND sort_order >= %s', (show_id, pos))
-        desc, notes = _piano_schedule_text(t, pins)
         db.execute(
             'INSERT INTO schedule_rows (show_id, perf_id, day_date, sort_order, '
-            'start_time, end_time, description, notes, piano_tuning_id) '
+            f'start_time, end_time, description, notes, {col}) '
             'VALUES (%s, NULL, %s, %s, %s, %s, %s, %s, %s)',
-            (show_id, day, pos, t['tuning_start'] or '', '', desc, notes, t['id']))
+            (show_id, day, pos, start, end, desc, notes, owner_id))
     if want:
         # Compact sort_order back to 0..n-1 (the shifts above only grow it).
         db.execute('''
@@ -36253,6 +36317,16 @@ def _sync_piano_schedule_rows(db, show_id):
 
 _PIANO_ER_LOCKED = ('This line comes from Piano Tuning. The piano tuning manager '
                     'changes its cost and paperwork on the Piano Tuning page.')
+
+
+def _managed_rental_refusal(row):
+    """Why this external-rental line can't be edited by hand (its module owns
+    it), or None. Module off = an ordinary line again."""
+    if row['piano_tuning_id'] and module_enabled('piano_tuning'):
+        return _PIANO_ER_LOCKED
+    if row['fire_watch_id'] and module_enabled('fire_watch'):
+        return fire_watch_module.RENTAL_LOCKED
+    return None
 
 
 def _piano_er_description(t):
@@ -36323,11 +36397,7 @@ def _sync_piano_external_rental(db, tid, s3_deletes):
 def _piano_s3_cleanup(keys, tid):
     """Delete paperwork objects — only after the DB change committed."""
     for key in keys:
-        try:
-            s3_storage.delete_file(key)
-        except Exception as e:
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_external_rentals key={key} "
-                                f"piano_tuning={tid} error={e}")
+        _delete_s3_quietly(key, 'show_external_rentals', '-', f' piano_tuning={tid}')
 
 
 def _piano_service_unit(db, t, keep_item_id=None):
@@ -36429,14 +36499,13 @@ def _sync_piano_service_log(db, tid, user_id):
 
 
 def _piano_manager_emails(db, exclude_user_id=None):
-    rows = db.execute(
-        "SELECT id, email FROM users WHERE is_piano_manager = 1 "
-        "AND COALESCE(is_locked, 0) = 0 AND COALESCE(email, '') <> ''").fetchall()
-    if not rows:
-        # Nobody flagged yet: admins are piano managers too, so they get it.
+    # Nobody flagged yet: admins are piano managers too, so they get it.
+    for who in ('is_piano_manager = 1', "role = 'admin'"):
         rows = db.execute(
-            "SELECT id, email FROM users WHERE role = 'admin' "
-            "AND COALESCE(is_locked, 0) = 0 AND COALESCE(email, '') <> ''").fetchall()
+            f"SELECT id, email FROM users WHERE {who} AND COALESCE(is_locked, 0) = 0 "
+            "AND COALESCE(pending_approval, 0) = 0 AND COALESCE(email, '') <> ''").fetchall()
+        if rows:
+            break
     out = []
     for r in rows:
         e = r['email'].strip()
@@ -36448,18 +36517,18 @@ def _piano_manager_emails(db, exclude_user_id=None):
 def _piano_bell(db, tid, show_id, show_name, title, body, *, to_managers=True,
                 user_id=None):
     """In-app bell notification for a piano tuning (3.14.0). Managers get one
-    coalesced item per tuning linking to /piano-tuning?open=<id>; a requester
+    coalesced item per tuning linking to /external-services?open=<id>; a requester
     gets one per tuning linking to the show's piano panel."""
     if to_managers:
         notify_users(db, _role_user_ids(db, 'is_piano_manager',
                                         exclude_user_id=session.get('user_id')),
                      title=f'{title} — {show_name}', body=body,
-                     link_url=f'/piano-tuning?open={tid}', kind='piano_tuning',
+                     link_url=f'/external-services?open={tid}', kind='piano_tuning',
                      show_id=show_id, coalesce_key=f'piano:{tid}')
     elif user_id and user_id != session.get('user_id'):
         notify_users(db, [user_id], title=f'{title} — {show_name}', body=body,
                      link_url=(f'/shows/{show_id}?tab=advance#piano-tuning-section' if show_id
-                               else f'/piano-tuning?open={tid}'),   # a house tuning has no show
+                               else f'/external-services?open={tid}'),   # a house tuning has no show
                      kind='piano_tuning', show_id=show_id, coalesce_key=f'piano_req:{tid}')
 
 
@@ -36469,21 +36538,12 @@ def _piano_bell_done(db, tid):
                "AND field_key=%s AND read_at IS NULL", (f'piano:{tid}',))
 
 
-def _piano_notify(recipients, subject, mail):
-    """Fire-and-forget: SMTP latency never holds up the request. `mail` is
-    _mail()'s (text, html), or plain text."""
+def _piano_notify(recipients, subject, mail, show_id):
+    """`mail` is _mail()'s (text, html), or plain text. show_id None = house tuning."""
     if not recipients:
         return
     body, html = mail if isinstance(mail, tuple) else (mail, None)
-    ctx = _with_actor({'purpose': 'piano_tuning'})
-
-    def _bg():
-        for addr in recipients:
-            try:
-                _send_simple_email(addr, subject, body, html, ctx)
-            except Exception as exc:
-                app.logger.error(f'piano tuning notify to {addr} failed: {exc}')
-    threading.Thread(target=_bg, daemon=True).start()
+    _send_in_background(recipients, subject, body, html, {'purpose': 'piano_tuning', 'show_id': show_id})
 
 
 def _piano_clean(data, fields):
@@ -36604,7 +36664,7 @@ def show_piano_tunings(show_id):
 def show_piano_tuning_create(show_id):
     if not _piano_module_on():
         abort(404)
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     vals, err = _piano_clean(data, _PIANO_REQUEST_FIELDS)
     if err:
         return jsonify({'error': err}), 400
@@ -36670,7 +36730,8 @@ def show_piano_tuning_create(show_id):
                   ('Needed', _piano_when(vals.get('requested_date'), vals.get('requested_time'))),
                   ('Requested by', who)],
               blocks=[{'heading': 'Notes', 'text': vals['notes']}] if vals.get('notes') else [],
-              button=('Open on the Piano Tuning list', _mail_url(f'/piano-tuning?open={tid}'))))
+              button=('Open on External Services', _mail_url(f'/external-services?open={tid}'))),
+        show_id)
     return jsonify({'success': True, 'id': tid}), 201
 
 
@@ -36697,11 +36758,11 @@ def piano_tuning_update(tid):
     refusal = _piano_readonly_refusal(tid)
     if refusal:
         return refusal
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     db = get_db()
     cur = db.execute("SELECT t.*, COALESCE(s.name, 'House piano tuning') AS show_name "
                      'FROM piano_tunings t LEFT JOIN shows s ON s.id = t.show_id '
-                     'WHERE t.id=%s FOR UPDATE OF t', (tid,)).fetchone()
+                     'WHERE t.id=%s AND COALESCE(s.is_tentative, 0) < 2 FOR UPDATE OF t', (tid,)).fetchone()
     if not cur:
         db.close()
         return jsonify({'error': 'Not found'}), 404
@@ -36813,6 +36874,9 @@ def piano_tuning_update(tid):
         sets.append('completed_at=NULL')
     if status in ('requested', 'seen') and cur['sent_at']:
         sets += ['sent_at=NULL', 'sent_by=NULL']
+    if cur['status'] not in PIANO_OPEN_STATUSES and status in PIANO_OPEN_STATUSES:
+        # Opened again: the old cancellation request was answered.
+        sets += ['cancel_requested_at=NULL', 'cancel_requested_by=NULL', "cancel_request_note=''"]
     params.append(tid)
     db.execute(f"UPDATE piano_tunings SET {', '.join(sets)} WHERE id=%s", params)
     s3_deletes = []
@@ -36825,11 +36889,12 @@ def piano_tuning_update(tid):
                         near_date=(vals.get('tuning_date', cur['tuning_date'])
                                    or vals.get('requested_date', cur['requested_date'])))
     if show_id is not None:      # house tunings have no schedule row / charge
-        _sync_piano_schedule_rows(db, show_id)
+        _sync_managed_schedule_rows(db, show_id)
         _sync_piano_external_rental(db, tid, s3_deletes)
         db.execute('UPDATE shows SET updated_at=CURRENT_TIMESTAMP WHERE id=%s', (show_id,))
     svc_action, svc_item = _sync_piano_service_log(db, tid, session['user_id'])
-    changed = sorted(k for k in vals if str(vals[k] or '') != str(_piano_out(cur).get(k) or ''))
+    old = _piano_out(cur)
+    changed = sorted(k for k in vals if str(vals[k] or '') != str(old.get(k) or ''))
     # The tuning row old → new (3.94.0): status, dates, unit, vendor, cost,
     # notes, manager notes, bill_on_invoice — only what changed; a save that
     # changed nothing is logged as such. The charge line / service entry /
@@ -36841,7 +36906,6 @@ def piano_tuning_update(tid):
                    detail=f"status={cur['status']}->{status} changed={','.join(changed) or '-'}")
     # Tell the requester when it's scheduled, and again whenever the tuning
     # date/time is set or moved.
-    old = _piano_out(cur)
     when_changed = any(k in vals and str(vals[k] or '') != str(old.get(k) or '')
                        for k in ('tuning_date', 'tuning_start'))
     notify = status == 'scheduled' and (cur['status'] != 'scheduled' or
@@ -36896,7 +36960,8 @@ def piano_tuning_update(tid):
                          ('Piano', r['piano'] or '—'), ('Vendor', r['vendor'] or ''),
                          ('Needed', _piano_when(r['requested_date'], r['requested_time']))],
                   button=('Open the show', _mail_url(f'/shows/{show_id}?tab=advance#piano-tuning-section')
-                          if show_id else '')))
+                          if show_id else '')),
+            show_id)
     return jsonify({'success': True, 'tuning': _piano_out(row)})
 
 
@@ -36910,6 +36975,13 @@ def piano_tunings_pending_count():
         return jsonify({'pending': 0, 'requested': 0, 'cancel_requests': 0, 'urgent': 0,
                         'urgent_days': PIANO_URGENT_DAYS})
     db = get_db()
+    try:
+        return jsonify(_piano_pending(db))
+    finally:
+        db.close()
+
+
+def _piano_pending(db):
     r = db.execute("""
         SELECT COUNT(*) FILTER (WHERE t.status = 'requested') AS requested,
                COUNT(*) FILTER (WHERE t.cancel_requested_at IS NOT NULL
@@ -36922,10 +36994,9 @@ def piano_tunings_pending_count():
         FROM piano_tunings t LEFT JOIN shows s ON s.id = t.show_id
         WHERE t.show_id IS NULL OR COALESCE(s.status, 'active') = 'active'
     """, {'open': list(PIANO_OPEN_STATUSES), 'days': PIANO_URGENT_DAYS}).fetchone()
-    db.close()
-    return jsonify({'pending': r['pending'] or 0, 'requested': r['requested'] or 0,
-                    'cancel_requests': r['cancels'] or 0, 'urgent': r['urgent'] or 0,
-                    'urgent_days': PIANO_URGENT_DAYS})
+    return {'pending': r['pending'] or 0, 'requested': r['requested'] or 0,
+            'cancel_requests': r['cancels'] or 0, 'urgent': r['urgent'] or 0,
+            'urgent_days': PIANO_URGENT_DAYS}
 
 
 PIANO_URGENT_DAYS = 7
@@ -36951,10 +37022,7 @@ def _piano_complete_settings():
     mode = get_app_setting('piano_complete_mode', 'manual')
     if mode not in PIANO_COMPLETE_MODES:
         mode = 'manual'
-    try:
-        days = int(get_app_setting('piano_complete_days', str(PIANO_COMPLETE_DAYS_DEFAULT)))
-    except (TypeError, ValueError):
-        days = PIANO_COMPLETE_DAYS_DEFAULT
+    days = _int_setting('piano_complete_days', PIANO_COMPLETE_DAYS_DEFAULT)
     if not 0 <= days <= PIANO_COMPLETE_DAYS_MAX:
         days = PIANO_COMPLETE_DAYS_DEFAULT
     return mode, days
@@ -37082,13 +37150,43 @@ def piano_tuning_settings():
     return jsonify({'mode': mode, 'days': days, 'due': due, 'max_days': PIANO_COMPLETE_DAYS_MAX})
 
 
+@app.route('/external-services')
+@login_required
+def external_services_page():
+    """Piano Tuning (left) and Fire Watch (right), each for its manager while
+    its module is on. ?open=<tuning id> / ?fire=<watch id> open one entry."""
+    piano, fire = _external_services_columns()
+    if not (piano or fire):
+        abort(403 if module_enabled('piano_tuning') or module_enabled('fire_watch') else 404)
+    return render_template('external_services.html', user=get_current_user(),
+                           piano_column=piano, fire_column=fire,
+                           statuses=[(k, PIANO_STATUS_LABELS[k]) for k in PIANO_STATUSES],
+                           fire_statuses=list(fire_watch_module.STATUS_LABELS.items()))
+
+
 @app.route('/piano-tuning')
-@piano_manager_required
+@login_required
 def piano_tuning_page():
-    if not _piano_module_on():
-        abort(404)
-    return render_template('piano_tuning.html', user=get_current_user(),
-                           statuses=[(k, PIANO_STATUS_LABELS[k]) for k in PIANO_STATUSES])
+    """The old address (bookmarks, notifications, e-mails)."""
+    qs = request.query_string.decode('utf-8', 'replace')
+    return redirect(url_for('external_services_page') + (f'?{qs}' if qs else ''))
+
+
+@app.route('/api/external-services/pending-count')
+@login_required
+def external_services_pending_count():
+    """The nav badge: both queues in one answer. Polled — keep it cheap."""
+    piano, fire = _external_services_columns()
+    out = {'pending': 0, 'requested': 0, 'cancel_requests': 0, 'urgent': 0, 'urgent_days': 7}
+    db = get_db()
+    try:
+        for d in ((_piano_pending(db) if piano else {}),
+                  (fire_watch_module.pending(db) if fire else {})):
+            for k in ('pending', 'requested', 'cancel_requests', 'urgent'):
+                out[k] += d.get(k) or 0
+    finally:
+        db.close()
+    return jsonify(out)
 
 
 @app.route('/api/piano-tunings')
@@ -37099,7 +37197,7 @@ def piano_tunings_list():
     if not _piano_module_on():
         abort(404)
     status = request.args.get('status', 'open')
-    where, params = [], []
+    where, params = ['COALESCE(s.is_tentative, 0) < 2'], []
     if status == 'open':
         where.append('t.status = ANY(%s)')
         params.append(list(PIANO_OPEN_STATUSES))
@@ -37123,7 +37221,8 @@ def piano_tunings_list():
         ORDER BY COALESCE(t.tuning_date, t.requested_date) NULLS LAST, t.id
     """, params).fetchall()
     counts = {r['status']: r['n'] for r in db.execute(
-        'SELECT status, COUNT(*) AS n FROM piano_tunings GROUP BY status').fetchall()}
+        'SELECT t.status, COUNT(*) AS n FROM piano_tunings t LEFT JOIN shows s ON s.id = t.show_id '
+        'WHERE COALESCE(s.is_tentative, 0) < 2 GROUP BY t.status').fetchall()}
     booked = _piano_booked(db, [r['show_id'] for r in rows])
     pinned = _piano_pinned(db, [r['show_id'] for r in rows])
     pianos = _piano_asset_types(db)
@@ -37154,7 +37253,7 @@ def piano_tuning_house_create():
     no show charge; its cost is reported under Piano Tuning reports."""
     if not _piano_module_on():
         abort(404)
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     vals, err = _piano_clean(data, _PIANO_REQUEST_FIELDS + _PIANO_MANAGER_FIELDS)
     if err:
         return jsonify({'error': err}), 400
@@ -37253,7 +37352,7 @@ def piano_vendors_list():
 def piano_vendor_create():
     if not _piano_module_on():
         abort(404)
-    vals, err = _piano_vendor_clean(request.get_json(force=True) or {})
+    vals, err = _piano_vendor_clean(_json_body())
     if err:
         return jsonify({'error': err}), 400
     db = get_db()
@@ -37281,7 +37380,7 @@ def piano_vendor_update(vid):
     Renaming doesn't rewrite past tunings' vendor name."""
     if not _piano_module_on():
         abort(404)
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     db = get_db()
     audit_before = _snapshot_row(db, 'piano_vendors', vid)
     if audit_before is None:
@@ -37329,7 +37428,8 @@ def piano_tuning_pin_unit(tid):
         return refusal
     db = get_db()
     t = db.execute('SELECT id, show_id, status, piano_asset_type_id, piano_asset_item_id, '
-                   'tuning_date, requested_date FROM piano_tunings WHERE id=%s', (tid,)).fetchone()
+                   'tuning_date, requested_date FROM piano_tunings WHERE id=%s '
+                   'AND NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = piano_tunings.show_id AND COALESCE(s.is_tentative, 0) >= 2)', (tid,)).fetchone()
     if not t or t['show_id'] is None:
         db.close()
         return jsonify({'error': 'Not found'}), 404
@@ -37371,7 +37471,7 @@ def piano_tuning_cancel_request(tid):
         return refusal
     db = get_db()
     t = db.execute('SELECT t.*, s.name AS show_name FROM piano_tunings t '
-                   'JOIN shows s ON s.id = t.show_id WHERE t.id=%s FOR UPDATE OF t',
+                   'JOIN shows s ON s.id = t.show_id WHERE t.id=%s AND COALESCE(s.is_tentative, 0) < 2 FOR UPDATE OF t',
                    (tid,)).fetchone()
     if not t:
         db.close()
@@ -37391,7 +37491,7 @@ def piano_tuning_cancel_request(tid):
             t['status'], t['status']).lower() + '.'}), 409
     who = session.get('display_name') or session.get('username') or 'Someone'
     if request.method == 'POST':
-        note = str((request.get_json(force=True) or {}).get('note') or '').strip()[:2000]
+        note = str(_json_body().get('note') or '').strip()[:2000]
         db.execute('UPDATE piano_tunings SET cancel_requested_at=CURRENT_TIMESTAMP, '
                    'cancel_requested_by=%s, cancel_request_note=%s WHERE id=%s',
                    (session['user_id'], note, tid))
@@ -37421,8 +37521,9 @@ def piano_tuning_cancel_request(tid):
                          ('Tuning', when), ('Vendor', t['vendor'] or '—')],
                   blocks=[{'heading': 'Reason', 'text': note or '—'},
                           {'text': 'Cancel it with the vendor if you can, then mark it '
-                                   'Cancelled — or decline the request on the Piano Tuning list.'}],
-                  button=('Open on the Piano Tuning list', _mail_url(f'/piano-tuning?open={tid}'))))
+                                   'Cancelled — or decline the request on External Services.'}],
+                  button=('Open on External Services', _mail_url(f'/external-services?open={tid}'))),
+            t['show_id'])
         return jsonify({'success': True})
     # DELETE — withdraw (asker / show editor) or decline (manager)
     if not t['cancel_requested_at']:
@@ -37470,7 +37571,8 @@ def piano_tuning_cancel_request(tid):
                          ('Vendor', t['vendor'] or '')],
                   button=('Open the show', _mail_url(
                       f"/shows/{t['show_id']}?tab=advance#piano-tuning-section")
-                          if t['show_id'] else '')))
+                          if t['show_id'] else '')),
+            t['show_id'])
     return jsonify({'success': True})
 
 
@@ -37493,13 +37595,13 @@ def piano_tuning_paperwork_upload(tid):
     f = request.files.get('pdf')
     if not f or not f.filename:
         return jsonify({'error': 'Select a PDF to upload.'}), 400
-    data = f.read()
-    if not data.startswith(b'%PDF'):
-        return jsonify({'error': 'Paperwork must be a PDF.'}), 400
+    data, err = _read_upload(f, pdf_only=True)
+    if err:
+        return err
     filename = secure_filename(f.filename) or 'piano_tuning.pdf'
     db = get_db()
-    t = db.execute('SELECT id, show_id, status, cost FROM piano_tunings WHERE id=%s FOR UPDATE',
-                   (tid,)).fetchone()
+    t = db.execute('SELECT show_id, status FROM piano_tunings WHERE id=%s '
+                   'AND NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = piano_tunings.show_id AND COALESCE(s.is_tentative, 0) >= 2)', (tid,)).fetchone()
     if not t:
         db.close()
         return jsonify({'error': 'Not found'}), 404
@@ -37510,15 +37612,15 @@ def piano_tuning_paperwork_upload(tid):
         db.close()
         return jsonify({'error': "A house tuning has no show for the paperwork. "
                                  "Write the invoice number in Manager notes."}), 409
-    # Send the file first, with no row locked (3.101.0), then lock and look
-    # again: the tuning may have changed during the transfer.
-    db.rollback()
-    s3_key = None
-    if s3_storage.is_configured():
-        s3_key = _upload_file_bytes('show_external_rentals', tid, data, 'application/pdf',
-                                    f'external-rentals/piano-{tid}/{uuid.uuid4().hex[:12]}/{filename}',
-                                    f' piano_tuning={tid}')
-    t = db.execute('SELECT id, show_id, status, cost FROM piano_tunings WHERE id=%s FOR UPDATE',
+    # Send the file first, with no row locked (3.101.0) and no connection
+    # held, then lock and look again: the tuning may have changed meanwhile.
+    db.close()
+    s3_key = _upload_file_bytes('show_external_rentals', tid, data, 'application/pdf',
+                                f'external-rentals/piano-{tid}/{uuid.uuid4().hex[:12]}/{filename}',
+                                f' piano_tuning={tid}')
+    db = get_db()
+    t = db.execute('SELECT id, show_id, status, cost FROM piano_tunings WHERE id=%s '
+                   'AND NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = piano_tunings.show_id AND COALESCE(s.is_tentative, 0) >= 2) FOR UPDATE',
                    (tid,)).fetchone()
     if not t or t['status'] == 'cancelled' or t['show_id'] is None:
         db.close()
@@ -37572,7 +37674,8 @@ def piano_tuning_paperwork_remove(tid):
     er = db.execute('SELECT er.id, er.s3_key, er.pdf_filename, er.content_sha256, er.cost, '
                     't.show_id FROM show_external_rentals er '
                     'JOIN piano_tunings t ON t.id = er.piano_tuning_id '
-                    'WHERE er.piano_tuning_id=%s ORDER BY er.id LIMIT 1', (tid,)).fetchone()
+                    'WHERE er.piano_tuning_id=%s '
+                    'AND NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = t.show_id AND COALESCE(s.is_tentative, 0) >= 2) ORDER BY er.id LIMIT 1', (tid,)).fetchone()
     if not er:
         db.close()
         return jsonify({'success': True})
@@ -37626,7 +37729,25 @@ def _update_log(msg):
 
 def _update_git(*args, timeout=30):
     return subprocess.run(['git', *args], capture_output=True, text=True,
-                          timeout=timeout, cwd=APP_DIR)
+                          timeout=timeout, cwd=APP_DIR, env=app_config.child_env())
+
+
+def _update_git_lines(*args, timeout=30):
+    """The output lines of a git command. Its own reason is raised when it fails."""
+    r = _update_git(*args, timeout=timeout)
+    if r.returncode != 0:
+        raise RuntimeError(f'git {args[0]} failed: {r.stderr.strip()}')
+    return [l.strip() for l in r.stdout.split('\n') if l.strip()]
+
+
+def _update_fetch():
+    """Fetch, then the files that `git pull` will change. Compares with the
+    branch that pull follows: origin/HEAD can be missing or a different one."""
+    _update_git_lines('fetch')
+    if _update_git('rev-parse', '@{upstream}', timeout=10).returncode != 0:
+        raise RuntimeError('The app folder does not follow a branch of the Git remote. '
+                           'On the server, do "git branch --set-upstream-to=origin/<branch>" in the app folder.')
+    return _update_git_lines('diff', '--name-only', 'HEAD', '@{upstream}', timeout=10)
 
 
 def _update_head():
@@ -37640,6 +37761,28 @@ def _systemctl_restart_cmd(service):
         service = service[:-len('.service')]
     cmd = ['systemctl', 'restart', service]
     return cmd if os.geteuid() == 0 else ['sudo', '-n'] + cmd
+
+
+def _can_restart(service):
+    cmd = _systemctl_restart_cmd(service)
+    if cmd[0] != 'sudo':
+        return True
+    try:
+        return subprocess.run(['sudo', '-n', '-l'] + cmd[2:], capture_output=True, text=True,
+                              timeout=10, env=app_config.child_env()).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _restart_service(service):
+    """Restart `service`. Returns the reason when systemd or sudo refused it.
+    A restart that works also ends this command (a signal: < 0 or >= 128)."""
+    try:
+        r = subprocess.run(_systemctl_restart_cmd(service), capture_output=True, text=True,
+                           timeout=120, env=app_config.child_env())
+    except subprocess.TimeoutExpired:
+        return None
+    return (r.stderr.strip() or f'code {r.returncode}') if 0 < r.returncode < 128 else None
 
 
 def _update_current_state():
@@ -37678,7 +37821,7 @@ def _detect_service_name():
     pid = os.getpid()
     try:
         r = subprocess.run(['systemctl', 'status', str(pid)],
-                           capture_output=True, text=True, timeout=5)
+                           capture_output=True, text=True, timeout=5, env=app_config.child_env())
         for line in r.stdout.split('\n'):
             m = re.search(r'(\S+\.service)', line)
             if m:
@@ -37690,12 +37833,18 @@ def _detect_service_name():
                  'gunicorn', 'gunicorn.service']:
         try:
             r = subprocess.run(['systemctl', 'is-active', name],
-                               capture_output=True, text=True, timeout=2)
+                               capture_output=True, text=True, timeout=2, env=app_config.child_env())
             if r.stdout.strip() == 'active':
                 return name
         except Exception:
             pass
     return None
+
+
+def _own_service_names():
+    """The two names install.sh used, plus the unit this process runs under."""
+    return {'321theater', 'showadvance', (_detect_service_name() or '321theater').removesuffix('.service')}
+
 
 def _update_private(line):
     """True for an updater line (a commit subject, a changed path, a line of
@@ -37734,31 +37883,17 @@ def _run_update_steps(service_name):
     old_head = ''
     try:
         _update_set(phase='checking')
-        if service_name:
-            # Ask BEFORE anything changes: a restart that is refused at the
-            # end would leave new files under a server that runs the old ones.
-            cmd = _systemctl_restart_cmd(service_name)
-            if cmd[0] == 'sudo':
-                try:
-                    allowed = subprocess.run(['sudo', '-n', '-l'] + cmd[2:], capture_output=True,
-                                             text=True, timeout=10).returncode == 0
-                except (OSError, subprocess.TimeoutExpired):
-                    allowed = False
-                if not allowed:
-                    raise RuntimeError(
-                        f'The app does not have permission to restart {service_name}. No files changed. '
-                        'On the server, do "git pull" in the app folder. '
-                        f'Then do "sudo systemctl restart {cmd[-1]}".')
+        # Ask BEFORE anything changes: a restart that is refused at the
+        # end would leave new files under a server that runs the old ones.
+        if service_name and not _can_restart(service_name):
+            raise RuntimeError(
+                f'The app does not have permission to restart {service_name}. No files changed. '
+                'On the server, do "git pull" in the app folder. '
+                f'Then do "sudo systemctl restart {_systemctl_restart_cmd(service_name)[-1]}".')
         old_head = _update_head()
         _update_log('Fetching latest commits from remote…')
-        r = _update_git('fetch', 'origin')
-        if r.returncode != 0:
-            raise RuntimeError(f'git fetch failed: {r.stderr.strip()}')
+        changed = _update_fetch()
         _update_log('Fetch complete.')
-
-        # Get list of files that will change
-        r = _update_git('diff', '--name-only', 'HEAD', 'origin/HEAD', timeout=10)
-        changed = [f.strip() for f in r.stdout.split('\n') if f.strip()]
         if not changed:
             _update_log('The app is up to date. There are no changes to apply.')
             _update_set(phase='done')
@@ -37809,12 +37944,7 @@ def _run_update_steps(service_name):
         _update_set(phase='restarting', target=_update_head())
         _update_log(f'Restarting service {service_name}…')
         syslog_logger.info(f'APP_UPDATE applied, restarting {service_name}')
-        try:
-            r = subprocess.run(_systemctl_restart_cmd(service_name),
-                               capture_output=True, text=True, timeout=120)
-            refused = r.stderr.strip() if 0 < r.returncode < 128 else None
-        except subprocess.TimeoutExpired:
-            refused = None
+        refused = _restart_service(service_name)
         if refused is not None:
             raise RuntimeError(f'Service restart failed: {refused}')
         # Otherwise the command was ended by the restart itself (systemd stops
@@ -37856,20 +37986,15 @@ def _run_update_steps(service_name):
 def update_check():
     """Check whether remote has updates without applying them."""
     try:
-        r = subprocess.run(['git', 'fetch', 'origin'], capture_output=True, text=True, timeout=20,
-                           cwd=os.path.dirname(os.path.abspath(__file__)))
-        r2 = subprocess.run(['git', 'log', 'HEAD..origin/HEAD', '--oneline'],
-                            capture_output=True, text=True, timeout=10,
-                            cwd=os.path.dirname(os.path.abspath(__file__)))
-        commits = [l.strip() for l in r2.stdout.split('\n') if l.strip()]
-        r3 = subprocess.run(['git', 'diff', '--name-only', 'HEAD', 'origin/HEAD'],
-                            capture_output=True, text=True, timeout=10,
-                            cwd=os.path.dirname(os.path.abspath(__file__)))
-        files = [f.strip() for f in r3.stdout.split('\n') if f.strip()]
+        files = _update_fetch()
+        commits = _update_git_lines('log', 'HEAD..@{upstream}', '--oneline', timeout=10)
         return jsonify({'available': bool(commits), 'commits': _update_public(commits),
                         'files': _update_public(files)})
     except Exception as e:
-        return jsonify({'available': False, 'error': str(e)})
+        app.logger.warning(f'[updater] check failed: {e}')
+        # git's own text can list paths: the filter of the update log.
+        return jsonify({'available': False,
+                        'error': '\n'.join(_update_public(_client_error_text(e).split('\n')))})
 
 
 @app.route('/settings/update/apply', methods=['POST'])
@@ -37878,13 +38003,11 @@ def update_apply():
     """Start the update process in a background thread."""
     data = _json_obj()
     service_name = data.get('service_name')
-    # Only a plain systemd unit name (argv, never a shell — but an
-    # option-looking '--…' would still be parsed by systemctl).
+    # Only this app's own unit: as root no sudoers line limits the restart.
     if service_name is not None and not isinstance(service_name, str):
         return jsonify({'error': 'The service name is not correct'}), 400
-    if service_name and (not re.fullmatch(r'[A-Za-z0-9@_.:-]+', service_name)
-                         or service_name.startswith('-')):
-        return jsonify({'error': 'The service name is not correct'}), 400
+    if service_name and service_name.removesuffix('.service') not in _own_service_names():
+        return jsonify({'error': 'The service name is not correct. It must be the service of this app'}), 400
     try:
         lock = server_unit.try_lock('update')
     except OSError as e:
@@ -38270,7 +38393,7 @@ def _readiness_facts_many(db, show_ids, fields):
     ids = sorted({int(i) for i in show_ids})
     if not ids:
         return {}
-    shows = {r['id']: dict(r) for r in db.execute("""
+    shows = {r['id']: dict(r) for r in db.execute(f"""
         SELECT s.id, s.name, s.venue, s.status, s.show_date, s.load_in_date,
                s.load_out_date, COALESCE(s.is_test, 0) AS is_test,
                COALESCE(s.is_cancelled, 0) AS is_cancelled,
@@ -38280,7 +38403,7 @@ def _readiness_facts_many(db, show_ids, fields):
                (SELECT COUNT(*) FROM show_assets sa
                  WHERE sa.show_id = s.id AND COALESCE(sa.is_hidden, 0) = 0) AS asset_lines,
                (SELECT COUNT(*) FROM show_external_rentals er
-                 WHERE er.show_id = s.id AND er.piano_tuning_id IS NULL) AS ext_lines
+                 WHERE er.show_id = s.id AND {_UNMANAGED_ER}) AS ext_lines
           FROM shows s WHERE s.id = ANY(%s)""", (ids,)).fetchall()}
     ids = sorted(shows)
     perfs = {}
@@ -38303,7 +38426,7 @@ def _readiness_facts_many(db, show_ids, fields):
             prev = adv_upd.get(r['show_id'])
             if prev is None or r['u'] > prev:
                 adv_upd[r['show_id']] = r['u']
-        if not f or f['type'] in ('file_upload', 'pdf_form', 'notes', 'piano_tuning'):
+        if not f or f['type'] in ('file_upload', 'pdf_form', 'notes', 'piano_tuning', 'fire_watch'):
             continue
         vals = _report_adv_values(f['type'], f['allow_multi'], r['field_value'])
         if vals:
@@ -38325,9 +38448,9 @@ def _readiness_facts_many(db, show_ids, fields):
     # Content schedule rows (piano + blank rows left out, as the editor's
     # "has content" rule).
     rows_by, legacy = {}, set()
-    for r in db.execute("""
+    for r in db.execute(f"""
             SELECT show_id, day_date, perf_id FROM schedule_rows
-             WHERE show_id = ANY(%s) AND piano_tuning_id IS NULL
+             WHERE show_id = ANY(%s) AND {_UNMANAGED_SQL}
                AND (btrim(COALESCE(start_time, '')) <> '' OR btrim(COALESCE(end_time, '')) <> ''
                     OR btrim(COALESCE(description, '')) <> '' OR btrim(COALESCE(notes, '')) <> '')
              ORDER BY show_id, sort_order, id""", (ids,)).fetchall():
@@ -38435,7 +38558,7 @@ def _readiness_list_ids(db, window, include_test, q):
         where.append('COALESCE(s.is_test, 0) = 0')
     if q:
         where.append("(s.name ILIKE %s OR COALESCE(s.venue, '') ILIKE %s)")
-        pat = '%' + q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+        pat = like_pattern(q)
         params += [pat, pat]
     rows = db.execute(f"""
         SELECT s.id,
@@ -38563,7 +38686,7 @@ def readiness_config_save():
     from its effective default is stored (one equal to it is deleted), so an
     untouched labor_grace_days keeps following the no-labor alert setting.
     A save that changes nothing writes no audit row and no syslog line."""
-    data = _json_obj()
+    data = _json_body()
     keys = ['readiness_' + k for k in readiness.DEFAULTS]
     db = get_db()
     try:
@@ -38666,7 +38789,9 @@ def _form_int(name, default=0):
 _EMAIL_RE = re.compile(r'^[^@\s<>"\'(),;:\\]+@[^@\s<>"\'(),;:\\]+\.[^@\s<>"\'(),;:\\]+$')
 
 
-def _register_route():
+@app.route('/register', methods=['GET', 'POST'])
+@_rate_limit('10 per minute', methods=['POST'])
+def register():
     if session.get('user_id'):
         return redirect(url_for('index'))
     error = None
@@ -38774,17 +38899,6 @@ def _register_route():
     return render_template('register.html', error=error, user=None)
 
 
-if _limiter_available and limiter:
-    @app.route('/register', methods=['GET', 'POST'])
-    @limiter.limit("10 per minute", methods=["POST"])
-    def register():
-        return _register_route()
-else:
-    @app.route('/register', methods=['GET', 'POST'])
-    def register():
-        return _register_route()
-
-
 @app.route('/confirm-email/<token>')
 def confirm_email(token):
     db = get_db()
@@ -38826,9 +38940,9 @@ def pending_registrations():
 @app.route('/settings/pending-registrations/<int:reg_id>/approve', methods=['POST'])
 @admin_required
 def approve_registration(reg_id):
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     role = data.get('role', 'user')
-    if role not in ('user', 'staff', 'admin'):   # same list as edit_user
+    if role not in _USER_ROLES:
         return jsonify({'error': 'The role is not correct'}), 400
     db = get_db()
     reg = db.execute('SELECT * FROM user_pending_registration WHERE id=%s', (reg_id,)).fetchone()
@@ -38900,7 +39014,9 @@ def deny_registration(reg_id):
     return jsonify({'success': True})
 
 
-def _forgot_password_route():
+@app.route('/forgot-password', methods=['GET', 'POST'])
+@_rate_limit('5 per minute', methods=['POST'])
+def forgot_password():
     if session.get('user_id'):
         return redirect(url_for('index'))
     sent = False
@@ -38957,17 +39073,6 @@ def _forgot_password_route():
             db.close()
             sent = True
     return render_template('forgot_password.html', sent=sent, error=error, user=None)
-
-
-if _limiter_available and limiter:
-    @app.route('/forgot-password', methods=['GET', 'POST'])
-    @limiter.limit("5 per minute", methods=["POST"])
-    def forgot_password():
-        return _forgot_password_route()
-else:
-    @app.route('/forgot-password', methods=['GET', 'POST'])
-    def forgot_password():
-        return _forgot_password_route()
 
 
 @app.route('/reset-password/<token>', methods=['GET', 'POST'])
@@ -39122,10 +39227,9 @@ def get_messages_api():
     if result:
         db = get_db()
         try:
-            for m in result:
-                db.execute(
-                    'INSERT INTO site_message_views (message_id, user_id) VALUES (%s,%s) ON CONFLICT DO NOTHING',
-                    (m['id'], session['user_id']))
+            db.execute('INSERT INTO site_message_views (message_id, user_id) '
+                       'SELECT unnest(%s), %s ON CONFLICT DO NOTHING',
+                       ([m['id'] for m in result], session['user_id']))
             db.commit()
         except Exception:
             pass
@@ -39208,44 +39312,48 @@ def message_receipts(msg_id):
     })
 
 
+def _message_fields(data):
+    """({column: value} of a site message create / edit body, None) or
+    (None, error text)."""
+    title = str(data.get('title') or '').strip()
+    if not title:
+        return None, 'Title required'
+    audience, err = _message_audience_from(data)
+    if err:
+        return None, err
+    try:
+        expires_at = _maint_parse_dt(data.get('expires_at'))
+        scheduled_for = _maint_parse_dt(data.get('scheduled_for'))
+    except ValueError:
+        return None, 'The date is not correct'
+    return {'title': title,
+            'body_html': _sanitize_html(str(data.get('body_html') or '').strip()),
+            'msg_type': data.get('msg_type', 'motd'),
+            'dismissible_by': data.get('dismissible_by', 'user'),
+            'expires_at': expires_at, 'scheduled_for': scheduled_for,
+            'is_active': 1 if data.get('is_active', True) else 0,
+            # The sign-in page has no audience to match, so only an
+            # everyone-message can be shown there (see _login_page_messages);
+            # don't store a flag that would silently never apply.
+            'show_on_login': 1 if (data.get('show_on_login') and audience is None) else 0,
+            'audience': audience}, None
+
+
 @app.route('/settings/messages', methods=['POST'])
 @admin_required
 def message_create():
-    data = request.get_json(force=True) or {}
-    title = (data.get('title') or '').strip()
-    body_html = _sanitize_html((data.get('body_html') or '').strip())
-    if not title:
-        return jsonify({'error': 'Title required'}), 400
-    audience, aud_err = _message_audience_from(data)
-    if aud_err:
-        return jsonify({'error': aud_err}), 400
-    # The sign-in page has no audience to match, so only an everyone-message
-    # can be shown there (see _login_page_messages); don't store a flag that
-    # would silently never apply.
-    show_on_login = 1 if (data.get('show_on_login') and audience is None) else 0
+    f, err = _message_fields(_json_body())
+    if err:
+        return jsonify({'error': err}), 400
+    f['created_by'] = session['user_id']
     db = get_db()
-    _new_id = db.execute("""
-        INSERT INTO site_messages
-          (title, body_html, msg_type, dismissible_by, expires_at, scheduled_for,
-           is_active, show_on_login, created_by, audience)
-        VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) RETURNING id
-    """, (
-        title, body_html,
-        data.get('msg_type', 'motd'),
-        data.get('dismissible_by', 'user'),
-        data.get('expires_at') or None,
-        data.get('scheduled_for') or None,
-        1 if data.get('is_active', True) else 0,
-        show_on_login,
-        session['user_id'],
-        audience,
-    )).fetchone()['id']
-    db.commit()
-    row = db.execute('SELECT * FROM site_messages WHERE id=%s', (_new_id,)).fetchone()
-    log_audit(db, 'MESSAGE_CREATE', 'site_message', row['id'], detail=title,
+    row = db.execute(f"INSERT INTO site_messages ({', '.join(f)}) "
+                     f"VALUES ({', '.join(['%s'] * len(f))}) RETURNING *",
+                     list(f.values())).fetchone()
+    log_audit(db, 'MESSAGE_CREATE', 'site_message', row['id'], detail=f['title'],
               after=_snapshot_row(db, 'site_messages', row['id']))
     db.commit()
-    syslog_logger.info(f'MESSAGE_CREATE title="{title}" type={data.get("msg_type","motd")} by={session.get("username")}')
+    syslog_logger.info(f'MESSAGE_CREATE title="{f["title"]}" type={f["msg_type"]} by={session.get("username")}')
     result = dict(row)
     db.close()
     return jsonify(result), 201
@@ -39254,36 +39362,18 @@ def message_create():
 @app.route('/settings/messages/<int:msg_id>', methods=['PUT'])
 @admin_required
 def message_edit(msg_id):
-    data = request.get_json(force=True) or {}
-    audience, aud_err = _message_audience_from(data)
-    if aud_err:
-        return jsonify({'error': aud_err}), 400
-    show_on_login = 1 if (data.get('show_on_login') and audience is None) else 0
+    f, err = _message_fields(_json_body())
+    if err:
+        return jsonify({'error': err}), 400
     db = get_db()
     _before = _snapshot_row(db, 'site_messages', msg_id)
-    db.execute("""
-        UPDATE site_messages SET
-          title=%s, body_html=%s, msg_type=%s, dismissible_by=%s,
-          expires_at=%s, scheduled_for=%s, is_active=%s, show_on_login=%s,
-          audience=%s
-        WHERE id=%s
-    """, (
-        (data.get('title') or '').strip(),
-        _sanitize_html((data.get('body_html') or '').strip()),
-        data.get('msg_type', 'motd'),
-        data.get('dismissible_by', 'user'),
-        data.get('expires_at') or None,
-        data.get('scheduled_for') or None,
-        1 if data.get('is_active', True) else 0,
-        show_on_login,
-        audience,
-        msg_id,
-    ))
-    if _before:     # a message that doesn't exist changed nothing: no row
-        log_audit_save(db, 'MESSAGE_EDIT', 'site_message', msg_id,
-                       detail=data.get('title', ''), before=_before,
-                       after=_snapshot_row(db, 'site_messages', msg_id))
-    db.commit()
+    if not _before:
+        db.close()
+        return jsonify({'error': 'Not found'}), 404
+    db.execute(f"UPDATE site_messages SET {', '.join(f'{c}=%s' for c in f)} WHERE id=%s",
+               [*f.values(), msg_id])
+    log_audit_save(db, 'MESSAGE_EDIT', 'site_message', msg_id, detail=f['title'],
+                   before=_before, after=_snapshot_row(db, 'site_messages', msg_id))
     db.commit()
     db.close()
     return jsonify({'success': True})
@@ -39336,11 +39426,13 @@ def _audience_member_rows(db):
     """Accounts that can be reached through an audience group: not locked,
     approved, email confirmed. Email may be blank (banner-only members)."""
     return db.execute("""
-        SELECT id, role, is_document_viewer, COALESCE(email, '') AS email
+        SELECT id, COALESCE(NULLIF(display_name, ''), username) AS name, role,
+               is_document_viewer, COALESCE(email, '') AS email
           FROM users
          WHERE COALESCE(is_locked, 0) = 0
            AND COALESCE(pending_approval, 0) = 0
            AND COALESCE(email_confirmed, 1) = 1
+         ORDER BY 2
     """).fetchall()
 
 
@@ -39349,15 +39441,7 @@ def _audience_people(db):
     group, display name and a usable e-mail ('' when none) — the weekly
     summary e-mail's recipient picker and send (3.98.0)."""
     out = []
-    for r in db.execute("""
-        SELECT id, COALESCE(NULLIF(display_name, ''), username) AS name, role,
-               is_document_viewer, COALESCE(email, '') AS email
-          FROM users
-         WHERE COALESCE(is_locked, 0) = 0
-           AND COALESCE(pending_approval, 0) = 0
-           AND COALESCE(email_confirmed, 1) = 1
-         ORDER BY 2
-    """).fetchall():
+    for r in _audience_member_rows(db):
         addr = r['email'].strip()
         out.append({'id': r['id'], 'name': r['name'] or '',
                     'group': _audience_group_of(r['role'], r['is_document_viewer']),
@@ -39632,7 +39716,7 @@ def maintenance_notice_save(notice_id=None):
     audience (group keys), extra_recipients (text), email_subject,
     high_priority, post_banner, banner_dismissible, banner_on_login,
     send_email."""
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     title = (data.get('title') or '').strip()
     if not title:
         return jsonify({'error': 'Title required'}), 400
@@ -39751,7 +39835,7 @@ def maintenance_notice_complete(notice_id):
 
     Payload: subject, body_html, audience, extra_recipients, high_priority,
     send_email, remove_banner, post_banner."""
-    data = request.get_json(force=True) or {}
+    data = _json_body()
     send_email = bool(data.get('send_email'))
     post_banner = bool(data.get('post_banner'))
     audience = _clean_audience(data.get('audience'))
@@ -39916,7 +40000,8 @@ def _build_shows_calendar_days(db, accessible, date_from, date_to):
     if _shows_calendar_range_error(date_from, date_to):
         return []
     params = []
-    where_parts = ["s.status != 'archived'", 'COALESCE(s.is_tentative, 0) = 0']
+    where_parts = ["s.status != 'archived'", 'COALESCE(s.is_test, 0) = 0',
+                   'COALESCE(s.is_tentative, 0) = 0']
     # Any of the three days in range: a load-in on Nov 30 belongs to November
     # though the show is on Dec 1.
     day_tests = []
@@ -40047,6 +40132,69 @@ def _venue_ov_clip(text):
     return t if len(t) <= _VENUE_OV_TEXT_MAX else t[:_VENUE_OV_TEXT_MAX - 1].rstrip() + '…'
 
 
+def _venue_ov_details(db, ids, notes=True):
+    """{show_id: {crew, gear_lines, schedule_issued, pm, cover_pms, notes,
+    comments, comment_count}} — what the Shows by Venue widget and the By Venue
+    report both say about a show. Internal: signed-in non-viewers only.
+    notes=False leaves out the advance notes and the comments."""
+    if not ids:
+        return {}
+    out = {i: {'crew': {'requested': 0, 'scheduled': 0}, 'gear_lines': 0, 'schedule_issued': None,
+               'pm': None, 'cover_pms': [], 'notes': [], 'comments': [], 'comment_count': 0}
+           for i in ids}
+    for r in db.execute(
+            'SELECT show_id, COUNT(*) AS n, COUNT(scheduled_crew_member_id) AS sched '
+            'FROM labor_requests WHERE show_id = ANY(%s) GROUP BY show_id', (ids,)).fetchall():
+        out[r['show_id']]['crew'] = {'requested': int(r['n']), 'scheduled': int(r['sched'])}
+    for r in db.execute(
+            'SELECT show_id, COUNT(*) AS n FROM show_assets WHERE show_id = ANY(%s) '
+            'AND COALESCE(is_hidden, 0) = 0 GROUP BY show_id', (ids,)).fetchall():
+        out[r['show_id']]['gear_lines'] = int(r['n'])
+    for r in db.execute(
+            "SELECT show_id, MAX(version) AS v FROM export_log WHERE show_id = ANY(%s) "
+            "AND export_type = 'schedule' AND (pdf_data IS NOT NULL OR s3_key IS NOT NULL) "
+            "GROUP BY show_id", (ids,)).fetchall():
+        out[r['show_id']]['schedule_issued'] = r['v']
+    for sid, pm in _pm_contacts_many(db, ids).items():
+        card = pm.get('show_pm')
+        out[sid]['cover_pms'] = sorted({
+            c['name'] for c in (pm.get('days') or {}).values()
+            if c and c.get('name') and (not card or c['name'] != card['name'])})
+        if card and card.get('name'):
+            out[sid]['pm'] = {'name': card['name'], 'phone': card['phone'], 'email': card['email']}
+    if not notes:
+        return out
+    for r in db.execute("""
+        SELECT a.show_id, f.label, a.field_value
+          FROM advance_data a
+          JOIN form_fields f ON f.field_key = a.field_key
+          JOIN form_sections fs ON fs.id = f.section_id
+         WHERE a.show_id = ANY(%s) AND COALESCE(f.is_notes_field, 0) = 1
+           AND TRIM(COALESCE(a.field_value, '')) NOT IN ('', '-')
+         ORDER BY a.show_id, fs.sort_order, fs.id, f.sort_order, f.id
+    """, (ids,)).fetchall():
+        out[r['show_id']]['notes'].append(
+            {'label': r['label'] or '', 'text': _venue_ov_clip(r['field_value'])})
+    for r in db.execute("""
+        SELECT show_id, body, created_at, author, n FROM (
+            SELECT sc.show_id, sc.body, sc.created_at::timestamptz AS created_at,
+                   COALESCE(NULLIF(TRIM(u.display_name), ''), u.username,
+                            NULLIF(sc.author_name, ''), 'Former user') AS author,
+                   COUNT(*) OVER (PARTITION BY sc.show_id) AS n,
+                   ROW_NUMBER() OVER (PARTITION BY sc.show_id
+                                      ORDER BY sc.created_at DESC, sc.id DESC) AS rn
+              FROM show_comments sc LEFT JOIN users u ON u.id = sc.user_id
+             WHERE sc.show_id = ANY(%s) AND sc.deleted_at IS NULL) x
+         WHERE rn <= %s
+         ORDER BY show_id, created_at DESC
+    """, (ids, _VENUE_OV_COMMENTS)).fetchall():
+        out[r['show_id']]['comment_count'] = int(r['n'])
+        out[r['show_id']]['comments'].append(
+            {'author': r['author'], 'at': _ts_out(r['created_at']),
+             'text': _venue_ov_clip(r['body'])})
+    return out
+
+
 @app.route('/api/dashboard/venue-overview')
 def api_dashboard_venue_overview():
     """Shows by Venue widget data: {from, to, full, truncated, venues: [{venue, shows}]}."""
@@ -40083,8 +40231,7 @@ def api_dashboard_venue_overview():
         truncated = len(rows) > _VENUE_OV_MAX_SHOWS
         rows = rows[:_VENUE_OV_MAX_SHOWS]
         ids = [r['id'] for r in rows]
-        pms, notes, comments, ccount = {}, {}, {}, {}
-        perf_dates, crew, gear, issued, ready = {}, {}, {}, {}, {}
+        perf_dates, details, ready = {}, {}, {}
         if ids:
             for r in db.execute(
                     'SELECT DISTINCT show_id, perf_date FROM show_performances '
@@ -40095,49 +40242,9 @@ def api_dashboard_venue_overview():
         show_ready = (full and session.get('user_role') == 'admin'
                       and module_enabled('readiness'))
         if full and ids:
-            for r in db.execute(
-                    'SELECT show_id, COUNT(*) AS n, COUNT(scheduled_crew_member_id) AS sched '
-                    'FROM labor_requests WHERE show_id = ANY(%s) GROUP BY show_id', (ids,)).fetchall():
-                crew[r['show_id']] = {'requested': int(r['n']), 'scheduled': int(r['sched'])}
-            for r in db.execute(
-                    'SELECT show_id, COUNT(*) AS n FROM show_assets WHERE show_id = ANY(%s) '
-                    'AND COALESCE(is_hidden, 0) = 0 GROUP BY show_id', (ids,)).fetchall():
-                gear[r['show_id']] = int(r['n'])
-            for r in db.execute(
-                    "SELECT show_id, MAX(version) AS v FROM export_log WHERE show_id = ANY(%s) "
-                    "AND export_type = 'schedule' GROUP BY show_id", (ids,)).fetchall():
-                issued[r['show_id']] = r['v']
+            details = _venue_ov_details(db, ids)
             if show_ready:
                 ready = _show_readiness_many(db, ids)
-            pms = _pm_contacts_many(db, ids)
-            for r in db.execute("""
-                SELECT a.show_id, f.label, a.field_value
-                  FROM advance_data a
-                  JOIN form_fields f ON f.field_key = a.field_key
-                  JOIN form_sections fs ON fs.id = f.section_id
-                 WHERE a.show_id = ANY(%s) AND COALESCE(f.is_notes_field, 0) = 1
-                   AND TRIM(COALESCE(a.field_value, '')) NOT IN ('', '-')
-                 ORDER BY a.show_id, fs.sort_order, fs.id, f.sort_order, f.id
-            """, (ids,)).fetchall():
-                notes.setdefault(r['show_id'], []).append(
-                    {'label': r['label'] or '', 'text': _venue_ov_clip(r['field_value'])})
-            for r in db.execute("""
-                SELECT show_id, body, created_at, author, n FROM (
-                    SELECT sc.show_id, sc.body, sc.created_at::timestamptz AS created_at,
-                           COALESCE(NULLIF(TRIM(u.display_name), ''), u.username,
-                                    NULLIF(sc.author_name, ''), 'Former user') AS author,
-                           COUNT(*) OVER (PARTITION BY sc.show_id) AS n,
-                           ROW_NUMBER() OVER (PARTITION BY sc.show_id
-                                              ORDER BY sc.created_at DESC, sc.id DESC) AS rn
-                      FROM show_comments sc LEFT JOIN users u ON u.id = sc.user_id
-                     WHERE sc.show_id = ANY(%s) AND sc.deleted_at IS NULL) x
-                 WHERE rn <= %s
-                 ORDER BY show_id, created_at DESC
-            """, (ids, _VENUE_OV_COMMENTS)).fetchall():
-                ccount[r['show_id']] = int(r['n'])
-                comments.setdefault(r['show_id'], []).append(
-                    {'author': r['author'], 'at': _ts_out(r['created_at']),
-                     'text': _venue_ov_clip(r['body'])})
     finally:
         db.close()
 
@@ -40156,10 +40263,8 @@ def api_dashboard_venue_overview():
              'perf_dates': perf_dates.get(r['id'], []),
              'start': iso(r['span_start']), 'end': iso(r['span_end'])}
         if full:
-            s['crew'] = crew.get(r['id'], {'requested': 0, 'scheduled': 0})
-            s['gear_lines'] = gear.get(r['id'], 0)
+            s.update(details[r['id']])
             s['gear_approved'] = bool(r['assets_approved'])
-            s['schedule_issued'] = issued.get(r['id'])
             rd = ready.get(r['id'])
             if rd:
                 s['readiness'] = {
@@ -40169,16 +40274,6 @@ def api_dashboard_venue_overview():
                                    for k, c in (rd.get('components') or {}).items()},
                     'issues': [{'sev': i.get('sev'), 'text': i.get('text'), 'tab': i.get('tab')}
                                for i in (rd.get('issues') or [])[:3]]}
-            pm = pms.get(r['id']) or {}
-            card = pm.get('show_pm')
-            covers = sorted({c['name'] for c in (pm.get('days') or {}).values()
-                             if c and c.get('name') and (not card or c['name'] != card['name'])})
-            s['pm'] = ({'name': card['name'], 'phone': card['phone'], 'email': card['email']}
-                       if card and card.get('name') else None)
-            s['cover_pms'] = covers
-            s['notes'] = notes.get(r['id'], [])
-            s['comments'] = comments.get(r['id'], [])
-            s['comment_count'] = ccount.get(r['id'], 0)
         groups.setdefault(venue.lower(), {'venue': venue, 'shows': []})['shows'].append(s)
     venues = sorted(groups.values(), key=lambda g: (g['venue'] == '', g['venue'].lower()))
     return jsonify({'from': d_from.isoformat(), 'to': d_to.isoformat(), 'full': full,
@@ -40258,7 +40353,8 @@ def api_dashboard_asset_calendar():
         row = db.execute(
             f"SELECT {_cols_except(db, 'asset_types', 'photo', 'at')}, ac.name AS category_name, "
             'COALESCE(ac.is_external_rental, 0) AS is_external '
-            'FROM asset_types at JOIN asset_categories ac ON ac.id = at.category_id WHERE at.id = %s',
+            'FROM asset_types at JOIN asset_categories ac ON ac.id = at.category_id '
+            f'WHERE at.id = %s{_pm_hidden_sql()}',
             (type_id,)
         ).fetchone()
         if not row:
@@ -40327,9 +40423,7 @@ def api_dashboard_reservation_timeline():
         end   = rental_end    or load_out_date or show_date or load_in_date
 
     A line is included when [start, end] overlaps the requested [from, to].
-    Window filtering and date coercion happen in Python via ``_as_date`` so we
-    never compare a bound text param against a PG ``date`` column (see
-    CLAUDE.md). Public-safe: mirrors the asset-calendar widget, which already
+    Public-safe: mirrors the asset-calendar widget, which already
     surfaces show names per reserved day without a login.
     """
     if not _dashboard_data_access_ok():
@@ -40342,12 +40436,13 @@ def api_dashboard_reservation_timeline():
         date_from, date_to = date_to, date_from
 
     db = get_db()
-    rows = db.execute("""
+    w_start = 'COALESCE(sa.rental_start, s.load_in_date, s.show_date)'
+    w_end = 'COALESCE(sa.rental_end, s.load_out_date, s.show_date, s.load_in_date)'
+    # LEAST / GREATEST: an end before its start is read the other way around.
+    rows = db.execute(f"""
         SELECT sa.show_id, sa.quantity,
-               sa.rental_start, sa.rental_end,
-               sa.asset_item_id, ai.barcode AS unit_barcode,
-               s.name AS show_name, s.status AS show_status,
-               s.load_in_date, s.show_date, s.load_out_date,
+               LEAST({w_start}, {w_end}) AS w_start, GREATEST({w_start}, {w_end}) AS w_end,
+               sa.asset_item_id, ai.barcode AS unit_barcode, s.name AS show_name,
                at.id AS type_id, at.name AS type_name,
                at.is_system, at.is_package,
                ac.id AS category_id, ac.name AS category_name,
@@ -40358,25 +40453,16 @@ def api_dashboard_reservation_timeline():
         JOIN asset_categories ac ON ac.id = at.category_id
         LEFT JOIN asset_items ai ON ai.id = sa.asset_item_id
         WHERE sa.is_hidden = 0 AND s.status != 'archived'
-          AND COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_tentative, 0) = 0
-        ORDER BY ac.sort_order, ac.name, at.sort_order, at.name
-    """).fetchall()
+          AND COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_tentative, 0) = 0{_pm_hidden_sql()}
+          AND {w_start} IS NOT NULL AND {w_end} IS NOT NULL
+          AND GREATEST({w_start}, {w_end}) >= %s AND LEAST({w_start}, {w_end}) <= %s
+        ORDER BY ac.sort_order, ac.name, at.sort_order, at.name, sa.id
+    """, (date_from, date_to)).fetchall()
     db.close()
 
     # category_id → {category fields, types: {type_id → {type fields, reservations: []}}}
     cats = {}
     for r in rows:
-        start = _as_date(r['rental_start']) or _as_date(r['load_in_date']) or _as_date(r['show_date'])
-        end   = (_as_date(r['rental_end']) or _as_date(r['load_out_date'])
-                 or _as_date(r['show_date']) or _as_date(r['load_in_date']))
-        if not start or not end:
-            continue
-        if end < start:
-            start, end = end, start
-        # Overlap test against the requested window
-        if end < date_from or start > date_to:
-            continue
-
         cat = cats.get(r['category_id'])
         if cat is None:
             cat = {'id': r['category_id'], 'name': r['category_name'],
@@ -40394,8 +40480,8 @@ def api_dashboard_reservation_timeline():
             'show_name': r['show_name'],
             'quantity':  r['quantity'] or 1,
             'unit':      (r['unit_barcode'] or f"#{r['asset_item_id']}") if r['asset_item_id'] else None,
-            'start':     start.isoformat(),
-            'end':       end.isoformat(),
+            'start':     r['w_start'].isoformat(),
+            'end':       r['w_end'].isoformat(),
         })
 
     categories = []
@@ -40410,6 +40496,15 @@ def api_dashboard_reservation_timeline():
         'to':         date_to.isoformat(),
         'categories': categories,
     })
+
+
+def _audit_dashboard(db, dash_id, before):
+    """Audit a dashboard write, before its commit. The page saves its widgets
+    by itself all the time, so a save that changed nothing writes no row."""
+    after = _snapshot_row(db, 'asset_dashboards', dash_id)
+    if any(audit_diff(before, after)):
+        log_audit_save(db, 'DASHBOARD_EDIT', 'dashboard', dash_id, detail=after['name'],
+                       before=before, after=after)
 
 
 def _dash_config(raw):
@@ -40434,6 +40529,12 @@ def _is_saved_report_widget(w, rid=None):
             and (rid is None or w.get('saved_report_id') == rid))
 
 
+def _pm_hidden_sql():
+    """' AND …' (asset_types at) that leaves out items hidden from PMs, for everyone but the
+    people the asset API shows them to ('' for those)."""
+    return '' if _is_asset_authority() else ' AND COALESCE(at.hide_from_pm, 0) = 0'
+
+
 def _dashboard_catalog(db):
     """(categories, asset types) the dashboard page draws its widgets from."""
     # Inventory only: external-rental catalog items (3.93.0) have no
@@ -40444,13 +40545,12 @@ def _dashboard_catalog(db):
     # Only what the widgets draw (this goes into the page source: never a
     # supplier, price or storage key), and items hidden from PMs only for the
     # people the asset API shows them to (3.101.0).
-    hidden = '' if _is_asset_authority() else ' AND COALESCE(at.hide_from_pm, 0) = 0'
     types = [dict(t) for t in db.execute(f"""
         SELECT at.id, at.category_id, ac.name AS category_name, at.name,
                at.manufacturer, at.model, at.reserve_count
         FROM asset_types at
         JOIN asset_categories ac ON ac.id = at.category_id
-        WHERE {_inv_cat_sql('ac')}{hidden}
+        WHERE {_inv_cat_sql('ac')}{_pm_hidden_sql()}
         ORDER BY ac.sort_order, at.sort_order, at.name
     """).fetchall()]
     return cats, types
@@ -40500,6 +40600,8 @@ def dashboard_create():
           slug,
           data.get('layout', 'combined'),
           json.dumps(config))).fetchone()['id']
+    log_audit(db, 'DASHBOARD_CREATE', 'dashboard', _new_id, detail=name,
+              after=_snapshot_row(db, 'asset_dashboards', _new_id))
     db.commit()
     row = db.execute('SELECT * FROM asset_dashboards WHERE id=%s', (_new_id,)).fetchone()
     db.close()
@@ -40570,6 +40672,7 @@ def dashboard_edit(dash_id):
                     and w['saved_report_id'] not in known and len(config['widgets']) < 40):
                 config['widgets'].append(w)
                 known.add(w['saved_report_id'])
+    before = _snapshot_row(db, 'asset_dashboards', dash_id)
     db.execute("""
         UPDATE asset_dashboards SET name=%s, is_public=%s, public_slug=%s,
                layout=%s, config_json=%s, updated_at=CURRENT_TIMESTAMP
@@ -40582,9 +40685,10 @@ def dashboard_edit(dash_id):
         json.dumps(config),
         dash_id,
     ))
+    _audit_dashboard(db, dash_id, before)
     db.commit()
     db.close()
-    return jsonify({'success': True, 'slug': slug})
+    return jsonify({'success': True, 'slug': slug if public else None})
 
 
 @app.route('/dashboards/<int:dash_id>', methods=['DELETE'])
@@ -40595,7 +40699,9 @@ def dashboard_delete(dash_id):
     if not d or (d['user_id'] != session['user_id'] and session.get('user_role') != 'admin'):
         db.close()
         abort(403)
+    before = _snapshot_row(db, 'asset_dashboards', dash_id)
     db.execute('DELETE FROM asset_dashboards WHERE id=%s', (dash_id,))
+    log_audit(db, 'DASHBOARD_DELETE', 'dashboard', dash_id, detail=before['name'], before=before)
     db.commit()
     db.close()
     return jsonify({'success': True})
@@ -40605,7 +40711,12 @@ def dashboard_delete(dash_id):
 @admin_required
 def api_admin_dashboard_make_private(dash_id):
     db = get_db()
+    before = _snapshot_row(db, 'asset_dashboards', dash_id)
+    if not before:
+        db.close()
+        return jsonify({'error': 'Not found'}), 404
     db.execute('UPDATE asset_dashboards SET is_public=0, public_slug=NULL WHERE id=%s', (dash_id,))
+    _audit_dashboard(db, dash_id, before)
     db.commit()
     db.close()
     syslog_logger.info(f"DASHBOARD_MADE_PRIVATE id={dash_id} by={session.get('username')}")
@@ -40696,6 +40807,11 @@ def _can_report_piano():
     return _is_piano_manager() and module_enabled('piano_tuning')
 
 
+def _can_report_fire():
+    """Who may see what fire watches cost, apart from other external costs."""
+    return _can_report_assets() or _is_fire_watch_manager()
+
+
 def _can_view_reports():
     return _can_report_assets() or _can_report_labor() or _can_report_piano()
 
@@ -40705,7 +40821,7 @@ def reports_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
         if 'user_id' not in session:
-            return redirect(url_for('login'))
+            return _to_login()
         if _can_view_reports():
             return f(*args, **kwargs)
         abort(403)
@@ -40874,8 +40990,18 @@ def _rental_days(start, end):
     return max(1, (e - s).days + 1) if s and e else 1
 
 
-def _report_asset_lines(db, show_ids):
-    """Billed (not hidden) asset lines on these shows, with type/category."""
+def _rental_days_in(start, end, d_from, d_to, show_date):
+    """Days of a rental inside From-To: the numerator of utilization. The
+    whole rental (_rental_days) can run far outside the range, so it can't be
+    divided by the days in the range. A line without dates = the show date."""
+    s, e = _as_date(start), _as_date(end)
+    if not (s and e):
+        s = e = s or e or _as_date(show_date)
+    return max(0, (min(max(s, e), d_to) - max(s, d_from)).days + 1) if s else 0
+
+
+def _report_asset_lines(db, show_ids, type_id=None):
+    """Billed (not hidden) asset lines on these shows (of one type), with type/category."""
     if not show_ids:
         return []
     return db.execute("""
@@ -40886,33 +41012,36 @@ def _report_asset_lines(db, show_ids):
         JOIN asset_types at ON at.id = sa.asset_type_id
         JOIN asset_categories ac ON ac.id = at.category_id
         WHERE sa.show_id = ANY(%s) AND sa.is_hidden = 0
-    """, (list(show_ids),)).fetchall()
+          AND (%s::int IS NULL OR sa.asset_type_id = %s)
+    """, (list(show_ids), type_id, type_id)).fetchall()
 
 
 def _report_externals(db, show_ids):
-    """{show_id: (external_total, piano_total)} — piano tuning lines apart."""
+    """{show_id: (external_total, piano_total, fire_watch_total)} — the lines
+    a piano tuning / fire watch owns are counted apart."""
     out = {}
     if not show_ids:
         return out
-    for r in db.execute("""
+    for r in db.execute(f"""
         SELECT show_id,
-               SUM(CASE WHEN piano_tuning_id IS NULL THEN cost ELSE 0 END) AS ext,
-               SUM(CASE WHEN piano_tuning_id IS NOT NULL THEN cost ELSE 0 END) AS piano
+               SUM(CASE WHEN {_UNMANAGED_SQL} THEN cost ELSE 0 END) AS ext,
+               SUM(CASE WHEN piano_tuning_id IS NOT NULL THEN cost ELSE 0 END) AS piano,
+               SUM(CASE WHEN fire_watch_id IS NOT NULL THEN cost ELSE 0 END) AS fire
         FROM show_external_rentals WHERE show_id = ANY(%s) GROUP BY show_id
     """, (list(show_ids),)).fetchall():
-        out[r['show_id']] = (float(r['ext'] or 0), float(r['piano'] or 0))
+        out[r['show_id']] = (float(r['ext'] or 0), float(r['piano'] or 0), float(r['fire'] or 0))
     return out
 
 
 def _report_rental_totals(db, show_ids):
     """{show_id: (in-house gear $, external rentals $)} — the same lines and
     math as the Reports overview (non-hidden lines at locked price × qty;
-    external rentals without piano lines). Used by the weekly AI summary."""
+    external rentals without piano / fire watch lines). Used by the weekly AI summary."""
     out = {}
     for r in _report_asset_lines(db, show_ids):
         a = out.setdefault(r['show_id'], [0.0, 0.0])
         a[0] += float(r['locked_price'] or 0) * int(r['quantity'] or 1)
-    for sid, (e, _p) in _report_externals(db, show_ids).items():
+    for sid, (e, _p, _f) in _report_externals(db, show_ids).items():
         out.setdefault(sid, [0.0, 0.0])[1] += e
     return {k: (v[0], v[1]) for k, v in out.items()}
 
@@ -40941,7 +41070,7 @@ def _report_rental_totals_period(db, show_ids, start, end):
         b = _asset_line_period_bill(dict(r), periods[sid], windows.get(sid))
         if b is not None:
             out[sid][0] += float(b['billed_total'] or 0)
-    for sid, (e, _p) in _report_externals(db, ids).items():
+    for sid, (e, _p, _f) in _report_externals(db, ids).items():
         if periods.get(sid) and periods[sid].undated:
             out[sid][1] += e
     return {k: (round(v[0], 2), round(v[1], 2)) for k, v in out.items()}
@@ -40985,7 +41114,7 @@ def reports_page():
     db = get_db()
     venues = [r['venue'] for r in db.execute(
         "SELECT DISTINCT TRIM(venue) AS venue FROM shows "
-        "WHERE COALESCE(TRIM(venue), '') <> '' ORDER BY 1").fetchall()]
+        "WHERE COALESCE(TRIM(venue), '') <> '' AND COALESCE(is_tentative, 0) < 2 ORDER BY 1").fetchall()]
     companies = _performance_company_options(db)
     _ikeys = _internal_company_keys(db)
     internal_companies = [c for c in companies if _company_key(c) in _ikeys]
@@ -41069,14 +41198,14 @@ def report_overview():
     for s in shows.values():
         v = s['venue'] or 'Unassigned'
         by_venue.setdefault(v, {'venue': v, 'shows': 0, 'assets': 0.0, 'savings': 0.0, 'external': 0.0,
-                                'labor': 0.0, 'piano': 0.0})['shows'] += 1
+                                'labor': 0.0, 'piano': 0.0, 'fire': 0.0})['shows'] += 1
         m = (s['date'] or '')[:7] or 'Undated'
         by_month[m] = by_month.get(m, 0) + 1
         by_status[s['status'] or 'active'] = by_status.get(s['status'] or 'active', 0) + 1
     totals = {'shows': len(shows), 'settled': sum(1 for s in shows.values() if s['settled'])}
-    can_a, can_p = _can_report_assets(), _can_report_piano()
+    can_a, can_p, can_f = _can_report_assets(), _can_report_piano(), _can_report_fire()
     # One query gives both the external and the piano totals per show.
-    ext = _report_externals(db, ids) if (can_a or can_p) else {}
+    ext = _report_externals(db, ids) if (can_a or can_p or can_f) else {}
     if can_a:
         # `assets` = income only; gear on internal shows is `savings`.
         a_tot = {'income': 0.0, 'savings': 0.0}
@@ -41087,7 +41216,7 @@ def report_overview():
             by_venue[shows[r['show_id']]['venue'] or 'Unassigned'][
                 'assets' if kind == 'income' else 'savings'] += amt
         e_tot = 0.0
-        for sid, (e, _p) in ext.items():
+        for sid, (e, _p, _f) in ext.items():
             e_tot += e
             by_venue[shows[sid]['venue'] or 'Unassigned']['external'] += e
         totals.update(assets=round(a_tot['income'], 2), savings=round(a_tot['savings'], 2),
@@ -41099,14 +41228,20 @@ def report_overview():
         totals['labor'] = round(sum(labor.values()), 2)
     if can_p:
         p_tot = 0.0
-        for sid, (_e, p) in ext.items():
+        for sid, (_e, p, _f) in ext.items():
             p_tot += p
             by_venue[shows[sid]['venue'] or 'Unassigned']['piano'] += p
         totals['piano'] = round(p_tot, 2)
+    # Shown only when there is a fire watch cost (its own figure, like piano).
+    has_fire = can_f and any(f for _e, _p, f in ext.values())
+    if has_fire:
+        for sid, (_e, _p, f) in ext.items():
+            by_venue[shows[sid]['venue'] or 'Unassigned']['fire'] += f
+        totals['fire'] = round(sum(f for _e, _p, f in ext.values()), 2)
     db.close()
     venues = sorted(by_venue.values(), key=lambda v: (-v['shows'], v['venue']))
     for v in venues:
-        for k in ('assets', 'savings', 'external', 'labor', 'piano'):
+        for k in ('assets', 'savings', 'external', 'labor', 'piano', 'fire'):
             v[k] = round(v[k], 2)
     show_list = sorted(({'id': s['id'], 'name': s['name'], 'date': s['date'], 'venue': s['venue'],
                          'company': s['company'], 'internal': s['internal'],
@@ -41117,7 +41252,7 @@ def report_overview():
                     'by_month': [{'month': k, 'shows': by_month[k]} for k in sorted(by_month)],
                     'by_status': by_status, 'has_internal': _has_internal(shows),
                     'show': {'assets': _can_report_assets(), 'labor': _can_report_labor(),
-                             'piano': _can_report_piano()}})
+                             'piano': _can_report_piano(), 'fire': has_fire}, 'has_fire': has_fire})
 
 
 @app.route('/api/reports/income-savings')
@@ -41217,7 +41352,7 @@ def report_arts_groups():
             'key': key, 'name': names.get(key) or raw or '(No company)',
             'is_arts_group': key in names, 'internal': key in internal_keys, 'shows': 0, 'rental_shows': set(),
             'lines': 0, 'units': 0, 'unit_days': 0, 'assets': 0.0, 'savings': 0.0,
-            'external': 0.0, 'piano': 0.0, 'labor': 0.0, 'last_date': None, '_types': {}})
+            'external': 0.0, 'piano': 0.0, 'fire': 0.0, 'labor': 0.0, 'last_date': None, '_types': {}})
     for s in shows.values():
         g = _g(s['company_key'], s['company'])
         g['shows'] += 1
@@ -41233,10 +41368,11 @@ def report_arts_groups():
         g['unit_days'] += qty * _rental_days(r['rental_start'], r['rental_end'])
         g['savings' if s['internal'] else 'assets'] += float(r['locked_price'] or 0) * qty
         g['_types'][r['type_name']] = g['_types'].get(r['type_name'], 0) + 1
-    for sid, (e, p) in _report_externals(db, list(shows)).items():
+    for sid, (e, p, f) in _report_externals(db, list(shows)).items():
         g = groups[shows[sid]['company_key']]
         g['external'] += e
         g['piano'] += p
+        g['fire'] += f
     if _can_report_labor():
         for sid, amt in _report_labor_billed(db, shows).items():
             groups[shows[sid]['company_key']]['labor'] += amt
@@ -41246,14 +41382,15 @@ def report_arts_groups():
         top = sorted(g.pop('_types').items(), key=lambda kv: (-kv[1], kv[0]))[:3]
         g['rental_shows'] = len(g['rental_shows'])
         g['top_types'] = [{'name': n, 'lines': c} for n, c in top]
-        for k in ('assets', 'savings', 'external', 'piano', 'labor'):
+        for k in ('assets', 'savings', 'external', 'piano', 'fire', 'labor'):
             g[k] = round(g[k], 2)
         # Savings are never part of the total (nobody pays them).
-        g['total'] = round(g['assets'] + g['external'] + g['piano'] + g['labor'], 2)
+        g['total'] = round(g['assets'] + g['external'] + g['piano'] + g['fire'] + g['labor'], 2)
         out.append(g)
     out.sort(key=lambda g: (g['key'] == '', -g['total'], -g['savings'], -g['shows'],
                             g['name'].lower()))
     return jsonify({'groups': out, 'labor_included': _can_report_labor(),
+                    'has_fire': any(g['fire'] for g in out),
                     'has_internal': _has_internal(shows)})
 
 
@@ -41305,8 +41442,9 @@ def report_arts_group_detail():
 def report_asset_types():
     """Per asset type: how often it went out (lines, shows, units, unit-days),
     revenue, last use, units owned and — with a date range — utilization
-    (unit-days booked ÷ units owned × days in range). Never-rented types are
-    listed too, so idle gear shows up."""
+    (unit-days inside the range ÷ units owned × days in range). Never-rented
+    types are listed too, so idle gear shows up; a retired type or a group
+    heading only when it has a line, so the totals match Rental Lines."""
     denied = _report_need(_can_report_assets)
     if denied:
         return denied
@@ -41319,20 +41457,27 @@ def report_asset_types():
         pick = set(pick) | {r['id'] for r in db.execute(
             'SELECT id FROM asset_types WHERE parent_type_id = ANY(%s)', (list(pick),)).fetchall()}
     shows = _report_shows(db)
+    lines = _report_asset_lines(db, list(shows))
+    span = (d_to - d_from).days + 1 if d_from and d_to and d_to >= d_from else None
     types = {r['id']: {
-        'type_id': r['id'], 'type': r['name'], 'category': r['category_name'],
+        'type_id': r['id'], 'type': r['name'] + (' (retired)' if r['is_retired'] else ''),
+        'category': r['category_name'],
         'is_system': bool(r['is_system'] or r['is_package']),
         'units_owned': int(r['units'] or 0), 'lines': 0, 'shows': set(), 'units': 0,
-        'unit_days': 0, 'revenue': 0.0, 'savings': 0.0, 'last_used': None, 'companies': set()}
+        'unit_days': 0, 'in_range': 0, 'revenue': 0.0, 'savings': 0.0, 'last_used': None,
+        'companies': set()}
         for r in db.execute("""
-            SELECT at.id, at.name, at.is_system, at.is_package, ac.name AS category_name,
+            SELECT at.id, at.name, at.is_retired, at.is_system, at.is_package,
+                   ac.name AS category_name,
                    (SELECT COUNT(*) FROM asset_items ai WHERE ai.asset_type_id = at.id
                      AND ai.status <> 'retired') AS units
             FROM asset_types at JOIN asset_categories ac ON ac.id = at.category_id
-            WHERE at.is_retired = 0 AND COALESCE(ac.is_external_rental, 0) = 0
-              AND NOT EXISTS (SELECT 1 FROM asset_types ch WHERE ch.parent_type_id = at.id)
-        """).fetchall() if not pick or ((r['id'] in pick) != exclude)}
-    for r in _report_asset_lines(db, list(shows)):
+            WHERE COALESCE(ac.is_external_rental, 0) = 0
+              AND (at.id = ANY(%s) OR (at.is_retired = 0 AND NOT EXISTS (
+                   SELECT 1 FROM asset_types ch WHERE ch.parent_type_id = at.id)))
+        """, (list({r['asset_type_id'] for r in lines}),)).fetchall()
+        if not pick or ((r['id'] in pick) != exclude)}
+    for r in lines:
         t = types.get(r['asset_type_id'])
         if not t:
             continue
@@ -41344,18 +41489,20 @@ def report_asset_types():
         t['savings' if shows[r['show_id']]['internal'] else 'revenue'] += \
             float(r['locked_price'] or 0) * qty
         d = shows[r['show_id']]['date']
+        if span:
+            t['in_range'] += qty * _rental_days_in(r['rental_start'], r['rental_end'], d_from, d_to, d)
         if d and (not t['last_used'] or d > t['last_used']):
             t['last_used'] = d
         if shows[r['show_id']]['company_key']:
             t['companies'].add(shows[r['show_id']]['company_key'])
     db.close()
-    span = (d_to - d_from).days + 1 if d_from and d_to and d_to >= d_from else None
     out = []
     for t in types.values():
+        used = t.pop('in_range')
         t['shows'] = len(t['shows'])
         t['companies'] = len(t['companies'])
         t['revenue'], t['savings'] = round(t['revenue'], 2), round(t['savings'], 2)
-        t['utilization'] = (round(100.0 * t['unit_days'] / (t['units_owned'] * span), 1)
+        t['utilization'] = (round(100.0 * used / (t['units_owned'] * span), 1)
                             if span and t['units_owned'] else None)
         out.append(t)
     out.sort(key=lambda t: (-t['lines'], -t['revenue'], t['type'].lower()))
@@ -41400,14 +41547,13 @@ def report_asset_units():
             SELECT piano_asset_item_id AS uid, COUNT(*) AS n,
                    MAX(COALESCE(tuning_date, requested_date)) AS last
             FROM piano_tunings WHERE piano_asset_item_id = ANY(%s) AND status <> 'cancelled'
+              AND NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = piano_tunings.show_id AND COALESCE(s.is_tentative, 0) >= 2)
             GROUP BY piano_asset_item_id""", (list(items),)).fetchall():
             it = items.get(t['uid'])
             if it:
                 it['tunings'] = t['n']
                 it['last_tuned'] = _as_date(t['last']).isoformat() if t['last'] else None
-    for r in _report_asset_lines(db, list(shows)):
-        if r['asset_type_id'] != tid:
-            continue
+    for r in _report_asset_lines(db, list(shows), tid):
         days = _rental_days(r['rental_start'], r['rental_end'])
         it = items.get(r['asset_item_id']) if r['asset_item_id'] else None
         if it:
@@ -41514,7 +41660,7 @@ def report_item_shows():
     span = (d_to - d_from).days + 1 if d_from and d_to and d_to >= d_from else None
 
     def _bucket(**kw):
-        return dict(kw, lines=0, shows=set(), units=0, unit_days=0, revenue=0.0,
+        return dict(kw, lines=0, shows=set(), units=0, unit_days=0, in_range=0, revenue=0.0,
                     savings=0.0, last_date=None, last_show='', last_internal=False)
 
     def _add(bk, x):
@@ -41522,6 +41668,9 @@ def report_item_shows():
         bk['shows'].add(x['show_id'])
         bk['units'] += x['quantity']
         bk['unit_days'] += x['quantity'] * x['days']
+        if span:
+            bk['in_range'] += x['quantity'] * _rental_days_in(
+                x['rental_start'], x['rental_end'], d_from, d_to, x['date'])
         bk['savings' if x['internal'] else 'revenue'] += x['total'] or 0
         if x['date'] and (not bk['last_date'] or x['date'] > bk['last_date']):
             bk['last_date'], bk['last_show'] = x['date'], x['show']
@@ -41568,9 +41717,10 @@ def report_item_shows():
 
     def _done(bk, per_units=1):
         bk['shows'] = len(bk['shows'])
+        used = bk.pop('in_range')
         bk['revenue'], bk['savings'] = round(bk['revenue'], 2), round(bk['savings'], 2)
         # Share of the date range the unit was out (needs both dates).
-        bk['utilization'] = (round(100.0 * bk['unit_days'] / (per_units * span), 1)
+        bk['utilization'] = (round(100.0 * used / (per_units * span), 1)
                              if span and per_units else None)
         return bk
 
@@ -41666,10 +41816,6 @@ def report_labor():
     positions, unfilled_upcoming = {}, 0
     today = date.today()
 
-    def _in_range(d):
-        d = _as_date(d)
-        return not ((d_from and (not d or d < d_from)) or (d_to and (not d or d > d_to)))
-
     def _seen(t, d):
         d = _as_date(d)
         if d and (not t['last_date'] or d.isoformat() > t['last_date']):
@@ -41720,9 +41866,11 @@ def report_labor():
                break_start, break_end, break2_start, break2_end,
                actual_in_time, actual_out_time, actual_break_start, actual_break_end,
                actual_break2_start, actual_break2_end
-        FROM overhead_labor_requests WHERE scheduled_crew_member_id IS NOT NULL""").fetchall():
+        FROM overhead_labor_requests WHERE scheduled_crew_member_id IS NOT NULL
+          AND (%s::date IS NULL OR work_date >= %s) AND (%s::date IS NULL OR work_date <= %s)""",
+            (d_from, d_from, d_to, d_to)).fetchall():
         t = techs.get(r['cid'])
-        if not t or not _in_range(r['work_date']):
+        if not t:
             continue
         if r['actual_in_time'] and r['actual_out_time']:
             hrs = _row_hours(r, 'actual_')
@@ -41763,24 +41911,19 @@ def report_piano():
         return denied
     db = get_db()
     shows = _report_shows(db)
+    # House tunings (3.18.0, no show) count by their own date — but only
+    # when no show-only filter (venue, Arts Group, drill-downs) is set.
+    d_from, d_to, venue, company = _report_filters()
+    house = not venue and not company and not any(_report_drill().values())
     rows = db.execute("""
         SELECT t.show_id, t.status, t.piano, t.vendor, t.cost, t.tuning_date,
                t.requested_date, t.purpose, COALESCE(u.display_name, u.username, '') AS requester
         FROM piano_tunings t LEFT JOIN users u ON u.id = t.requested_by
-        WHERE t.show_id = ANY(%s)""", (list(shows) or [0],)).fetchall()
-    # House tunings (3.18.0, no show) count by their own date — but only
-    # when no show-only filter (venue, Arts Group, drill-downs) is set.
-    d_from, d_to, venue, company = _report_filters()
-    if not venue and not company and not any(_report_drill().values()):
-        for r in db.execute("""
-            SELECT t.show_id, t.status, t.piano, t.vendor, t.cost, t.tuning_date,
-                   t.requested_date, t.purpose, COALESCE(u.display_name, u.username, '') AS requester
-            FROM piano_tunings t LEFT JOIN users u ON u.id = t.requested_by
-            WHERE t.show_id IS NULL""").fetchall():
-            d = _as_date(r['tuning_date']) or _as_date(r['requested_date'])
-            if (d_from and (not d or d < d_from)) or (d_to and (not d or d > d_to)):
-                continue
-            rows.append(r)
+        WHERE t.show_id = ANY(%s) OR (%s AND t.show_id IS NULL
+          AND (%s::date IS NULL OR COALESCE(t.tuning_date, t.requested_date) >= %s)
+          AND (%s::date IS NULL OR COALESCE(t.tuning_date, t.requested_date) <= %s))
+        ORDER BY t.show_id IS NULL, t.id""",
+        (list(shows), house, d_from, d_from, d_to, d_to)).fetchall()
     names = _report_company_names(db)
     db.close()
     vendors, pianos, groups, people, months = {}, {}, {}, {}, {}
@@ -41848,7 +41991,7 @@ def report_piano():
 # One advance form field across every show the filters select — e.g. the
 # "Runner" field: which shows at this venue asked for one in this date range.
 # Screen-only / file field types have no value worth listing.
-_RPT_ADV_SKIP_TYPES = ('notes', 'piano_tuning', 'pdf_form', 'file_upload')
+_RPT_ADV_SKIP_TYPES = ('notes', 'piano_tuning', 'fire_watch', 'pdf_form', 'file_upload')
 
 
 def _report_adv_fields(db):
@@ -42071,9 +42214,9 @@ def _report_missing_info(db, shows):
                         'WHERE show_id = ANY(%s) ORDER BY perf_date, perf_time', (ids,)).fetchall():
         perfs.setdefault(r['show_id'], []).append(r)
     sched = {}
-    for r in db.execute("""
+    for r in db.execute(f"""
             SELECT show_id, perf_id, day_date, start_time, end_time FROM schedule_rows
-             WHERE show_id = ANY(%s) AND piano_tuning_id IS NULL
+             WHERE show_id = ANY(%s) AND {_UNMANAGED_SQL}
                AND (TRIM(COALESCE(description, '')) <> ''
                     OR TRIM(COALESCE(start_time, '')) <> '')""", (ids,)).fetchall():
         sched.setdefault(r['show_id'], []).append(r)
@@ -42097,20 +42240,8 @@ def _report_missing_info(db, shows):
         timed = [x for x in slots if _parse_24h_time(x[2] or '')]
         no_len = 0
         for pid, d, t in timed:
-            st = _parse_24h_time(t)
-            ds = d.isoformat() if d else ''
-            ok = False
-            for r in sched.get(sid, []):
-                on_day = (pid is not None and r['perf_id'] == pid) or \
-                    (ds and (r['day_date'] or '')[:10] == ds) or \
-                    (not rows and not r['day_date'] and r['perf_id'] is None)
-                # ^ a show with no performance rows: its schedule day floats
-                #   (date-only show), so the editor saves rows with no day.
-                if on_day and _parse_24h_time(r['start_time'] or '') == st \
-                        and _parse_24h_time(r['end_time'] or '') is not None:
-                    ok = True
-                    break
-            if not ok:
+            if _schedule_end_minutes(sched.get(sid, []), pid, d, _parse_24h_time(t),
+                                     floating=not rows) is None:
                 no_len += 1
         pm_val = pm_raw.get(sid, '')
         has_pm = (pm_val not in ('', '-')) or sid in covers
@@ -42203,6 +42334,104 @@ def report_missing_info():
         'rows': rows})
 
 
+_RPT_VENUE_MAX_SHOWS = 1000
+
+
+@app.route('/api/reports/by-venue')
+@reports_required
+def report_by_venue():
+    """By Venue (3.107.0): the dashboard's Shows by Venue as a report — each
+    show with its dates, PM, crew, gear, issued schedule, advance notes and
+    latest comments. `detail` = brief leaves out the notes and comments."""
+    brief = request.args.get('detail') == 'brief'
+    d_from, d_to, _v, _c = _report_filters()
+    db = get_db()
+    try:
+        shows = sorted(_report_shows(db).values(),
+                       key=lambda s: (s['start'] or '9999', (s['name'] or '').lower(), s['id']))
+        perfs = {}
+        for r in db.execute(
+                'SELECT show_id, perf_date, COUNT(*) AS n FROM show_performances '
+                'WHERE show_id = ANY(%s) AND perf_date IS NOT NULL '
+                'GROUP BY show_id, perf_date ORDER BY show_id, perf_date',
+                ([s['id'] for s in shows],)).fetchall():
+            perfs.setdefault(r['show_id'], []).append((r['perf_date'], int(r['n'])))
+        load = {r['id']: r for r in db.execute(
+            'SELECT id, load_in_date, load_out_date, show_date FROM shows WHERE id = ANY(%s)',
+            ([s['id'] for s in shows],)).fetchall()}
+        # Over the limit, the most recent shows stay (undated ones sort last).
+        listed = shows[-_RPT_VENUE_MAX_SHOWS:]
+        details = _venue_ov_details(db, [s['id'] for s in listed], notes=not brief)
+    finally:
+        db.close()
+
+    def _in(d):
+        return (not d_from or d >= d_from) and (not d_to or d <= d_to)
+
+    venues, busy, rows = {}, {}, []
+    listed_ids = {s['id'] for s in listed}
+    for s in shows:
+        # Spellings that differ only in case or spaces are one venue.
+        name = ' '.join(s['venue'].split())
+        key = name.lower()
+        v = venues.setdefault(key, {'venue': name or '(No venue)', 'shows': 0,
+                                    'performances': 0, 'days': 0, 'no_pm': 0})
+        v['shows'] += 1
+        dates = perfs.get(s['id'], [])
+        n_in = sum(n for d, n in dates if _in(d))
+        v['performances'] += n_in
+        a, b = _as_date(s['start']), _as_date(s['end'])
+        if a and b:
+            a, b = max(a, d_from or a), min(b, d_to or b)
+            busy.setdefault(key, set()).update(
+                a.toordinal() + i for i in range(min((b - a).days + 1, _SPAN_FILL_MAX)))
+        if s['id'] not in listed_ids:
+            continue
+        d, ld = details[s['id']], load[s['id']]
+        if not d['pm']:
+            v['no_pm'] += 1
+        first = dates[0][0] if dates else _as_date(ld['show_date'])
+        last = dates[-1][0] if dates else first
+        n = sum(x for _d, x in dates)
+        crew = d['crew']
+        text = [f"{x['label'] or 'Notes'}: {x['text']}" for x in d['notes']]
+        text += [f"{x['author']}: {x['text']}" for x in d['comments']]
+        li, lo = _as_date(ld['load_in_date']), _as_date(ld['load_out_date'])
+        rows.append({
+            'id': s['id'], 'name': s['name'], 'venue': v['venue'], 'company': s['company'],
+            'internal': s['internal'], 'status': s['status'] or 'active',
+            'start': s['start'], 'end': s['end'],
+            'load_in': li.isoformat() if li else None, 'load_out': lo.isoformat() if lo else None,
+            'first_perf': first.isoformat() if first else None,
+            'last_perf': last.isoformat() if last else None, 'performances': n,
+            'load_in_text': _rpt_span_text(li, li) if li else '',
+            'load_out_text': _rpt_span_text(lo, lo) if lo else '',
+            'when': (_rpt_span_text(first, last) if first else '')
+                    + (f' ({n} performances)' if n > 1 else ''),
+            'pm_name': (d['pm'] or {}).get('name') or '',
+            'pm_text': ((d['pm'] or {}).get('name') or 'Not assigned')
+                       + (f" (covering: {', '.join(d['cover_pms'])})" if d['cover_pms'] else ''),
+            'crew_text': f"{crew['scheduled']} of {crew['requested']}" if crew['requested'] else '',
+            'schedule_text': f"v{d['schedule_issued']}" if d['schedule_issued'] else '',
+            'details': '\n'.join(text), **d})
+    for k, v in venues.items():
+        if len(listed) < len(shows):
+            v['no_pm'] = None           # the older shows were not read
+        v['days'] = len(busy.get(k, ()))
+        v['days_pct'] = (round(100.0 * v['days'] / ((d_to - d_from).days + 1), 1)
+                         if d_from and d_to and d_to >= d_from else None)
+    by_venue = sorted(venues.values(), key=lambda v: (v['venue'] == '(No venue)', v['venue'].lower()))
+    order = {v['venue']: i for i, v in enumerate(by_venue)}
+    rows.sort(key=lambda r: order[r['venue']])        # stable: by start date inside a venue
+    return jsonify({
+        'totals': {'shows': len(shows), 'venues': len(by_venue),
+                   'performances': sum(v['performances'] for v in by_venue),
+                   'no_pm': (sum(v['no_pm'] for v in by_venue)
+                             if len(listed) == len(shows) else None)},
+        'by_venue': by_venue, 'rows': rows, 'brief': brief,
+        'not_listed': len(shows) - len(listed)})
+
+
 _RPT_SOUND_GROUPS = (('sensor', 'Sensor'), ('venue', 'Venue'), ('company', 'Arts Group'),
                      ('show', 'Show'), ('month', 'Month'), ('weekday', 'Day of week'),
                      ('hour', 'Start hour'))
@@ -42233,19 +42462,11 @@ def report_sound():
     if not module_enabled('spot'):
         abort(404)
     want = set(_report_id_list('monitors'))
-    try:
-        limit = float(request.args.get('limit')) if (request.args.get('limit') or '').strip() else None
-    except ValueError:
-        limit = None
-    if limit is not None and not (0 < limit < 200):
-        limit = None
-    try:
-        peak_limit = (float(request.args.get('peak_limit'))
-                      if (request.args.get('peak_limit') or '').strip() else None)
-    except ValueError:
-        peak_limit = None
-    if peak_limit is not None and not (0 < peak_limit < 200):
-        peak_limit = None
+
+    def _db_level(name):
+        v = request.args.get(name, type=float)
+        return v if v is not None and 0 < v < 200 else None
+    limit, peak_limit = _db_level('limit'), _db_level('peak_limit')
     group = (request.args.get('group') or 'sensor').strip()
     db = get_db()
     try:
@@ -42441,7 +42662,8 @@ def report_guest_comments():
     and hands guest_survey.report_text() the result, so the table on screen,
     the PDF and the "Copy for e-mail" block can never disagree.
 
-    `scope` = technical (default) | all; `area` = one technical area;
+    Technical comments only (3.71.0; an old ?scope=all is ignored). `area` =
+    one technical area;
     `sentiment` = positive | negative | mixed | neutral.
 
     The shared date and venue filters apply to the COMMENT's own performance
@@ -42454,10 +42676,6 @@ def report_guest_comments():
     if not module_enabled('guest_comments'):
         abort(404)
     d_from, d_to, venue, company = _report_filters()
-    # 3.71.0: technical comments only, always — non-technical ones are
-    # discarded once the AI has read them and never reported before that. An
-    # old link or saved report asking for scope=all gets the technical list.
-    scope = 'technical'
     area = (request.args.get('area') or '').strip()
     if area not in guest_survey.CATEGORY_LABELS:
         area = ''
@@ -42469,8 +42687,7 @@ def report_guest_comments():
     try:
         narrow = set(_report_shows(db)) if (company or any(_report_drill().values())) else None
         rows = guest_comments_module.comments_for_report(
-            db, show_ids=narrow, d_from=d_from, d_to=d_to, venue=venue,
-            technical_only=(scope != 'all'))
+            db, show_ids=narrow, d_from=d_from, d_to=d_to, venue=venue)
         if area:
             rows = [c for c in rows if area in (c['categories'] or [])]
         if sentiment:
@@ -42520,11 +42737,11 @@ def report_guest_comments():
         top = sorted(v.pop('_kw').items(), key=lambda kv: (-kv[1], kv[0]))[:6]
         v['issues'] = ', '.join(f'{k} ({n})' for k, n in top)
     order = {k: i for i, k in enumerate(guest_survey.CATEGORY_ORDER)}
-    title = 'Technical Survey Comments' if scope != 'all' else 'Guest Survey Comments'
+    title = 'Technical Survey Comments'
     return jsonify({
         'range': {'from': span_from.isoformat() if span_from else '',
                   'to': span_to.isoformat() if span_to else ''},
-        'scope': scope, 'area': area, 'sentiment': sentiment,
+        'scope': 'technical', 'area': area, 'sentiment': sentiment,
         'totals': totals,
         'by_area': sorted(areas.values(), key=lambda a: order.get(a['key'], 99)),
         'by_venue': sorted(venues.values(), key=lambda v: (-v['total'], v['venue'])),
@@ -42843,11 +43060,13 @@ _RPT_PDF = {
         ('Shows', 'totals.shows', 'i'), ('Labor settled', 'totals.settled', 'i'),
         ('Asset income', 'totals.assets', 'm'),
         ('Asset savings (internal)', 'totals.savings', 'm'), ('External costs', 'totals.external', 'm'),
-        ('Labor billed (settled)', 'totals.labor', 'm'), ('Piano tunings', 'totals.piano', 'm')], [
+        ('Labor billed (settled)', 'totals.labor', 'm'), ('Piano tunings', 'totals.piano', 'm'),
+        ('Fire watch', 'totals.fire', 'm')], [
         ('By venue', 'by_venue', [('venue', 'Venue', 't'), ('shows', 'Shows', 'i'),
                                   ('assets', 'Asset income', 'm'),
                                   ('savings', 'Asset savings', 'm'), ('external', 'External', 'm'),
-                                  ('labor', 'Labor (settled)', 'm'), ('piano', 'Piano', 'm')]),
+                                  ('labor', 'Labor (settled)', 'm'), ('piano', 'Piano', 'm'),
+                                  ('fire', 'Fire watch', 'm')]),
         ('Shows by month', 'by_month', [('month', 'Month', 't'), ('shows', 'Shows', 'i')]),
         ('Matching shows', 'shows', _RPT_SHOW_COLS)]),
     'income': ('Income & savings', 'report_income_savings', [
@@ -42871,6 +43090,7 @@ _RPT_PDF = {
                                    ('unit_days', 'Unit-days', 'i'), ('assets', 'Asset income', 'm'),
                                    ('savings', 'Asset savings', 'm'),
                                    ('external', 'External', 'm'), ('piano', 'Piano', 'm'),
+                                   ('fire', 'Fire watch', 'm'),
                                    ('labor', 'Labor (settled)', 'm'), ('total', 'Total', 'm'),
                                    ('last_date', 'Last show', 't')])]),
     'group_detail': ('Arts Group detail', 'report_arts_group_detail', [], [
@@ -43034,6 +43254,17 @@ _RPT_PDF = {
         ('By venue', 'by_venue', [('venue', 'Venue', 't'), ('shows', 'Shows', 'i'),
                                   ('noted', 'With notes', 'i'),
                                   ('blank', 'Past, no notes', 'i'), ('notes', 'Notes', 'i')])]),
+    'venues': ('Shows by venue', 'report_by_venue', [
+        ('Shows', 'totals.shows', 'i'), ('Venues', 'totals.venues', 'i'),
+        ('Performances in range', 'totals.performances', 'i'),
+        ('Shows with no PM', 'totals.no_pm', 'i')], [
+        ('Venues', 'by_venue', [('venue', 'Venue', 't'), ('shows', 'Shows', 'i'),
+                                ('performances', 'Performances', 'i'), ('days', 'Days booked', 'i'),
+                                ('days_pct', '% of days', 'p'), ('no_pm', 'No PM', 'i')]),
+        ('Shows', 'rows', [('venue', 'Venue', 't'), ('name', 'Show', 't'), ('load_in_text', 'Load-in', 't'),
+                           ('when', 'Show dates', 't'), ('load_out_text', 'Load-out', 't'), ('pm_text', 'PM', 't'),
+                           ('crew_text', 'Crew scheduled', 't'), ('gear_lines', 'Gear lines', 'i'),
+                           ('schedule_text', 'Schedule', 't'), ('details', 'Notes and comments', 'n')])]),
     'missing': ('Missing info', 'report_missing_info', [
         ('Shows in filter', 'totals.shows', 'i'), ('Complete', 'totals.complete', 'i'),
         ('Missing something', 'totals.incomplete', 'i'), ('No show date', 'totals.no_date', 'i'),
@@ -43084,6 +43315,10 @@ def _rpt_shown(data, key, col):
         return bool(data.get('in_differs'))
     if k in ('savings', 'total_savings') and key != 'income':
         return bool(data.get('has_internal'))
+    if k == 'fire':
+        return bool(data.get('has_fire'))
+    if key == 'venues' and k == 'details':
+        return not data.get('brief')
     return True
 
 
@@ -43114,7 +43349,8 @@ def _rpt_filter_summary(db):
     for k, label, table in lookups:
         v = f.get(k) if k in f else request.args.get(k, type=int)
         if v:
-            r = db.execute(f'SELECT name FROM {table} WHERE id=%s', (v,)).fetchone()
+            real = ' AND COALESCE(is_tentative, 0) = 0' if k == 'show' else ''
+            r = db.execute(f'SELECT name FROM {table} WHERE id=%s{real}', (v,)).fetchone()
             out.append(f"{label}: {r['name'] if r else '#' + str(v)}")
     if a.get('report') == 'assets' and _report_id_list('types'):
         ids = _report_id_list('types')
@@ -43129,6 +43365,8 @@ def _rpt_filter_summary(db):
             out.append(f"Answer contains: {a.get('q')[:120]}")
         out.append({'all': 'Every show (answered or not)', 'blank': 'Shows with no answer'}
                    .get(a.get('include'), 'Shows with an answer'))
+    if a.get('report') == 'venues' and a.get('detail') == 'brief':
+        out.append('No notes or comments')
     if a.get('report') == 'postnotes':
         note, q, include = _rpt_note_filters()
         out.append('Note type: ' + find_module._POSTNOTE_LABELS.get(note, 'All'))
@@ -43162,7 +43400,12 @@ def _rpt_filter_summary(db):
     return out or ['All shows (no filters)']
 
 
-def _rpt_assemble(key, row_cap):
+# Report key -> the column its long table is split on for print (one table per
+# venue). A dashboard widget keeps the one table.
+_RPT_SPLIT = {'venues': 'venue'}
+
+
+def _rpt_assemble(key, row_cap, split=False):
     """Run report `key` (an _RPT_PDF entry) with the CURRENT request's query
     string and shape it for display: (None, {title, cards, tables, filters})
     or (the view's own refusal response, None). The tab's JSON view function
@@ -43184,9 +43427,18 @@ def _rpt_assemble(key, row_cap):
         title = f"Asset units — {request.args.get('type_name')[:120]}"
     cards = [(label, _rpt_fmt(_rpt_path(data, path), f)) for label, path, f in card_spec
              if _rpt_path(data, path) is not None and _rpt_shown(data, key, path)]
-    tables = []
+    parts = []
     for t_title, rows_key, cols in table_spec:
-        rows = data.get(rows_key) or []
+        rows, by = data.get(rows_key) or [], _RPT_SPLIT.get(key)
+        if split and by and rows_key == 'rows' and rows:
+            groups = {}
+            for r in rows:
+                groups.setdefault(r.get(by), []).append(r)
+            parts += [(str(g), rs, [c for c in cols if c[0] != by]) for g, rs in groups.items()]
+        else:
+            parts.append((t_title, rows, cols))
+    tables = []
+    for t_title, rows, cols in parts:
         cols = [c for c in cols if _rpt_shown(data, key, c[0])]
         mark_col = next((k for k in _RPT_INTERNAL_COLS if any(k == c[0] for c in cols)), None)
 
@@ -43208,6 +43460,8 @@ def _rpt_assemble(key, row_cap):
     finally:
         db.close()
     range_note = [f"{x['name']}{_RPT_INTERNAL_MARK if x['internal'] else ''} ({_rpt_span_text(x['start'], x['end'])})" for x in extends]
+    if data.get('not_listed'):
+        filters.append(f"The {data['not_listed']} oldest shows are not in the list (limit {_RPT_VENUE_MAX_SHOWS})")
     return None, {'title': title, 'cards': cards, 'tables': tables, 'filters': filters,
                   'range_note': range_note}
 
@@ -43231,26 +43485,28 @@ def _rpt_span_text(a, b):
     return f"{_md(a)}, {a.year} – {_md(b)}, {b.year}"
 
 
+def _rpt_pdf_bytes(r, generated_by):
+    """The report PDF of one _rpt_assemble() result."""
+    html = render_template('pdf/report_pdf.html', title=r['title'], cards=r['cards'], tables=r['tables'],
+                           filters=r['filters'], range_note=r.get('range_note') or [],
+                           row_cap=_RPT_PDF_ROW_CAP, logo=get_app_setting('logo_data', ''),
+                           generated=datetime.now().strftime('%Y-%m-%d %H:%M'), generated_by=generated_by,
+                           landscape=any(len(t['cols']) > 7 for t in r['tables']))
+    from weasyprint import HTML as WP_HTML
+    return WP_HTML(string=html).write_pdf(font_config=_wp_font_config())
+
+
 @app.route('/reports/pdf')
 @reports_required
 def report_pdf():
     key = request.args.get('report', '')
     if key not in _RPT_PDF:
         abort(404)
-    refusal, r = _rpt_assemble(key, _RPT_PDF_ROW_CAP)
+    refusal, r = _rpt_assemble(key, _RPT_PDF_ROW_CAP, split=True)
     if refusal is not None:
         return refusal
-    title, cards, tables, filters = r['title'], r['cards'], r['tables'], r['filters']
-    range_note = r.get('range_note') or []
-    logo = get_app_setting('logo_data', '')
     me = get_current_user()
-    html = render_template('pdf/report_pdf.html', title=title, cards=cards, tables=tables,
-                           filters=filters, range_note=range_note, row_cap=_RPT_PDF_ROW_CAP, logo=logo,
-                           generated=datetime.now().strftime('%Y-%m-%d %H:%M'),
-                           generated_by=(me or {}).get('display_name') or session.get('username'),
-                           landscape=any(len(t['cols']) > 7 for t in tables))
-    from weasyprint import HTML as WP_HTML
-    pdf = WP_HTML(string=html).write_pdf(font_config=_wp_font_config())
+    pdf = _rpt_pdf_bytes(r, (me or {}).get('display_name') or session.get('username'))
     syslog_logger.info(f"REPORT_PDF report={key} by={session.get('username')}")
     resp = make_response(pdf)
     resp.headers['Content-Type'] = 'application/pdf'
@@ -43292,17 +43548,17 @@ def report_render():
 # send a copy to other users and pin it to one of their own dashboards.
 # A view is DATA about which filters to apply — opening it runs the normal
 # report endpoints under the OPENER's own permissions, never the saver's.
-_SAVED_RPT_TABS = ('overview', 'income', 'advance', 'postnotes', 'missing', 'groups', 'assets', 'items', 'rentals', 'labor',
+_SAVED_RPT_TABS = ('overview', 'venues', 'income', 'advance', 'postnotes', 'missing', 'groups', 'assets', 'items', 'rentals', 'labor',
                    'lines', 'breaks', 'variance', 'piano', 'sound',
                    'guest')                                            # each is an _RPT_PDF key
-_SAVED_RPT_PRESETS = ('month', 'year', '12m', 'next12', 'all')
+_SAVED_RPT_PRESETS = ('last7', 'next7', 'next30', 'next60', 'month', 'year', '12m', 'next12', 'all')
 # Every query parameter a report tab reads. Anything else is dropped.
 _SAVED_RPT_PARAMS = ('from', 'to', 'venue', 'company', 'show', 'has_type', 'has_category',
                      'position', 'tech', 'type_ids', 'unit_ids', 'types', 'types_mode',
                      'field', 'answer', 'q', 'include', 'asset_category_id', 'asset_type_id',
                      'min_diff', 'group', 'monitors', 'limit', 'peak_limit',
                      'scope', 'area', 'sentiment', 'missing', 'when', 'undated',
-                     'note', 'note_q', 'note_shows')
+                     'note', 'note_q', 'note_shows', 'detail')
 _SAVED_RPT_MAX_PER_USER = 100
 _SAVED_RPT_NAME_MAX = 80
 _SAVED_RPT_VALUE_MAX = 600
@@ -43400,7 +43656,7 @@ def _saved_report_view(row):
 
 def _saved_report_preset_dates(preset, today=None):
     """(from, to) ISO strings for a date preset — the same ranges as the
-    Reports page's preset buttons (reports.html preset())."""
+    Reports page's preset buttons (reports.js preset())."""
     t = today or date.today()
 
     def _shift_year(d, n):
@@ -43417,6 +43673,10 @@ def _saved_report_preset_dates(preset, today=None):
         return _shift_year(t, -1).isoformat(), t.isoformat()
     if preset == 'next12':
         return t.isoformat(), _shift_year(t, 1).isoformat()
+    if preset == 'last7':           # the 7 full days before today: weekly mails never overlap
+        return (t - timedelta(days=7)).isoformat(), (t - timedelta(days=1)).isoformat()
+    if preset in ('next7', 'next30', 'next60'):
+        return t.isoformat(), (t + timedelta(days=int(preset[4:]) - 1)).isoformat()
     return '', ''
 
 
@@ -43504,9 +43764,10 @@ def saved_reports_list():
                           'ORDER BY LOWER(name), id', (uid,)).fetchall()
         dashes = db.execute('SELECT id, name FROM asset_dashboards WHERE user_id = %s '
                             'ORDER BY LOWER(name), id', (uid,)).fetchall()
+        emails = report_emails.states(db, [r['id'] for r in rows])
     finally:
         db.close()
-    return jsonify({'reports': [_saved_report_out(r) for r in rows],
+    return jsonify({'reports': [dict(_saved_report_out(r), email=emails.get(r['id'])) for r in rows],
                     'dashboards': [{'id': d['id'], 'name': d['name']} for d in dashes],
                     'max': _SAVED_RPT_MAX_PER_USER})
 
@@ -43571,8 +43832,10 @@ def saved_reports_edit(rid):
                                               and str(w.get('saved_report_id')) == str(rid))]
                 if len(keep) != len(ws):
                     cfg['widgets'] = keep
+                    before = _snapshot_row(db, 'asset_dashboards', d['id'])
                     db.execute('UPDATE asset_dashboards SET config_json = %s, '
                                'updated_at = CURRENT_TIMESTAMP WHERE id = %s', (json.dumps(cfg), d['id']))
+                    _audit_dashboard(db, d['id'], before)
             db.commit()
             syslog_logger.info(f"REPORT_SAVED_DELETE id={rid} by={session.get('username')}")
             return jsonify({'success': True})
@@ -43600,31 +43863,41 @@ def saved_reports_edit(rid):
     return jsonify({'success': True, 'report': _saved_report_out(row)})
 
 
+def _saved_report_people(db, tab):
+    """Every account that can open Reports: {id, name, role, access, can_open
+    (this tab), email ('' = none that is confirmed)}, by name."""
+    area = _SAVED_RPT_TAB_AREA.get(tab)
+    piano_on = module_enabled('piano_tuning')
+    emails = {p['id']: p['email'] for p in _audience_people(db)}
+    out = []
+    for r in db.execute(
+            f"""SELECT u.id, COALESCE(NULLIF(TRIM(u.display_name), ''), u.username) AS name,
+                       {_SAVED_RPT_USER_FLAGS}
+                  FROM users u WHERE {_saved_report_recipient_sql()}
+                 ORDER BY LOWER(COALESCE(NULLIF(TRIM(u.display_name), ''), u.username)), u.id""").fetchall():
+        areas = _saved_report_user_areas(r, piano_on)
+        out.append({'id': r['id'], 'name': r['name'], 'role': r['role'] or '',
+                    'access': _saved_report_access_label(areas, piano_on),
+                    'can_open': area is None or area in areas,
+                    'email': emails.get(r['id'], '')})
+    return out
+
+
 @app.route('/api/reports/saved/people')
 @reports_required
 def saved_reports_people():
     """Who a saved report can be sent to (accounts that can open Reports).
     `?tab=<tab>`: per person, whether they can open THAT tab (`can_open`),
     plus a plain `access` label ('Assets reports', 'All reports' …)."""
-    area = _SAVED_RPT_TAB_AREA.get(request.args.get('tab') or '')
-    piano_on = module_enabled('piano_tuning')
     db = get_db()
     try:
-        rows = db.execute(
-            f"""SELECT u.id, COALESCE(NULLIF(TRIM(u.display_name), ''), u.username) AS name,
-                       {_SAVED_RPT_USER_FLAGS}
-                  FROM users u WHERE {_saved_report_recipient_sql()} AND u.id <> %s
-                 ORDER BY LOWER(COALESCE(NULLIF(TRIM(u.display_name), ''), u.username)), u.id""",
-            (session['user_id'],)).fetchall()
+        people = _saved_report_people(db, request.args.get('tab') or '')
     finally:
         db.close()
-    out = []
-    for r in rows:
-        areas = _saved_report_user_areas(r, piano_on)
-        out.append({'id': r['id'], 'name': r['name'], 'role': r['role'] or '',
-                    'access': _saved_report_access_label(areas, piano_on),
-                    'can_open': area is None or area in areas})
-    return jsonify({'people': out})
+    out = [dict({k: v for k, v in p.items() if k != 'email'}, has_email=bool(p['email']))
+           for p in people if p['id'] != session['user_id']]
+    me = next((p for p in people if p['id'] == session['user_id']), None)
+    return jsonify({'people': out, 'me': {'id': session['user_id'], 'has_email': bool(me and me['email'])}})
 
 
 @app.route('/api/reports/saved/<int:rid>/send', methods=['POST'])
@@ -43734,6 +44007,8 @@ def saved_reports_to_dashboard(rid):
                 "INSERT INTO asset_dashboards (user_id, name, is_public, public_slug, layout, config_json) "
                 "VALUES (%s, %s, 0, NULL, 'saved_report', %s) RETURNING id",
                 (uid, name, json.dumps({'widgets': [widget]}))).fetchone()['id']
+            log_audit(db, 'DASHBOARD_CREATE', 'dashboard', did, detail=name,
+                      after=_snapshot_row(db, 'asset_dashboards', did))
             already = False
         else:
             try:
@@ -43746,7 +44021,7 @@ def saved_reports_to_dashboard(rid):
                 return jsonify({'error': 'Dashboard not found.'}), 404
             cfg = _dash_config(d['config_json'])
             widgets = _dash_widgets(cfg)
-            if not widgets:
+            if 'widgets' not in cfg and d['layout'] != 'saved_report':
                 widgets = [{'type': d['layout'] or 'combined'}]    # a pre-widget dashboard
             already = any(_is_saved_report_widget(w, rid) for w in widgets)
             if not already:
@@ -43754,8 +44029,10 @@ def saved_reports_to_dashboard(rid):
                     return jsonify({'error': 'That dashboard is full.'}), 409
                 widgets.append(widget)
                 cfg['widgets'] = widgets
+                before = _snapshot_row(db, 'asset_dashboards', did)
                 db.execute('UPDATE asset_dashboards SET config_json = %s, '
                            'updated_at = CURRENT_TIMESTAMP WHERE id = %s', (json.dumps(cfg), did))
+                _audit_dashboard(db, did, before)
         db.commit()
     finally:
         db.close()
@@ -43804,6 +44081,58 @@ def saved_reports_widget(rid):
                     'open_url': f'/reports?saved={int(rid)}' if mine else ''})
 
 
+# ── Weekly e-mail of a saved report (3.107.0) ────────────────────────────────
+# Schedule, claims and send are in report_emails.py; only the parts that need
+# the report engine are here.
+
+def _report_email_access_key(user):
+    """People with the same key see the same report."""
+    return (user['role'] in ('admin', 'staff'), user['role'] == 'admin',
+            *(bool(user[k]) for k in ('is_scheduler', 'is_asset_manager', 'is_piano_manager',
+                                      'is_fire_watch_manager')))
+
+
+def _report_email_render(report, user, by):
+    """(report for the e-mail body, PDF bytes) of a saved report as `user`
+    may see it, or None when it refuses them. Runs in its own request context
+    signed in as that person: nothing of the caller's session is used, and the
+    session is never stored."""
+    view = _saved_report_view(report)
+    q = dict(_saved_report_query(view), report=view['tab'])
+    with app.app_context(), app.test_request_context('/reports/pdf', query_string=q):
+        _populate_session_from_user(user)
+        try:
+            refusal, r = _rpt_assemble(view['tab'], report_emails.MAIL_ROWS)
+            if refusal is not None:
+                return None
+            _refusal, full = _rpt_assemble(view['tab'], _RPT_PDF_ROW_CAP, split=True)
+        except HTTPException:           # a module that is off, a role decorator
+            return None
+        return (r, _rpt_pdf_bytes(full, by)) if full else None
+
+
+import report_emails  # noqa: E402
+
+report_emails.register(
+    app,
+    get_db=get_db,
+    am_i_leader=am_i_leader,
+    reports_required=reports_required,
+    rate_limit=_rate_limit,
+    json_obj=_json_obj,
+    syslog_logger=syslog_logger,
+    log_audit_save=log_audit_save,
+    user_cols=_SESSION_USER_COLS,
+    people=_saved_report_people,
+    access_key=_report_email_access_key,
+    render=_report_email_render,
+    mail=_mail,
+    mail_url=_mail_url,
+    send_email=_send_email,
+    reason=lambda msg: _email_error_explain('', msg)['title'],
+)
+
+
 @app.route('/reports/assets')
 @asset_manager_required
 def asset_reports():
@@ -43825,11 +44154,7 @@ def asset_reports_data():
 
 
 def _asset_reports_rows(db, asset_type_id, asset_category_id):
-    params = []
-    # Test/demo shows are excluded from reporting so a test show's assets never
-    # show up as real revenue/inventory usage — see shows.is_test.
-    where = ["COALESCE(s.is_test, 0) = 0", "COALESCE(s.is_cancelled, 0) = 0",
-             "COALESCE(s.is_tentative, 0) = 0"]
+    params, where = [], []
 
     if asset_type_id:
         where.append("sa.asset_type_id = %s")
@@ -43840,12 +44165,11 @@ def _asset_reports_rows(db, asset_type_id, asset_category_id):
         params.append(asset_category_id)
 
     # Company / venue / dates / drill filters: the same show set every other
-    # report tab uses (effective date, trimmed venue, _company_key match).
+    # report tab uses (effective date, trimmed venue, _company_key match; no
+    # test, cancelled or tentative shows).
     where.append("s.id = ANY(%s)")
     shows = _report_shows(db)
     params.append(list(shows) or [0])
-
-    where_sql = ('WHERE ' + ' AND '.join(where)) if where else ''
 
     rows = db.execute(f"""
         SELECT sa.id, sa.quantity, sa.locked_price, sa.rental_start, sa.rental_end,
@@ -43859,7 +44183,7 @@ def _asset_reports_rows(db, asset_type_id, asset_category_id):
         JOIN asset_categories ac ON ac.id = at.category_id
         JOIN shows s ON s.id = sa.show_id
         LEFT JOIN asset_items ai ON ai.id = sa.asset_item_id
-        {where_sql}
+        WHERE {' AND '.join(where)}
         ORDER BY s.show_date DESC NULLS LAST, ac.name, at.name
     """, params).fetchall()
 
@@ -43975,7 +44299,7 @@ prism_module.register(
 def _estimate_rental_totals(db, show_ids):
     """{show_id: (in-house gear $, external rentals $)} for estimates /
     budgets: the Reports' totals (_report_rental_totals) PLUS the piano
-    tuning lines the invoices bill (_ER_BILLED_SQL), so a show's budget
+    tuning and fire watch lines the invoices bill (_ER_BILLED_SQL), so a show's budget
     progress matches what the Final Invoice bills — so our gear on an
     internal arts group's show counts as 0 (3.100.0)."""
     out = {k: list(v) for k, v in _report_rental_totals(db, show_ids).items()}
@@ -43985,7 +44309,7 @@ def _estimate_rental_totals(db, show_ids):
                 out[sid][0] = 0.0
         for r in db.execute(
                 'SELECT er.show_id, SUM(er.cost) AS c FROM show_external_rentals er '
-                'WHERE er.show_id = ANY(%s) AND er.piano_tuning_id IS NOT NULL AND '
+                'WHERE er.show_id = ANY(%s) AND (er.piano_tuning_id IS NOT NULL OR er.fire_watch_id IS NOT NULL) AND '
                 + _ER_BILLED_SQL + ' GROUP BY er.show_id', (list(show_ids),)).fetchall():
             out.setdefault(r['show_id'], [0.0, 0.0])[1] += float(r['c'] or 0)
     return {k: (v[0], v[1]) for k, v in out.items()}
@@ -44016,9 +44340,109 @@ def _estimate_current_figures(db, show_id):
             'labor_basis': 'settled' if settled else 'scheduled'}
 
 
+def _estimate_past_shows(db):
+    """The past shows an estimate may be compared with: real shows the
+    signed-in person can open, whose last day is before today. Names and
+    dates only, one query (the match is on words, in Python)."""
+    ok = get_accessible_shows(session['user_id'])
+    rows = db.execute("""
+        SELECT s.id, s.name, s.venue, pf.n AS performances,
+               LEAST(s.show_date, s.load_in_date, s.load_out_date, pf.first_perf) AS first_day,
+               GREATEST(s.show_date, s.load_in_date, s.load_out_date, pf.last_perf) AS last_day,
+               COALESCE(NULLIF(TRIM(ad.field_value), ''),
+                        NULLIF(TRIM(s.performance_company), ''), '') AS company
+          FROM shows s
+          LEFT JOIN (SELECT show_id, MIN(perf_date) AS first_perf, MAX(perf_date) AS last_perf,
+                            COUNT(perf_date) AS n
+                       FROM show_performances GROUP BY show_id) pf ON pf.show_id = s.id
+          LEFT JOIN advance_data ad ON ad.show_id = s.id AND ad.field_key = 'performance_company'
+         WHERE COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_cancelled, 0) = 0
+           AND COALESCE(s.is_tentative, 0) = 0
+           AND GREATEST(s.show_date, s.load_in_date, s.load_out_date, pf.last_perf) < %s""",
+        (date.today(),)).fetchall()
+    rows = [r for r in rows if ok is None or r['id'] in ok]
+    unsettled = _unsettled_show_ids(db, [r['id'] for r in rows])
+    internal = _internal_company_keys(db)
+    out = []
+    for r in rows:
+        a, b, key = _as_date(r['first_day']), _as_date(r['last_day']), _company_key(r['company'])
+        out.append({'id': r['id'], 'name': r['name'] or '', 'venue': (r['venue'] or '').strip(),
+                    'group': r['company'].strip(), 'group_key': key, 'internal': key in internal,
+                    'start': a.isoformat(), 'end': b.isoformat(), 'days': (b - a).days + 1,
+                    'performances': int(r['performances'] or 0) or 1,
+                    'settled': r['id'] not in unsettled})
+    return out
+
+
+def _estimate_past_defaults(db, show_id):
+    """What the Past shows search starts from, and the groups it can pick."""
+    s = db.execute('SELECT name, performance_company FROM shows WHERE id = %s', (show_id,)).fetchone()
+    if not s:
+        return None
+    return {'name': s['name'] or '',
+            'group': (_show_performance_company(db, show_id) or s['performance_company'] or '').strip(),
+            'groups': _performance_company_options(db, include_rates=False)}
+
+
+def _estimate_past_figures(db, show_ids):
+    """{show_id: figures} of past shows, from the engines the Final Invoice
+    uses. labor = the settled house crew (None = not settled, never 0);
+    external labor apart; gear = what was charged, savings = the value of our
+    gear on an internal arts group's show (never in a total). who = {labor
+    line id: person}, by overtime's own rule (_ot_shift_key): to count, never
+    to show."""
+    ids = list(show_ids)
+    unsettled = _unsettled_show_ids(db, ids)
+    raw, billed = _report_rental_totals(db, ids), _estimate_rental_totals(db, ids)
+    internal = _internal_show_ids(db, ids)
+    out = {}
+    with _show_rows_batched(ids):
+        for sid in ids:
+            lines, labor, who, slots = [], None, {}, {}
+            ext = _external_labor_lines(db, sid)[1]
+            if sid not in unsettled:
+                lines, total = _calc_post_show_labor_cost(db, sid)
+                labor = round(total - ext, 2)
+                who = {d['id']: _ot_shift_key(
+                    slots, d.get('crew_member_id') or d.get('src_crew_member_id'), d.get('sched_crew_name'),
+                    d.get('position_id') or (d.get('position_name') or ''), d.get('work_date') or '')
+                    for d in _post_show_labor_rows(db, sid)}
+            gear, rental = billed.get(sid, (0.0, 0.0))
+            out[sid] = {'labor': labor, 'external_labor': ext, 'lines': lines, 'who': who,
+                        'gear': round(gear, 2), 'rental': round(rental, 2),
+                        'savings': round(raw.get(sid, (0.0, 0.0))[0], 2) if sid in internal else None}
+    return out
+
+
+def _estimate_past_items(db, show_id):
+    """The lines behind those figures: billed gear, billed external rentals,
+    external labor. `cost` is what the past show had."""
+    gear = db.execute("""
+        SELECT sa.id, sa.asset_type_id, sa.quantity, sa.locked_price, sa.rental_start, sa.rental_end,
+               at.name, COALESCE(at.is_retired, 0) AS retired,
+               COALESCE(at.hide_from_pm, 0) AS hidden
+          FROM show_assets sa JOIN asset_types at ON at.id = sa.asset_type_id
+         WHERE sa.show_id = %s AND sa.is_hidden = 0 ORDER BY at.name, sa.id""", (show_id,)).fetchall()
+    rent = db.execute('SELECT er.id, er.description, er.cost FROM show_external_rentals er '
+                      f'WHERE er.show_id = %s AND {_ER_BILLED_SQL} ORDER BY er.sort_order, er.id',
+                      (show_id,)).fetchall()
+    return {'gear': [{'id': r['id'], 'type_id': r['asset_type_id'], 'name': r['name'] or '',
+                      'quantity': int(r['quantity'] or 1), 'retired': bool(r['retired']), 'hidden': bool(r['hidden']),
+                      'days': _rental_days(r['rental_start'], r['rental_end']),
+                      'cost': round(float(r['locked_price'] or 0) * int(r['quantity'] or 1), 2)}
+                     for r in gear],
+            'rentals': [{'id': r['id'], 'name': r['description'] or '', 'vendor': '',
+                         'cost': round(float(r['cost'] or 0), 2)} for r in rent],
+            'external_labor': [{'id': l['external_labor_id'], 'name': l['position_name'],
+                                'vendor': l['vendor'], 'cost': l['line_total']}
+                               for l in _external_labor_lines(db, show_id)[0]]}
+
+
 estimates_module.register(
     app,
     get_db=get_db,
+    get_app_setting=get_app_setting,
+    put_app_setting=_put_app_setting,
     login_required=login_required,
     can_access_show=can_access_show,
     module_enabled=module_enabled,
@@ -44036,14 +44460,17 @@ estimates_module.register(
     tentative_can_manage=_tentative_can_manage,
     tentative_visible=_tentative_visible,
     is_asset_authority=_is_asset_authority,
-    can_schedule_labor=_can_schedule_labor,
-    reset_asset_approval=_reset_asset_approval,
     get_logo_for_venue=_get_logo_for_venue,
     get_venue_pdf_colors=_get_venue_pdf_colors,
     pdf_font_config=_wp_font_config,
     safe_content_disposition=_safe_content_disposition,
     external_catalog=lambda db: _external_rental_catalog(db),
     is_external_type=lambda db, tid: _is_external_type(db, tid),
+    past_shows=_estimate_past_shows,
+    past_defaults=_estimate_past_defaults,
+    past_figures=_estimate_past_figures,
+    past_items=_estimate_past_items,
+    company_key=_company_key,
     upload_max=_get_upload_max,
     file_store=file_store,
     s3_storage=s3_storage,
@@ -44064,6 +44491,53 @@ security_module.register(
     show_span_dates=_show_span_dates,
     pdf_font_config=_wp_font_config,
     pm_contacts_for_show=_pm_contacts_for_show,
+)
+
+
+# ─── Fire Watch (sandboxed) ───────────────────────────────────────────────────
+# Requests on the show page, the manager's list on /external-services, the
+# filled PDF form and its e-mail. Everything is in fire_watch_module.py; this
+# file calls it for the schedule rows, the nav badge and the scheduler job.
+fire_watch_module.register(
+    app,
+    get_db=get_db,
+    login_required=login_required,
+    is_manager=_is_fire_watch_manager,
+    module_enabled=module_enabled,
+    can_access_show=can_access_show,
+    am_i_leader=am_i_leader,
+    get_app_setting=get_app_setting,
+    put_app_setting=_put_app_setting,
+    settings_values=_settings_values,
+    audit_settings_save=audit_settings_save,
+    log_audit=log_audit,
+    log_audit_save=log_audit_save,
+    audit_diff=audit_diff,
+    snapshot_row=_snapshot_row,
+    json_obj=_json_obj,
+    syslog_logger=syslog_logger,
+    as_date=_as_date,
+    ts_out=_ts_out,
+    labor_time=_labor_time,
+    parse_extra=_parse_extra_recipients,
+    venues=_get_distinct_venues,
+    pm_contacts_for_show=_pm_contacts_for_show,
+    show_real_sql=_SHOW_REAL_SQL,
+    sync_schedule=_sync_managed_schedule_rows,
+    notify_users=notify_users,
+    role_user_ids=_role_user_ids,
+    mail=_mail,
+    mail_url=_mail_url,
+    mail_date=_mail_date,
+    test_show_no_email=TEST_SHOW_NO_EMAIL,
+    mail_value=_mail_value,
+    send_email=_send_email,
+    send_simple=_send_simple_email,
+    advance_values=_pdf_form_advance_values,
+    template_blob_col=lambda: file_store.in_db_col('pdf_templates'),
+    template_bytes=_pdf_template_bytes,
+    stamp_pdf=_stamp_pdf_form,
+    stamp_missing=PdfStampLibraryMissing,
 )
 
 
@@ -44121,6 +44595,7 @@ security_rundown.register(
     fmt_time=hhmm_filter,
     schedule_pdf=_rundown_schedule_pdf,
     signin_pdf=_rundown_signin_pdf,
+    fire_watch_days=fire_watch_module.rundown_days,
 )
 
 
@@ -44134,6 +44609,8 @@ import find_module  # noqa: E402
 
 ai_module.register(
     app,
+    settings_values=_settings_values,
+    audit_settings_save=audit_settings_save,
     get_db=get_db,
     get_app_setting=get_app_setting,
     syslog_logger=syslog_logger,
@@ -44153,6 +44630,7 @@ ai_module.register(
     labor_cost_period=_report_labor_cost_period,
     get_accessible_shows=get_accessible_shows,
     calc_post_show_labor_cost=_calc_post_show_labor_cost,
+    show_rows_batched=_show_rows_batched,
     unsettled_show_ids=_unsettled_show_ids,
     pm_contacts_many=_pm_contacts_many,
     module_enabled=module_enabled,
@@ -44180,6 +44658,7 @@ chat_module.register(
     syslog_logger=syslog_logger,
     module_enabled=module_enabled,
     can_access_show=can_access_show,
+    accessible_show_ids=accessible_show_ids,
     notify_mentions=_notify_comment_mentions,
 )
 
@@ -44248,20 +44727,7 @@ def _pm_create_show(db, name, show_date, venue, show_mode, user_id, tentative=Fa
           1 if tentative else 0, user_id if tentative else None,
           project_id if tentative else None)).fetchone()['id']
 
-    for key, val in [('show_name', name), ('show_date', show_date or ''),
-                     ('show_time', show_time), ('venue', venue)]:
-        if val:
-            db.execute("""
-                INSERT INTO advance_data (show_id, field_key, field_value)
-                VALUES (%s, %s, %s)
-                ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
-            """, (show_id, key, val))
-
-    if show_date:
-        db.execute("""
-            INSERT INTO show_performances (show_id, perf_date, perf_time, sort_order)
-            VALUES (%s, %s, %s, 0)
-        """, (show_id, show_date, show_time))
+    _seed_new_show(db, show_id, name, show_date, show_time, venue)
 
     _new_show_audit(db, show_id, tentative)
     return show_id
@@ -44293,7 +44759,7 @@ def _pm_show_bars(db, show_ids):
         SELECT id, name, venue, show_mode, status, show_date, load_in_date,
                load_out_date, prism_status, is_test, COALESCE(is_tentative, 0) AS is_tentative,
                schedule_follows_show_id, COALESCE(schedule_follow_offset, 0) AS follow_offset
-          FROM shows WHERE id = ANY(%s)
+          FROM shows WHERE id = ANY(%s) AND COALESCE(is_tentative, 0) < 2
     """, (ids,)).fetchall():
         pd = perfs.get(r['id'], [])
         show_date = _as_date(r['show_date'])
@@ -44328,9 +44794,9 @@ def _pm_show_progress(db, show_ids):
         return {}
     out = {sid: {'schedule': {'days': 0, 'rows': 0, 'last_at': None, 'last_by': ''},
                  'advance': {'answered': 0, 'total': 0}} for sid in ids}
-    for r in db.execute("""
+    for r in db.execute(f"""
         SELECT show_id, COUNT(*) AS n, COUNT(DISTINCT day_date) AS d FROM schedule_rows
-         WHERE show_id = ANY(%s) AND piano_tuning_id IS NULL
+         WHERE show_id = ANY(%s) AND {_UNMANAGED_SQL}
            AND (TRIM(COALESCE(description, '')) <> '' OR TRIM(COALESCE(start_time, '')) <> '')
          GROUP BY show_id""", (ids,)).fetchall():
         out[r['show_id']]['schedule'].update(rows=r['n'], days=r['d'])
@@ -44384,16 +44850,19 @@ def _pm_show_figures(db, show_ids):
     figure the caller may not see is None, never 0. Read-only; nothing is
     stored. `piano_billed` = the part of `piano` the shows' own invoices
     bill (_ER_BILLED_SQL: the tuning's bill_on_invoice) — what the project
-    invoice / quote prints; `piano` stays the whole expense (Reports' rule)."""
+    invoice / quote prints; `piano` stays the whole expense (Reports' rule).
+    `fire` / `fire_billed` = the same for fire watches."""
     ids = _pm_int_ids(show_ids)
     can = {'assets': bool(_can_report_assets()), 'labor': bool(_can_report_labor()),
-           'piano': bool(_can_report_piano())}
-    keys = ('assets', 'external', 'piano', 'piano_billed', 'labor_estimate', 'labor_actual')
+           'piano': bool(_can_report_piano()), 'fire': bool(_can_report_fire())}
+    keys = ('assets', 'external', 'piano', 'piano_billed', 'fire', 'fire_billed',
+            'labor_estimate', 'labor_actual')
     gate = {'assets': 'assets', 'external': 'assets', 'piano': 'piano', 'piano_billed': 'piano',
+            'fire': 'fire', 'fire_billed': 'fire',
             'labor_estimate': 'labor', 'labor_actual': 'labor'}
     uid = session.get('user_id')
     rows = [r for r in db.execute(
-        'SELECT id, name FROM shows WHERE id = ANY(%s) ORDER BY id', (ids,)).fetchall()
+        'SELECT id, name FROM shows WHERE id = ANY(%s) AND COALESCE(is_tentative, 0) < 2 ORDER BY id', (ids,)).fetchall()
         if can_access_show(uid, r['id'])] if ids else []
     ids = [r['id'] for r in rows]
     shows = {r['id']: {'show_id': r['id'], 'name': r['name'],
@@ -44407,19 +44876,25 @@ def _pm_show_figures(db, show_ids):
     if ids and can['assets']:
         for r in _report_asset_lines(db, ids):
             shows[r['show_id']]['assets'] += float(r['locked_price'] or 0) * int(r['quantity'] or 1)
-    if ids and (can['assets'] or can['piano']):
-        for sid, (ext, piano) in _report_externals(db, ids).items():
+    fire_any = False
+    if ids:
+        for sid, (ext, piano, fire) in _report_externals(db, ids).items():
+            fire_any = fire_any or bool(fire)
             if can['assets']:
                 shows[sid]['external'] = ext
             if can['piano']:
                 shows[sid]['piano'] = piano
-    if ids and can['piano']:
+            if can['fire']:
+                shows[sid]['fire'] = fire
+    for kind, col in (('piano', 'piano_tuning_id'), ('fire', 'fire_watch_id')):
+        if not (ids and can[kind]):
+            continue
         for r in db.execute(f"""
             SELECT er.show_id, SUM(er.cost) AS c FROM show_external_rentals er
-             WHERE er.show_id = ANY(%s) AND er.piano_tuning_id IS NOT NULL AND {_ER_BILLED_SQL}
+             WHERE er.show_id = ANY(%s) AND er.{col} IS NOT NULL AND {_ER_BILLED_SQL}
              GROUP BY er.show_id
         """, (ids,)).fetchall():
-            shows[r['show_id']]['piano_billed'] = float(r['c'] or 0)
+            shows[r['show_id']][kind + '_billed'] = float(r['c'] or 0)
     if can['labor']:
         with _show_rows_batched(list(shows)):
             for sid, s in shows.items():
@@ -44462,7 +44937,12 @@ def _pm_show_figures(db, show_ids):
     for k in ('assets_income', 'assets_savings'):
         totals[k] = (round(float(sum(s[k] or 0 for s in shows.values())), 2)
                      if can['assets'] else None)
-    return {'can': can, 'shows': [shows[i] for i in ids], 'totals': totals}
+    # The fire watch column shows only when there is a cost; a cost this person
+    # may not see is said, never dropped silently.
+    fire_hidden = fire_any and not can['fire']
+    can['fire'] = can['fire'] and fire_any
+    return {'can': can, 'shows': [shows[i] for i in ids], 'totals': totals,
+            'fire_hidden': fire_hidden}
 
 
 # ─── Project crew (3.66.0) — the Projects module's window on overhead labor ──
@@ -44912,7 +45392,10 @@ projects_module.register(
     log_audit=log_audit,
     syslog_logger=syslog_logger,
     module_enabled=module_enabled,
+    set_module=lambda db, on: _set_module(
+        db, next(m for m in APP_MODULES if m['key'] == 'projects'), on),
     can_access_show=can_access_show,
+    accessible_show_ids=accessible_show_ids,
     ts_out=_ts_out,
     as_date=_as_date,
     notify_users=notify_users,
@@ -44993,9 +45476,11 @@ spot_module.register(
     log_audit_save=log_audit_save,
     settings_values=_settings_values,
     audit_settings_save=audit_settings_save,
+    put_app_setting=_put_app_setting,
     syslog_logger=syslog_logger,
     db_adapter=db_adapter,
     parse_time=_parse_24h_time,
+    schedule_end=_schedule_end_minutes,
     get_distinct_venues=_get_distinct_venues,
     store_show_attachment=_store_show_attachment,
     archive_show_attachment=_archive_show_attachment,
@@ -45064,6 +45549,9 @@ file_store.register(
     get_app_setting=get_app_setting,
     admin_required=admin_required,
     log_audit=log_audit,
+    put_app_setting=_put_app_setting,
+    settings_values=_settings_values,
+    audit_settings_save=audit_settings_save,
     syslog_logger=syslog_logger,
     instance_id=f'{socket.gethostname()}:{os.getpid()}',
 )

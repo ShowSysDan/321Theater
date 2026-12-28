@@ -29,10 +29,10 @@
   </div>
   <div class="form-section-body" style="border-bottom:1px solid var(--border)">
     <p class="text-dim" style="font-size:12px;margin:0">
-      Private drafts: long advances, cost estimates and shows that a project is not sure of at this time.
+      Private drafts: long advances and shows that a project is not sure of at this time.
       Only the owner, the project members and admins can see them. The board, Home, reports, the
       Labor Scheduler and asset availability do not include them. <strong>Confirm</strong> makes a draft an ordinary show.
-      <strong>Archive</strong> puts a draft away and deletes nothing. Its estimate, labor, assets,
+      <strong>Archive</strong> puts a draft away and deletes nothing. Its labor, assets,
       files and history stay. To find it again, look in <em>Archived drafts</em>. You can restore it at any time.
     </p>
     <div class="tent-toolbar">
@@ -53,7 +53,7 @@
       <thead><tr>
         <th>Show</th><th>Venue</th><th>Date</th><th>Owner</th><th>Project</th>
         <th style="text-align:center" title="Labor requests / asset lines in the draft">Labor · Gear</th>
-        <th title="The most recent save, estimate, labor request, asset line, file or comment in the draft">Last activity</th>
+        <th title="The most recent save, labor request, asset line, file or comment in the draft">Last activity</th>
         {% if can_tentative %}<th style="text-align:right">Action</th>{% endif %}
       </tr></thead>
       <tbody>
@@ -104,8 +104,9 @@
             {% endif %}
             <form method="post" action="{{ url_for('delete_show', show_id=t.id) }}" style="display:inline"
                   data-name="{{ t.name }}"
-                  onsubmit="return confirm('Delete the tentative show “' + this.dataset.name + '” and all its data (estimate, labor, assets, files, history) PERMANENTLY? You cannot undo this.\n\nWe recommend Archive. Archive keeps the draft. Then you can find it or restore it. To keep the draft, click Cancel.')">
-              <button class="btn btn-xs btn-danger-ghost" title="Permanent. We recommend Archive.">Delete</button>
+                  onsubmit="return confirm('Delete the tentative show “' + this.dataset.name + '”? It goes off this list for all users. Its data and files stay, and an admin can restore it below, in Deleted shows.')">
+              <input type="hidden" name="next" value="{{ url_for('manage_shows') }}">
+              <button class="btn btn-xs btn-danger-ghost">Delete</button>
             </form>
           </td>
           {% endif %}
@@ -240,7 +241,7 @@
                     onclick="openCloneShow({{ s.id }})">Clone</button>
             {% endif %}
             <button type="button" class="btn btn-xs btn-ghost" data-is-test="{{ '1' if s.is_test else '0' }}"
-                    title="Reports do not include test / demo shows"
+                    title="Reports do not include test / demo shows, and these shows do not send emails"
                     onclick="toggleShowTestMode(this, {{ s.id }}, true)">{{ 'Unmark test' if s.is_test else 'Mark as test' }}</button>
             {% if s.status == 'archived' %}
             <button type="button" class="btn btn-xs btn-ghost" data-is-cancelled="{{ '1' if s.is_cancelled else '0' }}"
@@ -298,6 +299,47 @@
 </style>
 {% endif %}
 {{ settings_nav_close() }}
+
+{% if deleted_shows %}
+<details class="form-section" id="deleted-shows">
+  <summary class="form-section-header" style="cursor:pointer">
+    <span class="section-icon">◇</span> DELETED SHOWS
+    <span class="section-count ml-auto text-dim">{{ deleted_shows|length }}</span>
+  </summary>
+  <div class="form-section-body" style="border-bottom:1px solid var(--border)">
+    <p class="text-dim" style="font-size:12px;margin:0">
+      Only admins can see these shows. All their data and files stay. Click a name to see the show.
+      <strong>Restore</strong> puts the show back in the archive.
+    </p>
+  </div>
+  <div class="form-section-body no-pad" style="overflow-x:auto">
+    <table class="data-table">
+      <thead><tr><th>Show</th><th>Venue</th><th>Date</th><th style="text-align:center">Files</th><th>Deleted</th>
+        {% if can_tentative %}<th style="text-align:right">Action</th>{% endif %}</tr></thead>
+      <tbody>
+      {% for d in deleted_shows %}
+        <tr>
+          <td><a href="{{ url_for('show_page', show_id=d.id) }}" style="font-weight:500">{{ d.name }}</a>
+            {% if d.was_draft %}<span class="tentative-badge">DRAFT</span>{% endif %}</td>
+          <td class="text-dim">{{ d.venue or '—' }}</td>
+          <td class="text-dim" style="white-space:nowrap">{{ d.first_date or '—' }}</td>
+          <td class="text-dim" style="text-align:center">{{ d.files }}</td>
+          <td class="text-dim">{{ d.deleted_on or '—' }}{% if d.deleted_by %} · {{ d.deleted_by }}{% endif %}</td>
+          {% if can_tentative %}
+          <td style="text-align:right">
+            <form method="post" action="{{ url_for('undelete_show', show_id=d.id) }}" style="display:inline">
+              <input type="hidden" name="next" value="{{ url_for('manage_shows') }}">
+              <button class="btn btn-xs btn-ghost">Restore</button>
+            </form>
+          </td>
+          {% endif %}
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</details>
+{% endif %}
 {% endblock %}
 
 {% block scripts %}
@@ -402,7 +444,7 @@ async function _archiveDrafts(ids, staleOnly) {
 }
 
 async function archiveDraft(btn, id) {
-  if (!confirm('Archive the draft “' + btn.dataset.name + '”?\n\nThis deletes nothing. Its estimate, ' +
+  if (!confirm('Archive the draft “' + btn.dataset.name + '”?\n\nThis deletes nothing. Its ' +
                'labor, assets, files and history stay. You can find it in Archived drafts and restore it at any time.')) return;
   btn.disabled = true;
   const msg = document.getElementById('tent-archive-msg');
@@ -419,7 +461,7 @@ async function archiveStaleDrafts(btn) {
                    .map(tr => Number(tr.dataset.id));
   if (!ids.length) return;
   if (!confirm('Archive all ' + ids.length + ' idle draft' + (ids.length === 1 ? '' : 's') + '?\n\n' +
-               'This deletes nothing. Each draft keeps its estimate, labor, assets, files and history. ' +
+               'This deletes nothing. Each draft keeps its labor, assets, files and history. ' +
                'You can restore each draft from Archived drafts. If a person changed a draft after this page ' +
                'loaded, the system does not archive that draft.')) return;
   btn.disabled = true;

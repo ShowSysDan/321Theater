@@ -24,7 +24,7 @@ Facts contract (one dict per show; dates are ISO 'YYYY-MM-DD' strings):
                 1 answered / 0.5 pdf_form draft; missing key = unanswered
   adv_updated   last advance edit (ISO with offset) or None
   sched_days    {iso date: content rows} grouped exactly as the editor groups
-                them (piano rows and blank rows already left out)
+                them (piano / fire watch rows and blank rows already left out)
   labor         [{date: iso|None, sched: bool, crew: bool, archived: bool,
                   named: bool, at: iso|None}] — training shifts left out
   ext_labor     {lines: int, dates: [iso]} external / IATSE labor lines
@@ -110,7 +110,7 @@ for _code, _pts, _lbl in PENALTY_CODES:
     RANGES['penalty_' + _code.lower()] = ('int', 0, 25)
 
 # Field types / keys that never count toward the advance percentage.
-ADV_SKIP_TYPES = frozenset(('notes', 'piano_tuning', 'checkbox'))
+ADV_SKIP_TYPES = frozenset(('notes', 'piano_tuning', 'fire_watch', 'checkbox'))
 # Free-text types: a '-' / 'N/A' there is not an answer (a pick list or a
 # contact may still say N/A on purpose).
 ADV_FREE_TEXT_TYPES = frozenset(('text', 'textarea', 'number', 'date', 'time'))

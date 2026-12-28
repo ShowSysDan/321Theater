@@ -200,29 +200,19 @@ async function _pollAdvanceSync() {
     const fields = raced ? {} : (d.fields || {});
     let mergedCount = 0;
     for (const [key, value] of Object.entries(fields)) {
-      const el = document.querySelector(`#advance-form [data-key="${CSS.escape(key)}"]`);
+      const el = document.querySelector(`#advance-form .adv-field[data-key="${CSS.escape(key)}"]`);
       if (!el) continue;
       if (el === focused) { _advPending[key] = value; continue; }   // applied on focusout
       if (_advBaseline && key in _advBaseline) {
         const local = _advFieldValue(el);
         if (local !== _advBaseline[key] && local !== value) continue;  // unsaved edit here wins
-        _advBaseline[key] = value;
       }
-      if (el.type === 'checkbox') {
-        const next = (value === 'true');
-        if (el.checked !== next) {
-          el.checked = next;
-          mergedCount++;
-          if (!isFirstPoll) _flashField(el);
-        }
-      } else if (el.value !== value) {
-        _advSetValue(el, value);
+      if (_advPut(el, key, value)) {
         mergedCount++;
         if (!isFirstPoll) _flashField(el);
-        evaluateAllConditionals();
       }
-      _advKeepUnshowable(el, key, value);
     }
+    if (mergedCount > 0) { evaluateAllConditionals(); _syncScheduleMirrors(); }
     if (mergedCount > 0 && !isFirstPoll) {
       showSaveToast(`↓ ${mergedCount} field${mergedCount > 1 ? 's' : ''} updated`);
     }
@@ -291,6 +281,7 @@ async function _pollHeartbeat() {
 
 /** Brief amber flash on a field updated by another user. */
 function _flashField(el) {
+  if (el.type === 'hidden') el = el.closest('.yn-slider, .multi-check-popover, .arts-group-picker') || el;
   el.classList.remove('field-synced');
   void el.offsetWidth;  // force reflow to restart animation
   el.classList.add('field-synced');
@@ -319,7 +310,7 @@ function _renderFieldIndicators(users) {
     // Find the field element (input/select/textarea) and its wrapping label.
     // key is another user's reported focused_field — CSS.escape keeps a
     // malformed/hostile value from becoming selector syntax.
-    const fieldEl = document.querySelector(`#advance-form [data-key="${CSS.escape(key)}"]`);
+    const fieldEl = document.querySelector(`#advance-form .adv-field[data-key="${CSS.escape(key)}"]`);
     if (!fieldEl) continue;
 
     // Walk up to find the .field-group wrapper, then find its label
@@ -573,6 +564,7 @@ function _startSync() {
     if (activeTab === 'advance') _pollAdvanceSync();
     else if (activeTab === 'schedule' && typeof _pollScheduleSync === 'function') _pollScheduleSync();
     else if (activeTab === 'postnotes') _pollPostNotesSync();
+    if (activeTab !== 'advance') _pollHeartbeat();
   });
   // Advance tab: 2-second field-level sync poll. Below 2 s the returns
   // vanish — saves are debounced 1.5 s, so edits can't propagate faster than
@@ -592,7 +584,7 @@ function _startSync() {
 
   // All tabs: 15-second heartbeat for presence + "someone saved" notice
   _heartbeatInterval = setInterval(() => {
-    if (activeTab !== 'advance') _pollHeartbeat();
+    if (activeTab !== 'advance' && _pollDue('heartbeat')) _pollHeartbeat();
   }, 15000);
 
   // Immediate first poll to seed the _syncSince cursor and show presence
@@ -1256,6 +1248,70 @@ function _advSetValue(el, value) {
     el.appendChild(o);
     el.value = value;
   }
+  _advPaintWidget(el);
+}
+
+/* The picks a multi-select's stored value holds, as strings. A value saved
+   under another field type may parse to a number / bool / null / object:
+   normalise like the server does (3.87.1). */
+function _multiPicks(v) {
+  let a;
+  try { a = JSON.parse(v || '[]'); } catch (_) { a = [v]; }
+  if (!Array.isArray(a)) a = [a];
+  return a.filter(x => x != null && String(x) !== '').map(String);
+}
+function _multiSummary(list) {
+  const summary = list.closest('.multi-check-popover')?.querySelector('.multi-check-summary');
+  if (!summary) return;
+  const sel = Array.from(list.querySelectorAll('input[type=checkbox]:checked')).map(cb => cb.value);
+  summary.textContent = !sel.length ? '— Select —' : sel.length <= 2 ? sel.join(', ') : `${sel.length} selected`;
+  summary.classList.toggle('is-empty', !sel.length);
+}
+/* Draw a composite widget (Yes/No slider, multi-select, arts group) from the
+   value its hidden .adv-field holds. Never fires 'change': that would save. */
+function _advPaintWidget(hidden) {
+  if (hidden.type !== 'hidden') return;
+  const track = hidden.parentElement.querySelector('.yn-track');
+  if (track) { track.dataset.val = hidden.value || '-'; return; }
+  const list = hidden.closest('.multi-check-list');
+  if (list) {
+    const picks = _multiPicks(hidden.value);
+    const boxes = Array.from(list.querySelectorAll('input[type=checkbox]'));
+    // A pick the form does not list gets a box, or the next click drops it.
+    picks.filter(p => !boxes.some(cb => cb.value === p)).forEach(p => {
+      const label = document.createElement('label'), cb = document.createElement('input'), em = document.createElement('em');
+      label.className = 'multi-check-item multi-check-legacy';
+      cb.type = 'checkbox'; cb.value = p;
+      cb.disabled = list.classList.contains('multi-check-disabled');
+      em.className = 'adv-legacy-em'; em.textContent = '(no longer an option)';
+      label.append(cb, p + ' ', em);
+      list.appendChild(label);
+      boxes.push(cb);
+    });
+    boxes.forEach(cb => { cb.checked = picks.includes(cb.value); });
+    // Saved picks: the auto-select helper must not second-guess them.
+    if (picks.length) list.dataset.userTouched = '1';
+    _multiSummary(list);
+    return;
+  }
+  const select = hidden.closest('.arts-group-picker')?.querySelector('.arts-group-select');
+  if (!select) return;
+  if (hidden.value && !Array.from(select.options).some(o => o.value === hidden.value)) {
+    select.insertBefore(new Option(hidden.value, hidden.value),
+                        Array.from(select.options).find(o => o.value === '__new__') || null);
+  }
+  select.value = hidden.value;
+}
+
+/* Show a value the server holds in its control and make it the baseline.
+   → true when the control changed. The caller runs the conditions + mirrors. */
+function _advPut(el, key, value) {
+  const before = _advFieldValue(el);
+  if (_advBaseline && key in _advBaseline) _advBaseline[key] = value;
+  if (el.type === 'checkbox') el.checked = (value === 'true');
+  else if (el.value !== value) _advSetValue(el, value);
+  _advKeepUnshowable(el, key, value);
+  return _advFieldValue(el) !== before;
 }
 
 /* A control that still can't show the stored value (a checkbox holding
@@ -1267,25 +1323,24 @@ function _advKeepUnshowable(el, key, value) {
   if (!_advBaseline || !(key in _advBaseline)) return;
   const local = _advFieldValue(el);
   if (local === value) return;
-  if (el.type === 'checkbox' && (value === '' || value === 'false')) return;  // '' = unticked
   _advBaseline[key] = local;
 }
 
 /* Values other people saved to a field while it was focused here: apply
    them once it is left, if nothing was typed into it meanwhile. */
 function _advApplyPending() {
+  let n = 0;
   Object.entries(_advPending).forEach(([key, value]) => {
-    const el = document.querySelector(`#advance-form [data-key="${CSS.escape(key)}"]`);
+    const el = document.querySelector(`#advance-form .adv-field[data-key="${CSS.escape(key)}"]`);
     if (!el || el === document.activeElement) return;
     const local = _advFieldValue(el);
     delete _advPending[key];
     if (_advBaseline && local !== _advBaseline[key]) return;   // typed here: this tab's edit wins
-    if (_advBaseline) _advBaseline[key] = value;
-    if (el.type === 'checkbox') el.checked = (value === 'true'); else _advSetValue(el, value);
-    _advKeepUnshowable(el, key, value);
+    _advPut(el, key, value);
     _flashField(el);
-    evaluateAllConditionals();
+    n++;
   });
+  if (n) { evaluateAllConditionals(); _syncScheduleMirrors(); }
 }
 
 function bindAdvanceForm() {
@@ -1348,7 +1403,8 @@ function bindAdvanceForm() {
   const loadOutDateEl = form.querySelector('[data-key="load_out_date"]');
   if (loadInDateEl && loadOutDateEl) {
     loadInDateEl.addEventListener('change', () => {
-      if (loadInDateEl.value && !loadOutDateEl.value) {
+      // A date box fires while the year is still half typed (0002, 0020…).
+      if (loadInDateEl.value >= '1900' && !loadOutDateEl.value) {
         loadOutDateEl.value = loadInDateEl.value;
         scheduleSave();
       }
@@ -1379,31 +1435,7 @@ function bindAdvanceForm() {
     list.dataset.mlBound = '1';
     const hidden = list.querySelector('.adv-field');
     if (!hidden) return;
-    const popover = list.closest('.multi-check-popover');
-    const summary = popover ? popover.querySelector('.multi-check-summary') : null;
-    const updateSummary = () => {
-      if (!summary) return;
-      const selected = Array.from(list.querySelectorAll('input[type=checkbox]:checked')).map(cb => cb.value);
-      if (selected.length === 0) {
-        summary.textContent = '— Select —';
-        summary.classList.add('is-empty');
-      } else {
-        summary.textContent = selected.length <= 2 ? selected.join(', ') : `${selected.length} selected`;
-        summary.classList.remove('is-empty');
-      }
-    };
-    // restore
-    let vals = [];
-    try { vals = JSON.parse(hidden.value || '[]'); } catch(e) { vals = hidden.value ? [hidden.value] : []; }
-    // A value saved under another field type may parse to a number / bool /
-    // null / object: normalise to strings like the server does (3.87.1).
-    if (!Array.isArray(vals)) vals = (vals == null || vals === '') ? [] : [vals];
-    vals = vals.filter(v => v != null && String(v) !== '').map(String);
-    list.querySelectorAll('input[type=checkbox]').forEach(cb => { cb.checked = vals.includes(cb.value); });
-    updateSummary();
-    // If anything was saved already, treat the field as user-touched so the
-    // auto-select-visible helper doesn't second-guess the saved selection.
-    if (vals.length > 0) list.dataset.userTouched = '1';
+    _advPaintWidget(hidden);
     // Mark as user-touched on any real click — change events also fire for
     // programmatic checks (the auto-select helper), so we discriminate via
     // a 'click' on the checkbox itself.
@@ -1416,7 +1448,7 @@ function bindAdvanceForm() {
     list.addEventListener('change', () => {
       const selected = Array.from(list.querySelectorAll('input[type=checkbox]:checked')).map(cb => cb.value);
       hidden.value = JSON.stringify(selected);
-      updateSummary();
+      _multiSummary(list);
       scheduleSave();
     });
   });
@@ -1566,7 +1598,7 @@ async function _saveFieldMap(url, collect, getBase, bumpSeq) {
       setTimeout(() => setSaveStatus('', ''), 3000);
     } else {
       setSaveStatus('error', '✗ Not saved');
-      showSaveToast('✗ Not saved', 'error');
+      showSaveToast('✗ ' + (d.error || 'Not saved'), 'error');
     }
   } catch(e) {
     setSaveStatus('error', '✗ Network error');
@@ -1617,16 +1649,14 @@ function _maybeAutoSortAfterEdit(el) {
   if (!tbody || !tbody.id) return;
   const m = /^schedule-rows-(.*)$/.exec(tbody.id);
   if (!m) return;
-  const dayKey = (m[1] === 'null') ? null : m[1];
-  sortSchedRowsByTime(dayKey);
+  sortSchedRowsByTime(m[1]);
 }
 
-/* Add a row to the day identified by dayKey (date string, or null for legacy single-day) */
+/* Add a row to the day identified by dayKey (date string, or null for a dateless show) */
 // The <tbody> of a day: dayKey = date string, or null / undefined / '' for
-// the legacy single-day pane ('schedule-rows-null').
+// a dateless show's one pane.
 function _schedTbody(dayKey) {
-  const k = (dayKey === null || dayKey === undefined || dayKey === '') ? 'null' : dayKey;
-  return document.getElementById(`schedule-rows-${k}`);
+  return document.getElementById(`schedule-rows-${dayKey || _SCHED_NO_DATE}`);
 }
 
 function addScheduleRow(dayKey) {
@@ -1743,9 +1773,12 @@ function _shortDateLabel(iso) {
 }
 
 /* Tab / header label of a day: "DAY n" or, for a date outside the show's
-   dates that still holds rows (server flag `orphan`), "OFF-DATE". */
+   dates that still holds rows (server flag `orphan`), "OFF-DATE" — or
+   "FIRE WATCH" when a fire watch is all it has (`watch` 'only': it prints). */
 function _schedDayLabel(d, short) {
   const date = d.perf_date ? (short ? _shortDateLabel(d.perf_date) : d.perf_date) : '';
+  if (d.watch === 'only') return 'FIRE WATCH' + (date ? (short ? ' · ' : ': ') + date : '');
+  if (d.floating && !d.perf_date) return 'NO DATE';
   if (d.orphan) return (short ? '⚠ OFF-DATE' : 'OFF-DATE') + (date ? (short ? ' · ' : ': ') + date : '');
   return `DAY ${d.day_num || ''}` + (date ? (short ? ' · ' : ': ') + date : '');
 }
@@ -1768,43 +1801,40 @@ function _schedSetFloating(pane, d) {
   });
 }
 
+const _SCHED_NO_DATE = '__null_day';   // app.py NO_DATE_DAY
 function _renderScheduleDays(days) {
   const form = document.getElementById('schedule-form');
-  if (!form || !days.length) return;  // empty → leave fallback HTML alone
+  if (!form || !days.length) return;
   days = days.slice();
+  // The no-date pane (a show with no dates) becomes the first real day, so
+  // unsaved rows typed before any date existed move with it.
+  const existing = {};
+  form.querySelectorAll('.sched-day-pane').forEach(p => { existing[p.dataset.dayKey] = p; });
+  const fallback = !days.some(d => d.date_key === _SCHED_NO_DATE) && !existing[days[0].date_key]
+    ? existing[_SCHED_NO_DATE] : null;
   // A pane this tab still holds rows in (e.g. its date just left the show's
   // range and the rows aren't saved there yet) stays listed as OFF-DATE:
   // hiding it would make the next save drop those rows.
   form.querySelectorAll('.sched-day-pane[data-day-key]').forEach(p => {
     const k = p.dataset.dayKey || '';
     if (!k || days.some(d => d.date_key === k)) return;
-    if (!p.querySelector('.schedule-row')) return;
-    days.push({date_key: k, perf_date: /^\d{4}-\d{2}-\d{2}$/.test(k) ? k : null,
+    if (p === fallback) return;
+    if (!p.querySelector('.schedule-row')) { if (p.dataset.watch) p.remove(); return; }
+    days.push({date_key: k, watch: p.dataset.watch, perf_date: /^\d{4}-\d{2}-\d{2}$/.test(k) ? k : null,
                perfs: [], perf_ids: [], primary_perf_id: null, orphan: true, day_num: 0});
   });
   days.sort((a, b) => ((a.orphan ? 1 : 0) - (b.orphan ? 1 : 0)) ||
     String(a.perf_date || '~' + a.date_key).localeCompare(String(b.perf_date || '~' + b.date_key)));
 
-  // Index existing panes by data-day-key. Capture the fallback pane (no
-  // data-day-key) so we can promote it into the first day if needed.
-  const existing = {};
-  let fallback = null;
-  form.querySelectorAll('.sched-day-pane').forEach(p => {
-    const key = p.dataset.dayKey || '';
-    if (key) existing[key] = p;
-    else fallback = p;
-  });
-
-  // Promote the fallback pane into the first day's pane so any unsaved rows
-  // the user added before any performance existed move with them.
-  if (fallback && !existing[days[0].date_key]) {
+  if (fallback) {
     const firstKey = days[0].date_key;
+    delete existing[_SCHED_NO_DATE];
     fallback.dataset.dayKey = firstKey;
+    delete fallback.dataset.floating;     // _schedSetFloating below sets it again
     fallback.dataset.perfId = days[0].primary_perf_id || '';
     const tbody = fallback.querySelector('tbody');
     if (tbody) tbody.id = `schedule-rows-${firstKey}`;
-    // The fallback pane's footer button was rendered with dayKey=null —
-    // re-bind it to the new date_key so clicking "+ Add Row" targets the
+    // The footer button was rendered with the old day key: re-bind it to the new date_key so clicking "+ Add Row" targets the
     // promoted day's tbody. (The header — Tools menu included — is fully
     // replaced below by _updateDayPaneHeader; the menus read the pane's
     // data-day-key when they open.)
@@ -1829,7 +1859,7 @@ function _renderScheduleDays(days) {
           _schedRowBase.set(id, _schedSig(fallback, _schedCells(tr)));
         }
       });
-      if (_schedOrderBase[''] !== undefined) { _schedOrderBase[firstKey] = _schedOrderBase['']; delete _schedOrderBase['']; }
+      if (_schedOrderBase[_SCHED_NO_DATE] !== undefined) { _schedOrderBase[firstKey] = _schedOrderBase[_SCHED_NO_DATE]; delete _schedOrderBase[_SCHED_NO_DATE]; }
     }
   }
 
@@ -2002,7 +2032,7 @@ function _buildPaneHeader(d, dayNum, totalDays) {
     : '';
   const keyArg = JSON.stringify(d.date_key);
   let actions = '';
-  if (!_schedRO()) {
+  if (!_schedRO() && d.watch !== 'only') {
     // Same markup as show.html's day header: the per-day Tools menu (built
     // when it opens — ToolsMenu 'sched-day') + the visible "+ Add Row".
     const tools = _showToolsOk()
@@ -2041,13 +2071,18 @@ function _updateDayPaneHeader(pane, d, dayNum, totalDays) {
 
 function _setOrphanNote(pane, d) {
   const sec = pane.querySelector('.form-section');
-  let note = pane.querySelector('.sched-orphan-note');
-  if (!d.orphan) { note?.remove(); return; }
-  if (note || !sec) return;
-  note = document.createElement('div');
+  pane.querySelector('.sched-orphan-note')?.remove();
+  // A day with only a fire watch takes no rows: they would not print.
+  pane.querySelector('.form-section-footer')?.classList.toggle('hidden', d.watch === 'only');
+  if (!d.orphan) { delete pane.dataset.watch; return; }
+  pane.dataset.watch = d.watch || 'none';
+  if (!sec) return;
+  const fire = d.watch === 'only' || d.watch === 'some';
+  const note = document.createElement('div');
   note.className = 'sched-orphan-note';
   note.innerHTML = `<strong>${_esc(d.perf_date || d.date_key)} is not in the dates of this show.</strong>
-    The app does not print these rows. Copy them to a different day (Tools → Copy from day on that day) or delete them.`;
+    ${fire ? 'The fire watch on this date prints on the production schedule.' : ''}
+    ${d.watch === 'only' ? '' : `${fire ? 'The other rows' : 'These rows'} do not print. Copy them to a different day (Tools → Copy from day on that day) or delete them.`}`;
   sec.querySelector('.form-section-header')?.insertAdjacentElement('afterend', note);
 }
 
@@ -2132,7 +2167,7 @@ function _syncDayTabs(form, days) {
     btn.type = 'button';
     const isActive = d.date_key === activeKey;
     btn.className = `btn btn-sm ${isActive ? 'btn-primary' : 'btn-ghost'} sched-day-tab` +
-                    (d.orphan ? ' sched-day-tab-orphan' : '');
+                    (d.orphan && d.watch !== 'only' ? ' sched-day-tab-orphan' : '');
     btn.dataset.dayKey = d.date_key;
     btn.dataset.perfId = d.primary_perf_id || '';
     btn.setAttribute('onclick', `switchSchedDay(${JSON.stringify(d.date_key)}, this)`);
@@ -2340,9 +2375,8 @@ function _schedNewRow(r) {
 
 /* ── Row highlight (3.104.0) ──
    tr[data-hl] = '1'–'4': a slot, never a color. The colors are the --shl-*
-   variables that show.html sets from the venue's paperwork colors
-   (style.css holds the app's own as fallback). It is one more value of the
-   row (_schedCells / _schedSig), so saves, the live merge, templates and
+   variables in style.css (app.py SCHED_HIGHLIGHTS on paper). It is one more
+   value of the row (_schedCells / _schedSig), so saves, the live merge, templates and
    History carry it like a cell. */
 function _schedHl(v) { return /^[1-4]$/.test(String(v || '')) ? String(v) : ''; }
 function _schedSetHl(tr, v) {
@@ -2353,8 +2387,7 @@ function _schedHlBtn() {   // show.html and settings.html render the same markup
   return '<button type="button" class="row-hl-btn" title="Highlight this row" aria-label="Highlight this row" aria-haspopup="menu"></button>';
 }
 function _schedHlName(v) {
-  v = _schedHl(v);
-  return v ? 'color ' + v + ((window.SCHED_HL_NAMES || {})[v] ? ` (${window.SCHED_HL_NAMES[v]})` : '') : 'none';
+  return {1: 'yellow', 2: 'pink', 3: 'green', 4: 'blue'}[_schedHl(v)] || 'none';
 }
 function _schedHlDot(v) {   // a small mark for read-only lists (History, import)
   v = _schedHl(v);
@@ -2664,6 +2697,7 @@ function collectScheduleData() {
       rows.push(Object.assign({perf_id: perfId, day_date: dayDate}, _schedCells(tr), {
         // Piano Tuning rows keep their link; the server re-derives their text.
         piano_tuning_id: tr.dataset.pianoId ? parseInt(tr.dataset.pianoId, 10) : null,
+        fire_watch_id: tr.dataset.fireId ? parseInt(tr.dataset.fireId, 10) : null,
       }));
     });
   });
@@ -2864,7 +2898,7 @@ async function _schedResync() {
   if (!st.success || !st.rows) return;
   const local = Array.from(form.querySelectorAll('tr.schedule-row:not([data-row-id]):not(.piano-sched-row)'));
   st.rows.forEach(sr => {
-    if (sr.piano_id || form.querySelector(`tr.schedule-row[data-row-id="${sr.id}"]`) || _schedRowBase.has(sr.id)) return;
+    if (_schedManaged(sr) || form.querySelector(`tr.schedule-row[data-row-id="${sr.id}"]`) || _schedRowBase.has(sr.id)) return;
     const pane = form.querySelector(`.sched-day-pane[data-day-key="${CSS.escape(sr.day)}"]`);
     if (!pane) return;
     const sig = _schedSig(pane, sr);
@@ -2998,8 +3032,28 @@ async function _saveScheduleNow(opts) {
   }
 }
 
+/* A row owned by a piano tuning or a fire watch: the selector of its <tr>
+   ('' = an ordinary row). `.piano-sched-row` = every managed (read-only) row. */
+function _schedManaged(r) {
+  return r.piano_id ? `tr[data-piano-id="${r.piano_id}"]` : r.fire_id ? `tr[data-fire-id="${r.fire_id}"]` : '';
+}
+
 /* Build a <tr> for a row that came from the server. */
 function _schedServerRow(r) {
+  if (r.fire_id) {
+    const tr = document.createElement('tr');
+    tr.className = 'schedule-row piano-sched-row fire-sched-row';
+    tr.dataset.fireId = r.fire_id;
+    tr.title = 'Fire Watch added this row. To change it, use the Fire Watch panel on the Advance tab.';
+    tr.innerHTML = `
+      ${_schedRO() ? '' : '<td class="drag-col"></td>'}
+      <td><input type="text" class="sched-cell" value="${_esc(r.start_time)}" readonly tabindex="-1"></td>
+      <td><input type="text" class="sched-cell" value="${_esc(r.end_time)}" readonly tabindex="-1"></td>
+      <td><span class="fire-tag">FIRE WATCH</span><input type="hidden" class="sched-cell" value="${_esc(r.description)}"></td>
+      <td><span class="fire-note">${_esc(r.notes)}</span><input type="hidden" class="sched-cell" value="${_esc(r.notes)}"></td>
+      ${_schedRO() ? '' : '<td></td>'}`;
+    return tr;
+  }
   if (r.piano_id) {
     const tr = document.createElement('tr');
     tr.className = 'schedule-row piano-sched-row';
@@ -3031,6 +3085,8 @@ function _schedSetCells(tr, r) {
   ['start_time', 'end_time', 'description', 'notes'].forEach((f, i) => {
     if (c[i] && c[i].value !== (r[f] || '')) { c[i].value = r[f] || ''; changed = true; }
   });
+  const note = tr.querySelector('.fire-note');
+  if (note) note.textContent = r.notes || '';
   return changed;
 }
 
@@ -3100,18 +3156,27 @@ function _schedMerge(form, st) {
   form.querySelectorAll('.sched-day-pane').forEach(p => { panes[_schedPaneKey(p)] = p; });
   const byDay = {};
   (st.rows || []).forEach(r => { (byDay[r.day] = byDay[r.day] || []).push(r); });
-  const serverIds = new Set((st.rows || []).filter(r => !r.piano_id).map(r => r.id));
-  const serverPiano = new Set((st.rows || []).filter(r => r.piano_id).map(r => String(r.piano_id)));
+  const serverIds = new Set((st.rows || []).filter(r => !_schedManaged(r)).map(r => r.id));
+  const serverManaged = (st.rows || []).map(_schedManaged).filter(Boolean);
   let changes = 0, needStructure = false, skipped = 0;
   const touchedPanes = new Set();
+  // An off-date day whose fire watch came, left or got rows beside it: its
+  // note, buttons and tab change.
+  Object.entries(panes).forEach(([key, pane]) => {
+    if (!pane.dataset.watch) return;
+    const rows = byDay[key] || [], fire = rows.some(r => r.fire_id);
+    const now = !fire ? 'none' : rows.some(r => !_schedManaged(r)) ? 'some' : 'only';
+    if (!rows.length || now !== pane.dataset.watch) needStructure = true;
+  });
 
   Object.entries(byDay).forEach(([key, rows]) => {
     const pane = panes[key];
     if (!pane) { needStructure = true; skipped += rows.length; return; }
     const tbody = pane.querySelector('tbody');
     rows.forEach(r => {
-      if (r.piano_id) {
-        let tr = form.querySelector(`tr.piano-sched-row[data-piano-id="${r.piano_id}"]`);
+      const managed = _schedManaged(r);
+      if (managed) {
+        const tr = form.querySelector(managed);
         if (!tr) { tbody.appendChild(_schedServerRow(r)); touchedPanes.add(pane); changes++; return; }
         if (tr.closest('.sched-day-pane') !== pane) { tbody.appendChild(tr); touchedPanes.add(pane); changes++; }
         if (_schedSetCells(tr, r)) changes++;
@@ -3142,7 +3207,7 @@ function _schedMerge(form, st) {
     });
   });
 
-  // Rows / piano rows deleted elsewhere.
+  // Rows / managed rows deleted elsewhere.
   form.querySelectorAll('tr.schedule-row[data-row-id]').forEach(tr => {
     const id = parseInt(tr.dataset.rowId, 10);
     if (serverIds.has(id)) { if (_schedRemotePending.get(id) === null) _schedRemotePending.delete(id); return; }
@@ -3152,7 +3217,7 @@ function _schedMerge(form, st) {
     tr.remove(); _schedRowBase.delete(id); changes++;
   });
   form.querySelectorAll('tr.piano-sched-row').forEach(tr => {
-    if (!serverPiano.has(String(tr.dataset.pianoId))) { tr.remove(); changes++; }
+    if (!serverManaged.some(s => tr.matches(s))) { tr.remove(); changes++; }
   });
 
   // Order: adopt the saved order for a day this page hasn't reordered or
@@ -3173,8 +3238,8 @@ function _schedMerge(form, st) {
                   knownOrder === (_schedOrderBase[key] || '[]') &&
                   [...tbody.querySelectorAll('tr.schedule-row[data-row-id]')].every(t =>
                     _schedRowBase.get(parseInt(t.dataset.rowId, 10)) === _schedSig(pane, _schedCells(t)));
-    const want = rows.map(r => r.piano_id
-      ? tbody.querySelector(`tr.piano-sched-row[data-piano-id="${r.piano_id}"]`)
+    const want = rows.map(r => _schedManaged(r)
+      ? tbody.querySelector(_schedManaged(r))
       : tbody.querySelector(`tr.schedule-row[data-row-id="${r.id}"]`)).filter(Boolean);
     if (clean) {
       const cur = [...tbody.querySelectorAll('tr.schedule-row')];
@@ -3182,13 +3247,13 @@ function _schedMerge(form, st) {
         want.forEach(t => tbody.appendChild(t));
         changes++;
       }
-      _schedOrderBase[key] = JSON.stringify(rows.filter(r => !r.piano_id).map(r => r.id));
+      _schedOrderBase[key] = JSON.stringify(rows.filter(r => !_schedManaged(r)).map(r => r.id));
     } else if (touchedPanes.has(pane)) {
       _schedPlaceByTime(tbody, rows);
       // Not reordered here and nothing typed: the saved order is the baseline,
       // so an unrelated save from this tab never carries an order op.
       if (pane.dataset.reordered !== '1' && !tbody.querySelector('tr.schedule-row:not([data-row-id]):not(.piano-sched-row)')) {
-        _schedOrderBase[key] = JSON.stringify(rows.filter(r => !r.piano_id).map(r => r.id));
+        _schedOrderBase[key] = JSON.stringify(rows.filter(r => !_schedManaged(r)).map(r => r.id));
       }
     }
   });
@@ -3223,7 +3288,7 @@ function _schedMerge(form, st) {
 
 /* Move rows that just arrived into time order without disturbing the rest. */
 function _schedPlaceByTime(tbody, serverRows) {
-  const newIds = new Set(serverRows.filter(r => !r.piano_id).map(r => String(r.id)));
+  const newIds = new Set(serverRows.filter(r => !_schedManaged(r)).map(r => String(r.id)));
   [...tbody.querySelectorAll('tr.schedule-row[data-row-id]')].forEach(tr => {
     if (!newIds.has(tr.dataset.rowId) || !tr.classList.contains('field-synced')) return;
     const k = _schedTimeKey(_schedCells(tr).start_time);
@@ -3238,8 +3303,7 @@ function _schedPlaceByTime(tbody, serverRows) {
 }
 
 /* ── Day PM bar on the schedule editor (3.35.0) ──────────────────────────
-   Each DATED day pane (off-date days too; never a __null_* day or the
-   no-days fallback pane) has a bar between its header and its table: the
+   Each DATED day pane (off-date days too; never a __null_* day) has a bar between its header and its table: the
    day's covering PM picker and the on-duty PM's contact. The value is
    show_labor_days.cover_pm — the SAME setting as the Labor Requests tab's
    "Day PM" — saved via LaborDays.save (PUT /labor-days), never through the
@@ -3558,18 +3622,24 @@ function _normalizeCondPunct(s) {
 /* THE parser of a show-when condition (3.99.0): the evaluator below, the
    checker / builder in Settings (form_conditions.js) and the form preview all
    read it, so what they say is what the form does.
-   → [{raw, key, op: 'is' | 'not' | null, values: []}]; clauses are joined by
-   '&&' and ALL must be true. '=' = the value is one of the list, '!=' = it is
-   none of them; a comma always splits. op null = no '=' in it: skipped. */
-function parseShowWhen(cond) {
-  return _normalizeCondPunct(cond).split('&&').map(c => c.trim()).filter(Boolean).map(raw => {
+   → groups joined by '||' (ANY must be true), each a list of clauses joined
+   by '&&' (ALL must be true): [[{raw, key, op: 'is' | 'not' | null, values}]].
+   '=' = the value is one of the list, '!=' = it is none of them; a comma
+   always splits; the value "" (two quotes) = no answer. op null = no '=' in
+   it: skipped. '||' is an operator only when a rule (key=, key!=) follows it,
+   so an answer with '||' in its text stays an answer. */
+const _COND_OR = /\|\|(?=\s*(?:(?!&&)[^\s=!|,])+\s*!?=)/;
+function parseShowWhenGroups(cond) {
+  return _normalizeCondPunct(cond).split(_COND_OR).map(g => g.split('&&').map(c => c.trim()).filter(Boolean).map(raw => {
     const neq = raw.indexOf('!='), eq = raw.indexOf('=');
     if (eq === -1) return {raw, key: '', op: null, values: []};
     const at = neq !== -1 ? neq : eq;
     return {raw, key: raw.slice(0, at).trim(), op: neq !== -1 ? 'not' : 'is',
-            values: raw.slice(at + (neq !== -1 ? 2 : 1)).split(',').map(v => v.trim()).filter(Boolean)};
-  });
+            values: raw.slice(at + (neq !== -1 ? 2 : 1)).split(',').map(v => v.trim()).filter(Boolean).map(v => v === '""' ? '' : v)};
+  })).filter(g => g.length);
 }
+/* Every clause of every group, for readers that only need the triggers. */
+function parseShowWhen(cond) { return parseShowWhenGroups(cond).flat(); }
 /* The control that holds a trigger's value. Never a bare [data-key] lookup:
    a form section, a multi-select list and the arts-group picker carry
    data-key on a <div> too, which has no value — conditions on those fields
@@ -3584,9 +3654,7 @@ function _condTrigger(key) {
 function _condValues(trigger) {
   const v = _advFieldValue(trigger);
   if (trigger.closest('.multi-check-list')) {
-    let a;
-    try { a = JSON.parse(v || '[]'); } catch (_) { a = v ? [v] : []; }
-    if (!Array.isArray(a)) a = a == null || a === '' ? [] : [a];
+    const a = _multiPicks(v);
     return a.length ? a.map(_normalizeCondPunct) : [''];
   }
   return [_normalizeCondPunct(v)];
@@ -3604,18 +3672,22 @@ function _evaluateAllConditionalsImpl() {
   // reset them in a second pass.
   const _affectedSelects = new Set();
   document.querySelectorAll('[data-show-when]').forEach(el => {
-    let matches = true;
+    let matches = false;
     let evaluated = false;
     let edited = false;   // a trigger was changed on THIS page (3.87.1)
-    for (const {key, op, values} of parseShowWhen(el.dataset.showWhen)) {
-      if (!op) continue;
-      const trigger = _condTrigger(key);
-      if (!trigger) continue;
-      evaluated = true;
-      if (_condTriggerEdited(trigger, key)) edited = true;
-      const hit = _condValues(trigger).some(v => values.includes(v));
-      const ok = op === 'not' ? !hit : hit;
-      if (!ok) { matches = false; break; }
+    for (const group of parseShowWhenGroups(el.dataset.showWhen)) {
+      let ok = true, live = false;
+      for (const {key, op, values} of group) {
+        if (!op) continue;
+        const trigger = _condTrigger(key);
+        if (!trigger) continue;
+        live = true;
+        if (_condTriggerEdited(trigger, key)) edited = true;
+        const hit = _condValues(trigger).some(v => values.includes(v));
+        if (op === 'not' ? hit : !hit) { ok = false; break; }
+      }
+      // A group with no live rule says nothing: it can't make the whole true.
+      if (live) { evaluated = true; if (ok) { matches = true; break; } }
     }
     // No parseable clause with a live trigger → leave the element alone
     // (same lenient behavior the single-condition parser had).
@@ -3745,7 +3817,7 @@ window.addEventListener('beforeunload', e => {
 // list, so a field drag never moves a section and vice versa.
 //   handle:   selector of a grip inside each node; the node is draggable only
 //             while the grip is pressed (nodes without one are skipped).
-//   stopProp: stop dragstart bubbling (rows nested inside a draggable section).
+//   stopProp: stop dragstart / dragend bubbling (rows nested inside a draggable section).
 function _bindDragReorder(nodes, {handle = null, stopProp = false, onDrop} = {}) {
   let src = null;
   nodes.forEach(node => {
@@ -3769,7 +3841,8 @@ function _bindDragReorder(nodes, {handle = null, stopProp = false, onDrop} = {})
       const mid  = rect.top + rect.height / 2;
       node.parentNode.insertBefore(src, e.clientY < mid ? node : node.nextSibling);
     });
-    node.addEventListener('dragend', () => {
+    node.addEventListener('dragend', e => {
+      if (stopProp) e.stopPropagation();
       if (handle) node.draggable = false;
       if (src) src.classList.remove('dragging');
       src = null;
@@ -3787,21 +3860,23 @@ async function _postOrder(url, body) {
       body: JSON.stringify(body)
     });
     const d = await resp.json().catch(() => ({}));
-    if (d.success) showSaveToast('✓ Order saved');
-  } catch (_) {}
+    if (d.success) { showSaveToast('✓ Order saved'); return; }
+    alert((d.error || 'The server refused this change (' + resp.status + ').') + '\nThe page will load again.');
+  } catch (_) {
+    alert('The app could not connect to the server. The page will load again.');
+  }
+  location.reload();
 }
 
 function initFieldDrag() {
-  _bindDragReorder(document.querySelectorAll('.field-row[draggable]'),
-                   {stopProp: true, onDrop: _saveFieldOrder});
+  // One group per section: a drag can't move a field to another section.
+  document.querySelectorAll('tbody[data-section-id]').forEach(sec =>
+    _bindDragReorder(sec.querySelectorAll('.field-row[draggable]'), {stopProp: true, onDrop: _saveFieldOrder}));
 }
 
 async function _saveFieldOrder() {
   const ids = [...document.querySelectorAll('.field-row[draggable]')].map(r => Number(r.dataset.id));
-  const sectionId = document.querySelector('.field-row[draggable]')?.closest('[data-section-id]')?.dataset.sectionId;
-  const url = sectionId ? `/settings/form-fields/reorder` : `/settings/form-sections/reorder`;
-  const body = sectionId ? {field_ids: ids} : {section_ids: ids};
-  await _postOrder(url, body);
+  await _postOrder('/settings/form-fields/reorder', {field_ids: ids});
 }
 
 /* ── Section Drag-to-Reorder ─────────────────────────────────── */
@@ -4045,20 +4120,7 @@ function _populateFieldModal(field) {
   if (pdfSel && field.pdf_template_id != null && field.pdf_template_id !== '') {
     pdfSel.dataset.pendingValue = String(field.pdf_template_id);
   }
-  if (field.options && field.options.length) {
-    const optEl = modal.querySelector('[name="options_text"]');
-    if (optEl) {
-      // Options can be plain strings or {value, show_when} objects.
-      optEl.value = field.options.map(o => {
-        if (typeof o === 'string') return o;
-        if (o && typeof o === 'object') {
-          const v = o.value || '';
-          return o.show_when ? `${v} | ${o.show_when}` : v;
-        }
-        return String(o ?? '');
-      }).join('\n');
-    }
-  }
+  if (window.FormCond) window.FormCond.setOptions(field.options);
   // Restore alert config from arrays delivered by /api/form-fields.
   const alertDepts = field.alert_departments || [];
   const alertContacts = (field.alert_contact_ids || []).map(String);
@@ -4071,7 +4133,7 @@ function _populateFieldModal(field) {
   const notesEl = modal.querySelector('[name="notes_content"]');
   if (notesEl) notesEl.value = field.notes_content || '';
   _toggleFieldTypeOptions(field.field_type);
-  if (window.FormCond) window.FormCond.refreshModal();
+  if (window.FormCond) window.FormCond.refreshModal(true);
 }
 
 function _toggleFieldTypeOptions(type) {
@@ -4092,7 +4154,7 @@ function _toggleFieldTypeOptions(type) {
   if (pdfGroup) pdfGroup.style.display = (type === 'pdf_form') ? '' : 'none';
   // Alerts apply to single-value fields; 'notes' has no value, and 'pdf_form'
   // is a multi-field document that would otherwise fire alerts on every key.
-  if (alertGroup) alertGroup.style.display = (type === 'notes' || type === 'pdf_form' || type === 'piano_tuning') ? 'none' : '';
+  if (alertGroup) alertGroup.style.display = (type === 'notes' || type === 'pdf_form' || type === 'piano_tuning' || type === 'fire_watch') ? 'none' : '';
   if (type === 'pdf_form') _populatePdfTemplatePicker();
 }
 
@@ -4135,22 +4197,18 @@ function closeFieldModal() {
 async function saveField() {
   const modal = document.getElementById('field-modal');
   if (!modal) return;
+  // Without the script there are no options to send: a save would clear them.
+  if (!window.FormCond) { alert('The page did not load fully. Load the page again.'); return; }
+  const open = window.FormCond.unfinished();
+  if (open) { alert(open); return; }
   const data = {};
   modal.querySelectorAll('[name]').forEach(el => {
-    if (el.name === 'options_text') return;
+    if (el.name === 'options_text' || el.type === 'radio') return;   // radios: the condition builder's own
     if (el.type === 'checkbox') data[el.name] = el.checked;
     else data[el.name] = el.value;
   });
-  // Parse options. Each line is either "Label" or "Label | field_key=value"
-  // (the latter renders as a conditional <option> in the advance form).
-  const optText = modal.querySelector('[name="options_text"]')?.value || '';
-  data.options = optText.split('\n').map(s => s.trim()).filter(Boolean).map(line => {
-    const idx = line.indexOf('|');
-    if (idx === -1) return line;
-    const value = line.slice(0, idx).trim();
-    const cond  = line.slice(idx + 1).trim();
-    return cond ? {value, show_when: cond} : value;
-  });
+  // 'Label' or {value, show_when} per option (form_conditions.js holds them).
+  data.options = window.FormCond.getOptions();
   // Collect alert config — empty arrays mean "no alerts on this field".
   data.alert_departments = Array.from(
     modal.querySelectorAll('input[data-alert-dept]:checked')
@@ -4701,7 +4759,7 @@ async function refreshNotifBadge() {
 }
 
 const _NOTIF_KIND_LABELS = {
-  asset_approval: 'Asset approval', piano_tuning: 'Piano tuning',
+  asset_approval: 'Asset approval', piano_tuning: 'Piano tuning', fire_watch: 'Fire watch',
   field_alert: 'Advance change', no_labor_alert: 'Labor', mention: 'Mention', system: 'System',
   report_shared: 'Report',
 };
@@ -5401,13 +5459,6 @@ function crewLabel(m) {
   return m.name + (m.is_archived ? ' (archived)' : '');
 }
 
-function _esc(str) {
-  return String(str ?? '')
-    .replace(/&/g,'&amp;').replace(/</g,'&lt;')
-    .replace(/>/g,'&gt;').replace(/"/g,'&quot;')
-    .replace(/'/g,'&#39;');
-}
-
 function _renderCommentBody(text) {
   // 3.35.0: URL | #tag | @mention are tokenized on the RAW text by tags.js
   // (Tags.richHtml — each segment escaped, #tags link to their tag page,
@@ -5618,8 +5669,9 @@ function _fileIcon(mime) {
   if (mime.includes('image'))                           return '🖼';
   if (mime.includes('audio'))                           return '🎵';
   if (mime.includes('video'))                           return '🎬';
-  if (mime.includes('word') || mime.includes('document')) return '📝';
   if (mime.includes('sheet') || mime.includes('excel')) return '📊';
+  if (mime.includes('presentation') || mime.includes('powerpoint')) return '📽';
+  if (mime.includes('word') || mime.includes('document')) return '📝';
   if (mime.includes('zip') || mime.includes('compressed')) return '🗜';
   return '📎';
 }
@@ -6410,15 +6462,11 @@ async function applyAiSuggestions() {
     if (d.success) {
       // Update fields in the UI
       Object.entries(payload).forEach(([key, value]) => {
-        const fieldEl = document.querySelector(`[data-key="${CSS.escape(key)}"]`);
-        if (fieldEl) {
-          if (fieldEl.tagName === 'INPUT' || fieldEl.tagName === 'TEXTAREA') {
-            fieldEl.value = value;
-          } else if (fieldEl.tagName === 'SELECT') {
-            fieldEl.value = value;
-          }
-        }
+        const fieldEl = document.querySelector(`#advance-form .adv-field[data-key="${CSS.escape(key)}"]`);
+        if (fieldEl) _advPut(fieldEl, key, value);
       });
+      evaluateAllConditionals();
+      _syncScheduleMirrors();
       closeAiExtract();
       if (typeof syncAdvanceSectionVisibility === 'function') syncAdvanceSectionVisibility();
       const statusEl = document.getElementById('save-status');
@@ -6605,11 +6653,35 @@ window.LaborDays = {
     } catch (e) { return {success: false, error: ''}; }
   },
 
-  /* When a day-block is re-dated, its PM/notes travel with it. */
-  async move(showId, oldDate, newDate, pm, notes) {
-    if (!pm && !notes) return;
-    if (newDate) await this.save(showId, newDate, { cover_pm: pm, day_notes: notes });
-    if (oldDate) await this.save(showId, oldDate, { cover_pm: '', day_notes: '' });
+  /* When a day-block is re-dated, its PM / notes travel with it — but never
+     over what the new day holds: only a blank Day PM is filled, notes are
+     added after the notes there. The old day is cleared only when the new one
+     is saved and every line moved (`allMoved`). pm / notes = what the block
+     shows. → {ok, note, day}: ok false =
+     nothing moved, note = text for the user or '', day = what the new day holds. */
+  async move(showId, oldDate, newDate, pm, notes, allMoved = true, save = (d, p) => this.save(showId, d, p)) {
+    let days;
+    try {
+      const r = await fetch(`/shows/${showId}/labor-days`);
+      days = (await r.json()).days;
+      if (!r.ok || !days) throw new Error(String(r.status));
+    } catch (e) {
+      return {ok: false, note: 'The app could not read the Day PM and the day notes. They did not move.'};
+    }
+    let day = days[newDate] || {};
+    if (!pm && !notes) return {ok: true, note: '', day};
+    if (!newDate) return {ok: false, note: 'The Day PM and the day notes stay on ' + oldDate + '.'};
+    const add = {}, had = day.day_notes || '';
+    if (pm && !day.cover_pm) add.cover_pm = pm;
+    if (notes && !` · ${had} · `.includes(` · ${notes} · `)) add.day_notes = had ? `${had} · ${notes}` : notes;
+    if ((add.day_notes || '').length > 2000) return {ok: false, note: 'The day notes are too long to put together. They did not move.'};
+    if (Object.keys(add).length) {
+      const res = await save(newDate, add);
+      if (!res.success) return {ok: false, note: res.error || 'The Day PM and the day notes did not move.'};
+      day = Object.assign({}, day, add);
+    }
+    if (oldDate && allMoved) await save(oldDate, { cover_pm: '', day_notes: '' });
+    return {ok: true, day, note: pm && day.cover_pm !== pm ? `${newDate} keeps its Day PM (${day.cover_pm}), not ${pm}.` : ''};
   },
 };
 
@@ -6648,6 +6720,56 @@ function pwRulesBind(newId, confirmId, rulesId, onChange) {
   cfEl.addEventListener('input', update);
   update();
   return update;
+}
+
+/* The unit <select> of an Add Asset dialog, from an availability answer. */
+function fillUnitPicker(rowId, selId, av) {
+  const unitRow = document.getElementById(rowId);
+  const unitSel = document.getElementById(selId);
+  if (!unitRow || !unitSel) return;
+  if (!av || !av.allow_unit_selection || !Array.isArray(av.units) || av.units.length === 0) {
+    unitRow.style.display = 'none';
+    unitSel.innerHTML = '<option value="">Any available unit (from pool)</option>';
+    return;
+  }
+  let html = '<option value="">Any available unit (from pool)</option>';
+  av.units.forEach(u => {
+    const label = u.barcode ? `${u.barcode} (#${u.id})` : `#${u.id}`;
+    let suffix = '';
+    let disabled = '';
+    if (u.in_maintenance) { suffix = ' — in maintenance'; disabled = ' disabled'; }
+    else if (u.booked) {
+      const b = (u.bookings && u.bookings[0]) || {};
+      suffix = ` — booked${b.show_name ? ' for ' + b.show_name : ''}`;
+      disabled = ' disabled';
+    } else { suffix = ' — available'; }
+    // Barcodes and show names are user text: escape them (Chromium's
+    // customizable <select> keeps <img> etc. inside an <option>).
+    html += `<option value="${Number(u.id)}"${disabled}>${_esc(label + suffix)}</option>`;
+  });
+  unitSel.innerHTML = html;
+  unitSel.value = '';
+  unitRow.style.display = '';
+}
+
+/* Change Password on Settings → My Account and the viewer's account page.
+   Each page binds its own rule list (_acctPwRulesUpdate). */
+async function changePassword() {
+  const current = document.getElementById('pw-current').value;
+  const newpw   = document.getElementById('pw-new').value;
+  const msg     = document.getElementById('pw-msg');
+  if (!current) { showMsg(msg,'Enter your current password.','error'); return; }
+  const resp = await fetch('/account/change_password', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({current_password:current, new_password:newpw})
+  });
+  const data = await resp.json();
+  showMsg(msg, data.success ? 'The password is changed.' : data.error,
+          data.success ? 'success' : 'error');
+  if (data.success) {
+    ['pw-current','pw-new','pw-confirm'].forEach(id => document.getElementById(id).value = '');
+    if (_acctPwRulesUpdate) _acctPwRulesUpdate();
+  }
 }
 
 /* ── Hover preloading ─────────────────────────────────────────────────────────

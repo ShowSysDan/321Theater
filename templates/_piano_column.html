@@ -3,17 +3,13 @@
   © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
   MIT Licensed — see LICENSE for details.
 #}
-{% extends "base.html" %}
-{% block title %}Piano Tuning — 3·2·1→Theater{% endblock %}
-
-{% block content %}
-<div class="page-header">
+{# The Piano Tuning column of External Services (external_services.html). #}
+<div class="xs-head">
   <div>
-    <h1 class="page-title">Piano Tuning{% if readonly_view %}<span class="rv-badge" title="Read-only account: you can see tunings, vendors and paperwork, but you cannot change them">VIEW ONLY</span>{% endif %}</h1>
+    <h2>Piano Tuning</h2>
     <p class="page-sub">Tunings requested from shows, plus {% if readonly_view %}<strong>🏠 House</strong>{% else %}house{% endif %} tunings. Times go on the schedule of the show. Costs go on its Assets tab and in Reports.</p>
   </div>
-  <div class="header-actions">
-    {% if user and user.role == 'admin' %}<a href="{{ url_for('settings') }}#modules" class="btn btn-ghost btn-sm">← Modules</a>{% endif %}
+  <div class="xs-actions">
     <button type="button" class="btn btn-ghost btn-sm" onclick="pvOpen()">Vendors</button>
     <button type="button" class="btn btn-ghost btn-sm" onclick="pcOpen()" id="pc-btn" title="How the app marks tunings Completed">Completion: <span id="pc-label">…</span></button>
     {# Read-only account (readonly_view): every write control on this page is
@@ -23,7 +19,7 @@
 </div>
 
 <div class="piano-toolbar">
-  <div class="piano-filter" role="group" aria-label="Filter by status">
+  <div class="piano-filter" id="pt-filter" role="group" aria-label="Filter by status">
     <button type="button" class="btn btn-sm btn-primary" data-status="open">Open <span class="piano-count" data-count="open"></span></button>
     {% for key, label in statuses %}
     <button type="button" class="btn btn-sm btn-ghost" data-status="{{ key }}">{{ label }} <span class="piano-count" data-count="{{ key }}"></span></button>
@@ -33,9 +29,9 @@
   <input type="text" id="piano-search" class="field-input field-input-sm" placeholder="Search show, piano, vendor, PM…" autocomplete="off">
 </div>
 
-<div class="form-section">
+<div class="form-section xs-list">
   <div class="form-section-body no-pad" style="overflow-x:auto">
-    <table class="data-table piano-table" id="piano-list-table">
+    <table class="data-table piano-table xs-table" id="piano-list-table">
       <thead>
         <tr>
           <th>Status</th>
@@ -201,11 +197,6 @@
 </div>
 
 <style>
-.piano-toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin: 0 0 14px; }
-.piano-filter { display: flex; gap: 6px; flex-wrap: wrap; }
-.piano-toolbar #piano-search { flex: 1 1 220px; max-width: 360px; }
-.piano-count:empty { display: none; }
-.piano-count { font-size: 10px; opacity: .75; }
 .piano-table .sub { font-size: 11px; color: var(--text-dim); }
 .pv-archived td { opacity: .55; }
 .pc-opt { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 12px; font-size: 13px; line-height: 1.45; cursor: pointer; }
@@ -218,7 +209,7 @@
 <script>
 (function() {
   const H = {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'};
-  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = _esc;
   // Read-only account (base.html's READONLY_VIEW = _readonly_guard's rule):
   // the list, Manage dialog (as "View") and Vendors still open, but no row
   // action, Save, upload or vendor edit is offered and every write function
@@ -249,7 +240,7 @@
     _vendors = d.vendors || [];
     document.getElementById('pt-purposes').innerHTML = (d.purposes || []).map(p => `<option value="${esc(p)}">`).join('');
     const c = d.counts || {};
-    document.querySelectorAll('.piano-count').forEach(el => {
+    document.querySelectorAll('#pt-filter .piano-count').forEach(el => {
       const k = el.dataset.count;
       const n = k === 'open' ? (c.requested || 0) + (c.seen || 0) + (c.scheduled || 0) : (c[k] || 0);
       el.textContent = n ? `(${n})` : '';
@@ -269,17 +260,17 @@
     }
     body.innerHTML = rows.map(t => `
       <tr>
-        <td><span class="piano-status piano-status-${esc(t.status)}">${esc(t.status_label)}</span>${t.cancel_pending ? `<div class="piano-cancel-flag" style="margin-top:4px" title="${esc(t.cancel_request_note || '')}">⚠ Cancellation requested</div>${t.cancel_request_note ? `<div class="sub" style="white-space:pre-wrap;max-width:180px">${esc(t.cancel_request_note)}</div>` : ''}` : ''}</td>
-        <td>${t.show_id ? `<a href="/shows/${t.show_id}?tab=advance">${esc(t.show_name)}</a>
+        <td class="xc-status"><span class="piano-status piano-status-${esc(t.status)}">${esc(t.status_label)}</span>${t.cancel_pending ? `<div class="piano-cancel-flag" style="margin-top:4px" title="${esc(t.cancel_request_note || '')}">⚠ Cancellation requested</div>${t.cancel_request_note ? `<div class="sub" style="white-space:pre-wrap;max-width:180px">${esc(t.cancel_request_note)}</div>` : ''}` : ''}</td>
+        <td class="xc-show">${t.show_id ? `<a href="/shows/${t.show_id}?tab=advance">${esc(t.show_name)}</a>
           <div class="sub">${esc(t.show_venue || '')}${t.production_manager ? ' · PM ' + esc(t.production_manager) : ''}</div>`
           : `<span class="piano-house-tag" title="Not for a show">🏠 House</span> ${esc(t.purpose || 'Maintenance')}`}</td>
-        <td>${esc(t.piano) || '—'}${t.piano_on_show === false && t.status !== 'cancelled' ? '<div class="piano-warn" style="margin-left:0" title="The show did not add this piano on its Assets tab.">⚠ not on show\'s Assets tab</div>' : ''}${t.piano_on_show === 'other_unit' && t.status !== 'cancelled' ? '<div class="piano-warn" style="margin-left:0" title="The show booked this model, but not this unit.">⚠ unit not pinned on Assets tab' + (RO ? '' : ' <button type="button" class="btn btn-xs btn-ghost" onclick="ptPinUnit(' + t.id + ')" title="Put this unit (S/N) on the Assets line of the show for this model">Pin unit</button>') + '</div>' : ''}</td>
-        <td style="white-space:nowrap">${esc(t.requested_date || '')} ${esc(t.requested_time || '')}</td>
-        <td style="white-space:nowrap">${t.tuning_date ? `${esc(t.tuning_date)} ${esc(t.tuning_start || '')}` : '—'}</td>
-        <td>${esc(t.vendor) || '—'}</td>
-        <td class="num">${t.cost === null || t.cost === undefined ? '—' : '$' + Number(t.cost).toFixed(2)}${t.paperwork_filename ? `<div class="sub"><a href="/shows/${t.show_id}/external-rentals/${t.er_id}/pdf" target="_blank" title="${esc(t.paperwork_filename)}">📄 PDF</a></div>` : ''}</td>
-        <td class="sub">${esc(t.requested_by_name || '')}</td>
-        <td><div style="display:flex;flex-direction:column;gap:4px;align-items:stretch">
+        <td class="xc-what">${esc(t.piano) || '—'}${t.piano_on_show === false && t.status !== 'cancelled' ? '<div class="piano-warn" style="margin-left:0" title="The show did not add this piano on its Assets tab.">⚠ not on show\'s Assets tab</div>' : ''}${t.piano_on_show === 'other_unit' && t.status !== 'cancelled' ? '<div class="piano-warn" style="margin-left:0" title="The show booked this model, but not this unit.">⚠ unit not pinned on Assets tab' + (RO ? '' : ' <button type="button" class="btn btn-xs btn-ghost" onclick="ptPinUnit(' + t.id + ')" title="Put this unit (S/N) on the Assets line of the show for this model">Pin unit</button>') + '</div>' : ''}</td>
+        <td data-l="Needed" style="white-space:nowrap">${esc(t.requested_date || '')} ${esc(t.requested_time || '')}</td>
+        <td data-l="Scheduled" style="white-space:nowrap">${t.tuning_date ? `${esc(t.tuning_date)} ${esc(t.tuning_start || '')}` : '—'}</td>
+        <td data-l="Vendor">${esc(t.vendor) || '—'}</td>
+        <td class="num" data-l="Cost">${t.cost === null || t.cost === undefined ? '—' : '$' + Number(t.cost).toFixed(2)}${t.paperwork_filename ? `<div class="sub"><a href="/shows/${t.show_id}/external-rentals/${t.er_id}/pdf" target="_blank" title="${esc(t.paperwork_filename)}">📄 PDF</a></div>` : ''}</td>
+        <td class="sub" data-l="Requested by">${esc(t.requested_by_name || '')}</td>
+        <td class="xc-act"><div class="xs-btns">
           ${RO ? `<button type="button" class="btn btn-xs btn-ghost" onclick="ptOpen(${t.id})">View</button>` : `
           ${t.cancel_pending ? `<button type="button" class="btn btn-xs btn-ghost" style="color:#e53e3e" onclick="ptCancelTuning(${t.id})">Cancel tuning</button>
             <button type="button" class="btn btn-xs btn-ghost" onclick="ptDeclineCancel(${t.id})" title="You cannot cancel it — the app sends an e-mail to the requester">Decline cancel</button>` : ''}
@@ -291,9 +282,9 @@
       </tr>`).join('');
   }
 
-  document.querySelectorAll('.piano-filter [data-status]').forEach(btn => btn.addEventListener('click', () => {
+  document.querySelectorAll('#pt-filter [data-status]').forEach(btn => btn.addEventListener('click', () => {
     _status = btn.dataset.status;
-    document.querySelectorAll('.piano-filter [data-status]').forEach(b => {
+    document.querySelectorAll('#pt-filter [data-status]').forEach(b => {
       b.classList.toggle('btn-primary', b === btn);
       b.classList.toggle('btn-ghost', b !== btn);
     });
@@ -534,7 +525,7 @@
   async function pvLoad() {
     const body = document.getElementById('pv-body');
     const r = await fetch('/api/piano-vendors', {headers: H});
-    if (!r.ok) { body.innerHTML = '<tr><td colspan="5" style="color:#e53e3e">Couldn\'t load vendors.</td></tr>'; return; }
+    if (!r.ok) { body.innerHTML = '<tr><td colspan="5" style="color:#e53e3e">The vendors did not load.</td></tr>'; return; }
     _pvAll = (await r.json()).vendors || [];
     body.innerHTML = _pvAll.length ? _pvAll.map(v => `
       <tr${v.is_active ? '' : ' class="pv-archived"'}>
@@ -667,7 +658,7 @@
     await load();
     if (!_openId) return;
     if (!_rows.some(x => x.id === _openId)) {
-      const all = document.querySelector('.piano-filter [data-status="all"]');
+      const all = document.querySelector('#pt-filter [data-status="all"]');
       if (all) all.click();
       for (let i = 0; i < 20 && !_rows.some(x => x.id === _openId); i++)
         await new Promise(r => setTimeout(r, 150));
@@ -676,4 +667,3 @@
   })();
 })();
 </script>
-{% endblock %}

@@ -82,10 +82,10 @@
     </button>
     {% endif %}
     {# Roles toggle_show_test_mode() accepts: admin, or staff not read-only. #}
-    {% if session.get('user_role') == 'admin' or (session.get('user_role') == 'staff' and not session.get('is_readonly')) %}
+    {% if not deleted_info and (session.get('user_role') == 'admin' or (session.get('user_role') == 'staff' and not session.get('is_readonly'))) %}
     <button type="button" class="btn btn-ghost btn-sm" id="test-mode-btn"
             data-is-test="{{ '1' if show.is_test else '0' }}"
-            title="Mark this show as test / demo. Reports do not include a test show."
+            title="Mark this show as test / demo. Reports do not include a test show, and it does not send emails."
             onclick="toggleShowTestMode(this, {{ show.id }})">
       {{ 'Unmark test' if show.is_test else 'Mark as test' }}
     </button>
@@ -120,6 +120,21 @@
   <button type="button" class="btn btn-primary btn-sm" onclick="confirmTentativeShow({{ show.id }}, this)">Confirm show</button>
   {% endif %}
   {% if tentative_info.archived %}<span class="text-dim" style="font-size:12px">Archived — restore the show before you confirm it.</span>{% endif %}
+</div>
+{% endif %}
+
+{% if deleted_info %}
+<div class="tentative-banner deleted-banner" id="deleted-banner">
+  <span class="tentative-badge">DELETED</span>
+  <span class="tb-text">
+    This show was deleted{% if deleted_info.on %} on {{ deleted_info.on }}{% endif %}. Only admins can see it. Its data and files stay, but nobody can change them.
+  </span>
+  {% if deleted_info.can_restore %}
+  <form method="post" action="{{ url_for('undelete_show', show_id=show.id) }}">
+    <input type="hidden" name="next" value="{{ url_for('show_page', show_id=show.id) }}">
+    <button class="btn btn-primary btn-sm">Restore to the archive</button>
+  </form>
+  {% endif %}
 </div>
 {% endif %}
 
@@ -376,7 +391,7 @@
   const CAN_EDIT = {{ 'true' if can_edit_advance else 'false' }};
   let _tunings = [], _defaults = {}, _canManage = false, _pianos = [];
   const H = {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'};
-  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = _esc;
   const money = v => (v === null || v === undefined) ? '' : `$${Number(v).toFixed(2)}`;
 
   let _pianoSeq = 0;
@@ -662,8 +677,6 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
 <div id="tab-schedule" class="tab-pane {% if tab == 'schedule' %}active{% endif %}">
 {# Row highlight colors from the venue's paperwork colors (3.104.0). On :root,
    not the form: History and the import dialog are outside it. #}
-<style>:root{ {%- for h in sched_highlights %}--shl-{{ h.n }}-bg:{{ h.bg }};--shl-{{ h.n }}-edge:{{ h.edge }};--shl-{{ h.n }}-vivid:{{ h.vivid }};{% endfor -%} }</style>
-<script>window.SCHED_HL_NAMES = { {%- for h in sched_highlights %}"{{ h.n }}": {{ h.name | tojson }}, {% endfor -%} };</script>
 <form id="schedule-form" autocomplete="off">
 {% set show_tools_ok = not restricted and not session.get('is_readonly') %}
 
@@ -726,12 +739,12 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
   <div class="sched-day-tabs" style="display:flex;gap:6px;padding:0 0 0 0;margin-bottom:0">
     {% for d in schedule_days %}
     <button type="button"
-            class="btn btn-sm {% if loop.first %}btn-primary{% else %}btn-ghost{% endif %} sched-day-tab{% if d.orphan %} sched-day-tab-orphan{% endif %}"
+            class="btn btn-sm {% if loop.first %}btn-primary{% else %}btn-ghost{% endif %} sched-day-tab{% if d.orphan and d.watch != 'only' %} sched-day-tab-orphan{% endif %}"
             data-day-key="{{ d.date_key }}"
             data-perf-id="{{ d.primary_perf_id or '' }}"
-            {% if d.orphan %}title="This date is not in the show dates. The app keeps its rows until you move or delete them."{% endif %}
+            {% if d.orphan %}title="{% if d.watch == 'only' %}This date is not in the show dates. It has a fire watch.{% else %}This date is not in the show dates. The app keeps its rows until you move or delete them.{% endif %}"{% endif %}
             onclick='switchSchedDay({{ d.date_key | tojson }}, this)'>
-      {% if d.orphan %}⚠ OFF-DATE{% else %}DAY {{ d.day_num }}{% endif %}{% if d.perf_date %} · {{ (d.perf_date|string)[5:] | replace('-','/') }}{% endif %}
+      {% if d.watch == 'only' %}FIRE WATCH{% elif d.orphan %}⚠ OFF-DATE{% elif d.floating and not d.perf_date %}NO DATE{% else %}DAY {{ d.day_num }}{% endif %}{% if d.perf_date %} · {{ (d.perf_date|string)[5:] | replace('-','/') }}{% endif %}
     </button>
     {% endfor %}
   </div>
@@ -756,13 +769,13 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
   {% endif %}
   <div class="sched-day-pane {% if not loop.first %}hidden{% endif %}"
        data-day-key="{{ d.date_key }}"
-       data-perf-id="{{ d.primary_perf_id or '' }}"{% if d.floating %} data-floating="1"{% endif %}
+       data-perf-id="{{ d.primary_perf_id or '' }}"{% if d.floating %} data-floating="1"{% endif %}{% if d.orphan %} data-watch="{{ d.watch or 'none' }}"{% endif %}
        style="{% if not loop.first %}display:none{% endif %}">
 
     <div class="form-section">
       <div class="form-section-header">
         <span class="section-icon">◈</span>
-        TIMELINE{% if d.orphan %} — OFF-DATE: {{ d.perf_date }}{% elif schedule_days | length > 1 %} — DAY {{ d.day_num }}{% if d.perf_date %}: {{ d.perf_date }}{% endif %}{% endif %}
+        TIMELINE{% if d.watch == 'only' %} — FIRE WATCH: {{ d.perf_date }}{% elif d.orphan %} — OFF-DATE: {{ d.perf_date }}{% elif schedule_days | length > 1 and d.floating and not d.perf_date %} — NO DATE{% elif schedule_days | length > 1 %} — DAY {{ d.day_num }}{% if d.perf_date %}: {{ d.perf_date }}{% endif %}{% endif %}
         {% set _times = d.perfs | selectattr('perf_time') | map(attribute='perf_time') | list %}
         {% if _times %} <span class="text-dim" style="font-weight:400">({% for t in _times %}{{ t | hhmm }}{% if not loop.last %}, {% endif %}{% endfor %})</span>{% endif %}
         {% if schedule_days | length > 1 and d.perf_date and not d.orphan %}
@@ -773,7 +786,7 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
                  {% if restricted %}disabled{% endif %}> Dark day — omit from print
         </label>
         {% endif %}
-        {% if not restricted %}
+        {% if not restricted and d.watch != 'only' %}
         {# Day actions — the SAME markup as app.js _buildPaneHeader: a Tools
            menu (Templates ▸ / Copy from day / Pull show time(s) / Sort by
            time — built when it opens, ToolsMenu 'sched-day') + "+ Add Row". #}
@@ -785,8 +798,10 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
       </div>
       {% if d.orphan %}
       <div class="sched-orphan-note">
-        <strong>{{ d.perf_date }} is not in the dates of this show.</strong> These rows do not print. Copy them to
-        a day of the show (Tools → Copy from day) or delete them.
+        <strong>{{ d.perf_date }} is not in the dates of this show.</strong>
+        {% if d.watch %}The fire watch on this date prints on the production schedule.{% endif %}
+        {% if d.watch != 'only' %}{% if d.watch %}The other rows{% else %}These rows{% endif %} do not print. Copy them to
+        a day of the show (Tools → Copy from day) or delete them.{% endif %}
       </div>
       {% endif %}
       {% if d.date_key in sched_day_pm.days %}{{ sched_day_pm_bar(d.date_key, sched_day_pm.days[d.date_key], sched_day_pm.show_pm, day_pm_can_edit) }}{% endif %}
@@ -815,6 +830,15 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
               <td><input type="text" class="sched-cell" value="{{ row.notes }}" readonly tabindex="-1"></td>
               {% if not restricted %}<td><span class="piano-sched-lock" title="Piano Tuning controls this row">🎹</span></td>{% endif %}
             </tr>
+            {% elif row.fire_watch_id %}
+            <tr class="schedule-row piano-sched-row fire-sched-row" data-fire-id="{{ row.fire_watch_id }}" title="Fire Watch added this row. To change it, use the Fire Watch panel on the Advance tab.">
+              {% if not restricted %}<td class="drag-col"></td>{% endif %}
+              <td><input type="text" class="sched-cell" value="{{ row.start_time }}" readonly tabindex="-1"></td>
+              <td><input type="text" class="sched-cell" value="{{ row.end_time }}" readonly tabindex="-1"></td>
+              <td><span class="fire-tag">FIRE WATCH</span><input type="hidden" class="sched-cell" value="{{ row.description }}"></td>
+              <td><span class="fire-note">{{ row.notes }}</span><input type="hidden" class="sched-cell" value="{{ row.notes }}"></td>
+              {% if not restricted %}<td></td>{% endif %}
+            </tr>
             {% else %}
             <tr class="schedule-row" data-row-id="{{ row.id }}"{% if row.highlight %} data-hl="{{ row.highlight }}"{% endif %}>
               {% if not restricted %}<td class="drag-col"><span class="row-drag-handle" title="Drag to reorder">⠿</span></td>{% endif %}
@@ -829,63 +853,9 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
           </tbody>
         </table>
       </div>
-      {% if not restricted %}
+      {% if not restricted and d.watch != 'only' %}
       <div class="form-section-footer">
         <button type="button" class="btn btn-ghost btn-sm" onclick='addScheduleRow({{ d.date_key | tojson }})'>+ Add Row</button>
-      </div>
-      {% endif %}
-    </div>
-  </div>
-  {% else %}
-  {# Fallback: show has no performances recorded — single legacy table #}
-  <div class="sched-day-pane" data-perf-id="">
-    <div class="form-section">
-      <div class="form-section-header">
-        <span class="section-icon">◈</span> TIMELINE
-        {% if not restricted %}
-        <div class="sched-day-actions">
-          {% if show_tools_ok %}{{ tools_menu('sched-day', 'Day tools', []) }}{% endif %}
-          <button type="button" class="btn btn-sm btn-ghost" onclick="addScheduleRow(null)">+ Add Row</button>
-        </div>
-        {% endif %}
-      </div>
-      <div class="form-section-body no-pad">
-        <table class="schedule-table">
-          <thead><tr>
-            {% if not restricted %}<th style="width:22px"></th>{% endif %}
-            <th style="width:90px">START</th><th style="width:90px">END</th>
-            <th>DESCRIPTION</th><th style="width:160px">NOTES</th>
-            {% if not restricted %}<th style="width:64px"></th>{% endif %}
-          </tr></thead>
-          <tbody id="schedule-rows-null">
-            {% set null_rows = schedule_rows | selectattr('perf_id', 'none') | list %}
-            {% for row in null_rows %}
-            {% if row.piano_tuning_id %}
-            <tr class="schedule-row piano-sched-row" data-piano-id="{{ row.piano_tuning_id }}" title="Piano Tuning added this row. To change it, use the Piano Tuning panel on the Advance tab.">
-              {% if not restricted %}<td class="drag-col"></td>{% endif %}
-              <td><input type="text" class="sched-cell" value="{{ row.start_time }}" readonly tabindex="-1"></td>
-              <td><input type="text" class="sched-cell" value="{{ row.end_time }}" readonly tabindex="-1"></td>
-              <td><input type="text" class="sched-cell" value="{{ row.description }}" readonly tabindex="-1"></td>
-              <td><input type="text" class="sched-cell" value="{{ row.notes }}" readonly tabindex="-1"></td>
-              {% if not restricted %}<td><span class="piano-sched-lock" title="Piano Tuning controls this row">🎹</span></td>{% endif %}
-            </tr>
-            {% else %}
-            <tr class="schedule-row" data-row-id="{{ row.id }}"{% if row.highlight %} data-hl="{{ row.highlight }}"{% endif %}>
-              {% if not restricted %}<td class="drag-col"><span class="row-drag-handle" title="Drag to reorder">⠿</span></td>{% endif %}
-              <td><input type="text" class="sched-cell" maxlength="40" placeholder="15:00" title="After midnight? Type 1+00:30" value="{{ row.start_time }}" {% if restricted %}readonly{% endif %}></td>
-              <td><input type="text" class="sched-cell" maxlength="40" placeholder="16:00" title="After midnight? Type 1+00:30" value="{{ row.end_time }}" {% if restricted %}readonly{% endif %}></td>
-              <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Description" value="{{ row.description }}" {% if restricted %}readonly{% endif %}></td>
-              <td><input type="text" class="sched-cell" maxlength="2000" placeholder="Notes" value="{{ row.notes }}" {% if restricted %}readonly{% endif %}></td>
-              {% if not restricted %}<td class="row-act-col"><button type="button" class="row-hl-btn" title="Highlight this row" aria-label="Highlight this row" aria-haspopup="menu"></button><button type="button" class="row-del-btn" onclick="removeRow(this)">×</button></td>{% endif %}
-            </tr>
-            {% endif %}
-            {% endfor %}
-          </tbody>
-        </table>
-      </div>
-      {% if not restricted %}
-      <div class="form-section-footer">
-        <button type="button" class="btn btn-ghost btn-sm" onclick="addScheduleRow(null)">+ Add Row</button>
       </div>
       {% endif %}
     </div>
@@ -2077,7 +2047,8 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
     if (!host) return;
     host.style.display = '';
     if (appr.approved) {
-      const when = appr.approved_at ? ` on ${appr.approved_at}` : '';
+      const at   = parseServerTime(appr.approved_at);
+      const when = at ? ` on ${at.toLocaleString([], {dateStyle: 'medium', timeStyle: 'short'})}` : '';
       const who  = appr.approver_name ? ` by ${appr.approver_name}` : '';
       host.className = 'asset-approval-badge approved';
       host.textContent = `✓ APPROVED${who}${when}`;
@@ -2183,11 +2154,13 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
       extRentals.forEach(er => {
         const tr = document.createElement('tr');
         tr.innerHTML = `
-          <td data-tag-focus="rental:${er.id}">${er.piano_tuning_id ? esc(er.description) : renderTaggedText(er.description)}</td>
-          <td>$${Number(er.cost).toFixed(2)}${er.on_invoice === 0 ? ` <span class="er-off-invoice" title="This cost shows here and in Reports, but it is not on the estimate or the invoices. The piano tuning manager can put it on the invoice.">not on invoice</span>` : ''}</td>
+          <td data-tag-focus="rental:${er.id}">${er.piano_tuning_id || er.fire_watch_id ? esc(er.description) : renderTaggedText(er.description)}</td>
+          <td>$${Number(er.cost).toFixed(2)}${er.on_invoice === 0 ? ` <span class="er-off-invoice" title="This cost shows here and in Reports, but it is not on the estimate or the invoices. The ${er.fire_watch_id ? 'fire watch' : 'piano tuning'} manager can put it on the invoice.">not on invoice</span>` : ''}</td>
           <td>${er.pdf_filename ? `<a href="/shows/${SHOW_ID}/external-rentals/${er.id}/pdf" target="_blank" style="font-size:11px">View PDF</a>` : '—'}</td>
           ${IS_ADMIN ? `<td style="white-space:nowrap">${er.piano_tuning_id
             ? `<span class="piano-er-tag" title="From Piano Tuning. The piano tuning manager sets its cost and paperwork. It is not part of the asset approval.">🎹 Piano Tuning</span>`
+            : er.fire_watch_id
+            ? `<span class="piano-er-tag" title="From Fire Watch. The fire watch manager sets its cost. It is not part of the asset approval.">Fire Watch</span>`
             : `<button class="btn btn-xs btn-ghost" onclick="editExternalRental(${esc(JSON.stringify(er))})" title="Edit">✎</button>
             <button class="btn btn-xs btn-ghost" style="color:#e53e3e" onclick="removeExternalRental(${er.id})" title="Remove">✕</button>`}
           </td>` : ''}
@@ -2200,7 +2173,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
 
     // Total cost
     const assetTotal = assets.reduce((s,a) => s + a.locked_price * a.quantity, 0);
-    // The header total is what the invoices bill: a piano tuning's line that
+    // The header total is what the invoices bill: a piano tuning / fire watch line that
     // isn't billed (on_invoice 0) is listed below but left out of it.
     const erTotal = extRentals.reduce((s,er) => s + (er.on_invoice === 0 ? 0 : Number(er.cost)), 0);
     const erOff = extRentals.reduce((s,er) => s + (er.on_invoice === 0 ? Number(er.cost) : 0), 0);
@@ -2215,9 +2188,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
       + (erOff > 0 ? `${grandTotal > 0 ? ' · ' : ''}$${erOff.toFixed(2)} not on invoice` : '');
   }
 
-  function esc(s) {
-    return String(s||'').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  }
+  const esc = _esc;
 
   window.applyCompanyRates = async function() {
     if (!confirm('Re-price these lines at the rates of the Performance Company of the show? Prices that the approver typed do not change. If the rental has approval, it must get approval again.')) return;
@@ -2228,15 +2199,6 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
     if (d.skipped_override) alert(`${d.changed} line(s) re-priced. ${d.skipped_override} line(s) with a price that the approver typed did not change.`);
     loadAssetsTab();
   };
-
-  // For strings embedded in a single-quoted JS literal inside a double-quoted
-  // inline onclick attribute: JS-escape FIRST, then HTML-escape. esc() alone
-  // isn't enough — an unescaped " ended the attribute early (an asset named
-  // `Macbook Air (13")` broke the whole add-asset picker with a SyntaxError),
-  // and HTML-escaping ' without the JS escape breaks names with apostrophes.
-  function escJsAttr(s) {
-    return esc(String(s||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'"));
-  }
 
   // ── Add Asset browser (3.35.0) ───────────────────────────────────────────
   // Search stays PRIMARY: the box sits on top, is focused on open, and typing
@@ -3121,12 +3083,12 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
       } else if (av.unlimited) {
         availDiv.textContent = 'Consumable — unlimited stock.';
       } else {
-        const avClass = av.available > 2 ? 'color:#48BB78' : (av.available > 0 ? 'color:#FBBF24' : 'color:#FC8181');
+        const avClass = av.available > 2 ? 'color:var(--ok-text)' : (av.available > 0 ? 'color:var(--warn-text)' : 'color:var(--bad-text)');
         availDiv.innerHTML =
           `<span>Stock: ${av.total_items} total · ${av.in_maintenance} maintenance · ${av.reserve_count} reserved · ${av.total_reserved} allocated</span> — ` +
           `<strong style="${avClass}">${av.available} available</strong>`;
       }
-      _populateUnitPicker(av);
+      fillUnitPicker('asset-add-unit-row', 'asset-add-unit', av);
       // Keep a previously pinned unit if it's still selectable for the new dates.
       if (prevUnit && unitSel) {
         const opt = unitSel.querySelector(`option[value="${prevUnit}"]`);
@@ -3136,35 +3098,6 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
     } catch(e) {
       if (seq === _availFetchSeq) availDiv.textContent = '';
     }
-  }
-
-  function _populateUnitPicker(av) {
-    const unitRow = document.getElementById('asset-add-unit-row');
-    const unitSel = document.getElementById('asset-add-unit');
-    if (!unitRow || !unitSel) return;
-    if (!av || !av.allow_unit_selection || !Array.isArray(av.units) || av.units.length === 0) {
-      unitRow.style.display = 'none';
-      unitSel.innerHTML = '<option value="">Any available unit (from pool)</option>';
-      return;
-    }
-    let html = '<option value="">Any available unit (from pool)</option>';
-    av.units.forEach(u => {
-      const label = u.barcode ? `${u.barcode} (#${u.id})` : `#${u.id}`;
-      let suffix = '';
-      let disabled = '';
-      if (u.in_maintenance) { suffix = ' — in maintenance'; disabled = ' disabled'; }
-      else if (u.booked) {
-        const b = (u.bookings && u.bookings[0]) || {};
-        suffix = ` — booked${b.show_name ? ' for ' + b.show_name : ''}`;
-        disabled = ' disabled';
-      } else { suffix = ' — available'; }
-      // Barcodes and show names are user text: escape them (Chromium's
-      // customizable <select> keeps <img> etc. inside an <option>).
-      html += `<option value="${Number(u.id)}"${disabled}>${esc(label + suffix)}</option>`;
-    });
-    unitSel.innerHTML = html;
-    unitSel.value = '';
-    unitRow.style.display = '';
   }
 
   window.onAssetAddUnitChange = function() {
@@ -3916,7 +3849,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       </div>
       <p class="export-card-desc">The last invoice for the show: internal &amp; external assets, actual labor, and costs.</p>
       {% if not post_show_settlement %}
-      <p class="ps-unsettled-hint" style="font-size:11px;color:#f59e0b;margin:0 0 10px">
+      <p class="ps-unsettled-hint" style="font-size:11px;color:var(--warn-text);margin:0 0 10px">
         ⚠ Labor not settled. This invoice shows no labor until you click
         <a href="#" onclick="switchTab('postnotes');return false;" style="color:inherit;text-decoration:underline">Settle Now on the Post Show tab</a>.
       </p>
@@ -3954,7 +3887,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
           <span>Include external rentals &amp; undated charges <span class="text-dim">(this includes undated external labor — put these on one invoice only, usually the first invoice)</span></span></label>
       </div>
       {% if not post_show_settlement %}
-      <p class="ps-unsettled-hint" style="font-size:11px;color:#f59e0b;margin:0 0 10px">
+      <p class="ps-unsettled-hint" style="font-size:11px;color:var(--warn-text);margin:0 0 10px">
         ⚠ Labor not settled. This invoice shows no labor until you click
         <a href="#" onclick="switchTab('postnotes');return false;" style="color:inherit;text-decoration:underline">Settle Now on the Post Show tab</a>.
       </p>
@@ -4156,7 +4089,11 @@ window._psSettlement = {{ post_show_settlement | tojson }};
 
 {% block scripts %}
 {% if estimates_enabled %}
+<script src="{{ url_for('static', filename='js/estimates_past.js') }}?v={{ app_version }}" defer></script>
 <script src="{{ url_for('static', filename='js/estimates.js') }}?v={{ app_version }}" defer></script>
+{% endif %}
+{% if fire_watch_enabled %}
+<script src="{{ url_for('static', filename='js/fire_watch.js') }}?v={{ app_version }}" defer></script>
 {% endif %}
 <style>
 /* ── Actual Labor day headers ────────────────────── */
@@ -4362,12 +4299,12 @@ window._psSettlement = {{ post_show_settlement | tojson }};
 }
 .asset-approval-badge.approved {
   background: rgba(34,197,94,0.12);
-  color: #22c55e;
+  color: var(--ok-text);
   border: 1px solid rgba(34,197,94,0.35);
 }
 .asset-approval-badge.pending {
   background: rgba(245,158,11,0.12);
-  color: #f59e0b;
+  color: var(--warn-text);
   border: 1px solid rgba(245,158,11,0.35);
 }
 
@@ -5120,13 +5057,15 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       method: 'PUT',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(changes),
-    });
+    }).catch(() => null);
+    if (!resp) { showSaveToast('✗ Network error', 'error'); return false; }
     if (resp.ok) {
       tr._laborBase = Object.assign({}, tr._laborBase || {}, changes);
       if ('position_id' in changes) tr._laborBase.position_id = changes.position_id || '';
-    } else if (resp.status === 404) {
+    } else {
       const d = await resp.json().catch(() => ({}));
-      if (d.deleted) {
+      if (!d.deleted) showSaveToast('✗ ' + (d.error || 'Save failed'), 'error');
+      else {
         showSaveToast('✗ A different person removed this request', 'error');
         tr.remove();
         if (typeof _refreshLaborData === 'function') _refreshLaborData();
@@ -5162,7 +5101,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       `}
     `;
     block.appendChild(header);
-    _buildLaborDayPmSelect(header.querySelector('.labor-day-pm'), dayInfo.cover_pm || '');
+    LaborDays.buildPmSelect(header.querySelector('.labor-day-pm'), dayInfo.cover_pm || '');
 
     const tableWrap = document.createElement('div');
     tableWrap.className = 'form-section-body no-pad';
@@ -5221,9 +5160,17 @@ window._psSettlement = {{ post_show_settlement | tojson }};
         block.dataset.workDate = newDate;
         header.querySelector('.labor-day-label').textContent = newDate ? _dayLabel(newDate).toUpperCase() : 'UNSCHEDULED';
         const rids = Array.from(tbody.querySelectorAll('tr')).map(tr => tr.dataset.rid).filter(Boolean);
-        for (const rid of rids) { await _putLabor(rid, {work_date: newDate}); }
-        await _moveLaborDayInfo(block, oldDate, newDate);
+        let allMoved = true;
+        for (const rid of rids) { if (!(await _putLabor(rid, {work_date: newDate}))) allMoved = false; }
+        const mv = await LaborDays.move(SHOW_ID, oldDate, newDate, header.querySelector('.labor-day-pm').value,
+                                        header.querySelector('.labor-day-notes').value.trim(), allMoved,
+                                        async (d, p) => ({success: await _saveLaborDay(d, p)}));
+        if (mv.note) alert(mv.note);
+        if (!mv.ok || !allMoved) { await _refreshLaborData(); return; }   // show what the server holds
         _mergeDuplicateDayBlocks();
+        const kept = document.querySelector(`#labor-days-container .labor-day[data-work-date="${newDate}"]`);
+        LaborDays.buildPmSelect(kept.querySelector('.labor-day-pm'), mv.day.cover_pm || '');
+        kept.querySelector('.labor-day-notes').value = mv.day.day_notes || '';
       });
     }
 
@@ -5288,8 +5235,6 @@ window._psSettlement = {{ post_show_settlement | tojson }};
   window.saveShowLaborNotes = saveShowLaborNotes;
 
   /* ── Per-day covering PM + day notes (show_labor_days) ─────────────────── */
-  let _pmNamesList = null;
-
   /* Re-read every day's PM / notes → true. An error reply (503 / 403 come
      back as JSON too) keeps the map this page has → false, so a caller
      never acts on an empty map that only means "couldn't ask". */
@@ -5308,75 +5253,31 @@ window._psSettlement = {{ post_show_settlement | tojson }};
     }
   }
 
-  async function _loadPMNames() {
-    if (_pmNamesList) return _pmNamesList;
-    try {
-      const r = await fetch('/api/production-managers');
-      const data = await r.json();
-      _pmNamesList = data.names || [];
-    } catch (e) { _pmNamesList = []; }
-    return _pmNamesList;
-  }
-
-  function _buildLaborDayPmSelect(selectEl, selected) {
-    if (!selectEl) return;
-    selectEl.innerHTML = '';
-    const def = document.createElement('option');
-    def.value = '';
-    def.textContent = '— Show PM —';
-    selectEl.appendChild(def);
-    (_pmNamesList || []).forEach(name => {
-      const opt = document.createElement('option');
-      opt.value = name;
-      opt.textContent = name;
-      if (name === selected) opt.selected = true;
-      selectEl.appendChild(opt);
-    });
-    // Keep a saved name visible even if the contact left the department.
-    if (selected && selectEl.value !== selected) {
-      const ghost = document.createElement('option');
-      ghost.value = selected;
-      ghost.textContent = selected;
-      ghost.selected = true;
-      selectEl.appendChild(ghost);
-    }
-  }
-
   /* PUT one day's PM / notes → true; false once a toast has said why (the
      server's own message, e.g. the per-show day cap), so callers add no
      toast of their own on failure. */
   async function _saveLaborDay(workDate, payload) {
     if (!workDate) { showSaveToast('✗ Set the date of the day first', 'error'); return false; }
-    try {
-      const r = await fetch(`/shows/${SHOW_ID}/labor-days`, {
-        method: 'PUT',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify(Object.assign({ work_date: workDate }, payload)),
-      });
-      const data = await r.json().catch(() => null);
-      if (!r.ok || !data) {
-        showSaveToast('✗ ' + ((data && data.error) || 'Save failed'), 'error');
-        return false;
-      }
-      window._laborDaysMap = window._laborDaysMap || {};
-      if (data.day && (data.day.cover_pm || data.day.day_notes)) {
-        window._laborDaysMap[workDate] = { cover_pm: data.day.cover_pm, day_notes: data.day.day_notes };
-      } else {
-        delete window._laborDaysMap[workDate];
-      }
-      // Same value as the Production Schedule's Day PM bar (3.35.0).
-      if ('cover_pm' in payload && typeof window.schedDayPmExternal === 'function') {
-        window.schedDayPmExternal(workDate, (data.day && data.day.cover_pm) || '');
-      }
-      return true;
-    } catch (e) { showSaveToast('✗ Network error', 'error'); return false; }
+    const data = await LaborDays.save(SHOW_ID, workDate, payload);
+    if (!data.success) { showSaveToast('✗ ' + (data.error || 'Save failed'), 'error'); return false; }
+    window._laborDaysMap = window._laborDaysMap || {};
+    if (data.day && (data.day.cover_pm || data.day.day_notes)) {
+      window._laborDaysMap[workDate] = { cover_pm: data.day.cover_pm, day_notes: data.day.day_notes };
+    } else {
+      delete window._laborDaysMap[workDate];
+    }
+    // Same value as the Production Schedule's Day PM bar (3.35.0).
+    if ('cover_pm' in payload && typeof window.schedDayPmExternal === 'function') {
+      window.schedDayPmExternal(workDate, (data.day && data.day.cover_pm) || '');
+    }
+    return true;
   }
 
   /* A failed save puts the control back to what the server holds. */
   async function onLaborDayPmChange(select) {
     const date = select.closest('.labor-day').dataset.workDate;
     if (await _saveLaborDay(date, { cover_pm: select.value })) showSaveToast('✓ Day PM saved');
-    else _buildLaborDayPmSelect(select, ((window._laborDaysMap || {})[date] || {}).cover_pm || '');
+    else LaborDays.buildPmSelect(select, ((window._laborDaysMap || {})[date] || {}).cover_pm || '');
   }
   window.onLaborDayPmChange = onLaborDayPmChange;
 
@@ -5387,24 +5288,15 @@ window._psSettlement = {{ post_show_settlement | tojson }};
   }
   window.onLaborDayNotesChange = onLaborDayNotesChange;
 
-  /* When a day-block is re-dated, its covering PM / notes travel with it. */
-  async function _moveLaborDayInfo(block, oldDate, newDate) {
-    const pm = block.querySelector('.labor-day-pm')?.value || '';
-    const notes = block.querySelector('.labor-day-notes')?.value.trim() || '';
-    if (!pm && !notes) return;
-    if (newDate) await _saveLaborDay(newDate, { cover_pm: pm, day_notes: notes });
-    if (oldDate) await _saveLaborDay(oldDate, { cover_pm: '', day_notes: '' });
-  }
-
   async function _putLabor(rid, fields) {
     const tr = document.querySelector(`tr[data-rid="${rid}"]`);
-    if (!tr) return;
+    if (!tr) return true;
     _laborNormalizeTimes(tr);
     const changes = _laborRowChanges(tr, fields);
-    if (!Object.keys(changes).length) return;
+    if (!Object.keys(changes).length) return true;
     const ok = await _putLaborChanges(tr, changes);
     if (ok) showSaveToast('✓ Saved');
-    else showSaveToast('✗ Save failed', 'error');
+    return ok;
   }
 
   async function saveLaborRow(el) {
@@ -5546,7 +5438,7 @@ window._psSettlement = {{ post_show_settlement | tojson }};
 
   async function initLaborTab() {
     await Promise.all([_loadLaborPositions(), _loadCrewMembers(),
-                       _loadLaborDays(), _loadPMNames(), _loadLaborPresets()]);
+                       _loadLaborDays(), LaborDays.pmNames(), _loadLaborPresets()]);
     const container = document.getElementById('labor-days-container');
     if (!container) return;
     // Remove any previously rendered day-blocks (safe to re-init)
@@ -5608,7 +5500,8 @@ window._psSettlement = {{ post_show_settlement | tojson }};
     if (!li || !lo) return [];
     const d1 = new Date(li + 'T00:00:00');
     const d2 = new Date(lo + 'T00:00:00');
-    if (isNaN(d1) || isNaN(d2) || d2 < d1) return [];
+    // 1098 days = app.py _SPAN_FILL_MAX: longer is a mistyped year.
+    if (isNaN(d1) || isNaN(d2) || d2 < d1 || Math.round((d2 - d1) / 864e5) > 1098) return [];
     const out = [];
     const cur = new Date(d1);
     while (cur <= d2) {
@@ -6621,9 +6514,10 @@ window._psSettlement = {{ post_show_settlement | tojson }};
       const parts = [];
       if (data.added) parts.push(`copied ${data.added} new scheduled line(s)`);
       if (data.refreshed) parts.push(`updated ${data.refreshed} line(s) from the schedule`);
-      alert(parts.length
+      const kept = data.kept_out ? `\n\n${data.kept_out} scheduled line(s) stay out, because a person removed them here. Use + Add Line to add such a line again.` : '';
+      alert((parts.length
         ? `Re-synced — ${parts.join(' and ')}.`
-        : 'The lines agree with the schedule — there is nothing to copy.');
+        : 'The lines agree with the schedule — there is nothing to copy.') + kept);
     } finally {
       if (btn) btn.disabled = false;
     }
@@ -7140,7 +7034,7 @@ async function emailPdf(showId, pdfType, btn) {
   const ITAB = {{ tab | tojson }};
   const body = document.getElementById('spot-levels-body');
   if (!body) return;
-  const E = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const E = _esc;
   const N = v => (typeof v === 'number' && isFinite(v)) ? v.toFixed(1) : '—';
   const HM = iso => { const d = iso ? parseServerTime(iso) : null;
     return d && !isNaN(d) ? d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false}) : ''; };

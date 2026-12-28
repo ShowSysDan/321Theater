@@ -102,6 +102,7 @@ from functools import wraps
 from flask import Response, abort, jsonify, render_template, request, session
 
 import guest_survey
+from web_util import json_obj, like_pattern
 
 _d = {}
 
@@ -183,14 +184,6 @@ def _readonly_refusal():
     return None
 
 
-def _body():
-    """The request's JSON body as a dict — {} for a missing, invalid or
-    non-object body (a bare string / number / list), so a malformed body gets
-    the route's own 400 instead of an AttributeError 500 (app.py `_json_obj`)."""
-    data = request.get_json(silent=True)
-    return data if isinstance(data, dict) else {}
-
-
 # ─── Value coercion ───────────────────────────────────────────────────────────
 
 def _as_date(v):
@@ -266,7 +259,7 @@ def _hhmm(value):
             h, m = int(parts[0]), int(parts[1])
         except ValueError:
             return ''
-    elif s.isdigit() and len(s) in (3, 4):
+    elif s.isdecimal() and len(s) in (3, 4):
         h, m = int(s[:-2]), int(s[-2:])
     else:
         return ''
@@ -344,32 +337,20 @@ def _row_out(r):
     }
 
 
-def comments_for_show(db, show_id, technical_only=True):
-    """This show's guest comments, oldest first.
-
-    The Post Show tab passes the default — the owner's decision is that only
-    TECHNICAL comments render there; the rest are imported and counted but
-    never shown on a show. Hidden comments are excluded, always."""
-    # technical_only is kept for callers; since 3.71.0 nothing non-technical
-    # is ever shown, whatever they pass.
-    tech = f' AND {_TECH_SQL}'
-    rows = db.execute(
-        f'SELECT {_COLS} FROM guest_comments '
-        f'WHERE show_id = %s AND is_hidden = 0{tech} '
-        f'ORDER BY show_date, id', (show_id,)).fetchall()
-    return [_row_out(r) for r in rows]
+def comments_for_show(db, show_id):
+    """This show's guest comments, oldest first: technical ones only (3.71.0,
+    the owner's decision) and never a hidden one."""
+    return comments_for_shows(db, [show_id]).get(show_id, [])
 
 
-def comments_for_shows(db, show_ids, technical_only=False):
-    """{show_id: [CommentDict]} for several shows in one query — the weekly
-    summary reads every comment, technical or not. A show with none is absent
-    from the dict."""
+def comments_for_shows(db, show_ids):
+    """{show_id: [CommentDict]} for several shows in one query — technical
+    comments only. A show with none is absent from the dict."""
     if not show_ids:
         return {}
-    tech = f' AND {_TECH_SQL}'          # always, since 3.71.0
     rows = db.execute(
         f'SELECT {_COLS} FROM guest_comments '
-        f'WHERE show_id = ANY(%s) AND is_hidden = 0{tech} '
+        f'WHERE show_id = ANY(%s) AND is_hidden = 0 AND {_TECH_SQL} '
         f'ORDER BY show_date, id', (list(show_ids),)).fetchall()
     out = {}
     for r in rows:
@@ -402,8 +383,34 @@ def counts_for_shows(db, show_ids):
     return out
 
 
+# _COLS, but a comment on a DELETED show reads as "not on a show" (3.109.0).
+_COLS_LIVE_SHOW = _COLS.replace(
+    'show_id', '(SELECT s.id FROM shows s WHERE s.id = guest_comments.show_id '
+               'AND COALESCE(s.is_tentative, 0) < 2) AS show_id', 1)
+
+
+def on_show_deleted(db, show_id):
+    """Delete show (3.109.0): comments that the app filed on it go back to
+    "needs a show", so they can go to the correct one. One that a person
+    filed by hand stays. The note says where each one was, for
+    on_show_restored. Caller commits."""
+    db.execute("UPDATE guest_comments SET show_id = NULL, match_method = '', "
+               "match_note = 'show #' || %s || ' was deleted; it was matched by: ' || COALESCE(match_method, '') "
+               "WHERE show_id = %s AND COALESCE(match_method, '') <> 'manual'", (str(int(show_id)), show_id))
+
+
+def on_show_restored(db, show_id):
+    """Put back what on_show_deleted took off, but not a comment that is on
+    a different show now; then match the rest again. Caller commits."""
+    note = f'show #{int(show_id)} was deleted; it was matched by: '
+    db.execute('UPDATE guest_comments SET show_id = %s, match_method = substr(match_note, %s), match_note = %s '
+               'WHERE show_id IS NULL AND starts_with(match_note, %s)',
+               (show_id, len(note) + 1, 'the show was restored', note))
+    _rematch(db)
+
+
 def comments_for_report(db, show_ids=None, d_from=None, d_to=None,
-                        venue=None, technical_only=True):
+                        venue=None):
     """The weekly report's rows.
 
     The filters are on the COMMENT, not on a show: `show_date` for the range
@@ -440,7 +447,7 @@ def comments_for_report(db, show_ids=None, d_from=None, d_to=None,
         conds.append('lower(venue_raw) = ANY(%s)')
         params.append(sorted(keys))
     rows = db.execute(
-        f'SELECT {_COLS} FROM guest_comments WHERE {" AND ".join(conds)} '
+        f'SELECT {_COLS_LIVE_SHOW} FROM guest_comments WHERE {" AND ".join(conds)} '
         f'ORDER BY show_date, venue_raw, id', tuple(params)).fetchall()
     return [_row_out(r) for r in rows]
 
@@ -962,7 +969,9 @@ def _read_upload():
 
 def _keys_in(db, table, response_ids):
     """The (response_id, field_key) pairs of `response_ids` present in
-    `table` (guest_comments or guest_comment_discards), probed in chunks."""
+    `table`: guest_comments (stored already) or guest_comment_discards (an
+    import does not store them again). Probed in chunks: the parser allows
+    50 000 responses."""
     assert table in ('guest_comments', 'guest_comment_discards')
     out = set()
     ids = sorted({r for r in response_ids if r})
@@ -972,13 +981,6 @@ def _keys_in(db, table, response_ids):
                             (ids[i:i + _EXISTS_CHUNK],)).fetchall():
             out.add((r['response_id'], r['field_key']))
     return out
-
-
-def _existing_keys(db, response_ids):
-    """The (response_id, field_key) pairs already stored, so the preview can
-    say how much of the file is last week's overlap. Probed in chunks: a
-    weekly export is small, but the parser allows 50 000 responses."""
-    return _keys_in(db, 'guest_comments', response_ids)
 
 
 def _prepare(db, parsed):
@@ -1005,8 +1007,9 @@ def _prepare(db, parsed):
             counts['ignored'] += 1
             continue
         kept.append((c, venue))
-    existing = _existing_keys(db, [c['response_id'] for c, _ in kept])
-    discarded = _discarded_keys(db, [c['response_id'] for c, _ in kept])
+    rids = [c['response_id'] for c, _ in kept]
+    existing = _keys_in(db, 'guest_comments', rids)
+    discarded = _keys_in(db, 'guest_comment_discards', rids)
     cands = _candidates(db, parsed['date_from'], parsed['date_to'])
     rows, sample = [], []
     for c, venue in kept:
@@ -1221,7 +1224,7 @@ def _import_delete_view(iid):
         # Hidden rows stay for the same reason hand-assigned ones do: both are
         # a person's decision about that comment. Dropping a hidden one would
         # bring it back, visible, on the next import of the same week.
-        everything = _body().get('everything') is True
+        everything = json_obj().get('everything') is True
         keep = '' if everything else "AND COALESCE(match_method, '') <> 'manual' AND is_hidden = 0 "
         deleted = len(db.execute(
             f"DELETE FROM guest_comments WHERE import_id = %s {keep}"
@@ -1254,11 +1257,6 @@ _HOW = {
 }
 
 
-def _like(q):
-    """`q` as a LIKE pattern matching it anywhere, its own % _ \\ escaped."""
-    return '%' + q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
-
-
 def _browse_where(src):
     """(sql, params, error) for the Browse filters in `src` (request.args or a
     JSON body — any mapping). Every key is optional; an empty value is no
@@ -1273,7 +1271,7 @@ def _browse_where(src):
     if q:
         conds.append("(gc.comment_text ILIKE %s ESCAPE '\\' OR gc.show_raw ILIKE %s ESCAPE '\\' "
                      "OR gc.venue_raw ILIKE %s ESCAPE '\\' OR s.name ILIKE %s ESCAPE '\\')")
-        params += [_like(q)] * 4
+        params += [like_pattern(q)] * 4
     if g('show_id'):
         sid = _int(g('show_id'))
         if sid is None:
@@ -1473,7 +1471,7 @@ def _export_view():
     if q:
         dconds.append("(x.comment_text ILIKE %s ESCAPE '\\' OR x.show_raw ILIKE %s ESCAPE '\\' "
                       "OR x.venue_raw ILIKE %s ESCAPE '\\')")
-        dargs += [_like(q)] * 3
+        dargs += [like_pattern(q)] * 3
     db = _d['get_db']()
     try:
         if scope == 'reviewed':
@@ -1572,7 +1570,7 @@ def _delete_view():
     refused = _readonly_refusal()
     if refused:
         return refused
-    ids, err = _ids_from(_body())
+    ids, err = _ids_from(json_obj())
     if err:
         return err
     db = _d['get_db']()
@@ -1598,7 +1596,7 @@ def _delete_matching_view():
     refused = _readonly_refusal()
     if refused:
         return refused
-    body = _body()
+    body = json_obj()
     where, params, err = _browse_where(body)
     if err:
         return jsonify({'success': False, 'error': err}), 400
@@ -1640,7 +1638,7 @@ def _reset_view():
     refused = _readonly_refusal()
     if refused:
         return refused
-    if _body().get('confirm') != 'DELETE':
+    if json_obj().get('confirm') != 'DELETE':
         return jsonify({'success': False, 'error': 'Type DELETE to make sure.'}), 400
     db = _d['get_db']()
     try:
@@ -1670,7 +1668,7 @@ def _assign_view():
     refused = _readonly_refusal()
     if refused:
         return refused
-    data = _body()
+    data = json_obj()
     cid = _int(data.get('id'))
     if cid is None:
         return jsonify({'success': False, 'error': 'Which comment?'}), 400
@@ -1718,7 +1716,7 @@ def _hide_view():
     refused = _readonly_refusal()
     if refused:
         return refused
-    data = _body()
+    data = json_obj()
     ids, err = _ids_from(data)
     if err:
         return err
@@ -1833,12 +1831,6 @@ def _ai_will_review():
     return enabled() and _ai_enabled()
 
 
-def _discarded_keys(db, response_ids):
-    """The (response_id, field_key) pairs discarded before, so an import
-    does not store them again."""
-    return _keys_in(db, 'guest_comment_discards', response_ids)
-
-
 def refile(db):
     """Make "only technical comments sit on a show" true again after the
     verdicts changed: unfile the non-technical ones, then run the ordinary
@@ -1892,7 +1884,7 @@ def _review_view():
     if not _ai_enabled():
         return jsonify({'success': False,
                         'error': 'AI is off (Settings → AI).'}), 404
-    redo = _body().get('redo') in (True, 1, '1', 'true', 'on')
+    redo = json_obj().get('redo') in (True, 1, '1', 'true', 'on')
     ai = _ai_module()
     db = _d['get_db']()
     try:
@@ -1927,7 +1919,7 @@ def _ai_clear_view():
     refused = _readonly_refusal()
     if refused:
         return refused
-    data = _body()
+    data = json_obj()
     want_all = data.get('all') in (True, 1, '1', 'true', 'on')
     ids = None
     if not want_all:
@@ -1958,7 +1950,7 @@ def _venue_map_view():
     refused = _readonly_refusal()
     if refused:
         return refused
-    data = _body()
+    data = json_obj()
     key = guest_survey.venue_key(data.get('survey_venue'))[:200]
     if not key:
         return jsonify({'success': False, 'error': 'Select the survey venue.'}), 400
@@ -2177,7 +2169,7 @@ def _show_view(show_id):
     try:
         if not db.execute('SELECT 1 FROM shows WHERE id = %s', (show_id,)).fetchone():
             abort(404)
-        comments = comments_for_show(db, show_id, technical_only=True)
+        comments = comments_for_show(db, show_id)
         counts = counts_for_shows(db, [show_id])[show_id]
     finally:
         db.close()

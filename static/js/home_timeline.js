@@ -81,9 +81,6 @@
   // day by itself (a wall display left on Home overnight), until the user
   // picks another day.
   let followToday = !ISO_RE.test(initial) || initial === localTodayIso();
-  // Test / demo shows are never on Home (3.44.2: the Test shows checkbox is
-  // gone, the user's call; Search can still include them).
-  const includeTest = false;
   let showMode = lsGet(LS_SHOW);
   if (SHOW_MODES.indexOf(showMode) < 0) showMode = 'all';
   let zoomIdx = parseInt(lsGet(LS_ZOOM), 10);
@@ -120,7 +117,7 @@
     if (ctrl) { try { ctrl.abort(); } catch (_) { /* already done */ } }
     ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
     if (!opts.silent) setStatus('Loading…');
-    const url = '/api/timeline?date=' + encodeURIComponent(curDate) + '&include_test=' + (includeTest ? '1' : '0');
+    const url = '/api/timeline?date=' + encodeURIComponent(curDate);
     fetch(url, {
       credentials: 'same-origin', cache: 'no-store', signal: ctrl ? ctrl.signal : undefined,
       headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
@@ -818,13 +815,15 @@
     if (it.point) a.classList.add('tl-point');
     if (it.from_prev) a.classList.add('tl-prev');
     if (it.piano) a.classList.add('tl-piano');
+    if (it.fire) a.classList.add('tl-fire');
     // The row that starts at a performance / event time is "the show":
     // drawn in the lane's colour, with the play glyph (3.44.0).
     if (!it.from_prev && (s.performances || []).some(p => p.minutes != null && p.minutes === it.start)) {
       a.classList.add('tl-showtime');
     }
     const times = it.point ? it.start_label : it.start_label + '–' + it.end_label;
-    a.appendChild(label([['tl-item-time', times], ['tl-item-desc', it.desc || it.notes || '(no description)']]));
+    a.appendChild(label(it.fire ? [['tl-item-time', times], ['tl-fire-tag', 'FIRE WATCH'], ['tl-item-desc', it.notes]]
+      : [['tl-item-time', times], ['tl-item-desc', it.desc || it.notes || '(no description)']]));
     place(a, it, ppm, range, colW, 64);
     dodgeMarkers(a, it, ppm, range, s);
     a.setAttribute('aria-label', s.name + ': ' + times + ' ' + (it.desc || ''));
@@ -1117,6 +1116,7 @@
       tipLine('tl-tip-time', it.point ? it.start_label + ' (no end time)' : it.start_label + ' – ' + it.end_label);
       tipLine('tl-tip-main', it.desc);
       tipLine('tl-tip-notes', it.notes);
+      if (it.fire) tipLine('tl-tip-flag', 'Fire watch (from the Fire Watch panel on the Advance tab)');
       if (it.piano) tipLine('tl-tip-flag', 'Piano tuning (set by the piano tuning manager)');
       if (it.from_prev) tipLine('tl-tip-flag', 'From the previous day’s schedule');
       tipLine('tl-tip-hint', 'Click to open this row on the Schedule tab');

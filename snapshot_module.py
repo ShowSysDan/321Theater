@@ -53,7 +53,10 @@ from collections import Counter
 from datetime import date, datetime, time as dt_time
 from decimal import Decimal, InvalidOperation
 
+from psycopg2.errors import ForeignKeyViolation
 from flask import jsonify, render_template, request
+
+from web_util import json_obj
 
 # Filled by register() — mirrors prism_module's dependency-dict pattern.
 _d = {}
@@ -86,6 +89,9 @@ RESTORE_BLOCKED = {
     'ai_jobs', 'ai_weekly_email_log',
     # Daily security rundown ledger (3.103.0): a rewind would mail a day twice.
     'security_rundown_log',
+    # Weekly report e-mails (3.107.0): the same, and a restored schedule would
+    # start mailing people again.
+    'saved_report_emails', 'saved_report_email_log',
     'audit_log', 'email_send_log', 'email_outbox_log', 'export_log',
     'email_messages', 'email_message_attachments',
     'cluster_instances', 'rate_limits', 'perf_page_stats', 'perf_slow_queries',
@@ -146,7 +152,7 @@ RESTORE_BLOCKED |= UNLISTED_TABLES
 #       AI something; to an admin reading a backup the module's tables do
 #       not exist, so neither do these rows.
 # The filter sits in the FOUR functions every path reads rows or counts
-# through — _scan_pg_dump and _read_pg_dump_table for the snapshot side,
+# through — _scan_pg_dump and _read_pg_dump_tables for the snapshot side,
 # _live_count and _read_live_table for the live side — so the table list, the
 # diff (both sides), restore preview and restore apply all see a table that
 # simply does not contain those rows: they can't be listed, counted, compared,
@@ -175,7 +181,7 @@ SHOW_CHILD_TABLES = [
     'field_alert_state', 'labor_requests', 'show_labor_billable_items',
     'post_show_labor', 'show_labor_days', 'show_assets',
     'show_external_rentals', 'pdf_submissions', 'form_history',
-    'security_signin_names', 'piano_tunings', 'spot_captures',
+    'security_signin_names', 'piano_tunings', 'fire_watches', 'spot_captures',
     'show_estimates', 'show_estimate_lines', 'show_external_labor', 'show_budgets',
     'estimate_documents',
 ]
@@ -220,14 +226,12 @@ def list_snapshots():
                 st = os.stat(p)
             except OSError:
                 continue
-            backend = 'postgres'
             out.append({
                 'kind': kind,
                 'name': name,
                 'size': st.st_size,
                 'mtime': datetime.fromtimestamp(st.st_mtime),
-                'backend': backend,
-                'healthy': _quick_health(p, backend),
+                'healthy': _quick_health(p),
             })
     out.sort(key=lambda s: s['mtime'], reverse=True)
     return out
@@ -263,52 +267,23 @@ _COPY_SIMPLE_ESCAPES = {
 }
 
 
+_COPY_ESCAPE_RE = re.compile(r'\\(?:x([0-9A-Fa-f]{1,2})|([0-7]{1,3})|(.)|$)', re.DOTALL)
+
+
+def _copy_unescape_one(m):
+    hexd, octd, c = m.groups()
+    if hexd or octd:
+        return chr(int(hexd, 16) if hexd else int(octd, 8))
+    return _COPY_SIMPLE_ESCAPES.get(c, c) if c else '\\'
+
+
 def _copy_unescape(field):
     """Decode one COPY text-format field. '\\N' (the whole field) is NULL."""
     if field == '\\N':
         return None
     if '\\' not in field:
         return field
-    out = []
-    i, n = 0, len(field)
-    while i < n:
-        c = field[i]
-        if c != '\\':
-            out.append(c)
-            i += 1
-            continue
-        i += 1
-        if i >= n:
-            out.append('\\')
-            break
-        e = field[i]
-        if e in _COPY_SIMPLE_ESCAPES:
-            out.append(_COPY_SIMPLE_ESCAPES[e])
-            i += 1
-        elif e == 'x':
-            j = i + 1
-            hexd = ''
-            while j < n and len(hexd) < 2 and field[j] in '0123456789abcdefABCDEF':
-                hexd += field[j]
-                j += 1
-            if hexd:
-                out.append(chr(int(hexd, 16)))
-                i = j
-            else:
-                out.append('x')
-                i += 1
-        elif e in '01234567':
-            j = i
-            octd = ''
-            while j < n and len(octd) < 3 and field[j] in '01234567':
-                octd += field[j]
-                j += 1
-            out.append(chr(int(octd, 8)))
-            i = j
-        else:
-            out.append(e)
-            i += 1
-    return ''.join(out)
+    return _COPY_ESCAPE_RE.sub(_copy_unescape_one, field)
 
 
 def _split_cols(col_list_sql):
@@ -422,28 +397,32 @@ def _scan_pg_dump(path):
     return tables
 
 
-def _read_pg_dump_table(path, schema, table, keep=None):
-    """Stream the dump to one table's COPY block; return (columns, rows).
-    Row values are Python strings or None — exactly the COPY text values.
-    An UNLISTED table reads as absent and ROW_FILTERS rows are dropped here,
-    so no caller can ever hold them. keep = (column, value_str): only rows
-    whose column equals it are decoded and returned (per-show restore — so
-    one show's restore never holds every show's file bytes)."""
-    if _unlisted(table):
-        return None, None
-    it = _iter_dump_lines(path)
+def _read_pg_dump_tables(path, want):
+    """Stream the dump ONCE and return {(schema, table): (columns, rows)} for
+    the tables in `want` = {(schema, table): keep}; one that is not in the
+    dump is not in the answer. Row values are Python strings or None — exactly
+    the COPY text values. An UNLISTED table reads as absent and ROW_FILTERS
+    rows are dropped here, so no caller can ever hold them. keep = (column,
+    value_str): only rows whose column equals it are decoded and returned
+    (per-show restore — so one show's restore never holds every show's file
+    bytes); None = every row."""
+    want = {k: keep for k, keep in want.items() if not _unlisted(k[1])}
+    out = {}
+    it = _iter_dump_lines(path) if want else ()
     for line in it:
         m = _COPY_RE.match(line)
         if not m:
             continue
-        if (m.group(1) or 'public') != schema or m.group(2) != table:
+        key = (m.group(1) or 'public', m.group(2))
+        if key not in want:
             # Skip this block's data quickly.
             for data_line in it:
                 if data_line == '\\.':
                     break
             continue
+        keep = want.pop(key)
         cols = _split_cols(m.group(3))
-        hide = _row_filter(table, cols)
+        hide = _row_filter(key[1], cols)
         kidx = cols.index(keep[0]) if keep and keep[0] in cols else None
         rows = []
         for data_line in it:
@@ -457,8 +436,10 @@ def _read_pg_dump_table(path, schema, table, keep=None):
             if hide and len(row) > hide[0] and row[hide[0]] in hide[1]:
                 continue
             rows.append(row)
-        return cols, rows
-    return None, None
+        out[key] = (cols, rows)
+        if not want:
+            break
+    return out
 
 
 # ─── Snapshot facade + scan cache ─────────────────────────────────────────────
@@ -474,7 +455,6 @@ class Snapshot:
         self.path = _snapshot_path(kind, name)
         if self.path is None:
             raise FileNotFoundError(f'unknown snapshot {kind}/{name}')
-        self.backend = 'postgres'
 
     def scan(self):
         st = os.stat(self.path)
@@ -491,15 +471,18 @@ class Snapshot:
         _scan_cache[key] = tables
         return tables
 
-    def read_table(self, schema, table, keep=None):
+    def read_tables(self, want):
         try:
-            return _read_pg_dump_table(self.path, schema, table, keep)
+            return _read_pg_dump_tables(self.path, want)
         except _READ_ERRORS as e:
             raise SnapshotReadError(self._read_error_detail(e)) from e
 
+    def read_table(self, schema, table):
+        return self.read_tables({(schema, table): None}).get((schema, table), (None, None))
+
     def _read_error_detail(self, e):
         if isinstance(e, (gzip.BadGzipFile, zlib.error)):
-            if not _quick_health(self.path, self.backend):
+            if not _quick_health(self.path):
                 return ('the file does not start with gzip data. Thus, the damage '
                         'occurred when the system WROTE the file (for example, two processes '
                         'wrote the same backup file, or a copy is not complete)')
@@ -517,7 +500,7 @@ class Snapshot:
 _READ_ERRORS = (OSError, EOFError, zlib.error, UnicodeError)
 
 
-def _quick_health(path, backend):
+def _quick_health(path):
     """Cheap magic-byte check used by the list view and error messages.
     Catches corruption at the head of the file only — a stream that breaks
     mid-file still surfaces as a clean SnapshotReadError at scan time."""
@@ -531,7 +514,7 @@ def _quick_health(path, backend):
 
 # ─── Live-side helpers ────────────────────────────────────────────────────────
 
-def _live_schemas(db):
+def _live_schemas():
     """Schemas this app owns on the live side, in search-path order."""
     s = _d['db_adapter'].read_db_settings()
     return [s.get('pg_app_schema') or 'theater321',
@@ -551,7 +534,7 @@ def _qtable(db, schema, table):
 def _live_tables(db):
     """[(schema, table)] for the app's live schemas."""
     out = []
-    for schema in _live_schemas(db):
+    for schema in _live_schemas():
         rows = db.execute(
             'SELECT table_name FROM information_schema.tables '
             'WHERE table_schema = %s AND table_type = %s ORDER BY table_name',
@@ -756,30 +739,20 @@ def _diff_table(snap_cols, snap_rows, live_cols, live_rows, pk_cols):
 
 # ─── Restore planning ─────────────────────────────────────────────────────────
 
-def _restore_allowed(db, snap):
-    """(ok, reason) — global preconditions for any write-back. Every snapshot
-    is a PostgreSQL dump and the live side is always PostgreSQL, so there is
-    currently nothing to refuse; kept as the single hook for future rails."""
-    return True, None
-
-
 def _plan_table(db, snap, schema, table, restore_keys=None, delete_keys=None,
-                where_show_id=None):
+                where_show_id=None, snap_data=None):
     """Build the per-table portion of a restore plan.
 
     restore_keys / delete_keys: explicit key lists from the diff view
     (None = none). where_show_id: per-show mode — make live rows for that
-    show match the snapshot's (upsert all snapshot rows, delete live-only).
+    show match the snapshot's (upsert all snapshot rows, delete live-only);
+    snap_data = that show's (columns, rows) from the snapshot.
     """
     # An UNLISTED table gets the very answer an unknown table name gets.
     meta = None if _unlisted(table) else snap.scan().get((schema, table))
     if meta is None:
         return None, f'table {table} is not in the snapshot'
-    keep = None
-    if where_show_id is not None:
-        # Filter while streaming (the Python filter below stays as a backstop).
-        keep = ('id' if table == 'shows' else 'show_id', str(where_show_id))
-    snap_cols, snap_rows = snap.read_table(schema, table, keep)
+    snap_cols, snap_rows = snap_data or snap.read_table(schema, table)
     live_cols = _live_columns(db, schema, table)
     if not live_cols:
         return None, f'table {table} is not in the live database'
@@ -850,6 +823,62 @@ def _plan_hash(tables):
     return hashlib.sha256(canon.encode('utf-8')).hexdigest()
 
 
+def _drop_missing_refs(db, tables):
+    """Take values out of the plan that point at a record which is no longer
+    in the live database (a deleted user, position, asset type). A column that
+    can be empty is set to NULL; else its row stays out of the plan, and so do
+    the rows that need that row. Returns the warnings for the preview."""
+    nulled, left_out = Counter(), {}
+    changed = True
+    while changed:
+        changed = False
+        for t in tables:
+            for fk in db.execute(
+                    """SELECT a.attname AS col, a.attnotnull AS needed, n2.nspname AS schema,
+                              c2.relname AS tbl, a2.attname AS key,
+                              format_type(a2.atttypid, a2.atttypmod) AS typ
+                         FROM pg_constraint k
+                         JOIN pg_attribute a ON a.attrelid = k.conrelid AND a.attnum = k.conkey[1]
+                         JOIN pg_class c2 ON c2.oid = k.confrelid
+                         JOIN pg_namespace n2 ON n2.oid = c2.relnamespace
+                         JOIN pg_attribute a2 ON a2.attrelid = c2.oid AND a2.attnum = k.confkey[1]
+                        WHERE k.contype = 'f' AND cardinality(k.conkey) = 1
+                          AND k.conrelid = to_regclass(%s) ORDER BY a.attnum""",
+                    (f'{_qi(t["schema"])}.{_qi(t["table"])}',)).fetchall():
+                col = fk['col']
+                rows = [(kind, r) for kind in ('inserts', 'updates') for r in t[kind]
+                        if r['row'].get(col) is not None
+                        and (kind == 'inserts' or col in r['set_columns'])]
+                want = {r['row'][col] for _, r in rows}
+                want -= {i['row'].get(fk['key']) for o in tables for i in o['inserts']
+                         if (o['schema'], o['table']) == (fk['schema'], fk['tbl'])}
+                if not want:
+                    continue
+                want -= {_norm(x['v']) for x in db.execute(
+                    f'SELECT {_qi(fk["key"])} AS v FROM {_qi(fk["schema"])}.{_qi(fk["tbl"])} '
+                    f'WHERE {_qi(fk["key"])} = ANY(%s::{fk["typ"]}[])', (sorted(want),)).fetchall()}
+                for kind, r in rows:
+                    if r['row'][col] not in want:
+                        continue
+                    if fk['needed']:
+                        t[kind].remove(r)
+                        left_out.setdefault((t['table'], col), []).append(', '.join(map(str, json.loads(r['key']))))
+                        changed = True
+                        continue
+                    r['row'][col] = None
+                    if kind == 'inserts' or r['before'].get(col) is not None:
+                        nulled[(t['table'], col)] += 1
+                        continue
+                    r['set_columns'].remove(col)        # empty in the live row too
+                    if not r['set_columns']:
+                        t[kind].remove(r)
+    return ([f'{table}.{col}: {n} row(s) refer to a record that is not in the live database. '
+             'The restore makes this value empty.' for (table, col), n in nulled.items()]
+            + [f'{table}.{col}: {len(keys)} row(s) need a record that is not in the live database. '
+               f'The restore does not include these rows: {", ".join(keys[:20])}'
+               + (' …' if len(keys) > 20 else '.') for (table, col), keys in left_out.items()])
+
+
 def _build_plan(db, snap, payload):
     """Shared by preview and apply so what was previewed is what runs.
     Returns (plan, error). plan = {'tables': [...], 'hash': ..., 'mode': ...}"""
@@ -861,7 +890,7 @@ def _build_plan(db, snap, payload):
         table = payload.get('table') or ''
         if not _SAFE_IDENT_RE.match(table) or not _SAFE_IDENT_RE.match(schema):
             return None, 'invalid table'
-        if schema not in _live_schemas(db):
+        if schema not in _live_schemas():
             # Same answer as an unknown table: the dump holds every schema
             # in the database, this tool only acts on this app's.
             return None, f'table {table} is not in the snapshot'
@@ -891,33 +920,32 @@ def _build_plan(db, snap, payload):
         if shows_key is None:
             return None, 'the snapshot has no shows table'
         schema = shows_key[0]
-        entry, err = _plan_table(db, snap, schema, 'shows', where_show_id=show_id)
-        if err:
-            return None, err
-        # Refuse to plan against a show id that exists in neither place.
-        snap_has = bool(entry['inserts'] or entry['updates']) or _snapshot_has_show(snap, schema, show_id)
-        if not snap_has:
-            return None, f'show {show_id} is not in this snapshot'
-        tables.append(entry)
         snap_tables = {t for (_, t) in scan}
         live = {t for (_, t) in _live_tables(db)}
-        for child in SHOW_CHILD_TABLES:
-            if child not in snap_tables or child not in live:
-                continue
-            centry, cerr = _plan_table(db, snap, schema, child, where_show_id=show_id)
-            if cerr:
-                return None, f'{child}: {cerr}'
-            if centry['inserts'] or centry['updates'] or centry['deletes']:
-                tables.append(centry)
+        names = ['shows'] + [t for t in SHOW_CHILD_TABLES if t in snap_tables and t in live]
+        # One pass over the file, only this show's rows (the filter in
+        # _plan_table stays as a backstop).
+        data = snap.read_tables({(schema, t): ('id' if t == 'shows' else 'show_id', str(show_id))
+                                 for t in names})
+        if not data[(schema, 'shows')][1]:
+            return None, f'show {show_id} is not in this snapshot'
+        for name in names:
+            entry, err = _plan_table(db, snap, schema, name, where_show_id=show_id,
+                                     snap_data=data.pop((schema, name), None))
+            if err:
+                return None, err if name == 'shows' else f'{name}: {err}'
+            if name == 'shows' or entry['inserts'] or entry['updates'] or entry['deletes']:
+                tables.append(entry)
     else:
         return None, 'unknown mode'
 
+    warnings = _drop_missing_refs(db, tables)
     total = sum(len(t['inserts']) + len(t['updates']) + len(t['deletes'])
                 for t in tables)
     if total == 0:
-        return None, 'nothing to change. The live data is the same as the snapshot'
+        return None, ' '.join(warnings) or 'nothing to change. The live data is the same as the snapshot'
     plan = {'mode': mode, 'tables': tables, 'hash': _plan_hash(tables),
-            'total_changes': total}
+            'total_changes': total, 'warnings': warnings}
     return plan, None
 
 
@@ -925,18 +953,10 @@ def _snapshot_shows_key(scan):
     """(schema, 'shows') of THIS app's shows table in the dump, or None. The
     dump holds every schema in the database (a sister app may have its own
     'shows'), so never take the first one found."""
-    for schema in _live_schemas(None):
+    for schema in _live_schemas():
         if (schema, 'shows') in scan:
             return (schema, 'shows')
     return None
-
-
-def _snapshot_has_show(snap, schema, show_id):
-    cols, rows = snap.read_table(schema, 'shows', ('id', str(show_id)))
-    if not cols or 'id' not in cols:
-        return False
-    idx = cols.index('id')
-    return any(_values_equal(r[idx], show_id) for r in rows)
 
 
 # ─── Restore apply ────────────────────────────────────────────────────────────
@@ -1040,19 +1060,13 @@ def _json_error(msg, status=400):
     return jsonify({'success': False, 'error': msg}), status
 
 
-def _json_obj():
-    """The JSON body as a dict, or {} (a list / string body must not 500)."""
-    d = request.get_json(silent=True)
-    return d if isinstance(d, dict) else {}
-
-
 def _snapshot_read_error(snap, e):
     return _json_error(f'The system cannot read {snap.kind}/{snap.name}: {e}.', 422)
 
 
 def _open_snapshot_or_error():
     if request.method == 'POST':
-        payload = _json_obj()
+        payload = json_obj()
         kind, name = payload.get('kind'), payload.get('name')
     else:
         kind, name = request.args.get('kind'), request.args.get('name')
@@ -1081,10 +1095,9 @@ def _tables_view():
         scan = snap.scan()
         live = _live_tables(db)
         live_set = set(live)
-        schemas = set(_live_schemas(db))
+        schemas = set(_live_schemas())
         keys = sorted(set(k for k in scan if k[0] in schemas) | live_set,
                       key=lambda k: (k[1] in SYSTEM_TABLES, k[0], k[1]))
-        ok, reason = _restore_allowed(db, snap)
         tables = []
         for (schema, table) in keys:
             if table in PRIVATE_TABLES or _unlisted(table):
@@ -1099,14 +1112,10 @@ def _tables_view():
                 'in_snapshot': meta is not None,
                 'in_live': in_live,
                 'system': table in SYSTEM_TABLES,
-                'restorable': (ok and meta is not None and in_live
+                'restorable': (meta is not None and in_live
                                and table not in RESTORE_BLOCKED),
             })
-        warnings = []
-        if not ok and reason and reason not in warnings:
-            warnings.append(reason)
-        return jsonify({'success': True, 'tables': tables, 'warnings': warnings,
-                        'restore_ok': ok})
+        return jsonify({'success': True, 'tables': tables})
     except SnapshotReadError as e:
         return _snapshot_read_error(snap, e)
     finally:
@@ -1126,7 +1135,7 @@ def _diff_view():
     table = request.args.get('table') or ''
     if not _SAFE_IDENT_RE.match(schema) or not _SAFE_IDENT_RE.match(table):
         return _json_error('The table is not correct.')
-    if _unlisted(table) or schema not in _live_schemas(None):
+    if _unlisted(table) or schema not in _live_schemas():
         # Word for word the answer for a table that isn't in the snapshot.
         return _json_error('The table is not in the snapshot.', 404)
     if table in PRIVATE_TABLES:
@@ -1155,8 +1164,7 @@ def _diff_view():
         _, live_rows = _read_live_table(db, schema, table)
         pk_cols = _pk_for(meta, [c for c in snap_cols if c in live_cols])
         diff = _diff_table(snap_cols, snap_rows, live_cols, live_rows, pk_cols)
-        ok, _reason = _restore_allowed(db, snap)
-        diff['restorable'] = ok and table not in RESTORE_BLOCKED
+        diff['restorable'] = table not in RESTORE_BLOCKED
         diff['blocked'] = table in RESTORE_BLOCKED
         return jsonify({'success': True, 'diff': diff})
     except SnapshotReadError as e:
@@ -1223,7 +1231,7 @@ def _preview_summary(plan):
                 {c: _trunc(v) for c, v in d['before'].items()}
                 for d in t['deletes'][:PREVIEW_SAMPLE_CAP]],
         })
-    warnings = []
+    warnings = list(plan['warnings'])
     for t in plan['tables']:
         if t['table'] == 'shows' and t['deletes']:
             warnings.append('This plan DELETES a shows row. The system also deletes all of its child '
@@ -1238,15 +1246,12 @@ def _preview_summary(plan):
 
 
 def _preview_view():
-    payload = _json_obj()
+    payload = json_obj()
     snap, err = _open_snapshot_or_error()
     if err:
         return err
     db = _d['get_db']()
     try:
-        ok, reason = _restore_allowed(db, snap)
-        if not ok:
-            return _json_error(reason, 409)
         plan, perr = _build_plan(db, snap, payload)
         if perr:
             return _json_error(perr)
@@ -1258,16 +1263,13 @@ def _preview_view():
 
 
 def _apply_view():
-    payload = _json_obj()
+    payload = json_obj()
     expected_hash = payload.get('hash') or ''
     snap, err = _open_snapshot_or_error()
     if err:
         return err
     db = _d['get_db']()
     try:
-        ok, reason = _restore_allowed(db, snap)
-        if not ok:
-            return _json_error(reason, 409)
         plan, perr = _build_plan(db, snap, payload)
         if perr:
             return _json_error(perr)
@@ -1294,6 +1296,11 @@ def _apply_view():
         except Exception as e:
             db.rollback()
             _d['app'].logger.exception('snapshot restore failed')
+            if isinstance(e, ForeignKeyViolation):
+                col = re.search(r'\((\w+)\)=', e.diag.message_detail or '')
+                return _json_error('The restore failed and the system undid all changes. A row in '
+                                   f'{e.diag.table_name} refers to a record that is not in the live '
+                                   f'database (column {col.group(1) if col else "not known"}).', 409)
             return _json_error('The restore failed and the system undid all changes. '
                                'Refer to the server log for more data.', 500)
         syslog = _d.get('syslog_logger')

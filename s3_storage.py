@@ -10,7 +10,7 @@ Configuration comes from one of two sources, chosen by the admin
   - 'ini' (the default, and the historical behavior): the server's own config
     — S3_* keys in the app's .env (3.4.0; S3_ENDPOINT may list several
     endpoints, comma-separated), each missing key falling back to the legacy
-    [seaweedfs] section of db_config.ini next to this file. The source is
+    [seaweedfs] section of db_config.ini (app_config.INI_PATH). The source is
     still called 'ini' because that value is stored in app_settings.
   - 'gui': app_settings rows (s3_endpoints JSON list, s3_access_key,
     s3_secret_key, s3_bucket) managed in the Settings UI and stored in the
@@ -32,11 +32,11 @@ Results are cached for 30 s to avoid re-reading config on every request.
 Key naming scheme (single bucket):
   attachments/{show_id}/{aid}/{filename}
   exports/{show_id}/{export_type}/v{version}.pdf
-  asset-photos/{type_id}
-  external-rentals/{er_id}/{filename}
+  asset-photos/{type_id}-{random}
+  external-rentals/{er_id}/[{random}-]{filename}
+A database -> S3 copy run (file_store) puts the content hash before the last part.
 """
 import logging
-import os
 import threading
 import time
 
@@ -49,7 +49,7 @@ _settings_cache: dict = {}
 _settings_ts: float = 0.0
 _CACHE_TTL = 30  # seconds
 
-_CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'db_config.ini')
+_CONFIG_PATH = app_config.INI_PATH
 
 # (settings key, .env key, legacy db_config.ini [seaweedfs] key, default).
 S3_SETTINGS_SPEC = (

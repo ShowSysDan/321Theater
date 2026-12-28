@@ -207,7 +207,7 @@ function moduleTurnOn(btn, key) {
 
 <script>
 (function () {
-  const E = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const E = _esc;
   const J = {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'};
   const HM = iso => { const d = iso ? parseServerTime(iso) : null;
     return d && !isNaN(d) ? d.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', hour12: false}) : ''; };

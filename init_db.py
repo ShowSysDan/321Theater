@@ -231,6 +231,8 @@ FORM_FIELDS_SEED = [
     # ── Special / Other Elements ──────────────────────────────────────────────
     ('special_elements', 'special_elements_desc', 'SPECIAL ELEMENTS',      'textarea', 10, None, None, None, None, 'Describe any special requirements, effects, or elements...', 'full', 0),
     ('special_elements', 'haze_fog_needed',        'HAZE / FOG NEEDED?',    'yes_no',   20, None, None, None, None, '', 'half', 0),
+    # Fire Watch request panel: a field type, so admins can move it.
+    ('special_elements', 'fire_watch_requests',    'FIRE WATCH',            'fire_watch', 25, None, None, None, None, '', 'full', 0),
     ('special_elements', 'special_notes',          'SPECIAL NOTES',         'textarea', 30, None, None, None, None, 'Additional special notes...', 'full', 1),
 
     # ── Labor Needs ───────────────────────────────────────────────────────────
@@ -378,10 +380,12 @@ def _seed_job_positions(db):
     print(f"  Seeded {len(POSITION_CATEGORIES_SEED)} position categories and {len(JOB_POSITIONS_SEED)} job positions")
 
 
-def _seed_app_settings(db):
+def _seed_app_settings(db, app_schema):
     """Seed app_settings defaults if the table is empty (fresh install only —
-    never back-fills keys into a live deployment)."""
-    if db.execute('SELECT COUNT(*) FROM app_settings').fetchone()[0] > 0:
+    never back-fills keys into a live deployment). The one-time markers that the
+    migration just wrote ('<what>:<app schema>') don't count."""
+    if db.execute('SELECT COUNT(*) FROM app_settings WHERE key NOT LIKE %s',
+                  (f'%:{app_schema}',)).fetchone()[0] > 0:
         return
     for (key, value) in APP_SETTINGS_SEED:
         db.execute(
@@ -452,6 +456,7 @@ CREATE TABLE IF NOT EXISTS users (
     is_scheduler INTEGER DEFAULT 0,
     is_asset_manager INTEGER DEFAULT 0,
     is_piano_manager INTEGER DEFAULT 0,
+    is_fire_watch_manager INTEGER DEFAULT 0,
     is_document_viewer INTEGER DEFAULT 0,
     viewer_venues TEXT DEFAULT NULL,
     viewer_doc_types TEXT DEFAULT NULL,
@@ -535,7 +540,11 @@ CREATE TABLE IF NOT EXISTS shows (
     -- (board, Home, reports, labor scheduling, asset demand, e-mails, search)
     -- it does not exist. Confirming it clears the flag. No FKs on the owner /
     -- project columns (the same as the ALTERs that add them).
+    -- A DELETED show (3.109.0) keeps everything and carries + 2: 2 = was an
+    -- ordinary show, 3 = was a draft. Only admins can open or restore it.
     is_tentative INTEGER DEFAULT 0,
+    deleted_at TIMESTAMP DEFAULT NULL,
+    deleted_by INTEGER DEFAULT NULL,
     tentative_owner_id INTEGER DEFAULT NULL,
     tentative_project_id INTEGER DEFAULT NULL,
     -- A FOLLOWER schedule (3.79.0): this show's production schedule is a
@@ -580,6 +589,7 @@ CREATE TABLE IF NOT EXISTS schedule_rows (
     description TEXT DEFAULT '',
     notes TEXT DEFAULT '',
     piano_tuning_id INTEGER DEFAULT NULL,
+    fire_watch_id INTEGER DEFAULT NULL,
     highlight TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_schedule_rows_show ON schedule_rows(show_id);
@@ -635,6 +645,52 @@ CREATE TABLE IF NOT EXISTS piano_vendors (
     created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Fire watches (fire_watch_module.py): one person, one or more 4-hour blocks.
+-- A PM requests from the show page or the fire watch manager
+-- (users.is_fire_watch_manager) adds a House one (show_id NULL). A show watch
+-- that is not cancelled owns one read-only schedule row
+-- (schedule_rows.fire_watch_id) and, with a cost, one external-rental line
+-- (show_external_rentals.fire_watch_id).
+CREATE TABLE IF NOT EXISTS fire_watches (
+    id             SERIAL PRIMARY KEY,
+    show_id        INTEGER REFERENCES shows(id) ON DELETE CASCADE,
+    purpose        TEXT DEFAULT '',
+    venue          TEXT DEFAULT '',
+    watch_date     DATE NOT NULL,
+    start_time     TEXT DEFAULT '',
+    blocks         INTEGER NOT NULL DEFAULT 1,
+    effect         TEXT DEFAULT '',
+    notes          TEXT DEFAULT '',
+    status         TEXT NOT NULL DEFAULT 'requested',
+    notice_date    DATE DEFAULT NULL,
+    rate_type      TEXT DEFAULT '',
+    rate_amount    DOUBLE PRECISION DEFAULT NULL,
+    cost           DOUBLE PRECISION DEFAULT NULL,
+    cost_override  INTEGER DEFAULT 0,
+    bill_on_invoice INTEGER DEFAULT 0,
+    manager_notes  TEXT DEFAULT '',
+    form_values    TEXT DEFAULT '{}',
+    requested_by   INTEGER,
+    requested_by_name TEXT DEFAULT '',
+    created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    seen_at        TIMESTAMP DEFAULT NULL,
+    sent_at        TIMESTAMP DEFAULT NULL,
+    sent_by        INTEGER,
+    completed_at   TIMESTAMP DEFAULT NULL,
+    cancel_requested_at TIMESTAMP DEFAULT NULL,
+    cancel_requested_by INTEGER DEFAULT NULL,
+    cancel_request_note TEXT DEFAULT '',
+    email_state    TEXT DEFAULT '',
+    email_state_at TIMESTAMP DEFAULT NULL,
+    emailed_at     TIMESTAMP DEFAULT NULL,
+    emailed_by     INTEGER,
+    emailed_to     TEXT DEFAULT '',
+    updated_by     INTEGER,
+    updated_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_fire_watches_show ON fire_watches(show_id);
+CREATE INDEX IF NOT EXISTS idx_fire_watches_date ON fire_watches(watch_date);
+
 CREATE TABLE IF NOT EXISTS schedule_meta (
     id SERIAL PRIMARY KEY,
     show_id INTEGER NOT NULL REFERENCES shows(id) ON DELETE CASCADE,
@@ -679,10 +735,6 @@ CREATE TABLE IF NOT EXISTS contacts (
     user_id              INTEGER,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
--- Partial unique index: at most one contact per user (NULLs allowed).
--- Authoritative dedup for the per-worker user→contact backfill race.
-CREATE UNIQUE INDEX IF NOT EXISTS idx_contacts_user_unique
-    ON contacts(user_id) WHERE user_id IS NOT NULL;
 """ + f"""
 -- Contacts by name key (PM cards): the schedule editor's 3 s poll hash
 -- looks the Day PM contacts up by it.
@@ -792,7 +844,6 @@ CREATE TABLE IF NOT EXISTS pdf_submissions (
     last_saved_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(show_id, field_key)
 );
-CREATE INDEX IF NOT EXISTS idx_pdf_submissions_show ON pdf_submissions(show_id);
 
 CREATE TABLE IF NOT EXISTS field_alert_state (
     id SERIAL PRIMARY KEY,
@@ -961,6 +1012,31 @@ CREATE TABLE IF NOT EXISTS saved_reports (
 );
 CREATE INDEX IF NOT EXISTS idx_saved_reports_user ON saved_reports(user_id);
 
+-- Weekly e-mail of a saved report (3.107.0): the schedule, and one claimed
+-- row per report, send date and person (report_emails.py).
+CREATE TABLE IF NOT EXISTS saved_report_emails (
+    report_id  INTEGER PRIMARY KEY REFERENCES saved_reports(id) ON DELETE CASCADE,
+    enabled    INTEGER NOT NULL DEFAULT 0,
+    weekday    INTEGER NOT NULL DEFAULT 0,
+    send_time  TEXT NOT NULL DEFAULT '07:00',
+    recipients TEXT NOT NULL DEFAULT '[]',
+    skip_empty INTEGER NOT NULL DEFAULT 0,
+    since      TIMESTAMP,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS saved_report_email_log (
+    report_id  INTEGER NOT NULL REFERENCES saved_reports(id) ON DELETE CASCADE,
+    send_date  DATE NOT NULL,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    status     TEXT NOT NULL,
+    attempts   INTEGER NOT NULL DEFAULT 1,
+    message    TEXT,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (report_id, send_date, user_id)
+);
+
 -- Per-user email preferences for the inbox (3.47.0): a missing row = every
 -- switch at its default (1). 321Theater's own table — never the shared users
 -- table, whose columns other apps read.
@@ -1114,6 +1190,7 @@ CREATE TABLE IF NOT EXISTS labor_requests (
     scheduled_crew_member_id  INTEGER,
     scheduled_by              INTEGER REFERENCES users(id) ON DELETE SET NULL,
     scheduled_at              TIMESTAMP,
+    settlement_removed_at     TIMESTAMP DEFAULT NULL,
     sort_order                INTEGER DEFAULT 0,
     created_at                TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -1243,7 +1320,6 @@ CREATE TABLE IF NOT EXISTS overhead_labor_groups (
     created_by    INTEGER REFERENCES users(id) ON DELETE SET NULL,
     created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
-CREATE INDEX IF NOT EXISTS idx_oh_groups_project ON overhead_labor_groups(project_id, work_date);
 
 CREATE TABLE IF NOT EXISTS overhead_labor_requests (
     id                          SERIAL PRIMARY KEY,
@@ -1327,7 +1403,6 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_log_user_id ON audit_log(user_id);
-CREATE INDEX IF NOT EXISTS idx_audit_log_show_id ON audit_log(show_id);
 CREATE INDEX IF NOT EXISTS idx_audit_log_action  ON audit_log(action);
 CREATE INDEX IF NOT EXISTS idx_audit_log_ts      ON audit_log(timestamp);
 CREATE INDEX IF NOT EXISTS idx_audit_log_entity  ON audit_log(entity_type, entity_id);
@@ -1763,10 +1838,10 @@ CREATE TABLE IF NOT EXISTS show_external_rentals (
     content_sha256 TEXT DEFAULT NULL,
     sort_order   INTEGER DEFAULT 0,
     created_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    piano_tuning_id INTEGER DEFAULT NULL
+    piano_tuning_id INTEGER DEFAULT NULL,
+    fire_watch_id INTEGER DEFAULT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_show_external_rentals_show ON show_external_rentals(show_id);
-CREATE INDEX IF NOT EXISTS idx_show_external_rentals_piano ON show_external_rentals(piano_tuning_id);
 
 -- External or IATSE labor billed to a show by an outside vendor (3.92.0).
 -- Counted as LABOR by both labor billing engines, never as a rental.
@@ -1800,12 +1875,10 @@ CREATE TABLE IF NOT EXISTS asset_type_system_members (
 
 CREATE INDEX IF NOT EXISTS idx_show_assets_show   ON show_assets(show_id);
 CREATE INDEX IF NOT EXISTS idx_show_assets_type   ON show_assets(asset_type_id);
-CREATE INDEX IF NOT EXISTS idx_show_assets_item   ON show_assets(asset_item_id);
 CREATE INDEX IF NOT EXISTS idx_asset_items_type   ON asset_items(asset_type_id);
 CREATE INDEX IF NOT EXISTS idx_asset_maint_item   ON asset_maintenance(asset_item_id);
 CREATE INDEX IF NOT EXISTS idx_asset_logs_item    ON asset_logs(asset_item_id);
 CREATE INDEX IF NOT EXISTS idx_asset_logs_date    ON asset_logs(log_date);
-CREATE INDEX IF NOT EXISTS idx_sys_members_sys    ON asset_type_system_members(system_type_id);
 CREATE INDEX IF NOT EXISTS idx_sys_members_comp   ON asset_type_system_members(component_type_id);
 
 -- ── User Registration & Recovery ─────────────────────────────────────────────
@@ -1930,7 +2003,6 @@ CREATE TABLE IF NOT EXISTS asset_dashboards (
 );
 
 CREATE INDEX IF NOT EXISTS idx_asset_dashboards_user ON asset_dashboards(user_id);
-CREATE INDEX IF NOT EXISTS idx_asset_dashboards_slug ON asset_dashboards(public_slug);
 
 -- ── AI Session Tracking ───────────────────────────────────────────────────────
 
@@ -2173,7 +2245,6 @@ CREATE TABLE IF NOT EXISTS perf_page_stats (
     slow_at TIMESTAMP DEFAULT NULL,
     UNIQUE(stat_date, endpoint)
 );
-CREATE INDEX IF NOT EXISTS idx_perf_page_stats_date ON perf_page_stats(stat_date);
 
 -- Individual slow-query log -- one row per query that ran at or above the
 -- perf_slow_query_ms app setting (default 100 ms). Trimmed to 90 days by
@@ -2913,7 +2984,8 @@ CREATE TABLE IF NOT EXISTS show_estimate_lines (
     amount        DOUBLE PRECISION DEFAULT 0,
     note          TEXT DEFAULT '',
     sort_order    INTEGER DEFAULT 0,
-    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    source_ref    TEXT DEFAULT ''
 );
 -- What an estimate was built from (3.95.0): the show's tech rider (and its
 -- revisions). Removing one ARCHIVES it (deleted_at / deleted_by, DB bytes
@@ -3109,6 +3181,8 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         # positions. flat_fee NULL = not set.
         f"ALTER TABLE \"{app_schema}\".estimate_labor_blocks ADD COLUMN IF NOT EXISTS vendor TEXT DEFAULT ''",
         f'ALTER TABLE "{app_schema}".estimate_labor_blocks ADD COLUMN IF NOT EXISTS flat_fee DOUBLE PRECISION',
+        # The past-show item an estimate line was copied from.
+        f"ALTER TABLE \"{app_schema}\".show_estimate_lines ADD COLUMN IF NOT EXISTS source_ref TEXT DEFAULT ''",
         # What an estimate was built from (3.95.0): the Programming
         # department's show description when there is no tech rider.
         f"ALTER TABLE \"{app_schema}\".show_estimates ADD COLUMN IF NOT EXISTS basis_description TEXT DEFAULT ''",
@@ -3166,6 +3240,8 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'CREATE INDEX IF NOT EXISTS idx_pm_files_task ON "{app_schema}".pm_files(task_id)',
         # Tentative shows, follower schedules, show tasks — 3.79.0
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS is_tentative INTEGER DEFAULT 0',
+        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP DEFAULT NULL',
+        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS deleted_by INTEGER DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS tentative_owner_id INTEGER DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS tentative_project_id INTEGER DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS schedule_follows_show_id INTEGER '
@@ -3178,7 +3254,8 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'CREATE INDEX IF NOT EXISTS idx_shows_follows ON "{app_schema}".shows(schedule_follows_show_id) '
         f'WHERE schedule_follows_show_id IS NOT NULL',
         f"ALTER TABLE \"{app_schema}\".pm_tasks ADD COLUMN IF NOT EXISTS kind TEXT DEFAULT 'task'",
-        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_by INTEGER',
+        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS last_saved_at TIMESTAMP',
         f"ALTER TABLE \"{app_schema}\".shows ADD COLUMN IF NOT EXISTS performance_company TEXT DEFAULT ''",
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS load_in_date DATE DEFAULT NULL',
@@ -3222,16 +3299,9 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".contacts ADD COLUMN IF NOT EXISTS venue_filter TEXT DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS postnotes_version INTEGER DEFAULT 0',
         f'ALTER TABLE "{app_schema}".position_categories ADD COLUMN IF NOT EXISTS is_venue INTEGER DEFAULT 0',
-        f'''CREATE TABLE IF NOT EXISTS "{app_schema}".pay_rate_levels (
-            id SERIAL PRIMARY KEY,
-            name TEXT NOT NULL,
-            hourly_rate DOUBLE PRECISION DEFAULT 0.0,
-            include_in_estimate INTEGER DEFAULT 1,
-            sort_order INTEGER DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )''',
         f'ALTER TABLE "{app_schema}".pay_rate_levels ADD COLUMN IF NOT EXISTS include_in_estimate INTEGER DEFAULT 1',
-        f'ALTER TABLE "{app_schema}".crew_members ADD COLUMN IF NOT EXISTS rate_level_id INTEGER',
+        f'ALTER TABLE "{app_schema}".crew_members ADD COLUMN IF NOT EXISTS rate_level_id INTEGER '
+        f'REFERENCES "{app_schema}".pay_rate_levels(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".job_positions ADD COLUMN IF NOT EXISTS override_rate DOUBLE PRECISION DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".job_positions ADD COLUMN IF NOT EXISTS venue TEXT DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".job_positions ADD COLUMN IF NOT EXISTS is_training INTEGER DEFAULT 0',
@@ -3243,35 +3313,13 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".crew_members ADD COLUMN IF NOT EXISTS archived_at TIMESTAMP DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS is_training_shift INTEGER DEFAULT 0',
         f'ALTER TABLE "{app_schema}".overhead_labor_requests ADD COLUMN IF NOT EXISTS is_training_shift INTEGER DEFAULT 0',
-        f'''CREATE TABLE IF NOT EXISTS "{app_schema}".show_labor_billable_items (
-            show_id          INTEGER NOT NULL REFERENCES "{app_schema}".shows(id) ON DELETE CASCADE,
-            billable_item_id INTEGER NOT NULL REFERENCES "{app_schema}".labor_billable_items(id) ON DELETE CASCADE,
-            PRIMARY KEY (show_id, billable_item_id)
-        )''',
         f'''INSERT INTO "{app_schema}".show_labor_billable_items (show_id, billable_item_id)
             SELECT s.id, b.id
             FROM "{app_schema}".shows s
             CROSS JOIN "{app_schema}".labor_billable_items b
             ON CONFLICT DO NOTHING''',
-        f'''CREATE TABLE IF NOT EXISTS "{app_schema}".show_labor_days (
-            id         SERIAL PRIMARY KEY,
-            show_id    INTEGER NOT NULL REFERENCES "{app_schema}".shows(id) ON DELETE CASCADE,
-            work_date  DATE NOT NULL,
-            cover_pm   TEXT DEFAULT '',
-            day_notes  TEXT DEFAULT '',
-            updated_by INTEGER,
-            updated_at TIMESTAMP,
-            UNIQUE (show_id, work_date)
-        )''',
-        f'CREATE INDEX IF NOT EXISTS idx_sld_show ON "{app_schema}".show_labor_days(show_id)',
         f'ALTER TABLE "{app_schema}".form_sections ADD COLUMN IF NOT EXISTS default_open INTEGER DEFAULT 1',
         f'ALTER TABLE "{app_schema}".form_sections ADD COLUMN IF NOT EXISTS asset_category_id INTEGER REFERENCES "{app_schema}".asset_categories(id) ON DELETE SET NULL',
-        f'''CREATE TABLE IF NOT EXISTS "{app_schema}".arts_groups (
-            id SERIAL PRIMARY KEY,
-            name TEXT UNIQUE NOT NULL,
-            sort_order INTEGER DEFAULT 0,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )''',
         # Arts group contact & notes fields (added to PG_SCHEMA later —
         # pre-existing PG tables need the columns backfilled here).
         f"ALTER TABLE \"{app_schema}\".arts_groups ADD COLUMN IF NOT EXISTS primary_contact_name TEXT DEFAULT ''",
@@ -3280,46 +3328,12 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f"ALTER TABLE \"{app_schema}\".arts_groups ADD COLUMN IF NOT EXISTS notes TEXT DEFAULT ''",
         # Internal arts group (3.99.0): its shows' gear is savings, not income.
         f"ALTER TABLE \"{app_schema}\".arts_groups ADD COLUMN IF NOT EXISTS is_internal INTEGER DEFAULT 0",
-        f'''CREATE TABLE IF NOT EXISTS "{app_schema}".arts_group_contacts (
-            id             SERIAL PRIMARY KEY,
-            arts_group_id  INTEGER NOT NULL REFERENCES "{app_schema}".arts_groups(id) ON DELETE CASCADE,
-            name           TEXT DEFAULT '',
-            email          TEXT DEFAULT '',
-            phone          TEXT DEFAULT '',
-            sort_order     INTEGER DEFAULT 0,
-            created_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )''',
-        f'CREATE INDEX IF NOT EXISTS idx_agc_group ON "{app_schema}".arts_group_contacts(arts_group_id)',
         f'ALTER TABLE "{app_schema}".schedule_rows ADD COLUMN IF NOT EXISTS perf_id INTEGER DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".schedule_rows ADD COLUMN IF NOT EXISTS day_date TEXT DEFAULT NULL',
         # 3.30.0: why a version exists ("Restored version from …", "Imported from …").
         f'ALTER TABLE "{app_schema}".form_history ADD COLUMN IF NOT EXISTS note TEXT DEFAULT NULL',
         # 3.32.2: the version list's change summary, computed once at save time.
         f'ALTER TABLE "{app_schema}".form_history ADD COLUMN IF NOT EXISTS summary_json TEXT DEFAULT NULL',
-        # 3.33.0: browser / screen per user, for troubleshooting (see _record_client).
-        f'''CREATE TABLE IF NOT EXISTS "{app_schema}".user_clients (
-            id SERIAL PRIMARY KEY,
-            user_id INTEGER NOT NULL REFERENCES "{shared_schema}".users(id) ON DELETE CASCADE,
-            ua_hash TEXT NOT NULL,
-            user_agent TEXT DEFAULT '',
-            browser TEXT DEFAULT '',
-            os TEXT DEFAULT '',
-            device TEXT DEFAULT '',
-            screen_w INTEGER DEFAULT 0,
-            screen_h INTEGER DEFAULT 0,
-            viewport_w INTEGER DEFAULT 0,
-            viewport_h INTEGER DEFAULT 0,
-            dpr DOUBLE PRECISION DEFAULT 1,
-            touch INTEGER DEFAULT 0,
-            view_mode TEXT DEFAULT '',
-            lang TEXT DEFAULT '',
-            tz TEXT DEFAULT '',
-            first_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            last_seen TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            hits INTEGER DEFAULT 1,
-            UNIQUE(user_id, ua_hash, screen_w, screen_h)
-        )''',
-        f'CREATE INDEX IF NOT EXISTS idx_user_clients_user ON "{app_schema}".user_clients(user_id, last_seen)',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS assets_approved INTEGER DEFAULT 0',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS assets_approved_by INTEGER',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS assets_approved_at TIMESTAMP',
@@ -3372,10 +3386,13 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS work_date DATE',
         f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS is_scheduled INTEGER DEFAULT 0',
         f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS scheduled_crew_member_id INTEGER',
-        f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS scheduled_by INTEGER',
+        f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS scheduled_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS scheduled_at TIMESTAMP',
+        f'ALTER TABLE "{app_schema}".labor_requests ADD COLUMN IF NOT EXISTS settlement_removed_at TIMESTAMP DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".show_comments ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP',
-        f'ALTER TABLE "{app_schema}".show_comments ADD COLUMN IF NOT EXISTS deleted_by INTEGER',
+        f'ALTER TABLE "{app_schema}".show_comments ADD COLUMN IF NOT EXISTS deleted_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".show_comments ADD COLUMN IF NOT EXISTS edited_at TIMESTAMP',
         # 3.25.0: a comment outlives its author's account (FK swap below).
         f"ALTER TABLE \"{app_schema}\".show_comments ADD COLUMN IF NOT EXISTS author_name TEXT DEFAULT ''",
@@ -3393,18 +3410,25 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".asset_items ADD COLUMN IF NOT EXISTS depreciation_start_date DATE DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".asset_items ADD COLUMN IF NOT EXISTS replacement_cost DOUBLE PRECISION DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".asset_items ADD COLUMN IF NOT EXISTS is_container INTEGER DEFAULT 0',
-        f'ALTER TABLE "{app_schema}".asset_items ADD COLUMN IF NOT EXISTS container_item_id INTEGER',
-        f'ALTER TABLE "{app_schema}".asset_items ADD COLUMN IF NOT EXISTS system_type_id INTEGER',
+        f'ALTER TABLE "{app_schema}".asset_items ADD COLUMN IF NOT EXISTS container_item_id INTEGER '
+        f'REFERENCES "{app_schema}".asset_items(id) ON DELETE SET NULL',
+        f'ALTER TABLE "{app_schema}".asset_items ADD COLUMN IF NOT EXISTS system_type_id INTEGER '
+        f'REFERENCES "{app_schema}".asset_types(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS undone_at TIMESTAMP',
-        f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS undone_by INTEGER',
-        f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS undone_by_log_id INTEGER',
+        f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS undone_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
+        f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS undone_by_log_id INTEGER '
+        f'REFERENCES "{app_schema}".audit_log(id) ON DELETE SET NULL',
         # 3.94.0: field-level audit — show name stamped per row (survives a
         # deleted show), and "saved with no changes" rows.
         f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS show_name TEXT',
         f'ALTER TABLE "{app_schema}".audit_log ADD COLUMN IF NOT EXISTS no_change INTEGER NOT NULL DEFAULT 0',
         # ── Overhead & Project Crew ──────────────────────────────────────
-        f'ALTER TABLE "{app_schema}".overhead_labor_groups ADD COLUMN IF NOT EXISTS project_id INTEGER',
-        f'ALTER TABLE "{app_schema}".overhead_labor_groups ADD COLUMN IF NOT EXISTS created_by INTEGER',
+        f'ALTER TABLE "{app_schema}".overhead_labor_groups ADD COLUMN IF NOT EXISTS project_id INTEGER '
+        f'REFERENCES "{app_schema}".overhead_projects(id) ON DELETE SET NULL',
+        f'CREATE INDEX IF NOT EXISTS idx_oh_groups_project ON "{app_schema}".overhead_labor_groups(project_id, work_date)',
+        f'ALTER TABLE "{app_schema}".overhead_labor_groups ADD COLUMN IF NOT EXISTS created_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".overhead_labor_requests ADD COLUMN IF NOT EXISTS template_id INTEGER',
         f'ALTER TABLE "{app_schema}".overhead_labor_requests ADD COLUMN IF NOT EXISTS pay_rate_snapshot DOUBLE PRECISION DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".overhead_labor_requests ADD COLUMN IF NOT EXISTS pay_rate_level_id_snapshot INTEGER DEFAULT NULL',
@@ -3413,21 +3437,23 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f"ALTER TABLE \"{app_schema}\".overhead_labor_requests ADD COLUMN IF NOT EXISTS actual_break_start TEXT DEFAULT ''",
         f"ALTER TABLE \"{app_schema}\".overhead_labor_requests ADD COLUMN IF NOT EXISTS actual_break_end TEXT DEFAULT ''",
         f"ALTER TABLE \"{app_schema}\".overhead_labor_requests ADD COLUMN IF NOT EXISTS notes TEXT DEFAULT ''",
-        f'ALTER TABLE "{app_schema}".overhead_labor_requests ADD COLUMN IF NOT EXISTS created_by INTEGER',
+        f'ALTER TABLE "{app_schema}".overhead_labor_requests ADD COLUMN IF NOT EXISTS created_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         f"ALTER TABLE \"{app_schema}\".overhead_projects ADD COLUMN IF NOT EXISTS description TEXT DEFAULT ''",
         f"ALTER TABLE \"{app_schema}\".overhead_projects ADD COLUMN IF NOT EXISTS client_name TEXT DEFAULT ''",
         f"ALTER TABLE \"{app_schema}\".overhead_projects ADD COLUMN IF NOT EXISTS billing_code TEXT DEFAULT ''",
         f"ALTER TABLE \"{app_schema}\".overhead_projects ADD COLUMN IF NOT EXISTS color TEXT DEFAULT ''",
         f'ALTER TABLE "{app_schema}".overhead_projects ADD COLUMN IF NOT EXISTS archived INTEGER DEFAULT 0',
-        f'ALTER TABLE "{app_schema}".overhead_projects ADD COLUMN IF NOT EXISTS created_by INTEGER',
+        f'ALTER TABLE "{app_schema}".overhead_projects ADD COLUMN IF NOT EXISTS created_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".show_assets ADD COLUMN IF NOT EXISTS original_locked_price DOUBLE PRECISION DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS cast_count INTEGER DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS crew_count INTEGER DEFAULT NULL',
         # Attachment archive (soft delete) — 2.36.0
         f'ALTER TABLE "{app_schema}".show_attachments ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP DEFAULT NULL',
-        f'ALTER TABLE "{app_schema}".show_attachments ADD COLUMN IF NOT EXISTS deleted_by INTEGER',
+        f'ALTER TABLE "{app_schema}".show_attachments ADD COLUMN IF NOT EXISTS deleted_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         f'ALTER TABLE "{app_schema}".show_attachments ADD COLUMN IF NOT EXISTS is_compressed INTEGER DEFAULT 0',
-        f'CREATE INDEX IF NOT EXISTS idx_show_attachments_show ON "{app_schema}".show_attachments(show_id)',
         # Manually added billable hours (prep work etc.) — 2.44.0
         f'ALTER TABLE "{app_schema}".post_show_labor ADD COLUMN IF NOT EXISTS is_added_hours INTEGER DEFAULT 0',
         f'ALTER TABLE "{app_schema}".post_show_labor ADD COLUMN IF NOT EXISTS manual_hours DOUBLE PRECISION DEFAULT NULL',
@@ -3442,7 +3468,8 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS schedule_auto_issued_for DATE DEFAULT NULL',
         # "Settle Now" — post-show labor settled explicitly — 3.6.0
         f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS labor_settled_at TIMESTAMP DEFAULT NULL',
-        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS labor_settled_by INTEGER',
+        f'ALTER TABLE "{app_schema}".shows ADD COLUMN IF NOT EXISTS labor_settled_by INTEGER '
+        f'REFERENCES "{shared_schema}".users(id) ON DELETE SET NULL',
         # Performance Company special asset rates — 3.8.0
         f'ALTER TABLE "{app_schema}".show_assets ADD COLUMN IF NOT EXISTS rate_company TEXT DEFAULT NULL',
         # Company rates get effective month ranges + an id key — 3.19.0
@@ -3452,6 +3479,10 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".asset_company_rates ADD COLUMN IF NOT EXISTS end_month DATE DEFAULT NULL',
         # Piano Tuning's production-schedule row — 3.9.0
         f'ALTER TABLE "{app_schema}".schedule_rows ADD COLUMN IF NOT EXISTS piano_tuning_id INTEGER DEFAULT NULL',
+        # Fire Watch: its schedule row and its charge line
+        f'ALTER TABLE "{app_schema}".schedule_rows ADD COLUMN IF NOT EXISTS fire_watch_id INTEGER DEFAULT NULL',
+        f'ALTER TABLE "{app_schema}".show_external_rentals ADD COLUMN IF NOT EXISTS fire_watch_id INTEGER DEFAULT NULL',
+        f'CREATE INDEX IF NOT EXISTS idx_show_external_rentals_fire ON "{app_schema}".show_external_rentals(fire_watch_id)',
         # Row highlight color, 1-4 (3.104.0)
         f'ALTER TABLE "{app_schema}".schedule_rows ADD COLUMN IF NOT EXISTS highlight TEXT DEFAULT \'\'',
         f'ALTER TABLE "{app_schema}".schedule_template_rows ADD COLUMN IF NOT EXISTS highlight TEXT DEFAULT \'\'',
@@ -3541,6 +3572,8 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{shared_schema}".users ADD COLUMN IF NOT EXISTS is_asset_manager INTEGER DEFAULT 0',
         # Piano Tuning manager permission — 3.9.0
         f'ALTER TABLE "{shared_schema}".users ADD COLUMN IF NOT EXISTS is_piano_manager INTEGER DEFAULT 0',
+        # Fire Watch manager permission
+        f'ALTER TABLE "{shared_schema}".users ADD COLUMN IF NOT EXISTS is_fire_watch_manager INTEGER DEFAULT 0',
         f'ALTER TABLE "{shared_schema}".users ADD COLUMN IF NOT EXISTS is_document_viewer INTEGER DEFAULT 0',
         f'ALTER TABLE "{shared_schema}".users ADD COLUMN IF NOT EXISTS viewer_venues TEXT DEFAULT NULL',
         f'ALTER TABLE "{shared_schema}".users ADD COLUMN IF NOT EXISTS viewer_doc_types TEXT DEFAULT NULL',
@@ -3623,6 +3656,11 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
                          and (app_schema, 'estimate_labor_blocks', 'flat_fee') not in cat['cols'])
     crew_archive_is_new = ((app_schema, 'crew_members') in cat['tables']
                            and (app_schema, 'crew_members', 'is_archived') not in cat['cols'])
+    # Older one-time steps, in the transaction that first adds their column.
+    piano_vendor_is_new, locked_price_is_new, cast_is_new, crew_is_new = (
+        (app_schema, t) in cat['tables'] and (app_schema, t, c) not in cat['cols']
+        for t, c in (('piano_tunings', 'piano_vendor_id'), ('show_assets', 'original_locked_price'),
+                     ('shows', 'cast_count'), ('shows', 'crew_count')))
     n = 0
     for sql in app_alters + shared_alters:
         if 'INSERT INTO' in sql and 'show_labor_billable_items' in sql:
@@ -3635,9 +3673,6 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         elif _already_applied(sql, cat, app_schema):
             continue
         cur.execute(sql)
-        if _MK_TABLE_RE.search(sql):
-            m = _MK_TABLE_RE.search(sql)
-            cat['tables'].add((m.group(1) or app_schema, m.group(2)))
         n += 1
 
     # Data backfills. Each runs in its own SAVEPOINT so one failure can't
@@ -3799,9 +3834,10 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
 
     # 3.10.2: Piano Tuning's 'sent' (to vendor) status merged into
     # 'scheduled' — touches only rows still marked 'sent'.
-    _backfill('piano tuning sent→scheduled', f"""
-        UPDATE "{app_schema}".piano_tunings SET status = 'scheduled'
-        WHERE status = 'sent'""")
+    if piano_vendor_is_new:
+        _backfill('piano tuning sent→scheduled', f"""
+            UPDATE "{app_schema}".piano_tunings SET status = 'scheduled'
+            WHERE status = 'sent'""")
 
     if pm_assignees_is_new:
         _backfill('project task assignees', f"""
@@ -3911,61 +3947,82 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
             INSERT INTO "{shared_schema}".app_settings (key, value) VALUES (%s, '1')
             ON CONFLICT (key) DO NOTHING""", (_pt_marker,))
 
+    # The Fire Watch panel: put its field in the form ONCE per install (marker,
+    # as above), right after the haze / fog question, else at the end of
+    # Special Elements, else of the last section.
+    _fw_marker = f'fire_watch_field_seeded:{app_schema}'
+    cur.execute(f'SELECT 1 FROM "{shared_schema}".app_settings WHERE key = %s', (_fw_marker,))
+    if cur.fetchone() is None:
+        cur.execute(f"""
+            SELECT s.id, h.sort_order FROM "{app_schema}".form_sections s
+              LEFT JOIN "{app_schema}".form_fields h ON h.section_id = s.id
+                   AND h.field_key = 'haze_fog_needed' AND h.retired_at IS NULL
+             WHERE s.retired_at IS NULL
+             ORDER BY (h.id IS NOT NULL) DESC, (s.section_key = 'special_elements') DESC,
+                      s.sort_order DESC, s.id DESC LIMIT 1""")
+        _sec = cur.fetchone()
+        cur.execute(f"""SELECT 1 FROM "{app_schema}".form_fields
+                         WHERE field_type = 'fire_watch' OR field_key = 'fire_watch_requests'""")
+        if _sec and cur.fetchone() is None:
+            if _sec[1] is not None:
+                _backfill('fire watch form field: make room', f"""
+                    UPDATE "{app_schema}".form_fields SET sort_order = sort_order + 10
+                     WHERE section_id = %s AND sort_order > %s""", (_sec[0], _sec[1]))
+            _backfill('fire watch form field', f"""
+                INSERT INTO "{app_schema}".form_fields
+                    (section_id, field_key, label, field_type, sort_order, width_hint)
+                SELECT %s, 'fire_watch_requests', 'FIRE WATCH', 'fire_watch',
+                       COALESCE(%s, (SELECT MAX(sort_order) FROM "{app_schema}".form_fields
+                                      WHERE section_id = %s), 0) + 5, 'full'""",
+                      (_sec[0], _sec[1], _sec[0]))
+        _backfill('fire watch field marker', f"""
+            INSERT INTO "{shared_schema}".app_settings (key, value) VALUES (%s, '1')
+            ON CONFLICT (key) DO NOTHING""", (_fw_marker,))
+
     # 3.18.1: Piano Tuning moved up under Dashboards in the default sidebar.
     # A layout saved in the Sidebar Editor overrides the default, so move it
     # there too — ONCE (marker), so a later re-arrangement by an admin sticks.
-    _nav_marker = f'nav_piano_moved:{app_schema}'
-    cur.execute(f'SELECT 1 FROM "{shared_schema}".app_settings WHERE key = %s', (_nav_marker,))
-    if cur.fetchone() is None:
+    import nav_layout as _nl
+
+    def _nav_once(marker, label, change):
+        marker = f'{marker}:{app_schema}'
+        cur.execute(f'SELECT 1 FROM "{shared_schema}".app_settings WHERE key = %s', (marker,))
+        if cur.fetchone():
+            return
         try:
-            import nav_layout as _nl
             cur.execute(f'SELECT value FROM "{shared_schema}".app_settings WHERE key = %s',
                         (_nl.NAV_SETTING_KEY,))
-            _row = cur.fetchone()
-            _new = _nl.move_item_after(_row[0], 'piano_tuning', 'dashboards') if _row and _row[0] else None
-            if _new:
-                _backfill('nav: piano under dashboards', f'''
+            saved = cur.fetchone()
+            new = change(saved[0]) if saved and saved[0] else None
+            if new:
+                _backfill(label, f'''
                     UPDATE "{shared_schema}".app_settings SET value = %s WHERE key = %s''',
-                          (_new, _nl.NAV_SETTING_KEY))
+                          (new, _nl.NAV_SETTING_KEY))
         except Exception as e:
-            print(f"[migrate_pg] nav piano move skipped: {e}")
-        _backfill('nav piano marker', f'''
+            print(f"[migrate_pg] {label} skipped: {e}")
+        _backfill(f'{label} marker', f'''
             INSERT INTO "{shared_schema}".app_settings (key, value) VALUES (%s, '1')
-            ON CONFLICT (key) DO NOTHING''', (_nav_marker,))
+            ON CONFLICT (key) DO NOTHING''', (marker,))
 
+    _nav_once('nav_piano_moved', 'nav: piano under dashboards',
+              lambda v: _nl.move_item_after(v, 'piano_tuning', 'dashboards'))
     # 3.92.0: the new Estimates sidebar item goes under Piano Tuning /
     # Dashboards in a SAVED layout too — ONCE (marker), so an admin's later
     # arrangement sticks. Without a saved layout the default already has it.
-    _nav_est_marker = f'nav_estimates_added:{app_schema}'
-    cur.execute(f'SELECT 1 FROM "{shared_schema}".app_settings WHERE key = %s', (_nav_est_marker,))
-    if cur.fetchone() is None:
-        try:
-            import nav_layout as _nl
-            cur.execute(f'SELECT value FROM "{shared_schema}".app_settings WHERE key = %s',
-                        (_nl.NAV_SETTING_KEY,))
-            _row = cur.fetchone()
-            _new = (_nl.insert_item_after(_row[0], 'estimates', ('piano_tuning', 'dashboards'))
-                    if _row and _row[0] else None)
-            if _new:
-                _backfill('nav: estimates item', f'''
-                    UPDATE "{shared_schema}".app_settings SET value = %s WHERE key = %s''',
-                          (_new, _nl.NAV_SETTING_KEY))
-        except Exception as e:
-            print(f"[migrate_pg] nav estimates insert skipped: {e}")
-        _backfill('nav estimates marker', f'''
-            INSERT INTO "{shared_schema}".app_settings (key, value) VALUES (%s, '1')
-            ON CONFLICT (key) DO NOTHING''', (_nav_est_marker,))
+    _nav_once('nav_estimates_added', 'nav: estimates item',
+              lambda v: _nl.insert_item_after(v, 'estimates', ('piano_tuning', 'dashboards')))
 
-    # original_locked_price for legacy show_assets rows that pre-date the
-    # column (new rows always set it, so this is a no-op on current data).
-    _backfill('original_locked_price', f"""
-        UPDATE "{app_schema}".show_assets
-           SET original_locked_price = locked_price
-         WHERE original_locked_price IS NULL AND locked_price IS NOT NULL
-    """)
+    # original_locked_price for show_assets rows that pre-date the column.
+    if locked_price_is_new:
+        _backfill('original_locked_price', f"""
+            UPDATE "{app_schema}".show_assets
+               SET original_locked_price = locked_price
+             WHERE original_locked_price IS NULL AND locked_price IS NOT NULL
+        """)
 
     # Dedupe contacts duplicated by the pre-index user→contact backfill race,
-    # then create the partial unique index so future inserts can't double up.
+    # then create the partial unique index (at most one contact per user, NULLs
+    # allowed) so future inserts can't double up.
     # Once the index exists duplicates are impossible, so skip both.
     if (app_schema, 'idx_contacts_user_unique') not in cat['indexes']:
         _backfill('contacts user_id dedupe/index', f"""
@@ -3980,17 +4037,18 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
                 ON "{app_schema}".contacts(user_id) WHERE user_id IS NOT NULL
         """)
 
-    # shows.cast_count / crew_count from post_show_notes — only for shows that
-    # actually HAVE a numeric note (the old form rewrote every NULL-count show
-    # to NULL on every start, row-locking most of `shows`).
-    for col in ('cast_count', 'crew_count'):
+    # shows.cast_count / crew_count from post_show_notes, once: a count that
+    # a person cleared later must stay clear.
+    for col, is_new in (('cast_count', cast_is_new), ('crew_count', crew_is_new)):
+        if not is_new:
+            continue
         _backfill(col, f"""
             UPDATE "{app_schema}".shows AS s
                SET {col} = CAST(p.field_value AS INTEGER)
               FROM "{app_schema}".post_show_notes p
              WHERE p.show_id = s.id
                AND p.field_key = %s
-               AND p.field_value ~ '^[0-9]+$'
+               AND p.field_value ~ '^[0-9]{{1,9}}$'
                AND s.{col} IS NULL
         """, (col,))
 
@@ -4167,6 +4225,32 @@ def _prepare_schemas(conn, app_schema, shared_schema, verbose=True):
         conn.autocommit = False
 
 
+# Indexes that only repeated the first column(s) of another index or a UNIQUE
+# constraint of the same table (every write kept them up to date for nothing).
+_DROPPED_INDEXES = ('idx_audit_log_show_id', 'idx_asset_dashboards_slug', 'idx_sys_members_sys',
+                    'idx_pdf_submissions_show', 'idx_perf_page_stats_date', 'idx_sld_show')
+
+
+def _drop_old_indexes(conn, app_schema, log_prefix):
+    """Drop them where they still exist: each in its own transaction (one table
+    lock at a time) with a short lock wait. A busy table is left for the next
+    start. Only a catalog read when nothing is left to drop."""
+    cur = conn.cursor()
+    cur.execute('SELECT indexname FROM pg_indexes WHERE schemaname = %s AND indexname = ANY(%s)',
+                (app_schema, list(_DROPPED_INDEXES)))
+    names = [r[0] for r in cur.fetchall()]
+    conn.commit()
+    for name in names:
+        try:
+            cur.execute("SET LOCAL lock_timeout = '2s'")
+            cur.execute(f'DROP INDEX IF EXISTS "{app_schema}".{name}')
+            conn.commit()
+            print(f"{log_prefix} Dropped redundant index {name}")
+        except Exception as e:
+            conn.rollback()
+            print(f"{log_prefix} Index {name} not dropped, the next start tries again: {e}")
+
+
 def _migrate(conn, app_schema, shared_schema, log_prefix):
     """Tables (PG_SCHEMA) then column migrations, committed. Returns True
     when every statement applied. Serialized across all workers/servers by a
@@ -4190,6 +4274,7 @@ def _migrate(conn, app_schema, shared_schema, log_prefix):
         print(f"{log_prefix} Applied {n} pending column migration(s)")
         if widened:
             print(f"{log_prefix} Widened {widened} REAL (float4) column(s) to DOUBLE PRECISION")
+        _drop_old_indexes(conn, app_schema, log_prefix)
     finally:
         try:
             conn.rollback()
@@ -4239,7 +4324,7 @@ def init_db_postgres(settings=None, seed=True):
         db = db_adapter.connect(settings)
         try:
             created_admin = _seed_admin_user(db)
-            _seed_app_settings(db)
+            _seed_app_settings(db, app_schema)
             _seed_form_data(db)
             _seed_schedule_meta_fields(db)
             _seed_job_positions(db)

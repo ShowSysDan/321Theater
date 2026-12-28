@@ -17,7 +17,7 @@
     <div class="adv-piano-head">
       <div class="adv-piano-label"><span aria-hidden="true">🎹</span> {{ label }}</div>
       <div style="display:flex;gap:6px;align-items:center;margin-left:auto">
-        <a href="{{ url_for('piano_tuning_page') }}" id="piano-manage-link" class="btn btn-sm btn-ghost" style="display:none">Piano Tuning list →</a>
+        <a href="{{ url_for('external_services_page') }}" id="piano-manage-link" class="btn btn-sm btn-ghost" style="display:none">External Services →</a>
         {% if can_edit_advance %}
         <button type="button" class="btn btn-sm btn-primary" onclick="openPianoRequest()">+ Request Tuning</button>
         {% endif %}
@@ -25,6 +25,24 @@
     </div>
     {% if help %}<p class="field-hint" style="margin:0 0 8px">{{ help }}</p>{% endif %}
     <div id="piano-tuning-list"><p class="text-dim" style="font-size:12px;margin:0">Loading…</p></div>
+  </div>
+{% endmacro %}
+
+{% macro fire_watch_panel(label='Fire Watch', show_when=None, help=None) %}
+  {# The fire watches of this show — same rules as the piano panel above. #}
+  <div class="adv-fire-block adv-field-wrapper" id="fire-watch-section" style="grid-column:span 12"
+       {% if show_when %}data-show-when="{{ show_when }}"{% endif %}>
+    <div class="adv-piano-head">
+      <div class="adv-piano-label"><span aria-hidden="true">🔥</span> {{ label }}</div>
+      <div style="display:flex;gap:6px;align-items:center;margin-left:auto">
+        <a href="{{ url_for('external_services_page') }}#xs-fire" id="fire-manage-link" class="btn btn-sm btn-ghost" style="display:none">External Services →</a>
+        {% if can_edit_advance %}
+        <button type="button" class="btn btn-sm btn-primary" id="fire-request-btn">+ Request Fire Watch</button>
+        {% endif %}
+      </div>
+    </div>
+    {% if help %}<p class="field-hint" style="margin:0 0 8px">{{ help }}</p>{% endif %}
+    <div id="fire-watch-list"{% if show %} data-show="{{ show.id }}"{% endif %} data-can-edit="{{ 1 if can_edit_advance else 0 }}"><p class="text-dim" style="font-size:12px;margin:0">Loading…</p></div>
   </div>
 {% endmacro %}
 
@@ -69,6 +87,13 @@
   {% if piano_tuning_enabled and pns is not none and not pns.done %}
     {% set pns.done = True %}
     {{ piano_tuning_panel(field.label or 'Piano Tuning', field.conditional_show_when, field.help_text) }}
+  {% endif %}
+
+{% elif field.field_type == 'fire_watch' %}
+  {# 'fire_watch' field type: the Fire Watch request panel, same rules. #}
+  {% if fire_watch_enabled and pns is not none and not pns.fire_done %}
+    {% set pns.fire_done = True %}
+    {{ fire_watch_panel(field.label or 'Fire Watch', field.conditional_show_when, field.help_text) }}
   {% endif %}
 
 {% elif field.field_type == 'pdf_form' %}
@@ -272,7 +297,7 @@
 {% endmacro %}
 
 {% macro adv_form_sections(form_sections) %}
-  {% set _piano_ns = namespace(done=False) %}
+  {% set _panel_ns = namespace(done=False, fire_done=False) %}
   {% for section in form_sections %}
   <div class="form-section{% if section.collapsible and section.default_open == 0 %} collapsed{% endif %}"
        data-key="{{ section.section_key }}" data-default-open="{{ '0' if section.default_open == 0 else '1' }}">
@@ -285,7 +310,7 @@
     </div>
     <div class="form-section-body adv-form-grid">
       {% for field in section.fields %}
-        {{ render_adv_field(field, _piano_ns) }}
+        {{ render_adv_field(field, _panel_ns) }}
       {% endfor %}
     </div>
   </div>

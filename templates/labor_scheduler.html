@@ -465,12 +465,7 @@
     }
   }
 
-  function escapeHtml(s) {
-    if (s == null) return '';
-    return String(s).replace(/[&<>"']/g, c => ({
-      '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
-    }[c]));
-  }
+  const escapeHtml = _esc;
 
   /* Project crew tag (3.66.0): `pm_project` = {id, name, member} on a bucket
      that belongs to a Project, else null. Only a member gets the link — the
@@ -755,7 +750,7 @@
         <span class="section-icon">▦</span>
         <div class="scheduler-show-header">
           <strong style="text-transform:none;letter-spacing:normal;font-size:14px">${escapeHtml(g.project_name || g.group_name || 'General')}</strong>
-          <span style="font-size:9px;font-weight:700;letter-spacing:.07em;background:rgba(168,85,247,.15);color:#C084FC;padding:2px 6px;border-radius:3px;white-space:nowrap" title="Overhead &amp; Project Crew labor — not linked to a show">OH / PROJECT</span>
+          <span style="font-size:9px;font-weight:700;letter-spacing:.07em;background:rgba(168,85,247,.15);color:var(--violet-text);padding:2px 6px;border-radius:3px;white-space:nowrap" title="Overhead &amp; Project Crew labor — not linked to a show">OH / PROJECT</span>
           <span class="text-dim" style="font-size:11px">
             ${escapeHtml(g.project_client || '')}${g.work_date ? ' · ' + escapeHtml(g.work_date) : ''}
           </span>
@@ -837,6 +832,7 @@
     sections.forEach(s => container.appendChild(s.build()));
   }
 
+  let _loadSeq = 0;   // only the newest load may draw: an older answer can arrive last
   async function loadScheduler() {
     const from = document.getElementById('sched-from').value;
     const to   = document.getElementById('sched-to').value;
@@ -846,6 +842,7 @@
       return;
     }
     status.textContent = 'Loading…';
+    const seq = ++_loadSeq;
     try {
       const u = new URL(location.href);
       u.searchParams.set('from', from);
@@ -859,11 +856,13 @@
         url += '&include_show_ids=' + encodeURIComponent(Array.from(_includedShowIds).join(','));
       }
       const r = await fetch(url);
+      if (seq !== _loadSeq) return;
       if (!r.ok) {
         status.textContent = 'Could not load.';
         return;
       }
       const data = await r.json();
+      if (seq !== _loadSeq) return;
       const shows           = data.shows || [];
       const overheadGroups  = data.overhead_groups || [];
       const container = document.getElementById('scheduler-results');
@@ -886,6 +885,7 @@
         parts.push(`${ohLines} overhead line${ohLines===1?'':'s'} across ${overheadGroups.length} sub-group${overheadGroups.length===1?'':'s'}`);
       status.textContent = parts.join(' · ') || 'No labor requests in range.';
     } catch (e) {
+      if (seq !== _loadSeq) return;
       status.textContent = 'Could not load the data.';
       console.error(e);
     }
@@ -1004,9 +1004,8 @@
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ show_id: showId, work_date: workDate }),
     });
-    if (!r.ok) { showSaveToast('✗ Add not successful', 'error'); return; }
-    const data = await r.json();
-    if (!data.success) { showSaveToast('✗ ' + (data.error || 'Add not successful'), 'error'); return; }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.success) { showSaveToast('✗ ' + (data.error || 'Add not successful'), 'error'); return; }
     const tbody = block ? block.querySelector('tbody')
                         : btn.closest('.form-section').querySelector('tbody');
     const newRow = buildRow(data.row, '/api/labor-scheduler', { hideDate: true });
@@ -1034,8 +1033,8 @@
       method: 'PUT',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify(payload),
-    });
-    if (!r.ok) return null;
+    }).catch(() => null);
+    if (!r || !r.ok) return null;
     try { return await r.json(); } catch (e) { return { success: true }; }
   }
 
@@ -1049,8 +1048,13 @@
     if (newDate === oldDate) return;
     if (!newDate) { input.value = oldDate; return; }   // don't allow clearing
     const rows = Array.from(block.querySelectorAll('tbody tr[data-rid]'));
+    const pmSel = block.querySelector('.sched-day-pm'), notesEl = block.querySelector('.sched-day-notes');
     if (!rows.length) {
-      await _moveLaborDay(block, oldDate, newDate);
+      const mv = await LaborDays.move(block.dataset.showId, oldDate, newDate, pmSel.value, notesEl.value.trim());
+      if (mv.note) alert(mv.note);
+      if (!mv.ok) { input.value = oldDate; return; }
+      LaborDays.buildPmSelect(pmSel, mv.day.cover_pm || '');
+      notesEl.value = mv.day.day_notes || '';
       block.dataset.workDate = newDate;
       const lbl = block.querySelector('.sched-day-label');
       if (lbl) lbl.textContent = schedDayLabel(newDate);
@@ -1065,9 +1069,11 @@
       const res = await _putRowQuiet(tr, { work_date: newDate });
       if (!res || !res.success) ok = false;
     }
-    await _moveLaborDay(block, oldDate, newDate);
-    if (ok) { showSaveToast('✓ Dates updated'); await loadScheduler(); }
+    const mv = await LaborDays.move(block.dataset.showId, oldDate, newDate, pmSel.value, notesEl.value.trim(), ok);
+    if (mv.note) alert(mv.note);
+    if (ok) showSaveToast('✓ Dates updated');
     else showSaveToast('✗ The app could not move some lines', 'error');
+    await loadScheduler();
   }
 
   async function addOverheadRow(btn, groupId) {
@@ -1076,9 +1082,8 @@
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ group_id: groupId }),
     });
-    if (!r.ok) { showSaveToast('✗ Add not successful', 'error'); return; }
-    const data = await r.json();
-    if (!data.success) { showSaveToast('✗ ' + (data.error || 'Add not successful'), 'error'); return; }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok || !data.success) { showSaveToast('✗ ' + (data.error || 'Add not successful'), 'error'); return; }
     const section = btn.closest('.form-section');
     const tbody = section.querySelector('tbody');
     const newRow = buildRow(data.request, '/api/overhead-crew/requests');
@@ -1092,7 +1097,7 @@
     if (!rid) { tr.remove(); return; }
     if (!confirm('Remove this labor line?')) return;
     const r = await fetch(`${_endpointFor(tr)}/${rid}`, { method: 'DELETE' });
-    if (!r.ok) { showSaveToast('✗ Delete not successful', 'error'); return; }
+    if (!r.ok) { showSaveToast('✗ ' + ((await r.json().catch(() => ({}))).error || 'Delete not successful'), 'error'); return; }
     tr.remove();
     showSaveToast('✓ Removed');
   }
@@ -1110,7 +1115,7 @@
         body: JSON.stringify({ labor_notes: value }),
       });
       if (r.ok) { textarea.defaultValue = value; showSaveToast('✓ Notes saved'); }
-      else showSaveToast('✗ Save not successful', 'error');
+      else showSaveToast('✗ ' + ((await r.json().catch(() => ({}))).error || 'Save not successful'), 'error');
     } catch(e) { showSaveToast('✗ Network error', 'error'); }
   }
 
@@ -1130,13 +1135,6 @@
     else showSaveToast('✗ ' + (res.error || 'Save not successful'), 'error');
   }
 
-  /* When a day-block is re-dated, its PM/notes travel with it. */
-  async function _moveLaborDay(block, oldDate, newDate) {
-    await LaborDays.move(block.dataset.showId, oldDate, newDate,
-                         block.querySelector('.sched-day-pm')?.value || '',
-                         block.querySelector('.sched-day-notes')?.value.trim() || '');
-  }
-
   async function saveGroupNotes(textarea) {
     const groupId = textarea.dataset.groupId;
     if (!groupId || textarea.readOnly) return;
@@ -1150,7 +1148,7 @@
         body: JSON.stringify({ project_notes: value }),
       });
       if (r.ok) { textarea.defaultValue = value; showSaveToast('✓ Notes saved'); }
-      else showSaveToast('✗ Save not successful', 'error');
+      else showSaveToast('✗ ' + ((await r.json().catch(() => ({}))).error || 'Save not successful'), 'error');
     } catch(e) { showSaveToast('✗ Network error', 'error'); }
   }
 
@@ -1163,7 +1161,7 @@
   async function saveAll() {
     const rows = document.querySelectorAll('#scheduler-results tr[data-rid]');
     if (!rows.length) { showSaveToast('Nothing to save'); return; }
-    let ok = 0, fail = 0;
+    let ok = 0, fail = 0, why = '';
     for (const tr of rows) {
       const rid = tr.dataset.rid;
       // Only rows that differ from what the server holds (an untouched row
@@ -1175,10 +1173,11 @@
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify(vals),
       });
-      if (r.ok) { ok++; tr._schedBase = vals; } else fail++;
+      if (r.ok) { ok++; tr._schedBase = vals; }
+      else { fail++; why = why || (await r.json().catch(() => ({}))).error || ''; }
     }
     _showRetry(!!fail);
-    if (fail) showSaveToast(`✗ ${fail} not successful, ${ok} saved`, 'error');
+    if (fail) showSaveToast(`✗ ${fail} not successful, ${ok} saved${why ? ' — ' + why : ''}`, 'error');
     else if (!ok) showSaveToast('✓ All changes are saved');
     else showSaveToast(`✓ ${ok} row${ok === 1 ? '' : 's'} saved`);
   }
@@ -1286,10 +1285,12 @@
   async function reloadPickShowDropdown(from, to) {
     const sel = document.getElementById('sched-pick-show');
     if (!sel) return;
+    const seq = _loadSeq;
     try {
       const params = (from && to) ? `?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}` : '';
       const r = await fetch(`/api/labor-scheduler/shows-without-labor${params}`);
       const d = await r.json();
+      if (seq !== _loadSeq) return;
       const shows = (d.shows || []).filter(s => !_includedShowIds.has(s.id));
       sel.innerHTML = '';
       const placeholder = document.createElement('option');

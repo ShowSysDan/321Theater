@@ -42,10 +42,7 @@
     }).join('');
   }
 
-  function escapeHtml(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
-      {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  }
+  const escapeHtml = _esc;
 
   function findCatalogSection(key) {
     return currentCatalog.find(s => s.key === key) || null;
@@ -220,10 +217,6 @@
 
   // ── api ────────────────────────────────────────────────────────
   async function loadType(pdfType) {
-    if (!window.PD_ENABLED_TYPES.includes(pdfType)) {
-      elEdit.innerHTML = '<div class="pd-empty-msg">This PDF type is not enabled at this time.</div>';
-      return;
-    }
     currentType = pdfType;
     localStorage.setItem(TYPE_KEY, pdfType);
     setStatus('Loading…');
@@ -303,7 +296,6 @@
 
     elTabs.querySelectorAll('.pd-type-tab').forEach(tab => {
       tab.addEventListener('click', () => {
-        if (tab.disabled) return;
         elTabs.querySelectorAll('.pd-type-tab').forEach(t => t.classList.remove('active'));
         tab.classList.add('active');
         loadType(tab.dataset.type);
@@ -313,13 +305,10 @@
     elSaveBtn.addEventListener('click', saveLayout);
     elResetBtn.addEventListener('click', resetLayout);
 
-    // Initial type: last used (if enabled) or first enabled tab.
+    // Initial type: last used, or the first tab.
     const lastType = localStorage.getItem(TYPE_KEY);
-    let initial = window.PD_ENABLED_TYPES.includes(lastType) ? lastType : window.PD_ENABLED_TYPES[0];
-    if (initial) {
-      const tab = elTabs.querySelector(`.pd-type-tab[data-type="${initial}"]`);
-      if (tab) tab.click();
-    }
+    const tabs = [...elTabs.querySelectorAll('.pd-type-tab')];
+    (tabs.find(t => t.dataset.type === lastType) || tabs[0])?.click();
   }
 
   if (document.readyState === 'loading') {

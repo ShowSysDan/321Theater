@@ -68,8 +68,7 @@
 <div class="pd-type-tabs" id="pd-type-tabs">
   {% for t in pdf_types %}
   <button type="button" class="pd-type-tab"
-          data-type="{{ t }}"
-          {% if t not in enabled_types %}disabled title="Coming soon"{% endif %}>
+          data-type="{{ t }}">
     {{ t.replace('_',' ') }}
   </button>
   {% endfor %}
@@ -100,7 +99,6 @@
 
 <script>
 window.PD_FONT_CHOICES = {{ font_size_choices | tojson }};
-window.PD_ENABLED_TYPES = {{ enabled_types | tojson }};
 </script>
 <script src="{{ url_for('static', filename='js/pdf_designer.js') }}"></script>
 {{ settings_nav_close() }}

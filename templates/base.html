@@ -37,6 +37,16 @@
            String(d.getDate()).padStart(2, '0');
   };
   window.localTodayIso = function () { return localIsoDate(new Date()); };
+  // HTML escape: the one copy, for every page script.
+  window._esc = function (v) {
+    return String(v ?? '').replace(/[&<>"']/g, function (c) {
+      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]; });
+  };
+  // Text in a single-quoted JS string inside an inline onclick attribute:
+  // JS-escape first, then HTML-escape (the attribute decodes &#39; to a raw ').
+  window.escJsAttr = function (v) {
+    return _esc(String(v ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+  };
   // Read-only account (inject_version's readonly_view = _readonly_guard's
   // rule): pages hide their write controls when true. Display only.
   window.READONLY_VIEW = {{ 'true' if readonly_view else 'false' }};</script>
@@ -317,6 +327,7 @@
           <option value="scheduler">Scheduler</option>
           <option value="asset_manager">Asset Manager</option>
           <option value="piano_manager">Piano Tuning Manager</option>
+          <option value="fire_watch_manager">Fire Watch Manager</option>
         </select>
         {% endif %}
       </div>
@@ -461,7 +472,7 @@
     {# Notifications (the list app.js fills — same ids as the old bell panel) #}
     <div id="inbox-view-notifications" class="inbox-view" hidden>
       <div class="inbox-toolbar">
-        <span class="text-dim" style="font-size:11px;flex:1">Mentions, approvals, piano tunings{% if _proj_on %}, tasks{% endif %}…</span>
+        <span class="text-dim" style="font-size:11px;flex:1">Mentions, approvals, piano tunings, fire watches{% if _proj_on %}, tasks{% endif %}…</span>
         <button type="button" id="notif-mark-all" class="btn btn-xs btn-ghost" onclick="markAllNotifRead()">Mark all read</button>
       </div>
       <div id="notif-panel-list" class="inbox-list notif-panel-list"{% if _proj_on %} data-tasks="1"{% endif %}>
@@ -544,9 +555,9 @@
   <main class="main-content{% block main_class %}{% endblock %}">
     {% if session.get('_view_as') %}
     <div style="background:rgba(246,173,85,.15);border-bottom:1px solid rgba(246,173,85,.35);padding:7px 20px;display:flex;align-items:center;gap:10px;font-size:12px;position:sticky;top:0;z-index:50">
-      <span style="color:#F6AD55;font-weight:700;letter-spacing:.05em">PREVIEW MODE</span>
-      <span style="color:var(--text-dim)">You see the site as a <strong style="color:#F6AD55">{{ session['_view_as'].replace('_',' ') }}</strong>. The changes that you make are saved and use the permissions of that role.</span>
-      <button onclick="resetViewAs()" style="margin-left:auto;font-size:11px;padding:3px 10px;background:rgba(246,173,85,.2);border:1px solid rgba(246,173,85,.5);color:#F6AD55;border-radius:4px;cursor:pointer;font-weight:600">Exit Preview</button>
+      <span style="color:var(--warn-text);font-weight:700;letter-spacing:.05em">PREVIEW MODE</span>
+      <span style="color:var(--text-dim)">You see the site as a <strong style="color:var(--warn-text)">{{ session['_view_as'].replace('_',' ') }}</strong>. The changes that you make are saved and use the permissions of that role.</span>
+      <button onclick="resetViewAs()" style="margin-left:auto;font-size:11px;padding:3px 10px;background:rgba(246,173,85,.2);border:1px solid rgba(246,173,85,.5);color:var(--warn-text);border-radius:4px;cursor:pointer;font-weight:600">Exit Preview</button>
     </div>
     {% endif %}
     {% with messages = get_flashed_messages(with_categories=true) %}
@@ -563,7 +574,7 @@
     {% endwith %}
 
     {% if deps_alert %}{# admins only (inject_version): what `sudo bash install.sh` fixes #}
-    <div class="flash-container"><div class="flash flash-error" role="alert">
+    <div class="flash-container deps-alert"><div class="flash flash-error" role="alert">
       <span><strong>This server does not have an item that 321Theater must have</strong> — {{ deps_alert|join('; ') }}. Run <code>sudo bash install.sh</code> on this server.
         <a href="{{ url_for('about_page') }}">About 321Theater →</a></span>
     </div></div>
@@ -783,7 +794,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeHelp();
         ? `<button onclick="dismissMsg(${m.id},this)" title="Close this message" style="background:none;border:none;cursor:pointer;color:inherit;margin-left:auto;display:flex;align-items:center;gap:5px;padding:0;font-size:13px;font-weight:600;white-space:nowrap"><span style="color:#EF4444;font-size:18px;line-height:1" aria-hidden="true">×</span>Close</button>`
         : '';
       return `<div class="flash flash-${cls}" id="site-msg-${m.id}" style="display:flex;align-items:flex-start;gap:8px">
-        <div style="flex:1"><strong>${String(m.title ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}</strong>${m.body_html ? '<br><div style="margin-top:4px;font-size:12px">'+m.body_html+'</div>' : ''}</div>
+        <div style="flex:1"><strong>${_esc(m.title)}</strong>${m.body_html ? '<br><div style="margin-top:4px;font-size:12px">'+m.body_html+'</div>' : ''}</div>
         ${dismissBtn}
       </div>`;
     }).join('');
@@ -832,10 +843,10 @@ _navBadgePoller('approvals', '/api/asset-approvals/pending-count', (badge, d) =>
     : `${pending} pending approval${pending === 1 ? '' : 's'} in the next ${d.window_days} days`;
 });
 
-// Piano Tuning (3.12.1): new requests + open cancellation requests waiting on
-// the piano manager; red + pulsing when one is needed within a week or a
+// External Services: new requests + open cancellation requests waiting on the
+// piano tuning / fire watch manager; red + pulsing when one is needed within a week or a
 // cancellation is waiting.
-_navBadgePoller('piano', '/api/piano-tunings/pending-count', (badge, d) => {
+_navBadgePoller('external', '/api/external-services/pending-count', (badge, d) => {
   const n = (d.pending | 0);
   badge.hidden = n <= 0;
   badge.textContent = n > 0 ? String(n) : '';

@@ -62,6 +62,7 @@ from datetime import date, datetime, timedelta
 from flask import jsonify, redirect, render_template, request, url_for
 
 import app_config  # dependency-free; child_env() for the node subprocess
+from web_util import json_obj
 
 # Dependencies injected by register() — keeps this module import-safe and
 # avoids a circular import with app.py.
@@ -208,7 +209,7 @@ def _event_statuses(settings):
     """prism_event_statuses CSV → list of int status keys ([] = all)."""
     return [int(s) for s in
             str(settings.get('prism_event_statuses') or '2').split(',')
-            if s.strip().isdigit()]
+            if s.strip().isdecimal()]
 
 
 def _event_args(win_start, win_end, statuses):
@@ -308,7 +309,7 @@ def environment_check(settings, *, db=None):
     node_ver = None
     try:
         r = subprocess.run(['node', '--version'], capture_output=True,
-                           text=True, timeout=10)
+                           text=True, timeout=10, env=app_config.child_env())
         node_ver = (r.stdout or r.stderr or '').strip()
         add('Node.js', r.returncode == 0, node_ver or 'no output')
     except FileNotFoundError:
@@ -535,6 +536,7 @@ def run_prism_sync(trigger='manual', triggered_by=''):
 
             try:
                 _refresh_venues(db, settings, dbg)
+                db.commit()     # no venue row stays locked during the event call
 
                 args = _event_args(win_start, win_end, statuses)
                 events = _bridge_call('get_events.js', args, settings=settings,
@@ -833,7 +835,7 @@ def import_staged_events(db, ids, user_id, username, auto=False):
         # first date, so a manually-created show isn't doubled).
         if first_date:
             dup = db.execute(
-                "SELECT id FROM shows WHERE LOWER(name)=LOWER(%s) AND ("
+                "SELECT id FROM shows WHERE COALESCE(is_tentative, 0) < 2 AND LOWER(name)=LOWER(%s) AND ("
                 " show_date=%s OR id IN (SELECT show_id FROM show_performances"
                 "  WHERE perf_date=%s))",
                 (row['name'], first_date, first_date)).fetchone()
@@ -930,11 +932,11 @@ def _page_view():
                 -- are most of the row. Past the limit, the oldest events go.
                 SELECT e.id, e.prism_event_id, e.name, e.event_status, e.first_date,
                        e.last_date, e.venue_name, e.stage_names, e.tour_name,
-                       e.number_of_shows, e.is_rental, e.import_state, e.imported_show_id,
+                       e.number_of_shows, e.is_rental, e.import_state, s.id AS imported_show_id,
                        e.imported_at, e.first_seen_at, e.last_synced_at, e.last_changed_at,
                        s.name AS show_name_321
                 FROM prism_events e
-                LEFT JOIN shows s ON s.id = e.imported_show_id
+                LEFT JOIN shows s ON s.id = e.imported_show_id AND COALESCE(s.is_tentative, 0) < 2
                 ORDER BY COALESCE(e.last_date, e.first_date) DESC NULLS FIRST, e.id
                 LIMIT 5000) x
             ORDER BY x.first_date ASC NULLS LAST, x.name
@@ -1110,7 +1112,7 @@ def _debug_fetch_view():
     if not settings['prism_token']:
         return jsonify({'ok': False, 'error': 'There is no Prism API token in the settings.'})
 
-    body = request.get_json(silent=True) or {}
+    body = json_obj()
     try:
         days = max(1, min(31, int(body.get('days', 7))))
     except (TypeError, ValueError):
@@ -1197,7 +1199,7 @@ def _venue_visibility_view():
     events to ignored in the same click (imported/ignored rows untouched) —
     so junk like Prism's "Holidays" disappears in one action. Everything
     stays staged and reversible (Show hidden venues → select → Restore)."""
-    data = request.get_json(silent=True) or {}
+    data = json_obj()
     names = data.get('hidden')
     if not isinstance(names, list) or len(names) > 300:
         return jsonify({'error': 'hidden must be a list of names (maximum 300)'}), 400
@@ -1238,7 +1240,7 @@ def _venue_visibility_view():
 
 def _set_state_view():
     """Mark staged events ignored / back to new. Never touches main tables."""
-    data = request.get_json(silent=True) or {}
+    data = json_obj()
     ids = [i for i in (data.get('ids') or []) if isinstance(i, int)]
     state = data.get('state')
     if state not in ('ignored', 'new') or not ids:
@@ -1265,7 +1267,7 @@ def _set_state_view():
 
 
 def _import_view():
-    data = request.get_json(silent=True) or {}
+    data = json_obj()
     ids = [i for i in (data.get('ids') or []) if isinstance(i, int)]
     if not ids:
         return jsonify({'error': 'ids[] required'}), 400

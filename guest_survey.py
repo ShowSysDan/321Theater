@@ -464,7 +464,7 @@ def parse_recorded(raw):
         return None
     try:
         rest = s[len(m.group(0)):]
-        sec = int(rest[1:3]) if rest[:1] == ':' and rest[1:3].isdigit() else 0
+        sec = int(rest[1:3]) if rest[:1] == ':' and rest[1:3].isdecimal() else 0
         return datetime.datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)),
                                  int(m.group(4)), int(m.group(5)), sec)
     except ValueError:

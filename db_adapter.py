@@ -39,8 +39,7 @@ import app_config
 _log = logging.getLogger('showadvance')
 
 # Legacy config file (deprecated fallback for any PG_* key missing from .env).
-CONFIG_PATH = app_config.get('THEATER_DB_CONFIG') or os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), 'db_config.ini')
+CONFIG_PATH = app_config.INI_PATH
 
 DEFAULT_APP_SCHEMA = 'theater321'
 DEFAULT_SHARED_SCHEMA = 'shared'
@@ -414,14 +413,14 @@ class DBConnection:
         committing. fn must not raise (errors are swallowed) and must not
         use this connection."""
         if len(self._after_commit) < _AFTER_COMMIT_MAX:
-            self._after_commit.append((self._sp_depth, fn))
+            self._after_commit.append(fn)
 
     def commit(self):
         # Take the callbacks first: a COMMIT that raises has rolled the
         # transaction back, so they must never fire on a later commit.
         pending, self._after_commit = self._after_commit, []
         self._conn.commit()
-        for _depth, fn in pending:
+        for fn in pending:
             try:
                 fn()
             except Exception:
@@ -654,11 +653,9 @@ def test_postgres_connection(host, port, dbname, user, password,
     except ValueError as e:
         return False, str(e)
     try:
-        conn = psycopg2.connect(
-            host=host, port=int(port or 5432), dbname=dbname, user=user,
-            password=password, connect_timeout=5,
-            options=f'-c search_path="{app_sch}","{shared_sch}"',
-        )
+        conn = raw_connect({'pg_host': host, 'pg_port': port, 'pg_dbname': dbname, 'pg_user': user,
+                            'pg_password': password, 'pg_app_schema': app_sch,
+                            'pg_shared_schema': shared_sch}, connect_timeout=5)
         try:
             cur = conn.cursor()
             cur.execute('SELECT nspname FROM pg_namespace WHERE nspname IN (%s, %s)',

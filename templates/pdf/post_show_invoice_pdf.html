@@ -175,6 +175,7 @@
       </tr>
     </tbody>
   </table>
+  {% for d in er_unattached %}<p class="unsettled-note"><strong>Paperwork for “{{ d }}” could not be attached</strong> to this invoice.</p>{% endfor %}
   {% endif %}
 
   {% elif skey == 'labor' %}

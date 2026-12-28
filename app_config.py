@@ -156,6 +156,10 @@ def get_bool(key, default=False):
 
 
 # ─── Legacy db_config.ini fallback ────────────────────────────────────────────
+
+# The one ini file, for the database AND the S3 keys.
+INI_PATH = get('THEATER_DB_CONFIG') or os.path.join(APP_DIR, 'db_config.ini')
+
 def read_ini_section(path, section):
     """The given ini section as a plain dict, or None when the file or the
     section doesn't exist. Raises on a malformed file."""

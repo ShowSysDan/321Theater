@@ -12,9 +12,9 @@
   .nl-toolbar .nl-count {
     font-size: 12px; font-weight: 700; letter-spacing: 0.04em;
     padding: 3px 10px; border-radius: 999px;
-    background: rgba(245,158,11,.14); color: #f59e0b; border: 1px solid rgba(245,158,11,.35);
+    background: rgba(245,158,11,.14); color: var(--warn-text); border: 1px solid rgba(245,158,11,.35);
   }
-  .nl-toolbar .nl-count.ok { background: rgba(34,197,94,.12); color: #22c55e; border-color: rgba(34,197,94,.35); }
+  .nl-toolbar .nl-count.ok { background: rgba(34,197,94,.12); color: var(--ok-text); border-color: rgba(34,197,94,.35); }
   .nl-toolbar .spacer { flex: 1; }
   .nl-table { width: 100%; }
   .nl-table td { vertical-align: middle; }
@@ -23,8 +23,8 @@
     display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: 0.03em;
     padding: 2px 8px; border-radius: 10px; white-space: nowrap;
   }
-  .nl-days.soon   { background: rgba(239,68,68,.14);  color: #f87171; border: 1px solid rgba(239,68,68,.3); }
-  .nl-days.near   { background: rgba(245,158,11,.14); color: #f59e0b; border: 1px solid rgba(245,158,11,.3); }
+  .nl-days.soon   { background: rgba(239,68,68,.14);  color: var(--bad-text); border: 1px solid rgba(239,68,68,.3); }
+  .nl-days.near   { background: rgba(245,158,11,.14); color: var(--warn-text); border: 1px solid rgba(245,158,11,.3); }
   .nl-days.far    { background: var(--bg-hover); color: var(--text-muted); border: 1px solid var(--border); }
   .nl-days.none   { background: var(--bg-hover); color: var(--text-muted); border: 1px dashed var(--border); }
   .nl-days.past   { background: var(--bg-hover); color: var(--text-dim); border: 1px solid var(--border); }

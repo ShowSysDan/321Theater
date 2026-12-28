@@ -238,6 +238,12 @@ server may share production's database, so it must never act for production:
   are logged to email_outbox_log as not sent; returns False when nobody is
   left so callers never write a "sent"/dedup row. Never add a send path that
   bypasses `_send_email()`.
+- **Test shows never e-mail (3.106.2, the owner's call; all servers, not only
+  TEST_MODE):** `_send_email()` refuses any send whose `error_context` names a
+  show with `is_test = 1` (`_is_test_show`, logged as not sent). So EVERY show
+  e-mail must pass `show_id` in its context. Planners skip test shows
+  themselves, so no job retries one. Bells still work. Person-to-person inbox
+  messages are not show e-mails and still go out.
 - Syslog keeps forwarding; `_SYSLOG_FORMAT` (the message body both the
   stderr and the remote handler use) starts every message with
   `[TEST INSTANCE]`.
@@ -296,6 +302,7 @@ in threaded workers).
   passes everything (its template prints only fields with a value — keeps
   every other show's HTML / export hash identical). A field in a retired
   section counts as retired (`f['retired']`; SQL `_ff_live_sql(alias)`).
+- A live schedule field may link only to a live advance field (`_sched_link_refusal`: add, edit, restore, Undo).
 - Live-only readers: field-change alerts (retire also clears
   `field_alert_state`), AI Extract hints, arts-group auto-create, piano
   one-per-form, `_pm_show_progress`, readiness `counted` (retired stay `known`),
@@ -377,8 +384,30 @@ in threaded workers).
   package itself just wrote is replaced).
 
 ## Request bodies and small shared rules (3.49.0 review)
-- JSON bodies: `_json_obj()` (app.py and chat_module) — a dict or {}; a bare
-  string / number / list body must give the route's own 400, not a 500.
+- JSON bodies: `web_util.py` (imports nothing of the app; app.py keeps the names `_json_obj` / `_json_body`).
+  `json_body()` = the body as a dict, else a JSON 400: use it on every route that would write defaults from an
+  empty body. `json_obj()` = a dict or {}: only where the route itself refuses or ignores {}. Never
+  `request.get_json() or {}`. `like_pattern(q)` is THE LIKE / ILIKE escape.
+- 3.106.1 shared helpers: role decorators = `_role_required(allowed)`; signed out = `_to_login()` (keeps the
+  query string); rate limits = `@_rate_limit(...)` on the route. JS `_esc()` / `escJsAttr()` are defined once in
+  the base.html head: never write a copy. PDFs from uploaded or typed content pass
+  `url_fetcher=render_upload.data_only_fetcher()`. Whole-number app_settings = `_int_setting`. The db_config.ini
+  path is `app_config.INI_PATH` only. Uploads are read with `_read_upload` (Settings size limit, optional PDF check).
+- `str.isdecimal()`, not `isdigit()`, before `int()`. The app must parse on Python 3.11 (no nested same quotes in
+  an f-string).
+- Many shows for one user: `accessible_show_ids(user_id, ids)`, never `can_access_show()` in a loop.
+- A session that cannot be READ sets `db_down` → 503 (`_refuse_without_session_store`, all but `login`); never
+  treat a failed read as signed out. `/static/` does no session lookup.
+- `_refuse_big_years` also refuses years before 1900. `_SPAN_FILL_MAX` (1098 days, `_schedule_span_dates`) ==
+  show.html `_loadRangeDates`.
+- A replaced file always gets a NEW S3 key; the old object is deleted after the commit (`_delete_s3_quietly`).
+- init_db: an index on a MIGRATED column goes only in `_apply_column_migrations` after its ADD COLUMN; ADD COLUMN
+  lines carry their REFERENCES; a removed index goes in `_DROPPED_INDEXES`.
+- Small colored text uses `var(--ok-text / --warn-text / --bad-text / --info-text / --violet-text / --pink-text)`,
+  never a raw light hex. A Settings pane that loads once goes in `_STAB_LOAD_ONCE`. `LaborDays.move` (app.js) is
+  the one way to move a labor day's PM and notes.
+- Page scripts of Reports, Overhead crew and Asset Approvals are in `static/js/reports.js`, `overhead_crew.js`,
+  `asset_approvals.js` (server values: `window.RPT_DATA` / `window.OH_DATA`).
 - Jobs that claim notification rows to e-mail use `… WHERE id IN (SELECT …
   FOR UPDATE SKIP LOCKED)` — never wait on a row someone is marking read
   (that deadlocked against "mark all read").
@@ -501,6 +530,10 @@ apps. For a 321Theater access change, use this app's own flags instead
   cleared only untouched automatic snapshots on shows not yet happened
   (POST_SHOW_LABOR_RESET audit rows) and marked every other show with
   settlement data settled.
+- **A settlement line that a person deleted stays out (3.106.1):** the delete stamps
+  `labor_requests.settlement_removed_at`; `_pull_scheduled_into_post_show` skips it (`kept_out`). Undo of the delete
+  and `_settlement_reopen()` clear it; every route that changes a request's shift must call `_settlement_reopen()`.
+  Overhead lines / templates also use `_labor_times`; every labor position id goes through `_labor_position()`.
 - **Worked by** = `post_show_labor.crew_member_id` on every line (added-hours
   lines already used it as their technician). Pulls pre-fill it with the
   scheduled crew member. Tracking only: never on paperwork, and changing it
@@ -610,16 +643,15 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   day (`_schedPaneDay`), so they follow the date.
 - The heartbeat's "another user saved — reload" banner is suppressed on
   schedule/postnotes (they merge live); keep it for the other tabs.
-- **Row highlight (3.104.0):** `schedule_rows.highlight` = a SLOT '1'–'4' ('' =
-  none), never a hex. Colors come from `_schedule_highlights(palette)` (venue
-  primary / secondary hues, then the middle of the widest hue gap; no venue
-  colors → `_HL_DEFAULT_HUES`, mirrored as `--shl-*` fallbacks in style.css).
+- **Row highlight (3.104.0, fixed colors 3.106.0):** `schedule_rows.highlight` = a SLOT '1'–'4' ('' =
+  none), never a hex: 1 yellow, 2 pink, 3 green, 4 blue for every venue (`--shl-*` in style.css; keep
+  schedule_pdf.html in step; venue colors never affect them).
   In the editor it is `tr.dataset.hl`, the 7th value of `_schedCells` /
   `_schedSig` / `_SCHED_SIG_COLS` — so ops, merge, followers, History,
   templates, clone and import carry it like a cell; a NEW path that copies
   rows must too. A highlight alone is not content (`_sched_row_has_content`,
   `_schedHasText`). Versions carry the key only when set, and schedule_pdf.html
-  renders byte-identically with no highlight (content hash). Piano rows: none.
+  renders byte-identically with no highlight (content hash). Managed rows (piano, fire watch): none.
 - **Dark days (3.31.0):** schedule_meta `dark_day:<YYYY-MM-DD>`='1' (header
   checkbox `.sched-dark`); `_dark_day_dates()` drops those days from the
   schedule PDF only (Day numbers kept; never drop every day).
@@ -691,6 +723,20 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
 - Past-dated active shows stay active for the grace days, so anything that
   selects `status='active'` sees them: side-effecting jobs must keep their own
   date guards (the email/no-labor planners require days_until ≥ 0).
+
+## Delete show = hard archive (3.109.0, the owner's call) — nothing is destroyed
+- `delete_show` adds 2 to `shows.is_tentative` (2 = was ordinary, 3 = was a draft; `_SHOW_DELETED`), stamps
+  `deleted_at` / `deleted_by`, archives. No row and no file goes. `undelete_show` subtracts 2 → the archive.
+  Never add a hard delete; `_purge_show` is only for merge and a failed clone.
+- Queries that ask `is_tentative` = 0 or = 1 leave it out by themselves. A query that wants drafts AND shows
+  uses `COALESCE(s.is_tentative, 0) < 2`. Never test `is_tentative` for truth in text or lists (`== 1` = draft).
+  A child table read without its show (piano, fire watch, guest comments, venues, tags) needs the check too.
+- `_tentative_guard`: admins may GET `/shows/<id>/…`; every write but `undelete_show` is a 409.
+  `accessible_show_ids` / `can_access_show` say no for everyone where the show id comes from a body, a query
+  string or a child row: a route by child id (`/piano-tunings/<tid>`…) must check the show itself.
+- At the delete: chat tags cleared, schedule links detached both ways, waiting field alerts cleared, automatic
+  guest matches undone (`on_show_deleted` / `on_show_restored`), live AI jobs cancelled, finished weekly runs
+  hidden by `_RUN_LIVE_SQL`. Admin forensic tools (Audit Log, File Manager, DB Snapshots) still show the show.
 
 ## Show file attachments — deletion is ARCHIVE, never destroy (2.36.0)
 - `show_attachments` soft-deletes: `deleted_at`/`deleted_by` stamp the row,
@@ -921,7 +967,7 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   transaction under `pg_advisory_xact_lock(hashtext('ai_sessions'))` (the
   ai_max_sessions limit; slots stay alive via `heartbeat_at`). `worker_tick`
   (10 s, not leader-gated; with AI off it returns after one EXISTS read
-  unless jobs are pending) also recovers: running + heartbeat > 4 min →
+  unless jobs are pending) also recovers: running + heartbeat > 6 min →
   re-queued (≤ 2 attempts) else interrupted; queued too long →
   `no_ai_server` only when NO server is capable, else `ai_busy` after a
   longer wait (15 min extract / 120 min weekly — it is only waiting for a
@@ -970,8 +1016,8 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   PDF (`/reports/weekly-summary/<id>/<pdf_filename()>.pdf` — the name is
   cosmetic, the old `<id>.pdf` still works; `no-prefetch`) is rendered from
   the stored `result_json` (no bytes stored, never re-runs the model),
-  `font_config` passed, condensed to one page, the show table may spill
-  to page 2 — nothing dropped.
+  `font_config` passed, condensed only when that makes it one page
+  (3.108.0) — nothing dropped.
 - **Per-server model (3.60.0):** `local_model()` = `.env` `OLLAMA_MODEL`,
   else the shared `ollama_model` (`model()` = the claimer's first target's
   model since 3.61.1, see above). A job runs on the CLAIMER's model (claim
@@ -1447,8 +1493,11 @@ gate features by view mode — mobile hides nothing; it only restyles.
 - A job that mails CLAIMS its rows first (`email_send_log` recipient_count -1,
   or a conditional UPDATE … RETURNING); a crash after the claim means no mail,
   never two.
-- Technician pay (`_hide_pay`, `pay_hidden`) and training notes leave the
-  server only for `_can_schedule_labor()`.
+- A technician's BILLED rate is a client-facing number (the owner's call,
+  3.106.2): every user who can open the show sees it on the labor estimate and
+  the settlement. Don't hide it there. Overhead & Project Crew still drops
+  rates and costs for non-schedulers (`_hide_pay`, `pay_hidden`), and training
+  notes leave the server only for `_can_schedule_labor()`.
 - PDF forms save `{changes, defaults}` (merged under the row lock); `values`
   = a page from before 3.101.0. The template snapshot counts only while
   `submission.template_id` is the field's template.
@@ -1589,7 +1638,7 @@ reuse the hover's copy — don't widen that window or its conditions. Rules:
   (typical price fills an EMPTY cost client-side); tunings keep
   `piano_vendor_id` + a `vendor` name snapshot; vendors archive, never delete.
 - A tuning with a tuning_date (not cancelled) owns ONE schedule row
-  (`schedule_rows.piano_tuning_id`). `_sync_piano_schedule_rows()` is the
+  (`schedule_rows.piano_tuning_id`). `_sync_managed_schedule_rows()` is the
   only writer of those rows and MUST run after anything that rewrites
   schedule_rows (save_schedule, history restore, show merge) — the browser
   rebuilds the schedule wholesale, so without it a stale tab drops the row.
@@ -1635,7 +1684,7 @@ reuse the hover's copy — don't widen that window or its conditions. Rules:
   Paperwork uploads (`/piano-tunings/<id>/paperwork`) go to that row via
   S3/DB like other rental PDFs.
 - 3.10.3 rules: S3 deletes are collected (`s3_deletes`) and run by
-  `_piano_s3_cleanup()` only AFTER `db.commit()`. `_sync_piano_schedule_rows`
+  `_piano_s3_cleanup()` only AFTER `db.commit()`. `_sync_managed_schedule_rows`
   locks the show row first and compacts sort_order. History restore skips
   rows carrying `piano_tuning_id` (the sync re-adds them). A PM may edit/cancel
   only while 'requested'/'seen' AND the manager hasn't set vendor/cost/paperwork. A
@@ -1699,6 +1748,36 @@ reuse the hover's copy — don't widen that window or its conditions. Rules:
   UPDATE, then `_sync_piano_service_log` + `_piano_bell_done`, audit
   username 'system', syslog PIANO_AUTO_COMPLETE. Never auto-complete
   requested / seen (nobody booked the tuner).
+
+## Fire Watch (fire_watch_module.py, 3.106.0) — sandboxed, module `fire_watch`
+- ONE `register(app, **deps)`; never imports app.py. Manager = admin or `users.is_fire_watch_manager` (never `is_app_*`). `fire_watches.show_id` NULL = house watch: never a schedule row or a charge.
+- MANAGED rows: a `schedule_rows` / `show_external_rentals` row with `piano_tuning_id` OR `fire_watch_id`. Every query that means "ordinary rows" uses `_UNMANAGED_SQL` / `_UNMANAGED_SR` / `_UNMANAGED_ER`. `_sync_managed_schedule_rows` is the only writer of managed schedule rows and must run after anything that rewrites schedule_rows. In app.js use `_schedManaged(r)`; `.piano-sched-row` = any managed row, `.fire-sched-row` = fire watch.
+- A fire watch makes its own day in the editor and the schedule PDF when its date is outside the run, and it prints on a dark day. In the PDF builder the "show with no dates" fallback runs BEFORE those off-run days are added, or the undated rows vanish.
+- A show with no dates always has ONE floating dateless day in the editor (`NO_DATE_DAY` = `'__null_day'`, app.js `_SCHED_NO_DATE`); `_build_schedule_days(include_orphans=True)` never returns an empty list. When the show gets a date, `_renderScheduleDays` promotes that pane to the first day. Never let an off-date day be the only pane: new rows would take its date.
+- An off-date day carries `watch`: 'only' (just a fire watch: FIRE WATCH tab, "it prints" note, no Add Row / Tools), 'some' (other rows beside it, which do not print) or ''. The pane keeps it in `data-watch` ('none' for ''); `_schedMerge` redraws the days when it changes. show.html and app.js `_setOrphanNote` / `_schedDayLabel` render the same words: change both.
+- `rate_amount` is a snapshot: settings never reprice a watch (only a changed rate type or the manager's `reprice`). `notice_date` moves only when a PM moves the watch date.
+- Billing: `_ER_BILLED_SQL` covers fire watch lines (`bill_on_invoice`). Never add a second billing path.
+- Send: claim `email_state` ('sending') and commit before the mail; no DB connection across PDF / SMTP; only a good send sets Sent; a repeat needs `resend`; 'uncertain' is never retried automatically. While a claim is live (< `STUCK_SEND_MIN`) every write to the watch or its form is a 409 (`_sending`), so the form that went out always matches the watch. A new write route must call it under the row lock.
+- Opening a closed watch or tuning again clears its cancel request columns.
+- `watch_date` and the rundown preview day are limited to 2000–2100 (the end time and the 7-day window add days).
+- `fw:` source keys are stored in PDF templates: never rename one. A template used by Fire Watch can't be deleted.
+- `manager_notes`, form values and e-mail details go to managers only and are never searchable.
+- `_PANEL_FIELD_TYPES` = one-per-form panel fields. The advance PDF drops fire_watch fields in the loop itself: the blank lines of a skipped field are part of the export hash.
+- security_rundown SECTIONS may have `busy(db, day)`: True = send the day even with no show.
+- The Home timeline reads schedule rows of the viewed day and the TWO days before (a watch can run 48 h).
+- Nav key stays `piano_tuning` (saved layouts); badge `external` reads `/api/external-services/pending-count`.
+
+## External Services + Fire Watch UI
+- `/external-services` (`external_services.html`) = `_piano_column.html` (left, `#xs-piano`) + the fire watch column (right, `#xs-fire`). Each column renders only for its own manager with its module on; both off = 404. `/piano-tuning?…` redirects with its query. Deep links: `?open=<tuning id>`, `?fire=<watch id>`.
+- Lists are `.xs-table` inside `.xs-list` (a CSS size container): a table when the COLUMN is wide, cards when it is narrow. A new column needs `data-l="Label"` or an `xc-*` class. Never put a dialog inside `.xs-list`: containment breaks `position: fixed`.
+- `static/js/fire_watch.js` is one file for the show panel and the manager page. DOM only through `h()` (textContent); the one innerHTML is `renderTaggedText`, which escapes. `watchFields()` is THE form for the PM, manager and house dialogs. `replaceChildren` / `append` print `null` as text: filter optional nodes.
+- `price()` and `span()` in that file only preview the server's `_price` / `_span` (fire_watch_module.py). Change both together; the server's number is what is saved.
+- Every status write sends `base_status` (409 on drift). Sent goes through `saveSent()`: it names the addresses before an automatic e-mail, and a resend always needs a confirm.
+- Fire rows are read-only everywhere and marked red: `.fire-sched-row` (editor), schedule_pdf.html, `.tl-fire` (Home timeline; its rule must stay more specific than the `.tl-sched` lane tint). A new surface that lists schedule rows must mark them too. In the editor the visible note is `.fire-note` text; the `.sched-cell` beside it is hidden and `_schedSetCells` updates both.
+- The panel is a form field type (`fire_watch`), one per form, screen only. The form preview renders it with no `show`, so the script must do nothing without `data-show`.
+
+## PDF form stamping (`_stamp_pdf_form`) — nothing is dropped silently
+- `insert_textbox` draws NOTHING when the text is too long (negative result). Text that does not fit gets a smaller font (to 6 pt), then the part that fits plus a page at the end with the full text (`_wrap_for_box`). Text that fits must keep the old drawing calls.
 
 ## Inbox: Messages, reminders, mentions (chat_module.py, 3.47.0) — SANDBOXED
 - `chat_module.py` never imports app.py: ONE `chat_module.register(app, …)`.
@@ -2182,7 +2261,7 @@ in full. Module key `projects`, default OFF.
   `unit_ids` (comma lists via `_report_id_list`; the old single `type_id` /
   `unit_id` still work) and returns `by_unit` (idle units included, pool
   bookings on a "(no unit picked)" row), `by_item`, `unit_choices`.
-  `asset-types` takes `types` + `types_mode=exclude`. reports.html's
+  `asset-types` takes `types` + `types_mode=exclude`. reports.js's
   `rptMulti()` is THE multi-select picker (textContent only; applies on
   close).
 - **Sound Levels (3.47.0)** `/api/reports/sound` (any Reports user; 404
@@ -2198,7 +2277,7 @@ in full. Module key `projects`, default OFF.
   through `_saved_report_clean_view` (tab whitelist `_SAVED_RPT_TABS`, param
   whitelist `_SAVED_RPT_PARAMS`, short strings) on the way in AND out. A
   view is filter DATA only — nothing ever stores or replays report results.
-  A new tab filter = add its param to `_SAVED_RPT_PARAMS`, to reports.html
+  A new tab filter = add its param to `_SAVED_RPT_PARAMS`, to reports.js
   `tabExtras()` (the ONE builder of a tab's extra params, shared with the
   PDF) and to `applyView()`. A named date preset is stored as the preset
   and resolved when opened (`_saved_report_preset_dates` mirrors
@@ -2230,6 +2309,21 @@ in full. Module key `projects`, default OFF.
     `dashboard_edit` keeps a stored saved-report widget the saving page
     never knew of (`base_saved`), so a dashboard tab opened before the pin
     can't wipe it.
+- **By Venue (3.107.0)** `/api/reports/by-venue?detail=brief` (any Reports user,
+  `venues` in `_RPT_PDF`): `_venue_ov_details()` is the ONE reader of a show's PM /
+  crew / gear / notes / comments, shared with the dashboard's Shows by Venue
+  widget. No readiness here (admin-only beta). The PDF prints one table per
+  venue (`_rpt_assemble(split=True)`, `_RPT_SPLIT`); widgets keep one table.
+- **Weekly e-mail of a saved report (3.107.0, `report_emails.py`, sandboxed: ONE
+  `register`)**: owner only, `saved_report_emails` + `saved_report_email_log`
+  (both RESTORE_BLOCKED; one claimed row per report / date / person). The
+  report runs with the RECIPIENT's access (`_report_email_render`: own request
+  context + `_populate_session_from_user`), never the owner's; people share a
+  render only when `_report_email_access_key` matches: a new flag that a
+  report view reads must join that key. The owner must still be able to open it.
+  'sending' / 'stopped' are never retried. A new preset goes in
+  `_SAVED_RPT_PRESETS`, `_saved_report_preset_dates`, reports.js `preset()` +
+  `PRESET_LABEL` and a button.
 - **Advance Fields (3.20.0)** `/api/reports/advance-field?field=&answer=&q=&include=`
   (any Reports user, `advance` in `_RPT_PDF`): one form field's value per
   `_report_shows()` show. `_report_adv_values()` is the one decoder of
@@ -2240,7 +2334,7 @@ in full. Module key `projects`, default OFF.
   JSON view function (`app.view_functions[...]`, same request args, so its
   gate applies) and renders `templates/pdf/report_pdf.html` from the
   declarative `_RPT_PDF` spec (cards + tables, `_rpt_fmt`). A new tab = a
-  new `_RPT_PDF` entry (+ `PDF_KEY` in reports.html). Rows capped at
+  new `_RPT_PDF` entry (+ `PDF_KEY` in reports.js). Rows capped at
   `_RPT_PDF_ROW_CAP`; passes `font_config=_wp_font_config()`. `/reports/pdf`
   is covered by the `*/pdf` hover-prefetch exclusions.
 - **Post-Show Notes (3.105.0)** `/api/reports/post-show-notes?note=&note_q=&note_shows=`
@@ -2729,14 +2823,11 @@ in full. Module key `projects`, default OFF.
   retired in 3.93.0 — rental templates are the External Rentals catalog,
   Settings → Estimate Templates) and
   `show_estimates` (one per show) / `show_estimate_lines`.
-- **ADMIN ONLY for now (3.94.2, the owner's call)** — estimates, budgets,
-  templates, the /estimates page, the Budget & Estimate tab, the nav item and
-  the new-show "Start with a cost estimate" option: role admin and not a
-  document viewer (read-only admins view only). app.py `_estimates_access()`
-  (UI / nav audience `estimates` / new show) and `estimates_module._is_admin`
-  (route guard → 404) must stay EQUAL; a new estimate / budget surface uses
-  one of them, never `module_enabled('estimates')` alone. Going live still
-  locks / seeds the estimate whoever confirms (no estimate UI involved).
+- **TESTERS ONLY.** `estimates_module.tester_access()` is THE rule (module on, not in view-as, not a document viewer, on the list, account usable). No role bypass. app.py `_estimates_access()`, the Jinja global `estimates_access`, the nav audience and every route guard call it; a new estimate / budget surface must too, never `module_enabled('estimates')` or `role == 'admin'`. List = app_setting `module_estimates_testers` (JSON user ids). Page `/settings/estimate-testers`, gated by `can_manage_testers()`: admins who are testers, or any admin while the list holds no usable admin.
+- **No trace for non-testers:** the module entry (`_listed_modules`), Audit Log rows and filters (`AUDIT_TYPES` / `AUDIT_KEYS`; a new estimate audit entity type joins them), presence (`_presence_path`, tab 'estimate' stored as 'advance'), the confirm-tentative response, the nav editor and Search "Edited by" all filter it. Accepted residuals: Performance, DB Snapshots, File Storage labels, DB tools, updater, syslog, the External Rentals category.
+- Go-live still locks and seeds the estimate whoever confirms.
+- **Past shows (`estimates_past.py`, registered by estimates_module; UI `static/js/estimates_past.js`):** shows only from dep `past_shows` (real shows the viewer can open, last day before today). Money only from the app's engines through dep `past_figures`; unsettled labor is None, never 0; internal-group gear is savings, never in a total, and the page leaves gear out of the difference for such a show (an estimate counts gear at its value). `people` = different persons per position and day by `_ot_shift_key` (`who`, server-side only: never send it to the browser). Reads are side-effect-free GETs. `POST …/estimate/past/import` takes ids only and re-reads everything under the estimate row lock: labor = ONE flat fee (house crew only, external labor lines come over one by one), gear through `_new_lines` at today's rate card with the past line's quantity and days, rentals / external labor as flat past cost. `show_estimate_lines.source_ref` (`past:<show>:<kind>:<id>`, no FK) only makes a second copy need `again: true`.
+- **Name match:** needs one distinctive word (`_GENERIC` words, compared as stems, never match alone). A match that rests only on words of the group's own name, or on words that `_COMMON_NAMES` (5) or more DIFFERENT past names have, is `loose`: ranked after the group matches and not counted by the New Show hint. Order: both, name, group, loose. The self-test (`python3 estimates_past.py`) holds the cases; add one with every change to the rule.
 - **Labor on an estimate = EXTERNAL labor, a flat fee + a note (3.102.0, the
   owner's call).** Vendor, one fee, "what it contains"; line amount = qty ×
   fee. Never put job positions, position / pay-level rates or hours math back
@@ -2811,8 +2902,8 @@ in full. Module key `projects`, default OFF.
   estimates (`rental_type_id` lines, dep `external_catalog`; the line is a
   COPY). The show Assets tab's External rental dialog and Approvals have NO
   catalog picker — an external rental on a show is always the real vendor
-  quote / PDF, typed in — and `/api/external-rental-catalog` follows
-  `_estimates_access()` (404 otherwise). Never put a catalog prefill back on
+  quote / PDF, typed in; estimates read the catalog
+  only through `_external_rental_catalog()`. Never put a catalog prefill back on
   the Assets tab / Approvals. A locked estimate copies only its in-house GEAR
   lines to the show (see "Show estimates" → copy-gear), never its rentals.
 - **Overbooked = today onward (3.95.0):** `_find_overbooked_types` drops
@@ -2839,7 +2930,7 @@ in full. Module key `projects`, default OFF.
   SUGGESTION only, never saved).
 - Edit / delete carry `base` (`_ext_labor_base`: updated_at to the
   microsecond) → 409 + current row on drift; the dialog keeps typed values.
-  S3 key per upload `_ext_labor_s3_key` (content hash in the key, old object
+  S3 key per upload `_ext_labor_s3_key` (random part in the key, old object
   deleted after commit). Work dates outside the run are refused
   (`_ext_labor_date_refusal`; only when the date changes on edit).
 - Billing: BOTH engines append `_external_labor_lines` (`xl-<id>`, hours 0,
@@ -2906,6 +2997,12 @@ in full. Module key `projects`, default OFF.
 - `/api/reports/income-savings` (tab key `income`, assets gate): `*_in` = the
   part inside From–To by the partial-invoice rules
   (`_report_rental_totals_period`) — never a second proration.
+- **Weekly PDF: AI text only above the show table (3.108.0, the owner's call).** The table prints facts + PM notes +
+  guest comments WORD FOR WORD (`_as_written`: e-mail / phone masked, money masked in PM notes only; identical text
+  once, with a count). Never put `one_liner` / per-show issues back in a row (they are only the weekly call's
+  input). `_said_once()` drops an item that an earlier weekly list already says; the header's issue counts = the
+  issues listed. A weekly call that failed = `_fallback_week()` (nothing else prints the per-show findings).
+  Condensed only for ONE page, or to keep the AI text (`#top-end`) on page 1.
 - Weekly PDF: `ai_module._fill_internal` stamps facts when the PDF is made;
   never stored, never sent to the model.
 
@@ -2914,7 +3011,7 @@ in full. Module key `projects`, default OFF.
   `render_adv_field`, `piano_tuning_panel`; import `with context`), a schedule
   meta field is `_sched_fields.html`. show.html AND form_preview.html use them;
   never fork the markup.
-- app.js `parseShowWhen()` is THE condition parser (evaluator +
+- app.js `parseShowWhenGroups()` is THE condition parser (evaluator +
   `static/js/form_conditions.js`), `_condValues()` THE reader of a trigger's
   answer (multi-select = its picks). `FormCond.analyze()` must agree with
   `evaluateAllConditionals()` for closed-choice triggers (fuzzed 1500
@@ -2925,6 +3022,12 @@ in full. Module key `projects`, default OFF.
   polls. A new control in the partials that calls a show endpoint must be added
   to the preview's `STOP` selector. Phone view = the same page in an iframe
   (`?embed=1&site=mobile`).
+- **Builder + OR (3.106.0):**
+  - app.js `parseShowWhenGroups()` is THE condition parser: groups joined by `||` (ANY), clauses joined by `&&` (ALL). `parseShowWhen()` is its flat list, only for readers that need the triggers. `||` is an operator ONLY when a rule (`key=` / `key!=`) follows it (`_COND_OR`), so stored answers with `||` keep their meaning. The value `""` = no answer ('' in `values`). `key=` with nothing is still never true and `key!=` always true: do not give them a new meaning.
+  - Evaluator: a clause with no operator or no trigger on the page is skipped. A group with no live clause is ignored (neither true nor false). No live group = leave the element alone.
+  - `FormCond.analyze()` is exact for closed-choice triggers (`alwaysTrue` enumerates the combinations, limit 50,000, then it claims 'always' only when one group alone proves it). Change the parser, evaluator and analyzer together and fuzz again: old grammar old-vs-new, and new grammar analyzer-vs-evaluator.
+  - Builder `mount()`: text that the user did not change is never written back. A rule SAVED without its answer / key is kept and never blocks a save until a control changes it (`r.raw` = its text, set to '' by every control's change handler; `refresh(true)` = the box now holds the saved text). A new control must clear `r.raw`. `serialize()` puts a rule with a key first after `||`. Its radios have a `name`, and `saveField` skips radios. Every redraw gives the focus back (`focus()` has a fallback): a control that redraws itself must pass an id to `draw()`.
+  - Options: form_conditions.js `_opts` is the truth, the textarea is a view of it. `getOptions()` posts an untouched option as it was stored (blank ones and 'A|B' too). `readText()` keeps the same option object for a changed line, so its open rules and selection stay. `settle()` reads 'Label | condition' typed in a row as the text box does (no redraw on blur: the click that took the focus must find its button). `canLeave()` is THE check before an open rule panel is replaced; use it for any new way to close one. `saveField` refuses to run without FormCond (it would clear the options) and while `FormCond.unfinished()` returns text.
 
 ## Idle tentative drafts (3.93.0) — archive, never delete
 - app_settings `stale_tentative_days` (default 365, 0 = off) +

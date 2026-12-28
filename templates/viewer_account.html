@@ -50,23 +50,5 @@
    app.js); the server re-validates regardless. #}
 const _acctPwRulesUpdate = pwRulesBind('pw-new', 'pw-confirm', 'pw-rules',
   ok => { document.getElementById('pw-submit').disabled = !ok; });
-
-async function changePassword() {
-  const current = document.getElementById('pw-current').value;
-  const newpw   = document.getElementById('pw-new').value;
-  const msg     = document.getElementById('pw-msg');
-  if (!current) { showMsg(msg,'Enter your current password.','error'); return; }
-  const resp = await fetch('/account/change_password', {
-    method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({current_password:current, new_password:newpw})
-  });
-  const data = await resp.json();
-  showMsg(msg, data.success ? 'The password is changed.' : data.error,
-          data.success ? 'success' : 'error');
-  if (data.success) {
-    ['pw-current','pw-new','pw-confirm'].forEach(id => document.getElementById(id).value = '');
-    if (_acctPwRulesUpdate) _acctPwRulesUpdate();
-  }
-}
 </script>
 {% endblock %}

@@ -38,10 +38,11 @@
       <label class="tentative-opt">
         <input type="checkbox" name="estimate" value="1" {% if estimate_default %}checked{% endif %}>
         <span>
-          <strong>Start with a cost estimate</strong><br>
+          <strong>Start with a cost estimate</strong> <span class="est-testing-tag">TESTING</span><br>
           <span class="text-dim">Opens the Budget &amp; Estimate tab of the show. Make an approximate cost from external labor, external rentals
           and catalog gear. Dates, times and a venue are not necessary at this time. When the show goes live, the estimate locks at the quoted value.
           (A tentative show starts with no venue.)</span>
+          <span id="est-past-hint" aria-live="polite"></span>
         </span>
       </label>
     </div>
@@ -52,4 +53,27 @@
     </div>
   </form>
 </div>
+{% if estimates_enabled %}
+<script>
+(function () {
+  const name = document.querySelector('[name=name]'), box = document.querySelector('[name=estimate]');
+  const hint = document.getElementById('est-past-hint');
+  let timer, seq = 0;
+  async function look() {
+    const my = ++seq, v = name.value.trim();
+    hint.textContent = '';
+    if (!box.checked || !v) return;
+    const r = await fetch('/api/estimates/past-count?name=' + encodeURIComponent(v)).catch(() => null);
+    const d = r && r.ok ? await r.json().catch(() => null) : null;
+    if (my !== seq || !d || !d.count) return;
+    hint.append(document.createElement('br'),
+      `${d.count} past ${d.count === 1 ? 'show has' : 'shows have'} a similar name. You can compare the costs on the tab.`);
+  }
+  const later = () => { clearTimeout(timer); timer = setTimeout(look, 400); };
+  name.addEventListener('input', later);
+  box.addEventListener('change', look);
+  look();
+})();
+</script>
+{% endif %}
 {% endblock %}

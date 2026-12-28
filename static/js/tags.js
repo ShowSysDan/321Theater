@@ -38,11 +38,7 @@
     return /(https?:\/\/[^\s<>"']+)|(^|[^A-Za-z0-9_&\/#])#([A-Za-z][A-Za-z0-9_]*(?:-[A-Za-z0-9_]+)*)|@([A-Za-z0-9_][\w.'-]*?)(?=\s|$)/g;
   }
 
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
-      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
-    });
-  }
+  var esc = window._esc;
   function href(tag) { return '/tags/' + encodeURIComponent(tag); }
 
   function normalize(s) {
@@ -280,6 +276,8 @@
     adv:        {tab: 'advance',   find: function (r) { return byAttr('#advance-form .adv-field', 'data-key', r); }},
     piano:      {tab: 'advance',   find: function (r) { return focusCell('piano:' + r); },
                  fallback: function () { return q1('#piano-tuning-section'); }},
+    fire:       {tab: 'advance',   find: function (r) { return focusCell('fire:' + r); },
+                 fallback: function () { return q1('#fire-watch-section'); }},
     sched:      {tab: 'schedule',  find: function (r) { return byAttr('#schedule-form tr.schedule-row', 'data-row-id', r); }},
     schedmeta:  {tab: 'schedule',  find: function (r) { return byAttr('#schedule-form .sched-meta', 'data-key', r); }},
     labornotes: {tab: 'staffing',  find: function () { return q1('#show-labor-notes'); }},
