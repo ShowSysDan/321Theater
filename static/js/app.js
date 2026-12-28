@@ -1348,7 +1348,8 @@ function bindAdvanceForm() {
   const loadOutDateEl = form.querySelector('[data-key="load_out_date"]');
   if (loadInDateEl && loadOutDateEl) {
     loadInDateEl.addEventListener('change', () => {
-      if (loadInDateEl.value && !loadOutDateEl.value) {
+      // A date box fires while the year is still half typed (0002, 0020…).
+      if (loadInDateEl.value >= '1900' && !loadOutDateEl.value) {
         loadOutDateEl.value = loadInDateEl.value;
         scheduleSave();
       }
@@ -1566,7 +1567,7 @@ async function _saveFieldMap(url, collect, getBase, bumpSeq) {
       setTimeout(() => setSaveStatus('', ''), 3000);
     } else {
       setSaveStatus('error', '✗ Not saved');
-      showSaveToast('✗ Not saved', 'error');
+      showSaveToast('✗ ' + (d.error || 'Not saved'), 'error');
     }
   } catch(e) {
     setSaveStatus('error', '✗ Network error');
@@ -5424,13 +5425,6 @@ function crewForPicker(list, isSelected) {
 }
 function crewLabel(m) {
   return m.name + (m.is_archived ? ' (archived)' : '');
-}
-
-function _esc(str) {
-  return String(str ?? '')
-    .replace(/&/g,'&amp;').replace(/</g,'&lt;')
-    .replace(/>/g,'&gt;').replace(/"/g,'&quot;')
-    .replace(/'/g,'&#39;');
 }
 
 function _renderCommentBody(text) {

@@ -42,10 +42,7 @@
     }).join('');
   }
 
-  function escapeHtml(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, c => (
-      {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  }
+  const escapeHtml = _esc;
 
   function findCatalogSection(key) {
     return currentCatalog.find(s => s.key === key) || null;

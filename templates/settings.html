@@ -4120,7 +4120,6 @@ async function deleteLogo() {
 
 // ── Per-Venue Logos ──────────────────────────────────────────────
 // Quote-safe: used inside value="…" attributes too (app.js _esc).
-function _venueLogoEsc(s) { return _esc(s); }
 
 /* ── Venue Branding: logos + paperwork colors, one panel, one dataset ──
    The list is one summary line per venue; Edit opens #venue-branding-modal
@@ -4211,7 +4210,7 @@ async function loadVenueBranding() {
       return;
     }
     host.innerHTML = _vbVenues.map((v, i) => {
-      const safe = _venueLogoEsc(v.name);
+      const safe = _esc(v.name);
       const hasLogo = !!v.logo_data;
       const hasColors = !!(v.primary_color || v.secondary_color);
       const pal = _vcPalette(v.primary_color || _VC_DEFAULT_PRIMARY,
@@ -4414,13 +4413,13 @@ async function loadS3Settings() {
     const active = d.active || {};
     const eps = (gui.endpoints && gui.endpoints.length) ? gui.endpoints : [''];
     const epInputs = eps.map(e =>
-      `<input type="text" class="field-input s3-endpoint" value="${_venueLogoEsc(e)}"
+      `<input type="text" class="field-input s3-endpoint" value="${_esc(e)}"
               placeholder="http://10.201.2.50:8333" style="margin-bottom:6px">`).join('');
     const iniSummary = ini.present
-      ? `<code>${_venueLogoEsc(ini.endpoint || '(no endpoint)')}</code> · bucket <code>${_venueLogoEsc(ini.bucket || '—')}</code> · key ${ini.access_key ? '<code>' + _venueLogoEsc(ini.access_key) + '</code>' : '—'}`
+      ? `<code>${_esc(ini.endpoint || '(no endpoint)')}</code> · bucket <code>${_esc(ini.bucket || '—')}</code> · key ${ini.access_key ? '<code>' + _esc(ini.access_key) + '</code>' : '—'}`
       : '<span class="text-dim">no S3_* keys in .env and no db_config.ini [seaweedfs] section</span>';
     const activeSummary = active.configured
-      ? `${(active.endpoints || []).map(e => '<code>' + _venueLogoEsc(e) + '</code>').join(' → ')} · bucket <code>${_venueLogoEsc(active.bucket)}</code>`
+      ? `${(active.endpoints || []).map(e => '<code>' + _esc(e) + '</code>').join(' → ')} · bucket <code>${_esc(active.bucket)}</code>`
       : '<span style="color:var(--danger)">not configured — the app keeps files in the database</span>';
     host.innerHTML = `
       <div class="field-group" style="margin-bottom:10px">
@@ -4442,7 +4441,7 @@ async function loadS3Settings() {
       <div class="form-row cols-2">
         <div class="field-group">
           <label class="field-label">ACCESS KEY</label>
-          <input type="text" id="s3-access-key" class="field-input" value="${_venueLogoEsc(gui.access_key || '')}" autocomplete="off">
+          <input type="text" id="s3-access-key" class="field-input" value="${_esc(gui.access_key || '')}" autocomplete="off">
         </div>
         <div class="field-group">
           <label class="field-label">SECRET KEY ${gui.secret_set ? '<span class="text-dim">(saved — an empty field keeps it)</span>' : ''}</label>
@@ -4451,7 +4450,7 @@ async function loadS3Settings() {
       </div>
       <div class="field-group" style="max-width:250px">
         <label class="field-label">BUCKET</label>
-        <input type="text" id="s3-bucket" class="field-input" value="${_venueLogoEsc(gui.bucket || '321theater')}">
+        <input type="text" id="s3-bucket" class="field-input" value="${_esc(gui.bucket || '321theater')}">
       </div>
       <p class="field-hint" style="margin:8px 0">Active right now: ${activeSummary}</p>
       <div id="s3-settings-msg" class="field-msg" style="display:none;margin-bottom:8px"></div>
@@ -4519,11 +4518,11 @@ async function testS3Settings(btn) {
     const d = await (await fetch('/admin/s3-test')).json();
     const rows = (d.endpoints || []).map(r =>
       `<div style="font-size:12px;padding:3px 0">
-         ${r.success ? '✅' : '❌'} <code>${_venueLogoEsc(r.endpoint)}</code>
-         <span class="${r.success ? 'text-dim' : ''}" ${r.success ? '' : 'style="color:var(--danger)"'}>${_venueLogoEsc(r.message)}</span>
+         ${r.success ? '✅' : '❌'} <code>${_esc(r.endpoint)}</code>
+         <span class="${r.success ? 'text-dim' : ''}" ${r.success ? '' : 'style="color:var(--danger)"'}>${_esc(r.message)}</span>
        </div>`).join('');
     if (out) out.innerHTML =
-      `<div style="font-size:12px;font-weight:600;margin-bottom:4px;color:${d.success ? 'var(--accent)' : 'var(--danger)'}">${_venueLogoEsc(d.message || '')} <span class="text-dim">(source: ${_venueLogoEsc(d.source || '')}, bucket: ${_venueLogoEsc(d.bucket || '')})</span></div>` + rows;
+      `<div style="font-size:12px;font-weight:600;margin-bottom:4px;color:${d.success ? 'var(--accent)' : 'var(--danger)'}">${_esc(d.message || '')} <span class="text-dim">(source: ${_esc(d.source || '')}, bucket: ${_esc(d.bucket || '')})</span></div>` + rows;
   } catch (e) {
     if (out) out.innerHTML = '<p style="font-size:12px;color:var(--danger)">The test request was not successful.</p>';
   } finally {
@@ -4541,7 +4540,7 @@ let _frPollTimer = null;
 function _frStatusBadge(st) {
   const colors = { running: 'var(--accent)', completed: '#48BB78', cancelled: '#A0AEC0',
                    interrupted: '#ED8936', failed: 'var(--danger)' };
-  return `<span style="font-size:10px;font-weight:700;letter-spacing:.04em;color:${colors[st] || 'inherit'}">${_venueLogoEsc((st || '').toUpperCase())}</span>`;
+  return `<span style="font-size:10px;font-weight:700;letter-spacing:.04em;color:${colors[st] || 'inherit'}">${_esc((st || '').toUpperCase())}</span>`;
 }
 
 function _frCounts(r) {
@@ -4566,7 +4565,7 @@ async function loadFileRedundancy() {
     host.innerHTML = '<p class="text-dim" style="font-size:12px;color:#F56565">Could not load the file redundancy status.</p>';
     return;
   }
-  const esc = _venueLogoEsc;
+  const esc = _esc;
   const checked = Object.fromEntries(prevKinds);
   const tot = { total: 0, s3_only: 0, db_only: 0, both_copies: 0, db_bytes: 0 };
   const kindRows = d.kinds.map(k => {
@@ -4640,12 +4639,12 @@ function _frRenderProgress(run) {
   if (!run) { el.innerHTML = ''; return; }
   const pct = run.total ? Math.min(100, Math.round(run.processed * 100 / run.total)) : 0;
   el.innerHTML = `
-    <div style="font-size:12px;font-weight:600;margin-bottom:4px">${_venueLogoEsc(run.direction_label)} — run #${run.id} ${_frStatusBadge(run.status)}</div>
+    <div style="font-size:12px;font-weight:600;margin-bottom:4px">${_esc(run.direction_label)} — run #${run.id} ${_frStatusBadge(run.status)}</div>
     <div style="height:8px;background:var(--border, rgba(128,128,128,.25));border-radius:4px;overflow:hidden">
       <div style="height:100%;width:${pct}%;background:var(--accent);transition:width .4s"></div>
     </div>
     <div class="text-dim" style="font-size:11px;margin-top:4px">${pct}% · ${_frCounts(run)}</div>
-    ${run.current_item ? `<div class="text-dim" style="font-size:11px;overflow-wrap:anywhere">Now: ${_venueLogoEsc(run.current_item)}</div>` : ''}
+    ${run.current_item ? `<div class="text-dim" style="font-size:11px;overflow-wrap:anywhere">Now: ${_esc(run.current_item)}</div>` : ''}
     ${run.status === 'running' ? `<button class="btn btn-xs btn-danger-ghost" style="margin-top:6px" onclick="cancelFileMigration(${run.id}, this)">Cancel run</button>` : ''}`;
 }
 
@@ -4657,11 +4656,11 @@ function _frRenderHistory(runs) {
     <div style="overflow-x:auto"><table class="data-table"><thead><tr><th>#</th><th>RUN</th><th>STATUS</th><th>RESULT</th><th>STARTED</th><th>BY</th><th></th></tr></thead><tbody>` +
     runs.map(r => `<tr>
       <td style="font-size:11px">${r.id}</td>
-      <td style="font-size:11px">${_venueLogoEsc(r.direction_label)}</td>
+      <td style="font-size:11px">${_esc(r.direction_label)}</td>
       <td>${_frStatusBadge(r.status)}</td>
-      <td style="font-size:11px" class="text-dim">${_frCounts(r)}${r.message ? '<br>' + _venueLogoEsc(r.message) : ''}</td>
+      <td style="font-size:11px" class="text-dim">${_frCounts(r)}${r.message ? '<br>' + _esc(r.message) : ''}</td>
       <td style="font-size:11px" class="text-dim">${fmtDate(r.started_at)}</td>
-      <td style="font-size:11px">${_venueLogoEsc(r.started_by_name || '')}</td>
+      <td style="font-size:11px">${_esc(r.started_by_name || '')}</td>
       <td>${r.error_count ? `<button class="btn btn-xs btn-ghost" onclick="showFileMigrationRun(${r.id})">${r.error_count} issue${r.error_count === 1 ? '' : 's'}</button>` : ''}</td>
     </tr>`).join('') + '</tbody></table></div>';
 }
@@ -4747,12 +4746,12 @@ async function showFileMigrationRun(runId) {
         <button class="btn btn-xs btn-ghost" onclick="document.getElementById('fr-run-detail').innerHTML=''">Close</button></div>
       <div style="overflow-x:auto"><table class="data-table"><thead><tr><th>TYPE</th><th>ROW</th><th>SHOW</th><th>FILE</th><th>OUTCOME</th><th>DETAIL</th></tr></thead><tbody>` +
       errs.map(e => `<tr>
-        <td style="font-size:11px">${_venueLogoEsc(e.kind)}</td>
+        <td style="font-size:11px">${_esc(e.kind)}</td>
         <td style="font-size:11px">${e.id}</td>
         <td style="font-size:11px">${e.show_id ? `<a href="/shows/${e.show_id}" style="color:var(--accent)">${e.show_id}</a>` : '—'}</td>
-        <td style="font-size:11px;overflow-wrap:anywhere">${_venueLogoEsc(e.name || '')}</td>
-        <td style="font-size:11px">${_venueLogoEsc(e.outcome)}</td>
-        <td style="font-size:11px;overflow-wrap:anywhere" class="text-dim">${_venueLogoEsc(e.error)}</td>
+        <td style="font-size:11px;overflow-wrap:anywhere">${_esc(e.name || '')}</td>
+        <td style="font-size:11px">${_esc(e.outcome)}</td>
+        <td style="font-size:11px;overflow-wrap:anywhere" class="text-dim">${_esc(e.error)}</td>
       </tr>`).join('') + '</tbody></table></div>';
   } catch (e) {
     el.innerHTML = '<p style="font-size:12px;color:var(--danger)">Could not load the run details.</p>';
@@ -6175,12 +6174,11 @@ if (document.getElementById('email-errors-tbody')) {
 }
 
 // ── Recent Email Activity ─────────────────────────────────────────────────────
-function _emailLogEsc(s) { return _esc(s); }
 
 function _emailLogFmtWhen(ts) {
   if (!ts) return '';
   const d = parseServerTime(ts);   // app.js: offset-aware (3.3.3)
-  if (!d) return _emailLogEsc(ts);
+  if (!d) return _esc(ts);
   return d.toLocaleString([], { year: 'numeric', month: 'short', day: '2-digit',
                                 hour: '2-digit', minute: '2-digit' });
 }
@@ -6207,7 +6205,7 @@ function _emailResultCell(e) {
     + (e.resend_of ? ' <span class="text-dim" style="font-size:10px">resend</span>' : '');
   const why = e.explain ? e.explain.title : 'Failed';
   return `<span style="color:#F56565;font-weight:600">✗ Failed</span>`
-    + `<div style="font-size:10px;color:var(--text-dim);margin-top:2px">${_emailLogEsc(why)}</div>`;
+    + `<div style="font-size:10px;color:var(--text-dim);margin-top:2px">${_esc(why)}</div>`;
 }
 
 async function loadEmailLog(more) {
@@ -6234,13 +6232,13 @@ async function loadEmailLog(more) {
     if (sel && d.purposes) {
       const cur = sel.value;
       sel.innerHTML = '<option value="">All types</option>' + d.purposes.map(p =>
-        `<option value="${_emailLogEsc(p.key)}">${_emailLogEsc(p.label)}</option>`).join('');
+        `<option value="${_esc(p.key)}">${_esc(p.label)}</option>`).join('');
       sel.value = cur;
     }
     const chip = document.getElementById('email-log-rcpt-chip');
     if (chip) {
       chip.style.display = _emailLogRecipient ? '' : 'none';
-      chip.innerHTML = _emailLogRecipient ? `To: <strong>${_emailLogEsc(_emailLogRecipient)}</strong>
+      chip.innerHTML = _emailLogRecipient ? `To: <strong>${_esc(_emailLogRecipient)}</strong>
         <button type="button" onclick="filterEmailLogRecipient('')" title="Show all recipients">×</button>` : '';
     }
     document.getElementById('email-log-more').style.display =
@@ -6253,11 +6251,11 @@ async function loadEmailLog(more) {
       const who = e.triggered_by_display || e.triggered_by_name || '';
       return `<tr class="email-log-row" onclick="openEmailDetail(${e.id})" title="Details, preview and resend">
         <td class="text-dim" style="font-size:11px;white-space:nowrap">${_emailLogFmtWhen(e.sent_at)}</td>
-        <td style="font-size:12px;font-family:var(--font-mono,monospace);word-break:break-all">${_emailLogEsc(e.recipient || '')}</td>
-        <td style="font-size:12px">${_emailLogEsc(e.subject || '')}</td>
-        <td class="text-dim" style="font-size:11px">${_emailLogEsc(e.purpose_label || e.purpose || '')}</td>
+        <td style="font-size:12px;font-family:var(--font-mono,monospace);word-break:break-all">${_esc(e.recipient || '')}</td>
+        <td style="font-size:12px">${_esc(e.subject || '')}</td>
+        <td class="text-dim" style="font-size:11px">${_esc(e.purpose_label || e.purpose || '')}</td>
         <td style="font-size:11px">${_emailResultCell(e)}</td>
-        <td class="text-dim" style="font-size:11px">${_emailLogEsc(who)}</td>
+        <td class="text-dim" style="font-size:11px">${_esc(who)}</td>
       </tr>`;
     }).join('');
   } catch (err) {
@@ -6305,7 +6303,7 @@ function _emailFmtBytes(n) {
 async function openEmailDetail(logId) {
   const modal = document.getElementById('email-detail-modal');
   const body = document.getElementById('email-detail-body');
-  const E = _emailLogEsc;
+  const E = _esc;
   modal.style.display = 'flex';
   body.innerHTML = '<p class="text-dim">Loading…</p>';
   let d;
@@ -6386,13 +6384,13 @@ async function resendEmail(mid, logId) {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({to, log_id: logId})});
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) { out.innerHTML = `<span style="color:#F56565">${_emailLogEsc(d.error || 'The resend was not successful')}</span>`; return; }
+    if (!r.ok) { out.innerHTML = `<span style="color:#F56565">${_esc(d.error || 'The resend was not successful')}</span>`; return; }
     if (d.success) {
       out.innerHTML = '<span style="color:#48BB78">✓ Sent.</span> The log shows it as a new row.';
       showSaveToast('✓ Email resent');
     } else {
-      out.innerHTML = `<span style="color:#F56565">✗ ${_emailLogEsc(d.explain ? d.explain.title : 'Failed')}</span>
-        <div class="text-dim">${_emailLogEsc(d.message || '')}</div>`;
+      out.innerHTML = `<span style="color:#F56565">✗ ${_esc(d.explain ? d.explain.title : 'Failed')}</span>
+        <div class="text-dim">${_esc(d.message || '')}</div>`;
     }
     loadEmailLog();
     loadEmailErrors();

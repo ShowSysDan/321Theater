@@ -1031,15 +1031,7 @@ window.toggleShowRetired = async function(checked) {
   if (_selectedTypeId) await selectType(_selectedTypeId);
 };
 
-function esc(s) {
-  return String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-}
-
-// For strings embedded in a single-quoted JS literal inside an inline onclick
-// attribute: JS-escape (backslash + quote) FIRST, then HTML-escape.
-function escJsAttr(s) {
-  return esc(String(s||'').replace(/\\/g,'\\\\').replace(/'/g,"\\'"));
-}
+const esc = _esc;
 
 // ── Categories Column ─────────────────────────────────────────────────────────
 function renderFinderCats() {

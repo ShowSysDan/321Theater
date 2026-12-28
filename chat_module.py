@@ -57,6 +57,8 @@ from datetime import datetime, timedelta, timezone
 
 from flask import abort, jsonify, request, session
 
+from web_util import json_obj, like_pattern
+
 MODULE_KEY = 'messages'
 BODY_MAX = 2000              # = the show-comment limit (a public message becomes one)
 MAX_RECIPIENTS = 20
@@ -71,14 +73,6 @@ REMIND_MAX_DAYS = 366 * 2
 _ACTIVE_USER_SQL = ("COALESCE(u.is_locked, 0) = 0 AND COALESCE(u.pending_approval, 0) = 0 "
                     "AND COALESCE(u.is_document_viewer, 0) = 0")
 _NAME_SQL = "COALESCE(NULLIF(TRIM(u.display_name), ''), u.username)"
-
-
-def _json_obj():
-    """The request's JSON body as a dict — {} for a missing, invalid or
-    non-object body (a bare string / number / list), so routes answer 400
-    with their own message instead of an AttributeError 500."""
-    data = request.get_json(silent=True)
-    return data if isinstance(data, dict) else {}
 
 
 def pending_email_items(db, delay_minutes):
@@ -366,7 +360,7 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
         first within upcoming; `q` narrows by name or venue)."""
         _guard()
         q = (request.args.get('q') or '').replace('\x00', '').strip()[:80]
-        like = '%' + q.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+        like = like_pattern(q)
         db = get_db()
         try:
             rows = db.execute(
@@ -442,7 +436,7 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
         optionally tagged with an active show. The same people + show reuse
         their existing thread."""
         uid = _guard()
-        data = _json_obj()
+        data = json_obj()
         body, err = _clean_body(data.get('body'))
         if err:
             return _err(err)
@@ -577,7 +571,7 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
     @login_required
     def api_chat_read(tid):
         uid = _guard()
-        data = _json_obj()
+        data = json_obj()
         try:
             up_to = int(data.get('up_to') or 0)
         except (TypeError, ValueError):
@@ -601,7 +595,7 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
     @login_required
     def api_chat_send(tid):
         uid = _guard()
-        data = _json_obj()
+        data = json_obj()
         body, err = _clean_body(data.get('body'))
         if err:
             return _err(err)
@@ -645,7 +639,7 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
         """Switch "also post to the show's comments" on or off for a thread
         (any participant; needs a tagged show)."""
         uid = _guard()
-        on = bool(_json_obj().get('on'))
+        on = bool(json_obj().get('on'))
         db = get_db()
         try:
             t = _member(db, tid, uid, lock=True)
@@ -671,7 +665,7 @@ def register(app, *, get_db, login_required, ts_out, log_audit, syslog_logger,
         """Set / move / clear the reminder on one of MY messages, or mark a
         due one done: {remind_at: iso|null} or {done: true}."""
         uid = _guard()
-        data = _json_obj()
+        data = json_obj()
         db = get_db()
         try:
             m = db.execute(

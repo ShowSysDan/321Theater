@@ -97,6 +97,8 @@ from werkzeug.utils import secure_filename
 
 import app_config
 import project_docs
+import render_upload
+from web_util import json_obj
 
 core = None             # the namespace projects_module.register() built (set by register)
 
@@ -963,8 +965,7 @@ def _routes_limits(app):
         text. `base` (optional here) guards a budget someone just changed."""
         c = core.ctx(db, pid, 'budget_edit', lock=True)
         cur = _category_row(db, pid, cid)
-        body = request.get_json(silent=True)
-        body = body if isinstance(body, dict) else {}
+        body = json_obj()
         note = core.clean_text(body.get('note'), core.caps['comment'], 'Note')
         if 'base' in body:
             _limit_base(body, cur['budget_amount'], _category_out(cur))
@@ -2750,29 +2751,11 @@ def _logo():
     return logo if isinstance(logo, str) and logo.startswith('data:image/') else ''
 
 
-def _data_only_fetcher():
-    """WeasyPrint's URL fetcher for these PDFs: inline data: URLs (the logo)
-    and NOTHING else — a note or a project text can never make the server
-    request an address. Newer WeasyPrint takes a URLFetcher object (and
-    refuses a plain function); older ones take a function."""
-    try:
-        from weasyprint.urls import URLFetcher
-    except ImportError:
-        from weasyprint import default_url_fetcher
-
-        def data_only(url, *args, **kwargs):
-            if str(url)[:5].lower() == 'data:':
-                return default_url_fetcher(url, *args, **kwargs)
-            raise ValueError('external resources are not loaded')
-        return data_only
-    return URLFetcher(allowed_protocols=('data',), allow_redirects=False)
-
-
 def _render_pdf(html):
     """HTML → PDF bytes with the shared per-thread font configuration
     (CLAUDE.md "PDF rendering": without it every render leaks native memory)."""
     from weasyprint import HTML as WP_HTML
-    return WP_HTML(string=html, url_fetcher=_data_only_fetcher()).write_pdf(
+    return WP_HTML(string=html, url_fetcher=render_upload.data_only_fetcher()).write_pdf(
         font_config=core.d['pdf_font_config']())
 
 

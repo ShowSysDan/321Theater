@@ -62,6 +62,7 @@ from datetime import date, datetime, timedelta
 from flask import jsonify, redirect, render_template, request, url_for
 
 import app_config  # dependency-free; child_env() for the node subprocess
+from web_util import json_obj
 
 # Dependencies injected by register() — keeps this module import-safe and
 # avoids a circular import with app.py.
@@ -1110,7 +1111,7 @@ def _debug_fetch_view():
     if not settings['prism_token']:
         return jsonify({'ok': False, 'error': 'There is no Prism API token in the settings.'})
 
-    body = request.get_json(silent=True) or {}
+    body = json_obj()
     try:
         days = max(1, min(31, int(body.get('days', 7))))
     except (TypeError, ValueError):
@@ -1197,7 +1198,7 @@ def _venue_visibility_view():
     events to ignored in the same click (imported/ignored rows untouched) —
     so junk like Prism's "Holidays" disappears in one action. Everything
     stays staged and reversible (Show hidden venues → select → Restore)."""
-    data = request.get_json(silent=True) or {}
+    data = json_obj()
     names = data.get('hidden')
     if not isinstance(names, list) or len(names) > 300:
         return jsonify({'error': 'hidden must be a list of names (maximum 300)'}), 400
@@ -1238,7 +1239,7 @@ def _venue_visibility_view():
 
 def _set_state_view():
     """Mark staged events ignored / back to new. Never touches main tables."""
-    data = request.get_json(silent=True) or {}
+    data = json_obj()
     ids = [i for i in (data.get('ids') or []) if isinstance(i, int)]
     state = data.get('state')
     if state not in ('ignored', 'new') or not ids:
@@ -1265,7 +1266,7 @@ def _set_state_view():
 
 
 def _import_view():
-    data = request.get_json(silent=True) or {}
+    data = json_obj()
     ids = [i for i in (data.get('ids') or []) if isinstance(i, int)]
     if not ids:
         return jsonify({'error': 'ids[] required'}), 400

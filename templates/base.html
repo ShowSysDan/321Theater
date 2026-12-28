@@ -37,6 +37,16 @@
            String(d.getDate()).padStart(2, '0');
   };
   window.localTodayIso = function () { return localIsoDate(new Date()); };
+  // HTML escape: the one copy, for every page script.
+  window._esc = function (v) {
+    return String(v ?? '').replace(/[&<>"']/g, function (c) {
+      return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]; });
+  };
+  // Text in a single-quoted JS string inside an inline onclick attribute:
+  // JS-escape first, then HTML-escape (the attribute decodes &#39; to a raw ').
+  window.escJsAttr = function (v) {
+    return _esc(String(v ?? '').replace(/\\/g, '\\\\').replace(/'/g, "\\'"));
+  };
   // Read-only account (inject_version's readonly_view = _readonly_guard's
   // rule): pages hide their write controls when true. Display only.
   window.READONLY_VIEW = {{ 'true' if readonly_view else 'false' }};</script>
@@ -784,7 +794,7 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape') closeHelp();
         ? `<button onclick="dismissMsg(${m.id},this)" title="Close this message" style="background:none;border:none;cursor:pointer;color:inherit;margin-left:auto;display:flex;align-items:center;gap:5px;padding:0;font-size:13px;font-weight:600;white-space:nowrap"><span style="color:#EF4444;font-size:18px;line-height:1" aria-hidden="true">×</span>Close</button>`
         : '';
       return `<div class="flash flash-${cls}" id="site-msg-${m.id}" style="display:flex;align-items:flex-start;gap:8px">
-        <div style="flex:1"><strong>${String(m.title ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}</strong>${m.body_html ? '<br><div style="margin-top:4px;font-size:12px">'+m.body_html+'</div>' : ''}</div>
+        <div style="flex:1"><strong>${_esc(m.title)}</strong>${m.body_html ? '<br><div style="margin-top:4px;font-size:12px">'+m.body_html+'</div>' : ''}</div>
         ${dismissBtn}
       </div>`;
     }).join('');

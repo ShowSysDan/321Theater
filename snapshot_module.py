@@ -55,6 +55,8 @@ from decimal import Decimal, InvalidOperation
 
 from flask import jsonify, render_template, request
 
+from web_util import json_obj
+
 # Filled by register() — mirrors prism_module's dependency-dict pattern.
 _d = {}
 
@@ -1040,19 +1042,13 @@ def _json_error(msg, status=400):
     return jsonify({'success': False, 'error': msg}), status
 
 
-def _json_obj():
-    """The JSON body as a dict, or {} (a list / string body must not 500)."""
-    d = request.get_json(silent=True)
-    return d if isinstance(d, dict) else {}
-
-
 def _snapshot_read_error(snap, e):
     return _json_error(f'The system cannot read {snap.kind}/{snap.name}: {e}.', 422)
 
 
 def _open_snapshot_or_error():
     if request.method == 'POST':
-        payload = _json_obj()
+        payload = json_obj()
         kind, name = payload.get('kind'), payload.get('name')
     else:
         kind, name = request.args.get('kind'), request.args.get('name')
@@ -1238,7 +1234,7 @@ def _preview_summary(plan):
 
 
 def _preview_view():
-    payload = _json_obj()
+    payload = json_obj()
     snap, err = _open_snapshot_or_error()
     if err:
         return err
@@ -1258,7 +1254,7 @@ def _preview_view():
 
 
 def _apply_view():
-    payload = _json_obj()
+    payload = json_obj()
     expected_hash = payload.get('hash') or ''
     snap, err = _open_snapshot_or_error()
     if err:

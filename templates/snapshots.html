@@ -157,8 +157,7 @@ const DIFF = {schema: null, table: null, keyed: false};
 let PENDING = null;   // payload+hash awaiting apply
 
 const HDRS = {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'};
-const esc = s => String(s ?? '').replace(/[&<>"']/g,
-  c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc = _esc;
 const fmtVal = v => v === null ? '<span class="text-dim">NULL</span>' : esc(v) || '<span class="text-dim">″″</span>';
 
 function qs(extra) {

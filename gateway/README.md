@@ -464,8 +464,12 @@ Both the gateway and the app log a `GATE_OTP_FAIL ip=<ip>` /
 
 ```ini
 # /etc/fail2ban/filter.d/321gateway.conf
+[INCLUDES]
+before = common.conf
+
 [Definition]
-failregex = GATE_OTP_FAIL ip=<HOST>
+_daemon = 321gateway
+failregex = ^%(__prefix_line)sGATE_OTP_FAIL ip=<HOST>(?:\s|$)
 journalmatch = _SYSTEMD_UNIT=321gateway.service
 
 # /etc/fail2ban/jail.d/321gateway.conf

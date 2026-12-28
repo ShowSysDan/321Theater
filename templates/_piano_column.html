@@ -209,7 +209,7 @@
 <script>
 (function() {
   const H = {'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest'};
-  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const esc = _esc;
   // Read-only account (base.html's READONLY_VIEW = _readonly_guard's rule):
   // the list, Manage dialog (as "View") and Vendors still open, but no row
   // action, Save, upload or vendor edit is offered and every write function
