@@ -200,29 +200,19 @@ async function _pollAdvanceSync() {
     const fields = raced ? {} : (d.fields || {});
     let mergedCount = 0;
     for (const [key, value] of Object.entries(fields)) {
-      const el = document.querySelector(`#advance-form [data-key="${CSS.escape(key)}"]`);
+      const el = document.querySelector(`#advance-form .adv-field[data-key="${CSS.escape(key)}"]`);
       if (!el) continue;
       if (el === focused) { _advPending[key] = value; continue; }   // applied on focusout
       if (_advBaseline && key in _advBaseline) {
         const local = _advFieldValue(el);
         if (local !== _advBaseline[key] && local !== value) continue;  // unsaved edit here wins
-        _advBaseline[key] = value;
       }
-      if (el.type === 'checkbox') {
-        const next = (value === 'true');
-        if (el.checked !== next) {
-          el.checked = next;
-          mergedCount++;
-          if (!isFirstPoll) _flashField(el);
-        }
-      } else if (el.value !== value) {
-        _advSetValue(el, value);
+      if (_advPut(el, key, value)) {
         mergedCount++;
         if (!isFirstPoll) _flashField(el);
-        evaluateAllConditionals();
       }
-      _advKeepUnshowable(el, key, value);
     }
+    if (mergedCount > 0) { evaluateAllConditionals(); _syncScheduleMirrors(); }
     if (mergedCount > 0 && !isFirstPoll) {
       showSaveToast(`↓ ${mergedCount} field${mergedCount > 1 ? 's' : ''} updated`);
     }
@@ -291,6 +281,7 @@ async function _pollHeartbeat() {
 
 /** Brief amber flash on a field updated by another user. */
 function _flashField(el) {
+  if (el.type === 'hidden') el = el.closest('.yn-slider, .multi-check-popover, .arts-group-picker') || el;
   el.classList.remove('field-synced');
   void el.offsetWidth;  // force reflow to restart animation
   el.classList.add('field-synced');
@@ -319,7 +310,7 @@ function _renderFieldIndicators(users) {
     // Find the field element (input/select/textarea) and its wrapping label.
     // key is another user's reported focused_field — CSS.escape keeps a
     // malformed/hostile value from becoming selector syntax.
-    const fieldEl = document.querySelector(`#advance-form [data-key="${CSS.escape(key)}"]`);
+    const fieldEl = document.querySelector(`#advance-form .adv-field[data-key="${CSS.escape(key)}"]`);
     if (!fieldEl) continue;
 
     // Walk up to find the .field-group wrapper, then find its label
@@ -573,6 +564,7 @@ function _startSync() {
     if (activeTab === 'advance') _pollAdvanceSync();
     else if (activeTab === 'schedule' && typeof _pollScheduleSync === 'function') _pollScheduleSync();
     else if (activeTab === 'postnotes') _pollPostNotesSync();
+    if (activeTab !== 'advance') _pollHeartbeat();
   });
   // Advance tab: 2-second field-level sync poll. Below 2 s the returns
   // vanish — saves are debounced 1.5 s, so edits can't propagate faster than
@@ -592,7 +584,7 @@ function _startSync() {
 
   // All tabs: 15-second heartbeat for presence + "someone saved" notice
   _heartbeatInterval = setInterval(() => {
-    if (activeTab !== 'advance') _pollHeartbeat();
+    if (activeTab !== 'advance' && _pollDue('heartbeat')) _pollHeartbeat();
   }, 15000);
 
   // Immediate first poll to seed the _syncSince cursor and show presence
@@ -1256,6 +1248,70 @@ function _advSetValue(el, value) {
     el.appendChild(o);
     el.value = value;
   }
+  _advPaintWidget(el);
+}
+
+/* The picks a multi-select's stored value holds, as strings. A value saved
+   under another field type may parse to a number / bool / null / object:
+   normalise like the server does (3.87.1). */
+function _multiPicks(v) {
+  let a;
+  try { a = JSON.parse(v || '[]'); } catch (_) { a = [v]; }
+  if (!Array.isArray(a)) a = [a];
+  return a.filter(x => x != null && String(x) !== '').map(String);
+}
+function _multiSummary(list) {
+  const summary = list.closest('.multi-check-popover')?.querySelector('.multi-check-summary');
+  if (!summary) return;
+  const sel = Array.from(list.querySelectorAll('input[type=checkbox]:checked')).map(cb => cb.value);
+  summary.textContent = !sel.length ? '— Select —' : sel.length <= 2 ? sel.join(', ') : `${sel.length} selected`;
+  summary.classList.toggle('is-empty', !sel.length);
+}
+/* Draw a composite widget (Yes/No slider, multi-select, arts group) from the
+   value its hidden .adv-field holds. Never fires 'change': that would save. */
+function _advPaintWidget(hidden) {
+  if (hidden.type !== 'hidden') return;
+  const track = hidden.parentElement.querySelector('.yn-track');
+  if (track) { track.dataset.val = hidden.value || '-'; return; }
+  const list = hidden.closest('.multi-check-list');
+  if (list) {
+    const picks = _multiPicks(hidden.value);
+    const boxes = Array.from(list.querySelectorAll('input[type=checkbox]'));
+    // A pick the form does not list gets a box, or the next click drops it.
+    picks.filter(p => !boxes.some(cb => cb.value === p)).forEach(p => {
+      const label = document.createElement('label'), cb = document.createElement('input'), em = document.createElement('em');
+      label.className = 'multi-check-item multi-check-legacy';
+      cb.type = 'checkbox'; cb.value = p;
+      cb.disabled = list.classList.contains('multi-check-disabled');
+      em.className = 'adv-legacy-em'; em.textContent = '(no longer an option)';
+      label.append(cb, p + ' ', em);
+      list.appendChild(label);
+      boxes.push(cb);
+    });
+    boxes.forEach(cb => { cb.checked = picks.includes(cb.value); });
+    // Saved picks: the auto-select helper must not second-guess them.
+    if (picks.length) list.dataset.userTouched = '1';
+    _multiSummary(list);
+    return;
+  }
+  const select = hidden.closest('.arts-group-picker')?.querySelector('.arts-group-select');
+  if (!select) return;
+  if (hidden.value && !Array.from(select.options).some(o => o.value === hidden.value)) {
+    select.insertBefore(new Option(hidden.value, hidden.value),
+                        Array.from(select.options).find(o => o.value === '__new__') || null);
+  }
+  select.value = hidden.value;
+}
+
+/* Show a value the server holds in its control and make it the baseline.
+   → true when the control changed. The caller runs the conditions + mirrors. */
+function _advPut(el, key, value) {
+  const before = _advFieldValue(el);
+  if (_advBaseline && key in _advBaseline) _advBaseline[key] = value;
+  if (el.type === 'checkbox') el.checked = (value === 'true');
+  else if (el.value !== value) _advSetValue(el, value);
+  _advKeepUnshowable(el, key, value);
+  return _advFieldValue(el) !== before;
 }
 
 /* A control that still can't show the stored value (a checkbox holding
@@ -1274,18 +1330,18 @@ function _advKeepUnshowable(el, key, value) {
 /* Values other people saved to a field while it was focused here: apply
    them once it is left, if nothing was typed into it meanwhile. */
 function _advApplyPending() {
+  let n = 0;
   Object.entries(_advPending).forEach(([key, value]) => {
-    const el = document.querySelector(`#advance-form [data-key="${CSS.escape(key)}"]`);
+    const el = document.querySelector(`#advance-form .adv-field[data-key="${CSS.escape(key)}"]`);
     if (!el || el === document.activeElement) return;
     const local = _advFieldValue(el);
     delete _advPending[key];
     if (_advBaseline && local !== _advBaseline[key]) return;   // typed here: this tab's edit wins
-    if (_advBaseline) _advBaseline[key] = value;
-    if (el.type === 'checkbox') el.checked = (value === 'true'); else _advSetValue(el, value);
-    _advKeepUnshowable(el, key, value);
+    _advPut(el, key, value);
     _flashField(el);
-    evaluateAllConditionals();
+    n++;
   });
+  if (n) { evaluateAllConditionals(); _syncScheduleMirrors(); }
 }
 
 function bindAdvanceForm() {
@@ -1380,31 +1436,7 @@ function bindAdvanceForm() {
     list.dataset.mlBound = '1';
     const hidden = list.querySelector('.adv-field');
     if (!hidden) return;
-    const popover = list.closest('.multi-check-popover');
-    const summary = popover ? popover.querySelector('.multi-check-summary') : null;
-    const updateSummary = () => {
-      if (!summary) return;
-      const selected = Array.from(list.querySelectorAll('input[type=checkbox]:checked')).map(cb => cb.value);
-      if (selected.length === 0) {
-        summary.textContent = '— Select —';
-        summary.classList.add('is-empty');
-      } else {
-        summary.textContent = selected.length <= 2 ? selected.join(', ') : `${selected.length} selected`;
-        summary.classList.remove('is-empty');
-      }
-    };
-    // restore
-    let vals = [];
-    try { vals = JSON.parse(hidden.value || '[]'); } catch(e) { vals = hidden.value ? [hidden.value] : []; }
-    // A value saved under another field type may parse to a number / bool /
-    // null / object: normalise to strings like the server does (3.87.1).
-    if (!Array.isArray(vals)) vals = (vals == null || vals === '') ? [] : [vals];
-    vals = vals.filter(v => v != null && String(v) !== '').map(String);
-    list.querySelectorAll('input[type=checkbox]').forEach(cb => { cb.checked = vals.includes(cb.value); });
-    updateSummary();
-    // If anything was saved already, treat the field as user-touched so the
-    // auto-select-visible helper doesn't second-guess the saved selection.
-    if (vals.length > 0) list.dataset.userTouched = '1';
+    _advPaintWidget(hidden);
     // Mark as user-touched on any real click — change events also fire for
     // programmatic checks (the auto-select helper), so we discriminate via
     // a 'click' on the checkbox itself.
@@ -1417,7 +1449,7 @@ function bindAdvanceForm() {
     list.addEventListener('change', () => {
       const selected = Array.from(list.querySelectorAll('input[type=checkbox]:checked')).map(cb => cb.value);
       hidden.value = JSON.stringify(selected);
-      updateSummary();
+      _multiSummary(list);
       scheduleSave();
     });
   });
@@ -3623,9 +3655,7 @@ function _condTrigger(key) {
 function _condValues(trigger) {
   const v = _advFieldValue(trigger);
   if (trigger.closest('.multi-check-list')) {
-    let a;
-    try { a = JSON.parse(v || '[]'); } catch (_) { a = v ? [v] : []; }
-    if (!Array.isArray(a)) a = a == null || a === '' ? [] : [a];
+    const a = _multiPicks(v);
     return a.length ? a.map(_normalizeCondPunct) : [''];
   }
   return [_normalizeCondPunct(v)];
@@ -3788,7 +3818,7 @@ window.addEventListener('beforeunload', e => {
 // list, so a field drag never moves a section and vice versa.
 //   handle:   selector of a grip inside each node; the node is draggable only
 //             while the grip is pressed (nodes without one are skipped).
-//   stopProp: stop dragstart bubbling (rows nested inside a draggable section).
+//   stopProp: stop dragstart / dragend bubbling (rows nested inside a draggable section).
 function _bindDragReorder(nodes, {handle = null, stopProp = false, onDrop} = {}) {
   let src = null;
   nodes.forEach(node => {
@@ -3812,7 +3842,8 @@ function _bindDragReorder(nodes, {handle = null, stopProp = false, onDrop} = {})
       const mid  = rect.top + rect.height / 2;
       node.parentNode.insertBefore(src, e.clientY < mid ? node : node.nextSibling);
     });
-    node.addEventListener('dragend', () => {
+    node.addEventListener('dragend', e => {
+      if (stopProp) e.stopPropagation();
       if (handle) node.draggable = false;
       if (src) src.classList.remove('dragging');
       src = null;
@@ -3830,21 +3861,23 @@ async function _postOrder(url, body) {
       body: JSON.stringify(body)
     });
     const d = await resp.json().catch(() => ({}));
-    if (d.success) showSaveToast('✓ Order saved');
-  } catch (_) {}
+    if (d.success) { showSaveToast('✓ Order saved'); return; }
+    alert((d.error || 'The server refused this change (' + resp.status + ').') + '\nThe page will load again.');
+  } catch (_) {
+    alert('The app could not connect to the server. The page will load again.');
+  }
+  location.reload();
 }
 
 function initFieldDrag() {
-  _bindDragReorder(document.querySelectorAll('.field-row[draggable]'),
-                   {stopProp: true, onDrop: _saveFieldOrder});
+  // One group per section: a drag can't move a field to another section.
+  document.querySelectorAll('tbody[data-section-id]').forEach(sec =>
+    _bindDragReorder(sec.querySelectorAll('.field-row[draggable]'), {stopProp: true, onDrop: _saveFieldOrder}));
 }
 
 async function _saveFieldOrder() {
   const ids = [...document.querySelectorAll('.field-row[draggable]')].map(r => Number(r.dataset.id));
-  const sectionId = document.querySelector('.field-row[draggable]')?.closest('[data-section-id]')?.dataset.sectionId;
-  const url = sectionId ? `/settings/form-fields/reorder` : `/settings/form-sections/reorder`;
-  const body = sectionId ? {field_ids: ids} : {section_ids: ids};
-  await _postOrder(url, body);
+  await _postOrder('/settings/form-fields/reorder', {field_ids: ids});
 }
 
 /* ── Section Drag-to-Reorder ─────────────────────────────────── */
@@ -5637,8 +5670,9 @@ function _fileIcon(mime) {
   if (mime.includes('image'))                           return '🖼';
   if (mime.includes('audio'))                           return '🎵';
   if (mime.includes('video'))                           return '🎬';
-  if (mime.includes('word') || mime.includes('document')) return '📝';
   if (mime.includes('sheet') || mime.includes('excel')) return '📊';
+  if (mime.includes('presentation') || mime.includes('powerpoint')) return '📽';
+  if (mime.includes('word') || mime.includes('document')) return '📝';
   if (mime.includes('zip') || mime.includes('compressed')) return '🗜';
   return '📎';
 }
@@ -6429,15 +6463,11 @@ async function applyAiSuggestions() {
     if (d.success) {
       // Update fields in the UI
       Object.entries(payload).forEach(([key, value]) => {
-        const fieldEl = document.querySelector(`[data-key="${CSS.escape(key)}"]`);
-        if (fieldEl) {
-          if (fieldEl.tagName === 'INPUT' || fieldEl.tagName === 'TEXTAREA') {
-            fieldEl.value = value;
-          } else if (fieldEl.tagName === 'SELECT') {
-            fieldEl.value = value;
-          }
-        }
+        const fieldEl = document.querySelector(`#advance-form .adv-field[data-key="${CSS.escape(key)}"]`);
+        if (fieldEl) _advPut(fieldEl, key, value);
       });
+      evaluateAllConditionals();
+      _syncScheduleMirrors();
       closeAiExtract();
       if (typeof syncAdvanceSectionVisibility === 'function') syncAdvanceSectionVisibility();
       const statusEl = document.getElementById('save-status');
@@ -6624,11 +6654,35 @@ window.LaborDays = {
     } catch (e) { return {success: false, error: ''}; }
   },
 
-  /* When a day-block is re-dated, its PM/notes travel with it. */
-  async move(showId, oldDate, newDate, pm, notes) {
-    if (!pm && !notes) return;
-    if (newDate) await this.save(showId, newDate, { cover_pm: pm, day_notes: notes });
-    if (oldDate) await this.save(showId, oldDate, { cover_pm: '', day_notes: '' });
+  /* When a day-block is re-dated, its PM / notes travel with it — but never
+     over what the new day holds: only a blank Day PM is filled, notes are
+     added after the notes there. The old day is cleared only when the new one
+     is saved and every line moved (`allMoved`). pm / notes = what the block
+     shows. → {ok, note, day}: ok false =
+     nothing moved, note = text for the user or '', day = what the new day holds. */
+  async move(showId, oldDate, newDate, pm, notes, allMoved = true, save = (d, p) => this.save(showId, d, p)) {
+    let days;
+    try {
+      const r = await fetch(`/shows/${showId}/labor-days`);
+      days = (await r.json()).days;
+      if (!r.ok || !days) throw new Error(String(r.status));
+    } catch (e) {
+      return {ok: false, note: 'The app could not read the Day PM and the day notes. They did not move.'};
+    }
+    let day = days[newDate] || {};
+    if (!pm && !notes) return {ok: true, note: '', day};
+    if (!newDate) return {ok: false, note: 'The Day PM and the day notes stay on ' + oldDate + '.'};
+    const add = {}, had = day.day_notes || '';
+    if (pm && !day.cover_pm) add.cover_pm = pm;
+    if (notes && !` · ${had} · `.includes(` · ${notes} · `)) add.day_notes = had ? `${had} · ${notes}` : notes;
+    if ((add.day_notes || '').length > 2000) return {ok: false, note: 'The day notes are too long to put together. They did not move.'};
+    if (Object.keys(add).length) {
+      const res = await save(newDate, add);
+      if (!res.success) return {ok: false, note: res.error || 'The Day PM and the day notes did not move.'};
+      day = Object.assign({}, day, add);
+    }
+    if (oldDate && allMoved) await save(oldDate, { cover_pm: '', day_notes: '' });
+    return {ok: true, day, note: pm && day.cover_pm !== pm ? `${newDate} keeps its Day PM (${day.cover_pm}), not ${pm}.` : ''};
   },
 };
 

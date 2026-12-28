@@ -87,12 +87,12 @@
 }
 .appr-show-badge.approved {
   background: rgba(34,197,94,0.12);
-  color: #22c55e;
+  color: var(--ok-text);
   border: 1px solid rgba(34,197,94,0.35);
 }
 .appr-show-badge.pending {
   background: rgba(245,158,11,0.12);
-  color: #f59e0b;
+  color: var(--warn-text);
   border: 1px solid rgba(245,158,11,0.35);
 }
 .appr-show-badge.empty {
@@ -102,7 +102,7 @@
 }
 .appr-show-badge.past {
   background: rgba(139,92,246,0.12);
-  color: #8b5cf6;
+  color: var(--violet-text);
   border: 1px solid rgba(139,92,246,0.35);
 }
 .appr-show-total {
@@ -120,7 +120,7 @@
 .appr-ob-chip {
   display: inline-block; margin-left: 6px; padding: 1px 6px; border-radius: 8px;
   font-size: 10px; font-weight: 700; white-space: nowrap;
-  color: #FC8181; background: rgba(197,48,48,0.12); border: 1px solid rgba(197,48,48,0.4);
+  color: var(--bad-text); background: rgba(197,48,48,0.12); border: 1px solid rgba(197,48,48,0.4);
 }
 .appr-ob-dot {
   display: inline-block; width: 8px; height: 8px; border-radius: 50%;
@@ -466,7 +466,7 @@
         </div>
       </div>
       <div id="appr-avail-info" style="margin-top:10px;font-size:12px;color:var(--text-dim)"></div>
-      <div id="appr-overbook-warning" style="display:none;margin-top:8px;padding:10px 12px;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.4);border-radius:var(--radius);font-size:12px;color:#F59E0B">
+      <div id="appr-overbook-warning" style="display:none;margin-top:8px;padding:10px 12px;background:rgba(245,158,11,.1);border:1px solid rgba(245,158,11,.4);border-radius:var(--radius);font-size:12px;color:var(--warn-text)">
         <strong>⚠ Availability Override</strong> — this addition overbooks the asset. Continue only if you have the authority to overbook.
       </div>
       <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:16px">
@@ -1029,7 +1029,7 @@ async function _refreshApprAvailability() {
     if (av.unlimited) {
       availDiv.textContent = 'Consumable — no stock limit.';
     } else {
-      const avClass = av.available > 2 ? 'color:#48BB78' : (av.available > 0 ? 'color:#FBBF24' : 'color:#FC8181');
+      const avClass = av.available > 2 ? 'color:var(--ok-text)' : (av.available > 0 ? 'color:var(--warn-text)' : 'color:var(--bad-text)');
       availDiv.innerHTML =
         `Stock: ${av.total_items} total · ${av.in_maintenance} maintenance · ${av.reserve_count} reserved · ${av.total_reserved} allocated — ` +
         `<strong style="${avClass}">${av.available} available</strong>`;

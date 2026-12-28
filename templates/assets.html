@@ -386,7 +386,7 @@
       </div>
     </div>
     <div class="te-footer">
-      <button type="button" id="type-retire-btn" class="btn btn-ghost rv-hide" style="color:#FC814A;display:none" onclick="retireTypeFromModal()">Retire This Type…</button>
+      <button type="button" id="type-retire-btn" class="btn btn-ghost rv-hide" style="color:var(--orange-text);display:none" onclick="retireTypeFromModal()">Retire This Type…</button>
       <div style="display:flex;gap:8px;margin-left:auto">
         <button type="button" class="btn btn-ghost" onclick="closeTypeModal()">{{ 'Close' if readonly_view else 'Cancel' }}</button>
         <button type="button" class="btn btn-primary rv-hide" onclick="saveType()">Save</button>
@@ -592,19 +592,19 @@ html.readonly-view .te-check { cursor: default; }
 .finder-unit-row:hover { background: var(--bg); }
 .finder-unit-row.selected { background: rgba(245,127,32,.1); }
 .item-status { display:inline-block;padding:2px 6px;border-radius:3px;font-size:10px;font-weight:600 }
-.item-status.available { background:rgba(72,187,120,.15);color:#48BB78 }
-.item-status.maintenance { background:rgba(252,129,74,.15);color:#FC814A }
+.item-status.available { background:rgba(72,187,120,.15);color:var(--ok-text) }
+.item-status.maintenance { background:rgba(252,129,74,.15);color:var(--orange-text) }
 .item-status.retired { background:rgba(160,160,160,.12);color:#888 }
 .detail-tab { background:none;border:none;border-bottom:2px solid transparent;padding:6px 14px;font-size:12px;font-weight:600;cursor:pointer;color:var(--text-dim);letter-spacing:.04em;transition:color .15s }
 .detail-tab.active { color:var(--accent,#F57F20);border-bottom-color:var(--accent,#F57F20) }
 .log-entry { padding:7px 0;border-bottom:1px solid var(--border);font-size:12px }
 .log-entry:last-child { border-bottom:none }
 .log-type-badge { display:inline-block;padding:1px 6px;border-radius:3px;font-size:10px;font-weight:600;text-transform:uppercase;margin-right:5px }
-.log-type-note    { background:rgba(99,179,237,.15);color:#63B3ED }
-.log-type-damage  { background:rgba(252,129,74,.15);color:#FC814A }
-.log-type-service { background:rgba(72,187,120,.15);color:#48BB78 }
-.log-type-usage   { background:rgba(214,188,250,.15);color:#B794F4 }
-.cond-excellent{color:#48BB78}.cond-good{color:#68D391}.cond-fair{color:#F6AD55}.cond-poor{color:#FC814A}.cond-retired{color:#FC8181}
+.log-type-note    { background:rgba(99,179,237,.15);color:var(--info-text) }
+.log-type-damage  { background:rgba(252,129,74,.15);color:var(--orange-text) }
+.log-type-service { background:rgba(72,187,120,.15);color:var(--ok-text) }
+.log-type-usage   { background:rgba(214,188,250,.15);color:var(--violet-text) }
+.cond-excellent{color:var(--ok-text)}.cond-good{color:var(--ok-text)}.cond-fair{color:var(--warn-text)}.cond-poor{color:var(--orange-text)}.cond-retired{color:var(--bad-text)}
 .avail-cal-daynames { display:grid; grid-template-columns:repeat(7,1fr); gap:2px; margin-bottom:2px; }
 .avail-cal-daynames span { text-align:center; font-size:9px; font-weight:700; color:var(--text-dim); padding:2px 0; }
 .avail-cal-grid { display:grid; grid-template-columns:repeat(7,1fr); gap:2px; }
@@ -612,7 +612,7 @@ html.readonly-view .te-check { cursor: default; }
 .avail-cal-day.today { outline:1px solid var(--accent); }
 .avail-cal-day.booked { background:rgba(245,127,32,.22); color:var(--accent); font-weight:600; cursor:pointer; }
 .avail-cal-day.booked:hover { background:rgba(245,127,32,.35); }
-.avail-cal-day.full { background:rgba(197,48,48,.2); color:#FC8181; font-weight:600; cursor:pointer; }
+.avail-cal-day.full { background:rgba(197,48,48,.2); color:var(--bad-text); font-weight:600; cursor:pointer; }
 .avail-cal-day.full:hover { background:rgba(197,48,48,.3); }
 .avail-cal-day.overbooked { background:rgba(197,48,48,.45); color:#fff; font-weight:700; cursor:pointer; outline:1px solid #FC8181; }
 .avail-cal-day.overbooked:hover { background:rgba(197,48,48,.6); }
@@ -930,7 +930,7 @@ function renderSystemsList() {
   const row = (t) => {
     const badge = t.is_system
       ? `<span style="font-size:9px;background:rgba(245,127,32,.18);color:var(--accent);border-radius:3px;padding:1px 4px;font-weight:700;margin-left:5px">SYSTEM</span>`
-      : `<span style="font-size:9px;background:rgba(72,187,120,.18);color:#48BB78;border-radius:3px;padding:1px 4px;font-weight:700;margin-left:5px">PACKAGE</span>`;
+      : `<span style="font-size:9px;background:rgba(72,187,120,.18);color:var(--ok-text);border-radius:3px;padding:1px 4px;font-weight:700;margin-left:5px">PACKAGE</span>`;
     const sel = t.id === _selectedSystemId;
     return `<div class="finder-type-row${sel?' active':''}" style="${t.is_retired?'opacity:.45':''}" onclick="showSystemDetail(${t.id})">
       <div style="flex:1;min-width:0">
@@ -957,8 +957,8 @@ window.showSystemDetail = async function(typeId) {
   if (hdr) hdr.textContent = t.name;
   const badge = t.is_system
     ? `<span style="font-size:9px;background:rgba(245,127,32,.18);color:var(--accent);border-radius:3px;padding:2px 5px;font-weight:700;margin-left:6px">SYSTEM</span>`
-    : `<span style="font-size:9px;background:rgba(72,187,120,.18);color:#48BB78;border-radius:3px;padding:2px 5px;font-weight:700;margin-left:6px">PACKAGE</span>`;
-  const retiredBadge = t.is_retired ? `<span style="font-size:9px;color:#FC814A;font-weight:700;margin-left:6px">RETIRED</span>` : '';
+    : `<span style="font-size:9px;background:rgba(72,187,120,.18);color:var(--ok-text);border-radius:3px;padding:2px 5px;font-weight:700;margin-left:6px">PACKAGE</span>`;
+  const retiredBadge = t.is_retired ? `<span style="font-size:9px;color:var(--orange-text);font-weight:700;margin-left:6px">RETIRED</span>` : '';
   const brandModel = [t.manufacturer, t.model].filter(Boolean).join(' · ');
   const rateLabel = t.is_consumable
     ? `$${Number(t.rental_cost||0).toFixed(2)}/item`
@@ -1122,7 +1122,7 @@ function renderFinderGroups() {
     return `<div class="finder-cat-row${active}" onclick="selectGroup(${p.id})" style="${isRetired?'opacity:.45':''}">
       ${bulkCb}
       ${icon}
-      <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}${childCount === 0 && _overbooked.has(p.id) ? `<span title="Overbooked: ${Number(_overbooked.get(p.id).peak_over)} too many on ${esc(_overbooked.get(p.id).peak_date)}" style="color:#FC8181;margin-left:4px">⚠</span>` : ''}</span>
+      <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}${childCount === 0 && _overbooked.has(p.id) ? `<span title="Overbooked: ${Number(_overbooked.get(p.id).peak_over)} too many on ${esc(_overbooked.get(p.id).peak_date)}" style="color:var(--bad-text);margin-left:4px">⚠</span>` : ''}</span>
       <span style="font-size:10px;opacity:.5;flex-shrink:0">${countLabel}</span>
       <span style="color:var(--text-dim);font-size:14px;flex-shrink:0">›</span>
     </div>`;
@@ -1232,7 +1232,7 @@ function renderFinderTypes() {
       ${thumb}
       <div style="flex:1;min-width:0">
         <div style="font-size:12.5px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;${nameStyle}">
-          ${esc(t.name)}${kitBadge}${_overbooked.has(t.id) ? `<span title="Overbooked: ${Number(_overbooked.get(t.id).peak_over)} too many on ${esc(_overbooked.get(t.id).peak_date)}" style="color:#FC8181;margin-left:4px">⚠</span>` : ''}
+          ${esc(t.name)}${kitBadge}${_overbooked.has(t.id) ? `<span title="Overbooked: ${Number(_overbooked.get(t.id).peak_over)} too many on ${esc(_overbooked.get(t.id).peak_date)}" style="color:var(--bad-text);margin-left:4px">⚠</span>` : ''}
         </div>
         <div style="font-size:10px;color:var(--text-dim);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">
           ${isSystem ? 'System' :`${t.item_count} units`}${t.manufacturer ? ' · '+esc(t.manufacturer) : ''}${pathLabel}
@@ -1302,7 +1302,7 @@ window.selectType = async function(typeId, opts) {
     : `<div style="width:64px;height:64px;border-radius:6px;background:var(--border);display:flex;align-items:center;justify-content:center;font-size:28px;color:var(--text-dim);flex-shrink:0">◈</div>`;
 
   const kitBadge = isSystem ? `<span style="font-size:9px;background:rgba(245,127,32,.18);color:var(--accent);border-radius:3px;padding:2px 5px;font-weight:700;vertical-align:middle;margin-left:5px">SYSTEM</span>` : '';
-  const retiredBadge = t.is_retired ? `<span style="font-size:9px;color:#FC814A;font-weight:700;margin-left:5px">RETIRED</span>` : '';
+  const retiredBadge = t.is_retired ? `<span style="font-size:9px;color:var(--orange-text);font-weight:700;margin-left:5px">RETIRED</span>` : '';
   const brandModel = [t.manufacturer, t.model].filter(Boolean).join(' · ');
 
   const extInfo = !isExt ? '' : `
@@ -1389,7 +1389,7 @@ window.selectType = async function(typeId, opts) {
           <div style="font-size:15px;font-weight:600;line-height:1.3">${esc(t.name)}${kitBadge}${retiredBadge}</div>
           ${brandModel ? `<div style="font-size:12px;color:var(--text-dim);margin-top:3px">${esc(brandModel)}</div>` : ''}
           <div style="font-size:12px;color:var(--accent);margin-top:4px;font-weight:500">${rateLabel}${companyRateLabel}</div>
-          <div id="type-ob-line" data-type-id="${t.id}" style="display:none;font-size:11.5px;color:#FC8181;margin-top:3px;font-weight:600"></div>
+          <div id="type-ob-line" data-type-id="${t.id}" style="display:none;font-size:11.5px;color:var(--bad-text);margin-top:3px;font-weight:600"></div>
           ${t.storage_location ? `<div style="font-size:11px;color:var(--text-dim);margin-top:2px">📦 ${esc(t.storage_location)}</div>` : ''}
         </div>
       </div>
@@ -1424,7 +1424,7 @@ window.selectType = async function(typeId, opts) {
         list.innerHTML = systems.map(s => {
           const badge = s.is_system
             ? `<span style="font-size:9px;background:rgba(245,127,32,.18);color:var(--accent);border-radius:3px;padding:1px 4px;font-weight:700;margin-left:4px">SYSTEM</span>`
-            : `<span style="font-size:9px;background:rgba(72,187,120,.18);color:#48BB78;border-radius:3px;padding:1px 4px;font-weight:700;margin-left:4px">PACKAGE</span>`;
+            : `<span style="font-size:9px;background:rgba(72,187,120,.18);color:var(--ok-text);border-radius:3px;padding:1px 4px;font-weight:700;margin-left:4px">PACKAGE</span>`;
           return `<div style="display:flex;align-items:center;gap:6px;padding:3px 0">
             <span style="font-weight:500">${esc(s.name)}${badge}</span>
             <button class="btn btn-xs btn-ghost" onclick="goToSystem(${s.id})" style="margin-left:auto">View →</button>
@@ -1479,7 +1479,7 @@ function renderMembersHTML(members, systemTypeId) {
                onclick="event.stopPropagation()"
                ${_RO ? 'readonly' : `onchange="updateComponentQuantity(${c.id},${systemTypeId},this.value,this)"`}>
       </label>
-      ${_RO ? '' : `<button class="btn btn-xs btn-ghost" style="color:#FC814A;flex-shrink:0;padding:2px 6px"
+      ${_RO ? '' : `<button class="btn btn-xs btn-ghost" style="color:var(--orange-text);flex-shrink:0;padding:2px 6px"
               onclick="event.stopPropagation();removeComponentFromSystem(${c.id},${systemTypeId})"
               title="Remove from system">✕</button>`}
       <span style="color:var(--text-dim);font-size:14px;flex-shrink:0">›</span>
@@ -1651,7 +1651,7 @@ async function refreshOverbookedBadge() {
     if (n > 0) {
       btn.style.display = '';
       btn.textContent = `⚠ ${n} Overbooked`;
-      btn.style.color = '#FC8181';
+      btn.style.color = 'var(--bad-text)';
       btn.style.borderColor = 'rgba(197,48,48,.4)';
     } else {
       btn.style.display = 'none';
@@ -1754,7 +1754,7 @@ window.openOverbookedModal = async function() {
             <a href="javascript:void(0)" onclick="closeOverbookedModal();selectType(${t.type_id})" style="font-size:14px;font-weight:600;color:var(--fg);text-decoration:none">${esc(t.type_name)}</a>
             <span style="font-size:11px;color:var(--text-dim);margin-left:6px">${esc(t.category_name||'')}</span>
           </div>
-          <div style="font-size:11px;color:#FC8181;font-weight:700">
+          <div style="font-size:11px;color:var(--bad-text);font-weight:700">
             Peak ${t.peak_qty} / ${t.usable} usable · <strong>${t.peak_over} over</strong> on ${esc(t.peak_date)}
             <a href="javascript:void(0)" onclick="closeOverbookedModal();openAvailabilityCalendar(${Number(t.type_id)}, '${esc(t.peak_date)}')" style="margin-left:6px;color:var(--accent);font-weight:600;text-decoration:none">Calendar</a>
           </div>
@@ -1763,7 +1763,7 @@ window.openOverbookedModal = async function() {
       </div>`;
     }).join('');
   } catch (e) {
-    listEl.innerHTML = '<p style="color:#FC8181;font-size:12px">The overbooked list did not load.</p>';
+    listEl.innerHTML = '<p style="color:var(--bad-text);font-size:12px">The overbooked list did not load.</p>';
   }
 };
 
@@ -1849,7 +1849,7 @@ window.showAvailDayDetail = function(dateStr) {
         : '';
       const isOverridden = (cur !== null && orig !== null && Math.abs(cur - orig) >= 0.005);
       const origLabel = isOverridden
-        ? `<span style="color:#F59E0B;font-size:10px;flex-shrink:0" title="A person changed this price from its value when it was added ($${orig.toFixed(2)})">(orig $${orig.toFixed(2)})</span>`
+        ? `<span style="color:var(--warn-text);font-size:10px;flex-shrink:0" title="A person changed this price from its value when it was added ($${orig.toFixed(2)})">(orig $${orig.toFixed(2)})</span>`
         : '';
       const resetBtn = (orig === null)
         ? '' // No original recorded — nothing to restore to
@@ -1890,7 +1890,7 @@ window.resetShowAssetPrice = async function(showId, saId, btn) {
     btn.textContent = d.changed
       ? `✓ $${Number(d.old_price).toFixed(2)} → $${Number(d.new_price).toFixed(2)}`
       : '✓ already current';
-    btn.style.color = '#48BB78';
+    btn.style.color = 'var(--ok-text)';
     setTimeout(() => {
       // Re-render the day-detail to reflect the new price
       const dayLabel = document.querySelector('#avail-day-detail p');
@@ -2051,9 +2051,9 @@ window.selectItem = async function(itemId) {
         <div id="detail-depreciation-calc" style="margin-top:10px;padding:10px 12px;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:12px;display:none"></div>
         ${_RO ? '' : `<div style="display:flex;justify-content:space-between;align-items:center;margin-top:16px;gap:8px;flex-wrap:wrap">
           <div style="display:flex;gap:6px">
-            ${item.status!=='retired'?`<button class="btn btn-ghost btn-sm" style="color:#FC814A" onclick="retireItem(${item.id})">Retire Unit</button>`:''}
+            ${item.status!=='retired'?`<button class="btn btn-ghost btn-sm" style="color:var(--orange-text)" onclick="retireItem(${item.id})">Retire Unit</button>`:''}
             ${item.status==='available'?`<button class="btn btn-ghost btn-sm" onclick="openMaintModal(${item.id})">Maintenance…</button>`:''}
-            ${item.status==='maintenance'?`<button class="btn btn-ghost btn-sm" style="color:#48BB78" onclick="resolveMaintenance(${item.id})">Back in Service</button>`:''}
+            ${item.status==='maintenance'?`<button class="btn btn-ghost btn-sm" style="color:var(--ok-text)" onclick="resolveMaintenance(${item.id})">Back in Service</button>`:''}
           </div>
           <button class="btn btn-primary btn-sm" onclick="saveItemDetail()">Save</button>
         </div>`}

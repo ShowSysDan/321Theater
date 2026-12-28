@@ -14,8 +14,8 @@
 .avail-table td { padding:5px 10px;border-bottom:1px solid var(--border-faint,rgba(255,255,255,.06)) }
 .avail-table tr:hover td { background:var(--bg-hover) }
 .avail-pill { display:inline-block;padding:2px 8px;border-radius:99px;font-size:10px;font-weight:600 }
-.avail-ok   { background:rgba(34,197,94,.15);color:#22C55E;border:1px solid rgba(34,197,94,.3) }
-.avail-warn { background:rgba(251,191,36,.15);color:#FBBF24;border:1px solid rgba(251,191,36,.3) }
+.avail-ok   { background:rgba(34,197,94,.15);color:var(--ok-text);border:1px solid rgba(34,197,94,.3) }
+.avail-warn { background:rgba(251,191,36,.15);color:var(--warn-text);border:1px solid rgba(251,191,36,.3) }
 .avail-none { background:rgba(239,68,68,.12);color:#EF4444;border:1px solid rgba(239,68,68,.3) }
 .avail-maint{ background:rgba(148,163,184,.12);color:#94A3B8;border:1px solid rgba(148,163,184,.3) }
 
@@ -80,9 +80,9 @@
   max-width: 100%;
   display: block;
 }
-.chip-load-in  { background: rgba(74,158,255,.18); color: #4A9EFF; }
-.chip-show     { background: rgba(34,197,94,.18);  color: #22C55E; }
-.chip-load-out { background: rgba(245,158,11,.18); color: #F59E0B; }
+.chip-load-in  { background: rgba(74,158,255,.18); color: var(--info-text); }
+.chip-show     { background: rgba(34,197,94,.18);  color: var(--ok-text); }
+.chip-load-out { background: rgba(245,158,11,.18); color: var(--warn-text); }
 
 /* ── Week strip ──────────────────────────────────────────────────── */
 .dash-week-strip {
@@ -157,10 +157,10 @@
   margin-top: 2px; white-space: nowrap;
   overflow: hidden; text-overflow: ellipsis;
 }
-.ac-ok   { background: rgba(34,197,94,.2);  color: #22C55E; }
-.ac-warn { background: rgba(251,191,36,.2); color: #FBBF24; }
+.ac-ok   { background: rgba(34,197,94,.2);  color: var(--ok-text); }
+.ac-warn { background: rgba(251,191,36,.2); color: var(--warn-text); }
 .ac-none { background: rgba(239,68,68,.15); color: #EF4444; }
-.ac-inf  { background: rgba(74,158,255,.15); color: #4A9EFF; }
+.ac-inf  { background: rgba(74,158,255,.15); color: var(--info-text); }
 .ac-rsv  { background: rgba(148,163,184,.12); color: #94A3B8; border: 1px solid rgba(148,163,184,.2); }
 .ac-chip[onclick] { cursor:pointer; }
 .ac-chip[onclick]:hover { filter: brightness(1.2); }
@@ -257,7 +257,7 @@
 .tl-row-label .tl-kind {
   font-size: 8px; font-weight: 700; letter-spacing: .04em;
   padding: 1px 4px; border-radius: 3px; flex-shrink: 0;
-  background: rgba(74,158,255,.15); color: #4A9EFF;
+  background: rgba(74,158,255,.15); color: var(--info-text);
 }
 .tl-row-label .tl-kind.tl-pkg { background: rgba(168,85,247,.15); color: #A855F7; }
 .tl-lane {
@@ -910,7 +910,7 @@ function renderCombined(data) {
       <td class="text-dim">${escHtml(t.category_name)}</td>
       <td><strong>${escHtml(t.name)}</strong>${t.manufacturer ? `<br><span class="text-dim mono" style="font-size:10px">${escHtml(t.manufacturer)} ${escHtml(t.model||'')}</span>` : ''}</td>
       <td>${total}</td>
-      <td>${maint > 0 ? `<span style="color:#FBBF24">${maint}</span>` : '—'}</td>
+      <td>${maint > 0 ? `<span style="color:var(--warn-text)">${maint}</span>` : '—'}</td>
       <td>${reserved > 0 ? reserved : '—'}</td>
       <td>${availPill(avail)}</td>
     </tr>`;
@@ -935,7 +935,7 @@ function renderByCategory(data) {
       html += `<tr>
         <td><strong>${escHtml(t.name)}</strong></td>
         <td>${info.total ?? '—'}</td>
-        <td>${(info.maintenance||0) > 0 ? `<span style="color:#FBBF24">${info.maintenance}</span>` : '—'}</td>
+        <td>${(info.maintenance||0) > 0 ? `<span style="color:var(--warn-text)">${info.maintenance}</span>` : '—'}</td>
         <td>${availPill(info.available ?? null)}</td>
       </tr>`;
     }
@@ -1791,7 +1791,7 @@ function renderAssetCalendarMonth(data, year, month, idx) {
   const total = data.total || 0;
 
   const subtitle = data.unlimited
-    ? '<span style="font-size:10px;font-weight:400;letter-spacing:0;text-transform:none;color:#4A9EFF;margin-left:8px">unlimited</span>'
+    ? '<span style="font-size:10px;font-weight:400;letter-spacing:0;text-transform:none;color:var(--info-text);margin-left:8px">unlimited</span>'
     : `<span style="font-size:10px;font-weight:400;letter-spacing:0;text-transform:none;color:var(--text-dim);margin-left:8px">${total} unit${total!==1?'s':''}`
       + (data.maintenance > 0 ? ` · ${data.maintenance} in maint` : '')
       + (data.reserve > 0 ? ` · ${data.reserve} reserve` : '') + '</span>';

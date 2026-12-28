@@ -103,7 +103,7 @@
               <div style="font-weight:500">
                 <span data-field="name">{{ c.name }}</span>
                 {% if c.user_id %}
-                <span style="font-size:9px;background:rgba(0,170,255,.15);color:#5db8ff;padding:1px 5px;border-radius:3px;letter-spacing:.05em;margin-left:4px;vertical-align:middle"
+                <span style="font-size:9px;background:rgba(0,170,255,.15);color:var(--info-text);padding:1px 5px;border-radius:3px;letter-spacing:.05em;margin-left:4px;vertical-align:middle"
                       title="Linked to a user account. The name and email come from the account.">USER</span>
                 {% endif %}
               </div>
@@ -216,15 +216,15 @@
             <td class="mono text-sm">{{ u.username }}</td>
             <td>
               <span class="role-badge role-{{ u.role }}">{% if u.is_document_viewer %}Doc Viewer{% elif u.is_readonly %}Read-only{% else %}{{ u.role }}{% endif %}</span>
-              {% if u.is_scheduler %}<span style="font-size:10px;background:rgba(74,158,255,.15);color:#4A9EFF;padding:2px 6px;border-radius:99px;border:1px solid rgba(74,158,255,.3);margin-left:4px">Scheduler</span>{% endif %}
-              {% if u.is_asset_manager %}<span style="font-size:10px;background:rgba(72,187,120,.15);color:#68D391;padding:2px 6px;border-radius:99px;border:1px solid rgba(72,187,120,.3);margin-left:4px">Asset Mgr</span>{% endif %}
-              {% if u.is_piano_manager %}<span style="font-size:10px;background:rgba(236,72,153,.15);color:#F472B6;padding:2px 6px;border-radius:99px;border:1px solid rgba(236,72,153,.3);margin-left:4px">Piano Mgr</span>{% endif %}
-              {% if u.is_fire_watch_manager %}<span style="font-size:10px;background:rgba(239,68,68,.15);color:#F87171;padding:2px 6px;border-radius:99px;border:1px solid rgba(239,68,68,.3);margin-left:4px">Fire Watch Mgr</span>{% endif %}
-              {% if u.is_document_viewer %}<span style="font-size:10px;background:rgba(168,85,247,.15);color:#C084FC;padding:2px 6px;border-radius:99px;border:1px solid rgba(168,85,247,.3);margin-left:4px">Doc Viewer</span>{% endif %}
-              {% if u.is_app_user %}<span title="Flag for other apps that share this user directory — no effect in 321Theater" style="font-size:10px;background:rgba(45,212,191,.15);color:#2DD4BF;padding:2px 6px;border-radius:99px;border:1px solid rgba(45,212,191,.3);margin-left:4px">App User</span>{% endif %}
-              {% if u.is_app_admin %}<span title="Flag for other apps that share this user directory — no effect in 321Theater" style="font-size:10px;background:rgba(251,146,60,.15);color:#FB923C;padding:2px 6px;border-radius:99px;border:1px solid rgba(251,146,60,.3);margin-left:4px">App Admin</span>{% endif %}
-              {% if u.is_locked %}<span title="The account is locked. This user cannot log in, but the app keeps their data." style="font-size:10px;background:rgba(239,68,68,.15);color:#F87171;padding:2px 6px;border-radius:99px;border:1px solid rgba(239,68,68,.3);margin-left:4px">🔒 Locked</span>{% endif %}
-              {% if u.must_change_password %}<span title="This user must set a new password at their next login." style="font-size:10px;background:rgba(250,204,21,.15);color:#FACC15;padding:2px 6px;border-radius:99px;border:1px solid rgba(250,204,21,.3);margin-left:4px">PW Change Due</span>{% endif %}
+              {% if u.is_scheduler %}<span style="font-size:10px;background:rgba(74,158,255,.15);color:var(--info-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(74,158,255,.3);margin-left:4px">Scheduler</span>{% endif %}
+              {% if u.is_asset_manager %}<span style="font-size:10px;background:rgba(72,187,120,.15);color:var(--ok-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(72,187,120,.3);margin-left:4px">Asset Mgr</span>{% endif %}
+              {% if u.is_piano_manager %}<span style="font-size:10px;background:rgba(236,72,153,.15);color:var(--pink-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(236,72,153,.3);margin-left:4px">Piano Mgr</span>{% endif %}
+              {% if u.is_fire_watch_manager %}<span style="font-size:10px;background:rgba(239,68,68,.15);color:var(--bad-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(239,68,68,.3);margin-left:4px">Fire Watch Mgr</span>{% endif %}
+              {% if u.is_document_viewer %}<span style="font-size:10px;background:rgba(168,85,247,.15);color:var(--violet-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(168,85,247,.3);margin-left:4px">Doc Viewer</span>{% endif %}
+              {% if u.is_app_user %}<span title="Flag for other apps that share this user directory — no effect in 321Theater" style="font-size:10px;background:rgba(45,212,191,.15);color:var(--event);padding:2px 6px;border-radius:99px;border:1px solid rgba(45,212,191,.3);margin-left:4px">App User</span>{% endif %}
+              {% if u.is_app_admin %}<span title="Flag for other apps that share this user directory — no effect in 321Theater" style="font-size:10px;background:rgba(251,146,60,.15);color:var(--orange-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(251,146,60,.3);margin-left:4px">App Admin</span>{% endif %}
+              {% if u.is_locked %}<span title="The account is locked. This user cannot log in, but the app keeps their data." style="font-size:10px;background:rgba(239,68,68,.15);color:var(--bad-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(239,68,68,.3);margin-left:4px">🔒 Locked</span>{% endif %}
+              {% if u.must_change_password %}<span title="This user must set a new password at their next login." style="font-size:10px;background:rgba(250,204,21,.15);color:var(--warn-text);padding:2px 6px;border-radius:99px;border:1px solid rgba(250,204,21,.3);margin-left:4px">PW Change Due</span>{% endif %}
             </td>
             <td class="text-dim text-sm">{{ (u.created_at|string)[:10] if u.created_at else '—' }}</td>
             {# Last activity = last_conn_at (refreshed at most every 5 min by
@@ -1052,7 +1052,7 @@
       <button class="btn btn-sm btn-ghost ml-auto" onclick="loadClusterStatus()">Refresh</button>
     </div>
     <div class="form-section-body" style="max-width:720px">
-      <div id="cluster-self" class="field-hint" style="background:var(--bg-2,#23272e);border:1px solid var(--border,#333);border-radius:6px;padding:12px 14px;line-height:1.8">
+      <div id="cluster-self" class="field-hint" style="background:var(--bg-surface);border:1px solid var(--border,#333);border-radius:6px;padding:12px 14px;line-height:1.8">
         <p class="text-dim text-sm">Loading...</p>
       </div>
     </div>
@@ -1142,8 +1142,8 @@
     .god-srv { padding:2px 8px; border-radius:9px; background:var(--surface); border:1px solid var(--border); color:var(--text) }
     .god-srv-self { border-color:rgba(245,127,32,.55) }
     .god-conn { display:inline-block; padding:0 5px; border-radius:4px; font-size:9.5px; font-weight:600;
-                background:rgba(60,180,110,.16); color:#5FB574 }
-    .god-conn-gw { background:rgba(245,127,32,.18); color:#F0A050 }
+                background:rgba(60,180,110,.16); color:var(--ok-text) }
+    .god-conn-gw { background:rgba(245,127,32,.18); color:var(--orange-text) }
     .god-row-gone td { opacity:.55 }
     .god-pages-table { min-width:720px }
     .god-page-cell { max-width:360px; overflow-wrap:anywhere }
@@ -1200,7 +1200,7 @@
     <div class="form-section-header"><span class="section-icon">◈</span> DATABASE STATUS</div>
     <div class="form-section-body" style="max-width:600px">
       <p class="field-hint" style="margin-bottom:16px">The PostgreSQL connection settings come from the <code>.env</code> file of the server (<code>PG_*</code> keys).</p>
-      <div class="field-hint" style="background:var(--bg-2,#23272e);border:1px solid var(--border,#333);border-radius:6px;padding:12px 14px;line-height:1.8;overflow-wrap:anywhere">
+      <div class="field-hint" style="background:var(--bg-surface);border:1px solid var(--border,#333);border-radius:6px;padding:12px 14px;line-height:1.8;overflow-wrap:anywhere">
         <strong>Backend:</strong> <code>PostgreSQL</code><br>
         <strong>Host:</strong> <code>{{ db_settings.pg_host }}:{{ db_settings.pg_port }}/{{ db_settings.pg_dbname }}</code><br>
         <strong>App schema:</strong> <code>{{ db_settings.pg_app_schema }}</code> &nbsp; <strong>Shared schema:</strong> <code>{{ db_settings.pg_shared_schema }}</code><br>
@@ -1542,7 +1542,7 @@
             <td>{{ r.display_name or '—' }}</td>
             <td class="text-sm">{{ r.email }}</td>
             <td class="text-dim text-sm">{{ (r.created_at|string)[:10] if r.created_at else '—' }}</td>
-            <td>{% if r.email_confirmed %}<span style="color:#22C55E">✓ Yes</span>{% else %}<span style="color:#FBBF24">Pending</span>{% endif %}</td>
+            <td>{% if r.email_confirmed %}<span style="color:var(--ok-text)">✓ Yes</span>{% else %}<span style="color:var(--warn-text)">Pending</span>{% endif %}</td>
             <td>
               <div class="action-btns">
                 <select id="role-{{ r.id }}" class="field-input field-input-sm" style="width:90px">
@@ -2311,7 +2311,7 @@
       <span class="section-icon">◈</span>
       EMAIL SEND ERRORS
       <span id="email-errors-count" class="oh-pill"
-            style="display:none;font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(239,68,68,.15);color:#F56565;border:1px solid rgba(239,68,68,.3)"></span>
+            style="display:none;font-size:10px;padding:1px 6px;border-radius:999px;background:rgba(239,68,68,.15);color:var(--bad-text);border:1px solid rgba(239,68,68,.3)"></span>
       <div style="margin-left:auto;display:flex;gap:6px;align-items:center">
         <select id="email-errors-status" class="field-input field-input-sm"
                 style="width:auto" onchange="loadEmailErrors()">
@@ -3113,7 +3113,7 @@
           </label>
         </div>
       </div>
-      <div id="edit-user-msg" style="color:#FC8181;font-size:12px;display:none"></div>
+      <div id="edit-user-msg" style="color:var(--bad-text);font-size:12px;display:none"></div>
     </div>
     <div class="modal-footer">
       <button class="btn btn-ghost" onclick="closeEditUser()">Cancel</button>
@@ -3363,10 +3363,9 @@ async function saveContact() {
     // '' = both shows & events (backend normalises to NULL).
     mode_filter: document.getElementById('edit-mode-filter')?.value || '',
   };
-  const resp = await fetch(`/settings/contacts/${id}/edit`, {
+  if (await fetchOk(`/settings/contacts/${id}/edit`, {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
-  });
-  if ((await resp.json()).success) {
+  })) {
     closeEditModal();
     location.reload();
   }
@@ -3374,8 +3373,7 @@ async function saveContact() {
 
 async function deleteContact(id, btn) {
   if (!confirm('Delete this contact?')) return;
-  const resp = await fetch(`/settings/contacts/${id}/delete`, {method:'POST'});
-  if ((await resp.json()).success) btn.closest('tr').remove();
+  if (await fetchOk(`/settings/contacts/${id}/delete`, {method:'POST'})) btn.closest('tr').remove();
 }
 
 /* ── Users ─────────────────────────────────────────────────────── */
@@ -4134,9 +4132,7 @@ async function uploadLogo(form) {
 
 async function deleteLogo() {
   if (!confirm('Remove the logo?')) return;
-  const resp = await fetch('/settings/logo/delete', {method:'POST'});
-  const d = await resp.json();
-  if (d.success) location.reload();
+  if (await fetchOk('/settings/logo/delete', {method:'POST'})) location.reload();
 }
 
 // ── Per-Venue Logos ──────────────────────────────────────────────
@@ -4249,7 +4245,7 @@ async function loadVenueBranding() {
       </div>`;
     }).join('');
   } catch (e) {
-    host.innerHTML = '<p class="text-dim" style="font-size:12px;color:#F56565">Could not load the venue list.</p>';
+    host.innerHTML = '<p class="text-dim" style="font-size:12px;color:var(--bad-text)">Could not load the venue list.</p>';
   }
 }
 
@@ -4481,7 +4477,7 @@ async function loadS3Settings() {
       </div>
       <div id="s3-test-results" style="margin-top:10px"></div>`;
   } catch (e) {
-    host.innerHTML = '<p class="text-dim" style="font-size:12px;color:#F56565">Could not load the S3 settings.</p>';
+    host.innerHTML = '<p class="text-dim" style="font-size:12px;color:var(--bad-text)">Could not load the S3 settings.</p>';
   }
 }
 
@@ -4583,7 +4579,7 @@ async function loadFileRedundancy() {
   try {
     d = await (await fetch('/settings/file-storage')).json();
   } catch (e) {
-    host.innerHTML = '<p class="text-dim" style="font-size:12px;color:#F56565">Could not load the file redundancy status.</p>';
+    host.innerHTML = '<p class="text-dim" style="font-size:12px;color:var(--bad-text)">Could not load the file redundancy status.</p>';
     return;
   }
   const esc = _esc;
@@ -4803,7 +4799,7 @@ function godConnCell(u) {
   const label = isGw ? 'GATEWAY' : 'INTERNAL';
   // amber for gateway (came in from the public internet), green for internal
   const bg = isGw ? 'rgba(245,127,32,.18)' : 'rgba(60,180,110,.16)';
-  const fg = isGw ? '#F0A050' : '#5FB574';
+  const fg = isGw ? "var(--orange-text)" : "var(--ok-text)";
   const ip = u.last_conn_ip ? ` <span class="mono" style="opacity:.7">${_esc(u.last_conn_ip)}</span>` : '';
   const when = u.last_conn_at ? ` · ${fmtDate(u.last_conn_at)}` : '';
   return `<span style="display:inline-block;padding:1px 6px;border-radius:4px;`
@@ -4972,7 +4968,7 @@ async function loadClusterStatus() {
       const leaderBadge = d.test_mode
         ? '<span class="test-instance-badge">TEST INSTANCE</span>'
         : serverIsLeader
-        ? '<span class="role-badge role-admin" style="background:#1a8754">LEADER</span>'
+        ? '<span class="role-badge role-admin" style="background:#1a8754;color:#fff">LEADER</span>'
         : '<span class="role-badge" style="background:#6c757d">FOLLOWER</span>';
       const forceLine = d.force_leader && d.force_leader !== 'auto'
         ? `<br><strong>Override:</strong> <code>${_esc(d.force_leader)}</code>`
@@ -5001,7 +4997,7 @@ async function loadClusterStatus() {
       } else {
         tbody.innerHTML = d.peers.map(p => {
           const role = p.is_leader
-            ? '<span class="role-badge role-admin" style="background:#1a8754">LEADER</span>'
+            ? '<span class="role-badge role-admin" style="background:#1a8754;color:#fff">LEADER</span>'
             : '<span class="text-dim">follower</span>';
           const selfMark = p.is_self ? ' <span class="text-dim" style="font-size:10px">(this)</span>' : '';
           return `<tr>
@@ -5681,6 +5677,9 @@ async function deletePayRateLevel(lid) {
 }
 
 /* ── Crew Members ────────────────────────────────────────────── */
+function _crewLevelHtml(d) {
+  return d.level_name ? `${_esc(d.level_name)} <span class="mono" style="font-size:10px">($${parseFloat(d.level_rate||0).toFixed(2)}/hr)</span>` : '—';
+}
 async function addCrewMember() {
   const name = document.getElementById('new-crew-name').value.trim();
   const rateLevelId = document.getElementById('new-crew-rate-level')?.value || '';
@@ -5697,10 +5696,9 @@ async function addCrewMember() {
     document.getElementById('new-crew-name').value = '';
     if (document.getElementById('new-crew-rate-level')) document.getElementById('new-crew-rate-level').value = '';
     document.getElementById('crew-empty')?.remove();
-    const levelLabel = d.level_name ? `${_esc(d.level_name)} <span class="mono" style="font-size:10px">($${parseFloat(d.level_rate||0).toFixed(2)}/hr)</span>` : '—';
     const tr = document.createElement('tr'); tr.dataset.mid = d.id; tr.dataset.rateLevelId = d.rate_level_id || '';
     tr.innerHTML = `<td><span id="crew-name-${d.id}">${_esc(d.name)}</span></td>
-      <td id="crew-level-${d.id}" class="text-dim">${levelLabel}</td>
+      <td id="crew-level-${d.id}" class="text-dim">${_crewLevelHtml(d)}</td>
       <td><div class="action-btns">
         <button class="btn btn-xs btn-ghost" onclick="editCrewMember(this)" title="Edit">✎</button>
         <button class="btn btn-xs btn-ghost" onclick="archiveCrewMember(${d.id})" title="Archive. The app keeps the skills and the work history.">Archive</button>
@@ -5757,7 +5755,7 @@ function editCrewMember(btn) {
     if (d.success) {
       nameEl.textContent = name;
       tr.dataset.rateLevelId = rateLevelId || '';
-      levelEl.innerHTML = d.level_name ? `${_esc(d.level_name)} <span class="mono" style="font-size:10px">($${parseFloat(d.level_rate||0).toFixed(2)}/hr)</span>` : '—';
+      levelEl.innerHTML = _crewLevelHtml(d);
     } else {
       revert();
       alert(d.error || 'Could not update the technician.');
@@ -6046,7 +6044,7 @@ async function loadPdfEmailPreview() {
     const resp = await fetch('/settings/pdf-emails/preview');
     d = await resp.json();
   } catch (e) {
-    box.innerHTML = '<span style="color:#F56565">Could not load the preview.</span>';
+    box.innerHTML = '<span style="color:var(--bad-text)">Could not load the preview.</span>';
     return;
   }
   if (!d.enabled) {
@@ -6057,7 +6055,7 @@ async function loadPdfEmailPreview() {
   let html = 'Next run: <strong>' + _esc(d.next_send_human) + '</strong> '
     + '<span style="opacity:.6">(server time)</span>';
   if (!d.delivery_ok) {
-    html += '<div style="margin-top:8px;color:#F6AD55">⚠ No send method is configured above. '
+    html += '<div style="margin-top:8px;color:var(--warn-text)">⚠ No send method is configured above. '
       + 'The app sends no email until you set one.</div>';
   }
   if (!d.items || d.items.length === 0) {
@@ -6224,10 +6222,10 @@ function _emailLogParams(offset) {
 }
 
 function _emailResultCell(e) {
-  if (e.success) return '<span style="color:#48BB78;font-weight:600">✓ Sent</span>'
+  if (e.success) return '<span style="color:var(--ok-text);font-weight:600">✓ Sent</span>'
     + (e.resend_of ? ' <span class="text-dim" style="font-size:10px">resend</span>' : '');
   const why = e.explain ? e.explain.title : 'Failed';
-  return `<span style="color:#F56565;font-weight:600">✗ Failed</span>`
+  return `<span style="color:var(--bad-text);font-weight:600">✗ Failed</span>`
     + `<div style="font-size:10px;color:var(--text-dim);margin-top:2px">${_esc(why)}</div>`;
 }
 
@@ -6360,8 +6358,8 @@ async function openEmailDetail(logId) {
   if ((d.resends || []).length) {
     h += '<div class="email-detail-h">Resends</div><ul class="email-detail-list">' + d.resends.map(x =>
       `<li><a href="#" onclick="openEmailDetail(${x.id});return false">${E(_emailLogFmtWhen(x.sent_at))}</a>
-        to ${E(x.recipient)} by ${E(x.by || 'System')} — ${x.success ? '<span style="color:#48BB78">sent</span>'
-        : '<span style="color:#F56565">failed</span>'}</li>`).join('') + '</ul>';
+        to ${E(x.recipient)} by ${E(x.by || 'System')} — ${x.success ? '<span style="color:var(--ok-text)">sent</span>'
+        : '<span style="color:var(--bad-text)">failed</span>'}</li>`).join('') + '</ul>';
   }
   if (m) {
     h += '<div class="email-detail-h">Resend</div>';
@@ -6407,12 +6405,12 @@ async function resendEmail(mid, logId) {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({to, log_id: logId})});
     const d = await r.json().catch(() => ({}));
-    if (!r.ok) { out.innerHTML = `<span style="color:#F56565">${_esc(d.error || 'The resend was not successful')}</span>`; return; }
+    if (!r.ok) { out.innerHTML = `<span style="color:var(--bad-text)">${_esc(d.error || 'The resend was not successful')}</span>`; return; }
     if (d.success) {
-      out.innerHTML = '<span style="color:#48BB78">✓ Sent.</span> The log shows it as a new row.';
+      out.innerHTML = '<span style="color:var(--ok-text)">✓ Sent.</span> The log shows it as a new row.';
       showSaveToast('✓ Email resent');
     } else {
-      out.innerHTML = `<span style="color:#F56565">✗ ${_esc(d.explain ? d.explain.title : 'Failed')}</span>
+      out.innerHTML = `<span style="color:var(--bad-text)">✗ ${_esc(d.explain ? d.explain.title : 'Failed')}</span>
         <div class="text-dim">${_esc(d.message || '')}</div>`;
     }
     loadEmailLog();
@@ -6884,7 +6882,7 @@ async function loadPendingRegs() {
       <td>${_esc(r.display_name) || '—'}</td>
       <td class="text-sm">${_esc(r.email)}</td>
       <td class="text-dim text-sm">${_esc(String(r.created_at||'').slice(0,10)) || '—'}</td>
-      <td>${r.email_confirmed ? '<span style="color:#22C55E">✓ Yes</span>' : '<span style="color:#FBBF24">Pending</span>'}</td>
+      <td>${r.email_confirmed ? '<span style="color:var(--ok-text)">✓ Yes</span>' : '<span style="color:var(--warn-text)">Pending</span>'}</td>
       <td>
         <div class="action-btns">
           <select id="role-${r.id}" class="field-input field-input-sm" style="width:90px">
@@ -6910,9 +6908,7 @@ async function approveReg(id) {
 
 async function denyReg(id) {
   if (!confirm('Deny and delete this registration request?')) return;
-  const resp = await fetch(`/settings/pending-registrations/${id}/deny`, { method:'POST' });
-  const d = await resp.json();
-  if (d.success) { document.getElementById('reg-row-'+id)?.remove(); showSaveToast('Registration denied'); }
+  if (await fetchOk(`/settings/pending-registrations/${id}/deny`, { method:'POST' })) { document.getElementById('reg-row-'+id)?.remove(); showSaveToast('Registration denied'); }
 }
 
 // ── Site Messages ─────────────────────────────────────────────────────────────
@@ -6936,11 +6932,11 @@ async function loadMessages() {
     if (!m.is_active) {
       statusHtml = '<span style="color:var(--text-dim)">Inactive</span>';
     } else if (m.scheduled_for && m.scheduled_for > now) {
-      statusHtml = `<span style="color:#FBBF24" title="Shows from ${m.scheduled_for.slice(0,16)}">Scheduled</span>`;
+      statusHtml = `<span style="color:var(--warn-text)" title="Shows from ${m.scheduled_for.slice(0,16)}">Scheduled</span>`;
     } else if (m.expires_at && m.expires_at < now) {
       statusHtml = '<span style="color:var(--text-dim)">Expired</span>';
     } else {
-      statusHtml = '<span style="color:#22C55E">Active</span>';
+      statusHtml = '<span style="color:var(--ok-text)">Active</span>';
     }
     return `
     <tr id="msg-row-${m.id}">
@@ -7084,7 +7080,7 @@ async function checkUpdates() {
   const commitEl = document.getElementById('update-commits');
   const filesEl  = document.getElementById('update-files');
   if (!d.available) {
-    commitEl.innerHTML = '<div style="color:#22C55E;font-weight:600">✓ Up to date — no updates.</div>';
+    commitEl.innerHTML = '<div style="color:var(--ok-text);font-weight:600">✓ Up to date — no updates.</div>';
     filesEl.innerHTML  = '';
     logEl.innerHTML    = '';
     document.getElementById('update-apply-btn').style.display = 'none';
@@ -7092,7 +7088,7 @@ async function checkUpdates() {
   }
   commitEl.innerHTML = `<div style="margin-bottom:8px"><strong>${d.commits.length} commit(s) available:</strong><ul style="margin:4px 0 0 16px;font-size:12px;color:var(--text-dim)">${d.commits.map(c=>`<li>${_esc(c)}</li>`).join('')}</ul></div>`;
   filesEl.innerHTML  = d.files.length ? `<div style="font-size:11px;color:var(--text-dim)">Changed files: ${d.files.map(_esc).join(', ')}</div>` : '';
-  logEl.innerHTML    = '<div style="color:#FBBF24">Updates are available. Click "Apply Update" to continue.</div>';
+  logEl.innerHTML    = '<div style="color:var(--warn-text)">Updates are available. Click "Apply Update" to continue.</div>';
   document.getElementById('update-apply-btn').style.display = 'inline-flex';
 }
 
@@ -7149,7 +7145,7 @@ async function pollUpdateStatus() {
     const resp = await fetch('/api/update/status');
     if (!resp.ok) {
       // Flask is restarting — show reconnecting state
-      document.getElementById('update-log').innerHTML += '<div style="color:#FBBF24">Service restarting…</div>';
+      document.getElementById('update-log').innerHTML += '<div style="color:var(--warn-text)">Service restarting…</div>';
       return;
     }
     const d = await resp.json();
@@ -7158,7 +7154,7 @@ async function pollUpdateStatus() {
     if (d.log && d.log.length) logEl.innerHTML = d.log.map(l=>`<div>${_esc(l)}</div>`).join('');
     const phaseEl = document.getElementById('update-phase-badge');
     if (d.phase === 'done') {
-      phaseEl.innerHTML = '<span style="color:#22C55E">✓ Update complete!</span>';
+      phaseEl.innerHTML = '<span style="color:var(--ok-text)">✓ Update complete!</span>';
       clearInterval(_updatePollTimer);
       setTimeout(() => location.reload(), 2000);
     } else if (d.phase === 'failed') {
@@ -7166,10 +7162,10 @@ async function pollUpdateStatus() {
       clearInterval(_updatePollTimer);
       document.getElementById('update-apply-btn').disabled=false;
     } else {
-      phaseEl.innerHTML = `<span style="color:#FBBF24">${_esc(d.phase)}…</span>`;
+      phaseEl.innerHTML = `<span style="color:var(--warn-text)">${_esc(d.phase)}…</span>`;
     }
   } catch(e) {
-    document.getElementById('update-log').innerHTML += '<div style="color:#FBBF24">Waiting for the service to start again…</div>';
+    document.getElementById('update-log').innerHTML += '<div style="color:var(--warn-text)">Waiting for the service to start again…</div>';
   }
 }
 
@@ -7672,11 +7668,11 @@ async function loadMaintNotices() {
   }
   tbody.innerHTML = rows.map(n => {
     let status;
-    if (n.status === 'completed') status = `<span style="color:#22C55E">✓ Complete</span><div class="text-dim text-sm">${_fmtStamp(n.completed_at)}</div>`;
-    else if (n.status === 'posted') status = '<span style="color:#FBBF24">Posted</span>';
+    if (n.status === 'completed') status = `<span style="color:var(--ok-text)">✓ Complete</span><div class="text-dim text-sm">${_fmtStamp(n.completed_at)}</div>`;
+    else if (n.status === 'posted') status = '<span style="color:var(--warn-text)">Posted</span>';
     else status = '<span style="color:var(--text-dim)">Draft</span>';
-    if (n.banner_active) status += `<div class="text-sm" style="color:#FBBF24">▣ Banner live${n.banner_show_on_login ? ' + sign-in page' : ''}</div>`;
-    if (n.completion_banner_active) status += '<div class="text-sm" style="color:#22C55E">▣ "Complete" banner live</div>';
+    if (n.banner_active) status += `<div class="text-sm" style="color:var(--warn-text)">▣ Banner live${n.banner_show_on_login ? ' + sign-in page' : ''}</div>`;
+    if (n.completion_banner_active) status += '<div class="text-sm" style="color:var(--ok-text)">▣ "Complete" banner live</div>';
     const hp = on => on ? ' <span title="Sent as high priority" style="color:#EF4444;font-weight:700">!</span>' : '';
     const emailLine = (label, at, count, err, prio) => {
       if (!at) return '';
