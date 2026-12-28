@@ -40489,6 +40489,7 @@ def api_dashboard_reservation_timeline():
         LEFT JOIN asset_items ai ON ai.id = sa.asset_item_id
         WHERE sa.is_hidden = 0 AND s.status != 'archived'
           AND COALESCE(s.is_test, 0) = 0 AND COALESCE(s.is_tentative, 0) = 0{_pm_hidden_sql()}
+          AND {w_start} IS NOT NULL AND {w_end} IS NOT NULL
           AND GREATEST({w_start}, {w_end}) >= %s AND LEAST({w_start}, {w_end}) <= %s
         ORDER BY ac.sort_order, ac.name, at.sort_order, at.name, sa.id
     """, (date_from, date_to)).fetchall()

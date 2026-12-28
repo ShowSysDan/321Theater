@@ -1773,6 +1773,7 @@ async function loadAssetCalendarWidget(idx, section, loadEl, contentEl) {
   const from = new Date(year, month, 1).toISOString().slice(0,10);
   const to   = new Date(year, month + 1, 0).toISOString().slice(0,10);
   const data = await safeFetch(`/api/dashboard/asset-calendar?type_id=${typeId}&from=${from}&to=${to}` + SLUG_Q);
+  if (data.error) throw new Error(data.error);   // for example, an item hidden from PMs
   /* stash per-day show data so click handlers can access it */
   (data.days || []).forEach(d => { _dayDataStore[idx + '_' + d.date] = d; });
   loadEl.style.display = 'none';
