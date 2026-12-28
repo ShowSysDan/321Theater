@@ -149,7 +149,7 @@ html.mobile-view .form-row.cols-3 { grid-template-columns: 1fr; }
 /* Settings → Job Positions: venues / categories stack above the positions
    table (the inline 280px column left that card ~60px wide on a phone). */
 html.mobile-view .positions-grid { grid-template-columns: 1fr !important; }
-html.mobile-view .adv-form-grid { grid-template-columns: 1fr !important; }
+html.mobile-view .adv-form-grid { grid-template-columns: minmax(0, 1fr) !important; }
 html.mobile-view .adv-form-grid [style*="grid-column"] { grid-column: 1 / -1 !important; }
 html.mobile-view .history-drawer { width: 100% !important; right: 0; }
 
@@ -669,3 +669,12 @@ html.mobile-view .pd-layout { flex-direction: column; height: auto; }
 html.mobile-view .pd-edit-pane { width: 100%; min-width: 0; max-width: none; }
 html.mobile-view .pd-preview-pane { flex: none; width: 100%; height: 70vh; }
 html.mobile-view .pd-toolbar label, html.mobile-view .pd-toolbar select { max-width: 100%; }
+
+/* Cards clip (overflow: hidden): wrap these rows, or their last buttons are cut off */
+html.mobile-view .oh-day-header { flex-wrap: wrap; }
+html.mobile-view .oh-day-actions { margin-left: auto; }
+html.mobile-view .oh-group-meta-compact { grid-template-columns: minmax(0, 1fr) !important; }
+html.mobile-view #stab-email .form-section-header,
+html.mobile-view #stab-email .form-section-header > div { flex-wrap: wrap; }
+html.mobile-view #backup-list-hourly > div,
+html.mobile-view #backup-list-daily > div { flex-wrap: wrap; }
