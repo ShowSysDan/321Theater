@@ -475,7 +475,7 @@ const _HELP_PAGES = {
             <li>To find what louder shows have in common, also use <em>More filters</em>: Had item booked, Job position, Technician.</li>
             <li>The averages use the energy scale. The report does not mix dBA and dBC.</li>
           </ul></li>
-        <li><strong>Weekly Summary</strong> (when AI is on): select the week and click <strong>Generate</strong>. A server with the AI model writes a one-page summary of the post-show notes and comments of that week. It has a headline, highlights, problems, patterns across shows, recommendations, follow-ups, labor settlement and each show.
+        <li><strong>Weekly Summary</strong> (when AI is on): select the week and click <strong>Generate</strong>. A server with the AI model writes a summary of the post-show notes and comments of that week. The AI text is at the top: a headline, a summary, high praise, issues, recommendations and patterns. Below it, each show has its post-show notes and guest comments word for word.
           <ul style="${_HELP_UL}">
             <li>The summary operates in the background. <strong>Open PDF</strong> opens a completed summary and does not start the AI again. <strong>Regenerate</strong> writes it again.</li>
             <li>A <strong>Billed</strong> column and totals show the bill of each show. In-house assets and external rentals show if you can see asset reports. Settled labor shows if you can see labor reports. These are show totals, not only the totals of that week.</li>

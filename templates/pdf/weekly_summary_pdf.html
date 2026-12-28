@@ -10,8 +10,7 @@
   Every guest-survey section (KPI tiles, Guest feedback, the Guest column)
   is optional: a result stored before 3.62.0 carries neither the week key nor
   the per-show counts, and then none of it renders.
-  `cz` 0–2 = condense steps (ai_module fits the sheet to one page; the show
-  table may continue on page 2 — nothing is ever dropped).
+  `cz` 0–2 = condense steps, used only when they get the report onto one page.
   Colours: the report palette (navy / gold) unless every show shares one
   themed venue.
   3.74.0: every highlight / issue / pattern / recommendation carries a
@@ -28,8 +27,10 @@
   PM notes / guest comments lines under the show); Follow-ups merged into
   Recommendations; unsettled labor is a by-venue table (unsettled_groups)
   next to Patterns; the Guest feedback / Post-show survey blocks are gone
-  (they repeated the issues and the figures); a show with no notes prints
-  "—", and $0 billing parts are left out.
+  (they repeated the issues and the figures); $0 billing parts are left out.
+  3.108.0 (the owner's call): the show table has no AI text — "How it went"
+  and "Issues" are gone, the PM notes and guest comments print word for word,
+  one row each. All AI text is above the table.
 #}{% macro src(i) %}{% if i.source == 'pm' %}<span class="src src-pm">PM</span>{% elif i.source == 'guest' %}<span class="src src-guest">Guest</span>{% elif i.source == 'both' %}<span class="src src-both">PM + Guest</span>{% endif %}{% endmacro %}{% set C1 = vc.primary_text if vc else '#1a4a7a' %}{% set C2 = vc.secondary_text if vc else '#B8840A' %}{% set C1_BG = vc.primary_bg2 if vc else '#f4f7fa' %}
 <!DOCTYPE html>
 <html>
@@ -67,9 +68,12 @@
   .sav-l { color: #2f7d4f; }
   .headline { font-size: {{ '11.5pt' if cz >= 1 else '13pt' }}; font-weight: 700; margin: 2px 0 3px; }
   .summary { margin: 0 0 6px; }
-  .cols { display: flex; gap: 14px; }
-  .cols > div { flex: 1 1 0; min-width: 0; }
+  /* A table, not flex: WeasyPrint can break it over a page. */
+  .cols { display: table; width: 100%; table-layout: fixed; }
+  .cols > div { display: table-cell; width: 50%; vertical-align: top; padding-left: 7px; }
+  .cols > div:first-child { padding-left: 0; padding-right: 7px; }
   .sec { font-size: 7.5pt; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: {{ C1 }}; border-bottom: 1px solid {{ C1 }}; padding-bottom: 2px; margin: {{ '6px' if cz >= 1 else '9px' }} 0 3px; }
+  .sec { break-after: avoid; }
   ul { margin: 0; padding-left: 13px; }
   li { margin: 0 0 {{ '1px' if cz >= 1 else '2px' }}; }
   .muted { color: #777; }
@@ -83,20 +87,20 @@
   td { padding: {{ '2px 4px' if cz >= 2 else '3px 4px' }}; border-bottom: 1px solid #eee; vertical-align: top; }
   .num { text-align: right; white-space: nowrap; }
   .nowrap { white-space: nowrap; }
-  .issue-line { display: block; }
-  table.shows-t { table-layout: fixed; } table.shows-t td, table.shows-t th { padding-left: 5px; padding-right: 5px; } table.shows-t td.num { padding-right: 8px; } td.c-venue { font-size: 95%; } td.c-how, td.c-iss { word-wrap: break-word; }
+  table.shows-t { table-layout: fixed; } table.shows-t td, table.shows-t th { padding-left: 5px; padding-right: 5px; } table.shows-t td.num { padding-right: 8px; } td.c-venue { font-size: 95%; }
   .unsettled { color: #a05a00; font-style: italic; }
   .runs-past { color: #a05a00; font-size: 0.9em; font-style: italic; }
   .full { color: #777; font-size: 0.78em; margin-top: 1px; white-space: nowrap; }
   .kg-note { color: #a05a00; font-size: 0.82em; font-style: italic; margin-top: 3px; }
   table.uns-t { width: auto; font-size: inherit; } table.uns-t td { border: 0; padding: 0 6px 1px 0; }
   table.uns-t td.c { text-align: right; font-weight: 700; color: {{ C1 }}; } table.uns-t td.v { font-weight: 700; white-space: nowrap; color: #333; }
-  tbody.show-b { break-inside: avoid; }
+  tr.show-r.has-pmn { break-after: avoid; }
+  tr.pmn { break-inside: auto; orphans: 2; widows: 2; }
+  tr.show-r td { border-top: 1px solid #ccc; }
+  .said { white-space: pre-line; overflow-wrap: anywhere; }
   tr.has-pmn td { border-bottom: 0; }
   tr.pmn td { padding-top: 0; padding-left: 12px; color: #333; font-size: 95%; }
-  .pmn-f { margin-right: 8px; }
   .pmn-l { font-weight: 700; color: #555; }
-  .gcn-c { margin: 1px 0 0 2px; }
   .gcn-neg { color: #b23a00; }
   .src { display: inline-block; font-size: 6pt; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; border-radius: 3px; padding: 0 3px; margin-right: 3px; vertical-align: 1px; line-height: 1.35; white-space: nowrap; }
   .src-pm { color: {{ C1 }}; border: 1px solid {{ C1 }}; }
@@ -190,7 +194,7 @@
   {% set recs = recommendations + follow_ups %}
   <div class="cols">
     <div>
-      <div class="sec">Highlights</div>
+      <div class="sec">High praise</div>
       {% if highlights %}<ul>{% for h in highlights %}<li>{{ src(h) }}{{ h.text }}{% if h.shows %} <span class="shows-ref">({{ h.shows }})</span>{% endif %}</li>{% endfor %}</ul>
       {% else %}<div class="muted">None noted.</div>{% endif %}
     </div>
@@ -219,22 +223,22 @@
     </div>
   </div>
 
+  <div id="top-end"></div>
   <div class="sec">Shows</div>
-  {# Fixed layout (3.86.0): the fact columns get set widths; How it went and
-     Issues share the rest equally, whichever optional columns print. #}
+  {# 3.108.0: facts only, then the notes and guest comments word for word.
+     No AI text in this table — the summary, praise and issues are above. #}
   <table class="shows-t">
-    <colgroup><col style="width:14%"><col style="width:11%"><col style="width:8%"><col style="width:4.5%">{% if show_money %}<col style="width:12%">{% endif %}{% if show_guest %}<col style="width:5.5%">{% endif %}{% if show_sound %}<col style="width:12%">{% endif %}<col><col></colgroup>
+    <colgroup><col><col style="width:19%"><col style="width:15%"><col style="width:7%">{% if show_money %}<col style="width:17%">{% endif %}{% if show_guest %}<col style="width:9%">{% endif %}{% if show_sound %}<col style="width:14%">{% endif %}</colgroup>
     <thead><tr>
       <th>Show</th><th>Venue</th><th>Dates</th><th class="num">Perfs</th>
       {% if show_money %}<th class="num">Billed</th>{% endif %}
       {% if show_guest %}<th class="nowrap">Guest</th>{% endif %}
       {% if show_sound %}<th class="nowrap">Sound</th>{% endif %}
-      <th>How it went</th><th>Issues</th>
     </tr></thead>
-    {% set ncols = 6 + (1 if show_money else 0) + (1 if show_guest else 0) + (1 if show_sound else 0) %}
+    {% set ncols = 4 + (1 if show_money else 0) + (1 if show_guest else 0) + (1 if show_sound else 0) %}
       {% for r in rows %}
       <tbody class="show-b">
-      <tr{% if r.pm_notes or r.guest_notes %} class="has-pmn"{% endif %}>
+      <tr class="show-r{% if r.pm_notes or r.guest_notes or r.old_line or r.staff_only %} has-pmn{% endif %}">
         <td class="c-show"><strong>{{ r.name }}</strong>{% if r.internal %} <span class="int-tag">Internal</span>{% endif %}{% if r.pm %}<div class="muted">PM {{ r.pm }}</div>{% endif %}</td>
         <td class="c-venue">{{ r.venue or '—' }}</td>
         <td>{{ r.dates }}{% if r.runs_past %}<div class="runs-past">Runs past this week</div>{% endif %}</td>
@@ -242,15 +246,16 @@
         {% if show_money %}<td class="num nowrap"><strong>{{ r.billed }}</strong>{% for p in r.billed_parts %}<div class="muted">{{ p }}</div>{% endfor %}{% if r.labor_unsettled %}<div class="unsettled">Labor not settled</div>{% endif %}{% if r.billed_full %}<div class="full">Full run {{ r.billed_full }}</div>{% endif %}{% if r.savings %}<div class="sav-l">Savings {{ r.savings }}</div>{% if r.savings_full %}<div class="full">Full run {{ r.savings_full }}</div>{% endif %}{% endif %}</td>{% endif %}
         {% if show_guest %}<td class="nowrap">{% if r.guest %}{{ r.guest }}{% else %}<span class="muted">—</span>{% endif %}</td>{% endif %}
         {% if show_sound %}<td>{% if r.sound %}<span class="db">{{ r.sound.leq }} <small>{{ r.sound.unit }} Leq</small></span>{% if r.sound.max %}<div class="db-max">max {{ r.sound.max }}</div>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>{% endif %}
-        <td class="c-how">{% if r.no_notes %}<span class="muted">—</span>{% elif r.ai_failed %}<span class="muted">{{ r.one_liner or '—' }}</span>{% else %}{{ r.one_liner }}{% endif %}</td>
-        <td class="c-iss">{% for i in r.issues %}<span class="issue-line"><span class="dot {{ i.severity }}"></span>{{ src(i) }}{{ i.text }}</span>{% else %}<span class="muted">—</span>{% endfor %}</td>
       </tr>
-      {% if r.pm_notes %}
-      <tr class="pmn{% if r.guest_notes %} has-pmn{% endif %}"><td colspan="{{ ncols }}"><span class="src src-pm">PM notes</span>{% for lbl, txt in r.pm_notes %}<span class="pmn-f"><span class="pmn-l">{{ lbl }}:</span> {{ txt }}</span>{% endfor %}</td></tr>
-      {% endif %}
-      {% if r.guest_notes %}
-      <tr class="pmn"><td colspan="{{ ncols }}"><span class="src src-guest">Guest comments</span>{% for g in r.guest_notes %}<div class="gcn-c">{% if g.label %}<span class="pmn-l">{{ g.label }}{% if g.neg %} · <span class="gcn-neg">negative</span>{% endif %}:</span> {% elif g.neg %}<span class="pmn-l gcn-neg">Negative:</span> {% endif %}“{{ g.text }}”</div>{% endfor %}{% if r.guest_notes_more %}<div class="gcn-c muted">+ {{ r.guest_notes_more }} more in Reports → Guest Comments</div>{% endif %}</td></tr>
-      {% endif %}
+      {% if r.old_line %}<tr class="pmn"><td colspan="{{ ncols }}">{{ r.old_line }}</td></tr>{% endif %}
+      {% if r.staff_only %}<tr class="pmn"><td colspan="{{ ncols }}"><span class="muted">No post-show notes. The show has {{ r.staff_only }} staff comment{{ '' if r.staff_only == 1 else 's' }} (Comments tab).</span></td></tr>{% endif %}
+      {% for lbl, txt in r.pm_notes %}
+      <tr class="pmn{% if not loop.last or r.guest_notes %} has-pmn{% endif %}"><td colspan="{{ ncols }}"><div class="said"><span class="src src-pm">PM</span><span class="pmn-l">{{ lbl }}:</span> {{ txt }}</div></td></tr>
+      {% endfor %}
+      {% for g in r.guest_notes %}
+      <tr class="pmn{% if not loop.last or r.guest_notes_more %} has-pmn{% endif %}"><td colspan="{{ ncols }}"><div class="said"><span class="src src-guest">Guest</span>{% if g.label or g.neg %}<span class="pmn-l">{{ g.label }}{% if g.neg %}{{ ' · ' if g.label }}<span class="gcn-neg">negative</span>{% endif %}:</span> {% endif %}“{{ g.text }}”{% if g.n > 1 %} <span class="muted">(received {{ g.n }} times)</span>{% endif %}</div></td></tr>
+      {% endfor %}
+      {% if r.guest_notes_more %}<tr class="pmn"><td colspan="{{ ncols }}"><span class="muted">+ {{ r.guest_notes_more }} more in Reports → Guest Comments</span></td></tr>{% endif %}
       </tbody>
       {% endfor %}
   </table>

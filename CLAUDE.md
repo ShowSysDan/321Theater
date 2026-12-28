@@ -1002,8 +1002,8 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   PDF (`/reports/weekly-summary/<id>/<pdf_filename()>.pdf` — the name is
   cosmetic, the old `<id>.pdf` still works; `no-prefetch`) is rendered from
   the stored `result_json` (no bytes stored, never re-runs the model),
-  `font_config` passed, condensed to one page, the show table may spill
-  to page 2 — nothing dropped.
+  `font_config` passed, condensed only when that makes it one page
+  (3.108.0) — nothing dropped.
 - **Per-server model (3.60.0):** `local_model()` = `.env` `OLLAMA_MODEL`,
   else the shared `ollama_model` (`model()` = the claimer's first target's
   model since 3.61.1, see above). A job runs on the CLAIMER's model (claim
@@ -2983,6 +2983,12 @@ in full. Module key `projects`, default OFF.
 - `/api/reports/income-savings` (tab key `income`, assets gate): `*_in` = the
   part inside From–To by the partial-invoice rules
   (`_report_rental_totals_period`) — never a second proration.
+- **Weekly PDF: AI text only above the show table (3.108.0, the owner's call).** The table prints facts + PM notes +
+  guest comments WORD FOR WORD (`_as_written`: e-mail / phone masked, money masked in PM notes only; identical text
+  once, with a count). Never put `one_liner` / per-show issues back in a row (they are only the weekly call's
+  input). `_said_once()` drops an item that an earlier weekly list already says; the header's issue counts = the
+  issues listed. A weekly call that failed = `_fallback_week()` (nothing else prints the per-show findings).
+  Condensed only for ONE page, or to keep the AI text (`#top-end`) on page 1.
 - Weekly PDF: `ai_module._fill_internal` stamps facts when the PDF is made;
   never stored, never sent to the model.
 

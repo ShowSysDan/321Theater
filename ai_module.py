@@ -1,5 +1,5 @@
 """ai_module — local Ollama per server, the AI job queue, the weekly post-show
-1-sheet and its weekly e-mail (3.55.0).
+report and its weekly e-mail (3.55.0).
 
 Never imports app.py: ONE ai_module.register(app, **deps) call wires it in.
 The rules (keep every one):
@@ -116,7 +116,7 @@ KINDS_INFER = ('extract', WEEKLY, GUEST, PM_ACTION, CHAT)
 # AI → History would not list them anyway, but the column is in every
 # backup): the meeting notes the model read are a project's private text.
 _NO_TX_KINDS = (PM_ACTION, CHAT)
-PROMPT_VERSION = 8          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 guest; 3.66.4 strict guest technical; 3.74.0 PM / guest sources; 3.86.0 short issue titles
+PROMPT_VERSION = 9          # 3.59.0 context + analysis; 3.60.0 wording; 3.62.0 guest; 3.66.4 strict guest technical; 3.74.0 PM / guest sources; 3.86.0 short issue titles
 # The guest-comment classifier has its OWN version from 3.74.0: it is stamped
 # on every comment (ai_prompt_version) and an older stamp means "read it
 # again", so a weekly-prompt change must not send every stored comment back
@@ -1585,13 +1585,13 @@ _NOTE_KEYS = (('show_notes_tour', 'Show Notes (Tour/Client)'), ('house_notes', '
               ('equipment_issues', 'Equipment / Maintenance Issues'),
               ('miscellaneous', 'Miscellaneous'))
 _NOTE_MAX = 1500
-_PM_NOTE_PDF_MAX = 600       # one post-show note field, printed in the weekly PDF (3.74.3)
-_GUEST_NOTE_PDF_MAX = 1500   # one guest survey comment, printed in full in the weekly PDF (3.84.0)
-_GUEST_NOTES_PDF_PER_SHOW = 40  # guest comments printed under one show (the rest are counted)
+_PM_NOTE_PDF_MAX = 12000     # one post-show note field, printed word for word in the weekly PDF (3.108.0)
+_GUEST_NOTE_PDF_MAX = 6000   # one guest survey comment, printed word for word in the weekly PDF
+_GUEST_NOTES_PDF_PER_SHOW = 100  # guest comments printed under one show (the rest are counted)
 _COMMENT_MAX = 400
 _COMMENTS_PER_SHOW = 15
 _SHOW_PROMPT_MAX = 6000
-_REDUCE_MAX = 12000
+_REDUCE_MAX = 16000
 _GUEST_MAX = 220              # one guest survey comment in the per-show prompt
 _GUEST_PER_SHOW = 12          # technical ones first, then negative non-technical
 
@@ -1630,8 +1630,8 @@ _WS_GUEST = (
     "quoted in the guest's own words and tagged with its technical area and sentiment, e.g. "
     "(SPEAKERS/AUDIO, negative) \"...\". It is blunt and often about things the crew cannot "
     "control (the programme, the price, the weather); report what it says, never argue with it. "
-    "The same complaint from several guests is an issue; one guest saying it is not — a single "
-    "comment is worth a highlight at most. Never repeat a name from a guest comment.\n")
+    "The same complaint from several guests is a stronger issue than one guest's; a complaint "
+    "from one guest is a low issue unless it is about safety. A complaint is never a highlight. Never repeat a name from a guest comment.\n")
 
 _WS_SHOW_PROMPT = (
     "You summarize one show's post-show report for a performing-arts center's production "
@@ -1644,11 +1644,12 @@ _WS_SHOW_PROMPT = (
     "Return ONLY a JSON object:\n"
     '{"one_liner": string (<=160 chars, how the show went, with its most important specific, '
     'from the production team\'s notes when there are any),\n'
-    ' "highlights": [{"text": string (<=140 chars, what went well or was notable), '
+    ' "highlights": [{"text": string (<=140 chars, what went well: high praise from the client, the '
+    'artist or the audience, or strong work by the team; never routine facts), '
     '"source": "pm"|"guest"}] (0-3),\n'
     ' "issues": [{"text": string (<=90 chars, a short headline of the problem and its effect, '
     'e.g. "Background lights too intense — guest had to cover their eyes"; never quote or retell '
-    'a comment, the full notes and comments are printed beside it), '
+    'a comment, the report prints the notes and guest comments in full), '
     '"severity": "high"|"medium"|"low", '
     '"category": "equipment"|"safety"|"house"|"crew"|"client"|"schedule"|"other", '
     '"source": "pm"|"guest"}] (0-4),\n'
@@ -1663,6 +1664,10 @@ _WS_WEEK_PROMPT = (
     "post-show notes; how many had none is in counts and is printed separately, so never make "
     "missing notes a highlight, issue or pattern. A show marked summary_unavailable has only the "
     "first line of its notes; use what it says and don't guess the rest.\n" + _WS_CONTEXT +
+    "The report prints every show's notes and guest comments word for word below your text, so "
+    "never quote or retell one. Staff comments are not printed: say what matters in them. Write each problem and each praise ONCE: an issue that is "
+    "in issues does not come back in patterns, recommendations or follow_ups in other words, and "
+    "the same problem at several shows is one issue with all their show_ids.\n"
     "Analyse the week, don't just repeat it: say what mattered most, connect problems that share "
     "a cause, a venue, a kind of gear or a kind of show, and say what leadership should act on. "
     "Every claim must be supported by the input. Refer to shows only by numeric id in show_ids. "
@@ -1676,16 +1681,14 @@ _WS_WEEK_PROMPT = (
     ' "summary": string (<=600, 3-4 sentences: how the week went overall, the most significant '
     'problems and their effect, and what stood out),\n'
     ' "highlights": [{"text": string <=160, "show_ids": [int], "source": "pm"|"guest"|"both"}] '
-    '(0-4, things that went well),\n'
+    '(0-4, high praise: what clients, artists or guests praised, or work by the team that stood out; '
+    '[] when there is none),\n'
     ' "issues": [{"text": string <=110, "severity": "high"|"medium"|"low", "show_ids": [int], '
     '"source": "pm"|"guest"|"both"}] (0-6, most severe first, each one problem with its effect '
     'as a short headline, never a quoted comment),\n'
     ' "patterns": [{"text": string <=180, "show_ids": [int], "source": "pm"|"guest"|"both"}] '
     '(0-4, trends or repeated problems '
     'across two or more shows, venues or gear; [] when nothing repeats),\n'
-    ' "guest_feedback": [{"text": string <=180, "show_ids": [int]}] (0-4, what the audience '
-    'said in the post-show survey that production can act on, only where the per-show summaries '
-    'carry guest comments; [] when the input has none),\n'
     ' "recommendations": [{"text": string <=180, "show_ids": [int], "source": "pm"|"guest"|"both"}] '
     '(0-4, concrete, practical '
     'actions leadership could take to prevent or fix what the week showed; grounded in the '
@@ -1723,6 +1726,25 @@ def scrub(text, names=()):
         if len(n) >= 3:
             t = re.sub(r'(?<!\w)' + re.escape(n) + r'(?!\w)', '[person]', t, flags=re.I)
     return t
+
+
+def _as_written(text, money=False):
+    """A post-show note or guest comment for the PDF, word for word (3.108.0):
+    line breaks and names stay; e-mail addresses / phone numbers are always
+    masked, money amounts only when `money` (a team note can state a cost
+    that the reader has no access to; a guest's ticket price is no secret)."""
+    t = _CTRL_RE.sub(' ', str(text or '').replace('\r\n', '\n').replace('\r', '\n'))
+    t = _PHONE_RE.sub('[contact]', _EMAIL_RE.sub('[contact]', t))
+    if money:
+        t = _AMOUNT_RE.sub('[amount]', t)
+    t = '\n'.join(' '.join(x.split()) for x in t.split('\n'))
+    return re.sub(r'\n{2,}', '\n', t).strip()
+
+
+def _same_text(t):
+    """Key for "the same comment again": case, spacing and a last . or ! do
+    not count; all other punctuation and emoji do."""
+    return ' '.join(t.casefold().split()).rstrip('.! ') or t
 
 
 def _strip_money(t):
@@ -1902,7 +1924,6 @@ def validate_week(d, valid_ids, guest_ids=None, pm_ids=None):
             'highlights': items('highlights', 4, 160, src=True),
             'issues': items('issues', 6, 180, True, src=True),
             'patterns': items('patterns', 4, 180, src=True),
-            'guest_feedback': items('guest_feedback', 4, 180),
             'recommendations': items('recommendations', 4, 180, src=True),
             'labor_note': _clean(d.get('labor_note'), 200),
             'follow_ups': items('follow_ups', 6, 160), 'ai': 1}
@@ -2082,14 +2103,16 @@ def build_inputs(db, start, end, with_labor, access=None):
              'cast_count': (n.get('cast_count') or '')[:10],
              'crew_count': (n.get('crew_count') or '')[:10],
              'comments': ncomments.get(sid, 0), 'settled': settled}
-        # The PM's own words (3.74.3), printed under the show in the PDF
-        # beside the AI's "How it went". Facts only — the model gets the same
-        # text through the digest, never this copy. Contacts and money are
-        # masked as everywhere else in this report; names are kept (the
-        # reader is production leadership, not the model).
-        f['pm_notes'] = [[label, _cut(scrub(' '.join(str(n.get(key) or '').split())),
-                                      _PM_NOTE_PDF_MAX)]
-                         for key, label in _NOTE_KEYS if str(n.get(key) or '').strip()]
+        # The team's own words, printed word for word under the show in the
+        # PDF. Facts only — the model gets the same text through the digest,
+        # never this copy. The same text typed in two boxes prints once,
+        # under both labels.
+        pm_notes = {}
+        for key, label in _NOTE_KEYS:
+            body = _cut(_as_written(n.get(key), money=True), _PM_NOTE_PDF_MAX)
+            if body:
+                pm_notes.setdefault(_same_text(body), [[], body])[0].append(label)
+        f['pm_notes'] = [[' + '.join(labels), body] for labels, body in pm_notes.values()]
         total_perfs += len(f['perfs'])
         f.update(labor.get(sid, {}))
         # Rental $ (3.58.0): billed in-house gear and external rentals, from
@@ -2134,21 +2157,27 @@ def build_inputs(db, start, end, with_labor, access=None):
         f['guest_comments'] = len(gcs)
         f['guest_technical'] = len(g_tech)
         f['guest_negative'] = sum(1 for c in gcs if c.get('sentiment') == 'negative')
-        # The guests' own words (3.84.0), printed in full under the show in
-        # the PDF (the summary up top is the AI's). Facts only — the model
-        # gets its own (shorter) copy through the digest. Contacts and money
-        # masked like the PM notes; no respondent name is ever read.
-        f['guest_notes'] = []
-        for c in gcs[:_GUEST_NOTES_PDF_PER_SHOW]:
-            body = _cut(scrub(' '.join(str(c.get('text') or '').split())), _GUEST_NOTE_PDF_MAX)
+        # The guests' own words, printed word for word under the show in the
+        # PDF. Facts only — the model gets its own (shorter) copy through the
+        # digest; no respondent name is ever read. The same text twice (one
+        # guest answered two questions with it, or two guests agree) prints
+        # once with a count.
+        same, gnotes = {}, []
+        for c in gcs:
+            body = _cut(_as_written(c.get('text')), _GUEST_NOTE_PDF_MAX)
             if not body:
                 continue
             d = c.get('show_date')
             when = f'{d:%b} {d.day}' if hasattr(d, 'day') else ''
             areas = ', '.join(c.get('areas') or [])
-            f['guest_notes'].append([' · '.join(x for x in (when, areas) if x),
-                                     c.get('sentiment') or '', body])
-        f['guest_notes_more'] = max(0, len(gcs) - _GUEST_NOTES_PDF_PER_SHOW)
+            k = (when, _same_text(body))
+            if k in same:
+                same[k][3] += 1
+                continue
+            same[k] = [' · '.join(x for x in (when, areas) if x), c.get('sentiment') or '', body, 1]
+            gnotes.append(same[k])
+        f['guest_notes'] = gnotes[:_GUEST_NOTES_PDF_PER_SHOW]
+        f['guest_notes_more'] = max(0, len(gnotes) - _GUEST_NOTES_PDF_PER_SHOW)
         facts[str(sid)] = f
         # ── text for the model (scrubbed; no names, no $, no headcounts) ──
         known = set(names.get(sid, ()))
@@ -2345,7 +2374,7 @@ def _reduce_input(order, shows, facts, counts):
     the analysis (venue, performances, peak sound level, how many guest
     survey comments the show drew). Guest counts are listed only where there
     are any, so a week without them reads exactly as it did before 3.62.0."""
-    def build(drop_hl, drop_fu):
+    def build(drop_fu, drop_low, max_hl):
         lst = []
         for sid in order:
             s, f = shows.get(str(sid)) or {}, facts.get(str(sid)) or {}
@@ -2353,7 +2382,8 @@ def _reduce_input(order, shows, facts, counts):
                 continue                   # no notes at all
             it = {'show_id': sid, 'name': f.get('name', ''), 'venue': f.get('venue', ''),
                   'dates': f.get('dates', ''), 'performances': len(f.get('perfs') or []),
-                  'one_liner': s.get('one_liner', ''), 'issues': s.get('issues', [])}
+                  'one_liner': s.get('one_liner', ''),
+                  'issues': [i for i in s.get('issues', []) if not drop_low or i.get('severity') != 'low']}
             if s.get('ai_failed'):         # had notes; its own summary failed
                 it['summary_unavailable'] = True
             if f.get('peak_leq') is not None:
@@ -2364,8 +2394,8 @@ def _reduce_input(order, shows, facts, counts):
                 it['guest_negative_comments'] = f.get('guest_negative') or 0
             if not drop_fu:
                 it['follow_ups'] = s.get('follow_ups', [])
-            if not drop_hl:
-                it['highlights'] = s.get('highlights', [])
+            if max_hl:
+                it['highlights'] = s.get('highlights', [])[:max_hl]
             lst.append(it)
         n = counts.get('shows', 0)
         cn = {'shows': n, 'performances': counts.get('performances', 0),
@@ -2378,8 +2408,9 @@ def _reduce_input(order, shows, facts, counts):
             cn['guest_negative_comments'] = counts.get('guest_negative', 0)
             cn['shows_with_guest_comments'] = counts.get('with_guest', 0)
         return json.dumps({'counts': cn, 'shows': lst}, ensure_ascii=False)
-    for dh, df in ((False, False), (True, False), (True, True)):
-        txt = build(dh, df)
+    # Praise goes last: the report has its own section for it (3.108.0).
+    for step in ((False, False, 3), (True, False, 3), (True, True, 1), (True, True, 0)):
+        txt = build(*step)
         if len(txt) <= _REDUCE_MAX:
             return txt
     # Still too long (a busy range — no show cap since 3.79.3): keep the
@@ -2421,6 +2452,33 @@ def _weekly_budget(digests):
     busy week simply runs longer. Past it the rest falls back (partial)."""
     n = sum(1 for dg in digests if dg.get('has_text'))
     return max(_WEEKLY_BUDGET_S, _WEEKLY_PER_SHOW_S * n + _REDUCE_RESERVE_S)
+
+
+_FALLBACK_ITEMS = 12
+
+
+def _fallback_week(order, shows, counts):
+    """The top of the report when the weekly call gave nothing: what the
+    per-show summaries found (nothing else in the report prints it)."""
+    def pull(key):
+        out = []
+        for sid in order:
+            for it in (shows.get(str(sid)) or {}).get(key) or []:
+                it = it if isinstance(it, dict) else {'text': it}
+                if it.get('text'):
+                    out.append(dict(it, show_ids=[int(sid)]))
+        return out
+    issues = sorted(pull('issues'), key=lambda i: _SEVERITIES.index(i.get('severity'))
+                    if i.get('severity') in _SEVERITIES else 2)
+    text = 'The AI did not write a summary of the week. The lists below come from the summary of each show.'
+    if len(issues) > _FALLBACK_ITEMS:
+        text += f' The {_FALLBACK_ITEMS} most serious of {len(issues)} issues are listed.'
+    return {'headline': f"{counts.get('shows', 0)} shows, {counts.get('performances', 0)} performances: "
+                        f"{len(issues)} issue{'' if len(issues) == 1 else 's'} flagged",
+            'summary': text if any((s or {}).get('ai') for s in shows.values()) else '',
+            'highlights': pull('highlights')[:_FALLBACK_ITEMS], 'issues': issues[:_FALLBACK_ITEMS],
+            'patterns': [], 'recommendations': [], 'labor_note': '',
+            'follow_ups': pull('follow_ups')[:_FALLBACK_ITEMS], 'ai': 0}
 
 
 def _exec_weekly(job, t0):
@@ -2488,18 +2546,7 @@ def _exec_weekly(job, t0):
     if not week:
         if any(s.get('ai') for s in shows.values()):
             partial = 1
-        highs = []
-        for sid in order:
-            for it in shows[str(sid)].get('issues', []):
-                if it.get('severity') == 'high':
-                    highs.append({'text': it['text'], 'severity': 'high', 'show_ids': [sid],
-                                  **({'source': it['source']} if it.get('source') else {})})
-        n_issues = sum(len(shows[str(s)].get('issues', [])) for s in order)
-        week = {'headline': f"{counts.get('shows', 0)} shows, {counts.get('performances', 0)} "
-                            f"performances: {n_issues} issues flagged",
-                'summary': '', 'highlights': [], 'issues': highs[:6], 'patterns': [],
-                'guest_feedback': [], 'recommendations': [], 'labor_note': '',
-                'follow_ups': [], 'ai': 0}
+        week = _fallback_week(order, shows, counts)
     result = {'v': 1, 'start': payload.get('start'), 'end': payload.get('end'),
               'with_labor': bool(job['with_labor']), 'model': used_model(job),
               'order': order, 'facts': facts, 'counts': counts, 'shows': shows, 'week': week,
@@ -3187,6 +3234,41 @@ def _weekly_pdf_view(run_id, slug=None):
 
 # ── PDF ───────────────────────────────────────────────────────────────────────
 
+_STOP_WORDS = frozenset('a an and are as at be but by for from had has have in into is it its of on or '
+                        'that the their there this to too was were with'.split())
+# One of these in only one of two items makes them different.
+_TURN_WORDS = frozenset('not no never without left right loadin loadout out off up down loud quiet high low early late '
+                        'before after first second open closed front back upstage downstage hot cold more less '
+                        'good bad'.split())
+
+
+def _same_point(a, b):
+    """True when two of the model's items say the same thing in nearly the
+    same words. A different number, side or direction = not the same."""
+    a, b = [{w for w in re.sub(r'\bload (in|out)\b', r'load\1', _key(x)).split()
+             if w not in _STOP_WORDS} for x in (a, b)]
+    if any(w in _TURN_WORDS or any(c.isdigit() for c in w) for w in a ^ b):
+        return False
+    return bool(a) and len(a & b) >= 0.8 * len(a | b)
+
+
+def _said_once(*lists):
+    """The weekly lists without repeats (3.108.0): an item that says what an
+    earlier list already said about the same shows is left out. Older stored
+    runs get this too."""
+    seen, out = [], []
+    for lst in lists:
+        keep = []
+        for it in lst:
+            ids = set(it.get('show_ids') or [])
+            if any(ids <= i and _same_point(it.get('text'), t) for t, i in seen):
+                continue
+            seen.append((it.get('text'), ids))
+            keep.append(it)
+        out.append(keep)
+    return out
+
+
 def _short_dates(text, end):
     """A row's date range without the report's own year (3.86.0: the header
     already gives the week, and ", 2026" made the Dates column wrap to three
@@ -3201,6 +3283,8 @@ def _pdf_context(res, show_assets=False):
     as_date = _d['as_date']
     facts, shows, week = res.get('facts') or {}, res.get('shows') or {}, res.get('week') or {}
     order = [str(i) for i in res.get('order') or []]
+    if week.get('ai') == 0:             # also runs stored before 3.108.0
+        week = _fallback_week(order, shows, res.get('counts') or {})
     wl = bool(res.get('with_labor'))
     def mark(f):
         return ' (Internal)' if f.get('internal') else ''
@@ -3213,8 +3297,14 @@ def _pdf_context(res, show_assets=False):
         """A week list with each item's show names (and tag-free text)."""
         return [dict(i, **({'text': _untag(i.get('text'))} if untag else {}),
                      shows=label(i.get('show_ids'))) for i in week.get(key) or []]
+    # An action is no repeat of its problem: two separate pairs.
+    issues, patterns = _said_once(items('issues'), items('patterns'))
+    recs, follow_ups = _said_once(items('recommendations'), items('follow_ups', untag=False))
     rows = []
+    # The header counts the issues that the report lists (3.108.0).
     sev = {'high': 0, 'medium': 0, 'low': 0}
+    for it in issues:
+        sev[it.get('severity') if it.get('severity') in sev else 'low'] += 1
     labor_total, labor_hours = 0.0, 0.0
     # Rental $ only where the stored facts carry it (runs from 3.58.0 on).
     show_assets = bool(show_assets) and any('assets_in' in (facts.get(k) or {}) for k in order)
@@ -3263,8 +3353,6 @@ def _pdf_context(res, show_assets=False):
                         if isinstance(mx, (int, float)) else ''), 'v': float(v)}
     for sid in order:
         f, s = facts.get(sid) or {}, shows.get(sid) or {}
-        for it in s.get('issues', []):
-            sev[it.get('severity', 'low')] = sev.get(it.get('severity', 'low'), 0) + 1
         # 3.91.0: lead with what was billed INSIDE the week (`*_wk` facts —
         # gear by rental day, labor by work date, external rentals in a
         # run's first period) and keep the whole-run figure beside it. Runs
@@ -3328,16 +3416,19 @@ def _pdf_context(res, show_assets=False):
                      'settled': f.get('settled'),
                      'labor': (f"${float(f['labor_total']):,.2f}" if f.get('labor_total') is not None
                                else ('Not settled' if not f.get('settled') else '—')),
-                     'one_liner': s.get('one_liner', ''), 'ai_failed': s.get('ai_failed'),
-                     'no_notes': not s.get('ai') and not s.get('ai_failed'),
-                     'issues': [dict(i, text=_untag(i.get('text'))) for i in s.get('issues', [])],
+                     # Runs before 3.84.0 stored no comment text: with no
+                     # notes either, their AI line is all there is to print.
+                     'old_line': (s.get('one_liner', '') if 'guest_notes' not in f and not f.get('pm_notes')
+                                  and (s.get('ai') or s.get('ai_failed')) else ''),
+                     'staff_only': (int(f.get('comments') or 0) if 'guest_notes' in f
+                                    and not f.get('pm_notes') and not f['guest_notes'] else 0),
                      'pm_notes': [x for x in (f.get('pm_notes') or [])
                                   if isinstance(x, (list, tuple)) and len(x) == 2 and x[1]],
                      # Guest comments in full (3.84.0; older runs have none).
                      'guest_notes': [{'label': str(x[0] or ''), 'neg': x[1] == 'negative',
-                                      'text': str(x[2])}
+                                      'text': str(x[2]), 'n': int(x[3]) if len(x) > 3 else 1}
                                      for x in (f.get('guest_notes') or [])
-                                     if isinstance(x, (list, tuple)) and len(x) == 3 and x[2]],
+                                     if isinstance(x, (list, tuple)) and len(x) in (3, 4) and x[2]],
                      'guest_notes_more': int(f.get('guest_notes_more') or 0),
                      'peak_leq': f.get('peak_leq'),
                      'sound': sound_cell(f),
@@ -3370,12 +3461,10 @@ def _pdf_context(res, show_assets=False):
         'runs_past_billed': len(past_billed),
         'unsettled': [r['name'] for r in rows if not r['settled']],
         'unsettled_groups': _unsettled_groups(rows),
-        'issues': items('issues'),
-        'patterns': items('patterns'),
-        'recommendations': items('recommendations'),
-        # Guest survey feedback (3.62.0). Every read is defensive: a stored
-        # result from an older run has neither the week key nor the facts.
-        'guest_feedback': items('guest_feedback', untag=False),
+        'issues': issues,
+        'patterns': patterns,
+        'recommendations': recs,
+        # Guest counts (3.62.0): a result from an older run has none.
         'guest_total': counts.get('guest_comments') or 0,
         'guest_technical': counts.get('guest_technical') or 0,
         'guest_negative': counts.get('guest_negative') or 0,
@@ -3386,8 +3475,7 @@ def _pdf_context(res, show_assets=False):
         'show_sound': any(r['sound'] for r in rows),
         'show_src_legend': bool(counts.get('guest_comments')) and any(
             (i.get('source') in ('guest', 'both'))
-            for i in [x for k in ('highlights', 'issues', 'patterns', 'recommendations')
-                      for x in (week.get(k) or [])] + [x for r in rows for x in r['issues']]),
+            for k in ('highlights', 'issues', 'patterns', 'recommendations') for i in week.get(k) or []),
         'sound_lines': [f"{r['name']}{mark(r)}: {r['sound']['leq']} {r['sound']['unit']} Leq"
                         + (f" (max {r['sound']['max']})" if r['sound']['max'] else '')
                         for r in rows if r['sound']],
@@ -3395,7 +3483,7 @@ def _pdf_context(res, show_assets=False):
         'with_notes': counts.get('with_notes', sum(
             1 for k in order if (shows.get(k) or {}).get('ai') or (shows.get(k) or {}).get('ai_failed'))),
         'highlights': items('highlights'),
-        'follow_ups': items('follow_ups', untag=False),
+        'follow_ups': follow_ups,
         'partial': bool(res.get('partial')),
         'venues': sorted({r['venue'] for r in rows if r['venue']}),
     }
@@ -3468,9 +3556,10 @@ def _fill_spans(db, res):
 
 
 def build_pdf(res, show_assets=False):
-    """One-page Letter PDF from a stored result (no model call, nothing
-    written). Condenses in up to three steps, then lets the show table
-    continue on page 2 — never drops anything. show_assets: print rental $
+    """Letter PDF from a stored result (no model call, nothing written).
+    Condensed only when that gets it onto one page, or gets all the AI text
+    (down to #top-end) onto the first; else the normal size on as many pages
+    as it needs — never drops anything. show_assets: print rental $
     (the viewer may see asset $; for the weekly e-mail, the recipient may)."""
     from weasyprint import HTML
     db = _d['get_db']()
@@ -3484,13 +3573,18 @@ def build_pdf(res, show_assets=False):
     finally:
         db.close()
     fc = _d['wp_font_config']()
-    doc = None
+    first = best = None
     for level in range(3):
         html = render_template('pdf/weekly_summary_pdf.html', cz=level, **ctx)
         doc = HTML(string=html, base_url=_d['app'].root_path).render(font_config=fc)
         if len(doc.pages) <= 1:
+            return doc.write_pdf()
+        first = first or doc
+        if best is None and 'top-end' in doc.pages[0].anchors:
+            best = doc
+        if best and len(doc.pages) > 2:          # no condense step can save two pages
             break
-    return doc.write_pdf()
+    return (best or first).write_pdf()
 
 
 # ══ weekly e-mail (leader-gated) ══════════════════════════════════════════════
@@ -3742,6 +3836,10 @@ def _send_weekly(period_end, job_id):
                 blocks = []
                 if wk.get('summary'):
                     blocks.append({'text': wk['summary']})
+                if ctx['highlights']:
+                    blocks.append({'heading': 'High praise', 'items': [
+                        _src_tag(i, lead=True) + i['text'] + (f" ({i['shows']})" if i['shows'] else '')
+                        for i in ctx['highlights']]})
                 if ctx['issues']:
                     blocks.append({'heading': 'Issues', 'items': [
                         f"{i['severity'].upper()}{_src_tag(i)}: {i['text']}"
@@ -3756,9 +3854,6 @@ def _send_weekly(period_end, job_id):
                                              for i in ctx['recommendations']]})
                 if ctx['sound_lines']:
                     blocks.append({'heading': 'Sound levels', 'items': ctx['sound_lines']})
-                if ctx['guest_feedback']:
-                    blocks.append({'heading': 'Guest feedback',
-                                   'items': [i['text'] for i in ctx['guest_feedback']]})
                 if ctx['follow_ups']:
                     blocks.append({'heading': 'Follow-ups', 'items': [i['text'] for i in ctx['follow_ups']]})
                 text, html = _d['mail'](
