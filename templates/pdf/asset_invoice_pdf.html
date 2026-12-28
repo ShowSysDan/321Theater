@@ -13,6 +13,8 @@
 {% set _vc = pdf_colors if pdf_colors is defined else none %}
 {% set C1 = _vc.primary if _vc else '#194980' %}
 {% set C2 = _vc.secondary if _vc else '#F57F20' %}
+{% set C2_BG = _vc.secondary_bg if _vc else '#fdf6e3' %}
+{% set C2_DARK = _vc.secondary_dark if _vc else '#7a5a00' %}
 {% set C1_ON = _vc.on_primary if _vc else '#fff' %}
 {% set C1_TEXT = _vc.primary_text if _vc else '#194980' %}
 {% set C2_TEXT = _vc.secondary_text if _vc else '#F57F20' %}
@@ -151,6 +153,7 @@
       </tr>
     </tbody>
   </table>
+  {% for d in er_unattached %}<p style="color:{{ C2_DARK }};background:{{ C2_BG }};font-size:10px;padding:7px 10px;margin:6px 0 0 0"><strong>Paperwork for “{{ d }}” could not be attached</strong> to this document.</p>{% endfor %}
   {% endif %}
 
   {% elif skey == 'total_bar' %}

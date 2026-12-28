@@ -62,6 +62,7 @@ from urllib.parse import urlencode
 from werkzeug.exceptions import HTTPException
 from functools import wraps
 from collections import namedtuple, OrderedDict
+from itertools import islice
 from io import BytesIO
 
 import app_config
@@ -5927,28 +5928,25 @@ def _sched_row_has_content(r):
 
 
 def _sync_show_primary_date(db, show_id):
-    """Keep shows.show_date/show_time in sync with the earliest performance."""
+    """Keep shows.show_date/show_time (and the two advance values) in sync with
+    the earliest performance; with none left, both are cleared. Not for a
+    date-only show: its date has no performance to come from."""
     first = db.execute("""
         SELECT perf_date, perf_time FROM show_performances
         WHERE show_id = %s
-        ORDER BY CASE WHEN perf_date IS NULL THEN 1 ELSE 0 END, perf_date, id
+        ORDER BY perf_date NULLS LAST, NULLIF(perf_time, '') NULLS LAST, id
         LIMIT 1
     """, (show_id,)).fetchone()
-    if first:
+    perf_date, perf_time = (first['perf_date'], first['perf_time']) if first else (None, '')
+    db.execute("""
+        UPDATE shows SET show_date=%s, show_time=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s
+    """, (perf_date, perf_time, show_id))
+    for key, val in [('show_date', perf_date or ''), ('show_time', perf_time or '')]:
         db.execute("""
-            UPDATE shows SET show_date=%s, show_time=%s, updated_at=CURRENT_TIMESTAMP WHERE id=%s
-        """, (first['perf_date'], first['perf_time'], show_id))
-        for key, val in [('show_date', first['perf_date'] or ''),
-                         ('show_time', first['perf_time'] or '')]:
-            db.execute("""
-                INSERT INTO advance_data (show_id, field_key, field_value, updated_at)
-                VALUES (%s, %s, %s, CURRENT_TIMESTAMP)
-                ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value, updated_at = EXCLUDED.updated_at
-            """, (show_id, key, val))
-    else:
-        db.execute("""
-            UPDATE shows SET show_date=NULL, show_time='', updated_at=CURRENT_TIMESTAMP WHERE id=%s
-        """, (show_id,))
+            INSERT INTO advance_data (show_id, field_key, field_value, updated_at)
+            VALUES (%s, %s, %s, CURRENT_TIMESTAMP)
+            ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value, updated_at = EXCLUDED.updated_at
+        """, (show_id, key, val))
 
 
 def _sync_cursor(v):
@@ -10964,6 +10962,22 @@ def schedule_follow_detach(show_id):
     return jsonify({'success': True})
 
 
+def _mirror_show_counts(db, show_id):
+    """Copy the two counts from the Post-Show notes to their columns on shows:
+    a reporting copy, the notes stay the form's source. Every write of the
+    notes (save, restore, merge) calls it."""
+    notes = _show_kv(db, 'post_show_notes', show_id)
+    for col in ('cast_count', 'crew_count'):
+        if col not in notes:
+            continue
+        try:
+            n = int((notes[col] or '').strip())
+        except ValueError:
+            n = -1
+        db.execute(f'UPDATE shows SET {col}=%s WHERE id=%s',
+                   (n if 0 <= n < 2 ** 31 else None, show_id))
+
+
 @app.route('/shows/<int:show_id>/save/postnotes', methods=['POST'])
 @login_required
 def save_postnotes(show_id):
@@ -10989,28 +11003,8 @@ def save_postnotes(show_id):
             ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
         """, (show_id, key, str(val or '')))
 
-    # Mirror the two numeric counts to typed columns on shows so future
-    # report queries don't have to CAST out of the EAV post_show_notes
-    # table. The EAV row is still the authoritative form-display source;
-    # this is purely a reporting projection.
-    def _parse_count(raw):
-        if raw is None:
-            return None
-        s = str(raw).strip()
-        if not s:
-            return None
-        try:
-            n = int(s)
-            return n if n >= 0 else None
-        except (TypeError, ValueError):
-            return None
-
-    if 'cast_count' in data:
-        db.execute('UPDATE shows SET cast_count=%s WHERE id=%s',
-                   (_parse_count(data.get('cast_count')), show_id))
-    if 'crew_count' in data:
-        db.execute('UPDATE shows SET crew_count=%s WHERE id=%s',
-                   (_parse_count(data.get('crew_count')), show_id))
+    if 'cast_count' in data or 'crew_count' in data:
+        _mirror_show_counts(db, show_id)
 
     db.execute('UPDATE shows SET updated_at=CURRENT_TIMESTAMP WHERE id=%s', (show_id,))
     db.execute("""
@@ -11405,13 +11399,18 @@ def restore_history(show_id, hist_id):
             """, (show_id, key, str(val) if val is not None else ''))
         # Name / venue / load range come back with the form; show_date and
         # show_time are owned by the Performances panel, so they're re-derived
-        # from show_performances instead of taken from the old version.
-        show_sets = [(c, v) for c, v in _advance_show_sets(adv) if c not in ('show_date', 'show_time')]
+        # from show_performances instead of taken from the old version — but a
+        # date-only show has no performance: its date is the form's.
+        has_perf = db.execute('SELECT 1 FROM show_performances WHERE show_id=%s LIMIT 1',
+                              (show_id,)).fetchone()
+        show_sets = [(c, v) for c, v in _advance_show_sets(adv)
+                     if not has_perf or c not in ('show_date', 'show_time')]
         if show_sets:
             db.execute(f"UPDATE shows SET {''.join(f'{c}=%s, ' for c, _ in show_sets)}"
                        f"updated_at=CURRENT_TIMESTAMP WHERE id=%s",
                        [v for _, v in show_sets] + [show_id])
-        _sync_show_primary_date(db, show_id)
+        if has_perf:
+            _sync_show_primary_date(db, show_id)
 
     elif form_type == 'schedule':
         if 'meta' in snapshot:
@@ -11472,6 +11471,7 @@ def restore_history(show_id, hist_id):
                 VALUES (%s, %s, %s)
                 ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
             """, (show_id, key, val or ''))
+        _mirror_show_counts(db, show_id)
 
     db.execute("""
         UPDATE shows SET last_saved_by=%s, last_saved_at=CURRENT_TIMESTAMP WHERE id=%s
@@ -11774,6 +11774,7 @@ def comment_version_restore(show_id, cid, vid):
     log_audit(db, 'COMMENT_VERSION_RESTORE', 'comment', cid, show_id=show_id,
               before={'body': old_body}, after={'body': version['body']},
               detail=f'version_id={vid}')
+    _mention_notifications_sync(db, show_id, cid, version['body'])
     db.commit()
     db.close()
     syslog_logger.info(f"COMMENT_VERSION_RESTORE show_id={show_id} comment_id={cid} version_id={vid} by={session.get('username')}")
@@ -12038,20 +12039,28 @@ def purge_attachment(show_id, aid):
     if not row:
         db.close()
         return jsonify({'success': False, 'error': 'File not found.'}), 404
+    not_archived = (jsonify({'success': False,
+                             'error': 'Only archived files can be purged. Archive it first.'}), 400)
     if not row['deleted_at']:
         db.close()
-        return jsonify({'success': False, 'error': 'Only archived files can be purged. Archive it first.'}), 400
-    if row['s3_key']:
-        try:
-            s3_storage.delete_file(row['s3_key'])
-        except Exception as e:
-            app.logger.error(f"S3 delete failed for attachment {aid} key={row['s3_key']}: {e}")
-            syslog_logger.error(f"S3_DELETE_FAILED table=show_attachments id={aid} show_id={show_id} error={e}")
+        return not_archived
+    before = _attachment_audit_meta(db, aid)
+    gone = db.execute('DELETE FROM show_attachments WHERE id=%s AND deleted_at IS NOT NULL '
+                      'RETURNING s3_key', (aid,)).fetchone()
+    if not gone:        # restored since the read above
+        db.close()
+        return not_archived
     log_audit(db, 'FILE_PURGE', 'attachment', aid, show_id=show_id,
-              before=_attachment_audit_meta(db, aid), detail=row['filename'])
-    db.execute('DELETE FROM show_attachments WHERE id=%s', (aid,))
+              before=before, detail=row['filename'])
     db.commit()
     db.close()
+    # Only after the commit: a rolled back purge must keep its object.
+    if gone['s3_key']:
+        try:
+            s3_storage.delete_file(gone['s3_key'])
+        except Exception as e:
+            app.logger.error(f"S3 delete failed for attachment {aid} key={gone['s3_key']}: {e}")
+            syslog_logger.error(f"S3_DELETE_FAILED table=show_attachments id={aid} show_id={show_id} error={e}")
     syslog_logger.info(f"FILE_PURGE show_id={show_id} aid={aid} by={session.get('username')}")
     return jsonify({'success': True})
 
@@ -12336,7 +12345,8 @@ def _schedule_rows_by_editor_day(rows, schedule_days):
 def schedule_import_sources(show_id):
     """Shows whose production schedule can be pulled into this one (3.30.0):
     any other show with at least one schedule row, newest first, filtered by
-    name / venue."""
+    name / venue. No SQL limit: a draft this user can't see must not use up a
+    place in the list of 40."""
     if not can_access_show(session['user_id'], show_id):
         return jsonify({'success': False, 'error': 'Access denied.'}), 403
     q = (request.args.get('q') or '').strip()[:100]
@@ -12348,15 +12358,16 @@ def schedule_import_sources(show_id):
     db = get_db()
     rows = db.execute(f"""
         SELECT s.id, s.name, s.venue, s.status, s.show_date, s.load_in_date,
-               COUNT(sr.id) AS row_count
+               COALESCE(s.is_tentative, 0) AS is_tentative, s.tentative_owner_id,
+               s.tentative_project_id, COUNT(sr.id) AS row_count
           FROM shows s
           JOIN schedule_rows sr ON sr.show_id = s.id AND {_UNMANAGED_SR}
                AND (COALESCE(sr.description, '') <> '' OR COALESCE(sr.start_time, '') <> '')
          WHERE s.id <> %s {where}
          GROUP BY s.id
          ORDER BY COALESCE(s.show_date, s.load_in_date) DESC NULLS LAST, s.id DESC
-         LIMIT 40
     """, params).fetchall()
+    rows = list(islice((r for r in rows if _tentative_visible(db, session['user_id'], r)), 40))
     db.close()
     return jsonify({'success': True, 'shows': [{
         'id': r['id'], 'name': r['name'] or '', 'venue': r['venue'] or '',
@@ -12364,7 +12375,7 @@ def schedule_import_sources(show_id):
         'date': (_as_date(r['show_date'] or r['load_in_date']).isoformat()
                  if _as_date(r['show_date'] or r['load_in_date']) else ''),
         'row_count': r['row_count'],
-    } for r in rows if can_access_show(session['user_id'], r['id'])]})
+    } for r in rows]})
 
 
 @app.route('/shows/<int:show_id>/schedule-import/<int:src_id>')
@@ -12721,7 +12732,7 @@ def _stash_export_bytes(log_id, pdf_bytes, reusable=True):
     means the reuse path always has something to serve; the S3 push nulls
     pdf_data once the object is uploaded — unless dual-write is on, in which
     case it stays as the database copy (_mark_export_in_s3).
-    reusable=False: a file was left out because the server was busy, so the
+    reusable=False: a file was left out for a reason that can pass, so the
     next export must build the document again (no content hash)."""
     if not pdf_bytes or not log_id:
         return
@@ -12973,6 +12984,7 @@ def _build_advance_pdf(show_id, exported_by_id=None, base_url=None, preview=Fals
                 pdf_bytes = _merge_pdfs(pdf_bytes, extras, extras_watermark=wm_text)
         except Exception as e:
             app.logger.error(f"PDF append failed for show {show_id}: {e}")
+            _PDF_LEFT_OUT.busy = True
 
     if preview:
         syslog_logger.info(
@@ -13033,6 +13045,13 @@ def _collect_advance_field_attachments(show_id, base_url):
     extras = []
     omitted = []
     for r in list(field_rows) + list(general_rows):
+        left_out = {
+            'filename':    r['filename'] or '(untitled)',
+            'mime_type':   r['mime_type'] or '',
+            'description': r['description'] or '',
+            'section':     r['section_label'] or '',
+            'field':       r['field_label'] or '',
+        }
         try:
             data = None
             try:
@@ -13041,7 +13060,9 @@ def _collect_advance_field_attachments(show_id, base_url):
                 pass
             except file_store.FileUnavailable as e:
                 app.logger.warning(f"Fetch failed for attachment {r['id']}: {e}")
+                _PDF_LEFT_OUT.busy = True       # it can come back: build again next time
             if not data:
+                omitted.append(dict(left_out, mime_type='file could not be read'))
                 continue
             pdf_bytes = _convert_attachment_to_pdf(
                 data, r['mime_type'], r['filename'],
@@ -13053,22 +13074,10 @@ def _collect_advance_field_attachments(show_id, base_url):
             if pdf_bytes:
                 extras.append(pdf_bytes)
             else:
-                omitted.append({
-                    'filename':    r['filename'] or '(untitled)',
-                    'mime_type':   r['mime_type'] or '',
-                    'description': r['description'] or '',
-                    'section':     r['section_label'] or '',
-                    'field':       r['field_label'] or '',
-                })
+                omitted.append(left_out)
         except Exception as e:
             app.logger.warning(f"Could not append attachment {r['id']} to PDF: {e}")
-            omitted.append({
-                'filename':    r['filename'] or '(untitled)',
-                'mime_type':   r['mime_type'] or '',
-                'description': r['description'] or '',
-                'section':     r['section_label'] or '',
-                'field':       r['field_label'] or '',
-            })
+            omitted.append(left_out)
 
     if omitted:
         index_pdf = _render_omitted_files_index_pdf(omitted, base_url)
@@ -13362,7 +13371,8 @@ def _render_omitted_files_index_pdf(omitted, base_url):
             <h1>Files Omitted From This Advance</h1>
             <div class="lede">
                 The files listed below are attached to this show but could not be
-                embedded in the PDF (typically video, audio, or other binary formats).
+                embedded in the PDF (typically video, audio, or other binary formats),
+                or the system could not read them.
                 Download them from the show's Files tab.
             </div>
             <table>
@@ -13375,6 +13385,7 @@ def _render_omitted_files_index_pdf(omitted, base_url):
             font_config=_wp_font_config())
     except Exception as e:
         app.logger.warning(f"Omitted-files index render failed: {e}")
+        _PDF_LEFT_OUT.busy = True
         return None
 
 
@@ -13396,8 +13407,9 @@ _WRAP_INLINE_TEXT = 20_000
 _WRAP_INLINE_LINES = 300
 _WRAP_INLINE_PIXELS = 16_000_000
 _WRAP_SLOTS = server_unit.HostSlots('wrap', 3)
-# Per thread: something was left out only because the server was busy. An
-# export made then must not be reused as the document's content.
+# Per thread: something was left out for a reason that can pass (the server was
+# busy, the file storage did not answer, the merge failed). An export made then
+# must not be reused as the document's content.
 _PDF_LEFT_OUT = threading.local()
 
 
@@ -13585,7 +13597,8 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
     schedule_meta = _show_kv(db, 'schedule_meta', show_id)
     advance_data = _show_kv(db, 'advance_data', show_id)
     performances = [dict(p) for p in db.execute(
-        'SELECT * FROM show_performances WHERE show_id=%s ORDER BY sort_order, perf_date, perf_time, id', (show_id,)
+        'SELECT * FROM show_performances WHERE show_id=%s '
+        "ORDER BY perf_date NULLS LAST, NULLIF(perf_time, '') NULLS LAST, id", (show_id,)
     ).fetchall()]
     contacts = db.execute('SELECT * FROM contacts ORDER BY name').fetchall()
     contact_map = {c['id']: dict(c) for c in contacts}
@@ -13601,7 +13614,9 @@ def _build_schedule_pdf(show_id, exported_by_id=None, base_url=None, preview=Fal
     if wifi_ssid:
         try:
             import qrcode, io, base64
-            qr = qrcode.make(f"WIFI:S:{wifi_ssid};T:WPA;P:{wifi_pass};;")
+            # The WIFI: format needs a backslash before these characters.
+            ssid, pwd = (re.sub(r'([\\;,:"])', r'\\\1', v) for v in (wifi_ssid, wifi_pass))
+            qr = qrcode.make(f"WIFI:S:{ssid};T:WPA;P:{pwd};;")
             buf = io.BytesIO()
             qr.save(buf, format='PNG')
             wifi_qr_b64 = base64.b64encode(buf.getvalue()).decode()
@@ -13972,7 +13987,7 @@ def export_advance(show_id):
     get_show_or_404(show_id)
     html, version, show, pdf_bytes, log_id, is_new = _build_advance_pdf(show_id)
     safe_name = show['name'].replace(' ', '_').replace('/', '-')
-    filename  = f"Advance_{safe_name}_{show.get('show_date','nodate')}_v{version}.pdf"
+    filename  = f"Advance_{safe_name}_{show.get('show_date') or 'nodate'}_v{version}.pdf"
     if pdf_bytes:
         resp = make_response(pdf_bytes)
         resp.headers['Content-Type'] = 'application/pdf'
@@ -14038,10 +14053,13 @@ def _push_export_to_s3_async(show_id, export_type, version, pdf_bytes, log_id, c
 
 
 def _latest_issued_export(db, show_id, export_type):
-    """The newest export_log row of this type (bytes columns for file_store), or None."""
+    """The newest export_log row of this type that has a file (bytes columns for
+    file_store), or None. A version whose render failed has no bytes: the last
+    good one stays the issued one."""
     return db.execute(
         f"SELECT {_cols_except(db, 'export_log', 'pdf_data')}, {file_store.in_db_col('exports')} "
         "FROM export_log WHERE show_id=%s AND export_type=%s "
+        "AND (pdf_data IS NOT NULL OR s3_key IS NOT NULL) "
         "ORDER BY version DESC, id DESC LIMIT 1", (show_id, export_type)).fetchone()
 
 
@@ -14457,13 +14475,10 @@ def viewer_show(show_id):
     # that none is issued yet, instead of linking to a "not issued" page.
     db = get_db()
     try:
-        sched = db.execute(
-            "SELECT version, exported_at::timestamptz AS at FROM export_log "
-            "WHERE show_id=%s AND export_type='schedule' ORDER BY version DESC, id DESC LIMIT 1",
-            (show_id,)).fetchone()
+        sched = _latest_issued_export(db, show_id, 'schedule')
     finally:
         db.close()
-    schedule_issued = ({'version': sched['version'], 'at': sched['at']} if sched else None)
+    schedule_issued = ({'version': sched['version'], 'at': sched['exported_at']} if sched else None)
     return render_template(
         'viewer_show.html',
         user=get_current_user(),
@@ -15602,7 +15617,10 @@ _ADVANCE_SCALAR_FIELDS = [
     ('performance_company', 'Performance Company'),
     ('load_in_date',  'First Call Date'),
     ('load_out_date', 'Final Out Date'),
+    ('labor_notes',   'Labor Notes'),
 ]
+# Advance values that are ALSO columns of the shows row: a merge fills both.
+_ADVANCE_SHOW_KEYS = ('venue', 'show_date', 'show_time')
 
 
 def _purge_show(db, show_id):
@@ -15956,6 +15974,17 @@ def _merge_schedule_split(db, keeper_id, source_id):
     return ids, len(rows) - len(ids), taken
 
 
+def _merge_advance_values(db, show):
+    """{key: value} of one show's advance for a merge and its preview. A blank
+    venue / date / time falls back to the show's own column, so the two never
+    get values from different shows."""
+    vals = {k: v or '' for k, v in _show_kv(db, 'advance_data', show['id']).items()}
+    for k in _ADVANCE_SHOW_KEYS:
+        if not vals.get(k, '').strip():
+            vals[k] = _iso_or_raw(show.get(k)) or ''
+    return vals
+
+
 def _merge_day_data(db, keeper_id, source_id, keeper):
     """The per-day data of the duplicate that a merge used to delete
     (3.101.0): schedule rows, covering PMs, day notes and Post-Show notes.
@@ -16003,6 +16032,7 @@ def _merge_day_data(db, keeper_id, source_id, keeper):
         ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value
          WHERE COALESCE(TRIM(k.field_value), '') = ''""",
         (keeper_id, source_id, list(_POSTNOTES_INTERNAL_KEYS)))
+    _mirror_show_counts(db, keeper_id)
     # A keeper with only a show date gets a performance for it, or the first
     # performance that moves in would replace that date.
     if keeper.get('show_date') and not db.execute(
@@ -16058,11 +16088,7 @@ def merge_shows_preview(keeper_id):
         return jsonify({'success': False, 'error': 'Show not found.'}), 404
     keeper, source = dict(keeper), dict(source)
 
-    def _eav(sid):
-        return {r['field_key']: (r['field_value'] or '') for r in db.execute(
-            'SELECT field_key, field_value FROM advance_data WHERE show_id=%s',
-            (sid,)).fetchall()}
-    k_eav, s_eav = _eav(keeper_id), _eav(source_id)
+    k_eav, s_eav = _merge_advance_values(db, keeper), _merge_advance_values(db, source)
 
     fields = []
     for key, label in _advance_field_catalog():
@@ -16156,20 +16182,22 @@ def merge_shows(keeper_id):
             'SELECT %s, billable_item_id FROM show_labor_billable_items WHERE show_id=%s ON CONFLICT DO NOTHING',
             (keeper_id, source_id))
         # 3. Advance fill-blanks — EAV fields.
-        k_eav = {r['field_key']: (r['field_value'] or '') for r in db.execute(
-            'SELECT field_key, field_value FROM advance_data WHERE show_id=%s',
-            (keeper_id,)).fetchall()}
-        filled = 0
+        # updated_at: an Advance tab open on the keeper gets only newer values.
+        k_eav = _merge_advance_values(db, keeper)
         filled_adv = {}      # key → value the keeper took from the duplicate (audit)
-        for r in db.execute(
-            "SELECT field_key, field_value FROM advance_data "
-            "WHERE show_id=%s AND COALESCE(field_value,'')<>''", (source_id,)).fetchall():
-            if not (k_eav.get(r['field_key']) or '').strip():
+        has_perf = db.execute('SELECT 1 FROM show_performances WHERE show_id=%s LIMIT 1',
+                              (keeper_id,)).fetchone()
+        for key, val in _merge_advance_values(db, source).items():
+            if has_perf and key in ('show_date', 'show_time'):
+                continue        # they come from the performances
+            if val and not k_eav.get(key, '').strip():
                 db.execute(
-                    'INSERT INTO advance_data (show_id, field_key, field_value) '
-                    'VALUES (%s, %s, %s) ON CONFLICT (show_id, field_key) DO UPDATE SET field_value = EXCLUDED.field_value', (keeper_id, r['field_key'], r['field_value']))
-                filled += 1
-                filled_adv[r['field_key']] = r['field_value']
+                    'INSERT INTO advance_data (show_id, field_key, field_value, updated_at) '
+                    'VALUES (%s, %s, %s, clock_timestamp()) ON CONFLICT (show_id, field_key) DO UPDATE '
+                    'SET field_value = EXCLUDED.field_value, updated_at = EXCLUDED.updated_at',
+                    (keeper_id, key, val))
+                filled_adv[key] = val
+        filled = len(filled_adv)
         k_meta_before = _show_kv(db, 'schedule_meta', keeper_id)
         # 3b. Schedule header values + filled PDF forms (3.87.1): the
         #     duplicate's would otherwise be deleted with it. Fill blanks only
@@ -16198,6 +16226,10 @@ def merge_shows(keeper_id):
             if not str(keeper.get(key) or '').strip() and str(source.get(key) or '').strip():
                 sets.append(f'{key}=%s'); params.append(source.get(key))
                 filled_cols[key] = _audit_norm(source.get(key))
+        for key in _ADVANCE_SHOW_KEYS:
+            if key in filled_adv:
+                sets.append(f'{key}=%s'); params.append(filled_adv[key])
+                filled_cols[key] = filled_adv[key]
         if sets:
             params.append(keeper_id)
             db.execute(f"UPDATE shows SET {', '.join(sets)} WHERE id=%s", params)
@@ -23084,11 +23116,7 @@ def _public_export_pdf(show_id, export_type, label):
     """The newest stored `export_type` PDF of an active, non-tentative show
     (the public advance / schedule links)."""
     db = get_db()
-    row = db.execute(f"""
-        SELECT id, s3_key, {file_store.in_db_col('exports')} FROM export_log
-        WHERE show_id=%s AND export_type=%s
-        ORDER BY exported_at DESC LIMIT 1
-    """, (show_id, export_type)).fetchone()
+    row = _latest_issued_export(db, show_id, export_type)
     show = db.execute("SELECT * FROM shows WHERE id=%s AND status='active' AND COALESCE(is_tentative, 0) = 0", (show_id,)).fetchone()
     db.close()
     if not show or not row:
@@ -34989,6 +35017,7 @@ def _merge_pdf_groups(base_pdf_bytes, groups):
         return buf.getvalue()
     except Exception as e:
         app.logger.error(f'PDF merge failed: {e}')
+        _PDF_LEFT_OUT.busy = True
         return base_pdf_bytes
 
 
@@ -35010,7 +35039,7 @@ def _external_rental_pdf_rows(db, show_id):
     (see _ER_BILLED_SQL) — appended to the invoices. Rows only: read the
     files with _read_external_rental_pdfs() after db.close()."""
     return db.execute(
-        f"SELECT er.id, er.s3_key, er.pdf_filename, {file_store.in_db_col('rentals')} "
+        f"SELECT er.id, er.description, er.s3_key, er.pdf_filename, {file_store.in_db_col('rentals')} "
         "FROM show_external_rentals er WHERE er.show_id=%s "
         f"AND COALESCE(er.pdf_filename, '') <> '' AND {_ER_BILLED_SQL} "
         'ORDER BY er.sort_order',
@@ -35019,27 +35048,18 @@ def _external_rental_pdf_rows(db, show_id):
 
 
 def _read_external_rental_pdfs(rows):
-    """PDF byte-strings of _external_rental_pdf_rows(). No DB connection is
-    held during the downloads."""
-    result = []
+    """(PDF byte-strings, descriptions left off) of _external_rental_pdf_rows().
+    No DB connection is held during the downloads. A file that cannot be read
+    is NAMED in the second list so the document can say it is missing."""
+    pdfs, missing = [], []
     for row in rows:
-        if not row['pdf_filename']:
-            continue  # no PDF was ever attached to this rental
         try:
-            result.append(file_store.read_bytes('rentals', row))
-        except file_store.FileUnavailable as e:
-            app.logger.error(
-                f'PDF merge: download failed for external_rental id={row["id"]} '
-                f'key={row["s3_key"]!r}: {e}'
-            )
-        except file_store.FileMissing:
-            app.logger.warning(
-                f'PDF merge: external_rental id={row["id"]} has pdf_filename={row["pdf_filename"]!r} '
-                f'but no s3_key and no pdf_data — PDF was lost (run S3 migration or re-upload)'
-            )
-    return result
-
-
+            pdfs.append(file_store.read_bytes('rentals', row))
+        except (file_store.FileUnavailable, file_store.FileMissing) as e:
+            app.logger.error(f'PDF merge: cannot read the paperwork of external_rental '
+                             f'id={row["id"]} key={row["s3_key"]!r}: {e}')
+            missing.append(row['description'] or row['pdf_filename'])
+    return pdfs, missing
 
 
 # ─── Partial invoices (3.83.0) ───────────────────────────────────────────────
@@ -35368,35 +35388,36 @@ def show_asset_invoice(show_id):
             _fetch_show_assets_and_externals(db, show_id, period)
         performance_company = _show_performance_company(db, show_id)
         pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
-        grand_total = assets_subtotal + external_subtotal
-
-        html_str = render_template(
-            'pdf/asset_invoice_pdf.html',
-            show=dict(show),
-            pdf_colors=pdf_colors,
-            assets=assets_list,
-            external_rentals=ext_list,
-            assets_subtotal=assets_subtotal,
-            gear_savings=gear_savings,
-            external_subtotal=external_subtotal,
-            grand_total=grand_total,
-            performance_company=performance_company,
-            layout=pdf_layouts.PdfLayout('asset_invoice', get_app_setting),
-            generated_date=date.today().isoformat(),
-            **_invoice_period_ctx(period),
-        )
-
-        pdf_bytes, err = _render_invoice_pdf(html_str, 'invoice')
-        if err:
-            return err
-
-        # Append any uploaded external rental PDFs (a partial invoice carries
-        # them only when it bills the undated charges).
+        # The uploaded external rental PDFs to append (a partial invoice
+        # carries them only when it bills the undated charges).
         er_rows = _billed_rental_pdf_rows(db, show_id, period)
     finally:
         db.close()
-    if er_rows:
-        pdf_bytes = _merge_pdfs(pdf_bytes, _read_external_rental_pdfs(er_rows))
+    er_pdfs, er_unattached = _read_external_rental_pdfs(er_rows)
+
+    html_str = render_template(
+        'pdf/asset_invoice_pdf.html',
+        show=dict(show),
+        pdf_colors=pdf_colors,
+        assets=assets_list,
+        external_rentals=ext_list,
+        assets_subtotal=assets_subtotal,
+        gear_savings=gear_savings,
+        external_subtotal=external_subtotal,
+        grand_total=assets_subtotal + external_subtotal,
+        performance_company=performance_company,
+        layout=pdf_layouts.PdfLayout('asset_invoice', get_app_setting),
+        generated_date=date.today().isoformat(),
+        er_unattached=er_unattached,
+        **_invoice_period_ctx(period),
+    )
+
+    pdf_bytes, err = _render_invoice_pdf(html_str, 'invoice')
+    if err:
+        return err
+
+    if er_pdfs:
+        pdf_bytes = _merge_pdfs(pdf_bytes, er_pdfs)
 
     safe_name = secure_filename(show['name'] or f'show_{show_id}')
     return _pdf_response(
@@ -35478,7 +35499,7 @@ def show_pre_show_estimate(show_id):
         pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
     finally:
         db.close()
-    er_pdfs = _read_external_rental_pdfs(er_rows)
+    er_pdfs, er_unattached = _read_external_rental_pdfs(er_rows)
     xl_pdfs, xl_unattached = _external_labor_pdfs(xl_files, show_id)
 
     assets_total = assets_subtotal + external_subtotal
@@ -35500,6 +35521,7 @@ def show_pre_show_estimate(show_id):
         performance_company=performance_company,
         generated_date=date.today().isoformat(),
         logo_data=logo_data,
+        er_unattached=er_unattached,
         xl_unattached=xl_unattached,
         **_invoice_period_ctx(period),
     )
@@ -35559,7 +35581,7 @@ def show_post_invoice(show_id):
         pdf_colors = _get_venue_pdf_colors(db, show['venue'] if show else '')
     finally:
         db.close()
-    er_pdfs = _read_external_rental_pdfs(er_rows)
+    er_pdfs, er_unattached = _read_external_rental_pdfs(er_rows)
     xl_pdfs, xl_unattached = _external_labor_pdfs(xl_files, show_id)
 
     grand_total = assets_subtotal + external_subtotal + labor_total
@@ -35581,6 +35603,7 @@ def show_post_invoice(show_id):
         layout=pdf_layouts.PdfLayout('post_show_invoice', get_app_setting),
         generated_date=date.today().isoformat(),
         logo_data=logo_data,
+        er_unattached=er_unattached,
         xl_unattached=xl_unattached,
         **_invoice_period_ctx(period),
     )
@@ -35767,7 +35790,7 @@ def combined_invoice_pdf():
             pdfs = (_external_rental_pdf_rows(db, sec['show']['id'])
                     if sec['bill_undated'] else [])
             if pdfs:
-                attachment_groups.append((f'3rd-party rental attachment — {name}', None, pdfs))
+                attachment_groups.append((f'3rd-party rental attachment — {name}', sec, 'er', pdfs))
             # External / IATSE labor paperwork bills with the show's labor:
             # settled shows only, same period rule as its lines.
             # The files are read here; converting waits until the DB
@@ -35775,7 +35798,7 @@ def combined_invoice_pdf():
             files = (_billed_external_labor_files(db, sec['show']['id'], sec['period'])
                      if sec['labor_settled'] else [])
             if files:
-                attachment_groups.append((f'External labor paperwork — {name}', sec, files))
+                attachment_groups.append((f'External labor paperwork — {name}', sec, 'xl', files))
         # Venue colors apply only when every billed show shares one venue — a
         # mixed-venue combined invoice keeps the default theme.
         _venues = {(sec['show'].get('venue') or '').strip() for sec in sections}
@@ -35786,13 +35809,10 @@ def combined_invoice_pdf():
 
     # External labor sheets are converted with no connection checked out;
     # paperwork that could not be attached is named on the show's section.
-    for i, (watermark, xl_sec, payload) in enumerate(attachment_groups):
-        if xl_sec is None:
-            attachment_groups[i] = (watermark, None, _read_external_rental_pdfs(payload))
-            continue
-        pdfs, missing = _external_labor_pdfs(payload, xl_sec['show']['id'])
-        xl_sec['xl_unattached'] = missing
-        attachment_groups[i] = (watermark, None, pdfs)
+    for i, (watermark, sec, kind, payload) in enumerate(attachment_groups):
+        pdfs, sec[f'{kind}_unattached'] = (_read_external_rental_pdfs(payload) if kind == 'er'
+                                           else _external_labor_pdfs(payload, sec['show']['id']))
+        attachment_groups[i] = (watermark, pdfs)
 
     combined_assets = round(sum(sec['assets_subtotal'] for sec in sections), 2)
     combined_external = round(sum(sec['external_subtotal'] for sec in sections), 2)
@@ -35831,9 +35851,9 @@ def combined_invoice_pdf():
     if err:
         return err
 
-    if any(pdfs for _wm, _sec, pdfs in attachment_groups):
+    if any(pdfs for _wm, pdfs in attachment_groups):
         pdf_bytes = _merge_pdf_groups(
-            pdf_bytes, [(wm, pdfs) for wm, _sec, pdfs in attachment_groups if pdfs])
+            pdf_bytes, [(wm, pdfs) for wm, pdfs in attachment_groups if pdfs])
 
     base = secure_filename(companies[0]) if len(companies) == 1 else ''
     if period_req is not None:
@@ -40218,7 +40238,8 @@ def api_dashboard_venue_overview():
                 gear[r['show_id']] = int(r['n'])
             for r in db.execute(
                     "SELECT show_id, MAX(version) AS v FROM export_log WHERE show_id = ANY(%s) "
-                    "AND export_type = 'schedule' GROUP BY show_id", (ids,)).fetchall():
+                    "AND export_type = 'schedule' AND (pdf_data IS NOT NULL OR s3_key IS NOT NULL) "
+                    "GROUP BY show_id", (ids,)).fetchall():
                 issued[r['show_id']] = r['v']
             if show_ready:
                 ready = _show_readiness_many(db, ids)
