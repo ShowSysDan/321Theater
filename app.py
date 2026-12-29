@@ -1155,7 +1155,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.110.0'
+APP_VERSION = '3.110.1'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -2553,10 +2553,14 @@ def show_advance_editor_required(f):
     return decorated
 
 
-def _end_other_sessions(db, uid):
+def _end_other_sessions(db, uid, reset_links=True):
     """After a password change or reset, sign the account out everywhere else
     (3.29.0): a stolen session cookie must not outlive the new password. The
-    current browser's session is kept when it belongs to that same account."""
+    current browser's session is kept when it belongs to that same account.
+    Emailed reset links that wait end too (3.110.1), for the same reason;
+    a role edit passes reset_links=False (the password did not change)."""
+    if reset_links:
+        db.execute('UPDATE password_reset_tokens SET used=1 WHERE user_id=%s AND used=0', (uid,))
     keep = getattr(session, 'sid', None) if session.get('user_id') == uid else None
     if keep:
         db.execute('DELETE FROM app_sessions WHERE user_id=%s AND sid <> %s', (uid, keep))
@@ -3019,6 +3023,9 @@ _VIEWER_ALLOWED_ENDPOINTS = frozenset({
     # My Account page — the UI for change_own_password (viewers can't reach
     # Settings → My Account, which the gate blocks like the rest of Settings)
     'viewer_account',
+    # The emailed reset link must also open in a browser that is signed in
+    # (3.110.1). The token is the authority; no show data.
+    'forgot_password', 'reset_password',
     # Site-message banners (read + dismiss). base.html loads them on every
     # page; before 3.2.0 the gate 403'd this, so viewers never saw a banner.
     # get_active_messages() still filters by audience (Doc Viewers group).
@@ -18555,13 +18562,18 @@ def add_user():
         return redirect(url_for('settings') + '#users')
     email    = request.form.get('email','').strip()
     is_readonly = 1 if request.form.get('is_readonly') == '1' else 0
+    # The admin knows this password, so the user must replace it at the first
+    # sign-in (3.110.1). Only an explicit 0 (the cleared checkbox: a hidden 0
+    # comes before it) turns that off; a page without the field gets 1.
+    must_change = 0 if request.form.getlist('must_change')[-1:] == ['0'] else 1
     db = get_db()
     try:
-        cur = db.execute("""INSERT INTO users (username, password_hash, display_name, role, email, is_readonly, theme)
-                      VALUES (%s, %s, %s, %s, %s, %s, 'auto') RETURNING id""",
-                   (username, generate_password_hash(password), display, role, email, is_readonly))
+        cur = db.execute("""INSERT INTO users (username, password_hash, display_name, role, email, is_readonly,
+                                         must_change_password, theme)
+                      VALUES (%s, %s, %s, %s, %s, %s, %s, 'auto') RETURNING id""",
+                   (username, generate_password_hash(password), display, role, email, is_readonly, must_change))
         new_uid = cur.fetchone()['id']
-        log_audit(db, 'USER_CREATE', 'user', new_uid, detail=f'{username} role={role}',
+        log_audit(db, 'USER_CREATE', 'user', new_uid, detail=f'{username} role={role} must_change={must_change}',
                   after=_user_audit_row(db, new_uid))
         # Auto-create / link a contact row so the new user shows up in
         # contact pickers without manual data entry.
@@ -18668,7 +18680,7 @@ def edit_user(uid):
         if uid == session.get('user_id'):
             session['_role_checked_at'] = 0
         else:
-            _end_other_sessions(db, uid)
+            _end_other_sessions(db, uid, reset_links=False)
     log_audit_save(db, 'USER_EDIT', 'user', uid,
               before=row, after=_user_audit_row(db, uid),
               detail=(f'role={role} readonly={is_readonly} scheduler={is_scheduler} '
@@ -39034,8 +39046,7 @@ def deny_registration(reg_id):
 @app.route('/forgot-password', methods=['GET', 'POST'])
 @_rate_limit('5 per minute', methods=['POST'])
 def forgot_password():
-    if session.get('user_id'):
-        return redirect(url_for('index'))
+    # Open to signed-in people too: they can have forgotten the password.
     sent = False
     error = None
     if request.method == 'POST':
@@ -39094,11 +39105,12 @@ def forgot_password():
 
 @app.route('/reset-password/<token>', methods=['GET', 'POST'])
 def reset_password(token):
-    if session.get('user_id'):
-        return redirect(url_for('index'))
+    # Also operates while this browser is signed in (3.110.1); before, the
+    # link went to Home without a message.
     db = get_db()
     rec = db.execute(
-        'SELECT * FROM password_reset_tokens WHERE token=%s AND used=0', (token,)
+        'SELECT t.*, u.username FROM password_reset_tokens t JOIN users u ON u.id = t.user_id '
+        'WHERE t.token=%s AND t.used=0', (token,)
     ).fetchone()
     expires = _as_dt(rec['expires_at']) if rec else None
     if not rec or not expires or expires < datetime.utcnow():
@@ -39121,15 +39133,19 @@ def reset_password(token):
             _end_other_sessions(db, rec['user_id'])
             db.execute('UPDATE password_reset_tokens SET used=1 WHERE token=%s', (token,))
             db.commit()
-            user_row = db.execute('SELECT username FROM users WHERE id=%s', (rec['user_id'],)).fetchone()
             log_audit(db, 'PASSWORD_RESET_COMPLETE', 'user', rec['user_id'])
             db.commit()
-            syslog_logger.info(f'PASSWORD_RESET_COMPLETE user={user_row["username"] if user_row else rec["user_id"]}')
+            syslog_logger.info(f'PASSWORD_RESET_COMPLETE user={rec["username"]}')
             db.close()
+            if session.get('user_id'):
+                # Signed in here: that session stays (_end_other_sessions).
+                flash(f'The password of "{rec["username"]}" is changed.', 'success')
+                return redirect(url_for('index'))
             flash('Password reset. You can log in at this time.', 'success')
             return redirect(url_for('login'))
     db.close()
-    return render_template('forgot_password.html', token=token, reset_mode=True, error=error, user=None)
+    return render_template('forgot_password.html', token=token, reset_mode=True, error=error,
+                           reset_username=rec['username'], user=None)
 
 
 # ─── Site-Wide Messaging ───────────────────────────────────────────────────────

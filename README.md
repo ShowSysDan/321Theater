@@ -13,7 +13,7 @@
 
 ## Version Numbering
 
-**Current version: `3.110.0`**
+**Current version: `3.110.1`**
 
 This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
 
@@ -33,6 +33,7 @@ This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
  select MAJOR or MINOR from the effect of the change
 > - Always commit the version change in the same commit as the function or the correction
 Version history:
+- `3.110.1` — **Corrections: a new user must change the temporary password, and reset links operate correctly.** **New users:** when an admin added a user in Settings → Users, the app did not make the user change the temporary password. Now the user must set a new password at the first login. The *Add User* form has the checkbox *Require a new password at next login*, which is on by default. This applies only to accounts that you add from now on. For an account that you added before, use **Require PW Change** on its row. **Reset links in emails:** (1) A password change, a password reset by an admin, or a lock of the account now cancels the reset links that the app sent before. Before, an old link operated until it expired after 2 hours. (2) When a link is expired, the form on that page now sends a new link. Before, it showed only the same error. (3) A link now also opens when you are signed in. Before, the app went to Home without a message. The page also shows the username that gets the new password. No schema change. Redeploy the **main app** only.
 - `3.110.0` — **Connected Apps: set which other apps each user can open.** The other apps that use the same accounts had only two flags for all apps together: App User and App Admin. Thus, a user of one app was a user of all apps. Now each app has its own list of users. **How it operates:** each app writes its name into a shared list when it starts. **Settings → Connected Apps** (new, for admins) shows these apps with their version and last start. Select the users for each app there, or select the apps for one user in **Users → Edit**, below *Other Applications*. A user can open an app only if they have access to that app and also App User or App Admin. A new app has no users. If an admin removes an app from the list, all its users lose access. The Audit Log records each change with the previous and the new list. **For developers:** the new guide [APP_ACCESS_GUIDE.md](APP_ACCESS_GUIDE.md) gives the steps, and `sister_app/theater_access.py` is a file that a Flask app can copy. The apps read one database view (`app_access_check`), so the rule is in one place. **No app changes its behavior until its developer adds the check.** Nothing in 321Theater uses these permissions. The example code in SHARED_SESSIONS.md is also corrected (`%s` parameters, the 12-hour session time, a database failure gives an error and not a sign-out, and two session security problems that 321Theater corrected before). New tables: `app_registry` and `app_access`, in the shared schema. *(Redeploy: main app. The other apps follow the guide when they are prepared.)*
 - `3.109.0` — **Delete show does not delete data.** **Delete** on a show is now a hard archive. The show goes off all lists, reports, searches, calendars and invoices, and only admins can open it. All its data and files stay: documents, schedule, labor, assets, estimates, comments and versions. **To get it back:** Settings → Shows → **Deleted shows** lists the deleted shows. Click a name to see the show and to download its files. Nobody can change a deleted show. **Restore** puts it back in the archive. **What changes at the delete:** shows that copy its schedule keep their copy and become independent. Conversations about the show lose the show tag. Guest comments that the app put on the show go back to *Needs a show*, and a restore puts them back. The app stops AI jobs that use the show, and hides weekly summaries that name it until you restore the show. **A read-only admin** cannot delete or restore a show. **Merge** is not changed: it moves the data to the show that you keep, and removes the duplicate for all time. New columns: `shows.deleted_at` and `deleted_by`. The app adds them at the start. The files that an earlier version deleted with a show are not back; use DB Snapshots for them. Redeploy the **main app**.
 - `3.108.0` — **Weekly executive summary: comments word for word, and each comment one time.** One guest comment could show five times: in *How it went*, in *Issues*, in the weekly lists and in the full comment. **The list of shows** has no AI text. The columns *How it went* and *Issues* are gone. Below each show are the post-show notes and the guest comments, word for word, with their line breaks. The app no longer cuts long notes at 600 characters. If the same text comes two times for one show, it prints one time, with the number of times. The app continues to hide e-mail addresses and phone numbers. It also hides money amounts in the post-show notes, because some readers cannot see costs. **The AI text is only at the top:** the summary, *High praise* (before: *Highlights*), *Issues & incidents*, *Recommendations & follow-ups* and *Patterns & trends*. The AI writes each problem one time, and the app removes repeats between these lists. The issue counts at the top agree with the issues in the list. **Pages:** a report that does not fit on one page has more pages. The app makes the text smaller only if that keeps all the AI text on page 1. **Weekly e-mail:** it has *High praise*, and the *Guest feedback* list is gone. Summaries that the app made before also get the new layout, but notes that the app cut then stay cut. Click **Regenerate** to get the full notes. Redeploy the **main app**.
@@ -1724,7 +1725,8 @@ Each group keeps a primary contact (name, email, phone), notes, and more contact
 **Settings → Users.** An admin adds an account at the top of the page. Give
 a username, a display name, an email, a temporary password and a role. The
 password must have a minimum of 8 characters, with an uppercase letter and a
-punctuation mark. Each row shows:
+punctuation mark. The user must set a new password at the first login, unless
+you clear *Require a new password at next login*. Each row shows:
 
 - the role and flag badges (Scheduler, Asset Mgr, Piano Mgr, Doc Viewer, the
   other-app flags, Locked, must-change-password)
@@ -1865,7 +1867,7 @@ New users can register at `/register`. The procedure:
 4. The admin selects a role (User / Staff / Admin) and clicks **Approve** (or **Deny**).
 5. The user gets an approval email and can log in.
 
-**Forgot password:** Go to `/forgot-password`. The app sends a reset link by email. The link stays correct for 2 hours. This page also has a CAPTCHA.
+**Forgot password:** Go to `/forgot-password`. The app sends a reset link by email. The link stays correct for 2 hours. It operates one time. A password change, a password reset by an admin, or a lock of the account cancels it. This page also has a CAPTCHA.
 
 ### Show Archiving
 

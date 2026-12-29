@@ -588,7 +588,7 @@ const _HELP_PAGES = {
             <li>reminders at their set time.</li>
           </ul>
           All items always show in your inbox, with all settings of the switches. To change the theme, use the sun button in the sidebar footer.</li>
-        <li><strong>Users</strong>: admins add accounts (username, name, e-mail, temporary password, role: User / Staff / Admin / Read-only). Each row has:
+        <li><strong>Users</strong>: admins add accounts (username, name, e-mail, temporary password, role: User / Staff / Admin / Read-only). A new user must set a new password at the first login, unless you clear <em>Require a new password at next login</em>. Each row has:
           <ul style="${_HELP_UL}">
             <li><strong>Edit</strong>: the role and more permissions. These are Scheduler, Asset Manager, Piano Tuning Manager, Fire Watch Manager and Document Viewer. A Document Viewer has permitted venues, document types and, if you want, Labor Overview and Show Calendar access. The <em>Other applications</em> flags and the app access below them are for the other apps. They have no effect in this app.</li>
             <li><strong>Reset PW</strong>, <strong>Devices</strong> (the browsers and screen sizes that the user used), <strong>Require PW Change</strong>, <strong>Lock</strong> and <strong>Delete</strong>.</li>

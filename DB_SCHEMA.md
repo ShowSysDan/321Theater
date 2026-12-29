@@ -266,7 +266,7 @@ In-app notifications (the bell / Inbox Notifications tab), one row per recipient
 
 *Schema:* **shared** (cross-app)
 
-One row per 'forgot password' link emailed to a user. Requesting a new link marks the user's older unused tokens used; the reset page accepts only an unused, unexpired token and marks it used.
+One row per 'forgot password' link emailed to a user. Requesting a new link marks the user's older unused tokens used; the reset page accepts only an unused, unexpired token and marks it used. A password change, an admin reset or a lock of the account marks the waiting ones used too (3.110.1).
 
 | Column | Type | Notes |
 |---|---|---|
@@ -274,7 +274,7 @@ One row per 'forgot password' link emailed to a user. Requesting a new link mark
 | `user_id` | INTEGER, NOT NULL, → users.id (CASCADE) | Account being reset. |
 | `token` | TEXT, NOT NULL | Random URL-safe token carried in the emailed link. |
 | `expires_at` | TIMESTAMP, NOT NULL | Expiry (Python UTC; 2 hours after issue). |
-| `used` | INTEGER, default `0` | 1 = token spent or superseded by a newer request. |
+| `used` | INTEGER, default `0` | 1 = token spent, superseded by a newer request, or cancelled by a password change / admin reset / lock. |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When the token was issued (DB clock). |
 
 *Keys / constraints:* `UNIQUE (token)`
@@ -605,7 +605,7 @@ One row per sign-in account in the SHARED cross-app user directory (sister apps 
 | `last_conn_path` | TEXT, default `''` | How the last connection arrived: 'gateway' (public VPS gateway) or 'internal' (LAN/direct). |
 | `last_conn_ip` | TEXT, default `''` | Client IP of the last connection (truncated to 64 chars). |
 | `last_conn_at` | TIMESTAMP | When last_conn_path / last_conn_ip were recorded (DB clock). |
-| `must_change_password` | INTEGER, default `0` | 1 = user is forced to change password before using the app. |
+| `must_change_password` | INTEGER, default `0` | 1 = user is forced to change password before using the app. Add User sets 1 unless the admin clears the checkbox (3.110.1). |
 | `email` | TEXT, default `''` | Email address; used for notifications, password reset and gateway sign-in codes. Not unique. |
 | `is_readonly` | INTEGER, default `0` | 1 = read-only account: no writes (admins exempt only from the decorator-based guard). |
 | `email_confirmed` | INTEGER, default `1` | 1 = email address confirmed; unconfirmed accounts are skipped as email recipients. |
