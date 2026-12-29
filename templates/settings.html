@@ -197,6 +197,11 @@
           </select>
         </div>
         <input type="hidden" name="is_readonly" id="add-user-is-readonly" value="0">
+        <input type="hidden" name="must_change" value="0">
+        <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text);cursor:pointer;flex-basis:100%">
+          <input type="checkbox" name="must_change" value="1" style="width:auto;margin:0" checked>
+          Require a new password at next login (recommended for temporary passwords)
+        </label>
         <button type="submit" class="btn btn-primary" style="align-self:flex-end">Add User</button>
         <button type="button" class="btn btn-ghost" style="align-self:flex-end" onclick="toggleAddUserPanel(false)">Cancel</button>
       </form>
