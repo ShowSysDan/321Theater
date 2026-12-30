@@ -1781,6 +1781,7 @@ reuse the hover's copy — don't widen that window or its conditions. Rules:
 - Opening a closed watch or tuning again clears its cancel request columns.
 - `watch_date` and the rundown preview day are limited to 2000–2100 (the end time and the 7-day window add days).
 - `fw:` source keys are stored in PDF templates: never rename one. A template used by Fire Watch can't be deleted.
+- **Box links (3.112.0):** `static/js/pdf_link.js` (pure; `node static/js/pdf_link.js` = self-test, add a case with every rule) guesses a box's source from its label / the printed text near it. Only the BUILDER calls it and writes `source_key`, where a person sees it: never guess at print time. In doubt = no link; a link made by hand is never changed. A new `fw:` source needs a rule there. Box names are unique (`unique_box_names`): values are kept by name. A builder save answer never replaces edits made while it ran (`_edits`).
 - `manager_notes`, form values and e-mail details go to managers only and are never searchable.
 - `_PANEL_FIELD_TYPES` = one-per-form panel fields. The advance PDF drops fire_watch fields in the loop itself: the blank lines of a skipped field are part of the export hash.
 - security_rundown SECTIONS may have `busy(db, day)`: True = send the day even with no show.

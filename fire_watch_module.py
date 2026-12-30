@@ -978,7 +978,7 @@ def _form_auto(db, w, fields):
                      (w['sent_by'],)).fetchone() if w['sent_by'] else None
     src = {'show_name': w['show_name'] or '', 'purpose': w['purpose'] or '',
            'show_or_purpose': w['show_name'] or w['purpose'] or 'House fire watch',
-           'room': w['venue'] or '', 'watch_date': _us_date(day), 'end_date': _us_date(end),
+           'room': w['venue'] or w['show_venue'] or '', 'watch_date': _us_date(day), 'end_date': _us_date(end),
            'start': _clock(start), 'end': _clock(end),
            'blocks': str(len(parts)), 'hours': str(hours), 'extra_hours': str(max(0, hours - BASE_HOURS)),
            'effect': w['effect'] or '', 'notes': w['notes'] or '',
@@ -1008,6 +1008,23 @@ def _form_auto(db, w, fields):
     return out
 
 
+def unique_box_names(fields):
+    """Values are kept by box name, so two boxes with one name print one value.
+    Gives each later one a free name, in place. The builder could make such
+    names before 3.112.0 (delete a box, then add one)."""
+    boxes = [f for f in fields if isinstance(f, dict) and f.get('name')] if isinstance(fields, list) else []
+    used, seen = {f['name'] for f in boxes}, set()
+    for f in boxes:
+        name, n = f['name'], 2
+        if name in seen:
+            while f'{name}_{n}' in used:
+                n += 1
+            f['name'] = f'{name}_{n}'
+            used.add(f['name'])
+        seen.add(f['name'])
+    return fields
+
+
 def _template(db, cfg):
     """(template row, its fields), or (None, []) when none is set."""
     t = db.execute(f"SELECT id, name, page_count, s3_key, content_sha256, {_d['template_blob_col']()} "
@@ -1020,7 +1037,7 @@ def _template(db, cfg):
         fields = [x for x in json.loads(f or '[]') if isinstance(x, dict) and x.get('name')]
     except (TypeError, ValueError):
         fields = []
-    return t, fields
+    return t, unique_box_names(fields)
 
 
 def _overrides(w):
@@ -1033,6 +1050,9 @@ def _overrides(w):
 
 NO_TEMPLATE = ('No PDF form is set for fire watch. Open the Fire Watch settings and select one of the '
                'PDF form templates.')
+
+
+_ISO_DATE = re.compile(r'^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$')
 
 
 class _FormError(Exception):
@@ -1053,6 +1073,9 @@ def _make_pdf(wid):
         if not t:
             raise _FormError(NO_TEMPLATE, 409)
         values = {**_form_auto(db, w, fields), **_overrides(w)}
+        # Dates from the Advance Sheet and the date pickers are YYYY-MM-DD:
+        # print them as the other dates of the form.
+        values = {k: (_us_date(v) or v) if isinstance(v, str) and _ISO_DATE.match(v) else v for k, v in values.items()}
         raw = _d['template_bytes'](t)
     finally:
         db.close()
@@ -1122,6 +1145,8 @@ def form_view(wid):
     labels = dict(form_sources(cfg['effects']))
     return jsonify({
         'template': {'id': t['id'], 'name': t['name'], 'page_count': t['page_count']} if t else None,
+        # Only admins and content admins can open the builder (its route's rule).
+        'can_build': session.get('user_role') == 'admin' or bool(session.get('is_content_admin')),
         'message': None if t else NO_TEMPLATE,
         'recipients': cfg['recipients'], 'email_text': cfg['email_text'], 'auto_email': cfg['auto_email'],
         'fields': [{'name': f['name'], 'label': f.get('label') or f['name'], 'type': f.get('type') or 'text',

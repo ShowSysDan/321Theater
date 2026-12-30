@@ -675,6 +675,7 @@ const _HELP_PAGES = {
         <li><strong>Upload New Template</strong>: a name, a PDF file and an optional description. <strong>Upload PDF</strong> opens the builder immediately.</li>
         <li>The list shows the pages, placed fields and last update of each template, with <strong>Open builder</strong>, <strong>PDF</strong> (the initial file) and <strong>×</strong> delete. Before you delete a template, change the advance fields that use it to a different template.</li>
         <li><strong>Builder</strong>: click and drag on the page to put a field there. Click a placed field to rename it or change its type (text, multiline, date, today, checkbox, signature). You can also link it with <strong>Pull from advance</strong>, which fills in the value of each show, or <strong>Delete field</strong>. The <strong>Fire watch</strong> group in that list has the date, times, room, effect, rate and cost. These sources have a value only on a fire watch form. Drag a corner to change the size.</li>
+        <li><strong>Link boxes automatically</strong>: the app reads the label near each box and selects its source. It also does this when you draw a box. It does not change a link that you made. Examine each link after this. If the PDF is a scan, type the label of each box first. For a fire watch form, set <strong>This form is for</strong> to Fire Watch.</li>
         <li><strong>Default new-field type</strong> sets the type of the next field that you draw. <strong>View advance field keys</strong> lists all keys that you can pull from. Click the title to rename the template.</li>
         <li>The page saves changes automatically after a short pause. <strong>Save</strong> saves immediately.</li>
       </ul>
@@ -814,7 +815,7 @@ const _HELP_PAGES = {
       <ul style="${_HELP_UL}">
         <li><strong>Open</strong> is Submitted, Seen and Sent. The status buttons (with counts) filter the list. Search finds the show, room, effect and notes.</li>
         <li><strong>Mark seen</strong> tells the requester that you started work on it.</li>
-        <li><strong>Form / send</strong> opens the PDF form. The app fills its boxes from the fire watch and the Advance Sheet. You can change a box. The preview shows the result.
+        <li><strong>Form / send</strong> opens the PDF form. The app fills its boxes from the fire watch and the Advance Sheet. You can change a box. The preview shows the result. A note gives the names of the blank boxes, and tells you why they are blank.
           <ul style="${_HELP_UL}">
             <li><strong>Send by e-mail</strong> sends the form to the addresses in Settings and marks the fire watch <strong>Sent</strong>.</li>
             <li><strong>Download</strong> gives you the PDF. After you send it yourself, click <strong>Mark as Sent</strong>.</li>
@@ -827,7 +828,7 @@ const _HELP_PAGES = {
         <li><strong>Cost</strong> = the special effects permit for the day + the fire watch. The fire watch has one price for the first 4 hours and a price for each hour after that. The app selects the short-notice permit or the standard permit from the days between the request and the fire watch. You can enter a different cost.</li>
         <li>The cost is on the <strong>Assets tab</strong> and in <strong>Reports</strong>. The invoices include it only if you tick <strong>Bill on the show's invoices</strong>.</li>
         <li><strong>+ Add House Fire Watch</strong>: a fire watch that is not for a show. The security rundown includes it.</li>
-        <li><strong>Settings</strong>: the days for short notice, the two permit fees, the two fire watch prices, the effect types, the PDF form, the addresses, automatic e-mail and automatic completion. To make the PDF form, go to Settings → PDF Form Templates. In the source list of a box, use the <strong>Fire watch</strong> group.</li>
+        <li><strong>Settings</strong>: the days for short notice, the two permit fees, the two fire watch prices, the effect types, the PDF form, the addresses, automatic e-mail and automatic completion. To make the PDF form, go to Settings → PDF Form Templates. In the builder, click <strong>Link boxes automatically</strong>, then examine each link.</li>
       </ul><h4 style="margin:0">Piano Tuning</h4><p><strong>The list of all piano tunings</strong> that users requested from show pages (Advance tab → Piano Tuning). It is for admins and for users with the <em>Piano Tuning Manager</em> permission.</p>
       <ul style="${_HELP_UL}">
         <li><strong>Open</strong> is Requested, Seen / In progress and Scheduled. The status buttons (with counts) filter the list. Search finds the show, piano, vendor and PM.</li>

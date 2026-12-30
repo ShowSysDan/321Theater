@@ -44,6 +44,20 @@
       To change the size, drag a corner. The system saves changes automatically.
     </p>
     <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:12px">
+      {% if fire_sources %}
+      <label style="font-size:11px;color:var(--text-dim);letter-spacing:.05em" for="pdf-form-kind">THIS FORM IS FOR</label>
+      <select id="pdf-form-kind" class="field-input" style="font-size:12px;margin-bottom:8px">
+        <option value="fire"{% if is_fire_form or 'fire' in (template.name or '')|lower %} selected{% endif %}>Fire Watch</option>
+        <option value="advance"{% if not is_fire_form and 'fire' not in (template.name or '')|lower %} selected{% endif %}>Advance Sheet</option>
+      </select>
+      {% endif %}
+      <button type="button" class="btn btn-sm btn-primary" onclick="linkBoxes()" style="width:100%;font-size:11px">Link boxes automatically</button>
+      <p class="field-hint" style="font-size:10px;color:var(--text-dim);margin-top:6px">
+        The app reads the label of each box and selects its source. It does not change a link that you made. Examine each link after this.
+      </p>
+      <p id="pdf-link-result" class="pdf-link-result" role="status" hidden></p>
+    </div>
+    <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:12px">
       <button type="button" class="btn btn-sm btn-ghost" onclick="openAdvanceKeyList()" style="width:100%;font-size:11px">
         View advance field keys
       </button>
@@ -58,6 +72,7 @@
 </div>
 
 <script src="{{ url_for('static', filename='js/vendor/pdfjs/pdf.js') }}"></script>
+<script src="{{ url_for('static', filename='js/pdf_link.js') }}?v={{ app_version }}"></script>
 <script>
 const TEMPLATE_ID  = {{ template.id }};
 const PDF_URL      = "{{ url_for('pdf_template_file', tid=template.id) }}";
@@ -80,7 +95,9 @@ let _pages = [];       // [{ viewport, pageDiv }]
 let _advanceFields = []; // [{field_key, label, ...}] from /api/form-fields
 let _autoSaveTimer = null;
 
+let _edits = 0;        // counts changes, so a save never replaces a newer one
 function markDirty() {
+  _edits++;
   _dirty = true;
   document.getElementById('pdf-save-status').textContent = 'Unsaved changes…';
   // Debounced auto-save — gives users ~1.5s to keep typing without saving
@@ -102,8 +119,11 @@ function _advanceFieldOptions(selected) {
   // Fire watch values: filled only on a fire watch form.
   const fire = FIRE_SOURCES.slice();
   if (selected.startsWith('fw:') && !fire.some(s => s[0] === selected)) fire.push([selected, selected]);
-  if (!fire.length) return opts;
-  return `<optgroup label="Advance Sheet">${opts}</optgroup><optgroup label="Fire watch">` + fire.map(([k, label]) =>
+  // A link to a field that left the form stays, and shows here.
+  const gone = selected && !selected.startsWith('fw:') && _advanceFields.length && !_advanceFields.some(f => f.field_key === selected)
+    ? `<option value="${escapeHtml(selected)}" selected>${escapeHtml(selected)} (not on the form now)</option>` : '';
+  if (!fire.length) return gone + opts;
+  return `<optgroup label="Advance Sheet">${gone}${opts}</optgroup><optgroup label="Fire watch">` + fire.map(([k, label]) =>
     `<option value="${escapeHtml(k)}"${k === selected ? ' selected' : ''}>${escapeHtml(label)}</option>`).join('') + '</optgroup>';
 }
 
@@ -124,6 +144,7 @@ async function _loadAdvanceFields() {
     }
     flat.sort((a, b) => a.label.localeCompare(b.label));
     _advanceFields = flat;
+    if (_fields.length) renderFieldList();
   } catch (e) { /* leave empty */ }
 }
 
@@ -185,10 +206,69 @@ async function loadPdf() {
     pageDiv.appendChild(overlay);
     container.appendChild(pageDiv);
     await page.render({canvasContext: canvas.getContext('2d'), viewport}).promise;
-    _pages.push({viewport, pageDiv, overlay});
+    _pages.push({viewport, pageDiv, overlay, words: await _pageWords(page, viewport)});
     _wireDrawing(overlay, p - 1);
   }
   _fields = (INITIAL_FIELDS || []).map(f => Object.assign({}, f));
+  redrawFields();
+  renderFieldList();
+}
+
+// The printed text of a page, in the coordinates of the boxes.
+async function _pageWords(page, viewport) {
+  if (viewport.rotation) return [];
+  try {
+    return (await page.getTextContent()).items.filter(t => t.str && t.str.trim()).map(t => {
+      const [x, y] = viewport.convertToViewportPoint(t.transform[4], t.transform[5]);
+      const h = Math.hypot(t.transform[2], t.transform[3]) || 10;
+      return {str: t.str, x: x / PDF_SCALE, y: y / PDF_SCALE - h * 0.8, w: t.width, h};
+    });
+  } catch (e) { return []; }
+}
+
+const _isDefaultLabel = f => !f.label || f.label === f.name || /^field_\d+$/.test(f.label);
+
+// Give a box its printed label (if it has no name of its own) and a source.
+function _linkBox(f) {
+  const kind = document.getElementById('pdf-form-kind'), pg = _pages[f.page];
+  const ctx = {fire: !!kind && kind.value === 'fire', sources: FIRE_SOURCES, advance: _advanceFields};
+  const printed = pg ? PdfLink.near(pg.words, f, _fields.filter(o => o.page === f.page)) : '';
+  let key = _isDefaultLabel(f) ? null : PdfLink.guess(f.label, f.type, ctx);
+  key = key || PdfLink.guess(printed, f.type, ctx);
+  if (printed && _isDefaultLabel(f)) f.label = f._autoLabel = printed;
+  if (key && !f.source_key) f.source_key = f._autoKey = key;
+  return !!f.source_key;
+}
+
+// A new label or type can name a source. A link made by hand stays.
+function relinkField(i, typeChanged) {
+  const f = _fields[i];
+  if (!f) return;
+  if (typeChanged) {                 // a check box has its label on the other side
+    if (f._autoLabel && f.label === f._autoLabel) f.label = f.name;
+    if (f._autoKey && f.source_key === f._autoKey) f.source_key = null;
+  }
+  if (!f.source_key) _linkBox(f);
+  redrawFields();
+  renderFieldList();
+}
+
+function _sourceLabel(key) {
+  const s = FIRE_SOURCES.find(x => x[0] === key) || (a => a && [key, a.label])(_advanceFields.find(x => x.field_key === key));
+  return s ? s[1] : key;
+}
+
+async function linkBoxes() {
+  await _formFieldsReady;
+  const out = document.getElementById('pdf-link-result');
+  const open = _fields.filter(f => !f.source_key);
+  const left = open.filter(f => !_linkBox(f) && f.type !== 'signature' && f.type !== 'today');
+  const linked = open.filter(f => f.source_key).length;
+  out.hidden = false;
+  out.textContent = !_fields.length ? 'There are no fields on the page. First, drag a box on each blank of the form.'
+    : !open.length ? 'All fields have a link.'
+    : `New links: ${linked}.` + (left.length ? ` No source found for: ${left.map(f => f.label).join(', ')}. Select a source for each of these, or keep it blank.` : '');
+  if (open.length) markDirty();
   redrawFields();
   renderFieldList();
 }
@@ -232,7 +312,7 @@ function _wireDrawing(overlay, pageIndex) {
     if (w < 6 || h < 6) return;  // too tiny, treat as click
     const type = document.getElementById('pdf-default-type').value || 'text';
     const idx = _fields.length;
-    const nm = `field_${idx + 1}`;
+    const nm = PdfLink.freeName(_fields);
     _fields.push({
       name: nm,
       label: nm,
@@ -244,6 +324,7 @@ function _wireDrawing(overlay, pageIndex) {
       h: h  / PDF_SCALE,
       font_size: type === 'multiline' ? 9 : 10,
     });
+    _linkBox(_fields[idx]);
     markDirty();
     redrawFields();
     renderFieldList();
@@ -314,16 +395,18 @@ function renderFieldList() {
         <span class="pdf-field-row-name">${escapeHtml(f.label || f.name)}</span>
         <span class="pdf-field-row-type">${escapeHtml(f.type)}</span>
       </div>
+      <div class="pdf-field-row-src${f.source_key ? '' : ' none'}" onclick="selectField(${i})">${f.source_key ? '← ' + escapeHtml(_sourceLabel(f.source_key))
+        : f.type === 'signature' ? 'signed by hand' : f.type === 'today' ? "← today's date" : 'no link: prints blank'}</div>
       ${i === _selected ? `
       <div class="pdf-field-row-edit">
         <label>Name (key)
           <input type="text" value="${escapeHtml(f.name)}" oninput="updateField(${i}, 'name', this.value)">
         </label>
         <label>Label
-          <input type="text" value="${escapeHtml(f.label)}" oninput="updateField(${i}, 'label', this.value)">
+          <input type="text" value="${escapeHtml(f.label)}" oninput="updateField(${i}, 'label', this.value)" onchange="relinkField(${i})">
         </label>
         <label>Type
-          <select onchange="updateField(${i}, 'type', this.value)">
+          <select onchange="updateField(${i}, 'type', this.value); relinkField(${i}, true)">
             <option value="text"${f.type==='text'?' selected':''}>text</option>
             <option value="multiline"${f.type==='multiline'?' selected':''}>multiline</option>
             <option value="date"${f.type==='date'?' selected':''}>date (selectable)</option>
@@ -333,7 +416,7 @@ function renderFieldList() {
           </select>
         </label>
         <label>Pull from advance (optional)
-          <select onchange="updateField(${i}, 'source_key', this.value || null)" data-source-key-select>
+          <select onchange="updateField(${i}, 'source_key', this.value || null); renderFieldList()" data-source-key-select>
             <option value="">— none —</option>
             ${_advanceFieldOptions(f.source_key || '')}
           </select>
@@ -420,6 +503,7 @@ function startResize(e, i) {
 async function saveTemplateFields(isAuto) {
   if (_autoSaveTimer) { clearTimeout(_autoSaveTimer); _autoSaveTimer = null; }
   document.getElementById('pdf-save-status').textContent = 'Saving…';
+  const sent = _edits;
   try {
     const r = await fetch(SAVE_URL, {
       method: 'POST',
@@ -428,9 +512,19 @@ async function saveTemplateFields(isAuto) {
     });
     const j = await r.json();
     if (j.success) {
-      _fields = j.fields;
-      markClean();
-      renderFieldList();
+      // A change made while the save ran is newer than the answer: keep it.
+      // Its own save is on the way (markDirty).
+      if (sent === _edits) {
+        // Take only what the server corrected; a redraw would close an open
+        // list or take the cursor out of a text box.
+        const same = JSON.stringify(j.fields.map(f => f.name)) === JSON.stringify(_fields.map(f => f.name));
+        if (j.fields.length === _fields.length) _fields.forEach((f, i) => Object.assign(f, j.fields[i]));
+        else _fields = j.fields;
+        markClean();
+        if (!same) { redrawFields(); renderFieldList(); }
+      } else {
+        document.getElementById('pdf-save-status').textContent = 'Unsaved changes…';
+      }
       _showSaveToast(isAuto ? 'Auto-saved' : 'Saved');
     } else {
       document.getElementById('pdf-save-status').textContent = j.error || 'The save was not successful.';
@@ -449,7 +543,7 @@ window.addEventListener('beforeunload', (e) => {
 
 // Kick off both in parallel — advance field list is needed for the
 // "Pull from advance" dropdown, PDF render is needed for placement.
-_loadAdvanceFields();
+const _formFieldsReady = _loadAdvanceFields();
 loadPdf();
 </script>
 <style>
@@ -625,6 +719,9 @@ loadPdf();
 }
 .pdf-field-row-name { font-weight: 600; }
 .pdf-field-row-type { color: var(--text-dim); font-size: 10px; letter-spacing: .04em; text-transform: uppercase; }
+.pdf-field-row-src { padding: 0 8px 6px; font-size: 10.5px; color: var(--ok-text); cursor: pointer; overflow-wrap: anywhere; }
+.pdf-field-row-src.none { color: var(--warn-text); }
+.pdf-link-result { font-size: 11px; line-height: 1.45; margin: 8px 0 0; color: var(--text); overflow-wrap: anywhere; }
 .pdf-field-row-edit {
   border-top: 1px solid var(--border);
   padding: 8px;

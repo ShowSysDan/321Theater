@@ -626,6 +626,7 @@
       const now = s.d.fields.find(f => f.name === name), row = boxes.querySelector(`[data-box="${CSS.escape(name)}"]`);
       D.fields = s.d.fields;
       if (now && row) row.replaceWith(box(now));
+      showBlank();
       if (!busy) preview();
     }
     const asText = v => v && typeof v === 'object' ? v.text || '' : v || '';
@@ -643,6 +644,28 @@
         : h('div', {class: 'sub', text: f.source_key ? 'Automatic: ' + f.source_label : f.type === 'signature' ? 'Type the name to sign' : 'No automatic value'});
       return h('div', {class: 'fw-box' + (f.type === 'checkbox' ? ' fw-box-c' : ''), 'data-box': f.name},
         h('label', {class: 'field-label', for: id, text: f.label}), inp, src);
+    }
+
+    // Name the boxes that print blank, and why, before the form goes out.
+    const blank = h('div', {class: 'fw-blank', role: 'status'});
+    function showBlank() {
+      const none = D.fields.filter(f => f.type !== 'checkbox' && f.type !== 'signature' && !asText(f.value).trim()), names = fs => fs.map(f => f.label).join(', ');
+      const hand = none.filter(f => !f.source_key), empty = none.filter(f => f.source_key);
+      const builder = `/settings/pdf-templates/${D.template.id}/edit`;
+      const linked = D.fields.some(f => f.source_key);
+      blank.replaceChildren(...[
+        !linked && D.fields.length ? h('p', {class: 'fw-note fw-note-red', text: 'No box of this form has a link to the fire watch or the Advance Sheet. Thus, the app cannot fill it. In the PDF form builder, click Link boxes automatically.'}) : null,
+        empty.length ? h('p', {class: 'fw-hint', text: `Blank, because the fire watch or the Advance Sheet has no value: ${names(empty)}.`}) : null,
+        hand.length && linked ? h('p', {class: 'fw-hint', text: `Blank, because the box has no link: ${names(hand)}.`}) : null,
+        D.can_build && (hand.length || !linked) ? h('p', {class: 'fw-hint'}, h('a', {href: builder, class: 'no-prefetch', text: 'Open this form in the PDF form builder'})) : null,
+      ].filter(Boolean));
+    }
+
+    // A box typed just now saves first. False = it is still busy or not saved.
+    async function settled() {
+      if (document.activeElement) document.activeElement.blur();
+      for (let i = 0; busy && i < 50; i++) await new Promise(ok => setTimeout(ok, 100));
+      return !busy && state.textContent !== 'Not saved';
     }
 
     async function preview() {
@@ -685,7 +708,7 @@
           h('div', {class: 'fw-form-l'},
             h('div', {class: 'fw-area-h'}, 'BOXES ON THE FORM ', state),
             h('p', {class: 'fw-hint', text: RO ? '' : 'The app fills each box from the fire watch and the Advance Sheet. If you change a box, the app saves it and the preview updates.'}),
-            boxes),
+            blank, boxes),
           view),
           canSend ? h('div', {class: 'fw-area'}, h('div', {class: 'fw-area-h', text: 'SEND BY E-MAIL'}),
             w.show_is_test ? h('div', {class: 'fw-to fw-warn', text: TEST_NOTE + ' Download the form to examine it.'})
@@ -693,13 +716,17 @@
               : h('div', {class: 'fw-to fw-warn'}, 'There is no address for the form. ', btn('Add an address', 'btn-xs btn-ghost', () => { x.close(); settingsDialog(); })),
             field('E-MAIL TEXT', msg)) : null].filter(Boolean));
         x.msg = msg;
+        showBlank();
         preview();
       }
       x.foot.replaceChildren();
       if (back) x.foot.append(btn('← Manage', 'btn-ghost', async () => {
         const g = await api(`/fire-watches/${w.id}`); x.close(); if (g.ok) manage(g.d.watch); }));
       x.foot.append(h('span', {style: 'margin-right:auto'}));
-      if (D.template) x.foot.append(h('a', {class: 'btn btn-ghost no-prefetch', href: `/fire-watches/${w.id}/form.pdf?download=1`, text: 'Download'}));
+      if (D.template) x.foot.append(btn('Download', 'btn-ghost', async () => {
+        if (!await settled() && !confirm('The last change is not saved. Download the form without it?')) return;
+        location.href = `/fire-watches/${w.id}/form.pdf?download=1`;
+      }, 'The filled form as a PDF'));
       if (canSend && early()) x.foot.append(btn(D.auto_email && !w.show_is_test ? 'Mark as Sent, no e-mail' : 'Mark as Sent', 'btn-ghost', async function () {
         this.disabled = true;
         const s = await saveSent(w.id, {status: 'sent', base_status: w.status, no_email: true}, null);
@@ -714,8 +741,7 @@
     }
 
     async function send(b, resend) {
-      if (document.activeElement) document.activeElement.blur();         // a box typed just now saves first
-      for (let i = 0; busy && i < 50; i++) await new Promise(ok => setTimeout(ok, 100));
+      await settled();
       if (busy) return;
       b.disabled = true; b.textContent = 'Sending…';
       const body = {message: x.msg.value.trim()};
@@ -773,7 +799,7 @@
         h('p', {class: 'fw-hint fw-wide', text: 'The cost of a day is the permit plus the fire watch. If a price is empty, the cost stays empty. A new price applies to new fire watches only. To use it for an earlier fire watch, open the fire watch and click Use the prices of today.'})),
       sec('EFFECT TYPES', field('ONE EFFECT ON EACH LINE', I.effects, {wide: true})),
       sec('FORM', field('PDF FORM', I.pdf_template_id, {wide: true, extra: h('p', {class: 'fw-hint'},
-          'Admins and content admins make the forms in ', h('a', {href: '/settings/pdf-templates', text: 'PDF Form Templates'}), '. In a form, use the Fire watch sources to fill the boxes.')}),
+          'Admins and content admins make the forms in ', h('a', {href: '/settings/pdf-templates', text: 'PDF Form Templates'}), '. There, click Link boxes automatically. Then examine each link.')}),
         field('SEND THE FORM TO', I.recipients, {wide: true, hint: 'Put a comma between two addresses.'}),
         field('E-MAIL TEXT', I.email_text, {wide: true}),
         h('label', {class: 'fw-check fw-wide'}, I.auto_email, h('span', null, h('strong', {text: 'E-mail the form automatically when I mark a watch Sent'}),
