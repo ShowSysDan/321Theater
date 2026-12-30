@@ -1,19 +1,28 @@
 """
-Fire Watch — one fire guard for one or more 4-hour blocks (module `fire_watch`).
+Fire Watch — one fire guard and one special effects permit a day (module `fire_watch`).
 
 A PM requests a watch on the show page (Advance tab, the `fire_watch` form
 field); the fire watch manager (admins + users.is_fire_watch_manager) works the
-list on /external-services, fills the PDF form and sends it. A show can have
-many watches; a HOUSE watch (show_id NULL) is one the manager adds with no show.
+list on /external-services, fills the PDF form and sends it. A show has ONE
+watch (= one form, one permit) for each day with effects; a HOUSE watch (show_id NULL) is one the manager adds with no show.
 
 Rules this file keeps:
   * Never imports app.py: ONE register(app, **deps) call. Never gates on is_app_*.
-  * One person, always. End = start + 4 h x blocks (it may be on a later day).
-  * RATE: days = watch date - notice_date; days <= fire_watch_cutoff_days ->
-    'short', else 'standard'. notice_date = the request day; only a PM moving
-    the watch date restarts it. The rate is a SNAPSHOT (rate_amount): a
-    settings change never reprices a watch — only an edit that changes the
-    rate type, or the manager's `reprice`, reads the settings again.
+  * One person, always. End = start + hours (it may be on the next day).
+  * ONE PER DAY: a show can't get a second open watch on a date (_day_taken,
+    under the show's row lock). All effects of the day go on that one form
+    (`effect` = names joined with EFFECT_SEP). A request for many days makes
+    one watch for each.
+  * COST = permit + watch. Permit: days = watch date - notice_date; days <=
+    fire_watch_cutoff_days -> 'short', else 'standard'. notice_date = the
+    request day; only a PM moving the watch date restarts it. Watch: a fixed
+    price for the first BASE_HOURS, then a price for each hour more. All three
+    amounts are SNAPSHOTS on the row: a settings change never reprices a watch
+    — only an edit that changes the permit type, or the manager's `reprice`,
+    reads the settings again.
+  * Rows from before 3.111.0 have hours NULL (= blocks x 4) and no amounts but
+    rate_amount: they keep their cost until an edit of date / hours, or
+    `reprice`, calculates it by the rule above.
   * A show watch that is not cancelled owns ONE schedule row
     (schedule_rows.fire_watch_id): written only by app.py's
     _sync_managed_schedule_rows from schedule_rows() below, from the moment it
@@ -50,9 +59,12 @@ STATUSES = ('requested', 'seen', 'sent', 'completed', 'cancelled')
 STATUS_LABELS = {'requested': 'Submitted', 'seen': 'Seen', 'sent': 'Sent',
                  'completed': 'Completed', 'cancelled': 'Cancelled'}
 OPEN_STATUSES = ('requested', 'seen', 'sent')
-RATE_LABELS = {'short': 'Short-notice rate', 'standard': 'Standard rate'}
-BLOCK_HOURS = 4
-MAX_BLOCKS = 12
+RATE_LABELS = {'short': 'Short-notice permit', 'standard': 'Standard permit'}
+BASE_HOURS = 4               # the fixed first part of a watch, and its minimum
+MAX_HOURS = 24
+MAX_DAYS = 31                # days in one request
+FORM_PARTS = 12              # 4-hour parts a PDF form can name (fw:block<n>_*)
+EFFECT_SEP = ' + '
 URGENT_DAYS = 7
 COMPLETE_DAYS_MAX = 60
 CUTOFF_MAX = 365
@@ -64,16 +76,18 @@ RENTAL_LOCKED = ('This line comes from Fire Watch. The fire watch manager change
 DEFAULT_EFFECTS = ['Haze / Fog', 'Pyrotechnics', 'Open Flame', 'Candles', 'Lasers',
                    'Dry Ice / Low Fog', 'Cryo / CO2', 'Confetti', 'Other']
 PREFIX = 'fire_watch_'
-DEFAULTS = {'cutoff_days': '14', 'rate_short': '', 'rate_standard': '',
+RATE_KEYS = ('permit_short', 'permit_standard', 'rate_first', 'rate_hour')
+DEFAULTS = {'cutoff_days': '14', 'permit_short': '300.00', 'permit_standard': '150.00',
+            'rate_first': '292.00', 'rate_hour': '73.00',
             'effects': json.dumps(DEFAULT_EFFECTS), 'pdf_template_id': '', 'recipients': '',
             'email_text': 'The fire watch form is attached.', 'auto_email': '0',
             'complete_mode': 'manual', 'complete_days': '1'}
 
-_REQUEST_FIELDS = ('watch_date', 'start_time', 'blocks', 'effect', 'notes', 'venue')
+_REQUEST_FIELDS = ('watch_date', 'start_time', 'hours', 'effect', 'notes', 'venue')
 _MANAGER_FIELDS = ('purpose', 'cost', 'cost_override', 'bill_on_invoice', 'manager_notes')
 _MANAGER_KEYS = _MANAGER_FIELDS + ('reprice', 'no_email', 'resend')
 # What the PDF form says: a change after it was mailed means the form is old.
-_FORM_FIELDS = ('watch_date', 'start_time', 'blocks', 'effect', 'notes', 'venue', 'purpose')
+_FORM_FIELDS = ('watch_date', 'start_time', 'hours', 'effect', 'notes', 'venue', 'purpose')
 # Never sent to a PM.
 _PRIVATE = ('manager_notes', 'form_values', 'requested_by', 'sent_by', 'updated_by',
             'cancel_requested_by', 'emailed_by', 'emailed_to', 'email_state', 'email_state_at')
@@ -125,8 +139,7 @@ def _effects(raw):
 def settings():
     mode = _get('complete_mode')
     return {'cutoff_days': _int_in(_get('cutoff_days'), 0, CUTOFF_MAX, 14),
-            'rate_short': _money_or_none(_get('rate_short')),
-            'rate_standard': _money_or_none(_get('rate_standard')),
+            **{k: _money_or_none(_get(k)) for k in RATE_KEYS},
             'effects': _effects(_get('effects')),
             'pdf_template_id': _int_in(_get('pdf_template_id'), 1, 2**31 - 1, None),
             'recipients': _d['parse_extra'](_get('recipients'))[0],
@@ -143,11 +156,24 @@ def _start_minutes(hhmm):
     return int(m[1]) * 60 + int(m[2]) if m else 0
 
 
-def _span(watch_date, start_time, blocks):
-    """[(start, end), …] datetimes of each 4-hour block."""
+def _hours(w):
+    """Length of a stored watch. hours NULL = made as 4-hour blocks (before 3.111.0)."""
+    return int(w['hours'] or (w['blocks'] or 1) * BASE_HOURS)
+
+
+def _span(watch_date, start_time, hours):
+    """(start, end) datetimes."""
     t = datetime.combine(watch_date, datetime.min.time()) + timedelta(minutes=_start_minutes(start_time))
-    step = timedelta(hours=BLOCK_HOURS)
-    return [(t + step * i, t + step * (i + 1)) for i in range(int(blocks or 1))]
+    return t, t + timedelta(hours=hours)
+
+
+def _parts(start, end):
+    """[(start, end), …] of each 4-hour part; the last can be shorter."""
+    out, step = [], timedelta(hours=BASE_HOURS)
+    while start < end:
+        out.append((start, min(start + step, end)))
+        start += step
+    return out
 
 
 def _sched_time(dt, day):
@@ -167,16 +193,49 @@ def _rate_why(watch_date, notice_date, rate_type):
     return f"{when}: {RATE_LABELS.get(rate_type, 'no rate').lower()}"
 
 
+def _watch_cost(first, hour, hours):
+    """The fire watch without its permit; None when an amount it needs is not set."""
+    more = max(0, hours - BASE_HOURS)
+    if first is None or (more and hour is None):
+        return None
+    return round(float(first) + more * float(hour or 0), 2)
+
+
 def _price(vals, cur, cfg, fresh=False):
-    """{rate_type, rate_amount, cost} for a watch. The stored rate stays while
-    its type is the same (settings changes never reprice), unless `fresh`."""
+    """The price columns of a watch. The stored amounts stay (the permit while
+    its type is the same): settings changes never reprice, unless `fresh`."""
     rt = _rate_type(vals['watch_date'], vals['notice_date'], cfg['cutoff_days'])
-    if cur and not fresh and cur['rate_type'] == rt and cur['rate_amount'] is not None:
-        amount = float(cur['rate_amount'])
-    else:
-        amount = cfg['rate_' + rt]
-    return {'rate_type': rt, 'rate_amount': amount,
-            'cost': None if amount is None else round(amount * vals['blocks'], 2)}
+
+    def kept(col, key, same=True):
+        old = cur[col] if cur and not fresh and same else None
+        return cfg[key] if old is None else float(old)
+    permit = kept('permit_amount', 'permit_' + rt, bool(cur) and cur['rate_type'] == rt)
+    first, hour = kept('first_amount', 'rate_first'), kept('hour_amount', 'rate_hour')
+    watch = _watch_cost(first, hour, vals['hours'])
+    return {'rate_type': rt, 'rate_amount': None, 'permit_amount': permit, 'first_amount': first,
+            'hour_amount': hour, 'cost': None if permit is None or watch is None else round(permit + watch, 2)}
+
+
+def _has_parts(w):
+    """The cost is permit + watch as calculated (not typed, not an old block price)."""
+    return not w['cost_override'] and w['cost'] is not None and w['permit_amount'] is not None
+
+
+def _effect_list(text):
+    return [x.strip() for x in (text or '').split(EFFECT_SEP) if x.strip()]
+
+
+def _day_taken(db, show_id, days, but=0):
+    """The first of `days` on which the show has a different open watch, or None.
+    The caller holds the show's row lock."""
+    r = db.execute("SELECT MIN(watch_date) AS d FROM fire_watches WHERE show_id=%s AND id<>%s "
+                   "AND status<>'cancelled' AND watch_date = ANY(%s)", (show_id, but, list(days))).fetchone()
+    return _d['as_date'](r['d'])
+
+
+def _taken_msg(day):
+    return (f"This show has a fire watch on {_d['mail_date'](day)}. Each day has one form. Change that fire "
+            'watch: add the effect, or change the hours.')
 
 
 # ── what the show carries: schedule row + charge line ─────────────────────────
@@ -187,11 +246,11 @@ def schedule_rows(db, show_id):
     description, notes)."""
     out = []
     for w in db.execute(
-            "SELECT id, watch_date, start_time, blocks, effect, status FROM fire_watches "
+            "SELECT id, watch_date, start_time, hours, blocks, effect, status FROM fire_watches "
             "WHERE show_id = %s AND status <> 'cancelled' ORDER BY watch_date, start_time, id",
             (show_id,)).fetchall():
         day = _d['as_date'](w['watch_date'])
-        end = _span(day, w['start_time'], w['blocks'])[-1][1]
+        end = _span(day, w['start_time'], _hours(w))[1]
         notes = ' · '.join(x for x in (
             (w['effect'] or '').strip(),
             'Requested' if w['status'] in ('requested', 'seen') else '') if x)
@@ -200,9 +259,13 @@ def schedule_rows(db, show_id):
     return out
 
 
+def _usd(v):
+    return f'${float(v):,.2f}' if v is not None else ''
+
+
 def _times_text(w):
     day = _d['as_date'](w['watch_date'])
-    end = _span(day, w['start_time'], w['blocks'])[-1][1]
+    end = _span(day, w['start_time'], _hours(w))[1]
     off = (end.date() - day).days
     return (f"{w['start_time']}–{end.strftime('%H:%M')}"
             + (' (next day)' if off == 1 else f' (+{off} days)' if off else ''))
@@ -227,6 +290,9 @@ def sync_charge(db, wid):
         return
     desc = 'Fire watch' + (f" — {w['effect']}" if w['effect'] else '') \
         + f" ({_d['as_date'](w['watch_date']).isoformat()}, {_times_text(w)})"
+    if _has_parts(w):
+        desc += (f" — special effects permit {_usd(w['permit_amount'])}, "
+                 f"fire watch {_usd(w['cost'] - w['permit_amount'])}")
     if rows:
         rid = rows[0]['id']
         before = snap(db, 'show_external_rentals', rid)
@@ -272,23 +338,21 @@ _SELECT_TZ = _SELECT.replace('w.*', 'w.*, ' + ', '.join(
 def _out(w, manager):
     d = {k: v for k, v in dict(w).items() if not k.endswith('_tz')}
     day, notice = _d['as_date'](w['watch_date']), _d['as_date'](w['notice_date'])
-    spans = _span(day, w['start_time'], w['blocks'])
-    end = spans[-1][1]
+    end = _span(day, w['start_time'], _hours(w))[1]
+    d.pop('blocks', None)
     d['watch_date'], d['notice_date'] = day.isoformat(), notice.isoformat() if notice else None
     for c in _STAMPS:
         d[c] = _d['ts_out'](w.get(c + '_tz', w.get(c)))
-    for k in ('cost', 'rate_amount'):
+    for k in ('cost', 'rate_amount', 'permit_amount', 'first_amount', 'hour_amount'):
         d[k] = float(d[k]) if d[k] is not None else None
     d.update(
         house=w['show_id'] is None,
         show_name=w['show_name'] if w['show_id'] is not None else None,
         status_label=STATUS_LABELS.get(w['status'], w['status']),
-        hours=int(w['blocks']) * BLOCK_HOURS,
+        hours=_hours(w),
         end_time=end.strftime('%H:%M'), end_date=end.date().isoformat(),
         times_text=_times_text(w),
-        block_times=[{'start': a.strftime('%H:%M'), 'end': b.strftime('%H:%M'),
-                      'start_date': a.date().isoformat(), 'end_date': b.date().isoformat()}
-                     for a, b in spans],
+        watch_cost=round(d['cost'] - d['permit_amount'], 2) if _has_parts(d) else None,
         rate_label=RATE_LABELS.get(w['rate_type'], ''),
         rate_why=_rate_why(day, notice, w['rate_type']) if notice and w['rate_type'] else '',
         cancel_pending=bool(w['cancel_requested_at']) and w['status'] in OPEN_STATUSES)
@@ -439,14 +503,14 @@ def _user_email(db, uid):
     return [r['email']] if r and uid != session.get('user_id') else []
 
 
-def _mail_later(to, w, title, intro, to_manager, blocks=()):
+def _mail_later(to, w, title, intro, to_manager, blocks=(), facts=None):
     """Mail in the background: SMTP never holds up a request."""
     if not to:
         return
     url = _d['mail_url'](f"/external-services?fire={w['id']}" if to_manager or w['show_id'] is None
                          else f"/shows/{w['show_id']}?tab=advance#fire-watch-section")
     body, html = _d['mail'](f'{title} — {_title_of(w)}', eyebrow='Fire watch', intro=intro,
-                            facts=_facts(w), blocks=list(blocks),
+                            facts=facts or _facts(w), blocks=list(blocks),
                             button=('Open the fire watch', url))
     subject = f'3·2·1→THEATER: {title} — {_title_of(w)}'
     ctx = {'purpose': 'fire_watch', 'show_id': w['show_id'], 'triggered_by': session.get('user_id')}
@@ -480,6 +544,9 @@ def _clean(data, fields, cfg, cur=None):
     """({field: value}, None) for the keys of `fields` in `data`, or
     (None, message)."""
     out = {}
+    if 'blocks' in data and 'hours' not in data:        # a page from before 3.111.0
+        n = _int_in(data['blocks'], 1, FORM_PARTS, None)
+        data = dict(data, hours=n * BASE_HOURS if n else None)
     for k in fields:
         if k not in data:
             continue
@@ -496,18 +563,27 @@ def _clean(data, fields, cfg, cur=None):
             if not t:
                 return None, 'Enter the start time as HH:MM (24-hour).'
             out[k] = t
-        elif k == 'blocks':
-            n = None if isinstance(v, (bool, float)) else _int_in(v, 1, MAX_BLOCKS, None)
-            if n is None:
-                return None, f'Select the number of 4-hour blocks, from 1 to {MAX_BLOCKS}.'
+        elif k == 'hours':
+            n = None if isinstance(v, (bool, float)) else _int_in(v, BASE_HOURS, MAX_HOURS, None)
+            if n is None and not (cur and v == _hours(cur)):       # an old, longer watch stays valid
+                return None, f'Select the number of hours, from {BASE_HOURS} to {MAX_HOURS}.'
+            n = n or v
             out[k] = n
         elif k == 'effect':
-            e = str(v or '').strip()
-            if not (cur and e == (cur['effect'] or '')):      # a removed effect stays valid here
-                e = next((x for x in cfg['effects'] if x.lower() == e.lower()), None)
-                if e is None:
-                    return None, 'Select the type of effect from the list.'
-            out[k] = e
+            old = (cur['effect'] or '') if cur else ''
+            if isinstance(v, list):
+                known = {x.lower(): x for x in _effect_list(old) + cfg['effects']}  # a removed one stays valid here
+                e = list(dict.fromkeys(known.get(str(x or '').strip().lower()) for x in v))
+                if not e or None in e:
+                    return None, 'Select one or more types of effect from the list.'
+                out[k] = EFFECT_SEP.join(e)
+            else:
+                e = str(v or '').strip()
+                if e != old:
+                    e = next((x for x in cfg['effects'] if x.lower() == e.lower()), None)
+                    if e is None:
+                        return None, 'Select one or more types of effect from the list.'
+                out[k] = e
         elif k == 'cost':
             try:
                 out[k] = _money(v)
@@ -533,9 +609,9 @@ def _insert(db, vals, show_id):
 
 
 def _rates_out(cfg):
-    return {'cutoff_days': cfg['cutoff_days'], 'rate_short': cfg['rate_short'],
-            'rate_standard': cfg['rate_standard'], 'block_hours': BLOCK_HOURS,
-            'max_blocks': MAX_BLOCKS, 'today': date.today().isoformat()}
+    return {**{k: cfg[k] for k in RATE_KEYS}, 'cutoff_days': cfg['cutoff_days'],
+            'base_hours': BASE_HOURS, 'max_hours': MAX_HOURS, 'max_days': MAX_DAYS,
+            'today': date.today().isoformat()}
 
 
 # ── the show page ─────────────────────────────────────────────────────────────
@@ -567,8 +643,9 @@ def show_list(show_id):
         'watches': out, 'can_manage': manager,
         'can_request': bool(_editor(show_id)) and not show['is_tentative'],
         'tentative': show['is_tentative'] == 1,
-        'defaults': {'watch_date': first.isoformat() if first else '', 'start_time': '', 'blocks': 1,
+        'defaults': {'watch_date': first.isoformat() if first else '', 'start_time': '', 'hours': BASE_HOURS,
                      'effect': '', 'venue': show['venue'] or '', 'notes': ''},
+        'effect_sep': EFFECT_SEP,
         'effects': cfg['effects'], 'venues': venues, 'rates': _rates_out(cfg),
         'statuses': [{'key': k, 'label': STATUS_LABELS[k]} for k in STATUSES]})
 
@@ -577,13 +654,24 @@ def show_create(show_id):
     if not _editor(show_id):
         _log(f'FIRE_WATCH_DENIED show_id={show_id} reason=no_access')
         return jsonify({'error': 'Access denied'}), 403
-    cfg = settings()
-    vals, err = _clean(_d['json_obj'](), _REQUEST_FIELDS, cfg)
-    err = err or _missing(vals)
-    if not err and vals['watch_date'] < date.today() and not _d['is_manager']():
-        err = 'This date is before today. Select a different date.'
-    if err:
-        return jsonify({'error': err}), 400
+    cfg, body = settings(), _d['json_obj']()
+    # `days` = [{watch_date, start_time, hours}, …]: one watch (one form) for each.
+    days = body.get('days', [{}])
+    if not isinstance(days, list) or not 1 <= len(days) <= MAX_DAYS or not all(isinstance(x, dict) for x in days):
+        return jsonify({'error': f'Give a minimum of one and a maximum of {MAX_DAYS} days.'}), 400
+    want, err = [], None
+    for x in days:
+        vals, err = _clean({**body, **{k: x[k] for k in ('watch_date', 'start_time', 'hours') if k in x}},
+                           _REQUEST_FIELDS, cfg)
+        err = err or _missing(vals)
+        if not err and vals['watch_date'] < date.today() and not _d['is_manager']():
+            err = 'This date is before today. Select a different date.'
+        if not err and any(v['watch_date'] == vals['watch_date'] for v in want):
+            err = 'A date is in the request two times. Each day has one form.'
+        if err:
+            return jsonify({'error': err}), 400
+        want.append(vals)
+    want.sort(key=lambda v: v['watch_date'])
     db = _d['get_db']()
     try:
         show = db.execute('SELECT venue, COALESCE(is_tentative, 0) AS is_tentative FROM shows '
@@ -593,20 +681,35 @@ def show_create(show_id):
         if show['is_tentative']:
             return jsonify({'error': 'This is a tentative show. Confirm the show before you '
                                      'request a fire watch.'}), 409
-        vals['venue'] = vals.get('venue') or show['venue'] or ''
-        vals['notice_date'] = date.today()
-        vals.update(_price(vals, None, cfg))
-        wid = _insert(db, vals, show_id)
-        w = _load(db, wid)
-        _sync_show(db, w)
-        _bell_managers(db, w, 'New fire watch request', _summary(w))
+        taken = _day_taken(db, show_id, [v['watch_date'] for v in want])
+        if taken:
+            return jsonify({'error': _taken_msg(taken)}), 400
+        made = []
+        for vals in want:
+            vals['venue'] = vals.get('venue') or show['venue'] or ''
+            vals['notice_date'] = date.today()
+            vals.update(_price(vals, None, cfg))
+            w = _load(db, _insert(db, vals, show_id))
+            _sync_show(db, w)
+            _bell_managers(db, w, 'New fire watch request', _summary(w))
+            made.append(w)
         to = _manager_emails(db)
         db.commit()
     finally:
         db.close()
-    _log(f'FIRE_WATCH_ADD id={wid} show_id={show_id}')
-    _mail_later(to, w, 'Fire Watch Requested', f'{_who()} requested a fire watch.', True)
-    return jsonify({'success': True, 'watch': _out(w, _d['is_manager']())}), 201
+    for w in made:
+        _log(f"FIRE_WATCH_ADD id={w['id']} show_id={show_id}")
+    n = len(made)
+    if n == 1:
+        _mail_later(to, made[0], 'Fire Watch Requested', f'{_who()} requested a fire watch.', True)
+    else:
+        _mail_later(to, made[0], 'Fire Watches Requested',
+                    f'{_who()} requested a fire watch on {n} days. Each day is a different request with its own form.',
+                    True, [{'heading': 'Days', 'items': [
+                        f"{_d['mail_date'](w['watch_date'])}, {_times_text(w)}" for w in made]}],
+                    [f for f in _facts(made[0]) if f[0] not in ('Date', 'Time')])
+    out = [_out(w, _d['is_manager']()) for w in made]
+    return jsonify({'success': True, 'watch': out[0], 'watches': out}), 201
 
 
 def _missing(vals):
@@ -615,8 +718,8 @@ def _missing(vals):
     if 'start_time' not in vals:
         return 'Enter the start time as HH:MM (24-hour).'
     if 'effect' not in vals:
-        return 'Select the type of effect from the list.'
-    vals.setdefault('blocks', 1)
+        return 'Select one or more types of effect from the list.'
+    vals.setdefault('hours', BASE_HOURS)
     return None
 
 
@@ -682,13 +785,16 @@ def watch_update(wid):
             if vals['watch_date'] < date.today():
                 return jsonify({'error': 'This date is before today. Select a different date.'}), 400
             vals['notice_date'] = date.today()     # the notice starts again
+        if (cur['show_id'] is not None and status != 'cancelled' and (moved or cur['status'] == 'cancelled')
+                and _day_taken(db, cur['show_id'], [vals.get('watch_date', old_day)], wid)):
+            return jsonify({'error': _taken_msg(vals.get('watch_date', old_day))}), 400
         if 'cost' in vals and 'cost_override' not in vals:
             vals['cost_override'] = 1
         override = vals.get('cost_override', cur['cost_override'])
-        full = {'watch_date': vals.get('watch_date', old_day), 'blocks': vals.get('blocks', cur['blocks']),
+        full = {'watch_date': vals.get('watch_date', old_day), 'hours': vals.get('hours', _hours(cur)),
                 'notice_date': vals.get('notice_date') or _d['as_date'](cur['notice_date']) or date.today()}
         reprice = manager and bool(data.get('reprice'))
-        if moved or full['blocks'] != cur['blocks'] or reprice or (cur['cost_override'] and not override):
+        if moved or full['hours'] != _hours(cur) or reprice or (cur['cost_override'] and not override):
             p = _price(full, cur, cfg, fresh=reprice)
             if override:
                 p.pop('cost')
@@ -710,7 +816,7 @@ def watch_update(wid):
             if status != cur['status']:
                 _bell_done(db, wid)
                 title, to = _tell_requester(db, w, status)
-            elif {'watch_date', 'start_time', 'blocks', 'venue'} & set(changed) and status != 'cancelled':
+            elif {'watch_date', 'start_time', 'hours', 'venue'} & set(changed) and status != 'cancelled':
                 _bell_user(db, w, w['requested_by'], 'Fire watch changed', _summary(w))
         elif changed or status != cur['status']:
             title = 'Fire Watch Request Withdrawn' if status == 'cancelled' else 'Fire Watch Request Changed'
@@ -831,15 +937,18 @@ def form_sources(effects=None):
     out = [('fw:show_name', 'Show name'), ('fw:purpose', 'Purpose (house fire watch)'),
            ('fw:show_or_purpose', 'Show name, or the purpose of a house fire watch'),
            ('fw:room', 'Room / venue'), ('fw:watch_date', 'Date'), ('fw:end_date', 'End date'),
-           ('fw:start', 'Start time'), ('fw:end', 'End time'), ('fw:blocks', 'Number of 4-hour blocks'),
-           ('fw:hours', 'Total hours'), ('fw:effect', 'Type of effect'), ('fw:notes', 'PM notes'),
+           ('fw:start', 'Start time'), ('fw:end', 'End time'), ('fw:blocks', 'Number of 4-hour parts (a part of one counts)'),
+           ('fw:hours', 'Total hours'), ('fw:effect', 'Types of effect'), ('fw:notes', 'PM notes'),
            ('fw:requested_by', 'Requested by'), ('fw:requested_date', 'Request date'),
-           ('fw:rate_type', 'Rate type'), ('fw:rate', 'Rate for one block'), ('fw:cost', 'Cost'),
+           ('fw:rate_type', 'Permit type'), ('fw:permit', 'Special effects permit fee'),
+           ('fw:rate', 'Fire watch: first 4 hours'), ('fw:hour_rate', 'Fire watch: each hour after 4'),
+           ('fw:extra_hours', 'Hours after the first 4'), ('fw:watch_cost', 'Fire watch cost without the permit'),
+           ('fw:cost', 'Total cost'),
            ('fw:pm_name', 'PM name'), ('fw:pm_phone', 'PM phone'), ('fw:pm_email', 'PM e-mail'),
            ('fw:manager_name', 'Fire watch manager name')]
-    for i in range(1, MAX_BLOCKS + 1):
-        out += [(f'fw:block{i}_start', f'Block {i} start'), (f'fw:block{i}_end', f'Block {i} end')]
-    out += [(f'fw:effect_is:{e}', f'Check box: effect is {e}')
+    for i in range(1, FORM_PARTS + 1):
+        out += [(f'fw:block{i}_start', f'4-hour part {i} start'), (f'fw:block{i}_end', f'4-hour part {i} end')]
+    out += [(f'fw:effect_is:{e}', f'Check box: effects include {e}')
             for e in (settings()['effects'] if effects is None else effects)]
     return out
 
@@ -856,7 +965,10 @@ def _clock(dt):
 def _form_auto(db, w, fields):
     """{box name: value} each box takes from the watch or the show's advance."""
     day = _d['as_date'](w['watch_date'])
-    spans = _span(day, w['start_time'], w['blocks'])
+    hours = _hours(w)
+    start, end = _span(day, w['start_time'], hours)
+    parts = _parts(start, end)
+    effects = {(w['effect'] or '').lower(), *(x.lower() for x in _effect_list(w['effect']))}
     pm = None
     if w['show_id'] is not None:
         r = _d['pm_contacts_for_show'](db, w['show_id'], [day.isoformat()])
@@ -864,26 +976,28 @@ def _form_auto(db, w, fields):
     pm = pm or {}
     mgr = db.execute('SELECT display_name, username FROM users WHERE id=%s',
                      (w['sent_by'],)).fetchone() if w['sent_by'] else None
-    money = lambda v: f'${float(v):,.2f}' if v is not None else ''
     src = {'show_name': w['show_name'] or '', 'purpose': w['purpose'] or '',
            'show_or_purpose': w['show_name'] or w['purpose'] or 'House fire watch',
-           'room': w['venue'] or '', 'watch_date': _us_date(day), 'end_date': _us_date(spans[-1][1]),
-           'start': _clock(spans[0][0]), 'end': _clock(spans[-1][1]),
-           'blocks': str(w['blocks']), 'hours': str(int(w['blocks']) * BLOCK_HOURS),
+           'room': w['venue'] or '', 'watch_date': _us_date(day), 'end_date': _us_date(end),
+           'start': _clock(start), 'end': _clock(end),
+           'blocks': str(len(parts)), 'hours': str(hours), 'extra_hours': str(max(0, hours - BASE_HOURS)),
            'effect': w['effect'] or '', 'notes': w['notes'] or '',
            'requested_by': w['requested_by_name'] or '', 'requested_date': _us_date(w['created_at']),
-           'rate_type': RATE_LABELS.get(w['rate_type'], ''), 'rate': money(w['rate_amount']),
-           'cost': money(w['cost']), 'pm_name': pm.get('name') or '', 'pm_phone': pm.get('phone') or '',
+           'rate_type': RATE_LABELS.get(w['rate_type'], ''), 'permit': _usd(w['permit_amount']),
+           'rate': _usd(w['rate_amount'] if w['first_amount'] is None else w['first_amount']),
+           'hour_rate': _usd(w['hour_amount']),
+           'watch_cost': _usd(w['cost'] - w['permit_amount']) if _has_parts(w) else '',
+           'cost': _usd(w['cost']), 'pm_name': pm.get('name') or '', 'pm_phone': pm.get('phone') or '',
            'pm_email': pm.get('email') or '',
            'manager_name': (mgr['display_name'] or mgr['username']) if mgr else _who()}
-    for i, (a, b) in enumerate(spans, 1):
+    for i, (a, b) in enumerate(parts, 1):
         src[f'block{i}_start'], src[f'block{i}_end'] = _clock(a), _clock(b)
     adv = _d['advance_values'](db, w['show_id'], fields) if w['show_id'] is not None else {}
     out = {}
     for f in fields:
         key = f.get('source_key') or ''
         if key.startswith('fw:effect_is:'):
-            v = 'yes' if (w['effect'] or '').lower() == key[13:].lower() else ''
+            v = 'yes' if key[13:].lower() in effects else ''
         elif key.startswith('fw:'):
             v = src.get(key[3:], '')
         else:
@@ -1188,7 +1302,7 @@ def list_all():
     return jsonify({
         'watches': [_out(r, True) for r in rows], 'counts': counts,
         'statuses': [{'key': k, 'label': STATUS_LABELS[k]} for k in STATUSES],
-        'effects': cfg['effects'], 'venues': venues, 'rates': _rates_out(cfg),
+        'effects': cfg['effects'], 'effect_sep': EFFECT_SEP, 'venues': venues, 'rates': _rates_out(cfg),
         'auto_email': cfg['auto_email'], 'recipients': cfg['recipients'],
         'template_name': t['name'] if t else None})
 
@@ -1258,7 +1372,7 @@ def settings_view():
                 if n is None:
                     return bad(f'{label} must be a number of full days from 0 to {hi}.')
                 vals[k] = str(n)
-        for k in ('rate_short', 'rate_standard'):
+        for k in RATE_KEYS:
             if k in body:
                 try:
                     m = _money(body[k])
@@ -1271,6 +1385,8 @@ def settings_view():
             seen = {}
             for e in body['effects']:
                 e = ' '.join(str(e or '').split())
+                if EFFECT_SEP.strip() in e.split():
+                    return bad('The name of an effect cannot have a separate "+".')
                 if len(e) > 80:
                     return bad('The name of an effect can have a maximum of 80 characters.')
                 if e:
@@ -1335,7 +1451,7 @@ def settings_view():
 
 # As for piano tunings: the show's last day, or the watch's own end when that
 # is later; a house watch uses its end.
-_END_SQL = "(w.watch_date + COALESCE(NULLIF(w.start_time, ''), '00:00')::time + w.blocks * INTERVAL '4 hours')"
+_END_SQL = "(w.watch_date + COALESCE(NULLIF(w.start_time, ''), '00:00')::time + COALESCE(w.hours, w.blocks * 4) * INTERVAL '1 hour')"
 _DONE_SQL = f"""GREATEST({_END_SQL}::date,
     (SELECT MAX(p.perf_date) FROM show_performances p WHERE p.show_id = w.show_id),
     s.load_out_date, s.show_date)"""

@@ -55,34 +55,47 @@
   const stamp = v => { const d = v && parseServerTime(v);
     return d && !isNaN(d) ? d.toLocaleString([], {month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit'}) : ''; };
 
-  function span(date, start, blocks, hours) {
-    const t0 = utc(date, start), step = hours * 36e5, out = [];
-    for (let i = 0; i < blocks; i++) out.push([new Date(t0 + step * i), new Date(t0 + step * (i + 1))]);
-    return out;
+  function span(date, start, hours) {
+    const t0 = utc(date, start);
+    return [new Date(t0), new Date(t0 + hours * 36e5)];
   }
   const hm = d => d.toISOString().slice(11, 16);
   const isoOf = d => d.toISOString().slice(0, 10);
 
-  /* {type, amount, cost, why} as the server will calculate it. `w` = the saved
-     watch or null; `restart` = this change starts the notice again today;
-     `fresh` = read the rates of today's settings. */
+  /* {type, permit, first, hour, watch, cost, why} as the server will calculate
+     it. `w` = the saved watch or null; `restart` = this change starts the
+     notice again today; `fresh` = read the amounts of today's settings. */
   function price(v, w, rates, restart, fresh) {
-    if (w && !fresh && v.watch_date === w.watch_date && v.blocks === w.blocks && w.rate_type) {
-      const c = w.rate_amount === null ? null : Math.round(w.rate_amount * w.blocks * 100) / 100;
-      return {type: w.rate_type, amount: w.rate_amount, cost: c, why: w.rate_why};
+    if (w && !fresh && !w.cost_override && v.watch_date === w.watch_date && v.hours === w.hours) {
+      return {type: w.rate_type, permit: w.permit_amount, first: w.first_amount, hour: w.hour_amount,
+        watch: w.watch_cost, cost: w.cost, why: w.rate_why, old: w.cost !== null && w.permit_amount === null};
     }
     const from = w && !restart ? (w.notice_date || rates.today) : rates.today;
     const n = dayDiff(v.watch_date, from);
     const type = n <= rates.cutoff_days ? 'short' : 'standard';
-    const amount = w && !fresh && w.rate_type === type && w.rate_amount !== null ? w.rate_amount : rates['rate_' + type];
+    const kept = (old, now) => w && !fresh && old !== null ? old : now;
+    const permit = kept(w && w.rate_type === type ? w.permit_amount : null, rates['permit_' + type]);
+    const first = kept(w && w.first_amount, rates.rate_first), hour = kept(w && w.hour_amount, rates.rate_hour);
+    const more = Math.max(0, v.hours - rates.base_hours);
+    const watch = first === null || (more && hour === null) ? null : Math.round((first + more * (hour || 0)) * 100) / 100;
     const when = n < 0 ? 'The date is before the request date' : n === 0 ? 'Same day' : `${plural(n, 'day')} before`;
-    return {type, amount, cost: amount === null ? null : Math.round(amount * v.blocks * 100) / 100,
-            why: `${when}: ${type === 'short' ? 'short-notice' : 'standard'} rate`};
+    return {type, permit, first, hour, watch, cost: permit === null || watch === null ? null : Math.round((permit + watch) * 100) / 100,
+            why: `${when}: ${type === 'short' ? 'short-notice' : 'standard'} permit`};
+  }
+  // "Special effects permit $150.00 + fire watch $438.00 (4 hours $292.00 + 2 hours × $73.00)"
+  function costText(p, hours, rates) {
+    if (p.old) return 'This cost uses the rates from before the special effects permit.';
+    if (p.cost === null) return 'A price is not set in Settings. The cost stays empty.';
+    const more = Math.max(0, hours - rates.base_hours);
+    return `Special effects permit ${money(p.permit)} + fire watch ${money(p.watch)}`
+      + (more ? ` (${rates.base_hours} hours ${money(p.first)} + ${plural(more, 'hour')} × ${money(p.hour)})` : '') + '.';
   }
 
   const chip = w => h('span', {class: 'piano-status piano-status-' + w.status, text: w.status_label});
   const houseTag = () => h('span', {class: 'piano-house-tag', title: 'Not for a show', text: '🏠 House'});
-  const blocksText = w => w.blocks === 1 ? '1 block, 4 hours' : `${w.blocks} blocks, ${w.hours} hours`;
+  const effectsOf = (text, sep) => (text || '').split(sep).map(x => x.trim()).filter(Boolean);
+
+  const costSub = w => w.cost_override || w.watch_cost === null ? '' : `Permit ${money(w.permit_amount)} + watch ${money(w.watch_cost)}`;
 
   // ── dialog ──
   /* {el, body, foot, close}. A click on the shade or × asks first when
@@ -135,18 +148,26 @@
   }
 
   // ── the fields of a watch: one copy for the PM, manager and house dialogs ──
-  /* ctx = {effects, venues, rates, manager, house}. onchange runs after each
-     edit. values() = what is on screen; changes() = only what differs from
-     the saved watch; problem() = the first missing value. */
+  /* ctx = {effects, sep, venues, rates, manager, house, multi}. onchange runs
+     after each edit. values() = what is on screen; changes() = only what
+     differs from the saved watch; problem() = the first missing value.
+     multi = more days can be added; each day is a request of its own. */
   function watchFields(w, start, ctx, onchange) {
-    const v0 = w || start;
+    const v0 = w || start, R = ctx.rates;
+    const timeBox = (v, label) => { const t = h('input', {type: 'text', maxlength: 8, placeholder: '19:00', autocomplete: 'off', value: v || '', 'aria-label': label});
+      t.addEventListener('blur', () => { const x = laborTimeHHMM(t.value); if (x) t.value = x; api_.paint(); }); return t; };
+    const hoursBox = (v, label) => { const o = Array.from({length: R.max_hours - R.base_hours + 1}, (_, i) => i + R.base_hours);
+      if (!o.includes(v)) o.push(v);
+      const s = select(o.map(n => [String(n), plural(n, 'hour')]), String(v)); if (label) s.setAttribute('aria-label', label); return s; };
     const date = h('input', {type: 'date', value: v0.watch_date || ''});
-    const time = h('input', {type: 'text', maxlength: 8, placeholder: '19:00', inputmode: 'text', autocomplete: 'off', value: v0.start_time || ''});
-    const n = ctx.rates.max_blocks, hrs = ctx.rates.block_hours;
-    const blocks = select(Array.from({length: n}, (_, i) => [String(i + 1), `${plural(i + 1, 'block')}, ${(i + 1) * hrs} h`]), String(v0.blocks || 1));
-    const eff = ctx.effects.map(e => [e, e]);
-    if (v0.effect && !ctx.effects.includes(v0.effect)) eff.push([v0.effect, v0.effect]);
-    const effect = select([['', 'Select effect'], ...eff], v0.effect || '');
+    const time = timeBox(v0.start_time);
+    const hours = hoursBox(v0.hours || R.base_hours);
+    const had = effectsOf(v0.effect, ctx.sep), low = had.concat(v0.effect || []).map(x => x.toLowerCase());
+    const names = ctx.effects.concat(had.length && !ctx.effects.includes(v0.effect)
+      ? had.filter(x => !ctx.effects.some(e => e.toLowerCase() === x.toLowerCase())) : []);
+    const effects = names.map(e => h('input', {type: 'checkbox', value: e, checked: low.includes(e.toLowerCase()), disabled: RO}));
+    const picked = () => effects.filter(c => c.checked).map(c => c.value);
+    const effWas = picked().join('\n');
     const rooms = ctx.venues.map(r => [r, r]);
     const cur = v0.venue || '';
     if (cur && !ctx.venues.includes(cur)) rooms.push([cur, cur]);
@@ -154,58 +175,87 @@
     const other = h('input', {type: 'text', class: 'field-input', maxlength: 300, placeholder: 'Name of the room', hidden: true, 'aria-label': 'Name of the room'});
     const notes = h('textarea', {rows: 2, maxlength: 4000, class: 'field-textarea', placeholder: ctx.house ? '' : 'What the fire watch must know. #tags work here.', value: v0.notes || ''});
     const sum = h('div', {class: 'fw-sum fw-wide', 'aria-live': 'polite'});
-    const values = () => ({watch_date: date.value, start_time: laborTimeHHMM(time.value) || '', blocks: parseInt(blocks.value, 10),
-      effect: effect.value, venue: (room.value === '\u0000' ? other.value : room.value).trim(), notes: notes.value.trim()});
-    const base = w ? {watch_date: w.watch_date, start_time: w.start_time, blocks: w.blocks, effect: w.effect || '', venue: w.venue || '', notes: w.notes || ''} : null;
+    const extra = [], more = h('div', {class: 'fw-days-more fw-wide'}), rows = h('div', {class: 'fw-days-rows'});
+    const dayOf = (d, t, n) => ({watch_date: d.value, start_time: laborTimeHHMM(t.value) || '', hours: parseInt(n.value, 10)});
+    const days = () => [dayOf(date, time, hours), ...extra.map(x => dayOf(x.date, x.time, x.hours))];
+    const values = () => Object.assign(days()[0], {effect: picked(),
+      venue: (room.value === '\u0000' ? other.value : room.value).trim(), notes: notes.value.trim()});
+    const base = w ? {watch_date: w.watch_date, start_time: w.start_time, hours: w.hours, venue: w.venue || '', notes: w.notes || ''} : null;
     const moved = () => !!w && date.value !== w.watch_date;
+
+    function addDay() {
+      const last = days().pop(), n = extra.length + 2;
+      const x = {date: h('input', {type: 'date', 'aria-label': `Date ${n}`,
+          value: okDate(last.watch_date) ? isoOf(new Date(utc(last.watch_date) + 864e5)) : ''}),
+        time: timeBox(last.start_time, `Start time ${n}`), hours: hoursBox(last.hours, `Length ${n}`)};
+      [x.date, x.time, x.hours].forEach(el => { el.classList.add('field-input'); el.addEventListener('input', () => api_.paint()); });
+      x.row = h('div', {class: 'fw-day'}, x.date, x.time, x.hours,
+        h('button', {type: 'button', class: 'btn btn-xs btn-ghost', text: '×', title: 'Remove this day', 'aria-label': 'Remove this day',
+          onclick: () => { extra.splice(extra.indexOf(x), 1); x.row.remove(); add.focus(); api_.paint(); }}));
+      extra.push(x); rows.append(x.row); x.date.focus(); api_.paint();
+    }
+    const add = btn('+ Add a day', 'btn-xs btn-ghost', addDay);
+    more.append(rows, add, h('p', {class: 'fw-hint', text: 'Each day with effects is a different request, with its own form and its own permit. The effects, the room and the notes are the same for all days in this dialog. You can edit each request after you send it.'}));
+
     const api_ = {
-      values,
-      price(fresh) { const v = values(); return okDate(v.watch_date) ? price(v, w, ctx.rates, moved() && !ctx.manager, fresh) : null; },
+      values, days,
+      price(fresh) { const v = values(); return okDate(v.watch_date) ? price(v, w, R, moved() && !ctx.manager, fresh) : null; },
       changes() {
         const v = values();
         if (!base) return v;
         const out = {};
-        Object.keys(v).forEach(k => { if (v[k] !== base[k]) out[k] = v[k]; });
+        Object.keys(base).forEach(k => { if (v[k] !== base[k]) out[k] = v[k]; });
+        if (v.effect.join('\n') !== effWas) out.effect = v.effect;
         return out;
       },
       problem() {
-        const v = values();
-        if (!okDate(v.watch_date)) return ['Select the date of the fire watch.', date];
-        if (!v.start_time) return ['Enter the start time as HH:MM (24-hour).', time];
-        if (!v.effect) return ['Select the type of effect.', effect];
+        const all = days(), v = values(), box = i => i ? extra[i - 1] : {date, time};
+        for (let i = 0; i < all.length; i++) {
+          if (!okDate(all[i].watch_date)) return ['Select the date of the fire watch.', box(i).date];
+          if (!all[i].start_time) return ['Enter the start time as HH:MM (24-hour).', box(i).time];
+          if (all.findIndex(d => d.watch_date === all[i].watch_date) < i) return ['This date is in the request two times. Each day has one form.', box(i).date];
+        }
+        if (!v.effect.length) return ['Select one or more types of effect.', effects[0]];
         if (ctx.house && !v.venue) return ['Select the room.', room];
         return null;
       },
       paint() {
-        const v = values(), p = api_.price();
-        sum.textContent = '';
-        if (!p || !v.start_time) {
-          sum.append(h('div', {class: 'text-dim', text: 'Enter the date and start time to see the end time.'}));
-        } else {
-          const s = span(v.watch_date, v.start_time, v.blocks, hrs), end = s[s.length - 1][1];
-          const off = dayDiff(isoOf(end), v.watch_date);
-          sum.append(h('div', {class: 'fw-sum-main'}, h('strong', {text: `Ends at ${hm(end)}`}),
+        const all = days();
+        let total = 0;
+        sum.replaceChildren();
+        all.forEach(d => {
+          if (!okDate(d.watch_date) || !d.start_time) {
+            sum.append(h('div', {class: 'text-dim', text: 'Enter the date and start time to see the end time.'}));
+            total = null;
+            return;
+          }
+          const end = span(d.watch_date, d.start_time, d.hours)[1], off = dayDiff(isoOf(end), d.watch_date);
+          sum.append(h('div', {class: 'fw-sum-main'}, all.length > 1 ? `${dayText(d.watch_date, false)}: ` : null, h('strong', {text: `Ends at ${hm(end)}`}),
             off ? ` ${off === 1 ? 'the next day' : `${off} days later`}, ${dayText(isoOf(end), false)}` : ' the same day',
-            ` · ${v.blocks * hrs} hours, one person`));
-          sum.append(h('ol', {class: 'fw-blocks'}, s.map(([a, b]) =>
-            h('li', {text: `${hm(a)}–${hm(b)}${dayDiff(isoOf(a), v.watch_date) ? ' ' + dayText(isoOf(a), false) : ''}`}))));
-        }
-        if (p && !ctx.manager) {
-          sum.append(h('div', {class: 'fw-rate'},
-            h('span', {text: p.why + '. '}),
-            p.amount === null ? h('span', {text: 'The fire watch manager did not set this rate at this time. The cost comes later.'})
-              : [`${money(p.amount)} for each block. `, h('strong', {text: `Cost: ${money(p.cost)}`})]));
-          if (!w) sum.append(h('div', {class: 'text-dim', text: `The short-notice rate is for a request ${plural(ctx.rates.cutoff_days, 'day')} or less before the watch.`}));
-        }
+            ` · ${plural(d.hours, 'hour')}, one person`));
+          if (ctx.manager) return;
+          const p = price(d, w, R, moved(), false);
+          sum.append(h('div', {class: 'fw-rate'}, w && w.cost_override ? 'The fire watch manager entered the cost.'
+            : p.cost === null ? 'The fire watch manager did not set all prices at this time. The cost comes later.'
+            : [`${p.why}. ${costText(p, d.hours, R)} `, h('strong', {text: `Cost: ${money(p.cost)}`})]));
+          total = total === null || p.cost === null ? null : total + p.cost;
+        });
+        if (all.length > 1 && !ctx.manager && total !== null) sum.append(h('div', {class: 'fw-sum-main'},
+          h('strong', {text: `${plural(all.length, 'form')}. Total cost: ${money(total)}`})));
+        if (!w && !ctx.manager) sum.append(h('div', {class: 'text-dim', text: `The permit costs more for a request ${plural(R.cutoff_days, 'day')} or less before the date.`}));
         if (w && !ctx.manager) sum.append(h('div', {class: moved() ? 'piano-pick-warn' : 'text-dim',
-          text: moved() ? 'You changed the date. The notice starts again today.' : 'If you change the date, the notice starts again today. The rate can change.'}));
+          text: moved() ? 'You changed the date. The notice starts again today.' : 'If you change the date, the notice starts again today. The permit fee can change.'}));
+        add.disabled = all.length >= R.max_days;
         if (onchange) onchange();
       }};
-    time.addEventListener('blur', () => { const t = laborTimeHHMM(time.value); if (t) time.value = t; api_.paint(); });
     room.addEventListener('change', () => { other.hidden = room.value !== '\u0000'; if (!other.hidden) other.focus(); });
-    [date, time, blocks, effect, room, other, notes].forEach(el => el.addEventListener('input', () => api_.paint()));
+    [date, time, hours, ...effects, room, other, notes].forEach(el => el.addEventListener('input', () => api_.paint()));
     if (RO) other.readOnly = true;
-    api_.nodes = [field('DATE *', date), field('START TIME (24-hour) *', time), field('LENGTH *', blocks), field('TYPE OF EFFECT *', effect),
+    const effId = 'fwf' + (++_uid);
+    api_.nodes = [field('DATE *', date), field('START TIME (24-hour) *', time), field('LENGTH *', hours),
+      ctx.multi ? more : null,
+      h('div', {class: 'field-group fw-wide', role: 'group', 'aria-labelledby': effId}, h('div', {class: 'field-label', id: effId, text: 'TYPES OF EFFECT *'}),
+        h('div', {class: 'fw-effects'}, effects.map(c => h('label', {class: 'fw-check'}, c, h('span', {text: c.value}))))),
       field(ctx.house ? 'ROOM *' : 'ROOM', room, {wide: true, extra: other}), sum,
       field(ctx.manager && !ctx.house && w ? 'NOTES FROM THE PM' : 'NOTES', notes, {wide: true})];
     return api_;
@@ -256,11 +306,11 @@
       return h('div', {class: 'fw-row' + (w.status === 'cancelled' ? ' fw-row-off' : '')},
         h('div', {class: 'fw-row-main'}, chip(w),
           h('div', {class: 'fw-row-when'}, h('strong', {text: dayText(w.watch_date)}), ' ', h('span', {class: 'fw-time', text: w.times_text}),
-            h('div', {class: 'sub', text: blocksText(w)})),
+            h('div', {class: 'sub', text: plural(w.hours, 'hour')})),
           h('div', {class: 'fw-row-what'}, w.effect || '—', h('div', {class: 'sub', text: w.venue || 'No room'})),
-          h('div', {class: 'fw-row-cost', title: w.cost_override ? 'The fire watch manager entered this cost.' : w.rate_why},
-            w.cost === null ? h('span', {class: 'text-dim', text: 'Rate not set'}) : money(w.cost),
-            h('div', {class: 'sub', text: w.cost_override ? '' : w.rate_label})),
+          h('div', {class: 'fw-row-cost', title: w.cost_override ? 'The fire watch manager entered this cost.' : w.permit_amount === null ? '' : w.rate_why},
+            w.cost === null ? h('span', {class: 'text-dim', text: 'Price not set'}) : money(w.cost),
+            h('div', {class: 'sub', text: costSub(w)})),
           acts.length ? h('div', {class: 'fw-row-acts'}, acts) : null),
         w.notes ? notes : (notes.hidden = true, notes));
     }));
@@ -281,23 +331,25 @@
     if (RO || !P) return;
     let F;
     const dirty = () => { const c = F.changes(); return w ? Object.keys(c).length > 0
-      : ['start_time', 'effect', 'notes'].some(k => c[k]); };
+      : !!(c.start_time || c.notes || c.effect.length > 0 || F.days().length > 1); };
     const x = dialog(w ? 'Edit Fire Watch Request' : 'Request Fire Watch', {dirty: () => dirty()});
-    F = watchFields(w, P.defaults, {effects: P.effects, venues: P.venues, rates: P.rates, manager: !!w && P.can_manage});
-    x.body.append(h('div', {class: 'fw-grid'}, F.nodes),
+    F = watchFields(w, P.defaults, {effects: P.effects, sep: P.effect_sep, venues: P.venues, rates: P.rates,
+      manager: !!w && P.can_manage, multi: !w});
+    x.body.append(h('div', {class: 'fw-grid fw-grid-3'}, F.nodes),
       h('p', {class: 'fw-hint', text: 'The app sends the request to the fire watch manager. It adds the fire watch to the production schedule immediately.'}));
     F.paint();
     const save = btn(w ? 'Save' : 'Send Request', 'btn-primary', async () => {
       const bad = F.problem();
       if (bad) { alert(bad[0]); bad[1].focus(); return; }
       const body = F.changes();
+      if (!w) body.days = F.days();
       if (w && !Object.keys(body).length) { x.close(); return; }
       save.disabled = true;
       const r = await api(w ? `/fire-watches/${w.id}` : `/shows/${showId}/fire-watches`, w ? 'PUT' : 'POST', body);
       save.disabled = false;
       if (!r.ok) { alert(r.d.error); if (r.status === 409) { x.close(); loadPanel(); } return; }
       x.close();
-      toast(w ? 'The fire watch is saved.' : 'The request is sent.');
+      toast(w ? 'The fire watch is saved.' : body.days.length > 1 ? `${body.days.length} requests are sent.` : 'The request is sent.');
       afterPanelWrite();
     });
     x.foot.append(btn('Close', 'btn-ghost', () => x.leave()), save);
@@ -329,7 +381,7 @@
       el.textContent = n ? `(${n})` : '';
     });
     const missing = [];
-    if (L.rates.rate_short === null || L.rates.rate_standard === null) missing.push('the rates');
+    if (['permit_short', 'permit_standard', 'rate_first', 'rate_hour'].some(k => L.rates[k] === null)) missing.push('all prices');
     if (!L.template_name) missing.push('the PDF form');
     if (!L.recipients.length) missing.push('the address for the form');
     const setup = $('fw-setup');
@@ -367,11 +419,11 @@
         h('td', {class: 'xc-show'}, w.house ? [houseTag(), ' ' + (w.purpose || 'No purpose')]
           : h('a', {href: `/shows/${w.show_id}?tab=advance#fire-watch-section`, text: w.show_name})),
         h('td', {class: 'xc-what'}, h('strong', {text: dayText(w.watch_date)}), h('div', {class: 'fw-time', text: w.times_text}),
-          h('div', {class: 'sub', text: blocksText(w)})),
+          h('div', {class: 'sub', text: plural(w.hours, 'hour')})),
         h('td', {'data-l': 'Room', text: w.venue || '—'}),
         h('td', {'data-l': 'Effect', text: w.effect || '—'}),
-        h('td', {class: 'num', 'data-l': 'Cost'}, w.cost === null ? h('span', {class: 'text-dim', text: 'Rate not set'}) : money(w.cost),
-          h('div', {class: 'sub', title: w.rate_why, text: w.cost_override ? 'Entered by hand' : w.rate_label})),
+        h('td', {class: 'num', 'data-l': 'Cost'}, w.cost === null ? h('span', {class: 'text-dim', text: 'Price not set'}) : money(w.cost),
+          h('div', {class: 'sub', title: w.permit_amount === null ? '' : w.rate_why, text: w.cost_override ? 'Entered by hand' : costSub(w)})),
         h('td', {class: 'sub', 'data-l': 'Requested by', text: w.requested_by_name || ''}),
         h('td', {class: 'xc-act'}, h('div', {class: 'xs-btns'}, acts)));
     }));
@@ -425,7 +477,7 @@
   // ── Manage (w) / Add House Fire Watch (null) ──
   function manage(w) {
     const house = !w || w.house;
-    const ctx = {effects: L.effects, venues: L.venues, rates: L.rates, manager: true, house};
+    const ctx = {effects: L.effects, sep: L.effect_sep, venues: L.venues, rates: L.rates, manager: true, house};
     let F, typed = !!(w && w.cost_override), reprice = false;
     const x = dialog(w ? `${house ? 'House Fire Watch' : 'Fire Watch'} #${w.id}${RO ? ' — view only' : ''}` : 'Add House Fire Watch',
       {dirty: () => !RO && Object.keys(payload()).length > 0});
@@ -438,19 +490,18 @@
     const noMail = h('input', {type: 'checkbox'});
     const why = h('div', {class: 'fw-hint'}), sentNote = h('div', {class: 'fw-note fw-wide', hidden: true});
     const back = btn('Use the calculated cost', 'btn-xs btn-ghost', () => { typed = false; F.paint(); });
-    const fresh = btn('Use the rates of today', 'btn-xs btn-ghost', () => { reprice = true; F.paint(); },
-      'This fire watch keeps the rate of its request. Click to use the rates in Settings.');
+    const fresh = btn('Use the prices of today', 'btn-xs btn-ghost', () => { reprice = true; F.paint(); },
+      'This fire watch keeps the prices of its request. Click to use the prices in Settings.');
 
     function calc() { return F.price(reprice); }
     function onchange() {
       const p = calc();
       if (!typed) cost.value = p && p.cost !== null ? p.cost.toFixed(2) : '';
-      const n = F.values().blocks;
-      why.textContent = !p ? '' : `${p.why}. ` + (p.amount === null ? 'This rate is not set in Settings. The cost stays empty.'
-        : `${money(p.amount)} × ${plural(n, 'block')} = ${money(p.cost)}.`) + (typed ? ' You entered a different cost.' : '');
+      why.textContent = !p ? '' : (p.old || !p.why ? '' : `${p.why}. `) + costText(p, F.values().hours, L.rates)
+        + (p.cost === null || p.old ? '' : ` Total: ${money(p.cost)}.`) + (typed ? ' You entered a different cost.' : '');
       back.hidden = RO || !typed;
-      const now = p && L.rates['rate_' + p.type];
-      fresh.hidden = RO || !w || reprice || !p || now === null || now === p.amount;
+      const now = F.price(true);
+      fresh.hidden = RO || !w || reprice || !now || now.cost === null || (now.cost === p.cost && !p.old);
       const sends = st && st.value === 'sent' && (w.status === 'requested' || w.status === 'seen');
       sentNote.hidden = !sends;
       if (sends) {
@@ -468,11 +519,11 @@
     function onchangeKeep() { const t = cost.value; onchange(); if (typed) cost.value = t; }
     cost.addEventListener('blur', () => { if (!cost.value.trim()) { typed = false; onchange(); } });
 
-    F = watchFields(w, {blocks: 1, watch_date: localTodayIso()}, ctx, () => onchangeKeep());
+    F = watchFields(w, {hours: L.rates.base_hours, watch_date: localTodayIso()}, ctx, () => onchangeKeep());
 
     function payload() {
       const b = w ? F.changes() : F.values();
-      if (!w && !b.start_time && !b.effect && !b.venue && !purpose.value && !typed && !b.notes) return {};   // untouched
+      if (!w && !b.start_time && !b.effect.length && !b.venue && !purpose.value && !typed && !b.notes) return {};   // untouched
       if (house && (!w || purpose.value.trim() !== (w.purpose || ''))) b.purpose = purpose.value.trim();
       if (mine.value.trim() !== ((w && w.manager_notes) || '')) b.manager_notes = mine.value.trim();
       if (!house && bill.checked !== !!w.bill_on_invoice) b.bill_on_invoice = bill.checked;
@@ -523,14 +574,14 @@
           x.close(); load(); formDialog(s, true);
         }, RO ? '' : 'Saves your changes, then opens the filled form')));
 
-    x.body.append(...[head, cancel, h('div', {class: 'fw-grid'},
+    x.body.append(...[head, cancel, h('div', {class: 'fw-grid fw-grid-3'},
       house ? field('PURPOSE', purpose, {wide: true}) : null,
       st ? field('STATUS', st, {wide: true}) : null, sentNote,
-      F.nodes.slice(0, 6),
+      F.nodes.slice(0, 7),
       field('COST ($)', cost, {wide: true, extra: [why, h('div', {class: 'fw-cost-b'}, back, fresh)]}),
       house ? null : h('label', {class: 'fw-check fw-wide'}, bill, h('span', null, h('strong', {text: "Bill on the show's invoices"}),
         h('span', {class: 'sub', style: 'display:block', text: 'Usually, keep this box clear. Then the cost is only on the Assets tab and in Reports.'}))),
-      F.nodes.slice(6),
+      F.nodes.slice(7),
       field('MANAGER NOTES', mine, {wide: true, hint: 'Only fire watch managers see these notes.'}),
       formArea)].filter(Boolean));
     if (st) st.addEventListener('change', onchange);
@@ -695,8 +746,8 @@
     const S = r.d.settings, num = v => v === null ? '' : Number(v).toFixed(2);
     const I = {
       cutoff_days: h('input', {type: 'number', min: 0, max: r.d.limits.cutoff_days, value: String(S.cutoff_days)}),
-      rate_short: h('input', {type: 'text', inputmode: 'decimal', placeholder: 'Not set', value: num(S.rate_short)}),
-      rate_standard: h('input', {type: 'text', inputmode: 'decimal', placeholder: 'Not set', value: num(S.rate_standard)}),
+      ...Object.fromEntries(['permit_short', 'permit_standard', 'rate_first', 'rate_hour'].map(k =>
+        [k, h('input', {type: 'text', inputmode: 'decimal', placeholder: 'Not set', value: num(S[k])})])),
       effects: h('textarea', {rows: 6, class: 'field-textarea', value: S.effects.join('\n')}),
       pdf_template_id: select([['', '— No form —'], ...r.d.templates.map(t => [String(t.id), t.name])], S.pdf_template_id ? String(S.pdf_template_id) : ''),
       recipients: h('input', {type: 'text', placeholder: 'name@example.com, name2@example.com', value: S.recipients}),
@@ -714,9 +765,12 @@
     const x = dialog('Fire Watch Settings' + (RO ? ' — view only' : ''), {dirty: () => !RO && Object.keys(changed()).length > 0});
     const sec = (t, ...kids) => h('section', {class: 'fw-area'}, h('div', {class: 'fw-area-h', text: t}), h('div', {class: 'fw-grid'}, kids));
     x.body.append(
-      sec('RATES', field('SHORT NOTICE: DAYS OR LESS BEFORE THE WATCH', I.cutoff_days, {wide: true, hint: 'The app counts the days from the request to the date of the watch.'}),
-        field('SHORT-NOTICE RATE ($)', I.rate_short), field('STANDARD RATE ($)', I.rate_standard),
-        h('p', {class: 'fw-hint fw-wide', text: 'A rate is for one person for one 4-hour block. If a rate is empty, the cost stays empty. A new rate applies to new fire watches only. To use it for an earlier fire watch, open the fire watch and click Use the rates of today.'})),
+      sec('SPECIAL EFFECTS PERMIT, FOR EACH DAY',
+        field('SHORT NOTICE: DAYS OR LESS BEFORE THE DATE', I.cutoff_days, {wide: true, hint: 'The app counts the days from the request to the date of the fire watch.'}),
+        field('SHORT-NOTICE PERMIT ($)', I.permit_short), field('STANDARD PERMIT ($)', I.permit_standard)),
+      sec('FIRE WATCH, ONE PERSON',
+        field('FIRST 4 HOURS ($)', I.rate_first), field('EACH HOUR AFTER 4 ($)', I.rate_hour),
+        h('p', {class: 'fw-hint fw-wide', text: 'The cost of a day is the permit plus the fire watch. If a price is empty, the cost stays empty. A new price applies to new fire watches only. To use it for an earlier fire watch, open the fire watch and click Use the prices of today.'})),
       sec('EFFECT TYPES', field('ONE EFFECT ON EACH LINE', I.effects, {wide: true})),
       sec('FORM', field('PDF FORM', I.pdf_template_id, {wide: true, extra: h('p', {class: 'fw-hint'},
           'Admins and content admins make the forms in ', h('a', {href: '/settings/pdf-templates', text: 'PDF Form Templates'}), '. In a form, use the Fire watch sources to fill the boxes.')}),
