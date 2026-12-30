@@ -1155,7 +1155,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.115.0'
+APP_VERSION = '3.116.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -44758,6 +44758,10 @@ fire_watch_module.register(
     stamp_pdf=_stamp_pdf_form,
     stamp_missing=PdfStampLibraryMissing,
     merge_pdfs=_merge_pdfs,
+    stamp_width=lambda text, size: _stamp_font().text_length(text, fontsize=size),
+    store_show_attachment=_store_show_attachment,
+    archive_show_attachment=_archive_show_attachment,
+    attachment_audit_meta=_attachment_audit_meta,
     pdf_font_config=_wp_font_config,
     data_only_fetcher=render_upload.data_only_fetcher(),
     get_venue_pdf_colors=_get_venue_pdf_colors,

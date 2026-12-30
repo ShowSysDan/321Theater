@@ -26,6 +26,8 @@
     [/\bend(ing)? date\b|\bdate end(s|ed)?\b/, 'fw:end_date'],
     [/\b(start(ing)?|begin(ning)?) time\b|\btime (start|begin|in)(s|ning)?\b|^(start|begin|starts|begins|from)$/, 'fw:start'],
     [/\b(end(ing)?|finish|stop) time\b|\btime (end|finish|stop|out)s?\b|^(end|ends|finish|until|to)$/, 'fw:end'],
+    [/\b(number|no) of ((4|four) hour )?blocks\b/, 'fw:cost_blocks'],
+    [/\b(rate|price|cost|fee) (per|an|each|for each) ((4|four) hours?( block)?|block)\b|\b(4|four) hour (block )?(rate|price|cost|fee)\b/, 'fw:rate'],
     [/\b(hourly rate|rate (per|an|each) hour|(each|per) (additional )?hour|additional hour rate)\b/, 'fw:hour_rate'],
     [/\b(first|minimum) (4|four) hours?\b/, 'fw:rate'],
     [/\b(additional|extra|overtime) hours?\b|\bhours after\b/, 'fw:extra_hours'],
@@ -160,7 +162,7 @@
   function selfTest() {
     const eq = (a, b, m) => { if (a !== b) { console.error(`FAIL ${m}: ${a} (want ${b})`); process.exitCode = 1; } };
     const keys = ['show_or_purpose', 'watch_date', 'dates', 'days', 'end_date', 'start', 'end', 'hours', 'extra_hours', 'room', 'effect', 'notes',
-      'requested_by', 'requested_date', 'rate_type', 'permit', 'rate', 'hour_rate', 'watch_cost', 'cost', 'pm_name', 'pm_phone',
+      'requested_by', 'requested_date', 'rate_type', 'permit', 'rate', 'hour_rate', 'cost_blocks', 'watch_cost', 'cost', 'pm_name', 'pm_phone',
       'pm_email', 'manager_name'].map(k => ['fw:' + k, k]);
     ['Haze / Fog', 'Pyrotechnics', 'Open Flame', 'Candles', 'Dry Ice / Low Fog', 'Cryo / CO2', 'Other'].forEach(e => keys.push(['fw:effect_is:' + e, e]));
     const advance = [['show_name', 'SHOW NAME', 'text'], ['venue', 'VENUE', 'text'], ['promoter', 'PROMOTER', 'text'],
@@ -173,7 +175,7 @@
       ['Contact Name', 'pm_name'], ['Contact Phone #', 'pm_phone'], ['Phone', 'pm_phone'], ['E-mail Address', 'pm_email'],
       ['Production Manager', 'pm_name'], ['Production Manager Cell', 'pm_phone'], ['Fire Watch Manager', 'manager_name'],
       ['Start Time', 'start'], ['Time End', 'end'], ['End Date', 'end_date'], ['Total Hours', 'hours'], ['Additional Hours', 'extra_hours'],
-      ['Hourly Rate', 'hour_rate'], ['Permit Fee', 'permit'], ['Total Cost', 'cost'], ['Fire Watch Cost', 'watch_cost'],
+      ['Hourly Rate', 'hour_rate'], ['Number of 4-Hour Blocks', 'cost_blocks'], ['Rate per 4-hour block', 'rate'], ['Rate per hour', 'hour_rate'], ['First 4 Hours', 'rate'], ['Permit Fee', 'permit'], ['Total Cost', 'cost'], ['Fire Watch Cost', 'watch_cost'],
       ['Type of Effects', 'effect'], ['Description of Special Effects', 'effect'], ['Additional Notes', 'notes']]
       .forEach(([l, k]) => eq(guess(l, 'text', F), 'fw:' + k, l));
     ['Authorized Signature', 'Badge Number', 'Permit Number', 'Street Address', 'Fire Marshal', 'Name', 'field_3', '', 'DETAILS OF FIRE ALARM',

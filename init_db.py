@@ -697,6 +697,8 @@ CREATE TABLE IF NOT EXISTS fire_watches (
     permit_amount  DOUBLE PRECISION DEFAULT NULL,
     first_amount   DOUBLE PRECISION DEFAULT NULL,
     hour_amount    DOUBLE PRECISION DEFAULT NULL,
+    price_mode     TEXT DEFAULT '',
+    attachment_id  INTEGER DEFAULT NULL,
     cost           DOUBLE PRECISION DEFAULT NULL,
     cost_override  INTEGER DEFAULT 0,
     bill_on_invoice INTEGER DEFAULT 0,
@@ -3526,6 +3528,9 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".fire_watches ADD COLUMN IF NOT EXISTS times TEXT DEFAULT \'\'',
         f'ALTER TABLE "{app_schema}".fire_watches ADD COLUMN IF NOT EXISTS last_end TIMESTAMP DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".fire_watches ADD COLUMN IF NOT EXISTS notices TEXT DEFAULT \'\'',
+        # Fire Watch by 4-hour blocks or by the hour (3.116.0)
+        f'ALTER TABLE "{app_schema}".fire_watches ADD COLUMN IF NOT EXISTS price_mode TEXT DEFAULT \'\'',
+        f'ALTER TABLE "{app_schema}".fire_watches ADD COLUMN IF NOT EXISTS attachment_id INTEGER DEFAULT NULL',
         # Row highlight color, 1-4 (3.104.0)
         f'ALTER TABLE "{app_schema}".schedule_rows ADD COLUMN IF NOT EXISTS highlight TEXT DEFAULT \'\'',
         f'ALTER TABLE "{app_schema}".schedule_template_rows ADD COLUMN IF NOT EXISTS highlight TEXT DEFAULT \'\'',
