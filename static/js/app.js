@@ -5034,6 +5034,12 @@ function _makePdfFillerInput(f, current) {
   wrap.style.top    = (f.y * s) + 'px';
   wrap.style.width  = (f.w * s) + 'px';
   wrap.style.height = (f.h * s) + 'px';
+  if (f.type === 'label') {        // plain text of the template: nothing to fill
+    wrap.className = 'pdf-filler-text';
+    wrap.style.fontSize = ((f.font_size || 10) * s) + 'px';
+    wrap.textContent = f.text || '';
+    return wrap;
+  }
   if (f.type === 'signature') {
     wrap.className = 'pdf-sig-wrap';
     const cur = (current && typeof current === 'object') ? current : {};

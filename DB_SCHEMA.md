@@ -911,7 +911,7 @@ Fillable PDF templates (Settings → PDF Form Templates) used by pdf_form advanc
 | `pdf_data` | BYTEA | DB copy of the blank PDF; NULL when only in S3. |
 | `s3_key` | TEXT | S3 object key; NULL = no S3 copy. |
 | `content_sha256` | TEXT | SHA-256 of the PDF bytes. |
-| `fields_json` | TEXT, default `'[]'` | JSON list of overlay fields (name, label, type, page, x, y, w, h, font_size, optional source_key advance field to pre-fill). |
+| `fields_json` | TEXT, default `'[]'` | JSON list of overlay fields (name, label, type, page, x, y, w, h, font_size, optional source_key advance field to pre-fill). x / y / w / h are PDF points from the top left of the page. type 'label' = plain text: prints its own `text` (≤ 2000 characters) on every form, has no value and no source_key. |
 | `page_count` | INTEGER, default `1` | Pages in the PDF. |
 | `created_by` | INTEGER | Uploading user (no FK). |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | Upload time (DB clock). |

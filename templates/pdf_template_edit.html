@@ -14,10 +14,11 @@
         oninput="markDirty()"
         onblur="renamePdfTemplate(this.textContent.trim())">{{ template.name }}</h1>
     <p class="page-sub" style="margin-top:4px">
-      To add a field, drag on the page. To edit or delete a field, click it.
+      To add a field or plain text, drag on the page. To edit or delete it, click it.
     </p>
   </div>
   <div class="pdf-tpl-toolbar">
+    <button type="button" class="btn btn-ghost" onclick="openPreview()">Preview</button>
     <button class="btn btn-primary" onclick="saveTemplateFields()">Save</button>
     <span id="pdf-save-status" class="text-dim" style="font-size:11px;display:block;margin-top:4px">All changes saved.</span>
   </div>
@@ -38,10 +39,38 @@
         <option value="today">today (auto-fills date)</option>
         <option value="checkbox">checkbox</option>
         <option value="signature">signature (cursive)</option>
+        <option value="label">plain text (label)</option>
       </select>
+      <p class="field-hint" style="font-size:10px;color:var(--text-dim);margin-top:6px">
+        <strong>Plain text</strong> prints the same words on each form. Users cannot change it.
+      </p>
+    </div>
+    <div class="pdf-side-block">
+      <span class="pdf-side-title">NEW BOX SIZE (PT)</span>
+      <div class="pdf-size-row">
+        <label>Width <input type="number" id="pdf-new-w" class="field-input" min="4" step="1" placeholder="Drag"></label>
+        <label>Height <input type="number" id="pdf-new-h" class="field-input" min="4" step="1" placeholder="Drag"></label>
+      </div>
+      <p class="field-hint" style="font-size:10px;color:var(--text-dim);margin-top:6px">
+        If you set a width and a height, one click on the page adds a box of that size. 72 pt = 1 inch.
+      </p>
+    </div>
+    <div class="pdf-side-block">
+      <label class="pdf-snap-row"><input type="checkbox" id="pdf-snap" onchange="setGrid()"> Snap to grid</label>
+      <select id="pdf-grid" class="field-input" style="font-size:12px" onchange="setGrid()" aria-label="Grid size">
+        <option value="3">3 pt</option>
+        <option value="6">6 pt (1/12 in)</option>
+        <option value="9">9 pt (1/8 in)</option>
+        <option value="12">12 pt (1/6 in)</option>
+        <option value="18">18 pt (1/4 in)</option>
+        <option value="36">36 pt (1/2 in)</option>
+      </select>
+      <p class="field-hint" style="font-size:10px;color:var(--text-dim);margin-top:6px">
+        Boxes align with the grid when you draw, move or resize them. To ignore the grid, hold Alt. The grid does not print.
+      </p>
     </div>
     <p class="field-hint" style="font-size:10px;color:var(--text-dim);margin-top:14px">
-      To change the size, drag a corner. The system saves changes automatically.
+      To change the size, drag a corner, or click the box and type its size. The system saves changes automatically.
     </p>
     <div style="border-top:1px solid var(--border);margin-top:12px;padding-top:12px">
       {% if fire_sources %}
@@ -71,12 +100,36 @@
   </div>
 </div>
 
+<div id="pdf-preview-modal" class="modal-overlay hidden" onclick="if (event.target === this) closePreview()">
+  <div class="modal-card pdf-preview-card" role="dialog" aria-modal="true" aria-label="Preview">
+    <div class="modal-header">
+      <span>Preview</span>
+      <button type="button" class="modal-close" onclick="closePreview()" aria-label="Close">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="pdf-preview-bar">
+        <select id="pdf-preview-kind" class="field-input" onchange="openPreview()" aria-label="Values in the preview">
+          <option value="sample">With sample values</option>
+          <option value="blank">Blank form (plain text only)</option>
+        </select>
+        <span class="field-hint" style="font-size:12px">This is the PDF as it prints. The names of the fields are the sample values.</span>
+      </div>
+      <div id="pdf-preview-pages" class="pdf-preview-pages" role="status"></div>
+    </div>
+    <div class="modal-footer" style="gap:8px">
+      <button type="button" class="btn btn-ghost" id="pdf-preview-open" onclick="if (_previewUrl) window.open(_previewUrl, '_blank')" disabled>Open as PDF</button>
+      <button type="button" class="btn btn-primary" onclick="closePreview()">Close</button>
+    </div>
+  </div>
+</div>
+
 <script src="{{ url_for('static', filename='js/vendor/pdfjs/pdf.js') }}"></script>
 <script src="{{ url_for('static', filename='js/pdf_link.js') }}?v={{ app_version }}"></script>
 <script>
 const TEMPLATE_ID  = {{ template.id }};
 const PDF_URL      = "{{ url_for('pdf_template_file', tid=template.id) }}";
 const SAVE_URL     = `/settings/pdf-templates/${TEMPLATE_ID}/fields`;
+const PREVIEW_URL  = `/settings/pdf-templates/${TEMPLATE_ID}/preview`;
 const RENAME_URL   = `/settings/pdf-templates/${TEMPLATE_ID}/rename`;
 // `template.fields_json` is a JSON string we control, but field labels are
 // user-supplied. We parse on the server, dump back through Jinja's `tojson`
@@ -88,7 +141,7 @@ pdfjsLib.GlobalWorkerOptions.workerSrc =
   "{{ url_for('static', filename='js/vendor/pdfjs/pdf.worker.js') }}";
 
 const FIRE_SOURCES = {{ (fire_sources | default([])) | tojson }};   // [[key, label], …]
-let _fields = [];      // [{name, label, type, page, x, y, w, h, font_size, source_key?}]
+let _fields = [];      // [{name, label, type, page, x, y, w, h, font_size, source_key?, text? (type 'label')}]
 let _selected = null;  // index into _fields, or null
 let _dirty = false;
 let _pages = [];       // [{ viewport, pageDiv }]
@@ -210,6 +263,7 @@ async function loadPdf() {
     _wireDrawing(overlay, p - 1);
   }
   _fields = (INITIAL_FIELDS || []).map(f => Object.assign({}, f));
+  drawGrid();
   redrawFields();
   renderFieldList();
 }
@@ -228,11 +282,22 @@ async function _pageWords(page, viewport) {
 
 const _isDefaultLabel = f => !f.label || f.label === f.name || /^field_\d+$/.test(f.label);
 
+const _measure = document.createElement('canvas').getContext('2d');
+function _textWords(f) {
+  const h = f.font_size || 10;
+  _measure.font = `${h}px Helvetica, Arial, sans-serif`;
+  return (f.text || '').split('\n').map((str, i) => ({str, x: f.x, y: f.y + i * h * 1.2, w: _measure.measureText(str).width, h})).map(t => Object.assign(t, {w: Math.min(t.w, f.w)}));
+}
+
 // Give a box its printed label (if it has no name of its own) and a source.
 function _linkBox(f) {
+  if (f.type === 'label') return false;
   const kind = document.getElementById('pdf-form-kind'), pg = _pages[f.page];
   const ctx = {fire: !!kind && kind.value === 'fire', sources: FIRE_SOURCES, advance: _advanceFields};
-  const printed = pg ? PdfLink.near(pg.words, f, _fields.filter(o => o.page === f.page)) : '';
+  // Plain text added here names a box as the printed text does.
+  const here = _fields.filter(o => o.page === f.page);
+  const printed = pg ? PdfLink.near(pg.words.concat(here.filter(o => o.type === 'label').flatMap(_textWords)), f,
+    here.filter(o => o.type !== 'label')) : '';
   let key = _isDefaultLabel(f) ? null : PdfLink.guess(f.label, f.type, ctx);
   key = key || PdfLink.guess(printed, f.type, ctx);
   if (printed && _isDefaultLabel(f)) f.label = f._autoLabel = printed;
@@ -244,6 +309,13 @@ function _linkBox(f) {
 function relinkField(i, typeChanged) {
   const f = _fields[i];
   if (!f) return;
+  if (f.type === 'label') {          // plain text has no source; a name typed before becomes the text
+    if (!f.text) f.text = _isDefaultLabel(f) ? '' : f.label;
+    f.source_key = null;
+    redrawFields();
+    renderFieldList();
+    return;
+  }
   if (typeChanged) {                 // a check box has its label on the other side
     if (f._autoLabel && f.label === f._autoLabel) f.label = f.name;
     if (f._autoKey && f.source_key === f._autoKey) f.source_key = null;
@@ -261,11 +333,12 @@ function _sourceLabel(key) {
 async function linkBoxes() {
   await _formFieldsReady;
   const out = document.getElementById('pdf-link-result');
-  const open = _fields.filter(f => !f.source_key);
+  const boxes = _fields.filter(f => f.type !== 'label');
+  const open = boxes.filter(f => !f.source_key);
   const left = open.filter(f => !_linkBox(f) && f.type !== 'signature' && f.type !== 'today');
   const linked = open.filter(f => f.source_key).length;
   out.hidden = false;
-  out.textContent = !_fields.length ? 'There are no fields on the page. First, drag a box on each blank of the form.'
+  out.textContent = !boxes.length ? 'There are no fields on the page. First, drag a box on each blank of the form.'
     : !open.length ? 'All fields have a link.'
     : `New links: ${linked}.` + (left.length ? ` No source found for: ${left.map(f => f.label).join(', ')}. Select a source for each of these, or keep it blank.` : '');
   if (open.length) markDirty();
@@ -273,62 +346,137 @@ async function linkBoxes() {
   renderFieldList();
 }
 
+// ── Box size and grid. All box numbers are PDF points from the top left. ──
+const BOX_MIN = 4;
+const GRID_KEY = 'pdfBuilder.grid';
+let _grid = {on: false, size: 6};
+try {
+  const g = JSON.parse(localStorage.getItem(GRID_KEY) || '{}');
+  _grid = {on: g.on === true, size: [3, 6, 9, 12, 18, 36].includes(g.size) ? g.size : 6};
+} catch (e) { /* no storage: the defaults */ }
+document.getElementById('pdf-snap').checked = _grid.on;
+document.getElementById('pdf-grid').value = _grid.size;
+
+const _pt = v => Math.round(v * 100) / 100;
+const _within = (v, lo, hi) => Math.max(lo, Math.min(v, Math.max(lo, hi)));
+const _snap = (v, ev) => _grid.on && !ev.altKey ? Math.round(v / _grid.size) * _grid.size : v;
+const _pageSize = p => ({W: _pages[p].viewport.width / PDF_SCALE, H: _pages[p].viewport.height / PDF_SCALE});
+
+function setGrid() {
+  _grid = {on: document.getElementById('pdf-snap').checked, size: +document.getElementById('pdf-grid').value};
+  try { localStorage.setItem(GRID_KEY, JSON.stringify(_grid)); } catch (e) { /* this page only */ }
+  drawGrid();
+}
+
+function drawGrid() {
+  _pages.forEach(({overlay}) => {
+    overlay.classList.toggle('pdf-grid-on', _grid.on);
+    overlay.style.backgroundSize = `${_grid.size * PDF_SCALE}px ${_grid.size * PDF_SCALE}px`;
+  });
+}
+
+// A typed size or position: kept on the page, and shown as it was stored.
+function setBox(i, key, input) {
+  const f = _fields[i], v = parseFloat(input.value);
+  if (!f) return;
+  if (Number.isFinite(v) && _pages[f.page]) {
+    const {W, H} = _pageSize(f.page);
+    // A box off the page (an old template) comes onto it first.
+    if (key === 'w' && f.x > W - BOX_MIN) f.x = _within(f.x, 0, W - _within(v, BOX_MIN, W));
+    if (key === 'h' && f.y > H - BOX_MIN) f.y = _within(f.y, 0, H - _within(v, BOX_MIN, H));
+    const nv = key === 'w' ? _within(v, BOX_MIN, W - f.x) : key === 'h' ? _within(v, BOX_MIN, H - f.y)
+      : key === 'x' ? _within(v, 0, W - f.w) : _within(v, 0, H - f.h);
+    if (nv !== f[key]) updateField(i, key, nv);
+  }
+  input.closest('.pdf-size-row').querySelectorAll('input').forEach(n => { n.value = _pt(f[n.dataset.k]); });
+}
+
+function useSizeForNew(i) {
+  document.getElementById('pdf-new-w').value = _pt(_fields[i].w);
+  document.getElementById('pdf-new-h').value = _pt(_fields[i].h);
+  _showSaveToast('Click on the page to add a box of this size');
+}
+
+function sizeAllLike(i) {
+  const f = _fields[i], same = _fields.filter(o => o !== f && o.type === f.type);
+  if (!same.length) { alert('There is no other box of this type.'); return; }
+  if (!confirm(`Set the size of ${same.length} other box${same.length === 1 ? '' : 'es'} of this type to ${_pt(f.w)} × ${_pt(f.h)} pt?`)) return;
+  same.forEach(o => {
+    o.w = f.w; o.h = f.h;
+    if (!_pages[o.page]) return;
+    const {W, H} = _pageSize(o.page);           // a larger box near an edge moves in
+    o.x = _within(o.x, 0, W - o.w); o.y = _within(o.y, 0, H - o.h);
+  });
+  markDirty();
+  redrawFields();
+}
+
+function _addBox(pageIndex, x, y, w, h) {
+  const type = document.getElementById('pdf-default-type').value || 'text';
+  const idx = _fields.length;
+  const nm = PdfLink.freeName(_fields);
+  _fields.push({name: nm, label: nm, type, page: pageIndex, x, y, w, h, font_size: type === 'multiline' ? 9 : 10});
+  if (type === 'label') _fields[idx].text = '';
+  _linkBox(_fields[idx]);
+  _selected = idx;
+  markDirty();
+  redrawFields();
+  renderFieldList();
+  if (type === 'label') document.getElementById('pdf-label-text').focus();
+}
+
+// Store what was typed in the list before a box moves or a new one starts.
+function _leaveInput() {
+  if (document.activeElement && document.activeElement !== document.body) document.activeElement.blur();
+}
+
 function _wireDrawing(overlay, pageIndex) {
-  let start = null;
-  let preview = null;
   overlay.addEventListener('mousedown', (e) => {
-    if (e.target.classList.contains('pdf-field')) return;  // clicked existing
-    const rect = overlay.getBoundingClientRect();
-    start = {x: e.clientX - rect.left, y: e.clientY - rect.top};
-    preview = document.createElement('div');
+    if (e.button !== 0 || e.target.classList.contains('pdf-field')) return;  // clicked existing
+    e.preventDefault();
+    _leaveInput();
+    const {W, H} = _pageSize(pageIndex);
+    const at = ev => {
+      const r = overlay.getBoundingClientRect();
+      return [_within((ev.clientX - r.left) / PDF_SCALE, 0, W), _within((ev.clientY - r.top) / PDF_SCALE, 0, H)];
+    };
+    const [sx, sy] = at(e);
+    const preview = document.createElement('div');
     preview.className = 'pdf-field pdf-field-preview';
-    preview.style.left = start.x + 'px';
-    preview.style.top  = start.y + 'px';
-    preview.style.width = '0px';
-    preview.style.height = '0px';
+    // The box from the start point to the pointer, on the grid when it is on.
+    const boxTo = ev => {
+      const [ex, ey] = at(ev), side = (a, b, max) => {
+        const lo = _within(_snap(Math.min(a, b), ev), 0, max - BOX_MIN), hi = _within(_snap(Math.max(a, b), ev), 0, max);
+        const step = _grid.on && !ev.altKey ? _grid.size : BOX_MIN;
+        return [lo, Math.min(Math.max(hi - lo, step), max - lo)];
+      };
+      const [x, w] = side(sx, ex, W), [y, h] = side(sy, ey, H);
+      return {x, y, w, h, tiny: Math.abs(ex - sx) * PDF_SCALE < 6 || Math.abs(ey - sy) * PDF_SCALE < 6};
+    };
+    const draw = ev => {
+      const b = boxTo(ev);
+      preview.style.display = b.tiny ? 'none' : '';
+      for (const [k, v] of [['left', b.x], ['top', b.y], ['width', b.w], ['height', b.h]]) preview.style[k] = v * PDF_SCALE + 'px';
+    };
+    draw(e);
     overlay.appendChild(preview);
-  });
-  overlay.addEventListener('mousemove', (e) => {
-    if (!start || !preview) return;
-    const rect = overlay.getBoundingClientRect();
-    const x = e.clientX - rect.left;
-    const y = e.clientY - rect.top;
-    const x0 = Math.min(start.x, x), y0 = Math.min(start.y, y);
-    const w = Math.abs(x - start.x), h = Math.abs(y - start.y);
-    preview.style.left = x0 + 'px';
-    preview.style.top  = y0 + 'px';
-    preview.style.width = w + 'px';
-    preview.style.height = h + 'px';
-  });
-  overlay.addEventListener('mouseup', (e) => {
-    if (!start || !preview) return;
-    const rect = overlay.getBoundingClientRect();
-    const x  = e.clientX - rect.left;
-    const y  = e.clientY - rect.top;
-    const x0 = Math.min(start.x, x), y0 = Math.min(start.y, y);
-    const w  = Math.abs(x - start.x), h = Math.abs(y - start.y);
-    overlay.removeChild(preview);
-    preview = null; start = null;
-    if (w < 6 || h < 6) return;  // too tiny, treat as click
-    const type = document.getElementById('pdf-default-type').value || 'text';
-    const idx = _fields.length;
-    const nm = PdfLink.freeName(_fields);
-    _fields.push({
-      name: nm,
-      label: nm,
-      type,
-      page: pageIndex,
-      x: x0 / PDF_SCALE,
-      y: y0 / PDF_SCALE,
-      w: w  / PDF_SCALE,
-      h: h  / PDF_SCALE,
-      font_size: type === 'multiline' ? 9 : 10,
-    });
-    _linkBox(_fields[idx]);
-    markDirty();
-    redrawFields();
-    renderFieldList();
-    selectField(idx);
+    // On the document: a drag that ends off the page still ends.
+    const up = ev => {
+      document.removeEventListener('mousemove', draw);
+      document.removeEventListener('mouseup', up);
+      preview.remove();
+      const b = boxTo(ev);
+      if (!b.tiny) { _addBox(pageIndex, b.x, b.y, b.w, b.h); return; }
+      // A click: a box of the set size, if there is one.
+      const [ex, ey] = at(ev);
+      if (Math.hypot(ex - sx, ey - sy) * PDF_SCALE >= 6) return;
+      const nw = parseFloat(document.getElementById('pdf-new-w').value), nh = parseFloat(document.getElementById('pdf-new-h').value);
+      if (!(nw > 0 && nh > 0)) return;
+      const w = _within(nw, BOX_MIN, W), h = _within(nh, BOX_MIN, H);
+      _addBox(pageIndex, _within(_snap(sx, ev), 0, W - w), _within(_snap(sy, ev), 0, H - h), w, h);
+    };
+    document.addEventListener('mousemove', draw);
+    document.addEventListener('mouseup', up);
   });
 }
 
@@ -348,7 +496,7 @@ function redrawFields() {
     div.style.height = (f.h * PDF_SCALE) + 'px';
     div.dataset.idx = i;
     div.innerHTML = _previewMarkup(f) +
-      `<span class="pdf-field-label">${escapeHtml(f.label || f.name)}</span>
+      (f.type === 'label' ? '' : `<span class="pdf-field-label">${escapeHtml(f.label || f.name)}</span>`) + `
        <span class="pdf-field-resize" data-resize="se"></span>`;
     div.addEventListener('mousedown', (e) => {
       if (e.target.dataset.resize) { startResize(e, i); return; }
@@ -365,6 +513,9 @@ function _previewMarkup(f) {
   // font_size fits the rect before they save.
   const fontSize = (parseFloat(f.font_size) || 10) * PDF_SCALE;
   const sample = f.label || f.name || 'Sample text';
+  if (f.type === 'label') {
+    return `<div class="pdf-filler-text" style="inset:0;font-size:${fontSize}px">${escapeHtml(f.text || '')}</div>`;
+  }
   if (f.type === 'checkbox') {
     const sz = Math.max(8, Math.min(f.w * PDF_SCALE, f.h * PDF_SCALE) * 0.85);
     return `<div class="pdf-field-preview pdf-field-preview-checkbox"
@@ -383,7 +534,31 @@ function _previewMarkup(f) {
                 style="font-size:${fontSize}px">${escapeHtml(sample)}</div>`;
 }
 
+const _labelTitle = f => (f.text || '').trim().slice(0, 60) || '(no text)';
+const _labelNote = f => (f.text || '').trim() ? 'prints on each form' : 'type the text';
+
+// The row of a plain text, without a new list: that would take the focus.
+function _showLabelRow(i) {
+  const row = document.querySelector(`#pdf-field-list [data-idx="${i}"]`), src = row.querySelector('.pdf-field-row-src');
+  row.querySelector('.pdf-field-row-name').textContent = _labelTitle(_fields[i]);
+  src.textContent = _labelNote(_fields[i]);
+  src.classList.toggle('none', !(_fields[i].text || '').trim());
+}
+
+// A press in the list ends an edit, which draws the list again. Wait for the
+// click, or its button is gone. (A <select> can take the mouseup: no wait.)
+let _listPressed = false, _listStale = false;
+document.getElementById('pdf-field-list').addEventListener('mousedown', e => { _listPressed = !e.target.closest('select'); }, true);
+function _listReleased() {
+  _listPressed = false;
+  if (_listStale) renderFieldList();
+}
+document.getElementById('pdf-field-list').addEventListener('click', _listReleased);   // after the button's own handler
+document.addEventListener('mouseup', () => setTimeout(_listReleased), true);           // a press that is not a click
+
 function renderFieldList() {
+  if (_listPressed) { _listStale = true; return; }
+  _listStale = false;
   const list = document.getElementById('pdf-field-list');
   if (!_fields.length) {
     list.innerHTML = '<li class="pdf-field-empty">There are no fields on the page.</li>';
@@ -392,19 +567,24 @@ function renderFieldList() {
   list.innerHTML = _fields.map((f, i) => `
     <li class="pdf-field-row ${i === _selected ? 'sel' : ''}" data-idx="${i}">
       <div class="pdf-field-row-head" onclick="selectField(${i})">
-        <span class="pdf-field-row-name">${escapeHtml(f.label || f.name)}</span>
-        <span class="pdf-field-row-type">${escapeHtml(f.type)}</span>
+        <span class="pdf-field-row-name">${escapeHtml(f.type === 'label' ? _labelTitle(f) : f.label || f.name)}</span>
+        <span class="pdf-field-row-type">${f.type === 'label' ? 'plain text' : escapeHtml(f.type)}</span>
       </div>
-      <div class="pdf-field-row-src${f.source_key ? '' : ' none'}" onclick="selectField(${i})">${f.source_key ? '← ' + escapeHtml(_sourceLabel(f.source_key))
+      <div class="pdf-field-row-src${f.source_key || (f.type === 'label' && (f.text || '').trim()) ? '' : ' none'}" onclick="selectField(${i})">${f.type === 'label'
+        ? _labelNote(f) : f.source_key ? '← ' + escapeHtml(_sourceLabel(f.source_key))
         : f.type === 'signature' ? 'signed by hand' : f.type === 'today' ? "← today's date" : 'no link: prints blank'}</div>
       ${i === _selected ? `
       <div class="pdf-field-row-edit">
-        <label>Name (key)
+        ${f.type === 'label' ? `<label>Text
+          <textarea id="pdf-label-text" rows="3" maxlength="2000" oninput="updateField(${i}, 'text', this.value); _showLabelRow(${i})">
+${escapeHtml(f.text || '')}</textarea>
+        </label>
+        <span class="field-hint" style="font-size:10px">Text that is longer than its box continues below it.</span>` : `<label>Name (key)
           <input type="text" value="${escapeHtml(f.name)}" oninput="updateField(${i}, 'name', this.value)">
         </label>
         <label>Label
           <input type="text" value="${escapeHtml(f.label)}" oninput="updateField(${i}, 'label', this.value)" onchange="relinkField(${i})">
-        </label>
+        </label>`}
         <label>Type
           <select onchange="updateField(${i}, 'type', this.value); relinkField(${i}, true)">
             <option value="text"${f.type==='text'?' selected':''}>text</option>
@@ -413,19 +593,26 @@ function renderFieldList() {
             <option value="today"${f.type==='today'?' selected':''}>today (auto)</option>
             <option value="checkbox"${f.type==='checkbox'?' selected':''}>checkbox</option>
             <option value="signature"${f.type==='signature'?' selected':''}>signature</option>
+            <option value="label"${f.type==='label'?' selected':''}>plain text (label)</option>
           </select>
         </label>
-        <label>Pull from advance (optional)
+        ${f.type === 'label' ? '' : `<label>Pull from advance (optional)
           <select onchange="updateField(${i}, 'source_key', this.value || null); renderFieldList()" data-source-key-select>
             <option value="">— none —</option>
             ${_advanceFieldOptions(f.source_key || '')}
           </select>
-        </label>
+        </label>`}
         <label>Font size
           <input type="number" min="6" max="48" step="0.5"
                  value="${f.font_size || 10}"
                  oninput="updateField(${i}, 'font_size', parseFloat(this.value) || 10)">
         </label>
+        <div class="pdf-size-row">
+          ${[['w', 'Width (pt)'], ['h', 'Height (pt)'], ['x', 'From left (pt)'], ['y', 'From top (pt)']].map(([k, t]) =>
+            `<label>${t} <input type="number" data-k="${k}" step="any" min="${k === 'w' || k === 'h' ? BOX_MIN : 0}" value="${_pt(f[k])}" onchange="setBox(${i}, '${k}', this)"></label>`).join('')}
+        </div>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="useSizeForNew(${i})">Use this size for new boxes</button>
+        <button type="button" class="btn btn-xs btn-ghost" onclick="sizeAllLike(${i})">Set all of this type to this size</button>
         <button class="btn btn-xs btn-danger-ghost" onclick="deleteField(${i})">Delete field</button>
       </div>` : ''}
     </li>
@@ -455,22 +642,24 @@ function deleteField(i) {
   renderFieldList();
 }
 
-function startDrag(e, i) {
-  e.preventDefault();
-  const f = _fields[i];
+// Move or resize a box. `place(dx, dy, ev)` gets the distance in points.
+function _track(e, i, place) {
+  if (e.button !== 0) return;
+  e.preventDefault(); e.stopPropagation();
   const startX = e.clientX, startY = e.clientY;
-  const origX = f.x, origY = f.y;
+  let moved = false;
   function onMove(ev) {
-    const dx = (ev.clientX - startX) / PDF_SCALE;
-    const dy = (ev.clientY - startY) / PDF_SCALE;
-    f.x = Math.max(0, origX + dx);
-    f.y = Math.max(0, origY + dy);
+    // A click is not a move: it must not put the box on the grid.
+    if (!moved && Math.hypot(ev.clientX - startX, ev.clientY - startY) < 3) return;
+    moved = true;
+    place((ev.clientX - startX) / PDF_SCALE, (ev.clientY - startY) / PDF_SCALE, ev);
+    markDirty();            // a save answer must not put the box back
     redrawFields();
   }
   function onUp() {
     document.removeEventListener('mousemove', onMove);
     document.removeEventListener('mouseup', onUp);
-    markDirty();
+    redrawFields();
     renderFieldList();
   }
   document.addEventListener('mousemove', onMove);
@@ -478,27 +667,87 @@ function startDrag(e, i) {
   _selected = i;
 }
 
-function startResize(e, i) {
-  e.preventDefault(); e.stopPropagation();
-  const f = _fields[i];
-  const startX = e.clientX, startY = e.clientY;
-  const origW = f.w, origH = f.h;
-  function onMove(ev) {
-    const dx = (ev.clientX - startX) / PDF_SCALE;
-    const dy = (ev.clientY - startY) / PDF_SCALE;
-    f.w = Math.max(8, origW + dx);
-    f.h = Math.max(8, origH + dy);
-    redrawFields();
-  }
-  function onUp() {
-    document.removeEventListener('mousemove', onMove);
-    document.removeEventListener('mouseup', onUp);
-    markDirty();
-    renderFieldList();
-  }
-  document.addEventListener('mousemove', onMove);
-  document.addEventListener('mouseup', onUp);
+function startDrag(e, i) {
+  _leaveInput();
+  const f = _fields[i], {x, y} = f, {W, H} = _pageSize(f.page);
+  _track(e, i, (dx, dy, ev) => {
+    f.x = _within(_snap(x + dx, ev), 0, W - f.w);
+    f.y = _within(_snap(y + dy, ev), 0, H - f.h);
+  });
 }
+
+function startResize(e, i) {
+  _leaveInput();
+  const f = _fields[i], {w, h} = f, {W, H} = _pageSize(f.page);
+  _track(e, i, (dx, dy, ev) => {
+    f.w = _within(_snap(f.x + w + dx, ev) - f.x, BOX_MIN, W - f.x);
+    f.h = _within(_snap(f.y + h + dy, ev) - f.y, BOX_MIN, H - f.y);
+  });
+}
+
+// ── Preview: the server prints the boxes on this screen (saved or not). ──
+let _previewUrl = null, _previewSeq = 0, _previewTask = null;
+
+function _dropPreview() {
+  _previewSeq++;
+  if (_previewTask) { _previewTask.destroy(); _previewTask = null; }
+  if (_previewUrl) { URL.revokeObjectURL(_previewUrl); _previewUrl = null; }
+  document.getElementById('pdf-preview-open').disabled = true;
+}
+
+function closePreview() {
+  _dropPreview();
+  document.getElementById('pdf-preview-modal').classList.add('hidden');
+  document.getElementById('pdf-preview-pages').replaceChildren();
+}
+
+async function openPreview() {
+  _dropPreview();
+  const seq = _previewSeq, out = document.getElementById('pdf-preview-pages');
+  document.getElementById('pdf-preview-modal').classList.remove('hidden');
+  out.textContent = 'Loading the preview…';
+  try {
+    await _pdfReady;             // before that, the boxes are not here
+    if (seq !== _previewSeq) return;
+    const r = await fetch(PREVIEW_URL, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({fields: _fields, blank: document.getElementById('pdf-preview-kind').value === 'blank'})
+    });
+    if (seq !== _previewSeq) return;
+    if (!r.ok || !(r.headers.get('Content-Type') || '').startsWith('application/pdf')) {
+      const j = await r.json().catch(() => ({}));
+      if (seq === _previewSeq) out.textContent = j.error || 'The preview is not available. Load the page again.';
+      return;
+    }
+    const blob = await r.blob(), data = await blob.arrayBuffer();
+    if (seq !== _previewSeq) return;
+    _previewUrl = URL.createObjectURL(blob);
+    document.getElementById('pdf-preview-open').disabled = false;
+    _previewTask = pdfjsLib.getDocument({data, isEvalSupported: false});
+    const pdf = await _previewTask.promise;
+    if (seq !== _previewSeq) return;
+    out.replaceChildren();
+    for (let p = 1; p <= pdf.numPages; p++) {
+      const page = await pdf.getPage(p);
+      if (seq !== _previewSeq) return;
+      const viewport = page.getViewport({scale: PDF_SCALE * Math.min(2, window.devicePixelRatio || 1)});
+      const canvas = document.createElement('canvas');
+      canvas.width = viewport.width;
+      canvas.height = viewport.height;
+      canvas.style.width = page.getViewport({scale: PDF_SCALE}).width + 'px';
+      out.appendChild(canvas);
+      await page.render({canvasContext: canvas.getContext('2d'), viewport}).promise;
+      if (seq !== _previewSeq) return;
+    }
+  } catch (e) {
+    if (seq === _previewSeq) out.textContent = 'The preview is not available. Examine the connection, then try again.';
+  }
+}
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && !document.getElementById('pdf-preview-modal').classList.contains('hidden')) closePreview();
+});
 
 async function saveTemplateFields(isAuto) {
   if (_autoSaveTimer) { clearTimeout(_autoSaveTimer); _autoSaveTimer = null; }
@@ -544,7 +793,7 @@ window.addEventListener('beforeunload', (e) => {
 // Kick off both in parallel — advance field list is needed for the
 // "Pull from advance" dropdown, PDF render is needed for placement.
 const _formFieldsReady = _loadAdvanceFields();
-loadPdf();
+const _pdfReady = loadPdf();
 </script>
 <style>
 .pdf-save-toast {
@@ -570,6 +819,25 @@ loadPdf();
 
 <style>
 .pdf-tpl-toolbar { text-align: right; min-width: 160px; }
+.pdf-side-block { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 12px; }
+.pdf-side-title { font-size: 11px; color: var(--text-dim); letter-spacing: .05em; }
+.pdf-size-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.pdf-size-row label { font-size: 10px; color: var(--text-dim); }
+.pdf-size-row input { width: 100%; box-sizing: border-box; font-size: 12px; }
+.pdf-snap-row { display: flex; align-items: center; gap: 6px; font-size: 12px; margin-bottom: 6px; cursor: pointer; }
+.pdf-grid-on {
+  background-image: linear-gradient(to right, rgba(0,110,190,.2) 1px, transparent 1px),
+                    linear-gradient(to bottom, rgba(0,110,190,.2) 1px, transparent 1px);
+}
+.pdf-field.pdf-field-type-label { border-color: rgba(0,120,90,.8); border-style: dashed; background: rgba(0,150,110,.07); }
+.pdf-field.pdf-field-type-label { overflow: visible; }   /* text longer than its box prints below it */
+.pdf-field > .pdf-field-preview { border: 0; }
+.pdf-field.pdf-field-type-label.pdf-field-selected { border-color: rgba(0,170,255,.95); }
+.modal-card.pdf-preview-card { width: 980px; max-width: 96vw; }
+.pdf-preview-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.pdf-preview-bar select { width: auto; max-width: 100%; }
+.pdf-preview-pages { display: flex; flex-direction: column; align-items: center; gap: 14px; min-height: 200px; }
+.pdf-preview-pages canvas { max-width: 100%; height: auto; background: #fff; box-shadow: 0 4px 12px rgba(0,0,0,.25); }
 .pdf-tpl-title { outline: none; border-bottom: 1px dashed transparent; padding-bottom: 2px; }
 .pdf-tpl-title:focus { border-bottom-color: var(--accent); }
 
@@ -718,7 +986,7 @@ loadPdf();
   cursor: pointer;
 }
 .pdf-field-row-name { font-weight: 600; }
-.pdf-field-row-type { color: var(--text-dim); font-size: 10px; letter-spacing: .04em; text-transform: uppercase; }
+.pdf-field-row-type { color: var(--text-dim); font-size: 10px; letter-spacing: .04em; text-transform: uppercase; white-space: nowrap; }
 .pdf-field-row-src { padding: 0 8px 6px; font-size: 10.5px; color: var(--ok-text); cursor: pointer; overflow-wrap: anywhere; }
 .pdf-field-row-src.none { color: var(--warn-text); }
 .pdf-link-result { font-size: 11px; line-height: 1.45; margin: 8px 0 0; color: var(--text); overflow-wrap: anywhere; }
@@ -737,7 +1005,7 @@ loadPdf();
   flex-direction: column;
   gap: 2px;
 }
-.pdf-field-row-edit input, .pdf-field-row-edit select {
+.pdf-field-row-edit input, .pdf-field-row-edit select, .pdf-field-row-edit textarea {
   font-size: 12px;
   padding: 4px 6px;
   background: var(--bg-hover);
