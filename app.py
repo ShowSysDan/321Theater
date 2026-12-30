@@ -1155,7 +1155,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.114.0'
+APP_VERSION = '3.115.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -19657,32 +19657,129 @@ def upload_pdf_template():
         return err
     if not name:
         name = (f.filename or 'Untitled PDF').rsplit('.', 1)[0]
+    return jsonify({'success': True, 'id': _create_pdf_template(name, description, raw)})
+
+
+def _create_pdf_template(name, description, raw, fields=(), source='upload'):
+    """Store a new template (the upload and the import) → its id."""
     page_count = _count_pdf_pages(raw)
     db = get_db()
-    cur = db.execute(
-        """INSERT INTO pdf_templates (name, description, pdf_data, fields_json,
-                                       page_count, created_by, updated_at, content_sha256)
-            VALUES (%s,%s,%s,%s,%s,%s,CURRENT_TIMESTAMP,%s) RETURNING id""",
-        (name, description, raw, '[]', page_count, session.get('user_id'),
-         file_store.sha256_hex(raw))
-    )
-    tid = cur.fetchone()['id']
-    # Templates live in the database; with dual-write on they're mirrored to
-    # S3 as well. A failed mirror is harmless — the migration tool backfills.
-    if file_store.keep_db_copy() and s3_storage.is_configured():
-        try:
-            _tkey = f"pdf-templates/{tid}.pdf"
-            s3_storage.upload_file(_tkey, raw, 'application/pdf')
-            db.execute('UPDATE pdf_templates SET s3_key=%s WHERE id=%s', (_tkey, tid))
-        except Exception as e:
-            syslog_logger.warning(f"S3_UPLOAD_FAILED table=pdf_templates id={tid} error={e}")
-    log_audit(db, 'PDF_TEMPLATE_CREATE', 'pdf_template', tid, detail=name)
-    db.commit(); db.close()
+    try:
+        tid = db.execute(
+            """INSERT INTO pdf_templates (name, description, pdf_data, fields_json,
+                                           page_count, created_by, updated_at, content_sha256)
+                VALUES (%s,%s,%s,%s,%s,%s,CURRENT_TIMESTAMP,%s) RETURNING id""",
+            (name, description, raw, json.dumps(list(fields)), page_count, session.get('user_id'),
+             file_store.sha256_hex(raw))
+        ).fetchone()['id']
+        # Templates live in the database; with dual-write on they're mirrored to
+        # S3 as well. A failed mirror is harmless — the migration tool backfills.
+        if file_store.keep_db_copy() and s3_storage.is_configured():
+            try:
+                _tkey = f"pdf-templates/{tid}.pdf"
+                s3_storage.upload_file(_tkey, raw, 'application/pdf')
+                db.execute('UPDATE pdf_templates SET s3_key=%s WHERE id=%s', (_tkey, tid))
+            except Exception as e:
+                syslog_logger.warning(f"S3_UPLOAD_FAILED table=pdf_templates id={tid} error={e}")
+        log_audit(db, 'PDF_TEMPLATE_CREATE', 'pdf_template', tid,
+                  after=_snapshot_row(db, 'pdf_templates', tid),
+                  detail=name + (' (imported from a template file)' if source == 'import' else ''))
+        db.commit()
+    finally:
+        db.close()
     syslog_logger.info(
         f"PDF_TEMPLATE_CREATE id={tid} name={name!r} bytes={len(raw)} "
-        f"pages={page_count} by={session.get('username')}"
+        f"pages={page_count} fields={len(fields)} source={source} by={session.get('username')}"
     )
-    return jsonify({'success': True, 'id': tid})
+    return tid
+
+
+# A template file = one JSON object: the PDF (base64) and its boxes. It moves a
+# template between installs (test → live), so it holds no ids of this database.
+_PDF_TEMPLATE_FILE = '321theater-pdf-template'
+_PDF_TEMPLATE_FILE_VERSION = 1
+
+
+@app.route('/settings/pdf-templates/<int:tid>/export')
+@content_admin_required
+def export_pdf_template(tid):
+    db = get_db()
+    row = db.execute(
+        f"SELECT id, s3_key, name, description, fields_json, {file_store.in_db_col('pdf_templates')} "
+        'FROM pdf_templates WHERE id=%s', (tid,)).fetchone()
+    db.close()
+    if not row:
+        abort(404)
+    raw = _pdf_template_bytes(row)
+    if not raw:
+        return 'The PDF file of this template is not available at this time. Try again.', 503
+    resp = make_response(json.dumps({
+        'format': _PDF_TEMPLATE_FILE, 'version': _PDF_TEMPLATE_FILE_VERSION,
+        'app_version': APP_VERSION, 'name': row['name'], 'description': row['description'] or '',
+        'fields': json.loads(row['fields_json'] or '[]'),
+        'pdf_base64': base64.b64encode(raw).decode('ascii'),
+    }))
+    resp.headers['Content-Type'] = 'application/json'
+    resp.headers['Content-Disposition'] = (
+        f'attachment; filename="{secure_filename(row["name"] or "") or "template"}.321pdf.json"')
+    resp.headers['Cache-Control'] = 'no-store'
+    syslog_logger.info(f"PDF_TEMPLATE_EXPORT id={tid} bytes={len(raw)} by={session.get('username')}")
+    return resp
+
+
+@app.route('/settings/pdf-templates/import', methods=['POST'])
+@content_admin_required
+def import_pdf_template():
+    """Always a NEW template: an import never changes one that shows use."""
+    def refuse(msg, code=400):
+        return jsonify({'success': False, 'error': msg}), code
+    f = request.files.get('file')
+    if not f or not f.filename:
+        return refuse('Select a template file.')
+    max_pdf = _get_upload_max()
+    # base64 makes the PDF 4/3 as large; the boxes get 4 MB more.
+    limit = max_pdf * 4 // 3 + 4 * 1024 * 1024
+    data = f.read(limit + 1)
+    too_large = f'File too large (max {max_pdf // (1024 * 1024)} MB).'
+    if len(data) > limit:
+        return refuse(too_large, 413)
+    try:
+        doc = json.loads(data)
+    except (ValueError, RecursionError):
+        doc = None
+    if not isinstance(doc, dict) or doc.get('format') != _PDF_TEMPLATE_FILE:
+        return refuse('This is not a template file. Use a file from the Export button. '
+                      'To add a PDF, use Upload New Template.')
+    if doc.get('version') != _PDF_TEMPLATE_FILE_VERSION:
+        return refuse('This file is from a different version of the app. Update this server, then try again.')
+    try:
+        raw = base64.b64decode(doc.get('pdf_base64') or '', validate=True)
+    except (TypeError, ValueError):
+        raw = b''
+    if b'%PDF' not in raw[:1024]:
+        return refuse('The PDF in this file is damaged. Export the template again.')
+    if len(raw) > max_pdf:
+        return refuse(too_large, 413)
+    fields, err = _clean_pdf_fields(doc.get('fields'))
+    if err:
+        return refuse(err)
+    text = lambda k: str(doc.get(k) or '').replace('\x00', '').strip()
+    name = text('name') or 'Untitled PDF'
+    db = get_db()
+    names = {r['name'] for r in db.execute('SELECT name FROM pdf_templates').fetchall()}
+    live = {r['field_key'] for r in db.execute(
+        f'SELECT field_key FROM form_fields WHERE {_ff_live_sql()}').fetchall()}
+    db.close()
+    if name in names:          # two equal names can't be told apart in a picker
+        base, n = f'{name} (imported)', 2
+        name = base
+        while name in names:
+            name, n = f'{base} {n}', n + 1
+    # Links to Advance Sheet fields that this install does not have print blank.
+    missing = [x['label'] for x in fields
+               if x['source_key'] and not x['source_key'].startswith('fw:') and x['source_key'] not in live]
+    tid = _create_pdf_template(name, text('description'), raw, fields, source='import')
+    return jsonify({'success': True, 'id': tid, 'name': name, 'missing_links': missing})
 
 
 @app.route('/settings/pdf-templates/<int:tid>/edit')
