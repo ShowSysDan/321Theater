@@ -669,7 +669,8 @@ CREATE TABLE IF NOT EXISTS piano_vendors (
     created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
--- Fire watches (fire_watch_module.py): one person, one or more 4-hour blocks.
+-- Fire watches (fire_watch_module.py): one person and one special
+-- effects permit for one day, one PDF form each.
 -- A PM requests from the show page or the fire watch manager
 -- (users.is_fire_watch_manager) adds a House one (show_id NULL). A show watch
 -- that is not cancelled owns one read-only schedule row
@@ -683,12 +684,16 @@ CREATE TABLE IF NOT EXISTS fire_watches (
     watch_date     DATE NOT NULL,
     start_time     TEXT DEFAULT '',
     blocks         INTEGER NOT NULL DEFAULT 1,
+    hours          INTEGER DEFAULT NULL,
     effect         TEXT DEFAULT '',
     notes          TEXT DEFAULT '',
     status         TEXT NOT NULL DEFAULT 'requested',
     notice_date    DATE DEFAULT NULL,
     rate_type      TEXT DEFAULT '',
     rate_amount    DOUBLE PRECISION DEFAULT NULL,
+    permit_amount  DOUBLE PRECISION DEFAULT NULL,
+    first_amount   DOUBLE PRECISION DEFAULT NULL,
+    hour_amount    DOUBLE PRECISION DEFAULT NULL,
     cost           DOUBLE PRECISION DEFAULT NULL,
     cost_override  INTEGER DEFAULT 0,
     bill_on_invoice INTEGER DEFAULT 0,
@@ -3509,6 +3514,11 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".schedule_rows ADD COLUMN IF NOT EXISTS fire_watch_id INTEGER DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".show_external_rentals ADD COLUMN IF NOT EXISTS fire_watch_id INTEGER DEFAULT NULL',
         f'CREATE INDEX IF NOT EXISTS idx_show_external_rentals_fire ON "{app_schema}".show_external_rentals(fire_watch_id)',
+        # Fire Watch by the hour + the special effects permit (3.111.0)
+        f'ALTER TABLE "{app_schema}".fire_watches ADD COLUMN IF NOT EXISTS hours INTEGER DEFAULT NULL',
+        f'ALTER TABLE "{app_schema}".fire_watches ADD COLUMN IF NOT EXISTS permit_amount DOUBLE PRECISION DEFAULT NULL',
+        f'ALTER TABLE "{app_schema}".fire_watches ADD COLUMN IF NOT EXISTS first_amount DOUBLE PRECISION DEFAULT NULL',
+        f'ALTER TABLE "{app_schema}".fire_watches ADD COLUMN IF NOT EXISTS hour_amount DOUBLE PRECISION DEFAULT NULL',
         # Row highlight color, 1-4 (3.104.0)
         f'ALTER TABLE "{app_schema}".schedule_rows ADD COLUMN IF NOT EXISTS highlight TEXT DEFAULT \'\'',
         f'ALTER TABLE "{app_schema}".schedule_template_rows ADD COLUMN IF NOT EXISTS highlight TEXT DEFAULT \'\'',
