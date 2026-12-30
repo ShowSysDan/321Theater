@@ -1129,6 +1129,7 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   `error_context['outcome']['uncertain']`);
   ≤ 3 attempts; nothing > 3 h late. No DB connection across PDFs / SMTP. The
   table is RESTORE_BLOCKED.
+- `top: True` on a section = its `day` blocks go above the shows (Fire Watch, the owner's call, 3.117.0).
 - Shows = real shows only (`_real_show_sql`, no test / cancelled / archived).
   A performance is never hidden: not by a dark flag, a blank time or a missing
   performance date. Sign-in names go in the PDF only, never in the body / syslog / audit.
@@ -1776,10 +1777,11 @@ reuse the hover's copy — don't widen that window or its conditions. Rules:
 - An off-date day carries `watch`: 'only' (just a fire watch: FIRE WATCH tab, "it prints" note, no Add Row / Tools), 'some' (other rows beside it, which do not print) or ''. The pane keeps it in `data-watch` ('none' for ''); `_schedMerge` redraws the days when it changes. show.html and app.js `_setOrphanNote` / `_schedDayLabel` render the same words: change both.
 - **One permit + one form per SHOW (3.113.0, the owner's call; 3.111.0's one-per-day was a mistake):** a show has at most ONE open watch (`_other_open`, under the show row lock: create, reopen; older shows and merged shows can have more and keep them, the merge preview warns). The watch has a list of TIMES: `fire_watches.times`, one `YYYY-MM-DD HH:MM-HH:MM` a line, end <= start = next day, never overlapping. Read them ONLY with `_times(w)` (it also reads the rows from before 3.113.0); write them only with `_time_cols()`, which keeps `watch_date` / `start_time` / `last_end` in step. A times write sends `base_times` (409 on drift).
 - Suggestions (`_plan`, in the panel GET, read-only): performances, schedule rows that name an effect, rehearsals; effects from the Advance Sheet, gear names and schedule rows (`_EFFECT_WORDS`; `_named()` reads "No haze, fog, or lasers" and "No pyro, four candles"). They only fill the form; the server never books a time by itself.
-- **The schedule for the inspectors** (`templates/pdf/fire_watch_schedule_pdf.html`) = 321T paperwork look with the venue's logo + colors (the owner's call). `_make_pdf` always adds it as the last page(s) of the form and raises when it can't. `/fire-watches/<id>/schedule.pdf` = it alone, for all who can open the show.
-- Cost = permit (short / standard by notice to the FIRST date) + for each time: first 4 hours (the minimum) + each hour after 4 (a part counts). `permit_amount` / `first_amount` / `hour_amount` are snapshots: settings never reprice a watch (only a changed permit type or the manager's `reprice`). Each day keeps the day it was requested (`notices`: a day a PM adds = today, a day the manager adds = the notice_date then); `notice_date` = the entry of the first date. Rows from before 3.111.0 keep their old cost until their times change.
+- **The schedule for the inspectors** (`templates/pdf/fire_watch_schedule_pdf.html`) = 321T paperwork look with the venue's logo + colors (the owner's call). `_make_pdf` adds it as the last page(s) of the form and raises when it can't. Left off only for a ONE-DAY watch whose form prints the date and every time (`_times_on_form`, 3.116.0, the owner's call); one date / time box changed by hand, or a list of times too wide for its box (`_fit_size`), brings the page back. `/fire-watches/<id>/schedule.pdf` = it alone, for all who can open the show.
+- Cost = permit (short / standard by notice to the FIRST date) + the times by the setting `price_mode` (3.116.0, the owner toggles it): 'block' (default) = full 4-hour blocks, each time by itself; 'hour' = first 4 hours (the minimum) + each hour after 4 (a part counts). Read a row's mode ONLY with `_mode()`. `price_mode` / `permit_amount` / `first_amount` / `hour_amount` are snapshots: settings never reprice a watch (only a changed permit type or the manager's `reprice`). Each day keeps the day it was requested (`notices`: a day a PM adds = today, a day the manager adds = the notice_date then); `notice_date` = the entry of the first date. Rows from before 3.111.0 keep their old cost until their times change.
 - Billing: `_ER_BILLED_SQL` covers fire watch lines (`bill_on_invoice`). Never add a second billing path.
 - Send: claim `email_state` ('sending') and commit before the mail; no DB connection across PDF / SMTP; only a good send sets Sent; a repeat needs `resend`; 'uncertain' is never retried automatically. While a claim is live (< `STUCK_SEND_MIN`) every write to the watch or its form is a 409 (`_sending`), so the form that went out always matches the watch. A new write route must call it under the row lock.
+- **Filed form (3.116.0, the owner's call):** `_file_form()` puts the form in `show_attachments` (through the injected `_store_show_attachment` / `_archive_show_attachment`, never a second path) after a good send (the mailed bytes) and when the manager moves requested / seen to Sent / Completed by hand. AFTER the commit, so a failure never undoes Sent; it answers `filed` true / false / null. `attachment_id` = the last one; a new one or a cancellation archives it (`_archive_form`). House watches: none.
 - Opening a closed watch or tuning again clears its cancel request columns.
 - Time dates and the rundown preview day are limited to 2000–2100 (the end time and the 7-day window add days).
 - `fw:` source keys are stored in PDF templates: never rename one. A template used by Fire Watch can't be deleted.
@@ -2986,6 +2988,8 @@ in full. Module key `projects`, default OFF.
   `_estimate_rental_totals` = `_report_rental_totals` + billed piano lines).
 
 ## Arts groups: rename / merge / delete-with-reassign (3.93.0)
+- **3.117.0 (the owner's call): people read "Performance Companies" / "Performance Company" everywhere**, never
+  "Arts Groups". Table, column, field type, route, pane and audit names stay `arts_group*`.
 - `_arts_group_reassign(db, old, new)` is THE rewrite: advance
   arts_group_dropdown fields + performance_company, schedule_meta mirrors,
   `shows.performance_company`, `field_alert_state`, `asset_company_rates`

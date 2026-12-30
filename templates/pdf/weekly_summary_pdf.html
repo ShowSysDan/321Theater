@@ -180,7 +180,7 @@
       </div>
       {# Its own row: a fourth figure does not fit beside the billed ones. #}
       {% if show_savings %}<div class="kg-row" style="margin-top:4px"><div class="ks sav"><div class="v">{{ savings_total }}</div><div class="l">Gear savings</div>{% if savings_total_full %}<div class="full">Full runs {{ savings_total_full }}</div>{% endif %}</div></div>{% endif %}
-      {% if show_savings %}<div class="kg-note">Gear savings: our gear on shows of internal arts groups. It is not in the billed total.</div>{% endif %}
+      {% if show_savings %}<div class="kg-note">Gear savings: our gear on shows of internal performance companies. It is not in the billed total.</div>{% endif %}
       {% if has_wk %}{% if runs_past_billed %}<div class="kg-note">This week’s share of {{ runs_past_billed }} show{{ '' if runs_past_billed == 1 else 's' }} that run{{ 's' if runs_past_billed == 1 else '' }} past it: gear by rental day, labor by day worked, external rentals in a run’s first week. “Full runs” = whole shows.</div>{% endif %}
       {% elif runs_past_billed %}<div class="kg-note">Includes the full run of {{ runs_past_billed }} show{{ '' if runs_past_billed == 1 else 's' }} that run{{ 's' if runs_past_billed == 1 else '' }} past this week (marked in the table).</div>{% endif %}
     </div>

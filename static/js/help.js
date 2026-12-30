@@ -68,7 +68,7 @@ const _HELP_PAGES = {
             <li>Yes / No: a dropdown or a NO–YES slider.</li>
             <li>Checklists: you can tick more than one item.</li>
             <li>Contact pickers: from Settings → Contacts.</li>
-            <li><strong>Arts Group</strong>: select one, or <strong>+ Add new…</strong>.</li>
+            <li><strong>Performance Company</strong>: select one, or <strong>+ Add new…</strong>.</li>
             <li>Gray instruction blocks: read-only, on the screen only.</li>
             <li><strong>File fields</strong>: <strong>⤴ Upload file</strong>. The app adds PDFs, images and Word files to the end of the Advance PDF.</li>
             <li><strong>PDF forms</strong>: <strong>Fill out form →</strong> opens the form in a dialog. The status is <em>Not started / Draft saved / Filled</em>. <strong>Download filled PDF</strong> gives the completed form.</li>
@@ -88,7 +88,7 @@ const _HELP_PAGES = {
           <ul style="${_HELP_UL}">
             <li><strong>+ Request Fire Watch</strong>: give the types of effect, the room, the times and notes. The app fills the times of the performances, and of the schedule rows that name an effect. Examine them, and add or remove times as necessary. The dialog shows the cost.</li>
             <li><strong>Copy a day to more dates</strong> makes the same times on a range of dates. It can skip the dark days.</li>
-            <li>The cost is one special effects permit plus the times. Each time has one price for the first 4 hours and a price for each hour after that. The permit costs more if the first date is near. If you change the first date to a new date, the notice starts again on that day.</li>
+            <li>The cost is one special effects permit plus the times. The dialog shows how the app calculates the cost of the times. The permit costs more if the first date is near. If you change the first date to a new date, the notice starts again on that day.</li>
             <li>Each time goes on the Production Schedule immediately, as a read-only row with a red border. The Notes of the row give the effect.</li>
             <li><strong>Schedule PDF</strong> is the page for the fire inspectors, with each date and time.</li>
             <li>The panel shows a warning when a performance has no fire watch time, or when a time is not in the show dates.</li>
@@ -422,7 +422,7 @@ const _HELP_PAGES = {
             <li><em>System</em>, <em>Package</em>, <em>Hide from advance picker</em>.</li>
           </ul>
           It also has a photo, a daily and weekly rate, and <strong>Retire This Type…</strong>.</li>
-        <li><strong>Company rates</strong> (Edit Type): special day and week rates for a <em>Performance Company</em> (from the Arts Groups list). Each rate can have From / Through months. A show with that company gets these rates. The type shows "+ N company rates". The <strong>Company Rates</strong> button in the header lists all of them. You can filter by company and period, search, and <strong>Download CSV</strong>.</li>
+        <li><strong>Company rates</strong> (Edit Type): special day and week rates for a <em>Performance Company</em> (from Settings → Performance Companies). Each rate can have From / Through months. A show with that company gets these rates. The type shows "+ N company rates". The <strong>Company Rates</strong> button in the header lists all of them. You can filter by company and period, search, and <strong>Download CSV</strong>.</li>
         <li><strong>Unit details</strong> (click a unit):
           <ul style="${_HELP_UL}">
             <li><strong>Info</strong>: barcode/serial, condition, year of purchase, purchase value, depreciation years and start date (the value that stays shows), warranty and replacement cost. It also has <strong>Retire Unit</strong>, <strong>Maintenance…</strong> (reason + notes) and <strong>Back in Service</strong>.</li>
@@ -454,13 +454,13 @@ const _HELP_PAGES = {
   reports: {
     title: 'Reports',
     html: `
-      <p><strong>One filter bar for all tabs.</strong> The report includes a show if a day of the show is between From and To. Shows that continue after the range are listed above the tab. The figures are for the full show. Venue and Arts Group make the list smaller. Reports do not include test shows. The preset buttons fill the dates. The report starts again when you change a filter, and <strong>Refresh</strong> starts the tab again. <strong>More filters</strong> limits the report to one show, a booked item or category, a job position or a technician (<strong>Clear</strong> resets). You see only the tabs that your permissions let you see.</p>
+      <p><strong>One filter bar for all tabs.</strong> The report includes a show if a day of the show is between From and To. Shows that continue after the range are listed above the tab. The figures are for the full show. Venue and Performance Company make the list smaller. Reports do not include test shows. The preset buttons fill the dates. The report starts again when you change a filter, and <strong>Refresh</strong> starts the tab again. <strong>More filters</strong> limits the report to one show, a booked item or category, a job position or a technician (<strong>Clear</strong> resets). You see only the tabs that your permissions let you see.</p>
       <ul style="${_HELP_UL}">
         <li><strong>Overview</strong>: shows by venue, month and status, the money by area (assets, external costs, settled labor, piano tunings, fire watches), and the list of shows in the filter.</li>
         <li><strong>Advance Fields</strong>: select one advance form field and see the answer of each show in the filter. Limit by <strong>Answer</strong> (each answer, with its show count) or <strong>Answer contains</strong>. Select <em>With an answer</em>, <em>All</em> or <em>Not answered</em>, then click <strong>Apply</strong>. For example, Runner = Yes at one venue for a season.</li>
         <li><strong>By Venue</strong>: each show in the filter, in groups by venue, with the earliest show first. It shows the load-in, show dates, load-out, PM, crew, gear lines, issued schedule, advance notes and the latest comments. It opens on the next 60 days. A table shows the days booked for each venue. <em>Detail</em> can hide the notes and comments. The dashboard widget <em>Shows by Venue</em> shows the same data.</li>
         <li><strong>Post-Show Notes</strong>: read the full post-show notes of each show in the filter. The notes are in groups by venue, with the most recent show first. Use <strong>Note type</strong> to see only one type, for example equipment problems. Use <strong>Note contains</strong> to find a word. To find completed shows that have no notes, set <strong>Shows</strong> to <em>Past shows with no notes</em>. Click a show to open its Post-Show tab.</li>
-        <li><strong>Arts Groups</strong>: for each company, its shows, how frequently it rented assets, its top items and its costs. Click a row to see all items that it rented and its shows.</li>
+        <li><strong>Performance Companies</strong>: for each company, its shows, how frequently it rented assets, its top items and its costs. Click a row to see all items that it rented and its shows.</li>
         <li><strong>Assets</strong>: for each item type, the number of rentals, unit-days, revenue, last use and utilization. Assets that are not in use are also in the list. Click a row to see the units.</li>
         <li><strong>Assets</strong> also has an <strong>Items</strong> picker: <em>Show only…</em> the items that you tick, or <em>Leave out…</em> the items that you tick.</li>
         <li><strong>Item History</strong>: tick one or more items. A group includes all items in it. If you want, then select some of their units, for example three of your four projectors.
@@ -474,7 +474,7 @@ const _HELP_PAGES = {
         <li><strong>Sound Levels</strong> (when the Spot module is on): each performance that the sound sensors of the venue measured. It shows Leq (the overall level), the peak and its time, L10 / L50 / L90 and the minutes measured.
           <ul style="${_HELP_UL}">
             <li><strong>Flag at</strong> marks performances at or above a level that you type.</li>
-            <li><strong>Compare by</strong> groups them by sensor, venue, Arts Group, show, month, day of the week, start hour, or the answers to an advance sheet field.</li>
+            <li><strong>Compare by</strong> groups them by sensor, venue, Performance Company, show, month, day of the week, start hour, or the answers to an advance sheet field.</li>
             <li>To find what louder shows have in common, also use <em>More filters</em>: Had item booked, Job position, Technician.</li>
             <li>The averages use the energy scale. The report does not mix dBA and dBC.</li>
           </ul></li>
@@ -488,7 +488,7 @@ const _HELP_PAGES = {
         <li><strong>Labor Lines</strong>: each shift, with its scheduled technician. After the settlement, it also shows the settled times and Worked by. Example: Had item = a projector and Position = Video Tech shows who was the video technician.</li>
         <li><strong>Break Exceptions</strong>: settled shifts with a lunch that did not occur, that was shorter or longer than scheduled, that was added, or that moved. The tab shows them by technician, position and show.</li>
         <li><strong>Estimate vs Settlement</strong>: for each settled show, the labor estimate and the labor of the Final Invoice, with the largest increases first.</li>
-        <li><strong>Piano Tuning</strong>: tunings and cost by vendor, month, Arts Group, requester and piano.</li>
+        <li><strong>Piano Tuning</strong>: tunings and cost by vendor, month, Performance Company, requester and piano.</li>
         <li><strong>PDF</strong> prints the tab with its filters. The detail dialogs also have a PDF button. Click a column heading to sort. Each table has <strong>CSV</strong>. Tables with more than 8 rows have a <strong>Find in table</strong> box. Then the CSV exports only the rows that show. Labor money is always the settlement figure. Thus only settled shows count.</li>
         <li><strong>Saved reports</strong> keep the tab and all its filters with a name.
           <ul style="${_HELP_UL}">
@@ -581,7 +581,7 @@ const _HELP_PAGES = {
     title: 'Settings',
     html: `
       <p>Select a page from the <strong>menu on the left</strong>. <strong>Find a setting…</strong> filters the menu. Try "smtp", "logo" or "restore". <strong>«</strong> hides the menu to give more space. <strong>»</strong> shows it again. On a narrow window or a phone, the menu becomes the <strong>Settings</strong> dropdown above the page. The menu also stays on the pages that open as different pages (Audit Log, Performance, DB Snapshots, About and other pages).</p>
-      <p>The items that you see change with your role. <strong>All users</strong> get My Account and Users. <strong>Staff and admins</strong> also get Contacts, Shows, Form Fields, Arts Groups and PDF Designer. <strong>Schedulers</strong> (and staff and admins) get Job Positions and Technicians. The other items are for <strong>admins only</strong>. A <strong>read-only</strong> account sees its pages as <strong>VIEW ONLY</strong>. For more data, refer to README → <em>Admin &amp; Settings Guide</em>.</p>
+      <p>The items that you see change with your role. <strong>All users</strong> get My Account and Users. <strong>Staff and admins</strong> also get Contacts, Shows, Form Fields, Performance Companies and PDF Designer. <strong>Schedulers</strong> (and staff and admins) get Job Positions and Technicians. The other items are for <strong>admins only</strong>. A <strong>read-only</strong> account sees its pages as <strong>VIEW ONLY</strong>. For more data, refer to README → <em>Admin &amp; Settings Guide</em>.</p>
       <p style="margin:10px 0 0"><strong>You &amp; People</strong></p>
       <ul style="${_HELP_UL}">
         <li><strong>My Account</strong>: change your password (8 or more characters, with an uppercase letter and a punctuation mark). <strong>Email notifications</strong> has three switches. If you did not see an item in the app, these switches set if the app also sends it to you by e-mail:
@@ -614,12 +614,12 @@ const _HELP_PAGES = {
         <li><strong>Merge Duplicates</strong>: move all data from a duplicate show onto the show that you keep.</li>
         <li><strong>Form Fields</strong>:
           <ul style="${_HELP_UL}">
-            <li><strong>Advance Fields</strong>: <strong>+ Add Section</strong>, Edit / Delete sections and fields, and drag <strong>⠿</strong> to change the sequence. Each field has a type (text, date, dropdown, yes/no, contact, arts group, file upload, notes, PDF form, piano tuning, fire watch and other types), a list of options, a width, change alerts and an AI hint. <strong>When to show this field</strong> sets the condition of a field: select <strong>Only when…</strong>, then add rules. An option can have a condition also. To give one condition to more than one option, select the options, then click <strong>Show the selected options only when…</strong>. You can remove a field from the PDF. Changes apply to all shows immediately.</li>
+            <li><strong>Advance Fields</strong>: <strong>+ Add Section</strong>, Edit / Delete sections and fields, and drag <strong>⠿</strong> to change the sequence. Each field has a type (text, date, dropdown, yes/no, contact, performance company, file upload, notes, PDF form, piano tuning, fire watch and other types), a list of options, a width, change alerts and an AI hint. <strong>When to show this field</strong> sets the condition of a field: select <strong>Only when…</strong>, then add rules. An option can have a condition also. To give one condition to more than one option, select the options, then click <strong>Show the selected options only when…</strong>. You can remove a field from the PDF. Changes apply to all shows immediately.</li>
             <li><strong>Schedule Fields</strong>: the Venue &amp; Tech Info fields on the Production Schedule. Link one to an advance field to show a read-only copy of it, or list it with the contacts.</li>
             <li><strong>Day Templates</strong>: <strong>+ New Template</strong>, Edit and Delete. A template is a schedule with a name (start, end, description, notes). A schedule day applies it from its Tools menu.</li>
             <li><strong>PDF Form Templates →</strong>: fillable PDFs for pdf_form fields (a different page).</li>
           </ul></li>
-        <li><strong>Arts Groups</strong>: touring companies and resident groups for arts-group fields. <strong>+ Add Group</strong>, <strong>Edit</strong> (primary contact, more contacts, notes) and ×. When a person types a name into an arts-group field on an advance, the app adds the name here automatically.</li>
+        <li><strong>Performance Companies</strong>: touring companies and resident companies for performance company fields. <strong>+ Add Company</strong>, <strong>Edit</strong> (primary contact, more contacts, notes) and ×. When a person types a name into a performance company field on an advance, the app adds the name here automatically.</li>
         <li><strong>Job Positions</strong>: venues (read-only, from show data), skill <strong>categories</strong>, <strong>positions</strong> (venue, category, optional special rate, training only) and <strong>Labor Day Presets</strong>. <strong>+ New Preset</strong> makes a set of positions × quantity with times and notes. You apply it to a labor day from its Tools menu.</li>
         <li><strong>PDF Designer</strong>: the sequence of sections, the labels, font sizes and page breaks of the exported PDFs (a different page).</li>
         <li><strong>Branding &amp; Paperwork</strong>: WiFi values (printed with a QR code on schedule PDFs), the 12-hour hint on PDF times, the organization logo and <strong>Venue Branding</strong>. In Venue Branding, Edit a venue to set its logo, paperwork colors and banner text color, with a preview.</li>
@@ -808,7 +808,7 @@ const _HELP_PAGES = {
     html: `
       <p>All archived shows, with the newest first. This is the <strong>Archived</strong> tab of the Shows board. A show archives automatically some days after its last date. Settings → Shows sets the number of days.</p>
       <ul style="${_HELP_UL}">
-        <li><strong>Search</strong> finds the show name, venue and Arts Group. The "Search the archive →" link on the board fills it in. The date pickers and venue pills make the list smaller. The count below the title shows how many shows agree with the filters.</li>
+        <li><strong>Search</strong> finds the show name, venue and Performance Company. The "Search the archive →" link on the board fills it in. The date pickers and venue pills make the list smaller. The count below the title shows how many shows agree with the filters.</li>
         <li><strong>View</strong> (or click the card) opens the show with an ARCHIVED mark.</li>
         <li><strong>Restore</strong> (staff and admins) puts a show back on the Shows board. The archive count of days starts again from the restore. Admins can also <strong>Delete</strong> a show. It goes off all lists, but its data and files stay. To get it back, go to Settings → Shows → <strong>Deleted shows</strong>. The page tells you to make sure first.</li>
         <li><strong>Active</strong> goes back to the board. Search (sidebar) also finds archived shows.</li>
@@ -822,20 +822,21 @@ const _HELP_PAGES = {
       <ul style="${_HELP_UL}">
         <li><strong>Open</strong> is Submitted, Seen and Sent. The status buttons (with counts) filter the list. Search finds the show, room, effect and notes.</li>
         <li><strong>Mark seen</strong> tells the requester that you started work on it.</li>
-        <li><strong>Form / send</strong> opens the PDF form. The app fills its boxes from the fire watch and the Advance Sheet. The last page is the fire watch schedule for the inspectors. You can change a box. The preview shows the result. A note gives the names of the blank boxes, and tells you why they are blank.
+        <li><strong>Form / send</strong> opens the PDF form. The app fills its boxes from the fire watch and the Advance Sheet. The last page is the fire watch schedule for the inspectors. If the fire watch is on one day and the form shows all its times, there is no schedule page. You can change a box. The preview shows the result. A note gives the names of the blank boxes, and tells you why they are blank.
           <ul style="${_HELP_UL}">
             <li><strong>Send by e-mail</strong> sends the form to the addresses in Settings and marks the fire watch <strong>Sent</strong>.</li>
             <li><strong>Download</strong> gives you the PDF. After you send it yourself, click <strong>Mark as Sent</strong>.</li>
             <li>If the e-mail is not successful, the fire watch does not change to Sent.</li>
+            <li>When the fire watch changes to <strong>Sent</strong>, the app puts the form in the files of the show. If you send it again, the new form replaces the old one. The advance PDF includes the files of the show.</li>
           </ul></li>
         <li><strong>Mark sent</strong>: if automatic e-mail is on, the app shows the addresses first. Then it sends the form.</li>
         <li><strong>Completed</strong> closes the fire watch. Settings can also do this automatically.</li>
         <li><strong>⚠ Cancellation requested</strong>: the PM wants to cancel. Click <strong>Cancel watch</strong> or <strong>Decline cancel</strong>.</li>
         <li><strong>Manage</strong>: status, effects, room, times, cost and notes. The PM cannot see the manager notes.</li>
-        <li><strong>Cost</strong> = one special effects permit for the show + the times. Each time has one price for the first 4 hours and a price for each hour after that. The app selects the short-notice permit or the standard permit from the days between the request and the first date. You can enter a different cost.</li>
+        <li><strong>Cost</strong> = one special effects permit for the show + the times. The times cost full 4-hour blocks, or the first 4 hours and then each hour. Select this in Settings. A fire watch keeps its calculation until you click <strong>Use the prices of today</strong>. The app selects the short-notice permit or the standard permit from the days between the request and the first date. You can enter a different cost.</li>
         <li>The cost is on the <strong>Assets tab</strong> and in <strong>Reports</strong>. The invoices include it only if you tick <strong>Bill on the show's invoices</strong>.</li>
         <li><strong>+ Add House Fire Watch</strong>: a fire watch that is not for a show. The security rundown includes it.</li>
-        <li><strong>Settings</strong>: the days for short notice, the two permit fees, the two fire watch prices, the minutes for the suggested times, the effect types, the PDF form, the addresses, automatic e-mail and automatic completion. To make the PDF form, go to Settings → PDF Form Templates. In the builder, click <strong>Link boxes automatically</strong>, then examine each link.</li>
+        <li><strong>Settings</strong>: the days for short notice, the two permit fees, how the times cost (4-hour blocks only, or the first 4 hours and then each hour), the prices, the minutes for the suggested times, the effect types, the PDF form, the addresses, automatic e-mail and automatic completion. To make the PDF form, go to Settings → PDF Form Templates. In the builder, click <strong>Link boxes automatically</strong>, then examine each link.</li>
       </ul><h4 style="margin:0">Piano Tuning</h4><p><strong>The list of all piano tunings</strong> that users requested from show pages (Advance tab → Piano Tuning). It is for admins and for users with the <em>Piano Tuning Manager</em> permission.</p>
       <ul style="${_HELP_UL}">
         <li><strong>Open</strong> is Requested, Seen / In progress and Scheduled. The status buttons (with counts) filter the list. Search finds the show, piano, vendor and PM.</li>
@@ -874,7 +875,7 @@ const _HELP_PAGES = {
     html: `
       <p><strong>Find a show, active or archived.</strong> For a quick search, type in the <strong>search box at the top of the sidebar</strong> (or push <kbd>/</kbd>). The best results show in a list while you type. <code>#tag</code> finds a tag. Enter opens the highlighted show or this page. <strong>Advanced search</strong> below the box opens this page. Each filter that you set makes the results smaller. The address bar keeps the filters. Thus you can bookmark or share a search, and Back goes through your changes.</p>
       <ul style="${_HELP_UL}">
-        <li><strong>Search box</strong>: finds the show name, venue, Arts Group and PM names. All words must agree. Tick <strong>Also search inside show content</strong> to also find text in Advance text fields, schedule rows, notes, comments, labor and asset notes and file descriptions. Each result shows a part of the text. Click it to open the show at that position.</li>
+        <li><strong>Search box</strong>: finds the show name, venue, Performance Company and PM names. All words must agree. Tick <strong>Also search inside show content</strong> to also find text in Advance text fields, schedule rows, notes, comments, labor and asset notes and file descriptions. Each result shows a part of the text. Click it to open the show at that position.</li>
         <li><strong>PM</strong>: the Production Manager of the show <em>or</em> a covering Day PM on a labor day. <strong>Me</strong> is the contact that is linked to your account.</li>
         <li><strong>Edited by</strong>: the shows that the person changed (forms, comments, labor, assets, files and other data), with the number of edits and the date of the last edit. If a person opens a show and changes nothing, it does not count. Advance, Schedule and Post Show changes count from their version history. The history keeps the last 100 versions of each show.</li>
         <li><strong>Tags</strong>: a maximum of 5 <code>#tags</code>. The box shows tags while you type. Enter, space or comma adds a tag. × or Backspace removes it. A show must have all the tags.</li>

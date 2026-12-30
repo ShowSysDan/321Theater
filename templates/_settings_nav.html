@@ -33,7 +33,7 @@
     ('shows', 'Shows', url_for('manage_shows'), false, staff, 'Show list, archive, clone.', 'archive restore clone cancel auto-archive'),
     ('merge', 'Merge Duplicates', url_for('merge_shows_page'), false, admin, 'Merge two copies of the same show.', 'duplicate'),
     ('fields', 'Form Fields', S ~ '#fields', true, ca, 'Advance and schedule fields, day templates, PDF form templates.', 'advance schedule template pdf form'),
-    ('arts-groups', 'Arts Groups', S ~ '#arts-groups', true, ca, 'The arts group / company list.', 'company companies'),
+    ('arts-groups', 'Performance Companies', S ~ '#arts-groups', true, ca, 'The list of companies and their contacts.', 'arts group arts groups touring resident'),
     ('positions', 'Job Positions', S ~ '#positions', true, crew, 'Labor positions, rates and labor day presets.', 'labor rates presets pay'),
     ('estimate-templates', 'Estimate Templates', url_for('estimate_templates_page'), false, estimates_access(), 'External labor items for show estimates (testers only).', 'estimate quote iatse external labor flat fee crew package rental video wall projector'),
     ('pdf', 'PDF Designer', url_for('pdf_designer_page'), false, ca, 'Layout of the advance, schedule and post-show PDFs.', 'paperwork layout sections'),

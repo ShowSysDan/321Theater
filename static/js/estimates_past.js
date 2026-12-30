@@ -14,7 +14,7 @@ window.EstPast = function (ctx) {
   'use strict';
   const {el, money, field, write, state, editable, base} = ctx;
   const MAX = 3;
-  const WHY = {both: 'Same name and group', name: 'Similar name', group: 'Same group'};
+  const WHY = {both: 'Same name and company', name: 'Similar name', group: 'Same company'};
   let R = null;            // the search answer on the screen
   let open = [];           // compared shows, in the order picked: {id, d, picks}
   let seq = 0, timer = null, started = false, msg = '';
@@ -33,7 +33,7 @@ window.EstPast = function (ctx) {
   const node = el('section', {class: 'est-card est-past', 'aria-label': 'Past shows'},
     el('div', {class: 'est-card-h', text: 'Past shows'}),
     el('div', {class: 'est-sub text-dim', text: 'Compare this estimate with the settlement of past shows. The search does not change this show.'}),
-    el('div', {class: 'est-add-row'}, field('Arts group', group), field('Show name', name), field('Or find a show', find)),
+    el('div', {class: 'est-add-row'}, field('Performance company', group), field('Show name', name), field('Or find a show', find)),
     list, cards);
 
   function later(byHand) {
@@ -59,7 +59,7 @@ window.EstPast = function (ctx) {
       if (first) {
         name.value = d.name;
         const opts = d.groups.includes(d.group) || !d.group ? d.groups : [d.group, ...d.groups];
-        group.append(el('option', {value: ''}, 'No group'), ...opts.map(g => el('option', {value: g}, g)));
+        group.append(el('option', {value: ''}, 'No company'), ...opts.map(g => el('option', {value: g}, g)));
         group.value = d.group;
       }
     }
@@ -72,7 +72,7 @@ window.EstPast = function (ctx) {
     if (!R) return;
     if (!R.shows.length) {
       list.appendChild(el('p', {class: 'text-dim est-none', text: find.value.trim() ? 'No past show has this name.'
-        : 'No past show agrees with this group or name. To select a show yourself, use the third field.'}));
+        : 'No past show agrees with this company or name. To select a show yourself, use the third field.'}));
       return;
     }
     const ul = el('ul', {class: 'est-docs'});
@@ -124,7 +124,7 @@ window.EstPast = function (ctx) {
     row('Labor', t && t.labor, f.labor, {text: f.labor == null ? 'Not settled' : null,
       sub: f.external_labor ? `Past show: ${money(f.external_labor)} of external labor` : null});
     row('In-house gear', t && t.gear, f.gear, {noDiff: free,
-      sub: free ? `Past show: internal group. Savings of ${money(f.savings)}, not charged` : null});
+      sub: free ? `Past show: internal company. Savings of ${money(f.savings)}, not charged` : null});
     row('External rentals', t && t.rental, f.rental);
     if (t && (t.other || t.contingency)) row('Other and contingency', t.other + t.contingency, null);
     row('Total', t && t.total, f.total, {cls: 'est-tgrand', less: free && t ? t.gear : 0,

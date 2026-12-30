@@ -97,12 +97,13 @@
   }
 
   const extraHours = (ts, rates) => ts.reduce((n, t) => n + Math.max(0, Math.ceil(hoursOf(t)) - rates.base_hours), 0);
-  /* {type, permit, first, hour, watch, cost, why} as the server will calculate
+  const costBlocks = (ts, rates) => ts.reduce((n, t) => n + Math.ceil(hoursOf(t) / rates.base_hours), 0);
+  /* {type, mode, permit, first, hour, watch, cost, why} as the server will calculate
      it. `w` = the saved watch or null; `manager` = a day that is added now does
      not start the notice again; `fresh` = read the amounts of today's settings. */
   function price(v, w, rates, manager, fresh) {
     if (w && !fresh && !w.cost_override && keyOf(v.times) === keyOf(w.times)) {
-      return {type: w.rate_type, permit: w.permit_amount, first: w.first_amount, hour: w.hour_amount,
+      return {type: w.rate_type, mode: w.price_mode, permit: w.permit_amount, first: w.first_amount, hour: w.hour_amount,
         watch: w.watch_cost, cost: w.cost, why: w.rate_why, old: w.cost !== null && w.permit_amount === null};
     }
     const from = w && (w.notices[v.times[0].date] || (manager && w.notice_date)) || rates.today;
@@ -110,19 +111,23 @@
     const type = n <= rates.cutoff_days ? 'short' : 'standard';
     const kept = (old, now) => w && !fresh && old !== null ? old : now;
     const permit = kept(w && w.rate_type === type ? w.permit_amount : null, rates['permit_' + type]);
-    const first = kept(w && w.first_amount, rates.rate_first), hour = kept(w && w.hour_amount, rates.rate_hour);
-    const more = extraHours(v.times, rates);
-    const watch = first === null || (more && hour === null) ? null : Math.round((v.times.length * first + more * (hour || 0)) * 100) / 100;
+    const first = kept(w && w.first_amount, rates.rate_first);
+    // The mode goes with the amount: a watch with no amount takes the setting's.
+    const mode = w && !fresh && w.first_amount !== null ? w.price_mode : rates.price_mode, block = mode === 'block';
+    const hour = block ? null : kept(w && w.hour_amount, rates.rate_hour);
+    const more = block ? 0 : extraHours(v.times, rates), base = block ? costBlocks(v.times, rates) : v.times.length;
+    const watch = first === null || (more && hour === null) ? null : Math.round((base * first + more * (hour || 0)) * 100) / 100;
     const when = n < 0 ? 'The date is before the request date' : n === 0 ? 'Same day' : `${plural(n, 'day')} before`;
-    return {type, permit, first, hour, watch, cost: permit === null || watch === null ? null : Math.round((permit + watch) * 100) / 100,
+    return {type, mode, permit, first, hour, watch, cost: permit === null || watch === null ? null : Math.round((permit + watch) * 100) / 100,
             why: `${when}: ${type === 'short' ? 'short-notice' : 'standard'} permit`};
   }
   // "Special effects permit $150.00 + fire watch $657.00 (2 times × $292.00 + 1 hour × $73.00)."
   function costText(p, times, rates) {
     if (p.old) return 'This cost uses the rates from before the special effects permit.';
     if (p.cost === null) return 'A price is not set in Settings. The cost stays empty.';
-    const more = extraHours(times, rates);
-    return `Special effects permit ${money(p.permit)} + fire watch ${money(p.watch)} (${plural(times.length, 'time')} × ${money(p.first)}`
+    const block = p.mode === 'block', more = block ? 0 : extraHours(times, rates);
+    return `Special effects permit ${money(p.permit)} + fire watch ${money(p.watch)} (${block
+      ? plural(costBlocks(times, rates), 'block') + ` of ${rates.base_hours} hours` : plural(times.length, 'time')} × ${money(p.first)}`
       + (more ? ` + ${plural(more, 'hour')} × ${money(p.hour)}` : '') + ').';
   }
 
@@ -371,20 +376,21 @@
         return null;
       },
       paint() {
-        const v = values(), ok = v.times.every(whole);
+        const v = values(), ok = v.times.every(whole), fresh = !!(ctx.fresh && ctx.fresh()), p = ok ? price(v, w, R, ctx.manager, fresh) : null;
         rows.forEach(r => { const t = read(r); r.info.textContent = !whole(t) ? '' : `${num2(hoursOf(t))} h${t.end <= t.start ? ', ends the next day' : ''}`; });
         sum.replaceChildren();
         if (!ok) sum.append(h('div', {class: 'text-dim', text: 'Complete each time to see the cost.'}));
         else {
           sum.append(h('div', {class: 'fw-sum-main'}, h('strong', {text: sumText(v.times)}), ', one person'));
           if (!ctx.manager) {
-            const p = price(v, w, R, false, false);
             sum.append(h('div', {class: 'fw-rate'}, w && w.cost_override ? 'The fire watch manager entered the cost.'
               : p.cost === null ? 'The fire watch manager did not set all prices at this time. The cost comes later.'
               : [`${p.why}. ${costText(p, v.times, R)} `, h('strong', {text: `Cost: ${money(p.cost)}`})]));
           }
         }
-        sum.append(h('div', {class: 'text-dim', text: `Each time costs a minimum of ${R.base_hours} hours.`
+        sum.append(h('div', {class: 'text-dim', text: ((p ? p.mode : w && !fresh && w.first_amount !== null ? w.price_mode : R.price_mode) === 'block'
+          ? `The cost is for full ${R.base_hours}-hour blocks. If a time uses a part of a block, the cost includes the full block.`
+          : `Each time costs a minimum of ${R.base_hours} hours.`)
           + (ctx.manager ? '' : ` The permit costs more for a request ${plural(R.cutoff_days, 'day')} or less before the first date.`)}));
         if (w && !ctx.manager && moved()) sum.append(h('div', {class: 'piano-pick-warn', text: 'The first date is new. The notice starts again today, and the permit fee can change.'}));
         drawOffer();
@@ -568,7 +574,7 @@
       el.textContent = n ? `(${n})` : '';
     });
     const missing = [];
-    if (['permit_short', 'permit_standard', 'rate_first', 'rate_hour'].some(k => L.rates[k] === null)) missing.push('all prices');
+    if (['permit_short', 'permit_standard', 'rate_first', ...(L.rates.price_mode === 'hour' ? ['rate_hour'] : [])].some(k => L.rates[k] === null)) missing.push('all prices');
     if (!L.template_name) missing.push('the PDF form');
     if (!L.recipients.length) missing.push('the address for the form');
     const setup = $('fw-setup');
@@ -589,7 +595,7 @@
       if (RO) acts.push(btn('View', 'btn-xs btn-ghost', () => manage(w)));
       else {
         if (w.cancel_pending) acts.push(btn('Cancel watch', 'btn-xs btn-ghost fw-red', () => quick(w, {status: 'cancelled'},
-            'Cancel this fire watch? The app removes its schedule row and its charge from the show.')),
+            'Cancel this fire watch? The app removes its schedule row and its charge from the show, and archives its form in the files.')),
           btn('Decline cancel', 'btn-xs btn-ghost', () => decline(w), 'The fire watch stays. The app sends an e-mail to the requester.'));
         if (w.status === 'requested') acts.push(btn('Mark seen', 'btn-xs btn-ghost', () => quick(w, {status: 'seen'}),
           'Tell the requester that you saw it and started work on it'));
@@ -640,6 +646,11 @@
   // Automatic e-mail applies to this watch? A test show sends no e-mail.
   const TEST_NOTE = 'This is a test show. A test show does not send emails.';
   const autoMail = w => L.auto_email && !w.show_is_test;
+  // The form also goes in the files of the show: true / false (failed) / null (no show or no form).
+  function filedText(d) {
+    if (d.filed === false) alert('The app cannot put the form in the files of the show at this time. Download the form and add it to the files yourself.');
+    return d.filed ? ' The form is in the files of the show.' : '';
+  }
   // ask = the watch to name the addresses for before an automatic e-mail, or null.
   async function saveSent(id, body, ask) {
     const to = L.recipients.join(', ');
@@ -651,7 +662,7 @@
       r = await api(`/fire-watches/${id}`, 'PUT', {status: 'sent', resend: true});
     }
     if (!r.ok) { alert((r.d.saved ? 'Your other changes are saved. ' : '') + r.d.error); return null; }
-    toast(r.d.emailed ? `The form is sent to ${r.d.emailed_to.join(', ')}.` : 'The fire watch is marked Sent.');
+    toast((r.d.emailed ? `The form is sent to ${r.d.emailed_to.join(', ')}.` : 'The fire watch is marked Sent.') + filedText(r.d));
     return r.d.watch;
   }
   async function markSent(w) {
@@ -666,6 +677,7 @@
     const house = !w || w.house;
     const ctx = {effects: L.effects, sep: L.effect_sep, venues: L.venues, rates: L.rates, manager: true, house};
     let F, typed = !!(w && w.cost_override), reprice = false;
+    ctx.fresh = () => reprice;
     const x = dialog(w ? `${house ? 'House Fire Watch' : 'Fire Watch'} #${w.id}${RO ? ' — view only' : ''}` : 'Add House Fire Watch',
       {dirty: () => !RO && Object.keys(payload()).length > 0, roomy: true});
 
@@ -688,7 +700,7 @@
         + (p.cost === null || p.old ? '' : ` Total: ${money(p.cost)}.`) + (typed ? ' You entered a different cost.' : '');
       back.hidden = RO || !typed;
       const now = F.price(true);
-      fresh.hidden = RO || !w || reprice || !now || now.cost === null || (now.cost === p.cost && !p.old);
+      fresh.hidden = RO || !w || reprice || !now || now.cost === null || (now.cost === p.cost && now.mode === p.mode && !p.old);
       const sends = st && st.value === 'sent' && (w.status === 'requested' || w.status === 'seen');
       sentNote.hidden = !sends;
       if (sends) {
@@ -728,7 +740,7 @@
       const b = payload();
       if (w && !Object.keys(b).length) return w;
       if (b.status === 'cancelled' && !confirm(house ? 'Cancel this fire watch?'
-        : 'Cancel this fire watch? The app removes its schedule row and its charge from the show.')) return null;
+        : 'Cancel this fire watch? The app removes its schedule row and its charge from the show, and archives its form in the files.')) return null;
       if (b.status === 'sent' && ['requested', 'seen'].includes(w.status)) {
         if (noMail.checked) b.no_email = true;
         const s = await saveSent(w.id, b, null);
@@ -737,8 +749,10 @@
       }
       const r = await api(w ? `/fire-watches/${w.id}` : '/api/fire-watches', w ? 'PUT' : 'POST', b);
       if (!r.ok) { alert(r.d.error); return null; }
-      if (r.d.form_outdated) alert('The form that you sent does not have these changes. If the changes are important, send the form again.');
-      else if (!quiet) toast(w ? 'The fire watch is saved.' : 'The house fire watch is added.');
+      const inFiles = filedText(r.d);
+      if (r.d.form_outdated) alert('The form that you sent does not have these changes. If the changes are important, send the form again.'
+        + (r.d.watch.emailed_at ? '' : ' To put the new form in the files of the show, select the status Seen and save. Then mark the fire watch Sent again.'));
+      else if (!quiet) toast((w ? 'The fire watch is saved.' : 'The house fire watch is added.') + inFiles);
       return r.d.watch;
     }
 
@@ -753,7 +767,8 @@
       h('div', {class: 'fw-area-b'},
         h('div', {class: 'fw-area-t'},
           h('div', {text: L.template_name || 'No PDF form is set. Select one in Settings.'}),
-          L.template_name ? h('div', {class: 'sub', text: 'The fire watch schedule for the inspectors is the last page of the form.'}) : null,
+          L.template_name ? h('div', {class: 'sub', text: daysOf(w.times).length > 1 ? 'The fire watch schedule for the inspectors is the last page of the form.'
+            : 'The fire watch is on one day, thus its times are on the form. If the form does not show all of them, the app adds the schedule page.'}) : null,
           h('div', {class: 'sub', text: w.emailed_at ? `Sent by e-mail ${stamp(w.emailed_at)} to ${w.emailed_to}` : w.sent_at ? `Marked Sent ${stamp(w.sent_at)}. No e-mail from this app.` : 'Not sent'}),
           w.email_state === 'failed' || w.email_state === 'uncertain' ? mailNote(w) : null),
         schedLink(w),
@@ -814,7 +829,7 @@
       if (!s.ok) { state.textContent = 'Not saved'; alert(s.d.error); return; }
       state.textContent = 'Saved';
       const now = s.d.fields.find(f => f.name === name), row = boxes.querySelector(`[data-box="${CSS.escape(name)}"]`);
-      D.fields = s.d.fields;
+      D.fields = s.d.fields; D.schedule_page = s.d.schedule_page;
       if (now && row) row.replaceWith(box(now));
       showBlank();
       if (!busy) preview();
@@ -844,6 +859,9 @@
       const builder = `/settings/pdf-templates/${D.template.id}/edit`;
       const linked = D.fields.some(f => f.source_key);
       blank.replaceChildren(...[
+        h('p', {class: 'fw-hint', text: !D.schedule_page ? 'The date and all the times are on this form. It has no separate schedule page.'
+          : D.one_day ? 'The last page is the fire watch schedule, because the automatic boxes of this form do not show the date and all the times.'
+          : 'The last page is the fire watch schedule.'}),
         !linked && D.fields.length ? h('p', {class: 'fw-note fw-note-red', text: 'No box of this form has a link to the fire watch or the Advance Sheet. Thus, the app cannot fill it. In the PDF form builder, click Link boxes automatically.'}) : null,
         empty.length ? h('p', {class: 'fw-hint', text: `Blank, because the fire watch or the Advance Sheet has no value: ${names(empty)}.`}) : null,
         hand.length && linked ? h('p', {class: 'fw-hint', text: `Blank, because the box has no link: ${names(hand)}.`}) : null,
@@ -938,7 +956,7 @@
       if (resend) body.resend = true;
       const s = await api(`/fire-watches/${w.id}/send`, 'POST', body);
       if (s.ok) {
-        toast(`The form is sent to ${s.d.emailed_to.join(', ')}.`);
+        toast(`The form is sent to ${s.d.emailed_to.join(', ')}.` + filedText(s.d));
         x.close();
         return;
       }
@@ -973,13 +991,21 @@
       auto_email: h('input', {type: 'checkbox', checked: S.auto_email, disabled: RO}),
       complete_days: h('input', {type: 'number', min: 0, max: r.d.limits.complete_days, class: 'field-input field-input-sm fw-days', value: String(S.complete_days), readOnly: RO, 'aria-label': 'Days after the last day'})};
     const mode = v => h('input', {type: 'radio', name: 'fw-mode', value: v, checked: S.complete_mode === v, disabled: RO});
+    const pmode = v => h('input', {type: 'radio', name: 'fw-price', value: v, checked: S.price_mode === v, disabled: RO});
+    const byBlock = pmode('block'), byHour = pmode('hour');
     const auto = mode('auto'), man = mode('manual'), due = h('p', {class: 'fw-hint'});
     const val = k => k === 'auto_email' ? I[k].checked : k === 'effects' ? I[k].value.split('\n').map(s => s.trim()).filter(Boolean) : I[k].value.trim();
-    const all = () => Object.assign(Object.fromEntries(Object.keys(I).map(k => [k, val(k)])), {complete_mode: auto.checked ? 'auto' : 'manual'});
+    const all = () => Object.assign(Object.fromEntries(Object.keys(I).map(k => [k, val(k)])), {complete_mode: auto.checked ? 'auto' : 'manual', price_mode: byBlock.checked ? 'block' : 'hour'});
     const was = {};
     const changed = () => { const now = all(), out = {}; Object.keys(now).forEach(k => { if (JSON.stringify(now[k]) !== was[k]) out[k] = now[k]; }); return out; };
     const paintDue = n => { due.textContent = n ? `${n === 1 ? '1 sent fire watch is' : `${n} sent fire watches are`} after that limit at this time. Automatic mode completes ${n === 1 ? 'it' : 'them'} in the next hour.`
       : 'No sent fire watch is after that limit at this time.'; };
+    const firstF = field('FIRST 4 HOURS ($)', I.rate_first), hourF = field('EACH HOUR AFTER 4 ($)', I.rate_hour);
+    // The price of an hour is not used with blocks: hidden, but it stays saved.
+    const paintMode = () => { hourF.hidden = byBlock.checked;
+      firstF.querySelector('.field-label').textContent = byBlock.checked ? 'EACH 4-HOUR BLOCK ($)' : 'FIRST 4 HOURS ($)'; };
+    [byBlock, byHour].forEach(r => r.addEventListener('change', paintMode));
+    paintMode();
     const x = dialog('Fire Watch Settings' + (RO ? ' — view only' : ''), {dirty: () => !RO && Object.keys(changed()).length > 0});
     const sec = (t, ...kids) => h('section', {class: 'fw-area'}, h('div', {class: 'fw-area-h', text: t}), h('div', {class: 'fw-grid'}, kids));
     x.body.append(
@@ -987,8 +1013,12 @@
         field('SHORT NOTICE: DAYS OR LESS BEFORE THE FIRST DATE', I.cutoff_days, {wide: true, hint: 'The app counts the days from the request to the first date of the fire watch.'}),
         field('SHORT-NOTICE PERMIT ($)', I.permit_short), field('STANDARD PERMIT ($)', I.permit_standard)),
       sec('FIRE WATCH, FOR EACH TIME',
-        field('FIRST 4 HOURS ($)', I.rate_first), field('EACH HOUR AFTER 4 ($)', I.rate_hour),
-        h('p', {class: 'fw-hint fw-wide', text: 'The cost is one permit plus all the times. A time of less than 4 hours costs the price of 4 hours. If a price is empty, the cost stays empty. A new price applies to new fire watches only. To use it for an earlier fire watch, open the fire watch and click Use the prices of today.'})),
+        h('label', {class: 'fw-check fw-wide'}, byBlock, h('span', null, h('strong', {text: '4-hour blocks only'}),
+          h('span', {class: 'sub', style: 'display:block', text: 'A part of a block costs the full block. For example, 5 hours cost two blocks.'}))),
+        h('label', {class: 'fw-check fw-wide'}, byHour, h('span', null, h('strong', {text: 'First 4 hours, then each hour'}),
+          h('span', {class: 'sub', style: 'display:block', text: 'For example, 5 hours cost the first 4 hours plus one hour.'}))),
+        firstF, hourF,
+        h('p', {class: 'fw-hint fw-wide', text: 'The cost is one permit plus all the times. A time of less than 4 hours costs the price of 4 hours. If a price is empty, the cost stays empty. A new price or a new calculation applies to new fire watches only. To use it for an earlier fire watch, open the fire watch and click Use the prices of today.'})),
       sec('SUGGESTED TIMES',
         field('START BEFORE THE SHOW (MINUTES)', I.lead_min), field('END AFTER THE SHOW (MINUTES)', I.after_min),
         field('LENGTH OF A SHOW (MINUTES)', I.show_min, {wide: true, hint: 'The app uses this length when the production schedule does not give the end of the show.'})),

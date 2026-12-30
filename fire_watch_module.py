@@ -21,10 +21,13 @@ Rules this file keeps:
     fire_watch_cutoff_days -> 'short', else 'standard'. Each day keeps the day
     it was requested (`notices`; a day that a PM adds = today, a day that the
     manager adds = the notice_date then); notice_date = that of the first date.
-    Each time costs a fixed price for the first BASE_HOURS (the minimum), then a
-    price for each hour more (a part counts as a full hour). All three amounts are SNAPSHOTS on the row: a settings change
-    never reprices a watch — only an edit that changes the permit type, or the
-    manager's `reprice`, reads the settings again.
+    The times cost by the setting `price_mode` (3.116.0): 'block' = first_amount
+    for each BASE_HOURS block, a part counts as a full block; 'hour' =
+    first_amount for the first BASE_HOURS (the minimum), then hour_amount for
+    each hour more, a part counts as a full hour. Each time counts by itself.
+    The mode and the amounts are SNAPSHOTS on the row (_mode): a settings change
+    never reprices a watch — only an edit that changes the permit type (the
+    permit), or the manager's `reprice` (all), reads the settings again.
   * Rows from before 3.111.0 have no amounts but rate_amount: they keep their
     cost until an edit of the times, or `reprice`, calculates it by the rule above.
   * A show watch that is not cancelled owns ONE schedule row for each time
@@ -35,14 +38,21 @@ Rules this file keeps:
     A house watch has neither.
   * SUGGESTIONS (_plan) only offer: nothing is booked without a click.
   * The SCHEDULE for the fire inspectors (pdf/fire_watch_schedule_pdf.html) is
-    always the last page(s) of the form; a form without it never goes out.
+    the last page(s) of the form. Only a ONE-DAY watch goes out without it, and
+    only when the boxes of the form print its date and all its times
+    (_times_on_form, 3.116.0).
   * SENDING: the e-mail is claimed (email_state 'sending') and committed before
     anything is mailed, so two clicks / workers can't send twice; a repeat
     needs `resend`. No connection is held while the PDF is made or mailed. Only
     a send that worked moves the watch to Sent. While one runs, edits are
     refused (_sending), so the watch and the form that went out agree.
     Always through app.py's _send_email (TEST_MODE gate).
-  * manager_notes, form values and e-mail details go to managers only.
+  * FILED (3.116.0): the form that went out is one of the show's files
+    (_file_form): after a good send, or when the manager marks the watch Sent
+    or Completed by hand. A later one archives the one before
+    (attachment_id), and so does a cancellation. It runs after the commit: a failure never undoes Sent.
+  * manager_notes, form values and e-mail details go to managers only (the
+    filed form shows its boxes to all who can open the show, as paperwork does).
 Syslog: FIRE_WATCH_* (ids and codes only).
 """
 
@@ -83,8 +93,9 @@ DEFAULT_EFFECTS = ['Haze / Fog', 'Pyrotechnics', 'Open Flame', 'Candles', 'Laser
                    'Dry Ice / Low Fog', 'Cryo / CO2', 'Confetti', 'Other']
 PREFIX = 'fire_watch_'
 RATE_KEYS = ('permit_short', 'permit_standard', 'rate_first', 'rate_hour')
+PRICE_MODES = ('block', 'hour')  # full 4-hour blocks | the first 4 hours, then by the hour
 DEFAULTS = {'cutoff_days': '14', 'permit_short': '300.00', 'permit_standard': '150.00',
-            'rate_first': '292.00', 'rate_hour': '73.00',
+            'rate_first': '292.00', 'rate_hour': '73.00', 'price_mode': 'block',
             'effects': json.dumps(DEFAULT_EFFECTS), 'pdf_template_id': '', 'recipients': '',
             'email_text': 'The fire watch form is attached.', 'auto_email': '0',
             'complete_mode': 'manual', 'complete_days': '1',
@@ -145,9 +156,10 @@ def _effects(raw):
 
 
 def settings():
-    mode = _get('complete_mode')
+    mode, pmode = _get('complete_mode'), _get('price_mode')
     return {'cutoff_days': _int_in(_get('cutoff_days'), 0, CUTOFF_MAX, 14),
             **{k: _money_or_none(_get(k)) for k in RATE_KEYS},
+            'price_mode': pmode if pmode in PRICE_MODES else DEFAULTS['price_mode'],
             'effects': _effects(_get('effects')),
             'pdf_template_id': _int_in(_get('pdf_template_id'), 1, 2**31 - 1, None),
             'recipients': _d['parse_extra'](_get('recipients'))[0],
@@ -222,6 +234,11 @@ def _extra_hours(times):
     return sum(max(0, math.ceil((b - a).total_seconds() / 3600) - BASE_HOURS) for a, b in times)
 
 
+def _blocks(times):
+    """4-hour blocks to pay: each time by itself, a part of a block counts."""
+    return sum(math.ceil((b - a).total_seconds() / 3600 / BASE_HOURS) for a, b in times)
+
+
 def _sched_time(dt, day):
     """'22:00', or '1+02:00' on the day after `day` (the schedule's form)."""
     off = (dt.date() - day).days
@@ -239,8 +256,17 @@ def _rate_why(watch_date, notice_date, rate_type):
     return f"{when}: {RATE_LABELS.get(rate_type, 'no rate').lower()}"
 
 
-def _watch_cost(first, hour, times):
+def _mode(w):
+    """How the times of a stored watch are priced ('' = before 3.116.0, by the
+    hour). A block price never has an hour_amount: a restore from an older
+    backup brings that back, but not the mode."""
+    return 'block' if w['price_mode'] == 'block' and w['hour_amount'] is None else 'hour'
+
+
+def _watch_cost(mode, first, hour, times):
     """The times without the permit; None when an amount they need is not set."""
+    if mode == 'block':
+        return None if first is None else round(_blocks(times) * float(first), 2)
     more = _extra_hours(times)
     if first is None or (more and hour is None):
         return None
@@ -256,9 +282,12 @@ def _price(times, notice, cur, cfg, fresh=False):
         old = cur[col] if cur and not fresh and same else None
         return cfg[key] if old is None else float(old)
     permit = kept('permit_amount', 'permit_' + rt, bool(cur) and cur['rate_type'] == rt)
-    first, hour = kept('first_amount', 'rate_first'), kept('hour_amount', 'rate_hour')
-    watch = _watch_cost(first, hour, times)
-    return {'rate_type': rt, 'rate_amount': None, 'permit_amount': permit, 'first_amount': first,
+    # The mode goes with the amount: a row with no amount takes the setting's.
+    mode = _mode(cur) if cur and not fresh and cur['first_amount'] is not None else cfg['price_mode']
+    first = kept('first_amount', 'rate_first')
+    hour = None if mode == 'block' else kept('hour_amount', 'rate_hour')
+    watch = _watch_cost(mode, first, hour, times)
+    return {'rate_type': rt, 'rate_amount': None, 'price_mode': mode, 'permit_amount': permit, 'first_amount': first,
             'hour_amount': hour, 'cost': None if permit is None or watch is None else round(permit + watch, 2)}
 
 
@@ -606,6 +635,7 @@ def _out(w, manager):
         d[c] = _d['ts_out'](w.get(c + '_tz', w.get(c)))
     for k in ('cost', 'rate_amount', 'permit_amount', 'first_amount', 'hour_amount'):
         d[k] = float(d[k]) if d[k] is not None else None
+    d['price_mode'] = _mode(w)
     d.update(
         house=w['show_id'] is None,
         show_name=w['show_name'] if w['show_id'] is not None else None,
@@ -909,7 +939,7 @@ def _insert(db, vals, show_id):
 
 
 def _rates_out(cfg):
-    return {**{k: cfg[k] for k in RATE_KEYS}, 'cutoff_days': cfg['cutoff_days'],
+    return {**{k: cfg[k] for k in RATE_KEYS}, 'price_mode': cfg['price_mode'], 'cutoff_days': cfg['cutoff_days'],
             'base_hours': BASE_HOURS, 'max_times': MAX_TIMES,
             'today': date.today().isoformat()}
 
@@ -1098,6 +1128,8 @@ def watch_update(wid):
         if mail_it:
             status = cur['status']
         _write(db, cur, vals, status)
+        if status == 'cancelled' and cur['show_id'] is not None:
+            _archive_form(db, wid, cur['show_id'], cur['attachment_id'], 'the fire watch is cancelled')
         w = _load(db, wid)
         changed = sorted(k for k in vals if _norm(vals[k]) != _norm(cur.get(k)))
         title, to = None, []
@@ -1125,8 +1157,12 @@ def watch_update(wid):
             return res
         # The other edits of this save are in: only the send did not work.
         return jsonify(dict(res[0].get_json(), saved=True)), res[1]
-    return jsonify({'success': True, 'watch': _out(w, manager),
-                    'form_outdated': bool(w['emailed_at']) and bool(set(_FORM_FIELDS) & set(changed))})
+    # Sent (or closed) by hand: the form that the manager sent goes in the show's files.
+    filed = _file_form(wid) if (
+        manager and status in ('sent', 'completed') and cur['status'] not in ('sent', 'completed')) else None
+    return jsonify({'success': True, 'watch': _out(w, manager), 'filed': filed,
+                    'form_outdated': bool(w['emailed_at'] or cur['attachment_id']) and not filed
+                    and status != 'cancelled' and bool(set(_FORM_FIELDS) & set(changed))})
 
 
 def _norm(v):
@@ -1228,13 +1264,15 @@ def form_sources(effects=None):
            ('fw:show_or_purpose', 'Show name, or the purpose of a house fire watch'),
            ('fw:room', 'Room / venue'), ('fw:watch_date', 'Date (first – last when the form has no end date box)'),
            ('fw:end_date', 'End date'), ('fw:dates', 'All dates (first – last)'),
-           ('fw:start', 'Start time ("See schedule" when the times are different)'), ('fw:end', 'End time'),
+           ('fw:start', 'Start time (one day: all its start times; "See schedule" when the days are different)'),
+           ('fw:end', 'End time (as for the start time)'),
            ('fw:blocks', 'Number of fire watch times'), ('fw:days', 'Number of days'),
            ('fw:hours', 'Total hours'), ('fw:effect', 'Types of effect'), ('fw:notes', 'PM notes'),
            ('fw:requested_by', 'Requested by'), ('fw:requested_date', 'Request date'),
            ('fw:rate_type', 'Permit type'), ('fw:permit', 'Special effects permit fee'),
-           ('fw:rate', 'Fire watch: first 4 hours of each time'), ('fw:hour_rate', 'Fire watch: each hour after 4'),
-           ('fw:extra_hours', 'Hours after the first 4 of each time'), ('fw:watch_cost', 'Fire watch cost without the permit'),
+           ('fw:rate', 'Fire watch: price of 4 hours'), ('fw:hour_rate', 'Fire watch: each hour after 4 (blank with 4-hour blocks)'),
+           ('fw:cost_blocks', 'Number of 4-hour blocks in the cost'),
+           ('fw:extra_hours', 'Hours after the first 4 of each time (0 with 4-hour blocks)'), ('fw:watch_cost', 'Fire watch cost without the permit'),
            ('fw:cost', 'Total cost'),
            ('fw:pm_name', 'PM name'), ('fw:pm_phone', 'PM phone'), ('fw:pm_email', 'PM e-mail'),
            ('fw:manager_name', 'Fire watch manager name')]
@@ -1255,13 +1293,35 @@ def _clock(dt):
     return f"{dt.hour % 12 or 12}:{dt.minute:02d} {'AM' if dt.hour < 12 else 'PM'}"
 
 
+def _fit_size(f, text):
+    """The font size (6 pt or more) that keeps one line of text in its box, or
+    None. The stamper itself lets a line go past the box, up to the paper edge:
+    a list of times would print over the next box."""
+    try:
+        size, room = float(f.get('font_size') or 10), float(f['w']) - 2
+        while size > 6 and _d['stamp_width'](text, size) > room:
+            size = max(6, size - 0.5)
+        return size if _d['stamp_width'](text, size) <= room else None
+    except (ImportError, KeyError, TypeError, ValueError):
+        return None
+
+
 def _form_auto(db, w, fields):
     """{box name: value} each box takes from the watch or the show's advance."""
     times = _times(w)
     day, last = times[0][0].date(), times[-1][1 if len(times) == 1 else 0].date()
     dates = _us_date(day) + (f' – {_us_date(last)}' if last != day else '')
     clocks = {(_clock(a), _clock(b)) for a, b in times}
-    start, end = clocks.pop() if len(clocks) == 1 else ('See schedule', 'See schedule')
+    if len(clocks) == 1:
+        start, end = clocks.pop()
+    elif _one_day(times):
+        start, end = ', '.join(_clock(a) for a, _ in times), ', '.join(_clock(b) for _, b in times)
+        lists = {'fw:start': start, 'fw:end': end}
+        if any(f.get('source_key') in lists and f.get('type') != 'multiline'      # a multiline box wraps
+               and _fit_size(f, lists[f['source_key']]) is None for f in fields):
+            start = end = SEE_SCHEDULE
+    else:
+        start = end = SEE_SCHEDULE
     has_end = any((f.get('source_key') or '') == 'fw:end_date' for f in fields)
     effects = {(w['effect'] or '').lower(), *(x.lower() for x in _effect_list(w['effect']))}
     pm = None
@@ -1276,7 +1336,11 @@ def _form_auto(db, w, fields):
            'room': w['venue'] or w['show_venue'] or '', 'watch_date': _us_date(day) if has_end or len(times) == 1 else dates,
            'end_date': _us_date(last), 'dates': dates, 'start': start, 'end': end,
            'blocks': str(len(times)), 'days': str(len({a.date() for a, _ in times})),
-           'hours': str(_total_hours(times)), 'extra_hours': str(_extra_hours(times)),
+           'hours': str(_total_hours(times)),
+           # cost_blocks x rate + extra_hours x hour_rate = watch_cost, in both modes.
+           'extra_hours': '0' if _mode(w) == 'block' else str(_extra_hours(times)),
+           'cost_blocks': str(_blocks(times) if _mode(w) == 'block' else len(times) if w['first_amount'] is not None
+                              else w['blocks'] if w['rate_amount'] is not None else ''),
            'effect': w['effect'] or '', 'notes': w['notes'] or '',
            'requested_by': w['requested_by_name'] or '', 'requested_date': _us_date(w['created_at']),
            'rate_type': RATE_LABELS.get(w['rate_type'], ''), 'permit': _usd(w['permit_amount']),
@@ -1303,6 +1367,35 @@ def _form_auto(db, w, fields):
             v = date.today().isoformat()
         out[f['name']] = v
     return out
+
+
+SEE_SCHEDULE = 'See schedule'
+_DATE_KEYS = {'fw:watch_date', 'fw:dates', 'fw:end_date', 'fw:block1_date'}
+
+
+def _one_day(times):
+    return len({a.date() for a, _ in times}) == 1
+
+
+def _times_on_form(times, fields, auto, over):
+    """The form itself is the schedule: one day, and its boxes print the date and
+    each start and end. If a person changed or cleared one of these boxes, it can
+    be old: then the schedule page must give the correct times."""
+    if not _one_day(times):
+        return False
+    on = set()
+    for f in fields:
+        key, name = f.get('source_key') or '', f['name']
+        if (f.get('type') in ('label', 'checkbox', 'signature')
+                or not (key in _DATE_KEYS or key in ('fw:start', 'fw:end') or re.match(r'fw:block\d', key))):
+            continue
+        if over.get(name, auto.get(name)) != auto.get(name):
+            return False
+        if auto.get(name) and auto[name] != SEE_SCHEDULE:
+            on.add(key)
+    return bool(on & {'fw:watch_date', 'fw:dates', 'fw:block1_date'}) and (
+        {'fw:start', 'fw:end'} <= on
+        or all({f'fw:block{i}_start', f'fw:block{i}_end'} <= on for i in range(1, len(times) + 1)))
 
 
 def unique_box_names(fields):
@@ -1359,7 +1452,7 @@ class _FormError(Exception):
 
 
 def _make_pdf(wid):
-    """(watch row, PDF bytes). Uses its own connection, closed before the
+    """(watch row, PDF bytes, the schedule is its last page). Uses its own connection, closed before the
     stamping. Raises _FormError with a message for the manager."""
     db = _d['get_db']()
     try:
@@ -1369,12 +1462,13 @@ def _make_pdf(wid):
         t, fields = _template(db, settings())
         if not t:
             raise _FormError(NO_TEMPLATE, 409)
-        values = {**_form_auto(db, w, fields), **_overrides(w)}
+        auto, over = _form_auto(db, w, fields), _overrides(w)
+        values = {**auto, **over}
         # Dates from the Advance Sheet and the date pickers are YYYY-MM-DD:
         # print them as the other dates of the form.
         values = {k: (_us_date(v) or v) if isinstance(v, str) and _ISO_DATE.match(v) else v for k, v in values.items()}
         raw = _d['template_bytes'](t)
-        page = _schedule_ctx(db, w)
+        page = None if _times_on_form(_times(w), fields, auto, over) else _schedule_ctx(db, w)
     finally:
         db.close()
     if not raw:
@@ -1383,12 +1477,18 @@ def _make_pdf(wid):
     # A blank box prints blank: the stamper would put today's date in a
     # 'today' box that has no value. Plain text ('label') always prints.
     fields = [f for f in fields if f.get('type') == 'label' or values.get(f['name']) not in (None, '')]
+    # A list of times stays in its box (_form_auto made sure that it can).
+    fields = [dict(f, font_size=_fit_size(f, values[f['name']]) or f.get('font_size'))
+              if f.get('source_key') in ('fw:start', 'fw:end') and f.get('type') != 'multiline'
+              and ', ' in str(values[f['name']]) else f for f in fields]
     try:
         form = _d['stamp_pdf'](raw, fields, values, {})
+        if page is None:
+            return w, form, False
         full = _d['merge_pdfs'](form, [_schedule_render(page)])
         if full is form:                           # the merge failed and gave the form back
             raise RuntimeError('schedule not added')
-        return w, full
+        return w, full, True
     except _d['stamp_missing'] as e:
         raise _FormError(str(e), 503)
     except db_adapter.DatabaseUnavailable:
@@ -1491,6 +1591,7 @@ def form_view(wid):
             db.commit()
             _log(f'FIRE_WATCH_FORM id={wid} boxes={len(vals)}')
         auto = _form_auto(db, w, fields)
+        on_form = _times_on_form(_times(w), fields, auto, over)
     finally:
         db.close()
     labels = dict(form_sources(cfg['effects']))
@@ -1499,6 +1600,7 @@ def form_view(wid):
         # Only admins and content admins can open the builder (its route's rule).
         'can_build': session.get('user_role') == 'admin' or bool(session.get('is_content_admin')),
         'message': None if t else NO_TEMPLATE,
+        'schedule_page': not on_form, 'one_day': _one_day(_times(w)),
         'recipients': cfg['recipients'], 'email_text': cfg['email_text'], 'auto_email': cfg['auto_email'],
         'fields': [{'name': f['name'], 'label': f.get('label') or f['name'], 'type': f.get('type') or 'text',
                     'page': f.get('page', 0), 'source_key': f.get('source_key') or '',
@@ -1509,10 +1611,64 @@ def form_view(wid):
 
 def form_pdf(wid):
     try:
-        w, pdf = _make_pdf(wid)
+        w, pdf, _ = _make_pdf(wid)
     except _FormError as e:
         return jsonify({'error': str(e)}), e.code
     return _pdf_response(pdf, _pdf_name(w))
+
+
+# ── the show's files ──────────────────────────────────────────────────────────
+
+def _archive_form(db, wid, show_id, aid, why):
+    """Archive the filed form `aid` while it is a live file of the show (a person
+    can have moved, archived or purged it). Returns its id or None. Caller commits."""
+    old = db.execute('SELECT id, filename FROM show_attachments WHERE id=%s AND show_id=%s AND deleted_at IS NULL',
+                     (aid, show_id)).fetchone() if aid else None
+    if not old:
+        return None
+    before = _d['attachment_audit_meta'](db, aid)
+    _d['archive_show_attachment'](db, aid, session.get('user_id'))
+    _d['log_audit'](db, 'FILE_ARCHIVE', 'attachment', aid, show_id=show_id, before=before,
+                    detail=f"{old['filename']} (fire watch #{wid}: {why})")
+    return aid
+
+
+def _file_form(wid, pdf=None):
+    """Put the filled form in the files of the show, in its own transaction.
+    True = done, False = it failed, None = there is nothing to file (a house
+    fire watch, or no PDF form is set). `pdf` = the bytes that were mailed."""
+    try:
+        db = _d['get_db']()
+        try:
+            w = _load(db, wid)
+        finally:
+            db.close()
+        if not w or w['show_id'] is None or (pdf is None and not settings()['pdf_template_id']):
+            return None
+        if pdf is None:
+            w, pdf, _ = _make_pdf(wid)
+        uid, show_id = session.get('user_id'), w['show_id']
+        db = _d['get_db']()
+        try:
+            # The new file comes first (it locks the show), then the watch: the order of _lock.
+            name = _pdf_name(w)
+            aid = _d['store_show_attachment'](db, show_id, name, 'application/pdf', pdf,
+                                              f'Fire watch form — {_dates_text(w)}', uid)
+            cur = db.execute('SELECT show_id, attachment_id FROM fire_watches WHERE id=%s FOR UPDATE', (wid,)).fetchone()
+            if not cur or cur['show_id'] != show_id:
+                raise RuntimeError('the fire watch moved')
+            _d['log_audit'](db, 'FILE_UPLOAD', 'attachment', aid, show_id=show_id,
+                            after=_d['attachment_audit_meta'](db, aid), detail=f'{name} (fire watch #{wid})')
+            old = _archive_form(db, wid, show_id, cur['attachment_id'], 'a new form replaced it')
+            db.execute('UPDATE fire_watches SET attachment_id=%s WHERE id=%s', (aid, wid))
+            db.commit()
+        finally:
+            db.close()
+        _log(f'FIRE_WATCH_FILED id={wid} show_id={show_id} attachment={aid} replaced={old or "-"}')
+        return True
+    except Exception as e:
+        _d['syslog_logger'].error(f'FIRE_WATCH_FILE_FAILED id={wid} error={type(e).__name__}')
+        return False
 
 
 # ── send ──────────────────────────────────────────────────────────────────────
@@ -1572,10 +1728,11 @@ def _send(wid, resend=False, message=None):
     ok, uncertain, err, code = False, False, '', 502
     outcome = {}
     try:
-        w, pdf = _make_pdf(wid)
+        w, pdf, sched = _make_pdf(wid)
         text, html = _d['mail'](f'Fire watch — {_title_of(w)}', eyebrow='Fire watch',
                                 intro=(message if message is not None else cfg['email_text']) or '',
-                                facts=_facts(w), note='The filled form is attached. Its last page is the fire watch schedule.')
+                                facts=_facts(w), note='The filled form is attached.'
+                                + (' Its last page is the fire watch schedule.' if sched else ''))
         ok, detail = _d['send_email'](
             subject=f"Fire watch — {_title_of(w)} — {_dates_text(w)}", recipients=to,
             body_text=text, body_html=html,
@@ -1625,9 +1782,10 @@ def _send(wid, resend=False, message=None):
          f"{'sent' if ok else 'uncertain' if uncertain else 'failed'} recipients={len(to)} resend={int(bool(resend))}")
     if not ok:
         return jsonify({'error': err, 'watch': _out(w, True), 'uncertain': uncertain}), code
+    filed = _file_form(wid, pdf)
     if title:
         _mail_later(mail_to, w, title, _STATUS_INTRO['sent'], False)
-    return jsonify({'success': True, 'emailed': True, 'emailed_to': to, 'watch': _out(w, True)})
+    return jsonify({'success': True, 'emailed': True, 'filed': filed, 'emailed_to': to, 'watch': _out(w, True)})
 
 
 def send_route(wid):
@@ -1786,6 +1944,10 @@ def settings_view():
             if body['complete_mode'] not in ('manual', 'auto'):
                 return bad('Select Manual or Automatic.')
             vals['complete_mode'] = body['complete_mode']
+        if 'price_mode' in body:
+            if body['price_mode'] not in PRICE_MODES:
+                return bad('Select how the app calculates the cost of the times.')
+            vals['price_mode'] = body['price_mode']
         if 'auto_email' in body:
             vals['auto_email'] = '1' if body['auto_email'] is True else '0'
         db = _d['get_db']()
