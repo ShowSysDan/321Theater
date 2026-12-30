@@ -1155,7 +1155,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.113.0'
+APP_VERSION = '3.114.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -19633,7 +19633,8 @@ def pdf_templates_list():
     for r in rows:
         d = dict(r)
         try:
-            d['field_count'] = len(json.loads(d.get('fields_json') or '[]'))
+            d['field_count'] = sum(1 for f in json.loads(d.get('fields_json') or '[]')
+                                   if not (isinstance(f, dict) and f.get('type') == 'label'))
         except (json.JSONDecodeError, TypeError):
             d['field_count'] = 0
         templates.append(d)
@@ -19739,14 +19740,11 @@ def pdf_template_file(tid):
     return resp
 
 
-@app.route('/settings/pdf-templates/<int:tid>/fields', methods=['POST'])
-@content_admin_required
-def save_pdf_template_fields(tid):
-    data = _json_body()
-    fields = data.get('fields', [])
+def _clean_pdf_fields(fields):
+    """The builder's boxes, checked and normalized → (list, None) or
+    (None, error text). Shared by the save and the preview."""
     if not isinstance(fields, list):
-        return jsonify({'success': False, 'error': 'fields must be a list.'}), 400
-    # Light schema check + normalize
+        return None, 'fields must be a list.'
     clean = []
     for i, f in enumerate(fields):
         if not isinstance(f, dict):
@@ -19758,26 +19756,85 @@ def save_pdf_template_fields(tid):
             page = int(f.get('page', 0))
             x, y, w, h, fs = (float(f.get(k, d)) for k, d in
                               (('x', 0), ('y', 0), ('w', 100), ('h', 20), ('font_size', 10)))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             page, x = None, math.nan
         if page is None or not all(math.isfinite(v) for v in (x, y, w, h, fs)):
-            return jsonify({'success': False, 'error': f'Field {nm}: page/position/size '
-                            f'must be numbers.'}), 400
-        clean.append({
+            return None, f'Field {nm}: page/position/size must be numbers.'
+        ftype = str(f.get('type') or 'text')
+        box = {
             'name':  nm,
             'label': str(f.get('label') or nm).strip(),
-            'type':  (f.get('type') or 'text'),
+            'type':  ftype,
             'page':  page,
             'x':     x,
             'y':     y,
-            'w':     w,
-            'h':     h,
-            'font_size': fs,
+            # The stamper refuses a box with no area.
+            'w':     max(1.0, w),
+            'h':     max(1.0, h),
+            # A limit: the stamper makes a large font smaller step by step.
+            'font_size': min(200.0, max(1.0, fs)) if fs > 0 else 10.0,
             # Optional: pre-fill this PDF field from an advance form
             # field on the same show. Blank means no auto-pull.
             'source_key': str(f.get('source_key') or '').strip() or None,
-        })
-    fire_watch_module.unique_box_names(clean)
+        }
+        if ftype == 'label':       # plain text: the same on every form, never a value
+            box['text'] = str(f.get('text') or '').replace('\r\n', '\n')[:_PDF_LABEL_MAX]
+            box['source_key'] = None
+        clean.append(box)
+    return fire_watch_module.unique_box_names(clean), None
+
+
+_PDF_LABEL_MAX = 2000      # characters of one plain-text label (the builder's maxlength)
+
+
+@app.route('/settings/pdf-templates/<int:tid>/preview', methods=['POST'])
+@content_admin_required
+def preview_pdf_template(tid):
+    """The PDF as it prints, made from the boxes on the builder's screen (saved
+    or not) by the real stamper. {fields, blank}: sample values, or none.
+    Writes nothing."""
+    data = _json_body()
+    fields, err = _clean_pdf_fields(data.get('fields', []))
+    if err:
+        return jsonify({'error': err}), 400
+    db = get_db()
+    row = db.execute(f"SELECT id, s3_key, {file_store.in_db_col('pdf_templates')} "
+                     'FROM pdf_templates WHERE id=%s', (tid,)).fetchone()
+    db.close()
+    if not row:
+        return jsonify({'error': 'There is no such template.'}), 404
+    raw = _pdf_template_bytes(row)
+    if not raw:
+        return jsonify({'error': 'The PDF file of this template is not available at this time. Try again.'}), 503
+    if data.get('blank'):
+        fields, values = [f for f in fields if f['type'] == 'label'], {}
+    else:
+        today = date.today()
+        # A fire watch form prints dates as M/D/YYYY, an Advance Sheet form as stored.
+        day = (f'{today.month}/{today.day}/{today.year}'
+               if str(tid) == (get_app_setting('fire_watch_pdf_template_id', '') or '') else today.isoformat())
+        sample = {'checkbox': 'yes', 'date': day, 'today': day, 'signature': {'text': 'Sample Name'}}
+        values = {f['name']: sample.get(f['type'], f['label']) for f in fields}
+    try:
+        pdf = _stamp_pdf_form(raw, fields, values)
+    except PdfStampLibraryMissing as e:
+        return jsonify({'error': str(e)}), 503
+    except Exception as e:
+        syslog_logger.error(f'PDF_TEMPLATE_PREVIEW_FAILED id={tid} error={type(e).__name__}')
+        return jsonify({'error': 'The system cannot make a preview of this PDF. It is possible that the '
+                                 'file is damaged.'}), 422
+    resp = make_response(pdf)
+    resp.headers['Content-Type'] = 'application/pdf'
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+@app.route('/settings/pdf-templates/<int:tid>/fields', methods=['POST'])
+@content_admin_required
+def save_pdf_template_fields(tid):
+    clean, err = _clean_pdf_fields(_json_body().get('fields', []))
+    if err:
+        return jsonify({'success': False, 'error': err}), 400
     db = get_db()
     _old = db.execute('SELECT fields_json FROM pdf_templates WHERE id=%s', (tid,)).fetchone()
     try:
@@ -20186,9 +20243,11 @@ def _wrap_for_box(text, width, fontsize):
     advance = cache(_stamp_font().glyph_advance)
     width_of = lambda s: fontsize * sum(advance(ord(c)) for c in s)
     out = []
-    for para in text.replace('\t', ' ').split('\n'):
+    for para in text.replace('\t', '    ').split('\n'):
         line = ''
-        for word in para.split(' '):
+        words = para.lstrip(' ').split(' ')
+        words[0] = para[:len(para) - len(para.lstrip(' '))] + words[0]    # keep the indent
+        for word in words:
             if line and width_of(f'{line} {word}') <= width:
                 line = f'{line} {word}'
                 continue
@@ -20209,6 +20268,7 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
     """Overlay text + checkbox marks + signatures onto pdf_bytes.
 
     fields: [{name, type, page, x, y, w, h, font_size?, source_key?}, ...]
+        type 'label' = plain text: prints its own `text`, never a value.
     values: {field_name: value, ...}
     advance_values: {advance_field_key: value} used as fallback for any
         field that has a `source_key` and no explicit submission value.
@@ -20263,7 +20323,9 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
             # Resolve effective value: explicit submission > source_key
             # pull from advance > nothing.
             v = values.get(name)
-            if (v is None or v == '') and f.get('source_key'):
+            if ftype == 'label':
+                v = f.get('text')
+            elif (v is None or v == '') and f.get('source_key'):
                 v = advance_values.get(f['source_key'])
             # 'today' has an implicit default of today if nothing else.
             if ftype == 'today' and (v is None or v == ''):
@@ -20345,6 +20407,21 @@ def _stamp_pdf_form(pdf_bytes, fields, values, advance_values=None):
                         lines = lines[:rows - 1] + ['... (all of the text: last page)']
                     page.insert_text((rect.x0, rect.y0 + font_size), '\n'.join(lines),
                                      fontname='uni', fontsize=font_size, lineheight=1.2, color=(0, 0, 0))
+            elif ftype == 'label':
+                # The form's own words: the set font size, wrapped at the width
+                # of the box, and down past it when they need more lines (the
+                # builder shows the same). Only the end of the paper cuts them.
+                text, font_size = plain(v), max(1, float(f.get('font_size') or 10))
+                lines = _wrap_for_box(text, rect.width, font_size)
+                # The first line stays on the paper, also in a box at its bottom edge.
+                base = max(font_size, min(rect.y0 + font_size, page.rect.height - font_size * 0.3))
+                rows = max(1, int((page.rect.height - base) / (font_size * 1.2)) + 1)
+                if len(lines) > rows:
+                    long_texts.setdefault(text, 'Plain text')
+                    lines = lines[:rows - 1] + ['... (all of the text: last page)']
+                page.insert_font(fontname='uni', fontbuffer=uni.buffer)
+                page.insert_text((rect.x0, base), '\n'.join(lines),
+                                 fontname='uni', fontsize=font_size, lineheight=1.2, color=(0, 0, 0))
             else:
                 # text / date / today / unknown → single-line, positional.
                 # Using insert_text instead of insert_textbox guarantees the

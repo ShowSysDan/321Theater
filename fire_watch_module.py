@@ -1381,8 +1381,8 @@ def _make_pdf(wid):
         raise _FormError('The file of the PDF form is not available at this time. Try again, or upload the '
                          'form again in the PDF form templates.', 503)
     # A blank box prints blank: the stamper would put today's date in a
-    # 'today' box that has no value.
-    fields = [f for f in fields if values.get(f['name']) not in (None, '')]
+    # 'today' box that has no value. Plain text ('label') always prints.
+    fields = [f for f in fields if f.get('type') == 'label' or values.get(f['name']) not in (None, '')]
     try:
         form = _d['stamp_pdf'](raw, fields, values, {})
         full = _d['merge_pdfs'](form, [_schedule_render(page)])
@@ -1464,6 +1464,7 @@ def form_view(wid):
         if not w:
             return jsonify({'error': 'Not found'}), 404
         t, fields = _template(db, cfg)
+        fields = [f for f in fields if f.get('type') != 'label']   # plain text: nothing to fill
         over = _overrides(w)
         if request.method == 'PUT':
             if not t:
