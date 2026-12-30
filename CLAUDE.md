@@ -1803,6 +1803,7 @@ reuse the hover's copy — don't widen that window or its conditions. Rules:
 - `insert_textbox` draws NOTHING when the text is too long (negative result). Text that does not fit gets a smaller font (to 6 pt), then the part that fits plus a page at the end with the full text (`_wrap_for_box`). Text that fits must keep the old drawing calls.
 - **Plain text (3.114.0):** a box of type `label` prints its own `text`. It is not a field: every reader of `fields_json` / `template_fields_snapshot` must leave it out where a person fills or counts boxes (filler, Fire Watch form, `field_count`, automatic links) and keep it where the form is stamped (`_make_pdf` drops blank boxes, never labels). It never takes a value or a source.
 - `_clean_pdf_fields()` is the one check of the builder's boxes (save and preview). `POST /settings/pdf-templates/<id>/preview` uses the real stamper and writes nothing: never draw a second version of the output in the browser.
+- **Export / import (3.115.0):** the file is JSON (`_PDF_TEMPLATE_FILE`, version, PDF base64, boxes) and holds no database ids. An import is always a NEW row through `_create_pdf_template()` and `_clean_pdf_fields()`; it never overwrites. A new template column that matters goes in both routes.
 - Builder numbers are PDF points from the top left. The grid is per browser (localStorage `pdfBuilder.grid`) and never stored on the template.
 
 ## Inbox: Messages, reminders, mentions (chat_module.py, 3.47.0) — SANDBOXED

@@ -52,6 +52,28 @@
 
 <div class="form-section">
   <div class="form-section-header">
+    <span class="section-icon">◈</span> IMPORT TEMPLATE
+  </div>
+  <div class="form-section-body">
+    <p class="field-hint" style="margin:0 0 10px">
+      <strong>Export</strong> in the list below downloads a template (the PDF and its boxes) as one file.
+      Import that file here, or on a different 321Theater server. An import always adds a new template.
+    </p>
+    <form id="pdf-import-form" onsubmit="event.preventDefault(); importPdfTemplate();">
+      <div class="field-group">
+        <label class="field-label" for="pdf-import-file">TEMPLATE FILE *</label>
+        <input type="file" id="pdf-import-file" name="file" accept=".json,application/json" class="field-input" required>
+      </div>
+      <div class="form-row">
+        <button class="btn btn-primary" type="submit">Import template</button>
+        <span id="pdf-import-status" class="text-dim" style="font-size:12px;margin-left:10px"></span>
+      </div>
+    </form>
+  </div>
+</div>
+
+<div class="form-section">
+  <div class="form-section-header">
     <span class="section-icon">◈</span> EXISTING TEMPLATES
   </div>
   <div class="form-section-body no-pad">
@@ -64,7 +86,7 @@
           <th style="width:80px;text-align:center">PAGES</th>
           <th style="width:80px;text-align:center">FIELDS</th>
           <th style="width:150px">UPDATED</th>
-          <th style="width:200px;white-space:nowrap">ACTIONS</th>
+          <th style="width:260px;white-space:nowrap">ACTIONS</th>
         </tr>
       </thead>
       <tbody>
@@ -79,6 +101,7 @@
             <div class="action-btns">
               <a class="btn btn-xs btn-ghost" href="{{ url_for('edit_pdf_template', tid=t.id) }}">Open builder</a>
               <a class="btn btn-xs btn-ghost" href="{{ url_for('pdf_template_file', tid=t.id) }}" target="_blank">PDF</a>
+              <a class="btn btn-xs btn-ghost no-prefetch" href="{{ url_for('export_pdf_template', tid=t.id) }}" download>Export</a>
               <button class="btn btn-xs btn-danger-ghost" onclick="deletePdfTemplate({{ t.id }})">×</button>
             </div>
           </td>
@@ -110,6 +133,31 @@ async function uploadPdfTemplate() {
     window.location.href = `/settings/pdf-templates/${j.id}/edit`;
   } catch (e) {
     status.textContent = 'Network error.';
+  }
+}
+
+async function importPdfTemplate() {
+  const status = document.getElementById('pdf-import-status');
+  const button = document.querySelector('#pdf-import-form button');
+  status.textContent = 'Importing…';
+  button.disabled = true;
+  try {
+    const r = await fetch('{{ url_for("import_pdf_template") }}',
+      {method: 'POST', body: new FormData(document.getElementById('pdf-import-form'))});
+    const j = await r.json();
+    if (!j.success) {
+      status.textContent = j.error || 'The import was not successful.';
+      return;
+    }
+    if (j.missing_links.length) {
+      alert('The template is imported. These boxes have a link to an Advance Sheet field that is not on this server:\n\n'
+        + j.missing_links.join('\n') + '\n\nSelect a different source for each box in the builder.');
+    }
+    window.location.href = `/settings/pdf-templates/${j.id}/edit`;
+  } catch (e) {
+    status.textContent = 'Network error.';
+  } finally {
+    button.disabled = false;
   }
 }
 
