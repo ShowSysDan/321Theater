@@ -1357,7 +1357,19 @@ app.py by ONE `prism_module.register(app, …)` call near the bottom plus the
   prefetch; keep it that way). Since 3.35.0 `_refresh_session_roles` skips
   its 5-minute refresh on that endpoint (it only ENDS a deleted/locked
   account's session there), so the watchdog's own poll no longer slides it.
-- Syslog events: `SESSION_EXPIRED` (expired sid presented, fires once),
+- **Permission flags in the session are believed only with OUR stamp (3.117.1).** Linked apps write the same
+  `app_sessions` rows, so `_refresh_session_roles` checks `_session_stamp()` (`_321t_auth` = uid, time, sig over
+  `_SESSION_AUTH_KEYS`); missing / other user / changed flags → read `users` NOW, and a failed read refuses the
+  request (never go on with them). A new session flag that gates anything joins `_SESSION_AUTH_KEYS` and
+  `_populate_session_from_user`; any other writer of such a key calls `_stamp_session()`. Never bring back
+  `_role_checked_at`: linked apps write that name. On a poll endpoint the flags are read for that request only.
+- 3.117.1, keep: `_csrf_protect` is registered AFTER `_refresh_session_roles`; `_origin_matches()` compares host AND
+  port (login too); a password change gives the current browser a new sid (`_end_other_sessions`); an IP `Host` is
+  trusted for mail links only when it is this server's (`_request_host_trusted`).
+- Viewer allow-lists: [] = ALL, so decode them with `_decode_viewer_list()` (unreadable = nothing), never
+  `_decode_json_list`; a page granted to viewers applies `get_document_viewer_settings()` venues itself. A new viewer
+  column joins `perms_changed` in `edit_user`.
+- Syslog events: `SESSION_FROM_LINKED_APP` (a session without our stamp), `SESSION_EXPIRED` (expired sid presented, fires once),
   `SESSION_HARVEST count=N` (hourly sweep), `SESSION_EXTEND`, and
   `GATE_SESSION_EXPIRED` in the gateway journal (HTML navigations only —
   XHR polls stay silent).
@@ -2749,6 +2761,8 @@ in full. Module key `projects`, default OFF.
   reuse). The designer preview must always pass it.
 
 ## Public dashboards + read-only accounts (3.35.0)
+- `_dashboard_data_access_ok('<widget type>')`: a slug opens only the widget types on that dashboard
+  (`g.dash_widgets`); a new widget endpoint passes its type and joins `_DASH_OWN_DATA`.
 - `/d/<slug>` (`public_dashboard`): signed out — and for document viewers,
   who get the same anonymous render — base.html renders `auth_content`, so
   dashboard_view.html renders its body via `{{ self.content() }}` inside

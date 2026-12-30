@@ -92,6 +92,15 @@ role needs no rights on them. **Do not give your role write rights on
 `app_access` or `users`.** An app that connects with the same role as
 321Theater can change its own access: the rule then depends on your code only.
 
+The two optional rights give much more than access to your app:
+
+- **`shared.app_sessions`**: your role can read the session ID of each user and
+  can make a session for each user, 321Theater admins included. This is equal to
+  321Theater admin rights. Give it only to an app that you trust fully.
+- **`shared.users`**: your role can read the password hash of **each** account,
+  also of admins and of people who have no access to your app. Leave out `email`
+  if your app does not use it.
+
 ## 4. Flask apps: copy the file
 
 Copy `sister_app/theater_access.py` into your app. It needs nothing but your
@@ -100,7 +109,7 @@ database driver.
 ```python
 import psycopg2
 from flask import Flask, flash, g, redirect, render_template, request, session, url_for
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 from theater_access import AccessUnavailable, TheaterAccess
 
 app = Flask(__name__)
@@ -122,15 +131,31 @@ and tries again later. `init_flask()` checks each request of a signed-in user
 temporary password (`must_change_password`), and **503** when the database gives no answer. An answer is kept for 30 seconds
 (`cache_seconds`), so a removed user is out in half a minute or less.
 
+**The guard reads only `session['user_id']`.** If your app uses a different key
+(Flask-Login uses `_user_id`), set `session['user_id']` at sign-in too. If you do
+not, the guard sees a signed-out visitor and does **not** check the user.
+
+**A new password in 321Theater does not stop the sessions that your app keeps
+itself.** If a session was stolen, remove the access of the user or lock the
+account until the sessions of your app expire. Shared sessions do stop.
+
 **If your app has its own sign-in form,** check after the password is correct,
-never before. If not, the message tells a stranger which accounts exist:
+never before. If not, the message tells a stranger which accounts exist. Also put
+a limit on the number of attempts (321Theater permits 15 in a minute for each
+address, for example with Flask-Limiter): these are the 321Theater passwords.
 
 ```python
+NO_USER_HASH = generate_password_hash('no such user')
+
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if request.method == 'POST':
         user = find_user(request.form.get('username', ''))   # id, username, password_hash
-        if not user or not check_password_hash(user['password_hash'], request.form.get('password', '')):
+        # Always do the slow hash check: a fast answer tells which names exist.
+        good = check_password_hash(user['password_hash'] if user else NO_USER_HASH,
+                                   request.form.get('password', ''))
+        if not user or not good:
+            app.logger.warning('sign-in failed from %s', request.remote_addr)
             flash('The username or password is not correct.')
             return render_template('login.html'), 401
         try:

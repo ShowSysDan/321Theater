@@ -127,7 +127,7 @@ Server-side Flask sessions (shared schema, so one sign-in can cover every instan
 |---|---|---|
 | `sid` | TEXT PK | Random 256-bit session id (the cookie value). |
 | `user_id` | INTEGER, → users.id (CASCADE) | Signed-in user; NULL for an anonymous session. |
-| `data` | TEXT, NOT NULL, default `'{}'` | JSON of the Flask session dict (user id, role flags, view-as, etc.). |
+| `data` | TEXT, NOT NULL, default `'{}'` | JSON of the Flask session dict (user id, role flags, view-as, etc.). Linked apps write it too: 321Theater uses the permission flags only when its own stamp `_321t_auth` ({uid, at, sig}) matches them, else it reads `users` again (3.117.1). |
 | `created_at` | TIMESTAMP, default `CURRENT_TIMESTAMP` | When the row was first written (DB clock). |
 | `last_seen` | TIMESTAMP, default `CURRENT_TIMESTAMP` | Last time the session was saved (DB clock). |
 | `expires_at` | TIMESTAMP, NOT NULL | Expiry, stamped from Python UTC (utcnow + lifetime); compared with utcnow. |

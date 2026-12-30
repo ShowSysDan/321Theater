@@ -50,6 +50,7 @@ Both apps must agree on:
 | `SESSION_COOKIE_PATH`       | `/` (Flask default)                  |
 | `SESSION_COOKIE_SAMESITE`   | `Lax`                                |
 | `SESSION_COOKIE_HTTPONLY`   | `True`                               |
+| `SESSION_COOKIE_SECURE`     | Leave unset; the code in section 3 marks the cookie Secure on each HTTPS request |
 | `PERMANENT_SESSION_LIFETIME`| `timedelta(hours=12)` (Flask's default is 31 days, and each write by your app sets the end of the shared session) |
 
 The cookie value is a random 256-bit token (no signing involved), so the
@@ -64,6 +65,7 @@ Copy the following into the other app, somewhere after `app = Flask(...)`:
 ```python
 import os, re, json, secrets as _secrets_mod
 from datetime import datetime, timedelta
+from flask import request
 from flask.sessions import (
     SessionInterface as _FlaskSessionInterface,
     SessionMixin as _FlaskSessionMixin,
@@ -191,7 +193,9 @@ class _DBSessionInterface(_FlaskSessionInterface):
             httponly=self.get_cookie_httponly(app),
             domain=domain,
             path=path,
-            secure=self.get_cookie_secure(app),
+            # Never re-issue 321Theater's Secure cookie without Secure. Behind
+            # a proxy, your app must honor X-Forwarded-Proto for is_secure.
+            secure=self.get_cookie_secure(app) or request.is_secure,
             samesite=self.get_cookie_samesite(app),
         )
 
@@ -225,7 +229,8 @@ Notes:
 3. **Reverse proxy / domain**: cookies are scoped by domain. If the apps
    live on different hostnames (e.g. `theater.local` vs. `crew.local`),
    browsers will not share the cookie. Put them behind the same hostname
-   (different paths or subdomain-with-shared-Domain).
+   (different paths or ports). A shared `SESSION_COOKIE_DOMAIN` also works,
+   but then EVERY host under that domain receives the live session.
 4. **Clock skew**: `expires_at` is compared against `datetime.utcnow()` on
    whichever app is reading the row. If the two app servers' clocks drift,
    one may see a session as expired while the other doesn't. Keep them in
@@ -235,7 +240,32 @@ Notes:
    once. That's usually what you want — confirm it matches your UX
    expectation.
 
-## 5. Expiry semantics & the expiry-warning watchdog (2.32.0)
+6. **Database rights are full trust**: a role that can read and write
+   `app_sessions` can read the session id of every user and can make a
+   session for any user, 321Theater admins included. Give this right only to
+   an app that you trust as much as 321Theater itself.
+
+## 5. The permission keys in the session belong to 321Theater
+
+The apps share one JSON object per session. 321Theater keeps its role and
+permission flags in it (`user_role`, `is_readonly`, `is_document_viewer`,
+`viewer_venues`, `is_content_admin` and others).
+
+- **321Theater does not trust these keys from another app** (3.117.1). It marks
+  the values it wrote with its own key, `_321t_auth`. If that key is missing,
+  is for a different user, or does not match the flags, 321Theater reads the
+  user from `shared.users` again before it answers. So at sign-in your app
+  only needs to write `user_id` and `username`.
+- **Do not trust them in your app either.** They are 321Theater's rules, and
+  they can be up to 5 minutes old. Use the access check
+  ([APP_ACCESS_GUIDE.md](APP_ACCESS_GUIDE.md)) on each request.
+- **Do not write them, and never write `_321t_auth`.** If your app needs its
+  own values in the session, use a prefix of its own, for example
+  `crew_role`. That includes a "last checked" time: do not use
+  `_role_checked_at`.
+- When a different user signs in, call `session.clear()` first (section 3).
+
+## 6. Expiry semantics & the expiry-warning watchdog (2.32.0)
 
 How a session actually ages, since it's easy to misread from the code:
 
@@ -266,7 +296,7 @@ Client-facing endpoints added for the session-expiry warning banner:
 A sister app sharing `app_sessions` can implement the same pair against the
 same table; extending in either app extends the shared session for both.
 
-## 6. Rolling back
+## 7. Rolling back
 
 321Theater respects `DISABLE_DB_SESSIONS=1` in the environment — set it and
 restart and Flask's default signed-cookie sessions come back. The

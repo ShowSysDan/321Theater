@@ -3098,7 +3098,7 @@
           </div>
           <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text);cursor:pointer;margin-top:12px;padding-top:10px;border-top:1px dashed var(--border)">
             <input type="checkbox" id="edit-user-labor-overview" style="width:auto;margin:0">
-            Also allow read-only access to the Labor Overview page
+            Also allow read-only access to the Labor Overview page (only their venues; with a venue limit, no overhead crew)
           </label>
           <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text);cursor:pointer;margin-top:8px">
             <input type="checkbox" id="edit-user-show-calendar" style="width:auto;margin:0">
@@ -3563,6 +3563,26 @@ function openEditUser(id, name, email, role, isReadonly, isScheduler, isAssetMan
     if (extras) extras.style.display = docViewer ? '' : 'none';
   }
   const wantVenues = new Set(Array.isArray(viewerVenues) ? viewerVenues : []);
+  // A saved venue that is not in the list now keeps its box: without it, a
+  // save would remove the limit.
+  const venueList = document.getElementById('edit-user-viewer-venues-list');
+  if (venueList) {
+    venueList.querySelectorAll('[data-saved-only]').forEach(el => el.remove());
+    const known = new Set(Array.from(venueList.querySelectorAll('.viewer-venue-cb')).map(cb => cb.value));
+    wantVenues.forEach(v => {
+      if (known.has(v)) return;
+      const label = document.createElement('label');
+      label.dataset.savedOnly = '1';
+      label.style.cssText = 'display:flex;align-items:center;gap:7px;font-size:12px;cursor:pointer';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox'; cb.className = 'viewer-venue-cb'; cb.value = v;
+      cb.style.cssText = 'flex-shrink:0;width:14px;height:14px;margin:0';
+      const text = document.createElement('span');
+      text.textContent = v + ' (not in the venue list)';
+      label.append(cb, text);
+      venueList.appendChild(label);
+    });
+  }
   document.querySelectorAll('.viewer-venue-cb').forEach(cb => {
     cb.checked = wantVenues.has(cb.value);
   });
@@ -3659,11 +3679,16 @@ async function saveEditUser() {
     remove: appBoxes.filter(cb => !cb.checked && _editUserApps.has(cb.value)).map(cb => cb.value),
   };
   if (app_access.add.length || app_access.remove.length) payload.app_access = app_access;
-  const resp = await fetch(`/settings/users/${id}/edit`, {
+  const send = async () => (await fetch(`/settings/users/${id}/edit`, {
     method:'POST', headers:{'Content-Type':'application/json'},
     body: JSON.stringify(payload)
-  });
-  const data = await resp.json();
+  })).json();
+  let data = await send();
+  if (data.needs_viewer_all) {
+    if (!confirm(data.error + ' Save?')) return;
+    payload.viewer_all = true;
+    data = await send();
+  }
   if (data.success) {
     closeEditUser();
     window.location.reload();
