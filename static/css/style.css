@@ -2219,11 +2219,28 @@ html:not([data-theme="light"]) .fw-warn { color: #f0a04b; }
 .fw-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .fw-sum { font-size: 12.5px; line-height: 1.5; padding: 9px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); }
 .fw-sum > * + * { margin-top: 5px; }
-.fw-grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .fw-effects { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 4px 12px; }
-.fw-days-rows { display: grid; gap: 6px; }
-.fw-days-rows:not(:empty) { margin-bottom: 8px; }
-.fw-day { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)) auto; gap: 8px; align-items: center; }
+/* The times of a watch (3.113.0): suggestions, rows, copy a day. */
+.fw-card-roomy { width: 760px; }
+.fw-offer { font-size: 12.5px; line-height: 1.5; padding: 9px 12px; margin-bottom: 8px; border: 1px dashed var(--border); border-radius: 6px; }
+.fw-offer > * + * { margin-top: 5px; }
+.fw-offer-h { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.fw-offer-l { max-height: 190px; overflow-y: auto; margin-top: 4px; }
+.fw-offer-i { display: flex; gap: 8px; align-items: baseline; padding: 2px 0; }
+.fw-offer-i > span { min-width: 0; overflow-wrap: anywhere; }
+.fw-offer-i .btn { flex: none; }
+.fw-times-rows { display: grid; gap: 6px; max-height: 330px; overflow-y: auto; }
+.fw-time-row { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr) 130px auto; gap: 8px; align-items: center; }
+.fw-time-i { font-size: 11.5px; color: var(--text-dim); }
+.fw-times-b { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.fw-copy { margin-top: 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 6px; }
+.fw-copy-g { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.fw-copy-g .field-group { margin: 0; }
+.fw-copy-b { display: flex; gap: 12px; align-items: center; justify-content: flex-end; margin-top: 8px; }
+.fw-times summary { font-size: 11px; color: var(--text-dim); cursor: pointer; }
+.fw-times > div { font-size: 12px; padding: 1px 0; }
+.fw-times .fw-time { white-space: normal; }
+.fw-row-warn { font-size: 12px; margin-top: 5px; }
 .fw-check { display: flex; gap: 8px; align-items: flex-start; font-size: 12.5px; line-height: 1.5; cursor: pointer; }
 .fw-check input[type=checkbox], .fw-check input[type=radio] { margin: 3px 0 0; flex: none; }
 .fw-check .fw-days { display: inline-block; width: 64px; }

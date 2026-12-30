@@ -84,12 +84,14 @@ const _HELP_PAGES = {
             <li>The cost shows on the Assets tab as a show expense. The invoices include it only if the piano tuning manager ticks <strong>Bill on the show's invoices</strong>.</li>
             <li>Managers get an <strong>External Services →</strong> link.</li>
           </ul></li>
-        <li><strong>Fire Watch</strong> panel: the form sets its position. The usual position is in Special Elements. Each day with special effects has one fire watch, with its own form and permit.
+        <li><strong>Fire Watch</strong> panel: the form sets its position. The usual position is in Special Elements. Each show has one fire watch: one form, one permit and a list of times.
           <ul style="${_HELP_UL}">
-            <li><strong>+ Request Fire Watch</strong>: give the date, the start time, the number of hours (minimum 4), the types of effect, the room and notes. The dialog shows the end time and the cost.</li>
-            <li><strong>+ Add a day</strong>: use this if the show has effects on more than one day. The app makes one request for each day. If a day has more than one effect, select all of them in one request.</li>
-            <li>The cost is a special effects permit plus the fire watch. The fire watch has one price for the first 4 hours and a price for each hour after that. The permit costs more if the date is near. If you change the date, the notice starts again on that day.</li>
-            <li>The fire watch goes on the Production Schedule immediately, as a read-only row with a red border. The Notes of the row give the effect.</li>
+            <li><strong>+ Request Fire Watch</strong>: give the types of effect, the room, the times and notes. The app fills the times of the performances, and of the schedule rows that name an effect. Examine them, and add or remove times as necessary. The dialog shows the cost.</li>
+            <li><strong>Copy a day to more dates</strong> makes the same times on a range of dates. It can skip the dark days.</li>
+            <li>The cost is one special effects permit plus the times. Each time has one price for the first 4 hours and a price for each hour after that. The permit costs more if the first date is near. If you change the first date to a new date, the notice starts again on that day.</li>
+            <li>Each time goes on the Production Schedule immediately, as a read-only row with a red border. The Notes of the row give the effect.</li>
+            <li><strong>Schedule PDF</strong> is the page for the fire inspectors, with each date and time.</li>
+            <li>The panel shows a warning when a performance has no fire watch time, or when a time is not in the show dates.</li>
             <li>You can edit or cancel the request until the manager prepares it. After that, <strong>Request cancellation</strong> tells the manager to cancel it. <strong>Withdraw</strong> removes your cancellation request.</li>
           </ul></li>
         <li><strong>#tags</strong>: in a text or notes box, type <code>#</code> and a word. The word can have letters, digits, <code>_</code> and <code>-</code>, for example <code>#pyro</code> or <code>#load-in</code>. Tags work in these boxes: Advance fields, schedule rows, Venue &amp; Tech info, labor notes, Post Show notes and labor request notes. They also work in comments, Assets line notes, external rental descriptions, piano tuning notes and file descriptions. Chips that you can click show below the box. The <strong>Tags</strong> line below the show name lists all tags in the show. A chip opens the page of the tag, with all shows that use it.</li>
@@ -815,7 +817,7 @@ const _HELP_PAGES = {
       <ul style="${_HELP_UL}">
         <li><strong>Open</strong> is Submitted, Seen and Sent. The status buttons (with counts) filter the list. Search finds the show, room, effect and notes.</li>
         <li><strong>Mark seen</strong> tells the requester that you started work on it.</li>
-        <li><strong>Form / send</strong> opens the PDF form. The app fills its boxes from the fire watch and the Advance Sheet. You can change a box. The preview shows the result. A note gives the names of the blank boxes, and tells you why they are blank.
+        <li><strong>Form / send</strong> opens the PDF form. The app fills its boxes from the fire watch and the Advance Sheet. The last page is the fire watch schedule for the inspectors. You can change a box. The preview shows the result. A note gives the names of the blank boxes, and tells you why they are blank.
           <ul style="${_HELP_UL}">
             <li><strong>Send by e-mail</strong> sends the form to the addresses in Settings and marks the fire watch <strong>Sent</strong>.</li>
             <li><strong>Download</strong> gives you the PDF. After you send it yourself, click <strong>Mark as Sent</strong>.</li>
@@ -824,11 +826,11 @@ const _HELP_PAGES = {
         <li><strong>Mark sent</strong>: if automatic e-mail is on, the app shows the addresses first. Then it sends the form.</li>
         <li><strong>Completed</strong> closes the fire watch. Settings can also do this automatically.</li>
         <li><strong>⚠ Cancellation requested</strong>: the PM wants to cancel. Click <strong>Cancel watch</strong> or <strong>Decline cancel</strong>.</li>
-        <li><strong>Manage</strong>: status, date, start time, number of hours, effects, room, cost and notes. The PM cannot see the manager notes.</li>
-        <li><strong>Cost</strong> = the special effects permit for the day + the fire watch. The fire watch has one price for the first 4 hours and a price for each hour after that. The app selects the short-notice permit or the standard permit from the days between the request and the fire watch. You can enter a different cost.</li>
+        <li><strong>Manage</strong>: status, effects, room, times, cost and notes. The PM cannot see the manager notes.</li>
+        <li><strong>Cost</strong> = one special effects permit for the show + the times. Each time has one price for the first 4 hours and a price for each hour after that. The app selects the short-notice permit or the standard permit from the days between the request and the first date. You can enter a different cost.</li>
         <li>The cost is on the <strong>Assets tab</strong> and in <strong>Reports</strong>. The invoices include it only if you tick <strong>Bill on the show's invoices</strong>.</li>
         <li><strong>+ Add House Fire Watch</strong>: a fire watch that is not for a show. The security rundown includes it.</li>
-        <li><strong>Settings</strong>: the days for short notice, the two permit fees, the two fire watch prices, the effect types, the PDF form, the addresses, automatic e-mail and automatic completion. To make the PDF form, go to Settings → PDF Form Templates. In the builder, click <strong>Link boxes automatically</strong>, then examine each link.</li>
+        <li><strong>Settings</strong>: the days for short notice, the two permit fees, the two fire watch prices, the minutes for the suggested times, the effect types, the PDF form, the addresses, automatic e-mail and automatic completion. To make the PDF form, go to Settings → PDF Form Templates. In the builder, click <strong>Link boxes automatically</strong>, then examine each link.</li>
       </ul><h4 style="margin:0">Piano Tuning</h4><p><strong>The list of all piano tunings</strong> that users requested from show pages (Advance tab → Piano Tuning). It is for admins and for users with the <em>Piano Tuning Manager</em> permission.</p>
       <ul style="${_HELP_UL}">
         <li><strong>Open</strong> is Requested, Seen / In progress and Scheduled. The status buttons (with counts) filter the list. Search finds the show, piano, vendor and PM.</li>

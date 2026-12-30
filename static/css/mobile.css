@@ -264,9 +264,13 @@ html.mobile-view .piano-toolbar > input { max-width: none; }
 html.mobile-view .xs-col { scroll-margin-top: 110px; }
 html.mobile-view .adv-fire-block .btn { white-space: nowrap; padding-left: 10px; padding-right: 10px; }
 html.mobile-view .fw-foot { flex-wrap: wrap; }
-html.mobile-view .fw-grid-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-html.mobile-view .fw-day { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding-bottom: 8px; border-bottom: 1px solid var(--border); }
-html.mobile-view .fw-day .btn { justify-self: start; }
+html.mobile-view .fw-time-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+html.mobile-view .fw-time-row > input[type=date] { grid-column: 1 / 3; }
+html.mobile-view .fw-time-row > .btn { grid-column: 3; grid-row: 1; }
+html.mobile-view .fw-time-i { grid-column: 1 / -1; }
+html.mobile-view .fw-time-i:empty { display: none; }
+html.mobile-view .fw-times-rows, html.mobile-view .fw-offer-l { max-height: none; }
+html.mobile-view .fw-copy-g { grid-template-columns: minmax(0, 1fr); }
 html.mobile-view .fw-card .modal-body { padding: 14px; }
 
 /* TEST_MODE frame (3.12.0): on phones the header already carries the TEST

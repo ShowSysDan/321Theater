@@ -1,0 +1,101 @@
+{#
+  3·2·1→Theater
+  © 2026 Dr. Phillips Center for the Performing Arts; portions © 2026 Thauma Systems, LLC.
+  MIT Licensed — see LICENSE for details.
+
+  Fire Watch Schedule: the last page(s) of the fire watch form, for the fire
+  inspectors. One block for each day, with each time of that day; a dark day
+  between two booked days prints as DARK. Rendered by fire_watch_module.py.
+#}
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+{# Per-venue paperwork colors, as in the other PDFs (None = the default palette). #}
+{% set _vc = pdf_colors %}
+{% set C1 = _vc.primary if _vc else '#1a4a7a' %}
+{% set C1_BG = _vc.primary_bg if _vc else '#eef2f7' %}
+{% set C1_BORDER = _vc.primary_border if _vc else '#bcd0e4' %}
+{% set C1_TEXT = _vc.primary_text if _vc else '#1a4a7a' %}
+{% set C1_ON = _vc.on_primary if _vc else '#fff' %}
+{% set C1_ON_SOFT = _vc.on_primary_soft if _vc else '#cfe0f2' %}
+{% set C2 = _vc.secondary if _vc else '#B8840A' %}
+{% set C2_ON = _vc.on_primary_accent if _vc else '#f0c44a' %}
+{% set title = watch.show_name or watch.purpose or 'House fire watch' %}
+<style>
+  @page {
+    size: letter portrait;
+    margin: 0.45in 0.6in 0.6in;
+    @bottom-left   { content: element(footerLeft); width: 40%; border-top: 1px solid #ddd; padding-top: 4px; vertical-align: middle; }
+    @bottom-center { content: "Page " counter(page) " of " counter(pages); font-family: Arial, Helvetica, sans-serif; font-size: 6.5pt; color: #777; border-top: 1px solid #ddd; padding-top: 4px; vertical-align: middle; white-space: nowrap; }
+    @bottom-right  { content: element(footerRight); width: 40%; border-top: 1px solid #ddd; padding-top: 4px; vertical-align: middle; }
+  }
+  .footer-left  { position: running(footerLeft);  font-size: 6.5pt; color: #777; }
+  .footer-right { position: running(footerRight); font-size: 6.5pt; color: #777; text-align: right; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: Arial, Helvetica, sans-serif; font-size: 10pt; color: #1a1a1a; line-height: 1.35; }
+  .masthead { background: {{ C1 }}; color: {{ C1_ON }}; padding: 13px 18px; display: flex; justify-content: space-between; align-items: center; }
+  .doc-type { font-size: 9pt; font-weight: bold; color: {{ C2_ON }}; letter-spacing: 0.14em; text-transform: uppercase; }
+  .show-name { font-size: 20pt; font-weight: 900; line-height: 1.1; margin-top: 2px; overflow-wrap: anywhere; }
+  .show-meta { font-size: 9.5pt; margin-top: 4px; color: {{ C1_ON_SOFT }}; }
+  .logo-box { text-align: right; padding-left: 14px; }
+  .org-line { border-bottom: 2.5px solid {{ C2 }}; padding: 5px 2px 6px; font-size: 7pt; color: #555; letter-spacing: 0.08em; text-transform: uppercase; }
+  .facts { margin: 10px 0 12px; border: 1px solid {{ C1_BORDER }}; border-left: 4px solid {{ C2 }}; background: {{ C1_BG }}; padding: 7px 10px; font-size: 9pt; overflow-wrap: anywhere; }
+  .facts b { color: {{ C1_TEXT }}; }
+  table { width: 100%; border-collapse: collapse; }
+  thead { display: table-header-group; }
+  th { background: {{ C1 }}; color: {{ C1_ON }}; font-size: 8.5pt; letter-spacing: 0.07em; text-transform: uppercase; padding: 6px 10px; text-align: center; }
+  td { text-align: center; padding: 5px 10px; border: 1px solid {{ C1_BORDER }}; font-size: 11pt; vertical-align: middle; }
+  td.day, td.date { font-weight: bold; }
+  tbody { break-inside: avoid; page-break-inside: avoid; }
+  /* A day of its own: a bar in the venue color above each block. */
+  tbody tr:first-child td { border-top: 2.5px solid {{ C1 }}; }
+  tr.dark td { background: {{ C1_BG }}; color: {{ C1_TEXT }}; font-weight: bold; letter-spacing: 0.06em; text-transform: uppercase; }
+  .next { font-size: 8pt; color: #555; }
+  .total { margin-top: 10px; font-size: 9pt; color: #444; }
+</style>
+</head>
+<body>
+<div class="footer-left">3·2·1→THEATER  ·  Dr. Phillips Center for the Performing Arts</div>
+<div class="footer-right">Fire Watch Schedule  ·  Printed {{ printed.strftime('%-m/%-d/%Y') }}</div>
+
+<div class="masthead">
+  <div>
+    <div class="doc-type">Fire Watch Schedule</div>
+    <div class="show-name">{{ title }}</div>
+    <div class="show-meta">{% if venue %}{{ venue }} &nbsp;·&nbsp; {% endif %}{{ first | dowdate }}{% if last != first %} – {{ last | dowdate }}{% endif %}</div>
+  </div>
+  {% if logo_data %}<div class="logo-box"><img src="{{ logo_data }}" alt="Logo" style="max-height:56px;max-width:170px;object-fit:contain"></div>{% endif %}
+</div>
+<div class="org-line">Dr. Phillips Center for the Performing Arts &nbsp;·&nbsp; 3·2·1→Theater Production Services</div>
+
+<div class="facts">
+  {% if watch.effect %}<div><b>Effects:</b> {{ watch.effect }}</div>{% endif %}
+  {% if pm %}<div><b>Production manager:</b> {{ pm.name }}{% if pm.phone %} &nbsp;·&nbsp; {{ pm.phone }}{% endif %}{% if pm.email %} &nbsp;·&nbsp; {{ pm.email }}{% endif %}</div>{% endif %}
+  {% if watch.status == 'cancelled' %}<div><b>CANCELLED</b></div>{% endif %}
+</div>
+
+<table>
+  <thead><tr><th style="width:22%">Day</th><th style="width:22%">Date</th><th>Start time</th><th>End time</th></tr></thead>
+  {% for d in days %}
+  <tbody>
+    {% if d.times %}
+    {% for a, b, next in d.times %}
+    <tr>
+      {% if loop.first %}
+      <td class="day" rowspan="{{ d.times | length }}">{{ d.date.strftime('%A') }}</td>
+      <td class="date" rowspan="{{ d.times | length }}">{{ d.date.strftime('%-m/%-d/%y') }}</td>
+      {% endif %}
+      <td>{{ a }}</td>
+      <td>{{ b }}{% if next %} <span class="next">(next day)</span>{% endif %}</td>
+    </tr>
+    {% endfor %}
+    {% else %}
+    <tr class="dark"><td colspan="4">{{ d.date.strftime('%A %-m/%-d/%y') }} — Dark</td></tr>
+    {% endif %}
+  </tbody>
+  {% endfor %}
+</table>
+<div class="total">{{ count }} fire watch {{ 'time' if count == 1 else 'times' }}, {{ hours }} {{ 'hour' if hours == 1 else 'hours' }} in total. One person for each time.</div>
+</body>
+</html>

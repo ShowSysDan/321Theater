@@ -1799,7 +1799,7 @@ One row per rentable gear model (an 'item' in the catalog), a group heading (a t
 
 *Schema:* app
 
-Fire Watch module (module key fire_watch, `fire_watch_module.py`): one fire watch = one day, ONE person, one special effects permit, one PDF form (a show has at most one that is not cancelled per date; checked by the app, no constraint). A PM requests it on a show, or the fire watch manager adds a show-less 'House' one (show_id NULL). Status flow requested (shown as "Submitted") → seen → sent → completed, or cancelled. A show watch that is not cancelled owns one read-only schedule row (schedule_rows.fire_watch_id) and, when it has a cost, one show_external_rentals line. Settings are the `fire_watch_*` keys of app_settings (permit fees `permit_short` / `permit_standard`, watch prices `rate_first` / `rate_hour`; the old `rate_short` / `rate_standard` are not read since 3.111.0; notice days, effect list, PDF form, recipients, auto-complete). Writes syslog FIRE_WATCH_*.
+Fire Watch module (module key fire_watch, `fire_watch_module.py`): one fire watch = one special effects permit + one PDF form for a show, ONE person, and a list of `times` (a show has at most one open = requested / seen / sent; checked by the app, no constraint; shows from before 3.113.0 can have more). A PM requests it on a show, or the fire watch manager adds a show-less 'House' one (show_id NULL). Status flow requested (shown as "Submitted") → seen → sent → completed, or cancelled. A show watch that is not cancelled owns one read-only schedule row for each time (schedule_rows.fire_watch_id) and, when it has a cost, one show_external_rentals line. Settings are the `fire_watch_*` keys of app_settings (permit fees `permit_short` / `permit_standard`, watch prices `rate_first` / `rate_hour`; the old `rate_short` / `rate_standard` are not read since 3.111.0; notice days, `lead_min` / `after_min` / `show_min` = minutes for the suggested times, effect list, PDF form, recipients, auto-complete). Writes syslog FIRE_WATCH_*.
 
 | Column | Type | Notes |
 |---|---|---|
@@ -1807,21 +1807,24 @@ Fire Watch module (module key fire_watch, `fire_watch_module.py`): one fire watc
 | `show_id` | INTEGER, → shows.id (CASCADE) | Show the watch is for; NULL = House fire watch (no schedule row, no charge). |
 | `purpose` | TEXT, default `''` | What a House watch is for (free text); '' for show watches. |
 | `venue` | TEXT, default `''` | Venue / room of the watch (starts as the show's venue). |
-| `watch_date` | DATE, NOT NULL | Date the watch starts. |
-| `start_time` | TEXT, default `''` | Start time 'HH:MM'. The end is computed: start + hours (it can be on the next day). |
+| `watch_date` | DATE, NOT NULL | Date of the first time in `times` (kept in step by the app; for sort, search and the notice). |
+| `start_time` | TEXT, default `''` | Start 'HH:MM' of the first time in `times`. |
 | `blocks` | INTEGER, NOT NULL, default `1` | Legacy (before 3.111.0): number of 4-hour blocks, 1–12. Read only when `hours` is NULL; never written. |
-| `hours` | INTEGER | Length in hours, 4–24. NULL = a row from before 3.111.0: blocks × 4. |
-| `effect` | TEXT, default `''` | Types of effect on that day, as picked from the effect list then (name snapshot), joined with ' + '. |
+| `hours` | INTEGER | Legacy (3.111.0–3.112.0): length in hours. Read only when `times` is ''; NULL = blocks × 4. Set to NULL when `times` is written. |
+| `times` | TEXT, default `''` | When the guard is there: one `YYYY-MM-DD HH:MM-HH:MM` on each line, in order, never overlapping. An end at or before the start is on the next day. '' = a row from before 3.113.0: one time from watch_date, start_time and hours / blocks. |
+| `last_end` | TIMESTAMP | End of the last time (local wall clock); NULL when `times` is ''. For automatic completion and the rundown. |
+| `notices` | TEXT, default `''` | JSON object {day of a time: day it was requested}, both ISO dates; a day that is not listed (or '') = notice_date. Thus, a day that a PM adds and removes again does not lose the notice of the other days. |
+| `effect` | TEXT, default `''` | Types of effect, as picked from the effect list then (name snapshot), joined with ' + '. |
 | `notes` | TEXT, default `''` | PM's notes. |
 | `status` | TEXT, NOT NULL, default `'requested'` | 'requested' (shown as Submitted) \| 'seen' \| 'sent' \| 'completed' \| 'cancelled'. |
-| `notice_date` | DATE | Day the notice counts from (Python local date): the request date, or the day the PM last moved the watch date. watch_date − notice_date ≤ the notice days → short-notice permit. |
+| `notice_date` | DATE | Day the notice counts from (Python local date): the request date, or the entry of the first date in `notices`. watch_date − notice_date ≤ the notice days → short-notice permit. |
 | `rate_type` | TEXT, default `''` | 'short' \| 'standard': the permit type (before 3.111.0: the rate) that applied when the cost was last calculated. |
 | `rate_amount` | DOUBLE PRECISION | Legacy (before 3.111.0): the rate for one 4-hour block. NULL on a row priced by the permit rule. |
-| `permit_amount` | DOUBLE PRECISION | Special effects permit fee for the day, as it was when priced; NULL = not set, or an old row. A settings change never rewrites it. |
-| `first_amount` | DOUBLE PRECISION | Price of the first 4 hours, as it was when priced; NULL as above. |
-| `hour_amount` | DOUBLE PRECISION | Price of each hour after 4, as it was when priced; NULL as above. |
+| `permit_amount` | DOUBLE PRECISION | Special effects permit fee, as it was when priced; NULL = not set, or an old row. A settings change never rewrites it. |
+| `first_amount` | DOUBLE PRECISION | Price of the first 4 hours of each time (the minimum), as it was when priced; NULL as above. |
+| `hour_amount` | DOUBLE PRECISION | Price of each hour of a time after 4 (a part counts as an hour), as it was when priced; NULL as above. |
 | `cost` | DOUBLE PRECISION | Cost in dollars; NULL = not known (a price is not set). |
-| `cost_override` | INTEGER, default `0` | 1 = the manager typed the cost; 0 = cost is permit_amount + first_amount + (hours − 4) × hour_amount (old rows: blocks × rate_amount). |
+| `cost_override` | INTEGER, default `0` | 1 = the manager typed the cost; 0 = cost is permit_amount + (number of times) × first_amount + (hours after 4 of each time) × hour_amount (old rows: blocks × rate_amount). |
 | `bill_on_invoice` | INTEGER, default `0` | 1 = the cost is billed on the show's invoices; 0 = shown as a show expense only. Manager-only. |
 | `manager_notes` | TEXT, default `''` | Fire watch manager's private notes; never returned to non-managers or indexed in search. |
 | `form_values` | TEXT, default `'{}'` | JSON object {PDF field name: value}: boxes of the PDF form the manager changed by hand ('' = printed blank). A box not listed prints its mapped value. |

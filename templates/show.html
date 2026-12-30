@@ -831,7 +831,7 @@ window.SCHED_DAY_PM_EDIT = {{ 'true' if day_pm_can_edit else 'false' }};
               {% if not restricted %}<td><span class="piano-sched-lock" title="Piano Tuning controls this row">🎹</span></td>{% endif %}
             </tr>
             {% elif row.fire_watch_id %}
-            <tr class="schedule-row piano-sched-row fire-sched-row" data-fire-id="{{ row.fire_watch_id }}" title="Fire Watch added this row. To change it, use the Fire Watch panel on the Advance tab.">
+            <tr class="schedule-row piano-sched-row fire-sched-row" data-fire-id="{{ row.fire_watch_id }}" data-fire-key="{{ row.fire_watch_id }}:{{ row.day_date }}:{{ row.start_time }}" title="Fire Watch added this row. To change it, use the Fire Watch panel on the Advance tab.">
               {% if not restricted %}<td class="drag-col"></td>{% endif %}
               <td><input type="text" class="sched-cell" value="{{ row.start_time }}" readonly tabindex="-1"></td>
               <td><input type="text" class="sched-cell" value="{{ row.end_time }}" readonly tabindex="-1"></td>

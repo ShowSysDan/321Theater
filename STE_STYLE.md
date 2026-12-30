@@ -127,7 +127,7 @@ Use these nouns. Do not use a different noun for the same item (rule 1.11).
 |-----|-----------|
 | show | event (only when the show type is "Event"), gig, engagement |
 | performance | showtime, perf |
-| special effects permit (the fee for one day of a fire watch) | license |
+| special effects permit (the fee for the fire watch of one show) | license |
 | Advance Sheet | advance form, the advance (in help text) |
 | production schedule, schedule row | run sheet, timeline (the Home page is the "day timeline") |
 | labor request | crew call, labor line (in help text) |
