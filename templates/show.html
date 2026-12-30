@@ -1695,7 +1695,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
   <div class="form-section-header" style="display:flex;align-items:center;padding:12px 0 8px 0;gap:8px">
     <span class="section-icon">◈</span>
     <span style="font-weight:600;font-size:13px;letter-spacing:.05em">GEAR &amp; ASSETS</span>
-    <span id="assets-internal-tag" class="internal-tag" style="display:none" title="The arts group of this show is internal: the value of our gear is savings, not income">Internal</span>
+    <span id="assets-internal-tag" class="internal-tag" style="display:none" title="The performance company of this show is internal: the value of our gear is savings, not income">Internal</span>
     <span id="assets-approval-badge" class="asset-approval-badge" style="display:none"></span>
     <div class="ml-auto" style="display:flex;gap:6px;align-items:center">
       <span id="assets-total-cost" style="font-size:12px;color:var(--text-dim);margin-right:8px"></span>
@@ -1914,7 +1914,7 @@ window._laborRequestsData = {{ labor_requests_data | tojson }};
   // every dated card per type; a line takes the one its START falls in.
   let _companyRates = {};
   let _companyRatePeriods = null;
-  let _isInternalShow = false;     // arts group marked Internal (3.99.0)
+  let _isInternalShow = false;     // performance company marked Internal (3.99.0)
   let _perfCompany = '';
   function _companyRateOn(typeId, iso) {
     if (!_companyRatePeriods) return _companyRates[String(typeId)] || null;

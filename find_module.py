@@ -894,7 +894,7 @@ def _api_search_view():
                 if meta_ok and not all(t in shown for t in terms):
                     # Say WHY when it isn't the visible name/venue.
                     if r['company'] and any(t in r['company'].lower() for t in terms):
-                        matched[sid].append({'type': 'meta', 'text': f"Arts Group: {r['company']}"})
+                        matched[sid].append({'type': 'meta', 'text': f"Performance Company: {r['company']}"})
                     for nm in pm_names:
                         if any(t in nm.lower() for t in terms) and not any(
                                 m.get('type') == 'pm' and m.get('name') == nm for m in matched[sid]):

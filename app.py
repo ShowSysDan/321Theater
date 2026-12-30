@@ -1155,7 +1155,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.116.0'
+APP_VERSION = '3.117.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -16626,13 +16626,13 @@ _AUDIT_ENTITY_SPECS = {
                                         [_aud_join('Overhead crew group', _aud_d(r['work_date']))], None)),
 }
 # Plain "name" lookups: entity type → table.
-for _t, _tbl, _kind in (('arts_group', 'arts_groups', 'Arts group'),
+for _t, _tbl, _kind in (('arts_group', 'arts_groups', 'Performance company'),
                          ('warehouse_location', 'warehouse_locations', 'Warehouse location'),
                          ('asset_category', 'asset_categories', 'Asset category'),
                          ('labor_preset', 'labor_presets', 'Labor preset'),
                          ('schedule_template', 'schedule_templates', 'Schedule template'),
                          ('position_category', 'position_categories', 'Position category'),
-                         ('arts_group_contact', 'arts_group_contacts', 'Arts group contact'),
+                         ('arts_group_contact', 'arts_group_contacts', 'Performance company contact'),
                          ('piano_vendor', 'piano_vendors', 'Piano vendor'),
                          ('labor_billable_item', 'labor_billable_items', 'Billable item'),
                          ('overhead_labor_template', 'overhead_labor_templates', 'Overhead template'),
@@ -17725,9 +17725,9 @@ def _undo_plan(db, row):
                         'lines lose the name. Archive the technician instead (Settings → Technicians).')
         elif table == 'arts_groups' and cur.get('is_internal') and _arts_group_usage(db, cur['name'])['in_use']:
             # Same rule as arts_groups_delete (3.99.0).
-            refuse(409, 'Cannot undo: this group is internal and shows use it. If you delete it, its shows lose '
-                        'the Internal mark on all reports. Move its shows to a different group first. '
-                        'Or clear Internal on this group.')
+            refuse(409, 'Cannot undo: this company is internal and shows use it. If you delete it, its shows lose '
+                        'the Internal mark on all reports. Move its shows to a different company first. '
+                        'Or clear Internal on this company.')
         if in_use:
             used = ', '.join(_undo_ref_text(t, n) for t, n in in_use)
             refuse(409, f"Cannot undo: {name} has these uses at this time: {used}. If you delete it, the system also "
@@ -17775,7 +17775,7 @@ def _undo_plan(db, row):
             twin = _arts_group_same_key(db, before['name'], eid)
             if twin:
                 refuse(409, f"Cannot undo: \"{twin['name']}\" is in the list at this time. Use Merge "
-                            f"into… in Settings → Arts Groups.")
+                            f"into… in Settings → Performance Companies.")
             plan['ag_rename'] = (cur['name'], before['name'])
             plan['effects'].append(
                 f"Undo renames each use of \"{cur['name']}\" on shows (advance answers, schedule "
@@ -17947,7 +17947,7 @@ def _undo_execute(db, plan):
         if plan['ag_rename']:
             old, new = plan['ag_rename']
             c = _arts_group_reassign(db, old, new,
-                                     note=f'Arts group rename undone: {old} → {new}')
+                                     note=f'Performance company rename undone: {old} → {new}')
             txt = _arts_group_counts_text(c)
             effects.append(f'Renamed back on {txt}.' if txt else
                            'No show uses the name. Thus, nothing else changes.')
@@ -22271,7 +22271,7 @@ def _arts_group_reassign(db, old_name, new_name, note=None):
     # History: one advance version per changed show, built from the DB.
     for sid in show_ids:
         _snapshot_form_history(db, sid, 'advance', _current_form_state(db, sid, 'advance'),
-                               note=note or f'Arts group renamed to {new_name}')
+                               note=note or f'Performance company renamed to {new_name}')
     if done:
         # Re-stamp the rewritten values now, at the end: the snapshots above
         # can take a while, and an open editor whose /sync/advance cursor
@@ -22304,7 +22304,7 @@ def _arts_group_reassign(db, old_name, new_name, note=None):
             + (['rate_company'] if d['priced_lines'] else []))})
         log_audit(db, 'ARTS_GROUP_REASSIGN', 'show', sid, show_id=sid,
                   before=before, after=after,
-                  detail=note or f'Arts group renamed to {new_name}')
+                  detail=note or f'Performance company renamed to {new_name}')
     return out
 
 
@@ -22459,7 +22459,7 @@ def arts_groups_edit(gid):
         if renamed:
             # Every show / rate card using the old name follows the rename.
             counts = _arts_group_reassign(db, old_name, name,
-                                          note=f'Arts group renamed: {old_name} → {name}')
+                                          note=f'Performance company renamed: {old_name} → {name}')
         after = _snapshot_row(db, 'arts_groups', gid)
         detail = name
         if counts:
@@ -22571,15 +22571,15 @@ def arts_groups_merge(gid):
     try:
         into = int(data.get('into'))
     except (TypeError, ValueError):
-        return jsonify({'success': False, 'error': 'Select the group to merge into.'}), 400
+        return jsonify({'success': False, 'error': 'Select the company to merge into.'}), 400
     if into == gid:
-        return jsonify({'success': False, 'error': "A group cannot be merged into itself."}), 400
+        return jsonify({'success': False, 'error': "A company cannot be merged into itself."}), 400
     db = get_db()
     try:
         rows = _arts_group_lock(db, [gid, into])
         src, tgt = rows.get(gid), rows.get(into)
         if not src or not tgt:
-            return jsonify({'success': False, 'error': 'Group not found.'}), 404
+            return jsonify({'success': False, 'error': 'Performance company not found.'}), 404
         src_before = _snapshot_row(db, 'arts_groups', gid)
         tgt_before = _snapshot_row(db, 'arts_groups', into)
         src_contacts = [dict(c) for c in db.execute(
@@ -22661,7 +22661,7 @@ def arts_groups_merge(gid):
             moved += 1
 
         counts = _arts_group_reassign(db, src['name'], tgt['name'],
-                                      note=f'Arts group merged: {src["name"]} → {tgt["name"]}')
+                                      note=f'Performance company merged: {src["name"]} → {tgt["name"]}')
         db.execute('DELETE FROM arts_groups WHERE id=%s', (gid,))
         summary = _arts_group_counts_text(counts)
         log_audit(db, 'ARTS_GROUP_MERGE', 'arts_group', into,
@@ -22691,7 +22691,7 @@ def arts_group_contact_add(gid):
     db = get_db()
     try:
         if not db.execute('SELECT id FROM arts_groups WHERE id=%s', (gid,)).fetchone():
-            return jsonify({'success': False, 'error': 'Group not found.'}), 404
+            return jsonify({'success': False, 'error': 'Performance company not found.'}), 404
         max_order = db.execute(
             'SELECT MAX(sort_order) FROM arts_group_contacts WHERE arts_group_id=%s', (gid,)
         ).fetchone()[0] or 0
@@ -22773,15 +22773,15 @@ def arts_groups_delete(gid):
             usage = _arts_group_usage(db, row['name'])
             if usage['in_use']:
                 return jsonify({'success': False, 'in_use': True, 'usage': usage,
-                                'error': 'Shows use this group at this time. Move its uses to '
-                                         'a different group. Or delete the group, and the shows keep the name as plain text.'}), 409
+                                'error': 'Shows use this company at this time. Move its uses to '
+                                         'a different company. Or delete the company, and the shows keep the name as plain text.'}), 409
         if row['is_internal'] and _arts_group_usage(db, row['name'])['in_use']:
             # 3.99.0: the shows would keep the name as plain text but lose the
             # Internal mark, and their past savings would read as income.
             return jsonify({'success': False, 'error':
-                            'This group is internal and shows use it. If you delete it, its shows '
+                            'This company is internal and shows use it. If you delete it, its shows '
                             'lose the Internal mark on all reports. Move its uses to a different '
-                            'group. Or clear Internal on this group first.'}), 409
+                            'company. Or clear Internal on this company first.'}), 409
         before = _snapshot_row(db, 'arts_groups', gid)
         _contacts = [dict(r) for r in db.execute(
             'SELECT * FROM arts_group_contacts WHERE arts_group_id=%s ORDER BY id',
@@ -30287,7 +30287,7 @@ def _save_company_rates(db, type_id, rates):
     for c in clean:
         if _company_key(c[0]) not in known:
             return (f'"{c[0]}" is not a Performance Company at this time (possibly renamed or merged in '
-                    f'Arts Groups). Load the page again and select the company again.')
+                    f'Performance Companies). Load the page again and select the company again.')
     db.execute('DELETE FROM asset_company_rates WHERE asset_type_id=%s', (type_id,))
     for company, daily, weekly, start, end in clean:
         db.execute('INSERT INTO asset_company_rates '
@@ -42651,7 +42651,7 @@ def report_by_venue():
         'not_listed': len(shows) - len(listed)})
 
 
-_RPT_SOUND_GROUPS = (('sensor', 'Sensor'), ('venue', 'Venue'), ('company', 'Arts Group'),
+_RPT_SOUND_GROUPS = (('sensor', 'Sensor'), ('venue', 'Venue'), ('company', 'Performance Company'),
                      ('show', 'Show'), ('month', 'Month'), ('weekday', 'Day of week'),
                      ('hour', 'Start hour'))
 
@@ -43268,7 +43268,7 @@ def _rpt_fmt(v, f):
 
 
 _RPT_SHOW_COLS = [('name', 'Show', 't'), ('date', 'Date', 't'), ('venue', 'Venue', 't'),
-                  ('company', 'Arts Group', 't'), ('status', 'Status', 't'),
+                  ('company', 'Performance Company', 't'), ('status', 'Status', 't'),
                   ('settled', 'Labor settled', 'b')]
 # The in-range columns print only when they differ (_rpt_assemble).
 _RPT_INCOME_COLS = [('income', 'Asset income', 'm'), ('savings', 'Asset savings', 'm'),
@@ -43297,13 +43297,13 @@ _RPT_PDF = {
         ('Savings in these dates', 'totals.savings_in', 'm'),
         ('External in these dates', 'totals.external_in', 'm')], [
         ('By show', 'shows', [('name', 'Show', 't'), ('date', 'Date', 't'), ('venue', 'Venue', 't'),
-                              ('company', 'Arts Group', 't')] + _RPT_INCOME_COLS),
+                              ('company', 'Performance Company', 't')] + _RPT_INCOME_COLS),
         ('By month', 'months', [('month', 'Month', 't'), ('shows', 'Shows', 'i')] + _RPT_INCOME_COLS),
-        ('By Arts Group', 'groups', [('name', 'Arts Group', 't'),
+        ('By Performance Company', 'groups', [('name', 'Performance Company', 't'),
                                      ('shows', 'Shows', 'i')] + _RPT_INCOME_COLS),
         ('By venue', 'venues', [('venue', 'Venue', 't'), ('shows', 'Shows', 'i')] + _RPT_INCOME_COLS)]),
-    'groups': ('Arts Groups', 'report_arts_groups', [], [
-        ('Arts Groups', 'groups', [('name', 'Arts Group', 't'), ('shows', 'Shows', 'i'),
+    'groups': ('Performance Companies', 'report_arts_groups', [], [
+        ('Performance Companies', 'groups', [('name', 'Performance Company', 't'), ('shows', 'Shows', 'i'),
                                    ('rental_shows', 'Shows w/ rentals', 'i'),
                                    ('lines', 'Rental lines', 'i'), ('units', 'Units', 'i'),
                                    ('unit_days', 'Unit-days', 'i'), ('assets', 'Asset income', 'm'),
@@ -43312,7 +43312,7 @@ _RPT_PDF = {
                                    ('fire', 'Fire watch', 'm'),
                                    ('labor', 'Labor (settled)', 'm'), ('total', 'Total', 'm'),
                                    ('last_date', 'Last show', 't')])]),
-    'group_detail': ('Arts Group detail', 'report_arts_group_detail', [], [
+    'group_detail': ('Performance Company detail', 'report_arts_group_detail', [], [
         ('Items rented', 'types', [('type', 'Item', 't'), ('category', 'Category', 't'),
                                    ('lines', 'Times rented', 'i'), ('shows', 'Shows', 'i'),
                                    ('units', 'Units', 'i'), ('unit_days', 'Unit-days', 'i'),
@@ -43325,7 +43325,7 @@ _RPT_PDF = {
     'assets': ('Asset usage', 'report_asset_types', [], [
         ('Asset usage by item', 'types', [('type', 'Item', 't'), ('category', 'Category', 't'),
                                           ('lines', 'Times rented', 'i'), ('shows', 'Shows', 'i'),
-                                          ('companies', 'Arts Groups', 'i'), ('units', 'Units out', 'i'),
+                                          ('companies', 'Performance Companies', 'i'), ('units', 'Units out', 'i'),
                                           ('unit_days', 'Unit-days', 'i'),
                                           ('units_owned', 'Units owned', 'i'),
                                           ('utilization', 'Utilization', 'p'),
@@ -43347,7 +43347,7 @@ _RPT_PDF = {
         ('Income', 'totals.revenue', 'm'), ('Savings (internal)', 'totals.savings', 'm'),
         ('Last show', 'totals.last', 't')], [
         ('Every show that rented it', 'lines', [('date', 'Show date', 't'), ('show', 'Show', 't'),
-                                                ('company', 'Arts Group', 't'), ('venue', 'Venue', 't'),
+                                                ('company', 'Performance Company', 't'), ('venue', 'Venue', 't'),
                                                 ('item', 'Item', 't'), ('unit', 'Unit', 't'),
                                                 ('via', 'Via system', 't'),
                                                 ('rental_start', 'From', 't'), ('rental_end', 'To', 't'),
@@ -43364,7 +43364,7 @@ _RPT_PDF = {
                                       ('utilization', 'Utilization', 'p'),
                                       ('revenue', 'Income', 'm'), ('savings', 'Savings', 'm'),
                                       ('last_date', 'Last out', 't')]),
-        ('By Arts Group', 'by_company', [('company', 'Arts Group', 't'), ('shows', 'Shows', 'i'),
+        ('By Performance Company', 'by_company', [('company', 'Performance Company', 't'), ('shows', 'Shows', 'i'),
                                          ('lines', 'Lines', 'i'), ('units', 'Units', 'i'),
                                          ('revenue', 'Income', 'm'), ('savings', 'Savings', 'm')])]),
     'sound': ('Sound levels', 'report_sound', [
@@ -43380,7 +43380,7 @@ _RPT_PDF = {
                                   ('over', 'Leq ≥ limit', 'i'), ('peak_over', 'Peak ≥ limit', 'i')]),
         ('Every performance', 'rows', [('date', 'Date', 't'), ('time', 'Start', 't'),
                                        ('show', 'Show', 't'), ('venue', 'Venue', 't'),
-                                       ('company', 'Arts Group', 't'), ('sensor', 'Sensor', 't'),
+                                       ('company', 'Performance Company', 't'), ('sensor', 'Sensor', 't'),
                                        ('unit', 'Unit', 't'), ('minutes', 'Minutes', 'i'),
                                        ('leq', 'Leq', 'h'), ('max', 'Peak', 'h'),
                                        ('max_at', 'Peak at', 't'), ('l10', 'L10', 'h'),
@@ -43409,7 +43409,7 @@ _RPT_PDF = {
         ('Income', 'total_revenue', 'm'), ('Savings (internal)', 'total_savings', 'm'),
         ('Line items', 'count', 'i')], [
         ('Rental lines', 'rows', [('show_name', 'Show', 't'), ('show_date', 'Date', 't'),
-                                  ('venue', 'Venue', 't'), ('performance_company', 'Arts Group', 't'),
+                                  ('venue', 'Venue', 't'), ('performance_company', 'Performance Company', 't'),
                                   ('category_name', 'Category', 't'), ('type_name', 'Item', 't'),
                                   ('unit', 'Unit', 't'),
                                   ('quantity', 'Qty', 'i'), ('locked_price', 'Unit price', 'm'),
@@ -43460,7 +43460,7 @@ _RPT_PDF = {
         ('Under estimate', 'totals.under', 'i'), ('Estimated', 'totals.estimate', 'm'),
         ('Settled', 'totals.settled', 'm'), ('Difference', 'totals.diff', 'm')], [
         ('By show', 'shows', [('show', 'Show', 't'), ('date', 'Date', 't'),
-                              ('company', 'Arts Group', 't'), ('estimate', 'Estimate', 'm'),
+                              ('company', 'Performance Company', 't'), ('estimate', 'Estimate', 'm'),
                               ('settled', 'Settled', 'm'), ('diff', 'Difference', 'm'),
                               ('diff_pct', 'Diff %', 'p'), ('est_hours', 'Est. hrs', 'h'),
                               ('act_hours', 'Worked hrs', 'h'), ('hours_diff', 'Hrs diff', 'h'),
@@ -43498,7 +43498,7 @@ _RPT_PDF = {
         ('Shows in filter', 'totals.shows', 'i'), ('Answered', 'totals.answered', 'i'),
         ('Not answered', 'totals.blank', 'i'), ('Listed', 'totals.matching', 'i')], [
         ('Shows', 'rows', [('date', 'Date', 't'), ('name', 'Show', 't'), ('venue', 'Venue', 't'),
-                           ('company', 'Arts Group', 't'), ('value', 'Answer', 't')]),
+                           ('company', 'Performance Company', 't'), ('value', 'Answer', 't')]),
         ('Answers', 'values', [('value', 'Answer', 't'), ('shows', 'Shows', 'i')])]),
     'piano': ('Piano tuning', 'report_piano', [
         ('Tunings', 'totals.tunings', 'i'), ('Open', 'totals.open', 'i'),
@@ -43510,7 +43510,7 @@ _RPT_PDF = {
         ('Trend by month', 'months', [('month', 'Month', 't'), ('tunings', 'Tunings', 'i'),
                                       ('cancelled', 'Cancelled', 'i'), ('cost', 'Cost', 'm'),
                                       ('avg_cost', 'Avg cost', 'm')]),
-        ('By Arts Group', 'groups', [('group', 'Arts Group', 't'), ('tunings', 'Tunings', 'i'),
+        ('By Performance Company', 'groups', [('group', 'Performance Company', 't'), ('tunings', 'Tunings', 'i'),
                                      ('cost', 'Cost', 'm'), ('avg_cost', 'Avg cost', 'm')]),
         ('By who requested', 'requesters', [('requester', 'Requested by', 't'),
                                             ('tunings', 'Tunings', 'i'), ('cost', 'Cost', 'm')]),
@@ -43555,7 +43555,7 @@ def _rpt_filter_summary(db):
     out = []
     if a.get('from') or a.get('to'):
         out.append(f"Dates: {a.get('from') or 'any'} – {a.get('to') or 'any'}")
-    for k, label in (('venue', 'Venue'), ('company', 'Arts Group')):
+    for k, label in (('venue', 'Venue'), ('company', 'Performance Company')):
         if a.get(k):
             mark = (_RPT_INTERNAL_MARK if k == 'company'
                     and _company_key(a.get(k)) in _internal_company_keys(db) else '')
@@ -43636,7 +43636,7 @@ def _rpt_assemble(key, row_cap, split=False):
         return resp, None      # the view's own 403 / 400
     data = resp.get_json() or {}
     if key == 'group_detail':
-        title = f"Arts Group — {(request.args.get('group_name') or request.args.get('group') or '(No company)')[:120]}" \
+        title = f"Performance Company — {(request.args.get('group_name') or request.args.get('group') or '(No company)')[:120]}" \
                 + (_RPT_INTERNAL_MARK if data.get('internal') else '')
     elif key == 'items' and data.get('item'):
         title = f"Item history — {data['item']}" + (f" · Unit {data['unit']}" if data.get('unit') else '')

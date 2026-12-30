@@ -205,18 +205,19 @@
       const d = await call(URL_ + '/preview?date=' + encodeURIComponent($('sr-day').value));
       if (my !== seq) return;
       if (!$('sr-day').value) $('sr-day').value = d.date;
-      box.replaceChildren(...(d.shows.length ? d.shows.map(s => {
+      const blocks = list => (list || []).map(b => {
+        const w = el('div', 'sr-show');
+        w.append(el('b', '', b.heading), ...(b.items || []).map(i => el('div', 'sr-line', i)));
+        return w;
+      });
+      box.replaceChildren(...blocks(d.top_blocks), ...(d.shows.length ? d.shows.map(s => {
         const w = el('div', 'sr-show'), h = el('div');
         const a = el('a', 'no-prefetch'); a.href = '/shows/' + s.id; a.append(el('b', '', s.name));
         h.append(a); w.append(h);
         w.append(el('div', 'sr-line', [s.venue, s.dark ? 'Dark day' : s.times.length ? 'Performance ' + s.times.join(', ') : s.perf ? 'Performance, no time entered' : 'No performance', s.pm && 'PM: ' + s.pm].filter(Boolean).join(' · ')));
         s.items.forEach(i => w.append(el('div', 'sr-line' + (i.has ? ' has' : ''), (i.has ? '📎 ' : '— ') + i.text)));
         return w;
-      }) : [el('p', 'text-dim', 'There are no shows on this day.')]), ...(d.day_blocks || []).map(b => {
-        const w = el('div', 'sr-show');
-        w.append(el('b', '', b.heading), ...(b.items || []).map(i => el('div', 'sr-line', i)));
-        return w;
-      }));
+      }) : [el('p', 'text-dim', 'There are no shows on this day.')]), ...blocks(d.day_blocks));
     } catch (e) { if (my === seq) box.replaceChildren(el('p', 'text-dim', e.message)); }
   }
   $('sr-find').addEventListener('input', () => D && drawPeople());

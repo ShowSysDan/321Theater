@@ -34,7 +34,7 @@
         </select>
       </div>
       <div class="field-group">
-        <label class="field-label">ARTS GROUP</label>
+        <label class="field-label">PERFORMANCE COMPANY</label>
         <select id="rf-company" class="field-input">
           <option value="">All</option>
           {% for c in companies %}<option value="{{ c }}">{{ c }}{% if c in internal_companies %} (internal){% endif %}</option>{% endfor %}
@@ -131,7 +131,7 @@
   <button type="button" class="rpt-tab" data-tab="missing" title="Shows with no show date, show time, length, production schedule or PM">Missing Info</button>
   {% if can_assets %}
   <button type="button" class="rpt-tab" data-tab="income" title="Gear income, gear savings on internal shows, and external rental cost">Income &amp; Savings</button>
-  <button type="button" class="rpt-tab" data-tab="groups">Arts Groups</button>
+  <button type="button" class="rpt-tab" data-tab="groups">Performance Companies</button>
   <button type="button" class="rpt-tab" data-tab="assets">Assets</button>
   <button type="button" class="rpt-tab" data-tab="items">Item History</button>
   <button type="button" class="rpt-tab" data-tab="rentals">Rental Lines</button>
@@ -191,7 +191,7 @@
 </template>
 
 {# Sound Levels (3.47.0): the dB readings Spot captured per performance,
-   compared by venue / Arts Group / sensor / month / an advance answer. #}
+   compared by venue / Performance Company / sensor / month / an advance answer. #}
 <template id="rpt-sound-filters">
   <div class="rpt-subfilters">
     <div class="field-group" style="min-width:220px">
@@ -199,7 +199,7 @@
       <select id="rs-group" class="field-input" onchange="rptSoundApply()">
         <option value="sensor">Sensor</option>
         <option value="venue">Venue</option>
-        <option value="company">Arts Group</option>
+        <option value="company">Performance Company</option>
         <option value="show">Show</option>
         <option value="month">Month</option>
         <option value="weekday">Day of week</option>
@@ -431,7 +431,7 @@ html:not(.mobile-view) .rpt-tabs { flex-wrap: wrap; row-gap: 0; overflow-x: visi
 .rpt-table tr.clickable:hover td { background: var(--bg-hover); }
 .rpt-table .sub { font-size: 11px; color: var(--text-dim); white-space: normal; }
 /* Dates, times, barcodes and numbers never break mid-value; only the long
-   name columns (Show, Item, Arts Group, Answer…) wrap. Wide tables scroll
+   name columns (Show, Item, Performance Company, Answer…) wrap. Wide tables scroll
    sideways in .rpt-scroll. */
 .rpt-table td { white-space: nowrap; }
 .rpt-table td.wrap { white-space: normal; min-width: 180px; }

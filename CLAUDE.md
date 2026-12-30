@@ -1129,6 +1129,7 @@ anything with no unsaved edit here. Nothing posts a whole form or list.
   `error_context['outcome']['uncertain']`);
   ≤ 3 attempts; nothing > 3 h late. No DB connection across PDFs / SMTP. The
   table is RESTORE_BLOCKED.
+- `top: True` on a section = its `day` blocks go above the shows (Fire Watch, the owner's call, 3.117.0).
 - Shows = real shows only (`_real_show_sql`, no test / cancelled / archived).
   A performance is never hidden: not by a dark flag, a blank time or a missing
   performance date. Sign-in names go in the PDF only, never in the body / syslog / audit.
@@ -2987,6 +2988,8 @@ in full. Module key `projects`, default OFF.
   `_estimate_rental_totals` = `_report_rental_totals` + billed piano lines).
 
 ## Arts groups: rename / merge / delete-with-reassign (3.93.0)
+- **3.117.0 (the owner's call): people read "Performance Companies" / "Performance Company" everywhere**, never
+  "Arts Groups". Table, column, field type, route, pane and audit names stay `arts_group*`.
 - `_arts_group_reassign(db, old, new)` is THE rewrite: advance
   arts_group_dropdown fields + performance_company, schedule_meta mirrors,
   `shows.performance_company`, `field_alert_state`, `asset_company_rates`

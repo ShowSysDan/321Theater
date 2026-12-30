@@ -25,6 +25,7 @@ rundown. To add one, write its functions and add one entry; the settings page
                draft=True (test e-mail) must write nothing. May be None.
     day        (db, day) -> [email_layout block, …] for information that is
                about the building's day, not one show. May be None.
+    top        optional True: the `day` blocks go above the shows (else below).
     busy       (db, day) -> bool, optional: True = this section has something
                on that day, so the day is sent even with no show.
 
@@ -121,10 +122,10 @@ SECTIONS = [
      'available': lambda: _d['module_enabled']('security_signin'),
      'check': _signin_check, 'attach': _signin_attach, 'day': None},
     {'key': 'firewatch', 'label': 'Fire watch, next 7 days',
-     'hint': 'The times, rooms and effects of each fire watch, with the watches that are not for a show. '
+     'hint': 'At the top of the e-mail: the times, rooms and effects of each fire watch, with the watches that are not for a show. '
              'A day with a fire watch is always sent, also when there is no show.',
      'available': lambda: _d['module_enabled']('fire_watch'),
-     'check': None, 'attach': None, 'day': _fire_day, 'busy': _fire_busy},
+     'check': None, 'attach': None, 'day': _fire_day, 'top': True, 'busy': _fire_busy},
 ]
 
 
@@ -172,6 +173,15 @@ def settings():
 
 def _active_sections(cfg):
     return [s for s in SECTIONS if s['key'] in cfg['sections'] and s['available']()]
+
+
+def _day_blocks(db, day, secs):
+    """(blocks above the shows, blocks below them)."""
+    top, below = [], []
+    for s in secs:
+        if s['day']:
+            (top if s.get('top') else below).extend(s['day'](db, day))
+    return top, below
 
 
 def _recipients(db, cfg):
@@ -245,7 +255,7 @@ def build(day, cfg, draft=False):
     try:
         shows = collect(db, day, cfg)
         secs = _active_sections(cfg)
-        day_blocks = [b for s in secs if s['day'] for b in s['day'](db, day)]
+        top, below = _day_blocks(db, day, secs)
         busy = bool(shows) or any(s['busy'](db, day) for s in secs if s.get('busy'))
     finally:
         db.close()
@@ -290,7 +300,7 @@ def build(day, cfg, draft=False):
         f'Security rundown — {_day_label(day)}', eyebrow='Daily security rundown',
         intro=('This is a test. The production schedules are drafts.' if draft else '')
               or (f'{count} on this day.' if n else 'There are no shows on this day.'),
-        blocks=blocks + day_blocks,
+        blocks=top + blocks + below,
         note=f"📎 {len(files)} {'file' if len(files) == 1 else 'files'} attached" if files else '')
     subject = f"3·2·1→Theater | Security rundown | {_day_label(day)} | {count}"
     return ('[Test] ' if draft else '') + subject, text, html, uniquify(files), n, busy
@@ -576,10 +586,10 @@ def _preview_view():
     try:
         cfg = settings()
         shows = collect(db, day, cfg)
-        day_blocks = [b for s in _active_sections(cfg) if s['day'] for b in s['day'](db, day)]
+        top, below = _day_blocks(db, day, _active_sections(cfg))
     finally:
         db.close()
-    return jsonify({'date': day.isoformat(), 'day_blocks': day_blocks, 'shows': [
+    return jsonify({'date': day.isoformat(), 'top_blocks': top, 'day_blocks': below, 'shows': [
         {'id': e['show']['id'], 'name': e['show']['name'], 'venue': e['show']['venue'] or '',
          'perf': e['perf'], 'times': e['times'], 'dark': e['dark'], 'pm': (e['pm'] or {}).get('name') or '',
          'items': [{'has': i['has'], 'text': i['text']} for i in e['items']]} for e in shows]})

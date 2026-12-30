@@ -639,7 +639,7 @@
   // show column (else its arts-group column) on screen, and the CSV gets an
   // Internal column. One place, so no table can forget it.
   const INTERNAL_COLS = ['show', 'show_name', 'name', 'group', 'company', 'performance_company'];
-  const INTERNAL_TAG = ' <span class="internal-tag" title="Internal arts group: the value of our gear is savings, not income">Internal</span>';
+  const INTERNAL_TAG = ' <span class="internal-tag" title="Internal performance company: the value of our gear is savings, not income">Internal</span>';
   const internalTag = on => on ? INTERNAL_TAG : '';
   function table(id, title, cols, rows, opts = {}) {
     cols = cols.filter(Boolean);
@@ -679,7 +679,7 @@
   // Cells stay on one line (a date, time or barcode never breaks at its
   // hyphen); the long name columns wrap. `wrap: true/false` on a column
   // overrides the label rule.
-  const WRAP_LABELS = new Set(['Show', 'Item', 'Arts Group', 'Answer', 'Exception', 'Piano', 'Vendor', 'Technician']);
+  const WRAP_LABELS = new Set(['Show', 'Item', 'Performance Company', 'Answer', 'Exception', 'Piano', 'Vendor', 'Technician']);
   const _wraps = c => c.wrap != null ? !!c.wrap : WRAP_LABELS.has(c.label);
   function drawTable(id) {
     const t = _tables[id], el = document.getElementById(id);
@@ -811,7 +811,7 @@
       ];
       return `<div class="rpt-range-note" role="note"><strong>Income and savings are two different figures. The app does not add them.</strong>
           <ul><li><b>Asset income</b> = the value of our gear on shows that are not internal.</li>
-          <li><b>Asset savings</b> = the value of our gear on shows of an internal arts group. No gear rental was necessary for those shows.</li>
+          <li><b>Asset savings</b> = the value of our gear on shows of an internal performance company. No gear rental was necessary for those shows.</li>
           <li><b>External cost</b> = external rentals on all shows. It does not include piano tunings and fire watches.</li></ul></div>`
         + cards([
           [money(t.income), inr ? 'Asset income (full shows)' : 'Asset income'],
@@ -823,13 +823,13 @@
           [`${num(t.internal_shows)} / ${num(t.shows)}`, 'Internal shows'],
         ]) + table('t-inc-shows', 'By show', [
           {key: 'name', label: 'Show', fmt: (v, r) => showLink(v, r.id)}, {key: 'date', label: 'Date'},
-          {key: 'venue', label: 'Venue'}, {key: 'company', label: 'Arts Group'}, ...mcols,
+          {key: 'venue', label: 'Venue'}, {key: 'company', label: 'Performance Company'}, ...mcols,
         ], d.shows, {sortKey: 'date',
-          note: 'Only shows with gear or external rentals. An arts group is internal when a person marks it in Settings → Arts Groups.'
+          note: 'Only shows with gear or external rentals. A performance company is internal when a person marks it in Settings → Performance Companies.'
             + (d.ranged ? ' “In dates” = gear for each rental day from From to To, and external rentals if the first day of the show is in those dates.' + (inr ? '' : ' For these filters, the figures in the dates are the same as the full figures.') : '')})
         + table('t-inc-months', 'By month', [{key: 'month', label: 'Month'}, {key: 'shows', label: 'Shows', num: true}, ...mcols], d.months,
           {note: 'The month of the show date.'})
-        + table('t-inc-groups', 'By Arts Group', [{key: 'name', label: 'Arts Group'}, {key: 'shows', label: 'Shows', num: true}, ...mcols], d.groups)
+        + table('t-inc-groups', 'By Performance Company', [{key: 'name', label: 'Performance Company'}, {key: 'shows', label: 'Shows', num: true}, ...mcols], d.groups)
         + table('t-inc-venues', 'By venue', [{key: 'venue', label: 'Venue'}, {key: 'shows', label: 'Shows', num: true},
           {key: 'internal_shows', label: 'Internal shows', num: true}, ...mcols], d.venues);
     },
@@ -859,7 +859,7 @@
                 Object.entries(d.by_status).map(([k, v]) => ({status: k, shows: v})), {sortKey: 'shows'})
         + table('t-showlist', 'Matching shows', [
           {key: 'name', label: 'Show', fmt: (v, r) => showLink(v, r.id)}, {key: 'date', label: 'Date'},
-          {key: 'venue', label: 'Venue'}, {key: 'company', label: 'Arts Group'},
+          {key: 'venue', label: 'Venue'}, {key: 'company', label: 'Performance Company'},
           {key: 'status', label: 'Status'},
           {key: 'settled', label: 'Labor settled', fmt: v => v ? 'Yes' : '—', csv: r => r.settled ? 'Yes' : 'No'},
         ], d.shows, {sortKey: 'date'});
@@ -868,7 +868,7 @@
       const d = await get('/api/reports/arts-groups?' + params());
       const g = d.groups;
       const cols = [
-        {key: 'name', label: 'Arts Group', fmt: (v, r) => esc(v) + (r.key && !r.is_arts_group ? ' <span class="sub" title="Typed on a show but not in Settings → Arts Groups">(not in list)</span>' : '')},
+        {key: 'name', label: 'Performance Company', fmt: (v, r) => esc(v) + (r.key && !r.is_arts_group ? ' <span class="sub" title="Typed on a show but not in Settings → Performance Companies">(not in list)</span>' : '')},
         {key: 'shows', label: 'Shows', num: true},
         {key: 'rental_shows', label: 'Shows w/ rentals', num: true},
         {key: 'lines', label: 'Rental lines', num: true},
@@ -888,8 +888,8 @@
         [num(g.filter(x => x.key).length), 'Companies with shows'],
         [num(g.reduce((a, x) => a + x.lines, 0)), 'Rental lines'],
         [money(g.reduce((a, x) => a + x.assets, 0)), 'Asset income'],
-        d.has_internal ? [money(g.reduce((a, x) => a + x.savings, 0)), 'Asset savings (internal groups)'] : null,
-      ]) + table('t-groups', 'Arts Groups', cols, g, {sortKey: 'total', onRow: groupDetail,
+        d.has_internal ? [money(g.reduce((a, x) => a + x.savings, 0)), 'Asset savings (internal companies)'] : null,
+      ]) + table('t-groups', 'Performance Companies', cols, g, {sortKey: 'total', onRow: groupDetail,
         note: 'Click a row to see the rentals of that group and the shows. "Unit-days" = units × rental days. Labor counts only settled shows (Final Invoice figure).' + (d.has_internal ? ' Total does not include asset savings.' : '')});
     },
     async assets(onDrawn) {
@@ -905,7 +905,7 @@
         {key: 'type', label: 'Item', sub: r => esc(r.category) + (r.is_system ? ' · system/package' : '')},
         {key: 'lines', label: 'Times rented', num: true},
         {key: 'shows', label: 'Shows', num: true},
-        {key: 'companies', label: 'Arts Groups', num: true},
+        {key: 'companies', label: 'Performance Companies', num: true},
         {key: 'units', label: 'Units out', num: true},
         {key: 'unit_days', label: 'Unit-days', num: true},
         {key: 'units_owned', label: 'Units owned', num: true},
@@ -1015,7 +1015,7 @@
         {key: 'date', label: 'Date'},
         {key: 'name', label: 'Show', fmt: (v, r) => showLink(v, r.id)},
         {key: 'venue', label: 'Venue'},
-        {key: 'company', label: 'Arts Group'},
+        {key: 'company', label: 'Performance Company'},
         {key: 'value', label: 'Answer', fmt: v => v ? esc(v).replace(/\n/g, '<br>') : '<span class="sub">—</span>'},
         {key: 'updated', label: 'Last edited', fmt: v => v ? esc(localIsoDate(parseServerTime(v))) : '—',
          csv: r => r.updated ? localIsoDate(parseServerTime(r.updated)) : ''},
@@ -1038,7 +1038,7 @@
       // Never drawn as a table: it gives the CSV button its rows and columns.
       const raw = k => r => r[k] == null ? '' : r[k];
       table('t-ven', 'Shows by venue', [
-        ...[['venue', 'Venue'], ['name', 'Show'], ['company', 'Arts Group'], ['load_in', 'Load-in'], ['first_perf', 'First show date'],
+        ...[['venue', 'Venue'], ['name', 'Show'], ['company', 'Performance Company'], ['load_in', 'Load-in'], ['first_perf', 'First show date'],
             ['last_perf', 'Last show date'], ['performances', 'Performances'], ['load_out', 'Load-out'], ['pm_name', 'PM']]
           .map(([key, label]) => ({key, label, csv: raw(key)})),
         {key: 'cover_pms', label: 'Covering PMs', csv: r => r.cover_pms.join(', ')},
@@ -1103,7 +1103,7 @@
       const raw = k => r => r[k] || '';
       table('t-psn', 'Post-show notes', [
         {key: 'venue', label: 'Venue', csv: raw('venue')}, {key: 'date', label: 'Date'},
-        {key: 'name', label: 'Show', csv: raw('name')}, {key: 'company', label: 'Arts Group', csv: raw('company')},
+        {key: 'name', label: 'Show', csv: raw('name')}, {key: 'company', label: 'Performance Company', csv: raw('company')},
         {key: 'note', label: 'Note type', csv: raw('note')}, {key: 'text', label: 'Note', csv: raw('text')},
       ], d.rows);
       const showHtml = s => `<div class="psn-show"><div class="psn-head">
@@ -1182,7 +1182,7 @@
         + table('t-items', `All shows that rented ${what}`, [
         {key: 'date', label: 'Show date'},
         {key: 'show', label: 'Show', fmt: (v, r) => showLink(v, r.show_id), sub: r => esc(r.venue || '')},
-        {key: 'company', label: 'Arts Group'},
+        {key: 'company', label: 'Performance Company'},
         {key: 'item', label: 'Item', sub: r => r.via ? 'in ' + esc(r.via) : ''},
         {key: 'unit', label: 'Unit'},
         {key: 'rental_start', label: 'From'}, {key: 'rental_end', label: 'To'},
@@ -1191,8 +1191,8 @@
         {key: 'total', label: 'Line total', num: true, fmt: v => v == null ? '<span class="sub">in system</span>' : money(v), csv: r => r.total == null ? '' : r.total},
       ], d.lines, {sortKey: 'date',
         note: 'Direct rental lines' + (d.unit ? ' with ' + (_item.units.length === 1 ? 'this unit' : 'one of these units') + ' selected' : ', plus lines that booked a system/package that contains an item (priced on the system line)') + '. All filters above apply.'})
-        + table('t-items-co', 'By Arts Group', [
-          {key: 'company', label: 'Arts Group'}, {key: 'shows', label: 'Shows', num: true},
+        + table('t-items-co', 'By Performance Company', [
+          {key: 'company', label: 'Performance Company'}, {key: 'shows', label: 'Shows', num: true},
           {key: 'lines', label: 'Lines', num: true}, {key: 'units', label: 'Units', num: true},
           {key: 'revenue', label: 'Income', num: true, fmt: money}, ...savingsCol(d),
         ], d.by_company, {sortKey: 'shows'});
@@ -1244,7 +1244,7 @@
         + table('t-sound', 'Every performance', [
           {key: 'date', label: 'Date', sub: r => esc(r.time || '')},
           {key: 'show', label: 'Show', fmt: (v, r) => showLink(v, r.show_id), sub: r => esc(r.venue || '')},
-          {key: 'company', label: 'Arts Group'},
+          {key: 'company', label: 'Performance Company'},
           {key: 'sensor', label: 'Sensor', sub: r => esc([r.location, r.unit].filter(Boolean).join(' · '))},
           {key: 'minutes', label: 'Minutes', num: true},
           {key: 'leq', label: 'Leq', num: true, fmt: (v, r) => overCell(v, r, 'over', lim)},
@@ -1345,7 +1345,7 @@
         {key: 'show_runs', label: 'Show runs', wrap: false,
          csv: r => r.show_runs + (r.extends ? ' (outside range)' : '')},
         {key: 'venue', label: 'Venue'},
-        {key: 'performance_company', label: 'Arts Group'},
+        {key: 'performance_company', label: 'Performance Company'},
         {key: 'category_name', label: 'Category'},
         {key: 'type_name', label: 'Item', sub: r => esc(r.manufacturer || '')},
         {key: 'unit', label: 'Unit'},
@@ -1494,8 +1494,8 @@
         {key: 'cancelled', label: 'Cancelled', num: true},
         {key: 'cost', label: 'Cost', num: true, fmt: money}, {key: 'avg_cost', label: 'Avg cost', num: true, fmt: money},
       ], d.months, {note: 'Months follow the date of each tuning (or the date when it was necessary). Avg cost includes only tunings with a cost.'})
-        + table('t-pgroups', 'By Arts Group', [
-        {key: 'group', label: 'Arts Group'}, {key: 'tunings', label: 'Tunings', num: true},
+        + table('t-pgroups', 'By Performance Company', [
+        {key: 'group', label: 'Performance Company'}, {key: 'tunings', label: 'Tunings', num: true},
         {key: 'completed', label: 'Completed', num: true}, {key: 'cancelled', label: 'Cancelled', num: true},
         {key: 'cost', label: 'Cost', num: true, fmt: money}, {key: 'avg_cost', label: 'Avg cost', num: true, fmt: money},
       ], d.groups, {sortKey: 'tunings'}) + table('t-preq', 'By who requested', [
@@ -1607,7 +1607,7 @@
   const RS = {list: [], dashboards: [], people: {}, active: null, loaded: false};
   const TAB_LABEL = {};
   document.querySelectorAll('.rpt-tab').forEach(b => { TAB_LABEL[b.dataset.tab] = b.textContent.trim(); });
-  const ALL_TAB_LABEL = {overview: 'Overview', venues: 'By Venue', income: 'Income & Savings', advance: 'Advance Fields', postnotes: 'Post-Show Notes', missing: 'Missing Info', groups: 'Arts Groups', assets: 'Assets',
+  const ALL_TAB_LABEL = {overview: 'Overview', venues: 'By Venue', income: 'Income & Savings', advance: 'Advance Fields', postnotes: 'Post-Show Notes', missing: 'Missing Info', groups: 'Performance Companies', assets: 'Assets',
     items: 'Item History', rentals: 'Rental Lines', labor: 'Labor & Techs', lines: 'Labor Lines',
     breaks: 'Break Exceptions', variance: 'Estimate vs Settlement', piano: 'Piano Tuning', sound: 'Sound Levels',
     guest: 'Guest Comments'};
@@ -1685,7 +1685,7 @@
       }
     };
     pick('rf-venue', p.venue, 'Venue');
-    pick('rf-company', p.company, 'Arts Group');
+    pick('rf-company', p.company, 'Performance Company');
     pick('rf-has-type', p.has_type, 'Had item booked', 'has_type');
     pick('rf-has-category', p.has_category, 'Had category booked', 'has_category');
     pick('rf-position', p.position, 'Job position', 'position');

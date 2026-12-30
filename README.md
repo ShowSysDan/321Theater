@@ -13,7 +13,7 @@
 
 ## Version Numbering
 
-**Current version: `3.116.0`**
+**Current version: `3.117.0`**
 
 This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
 
@@ -33,6 +33,7 @@ This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
  select MAJOR or MINOR from the effect of the change
 > - Always commit the version change in the same commit as the function or the correction
 Version history:
+- `3.117.0` — **Arts Groups are now Performance Companies, and fire watch is at the top of the security rundown.** **Wording:** Settings, Reports, Search, the help, the messages and the PDF reports now say **Performance Companies**, not Arts Groups. This is a change of words only. The list, the shows, the rates, the saved reports and the old links stay the same. In the Settings search, "arts groups" continues to find the page. **Daily security rundown:** the section **Fire watch, next 7 days** is now above the shows in the e-mail and in the preview. Before, it was below them. *Redeploy: main app.*
 - `3.116.0` — **Fire Watch: a cost by 4-hour blocks, and no separate schedule for one day, and the form in the files of the show.** **Cost:** the Fire Watch settings have a new selection for the cost of the times. **4-hour blocks only** charges full blocks: a time of 5 hours costs two blocks. **First 4 hours, then each hour** is the calculation from before. You can change the selection at any time. After this update, the selection is 4-hour blocks, and a block uses the price that was for the first 4 hours ($292 at first). Each time counts by itself. A fire watch keeps the calculation and the prices of its request. To change an earlier fire watch, open it, click **Use the prices of today**, then click **Save**. **One day:** when a fire watch is on one day, its times print on the PDF form and there is no schedule page. If the day has more than one time, the boxes for the start time and the end time show all of them. If the form does not show the date and all the times, if a box is too small for them, or if a person changed one of these boxes, the app adds the schedule page as before. The form dialog tells you which one applies. **Files:** when the app sends the form, or when you mark a fire watch Sent, the app puts the filled form in the files of the show. If you send the form again, the new form replaces the old one, and the app archives the old one. If you cancel the fire watch, the app archives its form. If you change a fire watch after you sent the form, the app tells you that the form is old. All users who can open the show can see it, and the advance PDF includes it, as for all files of the show. A house fire watch has no show, thus the app does not file its form. The app does not file the forms of fire watches that are Sent now, but you can send them again. **PDF form:** the list of sources has a new entry for the number of 4-hour blocks. With blocks, the box for the price of an hour is blank. The database gets two new columns automatically. Redeploy: main app only.
 - `3.115.0` — **PDF form templates: export and import.** You can move a template from one server to a different one, for example from the test server to the live server. **Export** in the list of templates downloads one file with the PDF, its boxes, the plain text and the links. **Import template** adds that file as a new template and opens it in the builder. An import does not change a template that is in use. If the name is in use, the app adds "(imported)" to it. If the server does not have the Advance Sheet field of a link, the app tells you the name of the box. After the import, select the new template in the `pdf_form` field or in the Fire Watch settings. Keep the file as a backup before you copy the live database to the test server. Redeploy the **main app** (on the test server and on the live server).
 - `3.114.0` — **PDF form templates: a preview, plain text, box sizes and a grid.** **Preview:** the builder has a **Preview** button. It shows the PDF as it prints, with sample values or as a blank form. It uses the boxes on the screen, thus you can see a change before you save it. **Plain text:** the new type *plain text (label)* prints words that you type, for example an instruction or a heading. The words are the same on each form and users cannot change them. They print on the forms of the Advance Sheet and on the Fire Watch form. The automatic links also read this text when they find the name of a box. **Box sizes:** you can type the width, the height and the position of a box. You can use its size for new boxes, and then one click on the page adds a box. You can also set all boxes of one type to the same size. **Snap to grid:** the builder can show a grid (3 to 36 pt) and align boxes with it when you draw, move or resize them. Hold Alt to ignore the grid. **Corrections:** a box cannot go off the page, and a click on a box does not move it. If a drag ends off the page, the builder adds the box. A show that has a saved form keeps the boxes and the text from its first save, as before. Redeploy the **main app**.
@@ -360,7 +361,7 @@ Version history:
    - [Labor Day Presets](#labor-day-presets)
    - [Technicians & the Archive](#technicians--the-archive)
    - [Contacts](#contacts)
-   - [Arts Groups](#arts-groups)
+   - [Performance Companies](#performance-companies)
    - [Users & Roles](#users--roles)
    - [Connected Apps](#connected-apps)
    - [Devices per User](#devices-per-user)
@@ -643,7 +644,7 @@ Default credentials: **admin / admin123**
 - If a show that you are the PM of is not on the page, examine the PM name on its Advance Sheet.
 - Happening Today lists only your shows. There is no Archived tab and no New Show button.
 
-**Archived shows** (`/shows/archived`, the **Archived** tab of the board) lists all archived shows, the newest first. It has a search box (show name, venue, Arts Group), a date range and venue pills.
+**Archived shows** (`/shows/archived`, the **Archived** tab of the board) lists all archived shows, the newest first. It has a search box (show name, venue, Performance Company), a date range and venue pills.
 - **View** opens the show (with the tag ARCHIVED).
 - **Restore** (staff and admins) puts the show back on the board, and starts its archive time again.
 - Admins can also **Delete** a show. It goes off all lists, but its data and files stay (refer to [Show Archiving](#show-archiving)).
@@ -658,7 +659,7 @@ For all other users, the page does not change.
 
 **Search** (`/search`, in the sidebar; the 🔍 in the phone header) finds all shows, active or archived. Each filter that you set makes the results smaller. The address bar keeps the filters. Thus, you can bookmark or share a search, and Back goes through your changes. Document viewers do not have Search or Tags.
 
-- **Search box** — finds the show name, venue, Arts Group and PM names. The show must have all of the words.
+- **Search box** — finds the show name, venue, Performance Company and PM names. The show must have all of the words.
   - Select **Also search inside show content** to also find text in the show. This includes Advance text and notes fields, schedule rows and Venue & Tech info, labor and Post Show notes, and comments. It also finds asset line notes, external rental descriptions, piano tuning notes and file descriptions.
   - Each result shows a snippet. Click the snippet to open the show at that location.
 - **PM** — the Production Manager of the show, *or* a covering Day PM on a labor day. **Me** = the contact that is connected to your account.
@@ -716,7 +717,7 @@ If a show date is not in the engagement, the page shows a warning. The engagemen
 **Sections and fields:** click a section heading to close or open the section. The browser keeps this setting. A section with data opens automatically. Notes boxes open from their **▸ label**. Types of fields:
 - Text, dates and numbers. **Yes / No** as a dropdown or as a NO–YES slider. Checklists where you select more than one item.
 - **Contact pickers** — they use the Contacts list in Settings (for each department). **Venues / Radio Channels** become dropdowns when they are set up in Settings.
-- **Arts Group** — select one, or select **+ Add new…** and type a name. When the form saves, the app adds new names to the Arts Groups list. Usually, the *Performance Company* field is this picker. Its value sets the [company asset rates](#assets-tab).
+- **Performance Company** — select one, or select **+ Add new…** and type a name. When the form saves, the app adds new names to the Performance Companies list. Usually, the *Performance Company* field is this picker. Its value sets the [company asset rates](#assets-tab).
 - **Instruction blocks** — gray read-only text from the admins (only on the screen, not printed).
 - **File fields** — **⤴ Upload file** (with an optional description). On export, the app attaches PDFs, images and Word documents to the end of the Advance Sheet PDF. The files also show in Export & Files → Attachments.
 - **PDF forms** — **Fill out form →** opens a fillable PDF in a dialog. The status shows *Not started*, *Draft saved* or *Filled*. **Download filled PDF** gets the stamped copy. Refer to [PDF Form Templates](#pdf-form-templates).
@@ -1237,7 +1238,7 @@ turns it on.
   of persons, so select the recipients carefully.
 - **Schedule versions:** if the schedule changed after its last issued
   version, the rundown issues a new version.
-- **Fire watch, next 7 days:** an optional section that lists the fire watches of shows and of the house.
+- **Fire watch, next 7 days:** an optional section at the top of the e-mail, above the shows. It lists the fire watches of shows and of the house.
 - **Preview** shows the rundown of a day. **Send me a test** sends it only to
   you, with drafts of the schedules.
 - **Last rundowns** shows the status of each day. After a failure, the app
@@ -1305,7 +1306,7 @@ not show the group.
 | Shows & Paperwork | Shows → | Staff, admins | The Manage Shows page: archive / restore, auto-archive days, **Clone** (admins) | [Show Archiving](#show-archiving) |
 | Shows & Paperwork | Merge Duplicates → | Admins | Put a duplicate show into the correct show | [Merge Duplicate Shows](#merge-duplicate-shows) |
 | Shows & Paperwork | Form Fields | Staff, admins | Advance Fields, Schedule Fields, Day Templates, PDF Form Templates → | [Form Field Customization](#form-field-customization), [Schedule Day Templates](#schedule-day-templates), [PDF Form Templates](#pdf-form-templates) |
-| Shows & Paperwork | Arts Groups | Staff, admins | Touring companies, resident groups and their contacts | [Arts Groups](#arts-groups) |
+| Shows & Paperwork | Performance Companies | Staff, admins | Touring companies, resident groups and their contacts | [Performance Companies](#performance-companies) |
 | Shows & Paperwork | Job Positions | Schedulers, staff, admins | Venues (read-only), skill categories, positions, Labor Day Presets | [Job Positions & Categories](#job-positions--categories), [Labor Day Presets](#labor-day-presets) |
 | Shows & Paperwork | PDF Designer → | Staff, admins | Section sequence, labels, font sizes and page breaks of exported PDFs | [PDF Designer](#pdf-designer) |
 | Shows & Paperwork | Branding & Paperwork | Admins | Logos, venue colors, WiFi defaults, PDF time format | [WiFi Defaults](#wifi-defaults), [Paperwork Time Format](#paperwork-time-format), [Organization Logo](#organization-logo), [Venue Branding](#venue-branding-logos--paperwork-colors) |
@@ -1360,7 +1361,7 @@ Each column has **+ Add**. **+ New Category** is also in the header. A type with
   - **System** and **Package**.
   - **Hide from advance picker**: only asset managers can add the type to a show, from Approvals. After they add it, the line shows as usual.
 - Photo, **daily rate** and **weekly rate**. Full weeks bill at the weekly rate. The days that are left bill at the daily rate, but not more than one week. With a $0 daily rate, the app bills only by the week.
-- **Company rates** — special day and week rates for each *Performance Company* (the Arts Groups list). Each rate can have **From / Through** months. A company can have more than one period, but the periods must not overlap. If the Performance Company of a show is the same, the app uses the rate that applies on the rental start of the line. Lines that are on a show keep their price until a person clicks *Re-price* on the Assets tab of the show.
+- **Company rates** — special day and week rates for each *Performance Company* (Settings → Performance Companies). Each rate can have **From / Through** months. A company can have more than one period, but the periods must not overlap. If the Performance Company of a show is the same, the app uses the rate that applies on the rental start of the line. Lines that are on a show keep their price until a person clicks *Re-price* on the Assets tab of the show.
 - **Retire This Type…**
 
 **Individual units**: the app gives each unit a database ID. The ID is always unique, also without a barcode. Barcodes are optional. In the unit list, you can add units (count and an optional barcode), find units by barcode (leading zeros are not important), and sort by ID, barcode, status or condition. Click a unit to see its **Info** tab (barcode / serial, condition, and the [financial fields](#asset-financial-tracking)) and its **Log** tab ([maintenance log](#asset-maintenance-log)).
@@ -1540,7 +1541,7 @@ All records are **read-only**, and the app keeps them for all time. **← Asset 
 
 **REPORTS → Reports** (`/reports`). One filter bar applies to all tabs:
 - A **FROM / TO** date range on the effective date of each show (the show date, if not, the load-in, if not, the first performance).
-- **Venue** and **Arts Group**.
+- **Venue** and **Performance Company**.
 - Presets — *Last 7 days* (the 7 full days before today), *Next 7 days*, *Next 30 days*, *Next 60 days*, *This month*, *This year*, *Last 12 months*, *Next 12 months*, *All time* — fill the dates. **Run** loads the tab again.
 - **More filters** gives more filters. **Clear** resets them. The button shows how many are set. The filters are:
   - one **Show** (type to find it),
@@ -1552,7 +1553,7 @@ Reports do not include test or demo shows at any time. You can link to a tab wit
 
 Any person who can see one or more tabs can open the page. You see only the tabs that your permissions let you see:
 - Overview, By Venue, Advance Fields and Post-Show Notes: all users with Reports.
-- Arts Groups, Assets, Item History and Rental Lines: admins, content admins and Asset Managers.
+- Performance Companies, Assets, Item History and Rental Lines: admins, content admins and Asset Managers.
 - The four labor tabs: labor schedulers (admins, staff, content admins, Scheduler flag).
 - Piano Tuning: Piano Tuning managers, while the module is on.
 - **Sound Levels**: all users with Reports, while the Spot Sound Levels module is on.
@@ -1564,20 +1565,20 @@ Any person who can see one or more tabs can open the page. You see only the tabs
 | By Venue | The shows in groups by venue, with the earliest show first. Each show has its load-in, show dates, load-out, PM, crew, gear lines, issued schedule, advance notes and latest comments. A table shows the performances and days booked for each venue. It opens on the next 60 days. **Detail** can hide the notes and comments |
 | Advance Fields | Select one field of the advance form. The tab shows the answer of each show that agrees with the filters. Use **Answer** (the answers, with the number of shows for each) or **Answer contains** to make the list shorter. List shows *With an answer*, *All* or *Not answered*. For example: Runner = Yes at one venue for a season. Notes, file-upload, PDF-form and piano fields are not in the list |
 | Post-Show Notes | The full post-show notes of each show, in groups by venue, with the most recent show first. **Note type** shows only one of: Show Notes (Tour/Client), House Notes, Equipment / Maintenance Issues, Miscellaneous. **Note contains** finds text. **Shows** lists shows with notes, all shows, or past shows with no notes. Click a show to open its Post-Show tab |
-| Income & Savings | Asset income (shows that are not internal) and asset savings (shows of an [internal arts group](#arts-groups)), always as two figures, with the external cost. By show, month, Arts Group and venue. With From / To dates, also the part in those dates |
-| Arts Groups | For each company: shows, rentals, the items that it rents most, and spend. Click a company to see its items and shows |
-| Assets | For each item: times rented, shows, Arts Groups, units out, unit-days, units owned, utilization, revenue, last use. Click an item to see its units and a link to its Item History |
-| Item History | Select one or more items (a group counts its child items). You can also select some of their units. The tab shows all shows that rented them, with dates, Arts Group and revenue, for each unit (also units with no rentals) and for each item |
+| Income & Savings | Asset income (shows that are not internal) and asset savings (shows of an [internal performance company](#performance-companies)), always as two figures, with the external cost. By show, month, Performance Company and venue. With From / To dates, also the part in those dates |
+| Performance Companies | For each company: shows, rentals, the items that it rents most, and spend. Click a company to see its items and shows |
+| Assets | For each item: times rented, shows, Performance Companies, units out, unit-days, units owned, utilization, revenue, last use. Click an item to see its units and a link to its Item History |
+| Item History | Select one or more items (a group counts its child items). You can also select some of their units. The tab shows all shows that rented them, with dates, Performance Company and revenue, for each unit (also units with no rentals) and for each item |
 | Rental Lines | All rental lines, with category and item filters. This was the previous Asset Reports page (`/reports/assets` goes to this tab) |
 | Labor & Techs | For each technician: scheduled, settled, training and overhead shifts and hours. For each position: fill rate |
 | Labor Lines | All shifts in labor requests, with the scheduled technician. When the show is settled, also the settled times, hours and Worked by |
 | Break Exceptions | Settled shifts where the lunch did not occur, was shorter or longer than scheduled, was added, or moved |
 | Estimate vs Settlement | For each settled show: the labor estimate compared with the labor on the Final Invoice, in dollars, percent and hours |
-| Piano Tuning | Tunings and cost by vendor, month, Arts Group, requester and piano |
-| Sound Levels | The dB readings that Spot recorded for each performance ([Spot Sound Levels](#spot-sound-levels)). **Compare by** Sensor, Venue, Arts Group, Show, Month, Day of week, Start hour or the answer to an advance field. Select **Sensors**. **Flag Leq at** and **Flag peak at** count the readings at or above these values. For each group: performances, shows, average / quietest / loudest Leq, average and highest peak. Then each recording with Leq, peak, L10 / L50 / L90. Leq averages are energy averages. The tab does not mix readings in different units |
+| Piano Tuning | Tunings and cost by vendor, month, Performance Company, requester and piano |
+| Sound Levels | The dB readings that Spot recorded for each performance ([Spot Sound Levels](#spot-sound-levels)). **Compare by** Sensor, Venue, Performance Company, Show, Month, Day of week, Start hour or the answer to an advance field. Select **Sensors**. **Flag Leq at** and **Flag peak at** count the readings at or above these values. For each group: performances, shows, average / quietest / loudest Leq, average and highest peak. Then each recording with Leq, peak, L10 / L50 / L90. Leq averages are energy averages. The tab does not mix readings in different units |
 | Weekly Summary | The AI summary of the post-show notes of a week. Refer to [Weekly Post-Show Summary (AI)](#weekly-post-show-summary-ai) |
 
-Click a column heading to sort. You can export each table to **CSV**. A table with more than 8 rows gets a **Find in table** box (the CSV contains the rows on the screen). **PDF** makes a PDF of the tab with its filters on the server, from the same data as the screen. The Arts Group and asset-unit details also have a PDF button. Labor money comes only from the settlement engine (settled shows), and estimates come from the Labor Estimate engine. Thus, a report agrees with the paperwork.
+Click a column heading to sort. You can export each table to **CSV**. A table with more than 8 rows gets a **Find in table** box (the CSV contains the rows on the screen). **PDF** makes a PDF of the tab with its filters on the server, from the same data as the screen. The Performance Company and asset-unit details also have a PDF button. Labor money comes only from the settlement engine (settled shows), and estimates come from the Labor Estimate engine. Thus, a report agrees with the paperwork.
 
 **Saved reports** (the button in the filter bar, with your count) keeps a tab and its filters with a name. Each person can have 100 saved reports. A date range with a name, such as *This year*, is relative: the app calculates it again each time that you open the report. Dates that you type do not change.
  The app saves only the filters, not the results. When you open a saved report, it uses the data of today.
@@ -1702,25 +1703,25 @@ contacts.
   This table shows which email goes to which persons, and which emails go to
   users and not to contacts.
 
-### Arts Groups
+### Performance Companies
 
-Settings → Arts Groups. This page controls the list of touring companies and resident artists that `arts_group_dropdown` form fields use. When a user types a new value into one of these fields, the app adds the value to this list when the form saves.
+Settings → Performance Companies. This page controls the list of touring companies and resident artists that `arts_group_dropdown` form fields use. When a user types a new value into one of these fields, the app adds the value to this list when the form saves.
 
-Each group keeps a primary contact (name, email, phone), notes, and more contacts if necessary (name / email / phone rows in the same Add/Edit dialog). The Audit Log records group and contact changes, and you can undo them there. Syslog records them as `ARTS_GROUP_*` / `ARTS_GROUP_CONTACT_*` actions. When you delete a group, the app also deletes its other contacts. You must have content-admin access to make changes.
+Each company keeps a primary contact (name, email, phone), notes, and more contacts if necessary (name / email / phone rows in the same Add/Edit dialog). The Audit Log records company and contact changes, and you can undo them there. Syslog records them as `ARTS_GROUP_*` / `ARTS_GROUP_CONTACT_*` actions. When you delete a company, the app also deletes its other contacts. You must have content-admin access to make changes.
 
 **Internal group** (3.99.0): select this in the Edit dialog for a group that is part of our organization.
 - Its shows have an **Internal** mark on all reports.
 - The value of our gear on its shows is **asset savings**, because no rental was necessary. It is not asset income. The reports do not add the two figures. External rentals stay a cost.
-- The mark applies to past shows also, because the reports read it from the group each time.
+- The mark applies to past shows also, because the reports read it from the company each time.
 - Prices and invoices do not change.
-- You cannot delete an internal group that shows use. First move its shows to a different group, or clear the mark.
+- You cannot delete an internal company that shows use. First move its shows to a different company, or clear the mark.
 
 ### Users & Roles
 
 | Role | Access |
 |------|--------|
 | `admin` | Full access: all shows, all settings, and control of user accounts |
-| `staff` | The same as `user`, plus content-admin access (contacts, form fields, arts groups, PDF Designer, technicians, Manage Shows) and the Labor Scheduler |
+| `staff` | The same as `user`, plus content-admin access (contacts, form fields, performance companies, PDF Designer, technicians, Manage Shows) and the Labor Scheduler |
 | `user` | Can see and edit all shows (Advance Sheet, production schedule, labor requests, assets, notes) |
 | Read-only | You select it as a role in the dialogs. The app keeps it as `user` + the `is_readonly` flag |
 
@@ -1939,7 +1940,7 @@ Settings → **Shows** (the Manage Shows page) has a **Clone** button on each sh
 **The app always copies:**
 
 - the Advance Sheet. It does not copy file-upload, PDF-form and piano-tuning fields, because they refer to the files and tunings of the initial show. Other date fields move by the offset.
-- the venue, show mode, Arts Group, cast and crew counts, and labor notes.
+- the venue, show mode, Performance Company, cast and crew counts, and labor notes.
 - the settings of the Schedule tab. Dark days move to their new date. If that date is not a day of the clone, the app does not copy the dark day.
 - the Sign-In Sheet names, and the billable-extras selection of the show.
 
@@ -2665,8 +2666,8 @@ An **Undo** button (curved arrow) shows only on entries that the app can safely 
 
 Nothing occurs until you confirm. If the data changed while the window was open, the app tells you to look again.
 
-- **Added** entries (contacts, form fields/sections, schedule templates, labor presets, arts groups and their contacts, position categories, job positions, labor requests, pay levels, crew members, warehouse locations, asset categories and types, external rentals, site messages, overhead projects/groups/requests/templates): Undo deletes the row. **But the app refuses Undo while a different record refers to the row** (for example, a job position on labor requests).
-- **Edited** entries (contacts, form fields/sections, arts groups and contacts, position categories, job positions, pay levels, crew members, warehouse locations, asset categories, and since 3.94.0 labor requests, scheduling changes, settlement lines and Overhead lines): Undo puts back the fields that the edit changed.
+- **Added** entries (contacts, form fields/sections, schedule templates, labor presets, performance companies and their contacts, position categories, job positions, labor requests, pay levels, crew members, warehouse locations, asset categories and types, external rentals, site messages, overhead projects/groups/requests/templates): Undo deletes the row. **But the app refuses Undo while a different record refers to the row** (for example, a job position on labor requests).
+- **Edited** entries (contacts, form fields/sections, performance companies and contacts, position categories, job positions, pay levels, crew members, warehouse locations, asset categories, and since 3.94.0 labor requests, scheduling changes, settlement lines and Overhead lines): Undo puts back the fields that the edit changed.
 - **Deleted** entries (the same types as Edited): Undo makes the row again with its initial id.
   - The app does not put back rows that the database removed with it (for example, the fields of a deleted section).
   - If a person pulled a settlement line again, the app does not make it a second time.

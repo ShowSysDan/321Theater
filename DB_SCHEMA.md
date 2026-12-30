@@ -684,7 +684,7 @@ Additional contacts for an arts group, beyond its primary contact.
 
 *Schema:* app
 
-Arts groups / performing companies list (Settings), feeding the arts_group_dropdown advance field (which stores the name), shows.performance_company, company asset rates and reports. New names typed on a show are auto-created (not for tentative shows).
+The **Performance Companies** list (Settings; its name in the app since 3.117.0, the database and code still say arts group), feeding the arts_group_dropdown advance field (which stores the name), shows.performance_company, company asset rates and reports. New names typed on a show are auto-created (not for tentative shows).
 
 | Column | Type | Notes |
 |---|---|---|
