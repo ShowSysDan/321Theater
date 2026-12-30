@@ -669,11 +669,11 @@ CREATE TABLE IF NOT EXISTS piano_vendors (
     created_at    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
--- Fire watches (fire_watch_module.py): one person and one special
--- effects permit for one day, one PDF form each.
+-- Fire watches (fire_watch_module.py): the special effects permit of a show
+-- (one PDF form) and the times when its one fire guard is there.
 -- A PM requests from the show page or the fire watch manager
 -- (users.is_fire_watch_manager) adds a House one (show_id NULL). A show watch
--- that is not cancelled owns one read-only schedule row
+-- that is not cancelled owns one read-only schedule row for each time
 -- (schedule_rows.fire_watch_id) and, with a cost, one external-rental line
 -- (show_external_rentals.fire_watch_id).
 CREATE TABLE IF NOT EXISTS fire_watches (
@@ -685,6 +685,9 @@ CREATE TABLE IF NOT EXISTS fire_watches (
     start_time     TEXT DEFAULT '',
     blocks         INTEGER NOT NULL DEFAULT 1,
     hours          INTEGER DEFAULT NULL,
+    times          TEXT DEFAULT '',
+    last_end       TIMESTAMP DEFAULT NULL,
+    notices        TEXT DEFAULT '',
     effect         TEXT DEFAULT '',
     notes          TEXT DEFAULT '',
     status         TEXT NOT NULL DEFAULT 'requested',
@@ -3519,6 +3522,10 @@ def _apply_column_migrations(cur, app_schema, shared_schema, cat=None, billable_
         f'ALTER TABLE "{app_schema}".fire_watches ADD COLUMN IF NOT EXISTS permit_amount DOUBLE PRECISION DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".fire_watches ADD COLUMN IF NOT EXISTS first_amount DOUBLE PRECISION DEFAULT NULL',
         f'ALTER TABLE "{app_schema}".fire_watches ADD COLUMN IF NOT EXISTS hour_amount DOUBLE PRECISION DEFAULT NULL',
+        # One fire watch with a list of times (3.113.0)
+        f'ALTER TABLE "{app_schema}".fire_watches ADD COLUMN IF NOT EXISTS times TEXT DEFAULT \'\'',
+        f'ALTER TABLE "{app_schema}".fire_watches ADD COLUMN IF NOT EXISTS last_end TIMESTAMP DEFAULT NULL',
+        f'ALTER TABLE "{app_schema}".fire_watches ADD COLUMN IF NOT EXISTS notices TEXT DEFAULT \'\'',
         # Row highlight color, 1-4 (3.104.0)
         f'ALTER TABLE "{app_schema}".schedule_rows ADD COLUMN IF NOT EXISTS highlight TEXT DEFAULT \'\'',
         f'ALTER TABLE "{app_schema}".schedule_template_rows ADD COLUMN IF NOT EXISTS highlight TEXT DEFAULT \'\'',

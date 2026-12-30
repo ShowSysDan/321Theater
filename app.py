@@ -1155,7 +1155,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.112.0'
+APP_VERSION = '3.113.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -10605,6 +10605,9 @@ def _schedule_live_state(db, show_id, h):
                         'end_time': r['end_time'] or '', 'description': r['description'] or '',
                         'notes': r['notes'] or '', 'piano_id': r['piano_tuning_id'],
                         'fire_id': r['fire_watch_id'],
+                        # One fire watch has many rows: this names one of them (show.html too).
+                        'fire_key': (f"{r['fire_watch_id']}:{r['day_date']}:{r['start_time']}"
+                                     if r['fire_watch_id'] else ''),
                         'highlight': _sched_highlight(r['highlight'])})
     return {'hash': h, 'rows': out, 'meta': meta,
             'day_pm': _schedule_day_pm(db, show_id, days)}
@@ -16107,6 +16110,10 @@ def _merge_warnings(db, keeper_id, source_id):
         out.append('The labor of the keeper is settled, but the labor of the duplicate is not. '
                    'After the merge, use Re-sync on the Post-Show tab. Until then, the invoices '
                    'do not have the labor of the duplicate.')
+    if db.execute("SELECT COUNT(DISTINCT show_id) AS n FROM fire_watches WHERE show_id IN (%s, %s) "
+                  "AND status IN ('requested', 'seen', 'sent')", (keeper_id, source_id)).fetchone()['n'] == 2:
+        out.append('Both shows have an open fire watch. After the merge, the keeper has both of them, with '
+                   'two permits. Add the times to one fire watch and cancel the other one.')
     return out
 
 
@@ -36288,8 +36295,8 @@ def _schedule_end_minutes(rows, perf_id, day, start, floating=False):
 def _sync_managed_schedule_rows(db, show_id):
     """Make the show's managed schedule rows match piano_tunings and
     fire_watches (the one writer of both kinds): one row per tuning that has a
-    tuning date and isn't cancelled, and per fire watch that isn't cancelled,
-    on that date, with the module's text, IN TIME ORDER within its day. Called after every
+    tuning date and isn't cancelled, and per TIME of a fire watch that isn't
+    cancelled, on that date, with the module's text, IN TIME ORDER within its day. Called after every
     write to either side — including save_schedule, which rebuilds
     schedule_rows wholesale from the browser — so a stale tab can't drop the
     row. Every call re-places each row (delete + insert before the day's
@@ -36306,46 +36313,47 @@ def _sync_managed_schedule_rows(db, show_id):
         want.append(('piano_tuning_id', t['id'], t['tuning_date'], t['tuning_start'] or '', '')
                     + _piano_schedule_text(t, pins))
     want += fire_watch_module.schedule_rows(db, show_id)
-    db.execute(f'DELETE FROM schedule_rows WHERE show_id=%s AND NOT {_UNMANAGED_SQL}', (show_id,))
+    # Placed in memory, then written only when something changed: a long run has
+    # a fire watch row or more for each day, and every schedule save comes here.
+    now = [dict(r) for r in db.execute(
+        'SELECT sr.id, sr.start_time, sr.end_time, sr.description, sr.notes, sr.day_date, '
+        'sr.piano_tuning_id, sr.fire_watch_id, COALESCE(sr.day_date, p.perf_date::text) AS day '
+        'FROM schedule_rows sr LEFT JOIN show_performances p ON p.id = sr.perf_id AND p.show_id = sr.show_id '
+        'WHERE sr.show_id=%s ORDER BY sr.sort_order, sr.id', (show_id,)).fetchall()]
+
+    def sig(r):
+        if not (r.get('piano_tuning_id') or r.get('fire_watch_id')):
+            return r['id']
+        return (r.get('piano_tuning_id'), r.get('fire_watch_id'), r['day_date'], r['start_time'],
+                r['end_time'], r['description'], r['notes'])
+    rows = [r for r in now if isinstance(sig(r), int)]
     for col, owner_id, date_, start, end, desc, notes in want:
         day = _as_date(date_).isoformat()
         # The day's rows: stamped with its date, or legacy rows (no day_date)
         # tied to a performance on that date — the same rows the schedule
         # tab shows under that day.
-        day_rows = db.execute(
-            'SELECT sr.sort_order, sr.start_time FROM schedule_rows sr '
-            'WHERE sr.show_id=%s AND (sr.day_date=%s OR (sr.day_date IS NULL AND sr.perf_id IN '
-            '  (SELECT p.id FROM show_performances p WHERE p.show_id=%s AND p.perf_date=%s))) '
-            'ORDER BY sr.sort_order, sr.id', (show_id, day, show_id, day)).fetchall()
+        day_rows = [(i, _hhmm_minutes(r['start_time'])) for i, r in enumerate(rows) if r['day'] == day]
         start_m = _hhmm_minutes(start)
-        pos = None
-        if start_m is not None:
-            for dr in day_rows:
-                m = _hhmm_minutes(dr['start_time'])
-                if m is not None and m > start_m:
-                    pos = dr['sort_order']
-                    break
+        pos = next((i for i, m in day_rows if m is not None and m > start_m), None) if start_m is not None else None
         if pos is None:
-            if day_rows:
-                pos = max(int(dr['sort_order'] or 0) for dr in day_rows) + 1
-            else:
-                pos = db.execute('SELECT COALESCE(MAX(sort_order), -1) + 1 AS n '
-                                 'FROM schedule_rows WHERE show_id=%s',
-                                 (show_id,)).fetchone()['n']
-        db.execute('UPDATE schedule_rows SET sort_order = sort_order + 1 '
-                   'WHERE show_id=%s AND sort_order >= %s', (show_id, pos))
-        db.execute(
-            'INSERT INTO schedule_rows (show_id, perf_id, day_date, sort_order, '
-            f'start_time, end_time, description, notes, {col}) '
-            'VALUES (%s, NULL, %s, %s, %s, %s, %s, %s, %s)',
-            (show_id, day, pos, start, end, desc, notes, owner_id))
-    if want:
-        # Compact sort_order back to 0..n-1 (the shifts above only grow it).
-        db.execute('''
-            UPDATE schedule_rows sr SET sort_order = o.n
-            FROM (SELECT id, ROW_NUMBER() OVER (ORDER BY sort_order, id) - 1 AS n
-                  FROM schedule_rows WHERE show_id=%s) o
-            WHERE sr.id = o.id AND sr.sort_order IS DISTINCT FROM o.n''', (show_id,))
+            pos = day_rows[-1][0] + 1 if day_rows else len(rows)
+        rows.insert(pos, {'id': None, 'day': day, 'day_date': day, 'start_time': start, 'end_time': end,
+                          'description': desc, 'notes': notes, col: owner_id})
+    if [sig(r) for r in rows] == [sig(r) for r in now]:
+        return
+    db.execute(f'DELETE FROM schedule_rows WHERE show_id=%s AND NOT {_UNMANAGED_SQL}', (show_id,))
+    order = [(r['id'], n) for n, r in enumerate(rows) if r['id']]
+    if order:
+        db.execute('UPDATE schedule_rows sr SET sort_order = t.n FROM unnest(%s::int[], %s::int[]) AS t(id, n) '
+                   'WHERE sr.id = t.id AND sr.sort_order IS DISTINCT FROM t.n',
+                   ([i for i, _ in order], [n for _, n in order]))
+    new = [(show_id, r['day'], n, r['start_time'], r['end_time'], r['description'], r['notes'],
+            r.get('piano_tuning_id'), r.get('fire_watch_id')) for n, r in enumerate(rows) if not r['id']]
+    if new:
+        db.execute('INSERT INTO schedule_rows (show_id, day_date, sort_order, start_time, end_time, description, '
+                   'notes, piano_tuning_id, fire_watch_id) VALUES '
+                   + ', '.join(['(%s, %s, %s, %s, %s, %s, %s, %s, %s)'] * len(new)),
+                   tuple(v for r in new for v in r))
 
 
 _PIANO_ER_LOCKED = ('This line comes from Piano Tuning. The piano tuning manager '
@@ -44575,6 +44583,14 @@ fire_watch_module.register(
     template_bytes=_pdf_template_bytes,
     stamp_pdf=_stamp_pdf_form,
     stamp_missing=PdfStampLibraryMissing,
+    merge_pdfs=_merge_pdfs,
+    pdf_font_config=_wp_font_config,
+    data_only_fetcher=render_upload.data_only_fetcher(),
+    get_venue_pdf_colors=_get_venue_pdf_colors,
+    get_logo_for_venue=_get_logo_for_venue,
+    show_span_dates=_show_span_dates,
+    dark_days=lambda db, show_id: _dark_day_dates(_show_kv(db, 'schedule_meta', show_id)),
+    hhmm_minutes=_hhmm_minutes,
 )
 
 

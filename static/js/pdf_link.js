@@ -21,6 +21,8 @@
     [/^(request|submitted|application) date$|\bdate (of )?(the )?(request|requested|submitted|application|submission)\b/, 'fw:requested_date'],
     [/\b(requested|submitted|ordered) by\b|^requester( name)?$/, 'fw:requested_by'],
     [new RegExp(`^(name of )?(the )?${PM}( name)?( print(ed)?)?$`), 'fw:pm_name'],
+    [/^(all |event |show |performance |fire watch |watch )?dates( of (the )?(event|show|fire watch|watch|performances?|use))?$|\bdate range\b/, 'fw:dates'],
+    [/\b(number|no) of days\b|^days$/, 'fw:days'],
     [/\bend(ing)? date\b|\bdate end(s|ed)?\b/, 'fw:end_date'],
     [/\b(start(ing)?|begin(ning)?) time\b|\btime (start|begin|in)(s|ning)?\b|^(start|begin|starts|begins|from)$/, 'fw:start'],
     [/\b(end(ing)?|finish|stop) time\b|\btime (end|finish|stop|out)s?\b|^(end|ends|finish|until|to)$/, 'fw:end'],
@@ -33,7 +35,7 @@
     [/\bfire (watch|guard) (fee|cost|price|charge|amount)\b/, 'fw:watch_cost'],
     [/\b(total|grand total) (cost|fee|price|charge|amount|due)\b|^(total|grand total|cost|amount|amount due)$/, 'fw:cost'],
     [/^(name of )?(the )?(event|show|production|performance|project)( name| title)?$|\bname of (the )?(event|show|production)\b/, 'fw:show_or_purpose'],
-    [/^(date|dates)$|\b(event|show|performance|watch|service|start) date\b|\bdate (of )?(the )?(event|show|performance|fire watch|watch|service|use)\b/, 'fw:watch_date'],
+    [/^date$|\b(event|show|performance|watch|service|start) date\b|\bdate (of )?(the )?(event|show|performance|fire watch|watch|service|use)\b/, 'fw:watch_date'],
     [/^(name of )?(the )?(venue|room|location|theat(er|re)|hall|space|building|facility)( name)?( room| venue| location)?$|\b(event|show|fire watch|venue|room) (location|name|room)\b|\blocation of\b/, 'fw:room'],
     [/\b(types?|kinds?|description|list) (of )?(the )?(special )?effects?\b|^(special )?effects?( (type|types|used|description))?$/, 'fw:effect'],
     [/^(notes|comments|remarks|details|description)$|\b(additional|other|special|pm|general) (notes|comments|remarks|information|instructions|details)\b/, 'fw:notes'],
@@ -157,7 +159,7 @@
 
   function selfTest() {
     const eq = (a, b, m) => { if (a !== b) { console.error(`FAIL ${m}: ${a} (want ${b})`); process.exitCode = 1; } };
-    const keys = ['show_or_purpose', 'watch_date', 'end_date', 'start', 'end', 'hours', 'extra_hours', 'room', 'effect', 'notes',
+    const keys = ['show_or_purpose', 'watch_date', 'dates', 'days', 'end_date', 'start', 'end', 'hours', 'extra_hours', 'room', 'effect', 'notes',
       'requested_by', 'requested_date', 'rate_type', 'permit', 'rate', 'hour_rate', 'watch_cost', 'cost', 'pm_name', 'pm_phone',
       'pm_email', 'manager_name'].map(k => ['fw:' + k, k]);
     ['Haze / Fog', 'Pyrotechnics', 'Open Flame', 'Candles', 'Dry Ice / Low Fog', 'Cryo / CO2', 'Other'].forEach(e => keys.push(['fw:effect_is:' + e, e]));
@@ -166,7 +168,7 @@
       ['production_manager', 'PRODUCTION MANAGER', 'contact_dropdown'], ['foh_a', 'FOH', 'text'], ['foh_b', 'FOH', 'text']]
       .map(([field_key, label, field_type]) => ({field_key, label, field_type}));
     const F = {fire: true, sources: keys, advance}, A = {fire: false, sources: keys, advance};
-    [['Event Name:', 'show_or_purpose'], ['Name of Event', 'show_or_purpose'], ['Show Title', 'show_or_purpose'], ['Date of Event', 'watch_date'], ['DATE', 'watch_date'],
+    [['Event Name:', 'show_or_purpose'], ['Name of Event', 'show_or_purpose'], ['Show Title', 'show_or_purpose'], ['Date of Event', 'watch_date'], ['DATE', 'watch_date'], ['Event Dates:', 'dates'], ['Dates of Performance', 'dates'], ['Number of Days', 'days'],
       ['Date Requested', 'requested_date'], ['Requested By', 'requested_by'], ['Location', 'room'], ['Venue / Room', 'room'],
       ['Contact Name', 'pm_name'], ['Contact Phone #', 'pm_phone'], ['Phone', 'pm_phone'], ['E-mail Address', 'pm_email'],
       ['Production Manager', 'pm_name'], ['Production Manager Cell', 'pm_phone'], ['Fire Watch Manager', 'manager_name'],

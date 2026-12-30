@@ -3032,10 +3032,11 @@ async function _saveScheduleNow(opts) {
   }
 }
 
-/* A row owned by a piano tuning or a fire watch: the selector of its <tr>
+/* A row owned by a piano tuning or a fire watch (a watch has one row for each
+   of its times: fire_key names one): the selector of its <tr>
    ('' = an ordinary row). `.piano-sched-row` = every managed (read-only) row. */
 function _schedManaged(r) {
-  return r.piano_id ? `tr[data-piano-id="${r.piano_id}"]` : r.fire_id ? `tr[data-fire-id="${r.fire_id}"]` : '';
+  return r.piano_id ? `tr[data-piano-id="${r.piano_id}"]` : r.fire_id ? `tr[data-fire-key="${CSS.escape(r.fire_key)}"]` : '';
 }
 
 /* Build a <tr> for a row that came from the server. */
@@ -3044,6 +3045,7 @@ function _schedServerRow(r) {
     const tr = document.createElement('tr');
     tr.className = 'schedule-row piano-sched-row fire-sched-row';
     tr.dataset.fireId = r.fire_id;
+    tr.dataset.fireKey = r.fire_key;
     tr.title = 'Fire Watch added this row. To change it, use the Fire Watch panel on the Advance tab.';
     tr.innerHTML = `
       ${_schedRO() ? '' : '<td class="drag-col"></td>'}
@@ -3159,7 +3161,7 @@ function _schedMerge(form, st) {
   const serverIds = new Set((st.rows || []).filter(r => !_schedManaged(r)).map(r => r.id));
   const serverManaged = (st.rows || []).map(_schedManaged).filter(Boolean);
   let changes = 0, needStructure = false, skipped = 0;
-  const touchedPanes = new Set();
+  const touchedPanes = new Set(), placeNew = new Set();   // placeNew = managed rows this merge added
   // An off-date day whose fire watch came, left or got rows beside it: its
   // note, buttons and tab change.
   Object.entries(panes).forEach(([key, pane]) => {
@@ -3177,8 +3179,8 @@ function _schedMerge(form, st) {
       const managed = _schedManaged(r);
       if (managed) {
         const tr = form.querySelector(managed);
-        if (!tr) { tbody.appendChild(_schedServerRow(r)); touchedPanes.add(pane); changes++; return; }
-        if (tr.closest('.sched-day-pane') !== pane) { tbody.appendChild(tr); touchedPanes.add(pane); changes++; }
+        if (!tr) { const n = _schedServerRow(r); tbody.appendChild(n); placeNew.add(n); touchedPanes.add(pane); changes++; return; }
+        if (tr.closest('.sched-day-pane') !== pane) { tbody.appendChild(tr); placeNew.add(tr); touchedPanes.add(pane); changes++; }
         if (_schedSetCells(tr, r)) changes++;
         return;
       }
@@ -3249,7 +3251,7 @@ function _schedMerge(form, st) {
       }
       _schedOrderBase[key] = JSON.stringify(rows.filter(r => !_schedManaged(r)).map(r => r.id));
     } else if (touchedPanes.has(pane)) {
-      _schedPlaceByTime(tbody, rows);
+      _schedPlaceByTime(tbody, rows, placeNew);
       // Not reordered here and nothing typed: the saved order is the baseline,
       // so an unrelated save from this tab never carries an order op.
       if (pane.dataset.reordered !== '1' && !tbody.querySelector('tr.schedule-row:not([data-row-id]):not(.piano-sched-row)')) {
@@ -3287,10 +3289,10 @@ function _schedMerge(form, st) {
 }
 
 /* Move rows that just arrived into time order without disturbing the rest. */
-function _schedPlaceByTime(tbody, serverRows) {
+function _schedPlaceByTime(tbody, serverRows, managed) {
   const newIds = new Set(serverRows.filter(r => !_schedManaged(r)).map(r => String(r.id)));
-  [...tbody.querySelectorAll('tr.schedule-row[data-row-id]')].forEach(tr => {
-    if (!newIds.has(tr.dataset.rowId) || !tr.classList.contains('field-synced')) return;
+  [...tbody.querySelectorAll('tr.schedule-row')].forEach(tr => {
+    if (!managed.has(tr) && (!newIds.has(tr.dataset.rowId) || !tr.classList.contains('field-synced'))) return;
     const k = _schedTimeKey(_schedCells(tr).start_time);
     if (k === null) return;
     const before = [...tbody.querySelectorAll('tr.schedule-row')].find(o => {
