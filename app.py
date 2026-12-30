@@ -1155,7 +1155,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.111.0'
+APP_VERSION = '3.112.0'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -19695,10 +19695,13 @@ def edit_pdf_template(tid):
         tdata['fields_parsed'] = json.loads(tdata.get('fields_json') or '[]')
     except (json.JSONDecodeError, TypeError):
         tdata['fields_parsed'] = []
+    # Two boxes with one name print one value; the next save stores the new name.
+    fire_watch_module.unique_box_names(tdata['fields_parsed'])
     return render_template('pdf_template_edit.html',
                            template=tdata,
                            fire_sources=(fire_watch_module.form_sources()
                                          if module_enabled('fire_watch') else []),
+                           is_fire_form=str(tid) == (get_app_setting('fire_watch_pdf_template_id', '') or ''),
                            user=get_current_user())
 
 
@@ -19767,6 +19770,7 @@ def save_pdf_template_fields(tid):
             # field on the same show. Blank means no auto-pull.
             'source_key': str(f.get('source_key') or '').strip() or None,
         })
+    fire_watch_module.unique_box_names(clean)
     db = get_db()
     _old = db.execute('SELECT fields_json FROM pdf_templates WHERE id=%s', (tid,)).fetchone()
     try:
