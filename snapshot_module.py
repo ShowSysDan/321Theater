@@ -86,7 +86,7 @@ RESTORE_BLOCKED = {
     # admin removed. The apps write their own registry rows.
     'app_registry', 'app_access',
     'app_sessions', 'active_sessions', 'user_presence', 'password_reset_tokens',
-    'gateway_otp_codes', 'ai_sessions', 'session_handoffs',
+    'gateway_otp_codes', 'ai_sessions', 'session_handoffs', 'ended_sessions',
     # AI job queue + weekly e-mail ledger (3.55.0): rewinding the ledger
     # would re-send a week's summary; queue rows are transient work.
     'ai_jobs', 'ai_weekly_email_log',

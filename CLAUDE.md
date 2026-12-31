@@ -1338,7 +1338,7 @@ app.py by ONE `prism_module.register(app, …)` call near the bottom plus the
 
 ## Sessions & the expiry watchdog (two clocks — don't conflate them)
 - **App session** (DB-backed, `app_sessions`, 12 h): SLIDES with activity —
-  the 5-minute role refresh (`_refresh_session_roles`) marks the session
+  the 5-minute store in `_refresh_session_roles` marks the session
   modified, which rewrites `expires_at = now + 12 h` and re-issues the cookie.
   Any open tab's polls keep it alive; it only runs out after a real gap
   (sleep/closed tab).
@@ -1354,10 +1354,28 @@ app.py by ONE `prism_module.register(app, …)` call near the bottom plus the
 - **Keep `/api/session/status` side-effect-free**: it must never mark the
   session modified or set cookies — it's polled by idle tabs and must not
   keep sessions alive by itself (`/api/*` is also excluded from hover
-  prefetch; keep it that way). Since 3.35.0 `_refresh_session_roles` skips
-  its 5-minute refresh on that endpoint (it only ENDS a deleted/locked
+  prefetch; keep it that way). Since 3.35.0 `_refresh_session_roles` never
+  stores the session on that endpoint (it only ENDS a deleted/locked
   account's session there), so the watchdog's own poll no longer slides it.
-- Syslog events: `SESSION_EXPIRED` (expired sid presented, fires once),
+- **A permission in the session is NEVER an answer (3.117.2, the owner's rule: 321T's security is on 321T's side).**
+  Linked apps write the same `app_sessions` rows. `_load()` reads the `users` row (`_SESSION_USER_COLS`) in the same
+  statement as the session, and `_refresh_session_roles` (every request, first before_request) writes every flag from it
+  through `_populate_session_from_user`; a failed read refuses the request. So a new session flag that gates anything is
+  written THERE, its column joins `_SESSION_USER_COLS`, and nothing may read a gating key that is not. `_321t_auth` =
+  {uid, at} is bookkeeping only (linked sign-in, 5-minute slide). A poll endpoint never stores the session.
+  `must_change_password` too comes from the row on every request; the forced-change page asks for no current password,
+  so setting the flag must end the user's sessions (`_end_other_sessions`).
+- End a session only with `_end_sessions()` (it also fills `ended_sessions`, so a linked app that writes the row back is
+  refused: `SESSION_REVIVED`), never a bare `DELETE FROM app_sessions` (expired rows excepted).
+- `APP_ACCESS_GUIDE.md` section 9 = the security list for ALL connected apps (never one app); README → Connected Apps →
+  "Security of connected apps" = the admin view. Keep both in step with what `_load` / the view really do.
+- 3.117.1, keep: `_csrf_protect` is registered AFTER `_refresh_session_roles`; `_origin_matches()` compares host AND
+  port (login too); a password change gives the current browser a new sid (`_end_other_sessions`); an IP `Host` is
+  trusted for mail links only when it is this server's (`_request_host_trusted`).
+- Viewer allow-lists: [] = ALL, so decode them with `_decode_viewer_list()` (unreadable = nothing), never
+  `_decode_json_list`; a page granted to viewers applies `get_document_viewer_settings()` venues itself. A new viewer
+  column joins `perms_changed` in `edit_user`.
+- Syslog events: `SESSION_FROM_LINKED_APP` (a session of a linked app), `SESSION_REVIVED`, `SESSION_EXPIRED` (expired sid presented, fires once),
   `SESSION_HARVEST count=N` (hourly sweep), `SESSION_EXTEND`, and
   `GATE_SESSION_EXPIRED` in the gateway journal (HTML navigations only —
   XHR polls stay silent).
@@ -2749,6 +2767,8 @@ in full. Module key `projects`, default OFF.
   reuse). The designer preview must always pass it.
 
 ## Public dashboards + read-only accounts (3.35.0)
+- `_dashboard_data_access_ok('<widget type>')`: a slug opens only the widget types on that dashboard
+  (`g.dash_widgets`); a new widget endpoint passes its type and joins `_DASH_OWN_DATA`.
 - `/d/<slug>` (`public_dashboard`): signed out — and for document viewers,
   who get the same anonymous render — base.html renders `auth_content`, so
   dashboard_view.html renders its body via `{{ self.content() }}` inside

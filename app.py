@@ -58,7 +58,7 @@ import tempfile
 import html as _html_mod
 from datetime import datetime, date, timedelta
 from decimal import Decimal
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 from werkzeug.exceptions import HTTPException
 import functools
 from functools import cache, wraps
@@ -387,7 +387,51 @@ class _DBSession(_CallbackDict, _FlaskSessionMixin):
         self.sid = sid
         self.new = new
         self.modified = False
+        self.account = None      # the `users` row read with the session (_load)
         self.db_down = False     # the store could not be read (_refuse_without_session_store)
+
+
+def _sid_hash(sid):
+    return hashlib.sha256(sid.encode('utf-8')).hexdigest()
+
+
+def _end_sessions(db, where, params):
+    """Delete app_sessions rows and remember their ids in ended_sessions
+    (caller commits). A linked app that saves such a session a moment later can
+    put the row back: 321Theater then still refuses it (_load, 3.117.2)."""
+    db.execute(
+        f'WITH gone AS (DELETE FROM app_sessions WHERE {where} RETURNING sid) '
+        "INSERT INTO ended_sessions (sid_hash) SELECT encode(sha256(convert_to(sid, 'UTF8')), 'hex') "
+        'FROM gone ON CONFLICT DO NOTHING', params)
+
+
+# The users columns that decide what a session may do. Read with the session on
+# EVERY request (_load), never believed from the session itself.
+_SESSION_USER_COLS = ('id, username, theme, role, display_name, is_readonly, is_scheduler, is_asset_manager, '
+                      'is_piano_manager, is_fire_watch_manager, is_document_viewer, viewer_venues, '
+                      'viewer_doc_types, viewer_labor_overview, viewer_show_calendar, is_locked, '
+                      'pending_approval, must_change_password')
+
+
+_late_migration = {'next': 0.0}
+_late_migration_lock = threading.Lock()
+
+
+def _migrate_late():
+    """The migration at start-up did not run (PostgreSQL was down then), so a
+    table that every request reads is not there. Run it now, at most once a
+    minute; until it is done the requests stay a 503."""
+    if not _late_migration_lock.acquire(blocking=False):
+        return
+    try:
+        if time.monotonic() >= _late_migration['next']:
+            _late_migration['next'] = time.monotonic() + 60
+            from init_db import migrate_db_postgres
+            migrate_db_postgres()
+    except Exception as e:
+        app.logger.error(f'late migration failed: {type(e).__name__}')
+    finally:
+        _late_migration_lock.release()
 
 
 class _DBSessionInterface(_FlaskSessionInterface):
@@ -399,15 +443,28 @@ class _DBSessionInterface(_FlaskSessionInterface):
         return secrets.token_urlsafe(32)
 
     def _load(self, sid):
-        """Return (data_dict, ok). ok=False if the row is missing or expired.
+        """Return (data_dict, ok, account). ok=False if the row is missing or
+        expired. account = the `users` row of its user_id column (dict or None).
         Raises when the store can't be read: that is not a signed-out user."""
         db = get_db()
         try:
             row = db.execute(
-                "SELECT data, expires_at, user_id FROM app_sessions WHERE sid = %s", (sid,)
+                'SELECT s.data, s.expires_at, s.user_id, '
+                "s.last_seen < LOCALTIMESTAMP - %s * INTERVAL '1 second' AS idle, "
+                'EXISTS (SELECT 1 FROM ended_sessions e WHERE e.sid_hash = %s) AS ended, '
+                f'(SELECT row_to_json(x) FROM (SELECT {_SESSION_USER_COLS} FROM users '
+                'WHERE id = s.user_id) x) AS account '
+                'FROM app_sessions s WHERE s.sid = %s',
+                (app.permanent_session_lifetime.total_seconds(), _sid_hash(sid), sid)
             ).fetchone()
             if not row:
-                return {}, False
+                return {}, False, None
+            if row['ended']:
+                # 321Theater ended it; a linked app wrote it back.
+                db.execute('DELETE FROM app_sessions WHERE sid = %s', (sid,))
+                db.commit()
+                syslog_logger.warning(f"SESSION_REVIVED user_id={row['user_id']} ip={request.remote_addr}")
+                return {}, False, None
             if _session_expires_dt(row['expires_at']) < datetime.utcnow():
                 try:
                     db.execute("DELETE FROM app_sessions WHERE sid = %s", (sid,))
@@ -423,7 +480,11 @@ class _DBSessionInterface(_FlaskSessionInterface):
                         f"sid={sid[:8]}… ip={request.remote_addr}")
                 except Exception:
                     pass
-                return {}, False
+                return {}, False, None
+            if row['idle']:
+                # A linked app can store a longer lifetime than ours. The row
+                # stays: it can still be good in that app.
+                return {}, False, None
         finally:
             db.close()
         try:
@@ -432,7 +493,7 @@ class _DBSessionInterface(_FlaskSessionInterface):
                 data = {}
         except (json.JSONDecodeError, TypeError, ValueError):
             data = {}
-        return data, True
+        return data, True, row['account']
 
     def get_cookie_domain(self, app):
         # SESSION_COOKIE_DOMAIN from .env, only for hosts under it (3.56.0).
@@ -456,14 +517,18 @@ class _DBSessionInterface(_FlaskSessionInterface):
             sids.reverse()
         for sid in sids[:3]:
             try:
-                data, ok = self._load(sid)
+                data, ok, account = self._load(sid)
             except Exception as e:
                 app.logger.error(f'session lookup failed: {e}')
+                if type(e).__name__ == 'UndefinedTable':
+                    _migrate_late()
                 down = _DBSession(sid=self._new_sid(), new=True)
                 down.db_down = True
                 return down
             if ok:
-                return _DBSession(data, sid=sid, new=False)
+                found = _DBSession(data, sid=sid, new=False)
+                found.account = account
+                return found
         # Never adopt a client-supplied sid that doesn't exist in our store —
         # mint a fresh one. Otherwise an attacker who plants a known sid via
         # an open-redirect / XSS-adjacent vector could pre-fixate the victim's
@@ -494,7 +559,7 @@ class _DBSessionInterface(_FlaskSessionInterface):
                 try:
                     db = get_db()
                     try:
-                        db.execute("DELETE FROM app_sessions WHERE sid = %s", (session.sid,))
+                        _end_sessions(db, 'sid = %s', (session.sid,))
                         db.commit()
                     finally:
                         db.close()
@@ -727,9 +792,9 @@ def _refuse_big_years():
     return msg, 400
 
 
-@app.before_request
 def _csrf_protect():
-    """Block cross-site state-changing requests."""
+    """Block cross-site state-changing requests. Registered after
+    _refresh_session_roles: the 403 page shows the user's own menu."""
     if request.method in _CSRF_SAFE_METHODS:
         return
     if request.endpoint in _CSRF_EXEMPT_ENDPOINTS:
@@ -761,21 +826,21 @@ def _csrf_protect():
 
 
 def _origin_matches():
-    """Check that Origin or Referer header matches our server."""
-    from urllib.parse import urlparse
-    # Check Origin header first (most reliable)
-    origin = request.headers.get('Origin')
-    if origin:
-        parsed = urlparse(origin)
-        return parsed.hostname == request.host.split(':')[0]
-    # Fall back to Referer
-    referer = request.headers.get('Referer')
-    if referer:
-        parsed = urlparse(referer)
-        return parsed.hostname == request.host.split(':')[0]
-    # No Origin or Referer — could be a direct form submission from same host
-    # (some privacy extensions strip Referer). Allow only if SameSite=Lax is set.
-    return True
+    """Check that the Origin or Referer header names THIS server: host and
+    port (a linked app on another port of the host gets the same cookies)."""
+    # Origin first (most reliable), else Referer
+    source = request.headers.get('Origin') or request.headers.get('Referer')
+    if not source:
+        # Neither — could be a direct form submission from same host (some
+        # privacy extensions strip Referer). Allow only if SameSite=Lax is set.
+        return True
+    try:
+        theirs, ours = urlparse(source), urlparse(f'//{request.host}')
+        default = {'http': 80, 'https': 443}.get(theirs.scheme)
+        return (bool(theirs.hostname) and theirs.hostname == ours.hostname
+                and (theirs.port or default) == (ours.port or default))
+    except ValueError:
+        return False
 
 
 @app.context_processor
@@ -1155,7 +1220,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.117.0'
+APP_VERSION = '3.117.2'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -2556,16 +2621,22 @@ def show_advance_editor_required(f):
 def _end_other_sessions(db, uid, reset_links=True):
     """After a password change or reset, sign the account out everywhere else
     (3.29.0): a stolen session cookie must not outlive the new password. The
-    current browser's session is kept when it belongs to that same account.
+    current browser stays signed in when it belongs to that same account, with
+    a NEW session id (3.117.1): a copy of its cookie ends too. Only a role
+    edit (reset_links=False) keeps the id.
     Emailed reset links that wait end too (3.110.1), for the same reason;
     a role edit passes reset_links=False (the password did not change)."""
     if reset_links:
         db.execute('UPDATE password_reset_tokens SET used=1 WHERE user_id=%s AND used=0', (uid,))
     keep = getattr(session, 'sid', None) if session.get('user_id') == uid else None
+    if keep and reset_links:
+        session.sid = secrets.token_urlsafe(32)
+        session.new = session.modified = True
+        keep = None
     if keep:
-        db.execute('DELETE FROM app_sessions WHERE user_id=%s AND sid <> %s', (uid, keep))
+        _end_sessions(db, 'user_id = %s AND sid <> %s', (uid, keep))
     else:
-        db.execute('DELETE FROM app_sessions WHERE user_id=%s', (uid,))
+        _end_sessions(db, 'user_id = %s', (uid,))
 
 
 def _end_view_as_keys():
@@ -2574,16 +2645,19 @@ def _end_view_as_keys():
         session.pop(k, None)
 
 
-# What _populate_session_from_user reads (+ is_locked, for its callers).
-_SESSION_USER_COLS = ('id, role, display_name, is_readonly, is_scheduler, is_asset_manager, '
-                      'is_piano_manager, is_fire_watch_manager, is_document_viewer, viewer_venues, '
-                      'viewer_doc_types, viewer_labor_overview, viewer_show_calendar, is_locked')
+# The session row is SHARED with the linked apps (app_sessions): any of them can
+# write any key in it. So a permission in the session is never an answer
+# (3.117.2): _refresh_session_roles writes all of them from `users` on every
+# request, before anything reads one. '_321t_auth' = {uid, at} is bookkeeping
+# only, nothing is allowed because of it: another uid = this person signed in
+# through a linked app; `at` = when the session was last extended.
+_SESSION_STAMP = '_321t_auth'
 
 
 def _populate_session_from_user(user, ts=None):
-    """Copy role / permission flags from a users row into the Flask session.
-    Used by both the login route (initial population) and the periodic role
-    refresh below."""
+    """Copy role / permission flags from a users row into the Flask session:
+    at sign-in and on every request (_refresh_session_roles). Every session
+    key that gates something is written HERE."""
     uid = user['id']
     session['user_id']            = uid
     if user.get('username') is not None:
@@ -2605,25 +2679,32 @@ def _populate_session_from_user(user, ts=None):
     session['is_piano_manager']   = bool(user.get('is_piano_manager', 0))
     session['is_fire_watch_manager'] = bool(user.get('is_fire_watch_manager', 0))
     session['is_document_viewer'] = bool(user.get('is_document_viewer', 0))
-    session['viewer_venues']      = _decode_json_list(user.get('viewer_venues'))
-    session['viewer_doc_types']   = _decode_json_list(user.get('viewer_doc_types'))
+    session['viewer_venues']      = _decode_viewer_list(user.get('viewer_venues'))
+    session['viewer_doc_types']   = _decode_viewer_list(user.get('viewer_doc_types'))
     session['viewer_labor_overview'] = bool(user.get('viewer_labor_overview', 0))
     session['viewer_show_calendar']  = bool(user.get('viewer_show_calendar', 0))
-    session['_role_checked_at']   = ts if ts is not None else datetime.utcnow().timestamp()
-    # If an admin is previewing via "view site as", this refresh just reloaded
-    # their REAL flags from the DB — re-apply the preview override so it doesn't
-    # silently expire on the periodic role refresh. Guarded on the saved real
+    if user.get('must_change_password'):
+        session['must_change_password'] = True
+    else:
+        session.pop('must_change_password', None)
+    # If an admin is previewing via "view site as", this just reloaded their
+    # REAL flags from the DB — re-apply the preview override. Guarded on the saved real
     # admin role so it never affects a genuine (non-preview) session.
     # 3.29.0: the saved real role is re-taken from the DB here, so a preview
     # can never carry an admin role the DB no longer grants; a demoted admin's
     # preview simply ends. So does one whose account became a document viewer:
     # the viewer gate overrides any preview and refuses its Exit button.
     if session.get('_view_as'):
-        if user['role'] == 'admin' and not session['is_document_viewer']:
+        if not isinstance(session['_view_as'], str) or session['_view_as'] not in _VIEW_AS_PROFILES:
+            _end_view_as_keys()
+        elif user['role'] == 'admin' and not session['is_document_viewer']:
             session['_real_role'] = 'admin'
             _apply_view_as_override(session['_view_as'])
         else:
             _end_view_as_keys()
+    elif '_real_role' in session:
+        _end_view_as_keys()      # no preview is on: not ours
+    session[_SESSION_STAMP] = {'uid': uid, 'at': ts if ts is not None else datetime.utcnow().timestamp()}
 
 
 def _connection_path():
@@ -2682,69 +2763,97 @@ def _record_connection(db, user_id):
         pass
 
 
+_SESSION_POLL_ENDPOINTS = ('api_session_status', 'api_presence', 'api_presence_leave')
+
+
 @app.before_request
 def _refresh_session_roles():
-    """Re-check user role/permissions from DB every 5 minutes to catch demotions."""
+    """Write the user's role / permissions from `users` into the session, on
+    every request (the row came with the session: no extra query). What the
+    session itself says about them is never used: a linked app can write it.
+    Once in 5 minutes the session is also stored again, which extends it."""
     if 'user_id' not in session:
         return
-    last_check = session.get('_role_checked_at', 0)
-    now = datetime.utcnow().timestamp()
-    if now - last_check < 300:  # 5 minutes
-        return
-    # The session watchdog's status poll must stay side-effect-free: a
-    # refresh marks the session modified, which slides expires_at, so the
-    # watchdog's own poll kept a session alive (on a document viewer's page
-    # it is the only poll). There, only END a deleted/locked account's
-    # session (the endpoint then answers authenticated=false); a live one is
-    # left for the next real request to refresh.
-    # Who's Online pings (3.89.0) are background polls too: an idle open tab
-    # must not keep its session alive by checking in.
-    status_poll = request.endpoint in ('api_session_status', 'api_presence',
-                                       'api_presence_leave')
+    # Background polls (the session watchdog, Who's Online) never store the
+    # session: that would extend it, and an idle open tab would keep itself
+    # signed in. They only END a deleted or locked account's session.
+    status_poll = request.endpoint in _SESSION_POLL_ENDPOINTS
+
+    def refuse(message=None):
+        session.clear()
+        if status_poll:
+            return None
+        if message:
+            flash(message, 'error')
+        return redirect(url_for('login'))
+
+    uid = session['user_id']
     try:
-        db = get_db()
+        uid = int(uid) if isinstance(uid, (int, str)) and not isinstance(uid, bool) else 0
+    except ValueError:
+        uid = 0
+    if not 0 < uid < 2 ** 31:
+        return refuse()          # another app's session, not a user of the shared directory
+
+    user = getattr(session, 'account', None)
+    column_ok = bool(user) and user['id'] == uid
+    if not column_ok:
+        # No DB session (DISABLE_DB_SESSIONS), or an app wrote another user_id
+        # in the column than in the data. A failed read is never "go on".
         try:
-            user = db.execute(
-                f'SELECT {_SESSION_USER_COLS}, COALESCE(pending_approval, 0) AS pending_approval '
-                'FROM users WHERE id=%s',
-                (session['user_id'],)
-            ).fetchone()
-            if not user:
-                session.clear()
-                return None if status_poll else redirect(url_for('login'))
-            # An account locked mid-session is booted on the next refresh (≤5 min).
-            if user['is_locked']:
-                session.clear()
-                if status_poll:
-                    return None
-                flash('This account is locked. Contact an administrator.', 'error')
-                return redirect(url_for('login'))
-            # Same for an account put back to "awaiting approval" (the
-            # shared directory's pending_approval = refused sign-in).
-            if user['pending_approval']:
-                session.clear()
-                if status_poll:
-                    return None
-                flash('This account waits for approval. Contact an administrator.', 'error')
-                return redirect(url_for('login'))
-            if status_poll:
-                return None
-            # Refresh last-connection so the path stays current if a user moves
-            # between the LAN and the gateway mid-session (same session cookie).
-            _record_connection(db, session['user_id'])
-        finally:
-            db.close()
-        _populate_session_from_user(user, ts=now)
-    except Exception:
-        pass
+            db = get_db()
+            try:
+                user = db.execute(f'SELECT {_SESSION_USER_COLS} FROM users WHERE id=%s', (uid,)).fetchone()
+            finally:
+                db.close()
+        except Exception as e:
+            raise db_adapter.DatabaseUnavailable('the user of the session could not be read') from e
+        if not user:
+            return refuse()
+    if user['is_locked']:
+        return refuse('This account is locked. Contact an administrator.')
+    if user['pending_approval']:
+        return refuse('This account waits for approval. Contact an administrator.')
+
+    was_modified, before = session.modified, dict(session)
+    old = session.get(_SESSION_STAMP)
+    old = old if isinstance(old, dict) else {}
+    ours = old.get('uid') == uid
+    now, at = datetime.utcnow().timestamp(), old.get('at')
+    fresh = ours and type(at) in (int, float) and now - 300 < at < now + 300
+    if not ours:
+        # Signed in through a linked app: what login() does here.
+        if old:
+            _end_view_as_keys()          # another person's preview
+        session.permanent = True
+        if not status_poll:
+            syslog_logger.info(f"SESSION_FROM_LINKED_APP user_id={uid} ip={request.remote_addr}")
+    _populate_session_from_user(user, ts=at if fresh else now)
+    if status_poll or (dict(session) == before and (column_ok or not hasattr(session, 'account'))):
+        session.modified = was_modified
+    elif not column_ok:
+        session.modified = True          # save_session corrects the column
+    if not status_poll and not fresh:
+        # The path stays current if a user moves between the LAN and the gateway.
+        try:
+            db = get_db()
+            try:
+                _record_connection(db, uid)
+            finally:
+                db.close()
+        except db_adapter.DatabaseUnavailable:
+            pass
+
+
+app.before_request(_csrf_protect)
 
 
 def get_current_user():
     if 'user_id' in session:
         return {
             'id': session['user_id'],
-            'username': session['username'],
-            'display_name': session.get('display_name', session['username']),
+            'username': session.get('username', ''),
+            'display_name': session.get('display_name', session.get('username', '')),
             'role': session.get('user_role', 'user'),
             'theme': session.get('theme', 'dark'),
             'is_restricted': session.get('is_restricted', False),
@@ -2903,6 +3012,13 @@ def _tentative_guard():
         row = db.execute(_TENTATIVE_ROW_SQL, (sid,)).fetchone()
         uid = session.get('user_id')
         if row and row['is_tentative'] and not _tentative_visible(db, uid, row):
+            # The same answer as for any other id: a different one would tell
+            # which ids are drafts or deleted shows.
+            if not uid and not (request.endpoint or '').startswith('public_'):
+                return _to_login()
+            gate = _viewer_gate()
+            if gate is not None:
+                return gate
             abort(404)
         if row and row['is_tentative'] >= _SHOW_DELETED and request.endpoint != 'undelete_show' \
                 and request.method not in ('GET', 'HEAD', 'OPTIONS'):
@@ -2949,24 +3065,37 @@ def _decode_json_list(raw):
     return []
 
 
+def _decode_viewer_list(raw):
+    """_decode_json_list for a viewer's allow-list, where [] means "all": a
+    value that can't be read is a list that matches nothing."""
+    if raw and not isinstance(raw, list):
+        try:
+            v = json.loads(raw)
+        except (TypeError, ValueError):
+            v = 0
+        if v is not None and not isinstance(v, list):
+            return ['(unreadable)']
+    return _decode_json_list(raw)
+
+
 def get_document_viewer_settings(user_id):
     """Return (is_viewer: bool, venues: list[str], doc_types: list[str]).
     Empty lists mean 'no filter' (allow everything of that dimension)."""
     db = get_db()
     try:
+        # A failed read must raise: "not a viewer" would mean no venue filter.
         user = db.execute(
             'SELECT is_document_viewer, viewer_venues, viewer_doc_types '
             'FROM users WHERE id=%s', (user_id,)
         ).fetchone()
-    except Exception:
-        user = None
-    db.close()
+    finally:
+        db.close()
     if not user:
         return False, [], []
     return (
         bool(user['is_document_viewer'] or 0),
-        _decode_json_list(user['viewer_venues']),
-        _decode_json_list(user['viewer_doc_types']),
+        _decode_viewer_list(user['viewer_venues']),
+        _decode_viewer_list(user['viewer_doc_types']),
     )
 
 
@@ -3663,6 +3792,7 @@ def _hourly_maintenance_work():
         # One savepoint per step: a step that fails must not undo the others.
         for step, sql, params in (
             ('app_sessions', 'DELETE FROM app_sessions WHERE expires_at < %s', (datetime.utcnow(),)),
+            ('ended_sessions', "DELETE FROM ended_sessions WHERE ended_at < NOW() - INTERVAL '90 days'", None),
             # Browser/screen records (3.33.0): keep 180 days of last use.
             ('user_clients', "DELETE FROM user_clients WHERE last_seen < NOW() - INTERVAL '180 days'", None),
             # "Switch server" hand-off tokens live 60 s; keep a day for tracing.
@@ -4322,9 +4452,9 @@ def _request_host_trusted():
     The Host header is whatever the client sent: a LAN client posting
     /forgot-password with `Host: evil.example` used to get the victim a
     genuine reset email linking to evil.example (token stolen on click).
-    Trusted: an IP address or localhost, a name in ALLOWED_HOSTS (.env), or a
-    request through the gateway (TRUSTED_PROXY_IPS peer: Caddy only serves
-    its own site name)."""
+    Trusted: localhost, an address of THIS server (3.117.1; before, any IP
+    address), a name or address in ALLOWED_HOSTS (.env), or a request through
+    the gateway (TRUSTED_PROXY_IPS peer: Caddy only serves its own site name)."""
     if not has_request_context():
         return False
     if request.environ.get('werkzeug.proxy_fix.orig_remote_addr'):
@@ -4332,13 +4462,30 @@ def _request_host_trusted():
     name = _request_host_name()
     if not name:
         return False
-    try:
-        ipaddress.ip_address(name)
-        return True
-    except ValueError:
-        pass
     allowed = {h.strip().lower() for h in (app_config.get('ALLOWED_HOSTS') or '').split(',') if h.strip()}
-    return name == 'localhost' or name in allowed
+    if name == 'localhost' or name in allowed:
+        return True
+    try:
+        addr = _plain_ip(name)
+    except ValueError:
+        return False
+    if addr.is_loopback:
+        return True
+    own = _cluster_self_url()
+    if own and name == urlparse(own).hostname:
+        return True
+    # The address that the browser really connected to.
+    sock = request.environ.get('gunicorn.socket') or request.environ.get('werkzeug.socket')
+    try:
+        return addr == _plain_ip(sock.getsockname()[0])
+    except (AttributeError, OSError, ValueError, IndexError, TypeError):
+        return False
+
+
+def _plain_ip(text):
+    """An ip_address; ::ffff:10.0.0.1 is 10.0.0.1. ValueError when it is not one."""
+    ip = ipaddress.ip_address(text)
+    return getattr(ip, 'ipv4_mapped', None) or ip
 
 
 def _mail_url(path):
@@ -7786,6 +7933,8 @@ def login():
         return redirect(url_for('index'))
 
     if request.method == 'POST':
+        if not _origin_matches():
+            abort(403)       # another site must not sign this browser in as someone else
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '')
         db = get_db()
@@ -7881,15 +8030,25 @@ def login():
 @app.route('/logout')
 def logout():
     syslog_logger.info(f"LOGOUT user={session.get('username')}")
-    if session.get('user_id'):
+    name = app.config.get('SESSION_COOKIE_NAME', 'session')
+    sids = [v for v in request.cookies.getlist(name) if _SID_RE.match(v)][:3]
+    if session.get('user_id') or sids:
         db = get_db()
         try:
-            log_audit(db, 'LOGOUT', 'user', session['user_id'])
+            if session.get('user_id'):
+                log_audit(db, 'LOGOUT', 'user', session['user_id'])
+            # Every session this browser presents: it can hold a host-only and
+            # a parent-domain cookie, and the second one signed it in again.
+            if sids:
+                _end_sessions(db, 'sid = ANY(%s)', (sids,))
             db.commit()
         finally:
             db.close()
     session.clear()
     resp = redirect(url_for('login'))
+    dom = _session_cookie_domain_setting()
+    if dom and sids and (_request_host_name() == dom or _request_host_name().endswith('.' + dom)):
+        resp.delete_cookie(name, domain=dom)
     # Gateway users: also drop the gateway pre-auth so logout sends them back
     # to the email-code gate, not straight to the app login behind a still-
     # valid gate cookie.
@@ -8102,7 +8261,7 @@ def _handoff_check(db, row, own):
     except (TypeError, ValueError):
         data = {}
     if (not isinstance(data, dict) or data.get('user_id') != row['user_id']
-            or data.get('must_change_password')):
+            or user.get('must_change_password')):
         return 'session_gone', None, None
     return None, user, data
 
@@ -8114,7 +8273,7 @@ def _handoff_complete(db, row, user, data, own):
         # This browser held a different session on this host: the person
         # confirmed replacing it (or it was their own), so drop its row
         # rather than orphan it.
-        db.execute('DELETE FROM app_sessions WHERE sid = %s', (old_sid,))
+        _end_sessions(db, 'sid = %s', (old_sid,))
         db.commit()
     session.clear()
     session.sid = row['sid']
@@ -8244,9 +8403,8 @@ def auth_handoff():
 def api_session_status():
     """Seconds until THIS app's session dies. Deliberately read-only toward
     the session: reading flask.session never marks it modified, so this poll
-    writes no cookie and no app_sessions row (_refresh_session_roles skips
-    its 5-minute refresh here and only ends a deleted/locked account's
-    session). Answers JSON for logged-out
+    writes no cookie and no app_sessions row (_refresh_session_roles never
+    stores the session here; it only ends a deleted/locked account's). Answers JSON for logged-out
     callers too (authenticated=false is the watchdog's death signal) — a
     @login_required redirect-to-HTML would break the fetch()."""
     out = {
@@ -8667,8 +8825,8 @@ _VIEW_AS_PROFILES = {
 def _apply_view_as_override(view_as):
     """Overwrite the live permission session keys to emulate `view_as`.
 
-    Shared by the view-as route and the periodic role refresh so a preview
-    survives the 5-minute re-read from the DB instead of silently expiring.
+    Shared by the view-as route and _populate_session_from_user (which reads
+    the real flags on every request, so the preview is applied again).
     Unknown modes are ignored (leave the session untouched)."""
     profile = _VIEW_AS_PROFILES.get(view_as)
     if profile is None:
@@ -18179,8 +18337,8 @@ def settings():
     users = []
     for u in users_raw:
         ud = dict(u)
-        ud['viewer_venues_list']    = _decode_json_list(ud.get('viewer_venues'))
-        ud['viewer_doc_types_list'] = _decode_json_list(ud.get('viewer_doc_types'))
+        ud['viewer_venues_list']    = _decode_viewer_list(ud.get('viewer_venues'))
+        ud['viewer_doc_types_list'] = _decode_viewer_list(ud.get('viewer_doc_types'))
         users.append(ud)
     # The other apps on this user directory (Edit User dialog, admins only).
     conn_apps, conn_access = [], {}
@@ -18658,12 +18816,26 @@ def edit_user(uid):
         db.close()
         return jsonify({'success': False, 'error': 'User not found'}), 404
     was_document_viewer = bool(row.get('is_document_viewer', 0))
+    old_venues, old_types = (_decode_viewer_list(row[k]) for k in ('viewer_venues', 'viewer_doc_types'))
+    if was_document_viewer and is_document_viewer and not data.get('viewer_all'):
+        # An empty list means "all". Never go there from a limit without a question.
+        wider = [t for t, old, new in (('all venues', old_venues, viewer_venues_list),
+                                       ('all document types', old_types, viewer_doc_types_list))
+                 if old and not new]
+        if wider:
+            db.close()
+            return jsonify({'success': False, 'needs_viewer_all': True,
+                            'error': f"Nothing is selected. This user will then see {' and '.join(wider)}."}), 409
     perms_changed = (
         (row['role'], bool(row['is_readonly']), bool(row['is_scheduler']),
          bool(row['is_asset_manager']), bool(row['is_piano_manager']),
-         bool(row['is_fire_watch_manager']), was_document_viewer)
+         bool(row['is_fire_watch_manager']), was_document_viewer,
+         bool(row['viewer_labor_overview']), bool(row['viewer_show_calendar']),
+         set(old_venues), set(old_types))
         != (role, bool(is_readonly), bool(is_scheduler), bool(is_asset_manager),
-            bool(is_piano_manager), bool(is_fire_watch_manager), bool(is_document_viewer)))
+            bool(is_piano_manager), bool(is_fire_watch_manager), bool(is_document_viewer),
+            bool(viewer_labor_overview), bool(viewer_show_calendar),
+            set(viewer_venues_list), set(viewer_doc_types_list)))
     db.execute(
         'UPDATE users SET display_name=%s, email=%s, role=%s, is_readonly=%s, '
         '                 is_scheduler=%s, is_asset_manager=%s, is_piano_manager=%s, '
@@ -18678,16 +18850,14 @@ def edit_user(uid):
          is_app_user, is_app_admin, uid)
     )
     # If the role or any permission flag changed, end the user's active
-    # sessions so the new permission set takes effect immediately instead of
-    # after the next 5-minute role refresh (3.29.0: before, only the doc-viewer
-    # flag did, and a demoted admin kept admin for up to 5 minutes, enough to
-    # re-promote themselves). Your own edit re-reads your role on the next
-    # request instead of signing you out.
-    if perms_changed:
-        if uid == session.get('user_id'):
-            session['_role_checked_at'] = 0
-        else:
-            _end_other_sessions(db, uid, reset_links=False)
+    # sessions (3.29.0): 321Theater itself reads the new set on their next
+    # request, a linked app with this session must ask again. Your own edit
+    # does not sign you out.
+    if perms_changed and uid != session.get('user_id'):
+        _end_other_sessions(db, uid, reset_links=False)
+    if (row.get('email') or '').strip().lower() != email.lower():
+        # A reset link that waits in the old mailbox must not open the account.
+        db.execute('UPDATE password_reset_tokens SET used=1 WHERE user_id=%s AND used=0', (uid,))
     log_audit_save(db, 'USER_EDIT', 'user', uid,
               before=row, after=_user_audit_row(db, uid),
               detail=(f'role={role} readonly={is_readonly} scheduler={is_scheduler} '
@@ -18797,8 +18967,7 @@ def toggle_user_lock(uid):
     else:
         new_locked = 0 if row['is_locked'] else 1
     db.execute('UPDATE users SET is_locked=%s WHERE id=%s', (new_locked, uid))
-    # Locking: terminate any active sessions right away so the block takes
-    # effect immediately instead of waiting for the 5-minute role refresh.
+    # Locking: end every session, here and in the apps that share them.
     if new_locked:
         _end_other_sessions(db, uid)
     log_audit_save(db, 'USER_LOCK' if new_locked else 'USER_UNLOCK', 'user', uid,
@@ -18847,6 +19016,9 @@ def toggle_force_password_change(uid):
     blocked) until they pick a new password meeting the complexity policy.
 
     Body: {"force": true|false}. If omitted, the current state is toggled."""
+    if uid == session.get('user_id'):
+        return jsonify({'success': False, 'error': 'You cannot set this on your account. '
+                                                   'Change your password in My Account.'}), 400
     data = _json_obj()
     db = get_db()
     row = db.execute('SELECT username, must_change_password FROM users WHERE id=%s',
@@ -18859,6 +19031,10 @@ def toggle_force_password_change(uid):
     else:
         new_val = 0 if row.get('must_change_password') else 1
     db.execute('UPDATE users SET must_change_password=%s WHERE id=%s', (new_val, uid))
+    if new_val:
+        # The change page does not ask for the current password, so only a
+        # person who just signed in with it may get there, never an open session.
+        _end_other_sessions(db, uid, reset_links=False)
     log_audit_save(db, 'USER_FORCE_PW_CHANGE' if new_val else 'USER_FORCE_PW_CHANGE_CLEARED',
                    'user', uid,
                    before={'password_change_required': row.get('must_change_password') or 0},
@@ -21981,13 +22157,13 @@ def _get_distinct_venues(db):
     # Secondary sources: values actually saved on shows
     for row in db.execute(
         "SELECT DISTINCT venue FROM shows WHERE venue IS NOT NULL AND TRIM(venue) != '' "
-        "AND COALESCE(is_tentative, 0) < 2"
+        "AND COALESCE(is_tentative, 0) = 0"
     ).fetchall():
         venues.add(row[0].strip())
 
     for row in db.execute(
         "SELECT DISTINCT field_value FROM advance_data WHERE field_key='venue' AND field_value IS NOT NULL AND TRIM(field_value) != '' "
-        "AND NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = advance_data.show_id AND COALESCE(s.is_tentative, 0) >= 2)"
+        "AND NOT EXISTS (SELECT 1 FROM shows s WHERE s.id = advance_data.show_id AND COALESCE(s.is_tentative, 0) <> 0)"
     ).fetchall():
         venues.add(row[0].strip())
 
@@ -22340,7 +22516,7 @@ def _arts_group_same_key(db, name, exclude_id):
 
 
 @app.route('/settings/arts-groups', methods=['GET'])
-@login_required
+@content_admin_required
 def arts_groups_list():
     # try/finally on every arts-group route: get_db() opens a fresh
     # connection per call, so an exception before close() leaks it.
@@ -22393,7 +22569,7 @@ def arts_groups_add():
 
 
 @app.route('/settings/arts-groups/<int:gid>', methods=['GET'])
-@login_required
+@content_admin_required
 def arts_groups_get(gid):
     db = get_db()
     try:
@@ -23319,6 +23495,7 @@ def public_shows():
     shows = db.execute("""
         SELECT id, name, show_date, show_time, venue, advance_version, schedule_version
         FROM shows WHERE status='active' AND COALESCE(is_tentative, 0) = 0
+          AND COALESCE(is_test, 0) = 0
         ORDER BY show_date ASC NULLS LAST
     """).fetchall()
     db.close()
@@ -23330,7 +23507,8 @@ def _public_export_pdf(show_id, export_type, label):
     (the public advance / schedule links)."""
     db = get_db()
     row = _latest_issued_export(db, show_id, export_type)
-    show = db.execute("SELECT * FROM shows WHERE id=%s AND status='active' AND COALESCE(is_tentative, 0) = 0", (show_id,)).fetchone()
+    show = db.execute("SELECT * FROM shows WHERE id=%s AND status='active' AND COALESCE(is_tentative, 0) = 0 "
+                      "AND COALESCE(is_test, 0) = 0", (show_id,)).fetchone()
     db.close()
     if not show or not row:
         abort(404)
@@ -26893,6 +27071,11 @@ def labor_overview():
     next_url   = url_for('labor_overview', **{nav_key: (week_start + timedelta(days=7)).isoformat()})
     today_iso  = today.isoformat()
 
+    # A document viewer's venue filter holds here too (3.117.1): the shows of
+    # those venues only, and no overhead lines (they have no venue).
+    is_viewer, venues, _ = get_document_viewer_settings(session['user_id'])
+    limited = is_viewer and bool(venues)
+
     # ── Show labor — joined with the show, position, and the scheduled tech.
     show_rows = db.execute(f"""
         SELECT
@@ -26921,12 +27104,13 @@ def labor_overview():
           AND COALESCE(s.is_cancelled, 0) = 0
           AND COALESCE(s.is_tentative, 0) = 0
           AND COALESCE(lr.work_date, s.show_date) BETWEEN %s AND %s
+          {'AND s.venue = ANY(%s)' if limited else ''}
         ORDER BY work_date, s.name, lr.sort_order, lr.id
-    """, (week_start.isoformat(), week_end.isoformat())).fetchall()
+    """, (week_start.isoformat(), week_end.isoformat()) + ((venues,) if limited else ())).fetchall()
 
     # ── Overhead / project labor — group provides the contact name; project
     # provides a fallback contact and a colour for visual grouping.
-    oh_rows = db.execute("""
+    oh_rows = [] if limited else db.execute("""
         SELECT
             COALESCE(r.work_date, g.work_date) AS work_date,
             g.id AS group_id,
@@ -34259,6 +34443,23 @@ def _dbt_snapshot(db, table, row_id):
     return snap
 
 
+def _dbt_show_refusal(table, before):
+    """A show line follows its show: 404 when this user can't open the show,
+    409 when the show is deleted (view-only for everyone). None = go on."""
+    if table != 'show_assets' or not before.get('show_id'):
+        return None
+    db = get_db()
+    try:
+        show = db.execute(_TENTATIVE_ROW_SQL, (before['show_id'],)).fetchone()
+        if not _tentative_visible(db, session['user_id'], show):
+            return jsonify({'error': 'Row not found'}), 404
+    finally:
+        db.close()
+    if show and show['is_tentative'] and show['is_tentative'] >= _SHOW_DELETED:
+        return jsonify({'error': 'This show is deleted. Restore the show before you change it.'}), 409
+    return None
+
+
 def _dbt_jsonable(row_dict):
     """PostgreSQL hands back date/datetime/Decimal objects and memoryview for
     blobs — normalize them to JSON-safe values for the UI."""
@@ -34484,6 +34685,9 @@ def asset_dbt_rows(table):
             clauses.append(f"{cfg['id_col']} = %s")
             params.append(int(q))
         where = 'WHERE (' + ' OR '.join(clauses) + ')'
+    if table == 'show_assets' and session.get('user_role') != 'admin':
+        # Tentative and deleted shows are not theirs to see.
+        where += (' AND ' if where else 'WHERE ') + 'COALESCE(s.is_tentative, 0) = 0'
 
     db = get_db()
     count_sql = f"SELECT COUNT(*) FROM ({cfg['select']} {where}) AS _sub"
@@ -34523,6 +34727,10 @@ def asset_dbt_update(table, row_id):
     if not before:
         db.close()
         return jsonify({'error': 'Row not found'}), 404
+    refused = _dbt_show_refusal(table, before)
+    if refused:
+        db.close()
+        return refused
     try:
         clean = {col: _dbt_coerce(db, col, cfg['editable'][col], val, row_id=row_id)
                  for col, val in updates.items()}
@@ -34572,6 +34780,10 @@ def asset_dbt_delete(table, row_id):
     if not before:
         db.close()
         return jsonify({'error': 'Row not found'}), 404
+    refused = _dbt_show_refusal(table, before)
+    if refused:
+        db.close()
+        return refused
 
     def _count(sql, args):
         return db.execute(sql, args).fetchone()[0]
@@ -40292,13 +40504,18 @@ def _dashboard_full_access():
     return bool(session.get('user_id')) and not session.get('is_document_viewer')
 
 
-def _dashboard_data_access_ok():
+# Widget types with a data endpoint of their own; every other type draws from
+# /api/assets/availability.
+_DASH_OWN_DATA = ('calendar', 'venue_overview', 'skills', 'asset_calendar', 'reservation_timeline', 'saved_report')
+
+
+def _dashboard_data_access_ok(wtype=None):
     """Guard for the dashboard/asset widget-data endpoints. These feed both
     the logged-in dashboards AND the anonymous public dashboard (/d/<slug>),
     so allow a request when EITHER the caller is signed in OR it carries the
-    ?slug= of a genuinely public dashboard. Without this, anyone who can
-    reach the server could pull crew/asset/show aggregates with no account
-    and no slug. A document viewer is checked by slug like a visitor."""
+    ?slug= of a genuinely public dashboard that HAS a widget of this type
+    (3.117.1; None = one of the asset availability widgets). A document viewer
+    is checked by slug like a visitor. g.dash_widgets = those widgets."""
     if _dashboard_full_access():
         return True
     slug = request.args.get('slug', '')
@@ -40307,17 +40524,23 @@ def _dashboard_data_access_ok():
     db = get_db()
     try:
         row = db.execute(
-            'SELECT 1 FROM asset_dashboards WHERE public_slug = %s AND is_public = 1',
+            'SELECT layout, config_json FROM asset_dashboards WHERE public_slug = %s AND is_public = 1',
             (slug,)).fetchone()
     finally:
         db.close()
-    return row is not None
+    if not row:
+        return False
+    # As dashboard_view.html: no widget list = the one widget named by `layout`.
+    widgets = _dash_widgets(_dash_config(row['config_json'])) or [{'type': row['layout']}]
+    g.dash_widgets = [w for w in widgets if isinstance(w, dict) and (
+        w.get('type') == wtype if wtype else w.get('type') not in _DASH_OWN_DATA)]
+    return bool(g.dash_widgets)
 
 
 @app.route('/api/dashboard/shows-calendar')
 def api_dashboard_shows_calendar():
     """Return shows per day for a date range (for calendar widget). Public-safe."""
-    if not _dashboard_data_access_ok():
+    if not _dashboard_data_access_ok('calendar'):
         abort(403)
     date_from = request.args.get('from', '')
     date_to   = request.args.get('to', '')
@@ -40417,7 +40640,7 @@ def _venue_ov_details(db, ids, notes=True):
 @app.route('/api/dashboard/venue-overview')
 def api_dashboard_venue_overview():
     """Shows by Venue widget data: {from, to, full, truncated, venues: [{venue, shows}]}."""
-    if not _dashboard_data_access_ok():
+    if not _dashboard_data_access_ok('venue_overview'):
         abort(403)
     d_from = _as_date(request.args.get('from') or '')
     d_to = _as_date(request.args.get('to') or '')
@@ -40471,9 +40694,16 @@ def api_dashboard_venue_overview():
         dv = _as_date(v)
         return dv.isoformat() if dv else None
 
+    # A visitor gets only the venue that the owner picked on the widget.
+    only = None
+    if not full:
+        picks = [' '.join(str(w.get('venue') or '').split()).lower() for w in g.dash_widgets]
+        only = set(picks) if all(picks) else None
     groups = {}
     for r in rows:
         venue = ' '.join(r['venue'].split())
+        if only is not None and venue.lower() not in only:
+            continue
         s = {'id': r['id'], 'name': r['name'],
              'load_in_date': iso(r['load_in_date']), 'load_out_date': iso(r['load_out_date']),
              'first_perf': iso(r['p_first'] or r['show_date']),
@@ -40504,7 +40734,7 @@ def api_dashboard_venue_overview():
 @app.route('/api/dashboard/skills-summary')
 def api_dashboard_skills_summary():
     """Return technician skill coverage per position (active technicians only)."""
-    if not _dashboard_data_access_ok():
+    if not _dashboard_data_access_ok('skills'):
         abort(403)
     db = get_db()
     try:
@@ -40548,7 +40778,7 @@ def api_dashboard_skills_summary():
 @app.route('/api/dashboard/asset-calendar')
 def api_dashboard_asset_calendar():
     """Per-day availability for one asset type — used by the asset calendar widget."""
-    if not _dashboard_data_access_ok():
+    if not _dashboard_data_access_ok('asset_calendar'):
         abort(403)
     from datetime import date as _date, timedelta
     type_id   = request.args.get('type_id', type=int)
@@ -40598,6 +40828,10 @@ def api_dashboard_asset_calendar():
         # it as a component (see _component_demand), so the calendar agrees with
         # _get_asset_availability and the overbooked scan.
         reservations = [] if unlimited else _component_demand(db, type_id, cur, end)
+        # A visitor gets no names of archived shows; the counts stay correct.
+        unnamed = set() if _dashboard_full_access() else {r['id'] for r in db.execute(
+            "SELECT id FROM shows WHERE id = ANY(%s) AND status = 'archived'",
+            ([r['show_id'] for r in reservations],)).fetchall()}
     finally:
         db.close()
 
@@ -40614,7 +40848,8 @@ def api_dashboard_asset_calendar():
                 and str(r['rental_start']) <= ds <= str(r['rental_end'])
             ]
             day_rsv = sum(s['quantity'] for s in day_shows)
-            days.append({'date': ds, 'available': total - in_maint - reserve - day_rsv, 'reserved': day_rsv, 'shows': day_shows})
+            days.append({'date': ds, 'available': total - in_maint - reserve - day_rsv, 'reserved': day_rsv,
+                         'shows': [x for x in day_shows if x['id'] not in unnamed]})
         cur += timedelta(days=1)
 
     return jsonify({
@@ -40645,7 +40880,7 @@ def api_dashboard_reservation_timeline():
     Public-safe: mirrors the asset-calendar widget, which already
     surfaces show names per reserved day without a login.
     """
-    if not _dashboard_data_access_ok():
+    if not _dashboard_data_access_ok('reservation_timeline'):
         abort(403)
     date_from = _as_date(request.args.get('from'))
     date_to   = _as_date(request.args.get('to'))
@@ -40653,6 +40888,9 @@ def api_dashboard_reservation_timeline():
         return jsonify({'error': 'from, to required'}), 400
     if date_to < date_from:
         date_from, date_to = date_to, date_from
+    if not _dashboard_full_access() and (date_to - date_from).days > 1100:
+        # The widget itself stops at about 900 days.
+        return jsonify({'error': 'Select a shorter date range.'}), 400
 
     db = get_db()
     w_start = 'COALESCE(sa.rental_start, s.load_in_date, s.show_date)'

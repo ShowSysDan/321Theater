@@ -13,7 +13,7 @@
 
 ## Version Numbering
 
-**Current version: `3.117.0`**
+**Current version: `3.117.2`**
 
 This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
 
@@ -33,6 +33,8 @@ This project uses **semantic versioning**: `MAJOR.MINOR.PATCH`
  select MAJOR or MINOR from the effect of the change
 > - Always commit the version change in the same commit as the function or the correction
 Version history:
+- `3.117.2` — **321Theater never uses a permission that is in the session, and the guide for connected apps has a security section.** Version 3.117.1 put a mark on the permissions that 321Theater wrote in the shared session. But a connected app that wrote the same mark could still change them. **Permissions:** now 321Theater reads the role, the viewer limits and the manager permissions from the user directory on each request, together with the session. Thus, a change to a user or a lock applies on the next request, not after 5 minutes. A temporary password is also examined on each request: before, a connected app could remove that rule, or open the page for a new password without the current one. **Require PW Change** now signs the user out, thus only a person who knows the password can set the new one. **Ended sessions:** a sign-out, a new password, a lock or a change of permissions ends a session. If a connected app writes that session back, 321Theater refuses it (syslog `SESSION_REVIVED`, new table `ended_sessions`). 321Theater also refuses a session with no activity for 12 hours, also if a connected app stored a longer time. **Guides:** `APP_ACCESS_GUIDE.md` section 9 lists 17 security risks for all connected apps, each with a correction and a test, and a text for an AI assistant. **[Connected Apps](#connected-apps)** has a new part for admins about the risks. Redeploy the **main app** on all servers.
+- `3.117.1` — **Security fix: a sign-in through a linked app now gets the correct permissions in 321Theater.** The linked apps share the session table with 321Theater. Before, a user could sign in to a linked app and then open 321Theater. 321Theater then used the permissions that the linked app wrote in the session, for 5 minutes or longer. Thus, a document viewer could see the full app as a read-only user, without the venue filter. Now 321Theater puts its own mark on the permissions that it writes. If the mark is not there or is not correct, 321Theater reads the permissions from the user directory before it opens a page. This includes the role, the viewer settings (venues, document types), the manager permissions and "View site as". If the user directory gives no answer, 321Theater refuses the request. **Temporary password:** a user who must set a new password must do so also after a sign-in through a linked app. **Log:** a new syslog line `SESSION_FROM_LINKED_APP` shows the user ID and the IP address. After this update, each session that is open writes this line one time. **For the linked apps:** `SHARED_SESSIONS.md` has a new section about the permission keys in the session. No change to the linked apps is necessary for this fix. **More corrections, from a check of all sign-in and permission rules:** **(1) Document viewers.** The Labor Overview now obeys the venue filter. With a venue limit, it shows only the shows of those venues, and no overhead crew. A change to the venues, document types or extra pages of a viewer stops their sessions immediately. The Edit User dialog keeps a saved venue that is not in the venue list. Before, a save removed that venue, and an empty list means all venues. A save that removes a limit now asks first. **(2) Password reset e-mails.** If `public_base_url` is blank, a forged `Host` header with an IP address could put a different address into a reset link. Now the app accepts only an address of this server or an entry in `ALLOWED_HOSTS`. If a load balancer has its own IP address, set `public_base_url` or add that address to `ALLOWED_HOSTS`. **(3) Passwords and sessions.** When you change your password, your browser gets a new session, and a copied session cookie stops. **Log out** stops each session that the browser holds. A change of the e-mail address stops the reset links that wait. The sign-in form refuses a request from a different site, and each write also compares the port of the server. **(4) Public dashboards.** A public link gives data only for the widgets of that dashboard. If the owner selected a venue in Shows by Venue, the link gives only that venue. **(5) Tentative and deleted shows.** Asset DB Tools shows and changes their lines only for admins (nobody can change a line of a deleted show). Their venues do not show in the venue lists, and a person without access cannot find which show IDs they use. **(6) Other.** Only staff and admins can read the contacts and notes of the Performance Companies in Settings. The Public Show Page does not show test shows. `APP_ACCESS_GUIDE.md` and `SHARED_SESSIONS.md` tell the risks of each database right, and their sample code is safer. Redeploy the **main app** on all servers.
 - `3.117.0` — **Arts Groups are now Performance Companies, and fire watch is at the top of the security rundown.** **Wording:** Settings, Reports, Search, the help, the messages and the PDF reports now say **Performance Companies**, not Arts Groups. This is a change of words only. The list, the shows, the rates, the saved reports and the old links stay the same. In the Settings search, "arts groups" continues to find the page. **Daily security rundown:** the section **Fire watch, next 7 days** is now above the shows in the e-mail and in the preview. Before, it was below them. *Redeploy: main app.*
 - `3.116.0` — **Fire Watch: a cost by 4-hour blocks, and no separate schedule for one day, and the form in the files of the show.** **Cost:** the Fire Watch settings have a new selection for the cost of the times. **4-hour blocks only** charges full blocks: a time of 5 hours costs two blocks. **First 4 hours, then each hour** is the calculation from before. You can change the selection at any time. After this update, the selection is 4-hour blocks, and a block uses the price that was for the first 4 hours ($292 at first). Each time counts by itself. A fire watch keeps the calculation and the prices of its request. To change an earlier fire watch, open it, click **Use the prices of today**, then click **Save**. **One day:** when a fire watch is on one day, its times print on the PDF form and there is no schedule page. If the day has more than one time, the boxes for the start time and the end time show all of them. If the form does not show the date and all the times, if a box is too small for them, or if a person changed one of these boxes, the app adds the schedule page as before. The form dialog tells you which one applies. **Files:** when the app sends the form, or when you mark a fire watch Sent, the app puts the filled form in the files of the show. If you send the form again, the new form replaces the old one, and the app archives the old one. If you cancel the fire watch, the app archives its form. If you change a fire watch after you sent the form, the app tells you that the form is old. All users who can open the show can see it, and the advance PDF includes it, as for all files of the show. A house fire watch has no show, thus the app does not file its form. The app does not file the forms of fire watches that are Sent now, but you can send them again. **PDF form:** the list of sources has a new entry for the number of 4-hour blocks. With blocks, the box for the price of an hour is blank. The database gets two new columns automatically. Redeploy: main app only.
 - `3.115.0` — **PDF form templates: export and import.** You can move a template from one server to a different one, for example from the test server to the live server. **Export** in the list of templates downloads one file with the PDF, its boxes, the plain text and the links. **Import template** adds that file as a new template and opens it in the builder. An import does not change a template that is in use. If the name is in use, the app adds "(imported)" to it. If the server does not have the Advance Sheet field of a link, the app tells you the name of the box. After the import, select the new template in the `pdf_form` field or in the Fire Watch settings. Keep the file as a backup before you copy the live database to the test server. Redeploy the **main app** (on the test server and on the live server).
@@ -987,7 +989,7 @@ Open it with **SYSTEM → Dashboards** (`/dashboards`). Make personal or public 
 | Skill Coverage | For each job position, how many technicians are qualified (from the [Skill Tracker](#skill-tracker)), and the positions that have no qualified technician |
 
 **Public dashboards** get a URL that you can share. A login is not necessary for the URL (`/d/<slug>`).
- The URL shows below the card and in a banner on the dashboard. This is useful for tour managers and external clients. The public page shows only the widgets (no edit controls, no app navigation). The link itself gives permission to see the widget data. Read-only accounts cannot make a dashboard public. Admins can see all public dashboards in **Settings → Dashboards** (**Load**), with **Copy** for the link, **View**, and **Make Private** to stop a link.
+ The URL shows below the card and in a banner on the dashboard. This is useful for tour managers and external clients. The public page shows only the widgets (no edit controls, no app navigation). The link itself gives permission to see the data of the widgets on that dashboard, and no other data. Read-only accounts cannot make a dashboard public. Admins can see all public dashboards in **Settings → Dashboards** (**Load**), with **Copy** for the link, **View**, and **Make Private** to stop a link.
 
 ### Piano Tuning
 
@@ -1256,7 +1258,7 @@ Set the email settings in Settings → Email. A test button makes sure that the 
 
 ### Public Show Page
 
-`/public` — no login is necessary. This page lists all active shows (name, date, time, venue) in date sequence. Each show has an **Advance vN** and a **Schedule vN** button. The button opens the last *exported* PDF of that document in a new tab. If the document was not exported, the button shows **No Advance** / **No Schedule**. The page does not make a new version at any time. Thus, after you export the PDFs, you can share the page with clients, tour managers and crew who do not have an account. Archived shows go out of the list, and their links stop.
+`/public` — no login is necessary. This page lists all active shows (name, date, time, venue) in date sequence. Each show has an **Advance vN** and a **Schedule vN** button. The button opens the last *exported* PDF of that document in a new tab. If the document was not exported, the button shows **No Advance** / **No Schedule**. The page does not make a new version at any time. Thus, after you export the PDFs, you can share the page with clients, tour managers and crew who do not have an account. Archived shows go out of the list, and their links stop. Test shows are not in the list.
 
 For asset pages that you can share, refer to public [Asset Availability Dashboards](#asset-availability-dashboards) (`/d/<link>`).
 
@@ -1757,8 +1759,8 @@ Admin buttons on each row:
 - **Reset PW**: set a new password for the person.
 - **Devices**: the browsers and screens that the person used (refer to
   [Devices per User](#devices-per-user)).
-- **Require PW Change** / **Cancel PW Change**: the person must select a new
-  password at their next sign-in.
+- **Require PW Change** / **Cancel PW Change**: the app signs the person out. They
+  must select a new password after they sign in again.
 - **Lock** / **Unlock**: a locked account cannot sign in. The app keeps its data.
 - **Delete**: removes the account. The app keeps the show comments of the
   person, with their name.
@@ -1819,6 +1821,64 @@ check at this time ignores the list. The guide for developers is
 **[APP_ACCESS_GUIDE.md](APP_ACCESS_GUIDE.md)**. These settings have no effect in
 321Theater.
 
+##### Security of connected apps
+
+A connected app uses the accounts and passwords of 321Theater. Thus, a weak point
+in one app is a risk for all apps.
+
+**321Theater protects itself.** It reads the permissions of the user from its own
+directory on each request. It does not use a role, a venue limit or a different
+permission that a connected app wrote in the session. A locked account, or a session
+that 321Theater ended, is refused on the next request.
+
+**321Theater cannot protect the data of the other app.** That app must do its own
+checks. Also, an app that shares the sign-in tells 321Theater **who** the user is.
+If a person controls that app or its database account, they can sign in to
+321Theater as any user, admins included.
+
+Before you connect an app, and again after each large change to it:
+
+| Examine this | Why |
+|---|---|
+| The developer did the check in section 9 of the guide | It lists each risk, the correction and a test |
+| The app has its own database role, with only the rights in section 3 of the guide | With the role of 321Theater, the app can read and change all data |
+| The app shares the sign-in only if this is necessary | The right on `app_sessions` is equal to 321Theater admin rights |
+| The app refuses a user without access | The **Connected Apps** list has no effect if the app does not ask for it |
+| The app refuses a locked account and a user with a temporary password | Some apps examine only the password |
+
+If you think that a session or a password was stolen:
+
+1. **Lock** the account. This stops 321Theater immediately, and each connected app
+   that does the access check in approximately 30 seconds.
+2. Set a new password for the user.
+3. If an app has its own sessions, remove the access of the user to that app. A new
+   password in 321Theater does not stop those sessions.
+4. Unlock the account. Give the access back after the sessions of that app expire.
+
+If you think that a connected app or its server is not safe, do all these steps.
+**Remove app** in the list stops only the access check, not the database connection.
+
+1. Stop the app. As the database administrator, disable its role and stop its open
+   connections. A disabled role keeps the connections that are open:
+
+   ```sql
+   ALTER ROLE crew_portal NOLOGIN;
+   SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'crew_portal';
+   ```
+
+   If the app used the role of 321Theater, change the password of that role and set
+   the new one in `.env` on each 321Theater server.
+2. If the app could read or write `shared.app_sessions`, stop all sessions. All users
+   must sign in again:
+
+   ```sql
+   DELETE FROM shared.app_sessions;
+   ```
+
+3. If the app could read `shared.users`, it could read the password hashes. Set new
+   passwords, admins first.
+4. Examine the user list and the Audit Log for changes that you do not know.
+
 #### Document Viewer
 
 A Document Viewer is a stricter type of read-only user. It is for persons who are
@@ -1828,14 +1888,15 @@ only some PDFs.
 - Set **Document Viewer** in the Edit User dialog. This checkbox also sets `is_readonly`.
 - Select **Allowed Venues** (multi-select, empty = all venues) and **Allowed Document Types** (Advance, Production Schedule, Post-show Notes, empty = all).
 - The same box has two more settings that you can select:
-  - **Also allow read-only access to the Labor Overview page**: the [Labor Overview](#labor-overview), with show names as plain text, not as links.
+  - **Also allow read-only access to the Labor Overview page**: the [Labor Overview](#labor-overview), with show names as plain text, not as links. If the viewer has a venue limit, the page shows only the shows of those venues, and no overhead crew.
   - **Also show a Show Calendar page**: only the shows that the viewer can see.
 - After login, viewers go to **Documents** (`/viewer`). This page shows the shows that they can open, in groups by venue, with the date and time. It has a search box for all venues. The permitted venues and PDF types are below the title. **Open →** goes to the page of the show, which lists each permitted PDF. Click one to open that PDF in a new tab.
 - **Show Calendar** (`/viewer/calendar`, if permitted): a *Week at a glance* show count, and a month grid. The grid has chips for ↓ Load-In (blue), ★ Show day (green) and ↑ Load-Out (amber). A chip opens the PDFs of the show. Use **‹ Prev / Next ›** to go by month, **Today**, or a From / To range.
 - **My Account** (`/viewer/account`): the viewer can change their password (the password at this time, then the new password two times). The button is enabled when the new password obeys all the rules.
 - The sidebar has only **Documents**, **Show Calendar** and **Labor Overview** (if permitted), **My Account** and **Log out**. The `@before_request` gate sends all other endpoints back to `/viewer`. API calls send 403 JSON.
 - The app records each PDF download in syslog as `VIEWER_DOC_ACCESS`, with the show id, the PDF type, the viewer, and the source IP.
-- When an admin changes the doc-viewer flag, the app stops all active sessions of that user. Thus, the change has an effect on the next request of the user (no 5-minute wait).
+- When an admin changes the doc-viewer flag, the venues, the document types or the extra pages, the app stops all active sessions of that user. Thus, the change has an effect on the next request of the user (no 5-minute wait).
+- If a save removes the last venue or document type of a viewer, the dialog asks first, because an empty list means "all".
 - An admin cannot set the flag on for **their** account. This prevents a lockout of the admin.
 
 The PDF route of the viewer uses the `export_advance` / `export_schedule` / `export_postnotes` builders again. The PDFs and their content are the same. The only difference: the route also checks the group ACL of the user. It also checks the permitted venues and PDF types of the viewer.
@@ -2282,10 +2343,10 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value;
 
 If the value is blank, a link uses the address that the browser used for that request. But the app does this **only** if the address is one of these:
 
-- an IP address
+- an IP address of this server (the address that the browser connected to, or the address in `CLUSTER_SELF_URL`)
 - `localhost`
 - a request through the VPS gateway
-- a host name in `ALLOWED_HOSTS` in the `.env` of that server (comma-separated, not case-sensitive, without a port).
+- a host name or IP address in `ALLOWED_HOSTS` in the `.env` of that server (comma-separated, not case-sensitive, without a port). Add the address of a load balancer here.
 
 Thus, a forged `Host` header cannot put its name into a reset link. If not, the app does not put the link in the e-mail, and it does **not send** a password reset (syslog ERROR `PASSWORD_RESET_NO_URL user=… host=…`). Thus, if users open a server through a host name (for example a test server), you must set `public_base_url` or put the name in `ALLOWED_HOSTS`. If you do not, password resets do not operate correctly. Background jobs (no-labor and field-change alerts, inbox / mention / reminder e-mails) have no browser request to use. Maintenance notice e-mails do not use the address of the browser. Thus, their links show only when `public_base_url` has a value.
 
@@ -3408,7 +3469,7 @@ The app uses **two schemas** in one database:
 | **Shared** | `shared` | `users`, `app_settings`, `password_reset_tokens`, `user_pending_registration`, `site_messages`, `site_message_dismissals`, `site_message_views`, `app_sessions`, `app_registry`, `app_access` (and the view `app_access_check`) | User, sign-in and session data. Other apps can share this data |
 | **App** | `theater321` | Shows, schedules, contacts, forms, assets, labor, exports, comments, active_sessions, audit_log and all other app tables | Data of this app only |
 
-Thus, a different app can connect to the same PostgreSQL database and share the user and sign-in system. That app does not touch the theater data. Because the `app_sessions` table is shared, a user who logs in to one app is also signed in to the other app. Refer to **[SHARED_SESSIONS.md](SHARED_SESSIONS.md)** for the porting guide for the companion app, and to **[APP_ACCESS_GUIDE.md](APP_ACCESS_GUIDE.md)** for the access check that each app must do.
+Thus, a different app can connect to the same PostgreSQL database and share the user and sign-in system. That app does not touch the theater data. Because the `app_sessions` table is shared, a user who logs in to one app is also signed in to the other app. 321Theater does not use the permissions that a different app writes in the session: it reads them from `users` on each request. For the risks, refer to [Security of connected apps](#security-of-connected-apps). Refer to **[SHARED_SESSIONS.md](SHARED_SESSIONS.md)** for the porting guide for the companion app, and to **[APP_ACCESS_GUIDE.md](APP_ACCESS_GUIDE.md)** for the access check that each app must do.
 
 **[DB_SCHEMA.md](DB_SCHEMA.md)** gives each table and column and its function. Developers update this file together with `init_db.py`. `python3 tools/check_schema_doc.py` lists all items that are not in the file.
 
