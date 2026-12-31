@@ -3503,8 +3503,8 @@ async function submitResetPw() {
 async function toggleForcePwChange(id, isForced) {
   const forcing = !isForced;
   const msg = forcing
-    ? 'Make this user set a new password at their next login? '
-      + 'Their password at this time operates until then.'
+    ? 'Make this user set a new password? The app signs them out. They sign in '
+      + 'with their password of this time, and then they must set a new one.'
     : 'Cancel the required password change for this user?';
   if (!confirm(msg)) return;
   const resp = await fetch(`/settings/users/${id}/force_password_change`, {

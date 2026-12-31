@@ -12,7 +12,8 @@ will be honored by both.
 
 > **Shared sign-in is not access.** Every 321Theater user arrives in your app
 > already signed in. Your app must check on **each request** that the user may
-> open it: follow **[APP_ACCESS_GUIDE.md](APP_ACCESS_GUIDE.md)**.
+> open it: follow **[APP_ACCESS_GUIDE.md](APP_ACCESS_GUIDE.md)**. Section 9 of
+> that guide lists the security risks of a connected app and how to correct them.
 
 ---
 
@@ -229,7 +230,9 @@ Notes:
 3. **Reverse proxy / domain**: cookies are scoped by domain. If the apps
    live on different hostnames (e.g. `theater.local` vs. `crew.local`),
    browsers will not share the cookie. Put them behind the same hostname
-   (different paths or ports). A shared `SESSION_COOKIE_DOMAIN` also works,
+   with a different **port**. Do not use different paths: the browser then
+   sees one site, and a fault in one app opens the pages of the other
+   (item 17 of the guide's section 9). A shared `SESSION_COOKIE_DOMAIN` also works,
    but then EVERY host under that domain receives the live session.
 4. **Clock skew**: `expires_at` is compared against `datetime.utcnow()` on
    whichever app is reading the row. If the two app servers' clocks drift,
@@ -251,13 +254,15 @@ The apps share one JSON object per session. 321Theater keeps its role and
 permission flags in it (`user_role`, `is_readonly`, `is_document_viewer`,
 `viewer_venues`, `is_content_admin` and others).
 
-- **321Theater does not trust these keys from another app** (3.117.1). It marks
-  the values it wrote with its own key, `_321t_auth`. If that key is missing,
-  is for a different user, or does not match the flags, 321Theater reads the
-  user from `shared.users` again before it answers. So at sign-in your app
-  only needs to write `user_id` and `username`.
+- **321Theater never uses these keys to decide anything** (3.117.2). On every
+  request it writes them again from `shared.users`, before it reads one. So at
+  sign-in your app only needs to write `user_id` and `username`. (`_321t_auth`
+  only tells 321Theater who the session was for and when it was last extended.)
+- **321Theater refuses a session that it ended** (sign-out, new password, locked
+  account, changed permissions), even when another app writes the row back, and
+  a session that nobody used for 12 hours, whatever `expires_at` says.
 - **Do not trust them in your app either.** They are 321Theater's rules, and
-  they can be up to 5 minutes old. Use the access check
+  they are as old as the last visit to 321Theater. Use the access check
   ([APP_ACCESS_GUIDE.md](APP_ACCESS_GUIDE.md)) on each request.
 - **Do not write them, and never write `_321t_auth`.** If your app needs its
   own values in the session, use a prefix of its own, for example
@@ -272,9 +277,8 @@ How a session actually ages, since it's easy to misread from the code:
 - `save_session` only writes (and only re-issues the cookie) when the session
   is **modified or new**. On its own that would make the 12-hour lifetime a
   hard deadline from login.
-- In practice 321Theater's 5-minute role refresh (`_refresh_session_roles`)
-  repopulates session keys on the first request after each 5-minute window,
-  which marks the session modified — so **any activity (including an open
+- In practice 321Theater (`_refresh_session_roles`) stores the session again
+  on the first request after each 5-minute window, which marks it modified — so **any activity (including an open
   tab's background polls) slides `expires_at` forward** by the full lifetime.
   Sessions genuinely expire only after a real gap: laptop asleep, browser
   closed overnight, etc.

@@ -2185,6 +2185,15 @@ CREATE TABLE IF NOT EXISTS session_handoffs (
 
 CREATE INDEX IF NOT EXISTS idx_session_handoffs_expires ON session_handoffs(expires_at);
 
+-- Ids (SHA-256) of the sessions 321Theater ended: sign-out, new password, lock,
+-- changed permissions (3.117.2). app_sessions is shared, and a linked app that
+-- saves such a session a moment later can put the row back. App schema on
+-- purpose: linked apps have no rights here. Trimmed after 90 days.
+CREATE TABLE IF NOT EXISTS ended_sessions (
+    sid_hash TEXT PRIMARY KEY,
+    ended_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 -- ── Prism FM integration (SANDBOXED — see prism_module.py) ────────────────────
 -- Staging area for events pulled from Prism, the building's scheduling system.
 -- The main app never reads these tables — prism_module only writes to

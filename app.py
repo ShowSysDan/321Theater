@@ -387,7 +387,51 @@ class _DBSession(_CallbackDict, _FlaskSessionMixin):
         self.sid = sid
         self.new = new
         self.modified = False
+        self.account = None      # the `users` row read with the session (_load)
         self.db_down = False     # the store could not be read (_refuse_without_session_store)
+
+
+def _sid_hash(sid):
+    return hashlib.sha256(sid.encode('utf-8')).hexdigest()
+
+
+def _end_sessions(db, where, params):
+    """Delete app_sessions rows and remember their ids in ended_sessions
+    (caller commits). A linked app that saves such a session a moment later can
+    put the row back: 321Theater then still refuses it (_load, 3.117.2)."""
+    db.execute(
+        f'WITH gone AS (DELETE FROM app_sessions WHERE {where} RETURNING sid) '
+        "INSERT INTO ended_sessions (sid_hash) SELECT encode(sha256(convert_to(sid, 'UTF8')), 'hex') "
+        'FROM gone ON CONFLICT DO NOTHING', params)
+
+
+# The users columns that decide what a session may do. Read with the session on
+# EVERY request (_load), never believed from the session itself.
+_SESSION_USER_COLS = ('id, username, theme, role, display_name, is_readonly, is_scheduler, is_asset_manager, '
+                      'is_piano_manager, is_fire_watch_manager, is_document_viewer, viewer_venues, '
+                      'viewer_doc_types, viewer_labor_overview, viewer_show_calendar, is_locked, '
+                      'pending_approval, must_change_password')
+
+
+_late_migration = {'next': 0.0}
+_late_migration_lock = threading.Lock()
+
+
+def _migrate_late():
+    """The migration at start-up did not run (PostgreSQL was down then), so a
+    table that every request reads is not there. Run it now, at most once a
+    minute; until it is done the requests stay a 503."""
+    if not _late_migration_lock.acquire(blocking=False):
+        return
+    try:
+        if time.monotonic() >= _late_migration['next']:
+            _late_migration['next'] = time.monotonic() + 60
+            from init_db import migrate_db_postgres
+            migrate_db_postgres()
+    except Exception as e:
+        app.logger.error(f'late migration failed: {type(e).__name__}')
+    finally:
+        _late_migration_lock.release()
 
 
 class _DBSessionInterface(_FlaskSessionInterface):
@@ -399,15 +443,28 @@ class _DBSessionInterface(_FlaskSessionInterface):
         return secrets.token_urlsafe(32)
 
     def _load(self, sid):
-        """Return (data_dict, ok). ok=False if the row is missing or expired.
+        """Return (data_dict, ok, account). ok=False if the row is missing or
+        expired. account = the `users` row of its user_id column (dict or None).
         Raises when the store can't be read: that is not a signed-out user."""
         db = get_db()
         try:
             row = db.execute(
-                "SELECT data, expires_at, user_id FROM app_sessions WHERE sid = %s", (sid,)
+                'SELECT s.data, s.expires_at, s.user_id, '
+                "s.last_seen < LOCALTIMESTAMP - %s * INTERVAL '1 second' AS idle, "
+                'EXISTS (SELECT 1 FROM ended_sessions e WHERE e.sid_hash = %s) AS ended, '
+                f'(SELECT row_to_json(x) FROM (SELECT {_SESSION_USER_COLS} FROM users '
+                'WHERE id = s.user_id) x) AS account '
+                'FROM app_sessions s WHERE s.sid = %s',
+                (app.permanent_session_lifetime.total_seconds(), _sid_hash(sid), sid)
             ).fetchone()
             if not row:
-                return {}, False
+                return {}, False, None
+            if row['ended']:
+                # 321Theater ended it; a linked app wrote it back.
+                db.execute('DELETE FROM app_sessions WHERE sid = %s', (sid,))
+                db.commit()
+                syslog_logger.warning(f"SESSION_REVIVED user_id={row['user_id']} ip={request.remote_addr}")
+                return {}, False, None
             if _session_expires_dt(row['expires_at']) < datetime.utcnow():
                 try:
                     db.execute("DELETE FROM app_sessions WHERE sid = %s", (sid,))
@@ -423,7 +480,11 @@ class _DBSessionInterface(_FlaskSessionInterface):
                         f"sid={sid[:8]}… ip={request.remote_addr}")
                 except Exception:
                     pass
-                return {}, False
+                return {}, False, None
+            if row['idle']:
+                # A linked app can store a longer lifetime than ours. The row
+                # stays: it can still be good in that app.
+                return {}, False, None
         finally:
             db.close()
         try:
@@ -432,7 +493,7 @@ class _DBSessionInterface(_FlaskSessionInterface):
                 data = {}
         except (json.JSONDecodeError, TypeError, ValueError):
             data = {}
-        return data, True
+        return data, True, row['account']
 
     def get_cookie_domain(self, app):
         # SESSION_COOKIE_DOMAIN from .env, only for hosts under it (3.56.0).
@@ -456,14 +517,18 @@ class _DBSessionInterface(_FlaskSessionInterface):
             sids.reverse()
         for sid in sids[:3]:
             try:
-                data, ok = self._load(sid)
+                data, ok, account = self._load(sid)
             except Exception as e:
                 app.logger.error(f'session lookup failed: {e}')
+                if type(e).__name__ == 'UndefinedTable':
+                    _migrate_late()
                 down = _DBSession(sid=self._new_sid(), new=True)
                 down.db_down = True
                 return down
             if ok:
-                return _DBSession(data, sid=sid, new=False)
+                found = _DBSession(data, sid=sid, new=False)
+                found.account = account
+                return found
         # Never adopt a client-supplied sid that doesn't exist in our store —
         # mint a fresh one. Otherwise an attacker who plants a known sid via
         # an open-redirect / XSS-adjacent vector could pre-fixate the victim's
@@ -494,7 +559,7 @@ class _DBSessionInterface(_FlaskSessionInterface):
                 try:
                     db = get_db()
                     try:
-                        db.execute("DELETE FROM app_sessions WHERE sid = %s", (session.sid,))
+                        _end_sessions(db, 'sid = %s', (session.sid,))
                         db.commit()
                     finally:
                         db.close()
@@ -1155,7 +1220,7 @@ BACKUP_DIR = os.path.join(APP_DIR, 'backups')
 #   MAJOR — breaking schema or architectural changes
 #   MINOR — new feature sets (e.g. asset manager, user enhancements)
 #   PATCH — bug fixes, small improvements, security patches
-APP_VERSION = '3.117.1'
+APP_VERSION = '3.117.2'
 
 # ── Static asset caching ──────────────────────────────────────────────────────
 # Stamp every url_for('static', ...) with the file's mtime (?v=…) so a changed
@@ -2569,9 +2634,9 @@ def _end_other_sessions(db, uid, reset_links=True):
         session.new = session.modified = True
         keep = None
     if keep:
-        db.execute('DELETE FROM app_sessions WHERE user_id=%s AND sid <> %s', (uid, keep))
+        _end_sessions(db, 'user_id = %s AND sid <> %s', (uid, keep))
     else:
-        db.execute('DELETE FROM app_sessions WHERE user_id=%s', (uid,))
+        _end_sessions(db, 'user_id = %s', (uid,))
 
 
 def _end_view_as_keys():
@@ -2580,56 +2645,19 @@ def _end_view_as_keys():
         session.pop(k, None)
 
 
-# What _populate_session_from_user reads (+ is_locked, for its callers).
-_SESSION_USER_COLS = ('id, username, theme, role, display_name, is_readonly, is_scheduler, is_asset_manager, '
-                      'is_piano_manager, is_fire_watch_manager, is_document_viewer, viewer_venues, '
-                      'viewer_doc_types, viewer_labor_overview, viewer_show_calendar, is_locked')
-
-# The session row is SHARED with the linked apps (app_sessions), and a person
-# who signs in to one of them arrives here in a session that app wrote. Its
-# permission keys are not ours: the viewer flags can be missing, or the same
-# names can hold its own rules. Until 3.117.1 any session with a fresh
-# '_role_checked_at' (a key a linked app writes too) was believed for 5
-# minutes, so a document viewer got the full app. Now only this stamp counts:
-# {uid, at, sig}, written with the flags by _populate_session_from_user. sig
-# covers every key below, so a session without our stamp, for another user, or
-# changed by another app is read again from `users` before anything uses it.
+# The session row is SHARED with the linked apps (app_sessions): any of them can
+# write any key in it. So a permission in the session is never an answer
+# (3.117.2): _refresh_session_roles writes all of them from `users` on every
+# request, before anything reads one. '_321t_auth' = {uid, at} is bookkeeping
+# only, nothing is allowed because of it: another uid = this person signed in
+# through a linked app; `at` = when the session was last extended.
 _SESSION_STAMP = '_321t_auth'
-_SESSION_AUTH_KEYS = (
-    'user_role', 'is_restricted', 'is_content_admin', 'is_labor_scheduler', 'is_readonly',
-    'is_scheduler', 'is_asset_manager', 'is_piano_manager', 'is_fire_watch_manager',
-    'is_document_viewer', 'viewer_venues', 'viewer_doc_types', 'viewer_labor_overview',
-    'viewer_show_calendar', '_view_as', '_real_role')
-
-
-def _session_auth_sig():
-    raw = json.dumps([session.get(k) for k in _SESSION_AUTH_KEYS], sort_keys=True, default=str)
-    return hashlib.sha256(raw.encode('utf-8')).hexdigest()[:32]
-
-
-def _stamp_session(at=None):
-    """Mark the session's permission keys as written by 321Theater. Call it
-    after every write of a _SESSION_AUTH_KEYS key. at=0: read them again on
-    the next request."""
-    session[_SESSION_STAMP] = {
-        'uid': session.get('user_id'),
-        'at': at if at is not None else datetime.utcnow().timestamp(),
-        'sig': _session_auth_sig()}
-
-
-def _session_stamp():
-    """Our stamp when it matches the user and the permission keys, else None."""
-    st = session.get(_SESSION_STAMP)
-    if (isinstance(st, dict) and st.get('uid') == session.get('user_id')
-            and isinstance(st.get('at'), (int, float)) and st.get('sig') == _session_auth_sig()):
-        return st
-    return None
 
 
 def _populate_session_from_user(user, ts=None):
-    """Copy role / permission flags from a users row into the Flask session.
-    Used by both the login route (initial population) and the periodic role
-    refresh below."""
+    """Copy role / permission flags from a users row into the Flask session:
+    at sign-in and on every request (_refresh_session_roles). Every session
+    key that gates something is written HERE."""
     uid = user['id']
     session['user_id']            = uid
     if user.get('username') is not None:
@@ -2655,23 +2683,28 @@ def _populate_session_from_user(user, ts=None):
     session['viewer_doc_types']   = _decode_viewer_list(user.get('viewer_doc_types'))
     session['viewer_labor_overview'] = bool(user.get('viewer_labor_overview', 0))
     session['viewer_show_calendar']  = bool(user.get('viewer_show_calendar', 0))
-    # If an admin is previewing via "view site as", this refresh just reloaded
-    # their REAL flags from the DB — re-apply the preview override so it doesn't
-    # silently expire on the periodic role refresh. Guarded on the saved real
+    if user.get('must_change_password'):
+        session['must_change_password'] = True
+    else:
+        session.pop('must_change_password', None)
+    # If an admin is previewing via "view site as", this just reloaded their
+    # REAL flags from the DB — re-apply the preview override. Guarded on the saved real
     # admin role so it never affects a genuine (non-preview) session.
     # 3.29.0: the saved real role is re-taken from the DB here, so a preview
     # can never carry an admin role the DB no longer grants; a demoted admin's
     # preview simply ends. So does one whose account became a document viewer:
     # the viewer gate overrides any preview and refuses its Exit button.
     if session.get('_view_as'):
-        if user['role'] == 'admin' and not session['is_document_viewer']:
+        if not isinstance(session['_view_as'], str) or session['_view_as'] not in _VIEW_AS_PROFILES:
+            _end_view_as_keys()
+        elif user['role'] == 'admin' and not session['is_document_viewer']:
             session['_real_role'] = 'admin'
             _apply_view_as_override(session['_view_as'])
         else:
             _end_view_as_keys()
     elif '_real_role' in session:
         _end_view_as_keys()      # no preview is on: not ours
-    _stamp_session(ts)
+    session[_SESSION_STAMP] = {'uid': uid, 'at': ts if ts is not None else datetime.utcnow().timestamp()}
 
 
 def _connection_path():
@@ -2735,91 +2768,81 @@ _SESSION_POLL_ENDPOINTS = ('api_session_status', 'api_presence', 'api_presence_l
 
 @app.before_request
 def _refresh_session_roles():
-    """Read the user's role / permissions from the DB again every 5 minutes to
-    catch demotions, and AT ONCE when 321Theater did not write the ones in the
-    session (_session_stamp): then a failed read refuses the request."""
+    """Write the user's role / permissions from `users` into the session, on
+    every request (the row came with the session: no extra query). What the
+    session itself says about them is never used: a linked app can write it.
+    Once in 5 minutes the session is also stored again, which extends it."""
     if 'user_id' not in session:
         return
-    stamp = _session_stamp()
-    now = datetime.utcnow().timestamp()
-    if stamp and abs(now - stamp['at']) < 300:  # 5 minutes
-        return
+    # Background polls (the session watchdog, Who's Online) never store the
+    # session: that would extend it, and an idle open tab would keep itself
+    # signed in. They only END a deleted or locked account's session.
+    status_poll = request.endpoint in _SESSION_POLL_ENDPOINTS
+
+    def refuse(message=None):
+        session.clear()
+        if status_poll:
+            return None
+        if message:
+            flash(message, 'error')
+        return redirect(url_for('login'))
+
+    uid = session['user_id']
     try:
-        uid = session['user_id']
         uid = int(uid) if isinstance(uid, (int, str)) and not isinstance(uid, bool) else 0
     except ValueError:
         uid = 0
     if not 0 < uid < 2 ** 31:
-        session.clear()          # another app's session, not a user of the shared directory
-        return None if request.endpoint in _SESSION_POLL_ENDPOINTS else redirect(url_for('login'))
-    # The session watchdog's status poll must stay side-effect-free: a
-    # refresh marks the session modified, which slides expires_at, so the
-    # watchdog's own poll kept a session alive (on a document viewer's page
-    # it is the only poll). There, only END a deleted/locked account's
-    # session (the endpoint then answers authenticated=false); a live one is
-    # left for the next real request to refresh.
-    # Who's Online pings (3.89.0) are background polls too: an idle open tab
-    # must not keep its session alive by checking in.
-    status_poll = request.endpoint in _SESSION_POLL_ENDPOINTS
-    try:
-        db = get_db()
+        return refuse()          # another app's session, not a user of the shared directory
+
+    user = getattr(session, 'account', None)
+    column_ok = bool(user) and user['id'] == uid
+    if not column_ok:
+        # No DB session (DISABLE_DB_SESSIONS), or an app wrote another user_id
+        # in the column than in the data. A failed read is never "go on".
         try:
-            user = db.execute(
-                f'SELECT {_SESSION_USER_COLS}, COALESCE(pending_approval, 0) AS pending_approval, '
-                'COALESCE(must_change_password, 0) AS must_change_password '
-                'FROM users WHERE id=%s', (uid,)
-            ).fetchone()
-            if not user:
-                session.clear()
-                return None if status_poll else redirect(url_for('login'))
-            # An account locked mid-session is booted on the next refresh (≤5 min).
-            if user['is_locked']:
-                session.clear()
-                if status_poll:
-                    return None
-                flash('This account is locked. Contact an administrator.', 'error')
-                return redirect(url_for('login'))
-            # Same for an account put back to "awaiting approval" (the
-            # shared directory's pending_approval = refused sign-in).
-            if user['pending_approval']:
-                session.clear()
-                if status_poll:
-                    return None
-                flash('This account waits for approval. Contact an administrator.', 'error')
-                return redirect(url_for('login'))
-            if status_poll and stamp:
-                return None
-            # Refresh last-connection so the path stays current if a user moves
-            # between the LAN and the gateway mid-session (same session cookie).
-            if not status_poll:
-                _record_connection(db, uid)
-        finally:
-            db.close()
-        was_modified = session.modified
-        if not stamp:
-            old = session.get(_SESSION_STAMP)
-            old_uid = old.get('uid') if isinstance(old, dict) else None
-            if old_uid is not None and old_uid != uid:
-                _end_view_as_keys()          # another person's preview
-            if old_uid != uid:
-                # Signed in through a linked app: what login() does here.
-                if user['must_change_password']:
-                    session['must_change_password'] = True
-                else:
-                    session.pop('must_change_password', None)
-                session.permanent = True
-                if not status_poll:
-                    syslog_logger.info(f"SESSION_FROM_LINKED_APP user_id={uid} ip={request.remote_addr}")
-        _populate_session_from_user(user, ts=now)
-        if status_poll:
-            # The right flags for this request only: a poll never saves
-            # the session (that would slide it).
-            session.modified = was_modified
-    except Exception as e:
-        if not stamp:
-            # Never go on with flags that are not ours. The plain 503: an error
-            # page would draw the sidebar from them.
+            db = get_db()
+            try:
+                user = db.execute(f'SELECT {_SESSION_USER_COLS} FROM users WHERE id=%s', (uid,)).fetchone()
+            finally:
+                db.close()
+        except Exception as e:
             raise db_adapter.DatabaseUnavailable('the user of the session could not be read') from e
+        if not user:
+            return refuse()
+    if user['is_locked']:
+        return refuse('This account is locked. Contact an administrator.')
+    if user['pending_approval']:
+        return refuse('This account waits for approval. Contact an administrator.')
+
+    was_modified, before = session.modified, dict(session)
+    old = session.get(_SESSION_STAMP)
+    old = old if isinstance(old, dict) else {}
+    ours = old.get('uid') == uid
+    now, at = datetime.utcnow().timestamp(), old.get('at')
+    fresh = ours and type(at) in (int, float) and now - 300 < at < now + 300
+    if not ours:
+        # Signed in through a linked app: what login() does here.
+        if old:
+            _end_view_as_keys()          # another person's preview
+        session.permanent = True
+        if not status_poll:
+            syslog_logger.info(f"SESSION_FROM_LINKED_APP user_id={uid} ip={request.remote_addr}")
+    _populate_session_from_user(user, ts=at if fresh else now)
+    if status_poll or (dict(session) == before and (column_ok or not hasattr(session, 'account'))):
+        session.modified = was_modified
+    elif not column_ok:
+        session.modified = True          # save_session corrects the column
+    if not status_poll and not fresh:
+        # The path stays current if a user moves between the LAN and the gateway.
+        try:
+            db = get_db()
+            try:
+                _record_connection(db, uid)
+            finally:
+                db.close()
+        except db_adapter.DatabaseUnavailable:
+            pass
 
 
 app.before_request(_csrf_protect)
@@ -3769,6 +3792,7 @@ def _hourly_maintenance_work():
         # One savepoint per step: a step that fails must not undo the others.
         for step, sql, params in (
             ('app_sessions', 'DELETE FROM app_sessions WHERE expires_at < %s', (datetime.utcnow(),)),
+            ('ended_sessions', "DELETE FROM ended_sessions WHERE ended_at < NOW() - INTERVAL '90 days'", None),
             # Browser/screen records (3.33.0): keep 180 days of last use.
             ('user_clients', "DELETE FROM user_clients WHERE last_seen < NOW() - INTERVAL '180 days'", None),
             # "Switch server" hand-off tokens live 60 s; keep a day for tracing.
@@ -8016,7 +8040,7 @@ def logout():
             # Every session this browser presents: it can hold a host-only and
             # a parent-domain cookie, and the second one signed it in again.
             if sids:
-                db.execute('DELETE FROM app_sessions WHERE sid = ANY(%s)', (sids,))
+                _end_sessions(db, 'sid = ANY(%s)', (sids,))
             db.commit()
         finally:
             db.close()
@@ -8237,7 +8261,7 @@ def _handoff_check(db, row, own):
     except (TypeError, ValueError):
         data = {}
     if (not isinstance(data, dict) or data.get('user_id') != row['user_id']
-            or data.get('must_change_password')):
+            or user.get('must_change_password')):
         return 'session_gone', None, None
     return None, user, data
 
@@ -8249,7 +8273,7 @@ def _handoff_complete(db, row, user, data, own):
         # This browser held a different session on this host: the person
         # confirmed replacing it (or it was their own), so drop its row
         # rather than orphan it.
-        db.execute('DELETE FROM app_sessions WHERE sid = %s', (old_sid,))
+        _end_sessions(db, 'sid = %s', (old_sid,))
         db.commit()
     session.clear()
     session.sid = row['sid']
@@ -8379,9 +8403,8 @@ def auth_handoff():
 def api_session_status():
     """Seconds until THIS app's session dies. Deliberately read-only toward
     the session: reading flask.session never marks it modified, so this poll
-    writes no cookie and no app_sessions row (_refresh_session_roles skips
-    its 5-minute refresh here and only ends a deleted/locked account's
-    session). Answers JSON for logged-out
+    writes no cookie and no app_sessions row (_refresh_session_roles never
+    stores the session here; it only ends a deleted/locked account's). Answers JSON for logged-out
     callers too (authenticated=false is the watchdog's death signal) — a
     @login_required redirect-to-HTML would break the fetch()."""
     out = {
@@ -8802,8 +8825,8 @@ _VIEW_AS_PROFILES = {
 def _apply_view_as_override(view_as):
     """Overwrite the live permission session keys to emulate `view_as`.
 
-    Shared by the view-as route and the periodic role refresh so a preview
-    survives the 5-minute re-read from the DB instead of silently expiring.
+    Shared by the view-as route and _populate_session_from_user (which reads
+    the real flags on every request, so the preview is applied again).
     Unknown modes are ignored (leave the session untouched)."""
     profile = _VIEW_AS_PROFILES.get(view_as)
     if profile is None:
@@ -8832,7 +8855,6 @@ def admin_view_as():
     session['_view_as'] = view_as
     syslog_logger.info(f"ADMIN_VIEW_AS view_as={view_as} by={session.get('username')}")
     _apply_view_as_override(view_as)
-    _stamp_session()
     return jsonify({'success': True, 'view_as': view_as})
 
 
@@ -18828,16 +18850,11 @@ def edit_user(uid):
          is_app_user, is_app_admin, uid)
     )
     # If the role or any permission flag changed, end the user's active
-    # sessions so the new permission set takes effect immediately instead of
-    # after the next 5-minute role refresh (3.29.0: before, only the doc-viewer
-    # flag did, and a demoted admin kept admin for up to 5 minutes, enough to
-    # re-promote themselves). Your own edit re-reads your role on the next
-    # request instead of signing you out.
-    if perms_changed:
-        if uid == session.get('user_id'):
-            _stamp_session(at=0)
-        else:
-            _end_other_sessions(db, uid, reset_links=False)
+    # sessions (3.29.0): 321Theater itself reads the new set on their next
+    # request, a linked app with this session must ask again. Your own edit
+    # does not sign you out.
+    if perms_changed and uid != session.get('user_id'):
+        _end_other_sessions(db, uid, reset_links=False)
     if (row.get('email') or '').strip().lower() != email.lower():
         # A reset link that waits in the old mailbox must not open the account.
         db.execute('UPDATE password_reset_tokens SET used=1 WHERE user_id=%s AND used=0', (uid,))
@@ -18950,8 +18967,7 @@ def toggle_user_lock(uid):
     else:
         new_locked = 0 if row['is_locked'] else 1
     db.execute('UPDATE users SET is_locked=%s WHERE id=%s', (new_locked, uid))
-    # Locking: terminate any active sessions right away so the block takes
-    # effect immediately instead of waiting for the 5-minute role refresh.
+    # Locking: end every session, here and in the apps that share them.
     if new_locked:
         _end_other_sessions(db, uid)
     log_audit_save(db, 'USER_LOCK' if new_locked else 'USER_UNLOCK', 'user', uid,
@@ -19000,6 +19016,9 @@ def toggle_force_password_change(uid):
     blocked) until they pick a new password meeting the complexity policy.
 
     Body: {"force": true|false}. If omitted, the current state is toggled."""
+    if uid == session.get('user_id'):
+        return jsonify({'success': False, 'error': 'You cannot set this on your account. '
+                                                   'Change your password in My Account.'}), 400
     data = _json_obj()
     db = get_db()
     row = db.execute('SELECT username, must_change_password FROM users WHERE id=%s',
@@ -19012,6 +19031,10 @@ def toggle_force_password_change(uid):
     else:
         new_val = 0 if row.get('must_change_password') else 1
     db.execute('UPDATE users SET must_change_password=%s WHERE id=%s', (new_val, uid))
+    if new_val:
+        # The change page does not ask for the current password, so only a
+        # person who just signed in with it may get there, never an open session.
+        _end_other_sessions(db, uid, reset_links=False)
     log_audit_save(db, 'USER_FORCE_PW_CHANGE' if new_val else 'USER_FORCE_PW_CHANGE_CLEARED',
                    'user', uid,
                    before={'password_change_required': row.get('must_change_password') or 0},
